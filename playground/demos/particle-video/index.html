@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>A video as particles</title>
+<style>
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%;background:#0b0c0f;color:#ecebe6;font:400 14px/1.45 Inter,system-ui,-apple-system,"Segoe UI",sans-serif;overflow:hidden}
+  #c{position:fixed;inset:0;width:100%;height:100%;display:block}
+  .pane{position:fixed;left:12px;bottom:12px;max-width:calc(100vw - 24px);padding:12px;border-radius:14px;border:1px solid #22232a;background:rgba(11,12,15,.9);display:flex;flex-direction:column;gap:10px}
+  .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+  .row span{font-size:12px;color:#a3a3ab;min-width:44px}
+  button{min-height:44px;padding:0 14px;border-radius:10px;border:1px solid #3a3b44;background:none;color:#ecebe6;font:500 14px Inter,system-ui,sans-serif;cursor:pointer}
+  button[aria-pressed=true]{background:#ecebe6;color:#0b0c0f;border-color:#ecebe6}
+  .rep{font-size:12px;color:#a3a3ab;font-variant-numeric:tabular-nums;line-height:1.6;max-width:340px}
+  :focus-visible{outline:2px solid #ecebe6;outline-offset:2px}
+</style>
+</head>
+<body>
+<canvas id="c" aria-label="A short video of two people, shown as particles."></canvas>
+<div class="pane">
+  <div class="row"><span>How</span>
+    <button data-how="paths" aria-pressed="true">Points follow paths</button>
+    <button data-how="keys" aria-pressed="false">Keyframes as scenes</button>
+  </div>
+  <div class="row"><span>Hold</span>
+    <button data-follow="0.2" aria-pressed="false">Trailing</button>
+    <button data-follow="0.6" aria-pressed="true">Closer</button>
+    <button data-follow="1" aria-pressed="false">Exact</button>
+  </div>
+  <div class="row"><span>Speed</span>
+    <button data-speed="1" aria-pressed="false">Full</button>
+    <button data-speed="0.5" aria-pressed="false">Half</button>
+    <button data-speed="0.25" aria-pressed="true">Quarter</button>
+    <button id="pause" aria-pressed="false">Pause</button>
+  </div>
+  <div class="rep" id="rep" aria-live="off"></div>
+</div>
+
+<!-- The engine is the playground's own, used and not copied. tracks.js is written by tools/video-to-dots.py. -->
+<script src="../particle-game/game.js"></script>
+<script src="../particle-game/draw.js"></script>
+<script src="../particle-game/camera.js"></script>
+<script src="../particle-game/scene-file.js"></script>
+<script src="tracks.js"></script>
+<script>
+'use strict';
+// A VIDEO AS PARTICLES: a trial with no change to the engine. Dots were followed through a clip (tools/video-to-dots.py), so
+// dot number 12 is the same bit of the picture from one keyframe to the next. Each keyframe is shown as an ordinary scene
+// with ONE shape under ONE id. The engine's Stay rule does the rest: the shape is in the next scene too, so its particles
+// stay and go with their points. A dot that ended and began again elsewhere takes its particle across with it.
+const $ = id => document.getElementById(id), V = PARTICLE_VIDEO;
+const universe = Object.fromEntries(V.palette.map((color, i) => ['c' + i, { color }]));
+const game = createGame(universe), sight = createView($('c'), game, universe), view = sight.view, camera = createCamera(view);
+view.spin = false;
+const TALL = 1.5, DENSITY = 4;                         // how tall the picture is in the scene, and how present the people are
+const depth = Array.from({ length: V.dots }, (_, i) => ((i * 7919) % 1000 / 1000 - 0.5) * 0.06);      // each dot a hair nearer or farther, always the same
+const scenes = V.keys.map(k => ({ view: [0, 0], shapes: sceneFile.shapes({ shapes: [{ id: 'video', label: 'the people in the video', density: DENSITY, tight: true,
+  particles: Object.keys(universe), dots: k.x.map((x, i) => [(x / 10 - V.width / 2) / V.height * TALL, (k.y[i] / 10 - V.height / 2) / V.height * TALL, depth[i], k.c[i]]) }] }) }));
+
+// THE OTHER WAY: one scene that never changes. Its one shape's points FOLLOW THEIR RECORDED PATHS, as a swinging point
+// follows its turn (rule 8): the engine asks a moving shape where each point is now, and carries the particle with it.
+// game.js is not changed for this. What is new is only what the shape says: a path for each point, not a hinge.
+// A dot that ended and began again elsewhere does not slide between the two places: its point waits, then is there.
+const born = V.keys.map(k => new Set(k.new || [])), step = V.keys[1].t - V.keys[0].t, names = Object.keys(universe);
+const place = (k, i) => [(V.keys[k].x[i] / 10 - V.width / 2) / V.height * TALL, (V.keys[k].y[i] / 10 - V.height / 2) / V.height * TALL];
+const paths = { view: [0, 0], shapes: [{ id: 'video', name: 'the people in the video, each point on its path', density: DENSITY, tight: true, swing: true,
+  of: ([, i]) => names[V.keys[0].c[i]],
+  spot: R => [0, Math.floor(R() * V.dots), (R() - 0.5) * 0.012, (R() - 0.5) * 0.012],
+  at([, i, a, b], time = 0) {
+    const t = (time % V.seconds) / step, k = Math.min(V.keys.length - 1, Math.floor(t)), next = Math.min(V.keys.length - 1, k + 1), u = born[next].has(i) ? 0 : t - k;
+    const p = place(k, i), q = place(next, i); return [p[0] + (q[0] - p[0]) * u + a, p[1] + (q[1] - p[1]) * u + b, depth[i]]; } }] };
+
+let how = 'paths', speed = 0.25, paused = false, clock = 0, at = -1, last = 0, kept = 0, changes = 0;
+const begin = () => { clock = 0; at = -1; kept = 0; changes = 0; game.swinging = paused ? 0 : speed; if (how === 'paths') { game.show({ shapes: [] }); game.show(paths); camera.look(paths); } };
+for (const b of document.querySelectorAll('[data-how]')) b.addEventListener('click', () => { how = b.dataset.how;
+  for (const o of document.querySelectorAll('[data-how]')) o.setAttribute('aria-pressed', String(o === b)); begin(); });
+for (const b of document.querySelectorAll('[data-follow]')) b.addEventListener('click', () => { game.tune({ follow: Number(b.dataset.follow) });
+  for (const o of document.querySelectorAll('[data-follow]')) o.setAttribute('aria-pressed', String(o === b)); });
+for (const b of document.querySelectorAll('[data-speed]')) b.addEventListener('click', () => { speed = Number(b.dataset.speed); game.swinging = paused ? 0 : speed;
+  for (const o of document.querySelectorAll('[data-speed]')) o.setAttribute('aria-pressed', String(o === b)); });
+$('pause').addEventListener('click', ev => { paused = !paused; game.swinging = paused ? 0 : speed; ev.target.setAttribute('aria-pressed', String(paused)); });
+
+function frame(now) {
+  const dt = Math.min(0.033, (now - last) / 1000 || 0); last = now;
+  if (!paused) clock = (clock + dt * speed) % V.seconds;
+  let want = 0; while (want + 1 < V.keys.length && V.keys[want + 1].t <= clock) want++;
+  if (how === 'keys' && want !== at) { at = want; game.show(scenes[at]); if (at === 0) camera.look(scenes[0]); const t = game.tally(); kept += t.kept; changes++; }
+  camera.move(dt); game.step(dt); sight.draw(); requestAnimationFrame(frame);
+}
+setInterval(() => { const t = game.tally();
+  $('rep').textContent = how === 'paths' ? t.points.toLocaleString() + ' points, each following its path · ' + t.full.toLocaleString() + ' in place · ' + t.particles.toLocaleString() + ' particles' : 'Keyframe ' + (at + 1) + ' of ' + V.keys.length + ' · ' + t.points.toLocaleString() + ' points, ' + t.full.toLocaleString() + ' in place · on average ' + Math.round(kept / Math.max(1, changes)).toLocaleString() + ' particles stayed at each change'; }, 400);
+window.addEventListener('resize', sight.resize);
+sight.resize(); game.tune({ follow: 0.6 }); begin(); requestAnimationFrame(frame);
+</script>
+<script src="../set-aside.js"></script>
+</body>
+</html>

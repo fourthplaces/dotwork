@@ -1,0 +1,277 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Painted Night</title>
+<!--
+  Painted Night. The book's own Starry Night paintings, given the freedom of the particle space engine.
+
+    THE ART     every dot's paint comes from the book's paintings (playground/demos/layers/out-starry, out-bird). make-data.py
+                turns them into things in space: the sky on a dome, the clouds on a nearer one, the three wave paintings
+                laid flat as the sea, and a boat and a gull BUILT AS WHOLE SHAPES and painted from their one painting,
+                so they can be seen from every side.
+    THE ENGINE  a cast said once, states that say fully how every actor stands, cue words in the book's own lines,
+                wind between states, solid things carried whole. A particle is a seed and a formula of time.
+
+  Dots only. WebGL 2. The dots are in data.js.
+-->
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Spectral:ital,wght@0,300;1,300&family=Jost:wght@400;500&display=swap">
+<style>
+:root { --deep: #03050d; --ink: #ece8df; --ink-dim: rgba(236, 232, 223, 0.62); --ink-faint: rgba(236, 232, 223, 0.34); --gold: #ffcf7a; --line: rgba(236, 232, 223, 0.13);
+  --serif: "Spectral", "Iowan Old Style", Georgia, serif; --sans: "Jost", "Avenir Next", "Segoe UI", system-ui, sans-serif; color-scheme: dark; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --deep: #03050d; } }
+:root[data-theme="dark"] { --deep: #03050d; }
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
+body { background: var(--deep); color: var(--ink); font-family: var(--sans); overflow: hidden; display: flex; flex-direction: column; height: 100dvh; -webkit-tap-highlight-color: transparent; }
+#stage { position: relative; flex: 1 1 auto; min-height: 0; }
+#c { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; cursor: grab; }
+.top { position: absolute; top: 0; left: 0; right: 0; display: flex; justify-content: space-between; align-items: flex-start; gap: 10px;
+  padding: calc(env(safe-area-inset-top, 0px) + 12px) max(12px, env(safe-area-inset-right, 0px) + 8px) 0 max(16px, env(safe-area-inset-left, 0px) + 10px); pointer-events: none; }
+.title { display: grid; gap: 4px; min-width: 0; }
+.eyebrow { font-size: 10px; letter-spacing: 0.32em; text-transform: uppercase; color: var(--ink-faint); }
+.title h1 { margin: 0; font-family: var(--serif); font-weight: 300; font-size: clamp(22px, 2vw + 14px, 32px); line-height: 1.1; }
+.title p { margin: 0; font-size: 11px; letter-spacing: 0.08em; color: var(--ink-faint); }
+.pill { appearance: none; pointer-events: auto; flex: none; background: rgba(3, 5, 13, 0.55); border: 1px solid rgba(236, 232, 223, 0.2); color: var(--ink-dim); font: 500 11px/1 var(--sans); letter-spacing: 0.14em; text-transform: uppercase; padding: 10px 14px; border-radius: 999px; cursor: pointer; }
+.pill[aria-pressed="true"] { color: var(--gold); border-color: rgba(255, 207, 122, 0.5); }
+.pill:focus-visible, .w:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
+#panel { flex: none; border-top: 1px solid var(--line); padding: 14px max(18px, env(safe-area-inset-left, 0px) + 12px) calc(env(safe-area-inset-bottom, 0px) + 14px); max-height: 30dvh; overflow-y: auto; }
+#story { margin: 0 auto; max-width: 62ch; font-family: var(--serif); font-weight: 300; font-size: clamp(16px, 1vw + 13px, 21px); line-height: 1.5; color: var(--ink-faint); }
+.w { cursor: pointer; transition: color 0.4s; border-radius: 3px; }
+.w.read { color: var(--ink); }
+.w.cue { border-bottom: 1px dotted rgba(255, 207, 122, 0.55); }
+.w.cue.read { color: var(--gold); }
+.w.now { color: #fff; text-shadow: 0 0 14px rgba(255, 207, 122, 0.7); }
+#fail { position: absolute; inset: 0; display: none; place-items: center; padding: 24px; text-align: center; color: var(--ink-dim); font-family: var(--serif); font-size: 18px; }
+</style>
+</head>
+<body>
+<div id="stage">
+  <canvas id="c" aria-label="A small boat on the sea under a swirling starry sky, in the book's Starry Night paint, as particles"></canvas>
+  <div id="fail">This page needs WebGL 2, which this browser did not give it.</div>
+  <div class="top">
+    <div class="title"><span class="eyebrow">The book's paintings · in space</span><h1>Painted Night</h1><p>tap any word · drag to turn · pinch to come closer</p></div>
+    <button class="pill" id="read" type="button" aria-pressed="true">Reading</button>
+  </div>
+</div>
+<section id="panel"><p id="story"></p></section>
+
+<script id="vs" type="x-shader/x-vertex">#version 300 es
+precision highp float;
+in vec4 aR;      // four random numbers: the particle's seed
+in vec4 aPos;    // its place on its thing, as the paintings gave it (and which part of the thing it is)
+in vec4 aCol;    // its paint, and which actor it belongs to, for good
+uniform vec4 uA0[8], uA1[8], uB0[8], uB1[8];   // how each actor stands in the state we leave (A) and the state we go to (B): [place, size] and [turn, on stage, two numbers of its own]
+uniform float uT, uMix, uPx, uYaw, uPitch, uAspect, uZoom;
+uniform vec3 uLook, uHit; uniform float uHitAge;
+out vec4 vCol;
+const float TAU = 6.2831853, PI = 3.14159265, DOME = 4.6;
+mat2 rot(float a) { float c = cos(a), s = sin(a); return mat2(c, -s, s, c); }
+float h1(float n) { return fract(sin(n * 12.9898) * 43758.5453); }
+vec3 onSphere(float a, float b) { float z = 1. - 2. * a, r = sqrt(max(0., 1. - z * z)); return vec3(r * cos(TAU * b), z, r * sin(TAU * b)); }
+vec3 dome(float az, float el) { return vec3(cos(el) * sin(az), sin(el), cos(el) * cos(az)); }
+vec3 oil(vec3 c) { return pow(c, vec3(1.25)) * 1.25; }   // paint on a dark page: the darks a little deeper, the lights a little stronger
+
+// THE SKY is the painting, hung on a dome: once before us and once, mirrored, behind. With "painted" at 0 its dots are
+// plain stars; as it rises every star goes to its place in the painting. Its three great whorls never stop turning a little.
+void sky(vec3 M, float t, float painted, float amount, out vec3 p, out vec3 c, out float s, out float a) {
+  float xx = M.x + .45; bool back = xx > .45; vec2 q = vec2(back ? 1.45 - xx : xx + .55, (1. - M.y) * .5 * .72 * .75);
+  for (int i = 0; i < 3; i++) { vec3 S = i == 0 ? vec3(.39, .2475, .2) : i == 1 ? vec3(.80, .18, .14) : vec3(.79, .3975, .08);
+    vec2 d = q - S.xy; float r = length(d); q = S.xy + rot(.3 * smoothstep(S.z * 1.7, 0., r) * sin(t * .45 - r * 16. + float(i) * 2.)) * d; }
+  float az = (back ? 1.45 - q.x : q.x - .55) * PI, el = .04 + (1. - q.y / .54) * .86;
+  vec3 st = dome(az, el) * DOME, plain = dome(aR.z * TAU, asin(aR.y * .96 + .03)) * DOME;
+  float sm = smoothstep(0., 1., clamp(painted * 1.6 - aR.w * .6, 0., 1.));
+  p = mix(plain, st, sm); c = mix(vec3(.75, .85, 1.) * (.55 + .45 * sin(t * (1. + aR.x * 3.) + aR.w * 40.)), oil(aCol.rgb), sm);
+  s = mix(1.6, 3.6, sm); a = smoothstep(0., .06, amount * 1.07 - h1(aR.x * 91.7 + aR.z * 13.)) * mix(.75, .95, sm);
+}
+// THE CLOUDS: the cloud painting on a nearer dome, drifting.
+void clouds(vec3 M, float t, float amount, out vec3 p, out vec3 c, out float s, out float a) {
+  float az = M.x * 1.15 + (M.z > .5 ? PI : 0.) + t * .012, el = .2 + (M.y * .5 + .5) * .72 + .012 * sin(t * .4 + az * 5.);
+  p = dome(az, el) * 3.7; c = oil(aCol.rgb); s = 2.7; a = .7 * smoothstep(0., .06, amount * 1.07 - h1(aR.x * 37.7 + aR.z * 5.));
+}
+// THE SEA: the wave paintings laid flat, and heaving. The lighter the paint, the higher it stands.
+void sea(vec3 M, float t, float high, float light, out vec3 p, out vec3 c, out float s, out float a) {
+  float x = M.x * 5., z = M.z * 5., w1 = sin(z * 4. + .7 * sin(x * 1.3 + z * .4) - t * .7), w2 = sin(z * 9. - x * 2.3 + t * 1.2);
+  x += .04 * sin(t * .5 + z * 3.);
+  p = vec3(x, high * (w1 + .35 * w2) + M.y * .06, z); c = oil(aCol.rgb) * (.8 + .25 * w1); s = 1.6; a = .9 * light * smoothstep(4.7, 3.5, length(vec2(x, z)));
+}
+// THE BOAT: the shape with the painting's paint on it. It rocks, its sails breathe, and a share of its dots lie mirrored in the water.
+void boat(vec3 M, float part, float t, out vec3 p, out vec3 c, out float s, out float a) {
+  p = M; c = oil(aCol.rgb); s = .95; a = 1.;
+  if (part > .5) p.z += .03 * sin(t * 1.3 + p.y * 4.) * smoothstep(.3, .7, p.y);
+  if (aR.w < .18) { float dp = max(p.y, 0.); p.y = -dp * .75 - .02; p.x += .03 * sin(dp * 34. + t * 2.2) * (.2 + dp); p.z += .02 * sin(dp * 27. - t * 1.7) * (.2 + dp); a = .34 * (1. - dp * .7); c *= vec3(.8, .85, 1.); s = 1.; }
+  else { p.yz = rot(.05 * sin(t * 1.0)) * p.yz; p.xy = rot(.02 * sin(t * .7 + 1.)) * p.xy; p.y += .012 * sin(t * .9); }
+}
+// THE GULL: a whole bird. Each wing swings about its shoulder and bends again at the wrist, the tip a little after the root.
+// "fly" 1 is in the air, going round; 0 is at rest, wings folded along the body.
+void gull(vec3 M, float part, float n, float t, float fly, float wide, out vec3 p, out vec3 c, out float s, out float a) {
+  vec3 q = M; c = oil(aCol.rgb); s = .8; a = 1.;
+  float ph = t * (4.6 - n * .5) + n * 2.;
+  if (part > .5 && part < 2.5) { float side = q.z < 0. ? -1. : 1., zz = abs(q.z) - .07, yy = q.y - .07, span = clamp(zz, 0., 1.);
+    float beat = sin(ph), glide = smoothstep(-.2, .6, sin(t * .23 + n * 1.7));           // now and then it holds its wings out and glides
+    float sh = mix(-1.15, mix(.62 * beat + .12, .18, glide * .8), fly), wr = mix(-.25, mix(.5 * sin(ph - 1.2) - .15, -.1, glide * .8), fly);
+    q.x -= (1. - fly) * zz * .4; zz *= mix(.2, 1., fly);
+    if (zz > .45) { vec2 o = rot(-wr) * vec2(zz - .45, yy); zz = .45 + o.x; yy = o.y; }
+    vec2 o = rot(-sh) * vec2(zz, yy); q.z = side * (.07 + o.x); q.y = .07 + o.y;
+  }
+  else { q.y += .035 * fly * sin(ph + PI) ; if (part > 2.5 && part < 3.5) q.z *= mix(.5, 1. + .25 * sin(t * .8 + n), fly); }   // the body rises as the wings come down
+  float th = t * (.5 + .07 * n) + n * 2.1, turn = atan(-cos(th), -sin(th));
+  q.yz = rot(-.4 * fly) * q.yz; q.xz = rot(turn * fly) * q.xz;
+  p = q + fly * vec3(cos(th) * wide, .14 * sin(t * .7 + n * 3.), sin(th) * wide * .8);
+}
+// THE LAMPS along the bank: a row of warm lights, each with its long reflection, and the low dark land behind them.
+void lamps(float t, out vec3 p, out vec3 c, out float s, out float a) {
+  float k = floor(aR.x * 16.), az = (k / 15. - .5) * 2.6 + .3 * (h1(k) - .5), rad = 3.1 + .4 * h1(k + .5); vec3 L = vec3(sin(az) * rad, .1 + .06 * h1(k * 3.), cos(az) * rad);
+  if (aR.w < .3) { p = L + onSphere(aR.y, aR.z) * .1 * (aR.w / .3) * (aR.w / .3); c = vec3(1., .74, .34) * (.8 + .3 * sin(t * 3. + k)); a = .9; s = 2.2; }
+  else if (aR.w < .66) { float qd = aR.y; p = vec3(L.x, 0., L.z) * (1. - qd * .45); p.x += .035 * sin(qd * 40. + t * 2. + k) * qd + (aR.z - .5) * .03; p.y = .01; c = vec3(1., .68, .28); a = .7 * (1. - qd); s = 1.8; }
+  else { float baz = (aR.y - .5) * 3.3, br = 3.35 + aR.z * .5, hgt = .12 + .08 * sin(baz * 7.) + .05 * sin(baz * 17. + 1.); p = vec3(sin(baz) * br, fract(aR.w * 7.) * hgt, cos(baz) * br); c = vec3(.12, .26, .55); a = .6; s = 1.8; }
+}
+void main() {
+  int who = int(aCol.a * 255. + .5); bool solid = who >= 3 && who <= 6; vec3 M = aPos.xyz * 1.31; float part = floor(aPos.w * 8. + .5);
+  vec4 A0 = uA0[who], A1 = uA1[who], B0 = uB0[who], B1 = uB1[who];
+  // a solid thing is carried whole; a cloud of dots sets off one after another
+  float m = smoothstep(0., 1., solid ? uMix : clamp(uMix * 1.5 - aR.w * .5, 0., 1.));
+  bool onA = A1.y > .5, onB = B1.y > .5; vec4 P0, P1;
+  if (onA && onB) { P0 = mix(A0, B0, m); P1 = mix(A1, B1, m); } else if (onA) { P0 = A0; P1 = A1; } else { P0 = B0; P1 = B1; }
+  vec3 p, c; float s, a;
+  if (who == 0) sky(M, uT, P1.z, P1.w, p, c, s, a); else if (who == 1) clouds(M, uT, P1.w, p, c, s, a); else if (who == 2) sea(M, uT, P1.z, P1.w, p, c, s, a);
+  else if (who == 3) boat(M, part, uT, p, c, s, a); else if (who == 7) lamps(uT, p, c, s, a); else gull(M, part, float(who - 4), uT, P1.z, P1.w, p, c, s, a);
+  p.xz = rot(P1.x) * p.xz; p = p * P0.w + P0.xyz;
+  // the wind: what leaves is carried off downwind and thins; what comes blows in from upwind
+  if (!(onA && onB)) { float g = onA ? m : 1. - m, sg = onA ? 1. : -1.; if (!onA && !onB) a = 0.;
+    p += sg * normalize(vec3(1., .15, .25)) * g * g * 3.5 + g * .3 * vec3(0., sin(g * 5. + aR.x * 30.), cos(g * 4. + aR.y * 30.)); a *= 1. - g; }
+  if (uHitAge < 4.) { vec3 dh = p - uHit; float dl = length(dh) + 1e-4, wv = exp(-pow((dl - uHitAge * 1.3) / .16, 2.)) * exp(-uHitAge * 1.1); p += dh / dl * wv * .25; c += vec3(.5, .45, .3) * wv; }
+  p -= uLook; p.xz = rot(uYaw) * p.xz; p.yz = rot(uPitch) * p.yz;
+  float z = p.z + uZoom, f = 2.3 / max(z, .05);
+  gl_Position = vec4(p.x * f / max(uAspect, 1.), p.y * f * min(uAspect, 1.), 0., 1.);
+  if (z < .3) gl_Position = vec4(2., 2., 2., 1.);
+  gl_PointSize = clamp(uPx * s * f, 1., 28.);
+  // of the sky and the clouds we see only the far half: the half behind us would hang in front of everything
+  if (who < 2) a *= smoothstep(uZoom - .6, uZoom + .9, z);
+  vCol = vec4(c, clamp(a, 0., 1.) * smoothstep(.5, 1.7, z));
+}
+</script>
+<script id="fs" type="x-shader/x-fragment">#version 300 es
+precision mediump float;
+in vec4 vCol; out vec4 o;
+void main() { float d = length(gl_PointCoord - .5) * 2.; float k = smoothstep(1., .45, d) * vCol.a * .62; if (k < .01) discard; o = vec4(vCol.rgb * k, k); }
+</script>
+<script src="data.js"></script>
+<script>
+(() => {
+"use strict";
+// ================================================================ THE STORY: the book's own lines. A word in [brackets] brings a state.
+const TEXT = "[small] · [boat] · [company] · [Evening] · [banks] · [much] · [night] · [down] · [them]";
+
+// ================================================================ THE CAST: said once. A solid actor has a place to wait in when it is not on stage.
+const HALF = Math.PI;      // the boat is painted with its bow to the left; half a turn sets it sailing down the wind
+const CAST = [
+  { id: "sky" }, { id: "clouds" }, { id: "sea" },
+  { id: "boat",   solid: true, off: { at: [-6.5, 0, 2.4], size: 0.5, turn: HALF + 0.3 } },
+  { id: "gull_a", solid: true, off: { at: [-6.5, 1.3, 1], size: 0.28, a: 1, b: 0.3 } },
+  { id: "gull_b", solid: true, off: { at: [-7, 1.8, 2], size: 0.24, a: 1, b: 0.3 } },
+  { id: "gull_c", solid: true, off: { at: [-7.5, 2.2, 0], size: 0.2, a: 1, b: 0.3 } },
+  { id: "lamps" },
+];
+// ================================================================ THE STATES: each says fully how things stand. (For the sky, a is how far it is the painting and b is how much of it shows;
+// for the clouds, b is how much of them shows; for the sea, a is the height of the waves and b its light; for a gull, a is flying and b is how wide it circles.)
+const boat = { turn: HALF }, LOW = { at: [0, -0.7, 0], size: 0.66 };
+const STATES = [
+  { name: "open water", eye: { yaw: 0.35, pitch: 0.16, zoom: 4.0, look: [0, 0.25, 0] },
+    says: { sky: { b: 0.12 }, sea: { a: 0.02, b: 0.8 } } },
+  { cue: "small", eye: { yaw: 0.3, pitch: 0.15, zoom: 3.8, look: [-0.3, 0.25, 0.6] },
+    says: { sky: { b: 0.12 }, sea: { a: 0.02, b: 0.8 }, boat: { at: [-1.1, 0, 1.9], size: 0.5, turn: HALF + 0.3 } } },
+  { cue: "boat", eye: { yaw: 0.5, pitch: 0.12, zoom: 2.7, look: [0, 0.42, 0] },
+    says: { sky: { b: 0.14 }, sea: { a: 0.022, b: 0.9 }, boat } },
+  { cue: "company", eye: { yaw: 0.2, pitch: 0.1, zoom: 3.1, look: [0, 0.5, 0] },
+    says: { sky: { b: 0.16 }, sea: { a: 0.022, b: 0.9 }, boat, gull_a: { at: [0, 0.8, 0], size: 0.28, a: 1, b: 0.85 } } },
+  { cue: "Evening", eye: { yaw: 0.05, pitch: 0.1, zoom: 3.9, look: [0, 0.5, 0.4] },
+    says: { sky: { b: 0.3 }, clouds: { b: 0.7 }, sea: { a: 0.02, b: 0.9 }, boat, gull_a: { at: [0, 0.85, 0], size: 0.28, a: 1, b: 1.0 }, lamps: {} } },
+  { cue: "banks", eye: { yaw: 0.5, pitch: 0.24, zoom: 5.0, look: [0, 0.3, 0] },
+    says: { sky: { b: 0.3 }, clouds: { b: 1 }, sea: { a: 0.05, b: 1 }, boat, gull_a: { at: [0, 0.9, 0], size: 0.28, a: 1, b: 1.3 }, gull_b: { at: [0.3, 1.3, 0.5], size: 0.24, a: 1, b: 1.9 } } },
+  { cue: "much", eye: { yaw: 0.25, pitch: -0.05, zoom: 4.4, look: [0, 1.1, 0] },
+    says: { sky: { b: 1 }, sea: { a: 0.04, b: 1 }, boat, gull_a: { at: [0, 1.0, 0], size: 0.28, a: 1, b: 1.1 }, gull_b: { at: [0.3, 1.4, 0.5], size: 0.24, a: 1, b: 1.8 } } },
+  { cue: "night", eye: { yaw: 0.1, pitch: -0.08, zoom: 4.5, look: [0, 1.35, 0] },
+    says: { sky: { a: 1, b: 1 }, clouds: { b: 0.55 }, sea: { a: 0.04, b: 1 }, boat, gull_a: { at: [0, 1.0, 0], size: 0.28, a: 1, b: 1.1 }, gull_b: { at: [0.3, 1.4, 0.5], size: 0.24, a: 1, b: 1.8 }, gull_c: { at: [-0.4, 1.9, 1], size: 0.2, a: 1, b: 2.4 } } },
+  { cue: "down", eye: { yaw: 0.2, pitch: 0.02, zoom: 3.4, look: [0, 0.85, 0] },
+    says: { sky: { ...LOW, a: 1, b: 1 }, clouds: { at: [0, -0.5, 0], size: 0.7, b: 0.4 }, sea: { a: 0.032, b: 1 }, boat, gull_a: { at: [0, 0.9, 0], size: 0.28, a: 1, b: 0.8 }, gull_b: { at: [0.2, 1.2, 0.3], size: 0.24, a: 1, b: 1.4 }, gull_c: { at: [-0.3, 1.5, 0.6], size: 0.2, a: 1, b: 1.9 } } },
+  { cue: "them", eye: { yaw: 0.34, pitch: 0.04, zoom: 2.6, look: [0, 0.68, 0] },
+    says: { sky: { ...LOW, a: 1, b: 1 }, clouds: { at: [0, -0.5, 0], size: 0.7, b: 0.4 }, sea: { a: 0.026, b: 1 }, boat, gull_a: { at: [0.037, 1.04, 0], size: 0.28, turn: 0.5, a: 0, b: 0 }, gull_b: { at: [0.2, 1.2, 0.3], size: 0.24, a: 1, b: 1.2 }, gull_c: { at: [-0.3, 1.5, 0.6], size: 0.2, a: 1, b: 1.7 } } },
+];
+// what a state says, written out as numbers for the card: [place, size] and [turn, on stage, a, b]
+function stand(state) { const p0 = new Float32Array(32), p1 = new Float32Array(32);
+  CAST.forEach((actor, i) => { let v = state.says[actor.id], on = 1; if (!v) { if (actor.solid) v = actor.off; else { v = {}; on = 0; } }
+    const at = v.at || [0, 0, 0]; p0.set([at[0], at[1], at[2], v.size ?? 1], i * 4); p1.set([v.turn ?? 0, on, v.a ?? 0, v.b ?? 0], i * 4); }); return [p0, p1]; }
+const STANDS = STATES.map(stand);
+
+// ================================================================ the card
+const $ = id => document.getElementById(id), cv = $("c"), gl = cv.getContext("webgl2", { antialias: false, alpha: false, powerPreference: "high-performance" });
+if (!gl) { $("fail").style.display = "grid"; return; }
+const small = Math.min(innerWidth, innerHeight) < 600, N = Math.round(PAINTED.count * (small ? 0.62 : 1));   // the dots are shuffled, so a small screen draws the first part of them
+function rng(seed) { return () => { seed |= 0; seed = seed + 0x6D2B79F5 | 0; let t = Math.imul(seed ^ seed >>> 15, 1 | seed); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+function shader(type, src) { const s = gl.createShader(type); gl.shaderSource(s, src.trim()); gl.compileShader(s); if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s)); return s; }
+const prog = gl.createProgram(); gl.attachShader(prog, shader(gl.VERTEX_SHADER, $("vs").textContent)); gl.attachShader(prog, shader(gl.FRAGMENT_SHADER, $("fs").textContent)); gl.linkProgram(prog);
+if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog)); gl.useProgram(prog);
+{ const bytes = s => Uint8Array.from(atob(s), ch => ch.charCodeAt(0)), rr = rng(5), R = new Float32Array(N * 4); for (let i = 0; i < N * 4; i++) R[i] = rr();
+  const attrib = (name, data, size, type, norm) => { const loc = gl.getAttribLocation(prog, name); if (loc < 0) return; const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, size, type, norm, 0, 0); };
+  attrib("aR", R, 4, gl.FLOAT, false); attrib("aPos", new Int16Array(bytes(PAINTED.pos).buffer), 4, gl.SHORT, true); attrib("aCol", bytes(PAINTED.col), 4, gl.UNSIGNED_BYTE, true); }
+const U = {}; for (const n of ["uT", "uMix", "uPx", "uYaw", "uPitch", "uAspect", "uZoom", "uLook", "uHit", "uHitAge", "uA0", "uA1", "uB0", "uB1"]) U[n] = gl.getUniformLocation(prog, n);
+gl.disable(gl.DEPTH_TEST); gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE);
+
+// ================================================================ the page
+let W = 1, H = 1, DPR = 1;
+function resize() { const r = cv.getBoundingClientRect(); DPR = Math.min(2, devicePixelRatio || 1); W = Math.max(1, r.width); H = Math.max(1, r.height); cv.width = Math.round(W * DPR); cv.height = Math.round(H * DPR); gl.viewport(0, 0, cv.width, cv.height); }
+new ResizeObserver(resize).observe(cv); resize();
+const ease = x => x * x * (3 - 2 * x), TURN = 3.6;
+let A = 0, B = 0, mix = 1, t = 0, last = performance.now(), yawBy = 0, pitchBy = 0, zoomBy = 1, hit = [0, 0, 0], hitAge = 9;
+let eyeFrom = STATES[0].eye, eyeNow = STATES[0].eye;
+const eyeMix = (a, b, m) => ({ yaw: a.yaw + (b.yaw - a.yaw) * m, pitch: a.pitch + (b.pitch - a.pitch) * m, zoom: a.zoom + (b.zoom - a.zoom) * m, look: a.look.map((v, i) => v + (b.look[i] - v) * m) });
+// any state from any other: where we are now becomes where we leave from
+function go(i) { if (i === B) return; if (mix > 0.5) A = B; eyeFrom = eyeNow; B = i; mix = 0; }
+
+// the words
+const story = $("story"), words = [], cueAt = new Map(); let cueCount = 0;
+TEXT.split(" ").forEach((tok, i) => { const cue = tok.includes("["), el = document.createElement("span"); el.className = "w" + (cue ? " cue" : ""); el.textContent = tok.replace(/[\[\]]/g, ""); el.tabIndex = 0; el.setAttribute("role", "button");
+  if (cue) cueAt.set(i, ++cueCount); el.addEventListener("click", () => { reading = false; $("read").setAttribute("aria-pressed", false); place(i); });
+  el.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); el.click(); } }); story.append(el, " "); words.push(el); });
+let at = -1, reading = true, wait = 1.6;
+function place(i) { at = i; words.forEach((w, k) => { w.classList.toggle("read", k <= i); w.classList.toggle("now", k === i); });
+  let s = 0; for (const [k, v] of cueAt) if (k <= i) s = Math.max(s, v); go(s); if (i >= 0) words[i].scrollIntoView({ block: "nearest", behavior: "smooth" }); }
+$("read").addEventListener("click", e => { reading = !reading; if (reading && at >= words.length - 1) { place(-1); wait = 1.2; } e.currentTarget.setAttribute("aria-pressed", reading); });
+
+// one finger turns, a still tap sends a ripple through the dots, two fingers (or the wheel) come closer
+const pts = new Map(); let drag = null, pinch = null, moved = 0, downAt = 0;
+function tap(e) { const r = cv.getBoundingClientRect(), nx = (e.clientX - r.left) / r.width * 2 - 1, ny = 1 - (e.clientY - r.top) / r.height * 2, asp = W / H, f = 2.3 / (eyeNow.zoom * zoomBy);
+  const yaw = eyeNow.yaw + yawBy, pitch = eyeNow.pitch + pitchBy, vx = nx * Math.max(asp, 1) / f, vy = ny / (f * Math.min(asp, 1)), cp = Math.cos(pitch), sp = Math.sin(pitch), cy = Math.cos(yaw), sy = Math.sin(yaw);
+  const y = cp * vy, z = sp * vy; hit = [cy * vx - sy * z + eyeNow.look[0], y + eyeNow.look[1], sy * vx + cy * z + eyeNow.look[2]]; hitAge = 0; }
+cv.addEventListener("pointerdown", e => { pts.set(e.pointerId, [e.clientX, e.clientY]); cv.setPointerCapture(e.pointerId); moved = 0; downAt = performance.now();
+  if (pts.size === 1) drag = [e.clientX, e.clientY, yawBy, pitchBy]; else { drag = null; const [a, b] = [...pts.values()]; pinch = [Math.hypot(a[0] - b[0], a[1] - b[1]), zoomBy]; } });
+cv.addEventListener("pointermove", e => { if (!pts.has(e.pointerId)) return; pts.set(e.pointerId, [e.clientX, e.clientY]);
+  if (pinch && pts.size >= 2) { const [a, b] = [...pts.values()]; zoomBy = Math.max(0.45, Math.min(1.8, pinch[1] * pinch[0] / Math.max(20, Math.hypot(a[0] - b[0], a[1] - b[1])))); moved = 99; return; }
+  if (!drag) return; const dx = e.clientX - drag[0], dy = e.clientY - drag[1]; moved = Math.max(moved, Math.hypot(dx, dy)); if (moved < 6) return;
+  yawBy = drag[2] + dx * 0.008; pitchBy = Math.max(-0.5, Math.min(1.0, drag[3] + dy * 0.006)); });
+function up(e, ok) { if (ok && drag && pts.size === 1 && moved < 6 && performance.now() - downAt < 450) tap(e); pts.delete(e.pointerId); drag = null; if (pts.size < 2) pinch = null; }
+cv.addEventListener("pointerup", e => up(e, true)); cv.addEventListener("pointercancel", e => up(e, false));
+cv.addEventListener("wheel", e => { e.preventDefault(); zoomBy = Math.max(0.45, Math.min(1.8, zoomBy * Math.exp(e.deltaY * 0.0012))); }, { passive: false });
+
+function frame(ms) {
+  const dt = Math.min(0.05, (ms - last) / 1000); last = ms; t += dt; hitAge += dt; mix = Math.min(1, mix + dt / TURN);
+  if (reading) { wait -= dt; if (wait <= 0) { if (at >= words.length - 1) { reading = false; $("read").setAttribute("aria-pressed", false); } else { place(at + 1); const w = words[at].textContent; wait = 0.34 + (cueAt.has(at) ? 2.6 : 0) + (/[.]$/.test(w) ? 0.9 : /,$/.test(w) ? 0.3 : 0); } } }
+  eyeNow = eyeMix(eyeFrom, STATES[B].eye, ease(mix));
+  gl.clearColor(0.012, 0.02, 0.05, 1); gl.clear(gl.COLOR_BUFFER_BIT);
+  gl.uniform4fv(U.uA0, STANDS[A][0]); gl.uniform4fv(U.uA1, STANDS[A][1]); gl.uniform4fv(U.uB0, STANDS[B][0]); gl.uniform4fv(U.uB1, STANDS[B][1]);
+  gl.uniform1f(U.uT, t + 20); gl.uniform1f(U.uMix, mix); gl.uniform1f(U.uYaw, eyeNow.yaw + yawBy + 0.06 * Math.sin(t * 0.13)); gl.uniform1f(U.uPitch, eyeNow.pitch + pitchBy);
+  gl.uniform3f(U.uLook, eyeNow.look[0], eyeNow.look[1], eyeNow.look[2]); gl.uniform3f(U.uHit, hit[0], hit[1], hit[2]); gl.uniform1f(U.uHitAge, hitAge);
+  gl.uniform1f(U.uAspect, W / H); gl.uniform1f(U.uZoom, eyeNow.zoom * zoomBy); gl.uniform1f(U.uPx, Math.min(W, H) * DPR * 0.0052 * (small ? 1.15 : 1));
+  gl.drawArrays(gl.POINTS, 0, N);
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+window.night = { go, snap: i => { A = B = i; mix = 1; eyeFrom = eyeNow = STATES[i].eye; }, states: STATES, set reading(v) { reading = v; }, set mix(v) { mix = v; }, set time(v) { t = v; }, set zoom(v) { zoomBy = v; }, turn: (y, p) => { yawBy = y; pitchBy = p; } };
+})();
+</script>
+</body>
+</html>

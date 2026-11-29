@@ -1,0 +1,195 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>The card, timed</title>
+<!-- THE CARD, TIMED (docs/particle-on-the-card.md).
+
+     A full page of dots, page 8 of the book and the turn to page 9. For the same ticks, how long a tick takes:
+     worked out by the processor (what the book's page does today), and worked out on the graphics card.
+
+     For the card two times are given. "To ask": how long the processor is busy telling the card what to do, which is
+     what holds up the page. "Until done": that, and waiting until the card has finished, which is forced here by
+     reading one number back. A tick at 120 a second is 8.3 thousandths of a second.
+
+     It draws nothing: the painter is not yet fed from the card. -->
+<style>
+  body {
+    margin: 24px;
+    background: #0b0c0f;
+    color: #d8d7d2;
+    font:
+      15px/1.6 ui-monospace,
+      Menlo,
+      monospace;
+  }
+  h1 {
+    font-size: 15px;
+    font-weight: 600;
+    margin: 0 0 12px;
+  }
+  table {
+    border-collapse: collapse;
+  }
+  td,
+  th {
+    padding: 3px 18px 3px 0;
+    text-align: right;
+    font-weight: 400;
+  }
+  td:first-child,
+  th:first-child {
+    text-align: left;
+  }
+  th {
+    color: #8b8b93;
+  }
+  small {
+    color: #8b8b93;
+  }
+</style>
+<h1 id="all">timing …</h1>
+<table id="says">
+  <tr>
+    <th>a tick of</th>
+    <th>the processor</th>
+    <th>the card, to ask</th>
+    <th>the card, until done</th>
+  </tr>
+</table>
+<p><small id="more"></small></p>
+<script type="module">
+import { bookOf, createShow, createCard } from '/engine/index.js';
+import { readInPage } from '/book/read.js';
+
+const says = document.getElementById('says'),
+  ms = () => performance.now(),
+  middle = list => list.slice().sort((a, b) => a - b)[list.length >> 1],
+  breath = () => new Promise(next => setTimeout(next, 0));
+const said = (what, ...times) => {
+  const line = document.createElement('tr');
+  line.innerHTML =
+    '<td>' + what + '</td>' + times.map(t => '<td>' + t.toFixed(2) + ' ms</td>').join('');
+  says.appendChild(line);
+};
+
+const RATE = 120,
+  gl = document.createElement('canvas').getContext('webgl2'),
+  book = bookOf(await readInPage('../'), { rate: RATE }),
+  card = createCard(gl),
+  one = new Uint32Array(4);
+// The card has finished: one number of what it last wrote is read back.
+const done = frame => {
+  gl.bindFramebuffer(gl.FRAMEBUFFER, frame);
+  gl.readBuffer(gl.COLOR_ATTACHMENT0);
+  gl.readPixels(0, 0, 1, 1, gl.RGBA_INTEGER, gl.UNSIGNED_INT, one);
+};
+// So many ticks, one after another: how long each takes, the middle one of them.
+async function timed(ticks, ask, wait) {
+  const times = [];
+  for (const tick of ticks) {
+    const began = ms(),
+      frame = ask(tick);
+    if (wait && frame) done(frame);
+    times.push(ms() - began);
+    if (tick % 16 === 0) await breath();
+  }
+  // (the browser's clock is coarse, a tenth of a thousandth of a second: what is quicker than
+  // that is given as the whole time over how many ticks; the rest, as the middle one)
+  const whole = times.reduce((sum, t) => sum + t, 0) / times.length;
+  return whole < 0.5 ? whole : middle(times);
+}
+const run = (from, many) => Array.from({ length: many }, (_, k) => from + k);
+
+document.getElementById('more').textContent =
+  'page 8: ' + book.picture(7).n + ' rows; page 9: ' + book.picture(8).n + ' rows; at ' + RATE + ' ticks a second';
+
+// A SCENE, by itself.
+{
+  const picture = book.picture(7),
+    scene = card.of(picture);
+  scene.fill(0);
+  said(
+    'a scene (page 8)',
+    await timed(run(1, 120), tick => picture.at(tick)),
+    await timed(run(200, 120), tick => scene.fill(tick).frame),
+    await timed(run(400, 120), tick => scene.fill(tick).frame, true)
+  );
+}
+// A CHANGE, by itself: two scenes, and each dot on its way.
+{
+  const turn = createShow(book, { page: 7, chance: 5 }).tap(8, 1000),
+    change = turn.change,
+    onCard = card.of(change);
+  onCard.fill(1000);
+  said(
+    'a change (page 8 to 9)',
+    await timed(run(1001, 120), tick => change.at(tick)),
+    await timed(run(1150, 120), tick => onCard.fill(tick).frame),
+    await timed(run(1300, 120), tick => onCard.fill(tick).frame, true)
+  );
+}
+// THE WHOLE OF A TICK, as the page asks it: what is shown, with the way each dot came.
+for (const tail of [12, 120, 500]) {
+  for (const turning of [false, true]) {
+    const onProcessor = createShow(book, { page: 7, chance: 5, stroke: tail / RATE }),
+      shown = createShow(book, { page: 7, chance: 5, stroke: tail / RATE }),
+      strokes = card.strokes({ tail }),
+      from = 2000,
+      warm = run(from, tail + 20),
+      then = run(from + tail + 20, 150);
+    if (turning) {
+      onProcessor.tap(8, from);
+      shown.tap(8, from);
+    }
+    for (const tick of warm) {
+      onProcessor.at(tick);
+      strokes.at(shown.shown(tick), tick);
+      if (tick % 32 === 0) await breath();
+    }
+    const fill = tick => strokes.at(shown.shown(tick), tick).long.frame,
+      half = then.length / 3;
+    said(
+      (turning ? 'a page turn' : 'a page at rest') + ', with a stroke of ' + tail + ' ticks',
+      await timed(then, tick => onProcessor.at(tick)),
+      await timed(then.slice(0, half), fill),
+      await timed(then.slice(half), fill, true)
+    );
+    strokes.letGo();
+  }
+}
+// ASKED AFRESH AT EACH PLACE OF A STREAK (docs/particle-two-clocks.md): what "two clocks" would
+// cost. A streak has 3 places with a brush of a tenth of a second, 6 with three tenths. So a
+// picture is asked that many times over, at ticks a little apart, in place of once; and nothing
+// is kept of the ticks before. (Asking again at another tick stands in for asking with the
+// carrying held: the same sums.) Each time given is for one picture: all its askings.
+for (const places of [1, 3, 6]) {
+  const picture = book.picture(8),
+    scene = card.of(picture),
+    change = createShow(book, { page: 7, chance: 5 }).tap(8, 1000).change,
+    turning = card.of(change),
+    // (each picture's askings: so many ticks, 6 apart, ending at its own)
+    over = ask => tick => {
+      let last;
+      for (let k = places - 1; k >= 0; k--) last = ask(tick - 6 * k);
+      return last;
+    };
+  scene.fill(0);
+  turning.fill(1000);
+  said(
+    'a page (page 9), asked at ' + places + (places > 1 ? ' places' : ' place, as today'),
+    await timed(run(3000, 24), over(tick => picture.at(tick))),
+    await timed(run(3200, 120), over(tick => scene.fill(tick).frame)),
+    await timed(run(3400, 120), over(tick => scene.fill(tick).frame), true)
+  );
+  said(
+    'a page turn (8 to 9), asked at ' + places + (places > 1 ? ' places' : ' place, as today'),
+    await timed(run(1100, 24), over(tick => change.at(tick))),
+    await timed(run(1150, 120), over(tick => turning.fill(tick).frame)),
+    await timed(run(1300, 120), over(tick => turning.fill(tick).frame), true)
+  );
+}
+document.getElementById('all').textContent = 'the card, timed';
+document.title = 'done: the card, timed';
+</script>
+</html>

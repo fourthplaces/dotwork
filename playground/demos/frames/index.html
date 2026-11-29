@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>A thing with frames</title>
+<style>
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%;background:#0b0c0f;color:#ecebe6;font:400 14px/1.45 Inter,system-ui,-apple-system,"Segoe UI",sans-serif;overflow:hidden}
+  #c{position:fixed;inset:0;width:100%;height:100%;display:block}
+  .names{position:fixed;left:0;right:0;top:14%;display:grid;grid-template-columns:1fr 1fr;text-align:center;pointer-events:none}
+  .names b{font-weight:500} .names span{display:block;font-size:12px;color:#a3a3ab;max-width:22em;margin:2px auto 0;padding:0 12px}
+  .pane{position:fixed;left:12px;right:12px;bottom:12px;max-width:520px;margin:0 auto;padding:12px;border-radius:14px;border:1px solid #22232a;background:rgba(11,12,15,.9)}
+  .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:0 0 8px}
+  .row span{font-size:12px;color:#a3a3ab;min-width:118px}
+  button{min-height:44px;min-width:44px;padding:0 12px;border-radius:10px;border:1px solid #3a3b44;background:none;color:#ecebe6;font:500 14px Inter,system-ui,sans-serif;cursor:pointer}
+  button[aria-pressed=true]{background:#ecebe6;color:#0b0c0f;border-color:#ecebe6}
+  .rep{font-size:12px;color:#a3a3ab;font-variant-numeric:tabular-nums;line-height:1.6}
+  :focus-visible{outline:2px solid #ecebe6;outline-offset:2px}
+</style>
+</head>
+<body>
+<canvas id="c" aria-label="Two birds made of particles, beating their wings. The left by swing, the right by frames."></canvas>
+<div class="names">
+  <div><b>By swing</b><span>One shape that never changes. Its wings turn by a rule.</span></div>
+  <div><b>By frames</b><span>The same bird stopped at a moment of its beat, shown again under one id a little later each time.</span></div>
+</div>
+<div class="pane">
+  <div class="row"><span>Frames in one beat</span>
+    <button data-frames="2">2</button><button data-frames="4" aria-pressed="true">4</button><button data-frames="8">8</button><button data-frames="16">16</button></div>
+  <div class="row"><span>Beats a second</span>
+    <button data-pace="0.25">¼</button><button data-pace="0.5" aria-pressed="true">½</button><button data-pace="1">1</button></div>
+  <div class="rep" id="rep" aria-live="off"></div>
+</div>
+
+<!-- The engine is the playground's own, used and not copied. The bird is a painting whose doodle named its parts. -->
+<script src="../particle-game/game.js?v=63"></script>
+<script src="../particle-game/draw.js?v=63"></script>
+<script src="../particle-game/layers.js?v=63"></script>
+<script src="../layers/paintings-bird.js?v=63"></script>
+<script src="bird-frames.js?v=63"></script>
+<script>
+'use strict';
+// This page shows the two birds and counts. What a bird is, and how it is posed, is in bird-frames.js.
+const $ = id => document.getElementById(id);
+const game = createGame(birdFrames.universe), sight = createView($('c'), game, birdFrames.universe), view = sight.view;
+view.spin = false; view.yaw = 0; view.pitch = 0; view.depth = false;      // straight on: the bird is a painting
+game.amount = 2.5; game.closeness = 0.3;                                  // more particles, held close, so the birds can be made out (as on the layers page)
+const LEFT = -0.8, RIGHT = 0.8;
+let frames = 4, pace = birdFrames.pace, frame = -1, last = 0, clock = 0, kept = 0, changes = 0, both = 0;
+const pressed = (kind, value) => { for (const b of document.querySelectorAll('[data-' + kind + ']')) b.setAttribute('aria-pressed', String(b.dataset[kind] === String(value))); };
+for (const b of document.querySelectorAll('[data-frames]')) b.addEventListener('click', () => { frames = Number(b.dataset.frames); pressed('frames', frames); frame = -1; kept = changes = 0; });
+for (const b of document.querySelectorAll('[data-pace]')) b.addEventListener('click', () => { pace = Number(b.dataset.pace); pressed('pace', b.dataset.pace); game.swinging = pace / birdFrames.pace; frame = -1; kept = changes = 0; });
+const fit = () => { sight.resize(); view.zoom = 0.92 * Math.min(view.width / 3.3, view.height / 1.5) / (Math.min(view.width, view.height * 1.1) * 0.36); };
+
+function step(now) {
+  const dt = Math.min(0.033, (now - last) / 1000 || 0); last = now; clock += dt;
+  // The frame the right-hand bird should be in now. When it changes, the scene is shown again: the left bird is the same
+  // shape as before and so stays; the right bird is the same id in its next pose and so stays too, and its particles go to it.
+  const want = Math.floor(clock * pace * frames) % frames;
+  if (want !== frame) { frame = want; game.show({ shapes: [birdFrames.bySwing(LEFT), birdFrames.byFrames(RIGHT, frame, frames)] });
+    const t = game.tally(); both = t.points; if (changes || frame) { kept += t.kept; changes++; } }
+  game.step(dt); sight.draw(); requestAnimationFrame(step);
+}
+setInterval(() => { const t = game.tally();
+  $('rep').textContent = t.points.toLocaleString() + ' particles in the two birds, ' + t.full.toLocaleString() + ' in place · at each change of frame, ' + (changes ? Math.round(kept / changes).toLocaleString() : '…') + ' stayed with their bird'; }, 400);
+window.addEventListener('resize', fit); fit(); requestAnimationFrame(step);
+</script>
+<script src="../set-aside.js"></script>
+</body>
+</html>

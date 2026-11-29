@@ -1,0 +1,60 @@
+{
+ "text": "One.\n\nTwo.\n\nThree.\n\nFour.\n\nFive.\n\nSix.\n\nSeven.\n\nEight.\n\nNine.\n\nTen.",
+ "opens": "s01",
+ "cues": [
+  {
+   "go": "s02",
+   "at": {
+    "paragraph": 1
+   }
+  },
+  {
+   "go": "s03",
+   "at": {
+    "paragraph": 2
+   }
+  },
+  {
+   "go": "s04",
+   "at": {
+    "paragraph": 3
+   }
+  },
+  {
+   "go": "s05",
+   "at": {
+    "paragraph": 4
+   }
+  },
+  {
+   "go": "s06",
+   "at": {
+    "paragraph": 5
+   }
+  },
+  {
+   "go": "s07",
+   "at": {
+    "paragraph": 6
+   }
+  },
+  {
+   "go": "s08",
+   "at": {
+    "paragraph": 7
+   }
+  },
+  {
+   "go": "s09",
+   "at": {
+    "paragraph": 8
+   }
+  },
+  {
+   "go": "s10",
+   "at": {
+    "paragraph": 9
+   }
+  }
+ ]
+}

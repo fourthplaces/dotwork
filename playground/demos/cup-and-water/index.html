@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>A cup and water</title>
+<style>
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%;background:#0b0c0f;color:#ecebe6;font:400 14px/1.45 Inter,system-ui,-apple-system,"Segoe UI",sans-serif;overflow:hidden}
+  #c{position:fixed;inset:0;width:100%;height:100%;display:block}
+  button{font:inherit;color:inherit}
+  .top{position:fixed;top:12px;right:12px;display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end;max-width:calc(100vw - 24px)}
+  .tg{min-height:44px;padding:0 14px;border-radius:10px;border:1px solid #2c2d34;background:rgba(15,16,20,.86);cursor:pointer}
+  .tg:hover{border-color:#5a5b64}
+  .sl{min-height:44px;padding:0 14px;border-radius:10px;border:1px solid #2c2d34;background:rgba(15,16,20,.86);display:flex;align-items:center;gap:10px}
+  .sl input{width:180px;accent-color:#ecebe6}
+  .rep{position:fixed;top:12px;left:16px;min-height:44px;display:flex;align-items:center;color:#8d8d96;font-size:12px;font-variant-numeric:tabular-nums}
+  @media (max-width:640px){.rep{top:auto;bottom:12px}.sl input{width:120px}}
+</style>
+</head>
+<body>
+<canvas id="c" aria-label="A cup of dots holding water dots. Tilt the cup to pour."></canvas>
+<div class="rep" id="rep" aria-live="off"></div>
+<div class="top">
+  <label class="sl">Tilt <input type="range" id="tilt" min="-120" max="120" step="1" value="0"></label>
+  <button class="tg" id="add">Add water</button>
+  <button class="tg" id="clear">Take the water back</button>
+</div>
+
+<script>
+/* ============================================================
+   A throwaway test (20 November 2026), flat on purpose. Not the
+   engine. The question: can a thing made of dots hold water made
+   of dots, and pour it, with nothing solid and nothing scripted?
+
+   Craig's idea being tried: "There are some parts of this engine
+   that hold their shape, and that shape is held through the
+   skeletons that we have defined. Some parts of this world do not
+   have a skeleton. For example, water. Water holds its shape
+   because it is contained within a thing."
+
+   Everything the page does:
+     SKELETON.  The cup and the bowl are sets of points. Each
+                earth particle is drawn to its own point, as in
+                the wells page. That is all that holds them.
+     NO SKELETON. Water has no points. Nothing draws it anywhere.
+     WEIGHT.    Everything is pulled downward.
+     PUSH.      Two particles that come very close push each other
+                apart. There is nothing more to "solid" than that.
+     DRAG.      Everything moving is slowed a little.
+     ETHER.     Water that leaves the picture is taken back.
+   Tilting moves the cup's points. Nothing tells the water to pour.
+   ============================================================ */
+const EARTH = '#C9A36B', WATER = '#6FB7FF';
+const NEARW = 0.014, NEARS = 0.019, PUSHW = 120, PUSHS = 420, WEIGHT = 1.5, HOLD = 600, CELL = 0.02, MAX = 3000;
+const X = new Float32Array(MAX), Y = new Float32Array(MAX), VX = new Float32Array(MAX), VY = new Float32Array(MAX), AX = new Float32Array(MAX), AY = new Float32Array(MAX);
+const HAS = new Uint8Array(MAX), PX = new Float32Array(MAX), PY = new Float32Array(MAX), HOMEX = new Float32Array(MAX), HOMEY = new Float32Array(MAX), CUP = new Uint8Array(MAX), ALIVE = new Uint8Array(MAX);
+let n = 0, tilt = 0, shown = 0;
+const CUPX = 0.55, CUPY = 0.4;
+
+// A U of points, two dots thick: left side, bottom, right side. Given as offsets from its middle.
+function vessel(width, height, gap) {
+  const out = [];
+  for (let row = 0; row < 2; row++) { const w = width / 2 + row * gap, h = height / 2 + row * gap;
+    for (let y = -height / 2; y <= h; y += gap * 0.6) out.push([-w, y], [w, y]);
+    for (let x = -w; x <= w; x += gap * 0.6) out.push([x, h]); }
+  return out;
+}
+function earth(points, cx, cy, isCup) { for (const [dx, dy] of points) { const p = n++; ALIVE[p] = 1; HAS[p] = 1; CUP[p] = isCup; HOMEX[p] = dx; HOMEY[p] = dy; PX[p] = X[p] = cx + dx; PY[p] = Y[p] = cy + dy; VX[p] = VY[p] = 0; } }
+earth(vessel(0.22, 0.24, 0.011), CUPX, CUPY, 1);
+earth(vessel(0.46, 0.13, 0.011), 0.95, 0.84, 0);
+const FIXED = n;
+let owed = 0;                              // water still to come out of the ether: a thin stream above the cup, a few at a time
+function addWater(count) { owed += count; }
+function trickle() { for (let q = 0; q < 2 && owed > 0 && n < MAX; q++, owed--) { const p = n++; ALIVE[p] = 1; HAS[p] = 0; X[p] = CUPX + (Math.random() - 0.5) * 0.08; Y[p] = CUPY - 0.2; VX[p] = (Math.random() - 0.5) * 0.04; VY[p] = 0.2; } }
+function takeBack() { for (let p = FIXED; p < n; p++) ALIVE[p] = 0; n = FIXED; owed = 0; }
+
+const grid = new Map();
+function step(dt) {
+  // Tilting turns the cup's points about its middle. The cup's particles follow because they are drawn to them.
+  const a = tilt * Math.PI / 180, ca = Math.cos(a), sa = Math.sin(a);
+  for (let p = 0; p < FIXED; p++) if (CUP[p]) { PX[p] = CUPX + HOMEX[p] * ca - HOMEY[p] * sa; PY[p] = CUPY + HOMEX[p] * sa + HOMEY[p] * ca; }
+  grid.clear();
+  for (let p = 0; p < n; p++) { if (!ALIVE[p]) continue; const k = Math.floor(X[p] / CELL) * 4096 + Math.floor(Y[p] / CELL), l = grid.get(k); if (l) l.push(p); else grid.set(k, [p]);
+    AX[p] = -0.6 * VX[p]; AY[p] = WEIGHT - 0.6 * VY[p];                                                       // WEIGHT and DRAG
+    if (HAS[p]) { AX[p] += HOLD * (PX[p] - X[p]) - 34 * VX[p]; AY[p] += HOLD * (PY[p] - Y[p]) - 34 * VY[p] - WEIGHT; } }   // SKELETON (its point also carries its weight)
+  // PUSH: any two particles closer than a hair push each other apart, harder the closer. Earth pushes a little sooner and harder than water.
+  for (let p = 0; p < n; p++) {
+    if (!ALIVE[p]) continue; const gx = Math.floor(X[p] / CELL), gy = Math.floor(Y[p] / CELL);
+    for (let ix = gx - 1; ix <= gx + 1; ix++) for (let iy = gy - 1; iy <= gy + 1; iy++) {
+      const l = grid.get(ix * 4096 + iy); if (!l) continue;
+      for (const q of l) {
+        if (q <= p || (HAS[p] && HAS[q])) continue;                                                             // earth is held by its points, not by its neighbours
+        const dx = X[q] - X[p], dy = Y[q] - Y[p], d2 = dx * dx + dy * dy, both = !HAS[p] && !HAS[q], near = both ? NEARW : NEARS; if (d2 >= near * near || d2 === 0) continue;
+        const d = Math.sqrt(d2), nx = dx / d, ny = dy / d, closing = (VX[q] - VX[p]) * nx + (VY[q] - VY[p]) * ny, f = (both ? PUSHW : PUSHS) * (1 - d / near) + (closing < 0 ? -4 * closing : 0);      // and a little extra against two that are still closing, so they do not bounce
+        AX[p] -= nx * f; AY[p] -= ny * f; AX[q] += nx * f; AY[q] += ny * f;
+      }
+    }
+  }
+  shown = 0;
+  for (let p = 0; p < n; p++) {
+    if (!ALIVE[p]) continue; VX[p] += AX[p] * dt; VY[p] += AY[p] * dt;
+    const sp = Math.hypot(VX[p], VY[p]); if (sp > 2.5) { VX[p] *= 2.5 / sp; VY[p] *= 2.5 / sp; }
+    X[p] += VX[p] * dt; Y[p] += VY[p] * dt;
+    if (!HAS[p]) { if (Y[p] > 1.15 || X[p] < -0.1 || X[p] > 1.7) ALIVE[p] = 0; else shown++; }                 // ETHER
+  }
+}
+
+const canvas = document.getElementById('c'), ctx = canvas.getContext('2d');
+let W = 0, H = 0, dpr = 1, frameMs = 0, last = 0;
+function resize() { dpr = Math.min(2, window.devicePixelRatio || 1); W = canvas.clientWidth; H = canvas.clientHeight; canvas.width = Math.round(W * dpr); canvas.height = Math.round(H * dpr); }
+function draw() {
+  ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.globalAlpha = 1; ctx.fillStyle = '#0b0c0f'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+  const scale = Math.min(canvas.width / 1.6, canvas.height / 1.05), ox = (canvas.width - 1.6 * scale) / 2, oy = (canvas.height - 1.05 * scale) / 2, r = Math.max(1.2, 0.0034 * scale);
+  for (const earthPass of [1, 0]) {
+    ctx.fillStyle = earthPass ? EARTH : WATER; ctx.globalAlpha = 0.92; ctx.beginPath();
+    for (let p = 0; p < n; p++) if (ALIVE[p] && HAS[p] === earthPass) { const x = ox + X[p] * scale, y = oy + Y[p] * scale; ctx.moveTo(x + r, y); ctx.arc(x, y, r, 0, 6.2832); }
+    ctx.fill();
+  }
+}
+function frame(now) {
+  const t0 = performance.now(); last = now;
+  trickle(); for (let s = 0; s < 3; s++) step(1 / 180);
+  draw(); frameMs = frameMs * 0.9 + (performance.now() - t0) * 0.1; requestAnimationFrame(frame);
+}
+document.getElementById('tilt').addEventListener('input', ev => { tilt = Number(ev.target.value); });
+document.getElementById('add').addEventListener('click', () => addWater(120));
+document.getElementById('clear').addEventListener('click', takeBack);
+const repEl = document.getElementById('rep');
+setInterval(() => { repEl.textContent = FIXED.toLocaleString() + ' earth, held by points · ' + shown.toLocaleString() + ' water, held by nothing · ' + (Math.round(frameMs * 10) / 10) + ' ms'; }, 500);
+window.addEventListener('resize', resize);
+resize(); addWater(240); requestAnimationFrame(frame);
+</script>
+<script src="../set-aside.js"></script>
+</body>
+</html>

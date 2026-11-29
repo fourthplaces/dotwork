@@ -1,0 +1,181 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>A scene in layers</title>
+<style>
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%;background:#0b0c0f;color:#ecebe6;font:400 14px/1.45 Inter,system-ui,-apple-system,"Segoe UI",sans-serif;overflow:hidden}
+  #c{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none;cursor:grab}
+  .pane{position:fixed;left:12px;top:12px;bottom:12px;overflow-y:auto;width:250px;max-width:calc(100vw - 24px);padding:12px;border-radius:14px;border:1px solid #22232a;background:rgba(11,12,15,.88)}
+  .pane h1{margin:0 0 2px;font:600 15px Inter,system-ui,sans-serif}
+  .pane p{margin:0 0 8px;font-size:12px;color:#a3a3ab}
+  .pane button{display:flex;justify-content:space-between;gap:10px;width:100%;min-height:36px;padding:0 8px;border:0;border-radius:8px;background:none;color:#ecebe6;font:400 13px Inter,system-ui,sans-serif;text-align:left;cursor:pointer;align-items:center}
+  .pane button:hover{background:#17181d}
+  .pane button[aria-pressed=false]{color:#6f7079}
+  .pane button span{font-size:12px;color:#a3a3ab;font-variant-numeric:tabular-nums}
+  .pane .sum{margin:8px 0 0;font-size:12px;color:#a3a3ab;font-variant-numeric:tabular-nums}
+  .pane .two{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin:0 0 8px}
+  .pane .two button{justify-content:center;min-height:44px;border:1px solid #3a3b44;padding:0 4px;font-size:12px;text-align:center}
+  .pane .two button[aria-pressed=true]{background:#ecebe6;color:#0b0c0f;border-color:#ecebe6}
+  .pane .two button[aria-pressed=false]{color:#ecebe6}
+  .knob{display:grid;grid-template-columns:1fr auto;gap:2px 8px;margin:10px 0 0;font-size:12px;color:#a3a3ab}
+  .knob output{font-variant-numeric:tabular-nums;color:#ecebe6}
+  #emergent{margin:0 0 8px;padding:0 0 6px;border-bottom:1px solid #22232a}
+  #emergent h2{margin:0 0 2px;font:500 12px Inter,system-ui,sans-serif;color:#a3a3ab}
+  #emergent small{display:block;color:#6f7079;font-size:11px;line-height:1.3}
+  #emergent .tick{align-items:flex-start;min-height:0;padding:7px 0;color:#ecebe6;font-size:13px}
+  #emergent .tick input{margin-top:1px;flex:none}
+  .tick{display:flex;align-items:center;gap:8px;min-height:44px;font-size:12px;color:#a3a3ab}
+  .tick input{width:18px;height:18px;accent-color:#ecebe6}
+  .knob input{grid-column:1/3;width:100%;height:28px;margin:0;accent-color:#ecebe6}
+  :focus-visible{outline:2px solid #ecebe6;outline-offset:2px}
+  @media (max-width:560px){.pane{width:200px}}
+</style>
+</head>
+<body>
+<canvas id="c" aria-label="A boat at night, made of particles, in painted layers. Drag to tilt and see the depth."></canvas>
+<div class="pane">
+  <h1>A scene in layers</h1>
+  <p>From the back of the stage to the front. Tap a layer to take it out or put it back. Drag the picture to tilt it.</p>
+  <div class="two"><button data-set="maple" aria-pressed="true">Maple</button><button data-set="land" aria-pressed="false">Landscape</button><button data-set="galaxy" aria-pressed="false">Galaxy</button><button data-set="starry" aria-pressed="false">Boat</button><button data-set="flat" aria-pressed="false">Flat boat</button></div>
+  <div id="emergent"></div>
+  <div id="list"></div>
+  <div class="sum" id="sum"></div>
+  <label class="knob">Glow <output id="glowSays"></output><input type="range" id="glow" min="0" max="3" step="0.05" value="0" autocomplete="off"></label>
+  <label class="knob">Trails <output id="trailSays"></output><input type="range" id="trail" min="0" max="0.95" step="0.01" value="0.6" autocomplete="off"></label>
+  <label class="knob">Dabs of paint <output id="dabSays"></output><input type="range" id="dab" min="0" max="1" step="0.05" value="0.7" autocomplete="off"></label>
+  <label class="knob">Brightness <output id="brightSays"></output><input type="range" id="bright" min="1" max="3" step="0.05" value="2" autocomplete="off"></label>
+  <label class="knob">Colour <output id="colourSays"></output><input type="range" id="colour" min="0.6" max="2" step="0.05" value="1.65" autocomplete="off"></label>
+  <label class="knob">Dot size <output id="sizeSays"></output><input type="range" id="size" min="0.3" max="1.4" step="0.01" value="0.88" autocomplete="off"></label>
+  <label class="knob">Darker further back <output id="darkSays"></output><input type="range" id="dark" min="0" max="1" step="0.02" value="1" autocomplete="off"></label>
+  <label class="knob">How far apart the layers are <output id="apartSays"></output><input type="range" id="apart" min="0.5" max="4" step="0.05" value="1.6" autocomplete="off"></label>
+  <label class="knob">How much still strokes slide along the brush's way <output id="strokeSays"></output><input type="range" id="stroke" min="0" max="1" step="0.05" value="0.2" autocomplete="off"></label>
+  <label class="knob">How much each particle varies on its path <output id="varySays"></output><input type="range" id="vary" min="0" max="1" step="0.05" value="0.3" autocomplete="off"></label>
+  <label class="knob">Flow goes there and back, every so many seconds (0: one way) <output id="yoyoSays"></output><input type="range" id="yoyo" min="0" max="30" step="1" value="0" autocomplete="off"></label>
+  <label class="knob">Seconds a journey to a new place takes (0: no path) <output id="pathSays"></output><input type="range" id="path" min="0" max="10" step="0.5" value="6" autocomplete="off"></label>
+  <label class="knob">How much it fades on the way <output id="pathFadeSays"></output><input type="range" id="pathFade" min="0" max="1" step="0.05" value="0.85" autocomplete="off"></label>
+  <label class="knob">How closely a journey keeps to the wind's lines <output id="pathHoldSays"></output><input type="range" id="pathHold" min="0" max="1" step="0.05" value="0.85" autocomplete="off"></label>
+  <label class="knob">How much chance there is in which line it picks <output id="pathChanceSays"></output><input type="range" id="pathChance" min="0" max="3" step="0.1" value="1" autocomplete="off"></label>
+  <label class="knob">How far a travelling particle is seen <output id="sightSays"></output><input type="range" id="sight" min="0" max="1" step="0.01" value="0" autocomplete="off"></label>
+  <label class="knob">How many particles <output id="amountSays"></output><input type="range" id="amount" min="0.5" max="2.5" step="0.05" value="2.5" autocomplete="off"></label>
+  <label class="knob">How far from their places <output id="closeSays"></output><input type="range" id="close" min="0.1" max="1.5" step="0.05" value="0.2" autocomplete="off"></label>
+  <label class="knob">How much they wander <output id="wanderSays"></output><input type="range" id="wander" min="0" max="1.5" step="0.05" value="0.15" autocomplete="off"></label>
+</div>
+
+<!-- The engine is the playground's own, used and not copied. layers.js is what a layer is.
+     ("?v=110" only makes a browser fetch these afresh: an older copy of game.js counts the layers wrongly.) -->
+<script src="../particle-game/game.js?v=110"></script>
+<script src="../particle-game/draw.js?v=110"></script>
+<script src="../particle-game/layers.js?v=110"></script>
+<script src="paintings.js?v=110"></script>
+<script src="paintings-starry.js?v=110"></script>
+<script src="paintings-maple.js?v=110"></script>
+<script src="paintings-autumn.js?v=110"></script>
+<script src="paintings-bird.js?v=110"></script>
+<script src="paintings-land.js?v=110"></script>
+<script src="paintings-hill.js?v=110"></script>
+<script src="boat-scene.js?v=110"></script>
+<script src="land-scene.js?v=110"></script>
+<script src="paintings-galaxy.js?v=110"></script>
+<script src="maple-scene.js?v=110"></script>
+<script src="galaxy-scene.js?v=110"></script>
+<script>
+'use strict';
+// A PAGE FOR LOOKING AT A SCENE WRITTEN AS LAYERS. The scenes are in boat-scene.js, land-scene.js and galaxy-scene.js;
+// layers.js turns a scene into shapes; the engine plays it. This page decides nothing about a picture. It chooses which
+// scene to show, lets a layer be taken out, and turns knobs. The camera does not move unless it is dragged.
+const $ = id => document.getElementById(id);
+
+// THE SCENES. The landscape may have things put into it (see LAND_EMERGENT): "on" is which.
+const on = new Set(['twinkle', 'mist', 'fireflies', 'wind']);
+const scenes = { maple: () => MAPLE_LAYERS, land: () => landScene(on), galaxy: () => GALAXY_LAYERS, starry: () => BOAT_LAYERS_STARRY, flat: () => BOAT_LAYERS };
+let which = 'maple', scene = scenes[which]();
+
+// ONE PALETTE for every scene here, so that going from one to another is an ordinary change of scene (see layers.js).
+const everything = [BOAT_LAYERS, BOAT_LAYERS_STARRY, GALAXY_LAYERS, MAPLE_LAYERS, landScene(Object.keys(LAND_EMERGENT))];
+const palette = layersFile.share(everything, 64);                // forty lost the mountain its violet
+
+// THREE OF THE ENGINE'S SETTINGS ARE TURNED FOR THIS PAGE, and should be decided once in game.js if layers are kept:
+// more particles than the playground allows a scene; a new particle put close by its place; and a travelling particle
+// seen only as it nears (Craig: "It's slightly jarring to see particles fly across the screen").
+const game = createGame(palette.universe, { budget: 48000, nearby: 0.08, sight: 0.25 });
+const sight = createView($('c'), game, palette.universe), view = sight.view;
+view.spin = false; view.yaw = 0; view.pitch = 0; view.depth = false;      // the drawing's "far things paler and smaller" is off: depth is shown by darkness or by haze
+
+// WHAT IS SHOWN: the scene, less any layer taken out, with the layers set as far apart as the knob says.
+const off = new Set(); let apart = 1, vary = 0, yoyo = 0, stroke = 0, started = false;
+const show = () => game.show({ shapes: layersFile.shapes({ ...scene, apart, vary, yoyo, stroke, layers: scene.layers.filter(l => !off.has(l.id)) }, palette.names) });
+const choose = name => { which = name; scene = scenes[name](); off.clear(); darken(); emergent(); list(); if (started) show(); };
+
+// THE KNOBS. Each starts where Craig left it on 21 November. The first six change only how the picture is drawn.
+const knob = (id, set) => { const el = $(id), put = () => { set(Number(el.value)); $(id + 'Says').textContent = Number(el.value).toFixed(2); }; el.addEventListener('input', put); put(); };
+const look = { bright: 1, colour: 1 };
+// Brightness and Colour change the colours themselves: every colour of the palette is made that much brighter and stronger.
+const recolour = () => sight.recolour(([r, g, b]) => { const lit = [r, g, b].map(v => Math.min(255, v * look.bright)), grey = 0.2126 * lit[0] + 0.7152 * lit[1] + 0.0722 * lit[2];
+  return lit.map(v => Math.max(0, Math.min(255, grey + (v - grey) * look.colour))); });
+// Darker further back is the drawing's way of showing depth. A scene that says "haze" shows depth by density, so it is off then.
+const darken = () => { view.dark = scene.haze ? 0 : Number($('dark').value); view.darkFrom = -0.7 * apart; view.darkOver = 2.2 * apart; };
+knob('glow', v => { view.glow = v; });
+knob('trail', v => { view.trail = v; });
+knob('dab', v => { view.dab = v; });      // a trial: each particle a dab of paint lying the way it moves. Craig: "they should feel like oil paint."
+knob('bright', v => { look.bright = v; recolour(); });
+knob('colour', v => { look.colour = v; recolour(); });
+knob('size', v => { view.size = v; });
+knob('dark', () => darken());
+knob('apart', v => { apart = v; darken(); if (started) show(); });
+// Two trials, for every arrow (see layers.js). At 0 each is as it was.
+knob('stroke', v => { stroke = v; if (started) show(); });      // a trial: still dots slide along the brush's way and do not float (see layers.js)
+knob('vary', v => { vary = v; if (started) show(); }); knob('yoyo', v => { yoyo = v; if (started) show(); });
+// These four are the engine's own settings.
+knob('sight', v => { game.tune({ sight: v }); });
+knob('path', v => { game.tune({ path: v }); });
+knob('pathFade', v => { game.tune({ pathFade: v }); });
+knob('pathHold', v => { game.tune({ pathHold: v }); });
+knob('pathChance', v => { game.tune({ pathChance: v }); });
+knob('amount', v => { game.amount = v; if (started) show(); });
+knob('close', v => { game.closeness = v; });
+knob('wander', v => { game.wandering = v; });
+
+// The ticks for what may be put into the landscape.
+function emergent() { const box = $('emergent'); box.replaceChildren(); if (which !== 'land') return;
+  const h = document.createElement('h2'); h.textContent = 'What comes out of the rules'; box.appendChild(h);
+  for (const [key, e] of Object.entries(LAND_EMERGENT)) { const label = document.createElement('label'); label.className = 'tick';
+    const tick = document.createElement('input'), text = document.createElement('span'), why = document.createElement('small');
+    tick.type = 'checkbox'; tick.checked = on.has(key); text.textContent = e.label; why.textContent = e.why; text.appendChild(why); label.append(tick, text); box.appendChild(label);
+    tick.addEventListener('change', () => { tick.checked ? on.add(key) : on.delete(key); scene = scenes.land(); darken(); list(); show(); }); } }
+
+// The list of layers, from the back of the stage to the front. Tap one to take it out or put it back.
+const rows = new Map();
+function list() { $('list').replaceChildren(); rows.clear();
+  for (const layer of [...scene.layers].sort((a, b) => layersFile.back(b) - layersFile.back(a))) {
+    const b = document.createElement('button'); b.setAttribute('aria-pressed', String(!off.has(layer.id))); b.append(layer.label, document.createElement('span'));
+    b.addEventListener('click', () => { off.has(layer.id) ? off.delete(layer.id) : off.add(layer.id); b.setAttribute('aria-pressed', String(!off.has(layer.id))); show(); });
+    $('list').appendChild(b); rows.set(layer.label, b.lastChild); } }
+for (const b of document.querySelectorAll('[data-set]')) b.addEventListener('click', () => {
+  for (const o of document.querySelectorAll('[data-set]')) o.setAttribute('aria-pressed', String(o === b)); choose(b.dataset.set); });
+
+const fit = () => { sight.resize(); const tall = scene.wide * 0.75; view.zoom = 0.96 * Math.min(view.width / scene.wide, view.height / tall) / (Math.min(view.width, view.height * 1.1) * 0.36); };
+
+// Drag to tilt; let go, and the view comes back to straight on.
+let held = null, last = 0;
+$('c').addEventListener('pointerdown', ev => { held = { x: ev.clientX, y: ev.clientY, yaw: view.yaw, pitch: view.pitch }; $('c').setPointerCapture(ev.pointerId); });
+$('c').addEventListener('pointermove', ev => { if (!held) return; view.yaw = Math.max(-0.7, Math.min(0.7, held.yaw + (ev.clientX - held.x) * 0.004)); view.pitch = Math.max(-0.4, Math.min(0.4, held.pitch + (ev.clientY - held.y) * 0.004)); });
+const letGo = () => { held = null; }; $('c').addEventListener('pointerup', letGo); $('c').addEventListener('pointercancel', letGo);
+
+function frame(now) {
+  const dt = Math.min(0.033, (now - last) / 1000 || 0); last = now;
+  if (!held) { const ease = Math.min(1, dt * 2); view.yaw -= view.yaw * ease; view.pitch -= view.pitch * ease; }
+  game.step(dt); sight.draw(); requestAnimationFrame(frame);
+}
+// How many particles each layer has. (A layer with arrows is several shapes under one name.)
+setInterval(() => { const t = game.tally(), sums = new Map(); for (const s of t.shapes) sums.set(s.name, (sums.get(s.name) || 0) + s.points);
+  for (const span of rows.values()) span.textContent = ''; for (const [name, n] of sums) if (rows.has(name)) rows.get(name).textContent = n.toLocaleString();
+  $('sum').textContent = t.points.toLocaleString() + ' particles, ' + t.full.toLocaleString() + ' in place'; }, 500);
+window.addEventListener('resize', fit);
+choose('maple'); fit(); show(); started = true; requestAnimationFrame(frame);
+</script>
+<script src="../set-aside.js"></script>
+</body>
+</html>

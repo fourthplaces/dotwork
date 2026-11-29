@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>One engine, for filming</title>
+<style>html, body { margin: 0; background: #0b0c0f; overflow: hidden } canvas { display: block; width: 100vw; height: 100vh }</style>
+</head>
+<body>
+<canvas id="stage"></canvas>
+<script>
+// ONE ENGINE, HELD STILL TO BE FILMED. It is given a build of the engine by its address ("lib"), and a story. It does not
+// play by itself: whoever films it says when a scene is shown and when a step is taken, so two engines can be taken
+// through exactly the same steps. See index.html beside this.
+const asked = new URLSearchParams(location.search), lib = asked.get('lib') || '../lib/particle-game.js', fresh = '?film=' + Date.now();
+for (const src of [lib, ...['paintings', 'paintings-starry', 'paintings-land', 'paintings-hill', 'paintings-galaxy', 'paintings-bird', 'paintings-bird-side', 'paintings-boat-views', 'boat-scene', 'land-scene', 'paintings-maple', 'paintings-autumn', 'maple-scene', 'galaxy-scene'].map(n => '../layers/' + n + '.js'), '../spread/cast.js', '../spread/spread.js', '../spread/river.js', '../spread/book.js'])
+  document.write('<script src="' + src + fresh + '"><\/script>');
+</script>
+<script>
+'use strict';
+const story = ({ river: RIVER, tree: SPREAD, boat: BOAT_ALONE, book: typeof BOOK === 'undefined' ? null : BOOK })[asked.get('story')] || RIVER;
+// ("length": A TRIAL, 23 November. Everything in a change takes this long: each thing's own move, whatever the story says
+//  for it, and the journey. To see what one length for a change looks like beside each thing keeping its own.
+//  Craig: "can we try seeing what it looks like? ... I also want to make sure that ... we're not giving up something special.")
+const oneLength = Number(asked.get('length')) || 0;
+const beats = !oneLength ? story.beats : story.beats.map(b => ({ ...b, scene: { ...b.scene, takes: oneLength, layers: b.scene.layers.map(l => ({ ...l, takes: oneLength })) } }));
+// (What the story page takes from its address, this takes too: flow, sway, journey, fade and the rest. And "beat": the one to begin at.)
+// (A build kept from before 22 November cannot read its own address: this reads it for that build, the same way.)
+const tried = particleGame.settledFrom ? particleGame.settledFrom(location.search) : Object.fromEntries([...asked].filter(([k, v]) => typeof particleGame.SETTLED[k] === 'number' && v !== '' && isFinite(Number(v))).map(([k, v]) => [k, Number(v)]));
+const stage = particleGame.createStage(document.getElementById('stage'), beats.map(b => b.scene), tried); stage.fit();
+const shown = () => [...document.querySelectorAll('canvas')].find(c => getComputedStyle(c).display !== 'none');
+// (A picture is drawn and handed over in one breath: the graphics card keeps it only until the browser next paints.)
+window.film = { beats: beats.length, lines: beats.map(b => b.line), game: stage.game,
+  show: n => stage.show(beats[n].scene, beats[n].by), step: dt => stage.game.step(dt), picture: () => { stage.sight.draw(); return shown(); } };
+// TO WATCH ONE BUILD PLAY, by itself ("play=1" in the address): it runs as the story page does, and a tap or the right
+// arrow goes to the next beat, the left arrow back. Its name is in the corner, so there is no doubt which build it is.
+if (asked.get('play')) { let at = Math.max(0, Math.min(beats.length - 1, Number(asked.get('beat')) || 0)); const go = n => { n = Math.max(0, Math.min(beats.length - 1, n)); if (n === at) return; at = n; film.show(n); };
+  film.show(at); stage.run(); addEventListener('click', () => go(at + 1)); addEventListener('keydown', ev => { if (ev.key === 'ArrowRight' || ev.key === ' ') go(at + 1); if (ev.key === 'ArrowLeft') go(at - 1); });
+  const tag = document.createElement('div'); tag.textContent = (asked.get('says') || lib.replace(/^.*\//, '').replace(/\.js$/, '')) + ' · tap for the next beat'; tag.style.cssText = 'position:fixed;left:8px;top:8px;font:12px/1.4 ui-monospace,monospace;color:#ecebe6;background:#0b0c0fcc;padding:4px 6px;border-radius:6px'; document.body.appendChild(tag); }
+</script>
+</body>
+</html>

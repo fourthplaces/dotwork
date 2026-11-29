@@ -1,0 +1,388 @@
+// THE FORCES OF A CHANGE: an ease that is what a body does, and air that is stirred.
+//   node --test packages/particle-shapes/test/forces.test.mjs
+//
+// Craig, 29 November: "keep the transitions we had and modify them with different knobs. My
+// sense is that there's more of a force part of transitions that we can include ... A natural
+// movement." "I just want something to feel more natural, and I think the tweening kind of
+// doesn't feel as natural as I would like."
+//
+// Both are worked out from the tick and nothing else, as all of a change is: so any moment may
+// still be asked for, in any order (src/ease.js, "carried"; src/change.js, "airOf").
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { change, riverBetween } from '../src/index.js';
+import { whirledAt } from '../src/line.js';
+import { easeOf } from '../src/ease.js';
+import { PAGE } from '../src/page.js';
+import { made, how, rows, cloud, boatHere } from './by-hand.mjs';
+import { movedAt, seaAt, beatAt, turnAbout, TURNS_NOTHING } from '../src/standing.js';
+import { readBook } from '../src/index.js';
+import { JOINTS, bonesAt, bent } from '../src/shape-at.js';
+import { flowKept, flown } from '../src/flows.js';
+import { wayOf } from '../src/standing.js';
+import { written } from './the-book.mjs';
+
+const with_ = say => {
+  const copy = JSON.parse(JSON.stringify(written.book));
+  say(copy);
+  return () => readBook(copy, written.paintingNamed);
+};
+
+test('an ease from forces sets out from rest, goes at one speed in its stream, and settles: never back, never past', () => {
+  const ease = easeOf({ lifts: 0.3, settles: 0.4 });
+  assert.equal(ease(0), 0);
+  assert.equal(ease(1), 1);
+  let was = 0;
+  for (let k = 1; k <= 2000; k++) {
+    const now = ease(k / 2000);
+    assert.ok(now >= was && now <= 1, 'at ' + k / 2000 + ': ' + was + ' then ' + now);
+    was = now;
+  }
+  // (from rest: in its first hundredth it has gone far less than a hundredth of its way)
+  assert.ok(ease(0.01) < 0.001, 'it leaps off: ' + ease(0.01));
+  // (in its stream it goes at one speed: three equal times, all but equal ways)
+  const [a, b, c] = [ease(0.45) - ease(0.4), ease(0.5) - ease(0.45), ease(0.55) - ease(0.5)];
+  assert.ok(Math.abs(a - b) < 0.002 && Math.abs(b - c) < 0.002, [a, b, c].join(' '));
+  // (and it is long in the last of its way: at four fifths of its time, all but a fortieth)
+  assert.ok(ease(0.8) > 0.975 && ease(0.8) < 1, 'it has not settled: ' + ease(0.8));
+  // (and at the end it is all but still)
+  assert.ok(1 - ease(0.999) < 0.0001);
+});
+
+test('told neither a lift nor a settling, it is the stream alone: one speed all the way', () => {
+  const ease = easeOf({});
+  for (const u of [0.1, 0.37, 0.9]) assert.ok(Math.abs(ease(u) - u) < 1e-12);
+});
+
+test('an ease from forces has only its two words, each a share', () => {
+  assert.throws(() => easeOf({ lifts: 0.2, bounce: 1 }), /nothing called bounce/);
+  assert.throws(() => easeOf({ lifts: 2 }), /shares/);
+});
+
+const leaves = cloud(60, 3, 'leaves', -0.6, 0.3),
+  water = cloud(60, 9, 'water', 0.7, 0.3),
+  river = (from, to) => riverBetween(from, to, 2),
+  told = more => how({ river, chance: 4, ...more }),
+  AIR = { stirs: 0.05, eddies: 0.3, turns: 60 },
+  [P, Q] = [[...boatHere, ...leaves], [...boatHere, ...water]],
+  between = more => change(made(P), made(Q), told(more), 0);
+
+test('stirred air pushes aside the dots that are on the wind, and no others; none sets out or lands anywhere else', () => {
+  const still = between(),
+    stirred = between({ air: AIR });
+  assert.ok(stirred.count.became > 0 && stirred.count.same > 0);
+  for (const tick of [0, 100, 130])
+    rows(stirred, tick).forEach((v, k) => {
+      const w = rows(still, tick)[k];
+      assert.deepEqual([v.x, v.y], [w.x, w.y], 'at ' + tick + ', a ' + v.kind);
+    });
+  let most = 0;
+  rows(stirred, 50).forEach((v, k) => {
+    const w = rows(still, 50)[k],
+      off = Math.hypot(v.x - w.x, v.y - w.y);
+    if (v.kind === 'same') assert.equal(off, 0, 'a thing that stays is stirred');
+    else most = Math.max(most, off);
+    assert.ok(off <= AIR.stirs * PAGE.wide + 1e-6, 'pushed farther than it says: ' + off);
+  });
+  assert.ok(most > 0.2 * AIR.stirs * PAGE.wide, 'nothing is stirred: ' + most);
+});
+
+test('it is worked out from the tick alone: asked again, or in another order, the same; and where a dot was is where it was', () => {
+  const stirred = between({ air: AIR }),
+    at = tick => rows(stirred, tick).map(v => [v.x, v.y]),
+    mid = at(40);
+  at(90);
+  at(10);
+  assert.deepEqual(at(40), mid);
+  // (the second question, dots.js: a travelling dot, so many ticks ago, is where it was then)
+  const then = at(33),
+    ago = new Float32Array(stirred.n).fill(7),
+    was = stirred.was(40, ago);
+  rows(stirred, 40).forEach((v, k) => {
+    if (v.kind !== 'became') return;
+    assert.ok(Math.abs(was.x[k] - then[k][0]) < 1e-6 && Math.abs(was.y[k] - then[k][1]) < 1e-6);
+  });
+});
+
+test('still air is no air: said with nothing to stir it, a change is as it was', () => {
+  assert.equal(between().made.air, null);
+  assert.equal(between({ air: { stirs: 0 } }).made.air, null);
+  assert.throws(() => between({ air: { gusty: 1 } }), /nothing called gusty/);
+});
+
+// A WHIRL (src/turn.js, "whirlBetween"; src/line.js, "whirledAt"). Craig, 29 November: "Wondering
+// if the animations are also by force as well? Like swirl".
+import { pageTurn } from '../src/turn.js';
+
+const whirled = more =>
+    pageTurn(made(P), made(Q), { rate: 60, comes: 0, river: 'whirl', chance: 4, ...more }, 0).change,
+  outFrom = (whirl, v) => Math.hypot(v.x - whirl.x, v.y - whirl.y);
+
+test('a whirl carries its dots round one middle: each sets out from its place and lands on its place, and goes evenly out or in', () => {
+  const c = whirled(),
+    { whirl } = c.made,
+    last = c.lasts,
+    [first, mid, end] = [rows(c, 0), rows(c, Math.round(last / 2)), rows(c, last)],
+    still = pageTurn(made(P), made(Q), { rate: 60, comes: 0, river: 'straight', chance: 4 }, 0).change;
+  assert.ok(whirl && c.count.became > 0);
+  let round = 0;
+  first.forEach((v, k) => {
+    if (v.kind !== 'became') return assert.equal(whirl.sweep[k], 0, 'a ' + v.kind + ' is swept');
+    assert.notEqual(whirl.sweep[k], 0);
+    // (never farther out than the farther of its two ends, nor nearer in than the nearer)
+    const [a, b, m] = [outFrom(whirl, v), outFrom(whirl, end[k]), outFrom(whirl, mid[k])];
+    assert.ok(m <= Math.max(a, b) + 1e-6 && m >= Math.min(a, b) - 1e-6, [a, m, b].join(' '));
+    round = Math.max(round, Math.abs(whirl.sweep[k]));
+  });
+  // (and it lands where a change that goes straight lands)
+  rows(still, still.lasts).forEach((v, k) => {
+    assert.ok(Math.abs(v.x - end[k].x) < 1e-6 && Math.abs(v.y - end[k].y) < 1e-6);
+  });
+  assert.ok(round > Math.PI, 'nothing goes round: ' + round);
+});
+
+test('the nearer the middle, the quicker round: a dot that keeps as far out goes round evenly, one that comes in goes round late', () => {
+  const whirl = { x: 0, y: 0, least: 0.01 },
+    at = (ax, bx, share) => whirledAt(whirl, ax, 0, bx, 0, 2 * Math.PI, share, [0, 0]),
+    roundAt = ([x, y]) => (Math.atan2(y, x) + 2 * Math.PI) % (2 * Math.PI);
+  // (as far out at both ends: a quarter of its time, a quarter of the way round)
+  assert.ok(Math.abs(roundAt(at(1, 1, 0.25)) - Math.PI / 2) < 1e-9);
+  // (coming in from four times as far: half its time gone, and it has gone a fifth of the way)
+  assert.ok(Math.abs(roundAt(at(4, 1, 0.5)) - (2 * Math.PI) / 5) < 1e-9);
+});
+
+test('a whirl says only its turns', () => {
+  assert.throws(() => whirled({ whirl: { pull: 1 } }), /nothing called pull/);
+  assert.ok(whirled({ whirl: { turns: 0 } }).made.whirl);
+});
+
+// MOTION THAT IS WHAT A BODY DOES (src/standing.js): Craig, the same day: "This even goes for
+// animations for things like the boat, things like the seagull, all motions actually."
+const TIP = turnAbout([0, 0, 1], 1),
+  // (how far a turn about the line into the page is, read off its table: standing.js, "turnAbout")
+  tipOf = (motions, moment) => {
+    const { by } = movedAt(motions, moment, { move: [0, 0, 0] }),
+      at = TIP.findIndex((v, n) => n !== 0 && Math.abs(Math.abs(v) - Math.sin(1)) < 1e-12);
+    return Math.asin(by[at]) * Math.sign(TIP[at]);
+  },
+  riding = more => [
+    { axis: [0, 0, 1], through: [0, 0, 0], angle: 0.1, pace: 0.25, phase: 0, ...more }
+  ];
+
+test('what rides water is lifted as high as the water is and tipped as steep, never past what it is told; and no rise is the last one over again', () => {
+  const [water, next] = [[0, 0], [0, 0]];
+  let [highest, steepest, unlike] = [0, 0, 0];
+  for (let turn = 0; turn < 200; turn += 0.013) {
+    seaAt(turn, 0, water);
+    seaAt(turn + 1, 0, next);
+    assert.ok(Math.abs(water[0]) <= 1 && Math.abs(water[1]) <= 1, 'at ' + turn + ': ' + water);
+    highest = Math.max(highest, Math.abs(water[0]));
+    steepest = Math.max(steepest, Math.abs(water[1]));
+    unlike = Math.max(unlike, Math.abs(water[0] - next[0]));
+    // (the thing itself: lifted by the water's height, tipped by its steepness; up the page is
+    // less)
+    const motions = riding({ rides: 0.03 }),
+      moment = turn / 0.25,
+      { move } = movedAt(motions, moment, { move: [0, 0, 0] });
+    assert.ok(Math.abs(move[1] + 0.03 * water[0]) < 1e-12, 'lifted, at ' + turn);
+    const tipped = Math.abs(tipOf(motions, moment)) - 0.1 * Math.abs(water[1]);
+    assert.ok(Math.abs(tipped) < 1e-9, 'tipped, at ' + turn);
+  }
+  assert.ok(highest > 0.9 && steepest > 0.9, 'it comes near all: ' + highest + ', ' + steepest);
+  assert.ok(unlike > 0.5, 'a round later the water is elsewhere: ' + unlike);
+});
+
+test('what has weight answers the water late: tipped as a cork was a little before, and not as it will be', () => {
+  const [cork, hull] = [[0, 0], [0, 0]];
+  let [late, early, most] = [0, 0, 0];
+  for (let turn = 0; turn < 400; turn += 0.01) {
+    seaAt(turn, 0.6, hull);
+    most = Math.max(most, Math.abs(hull[1]));
+    late += hull[1] * seaAt(turn - 0.1, 0, cork)[1];
+    early += hull[1] * seaAt(turn + 0.1, 0, cork)[1];
+  }
+  assert.ok(late > 0 && late > 2 * Math.abs(early), 'late ' + late + ', early ' + early);
+  assert.ok(most <= 1 && most > 0.9, 'and still as far as it is told, at the most: ' + most);
+  // (with no weight it is the cork)
+  assert.deepEqual(seaAt(3.7, 0, [0, 0]), seaAt(3.7, undefined, [0, 0]));
+});
+
+test('a beat with a power stroke goes as far each way, and is longer going down than coming up; with none it is the sine', () => {
+  for (const part of [0, 0.1, 0.37, 0.8])
+    assert.equal(beatAt(part, 0), Math.sin(2 * Math.PI * part));
+  let [top, bottom, down, up, was] = [0, 0, 0, 0, beatAt(0, 0.5)];
+  for (let k = 1; k <= 10000; k++) {
+    const now = beatAt(k / 10000, 0.5);
+    [top, bottom] = [Math.max(top, now), Math.min(bottom, now)];
+    if (now < was) down++;
+    else up++;
+    was = now;
+  }
+  assert.ok(top > 0.9999 && bottom < -0.9999, top + ' ' + bottom);
+  assert.ok(down > 1.4 * up, 'down for ' + down + ', up for ' + up);
+  // (and said the other way, it is the other stroke that is slow)
+  assert.ok(Math.abs(beatAt(0.3, -0.5) + beatAt(0.8, 0.5)) < 1e-12);
+});
+
+test('a body that answers a beat is carried up as the beat comes down, and turns nothing', () => {
+  const motions = [
+    { axis: [0, 0, 1], angle: 0, pace: 2, phase: 0.1, power: 0.5, through: [0, 0, 0], lifts: 0.04 }
+  ];
+  for (const moment of [0, 0.07, 0.31, 12.5]) {
+    const { by, move } = movedAt(motions, moment, { move: [0, 0, 0] }),
+      part = 2 * moment + 0.1;
+    assert.deepEqual([...by], [...TURNS_NOTHING]);
+    // (down the page is more: so it is carried up the page as the beat goes down)
+    assert.ok(Math.abs(move[1] - 0.04 * beatAt(part - Math.floor(part), 0.5)) < 1e-12);
+  }
+});
+
+test('a book says them of a swing, and each only where it can be: riding and weight of the whole thing, an answer of a part', () => {
+  const boat = swing => with_(book => {
+      for (const form of Object.values(book.entities.boat.forms))
+        form.swing = { ...form.swing, ...swing };
+    }),
+    wings = swing => with_(book => {
+      const form = book.entities.her.forms.lifting;
+      form.swing = form.swing.map(one => ({ ...one, ...swing }));
+    });
+  boat({ rides: 0.02, heavy: 0.6 })();
+  wings({ power: 0.5, answers: 0.03 })();
+  assert.throws(wings({ rides: 0.02 }), /rides water is of the whole thing/);
+  assert.throws(boat({ answers: 0.03 }), /Only a swing of a part/);
+  assert.throws(boat({ heavy: 0.6 }), /heavy only as it rides water/);
+  assert.throws(wings({ power: 1 }), /power as a share/);
+});
+
+// BONES (src/shape-at.js): Craig, the same day: "Sideways view of gull looks a bit robotic.
+// Flapping its wings. Tim (co-founder) says these objects need 'bones'."
+const limb = (more = {}) => ({
+  ...{ pace: 0.5, phase: 0.1, power: 0.3 },
+  chain: {
+    axis: [0, 0, 1],
+    joints: [
+      { x: 0, y: 0, dx: 1, dy: 0, soft: 1, angle: 0.6, set: 0.1, late: 0 },
+      { x: 1, y: 0, dx: 1, dy: 0, soft: 0.2, angle: 0.4, set: 0, late: 0.25 },
+      { x: 2, y: 0, dx: 1, dy: 0, soft: 0.2, angle: 0.5, set: 0, late: 0.3 }
+    ],
+    ...more
+  }
+});
+
+test('a limb turns at its root as a stiff part did, and bends again at each joint: none of it torn, none of it stretched', () => {
+  const swing = limb(),
+    now = bonesAt(swing, 0.37, new Float64Array(JOINTS * 4)),
+    [a, b] = [[0, 0, 0], [0, 0, 0]];
+  // (short of its first joint a dot is turned by the root alone: as far from the root as it was)
+  bent(swing, now, 0.6, 0.05, a);
+  assert.ok(Math.abs(Math.hypot(a[0], a[1]) - Math.hypot(0.6, 0.05)) < 1e-12);
+  assert.ok(Math.abs(Math.atan2(a[1], a[0]) - Math.atan2(0.05, 0.6) - now[3]) < 1e-12);
+  // (each joint is where the joints before it carried it: as far from the one before as painted)
+  assert.ok(Math.abs(Math.hypot(now[4] - now[0], now[5] - now[1]) - 1) < 1e-12);
+  assert.ok(Math.abs(Math.hypot(now[8] - now[4], now[9] - now[5]) - 1) < 1e-12);
+  // (along the whole limb, two dots a hair apart are still a hair apart: it bends in a curve)
+  let [most, turned] = [0, 0];
+  for (let x = 0; x < 3; x += 0.001) {
+    bent(swing, now, x, 0, a);
+    bent(swing, now, x + 0.001, 0, b);
+    most = Math.max(most, Math.hypot(b[0] - a[0], b[1] - a[1]));
+    assert.equal(a[2], 0, 'it turns on its painting');
+  }
+  assert.ok(most < 0.0011, 'torn or stretched: ' + most);
+  // (and past its last joint it is turned by all three)
+  bent(swing, now, 2.8, 0, a);
+  bent(swing, now, 2.9, 0, b);
+  turned = Math.atan2(b[1] - a[1], b[0] - a[0]);
+  assert.ok(Math.abs(turned - (now[3] + now[7] + now[11])) < 1e-9, 'the tip lies ' + turned);
+});
+
+test('a joint is late: it is as far bent as the root was, so much of a round before', () => {
+  const swing = limb(),
+    [now, then] = [new Float64Array(JOINTS * 4), new Float64Array(JOINTS * 4)];
+  bonesAt(swing, 1.9, now);
+  bonesAt(swing, 1.9 - 0.25 / 0.5, then);
+  // (the root's angle then, less its middle, by how far each goes)
+  assert.ok(Math.abs(now[7] / 0.4 - (then[3] - 0.1) / 0.6) < 1e-12);
+});
+
+test('on a hinge a part swings out of its painting: as far along the hinge as it was, narrower across it, and so much deeper', () => {
+  const swing = limb({ axis: [1, 0, 0] }),
+    now = bonesAt(swing, 0.8, new Float64Array(JOINTS * 4)),
+    at = bent(swing, now, 0.5, -0.3, [0, 0, 0]);
+  assert.ok(Math.abs(at[0] - 0.5) < 1e-12);
+  assert.ok(Math.abs(at[1] + 0.3 * Math.cos(now[3])) < 1e-12);
+  assert.ok(Math.abs(at[2] + 0.3 * Math.sin(now[3])) < 1e-12);
+});
+
+test('a book says bones only of a part: a hinge, where its swing is set, and two joints at the most', () => {
+  const wing = swing =>
+      with_(book => {
+        const form = book.entities.her.forms.skimming;
+        form.swing = form.swing.map(({ lag, ...one }) => ({ ...one, ...swing }));
+      }),
+    joint = { about: [-0.08, -0.12], angle: 0.3, late: 0.25 };
+  wing({ hinge: [1, -0.15], set: 1, joints: [joint, { ...joint, about: [-0.14, -0.2] }] })();
+  assert.throws(wing({ joints: [joint, joint, joint] }), /two joints at the most/);
+  assert.throws(wing({ joints: [joint], lag: 0.2 }), /it says no lag/);
+  assert.throws(wing({ hinge: [0, 0] }), /hinge .* is a line/);
+  assert.throws(wing({ joints: [{ angle: 0.3 }] }), /must say where it is/);
+  assert.throws(
+    with_(book => {
+      for (const form of Object.values(book.entities.boat.forms))
+        form.swing = { ...form.swing, set: 0.2 };
+    }),
+    /Only a part of/
+  );
+});
+
+// THE SEA (src/flows.js, "swell"; src/page.js, SEA): water with waves on it, and what rides it.
+const swellOf = more =>
+    flowKept({ kind: 'swell', far: 0.02, duration: 4, waves: 1.3, ...more }, wayOf, 'the sea'),
+  drop = (flow, x, t) => flown([flow], [x, 0.1, 0], 1, t, 0.5);
+
+test('a drop of a swell goes round and comes back: never farther than it is told, forward on the crest, and nowhere on the whole', () => {
+  for (const waves of [1.3, -0.8]) {
+    const flow = swellOf({ waves });
+    let [across, down, most] = [0, 0, 0];
+    for (let t = 0; t < 400; t += 0.05) {
+      const [x, y] = drop(flow, 0.2, t);
+      across += x - 0.2;
+      down += y - 0.1;
+      most = Math.max(most, Math.hypot(x - 0.2, y - 0.1));
+    }
+    assert.ok(most <= 0.02 + 1e-12 && most > 0.017, 'as far as ' + most);
+    assert.ok(Math.abs(across) / 8000 < 2e-4 && Math.abs(down) / 8000 < 2e-4, 'it is carried off');
+    // (where it is highest of a long while, it is going the way the waves go)
+    let [top, when] = [1, 0];
+    for (let t = 0; t < 40; t += 0.01) {
+      const y = drop(flow, 0.2, t)[1];
+      if (y < top) [top, when] = [y, t];
+    }
+    const going = drop(flow, 0.2, when + 0.01)[0] - drop(flow, 0.2, when - 0.01)[0];
+    assert.equal(Math.sign(going), Math.sign(waves), 'on its crest it goes ' + going);
+  }
+});
+
+test('what rides the water is lifted as the water under it is: the same sea, wherever along it the thing sits', () => {
+  const flow = swellOf(),
+    water = [0, 0];
+  for (const x of [0, -0.17, 0.31])
+    for (const t of [0, 0.7, 3.3, 51.9]) {
+      // (the swing's round is the chief train's: so many rounds have passed; and it sits so
+      // many of its waves along)
+      seaAt(t / 4, 0, water, 1.3 * x);
+      assert.ok(Math.abs(0.1 - drop(flow, x, t)[1] - 0.02 * water[0]) < 1e-12, 'at ' + x + ', ' + t);
+    }
+});
+
+test('water carries a stroke whole: asked where a dot was, the swell is as it is now, and only the paint has run', () => {
+  const flow = swellOf();
+  // (the same place, asked for a moment before: where the water has it now)
+  assert.deepEqual(flown([flow], [0.2, 0.1, 0], 1, 6.4, 0.5, 7), drop(flow, 0.2, 7));
+  // (and a flow that is the dot's own going is as it was then)
+  const round = flowKept({ kind: 'orbit', duration: 5 }, wayOf, 'a wheel');
+  assert.deepEqual(
+    flown([round], [0.2, 0.1, 0], 1, 6.4, 0.5, 7),
+    flown([round], [0.2, 0.1, 0], 1, 6.4, 0.5)
+  );
+});

@@ -1,0 +1,218 @@
+<title>Find Any Two</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Spectral:ital,wght@0,300;1,300&family=Jost:wght@400;500&display=swap">
+<style>
+/* Layout: the whole screen is a dark field you touch; one quiet line of guidance sits low-left. */
+:root {
+  --night: #06070d; --ink: #e9e4d8; --ink-dim: rgba(233, 228, 216, 0.6); --warm: #f2d6a2;
+  --serif: "Spectral", "Iowan Old Style", Georgia, serif; --sans: "Jost", "Avenir Next", "Segoe UI", system-ui, sans-serif;
+  color-scheme: dark;
+}
+html, body { height: 100%; }
+body { background: var(--night); color: var(--ink); overflow: hidden; font-family: var(--sans); -webkit-tap-highlight-color: transparent; user-select: none; -webkit-user-select: none; }
+canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; cursor: crosshair; }
+.guide {
+  position: fixed; left: 0; right: 0; bottom: calc(env(safe-area-inset-bottom, 0px) + clamp(56px, 10vh, 110px));
+  padding-left: max(24px, env(safe-area-inset-left, 0px) + 16px); padding-right: max(24px, env(safe-area-inset-right, 0px) + 16px);
+  pointer-events: none; display: grid; gap: 10px;
+}
+.guide .k { font-size: 11px; font-weight: 500; letter-spacing: 0.34em; text-transform: uppercase; color: var(--warm); opacity: 0.8; }
+.guide p { margin: 0; max-width: 28ch; font-family: var(--serif); font-style: italic; font-weight: 300; font-size: clamp(20px, 1.8vw + 12px, 30px); line-height: 1.32; text-wrap: balance; text-shadow: 0 0 16px rgba(6, 7, 13, 0.95); transition: opacity 1.2s ease; }
+.top {
+  position: fixed; top: 0; right: 0; padding: calc(env(safe-area-inset-top, 0px) + 12px) max(14px, env(safe-area-inset-right, 0px) + 8px) 0 0;
+  display: flex; gap: 6px;
+}
+.top button { appearance: none; background: rgba(6, 7, 13, 0.4); border: 1px solid rgba(233, 228, 216, 0.18); color: var(--ink-dim); font: 500 11px/1 var(--sans); letter-spacing: 0.2em; text-transform: uppercase; padding: 10px 14px; border-radius: 999px; cursor: pointer; }
+.top button:hover { color: var(--ink); }
+.top button:focus-visible { outline: 2px solid var(--warm); outline-offset: 2px; }
+</style>
+
+<canvas id="c" aria-label="A dark field. Touch to place lights; the flow between them appears on its own."></canvas>
+<div class="guide" aria-live="polite"><span class="k">Tap</span><p id="g"></p></div>
+<div class="top"><button id="sound" type="button">Sound on</button><button id="clear" type="button">Begin again</button></div>
+
+<script>
+(() => {
+"use strict";
+const TAU = Math.PI * 2, GA = Math.PI * (3 - Math.sqrt(5));
+const clamp = (v, a = 0, b = 1) => v < a ? a : v > b ? b : v;
+const smooth = x => { x = clamp(x); return x * x * (3 - 2 * x); };
+const lerp = (a, b, k) => a + (b - a) * k;
+const fract = x => x - Math.floor(x);
+const hash = n => fract(Math.sin(n * 127.1 + 311.7) * 43758.5453);
+const PAL = [[242, 214, 162], [143, 183, 217], [140, 204, 150], [232, 160, 176], [246, 196, 98], [214, 222, 238], [228, 138, 92], [120, 214, 160]];
+const FIZZ = [255, 240, 214];
+
+const cv = document.getElementById("c"), ctx = cv.getContext("2d");
+let W = 0, H = 0, DPR = 1;
+function resize() {
+  DPR = Math.min(2, window.devicePixelRatio || 1); W = innerWidth; H = innerHeight;
+  cv.width = Math.round(W * DPR); cv.height = Math.round(H * DPR); ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  ctx.fillStyle = "#06070d"; ctx.fillRect(0, 0, W, H);
+}
+addEventListener("resize", resize); resize();
+
+const sprites = new Map();
+function sprite(c) {
+  const r = c[0] | 0, g = c[1] | 0, b = c[2] | 0, key = ((r >> 3) << 10) | ((g >> 3) << 5) | (b >> 3);
+  let s = sprites.get(key); if (s) return s;
+  s = document.createElement("canvas"); s.width = s.height = 64;
+  const x = s.getContext("2d"), gr = x.createRadialGradient(32, 32, 0, 32, 32, 32);
+  gr.addColorStop(0, "rgba(255,250,240,1)"); gr.addColorStop(0.12, `rgba(${r},${g},${b},0.95)`); gr.addColorStop(0.32, `rgba(${r},${g},${b},0.28)`); gr.addColorStop(1, `rgba(${r},${g},${b},0)`);
+  x.fillStyle = gr; x.fillRect(0, 0, 64, 64); sprites.set(key, s); return s;
+}
+function dot(x, y, size, c, a) { if (a < 0.01) return; ctx.globalAlpha = clamp(a); const s = size * 5.2; ctx.drawImage(sprite(c), x - s / 2, y - s / 2, s, s); }
+
+// things you place
+let things = [], nextId = 0, palI = 0;
+function addThing(x, y) {
+  const t = { id: nextId++, x, y, tx: x, ty: y, col: PAL[palI++ % PAL.length], born: now, dying: 0 };
+  things.push(t); Sound.note(things.length); return t;
+}
+// meetings: each thing meets its two nearest
+const pairs = new Map();
+function wantPairs() {
+  const live = things.filter(t => !t.dying), want = new Set();
+  for (const a of live) {
+    const near = live.filter(b => b !== a).map(b => [b, Math.hypot(a.x - b.x, a.y - b.y)]).sort((p, q) => p[1] - q[1]).slice(0, 2);
+    for (const [b] of near) want.add(Math.min(a.id, b.id) + ":" + Math.max(a.id, b.id));
+  }
+  return want;
+}
+const byId = id => things.find(t => t.id === id);
+
+// the flow: a fixed crowd of lights, shared out among the meetings
+const NF = 900, NS = 260;
+const fx = new Float32Array(NF), fy = new Float32Array(NF), fa = new Float32Array(NF), fh1 = new Float32Array(NF), fh2 = new Float32Array(NF), fh3 = new Float32Array(NF), fh4 = new Float32Array(NF);
+for (let i = 0; i < NF; i++) { fh1[i] = hash(i + 0.3); fh2[i] = hash(i + 91.7); fh3[i] = hash(i + 177.1); fh4[i] = hash(i + 263.9); fx[i] = Math.random() * W; fy[i] = Math.random() * H; }
+const dust = Array.from({ length: 160 }, (_, i) => ({ x: hash(i + 7) * 1, y: hash(i + 13) * 1, p: hash(i + 29) }));
+
+function flowPoint(i, p, t, out) {
+  const A = byId(p.a), B = byId(p.b); if (!A || !B) return false;
+  const dx = B.x - A.x, dy = B.y - A.y, d = Math.hypot(dx, dy) || 1, ux = dx / d, uy = dy / d, nx = -uy, ny = ux, mx = (A.x + B.x) / 2, my = (A.y + B.y) / 2;
+  const kind = fh2[i], dir = fh4[i] < 0.5 ? 1 : -1, w = (0.28 + 0.14 * fh3[i]) * (260 / Math.max(120, d)) ** 0.5;
+  const s = fh1[i] * TAU + t * w * dir; let u, v;
+  if (kind < 0.3) { const q = fract(s / TAU), half = q < 0.5, ph = ((half ? q : q - 0.5) * 2 - 0.5) * (TAU / 3); if (half) { u = -d / 2 + Math.cos(ph) * d; v = Math.sin(ph) * d; } else { u = d / 2 - Math.cos(ph) * d; v = -Math.sin(ph) * d; } const sh = 0.94 + 0.06 * fh3[i]; u *= sh; v *= sh; }
+  else if (kind < 0.58) { const a = d * 0.82, den = 1 + Math.sin(s) ** 2; u = a * Math.cos(s) / den; v = a * 1.5 * Math.sin(s) * Math.cos(s) / den * (0.8 + 0.4 * fh3[i]); }
+  else if (kind < 0.82) { const side = fh3[i] < 0.5 ? -1 : 1, r = d * (0.96 + 0.08 * fh1[i]); u = side * d / 2 + Math.cos(s) * r; v = Math.sin(s) * r; }
+  else { const side = fh3[i] < 0.5 ? -1 : 1, r = Math.min(d * 0.4, 90) * (1 + 0.3 * fh1[i]); u = side * d / 2 + Math.cos(s) * r; v = Math.sin(s) * r * 0.9; }
+  out.x = mx + ux * u + nx * v; out.y = my + uy * u + ny * v; out.k = clamp(0.5 + u / (d * 1.6)); out.A = A; out.B = B; out.d = d; out.mx = mx; out.my = my;
+  return true;
+}
+
+// guidance that follows what you do
+const G = document.getElementById("g");
+let guideStep = -1, guideAt = 0;
+const LINES = ["", "", "", "", "", "", ""];
+function setGuide(k) { if (k === guideStep) return; guideStep = k; G.style.opacity = 0; setTimeout(() => { G.textContent = LINES[k]; G.style.opacity = 1; }, 600); guideAt = now; }
+
+// sound: a soft drone, a note for each new thing, and glints from the fizz
+const SCALE = [146.83, 164.81, 185, 220, 246.94, 293.66, 329.63, 369.99, 440, 493.88, 587.33];
+const Sound = {
+  c: null, on: false, master: null, verb: null, next: 0,
+  init() {
+    if (this.c) return; const AC = window.AudioContext || window.webkitAudioContext; if (!AC) return;
+    const c = this.c = new AC(); this.master = c.createGain(); this.master.gain.value = 0; this.master.connect(c.destination);
+    this.verb = c.createConvolver(); const len = c.sampleRate * 4, b = c.createBuffer(2, len, c.sampleRate);
+    for (let ch = 0; ch < 2; ch++) { const d = b.getChannelData(ch); for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, 2.6); }
+    this.verb.buffer = b; const wet = c.createGain(); wet.gain.value = 0.6; this.verb.connect(wet); wet.connect(this.master);
+    const lp = c.createBiquadFilter(); lp.type = "lowpass"; lp.frequency.value = 900; lp.connect(this.master); lp.connect(this.verb);
+    for (const f of [73.42, 110, 146.83]) { const o = c.createOscillator(); o.frequency.value = f; const g = c.createGain(); g.gain.value = 0.045; o.connect(g); g.connect(lp); o.start(); }
+  },
+  toggle(v) { this.init(); if (!this.c) return; this.on = v; if (v && this.c.state === "suspended") this.c.resume(); const g = this.master.gain, t = this.c.currentTime; g.cancelScheduledValues(t); g.setValueAtTime(g.value, t); g.linearRampToValueAtTime(v ? 0.85 : 0, t + (v ? 2 : 0.4)); },
+  ping(f, amp, len) { if (!this.on) return; const c = this.c, t = c.currentTime + 0.01, o = c.createOscillator(), g = c.createGain(); o.frequency.value = f; g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(amp, t + 0.01); g.gain.exponentialRampToValueAtTime(0.0005, t + len); o.connect(g); g.connect(this.master); g.connect(this.verb); o.start(t); o.stop(t + len + 0.1); },
+  note(n) { this.ping(SCALE[(n * 3) % SCALE.length], 0.06, 2.6); },
+  tick(nPairs) { if (!this.on || !nPairs || this.c.currentTime < this.next) return; this.next = this.c.currentTime + Math.max(0.12, 0.9 / Math.sqrt(nPairs)) * (0.5 + Math.random()); this.ping(SCALE[5 + Math.floor(Math.random() * 6)] * 2, 0.016, 1.3); }
+};
+const soundBtn = document.getElementById("sound");
+soundBtn.addEventListener("click", e => { e.stopPropagation(); Sound.toggle(!Sound.on); soundBtn.textContent = Sound.on ? "Sound off" : "Sound on"; });
+document.getElementById("clear").addEventListener("click", e => { e.stopPropagation(); for (const t of things) if (!t.dying) t.dying = now; setTimeout(() => { if (!things.some(t => !t.dying)) addThing(W / 2, H * 0.42); setGuide(0); }, 1600); });
+
+// touch: tap to place, drag to move, double-tap to let go
+let now = 0, drag = null, downAt = 0, downX = 0, downY = 0, lastTap = { t: 0, id: -1 };
+function hit(x, y) { let best = null, bd = 36; for (const t of things) { if (t.dying) continue; const d = Math.hypot(t.x - x, t.y - y); if (d < bd) { bd = d; best = t; } } return best; }
+cv.addEventListener("pointerdown", e => {
+  cv.setPointerCapture(e.pointerId); downAt = performance.now(); downX = e.clientX; downY = e.clientY;
+  if (!Sound.c) { Sound.toggle(true); soundBtn.textContent = "Sound off"; }
+  drag = hit(e.clientX, e.clientY);
+});
+cv.addEventListener("pointermove", e => { if (drag) { drag.tx = e.clientX; drag.ty = e.clientY; if (Math.hypot(e.clientX - downX, e.clientY - downY) > 8 && guideStep >= 4 && guideStep < 5) setGuide(5); } });
+cv.addEventListener("pointerup", e => {
+  const moved = Math.hypot(e.clientX - downX, e.clientY - downY) > 8;
+  if (drag) {
+    if (!moved) { if (performance.now() - lastTap.t < 350 && lastTap.id === drag.id) { drag.dying = now; Sound.ping(110, 0.05, 3); } lastTap = { t: performance.now(), id: drag.id }; }
+  } else if (!moved) addThing(e.clientX, e.clientY);
+  drag = null;
+});
+
+addThing(W / 2, H * 0.42);
+setGuide(0);
+
+const P = { x: 0, y: 0, k: 0, A: null, B: null, d: 0, mx: 0, my: 0 };
+let last = performance.now();
+function frame(ms) {
+  const dt = Math.min(0.05, (ms - last) / 1000); last = ms; now += dt; const t = now;
+  // things settle toward where they are being held
+  for (const th of things) { th.x = lerp(th.x, th.tx, Math.min(1, dt * 14)); th.y = lerp(th.y, th.ty, Math.min(1, dt * 14)); }
+  things = things.filter(th => !th.dying || t - th.dying < 2.5);
+  // meetings fade in and out
+  const want = wantPairs();
+  for (const key of want) if (!pairs.has(key)) { const [a, b] = key.split(":").map(Number); pairs.set(key, { a, b, w: 0, born: t }); }
+  for (const [key, p] of pairs) { p.w = clamp(p.w + (want.has(key) ? dt / 2.5 : -dt / 1.5)); if (p.w <= 0 && !want.has(key)) pairs.delete(key); }
+  const list = [...pairs.values()];
+  const live = things.filter(th => !th.dying).length;
+  if (guideStep === 0 && live >= 2) setGuide(1);
+  else if (guideStep === 1 && t - guideAt > 6) setGuide(2);
+  else if (guideStep === 2 && t - guideAt > 7) setGuide(3);
+  else if (guideStep === 3 && live >= 3 && t - guideAt > 3) setGuide(4);
+  else if (guideStep === 5 && live >= 6 && t - guideAt > 6) setGuide(6);
+
+  ctx.globalCompositeOperation = "source-over"; ctx.globalAlpha = 1;
+  ctx.fillStyle = "rgba(6,7,13,0.12)"; ctx.fillRect(0, 0, W, H);
+  ctx.globalCompositeOperation = "lighter";
+  for (const d of dust) dot(fract(d.x + t * 0.004 * (d.p - 0.5)) * W, fract(d.y + t * 0.006 * (d.p + 0.2)) * H, 0.9, [143, 183, 217], 0.12 * (0.5 + 0.5 * Math.sin(t * 0.7 + d.p * 20)));
+
+  // flow
+  for (let i = 0; i < NF; i++) {
+    let tgtA = 0;
+    if (list.length) {
+      const p = list[i % list.length];
+      if (flowPoint(i, p, t, P)) {
+        const k = Math.min(1, dt * 3.5); fx[i] = lerp(fx[i], P.x, k); fy[i] = lerp(fy[i], P.y, k);
+        tgtA = p.w * 0.5 * (0.55 + 0.45 * Math.sin(t * 1.3 + fh3[i] * 9) ** 2) * Math.min(1, 900 / (list.length * 60 + 300));
+        const c = [lerp(P.A.col[0], P.B.col[0], P.k), lerp(P.A.col[1], P.B.col[1], P.k), lerp(P.A.col[2], P.B.col[2], P.k)];
+        fa[i] = lerp(fa[i], tgtA, Math.min(1, dt * 3));
+        dot(fx[i], fy[i], 1.15, c, fa[i]);
+        continue;
+      }
+    }
+    fa[i] = lerp(fa[i], 0, Math.min(1, dt * 2));
+  }
+  // fizz out of the place between
+  if (list.length) for (let i = 0; i < NS; i++) {
+    const p = list[i % list.length], A = byId(p.a), B = byId(p.b); if (!A || !B) continue;
+    const d = Math.hypot(B.x - A.x, B.y - A.y), mx = (A.x + B.x) / 2, my = (A.y + B.y) / 2;
+    const h1 = hash(i + 501), h2 = hash(i + 733), h3 = hash(i + 911);
+    const ph = fract(t * (0.28 + 0.12 * h3) + h1), ang = h2 * TAU, r = d * (0.05 + 0.34 * Math.pow(ph, 0.8));
+    const a = Math.pow(Math.sin(ph * Math.PI), 1.6) * 0.85 * smooth((t - p.born - 1.5) / 3) * p.w * (0.55 + 0.45 * Math.sin(t * 17 + i * 3.7));
+    dot(mx + Math.cos(ang) * r, my + Math.sin(ang) * r * 0.8 - d * 0.16 * ph, 0.9 + 0.9 * (1 - ph), FIZZ, a);
+  }
+  // the things themselves
+  for (const th of things) {
+    const life = smooth((t - th.born) / 1.2) * (th.dying ? 1 - smooth((t - th.dying) / 2.2) : 1);
+    for (let j = 0; j < 26; j++) {
+      const f = Math.sqrt((j + 0.5) / 26), a = j * GA + t * 0.25, r = f * 13 * (1 + 0.06 * Math.sin(t * 1.4 + th.id));
+      const sx = th.dying ? (j % 2 ? 1 : -1) * (t - th.dying) * 30 * hash(j + th.id) : 0, sy = th.dying ? -(t - th.dying) * 40 * hash(j * 3 + th.id) : 0;
+      dot(th.x + Math.cos(a) * r + sx, th.y + Math.sin(a) * r + sy, 1.5, th.col, 0.85 * life);
+    }
+    dot(th.x, th.y, 3.2, th.col, life);
+  }
+  ctx.globalAlpha = 1;
+  Sound.tick(list.length);
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+})();
+</script>

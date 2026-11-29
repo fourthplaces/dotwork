@@ -1,0 +1,332 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>The card, asked</title>
+<!-- THE CARD, ASKED: the first proof of docs/particle-on-the-card.md (its section 9, step 1).
+
+     Before any layer is moved to the graphics card, this asks the card of THIS device four things, and says yes or
+     no to each, with the number it found:
+
+       1. Can it keep a sheet of fine numbers, and give them back exactly as they were put in?
+       2. Does a sum done on the card (a dot swinging about a place) come to what the processor says?
+       3. Does chance on the card, in whole numbers, come to exactly the chance the engine has (chance.js)?
+       4. How long does it take to fill a full page's sheet as many times as a long stroke asks?
+
+     It changes nothing of the engine, and draws nothing. Open it on the slowest device the book must run on. -->
+<style>
+  body {
+    margin: 24px;
+    background: #0b0c0f;
+    color: #d8d7d2;
+    font:
+      15px/1.6 ui-monospace,
+      Menlo,
+      monospace;
+  }
+  h1 {
+    font-size: 15px;
+    font-weight: 600;
+    margin: 0 0 12px;
+  }
+  .yes {
+    color: #8fd19e;
+  }
+  .no {
+    color: #f08a7b;
+  }
+  p {
+    margin: 4px 0;
+  }
+  small {
+    color: #8b8b93;
+  }
+</style>
+<h1 id="all">asking the card …</h1>
+<div id="says"></div>
+<script type="module">
+import { chanceOf, MIXED } from '/engine/index.js';
+import { NEAR } from './list.mjs';
+
+const says = document.getElementById('says'),
+  all = document.getElementById('all');
+let yeses = 0,
+  asked = 0;
+const said = (ok, what, found) => {
+  asked++;
+  if (ok) yeses++;
+  const line = document.createElement('p');
+  line.innerHTML =
+    '<span class="' + (ok ? 'yes">yes' : 'no">no ') + '</span> &nbsp;' + what +
+    ' &nbsp;<small>' + found + '</small>';
+  says.appendChild(line);
+};
+const told = what => {
+  const line = document.createElement('p');
+  line.innerHTML = '<small>' + what + '</small>';
+  says.appendChild(line);
+};
+
+// A FULL PAGE'S SHEET: one cell for each dot, so many across.
+const ACROSS = 256,
+  DOWN = 188,
+  CELLS = ACROSS * DOWN;
+const gl = document.createElement('canvas').getContext('webgl2');
+if (!gl) {
+  said(false, 'this device has the graphics card the painter needs (WebGL2)', 'it has not');
+} else {
+  const fine = !!gl.getExtension('EXT_color_buffer_float'),
+    name = gl.getExtension('WEBGL_debug_renderer_info');
+  told('the card: ' + (name ? gl.getParameter(name.UNMASKED_RENDERER_WEBGL) : 'it does not say'));
+  // (the engine does not need this: its sheets are of whole numbers. It is told for comparing.)
+  told('the card ' + (fine ? 'can' : 'cannot') + ' also write fine numbers into a sheet as they are');
+
+  // ---------------------------------------------------------------
+  // What it takes to ask the card: a sum for every cell of a sheet, written into another sheet.
+  const CORNERS = `#version 300 es
+    void main() {
+      vec2 at = vec2(gl_VertexID % 2, gl_VertexID / 2) * 4.0 - 1.0;
+      gl_Position = vec4(at, 0.0, 1.0);
+    }`;
+  const sumOf = text => {
+    const make = (type, source) => {
+        const s = gl.createShader(type);
+        gl.shaderSource(s, source);
+        gl.compileShader(s);
+        if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+        return s;
+      },
+      program = gl.createProgram();
+    gl.attachShader(program, make(gl.VERTEX_SHADER, CORNERS));
+    gl.attachShader(program, make(gl.FRAGMENT_SHADER, text));
+    gl.linkProgram(program);
+    if (!gl.getProgramParameter(program, gl.LINK_STATUS))
+      throw new Error(gl.getProgramInfoLog(program));
+    return program;
+  };
+  // A sheet: so fine (32 bits to a number, or 16), with numbers put in it or none.
+  const sheetOf = (kind, numbers = null) => {
+    const sheet = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, sheet);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texImage2D(gl.TEXTURE_2D, 0, kind, ACROSS, DOWN, 0, gl.RGBA, gl.FLOAT, numbers);
+    return sheet;
+  };
+  const frame = gl.createFramebuffer();
+  gl.viewport(0, 0, ACROSS, DOWN);
+  // Fill a sheet by a sum; it says whether the card would take that sheet to write into.
+  const fill = (sum, into, from, tell = () => {}) => {
+    gl.bindFramebuffer(gl.FRAMEBUFFER, frame);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, into, 0);
+    if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) return false;
+    gl.useProgram(sum);
+    if (from) {
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, from);
+      gl.uniform1i(gl.getUniformLocation(sum, 'from'), 0);
+    }
+    tell(sum);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    return true;
+  };
+  const read = () => {
+    const out = new Float32Array(CELLS * 4);
+    gl.readPixels(0, 0, ACROSS, DOWN, gl.RGBA, gl.FLOAT, out);
+    return out;
+  };
+
+  // ---------------------------------------------------------------
+  // 1. FINE NUMBERS, KEPT. Places a ten-millionth of the page apart, put into a sheet, copied by
+  //    the card into another, and read back: each must be exactly what was put in.
+  const put = new Float32Array(CELLS * 4);
+  for (let i = 0; i < CELLS; i++) {
+    put[i * 4] = -1.2 + i * 1e-7 * 50; // across: steps of five millionths
+    put[i * 4 + 1] = 0.9 - i * 1e-7; // down: steps of a ten-millionth
+    put[i * 4 + 2] = i; // a name: a whole number
+    put[i * 4 + 3] = (i % 1000) / 1000;
+  }
+  const COPY = sumOf(`#version 300 es
+    precision highp float;
+    uniform sampler2D from;
+    out vec4 cell;
+    void main() { cell = texelFetch(from, ivec2(gl_FragCoord.xy), 0); }`);
+  const source = sheetOf(gl.RGBA32F, put);
+  for (const [kind, bits] of [
+    [gl.RGBA32F, 32],
+    [gl.RGBA16F, 16]
+  ]) {
+    const into = sheetOf(kind);
+    if (!fill(COPY, into, source)) {
+      said(bits !== 32, 'a sheet of ' + bits + ' bits to a number can be written into', 'no');
+      continue;
+    }
+    const back = read();
+    let worst = 0,
+      names = 0;
+    for (let i = 0; i < CELLS; i++) {
+      worst = Math.max(
+        worst,
+        Math.abs(back[i * 4] - put[i * 4]),
+        Math.abs(back[i * 4 + 1] - put[i * 4 + 1])
+      );
+      if (back[i * 4 + 2] !== put[i * 4 + 2]) names++;
+    }
+    if (bits === 32)
+      said(
+        worst === 0 && names === 0,
+        'a sheet of 32 bits to a number gives back every place and every name exactly',
+        'the most a place is off: ' + worst + '; names wrong: ' + names + ' of ' + CELLS
+      );
+    else
+      told(
+        'a sheet of 16 bits to a number, for comparing: the most a place is off is ' +
+          worst.toExponential(1) +
+          ' of the page, and ' + names + ' names of ' + CELLS + ' are wrong'
+      );
+  }
+
+  // ---------------------------------------------------------------
+  // 1b. THE SAME, IN A SHEET OF WHOLE NUMBERS. Every card of this kind must be able to write whole
+  //     numbers into a sheet: it is not a thing a device may leave out. A fine number is kept as
+  //     its own bits, and read as itself again. So this must hold on every device.
+  {
+    const BITS = sumOf(`#version 300 es
+      precision highp float;
+      precision highp int;
+      uniform sampler2D from;
+      out uvec4 cell;
+      void main() { cell = floatBitsToUint(texelFetch(from, ivec2(gl_FragCoord.xy), 0)); }`);
+    const whole = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, whole);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texImage2D(
+      gl.TEXTURE_2D, 0, gl.RGBA32UI, ACROSS, DOWN, 0, gl.RGBA_INTEGER, gl.UNSIGNED_INT, null
+    );
+    if (!fill(BITS, whole, source))
+      said(false, 'a sheet of whole numbers can be written into', 'no');
+    else {
+      const bits = new Uint32Array(CELLS * 4);
+      gl.readPixels(0, 0, ACROSS, DOWN, gl.RGBA_INTEGER, gl.UNSIGNED_INT, bits);
+      const back = new Float32Array(bits.buffer);
+      let wrong = 0;
+      for (let k = 0; k < CELLS * 4; k++) if (back[k] !== put[k]) wrong++;
+      said(
+        wrong === 0,
+        'a sheet of whole numbers keeps every fine number exactly, by its bits: with no feature a device may lack',
+        wrong + ' of ' + CELLS * 4 + ' numbers differ'
+      );
+    }
+  }
+
+  // ---------------------------------------------------------------
+  // 2. A SUM ON THE CARD: a dot swinging about a place (shape-at.js, "stays"), for every cell,
+  //    at a moment. Against the same sum on the processor.
+  const SWING = sumOf(`#version 300 es
+    precision highp float;
+    uniform sampler2D from;
+    uniform float turned;   /* how far the swing's clock has run, already wrapped round */
+    out vec4 cell;
+    const float TAU = 6.283185307179586;
+    void main() {
+      vec4 dot_ = texelFetch(from, ivec2(gl_FragCoord.xy), 0);
+      vec2 about = vec2(0.3, -0.2);
+      vec2 d = dot_.xy - about;
+      float late = 0.25 * length(d);
+      float angle = 0.3 * sin(TAU * (turned + dot_.w - late));
+      float c = cos(angle), s = sin(angle);
+      cell = vec4(about.x + d.x * c - d.y * s, about.y + d.x * s + d.y * c, dot_.z, 1.0);
+    }`);
+  const swung = sheetOf(gl.RGBA32F),
+    TURNED = 0.3721;
+  if (fine && fill(SWING, swung, source, sum => gl.uniform1f(gl.getUniformLocation(sum, 'turned'), TURNED))) {
+    const back = read();
+    let worst = 0;
+    for (let i = 0; i < CELLS; i++) {
+      const dx = put[i * 4] - 0.3,
+        dy = put[i * 4 + 1] + 0.2,
+        late = 0.25 * Math.hypot(dx, dy),
+        angle = 0.3 * Math.sin(2 * Math.PI * (TURNED + put[i * 4 + 3] - late)),
+        x = 0.3 + dx * Math.cos(angle) - dy * Math.sin(angle),
+        y = -0.2 + dx * Math.sin(angle) + dy * Math.cos(angle);
+      worst = Math.max(worst, Math.abs(back[i * 4] - x), Math.abs(back[i * 4 + 1] - y));
+    }
+    said(
+      worst < NEAR.place,
+      'a dot swinging, worked out on the card, is where the processor says to a ten-thousandth of the page',
+      'the most one is off: ' + worst.toExponential(1) + ' of the page'
+    );
+  } else said(false, 'a dot swinging, worked out on the card', 'the sheet could not be filled');
+
+  // ---------------------------------------------------------------
+  // 3. CHANCE, IN WHOLE NUMBERS. The engine's own (chance.js, "chanceOf"), said again for the
+  //    card. Every cell's must be exactly the processor's.
+  const CHANCE = sumOf(`#version 300 es
+    precision highp float;
+    precision highp int;
+    out vec4 cell;
+    float chanceOf(int a, int b) {
+      uint h = (uint(a) ^ ${MIXED.first}u) * ${MIXED.place}u ^ (uint(b) + ${MIXED.second}u) * ${MIXED.round}u;
+      h ^= h >> 15;
+      h *= ${MIXED.round}u;
+      h ^= h >> 13;
+      h *= ${MIXED.last}u;
+      h ^= h >> 16;
+      return float(h) / ${MIXED.whole}.0;
+    }
+    void main() {
+      int i = int(gl_FragCoord.y) * ${ACROSS} + int(gl_FragCoord.x);
+      cell = vec4(chanceOf(i, 19), chanceOf(i * 7919, i), chanceOf(-i, 29), 1.0);
+    }`);
+  const chances = sheetOf(gl.RGBA32F);
+  if (fine && fill(CHANCE, chances, null)) {
+    const back = read();
+    let wrong = 0,
+      worst = 0;
+    for (let i = 0; i < CELLS; i++) {
+      const mine = [chanceOf(i, 19), chanceOf(i * 7919, i), chanceOf(-i, 29)];
+      for (let k = 0; k < 3; k++) {
+        const off = Math.abs(back[i * 4 + k] - mine[k]);
+        // (the card keeps 24 digits of two of it, the processor 32: within that it is the same)
+        if (off > 6e-8) wrong++;
+        worst = Math.max(worst, off);
+      }
+    }
+    said(
+      wrong === 0,
+      "chance on the card is the engine's own chance, for every dot",
+      wrong + ' of ' + CELLS * 3 + ' differ; the most by ' + worst.toExponential(1)
+    );
+  } else said(false, 'chance on the card', 'the sheet could not be filled');
+
+  // ---------------------------------------------------------------
+  // 4. HOW LONG IT TAKES. A stroke of 500 ticks has 33 places; a page turn asks two scenes and a
+  //    change at each: asked afresh, that would be 99 fillings of a full page's sheet at every
+  //    tick. (It is why the strokes on the card keep what was said, as they do on the processor.) (One cell is read back
+  //    after, so that the card has finished before the time is taken.)
+  if (fine) {
+    const one = new Float32Array(4),
+      times = [];
+    for (let round = 0; round < 30; round++) {
+      const began = performance.now();
+      for (let k = 0; k < 99; k++)
+        fill(SWING, swung, source, sum =>
+          gl.uniform1f(gl.getUniformLocation(sum, 'turned'), (round + k) / 99)
+        );
+      gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.FLOAT, one);
+      times.push(performance.now() - began);
+    }
+    times.sort((a, b) => a - b);
+    const middle = times[times.length >> 1];
+    // (a time is told, and not asked yes or no: on a busy machine it says nothing of the card)
+    told(
+      'a full page\'s sheet filled 99 times, with one simple sum: ' + middle.toFixed(2) +
+        ' thousandths of a second. (A tick at 120 a second is 8.3.)'
+    );
+  }
+}
+all.textContent = (yeses === asked ? 'all ' + asked + ' yes' : yeses + ' of ' + asked + ' yes') + ': the card, asked';
+document.title = all.textContent;
+</script>
+</html>

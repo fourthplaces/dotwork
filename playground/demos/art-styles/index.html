@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Art styles as particles</title>
+<style>
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%;background:#0b0c0f;color:#ecebe6;font:400 14px/1.45 Inter,system-ui,-apple-system,"Segoe UI",sans-serif;overflow:hidden}
+  #grid{position:fixed;inset:0;display:grid;grid-template-columns:1fr 1fr;grid-template-rows:1fr 1fr;gap:1px;background:#22232a}
+  #grid.one{grid-template-columns:1fr;grid-template-rows:1fr}
+  .cell{position:relative;background:#0b0c0f;min-width:0;min-height:0;cursor:zoom-in}
+  #grid.one .cell{display:none;cursor:zoom-out} #grid.one .cell.big{display:block}
+  .cell canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
+  .cell .name{position:absolute;left:12px;top:10px;font-weight:500;pointer-events:none}
+  .cell .count{position:absolute;left:12px;top:32px;font-size:12px;color:#a3a3ab;font-variant-numeric:tabular-nums;pointer-events:none}
+  /* The illustration the particles came from, small, to compare against. */
+  .cell img{position:absolute;right:10px;top:10px;width:26%;max-width:220px;border-radius:6px;border:1px solid #3a3b44;pointer-events:none}
+  #how{position:fixed;left:50%;bottom:12px;transform:translateX(-50%);display:flex;gap:8px;padding:6px;border-radius:14px;border:1px solid #22232a;background:rgba(11,12,15,.9);z-index:2}
+  #how button{min-height:44px;padding:0 14px;border-radius:10px;border:1px solid #3a3b44;background:none;color:#ecebe6;font:500 14px Inter,system-ui,sans-serif;cursor:pointer}
+  #how button[aria-pressed=true]{background:#ecebe6;color:#0b0c0f;border-color:#ecebe6}
+  :focus-visible{outline:2px solid #ecebe6;outline-offset:-2px}
+</style>
+</head>
+<body>
+<div id="grid"></div>
+<div id="how"><button data-how="deep" aria-pressed="true">In layers</button><button data-how="moving" aria-pressed="false">Flat</button><button data-how="still" aria-pressed="false">Still</button></div>
+
+<!-- The engine is the playground's own, used and not copied. styles.js is written by tools/pictures-to-dots.py. -->
+<script src="../particle-game/game.js"></script>
+<script src="../particle-game/draw.js"></script>
+<script src="../particle-game/scene-file.js"></script>
+<script src="styles.js"></script>
+<script src="sky.js"></script>
+<script>
+'use strict';
+// FOUR ILLUSTRATIONS OF ONE BOAT, AS PARTICLES, SIDE BY SIDE. Every picture was made into dots the same way
+// (tools/pictures-to-dots.py) and is shown the same way: one still shape, the same density, each in an engine of its own.
+// Tap a picture to see it alone.
+//
+// MOVING. An illustration is still, so something has to say what moves. Here it is the DOODLE and two things the author
+// would say: "the water runs" and "the boat rocks". The doodle's three wavy lines say where the water is and which way
+// it lies; the doodle's hull and sails say where the boat is. The dots are still the illustration's own, every one.
+//   - Water: the dots below the boat run along the doodle's wave lines by an ARROW (rule 6), each keeping its height
+//     above or below its line. One that passes the right edge starts again at the left, as on any arrow.
+//   - Boat: the warm and white dots inside the doodle's boat SWING a little about a point on the keel (rule 8).
+//   - Everything else is still.
+// No rule is added and game.js is not changed.
+const WIDE = 2.4, DENSITY = 2.2, grid = document.getElementById('grid'), all = [];
+// The doodle, in its own measure (1024 by 768): where its strokes are. See boat-doodle.png.
+const DOODLE = { boat: [320, 160, 730, 556], waterline: 556, waves: [[575, 0], [630, 1.3], [690, 2.4]], swell: 14, wavelength: 38, keel: [525, 545] };
+// IN LAYERS. The engine's space already has depth, and the view can turn. So the parts are set at different distances, like
+// the flats of a toy theatre: the sky far back, the boat in the middle, each line of waves nearer than the one above it.
+// A part set farther back is made larger by as much as distance makes it smaller, so seen straight on the picture is the
+// one the illustration drew; only when the view tilts do the layers slide against each other. No rule is added.
+const CAMERA = 4.2, FAR = { sky: 1.1, clouds: 0.75, birds: [-0.45, 0.35, 0.9], boat: 0, waves: [-0.3, -0.65, -1.0] };
+// THE BACKGROUND MOVES, not the camera. Craig: "a horizontal pan of the stuff in the background, not a camera pan ...
+// physically move items in the background." Each layer has an arrow (rule 6) and slides to the left at its own speed,
+// slower the farther it is, so the boat seems to sail to the right: sky 0.015, clouds 0.035, water 0.09.
+// CLOUDS AND BIRDS come from a second doodle (sky-doodle.png) and its own illustration, by the same path. Only the
+// flat illustration kept to that doodle, so only the flat picture has them. Where the doodle's strokes are, in its measure:
+const SKY_DOODLE = { clouds: [[50, 40, 340, 180], [650, 30, 970, 175]], birds: [[100, 215, 240, 300], [235, 295, 345, 365], [785, 200, 915, 280]] };
+let how = 'deep', held = null, dragged = false; const tilt = { yaw: 0, pitch: 0 };
+for (const [name, art] of Object.entries(ART_STYLES)) {
+  const cell = document.createElement('div'); cell.className = 'cell'; cell.tabIndex = 0; cell.setAttribute('role', 'button');
+  cell.setAttribute('aria-label', name + ': the boat as particles. Tap to see it alone.');
+  cell.innerHTML = '<canvas></canvas><div class="name"></div><div class="count"></div><img alt="The illustration these particles came from">';
+  cell.querySelector('.name').textContent = name; cell.querySelector('img').src = art.picture; grid.appendChild(cell);
+  const universe = Object.fromEntries(art.palette.map((color, i) => ['c' + i, { color }]));
+  const game = createGame(universe), sight = createView(cell.querySelector('canvas'), game, universe);
+  sight.view.spin = false; sight.view.yaw = 0; sight.view.pitch = 0; sight.view.glow = 0.3;      // a very slight glow round each particle, at Craig's asking
+  const tall = WIDE * art.height / art.width;
+  const names = Object.keys(universe), X = px => (px / 1024 - 0.5) * WIDE, Y = py => (py / 768 - 0.5) * tall;
+  const dots = art.x.map((x, i) => [(x / art.width - 0.5) * WIDE, (art.y[i] / art.height - 0.5) * tall, ((i * 7919) % 1000 / 1000 - 0.5) * 0.04, art.c[i]]);
+  const still = { shapes: sceneFile.shapes({ shapes: [{ id: 'picture', label: name, density: DENSITY, tight: true, particles: names, dots }] }) };
+  // Which dots are the boat, which the water, by where the doodle's strokes are. A boat's dot is also warm or pale: not the blue behind it.
+  const warm = art.palette.map(c => { const [r, g, b] = [1, 3, 5].map(n => parseInt(c.slice(n, n + 2), 16)); return r > b + 12 || r + g + b > 560; });
+  const [bx0, by0, bx1, by1] = DOODLE.boat, sky = [], boat = [], water = [];
+  dots.forEach((d, i) => { const px = art.x[i] / art.width * 1024, py = art.y[i] / art.height * 768;
+    if (px > bx0 && px < bx1 && py > by0 && py < by1 && warm[d[3]]) boat.push([...d, 1]); else if (py > DOODLE.waterline) water.push(i); else sky.push(d); });
+  const line = i => { const py = art.y[i] / art.height * 768; let best = DOODLE.waves[0]; for (const w of DOODLE.waves) if (Math.abs(w[0] - py) < Math.abs(best[0] - py)) best = w; return best[1]; };
+  const phase = water.map(line), swell = px => DOODLE.swell / 768 * tall * Math.sin(px / DOODLE.wavelength), keel = [X(DOODLE.keel[0]), Y(DOODLE.keel[1])];
+  // Clouds and birds, each a layer of its own that crosses whole: a cloud drifts left, a bird flies right and beats its wings.
+  const above = typeof ART_SKY !== 'undefined' && ART_SKY[name], wants = [];
+  const extras = deep => { if (!above) return []; const out = [], pale = above.palette.map(c => { const [r, g, b] = [1, 3, 5].map(n => parseInt(c.slice(n, n + 2), 16)); return r + g + b > 520; });
+    const within = ([x0, y0, x1, y1]) => above.x.map((x, i) => i).filter(i => { const px = above.x[i] / above.width * 1024, py = above.y[i] / above.height * 768; return px > x0 && px < x1 && py > y0 && py < y1 && pale[above.c[i]]; });
+    const kinds = Object.keys(universe), nearest = hex => { const v = [1, 3, 5].map(n => parseInt(hex.slice(n, n + 2), 16)); let best = 0, least = Infinity;
+      art.palette.forEach((c, k) => { const w = [1, 3, 5].map(n => parseInt(c.slice(n, n + 2), 16)), d = (v[0] - w[0]) ** 2 + (v[1] - w[1]) ** 2 + (v[2] - w[2]) ** 2; if (d < least) { least = d; best = k; } }); return best; };
+    const as = above.palette.map(nearest);                       // the sky picture's colours, as the nearest of this picture's own
+    const layer = (id, label, box, far, speed, wings) => { const k = deep ? (CAMERA + far) / CAMERA : 1, z = deep ? far : 0, cx = X((box[0] + box[2]) / 2), cy = Y((box[1] + box[3]) / 2);
+      const its = within(box).map(i => { const x = (above.x[i] / above.width - 0.5) * WIDE, y = (above.y[i] / above.height - 0.5) * tall; return [x * k, y * k, z + ((i * 7919) % 1000 / 1000 - 0.5) * 0.03, as[above.c[i]], wings ? (x < cx ? 1 : 2) : 0]; });
+      if (its.length < 20) return; const way = speed < 0 ? [[1.7 * k, cy * k, z], [-1.7 * k, cy * k, z]] : [[-1.7 * k, cy * k, z], [1.7 * k, (cy - 0.12) * k, z]];
+      const hinge = [[cx * k, cy * k, z - 0.3], [cx * k, cy * k, z + 0.3]];
+      out.push({ id, label, density: DENSITY, tight: true, particles: kinds, dots: its, arrow: { path: way, speed: Math.abs(speed) },
+        ...(wings ? { swing: [{ part: 1, hinge, angle: 0.4, pace: 0.7 }, { part: 2, hinge, angle: 0.4, pace: 0.7, phase: 0.5 }] } : {}) });
+      wants.push(wings ? 420 : Math.round(its.length * 1.05)); };
+    wants.length = 0;
+    SKY_DOODLE.clouds.forEach((box, n) => layer('cloud_' + n, 'a cloud, drifting', box, FAR.clouds, -0.035, false));
+    SKY_DOODLE.birds.forEach((box, n) => layer('bird_' + n, 'a bird, crossing', box, FAR.birds[n], [0.12, 0.09, 0.07][n], true));      // each bird a layer of its own, at its own depth: the nearer, the faster
+    return sceneFile.shapes({ shapes: out }); };
+  const nearness = water.map(i => { const py = art.y[i] / art.height * 768; let best = 0; DOODLE.waves.forEach((w, n) => { if (Math.abs(w[0] - py) < Math.abs(DOODLE.waves[best][0] - py)) best = n; }); return FAR.waves[best]; });
+  const made = deep => { const back = ([x, y, z, ...rest], far) => deep ? [x * (CAMERA + far) / CAMERA, y * (CAMERA + far) / CAMERA, z + far, ...rest] : [x, y, z, ...rest]; return { shapes: [
+    ...sceneFile.shapes({ shapes: [
+      { id: 'boat', label: 'the boat, rocking', density: DENSITY, tight: true, particles: names, dots: boat,
+        swing: [{ part: 1, hinge: [[keel[0], keel[1], -0.3], [keel[0], keel[1], 0.3]], angle: 0.045, pace: 0.16 }] } ] }),
+    // The sky: the illustration's own dots, all sliding slowly to the left. A spot is [how far across, which dot].
+    { id: 'sky', name: 'the sky, sliding by', density: DENSITY, tight: true, arrow: { speed: 0.015 },
+      of: ([, n]) => names[sky[n][3]],
+      spot: R => { const n = Math.floor(R() * sky.length); return [0.5 - sky[n][0] / WIDE, n]; },
+      at: ([u, n]) => back([(0.5 - u) * WIDE, sky[n][1], sky[n][2]], FAR.sky) },
+    // The water is THREE LAYERS, one for each of the doodle's wave lines, each nearer than the one above it and each running
+    // the opposite way to its neighbour, as Craig asked: "the first layer be the wave, a next layer be another wave going
+    // the other direction, another ... going the opposite direction." A spot is [how far along, which dot of this wave].
+    ...DOODLE.waves.map((w, k) => { const mine = water.map((i, n) => n).filter(n => nearness[n] === FAR.waves[k]), left = k % 2 === 0;
+      const across = n => { const f = art.x[water[n]] / art.width; return left ? 1 - f : f; };
+      return { id: 'wave_' + k, name: 'a wave, running ' + (left ? 'left' : 'right'), density: DENSITY, tight: true, arrow: { speed: [0.05, 0.07, 0.1][k] },
+        of: ([, m]) => names[dots[water[mine[m]]][3]],
+        spot: R => { const m = Math.floor(R() * mine.length); return [across(mine[m]), m]; },
+        at([u, m]) { const n = mine[m], d = dots[water[n]], f = left ? 1 - u : u, from = art.x[water[n]] / art.width * 1024, to = f * 1024;
+          return back([(f - 0.5) * WIDE, d[1] + swell(to + phase[n] * DOODLE.wavelength) - swell(from + phase[n] * DOODLE.wavelength), d[2]], FAR.waves[k]); }, dotsIn: mine.length }; }),
+    ...extras(deep) ] }; };
+  const scenes = { deep: made(true), moving: made(false) };
+  // Each part gets particles in the share the illustration gave it dots. (Left to itself, the engine counts by the space
+  // a shape takes up, and the wide dark sky, with few dots, would take most of them.)
+  const TOTAL = 21000;
+  const play = () => { if (how === 'still') return game.show(still); const scene = scenes[how];
+    game.show(scene); const spaces = game.tally().shapes.map(sh => sh.space);
+    const share = [boat.length, sky.length, ...scene.shapes.slice(2, 5).map(sh => sh.dotsIn)].map(n => n / dots.length);       // in the order the shapes come: boat, sky, three waves
+    scene.shapes.forEach((sh, n) => { const want = n < 5 ? TOTAL * share[n] : wants[n - 5]; sh.density = want / (16800 * (spaces[n] || 1)); }); game.show(scene); }; play();
+  const fit = () => { sight.resize(); const v = sight.view; v.zoom = 0.92 * Math.min(v.width / WIDE, v.height / tall) / (Math.min(v.width, v.height * 1.1) * 0.36); };
+  const whole = () => { const on = !cell.classList.contains('big'); for (const c of grid.children) c.classList.remove('big'); cell.classList.toggle('big', on); grid.classList.toggle('one', on); for (const a of all) a.fit(); };
+  // Drag to tilt by hand. A drag is not a tap.
+  cell.addEventListener('pointerdown', ev => { held = { x: ev.clientX, y: ev.clientY, yaw: tilt.yaw, pitch: tilt.pitch }; dragged = false; });
+  cell.addEventListener('pointermove', ev => { if (!held) return; const dx = ev.clientX - held.x, dy = ev.clientY - held.y; if (Math.hypot(dx, dy) > 6) dragged = true;
+    if (dragged) { tilt.yaw = Math.max(-0.6, Math.min(0.6, held.yaw + dx * 0.004)); tilt.pitch = Math.max(-0.35, Math.min(0.35, held.pitch + dy * 0.004)); } });
+  cell.addEventListener('click', ev => { if (dragged) { ev.stopImmediatePropagation(); dragged = false; } });
+  cell.addEventListener('click', whole); cell.addEventListener('keydown', ev => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); whole(); } });
+  all.push({ game, sight, fit, cell, play, count: cell.querySelector('.count') });
+}
+for (const b of document.querySelectorAll('[data-how]')) b.addEventListener('click', () => { how = b.dataset.how;
+  for (const o of document.querySelectorAll('[data-how]')) o.setAttribute('aria-pressed', String(o === b)); for (const a of all) a.play(); });
+window.addEventListener('pointerup', () => { held = null; }); window.addEventListener('pointercancel', () => { held = null; });
+let last = 0, clock = 0;
+function frame(now) {
+  const dt = Math.min(0.033, (now - last) / 1000 || 0); last = now;
+  // THE CAMERA DOES NOT MOVE. Craig: "the camera doesn't pan, but the layers that we have do pan in the background."
+  // Only a hand tilts the view, by dragging, to look at the depth; let go and it comes back to straight on.
+  clock += dt; if (!held) { const ease = Math.min(1, dt * 2); tilt.yaw -= tilt.yaw * ease; tilt.pitch -= tilt.pitch * ease; }
+  for (const a of all) { if (a.cell.offsetParent === null) continue; a.sight.view.yaw = tilt.yaw; a.sight.view.pitch = tilt.pitch; a.game.step(dt); a.sight.draw(); }
+  requestAnimationFrame(frame);
+}
+setInterval(() => { for (const a of all) { const t = a.game.tally(); a.count.textContent = t.points.toLocaleString() + ' particles'; } }, 500);
+window.addEventListener('resize', () => { for (const a of all) a.fit(); });
+for (const a of all) a.fit(); requestAnimationFrame(frame);
+</script>
+<script src="../set-aside.js"></script>
+</body>
+</html>

@@ -1,0 +1,17 @@
+{
+  "name": "@dotwork/particles",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./src/index.d.ts",
+      "default": "./src/index.js"
+    }
+  },
+  "dependencies": {
+    "three": "0.128.0",
+    "@dotwork/content": "workspace:*",
+    "@dotwork/score": "workspace:*"
+  }
+}

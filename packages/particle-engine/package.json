@@ -1,0 +1,15 @@
+{
+  "name": "@dotwork/particle-engine",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Pictures made of dots. A scene holds points; a change of page takes each dot from one scene to the next; the strokes draw the way each dot came.",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.js"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "checks": "node checks/run.mjs",
+    "measure": "node measure/swap.mjs && node --max-old-space-size=6000 measure/follows.mjs && node --max-old-space-size=6000 measure/cost.mjs"
+  }
+}

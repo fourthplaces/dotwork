@@ -1,0 +1,129 @@
+/* ============================================================
+   THE STROKES: the rendering, as a layer of its own
+
+   Craig: "what I'm asking for is for the particles to turn into wind." A round dot that is moved is sand. So a dot is
+   drawn as A STROKE: the way it came, to where it is. At rest that is a dot.
+
+   A STROKE IS THE DOT'S OWN WAY, WITH ALL THAT CARRIES IT HELD AS IT IS NOW. The formula, line 3
+   (docs/particle-blocks.md, section 0): "A dot's own motion leaves a streak. What carries a dot leaves none." Craig,
+   of waves that go to and fro with their paint running along them: "they should remain the same shape right? Not
+   stretching ... or changing direction." "If we move the parent layer ... we can move that parent layer around
+   without affecting ... the streak within the child or the descendant objects."
+
+   WHAT IT IS GIVEN: anything that holds dots (dots.js, "WHAT CAN BE ASKED"). It asks that thing its two questions:
+   what are your dots now; and where were they, so long before now, with all that carries them held as now.
+   WHAT IT HANDS ON, for each dot: where it is, and the way it came as places along it, evenly apart in time: the
+   first where it was its whole reach ago, the last where it is. Whoever paints draws one ribbon through them.
+   It decides nothing else: not where a dot is or was, not which dot it is, not how a stroke is painted.
+
+   A DOT'S REACH is how far back its way goes: the least of its brush, how long it has been that dot, and a whole
+   stroke. So the way of a dot that has only just begun grows from nothing (Craig: "strokes are not fading in on
+   birth ... they are just appearing"), and a dot with no brush is a dot, however it is carried.
+
+   IT KEEPS NOTHING from one asking to the next. So the same tick is the same strokes however it was come to: played
+   up to, stepped straight to, come back to. (It used to remember where every dot was at every tick it looked back
+   over, and to carry that from a scene to a change to the scene come to. That was for speed, when the processor
+   drew the page; and it drew a stroke through where a dot was ON THE PAGE, so what carried a dot was in its stroke.
+   docs/particle-two-clocks.md; docs/particle-shape.md: this file is the specification, and is not written for
+   speed.)
+   ============================================================ */
+import { NOT_SAID, toldOver, turnedBy } from './told.js';
+
+// THE STROKES
+// It is told "tail": how many ticks long a stroke is at the most. It may be turned while it
+// plays (set('tail', ticks)); a whole number, and none at the least.
+// (None is settled here: how long a stroke should be is a time, and is judged in seconds by what
+// is shown, show.js.)
+const STROKE_NUMBERS = { tail: NOT_SAID };
+// How long a stroke is, looked over: it must be told, a number of ticks, and not less than none.
+// It is kept whole.
+const wholeTicks = tail => {
+  if (!(Number.isFinite(tail) && tail >= 0))
+    throw new Error('The strokes must be told how long a stroke is, in ticks: ' + tail);
+  return Math.round(tail);
+};
+const toldTail = told => wholeTicks(toldOver(STROKE_NUMBERS, told, 'The strokes').tail);
+// AT HOW MANY PLACES THE WAY A DOT CAME IS SAID: one for about every eight ticks of stroke; three
+// at the least (where it was, one between, where it is); and no more than thirty-three.
+const PLACES = { least: 3, most: 33, ticks: 8 };
+const placesFor = tail =>
+  Math.max(PLACES.least, Math.min(PLACES.most, Math.ceil(tail / PLACES.ticks) + 1));
+
+function createStrokes(told = {}) {
+  let tail = toldTail(told),
+    // (rows of its own, as long as the thing last asked about needs: how far back each dot's
+    // way goes; how long before now the place being asked for is; its way; how long that is)
+    n = -1,
+    places = 0,
+    reach = null,
+    ago = null,
+    path = null,
+    long = null;
+  // WHAT IT HANDS ON. The rows are its own, written over at the next asking.
+  const out = { n: 0, now: null, places: PLACES.least, path: null, long: null };
+
+  // THE WAY EACH DOT CAME, at a tick: of a thing that holds dots.
+  function at(thing, tick) {
+    const now = thing.at(tick),
+      K = placesFor(tail);
+    if (thing.n !== n || K !== places) {
+      n = thing.n;
+      places = K;
+      reach = new Float32Array(n);
+      ago = new Float32Array(n);
+      path = new Float32Array(n * K * 2);
+      long = new Float32Array(n);
+    }
+    // (every place of every way is where its dot is, until it is said to have been elsewhere)
+    let any = false;
+    for (let i = 0; i < n; i++) {
+      reach[i] = now.id[i] < 0 ? 0 : Math.max(0, Math.min(now.brush[i], now.been[i], tail));
+      if (reach[i] > 0) any = true;
+      for (let j = 0, o = i * K * 2; j < K; j++, o += 2) {
+        path[o] = now.x[i];
+        path[o + 1] = now.y[i];
+      }
+    }
+    // WHERE EACH DOT WAS, at each place of its way but the last (which is where it is): its
+    // whole reach ago at the first, and evenly nearer now after.
+    if (any)
+      for (let j = 0; j < K - 1; j++) {
+        for (let i = 0; i < n; i++) ago[i] = reach[i] * (1 - j / (K - 1));
+        const was = thing.was(tick, ago);
+        for (let i = 0; i < n; i++) {
+          if (!(reach[i] > 0)) continue;
+          const o = (i * K + j) * 2;
+          path[o] = was.x[i];
+          path[o + 1] = was.y[i];
+        }
+      }
+    // HOW LONG EACH WAY IS: from place to place along it.
+    for (let i = 0; i < n; i++) {
+      let all = 0;
+      for (let j = 1, o = i * K * 2; j < K; j++, o += 2)
+        all += Math.hypot(path[o + 2] - path[o], path[o + 3] - path[o + 1]);
+      long[i] = all;
+    }
+    out.n = n;
+    out.now = now;
+    out.places = K;
+    out.path = path;
+    out.long = long;
+    return out;
+  }
+  return {
+    at,
+    get tail() {
+      return tail;
+    },
+    set: turnedBy('The strokes', {
+      tail(ticks) {
+        tail = wholeTicks(ticks);
+      }
+    }),
+    // (it keeps nothing: there is nothing to let go of. Whoever works the strokes out elsewhere
+    // may have something: card-strokes.js.)
+    letGo() {}
+  };
+}
+export { toldTail, PLACES, createStrokes, wholeTicks, placesFor };

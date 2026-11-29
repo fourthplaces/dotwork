@@ -1,0 +1,239 @@
+{
+ "id": "who-goes-there",
+ "title": "Who Goes There?",
+ "lines": [
+  {
+   "text": "Who Goes There?",
+   "cue": {
+    "field": 0.1,
+    "stage": 0
+   }
+  },
+  {
+   "text": "Line 1.",
+   "cue": {
+    "field": 0.32,
+    "stage": 0
+   }
+  },
+  {
+   "text": "Line 2.",
+   "cue": {
+    "field": 1,
+    "stage": 0
+   }
+  },
+  {
+   "text": "Line 3.",
+   "cue": {
+    "field": 1,
+    "stage": 0
+   }
+  },
+  {
+   "text": "Line 4.",
+   "cue": {
+    "field": 1,
+    "stage": 1
+   }
+  },
+  {
+   "text": "Line 5.",
+   "cue": {
+    "field": 1,
+    "stage": 1
+   }
+  },
+  {
+   "text": "Line 6.",
+   "cue": {
+    "field": 1,
+    "stage": 2,
+    "zoom": 1.8
+   }
+  },
+  {
+   "text": "Line 7.",
+   "cue": {
+    "field": 1,
+    "stage": 3,
+    "zoom": 1.8
+   }
+  },
+  {
+   "text": "Line 8.",
+   "cue": {
+    "field": 1,
+    "stage": 3,
+    "zoom": 1.8
+   }
+  },
+  {
+   "text": "Line 9.",
+   "cue": {
+    "field": 1,
+    "stage": 3,
+    "zoom": 1.8
+   }
+  },
+  {
+   "text": "Line 10.",
+   "cue": {
+    "field": 1,
+    "stage": 3,
+    "zoom": 1.8
+   }
+  },
+  {
+   "text": "Line 11.",
+   "cue": {
+    "field": 1,
+    "stage": 4,
+    "zoom": 1.8
+   }
+  },
+  {
+   "text": "Line 12.",
+   "cue": {
+    "field": 1,
+    "stage": 4,
+    "zoom": 2.15
+   }
+  },
+  {
+   "text": "Line 13.",
+   "cue": {
+    "field": 1,
+    "stage": 4,
+    "zoom": 1.6,
+    "energy": 0.6
+   }
+  },
+  {
+   "text": "Line 14.",
+   "cue": {
+    "field": 1,
+    "stage": 4,
+    "zoom": 1.6,
+    "energy": 0.8
+   }
+  },
+  {
+   "text": "Line 15.",
+   "cue": {
+    "field": 1,
+    "stage": 4,
+    "zoom": 1.4,
+    "energy": 0.6
+   }
+  },
+  {
+   "text": "Line 16.",
+   "cue": {
+    "field": 1,
+    "stage": 4,
+    "zoom": 0.92
+   }
+  },
+  {
+   "text": "Line 17.",
+   "cue": {
+    "field": 1,
+    "stage": 4,
+    "zoom": 0.92
+   }
+  },
+  {
+   "text": "Line 18.",
+   "cue": {
+    "field": 1,
+    "stage": 4
+   }
+  },
+  {
+   "text": "Line 19.",
+   "cue": {
+    "field": 1,
+    "stage": 4,
+    "zoom": 1.6,
+    "dim": 0.1
+   }
+  },
+  {
+   "text": "Line 20.",
+   "cue": {
+    "field": 1,
+    "stage": 4,
+    "zoom": 1.6,
+    "dim": 0.06
+   }
+  },
+  {
+   "text": "Line 21.",
+   "cue": {
+    "field": 1,
+    "stage": 4,
+    "energy": 0.8
+   }
+  },
+  {
+   "text": "Line 22.",
+   "cue": {
+    "field": 1,
+    "stage": 4
+   }
+  },
+  {
+   "text": "Line 23.",
+   "cue": {
+    "field": 1,
+    "stage": 4
+   }
+  },
+  {
+   "text": "Line 24.",
+   "cue": {
+    "field": 1,
+    "stage": 4
+   }
+  },
+  {
+   "text": "Line 25.",
+   "cue": {
+    "field": 1,
+    "stage": 4
+   }
+  },
+  {
+   "text": "Line 26.",
+   "cue": {
+    "field": 1,
+    "stage": 4,
+    "energy": 1
+   }
+  },
+  {
+   "text": "Line 27.",
+   "cue": {
+    "field": 1,
+    "stage": 4,
+    "energy": 1
+   }
+  },
+  {
+   "text": "Line 28.",
+   "cue": {
+    "field": 1,
+    "stage": 4
+   }
+  },
+  {
+   "text": "Line 29.",
+   "cue": {
+    "field": 1,
+    "stage": 4,
+    "tremor": 1
+   }
+  }
+ ]
+}

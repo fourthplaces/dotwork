@@ -1,0 +1,377 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>A change of scene, on the book</title>
+<!-- THE BOOK, SHOWN BY THE ENGINE (packages/particle-engine).
+
+     This page has the canvas, the sliders and the keys, and nothing else. What is shown, and when; a page turn as
+     Craig judged it; how many dots the book has on this screen; what a tick is: all of that is the engine's, and
+     this page asks it (its front door is /engine/index.js).
+
+     Four owners, each handing the next DOTS WITH IDS:
+       what is held        a scene of the book, as dots
+       a change            from one scene to the next: which dot goes to which, by a river, in one window
+       the strokes         each dot with the way it came; whoever paints draws that
+       what is shown       a scene; from a tap, the change from it; then the scene it came to
+
+     Craig: "From A to B, find your nearest river that flows into the nearest delta." "Yes, that's it."
+     Every tap is another chance: another river, and other dots to other places. ("We need to randomize it" "on each
+     transition".) And another KIND of river, unless one is chosen from the list (rivers.html shows them all).
+
+     Tap the picture, or space    the next page                left, right    one tick back, one tick on
+     B                            the page before              P              stop, and go on
+     1 to 8                       which ease                   [ and ]        a shorter turn, a longer one  
+     W                            the river, and the ways of the dots through it, drawn still
+
+     Bottom left: the ease. Bottom right: the kind of river, and six sliders, each opening at what Craig judged.
+     It opens on page 8 (or ?page=), where the tree gives way to the valley. -->
+<style>
+  html,
+  body {
+    margin: 0;
+    height: 100%;
+    background: #0b0c0f;
+    color: #ecebe6;
+    font:
+      13px/1.5 ui-monospace,
+      Menlo,
+      monospace;
+    overflow: hidden;
+  }
+  #room,
+  #ways {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    display: block;
+  }
+  #ways {
+    pointer-events: none;
+  }
+  #says {
+    position: fixed;
+    left: 0;
+    top: 0;
+    right: 0;
+    padding: 10px 12px;
+    pointer-events: none;
+    background: #0b0c0fb8;
+  }
+  #says span {
+    color: #a3a3ab;
+  }
+  #ease {
+    position: fixed;
+    left: 12px;
+    bottom: 12px;
+  }
+  #kinds {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    align-items: flex-end;
+    margin-bottom: 8px;
+  }
+  #kinds a {
+    color: #a3a3ab;
+  }
+  #sets {
+    position: fixed;
+    right: 12px;
+    bottom: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    align-items: flex-end;
+    color: #a3a3ab;
+  }
+  #sets label {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    background: #0b0c0fb0;
+  }
+  #sets input {
+    width: 100px;
+    accent-color: #ecebe6;
+  }
+  #sets b {
+    color: #ecebe6;
+    font-weight: normal;
+    min-width: 2.6em;
+    text-align: right;
+  }
+</style>
+<canvas id="room"></canvas>
+<canvas id="ways"></canvas>
+<div id="says">making the scenes of the book …</div>
+<div id="ease"></div>
+<div id="sets">
+  <div id="kinds" class="picks"><a href="rivers.html">see all the rivers, side by side</a></div>
+  <label>a turn's duration, in seconds <input id="duration" type="range" min="1" max="12" step="0.5"><b></b></label>
+  <label>a stroke, in seconds <input id="stroke" type="range" min="0" max="4.2" step="0.01"><b></b></label>
+  <label>darker with distance <input id="darker" type="range" min="0" max="1" step="0.01"><b></b></label>
+  <label>smaller with distance <input id="smaller" type="range" min="0" max="1" step="0.01"><b></b></label>
+  <label>to and fro: how far <input id="motion" type="range" min="0" max="3" step="0.05"><b></b></label>
+  <label>keeps to its river <input id="keeps" type="range" min="0" max="1" step="0.05"><b></b></label>
+  <label>seen on its way <input id="shows" type="range" min="0" max="1" step="0.05"><b></b></label>
+  <label>comes and goes, in seconds <input id="comes" type="range" min="0" max="2" step="0.1"><b></b></label>
+  <label>a stream lands together <input id="gusts" type="range" min="0" max="1" step="0.05"><b></b></label>
+</div>
+<script type="module">
+import {
+  bookOf,
+  dotsAt,
+  madeBefore,
+  createShow,
+  PLAIN,
+  RIVERS,
+  ANY_RIVER,
+  strokePainter,
+  drawWays,
+  rateFrom,
+  ticksDue
+} from '/engine/index.js';
+import { readInPage } from '/book/read.js';
+import { easePanel } from './panel.js';
+
+const canvas = document.getElementById('room'),
+  sheet = document.getElementById('ways'),
+  says = document.getElementById('says'),
+  asked = new URLSearchParams(location.search),
+  painter = strokePainter(canvas),
+  // WHO WORKS OUT WHERE THE DOTS ARE: the graphics card (docs/particle-on-the-card.md); or,
+  // asked for by "?processor" in the page's address, the processor, as it was before, to hold
+  // the one against the other by eye. The show is told which, once; the picture is the same,
+  // and so is everything below.
+  onCard = !asked.has('processor');
+
+// THIS SCREEN'S RATE: it is asked when it drew its first pictures, once, before anything is shown.
+const screenRate = () =>
+  new Promise(done => {
+    const times = [];
+    const look = time => {
+      times.push(time);
+      if (times.length < 24) requestAnimationFrame(look);
+      else done(rateFrom(times));
+    };
+    requestAnimationFrame(look);
+  });
+
+// THE BOOK: as written; then as pictures, with as many dots as a screen of this size has.
+const written = await readInPage('../'),
+  rate = Number(asked.get('rate')) || (await screenRate()),
+  book = bookOf(written, {
+    rate,
+    budget: Number(asked.get('budget')) || dotsAt(canvas.clientWidth, canvas.clientHeight)
+  });
+await madeBefore(
+  book,
+  (n, all) => {
+    says.textContent = 'making the scenes of the book … ' + n + ' of ' + all;
+  },
+  // (and on the graphics card too, when it is the card that works the dots out: so that no scene
+  // is made there in the middle of a change)
+  onCard ? picture => painter.card.of(picture) : undefined
+);
+
+// WHAT IS SHOWN. The page keeps only which tick it is, whether it is going, and what it costs.
+const show = createShow(book, {
+  page: Math.max(0, Math.min(book.count - 1, Number(asked.get('page') || 8) - 1)),
+  river: RIVERS.some(kind => kind.id === asked.get('river')) ? asked.get('river') : ANY_RIVER.id,
+  ...(onCard ? { strokes: painter.strokes } : {})
+});
+let tick = 0,
+  going = true,
+  drawn = false;
+const costs = { tick: 0, tap: 0 };
+
+// THE RIVER, AND THE WAYS THROUGH IT, DRAWN STILL (W): for the turn last made.
+function ways(change) {
+  drawn = !!change;
+  drawWays(sheet, change);
+}
+function go(to) {
+  // (a book of pages goes round: after the last page, the first. That is this page's to say)
+  const before = performance.now(),
+    turn = show.tap(((to % book.count) + book.count) % book.count, tick);
+  if (!turn) return;
+  costs.tap = performance.now() - before;
+  going = true;
+  ways(null);
+}
+// How far through its window the turn last made is, in ticks. Nothing: not tapped yet.
+const since = () => {
+  const turn = show.last(tick);
+  return turn ? Math.max(0, Math.min(turn.change.lasts, tick - turn.tick)) : null;
+};
+
+// THE EASE (bottom left).
+const panel = easePanel(document.getElementById('ease'), {
+  ease: () => show.settings.ease,
+  change: ease => show.set('ease', ease),
+  through: () => {
+    const turn = show.last(tick);
+    return turn ? since() / turn.change.lasts : 1;
+  }
+});
+const easeNamed = () =>
+  panel.named() ||
+  (show.settings.ease.every((v, k) => v === PLAIN.ease[k]) ? 'the ease as judged' : 'ease adjusted');
+
+// THE KIND OF RIVER (bottom right): one of them, or any, by chance at each tap.
+{
+  const box = document.getElementById('kinds'),
+    pick = id => {
+      show.set('river', id);
+      for (const button of box.querySelectorAll('button'))
+        button.className = button.dataset.id === id ? 'is' : '';
+    };
+  for (const kind of [ANY_RIVER, ...RIVERS]) {
+    const button = document.createElement('button');
+    button.textContent = kind.label;
+    button.dataset.id = kind.id;
+    button.onclick = () => pick(kind.id);
+    box.appendChild(button);
+  }
+  pick(show.settings.river);
+}
+// THE SLIDERS. Each opens at what the engine has for it, and tells the engine when it is moved.
+// ("digits": how many are shown after the point.) Four are things the show may be told, by their
+// names. How long a dot takes to come and go is the book's. How far a river's dots set out
+// together is one part of how a turn is paced.
+const sliders = {
+  duration: { digits: 1, now: () => show.settings.duration, set: v => show.set('duration', v) },
+  stroke: { digits: 2, now: () => show.settings.stroke, set: v => show.set('stroke', v) },
+  // (how depth is seen is the painter's: each is nothing until it is turned)
+  darker: { digits: 2, now: () => painter.settings.darker, set: v => painter.set('darker', v) },
+  smaller: { digits: 2, now: () => painter.settings.smaller, set: v => painter.set('smaller', v) },
+  keeps: { digits: 2, now: () => show.settings.keeps, set: v => show.set('keeps', v) },
+  shows: { digits: 2, now: () => show.settings.shows, set: v => show.set('shows', v) },
+  comes: { digits: 1, now: () => book.comes, set: v => book.set('comes', v) },
+  // (how far the book's things go to and fro, as a share of what each says: the book's)
+  motion: { digits: 2, now: () => book.motion, set: v => book.set('motion', v) },
+  gusts: {
+    digits: 2,
+    now: () => show.settings.paces.gusts,
+    set: v => show.set('paces', { ...show.settings.paces, gusts: v })
+  }
+};
+for (const name in sliders) {
+  const input = document.getElementById(name),
+    tells = input.nextElementSibling,
+    { digits, now, set } = sliders[name];
+  input.value = now();
+  input.oninput = () => {
+    set(Number(input.value));
+    tells.textContent = Number(input.value).toFixed(digits);
+  };
+  input.oninput();
+}
+// ([ and ]: the duration's slider, moved one step. One control, not two.)
+const nudge = by => {
+  const input = document.getElementById('duration');
+  input.value = Number(input.value) + by * Number(input.step);
+  input.oninput();
+};
+
+function draw() {
+  const before = performance.now(),
+    dots = show.at(tick);
+  costs.tick += (performance.now() - before - costs.tick) * 0.05;
+  painter.paint(dots);
+  panel.draw();
+  const turn = show.last(tick),
+    count = turn && turn.change.count;
+  says.innerHTML =
+    'page ' +
+    (show.page(tick) + 1) +
+    ' of ' +
+    book.count +
+    ' &nbsp;·&nbsp; ' +
+    (turn ? 'tick ' + since() + ' of ' + turn.change.lasts : 'not tapped yet') +
+    ' &nbsp;·&nbsp; ' +
+    easeNamed() +
+    (going ? '' : ' &nbsp;·&nbsp; stopped') +
+    '<br>' +
+    (turn
+      ? turn.change.n +
+        ' dots: ' +
+        count.same +
+        ' the same &nbsp;·&nbsp; ' +
+        count.turned +
+        ' hers, in another picture &nbsp;·&nbsp; ' +
+        count.became +
+        ' by the river &nbsp;·&nbsp; ' +
+        count.goes +
+        ' go &nbsp;·&nbsp; ' +
+        count.comes +
+        ' come &nbsp;·&nbsp; river: ' +
+        turn.went.label
+      : show.shown(tick).n + ' dots') +
+    '<br><span>tap or space: next page &nbsp;·&nbsp; B: the page before &nbsp;·&nbsp; ' +
+    '← →: one tick &nbsp;·&nbsp; P: stop, go on &nbsp;·&nbsp; 1 to ' +
+    panel.names.length +
+    ': ease &nbsp;·&nbsp; [ ]: the duration &nbsp;·&nbsp; W: the river and the ways<br>' +
+    rate +
+    ' pictures a second &nbsp;·&nbsp; a tick takes ' +
+    costs.tick.toFixed(1) +
+    (onCard ? ' ms to ask the graphics card' : ' ms to work out') +
+    (costs.tap ? ' &nbsp;·&nbsp; the last tap took ' + costs.tap.toFixed(0) + ' ms' : '') +
+    '</span>';
+}
+// ONE TICK FOR EACH PICTURE THE SCREEN DRAWS, and the ticks it could not draw passed over: the
+// engine says how many are due (clock.js).
+let drew = 0;
+function picture(time) {
+  if (going) tick += drew ? ticksDue(rate, time - drew) : 1;
+  drew = time;
+  draw();
+  requestAnimationFrame(picture);
+}
+requestAnimationFrame(picture);
+
+canvas.addEventListener('click', () => go(show.page(tick) + 1));
+addEventListener('keydown', event => {
+  const key = event.key;
+  if (key === ' ') {
+    event.preventDefault();
+    go(show.page(tick) + 1);
+  } else if (key === 'b' || key === 'B') go(show.page(tick) - 1);
+  else if (key === 'ArrowRight') {
+    going = false;
+    tick++;
+  } else if (key === 'ArrowLeft') {
+    going = false;
+    tick = Math.max(0, tick - 1);
+  } else if (key === 'p' || key === 'P') going = !going;
+  else if (key === 'w' || key === 'W') {
+    const turn = show.last(tick);
+    ways(drawn || !turn ? null : turn.change);
+  } else if (key === '[') nudge(-1);
+  else if (key === ']') nudge(1);
+});
+// (for whoever looks into this page by hand: the show, and the means to stop it and step it)
+window.page = {
+  show,
+  book,
+  rate,
+  costs,
+  draw,
+  get tick() {
+    return tick;
+  },
+  set tick(to) {
+    tick = to;
+  },
+  stop() {
+    going = false;
+  },
+  start() {
+    going = true;
+  }
+};
+</script>
+</html>

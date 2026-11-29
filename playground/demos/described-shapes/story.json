@@ -1,0 +1,84 @@
+{
+ "text": "One.\n\nTwo.\n\nThree.\n\nFour.\n\nFive.\n\nSix.\n\nSeven.\n\nEight.\n\nNine.\n\nTen.\n\nEleven.\n\nTwelve.\n\nThirteen.\n\nFourteen.",
+ "opens": "galaxy",
+ "cues": [
+  {
+   "go": "earth",
+   "at": {
+    "paragraph": 1
+   }
+  },
+  {
+   "go": "maple",
+   "at": {
+    "paragraph": 2
+   }
+  },
+  {
+   "go": "knot",
+   "at": {
+    "paragraph": 3
+   }
+  },
+  {
+   "go": "helix",
+   "at": {
+    "paragraph": 4
+   }
+  },
+  {
+   "go": "atom",
+   "at": {
+    "paragraph": 5
+   }
+  },
+  {
+   "go": "whirlwind",
+   "at": {
+    "paragraph": 6
+   }
+  },
+  {
+   "go": "flock",
+   "at": {
+    "paragraph": 7
+   }
+  },
+  {
+   "go": "shell",
+   "at": {
+    "paragraph": 8
+   }
+  },
+  {
+   "go": "torus",
+   "at": {
+    "paragraph": 9
+   }
+  },
+  {
+   "go": "ball",
+   "at": {
+    "paragraph": 10
+   }
+  },
+  {
+   "go": "curve",
+   "at": {
+    "paragraph": 11
+   }
+  },
+  {
+   "go": "band",
+   "at": {
+    "paragraph": 12
+   }
+  },
+  {
+   "go": "all",
+   "at": {
+    "paragraph": 13
+   }
+  }
+ ]
+}

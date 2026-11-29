@@ -1,0 +1,2145 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Simulated Strokes</title>
+<!--
+  SIMULATED STROKES. Where this came from, and what was added.
+
+  The page is the transition lab as another model rewrote it for Craig on 29 November (his copy:
+  prototypes/transition-lab/transition-lab.html): particles moved by a simulation with a fixed step, exact
+  noise, coherent pairing and release, and light added up and shown as a film camera would. Craig, of that way
+  of making a transition: "no tweening ... more like how a particle engine might do it", and of the page whose
+  dots are drawn as strokes along the way they came: "this is honestly the best one".
+
+  WHAT IS ADDED HERE joins the two: EVERY PARTICLE IS DRAWN AS A STROKE ALONG THE WAY IT HAS COME. The
+  simulation now never stops (at rest it only says where each particle stands), and every third step where
+  every particle is is kept, nine of them: so a particle's last quarter of a second is known, and its stroke
+  is a ribbon through it, widest and brightest at its head. "Draw" in the panel sets strokes against points.
+-->
+<style>
+  :root {
+    --bg: #05070d;
+    --panel: rgba(11, 14, 24, 0.78);
+    --border: rgba(255, 255, 255, 0.11);
+    --text: #eef1f7;
+    --muted: #98a2b8;
+    --accent: #7cc4ff;
+    --accent-bg: rgba(124, 196, 255, 0.16);
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: var(--bg);
+    color: var(--text);
+    font: 13px/1.4 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Inter, sans-serif;
+    -webkit-font-smoothing: antialiased;
+    user-select: none;
+  }
+  canvas#gl {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    display: block;
+    cursor: grab;
+    touch-action: none;
+  }
+  canvas#gl:active { cursor: grabbing; }
+
+  .hud-top {
+    position: fixed;
+    top: 14px;
+    left: 14px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    z-index: 10;
+    pointer-events: none;
+  }
+  .pill {
+    pointer-events: auto;
+    background: var(--panel);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    padding: 6px 12px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+  }
+  .pill strong { font-weight: 600; letter-spacing: 0.01em; }
+  .pill .dim { color: var(--muted); }
+  #perfCanvas {
+    width: 64px;
+    height: 16px;
+    display: block;
+    border-radius: 3px;
+  }
+
+  .panel {
+    position: fixed;
+    top: 14px;
+    right: 14px;
+    width: 278px;
+    max-height: calc(100vh - 28px);
+    overflow-y: auto;
+    background: var(--panel);
+    backdrop-filter: blur(16px);
+    -webkit-backdrop-filter: blur(16px);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 12px 14px 14px;
+    z-index: 10;
+    transition: transform 0.2s ease, opacity 0.2s ease;
+  }
+  .panel.collapsed {
+    transform: translateX(calc(100% + 20px));
+    opacity: 0;
+    pointer-events: none;
+  }
+  .panel-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 10px;
+  }
+  .panel-header h1 {
+    font-size: 13px;
+    font-weight: 600;
+    margin: 0;
+    letter-spacing: 0.02em;
+  }
+  .icon-btn {
+    background: rgba(255,255,255,0.06);
+    border: 1px solid var(--border);
+    color: var(--text);
+    border-radius: 8px;
+    padding: 4px 8px;
+    font-size: 11px;
+    cursor: pointer;
+  }
+  .icon-btn:hover { background: rgba(255,255,255,0.12); }
+
+  .toggle-panel-btn {
+    position: fixed;
+    top: 14px;
+    right: 14px;
+    z-index: 9;
+    background: var(--panel);
+    backdrop-filter: blur(14px);
+    border: 1px solid var(--border);
+    color: var(--text);
+    border-radius: 999px;
+    padding: 7px 13px;
+    font-size: 12px;
+    cursor: pointer;
+  }
+
+  .section {
+    margin-top: 10px;
+    padding-top: 10px;
+    border-top: 1px solid rgba(255,255,255,0.07);
+  }
+  .section-label {
+    font-size: 10px;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--muted);
+    margin-bottom: 6px;
+    display: flex;
+    justify-content: space-between;
+  }
+  .btn-row {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 5px;
+  }
+  .btn-row.four { grid-template-columns: repeat(2, 1fr); }
+  .btn-row.two { grid-template-columns: repeat(2, 1fr); }
+  button.seg {
+    background: rgba(255,255,255,0.045);
+    border: 1px solid rgba(255,255,255,0.09);
+    color: var(--muted);
+    border-radius: 8px;
+    padding: 6px 6px;
+    font-size: 11.5px;
+    cursor: pointer;
+    transition: background 0.14s, color 0.14s, border-color 0.14s;
+  }
+  button.seg:hover {
+    color: var(--text);
+    background: rgba(255,255,255,0.09);
+  }
+  button.seg.active {
+    background: var(--accent-bg);
+    border-color: rgba(124, 196, 255, 0.55);
+    color: #e6f4ff;
+    font-weight: 500;
+  }
+
+  .slider-row {
+    margin-top: 7px;
+  }
+  .slider-head {
+    display: flex;
+    justify-content: space-between;
+    font-size: 11.5px;
+    margin-bottom: 2px;
+  }
+  .slider-head span:last-child {
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+  }
+  input[type="range"] {
+    width: 100%;
+    height: 4px;
+    accent-color: var(--accent);
+    cursor: pointer;
+  }
+
+  .transport {
+    display: flex;
+    gap: 5px;
+    margin-top: 8px;
+  }
+  .transport button {
+    flex: 1;
+    background: rgba(255,255,255,0.06);
+    border: 1px solid rgba(255,255,255,0.12);
+    color: var(--text);
+    border-radius: 8px;
+    padding: 6px 8px;
+    font-size: 11.5px;
+    cursor: pointer;
+  }
+  .transport button:hover { background: rgba(255,255,255,0.12); }
+  .transport button.active {
+    background: var(--accent-bg);
+    border-color: rgba(124, 196, 255, 0.55);
+  }
+
+  .progress-wrap {
+    margin-top: 8px;
+    height: 4px;
+    background: rgba(255,255,255,0.08);
+    border-radius: 99px;
+    overflow: hidden;
+  }
+  .progress-bar {
+    height: 100%;
+    width: 0%;
+    background: linear-gradient(90deg, #5ea8ff, #a6e3ff);
+    transition: width 0.04s linear;
+  }
+
+  .err {
+    position: fixed;
+    inset: 0;
+    display: none;
+    align-items: center;
+    justify-content: center;
+    padding: 24px;
+    background: #070910;
+    color: #ff9c9c;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    white-space: pre-wrap;
+    z-index: 99;
+  }
+</style>
+</head>
+<body>
+<canvas id="gl"></canvas>
+<div id="err" class="err"></div>
+
+<div class="hud-top">
+  <div class="pill">
+    <strong id="shapeBadge">Galaxy</strong>
+    <span class="dim" id="modeBadge">Flow</span>
+    <span class="dim">·</span>
+    <span id="fpsText" style="font-variant-numeric:tabular-nums">60 fps</span>
+    <canvas id="perfCanvas" width="64" height="16"></canvas>
+  </div>
+</div>
+
+<button id="openPanelBtn" class="toggle-panel-btn" style="display:none">Controls</button>
+
+<aside id="panel" class="panel">
+  <div class="panel-header">
+    <h1>Transition Lab</h1>
+    <button id="closePanelBtn" class="icon-btn">Hide</button>
+  </div>
+
+  <div class="section" style="margin-top:0;padding-top:0;border-top:0">
+    <div class="section-label"><span>Shape</span><span id="countLabel">80k</span></div>
+    <div class="btn-row four" id="shapeButtons">
+      <button class="seg active" data-shape="galaxy">Galaxy</button>
+      <button class="seg" data-shape="earth">Earth</button>
+      <button class="seg" data-shape="maple">Maple Tree</button>
+      <button class="seg" data-shape="lotus">Torus Ribbon</button>
+    </div>
+    <div class="progress-wrap"><div class="progress-bar" id="progressBar"></div></div>
+    <div class="transport">
+      <button id="playBtn" class="active">Auto</button>
+      <button id="pauseBtn">Pause</button>
+      <button id="stepBtn">Step +1f</button>
+      <button id="replayBtn">Replay</button>
+    </div>
+  </div>
+
+  <div class="section">
+    <div class="section-label"><span>Transition Mode</span></div>
+    <div class="btn-row" id="modeButtons">
+      <button class="seg active" data-mode="flow">Flow</button>
+      <button class="seg" data-mode="wind">Wind</button>
+      <button class="seg" data-mode="swirl">Swirl</button>
+    </div>
+  </div>
+
+  <div class="section">
+    <div class="section-label"><span>Draw</span></div>
+    <div class="btn-row" id="drawButtons">
+      <button class="seg active" data-draw="strokes">Strokes</button>
+      <button class="seg" data-draw="points">Points</button>
+    </div>
+  </div>
+
+  <div class="section">
+    <div class="section-label"><span>Pairing (A/B Compare)</span></div>
+    <div class="btn-row" id="pairButtons">
+      <button class="seg active" data-pair="hilbert">Hilbert</button>
+      <button class="seg" data-pair="morton">Morton</button>
+      <button class="seg" data-pair="random">Random</button>
+    </div>
+  </div>
+
+  <div class="section">
+    <div class="section-label"><span>Particles &amp; Pipeline</span></div>
+    <div class="btn-row" id="countButtons">
+      <button class="seg" data-count="45000">45k</button>
+      <button class="seg active" data-count="80000">80k</button>
+      <button class="seg" data-count="110000">110k</button>
+    </div>
+  </div>
+
+  <div class="section">
+    <div class="section-label"><span>Simulation &amp; Look</span></div>
+    <div class="slider-row">
+      <div class="slider-head"><span>Duration</span><span id="v_dur">2.8s</span></div>
+      <input id="s_dur" type="range" min="1.2" max="5.0" step="0.1" value="2.8">
+    </div>
+    <div class="slider-row">
+      <div class="slider-head"><span>Stagger</span><span id="v_stagger">0.75</span></div>
+      <input id="s_stagger" type="range" min="0" max="1.4" step="0.05" value="0.75">
+    </div>
+    <div class="slider-row">
+      <div class="slider-head"><span>Turbulence</span><span id="v_noise">0.85</span></div>
+      <input id="s_noise" type="range" min="0" max="1.8" step="0.05" value="0.85">
+    </div>
+    <div class="slider-row">
+      <div class="slider-head"><span>Streak</span><span id="v_streak">0.75</span></div>
+      <input id="s_streak" type="range" min="0" max="2.0" step="0.05" value="0.75">
+    </div>
+    <div class="slider-row">
+      <div class="slider-head"><span>Particle Size</span><span id="v_size">0.95</span></div>
+      <input id="s_size" type="range" min="0.5" max="2.4" step="0.05" value="0.95">
+    </div>
+    <div class="slider-row">
+      <div class="slider-head"><span>Bloom Glow</span><span id="v_glow">0.70</span></div>
+      <input id="s_glow" type="range" min="0" max="1.6" step="0.05" value="0.70">
+    </div>
+    <div class="slider-row">
+      <div class="slider-head"><span>Depth of Field</span><span id="v_dof">0.45</span></div>
+      <input id="s_dof" type="range" min="0" max="1.4" step="0.05" value="0.45">
+    </div>
+  </div>
+</aside>
+
+<script>
+(() => {
+'use strict';
+
+const errEl = document.getElementById('err');
+function fail(msg) {
+  errEl.style.display = 'flex';
+  errEl.textContent = msg;
+  throw new Error(msg);
+}
+
+const canvas = document.getElementById('gl');
+const gl = canvas.getContext('webgl2', {
+  alpha: false,
+  antialias: false,
+  depth: false,
+  stencil: false,
+  powerPreference: 'high-performance',
+  preserveDrawingBuffer: false,
+});
+if (!gl) fail('WebGL2 is not available in this browser.');
+
+const extColorFloat = gl.getExtension('EXT_color_buffer_float');
+const extColorHalf = gl.getExtension('EXT_color_buffer_half_float');
+if (!extColorFloat && !extColorHalf) {
+  fail('EXT_color_buffer_float / EXT_color_buffer_half_float is required for HDR rendering.');
+}
+const HDR_INTERNAL = gl.RGBA16F;
+const HDR_TYPE = gl.HALF_FLOAT;
+
+// ---------------------------------------------------------------------------
+// Deterministic RNG & 3D Value/FBM helpers for rich procedural shapes
+// ---------------------------------------------------------------------------
+function mulberry32(seed) {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6D2B79F5) >>> 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function hash3(x, y, z) {
+  let n = Math.imul(x, 374761393) + Math.imul(y, 668265263) + Math.imul(z, 2147483647);
+  n = (n ^ (n >>> 13)) >>> 0;
+  n = Math.imul(n, 1274126177) >>> 0;
+  return ((n ^ (n >>> 16)) >>> 0) / 4294967296;
+}
+
+function vnoise3(x, y, z) {
+  const ix = Math.floor(x), iy = Math.floor(y), iz = Math.floor(z);
+  const fx = x - ix, fy = y - iy, fz = z - iz;
+  const ux = fx * fx * (3 - 2 * fx);
+  const uy = fy * fy * (3 - 2 * fy);
+  const uz = fz * fz * (3 - 2 * fz);
+  const c000 = hash3(ix, iy, iz),     c100 = hash3(ix + 1, iy, iz);
+  const c010 = hash3(ix, iy + 1, iz), c110 = hash3(ix + 1, iy + 1, iz);
+  const c001 = hash3(ix, iy, iz + 1), c101 = hash3(ix + 1, iy, iz + 1);
+  const c011 = hash3(ix, iy + 1, iz + 1), c111 = hash3(ix + 1, iy + 1, iz + 1);
+  const x00 = c000 + (c100 - c000) * ux;
+  const x10 = c010 + (c110 - c010) * ux;
+  const x01 = c001 + (c101 - c001) * ux;
+  const x11 = c011 + (c111 - c011) * ux;
+  const y0 = x00 + (x10 - x00) * uy;
+  const y1 = x01 + (x11 - x01) * uy;
+  return y0 + (y1 - y0) * uz;
+}
+
+function fbm3(x, y, z, oct = 4) {
+  let sum = 0, amp = 0.5, freq = 1;
+  for (let i = 0; i < oct; i++) {
+    sum += amp * vnoise3(x * freq, y * freq, z * freq);
+    freq *= 2.04;
+    amp *= 0.5;
+  }
+  return sum;
+}
+
+// Convert sRGB [0..1] to linear light for physically-correct additive accumulation
+function srgbToLin(c) {
+  return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+}
+function writeLinColor(arr, off, r, g, b) {
+  arr[off]     = srgbToLin(Math.max(0, Math.min(1, r)));
+  arr[off + 1] = srgbToLin(Math.max(0, Math.min(1, g)));
+  arr[off + 2] = srgbToLin(Math.max(0, Math.min(1, b)));
+}
+
+// ---------------------------------------------------------------------------
+// Spatial Pairing Keys: 3D Hilbert Curve (continuous, no octant jumps),
+// 3D Morton Code (Z-order), and Random (for A/B comparison)
+// ---------------------------------------------------------------------------
+function hilbert3DKey(x, y, z) {
+  // Quantize [-1.3, 1.3] to 10-bit integers [0..1023]
+  const q = v => Math.max(0, Math.min(1023, Math.floor((v + 1.3) / 2.6 * 1023)));
+  let X = q(x), Y = q(y), Z = q(z);
+  // Skilling's Axe-to-Transpose inverse Gray transformation (3D, 10 bits)
+  let M = 1 << 9;
+  for (let Q = M; Q > 1; Q >>= 1) {
+    const P = Q - 1;
+    if (X & Q) X ^= P; else { const t = (X ^ X) & P; X ^= t; }
+    if (Y & Q) X ^= P; else { const t = (X ^ Y) & P; X ^= t; Y ^= t; }
+    if (Z & Q) X ^= P; else { const t = (X ^ Z) & P; X ^= t; Z ^= t; }
+  }
+  Y ^= X;
+  Z ^= Y;
+  let t = 0;
+  for (let Q = M; Q > 1; Q >>= 1) {
+    if (Z & Q) t ^= Q - 1;
+  }
+  X ^= t; Y ^= t; Z ^= t;
+  // Interleave 10 bits each into a 30-bit integer
+  let h = 0;
+  for (let b = 9; b >= 0; b--) {
+    h = (h * 8) + (((X >> b) & 1) << 2) + (((Y >> b) & 1) << 1) + ((Z >> b) & 1);
+  }
+  return h;
+}
+
+function morton3DKey(x, y, z) {
+  const q = v => Math.max(0, Math.min(1023, Math.floor((v + 1.3) / 2.6 * 1023)));
+  const X = q(x), Y = q(y), Z = q(z);
+  let m = 0;
+  for (let b = 9; b >= 0; b--) {
+    m = (m * 8) + (((X >> b) & 1) << 2) + (((Y >> b) & 1) << 1) + ((Z >> b) & 1);
+  }
+  return m;
+}
+
+// ---------------------------------------------------------------------------
+// Procedural 3D Shapes (Galaxy, Earth, Maple Tree, Lotus Torus)
+// ---------------------------------------------------------------------------
+const MAX_N = 110000;
+
+function makeGalaxy(N) {
+  const pos = new Float32Array(N * 3);
+  const col = new Float32Array(N * 3);
+  const rand = mulberry32(104729);
+  const arms = 4;
+  for (let i = 0; i < N; i++) {
+    const p3 = i * 3;
+    const kind = rand();
+    let x, y, z, r, g, b;
+    if (kind < 0.22) {
+      // Luminous galactic core bulge
+      const u = Math.pow(rand(), 1.9) * 0.34;
+      const th = rand() * Math.PI * 2;
+      const ph = Math.acos(2 * rand() - 1);
+      x = u * Math.sin(ph) * Math.cos(th);
+      y = u * Math.cos(ph) * 0.42;
+      z = u * Math.sin(ph) * Math.sin(th);
+      const hot = 1.0 - u / 0.34;
+      r = 1.0;
+      g = 0.78 + 0.20 * hot;
+      b = 0.48 + 0.44 * hot;
+    } else if (kind < 0.90) {
+      // Spiral arms with soft Gaussian scatter
+      const arm = Math.floor(rand() * arms);
+      const rad = 0.08 + Math.pow(rand(), 0.78) * 0.98;
+      const twist = 3.45 * Math.pow(rad, 0.72);
+      const spread = (rand() + rand() + rand() - 1.5) * (0.14 + 0.24 * rad);
+      const angle = (arm / arms) * Math.PI * 2 + twist + spread;
+      const thickness = (rand() + rand() - 1.0) * (0.09 * Math.exp(-rad * 2.4) + 0.025);
+      x = Math.cos(angle) * rad;
+      y = thickness;
+      z = Math.sin(angle) * rad;
+      // Rich temperature gradient: amber inner -> cyan mid -> indigo/magenta outer
+      const t = Math.min(1, rad / 1.05);
+      const neb = rand();
+      if (neb < 0.14 && rad > 0.32) {
+        // Warm rose H-II star-forming knots
+        r = 0.98; g = 0.38 + 0.22 * (1 - t); b = 0.62 + 0.25 * t;
+      } else {
+        r = 0.98 * (1 - t) * (1 - t) + 0.24 * t;
+        g = 0.76 * (1 - t) + 0.66 * Math.sin(t * Math.PI) * 0.8 + 0.38 * t;
+        b = 0.42 * (1 - t) + 1.0 * Math.pow(t, 0.55);
+      }
+    } else {
+      // Faint outer halo stars
+      const rad = 0.35 + rand() * 0.82;
+      const th = rand() * Math.PI * 2;
+      const ph = Math.acos(2 * rand() - 1);
+      x = rad * Math.sin(ph) * Math.cos(th);
+      y = rad * Math.cos(ph) * 0.32;
+      z = rad * Math.sin(ph) * Math.sin(th);
+      r = 0.55 + 0.35 * rand();
+      g = 0.65 + 0.30 * rand();
+      b = 0.95;
+    }
+    pos[p3] = x; pos[p3 + 1] = y; pos[p3 + 2] = z;
+    writeLinColor(col, p3, r, g, b);
+  }
+  return { name: 'galaxy', label: 'Galaxy', pos, col, tilt: 0.58, roll: -0.22, spin: 0.16, solid: 0.0 };
+}
+
+function makeEarth(N) {
+  const pos = new Float32Array(N * 3);
+  const col = new Float32Array(N * 3);
+  const rand = mulberry32(203947);
+  const R = 0.84;
+  for (let i = 0; i < N; i++) {
+    const p3 = i * 3;
+    const isCloud = rand() < 0.21;
+    // Uniform sphere via Fibonacci + jitter
+    const y0 = 1 - 2 * rand();
+    const r0 = Math.sqrt(Math.max(0, 1 - y0 * y0));
+    const th = rand() * Math.PI * 2;
+    const nx = r0 * Math.cos(th), ny = y0, nz = r0 * Math.sin(th);
+
+    if (isCloud) {
+      // Swirling wispy cloud bands floating above the surface
+      const swirlA = Math.atan2(nz, nx) + Math.sin(ny * 5.0) * 0.35;
+      const cx = Math.cos(swirlA) * r0, cz = Math.sin(swirlA) * r0;
+      const c = fbm3(cx * 3.1 + 11.4, ny * 4.2 + 3.1, cz * 3.1 + 7.2, 4);
+      if (c > 0.47) {
+        const rad = R * 1.032;
+        pos[p3] = nx * rad; pos[p3 + 1] = ny * rad; pos[p3 + 2] = nz * rad;
+        const w = 0.82 + 0.18 * (c - 0.47) / 0.53;
+        writeLinColor(col, p3, w * 0.94, w * 0.97, w);
+        continue;
+      }
+    }
+    const rad = R;
+    pos[p3] = nx * rad; pos[p3 + 1] = ny * rad; pos[p3 + 2] = nz * rad;
+    const lat = Math.abs(ny);
+    const cont = fbm3(nx * 2.15 + 4.3, ny * 2.15 + 1.7, nz * 2.15 + 9.2, 5);
+    const detail = fbm3(nx * 6.5 - 2.1, ny * 6.5 + 5.4, nz * 6.5 + 1.3, 3);
+    let r, g, b;
+    if (lat > 0.80 + (detail - 0.5) * 0.14) {
+      // Polar ice caps
+      r = 0.88; g = 0.94; b = 1.0;
+    } else if (cont > 0.505) {
+      // Continents: coastal emerald -> inland forest -> arid ochre -> mountain snow
+      const elev = (cont - 0.505) / 0.32;
+      const arid = Math.max(0, 1 - Math.abs(lat - 0.36) * 4.0) * detail;
+      if (elev > 0.52) {
+        r = 0.72; g = 0.68; b = 0.62;
+      } else if (arid > 0.42) {
+        r = 0.82; g = 0.67; b = 0.40;
+      } else {
+        r = 0.18 + 0.30 * elev;
+        g = 0.58 + 0.20 * (1 - elev) * detail;
+        b = 0.24 + 0.10 * (1 - elev);
+      }
+    } else {
+      // Oceans: deep indigo -> turquoise coastal shelf
+      const shelf = Math.max(0, (cont - 0.41) / 0.095);
+      r = 0.06 + 0.10 * shelf;
+      g = 0.24 + 0.40 * shelf;
+      b = 0.62 + 0.32 * shelf;
+    }
+    writeLinColor(col, p3, r, g, b);
+  }
+  return { name: 'earth', label: 'Earth', pos, col, tilt: 0.28, roll: 0.18, spin: 0.19, solid: 1.0 };
+}
+
+function makeMaple(N) {
+  const pos = new Float32Array(N * 3);
+  const col = new Float32Array(N * 3);
+  const rand = mulberry32(319823);
+
+  // Build skeleton segments: trunk + graceful branching crown
+  const segs = [];
+  const tips = [];
+  function branch(x, y, z, dx, dy, dz, len, rad, depth) {
+    const steps = 4;
+    let cx = x, cy = y, cz = z;
+    let vx = dx, vy = dy, vz = dz;
+    for (let s = 0; s < steps; s++) {
+      const t0 = s / steps, t1 = (s + 1) / steps;
+      const segLen = len / steps;
+      vx += (rand() - 0.5) * 0.22;
+      vz += (rand() - 0.5) * 0.22;
+      vy += depth === 0 ? 0.06 : 0.02;
+      const inv = 1 / Math.hypot(vx, vy, vz);
+      vx *= inv; vy *= inv; vz *= inv;
+      const nx = cx + vx * segLen, ny = cy + vy * segLen, nz = cz + vz * segLen;
+      segs.push({
+        ax: cx, ay: cy, az: cz,
+        bx: nx, by: ny, bz: nz,
+        r0: rad * (1 - 0.28 * t0),
+        r1: rad * (1 - 0.28 * t1),
+        weight: segLen * rad,
+      });
+      cx = nx; cy = ny; cz = nz;
+    }
+    if (depth >= 2) {
+      tips.push({ x: cx, y: cy, z: cz, r: 0.22 + rand() * 0.16 });
+    }
+    if (depth < 3) {
+      const kids = depth === 0 ? 5 : (depth === 1 ? 3 : 2);
+      for (let k = 0; k < kids; k++) {
+        const az = (k / kids) * Math.PI * 2 + rand() * 0.85;
+        const spread = depth === 0 ? (0.48 + rand() * 0.32) : (0.55 + rand() * 0.38);
+        const ndx = vx * 0.55 + Math.cos(az) * spread;
+        const ndy = Math.max(0.18, vy * 0.72 + (rand() - 0.25) * 0.35);
+        const ndz = vz * 0.55 + Math.sin(az) * spread;
+        const inv = 1 / Math.hypot(ndx, ndy, ndz);
+        branch(cx, cy, cz, ndx * inv, ndy * inv, ndz * inv, len * (0.64 + rand() * 0.14), rad * 0.62, depth + 1);
+      }
+    }
+  }
+  branch(0, -0.88, 0, 0.03, 1, -0.02, 0.62, 0.088, 0);
+
+  let totalW = 0;
+  for (const s of segs) totalW += s.weight;
+  const cdf = new Float32Array(segs.length);
+  let acc = 0;
+  for (let i = 0; i < segs.length; i++) { acc += segs[i].weight / totalW; cdf[i] = acc; }
+
+  const woodCount = Math.floor(N * 0.22);
+  const groundCount = Math.floor(N * 0.08);
+  for (let i = 0; i < N; i++) {
+    const p3 = i * 3;
+    if (i < woodCount) {
+      // Binary search weighted segment
+      const u = rand();
+      let lo = 0, hi = segs.length - 1;
+      while (lo < hi) { const mid = (lo + hi) >> 1; if (cdf[mid] < u) lo = mid + 1; else hi = mid; }
+      const s = segs[lo];
+      const t = rand();
+      const rad = (s.r0 + (s.r1 - s.r0) * t) * Math.sqrt(0.35 + 0.65 * rand());
+      const th = rand() * Math.PI * 2;
+      pos[p3]     = s.ax + (s.bx - s.ax) * t + Math.cos(th) * rad;
+      pos[p3 + 1] = s.ay + (s.by - s.ay) * t;
+      pos[p3 + 2] = s.az + (s.bz - s.az) * t + Math.sin(th) * rad;
+      const shade = 0.62 + 0.38 * rand();
+      writeLinColor(col, p3, 0.42 * shade, 0.26 * shade, 0.16 * shade);
+    } else if (i < woodCount + groundCount) {
+      // Fallen autumn leaves pooling at the base
+      const r = 0.08 + Math.pow(rand(), 0.65) * 0.82;
+      const th = rand() * Math.PI * 2;
+      pos[p3] = Math.cos(th) * r;
+      pos[p3 + 1] = -0.88 + (rand() - 0.5) * 0.035;
+      pos[p3 + 2] = Math.sin(th) * r;
+      const w = rand();
+      writeLinColor(col, p3, 0.85 + 0.15 * w, 0.22 + 0.45 * w, 0.06);
+    } else {
+      // Lush multi-clustered autumn maple canopy
+      const tip = tips[Math.floor(rand() * tips.length)];
+      const u = Math.pow(rand(), 0.52) * tip.r;
+      const th = rand() * Math.PI * 2;
+      const ph = Math.acos(2 * rand() - 1);
+      const x = tip.x + u * Math.sin(ph) * Math.cos(th);
+      const y = tip.y + u * Math.cos(ph) * 0.76 + 0.04;
+      const z = tip.z + u * Math.sin(ph) * Math.sin(th);
+      pos[p3] = x; pos[p3 + 1] = y; pos[p3 + 2] = z;
+      // Rich crimson -> fiery orange -> sunlit gold on upper canopy
+      const sun = Math.max(0, Math.min(1, (y + 0.15) * 0.95 + (rand() - 0.5) * 0.35));
+      const r = 0.82 + 0.18 * sun;
+      const g = 0.11 + 0.66 * Math.pow(sun, 1.35);
+      const b = 0.05 + 0.14 * Math.pow(sun, 2.2);
+      writeLinColor(col, p3, r, g, b);
+    }
+  }
+  return { name: 'maple', label: 'Maple Tree', pos, col, tilt: 0.14, roll: 0.0, spin: 0.13, solid: 0.0 };
+}
+
+function makeLotus(N) {
+  // Sculptural (3, 5) torus-knot ribbon with bioluminescent teal/gold/violet palette
+  const pos = new Float32Array(N * 3);
+  const col = new Float32Array(N * 3);
+  const rand = mulberry32(487211);
+  for (let i = 0; i < N; i++) {
+    const p3 = i * 3;
+    const t = rand() * Math.PI * 2;
+    const p = 3, q = 5;
+    const r = 0.56 + 0.28 * Math.cos(q * t);
+    const cx = r * Math.cos(p * t);
+    const cy = 0.34 * Math.sin(q * t);
+    const cz = r * Math.sin(p * t);
+
+    // Local tangent & ribbon cross-section
+    const dt = 0.002;
+    const r2 = 0.56 + 0.28 * Math.cos(q * (t + dt));
+    let tx = r2 * Math.cos(p * (t + dt)) - cx;
+    let ty = 0.34 * Math.sin(q * (t + dt)) - cy;
+    let tz = r2 * Math.sin(p * (t + dt)) - cz;
+    const tl = Math.hypot(tx, ty, tz) || 1;
+    tx /= tl; ty /= tl; tz /= tl;
+
+    // Cross with up to get ribbon width & thickness
+    let bx = -tz, by = 0, bz = tx;
+    const bl = Math.hypot(bx, by, bz) || 1;
+    bx /= bl; bz /= bl;
+    const nx = ty * bz - tz * by;
+    const ny = tz * bx - tx * bz;
+    const nz = tx * by - ty * bx;
+
+    const across = (rand() + rand() - 1.0) * 0.16;
+    const thick = (rand() + rand() - 1.0) * 0.045;
+    const twist = t * 4.0;
+    const ct = Math.cos(twist), st = Math.sin(twist);
+    const ox = (bx * ct + nx * st) * across + (nx * ct - bx * st) * thick;
+    const oy = (by * ct + ny * st) * across + (ny * ct - by * st) * thick;
+    const oz = (bz * ct + nz * st) * across + (nz * ct - bz * st) * thick;
+
+    pos[p3] = cx + ox; pos[p3 + 1] = cy + oy; pos[p3 + 2] = cz + oz;
+    const phase = 0.5 + 0.5 * Math.sin(t * 3.0 + across * 4.0);
+    const edge = Math.min(1, Math.abs(across) / 0.15);
+    const cr = 0.25 + 0.72 * phase + 0.15 * edge;
+    const cg = 0.76 * (1 - 0.45 * phase) + 0.18 * edge;
+    const cb = 0.96 - 0.48 * phase;
+    writeLinColor(col, p3, cr, cg, cb);
+  }
+  return { name: 'lotus', label: 'Torus Ribbon', pos, col, tilt: 0.42, roll: -0.14, spin: 0.22, solid: 0.0 };
+}
+
+// Precompute sorted orderings per shape for instant pairing switching
+function buildShapeOrders(shape) {
+  const N = shape.pos.length / 3;
+  const idx = new Int32Array(N);
+  const keys = new Float64Array(N);
+
+  const makeOrder = keyFn => {
+    for (let i = 0; i < N; i++) {
+      idx[i] = i;
+      keys[i] = keyFn(shape.pos[i * 3], shape.pos[i * 3 + 1], shape.pos[i * 3 + 2], i);
+    }
+    idx.sort((a, b) => keys[a] - keys[b]);
+    const outPos = new Float32Array(N * 3);
+    const outCol = new Float32Array(N * 3);
+    for (let i = 0; i < N; i++) {
+      const src = idx[i] * 3, dst = i * 3;
+      outPos[dst] = shape.pos[src];
+      outPos[dst + 1] = shape.pos[src + 1];
+      outPos[dst + 2] = shape.pos[src + 2];
+      outCol[dst] = shape.col[src];
+      outCol[dst + 1] = shape.col[src + 1];
+      outCol[dst + 2] = shape.col[src + 2];
+    }
+    return { pos: outPos, col: outCol };
+  };
+
+  const rand = mulberry32(shape.name.charCodeAt(0) * 9973 + 17);
+  const randKeys = new Float32Array(N);
+  for (let i = 0; i < N; i++) randKeys[i] = rand();
+
+  shape.ordered = {
+    hilbert: makeOrder((x, y, z) => hilbert3DKey(x, y, z)),
+    morton:  makeOrder((x, y, z) => morton3DKey(x, y, z)),
+    random:  makeOrder((x, y, z, i) => randKeys[i]),
+  };
+  return shape;
+}
+
+const SHAPES = {
+  galaxy: buildShapeOrders(makeGalaxy(MAX_N)),
+  earth:  buildShapeOrders(makeEarth(MAX_N)),
+  maple:  buildShapeOrders(makeMaple(MAX_N)),
+  lotus:  buildShapeOrders(makeLotus(MAX_N)),
+};
+const SHAPE_ORDER = ['galaxy', 'earth', 'maple', 'lotus'];
+
+// ---------------------------------------------------------------------------
+// GLSL Shared Math: Integer Hash (zero sin() precision banding),
+// Analytical 3D Simplex Noise + Exact Analytical Curl (C^2 smooth everywhere)
+// ---------------------------------------------------------------------------
+const SHARED_GLSL = /* glsl */`
+const float PI  = 3.14159265359;
+const float TAU = 6.28318530718;
+
+// PCG-style integer hash — exact across any particle ID up to 2^32
+uint pcg(uint v) {
+  uint state = v * 747796405u + 2891336453u;
+  uint word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+  return (word >> 22u) ^ word;
+}
+float own(uint id, uint salt) {
+  return float(pcg(id * 1664525u + salt * 1013904223u)) * (1.0 / 4294967296.0);
+}
+
+vec3 rotY(vec3 p, float a) {
+  float c = cos(a), s = sin(a);
+  return vec3(p.x * c + p.z * s, p.y, -p.x * s + p.z * c);
+}
+vec3 held(vec3 p, vec4 f) {
+  p = rotY(p, f.z);
+  float cx = cos(f.x), sx = sin(f.x);
+  p = vec3(p.x, p.y * cx - p.z * sx, p.y * sx + p.z * cx);
+  float cy = cos(f.y), sy = sin(f.y);
+  return vec3(p.x * cy - p.y * sy, p.x * sy + p.y * cy, p.z);
+}
+float quintic(float t) {
+  t = clamp(t, 0.0, 1.0);
+  return t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
+}
+
+// 3D Simplex noise with analytical gradient (Ashima / Gustavson)
+// Returns vec4(dN/dx, dN/dy, dN/dz, N)
+vec4 mod289(vec4 x) { return x - floor(x * (1.0 / 289.0)) * 289.0; }
+vec3 mod289(vec3 x) { return x - floor(x * (1.0 / 289.0)) * 289.0; }
+vec4 permute(vec4 x) { return mod289(((x * 34.0) + 1.0) * x); }
+vec4 taylorInvSqrt(vec4 r) { return 1.79284291400159 - 0.85373472095314 * r; }
+
+vec4 snoiseGrad(vec3 v) {
+  const vec2 C = vec2(1.0 / 6.0, 1.0 / 3.0);
+  const vec4 D = vec4(0.0, 0.5, 1.0, 2.0);
+  vec3 i  = floor(v + dot(v, C.yyy));
+  vec3 x0 = v - i + dot(i, C.xxx);
+  vec3 g  = step(x0.yzx, x0.xyz);
+  vec3 l  = 1.0 - g;
+  vec3 i1 = min(g.xyz, l.zxy);
+  vec3 i2 = max(g.xyz, l.zxy);
+  vec3 x1 = x0 - i1 + C.xxx;
+  vec3 x2 = x0 - i2 + C.yyy;
+  vec3 x3 = x0 - D.yyy;
+  i = mod289(i);
+  vec4 p = permute(permute(permute(
+             i.z + vec4(0.0, i1.z, i2.z, 1.0))
+           + i.y + vec4(0.0, i1.y, i2.y, 1.0))
+           + i.x + vec4(0.0, i1.x, i2.x, 1.0));
+  float n_ = 0.142857142857;
+  vec3 ns = n_ * D.wyz - D.xzx;
+  vec4 j = p - 49.0 * floor(p * ns.z * ns.z);
+  vec4 x_ = floor(j * ns.z);
+  vec4 y_ = floor(j - 7.0 * x_);
+  vec4 x = x_ * ns.x + ns.yyyy;
+  vec4 y = y_ * ns.x + ns.yyyy;
+  vec4 h = 1.0 - abs(x) - abs(y);
+  vec4 b0 = vec4(x.xy, y.xy);
+  vec4 b1 = vec4(x.zw, y.zw);
+  vec4 s0 = floor(b0) * 2.0 + 1.0;
+  vec4 s1 = floor(b1) * 2.0 + 1.0;
+  vec4 sh = -step(h, vec4(0.0));
+  vec4 a0 = b0.xzyw + s0.xzyw * sh.xxyy;
+  vec4 a1 = b1.xzyw + s1.xzyw * sh.zzww;
+  vec3 p0 = vec3(a0.xy, h.x);
+  vec3 p1 = vec3(a0.zw, h.y);
+  vec3 p2 = vec3(a1.xy, h.z);
+  vec3 p3 = vec3(a1.zw, h.w);
+  vec4 norm = taylorInvSqrt(vec4(dot(p0, p0), dot(p1, p1), dot(p2, p2), dot(p3, p3)));
+  p0 *= norm.x; p1 *= norm.y; p2 *= norm.z; p3 *= norm.w;
+  vec4 m = max(0.6 - vec4(dot(x0, x0), dot(x1, x1), dot(x2, x2), dot(x3, x3)), 0.0);
+  vec4 m2 = m * m;
+  vec4 m4 = m2 * m2;
+  vec4 pdotx = vec4(dot(p0, x0), dot(p1, x1), dot(p2, x2), dot(p3, x3));
+  vec4 temp = m2 * m * pdotx;
+  vec3 grad = -8.0 * (temp.x * x0 + temp.y * x1 + temp.z * x2 + temp.w * x3)
+            + (m4.x * p0 + m4.y * p1 + m4.z * p2 + m4.w * p3);
+  return 42.0 * vec4(grad, dot(m4, pdotx));
+}
+
+// Divergence-free analytical curl from two uncorrelated 3D Simplex potentials
+// Zero grid boundaries, C^2 continuous everywhere
+vec3 curlNoise(vec3 p) {
+  vec3 g1 = snoiseGrad(p).xyz;
+  vec3 g2 = snoiseGrad(p + vec3(31.416, -47.853, 12.793)).xyz;
+  vec3 g3 = snoiseGrad(p + vec3(-23.191, 19.472, -37.219)).xyz;
+  return vec3(g3.y - g2.z, g1.z - g3.x, g2.x - g1.y) * 0.42;
+}
+
+vec3 multiCurl(vec3 p, float t) {
+  // Large sweeping rivers + finer secondary filaments
+  vec3 c1 = curlNoise(p * 0.92 + vec3(0.0, t * 0.14, t * 0.18));
+  vec3 c2 = curlNoise(p * 2.05 + vec3(t * 0.26, -t * 0.15, 0.0));
+  return c1 * 0.78 + c2 * 0.28;
+}
+`;
+
+// ---------------------------------------------------------------------------
+// 1. Simulation Step Vertex Shader (Transform Feedback, Fixed Substep dt)
+//    - Exact analytical critically-damped spring tracking moving target (b, v_b)
+//    - Frozen release wave on beganA (no launch-boundary flicker)
+//    - Smooth bell-curve force envelope (C^1/C^2 lift-off, zero frame-1 jerk)
+//    - Never mutates feedback state with late mix(p, b, ...)
+// ---------------------------------------------------------------------------
+const STEP_VS = `#version 300 es
+precision highp float;
+${SHARED_GLSL}
+
+in vec3 placeA, placeB;
+in vec4 prevPos, prevVel;   // xyz = pos, w = alpha;  xyz = vel (world units/sec), w = u
+
+uniform float go, dt, now, dur, stagger, noiseAmp;
+uniform int mode;           // 0 = flow, 1 = wind, 2 = swirl
+uniform int initStep;       // 1 on transition start frame
+uniform vec4 frameA, frameAPrev;
+uniform vec4 frameB, frameBPrev;
+uniform vec4 beganA, beganB;
+
+out vec4 outPos, outVel;
+
+const vec3 WIND_DIR = vec3(0.976, 0.218, 0.0);
+
+void main() {
+  uint id = uint(gl_VertexID);
+  float h1 = own(id, 1u);
+  float h2 = own(id, 2u);
+  float h3 = own(id, 3u);
+
+  vec3 aNow  = held(placeA, frameA);
+  vec3 aPrev = held(placeA, frameAPrev);
+  vec3 bNow  = held(placeB, frameB);
+  vec3 bPrev = held(placeB, frameBPrev);
+
+  vec3 vA = (aNow - aPrev) / max(dt, 1e-4);
+  vec3 vB = (bNow - bPrev) / max(dt, 1e-4);
+
+  // Coherent release wave computed on FROZEN beganA (never drifts while rotating!)
+  vec3 a0 = held(placeA, beganA);
+  vec3 b0 = held(placeB, beganB);
+  float wave;
+  if (mode == 1) {
+    // Wind gust sweeps smoothly from upwind (-WIND_DIR) to downwind
+    float n = snoiseGrad(a0 * 1.45).w;
+    wave = clamp(0.5 + 0.44 * dot(a0, WIND_DIR) + 0.14 * n + 0.10 * (h1 - 0.5), 0.0, 1.0);
+  } else if (mode == 2) {
+    // Swirl peels from outer edge inward in a soft spiral wave
+    float r = clamp(length(a0.xy), 0.0, 1.1) / 1.1;
+    float ang = atan(a0.y, a0.x) / TAU + 0.5;
+    wave = clamp(0.62 * (1.0 - r) + 0.24 * fract(ang + r * 0.35) + 0.14 * h1, 0.0, 1.0);
+  } else {
+    // Flow: smooth large-scale 3D organic wave so whole ribbons peel together
+    float n = 0.5 + 0.5 * snoiseGrad(a0 * 1.05 + vec3(1.7, -0.8, 2.3)).w;
+    wave = clamp(0.84 * n + 0.16 * h1, 0.0, 1.0);
+  }
+
+  float spread = stagger * 0.55;
+  float whole  = 1.0 + spread;
+  float u      = clamp(go * whole - spread * wave, 0.0, 1.0);
+
+  if (initStep == 1 || u <= 0.0) {
+    outPos = vec4(aNow, 1.0);
+    outVel = vec4(vA, 0.0);
+    return;
+  }
+  if (u >= 1.0) {
+    outPos = vec4(bNow, 1.0);
+    outVel = vec4(vB, 1.0);
+    return;
+  }
+
+  vec3 p = prevPos.xyz;
+  vec3 v = prevVel.xyz;
+  float seen = 1.0;
+
+  // Smooth C^2 envelopes (0 at u=0, peaks mid-flight, 0 before landing)
+  float lift = smoothstep(0.0, 0.22, u);
+  float fade = 1.0 - smoothstep(0.58, 0.94, u);
+  float env  = lift * fade;
+  float pull = smoothstep(0.16, 0.88, u);
+
+  // Local fluid velocity field (in world units / second)
+  vec3 curl = multiCurl(p, now) * (0.45 + 1.35 * noiseAmp);
+  vec3 flow = curl;
+  float dragRate = 3.2 * env;
+
+  if (mode == 0) {
+    // Flow: curl rivers + gentle orthogonal arch so crossing clouds part cleanly
+    vec3 chord = bNow - aNow;
+    vec3 archDir = normalize(cross(chord, vec3(0.0, 0.0, 1.0)) + vec3(0.0, 0.25, 0.35));
+    flow = curl * 1.35 + archDir * (0.42 * sin(PI * u) * (0.6 + 0.8 * (h2 - 0.5)));
+    dragRate = 3.6 * env;
+  } else if (mode == 1) {
+    // Wind: gusting breeze with gentle billowing eddies + smooth upwind recirculation
+    float gust = 0.78 + 0.28 * sin(dot(p, WIND_DIR) * 2.3 - now * 2.4 + p.y * 1.1);
+    vec3 breeze = WIND_DIR * (2.35 * gust) + vec3(0.0, 0.22 * sin(now * 1.7 + p.x * 2.0), 0.0);
+    flow = breeze + curl * 0.85;
+    dragRate = 4.2 * env;
+
+    // Only particles strongly upwind recycle smoothly with matching arrival velocity
+    float downwind = dot(b0 - a0, WIND_DIR);
+    if (downwind < -0.25) {
+      const float BORN = 0.44;
+      float prevU = prevVel.w;
+      if (prevU < BORN && u >= BORN) {
+        p = bNow - WIND_DIR * (1.25 + 0.45 * h2) + vec3(0.0, (h1 - 0.5) * 0.42, (h3 - 0.5) * 0.42);
+        v = WIND_DIR * 2.1 + vB;
+      }
+      seen = (u < BORN)
+        ? 1.0 - smoothstep(0.14, BORN - 0.02, u)
+        : smoothstep(BORN + 0.02, 0.74, u);
+      pull = (u < BORN) ? 0.0 : smoothstep(BORN, 0.88, u);
+    }
+  } else if (mode == 2) {
+    // Swirl: smooth Lamb-Oseen vortex (solid-body core, zero central spike!)
+    float r = length(p.xy);
+    vec2 radial = p.xy / max(r, 1e-4);
+    vec2 tang = vec2(-radial.y, radial.x);
+    float rc = 0.52;
+    float vTheta = 2.65 * (1.0 - exp(-(r * r) / (rc * rc))) / max(r, 0.16);
+    vTheta = min(vTheta, 2.55); // guaranteed smooth speed ceiling
+    // Gentle spiral breathing & subtle z-flattening
+    vec3 vortex = vec3(tang * vTheta, 0.0)
+                - vec3(radial * 0.85 * (r - 0.58), p.z * 1.45);
+    flow = vortex + curl * 0.52;
+    dragRate = 3.8 * env;
+  }
+
+  // 1) Exact exponential drag toward the air velocity field
+  float dragAlpha = 1.0 - exp(-dragRate * dt);
+  v = mix(v, flow + vB * (1.0 - env), dragAlpha);
+
+  // 2) Exact analytical critically-damped spring tracking moving target (bNow, vB)
+  //    Unconditionally stable for any dt, zero overshoot, zero ringing
+  float omega = 12.5 * pull * pull + 1.2 * pull; // smooth ramp up to 13.7 rad/s
+  if (omega > 1e-4) {
+    vec3 x0 = p - bNow;
+    vec3 v0 = v - vB;
+    float e = exp(-omega * dt);
+    vec3 c2 = v0 + omega * x0;
+    vec3 x1 = (x0 + c2 * dt) * e;
+    vec3 v1 = (v0 - omega * c2 * dt) * e;
+    p = bNow + x1;
+    v = vB + v1;
+  } else {
+    p += v * dt;
+  }
+
+  outPos = vec4(p, seen);
+  outVel = vec4(v, u);
+}
+`;
+
+const STEP_FS = `#version 300 es
+precision highp float;
+void main() {}
+`;
+
+// ---------------------------------------------------------------------------
+// 2. Particle Draw Shader (Linear HDR Instanced Soft Gaussian + DoF Bokeh +
+//    Sub-frame Interpolated Position + True Displacement Motion Streaks)
+// ---------------------------------------------------------------------------
+const DRAW_VS = `#version 300 es
+precision highp float;
+${SHARED_GLSL}
+
+in vec3 placeA, placeB;
+in vec3 colA, colB;
+in vec4 posPrev, posCurr;   // ping-pong transform feedback snapshots
+in vec4 velPrev, velCurr;
+
+uniform float alpha;        // sub-frame interpolation factor [0..1]
+uniform float go, now, dpr, eye, baseSize, bright, streakScale, dofAmt;
+uniform int inFlight;       // 1 during transition, 0 at rest
+uniform vec2 fit, screen, look;
+uniform vec4 frameA, frameB;
+
+out vec4 vLight;
+out vec2 vAcross;
+out float vLonger;
+
+vec3 looked(vec3 p) {
+  p = rotY(p, look.x);
+  float c = cos(look.y), s = sin(look.y);
+  return vec3(p.x, p.y * c - p.z * s, p.y * s + p.z * c);
+}
+
+vec2 toPx(vec3 q) {
+  float denom = max(eye - q.z, 0.35);
+  return q.xy * fit * (eye / denom) * (screen * 0.5);
+}
+
+void main() {
+  uint id = uint(gl_InstanceID);
+  float h1 = own(id, 7u);
+  float h2 = own(id, 13u);
+
+  vec3 a = held(placeA, frameA);
+  vec3 b = held(placeB, frameB);
+
+  vec3 p, pPrev;
+  float seen = 1.0;
+  float u = 0.0;
+
+  if (inFlight == 1) {
+    // Sub-frame interpolation between fixed-dt simulation snapshots (zero jitter!)
+    p     = mix(posPrev.xyz, posCurr.xyz, alpha);
+    pPrev = posPrev.xyz;
+    seen  = mix(posPrev.w, posCurr.w, alpha);
+    u     = mix(velPrev.w, velCurr.w, alpha);
+
+    // Non-feedback display landing blend: guarantees exact convergence without
+    // corrupting simulation velocity or snapping streaks!
+    float land = quintic((u - 0.88) / 0.12);
+    p     = mix(p, b, land);
+    pPrev = mix(pPrev, b, land);
+  } else {
+    p = a;
+    pPrev = a;
+    u = 0.0;
+  }
+
+  // Subtle cohesive ambient breathing (low-freq spatial wave, not random jitter)
+  float breath = 0.0045 * (1.0 - 0.6 * sin(PI * u));
+  p += vec3(
+    sin(p.y * 2.2 + now * 0.7),
+    cos(p.x * 2.1 - now * 0.6),
+    sin(p.z * 2.3 + now * 0.5)
+  ) * breath;
+
+  // Soft solid-sphere backface attenuation (e.g. Earth) evaluated on actual position
+  vec3 q  = looked(p);
+  vec3 qa = looked(a);
+  vec3 qb = looked(b);
+  float solidNow = mix(frameA.w, frameB.w, smoothstep(0.25, 0.75, u));
+  float faceA = smoothstep(-0.18, 0.14, normalize(qa + 1e-5).z);
+  float faceB = smoothstep(-0.18, 0.14, normalize(qb + 1e-5).z);
+  float faceM = mix(faceA, faceB, smoothstep(0.22, 0.78, u));
+  // While mid-flight in the open air, let back-side particles softly emerge
+  float flightLift = sin(PI * u);
+  seen *= mix(1.0, mix(faceM, 1.0, 0.65 * flightLift), solidNow);
+
+  float off = max(eye - q.z, 0.35);
+  float persp = eye / off;
+
+  // Power-law natural size distribution: fine stardust + occasional luminous hero embers
+  float starVar = 0.58 + 0.48 * h1 + 0.85 * pow(h2, 7.0);
+  float corePx  = baseSize * dpr * persp * starVar;
+
+  // Cinematic Depth-of-Field (subtle bokeh softening away from focal plane z = 0)
+  float coc = abs(q.z) * dofAmt * 1.65 * dpr;
+  // Minimum diameter >= 4.2 PHYSICAL pixels guarantees Gaussian sigma >= 0.85 px (above Nyquist!)
+  float minDia = 4.2;
+  float rawDia = corePx * 2.8 + coc * 2.4;
+  float dia    = max(minDia, rawDia);
+
+  // Conserve energy cleanly as DoF or Nyquist floor widens the sprite
+  float areaScale = (corePx * 2.8) / dia;
+  float energy    = areaScale * areaScale;
+
+  // True motion-vector streak from interpolated velocity (capped tightly so curves stay silky
+  // and fill-rate stays locked at 60-120fps)
+  vec2 here = toPx(q);
+  vec2 dir  = vec2(1.0, 0.0);
+  float streakLen = 0.0;
+  if (inFlight == 1 && streakScale > 0.001) {
+    vec3 vWorld = mix(velPrev.xyz, velCurr.xyz, alpha);
+    // Taper streak smoothly to zero at both ends of each particle's flight
+    float taper = smoothstep(0.0, 0.08, u) * (1.0 - smoothstep(0.86, 0.98, u));
+    vec3 backP = p - vWorld * (0.022 * streakScale * taper);
+    vec2 delta = here - toPx(looked(backP));
+    streakLen = length(delta);
+    if (streakLen > 0.02) dir = delta / streakLen;
+    streakLen = min(streakLen, 24.0 * dpr);
+  }
+
+  vec2 corner = vec2((gl_VertexID & 1) == 0 ? -1.0 : 1.0, gl_VertexID < 2 ? -1.0 : 1.0);
+  vLonger = (dia + streakLen) / dia;
+  vAcross = corner * vec2(vLonger, 1.0);
+
+  vec2 px = here - dir * (streakLen * 0.5)
+          + dir * (corner.x * (dia + streakLen) * 0.5)
+          + vec2(-dir.y, dir.x) * (corner.y * dia * 0.5);
+
+  gl_Position = vec4(px / (screen * 0.5) * off, 0.0, off);
+
+  // Smooth color transition in linear space + warm subtle energy shimmer mid-flight
+  float ct = smoothstep(0.24, 0.76, u);
+  vec3 col = mix(colA, colB, ct);
+  float speedGlow = clamp(streakLen / (14.0 * dpr), 0.0, 1.0);
+  col = mix(col, col * 1.28 + vec3(0.08, 0.10, 0.14), 0.35 * speedGlow);
+
+  float streakEnergy = 1.0 / mix(1.0, vLonger, 0.78);
+  vLight = vec4(col, bright * seen * energy * streakEnergy);
+}
+`;
+
+const DRAW_FS = `#version 300 es
+precision highp float;
+in vec4 vLight;
+in vec2 vAcross;
+in float vLonger;
+out vec4 frag;
+
+void main() {
+  // Tapered light-thread capsule: leading head (+vLonger) stays bright & crisp,
+  // trailing tail (-vLonger) fades and narrows smoothly like a motion-blurred comet
+  float span = max(vLonger - 1.0, 0.0);
+  float headFrac = span > 0.02
+    ? clamp((vAcross.x + vLonger) / (2.0 * vLonger), 0.0, 1.0)
+    : 1.0;
+  float tailFade = mix(1.0, 0.18 + 0.82 * smoothstep(0.0, 0.85, headFrac), clamp(span * 0.45, 0.0, 1.0));
+  float widthTaper = mix(1.0, 0.55 + 0.45 * headFrac, clamp(span * 0.35, 0.0, 1.0));
+  float dx = max(abs(vAcross.x) - span, 0.0);
+  float dy = vAcross.y / widthTaper;
+  float r2 = dx * dx + dy * dy;
+  if (r2 >= 1.0) discard;
+  // Smooth Gaussian windowed cleanly to 0 at r = 1
+  float g = max(0.0, exp(-3.4 * r2) - 0.033373) * (1.0 / 0.966627);
+  float a = g * tailFade * vLight.a;
+  frag = vec4(vLight.rgb * a, 1.0);
+}
+`;
+
+// ---------------------------------------------------------------------------
+// 2b. A PARTICLE AS A STROKE: a ribbon through where it has been. t0..t8 are where it was at the
+//     nine kept moments, the latest first ("every" steps apart; the latest is "lagHead" steps
+//     before where it is drawn now). The ribbon has nine places along it, "reach" of the way back.
+// ---------------------------------------------------------------------------
+const STROKE_VS = `#version 300 es
+precision highp float;
+${SHARED_GLSL}
+
+in vec3 placeA, placeB;
+in vec3 colA, colB;
+in vec4 posPrev, posCurr, velCurr;
+in vec4 t0, t1, t2, t3, t4, t5, t6, t7, t8;
+
+uniform float alpha, dpr, eye, baseSize, bright, dofAmt;
+uniform float lagHead, every, reach;
+uniform vec2 fit, screen, look;
+uniform vec4 frameA, frameB;
+
+out vec4 vLight;
+out vec2 vAcross;
+
+const int K = 8;
+
+vec3 looked(vec3 p) {
+  p = rotY(p, look.x);
+  float c = cos(look.y), s = sin(look.y);
+  return vec3(p.x, p.y * c - p.z * s, p.y * s + p.z * c);
+}
+vec2 toPx(vec3 q) {
+  float denom = max(eye - q.z, 0.35);
+  return q.xy * fit * (eye / denom) * (screen * 0.5);
+}
+vec4 kept(int j) {
+  if (j <= 0) return t0;
+  if (j == 1) return t1;
+  if (j == 2) return t2;
+  if (j == 3) return t3;
+  if (j == 4) return t4;
+  if (j == 5) return t5;
+  if (j == 6) return t6;
+  if (j == 7) return t7;
+  return t8;
+}
+// Where it was, so many steps before where it is drawn now
+vec4 atLag(float lag, vec4 head) {
+  float first = max(lagHead, 0.0);
+  if (lag < first) return mix(head, t0, lag / first);
+  float f = (lag - lagHead) / every;
+  int j = int(min(floor(f), float(K - 1)));
+  return mix(kept(j), kept(j + 1), clamp(f - float(j), 0.0, 1.0));
+}
+
+void main() {
+  uint id = uint(gl_InstanceID);
+  float r1 = own(id, 7u);
+  float r2 = own(id, 13u);
+
+  vec3 a = held(placeA, frameA);
+  vec3 b = held(placeB, frameB);
+  vec4 head = mix(posPrev, posCurr, alpha);
+  float u = velCurr.w;
+
+  // Which place along the ribbon this corner is at (a cap before the first and after the last)
+  int pair = gl_VertexID / 2;
+  float side = (gl_VertexID & 1) == 0 ? -1.0 : 1.0;
+  int i = clamp(pair - 1, 0, K);
+  float span = every * reach;
+  vec4 here4 = i == 0 ? head : atLag(float(i) * span, head);
+  vec4 fore4 = i <= 1 ? head : atLag(float(i - 1) * span, head);
+  vec4 back4 = atLag(float(min(i + 1, K)) * span, head);
+  vec4 mid4  = atLag(float(K) * span * 0.5, head);
+  vec4 end4  = atLag(float(K) * span, head);
+
+  vec3 qHead = looked(head.xyz);
+  vec2 sHead = toPx(qHead);
+  vec2 s     = toPx(looked(here4.xyz));
+  vec2 along = toPx(looked(fore4.xyz)) - toPx(looked(back4.xyz));
+  float alongLen = length(along);
+  vec2 dir = alongLen > 0.05 ? along / alongLen : vec2(1.0, 0.0);
+
+  // How wide: as a point of the same particle would be
+  float off = max(eye - qHead.z, 0.35);
+  float persp = eye / off;
+  float starVar = 0.58 + 0.48 * r1 + 0.85 * pow(r2, 7.0);
+  float corePx  = baseSize * dpr * persp * starVar;
+  float coc = abs(qHead.z) * dofAmt * 1.65 * dpr;
+  float dia = max(4.2, corePx * 2.8 + coc * 2.4);
+  float areaScale = (corePx * 2.8) / dia;
+  float energy    = areaScale * areaScale;
+
+  // Narrower and fainter toward its tail
+  float frac = float(i) / float(K);
+  float halfWide = dia * 0.5 * mix(1.0, 0.5, frac);
+  float cap = pair == 0 ? 1.0 : (pair == K + 2 ? -1.0 : 0.0);
+  s += dir * cap * halfWide + vec2(-dir.y, dir.x) * side * halfWide;
+  gl_Position = vec4(s / (screen * 0.5), 0.0, 1.0);
+  vAcross = vec2(cap, side);
+
+  // How long the whole stroke is on the screen: the same light is over more
+  vec2 sMid = toPx(looked(mid4.xyz));
+  float longPx = length(sHead - sMid) + length(sMid - toPx(looked(end4.xyz)));
+  float strokeEnergy = 1.0 / mix(1.0, 1.0 + longPx / dia, 0.78);
+
+  // A particle carried off and born again elsewhere is not drawn across the gap: it is seen
+  // only as much as the least seen end of its stroke
+  float seen = min(head.w, end4.w);
+  vec3 qa = looked(a);
+  vec3 qb = looked(b);
+  float solidNow = mix(frameA.w, frameB.w, smoothstep(0.25, 0.75, u));
+  float faceA = smoothstep(-0.18, 0.14, normalize(qa + 1e-5).z);
+  float faceB = smoothstep(-0.18, 0.14, normalize(qb + 1e-5).z);
+  float faceM = mix(faceA, faceB, smoothstep(0.22, 0.78, u));
+  seen *= mix(1.0, mix(faceM, 1.0, 0.65 * sin(PI * u)), solidNow);
+
+  vec3 col = mix(colA, colB, smoothstep(0.24, 0.76, u));
+  float speedGlow = clamp(longPx / (40.0 * dpr), 0.0, 1.0);
+  col = mix(col, col * 1.28 + vec3(0.08, 0.10, 0.14), 0.3 * speedGlow);
+  float fadeAlong = mix(1.0, 0.1, frac * frac * (3.0 - 2.0 * frac));
+  vLight = vec4(col, bright * seen * energy * strokeEnergy * fadeAlong);
+}
+`;
+
+const STROKE_FS = `#version 300 es
+precision highp float;
+in vec4 vLight;
+in vec2 vAcross;
+out vec4 frag;
+void main() {
+  float r2 = dot(vAcross, vAcross);
+  if (r2 >= 1.0) discard;
+  float g = max(0.0, exp(-3.4 * r2) - 0.033373) * (1.0 / 0.966627);
+  frag = vec4(vLight.rgb * (g * vLight.a), 1.0);
+}
+`;
+
+// ---------------------------------------------------------------------------
+// 3. Jimenez (Unreal / Unity) Progressive Bloom Pipeline:
+//    - 13-tap Karis-averaged downsample (eliminates subpixel firefly strobing)
+//    - 9-tap tent-filter progressive upsample (zero 16x16 blocky shimmer)
+//    - ACES Filmic HDR Tone Mapping + Proper Linear -> sRGB Encoding
+// ---------------------------------------------------------------------------
+const QUAD_VS = `#version 300 es
+precision highp float;
+out vec2 vUv;
+void main() {
+  vec2 p = vec2((gl_VertexID & 1) * 4 - 1, (gl_VertexID & 2) * 2 - 1);
+  vUv = p * 0.5 + 0.5;
+  gl_Position = vec4(p, 0.0, 1.0);
+}
+`;
+
+const DOWNSAMPLE_FS = `#version 300 es
+precision highp float;
+uniform sampler2D src;
+uniform vec2 texel;
+uniform int karis;
+in vec2 vUv;
+out vec4 frag;
+
+float luma(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
+float karisW(vec3 c) { return 1.0 / (1.0 + luma(c)); }
+
+void main() {
+  float x = texel.x, y = texel.y;
+  vec3 a = texture(src, vUv + vec2(-2.0*x,  2.0*y)).rgb;
+  vec3 b = texture(src, vUv + vec2( 0.0,    2.0*y)).rgb;
+  vec3 c = texture(src, vUv + vec2( 2.0*x,  2.0*y)).rgb;
+  vec3 d = texture(src, vUv + vec2(-2.0*x,  0.0  )).rgb;
+  vec3 e = texture(src, vUv).rgb;
+  vec3 f = texture(src, vUv + vec2( 2.0*x,  0.0  )).rgb;
+  vec3 g = texture(src, vUv + vec2(-2.0*x, -2.0*y)).rgb;
+  vec3 h = texture(src, vUv + vec2( 0.0,   -2.0*y)).rgb;
+  vec3 i = texture(src, vUv + vec2( 2.0*x, -2.0*y)).rgb;
+  vec3 j = texture(src, vUv + vec2(-x,  y)).rgb;
+  vec3 k = texture(src, vUv + vec2( x,  y)).rgb;
+  vec3 l = texture(src, vUv + vec2(-x, -y)).rgb;
+  vec3 m = texture(src, vUv + vec2( x, -y)).rgb;
+
+  if (karis == 1) {
+    // 5-group Karis average suppresses single-pixel firefly flickering
+    vec3 g0 = (a + b + d + e) * 0.25;
+    vec3 g1 = (b + c + e + f) * 0.25;
+    vec3 g2 = (d + e + g + h) * 0.25;
+    vec3 g3 = (e + f + h + i) * 0.25;
+    vec3 g4 = (j + k + l + m) * 0.25;
+    float w0 = karisW(g0) * 0.125;
+    float w1 = karisW(g1) * 0.125;
+    float w2 = karisW(g2) * 0.125;
+    float w3 = karisW(g3) * 0.125;
+    float w4 = karisW(g4) * 0.5;
+    frag = vec4((g0*w0 + g1*w1 + g2*w2 + g3*w3 + g4*w4) / max(w0+w1+w2+w3+w4, 1e-5), 1.0);
+  } else {
+    vec3 outC = e * 0.125;
+    outC += (a + c + g + i) * 0.03125;
+    outC += (b + d + f + h) * 0.0625;
+    outC += (j + k + l + m) * 0.125;
+    frag = vec4(outC, 1.0);
+  }
+}
+`;
+
+const UPSAMPLE_FS = `#version 300 es
+precision highp float;
+uniform sampler2D src;
+uniform vec2 texel;
+uniform float radius;
+in vec2 vUv;
+out vec4 frag;
+
+void main() {
+  float x = texel.x * radius;
+  float y = texel.y * radius;
+  vec3 a = texture(src, vUv + vec2(-x,  y)).rgb;
+  vec3 b = texture(src, vUv + vec2( 0., y)).rgb;
+  vec3 c = texture(src, vUv + vec2( x,  y)).rgb;
+  vec3 d = texture(src, vUv + vec2(-x, 0.)).rgb;
+  vec3 e = texture(src, vUv).rgb;
+  vec3 f = texture(src, vUv + vec2( x, 0.)).rgb;
+  vec3 g = texture(src, vUv + vec2(-x, -y)).rgb;
+  vec3 h = texture(src, vUv + vec2( 0.,-y)).rgb;
+  vec3 i = texture(src, vUv + vec2( x, -y)).rgb;
+  vec3 tent = (e * 4.0 + (b + d + f + h) * 2.0 + (a + c + g + i)) * (1.0 / 16.0);
+  frag = vec4(tent, 1.0);
+}
+`;
+
+const COMPOSITE_FS = `#version 300 es
+precision highp float;
+uniform sampler2D hdrTex;
+uniform sampler2D bloomTex;
+uniform float glow;
+in vec2 vUv;
+out vec4 frag;
+
+// Narkowicz ACES Filmic approximation (preserves highlight roll-off & saturation)
+vec3 aces(vec3 x) {
+  const float a = 2.51, b = 0.03, c = 2.43, d = 0.59, e = 0.14;
+  return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
+}
+
+// Exact linear -> sRGB transfer (restores full perceived soft Gaussian halo!)
+vec3 linToSrgb(vec3 c) {
+  vec3 lo = c * 12.92;
+  vec3 hi = 1.055 * pow(max(c, vec3(0.0)), vec3(1.0 / 2.4)) - 0.055;
+  return mix(lo, hi, step(vec3(0.0031308), c));
+}
+
+void main() {
+  // Subtle deep-space radial background in linear light
+  vec2 p = vUv - 0.5;
+  float vig = 1.0 - dot(p, p) * 0.55;
+  vec3 bgLin = vec3(0.0018, 0.0028, 0.0058) * vig;
+
+  vec3 hdr   = texture(hdrTex, vUv).rgb;
+  vec3 bloom = texture(bloomTex, vUv).rgb;
+  vec3 col   = bgLin + hdr + bloom * glow * 0.55;
+
+  // Exposure + ACES filmic tone map + linear->sRGB encoding
+  vec3 mapped = aces(col * 1.15);
+  frag = vec4(linToSrgb(mapped), 1.0);
+}
+`;
+
+// ---------------------------------------------------------------------------
+// Shader & Framebuffer Utilities
+// ---------------------------------------------------------------------------
+function compile(type, src) {
+  const sh = gl.createShader(type);
+  gl.shaderSource(sh, src);
+  gl.compileShader(sh);
+  if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
+    fail('Shader error:\n' + gl.getShaderInfoLog(sh));
+  }
+  return sh;
+}
+
+function makeProgram(vs, fs, varyings = null) {
+  const prog = gl.createProgram();
+  gl.attachShader(prog, compile(gl.VERTEX_SHADER, vs));
+  gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, fs));
+  if (varyings) gl.transformFeedbackVaryings(prog, varyings, gl.SEPARATE_ATTRIBS);
+  gl.linkProgram(prog);
+  if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+    fail('Program link error:\n' + gl.getProgramInfoLog(prog));
+  }
+  const uniforms = {};
+  const n = gl.getProgramParameter(prog, gl.ACTIVE_UNIFORMS);
+  for (let i = 0; i < n; i++) {
+    const info = gl.getActiveUniform(prog, i);
+    uniforms[info.name] = gl.getUniformLocation(prog, info.name);
+  }
+  return { prog, u: uniforms };
+}
+
+const stepProg  = makeProgram(STEP_VS, STEP_FS, ['outPos', 'outVel']);
+const drawProg  = makeProgram(DRAW_VS, DRAW_FS);
+const strokeProg = makeProgram(STROKE_VS, STROKE_FS);
+const downProg  = makeProgram(QUAD_VS, DOWNSAMPLE_FS);
+const upProg    = makeProgram(QUAD_VS, UPSAMPLE_FS);
+const compProg  = makeProgram(QUAD_VS, COMPOSITE_FS);
+
+function makeFBO(w, h) {
+  const tex = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, tex);
+  gl.texImage2D(gl.TEXTURE_2D, 0, HDR_INTERNAL, w, h, 0, gl.RGBA, HDR_TYPE, null);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  const fbo = gl.createFramebuffer();
+  gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  return { fbo, tex, w, h };
+}
+
+let hdrTarget = null;
+let mipChain = []; // 5 progressive bloom levels: 1/2, 1/4, 1/8, 1/16, 1/32
+function rebuildTargets(w, h) {
+  const free = t => { if (t) { gl.deleteFramebuffer(t.fbo); gl.deleteTexture(t.tex); } };
+  free(hdrTarget);
+  mipChain.forEach(free);
+  hdrTarget = makeFBO(w, h);
+  mipChain = [];
+  let mw = Math.max(2, w >> 1), mh = Math.max(2, h >> 1);
+  for (let i = 0; i < 5; i++) {
+    mipChain.push(makeFBO(mw, mh));
+    mw = Math.max(2, mw >> 1);
+    mh = Math.max(2, mh >> 1);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// GPU Particle Buffers & Transform Feedback Ping-Pong
+// ---------------------------------------------------------------------------
+function makeBuf(dataOrBytes, usage = gl.DYNAMIC_COPY) {
+  const b = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, b);
+  gl.bufferData(gl.ARRAY_BUFFER, dataOrBytes, usage);
+  gl.bindBuffer(gl.ARRAY_BUFFER, null);
+  return b;
+}
+
+const bufPlaceA = makeBuf(MAX_N * 3 * 4, gl.STATIC_DRAW);
+const bufPlaceB = makeBuf(MAX_N * 3 * 4, gl.STATIC_DRAW);
+const bufColA   = makeBuf(MAX_N * 3 * 4, gl.STATIC_DRAW);
+const bufColB   = makeBuf(MAX_N * 3 * 4, gl.STATIC_DRAW);
+
+// Ping-pong state buffers (RGBA32F for exact simulation positions & velocities)
+const state = [0, 1].map(() => {
+  const pos = makeBuf(MAX_N * 4 * 4, gl.DYNAMIC_COPY);
+  const vel = makeBuf(MAX_N * 4 * 4, gl.DYNAMIC_COPY);
+  const tf = gl.createTransformFeedback();
+  gl.bindTransformFeedback(gl.TRANSFORM_FEEDBACK, tf);
+  gl.bindBufferBase(gl.TRANSFORM_FEEDBACK_BUFFER, 0, pos);
+  gl.bindBufferBase(gl.TRANSFORM_FEEDBACK_BUFFER, 1, vel);
+  gl.bindTransformFeedback(gl.TRANSFORM_FEEDBACK, null);
+  return { pos, vel, tf };
+});
+
+function bindAttrib(prog, name, buf, size, divisor = 0) {
+  const loc = gl.getAttribLocation(prog, name);
+  if (loc < 0) return;
+  gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+  gl.enableVertexAttribArray(loc);
+  gl.vertexAttribPointer(loc, size, gl.FLOAT, false, 0, 0);
+  if (divisor > 0) gl.vertexAttribDivisor(loc, divisor);
+}
+
+// Two step VAOs (read from state[0] or state[1])
+const stepVAOs = [0, 1].map(idx => {
+  const vao = gl.createVertexArray();
+  gl.bindVertexArray(vao);
+  bindAttrib(stepProg.prog, 'placeA',  bufPlaceA, 3);
+  bindAttrib(stepProg.prog, 'placeB',  bufPlaceB, 3);
+  bindAttrib(stepProg.prog, 'prevPos', state[idx].pos, 4);
+  bindAttrib(stepProg.prog, 'prevVel', state[idx].vel, 4);
+  gl.bindVertexArray(null);
+  return vao;
+});
+
+// Two draw VAOs: when currIdx == 0, prev is 1 and curr is 0 (and vice versa)
+const drawVAOs = [0, 1].map(currIdx => {
+  const prevIdx = 1 - currIdx;
+  const vao = gl.createVertexArray();
+  gl.bindVertexArray(vao);
+  bindAttrib(drawProg.prog, 'placeA',  bufPlaceA, 3, 1);
+  bindAttrib(drawProg.prog, 'placeB',  bufPlaceB, 3, 1);
+  bindAttrib(drawProg.prog, 'colA',    bufColA,   3, 1);
+  bindAttrib(drawProg.prog, 'colB',    bufColB,   3, 1);
+  bindAttrib(drawProg.prog, 'posPrev', state[prevIdx].pos, 4, 1);
+  bindAttrib(drawProg.prog, 'posCurr', state[currIdx].pos, 4, 1);
+  bindAttrib(drawProg.prog, 'velPrev', state[prevIdx].vel, 4, 1);
+  bindAttrib(drawProg.prog, 'velCurr', state[currIdx].vel, 4, 1);
+  gl.bindVertexArray(null);
+  return vao;
+});
+
+const emptyVAO = gl.createVertexArray();
+
+// WHERE EVERY PARTICLE HAS BEEN: nine kept moments, three steps apart, the latest at keptHead
+const KEPT_N = 9, KEPT_EVERY = 3;
+const keptPos = Array.from({ length: KEPT_N }, () => makeBuf(MAX_N * 4 * 4, gl.DYNAMIC_COPY));
+let keptHead = 0, keptSince = 0, keptAny = false;
+function keepInto(buf) {
+  gl.bindBuffer(gl.COPY_READ_BUFFER, state[currIdx].pos);
+  gl.bindBuffer(gl.COPY_WRITE_BUFFER, buf);
+  gl.copyBufferSubData(gl.COPY_READ_BUFFER, gl.COPY_WRITE_BUFFER, 0, 0, MAX_N * 4 * 4);
+  gl.bindBuffer(gl.COPY_READ_BUFFER, null);
+  gl.bindBuffer(gl.COPY_WRITE_BUFFER, null);
+}
+function keepStep() {
+  if (!keptAny) {
+    // (the first time, every kept moment is now: its strokes grow from nothing)
+    keptPos.forEach(keepInto);
+    keptAny = true;
+    keptSince = 0;
+  } else if (++keptSince >= KEPT_EVERY) {
+    keptHead = (keptHead + KEPT_N - 1) % KEPT_N;
+    keepInto(keptPos[keptHead]);
+    keptSince = 0;
+  }
+}
+const strokeVAO = gl.createVertexArray();
+gl.bindVertexArray(strokeVAO);
+bindAttrib(strokeProg.prog, 'placeA', bufPlaceA, 3, 1);
+bindAttrib(strokeProg.prog, 'placeB', bufPlaceB, 3, 1);
+bindAttrib(strokeProg.prog, 'colA',   bufColA,   3, 1);
+bindAttrib(strokeProg.prog, 'colB',   bufColB,   3, 1);
+gl.bindVertexArray(null);
+
+// ---------------------------------------------------------------------------
+// App State & Controls
+// ---------------------------------------------------------------------------
+const cfg = {
+  mode: 'flow',       // flow | wind | swirl
+  pair: 'hilbert',    // hilbert | morton | random
+  count: 80000,
+  dur: 2.8,
+  stagger: 0.75,
+  noise: 0.85,
+  streak: 0.75,
+  size: 0.95,
+  glow: 0.70,
+  dof: 0.45,
+  draw: 'strokes',    // strokes | points
+  autoPlay: true,
+  paused: false,
+};
+const MODE_ID = { flow: 0, wind: 1, swirl: 2 };
+
+let fromShape = SHAPES.galaxy;
+let toShape   = null;
+let currIdx   = 0;
+
+// Fixed-timestep simulation clock (120 Hz internal step + render interpolation)
+const FIXED_DT = 1 / 120;
+let simTime = 0;
+let simAccum = 0;
+let transBegan = 0;
+let transGo = 0;
+let restBegan = 0;
+let beganFrameA = null;
+let beganFrameB = null;
+let queuedShape = null;
+
+// Interactive orbit camera
+const look = { x: 0, y: 0, vx: 0, vy: 0, drag: false, lx: 0, ly: 0 };
+
+function frameOf(shape, t) {
+  return [shape.tilt, shape.roll, t * shape.spin, shape.solid];
+}
+
+function uploadPairBuffers() {
+  const a = fromShape.ordered[cfg.pair];
+  const b = (toShape || fromShape).ordered[cfg.pair];
+  gl.bindBuffer(gl.ARRAY_BUFFER, bufPlaceA);
+  gl.bufferSubData(gl.ARRAY_BUFFER, 0, a.pos);
+  gl.bindBuffer(gl.ARRAY_BUFFER, bufColA);
+  gl.bufferSubData(gl.ARRAY_BUFFER, 0, a.col);
+  gl.bindBuffer(gl.ARRAY_BUFFER, bufPlaceB);
+  gl.bufferSubData(gl.ARRAY_BUFFER, 0, b.pos);
+  gl.bindBuffer(gl.ARRAY_BUFFER, bufColB);
+  gl.bufferSubData(gl.ARRAY_BUFFER, 0, b.col);
+  gl.bindBuffer(gl.ARRAY_BUFFER, null);
+}
+
+function runSimStep(go, dt, t, isInit) {
+  const readIdx  = currIdx;
+  const writeIdx = 1 - currIdx;
+  gl.useProgram(stepProg.prog);
+  const u = stepProg.u;
+  gl.uniform1f(u.go, go);
+  gl.uniform1f(u.dt, dt);
+  gl.uniform1f(u.now, t % 3600);
+  gl.uniform1f(u.dur, cfg.dur);
+  gl.uniform1f(u.stagger, cfg.stagger);
+  gl.uniform1f(u.noiseAmp, cfg.noise);
+  gl.uniform1i(u.mode, MODE_ID[cfg.mode]);
+  gl.uniform1i(u.initStep, isInit ? 1 : 0);
+  gl.uniform4f(u.frameA,     ...frameOf(fromShape, t));
+  gl.uniform4f(u.frameAPrev, ...frameOf(fromShape, t - dt));
+  gl.uniform4f(u.frameB,     ...frameOf(toShape || fromShape, t));
+  gl.uniform4f(u.frameBPrev, ...frameOf(toShape || fromShape, t - dt));
+  gl.uniform4f(u.beganA,     ...(beganFrameA || frameOf(fromShape, t)));
+  gl.uniform4f(u.beganB,     ...(beganFrameB || frameOf(toShape || fromShape, t)));
+
+  gl.bindVertexArray(stepVAOs[readIdx]);
+  gl.bindTransformFeedback(gl.TRANSFORM_FEEDBACK, state[writeIdx].tf);
+  gl.enable(gl.RASTERIZER_DISCARD);
+  gl.beginTransformFeedback(gl.POINTS);
+  gl.drawArrays(gl.POINTS, 0, cfg.count);
+  gl.endTransformFeedback();
+  gl.disable(gl.RASTERIZER_DISCARD);
+  gl.bindTransformFeedback(gl.TRANSFORM_FEEDBACK, null);
+  gl.bindVertexArray(null);
+  currIdx = writeIdx;
+}
+
+function startTransition(targetName) {
+  const target = SHAPES[targetName];
+  if (!target) return;
+  if (toShape) {
+    if (toShape === target) return;
+    queuedShape = targetName;
+    return;
+  }
+  if (fromShape === target) return;
+  toShape = target;
+  uploadPairBuffers();
+  transBegan = simTime;
+  transGo = 0;
+  beganFrameA = frameOf(fromShape, simTime);
+  beganFrameB = frameOf(toShape, simTime);
+  // Seed BOTH ping-pong buffers identically at t=0 so interpolation is exact on frame 1
+  runSimStep(0, FIXED_DT, simTime, true);
+  runSimStep(0, FIXED_DT, simTime, true);
+  updateBadges();
+}
+
+function replayTransition() {
+  const nextIdx = (SHAPE_ORDER.indexOf((toShape || fromShape).name) + 1) % SHAPE_ORDER.length;
+  if (toShape) {
+    // Restart current transition cleanly from the beginning
+    transBegan = simTime;
+    transGo = 0;
+    beganFrameA = frameOf(fromShape, simTime);
+    beganFrameB = frameOf(toShape, simTime);
+    runSimStep(0, FIXED_DT, simTime, true);
+    runSimStep(0, FIXED_DT, simTime, true);
+  } else {
+    startTransition(SHAPE_ORDER[nextIdx]);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// UI Wiring
+// ---------------------------------------------------------------------------
+const shapeBadge  = document.getElementById('shapeBadge');
+const modeBadge   = document.getElementById('modeBadge');
+const fpsText     = document.getElementById('fpsText');
+const progressBar = document.getElementById('progressBar');
+const countLabel  = document.getElementById('countLabel');
+const perfCanvas  = document.getElementById('perfCanvas');
+const perfCtx     = perfCanvas.getContext('2d');
+
+function updateBadges() {
+  shapeBadge.textContent = toShape
+    ? `${fromShape.label} → ${toShape.label}`
+    : fromShape.label;
+  modeBadge.textContent = `${cfg.mode[0].toUpperCase() + cfg.mode.slice(1)} · ${cfg.pair[0].toUpperCase() + cfg.pair.slice(1)}`;
+  const activeName = (toShape || fromShape).name;
+  document.querySelectorAll('#shapeButtons button').forEach(btn => {
+    btn.classList.toggle('active', btn.dataset.shape === activeName);
+  });
+}
+
+document.querySelectorAll('#shapeButtons button').forEach(btn => {
+  btn.addEventListener('click', () => startTransition(btn.dataset.shape));
+});
+document.querySelectorAll('#modeButtons button').forEach(btn => {
+  btn.addEventListener('click', () => {
+    cfg.mode = btn.dataset.mode;
+    document.querySelectorAll('#modeButtons button').forEach(b => b.classList.toggle('active', b === btn));
+    updateBadges();
+  });
+});
+document.querySelectorAll('#drawButtons button').forEach(btn => {
+  btn.addEventListener('click', () => {
+    cfg.draw = btn.dataset.draw;
+    document.querySelectorAll('#drawButtons button').forEach(b => b.classList.toggle('active', b === btn));
+  });
+});
+document.querySelectorAll('#pairButtons button').forEach(btn => {
+  btn.addEventListener('click', () => {
+    cfg.pair = btn.dataset.pair;
+    document.querySelectorAll('#pairButtons button').forEach(b => b.classList.toggle('active', b === btn));
+    uploadPairBuffers();
+    updateBadges();
+  });
+});
+document.querySelectorAll('#countButtons button').forEach(btn => {
+  btn.addEventListener('click', () => {
+    cfg.count = Number(btn.dataset.count);
+    countLabel.textContent = `${Math.round(cfg.count / 1000)}k`;
+    document.querySelectorAll('#countButtons button').forEach(b => b.classList.toggle('active', b === btn));
+  });
+});
+
+function bindSlider(id, key, fmt) {
+  const el = document.getElementById('s_' + id);
+  const val = document.getElementById('v_' + id);
+  el.addEventListener('input', () => {
+    cfg[key] = Number(el.value);
+    val.textContent = fmt(cfg[key]);
+  });
+}
+bindSlider('dur',     'dur',     v => v.toFixed(1) + 's');
+bindSlider('stagger', 'stagger', v => v.toFixed(2));
+bindSlider('noise',   'noise',   v => v.toFixed(2));
+bindSlider('streak',  'streak',  v => v.toFixed(2));
+bindSlider('size',    'size',    v => v.toFixed(2));
+bindSlider('glow',    'glow',    v => v.toFixed(2));
+bindSlider('dof',     'dof',     v => v.toFixed(2));
+
+const playBtn  = document.getElementById('playBtn');
+const pauseBtn = document.getElementById('pauseBtn');
+const stepBtn  = document.getElementById('stepBtn');
+const replayBtn = document.getElementById('replayBtn');
+
+playBtn.addEventListener('click', () => {
+  cfg.autoPlay = !cfg.autoPlay;
+  playBtn.classList.toggle('active', cfg.autoPlay);
+});
+pauseBtn.addEventListener('click', () => {
+  cfg.paused = !cfg.paused;
+  pauseBtn.classList.toggle('active', cfg.paused);
+  pauseBtn.textContent = cfg.paused ? 'Resume' : 'Pause';
+});
+stepBtn.addEventListener('click', () => {
+  cfg.paused = true;
+  pauseBtn.classList.add('active');
+  pauseBtn.textContent = 'Resume';
+  advanceSimulation(1 / 60);
+});
+replayBtn.addEventListener('click', () => {
+  cfg.paused = false;
+  pauseBtn.classList.remove('active');
+  pauseBtn.textContent = 'Pause';
+  replayTransition();
+});
+
+const panel = document.getElementById('panel');
+const openPanelBtn = document.getElementById('openPanelBtn');
+document.getElementById('closePanelBtn').addEventListener('click', () => {
+  panel.classList.add('collapsed');
+  openPanelBtn.style.display = 'block';
+});
+openPanelBtn.addEventListener('click', () => {
+  panel.classList.remove('collapsed');
+  openPanelBtn.style.display = 'none';
+});
+
+// Pointer drag orbit
+canvas.addEventListener('pointerdown', e => {
+  look.drag = true;
+  look.lx = e.clientX;
+  look.ly = e.clientY;
+  canvas.setPointerCapture(e.pointerId);
+});
+canvas.addEventListener('pointermove', e => {
+  if (!look.drag) return;
+  const dx = e.clientX - look.lx;
+  const dy = e.clientY - look.ly;
+  look.lx = e.clientX;
+  look.ly = e.clientY;
+  look.vx = dx * 0.0055;
+  look.vy = dy * 0.0055;
+  look.x += look.vx;
+  look.y = Math.max(-1.25, Math.min(1.25, look.y + look.vy));
+});
+const endDrag = () => { look.drag = false; };
+canvas.addEventListener('pointerup', endDrag);
+canvas.addEventListener('pointercancel', endDrag);
+
+// ---------------------------------------------------------------------------
+// Fixed-Timestep Simulation Driver
+// ---------------------------------------------------------------------------
+function advanceSimulation(realDt) {
+  simAccum += Math.min(realDt, 0.05); // clamp huge tab-switch spikes
+  let substeps = 0;
+  while (simAccum >= FIXED_DT && substeps < 6) {
+    simAccum -= FIXED_DT;
+    simTime += FIXED_DT;
+    substeps++;
+
+    if (toShape) {
+      transGo = Math.min(1.0, (simTime - transBegan) / cfg.dur);
+      runSimStep(transGo, FIXED_DT, simTime, false);
+      keepStep();
+      if (transGo >= 1.0) {
+        fromShape = toShape;
+        toShape = null;
+        restBegan = simTime;
+        uploadPairBuffers();
+        updateBadges();
+        if (queuedShape) {
+          const nxt = queuedShape;
+          queuedShape = null;
+          startTransition(nxt);
+        }
+      }
+    } else {
+      // (at rest the simulation only says where each particle stands: so its way is still kept)
+      runSimStep(0, FIXED_DT, simTime, true);
+      keepStep();
+    }
+    if (!toShape && cfg.autoPlay && (simTime - restBegan) > 1.75) {
+      const nextIdx = (SHAPE_ORDER.indexOf(fromShape.name) + 1) % SHAPE_ORDER.length;
+      startTransition(SHAPE_ORDER[nextIdx]);
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Render Frame
+// ---------------------------------------------------------------------------
+const frameHist = new Float32Array(64);
+let histPtr = 0;
+let lastMs = 0;
+let fpsSmooth = 60;
+
+function drawPerfGraph(dtMs) {
+  frameHist[histPtr] = dtMs;
+  histPtr = (histPtr + 1) & 63;
+  perfCtx.clearRect(0, 0, 64, 16);
+  for (let i = 0; i < 64; i++) {
+    const v = frameHist[(histPtr + i) & 63];
+    const h = Math.min(16, (v / 33.3) * 16);
+    perfCtx.fillStyle = v < 18 ? '#6fe3b5' : (v < 26 ? '#f5c76b' : '#ff7b7b');
+    perfCtx.fillRect(i, 16 - h, 1, h);
+  }
+}
+
+function render(ms) {
+  if (!lastMs) lastMs = ms;
+  const dtMs = Math.max(0.1, ms - lastMs);
+  lastMs = ms;
+  const realDt = dtMs / 1000;
+
+  fpsSmooth = fpsSmooth * 0.92 + (1000 / dtMs) * 0.08;
+  fpsText.textContent = `${Math.round(fpsSmooth)} fps · ${dtMs.toFixed(1)}ms`;
+  drawPerfGraph(dtMs);
+
+  // Orbit inertia
+  if (!look.drag) {
+    look.x += look.vx;
+    look.y = Math.max(-1.25, Math.min(1.25, look.y + look.vy));
+    const damp = Math.exp(-8.0 * realDt);
+    look.vx *= damp;
+    look.vy *= damp;
+  }
+
+  if (!cfg.paused) {
+    advanceSimulation(realDt);
+  }
+
+  const dpr = Math.min(window.devicePixelRatio || 1, 2.0);
+  const w = Math.max(2, Math.round(canvas.clientWidth * dpr));
+  const h = Math.max(2, Math.round(canvas.clientHeight * dpr));
+  if (canvas.width !== w || canvas.height !== h || !hdrTarget) {
+    canvas.width = w;
+    canvas.height = h;
+    rebuildTargets(w, h);
+  }
+
+  const alpha = Math.min(1, simAccum / FIXED_DT);
+  const renderTime = simTime - (1.0 - alpha) * FIXED_DT;
+  progressBar.style.width = `${(toShape ? transGo : 0) * 100}%`;
+
+  // 1) Accumulate linear-light HDR particles additively into RGBA16F
+  gl.bindFramebuffer(gl.FRAMEBUFFER, hdrTarget.fbo);
+  gl.viewport(0, 0, w, h);
+  gl.clearColor(0, 0, 0, 1);
+  gl.clear(gl.COLOR_BUFFER_BIT);
+  gl.enable(gl.BLEND);
+  gl.blendFunc(gl.ONE, gl.ONE);
+
+  const strokes = cfg.draw === 'strokes';
+  const drawWith = strokes ? strokeProg : drawProg;
+  gl.useProgram(drawWith.prog);
+  const du = drawWith.u;
+  const fit = 0.76;
+  gl.uniform2f(du.fit, w > h ? (fit * h) / w : fit, w > h ? fit : (fit * w) / h);
+  gl.uniform2f(du.screen, w, h);
+  gl.uniform2f(du.look, look.x, look.y);
+  gl.uniform1f(du.eye, 4.1);
+  gl.uniform1f(du.alpha, alpha);
+  gl.uniform1f(du.go, transGo);
+  gl.uniform1f(du.now, renderTime % 3600);
+  gl.uniform1f(du.dpr, dpr);
+  gl.uniform1f(du.baseSize, cfg.size);
+  // Energy scales smoothly with particle count so 45k/80k/110k have consistent exposure
+  gl.uniform1f(du.bright, (strokes ? 0.16 : 0.095) * Math.pow(80000 / cfg.count, 0.55));
+  gl.uniform1f(du.streakScale, cfg.streak);
+  gl.uniform1f(du.dofAmt, cfg.dof);
+  gl.uniform1i(du.inFlight, toShape ? 1 : 0);
+  if (strokes) {
+    // (the latest kept moment is so many steps before where the particle is drawn now)
+    gl.uniform1f(du.lagHead, keptSince - 1 + alpha);
+    gl.uniform1f(du.every, KEPT_EVERY);
+    gl.uniform1f(du.reach, Math.max(0.04, Math.min(1, cfg.streak / 2)));
+  }
+  gl.uniform4f(du.frameA, ...frameOf(fromShape, renderTime));
+  gl.uniform4f(du.frameB, ...frameOf(toShape || fromShape, renderTime));
+
+  if (strokes) {
+    gl.bindVertexArray(strokeVAO);
+    bindAttrib(strokeProg.prog, 'posPrev', state[1 - currIdx].pos, 4, 1);
+    bindAttrib(strokeProg.prog, 'posCurr', state[currIdx].pos, 4, 1);
+    bindAttrib(strokeProg.prog, 'velCurr', state[currIdx].vel, 4, 1);
+    for (let j = 0; j < KEPT_N; j++) bindAttrib(strokeProg.prog, 't' + j, keptPos[(keptHead + j) % KEPT_N], 4, 1);
+    gl.bindBuffer(gl.ARRAY_BUFFER, null);
+    gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 22, cfg.count);
+  } else {
+    gl.bindVertexArray(drawVAOs[currIdx]);
+    gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, cfg.count);
+  }
+  gl.bindVertexArray(null);
+
+  // 2) Jimenez 5-level Progressive Bloom: Karis-averaged downsample chain
+  gl.disable(gl.BLEND);
+  gl.bindVertexArray(emptyVAO);
+  gl.useProgram(downProg.prog);
+  let src = hdrTarget;
+  for (let i = 0; i < mipChain.length; i++) {
+    const dst = mipChain[i];
+    gl.bindFramebuffer(gl.FRAMEBUFFER, dst.fbo);
+    gl.viewport(0, 0, dst.w, dst.h);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, src.tex);
+    gl.uniform1i(downProg.u.src, 0);
+    gl.uniform2f(downProg.u.texel, 1 / src.w, 1 / src.h);
+    gl.uniform1i(downProg.u.karis, i === 0 ? 1 : 0);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    src = dst;
+  }
+
+  // 3) Progressive 9-tap tent-filter upsample (additive back up the mip chain)
+  gl.enable(gl.BLEND);
+  gl.blendFunc(gl.ONE, gl.ONE);
+  gl.useProgram(upProg.prog);
+  for (let i = mipChain.length - 1; i > 0; i--) {
+    const hi = mipChain[i - 1];
+    const lo = mipChain[i];
+    gl.bindFramebuffer(gl.FRAMEBUFFER, hi.fbo);
+    gl.viewport(0, 0, hi.w, hi.h);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, lo.tex);
+    gl.uniform1i(upProg.u.src, 0);
+    gl.uniform2f(upProg.u.texel, 1 / lo.w, 1 / lo.h);
+    gl.uniform1f(upProg.u.radius, 1.15);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+  }
+
+  // 4) Final ACES Filmic Tone Map + Linear -> sRGB output to screen
+  gl.disable(gl.BLEND);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  gl.viewport(0, 0, w, h);
+  gl.useProgram(compProg.prog);
+  gl.activeTexture(gl.TEXTURE0);
+  gl.bindTexture(gl.TEXTURE_2D, hdrTarget.tex);
+  gl.uniform1i(compProg.u.hdrTex, 0);
+  gl.activeTexture(gl.TEXTURE1);
+  gl.bindTexture(gl.TEXTURE_2D, mipChain[0].tex);
+  gl.uniform1i(compProg.u.bloomTex, 1);
+  gl.uniform1f(compProg.u.glow, cfg.glow);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  gl.bindVertexArray(null);
+
+  if (!byHand) requestAnimationFrame(render);
+}
+
+// (for looking at it picture by picture: "?clock" makes no picture but when lab.tick(ms) asks for one)
+const byHand = new URLSearchParams(location.search).get('clock') !== null;
+window.lab = { goTo: startTransition, set mode(m) { cfg.mode = m; updateBadges(); }, set draw(d) { cfg.draw = d; }, set auto(on) { cfg.autoPlay = on; }, get busy() { return !!toShape; }, tick: ms => render(ms) };
+// Initialize buffers & kick off
+uploadPairBuffers();
+updateBadges();
+if (!byHand) requestAnimationFrame(render);
+})();
+</script>
+</body>
+</html>

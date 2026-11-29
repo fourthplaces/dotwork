@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Paint looks</title>
+<style>
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%;background:#0b0c0f;color:#ecebe6;font:400 14px/1.45 Inter,system-ui,-apple-system,"Segoe UI",sans-serif;overflow:hidden}
+  #c{position:fixed;inset:0;width:100%;height:100%;display:block}
+  .pane{position:fixed;left:12px;top:12px;width:262px;max-width:calc(100vw - 24px);max-height:calc(100vh - 24px);overflow-y:auto;padding:12px;border-radius:14px;border:1px solid #22232a;background:rgba(11,12,15,.9)}
+  h1{margin:0 0 2px;font:600 15px Inter,system-ui,sans-serif}
+  p{margin:0 0 8px;font-size:12px;color:#a3a3ab}
+  button{display:block;min-height:44px;width:100%;margin:0 0 6px;padding:6px 10px;border-radius:10px;border:1px solid #3a3b44;background:none;color:#ecebe6;font:500 14px Inter,system-ui,sans-serif;cursor:pointer}
+  #looks{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin:6px 0 4px}
+  #looks button{margin:0;font-size:13px;padding:4px 6px;border-color:#2c2d34}
+  #looks button[aria-pressed="true"]{background:#ecebe6;color:#0b0c0f;border-color:#ecebe6}
+  .why{min-height:32px;margin:6px 0 0;font-size:12px;color:#a3a3ab}
+  .knob{display:block;margin:8px 0 0;font-size:12px;color:#a3a3ab}
+  .knob output{float:right;color:#ecebe6;font-variant-numeric:tabular-nums}
+  .knob input{display:block;width:100%;height:28px;margin:0;accent-color:#ecebe6}
+  .says{margin:8px 0 0;padding:8px 0 0;border-top:1px solid #22232a;font-size:12px;color:#a3a3ab;font-variant-numeric:tabular-nums}
+  :focus-visible{outline:2px solid #ecebe6;outline-offset:2px}
+</style>
+</head>
+<body>
+<canvas id="c" aria-label="A painted scene made of particles, each drawn as a brush mark of oil paint."></canvas>
+<div class="pane">
+  <h1>Paint looks</h1>
+  <p>Every particle is one mark, painted by the graphics card. Tap a look; the knobs below it show what it is made of. A throwaway, for looking.</p>
+  <button id="next">The next scene</button>
+  <div id="looks"></div>
+  <p class="why" id="why"></p>
+  <label class="knob">How much oil: from clean and digital to thick paint <output id="oilSays"></output><input type="range" id="oil" min="0" max="1" step="0.05" value="0.25" autocomplete="off"></label>
+  <label class="knob">How large a mark is <output id="sizeSays"></output><input type="range" id="size" min="0.6" max="5" step="0.1" value="2" autocomplete="off"></label>
+  <label class="knob">How many particles <output id="amountSays"></output><input type="range" id="amount" min="0.3" max="2.5" step="0.1" value="1.2" autocomplete="off"></label>
+  <label class="knob">How much each mark is its own <output id="varySays"></output><input type="range" id="vary" min="0" max="1" step="0.05" value="0.6" autocomplete="off"></label>
+  <label class="knob">Bristles in the brush <output id="bristlesSays"></output><input type="range" id="bristles" min="2" max="14" step="1" value="6" autocomplete="off"></label>
+  <label class="knob">How thick the paint stands <output id="reliefSays"></output><input type="range" id="relief" min="0" max="2" step="0.05" value="1" autocomplete="off"></label>
+  <label class="knob">How ragged the ends are <output id="raggedSays"></output><input type="range" id="ragged" min="0" max="1" step="0.05" value="0.6" autocomplete="off"></label>
+  <label class="knob">Streaks of colour in a mark <output id="mixSays"></output><input type="range" id="mix" min="0" max="1" step="0.05" value="0.5" autocomplete="off"></label>
+  <label class="knob">How long a mark is, at rest <output id="longSays"></output><input type="range" id="long" min="1" max="4" step="0.1" value="1.8" autocomplete="off"></label>
+  <label class="knob">Large brushes for plain paint, small for detail <output id="sizedSays"></output><input type="range" id="sized" min="0" max="1" step="0.05" value="1" autocomplete="off"></label>
+  <label class="knob">How closely marks at rest follow the form <output id="formSays"></output><input type="range" id="form" min="0" max="1" step="0.05" value="0.8" autocomplete="off"></label>
+  <label class="knob">How much a mark is a drop: full at one end, drawn out behind <output id="dropSays"></output><input type="range" id="drop" min="0" max="1" step="0.05" value="0.7" autocomplete="off"></label>
+  <label class="knob">How much a mark at rest curves <output id="curveSays"></output><input type="range" id="curve" min="0" max="1" step="0.05" value="0.45" autocomplete="off"></label>
+  <label class="knob">The canvas under the paint <output id="canvasSays"></output><input type="range" id="canvas" min="0" max="1" step="0.05" value="0.5" autocomplete="off"></label>
+  <label class="knob">The lip where the brush lifts <output id="lipSays"></output><input type="range" id="lip" min="0" max="1.5" step="0.05" value="0.6" autocomplete="off"></label>
+  <label class="knob">Bristles that miss (a dry brush) <output id="gapsSays"></output><input type="range" id="gaps" min="0" max="1" step="0.05" value="0" autocomplete="off"></label>
+  <label class="knob">How much the mark narrows to its tail <output id="taperSays"></output><input type="range" id="taper" min="0" max="1" step="0.05" value="0" autocomplete="off"></label>
+  <label class="knob">The tooth of the paper <output id="grainSays"></output><input type="range" id="grain" min="0" max="1" step="0.05" value="0" autocomplete="off"></label>
+  <label class="knob">Seconds a journey takes <output id="pathSays"></output><input type="range" id="path" min="1" max="14" step="0.5" value="6" autocomplete="off"></label>
+  <div class="says" id="says" aria-live="off"></div>
+</div>
+
+<!-- The engine is the playground's own, used and not copied. The scenes and their paintings are the layers page's.
+     The drawing is this page's own (the graphics card's), and is a throwaway: draw.js is not used here. -->
+<script src="../particle-game/game.js?v=5"></script>
+<script src="../particle-game/layers.js?v=5"></script>
+<script src="../particle-game/paint.js?v=5"></script>
+<script src="../layers/paintings.js?v=5"></script>
+<script src="../layers/paintings-starry.js?v=5"></script>
+<script src="../layers/paintings-maple.js?v=5"></script>
+<script src="../layers/paintings-autumn.js?v=5"></script>
+<script src="../layers/paintings-bird.js?v=5"></script>
+<script src="../layers/paintings-land.js?v=5"></script>
+<script src="../layers/paintings-hill.js?v=5"></script>
+<script src="../layers/boat-scene.js?v=5"></script>
+<script src="../layers/land-scene.js?v=5"></script>
+<script src="../layers/paintings-galaxy.js?v=5"></script>
+<script src="../layers/maple-scene.js?v=5"></script>
+<script src="../layers/galaxy-scene.js?v=5"></script>
+<script>
+'use strict';
+// OIL PAINT. A throwaway page. Craig, 21 November: "Wondering how performant this might actually be. An actual oil
+// painting brush stroke effect. For every dot." The engine is untouched: it says where each particle is, what colour, how
+// much is seen of it and whether it moves on its own. This page only draws them, each as one brush mark: a strip that
+// follows the particle's path and bends with it, with bristles, ragged ends and paint that stands up and catches light.
+// Nothing is see-through; paint nearer the viewer covers paint behind (the graphics card sorts that out by depth).
+const $ = id => document.getElementById(id);
+
+const SCENES = [['a boat', BOAT_LAYERS_STARRY], ['a maple in autumn', MAPLE_LAYERS], ['a landscape', landScene(new Set(['twinkle', 'mist', 'fireflies', 'wind']))], ['a galaxy', GALAXY_LAYERS]];
+const palette = layersFile.share([BOAT_LAYERS_STARRY, GALAXY_LAYERS, MAPLE_LAYERS, landScene(Object.keys(LAND_EMERGENT))], 64), APART = 1.6;
+const game = createGame(palette.universe, { budget: 48000, nearby: 0.08, sight: 0, path: 6 });
+game.amount = 1.2; game.closeness = 0.2; game.wandering = 0.3;
+
+// The drawing is ../particle-game/paint.js: it began in this page and was moved out when the book needed it.
+const paint = createPaint($('c'), game, { apart: APART }), look = paint.look, PLAIN = paint.PLAIN, fit = paint.fit, draw = paint.draw;
+
+// ---------------------------------------------------------------- the page
+let which = 0;
+const show = () => { const [, scene] = SCENES[which]; paint.dark = scene.haze ? 0 : 1; game.show({ shapes: layersFile.shapes({ ...scene, apart: APART }, palette.names) }); };
+$('next').addEventListener('click', () => { which = (which + 1) % SCENES.length; show(); });
+// THE LOOKS. Craig: "let's play around with it more though. I want to see how far you can take this with different looks."
+// Each is only settings of the one mark. The scene, the engine and the particles are the same under every one.
+const PAPER = [238, 232, 218], BOARD = [26, 30, 28];
+const LOOKS = [
+  ['Digital',       'No paint at all: clean flat marks, laid as a painter would lay them.',       { oil: 0 }],
+  ['A touch of oil','Mostly clean, with a taste of paint: a little thickness, a hint of bristle.', { oil: 0.25 }],
+  ['Half oil',      'Half way between the two.',                                                   { oil: 0.5 }],
+  ['Oil',           'Thick paint, a loaded round brush.',                                         {}],
+  ['Long strokes',  'Fewer bristles, heavy ridges, every mark drawn long.',                       { size: 2.4, long: 3.2, bristles: 4, relief: 1.6, ragged: 0.5, mix: 0.9, most: 7 }],
+  ['Palette knife', 'Flat slabs with a bevelled edge and square ends, laid on thick.',            { size: 3.4, amount: 0.7, long: 2.2, bristles: 2, relief: 1.4, ragged: 0.12, mix: 0.35, square: 1, slab: 1, ridge: 0.15, shine: 2, drop: 0 }],
+  ['Dry brush',     'Little paint on the brush: bristles miss and the ground shows.',             { size: 2.8, long: 3, bristles: 11, relief: 0.5, ragged: 1, mix: 0.6, gaps: 0.55, most: 7 }],
+  ['Points',        'Round dots that never stretch, many and small.',                             { size: 1.5, amount: 2.2, long: 1, bristles: 2, relief: 0.7, ragged: 0, mix: 0.3, ridge: 0, most: 1.2, drop: 0, sized: 0 }],
+  ['Watercolour',   'Wet washes on paper: see-through, darker at the rim, darker where they lie over one another.', { size: 3.6, amount: 0.9, long: 1.6, bristles: 5, relief: 0, ragged: 0.35, mix: 0.25, ridge: 0, soft: 0.25, rim: 1, alpha: 0.42, paint: 'wash', page: PAPER, lip: 0, canvas: 0.25 }],
+  ['Pastel',        'Dry colour dragged over a toothed board: matt, and broken by the grain.',    { size: 3, long: 2.4, bristles: 8, relief: 0.12, ragged: 0.9, mix: 0.35, ridge: 0.3, grain: 0.55, shine: 0, page: BOARD }],
+  ['Ink',           'A pointed brush on paper: each mark narrows to its tail.',                   { size: 2.2, long: 3.4, bristles: 3, relief: 0, ragged: 0.15, mix: 0.15, ridge: 0, taper: 1, most: 8, shine: 0, page: PAPER, lip: 0, canvas: 0.25 }],
+  ['Hatching',      'Thin marks lying two ways, crossed, on paper.',                              { size: 0.8, amount: 2.4, long: 6, bristles: 2, relief: 0, ragged: 0.2, mix: 0.2, ridge: 0, lies: 'hatch', most: 9, shine: 0, page: PAPER, curve: 0.12, lip: 0, canvas: 0.25, sized: 0 }],
+  ['Mosaic',        'Square tiles, all set level, each with a bevel.',                            { size: 2.6, amount: 0.9, long: 1, bristles: 1, relief: 1.1, ragged: 0, mix: 0, square: 1, slab: 1, ridge: 0, lies: 'level', most: 1, shine: 1.5, vary: 0.15, curve: 0, lip: 0, canvas: 0, drop: 0, sized: 0 }],
+  ['Light',         'No paint: each particle a soft light, and lights add up.',                   { size: 3.4, long: 1, bristles: 1, relief: 0, ragged: 0, mix: 0, ridge: 0, soft: 1, alpha: 0.4, most: 4, paint: 'light', page: [4, 5, 9], vary: 0.3, lip: 0, canvas: 0 }],
+  ['Smoke',         'Large soft washes, barely there, on a dark ground.',                         { size: 6, amount: 0.6, long: 1.4, bristles: 1, relief: 0, ragged: 0, mix: 0, ridge: 0, soft: 1, alpha: 0.16, most: 3, paint: 'light', page: [8, 9, 12], lip: 0, canvas: 0 }],
+];
+const KNOBS = ['oil', 'vary', 'sized', 'form', 'drop', 'curve', 'canvas', 'lip', 'size', 'amount', 'bristles', 'relief', 'ragged', 'mix', 'long', 'gaps', 'taper', 'grain'];
+const knob = (id, set) => { const el = $(id), put = () => { set(Number(el.value)); $(id + 'Says').textContent = Number(el.value).toFixed(2); }; el.addEventListener('input', put); put(); };
+let started = false;
+for (const id of KNOBS) knob(id, v => { look[id] = v; if (id === 'amount') { game.amount = v; if (started) show(); } });
+knob('path', v => { game.tune({ path: v }); });
+function wear(n) { const [, why, settings] = LOOKS[n], amountWas = look.amount; Object.assign(look, PLAIN, settings);
+  for (const id of KNOBS) { $(id).value = look[id]; $(id + 'Says').textContent = Number(look[id]).toFixed(2); }
+  document.body.style.background = 'rgb(' + look.page.join(',') + ')'; $('why').textContent = why;
+  [...$('looks').children].forEach((b, k) => b.setAttribute('aria-pressed', k === n));
+  if (look.amount !== amountWas) { game.amount = look.amount; if (started) show(); } }
+LOOKS.forEach(([label], n) => { const b = document.createElement('button'); b.textContent = label; b.addEventListener('click', () => wear(n)); $('looks').appendChild(b); });
+wear(1);
+let last = 0, frames = 0, spent = 0, marksNow = 0, since = performance.now();
+function frame(now) { const dt = Math.min(0.033, (now - last) / 1000 || 0); last = now;
+  game.step(dt); const t0 = performance.now(); marksNow = draw(); spent += performance.now() - t0; frames++;
+  if (now - since > 1000) { $('says').textContent = SCENES[which][0] + ': ' + marksNow.toLocaleString() + ' marks, ' + Math.round(frames * 1000 / (now - since)) + ' pictures a second, ' + (spent / frames).toFixed(1) + ' ms each to lay out'; frames = 0; spent = 0; since = now; }
+  requestAnimationFrame(frame); }
+window.addEventListener('resize', fit); fit(); show(); started = true; requestAnimationFrame(frame);
+</script>
+<script src="../set-aside.js"></script>
+</body>
+</html>

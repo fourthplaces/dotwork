@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>An entity that keeps its paint</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: #0b0c0f; color: #ecebe6; overflow: hidden; font: 400 14px/1.45 Inter, system-ui, -apple-system, "Segoe UI", sans-serif; }
+  #stage { position: absolute; inset: 0; width: 100%; height: 100%; display: block; cursor: pointer; }
+  #note { position: absolute; left: 16px; right: 16px; bottom: 14px; color: #a3a3ab; max-width: 640px; }
+  #note b { color: #ecebe6; font-weight: 500; }
+  #note a { color: inherit; }
+  #stage:focus-visible { outline: 1px solid #fff; outline-offset: -3px; }
+</style>
+</head>
+<body>
+<canvas id="stage" tabindex="0" role="button" aria-label="A sailing boat made of particles. Tap to send it to another place."></canvas>
+<div id="note"><span id="way"></span> Tap the picture to send the boat somewhere else; she turns to another side as she goes. Tap again part-way to send her elsewhere before she gets there. <span id="turns"></span></div>
+
+<script src="../lib/particle-game.js?v=238"></script>
+<script src="../layers/paintings-bird.js?v=155"></script>
+<script src="../layers/paintings-bird-side.js?v=1"></script>
+<script src="../layers/paintings-boat-views.js?v=1"></script>
+<script src="../spread/cast.js?v=7"></script>
+<script>
+'use strict';
+// ONE ENTITY, sent from place to place, turning to another side as she goes (unless ?turn=0: then she is one picture).
+// The scene only says where she should be and which picture of her. The game holds where she is, takes her there, and
+// her paint with her; turning, her paint goes to its new spots inside her. See part 9, "Entities", in docs/engine.md.
+// A throwaway, to look at. Nothing here is the book's.
+const $ = id => document.getElementById(id), turning = new URLSearchParams(location.search).get('turn') !== '0', BOWS = turning ? [0, 68, 180, 135, 45] : [0];
+$('way').innerHTML = '<b>The game holds where she is.</b>';
+$('turns').innerHTML = turning ? '<a href="?turn=0">Without turning</a>' : '<a href="?">With turning</a>';
+const SPOTS = [[-0.7, 0.3, 0.3], [0.6, 0.35, 0.7], [0.1, -0.35, 0.22], [0.75, -0.3, 0.45], [-0.5, -0.1, 0.9]];
+const scene = n => { const [x, y, size] = SPOTS[n % SPOTS.length]; return { layers: [{ ...CAST.as(CAST.boat, CAST.viewAt(BOWS[n % BOWS.length]), x, y, size, 0), paint: { size: 0.35, as: 'v045' }, takes: 2.4 }] }; };
+const stage = particleGame.createStage($('stage'), BOWS.map((bow, n) => scene(n)), {});
+let at = 0;
+const go = (n, first) => { stage.show(scene(n), first ? undefined : 'ribbons'); at = n; }, next = () => go(at + 1);
+$('stage').addEventListener('click', next);
+window.addEventListener('keydown', ev => { if (ev.key === ' ' || ev.key === 'Enter' || ev.key === 'ArrowRight') { ev.preventDefault(); next(); } });
+go(0, true); stage.run();
+</script>
+<script src="../set-aside.js"></script>
+</body>
+</html>

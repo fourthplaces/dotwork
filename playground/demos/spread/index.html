@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,400;0,500;1,400&display=swap" rel="stylesheet">
+<title>A spread with beats</title>
+<style>
+  /* THE LAYOUT IS THE READER'S OWN (apps/reader/index.html): the picture fills the screen, the words sit over its left
+     side, which fades to dark, and the page arrows are a column on the right. */
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: #0b0c0f; color: #fff; overflow: hidden; }
+  body { font-family: "Cormorant Garamond", Georgia, "Times New Roman", serif; -webkit-font-smoothing: antialiased; }
+  #app { position: relative; height: 100vh; height: 100svh; overflow: hidden; }
+  /* The engine draws its scene in the middle of its canvas. The canvas is wider than the screen and hangs off the right,
+     so the middle of the picture falls right of the words. */
+  #stage { position: absolute; left: 0; top: 0; width: 130%; height: 100%; display: block; cursor: zoom-in; }
+  #shade { position: absolute; inset: 0; pointer-events: none; transition: opacity 0.6s ease;
+    background: linear-gradient(to right, #0b0c0f 0, #0b0c0f 22%, rgba(11,12,15,0.8) 34%, rgba(11,12,15,0.3) 44%, transparent 54%); }
+  #script { position: absolute; left: 0; top: 0; bottom: 0; width: 42%; display: flex; align-items: center; pointer-events: none; transition: opacity 0.8s ease; }
+  #lines { padding: 0 3vw 0 max(5vw, 40px); }
+  #lines p { margin: 0 0 0.62em; font-weight: 400; font-size: clamp(22px, 3.1vw, 40px); line-height: 1.2; letter-spacing: -0.012em; text-wrap: pretty;
+    opacity: 0; transform: translateY(6px); transition: opacity 1.4s ease, transform 1.4s ease;
+    text-shadow: 0 0 4px #0b0c0f, 0 0 12px #0b0c0f, 0 0 26px #0b0c0f, 0 0 44px #0b0c0f; }
+  #lines p.in { opacity: 0.92; transform: none; }
+  #note { position: absolute; left: max(5vw, 40px); bottom: 16px; font: 400 12px/1.4 Inter, system-ui, sans-serif; color: #7d7e88; max-width: 34%; }
+  .pg { position: absolute; right: 14px; z-index: 4; width: 80px; height: 80px; padding: 0; border: 0; border-radius: 50%; background: rgba(0, 0, 0, 0.6); cursor: pointer; opacity: 0.75; transition: opacity 0.3s; }
+  .pg svg { width: 100%; height: 100%; display: block; fill: none; stroke: #fff; }
+  .pg circle { stroke: rgba(255, 255, 255, 0.28); stroke-width: 0.69; }
+  .pg path { stroke-width: 1.05; stroke-linecap: round; stroke-linejoin: round; }
+  .pg:hover { opacity: 1; } .pg:disabled { opacity: 0.22; cursor: default; }
+  .pg:focus-visible, #stage:focus-visible { outline: 1px solid #fff; outline-offset: 3px; }
+  #next { bottom: 98px; } #prev { bottom: 14px; }
+  body.full #stage { cursor: zoom-out; width: 100%; }
+  body.full #script, body.full #shade, body.full #note { opacity: 0; }
+  @media (max-aspect-ratio: 1/1) {      /* a phone held upright: picture above, words below */
+    #stage { width: 100%; height: 54%; }
+    #shade { background: linear-gradient(to bottom, transparent 40%, rgba(11,12,15,0.6) 48%, #0b0c0f 56%); }
+    #script { width: 100%; top: 52%; align-items: flex-start; }
+    #lines { padding: 0 104px 0 28px; } #lines p { font-size: clamp(22px, 6.4vw, 32px); }
+    #note { max-width: 60%; left: 28px; }
+  }
+  @media (prefers-reduced-motion: reduce) { #lines p { transition: none; } }
+</style>
+</head>
+<body>
+<div id="app">
+  <canvas id="stage" tabindex="0" role="button" aria-label="The picture of this page, made of particles. Tap for the next beat."></canvas>
+  <div id="shade"></div>
+  <div id="script"><div id="lines" aria-live="polite"></div></div>
+  <div id="note">A stand-in story, written to try beats with. Not the book's words. Tap the picture, or the arrow, for the next beat. <span id="stories"></span></div>
+  <button id="prev" class="pg" type="button" aria-label="The beat before"><svg viewBox="0 0 44 44" aria-hidden="true"><circle cx="22" cy="22" r="19.9"/><path d="M24.5 16 L18.5 22 L24.5 28"/></svg></button>
+  <button id="next" class="pg" type="button" aria-label="The next beat"><svg viewBox="0 0 44 44" aria-hidden="true"><circle cx="22" cy="22" r="19.9"/><path d="M19.5 16 L25.5 22 L19.5 28"/></svg></button>
+</div>
+
+<!-- The engine is the playground's own, used and not copied. The scenes and paintings are the layers page's. -->
+<script src="../lib/particle-game.js?v=238"></script>
+<script src="../layers/paintings.js?v=155"></script>
+<script src="../layers/paintings-starry.js?v=155"></script>
+<script src="../layers/paintings-land.js?v=155"></script>
+<script src="../layers/paintings-hill.js?v=155"></script>
+<script src="../layers/paintings-galaxy.js?v=155"></script>
+<script src="../layers/paintings-bird.js?v=155"></script>
+<script src="../layers/paintings-bird-side.js?v=1"></script>
+<script src="../layers/paintings-boat-views.js?v=1"></script>
+<script src="../layers/boat-scene.js?v=155"></script>
+<script src="../layers/land-scene.js?v=155"></script>
+<script src="../layers/paintings-maple.js?v=155"></script>
+<script src="../layers/paintings-autumn.js?v=155"></script>
+<script src="../layers/maple-scene.js?v=155"></script>
+<script src="../layers/galaxy-scene.js?v=170"></script>
+<script src="cast.js?v=8"></script>
+<script src="spread.js?v=912"></script>
+<script src="river.js?v=911"></script>
+<script src="book.js?v=1"></script>
+<script>
+'use strict';
+// A SPREAD WITH BEATS. The story is in spread.js: a list of beats, each a line of words and the scene at that moment.
+// This page shows a beat and goes to the next. Everything about how it plays and looks is the library's.
+// WHICH STORY, from the address: ?story=river is the boat going down to the ocean; ?story=boat, the boat alone, turning; left out, the bird and the tree.
+const $ = id => document.getElementById(id), STORIES = { book: BOOK, river: RIVER, tree: SPREAD, boat: BOAT_ALONE }, which = new URLSearchParams(location.search).get('story'), story = STORIES[which] || SPREAD, beats = story.beats;
+if (story.title) document.title = story.title;
+// THE OTHER STORY, one tap away. (There are two, and which one is showing was only in the address: Craig looked for the
+// boat's journey and was on the bird's.)
+{ const now = STORIES[which] ? which : 'tree', names = { book: 'Tree, valley and sea', river: 'To the ocean', tree: 'The bird and the tree', boat: 'The boat alone' };
+  $('stories').innerHTML = 'Stories: ' + Object.keys(names).map(key => key === now ? '<b>' + names[key] + '</b>' : '<a href="?story=' + key + '" style="color:inherit">' + names[key] + '</a>').join(' · '); }
+const tried = particleGame.settledFrom(location.search);
+const stage = particleGame.createStage($('stage'), beats.map(b => b.scene), tried);
+
+// GOING TO A BEAT. Its scene is shown, by its wind, and that is all. Every layer is an entity: what is in the next beat
+// too is taken there by the game from wherever it is, with its paint; the rest journeys, or lets go and drifts off.
+let at = -1;
+function words(n) { const box = $('lines'), page = beats[n].page, lines = beats.slice(0, n + 1).filter(b => b.page === page).map(b => b.line);
+  box.replaceChildren(...lines.map((line, i) => { const p = document.createElement('p'); p.textContent = line; if (i < lines.length - 1) p.classList.add('in'); return p; }));
+  setTimeout(() => box.lastChild && box.lastChild.classList.add('in'), 400); }
+function go(n) {
+  n = Math.max(0, Math.min(beats.length - 1, n)); if (n === at) return;
+  stage.show(beats[n].scene, beats[n].by); at = n; words(n);
+  $('prev').disabled = n === 0; $('next').disabled = n === beats.length - 1;
+}
+$('prev').addEventListener('click', () => go(at - 1)); $('next').addEventListener('click', () => go(at + 1));
+$('stage').addEventListener('click', () => go(at + 1));
+window.addEventListener('keydown', ev => { if (ev.key === 'ArrowRight' || ev.key === ' ' || ev.key === 'Enter') { ev.preventDefault(); go(at + 1); } if (ev.key === 'ArrowLeft') go(at - 1); });
+// (WHICH BEAT TO BEGIN AT, from the address: ?beat=11 begins at the eleventh. For looking at one change without tapping to it.)
+go(Math.max(0, Math.min(beats.length - 1, (Number(new URLSearchParams(location.search).get('beat')) || 1) - 1))); stage.run();
+// WHICH BUILD OF THE ENGINE THIS IS, said on the page. This page's address does not change, and a browser may go on
+// showing a copy it kept: on 22 November Craig and Claude spent an hour on a fault that was only an old copy.
+{ const tag = document.createElement('span'); tag.textContent = ' · engine ' + Object.values(particleGame.BUILT_FROM || {}).map(h => String(h).slice(0, 2)).join(''); tag.style.opacity = '0.6'; $('note').appendChild(tag); }      // (two letters from each of its parts: any change to any part changes it)
+// HOW LONG IT IS TAKING, shown on the page if the address says "took=1": for reading on a phone, where nothing else can
+// be measured. The rules and the drawing, in thousandths of a second for each picture (16.7 is sixty pictures a second),
+// and how many particles there are. The drawing's number is only the work of sending it to the graphics card.
+if (new URLSearchParams(location.search).get('took')) { const el = document.createElement('div'); el.style.cssText = 'position:fixed;left:8px;top:8px;z-index:9;font:12px/1.4 ui-monospace,monospace;color:#ecebe6;background:#0b0c0fcc;padding:4px 6px;border-radius:6px';
+  document.body.appendChild(el); setInterval(() => { el.textContent = 'rules ' + stage.took.rules.toFixed(1) + ' ms · drawing ' + stage.took.drawing.toFixed(1) + ' ms · ' + stage.game.tally().particles + ' particles'; }, 500); }
+</script>
+<script src="../set-aside.js"></script>
+</body>
+</html>

@@ -1,0 +1,20 @@
+{
+  "name": "@dotwork/particle-game",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Pictures made of particles: a scene written as painted layers, played by a few rules, and changed into the next scene by a wind.",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./src/index.d.ts",
+      "default": "./dist/particle-game.js"
+    },
+    "./global": "./dist/particle-game.global.js"
+  },
+  "files": ["dist", "src", "README.md"],
+  "scripts": {
+    "build": "node build.mjs",
+    "check": "node build.mjs --check",
+    "test": "node --test test/*.test.mjs"
+  }
+}

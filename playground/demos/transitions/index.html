@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Changes of scene</title>
+<style>
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%;background:#0b0c0f;color:#ecebe6;font:400 14px/1.45 Inter,system-ui,-apple-system,"Segoe UI",sans-serif;overflow:hidden}
+  #c{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none;cursor:grab}
+  .pane{position:fixed;left:12px;top:12px;width:300px;max-width:calc(100vw - 24px);padding:14px;border-radius:14px;border:1px solid #22232a;background:rgba(11,12,15,.9);display:flex;flex-direction:column;gap:12px}
+  h1{margin:0;font:600 16px Inter,system-ui,sans-serif}
+  label{display:flex;flex-direction:column;gap:6px;font-size:12px;color:#a3a3ab}
+  select,input[type=number]{min-height:44px;padding:0 10px;border-radius:10px;border:1px solid #3a3b44;background:#0b0c0f;color:#ecebe6;font:inherit;width:100%}
+  .row{display:flex;gap:8px;align-items:flex-end}
+  button{min-height:44px;padding:0 14px;border-radius:10px;border:1px solid #3a3b44;background:none;color:#ecebe6;font:500 14px Inter,system-ui,sans-serif;cursor:pointer}
+  button.go{background:#ecebe6;color:#0b0c0f;border-color:#ecebe6;flex:1}
+  button[aria-pressed=true]{border-color:#ecebe6}
+  .now{font-size:13px;color:#ecebe6;min-height:20px}
+  .rep{font-size:12px;color:#a3a3ab;font-variant-numeric:tabular-nums;line-height:1.6}
+  :focus-visible{outline:2px solid #ecebe6;outline-offset:2px}
+</style>
+</head>
+<body>
+<canvas id="c" aria-label="One scene changing into another. Drag to turn, scroll to move nearer or farther."></canvas>
+<div class="pane">
+  <h1>Changes of scene</h1>
+  <label>From <select id="from"></select></label>
+  <label>To <select id="to"></select></label>
+  <label>Then, if there is a third <select id="then"><option value="">(nothing)</option></select></label>
+  <div class="row">
+    <label style="flex:1">Seconds on each <input type="number" id="hold" min="2" max="60" step="1" value="10"></label>
+    <button id="swap" aria-label="Swap the two scenes">Swap</button>
+  </div>
+  <div class="row">
+    <button class="go" id="play">Play the change</button>
+    <button id="loop" aria-pressed="true">Round again</button>
+  </div>
+  <div class="now" id="now" aria-live="polite"></div>
+  <div class="rep" id="rep"></div>
+</div>
+
+<!-- The engine and the scenes are the playground's own files, used and not copied. -->
+<script src="../particle-game/game.js"></script>
+<script src="../particle-game/draw.js"></script>
+<script src="../particle-game/camera.js"></script>
+<script src="../particle-game/scene-file.js"></script>
+<script src="../particles-3d/rabbit.js"></script>
+<script src="../particle-game/scenes.js"></script>
+<script src="../particle-game/scene-files.js"></script>
+<script src="../particle-game/doodle-models.js"></script>
+<script src="../particle-game/picture-scene.js"></script>
+<script src="../particle-game/picture-scene-with-hare.js"></script>
+<script src="../particle-game/picture-scene-2.js"></script>
+<script src="../particle-game/picture-scene-3.js"></script>
+<script src="../particle-game/doodle-scene.js"></script>
+<script src="../particle-game/two-people-scene.js"></script>
+<script src="../particle-game/walk-scene.js"></script>
+<script src="../particle-game/swing-scene.js"></script>
+<script src="../particle-game/branching-scene.js"></script>
+<script src="../particle-game/golden-thread-scene.js"></script>
+<script src="../particle-game/yin-yang-scene.js"></script>
+<script src="../particle-game/transitions-scene.js"></script>
+<script src="../particle-game/experiments.js"></script>
+<script src="../particle-game/all-scenes.js"></script>
+<script>
+'use strict';
+// A PAGE FOR ONE THING: watching one scene change into another. It decides nothing about how that happens.
+const $ = id => document.getElementById(id);
+const canvas = $('c'), game = createGame(ALL), sight = createView(canvas, game, ALL), view = sight.view, camera = createCamera(view);
+view.spin = false;
+const names = Object.keys(SCENES).filter(n => n !== 'Nothing' && !SCENES[n].poses);
+for (const id of ['from', 'to', 'then']) for (const n of names) { const o = document.createElement('option'); o.textContent = n; $(id).appendChild(o); }
+const pick = (id, want) => { const n = names.find(x => x.includes(want)); if (n) $(id).value = n; };
+pick('from', 'A boat on a river'); pick('to', 'The boat on the ocean'); pick('then', 'All of it waves');
+
+let timer = null, turning = null, last = 0, loop = true, showing = '', peak = 0, before = 0;
+function show(name) {
+  showing = name; before = game.tally().particles; peak = 0;
+  camera.look(SCENES[name]); game.show(SCENES[name]);
+  $('now').textContent = 'Showing: ' + name;
+}
+function play() {
+  clearTimeout(timer); const hold = Math.max(2, Number($('hold').value) || 10) * 1000;
+  const order = [$('from').value, $('to').value, $('then').value].filter(Boolean); let at = 0;
+  show(order[0]);
+  // Each scene in turn. With "Round again" it goes back to the first and carries on; without, it stops on the last.
+  const next = () => { at = (at + 1) % order.length; show(order[at]); if (loop || at < order.length - 1) timer = setTimeout(next, hold); };
+  timer = setTimeout(next, hold);
+}
+$('play').addEventListener('click', play);
+$('swap').addEventListener('click', () => { const a = $('from').value; $('from').value = $('to').value; $('to').value = a; play(); });
+$('loop').addEventListener('click', ev => { loop = !loop; ev.target.setAttribute('aria-pressed', String(loop)); });
+for (const id of ['from', 'to', 'then']) $(id).addEventListener('change', play);
+
+canvas.addEventListener('wheel', ev => { ev.preventDefault(); camera.letGo(); view.zoom = Math.max(0.4, Math.min(6, view.zoom * Math.exp(-ev.deltaY * 0.0015))); }, { passive: false });
+canvas.addEventListener('pointerdown', ev => { camera.letGo(); turning = { x: ev.clientX, y: ev.clientY }; canvas.setPointerCapture(ev.pointerId); });
+canvas.addEventListener('pointermove', ev => { if (!turning) return; view.yaw += (ev.clientX - turning.x) * 0.008; view.pitch = Math.max(-1.4, Math.min(1.4, view.pitch + (ev.clientY - turning.y) * 0.008)); turning = { x: ev.clientX, y: ev.clientY }; });
+const letGo = () => { turning = null; }; canvas.addEventListener('pointerup', letGo); canvas.addEventListener('pointercancel', letGo);
+
+function frame(now) {
+  const dt = Math.min(0.033, (now - last) / 1000 || 0); last = now;
+  if (!turning) camera.move(dt);
+  game.step(dt); sight.draw(); requestAnimationFrame(frame);
+}
+// What the change did, in counts: how many particles stayed with their shape, and the most there were at once.
+setInterval(() => { const t = game.tally(); peak = Math.max(peak, t.particles);
+  $('rep').textContent = t.kept.toLocaleString() + ' particles stayed with their shape · ' + before.toLocaleString() + ' before, ' + t.points.toLocaleString() + ' wanted, ' + peak.toLocaleString() + ' at most · ' + t.full.toLocaleString() + ' in place'; }, 400);
+window.addEventListener('resize', sight.resize);
+sight.resize(); play(); requestAnimationFrame(frame);
+</script>
+<script src="../set-aside.js"></script>
+</body>
+</html>

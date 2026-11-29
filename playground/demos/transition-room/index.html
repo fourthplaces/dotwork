@@ -1,0 +1,223 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The transition, in a clean room</title>
+<!-- THE ONE LINE, BY ITSELF. Craig: "I would like to take a step back and understand how to really
+     bring attention to the transition layer. In a clean room."
+
+     Nothing is here but plain dots, the engine's one line (line.js) and the ease panel: no book, no paintings, no
+     change of page, no strokes. (So it shows what is shown by itself, and has no use for the engine's show.)
+     Two arrangements of the same dots. Every dot goes from its A dot to its B dot, prop by prop:
+         value at this tick  =  mix( A's value, B's value, ease( tick / ticks ) )
+     One tick for each picture the screen draws.
+
+     Tap the dots, or space    go to the other arrangement      left, right    one tick back, one tick on
+     P                         stop, and go on                   1 to 8         which ease
+     [ and ]                   fewer ticks, more ticks
+
+     THE EASE, bottom left. Craig: "I would like to be able to adjust the easing functions too".
+     An ease is four numbers: where the two handles of its curve are. Drag a handle to adjust it. Tap a name to take
+     that one. The small dot on the curve is where the transition is now: across is the tick, up is how far along.
+
+     THE ENDS MOVE. Craig: "A B that moves". The disc turns and the ring's dots run round it, all the time.
+     The transition is as it was: at each tick it is given each end as that end is at that tick.
+     At a tap the A dots go on moving as they were. Craig, shown both: "Go on moving". -->
+<style>
+  html,
+  body {
+    margin: 0;
+    height: 100%;
+    background: #0b0c0f;
+    color: #ecebe6;
+    font:
+      13px/1.5 ui-monospace,
+      Menlo,
+      monospace;
+    overflow: hidden;
+  }
+  #room {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    display: block;
+  }
+  #says {
+    position: fixed;
+    left: 12px;
+    top: 10px;
+    right: 12px;
+    pointer-events: none;
+  }
+  #says span {
+    color: #a3a3ab;
+  }
+  #ease {
+    position: fixed;
+    left: 12px;
+    bottom: 12px;
+  }
+</style>
+<canvas id="room"></canvas>
+<div id="says"></div>
+<div id="ease"></div>
+<script type="module">
+import {
+  EASES,
+  dots,
+  ticksOf,
+  lineOf,
+  sizedTo
+} from '/engine/index.js';
+import { linesBy } from './lines.js';
+const { between } = linesBy(lineOf);
+import { easePanel } from './panel.js';
+// THE DOTS. Two arrangements of the same number of dots. The first of one goes to the first of the
+// other. BOTH MOVE: an arrangement is anything that can say where its dots are at a tick.
+const N = 3000,
+  TURN = new Float32Array(N),
+  FAR = new Float32Array(N);
+for (let i = 0; i < N; i++) {
+  TURN[i] = i * 2.39996323;
+  FAR[i] = Math.sqrt((i + 0.5) / N);
+}
+// A full disc, warm, turning slowly about its middle.
+const disc = (() => {
+  const d = dots(N);
+  for (let i = 0; i < N; i++) {
+    d.r[i] = 242;
+    d.g[i] = 150 + 70 * FAR[i];
+    d.b[i] = 60;
+    d.size[i] = 2.2;
+    d.seen[i] = 1;
+  }
+  return {
+    n: N,
+    at(tick) {
+      for (let i = 0; i < N; i++) {
+        const turn = TURN[i] + tick * 0.004;
+        d.x[i] = Math.cos(turn) * FAR[i] * 0.55 - 0.45;
+        d.y[i] = Math.sin(turn) * FAR[i] * 0.55;
+      }
+      return d;
+    }
+  };
+})();
+// A ring, cool, on the other side, its dots running round it. Each dot begins at the turn it has in
+// the disc.
+const ring = (() => {
+  const d = dots(N);
+  for (let i = 0; i < N; i++) {
+    d.r[i] = 88;
+    d.g[i] = 170 + 40 * FAR[i];
+    d.b[i] = 240;
+    d.size[i] = 2.2;
+    d.seen[i] = 1;
+  }
+  return {
+    n: N,
+    at(tick) {
+      for (let i = 0; i < N; i++) {
+        const turn = TURN[i] + tick * 0.012;
+        d.x[i] = Math.cos(turn) * (0.5 + 0.12 * FAR[i]) + 0.45;
+        d.y[i] = Math.sin(turn) * (0.5 + 0.12 * FAR[i]);
+      }
+      return d;
+    }
+  };
+})();
+
+// WHERE THINGS STAND: what is shown, how a transition goes, and which tick it is. That is
+// everything.
+// The ease is held as its four numbers, so that it can be adjusted. "shown" is an arrangement, or
+// a line between two that is still going.
+let way = { ticks: 120, ease: [...EASES.easeInOut] },
+  tick = 0,
+  going = true,
+  shown = ring,
+  to = ring;
+const change = next => {
+  way = next;
+  if (shown.began !== undefined) shown.set('way', next);
+};
+// How many ticks the transition on the screen has gone. Null when nothing has been tapped yet.
+const gone = () =>
+  shown.began === undefined ? null : Math.max(0, Math.min(ticksOf(way), tick - shown.began));
+// Go to the other arrangement. Tapped part-way, the dots set out from the transition they are in,
+// which goes on under them.
+function go() {
+  if (shown.done && shown.done(tick)) shown = shown.to;
+  to = to === ring ? disc : ring;
+  shown = between(shown, to, way, tick);
+  going = true;
+}
+
+const canvas = document.getElementById('room'),
+  ctx = canvas.getContext('2d'),
+  says = document.getElementById('says');
+function draw() {
+  const { dpr, w, h } = sizedTo(canvas),
+    now = shown.at(tick),
+    since = gone();
+  ctx.fillStyle = '#0b0c0f';
+  ctx.fillRect(0, 0, w, h);
+  const unit = Math.min(w / 2.6, h / 1.8),
+    cx = w / 2,
+    cy = h / 2;
+  for (let i = 0; i < N; i++) {
+    if (now.seen[i] <= 0.01) continue;
+    ctx.globalAlpha = now.seen[i];
+    ctx.fillStyle = 'rgb(' + (now.r[i] | 0) + ',' + (now.g[i] | 0) + ',' + (now.b[i] | 0) + ')';
+    ctx.beginPath();
+    ctx.arc(cx + now.x[i] * unit, cy + now.y[i] * unit, now.size[i] * dpr, 0, 6.2832);
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+  panel.draw();
+  says.innerHTML =
+    (since === null ? 'not tapped yet' : 'tick ' + since + ' of ' + ticksOf(way)) +
+    ' &nbsp;·&nbsp; ' +
+    (panel.named() || 'adjusted') +
+    (going ? '' : ' &nbsp;·&nbsp; stopped') +
+    '<br><span>tap the dots or space: go &nbsp;·&nbsp; ← →: one tick &nbsp;·&nbsp; P: stop, go on &nbsp;·&nbsp; 1 to ' +
+    panel.names.length +
+    ': ease &nbsp;·&nbsp; [ ]: ticks</span>';
+}
+
+// THE EASE, TO BE ADJUSTED (panel.js): its curve in a box, two handles to drag, the usual ones by
+// name.
+const panel = easePanel(document.getElementById('ease'), {
+  ease: () => way.ease,
+  change: ease => change({ ...way, ease }),
+  through: () => {
+    const since = gone();
+    return since === null ? 1 : since / way.ticks;
+  }
+});
+// ONE TICK FOR EACH PICTURE THE SCREEN DRAWS.
+function picture() {
+  if (going) tick++;
+  draw();
+  requestAnimationFrame(picture);
+}
+requestAnimationFrame(picture);
+
+canvas.addEventListener('click', go);
+addEventListener('keydown', ev => {
+  const k = ev.key;
+  if (k === ' ') {
+    ev.preventDefault();
+    go();
+  } else if (k === 'ArrowRight') {
+    going = false;
+    tick++;
+  } else if (k === 'ArrowLeft') {
+    going = false;
+    tick--;
+  } else if (k === 'p' || k === 'P') going = !going;
+  else if (k === '[') change({ ...way, ticks: Math.max(10, way.ticks - 20) });
+  else if (k === ']') change({ ...way, ticks: way.ticks + 20 });
+});
+</script>
+</html>

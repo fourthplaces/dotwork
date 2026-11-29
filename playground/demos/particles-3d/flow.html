@@ -1,0 +1,517 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Particles in three dimensions: flow</title>
+<style>
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%;background:#0b0c0f;color:#ecebe6;font:400 14px/1.45 Inter,system-ui,-apple-system,"Segoe UI",sans-serif;overflow:hidden}
+  #c{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none;cursor:grab}
+  #c.turning{cursor:grabbing}
+  button{font:inherit;color:inherit}
+  .bar{position:fixed;left:0;right:0;bottom:0;display:flex;flex-wrap:wrap;gap:8px;justify-content:center;padding:12px 12px calc(12px + env(safe-area-inset-bottom))}
+  .sc{min-height:44px;padding:0 16px;border-radius:22px;border:1px solid #2c2d34;background:rgba(15,16,20,.86);cursor:pointer;white-space:nowrap}
+  .sc:hover{border-color:#5a5b64}
+  .sc[aria-pressed=true]{background:#ecebe6;color:#0b0c0f;border-color:#ecebe6}
+  .top{position:fixed;top:12px;right:12px;display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end;max-width:calc(100vw - 24px)}
+  .tg{min-height:44px;padding:0 14px;border-radius:10px;border:1px solid #2c2d34;background:rgba(15,16,20,.86);cursor:pointer}
+  .tg[aria-pressed=true]{border-color:#ecebe6}
+  .sl{min-height:44px;padding:0 14px;border-radius:10px;border:1px solid #2c2d34;background:rgba(15,16,20,.86);display:flex;align-items:center;gap:10px}
+  .sl input{width:120px;accent-color:#ecebe6}
+  aside{position:fixed;top:68px;left:12px;width:250px;padding:12px;border-radius:12px;border:1px solid #22232a;background:rgba(11,12,15,.88)}
+  aside[hidden]{display:none}
+  aside h2{font:500 12px Inter,system-ui,sans-serif;color:#8d8d96;margin:0 0 8px}
+  aside h2+ul{margin-bottom:12px}
+  aside ul{list-style:none;margin:0;padding:0}
+  aside li{display:flex;align-items:baseline;flex-wrap:wrap;gap:2px 8px;min-height:26px;padding:2px 0}
+  aside i{width:12px;height:12px;border-radius:50%;flex:none;align-self:center}
+  aside small{color:#a3a3ab;font-size:12px}
+  .rep{position:fixed;top:12px;left:16px;min-height:44px;display:flex;align-items:center;color:#8d8d96;font-size:12px;font-variant-numeric:tabular-nums}
+  @media (max-width:640px){.rep{top:auto;bottom:124px}aside{top:120px}}
+</style>
+</head>
+<body>
+<canvas id="c" aria-label="Particles gathering around the chosen shape. Drag to turn."></canvas>
+<div class="rep" id="rep" aria-live="off"></div>
+<div class="top">
+  <a class="tg" href="wells.html" style="display:flex;align-items:center;text-decoration:none;color:inherit">Wells version</a>
+  <label class="sl">Force <input type="range" id="force" min="2" max="40" step="0.5" value="9"></label>
+  <label class="sl">Growth <input type="range" id="grow" min="0" max="5" step="0.05" value="1.2"></label>
+  <label class="sl">Fade <input type="range" id="fade" min="0.3" max="8" step="0.1" value="2.5"></label>
+  <label class="sl">Density <input type="range" id="thick" min="0.1" max="2" step="0.02" value="1"></label>
+  <label class="sl">Speed <input type="range" id="pace" min="0" max="3" step="0.05" value="1"></label>
+  <label class="sl">Glow <input type="range" id="glow" min="0" max="1" step="0.01" value="0.45"></label>
+  <label class="sl">Looseness <input type="range" id="loose" min="0" max="1" step="0.01" value="0.35"></label>
+  <button class="tg" id="tUni" aria-pressed="true">Universe</button>
+  <button class="tg" id="tSpin" aria-pressed="true">Spin</button>
+  <button class="tg" id="tPersp" aria-pressed="true">Perspective</button>
+  <button class="tg" id="tDepth" aria-pressed="true">Depth</button>
+</div>
+<aside id="uni" aria-label="The universe: every particle and what it is made of"></aside>
+<div class="bar" id="bar" role="group" aria-label="Shapes"></div>
+
+<script src="rabbit.js"></script>
+<script>
+/* ============================================================
+   A throwaway test (20 November 2026): the same particle idea as
+   ../first-particles, in three dimensions. Not the engine.
+
+   A shape is only a list of places: x, y, z and what sits there.
+   Where the places came from does not matter here: the sphere,
+   box, grass, cloud and water are arithmetic, the rabbit is dots from a
+   generated 3D model (rabbit.js, made by
+   ../doodle-to-image/to-dots.py --all-sides).
+
+   Nothing is solid. Particles gather around the places; you can
+   see through every shape.
+
+   This is the second version of the page (index.html is the first).
+   There, each particle was given a destination when the scene
+   changed. Here nothing is assigned and there is no gravity: a
+   free particle leans to the nearest empty well, and is drawn to
+   it more strongly the longer it has leaned. What the page does
+   is listed above the particle code below.
+   ============================================================ */
+/* ============================================================
+   THE UNIVERSE: every particle there is, and what each is made of.
+   Change this and everything below follows.
+
+   A particle with a colour is single: it cannot be split. A
+   particle with "of" is made up: so many single ones, held
+   together and drawn as one dot whose colour is worked out from
+   what is in it. When it dies it splits into them. (One level
+   only in this test.)
+   ============================================================ */
+const UNIVERSE = {
+  snow:  { color: '#F4F1E8' },
+  earth: { color: '#C9A36B' },
+  water: { color: '#6FB7FF' },
+  green: { color: '#7FD68A' },
+  ember: { color: '#FF8A4C' },
+  rose:  { color: '#FF5A78' },
+  gold:  { color: '#FFD95A' },
+  violet: { color: '#A98BFF' },
+  leaf:  { of: { green: 2, water: 1 } },
+  mist:  { of: { snow: 2, water: 1 } },
+  pine:  { of: { green: 2, water: 1 }, color: '#2F8A57' },      // a leaf's recipe with a deep green of its own, for the crowns of trees
+  // A made-up particle may be given a colour of its own. Without one it is the blend of its parts.
+  // Three furs: one recipe, three colours, so a rabbit can have shading and still be all fur.
+  'dark fur': { of: { snow: 2, earth: 1, water: 1 }, color: '#8D613C' },
+  fur:        { of: { snow: 2, earth: 1, water: 1 }, color: '#C09B7E' },
+  'pale fur': { of: { snow: 2, earth: 1, water: 1 }, color: '#F0DCC4' }
+};
+const RABBIT = (window.GENERATED || {}).rabbit;
+const MADE = Object.keys(UNIVERSE).filter(n => UNIVERSE[n].of), SINGLE = Object.keys(UNIVERSE).filter(n => !UNIVERSE[n].of);
+const KINDS = SINGLE.map(n => UNIVERSE[n].color), K = KINDS.length;
+// Every particle, single ones first. "atoms" is what each is made of.
+const MOLS = [...SINGLE.map((name, k) => ({ name, atoms: [k] })), ...MADE.map(name => ({ name, atoms: Object.entries(UNIVERSE[name].of).flatMap(([part, n]) => { if (!SINGLE.includes(part)) throw new Error(name + ' is made of ' + part + ', which is not a single particle'); return new Array(n).fill(SINGLE.indexOf(part)); }) }))];
+const U = name => { const i = MOLS.findIndex(m => m.name === name); if (i < 0) throw new Error('No particle called ' + name); return i; };
+const rgbOf = hex => [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16));
+const MIX = MOLS.map(m => { const t = [0, 0, 0]; for (const k of m.atoms) rgbOf(KINDS[k]).forEach((v, i) => { t[i] += v / m.atoms.length; }); return t; });
+// MIX is the blend of what a particle is made of. SHOWN is what it looks like: its own colour if it was given one, else the blend.
+const OWN = MOLS.map(m => !!(UNIVERSE[m.name].of && UNIVERSE[m.name].color)), SHOWN = MOLS.map((m, i) => OWN[i] ? rgbOf(UNIVERSE[m.name].color) : MIX[i]);
+const COLORS = SHOWN.map(t => 'rgb(' + t.map(Math.round).join(',') + ')');
+// Going from one colour to another is done in OKLab, a colour space made to match how even a change looks to the eye. A straight
+// line between two colours there keeps its brightness steady and does not dip through mud, as it can in plain red, green and blue.
+const lin = v => { v /= 255; return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }, unlin = v => Math.round(255 * Math.max(0, Math.min(1, v <= 0.0031308 ? v * 12.92 : 1.055 * v ** (1 / 2.4) - 0.055)));
+function toLab(c) {
+  const r = lin(c[0]), g = lin(c[1]), b = lin(c[2]);
+  const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b), m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b), s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
+  return [0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s, 1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s, 0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s];
+}
+function labToCss(L, a, b) {
+  const l = (L + 0.3963377774 * a + 0.2158037573 * b) ** 3, m = (L - 0.1055613458 * a - 0.0638541728 * b) ** 3, s = (L - 0.0894841775 * a - 1.291485548 * b) ** 3;
+  return 'rgb(' + unlin(4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s) + ',' + unlin(-1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s) + ',' + unlin(-0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s) + ')';
+}
+const LAB_SHOWN = SHOWN.map(toLab), LAB_MIX = MIX.map(toLab);
+
+function rng(seed) { let a = seed >>> 0; return () => { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+
+// ---- shapes: each returns places as [x, y, z, what]. y is downward, z is away. ----
+function sphere(n, r, cx, cy, seed, what) {
+  const R = rng(seed), out = [], golden = Math.PI * (3 - Math.sqrt(5));
+  for (let i = 0; i < n; i++) {
+    const y = 1 - 2 * (i + 0.5) / n, q = Math.sqrt(1 - y * y), a = i * golden;
+    const band = Math.min(K - 1, Math.max(0, Math.floor((y * 0.5 + 0.5) * K + (R() - 0.5) * 0.8)));   // bands of kind, top to bottom, a little mixed
+    out.push([cx + Math.cos(a) * q * r, cy + y * r, Math.sin(a) * q * r, what ?? band]);
+  }
+  return out;
+}
+function box(n, half, cx, seed) {
+  const R = rng(seed), out = [];
+  for (let i = 0; i < n; i++) {
+    const face = Math.floor(R() * 6), u = (R() * 2 - 1) * half, v = (R() * 2 - 1) * half, s = face % 2 ? half : -half;
+    const p = face < 2 ? [s, u, v] : face < 4 ? [u, s, v] : [u, v, s];
+    out.push([cx + p[0], p[1], p[2], face % K]);                                                    // each face is one kind
+  }
+  return out;
+}
+// The generated rabbit comes with colours of its own. Here it is made of this universe instead: each of its colours becomes the nearest of the particles it is said to be made of.
+function rabbit(n, size, madeOf) {
+  if (!RABBIT) return [];
+  const as = RABBIT.palette.map(hex => { const c = rgbOf(hex); let best = 0, bd = 1e9; for (const name of madeOf) { const m = SHOWN[U(name)], d = (c[0] - m[0]) ** 2 + (c[1] - m[1]) ** 2 + (c[2] - m[2]) ** 2; if (d < bd) { bd = d; best = U(name); } } return best; });
+  return RABBIT.dots.slice(0, n).map(d => [d[0] * size, d[1] * size, d[2] * size, as[d[3]]]);
+}
+function ribbon(n, seed, what) {           // a winding band, low down
+  const R = rng(seed), out = [];
+  for (let i = 0; i < n; i++) { const x = (R() * 2 - 1) * 1.15; out.push([x, 0.5 + 0.09 * Math.sin(x * 2.2) + (R() - 0.5) * 0.03, 0.3 * Math.sin(x * 1.7) + (R() - 0.5) * 0.26, what]); }
+  return out;
+}
+
+function grass(blades, per, seed) {         // blades standing on a round patch of ground, each leaning its own way
+  const R = rng(seed), out = [];
+  for (let b = 0; b < blades; b++) {
+    const a = R() * 6.283, d = Math.sqrt(R()) * 1.0, h = 0.28 + R() * 0.24, lx = (R() - 0.5) * 0.22, lz = (R() - 0.5) * 0.22;
+    for (let i = 0; i < per; i++) { const t = (i + R()) / per; out.push([Math.cos(a) * d + lx * t * t, 0.62 - h * t, Math.sin(a) * d + lz * t * t, U('leaf')]); }
+  }
+  return out;
+}
+function cloud(n, seed) {                  // a few soft lumps, filled through, high up
+  const R = rng(seed), out = [], lumps = [[-0.42, -0.5, 0, 0.3], [-0.08, -0.6, 0.06, 0.36], [0.3, -0.54, -0.05, 0.32], [0.58, -0.47, 0.03, 0.22], [0.1, -0.45, -0.1, 0.3]];
+  for (let i = 0; i < n; i++) {
+    const l = lumps[Math.floor(R() * lumps.length)]; let x, y, z; do { x = R() * 2 - 1; y = R() * 2 - 1; z = R() * 2 - 1; } while (x * x + y * y + z * z > 1);
+    out.push([l[0] + x * l[3], l[1] + y * l[3] * 0.62, l[2] + z * l[3], U('mist'), ...density(0.5)]);      // a cloud is half as dense as a rabbit
+  }
+  return out;
+}
+
+// DENSITY (Craig): one number for how dense a thing is, 1 for a rabbit, less for water, far less for air. The less dense, the more
+// room its particles take: they settle farther from their wells, are drawn to them less strongly, and show more faintly.
+// A point carries the three as: how far out its particle settles, how faint it is, how strongly it is drawn (each 1 at full density).
+const density = d => [1 + 4.7 * (1 - d) ** 2, 0.45 + 0.55 * d, 0.25 + 0.75 * d, d];      // the last is the density itself, kept so the Density slider can scale it
+const moved = (places, dx, dy, dz, k = 1, cx = 0, cy = 0) => places.map(p => [cx + (p[0] - cx) * k + dx, cy + (p[1] - cy) * k + dy, p[2] * k + dz, ...p.slice(3)]);
+const furs = ['dark fur', 'fur', 'pale fur'];
+const SCENES = {
+  'Ether': [],
+  'Grass': grass(70, 34, 5),                                   // every point a leaf: two green and one water
+  'Cloud': cloud(8000, 8),                                     // every point mist: two snow and one water
+  'Two clouds': [...moved(cloud(4000, 8), -0.85, 0.1, 0, 0.7, 0.1, -0.5), ...moved(cloud(4000, 9), 0.75, -0.05, 0, 0.7, 0.1, -0.5)],
+  'Overlapping clouds': [...moved(cloud(4000, 8), -0.2, 0, 0, 0.7, 0.1, -0.5), ...moved(cloud(4000, 9), 0.2, 0, 0, 0.7, 0.1, -0.5)],   // two clouds in nearly the same space
+  'Water': ribbon(2400, 6, U('water')),
+  'Sphere': sphere(4000, 0.62, 0, 0, 1),
+  'Box': box(4000, 0.5, 0, 2)
+};
+if (RABBIT) { SCENES['Rabbit'] = rabbit(7000, 1.5, furs); SCENES['Rabbit and grass'] = [...moved(rabbit(2400, 1.1, furs), -0.6, 0.1, 0), ...moved(grass(40, 30, 7), 0.55, 0, 0, 0.55, 0, 0.62)]; }
+
+// A skeleton with an arrow (Craig): a path, and a direction things run along it. Each point has a place along the path (0 at the
+// arrow's tail, 1 at its head) and a little to the side of it. The points travel along the arrow; one that passes the head starts
+// again at the tail.
+{ const R = rng(31), along = [], at = u => { const x = -1.15 + 2.3 * u; return [x, 0.5 + 0.09 * Math.sin(x * 2.2), 0.3 * Math.sin(x * 1.7)]; };
+  for (let q = 0; q < 5000; q++) along.push([R(), (R() - 0.5) * 0.03, (R() - 0.5) * 0.26]);
+  const water = U('water'), thin = density(0.6), spot = ([u, dy, dz]) => { const c = at(u); return [c[0], c[1] + dy, c[2] + dz, water, ...thin]; }, flow = { first: 0, count: along.length, along, spot, speed: 0.25 };
+  SCENES['River'] = { places: along.map(spot), flow };
+  SCENES['Grass by a river'] = { places: [...along.map(spot), ...moved(grass(50, 30, 7), 0, -0.22, -0.55, 0.8, 0, 0.62)], flow };
+  if (RABBIT) SCENES['Rabbit by a river'] = { places: [...along.map(spot), ...rabbit(2400, 1.1, furs).map(pl => [pl[0] - 0.1, pl[1] - 0.25, pl[2] - 0.2, pl[3]])], flow }; }
+// A spiral with an arrow. The path winds in to the middle and sinks as it goes, like a whirlpool. Points are spread evenly along its
+// length, so they travel at one steady speed. "inward" has the arrow's head at the middle; the other has it at the rim.
+{ const TURNS = 3.5, RIM = 1.05, spiral = inward => ([u, da, db]) => { const w = inward ? u : 1 - u, r = RIM * Math.sqrt(1 - w) + db, th = TURNS * 6.283 * (1 - Math.sqrt(1 - w)); return [Math.cos(th) * r, -0.35 + 0.95 * w * w + da, Math.sin(th) * r]; };
+  const make = (inward, what, seed) => { const R = rng(seed), along = [], spot = spiral(inward), mol = U(what); for (let q = 0; q < 2400; q++) along.push([R(), (R() - 0.5) * 0.04, (R() - 0.5) * 0.07]);
+    return { places: along.map(a => [...spot(a), mol]), flow: { first: 0, count: along.length, along, spot: a => [...spot(a), mol], speed: 0.6 } }; };
+  SCENES['Spiral, arrow inward'] = make(true, 'water', 41);
+  SCENES['Spiral, arrow outward'] = make(false, 'ember', 42);
+  // Many spirals at once, each line for a different particle, so each draws its own colour. Six arms, a turn and a half each, set evenly round.
+  const hues = ['rose', 'ember', 'gold', 'green', 'water', 'violet'].map(U), R = rng(43), along = [];
+  const arm = ([u, da, db, k]) => { const r = 1.05 * Math.sqrt(1 - u) + db, th = 1.5 * 6.283 * (1 - Math.sqrt(1 - u)) + k / hues.length * 6.283; return [Math.cos(th) * r, -0.3 + 0.85 * u * u + da, Math.sin(th) * r, hues[k]]; };
+  for (let q = 0; q < 7200; q++) along.push([R(), (R() - 0.5) * 0.025, (R() - 0.5) * 0.03, q % hues.length]);
+  SCENES['Rainbow spirals'] = { places: along.map(arm), looseness: 0.04, flow: { first: 0, count: along.length, along, spot: arm, speed: 0.45 } }; }   // held close to its line, or six lines blur into one
+// Wind, as lines in the air with an arrow (Craig). Air is the least dense thing there is, so it is the most spacious.
+// Each line wanders across, with one curl in it. Its particles come in gusts: a few bunches along the line, not an even stream.
+// A point may carry two more numbers after what it is for: how loosely its particle is held (1 = as usual) and how faint it is (1 = full).
+{ const R = rng(51), LINES = 8, along = [], snow = U('snow'), AIR = density(0.15);      // air: spacious. It takes up the room around its lines and is carried along them
+  const curls = Array.from({ length: LINES }, () => 0.2 + R() * 0.45), phase = Array.from({ length: LINES }, () => R() * 6.283);
+  const line = ([u, da, db, k]) => { const x = -1.35 + 2.7 * u, s = (u - curls[k]) / 0.17, loop = s > 0 && s < 1 ? s * 6.283 : 0;
+    return [x - 0.13 * Math.sin(loop), -0.62 + k * 0.12 + 0.07 * Math.sin(x * 2.6 + phase[k]) - 0.13 * (1 - Math.cos(loop)) + da, (k % 3 - 1) * 0.4 + 0.16 * Math.sin(x * 1.9 + phase[k] * 2) + db, snow, ...AIR]; };
+  for (let k = 0; k < LINES; k++) for (let g = 0; g < 3; g++) { const c = R(); for (let q = 0; q < 420; q++) along.push([(c + (R() - 0.5) * 0.3 + 1) % 1, (R() - 0.5) * 0.012, (R() - 0.5) * 0.02, k]); }
+  const flow = { first: 0, count: along.length, along, spot: line, speed: 0.7 };
+  SCENES['Wind'] = { places: along.map(line), flow };
+  SCENES['Wind over grass'] = { places: [...along.map(line), ...grass(70, 34, 5)], flow };
+  if (RABBIT) { const rr = SCENES['Rabbit by a river'], n = along.length;      // two arrows in one scene: the wind's and the river's
+    SCENES['Wind, river and rabbit'] = { places: [...along.map(line), ...rr.places], flow: [flow, { ...rr.flow, first: n }] }; } }
+// A WHOLE SHAPE THAT TRAVELS (Craig: "we could say that this cloud moves from this side of the screen to the next"). It is the same
+// arrow. A river's points are spread all along its arrow; a travelling shape's points are bunched together on theirs, and keep their
+// places beside one another as they go, so the shape crosses as a shape. A point that passes the head starts again at the tail, as ever.
+{ const LEFT = -2.0, SPAN = 4.0, mist = U('mist'), soft = density(0.5);
+  const crossing = ([u, y, z]) => [LEFT + SPAN * u, y, z, mist, ...soft];
+  const drift = (clouds, speed) => { const along = []; for (const [seed, n, dx, dy, dz, k] of clouds) for (const pl of moved(cloud(n, seed), dx, dy, dz, k, 0.1, -0.5)) along.push([(((pl[0] - LEFT) / SPAN) % 1 + 1) % 1, pl[1], pl[2]]);
+    return { places: along.map(crossing), flow: { first: 0, count: along.length, along, spot: crossing, speed } }; };
+  const three = drift([[8, 3000, -0.9, 0.02, -0.25, 0.6], [9, 3000, 0.35, -0.12, 0.2, 0.7], [10, 2400, 1.3, 0.08, -0.5, 0.5]], 0.09);
+  SCENES['Clouds drifting'] = { ...three, view: [0.1, 0.12] };
+
+  // A whole scene: a mountain with snow on it, trees, grass, clouds crossing, and wind.
+  const R = rng(61), earth = U('earth'), snow = U('snow'), pine = U('pine'), land = [];
+  // Far off: a range of mountains, three peaks, a long way back and large. Distance alone makes it small and pale; it is as dense as any rock.
+  const far = density(0.8), peaks = [[-1.6, 1.5, 1.9], [0.5, 2.3, 2.4], [2.4, 1.7, 2.0]];
+  for (let q = 0; q < 10000; q++) { const x = (R() * 2 - 1) * 3.9, z = 3.3 + R() * 1.1; let h = 0; for (const [px, ph, pw] of peaks) h = Math.max(h, ph * Math.max(0, 1 - Math.abs(x - px) / pw) ** 1.3);
+    h *= (1 - ((z - 3.85) / 0.6) ** 2) * (0.9 + 0.12 * Math.sin(x * 5 + z * 3) + 0.06 * Math.sin(x * 13)); if (h < 0.04) continue;
+    land.push([x, 0.62 - h, z, h > 1.25 + 0.12 * Math.sin(x * 7) ? snow : earth, ...far]); }
+  // The land between here and there: a plain of green with patches of bare earth, running back to the foot of the mountains.
+  const plain = density(1), green = U('green');      // land is as dense as anything: it should read as ground
+  for (let q = 0; q < 13000; q++) { const z = -0.75 + R() * 4.1, x = (R() * 2 - 1) * Math.min(3.9, 1.5 + 0.75 * (z + 0.75)); land.push([x, 0.64 + 0.025 * Math.sin(x * 3 + z * 2), z, Math.sin(x * 2.3 + 1) * Math.sin(z * 1.7) > 0.45 ? earth : green, ...plain]); }
+  const tree = (x, z, h) => { const out = []; for (let q = 0; q < 50; q++) out.push([x + (R() - 0.5) * 0.02, 0.62 - R() * h * 0.55, z + (R() - 0.5) * 0.02, earth]);
+    for (let q = 0; q < 420; q++) { let a, b, c; do { a = R() * 2 - 1; b = R() * 2 - 1; c = R() * 2 - 1; } while (a * a + b * b + c * c > 1); out.push([x + a * h * 0.3, 0.62 - h * 0.72 + b * h * 0.36, z + c * h * 0.3, pine]); } return out; };
+  const trees = [[-1.05, 0.25, 0.5], [-0.7, 0.45, 0.62], [-0.3, 0.3, 0.44], [0.25, 0.5, 0.58], [0.62, 0.2, 0.5], [0.95, 0.42, 0.66], [1.2, 0.1, 0.46]].flatMap(t => tree(...t));
+  const wind = SCENES['Wind'], sky = drift([[8, 2600, -1.0, -0.08, -0.3, 0.6], [9, 2600, 0.3, -0.2, 0.1, 0.65], [10, 2200, 1.2, 0.0, -0.55, 0.5]], 0.09);
+  const still = [...land, ...trees, ...moved(grass(40, 26, 9), 0, 0, 0.72, 0.9, 0, 0.62)], n1 = sky.places.length;
+  SCENES['Landscape'] = { places: [...sky.places, ...wind.places, ...still], flow: [sky.flow, { ...wind.flow, first: n1 }], view: [0.0, 0.09] }; }
+const scene = name => Array.isArray(SCENES[name]) ? { places: SCENES[name] } : SCENES[name];
+
+// ---- the behaviour ----
+// There is no gravity here. Everything this page does is listed in these lines.
+//   WELL.     A point of a shape that still lacks a particle is an empty well for the kind it lacks. A point for a made-up
+//             particle lacks each of its parts; while quite empty it will also take that particle whole.
+//   LEAN.     A free particle leans toward the nearest empty well of its kind that nothing else is leaning to.
+//   ATTRACT.  A particle is drawn toward the well it leans to. The longer it has leaned to that same well, the more
+//             strongly it is drawn. That is all that moves it, with a little drag so it settles.
+//   PREFER.   On its way, it turns to another free well only if that one, by nearness alone, draws it harder than its own
+//             well does with all the time behind it. So a particle comes to prefer its well, and in the end to belong to it.
+//   FULL.     A well is full when what leans to it has reached it. (Should two reach for one well, the nearer has it and
+//             the other is let go.)
+//   JOIN.     When all the parts of a made-up particle are in its point together, they become it.
+//   DEATH.    When a shape goes, its wells go, and all attraction to them with them. What was in them is free.
+//   DECAY.    A free made-up particle that no well will take comes apart into its parts, promptly, in its own moment.
+//   FLOW.     A shape may have an arrow, and the arrow has a speed. Its points travel along the arrow at that speed, however
+//             long or winding the path, and what leans to them is carried along. A point
+//             that passes the arrow's head starts again at its tail; the particle it carried is let go there, spent, and
+//             the ether takes it back. The point, empty again at the tail, is supplied afresh.
+//             (A whole shape may travel this way too: its points keep their places beside one another as they go.)
+//   ETHER.    The ether keeps the books, and provides everything the scene needs. What is already free on the canvas leans
+//             first. A well still left with nothing leaning to it, and nothing about to come free for it, the ether supplies:
+//             one particle, out of nothing, close by, seen only as it nears. A free single particle with no well left to
+//             lean to, it takes back: that one fades, at its own pace.
+// HOW MANY (Craig: "if air is not as dense, then it doesn't have as many particles"). Nobody chooses a count. A shape says where it
+// is, with more points than it will use; how many are kept is its density times the space it takes up. Space is counted in small
+// cells: every cell within the distance its particles settle from their wells. Air is thin but takes up a great deal of space.
+// If a scene asks for more than the budget, everything in it is thinned alike.
+const PER_SPACE = 8400, BUDGET = 30000, ROOM = 0.1;      // 8,400 to a unit of space at full density: about 3,600 for the rabbit
+function fitted(sc) {
+  const flowsIn = [].concat(sc.flow || []), groups = new Map(), n = sc.places.length;
+  for (let i = 0; i < n; i++) { const f = flowsIn.findIndex(fl => i >= fl.first && i < fl.first + fl.count), d = sc.places[i][7] ?? 1, key = f + '|' + d; let g = groups.get(key); if (!g) groups.set(key, g = { d, f, at: [], cells: new Set() }); g.at.push(i); }
+  let asked = 0;
+  for (const g of groups.values()) {
+    const reach = 0.042 * density(g.d)[0], span = Math.ceil(reach / ROOM);
+    for (const i of g.at) { const pl = sc.places[i], cx = Math.floor(pl[0] / ROOM), cy = Math.floor(pl[1] / ROOM), cz = Math.floor(pl[2] / ROOM);
+      for (let x = -span; x <= span; x++) for (let y = -span; y <= span; y++) for (let z = -span; z <= span; z++) if (!span || (x * x + y * y + z * z) * ROOM * ROOM <= reach * reach + ROOM * ROOM * 0.25) g.cells.add(((cx + x + 512) * 1024 + cy + y + 512) * 1024 + cz + z + 512); }
+    g.space = g.cells.size * ROOM ** 3; g.want = PER_SPACE * g.d * g.space; asked += Math.min(g.want, g.at.length);
+  }
+  const share = Math.min(1, BUDGET / asked), keep = new Uint8Array(n), R = rng(n + 77), tally = [];
+  for (const g of groups.values()) { const take = Math.min(g.at.length, Math.round(g.want * share)); tally.push({ density: g.d, space: g.space, wanted: Math.round(g.want), had: g.at.length, kept: take });
+    const order = g.at.map(i => [R(), i]).sort((a, b) => a[0] - b[0]); for (let q = 0; q < take; q++) keep[order[q][1]] = 1; }
+  const places = [], flow = flowsIn.map(fl => ({ ...fl, first: 0, count: 0, along: [] }));
+  for (let i = 0; i < n; i++) { if (!keep[i]) continue; const f = flowsIn.findIndex(fl => i >= fl.first && i < fl.first + fl.count);
+    if (f >= 0) { if (!flow[f].count) flow[f].first = places.length; flow[f].count++; flow[f].along.push(flowsIn[f].along[i - flowsIn[f].first]); } places.push(sc.places[i]); }
+  return { ...sc, places, flow, tally };
+}
+const PER = Math.max(...MOLS.map(m => m.atoms.length)), CAP = BUDGET * PER + 12000;
+const X = new Float32Array(CAP), Y = new Float32Array(CAP), Z = new Float32Array(CAP), VX = new Float32Array(CAP), VY = new Float32Array(CAP), VZ = new Float32Array(CAP);
+const KIND = new Uint8Array(CAP), A = new Float32Array(CAP);                                         // what it is, how visible it is (0 = not there)
+const AIM = new Int32Array(CAP).fill(-1), SLOT = new Int8Array(CAP), TIME = new Float32Array(CAP);  // the well it leans to (-1 = none), which part of that point (-1 = the whole of it), and for how long
+const ETH = new Uint8Array(CAP), FAR = new Float32Array(CAP), TINT = new Float32Array(CAP);         // came out of the ether and has not arrived; how far off it started; for one coming apart, how far it has shifted to the blend of its parts
+const FAINT = new Float32Array(CAP).fill(1);                                                         // how faint the well it leans to makes it (1 = full)
+const SPENT = new Uint8Array(CAP);                                                                   // let go at the head of an arrow: it will not lean again
+const HERE = new Uint8Array(CAP);                                                                    // it has reached the spot in its well where it settles
+const GOING = new Uint8Array(CAP), PACE = new Float32Array(CAP);                                    // the ether is taking it back; its own pace of fading
+const NEARBY = 0.3, REACH = 0.05, CELL = 0.2, NEAR = 0.025 ** 2, START = 3, MOSTDRAW = 45;
+let places = [], offs = new Float32Array(0), whole = new Uint8Array(0), flows = [], wrapped = [], pv = new Float32Array(0);
+let time = 0, loose = 0.35, fade = 2.5, force = 9, grow = 1.2, held = 0, freeNow = 0, nextFree = 0, tick = 0, stale = true;
+let empties = MOLS.map(() => []), egrid = MOLS.map(() => new Map());
+const pick = rng(99);
+function spawn(kind, x, y, z, a) {
+  for (let n = 0; n < CAP && A[nextFree] > 0; n++) nextFree = (nextFree + 1) % CAP;
+  const p = nextFree; X[p] = x; Y[p] = y; Z[p] = z; VX[p] = VY[p] = VZ[p] = 0; KIND[p] = kind; A[p] = a; AIM[p] = -1; SLOT[p] = -1; TIME[p] = 0; ETH[p] = 0; FAR[p] = 0; TINT[p] = 0; GOING[p] = 0; HERE[p] = 0; SPENT[p] = 0; FAINT[p] = 1; PACE[p] = 0.4 + 1.4 * pick(); return p;
+}
+// The Density slider scales the density of everything in the scene, so each thing can be seen thinner or thicker than it was made.
+let based = [], thick = 1, tally = [];
+function thicken() {
+  places.forEach((pl, i) => { const d = density(Math.max(0.04, Math.min(1, based[i] * thick))); pl[4] = d[0]; pl[5] = d[1]; pl[6] = d[2]; });
+  for (let p = 0; p < CAP; p++) if (A[p] > 0 && AIM[p] >= 0 && AIM[p] < places.length) FAINT[p] = places[AIM[p]][5];
+}
+function show(name) {                      // DEATH, and the next shape's wells
+  for (let p = 0; p < CAP; p++) if (A[p] > 0) { if (AIM[p] >= 0 && !ETH[p]) { VX[p] += (pick() - 0.5) * 0.1; VY[p] += (pick() - 0.5) * 0.1; VZ[p] += (pick() - 0.5) * 0.1; } AIM[p] = -1; TIME[p] = 0; HERE[p] = 0; if (ETH[p]) GOING[p] = 1; }
+  const R = rng((time * 1000 | 0) + places.length + 1);
+  const sc = fitted(scene(name)); tally = sc.tally; based = sc.places.map(pl => pl[7] ?? 1); if (sc.looseness !== undefined) { loose = sc.looseness; document.getElementById('loose').value = loose; }
+  places = sc.places.map(pl => [...pl]); pv = new Float32Array(places.length * 3); // A scene may have several arrows. An arrow's speed is how fast things run along it, in the same measure for every arrow,
+  // however long or winding its path: so the length of each path is measured here, once.
+  flows = [].concat(sc.flow || []).filter(f => f.count > 0).map(f => { let len = 0, was = f.spot([0, 0, 0, f.along[0][3]]); for (let q = 1; q <= 400; q++) { const at = f.spot([q / 400, 0, 0, f.along[0][3]]); len += Math.hypot(at[0] - was[0], at[1] - was[1], at[2] - was[2]); was = at; }
+    return { ...f, len, u: Float32Array.from(f.along, a => a[0]) }; }); wrapped = [];
+  thicken();
+  offs = new Float32Array(places.length * 4); whole = new Uint8Array(places.length);
+  for (let i = 0; i < offs.length; i++) offs[i] = i % 4 < 3 ? (R() + R() + R() - 1.5) * 1.15 : R() * 6.283;
+  stale = true;
+}
+const cellOf = (x, y, z) => (Math.floor((x + 4) / CELL) * 128 + Math.floor((y + 4) / CELL)) * 128 + Math.floor((z + 4) / CELL);
+const dist2 = (p, i) => (places[i][0] - X[p]) ** 2 + (places[i][1] - Y[p]) ** 2 + (places[i][2] - Z[p]) ** 2;
+// LEAN: the nearest empty well of this kind that nothing is leaning to yet. It looks close by first, and if there is none there, at a handful taken from anywhere.
+function nearestWell(p) {
+  const kind = KIND[p], grid = egrid[kind], all = empties[kind]; if (!all.length) return -1;
+  const ix = Math.floor((X[p] + 4) / CELL), iy = Math.floor((Y[p] + 4) / CELL), iz = Math.floor((Z[p] + 4) / CELL); let best = -1, bd = 1e9;
+  for (let gx = ix - 1; gx <= ix + 1; gx++) for (let gy = iy - 1; gy <= iy + 1; gy++) for (let gz = iz - 1; gz <= iz + 1; gz++) {
+    const l = grid.get((gx * 128 + gy) * 128 + gz); if (!l) continue; for (const q of l) { if (all[q] < 0) continue; const d = dist2(p, all[q] >> 3); if (d < bd) { bd = d; best = q; } }
+  }
+  if (best < 0) for (let t = 0; t < 32; t++) { const q = Math.floor(pick() * all.length); if (all[q] < 0) continue; const d = dist2(p, all[q] >> 3); if (d < bd) { bd = d; best = q; } }
+  if (best < 0) for (let q = 0; q < all.length; q++) if (all[q] >= 0) { best = q; break; }
+  return best;
+}
+const lean = (p, code) => { const i = code >> 3, d = Math.sqrt(dist2(p, i)); HERE[p] = 0; FAINT[p] = places[i][5] || 1; AIM[p] = i; SLOT[p] = (code & 7) - 1; TIME[p] = 0; GOING[p] = 0; if (ETH[p]) FAR[p] = Math.max(0.05, d / Math.max(0.05, 1 - A[p])); };
+const nearness = d2 => 1 / (Math.sqrt(d2) + 0.1);
+function look() {
+  // FULL: who has reached which well. Among those leaning to the same well, the nearest one inside its reach has it.
+  const n = places.length, has = new Int32Array(n * PER).fill(-1), hasD = new Float32Array(n * PER), whol = new Int32Array(n).fill(-1), wholD = new Float32Array(n), leaning = new Uint16Array(n * PER);
+  for (let p = 0; p < CAP; p++) {
+    if (A[p] <= 0 || AIM[p] < 0) continue; const i = AIM[p], j = SLOT[p], d = dist2(p, i);
+    if (j < 0 && MOLS[places[i][3]].atoms.length > 1) { for (let q = 0; q < PER; q++) leaning[i * PER + q]++; if (HERE[p] && (whol[i] < 0 || d < wholD[i])) { whol[i] = p; wholD[i] = d; } }
+    else { const c = i * PER + Math.max(0, j); leaning[c]++; if (HERE[p] && (has[c] < 0 || d < hasD[c])) { has[c] = p; hasD[c] = d; } }
+  }
+  for (let p = 0; p < CAP; p++) {            // the others are let go
+    if (A[p] <= 0 || AIM[p] < 0) continue; const i = AIM[p], j = SLOT[p], made = MOLS[places[i][3]].atoms.length > 1; let lost;
+    if (j < 0 && made) lost = whol[i] !== p && (whol[i] >= 0 || has.subarray(i * PER, i * PER + PER).some(v => v >= 0));
+    else lost = has[i * PER + Math.max(0, j)] !== p && (has[i * PER + Math.max(0, j)] >= 0 || whol[i] >= 0);
+    if (lost) { AIM[p] = -1; TIME[p] = 0; HERE[p] = 0; }
+  }
+  // JOIN, and the list of empty wells that nothing leans to
+  empties = MOLS.map(() => []); egrid = MOLS.map(() => new Map()); const slotAt = new Int32Array(n * (PER + 1)).fill(-1);
+  const empty = (kind, i, j) => { const q = empties[kind].length; empties[kind].push(i * 8 + j + 1); slotAt[i * (PER + 1) + j + 1] = q; const c = cellOf(places[i][0], places[i][1], places[i][2]), l = egrid[kind].get(c); if (l) l.push(q); else egrid[kind].set(c, [q]); };
+  for (let i = 0; i < n; i++) {
+    const w = places[i][3], atoms = MOLS[w].atoms; whole[i] = 0;
+    if (atoms.length === 1) { if (has[i * PER] >= 0) whole[i] = 1; else if (!leaning[i * PER]) empty(w, i, -1); continue; }
+    if (whol[i] >= 0) { whole[i] = 1; continue; }
+    const got = []; let untouched = true;
+    for (let j = 0; j < atoms.length; j++) { const p = has[i * PER + j]; if (p >= 0) got.push(p); if (leaning[i * PER + j]) untouched = false; else empty(atoms[j], i, j); }
+    if (untouched) empty(w, i, -1);
+    if (got.length === atoms.length && got.every(p => A[p] > 0.9 && (X[p] - X[got[0]]) ** 2 + (Y[p] - Y[got[0]]) ** 2 + (Z[p] - Z[got[0]]) ** 2 < NEAR)) {
+      const a = got[0]; for (let q = 1; q < got.length; q++) { TIME[a] = Math.max(TIME[a], TIME[got[q]]); A[got[q]] = 0; } KIND[a] = w; SLOT[a] = -1; TINT[a] = 1; whole[i] = 1;
+    }
+  }
+  // Once something leans to a well it is no longer on the list. A point taken whole is no longer open for parts, nor the other way about.
+  const taken = (kind, q) => { const code = empties[kind][q], i = code >> 3, j = (code & 7) - 1, atoms = MOLS[places[i][3]].atoms; empties[kind][q] = -1;
+    if (atoms.length > 1) { if (j < 0) atoms.forEach((k, jj) => { const r = slotAt[i * (PER + 1) + jj + 1]; if (r >= 0) empties[k][r] = -1; }); else { const r = slotAt[i * (PER + 1)]; if (r >= 0) empties[places[i][3]][r] = -1; } }
+    return code; };
+  // LEAN and PREFER
+  const coming = new Int32Array(K);                  // parts still inside free made-up particles that are about to come apart
+  for (let p = 0; p < CAP; p++) {
+    if (A[p] <= 0 || SPENT[p]) continue; const kind = KIND[p];
+    if (AIM[p] < 0) { const q = nearestWell(p); if (q >= 0) lean(p, taken(kind, q)); else if (kind < K) GOING[p] = 1; else for (const k of MOLS[kind].atoms) coming[k]++; continue; }   // nothing will take it: the ETHER takes it back
+    if ((p + tick) % 8 || HERE[p]) continue;                                   // now and then, one still on its way looks again
+    const q = nearestWell(p); if (q < 0) continue; const i = empties[kind][q] >> 3;
+    if (nearness(dist2(p, i)) > nearness(dist2(p, AIM[p])) * (1 + grow * TIME[p])) lean(p, taken(kind, q));
+  }
+  // ETHER: a well still on the list has nothing leaning to it. It is supplied, a few at a time.
+  for (let k = 0; k < K; k++) { const open = []; for (let q = 0; q < empties[k].length; q++) if (empties[k][q] >= 0) open.push(q);
+    for (let c = Math.ceil((open.length - coming[k]) * 0.15); c > 0; c--) {      // less what is about to come free on the canvas: that is used first
+      const q = open[Math.floor(pick() * open.length)]; if (empties[k][q] < 0) continue; let x, y, z; do { x = pick() * 2 - 1; y = pick() * 2 - 1; z = pick() * 2 - 1; } while (x * x + y * y + z * z > 1);
+      const pl = places[empties[k][q] >> 3], p = spawn(k, pl[0] + x * NEARBY, pl[1] + y * NEARBY, pl[2] + z * NEARBY, 0.0001); ETH[p] = 1; lean(p, taken(k, q));      // the ether provides it close to where it is asked for
+    } }
+  stale = false;
+}
+function step(dt) {
+  time += dt; const t = time; held = 0; freeNow = 0;
+  for (const flowing of flows) for (let j = 0; j < flowing.count; j++) {                                              // FLOW: the points travel along their arrow
+    const du = flowing.speed * pace / flowing.len * dt; let u = flowing.u[j] + du; const i = flowing.first + j; if (u >= 1) { u -= 1; wrapped.push(i); } flowing.u[j] = u;
+    const a = flowing.along[j], c = flowing.spot([u, a[1], a[2], a[3]]), jumped = u < du;
+    pv[i * 3] = jumped ? 0 : (c[0] - places[i][0]) / dt; pv[i * 3 + 1] = jumped ? 0 : (c[1] - places[i][1]) / dt; pv[i * 3 + 2] = jumped ? 0 : (c[2] - places[i][2]) / dt;   // how fast the point itself is moving
+    places[i][0] = c[0]; places[i][1] = c[1]; places[i][2] = c[2]; }
+  if (wrapped.length) { const gone = new Set(wrapped); wrapped = [];                                                    // what was carried to the head is let go, spent
+    for (let p = 0; p < CAP; p++) if (A[p] > 0 && AIM[p] >= 0 && gone.has(AIM[p])) { AIM[p] = -1; TIME[p] = 0; HERE[p] = 0; SPENT[p] = 1; GOING[p] = 1; } }
+  if (stale || ++tick % 3 === 0) look();
+  const off = 0.012 + 0.07 * loose, wob = 0.004 + 0.02 * loose;
+  for (let p = 0; p < CAP; p++) {
+    if (A[p] <= 0) continue; const i = AIM[p], kind = KIND[p]; let ax, ay, az;
+    if (i >= 0) {                          // ATTRACT: drawn to its well, more strongly the longer it has leaned to it
+      const pl = places[i], o = i * 4, pp = offs[o + 3], k = Math.min(MOSTDRAW, START * (1 + grow * TIME[p])) * force / 9 * (pl[6] || 1), c = 2 * Math.sqrt(k) * 0.9;
+      const off2 = off * (pl[4] || 1), wob2 = wob * (pl[4] || 1);      // a point may hold its particle more loosely than usual
+      const dx = pl[0] + offs[o] * off2 + wob2 * Math.sin(t * 1.3 + pp) - X[p], dy = pl[1] + offs[o + 1] * off2 + wob2 * Math.cos(t * 1.1 + pp * 1.7) - Y[p], dz = pl[2] + offs[o + 2] * off2 + wob2 * Math.sin(t * 0.9 + pp * 2.3) - Z[p];
+      ax = k * dx - c * (VX[p] - pv[i * 3]); ay = k * dy - c * (VY[p] - pv[i * 3 + 1]); az = k * dz - c * (VZ[p] - pv[i * 3 + 2]); TIME[p] += dt;      // drag is against its well's own motion, so what is carried is not left behind
+      const d = Math.hypot(dx, dy, dz); HERE[p] = d < REACH ? 1 : 0; if (HERE[p]) held++; else freeNow++;
+      if (ETH[p]) { A[p] = Math.max(0.0001, Math.min(1, 1 - d / FAR[p])); if (A[p] > 0.97) { A[p] = 1; ETH[p] = 0; } } else if (A[p] < 1) A[p] = Math.min(1, A[p] + dt);
+      if (TINT[p] > 0) TINT[p] = Math.max(0, TINT[p] - dt / 2.2);
+    } else {                               // leaning to nothing
+      freeNow++; ax = -1.2 * VX[p]; ay = -1.2 * VY[p]; az = -1.2 * VZ[p];
+      if (kind >= K && !SPENT[p]) {        // DECAY: a made-up particle no well will take shifts to the blend of its parts and comes apart, in its own moment
+        TINT[p] = Math.min(1, TINT[p] + dt * 7);       // a quick shift to the blend, so the split is not a surprise, but no waiting about
+        if (TINT[p] >= 1 && pick() < dt * 12) {
+          for (const k of MOLS[kind].atoms) { const q = spawn(k, X[p], Y[p], Z[p], A[p]), u = pick() * 6.283, v = pick() * 2 - 1, w = Math.sqrt(1 - v * v); VX[q] = VX[p] + Math.cos(u) * w * 0.16; VY[q] = VY[p] + v * 0.16; VZ[q] = VZ[p] + Math.sin(u) * w * 0.16; }
+          A[p] = 0; continue;
+        }
+      } else if (GOING[p] || SPENT[p]) { A[p] -= dt / (fade * PACE[p]); if (A[p] <= 0) { A[p] = 0; continue; } }      // the ether is taking it back
+    }
+    VX[p] += ax * dt; VY[p] += ay * dt; VZ[p] += az * dt; X[p] += VX[p] * dt; Y[p] += VY[p] * dt; Z[p] += VZ[p] * dt;
+  }
+}
+
+// ---- drawing: turn, project, and draw far particles smaller and dimmer. Nothing hides anything. ----
+const canvas = document.getElementById('c'), ctx = canvas.getContext('2d');
+let pace = 1, glow = 0.45, W = 0, H = 0, dpr = 1, yaw = 0.6, pitch = 0.18, spin = true, persp = true, depth = true, frameMs = 0;
+const SX = new Float32Array(CAP), SY = new Float32Array(CAP), SZ = new Float32Array(CAP), LV = new Uint8Array(CAP), LEVELS = 8, OFF = 255, buckets = Array.from({ length: MOLS.length * 16 }, () => []), HAZE = new Uint8Array(CAP);
+// What is far off is seen through a lot of air: its colour goes over toward the pale blue of distance.
+const HAZED = SHOWN.map(c => 'rgb(' + c.map((v, i) => Math.round(v * 0.62 + [150, 170, 205][i] * 0.38)).join(',') + ')');
+function resize() { dpr = Math.min(2, window.devicePixelRatio || 1); W = canvas.clientWidth; H = canvas.clientHeight; canvas.width = Math.round(W * dpr); canvas.height = Math.round(H * dpr); }
+function draw() {
+  ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.globalCompositeOperation = 'source-over'; ctx.globalAlpha = 1; ctx.fillStyle = '#0b0c0f'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+  const cy = Math.cos(yaw), sy = Math.sin(yaw), cp = Math.cos(pitch), sp = Math.sin(pitch);
+  const scale = Math.min(W, H * 1.1) * 0.36 * dpr, mx = canvas.width / 2, my = canvas.height * 0.47, CAM = 4.2, tinted = [];
+  for (let p = 0; p < CAP; p++) {
+    if (A[p] <= 0) { LV[p] = OFF; continue; }
+    const x = X[p] * cy + Z[p] * sy, z0 = -X[p] * sy + Z[p] * cy, y = Y[p] * cp - z0 * sp, z = Y[p] * sp + z0 * cp;
+    const f = persp ? CAM / (CAM + z) : 1; SX[p] = mx + x * f * scale; SY[p] = my + y * f * scale;
+    const near = depth ? Math.max(0, Math.min(1, 0.5 - z / 3.2)) : 0.75;           // 1 = nearest
+    SZ[p] = (KIND[p] < K ? 2.2 : 2.7) * (depth ? 0.7 + 0.75 * near : 1.1) * Math.max(0.8, Math.min(1, 1.3 * CAM / (CAM + Math.max(0, z)))) * dpr; HAZE[p] = depth && z > 1.6 ? 1 : 0;     // a made-up particle is a slightly larger dot
+    const a = A[p] * FAINT[p] * (depth ? 0.62 + 0.38 * near : 0.95);      // far ones are dimmer, for contrast
+    if (TINT[p] > 0 && OWN[KIND[p]]) { LV[p] = OFF; tinted.push(p, a); } else LV[p] = Math.min(LEVELS - 1, Math.floor(a * LEVELS));
+  }
+  for (const l of buckets) l.length = 0;
+  for (let p = 0; p < CAP; p++) if (LV[p] !== OFF) buckets[(KIND[p] + HAZE[p] * MOLS.length) * LEVELS + LV[p]].push(p);
+  for (let col = 0; col < COLORS.length * 2; col++) {
+    ctx.fillStyle = col < COLORS.length ? COLORS[col] : HAZED[col - COLORS.length];
+    for (let lv = 0; lv < LEVELS; lv++) {
+      const l = buckets[col * LEVELS + lv], al = (lv + 0.5) / LEVELS; if (!l.length) continue;
+      ctx.beginPath(); for (const p of l) { const r = SZ[p] * 1.5; ctx.moveTo(SX[p] + r, SY[p]); ctx.arc(SX[p], SY[p], r, 0, 6.2832); }
+      ctx.globalAlpha = al * 0.2 * glow; ctx.fill();                                                                      // a soft round glow
+      ctx.beginPath(); for (const p of l) { const r = SZ[p] / 2; ctx.moveTo(SX[p] + r, SY[p]); ctx.arc(SX[p], SY[p], r, 0, 6.2832); }
+      ctx.globalAlpha = al; ctx.fill();                                                                                   // then the dot, round
+    }
+  }
+  for (let q = 0; q < tinted.length; q += 2) {       // somewhere between its own colour and the blend of its parts
+    const p = tinted[q], a = LAB_SHOWN[KIND[p]], b = LAB_MIX[KIND[p]], v = TINT[p], u = v * v * (3 - 2 * v), z = SZ[p];      // eased: slow to start, slow to finish
+    ctx.globalAlpha = tinted[q + 1]; ctx.fillStyle = labToCss(a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u, a[2] + (b[2] - a[2]) * u);
+    ctx.fillRect(SX[p] - z / 2, SY[p] - z / 2, z, z);
+  }
+}
+let last = 0;
+function frame(now) {
+  const dt = Math.min(0.033, (now - last) / 1000 || 0); last = now; const t0 = performance.now();
+  if (spin && !turning) yaw += dt * 0.25;
+  step(dt); draw(); frameMs = frameMs * 0.9 + (performance.now() - t0) * 0.1; requestAnimationFrame(frame);
+}
+
+// ---- the bare page ----
+const bar = document.getElementById('bar');
+function go(name) { const v = scene(name).view; if (v) { yaw = v[0]; pitch = v[1]; spin = false; document.getElementById('tSpin').setAttribute('aria-pressed', 'false'); } show(name); for (const b of bar.children) b.setAttribute('aria-pressed', String(b.textContent === name)); }
+for (const name of Object.keys(SCENES)) { const b = document.createElement('button'); b.className = 'sc'; b.textContent = name; b.setAttribute('aria-pressed', 'false'); b.addEventListener('click', () => go(name)); bar.appendChild(b); }
+function toggle(id, get, set) { const b = document.getElementById(id); b.addEventListener('click', () => { set(!get()); b.setAttribute('aria-pressed', String(get())); }); }
+const uni = document.getElementById('uni');
+{ const list = (title, names, text) => { const h = document.createElement('h2'); h.textContent = title; const ul = document.createElement('ul');
+    for (const n of names) { const li = document.createElement('li'), dot = document.createElement('i'), sm = document.createElement('small'); dot.style.background = COLORS[U(n)]; sm.textContent = text(n); li.append(dot, n, sm); ul.appendChild(li); }
+    uni.append(h, ul); };
+  list('Single particles', SINGLE, () => '');
+  list('Made of others', MADE, n => Object.entries(UNIVERSE[n].of).map(([part, c]) => c + ' ' + part).join(' + ') + (UNIVERSE[n].color ? ' · own colour' : '')); }
+toggle('tUni', () => !uni.hidden, v => { uni.hidden = !v; });
+toggle('tSpin', () => spin, v => { spin = v; }); toggle('tPersp', () => persp, v => { persp = v; }); toggle('tDepth', () => depth, v => { depth = v; });
+document.getElementById('loose').addEventListener('input', ev => { loose = Number(ev.target.value); });
+document.getElementById('force').addEventListener('input', ev => { force = Number(ev.target.value); });
+document.getElementById('grow').addEventListener('input', ev => { grow = Number(ev.target.value); });
+document.getElementById('thick').addEventListener('input', ev => { thick = Number(ev.target.value); thicken(); });
+document.getElementById('pace').addEventListener('input', ev => { pace = Number(ev.target.value); });
+document.getElementById('glow').addEventListener('input', ev => { glow = Number(ev.target.value); });
+document.getElementById('fade').addEventListener('input', ev => { fade = Number(ev.target.value); });
+let turning = null;
+canvas.addEventListener('pointerdown', ev => { turning = { x: ev.clientX, y: ev.clientY }; canvas.setPointerCapture(ev.pointerId); canvas.classList.add('turning'); });
+canvas.addEventListener('pointermove', ev => { if (!turning) return; yaw += (ev.clientX - turning.x) * 0.008; pitch = Math.max(-1.4, Math.min(1.4, pitch + (ev.clientY - turning.y) * 0.008)); turning = { x: ev.clientX, y: ev.clientY }; });
+const letGo = () => { turning = null; canvas.classList.remove('turning'); }; canvas.addEventListener('pointerup', letGo); canvas.addEventListener('pointercancel', letGo);
+const repEl = document.getElementById('rep');
+setInterval(() => { repEl.textContent = held.toLocaleString() + ' in a well · ' + freeNow.toLocaleString() + ' not · ' + (Math.round(frameMs * 10) / 10) + ' ms'; }, 500);
+window.addEventListener('resize', resize);
+resize(); go('Ether'); requestAnimationFrame(frame);
+</script>
+<script src="../set-aside.js"></script>
+</body>
+</html>

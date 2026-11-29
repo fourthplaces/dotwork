@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Two engines, filmed</title>
+<style>
+  :root { --ground: #0b0c0f; --ink: #ecebe6; --soft: #a3a3ab; --line: #2c2d34; --a: #7fb4ff; --b: #ffb46b; --d: #ff5d73 }
+  body { margin: 0; padding: 20px 16px 40px; background: var(--ground); color: var(--ink); font: 400 15px/1.5 Inter, system-ui, -apple-system, "Segoe UI", sans-serif }
+  main { max-width: 1120px; margin: 0 auto }
+  h1 { font-size: 19px; margin: 0 0 4px } p { color: var(--soft); margin: 0 0 14px; font-size: 13.5px; max-width: 78ch }
+  .films { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 10px }
+  figure { margin: 0 } figcaption { font-size: 13px; color: var(--soft); padding: 6px 0 0 } figcaption b { color: var(--ink); font-weight: 600 }
+  canvas.film { width: 100%; aspect-ratio: 4 / 3; display: block; background: #000; border: 1px solid var(--line); border-radius: 8px }
+  .row { display: flex; gap: 10px; align-items: center; margin: 14px 0 8px; flex-wrap: wrap }
+  button { font: inherit; color: var(--ink); background: transparent; border: 1px solid var(--line); border-radius: 8px; padding: 6px 12px; cursor: pointer }
+  button:hover { border-color: var(--ink) } button:focus-visible, input:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px }
+  input[type=range] { flex: 1; min-width: 200px; accent-color: var(--ink) } #at { font-variant-numeric: tabular-nums; color: var(--soft); min-width: 13ch }
+  #chart { width: 100%; height: 150px; display: block; border: 1px solid var(--line); border-radius: 8px }
+  .key { font-size: 13px; color: var(--soft); display: flex; gap: 16px; flex-wrap: wrap; margin: 6px 0 14px } .key i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px }
+  #said { font-size: 13.5px; color: var(--ink); white-space: pre-line } .engines { position: fixed; left: -3000px; top: 0 } iframe { width: 640px; height: 480px; border: 0 }
+</style>
+</head>
+<body>
+<main>
+  <h1>Two engines, filmed</h1>
+  <p>Two builds of the engine are taken through exactly the same steps, and every picture of each is kept. The third film is where the two pictures differ, made eight times stronger. Under them: how much the two differ at each picture, and how much each film changes from one picture to the next.</p>
+  <div class="films">
+    <figure><canvas class="film" id="filmA" width="480" height="360"></canvas><figcaption><b id="nameA">A</b></figcaption></figure>
+    <figure><canvas class="film" id="filmB" width="480" height="360"></canvas><figcaption><b id="nameB">B</b></figcaption></figure>
+    <figure><canvas class="film" id="filmD" width="480" height="360"></canvas><figcaption><b>Where they differ</b>, eight times stronger</figcaption></figure>
+  </div>
+  <div class="row"><button id="back" type="button" aria-label="One picture back">‹</button><button id="on" type="button" aria-label="One picture on">›</button><button id="play" type="button">Play</button><input id="frame" type="range" min="0" max="0" value="0" aria-label="Which picture of the film"><span id="at">filming…</span></div>
+  <canvas id="chart" width="1120" height="150"></canvas>
+  <div class="key"><span><i style="background:var(--d)"></i>how much A and B differ</span><span><i style="background:var(--a)"></i>how much A changes from the picture before</span><span><i style="background:var(--b)"></i>the same for B</span></div>
+  <div id="said"></div>
+  <p style="margin-top:16px">In the address: <b>a</b> and <b>b</b>, each "now" or the name of a build kept by <code>film/keep.sh</code>; <b>story</b> (river, tree, boat); <b>from</b> and <b>to</b>, the beat it starts settled in and the beat it is tapped to; <b>steps</b>, how many pictures; <b>lead</b>, how many of them are from before the tap (30); <b>hz</b>, how many steps a second (60); <b>slow</b>, how many times slower it plays back.</p>
+</main>
+<div class="engines" aria-hidden="true"><iframe id="engineA" title="engine A"></iframe><iframe id="engineB" title="engine B"></iframe></div>
+<script>
+'use strict';
+// TWO ENGINES, FILMED. Craig, 22 November, saw one build of the engine move jerkily where another did not; Claude could
+// measure no difference by the particles alone. This films them: the same steps, every picture kept, and the pictures
+// themselves compared.
+const asked = new URLSearchParams(location.search), $ = id => document.getElementById(id);
+const want = { a: asked.get('a') || 'now', b: asked.get('b') || 'now', story: asked.get('story') || 'river', from: Number(asked.get('from') ?? 0), to: Number(asked.get('to') ?? 1), steps: Number(asked.get('steps') ?? 240), hz: Number(asked.get('hz') ?? 60), settle: Number(asked.get('settle') ?? 300), lead: Number(asked.get('lead') ?? 30) };      // (lead: pictures kept from BEFORE the tap, so the seam itself is in the film)
+const libOf = name => name === 'now' ? '../lib/particle-game.js' : 'libs/' + name + '.js', W = 480, H = 360;
+$('nameA').textContent = 'A: ' + want.a; $('nameB').textContent = 'B: ' + want.b;
+const engine = (id, name) => new Promise(done => { const frame = $(id); frame.addEventListener('load', () => done(frame.contentWindow.film)); frame.src = 'frame.html?story=' + want.story + '&lib=' + encodeURIComponent(libOf(name)); });
+const films = { a: [], b: [] }, differ = [], changeA = [], changeB = [], lightA = [], lightB = [];      // (light: how bright each picture is, on the average, of 255)
+const light = d => { const out = new Float32Array(W * H); for (let i = 0; i < out.length; i++) out[i] = d[i * 4] * 0.3 + d[i * 4 + 1] * 0.59 + d[i * 4 + 2] * 0.11; return out; };
+const apart = (x, y) => { let sum = 0; for (let i = 0; i < x.length; i++) sum += Math.abs(x[i] - y[i]); return sum / x.length; };
+const small = document.createElement('canvas'); small.width = W; small.height = H; const pen = small.getContext('2d', { willReadFrequently: true });
+const taken = film => { pen.clearRect(0, 0, W, H); pen.drawImage(film.picture(), 0, 0, W, H); return pen.getImageData(0, 0, W, H); };
+const draw = n => { const a = films.a[n], b = films.b[n]; if (!a) return; $('filmA').getContext('2d').putImageData(a, 0, 0); $('filmB').getContext('2d').putImageData(b, 0, 0);
+  const d = new ImageData(W, H); for (let i = 0; i < W * H * 4; i += 4) { const v = Math.min(255, 8 * (Math.abs(a.data[i] - b.data[i]) + Math.abs(a.data[i + 1] - b.data[i + 1]) + Math.abs(a.data[i + 2] - b.data[i + 2])) / 3); d.data[i] = v; d.data[i + 1] = v * 0.36; d.data[i + 2] = v * 0.45; d.data[i + 3] = 255; }
+  $('filmD').getContext('2d').putImageData(d, 0, 0); $('at').textContent = 'picture ' + (n + 1) + ' of ' + films.a.length + ' · ' + (n < want.lead ? ((want.lead - n) / want.hz).toFixed(2) + ' s before the tap' : n === want.lead ? 'THE TAP' : ((n - want.lead) / want.hz).toFixed(2) + ' s after the tap'); chart(n); };
+function chart(n) { const c = $('chart'), g = c.getContext('2d'), most = Math.max(1e-6, ...differ, ...changeA, ...changeB), x = i => 8 + i / Math.max(1, differ.length - 1) * (c.width - 16), y = v => c.height - 8 - v / most * (c.height - 16);
+  g.clearRect(0, 0, c.width, c.height); const css = getComputedStyle(document.documentElement);
+  for (const [list, name] of [[changeA, '--a'], [changeB, '--b'], [differ, '--d']]) { g.strokeStyle = css.getPropertyValue(name); g.lineWidth = 1.5; g.beginPath(); list.forEach((v, i) => i ? g.lineTo(x(i), y(v)) : g.moveTo(x(i), y(v))); g.stroke(); }
+  g.strokeStyle = css.getPropertyValue('--line'); g.lineWidth = 3; g.beginPath(); g.moveTo(x(want.lead), 0); g.lineTo(x(want.lead), c.height); g.stroke();      // (the tap)
+  g.strokeStyle = css.getPropertyValue('--soft'); g.lineWidth = 1; g.beginPath(); g.moveTo(x(n), 0); g.lineTo(x(n), c.height); g.stroke(); }
+(async () => {
+  const [A, B] = await Promise.all([engine('engineA', want.a), engine('engineB', want.b)]), dt = 1 / want.hz;
+  for (const f of [A, B]) { f.show(want.from); for (let i = 0; i < want.settle; i++) f.step(1 / 60); }
+  let lastA = null, lastB = null;
+  for (let n = 0; n < want.steps; n++) { if (n === want.lead) { A.show(want.to); B.show(want.to); } A.step(dt); B.step(dt); const a = taken(A), b = taken(B), la = light(a.data), lb = light(b.data);
+    films.a.push(a); films.b.push(b); lightA.push(la.reduce((t, v) => t + v, 0) / la.length); lightB.push(lb.reduce((t, v) => t + v, 0) / lb.length); differ.push(apart(la, lb)); changeA.push(lastA ? apart(la, lastA) : 0); changeB.push(lastB ? apart(lb, lastB) : 0); lastA = la; lastB = lb;
+    if (n % 8 === 0) { $('frame').max = n; $('frame').value = n; draw(n); await new Promise(r => setTimeout(r)); } }
+  $('frame').max = want.steps - 1; $('frame').value = 0; draw(0);
+  const mean = l => l.reduce((s, v) => s + v, 0) / l.length, most = l => l.reduce((m, v, i) => v > m[0] ? [v, i] : m, [0, 0]), spikes = l => { const m = [...l].sort((x, y) => x - y)[l.length >> 1]; return l.map((v, i) => [i, v]).filter(([i, v]) => i > 0 && v > 2 * m + 0.2); };
+  const d = most(differ), sa = spikes(changeA), sb = spikes(changeB);
+  $('said').textContent = 'From "' + A.lines[want.from] + '" to "' + A.lines[want.to] + '", ' + want.steps + ' pictures at ' + want.hz + ' a second.\n'
+    + 'A and B differ by ' + mean(differ).toFixed(3) + ' on the average (of 255), and most at picture ' + (d[1] + 1) + ': ' + d[0].toFixed(3) + '.\n'
+    + 'From one picture to the next, A changes by ' + mean(changeA).toFixed(3) + ' and B by ' + mean(changeB).toFixed(3) + '.\n'
+    + 'How bright: A begins at ' + lightA[0].toFixed(2) + ', is brightest at picture ' + (most(lightA)[1] + 1) + ' (' + most(lightA)[0].toFixed(2) + '), and ends at ' + lightA[lightA.length - 1].toFixed(2) + '; B ' + lightB[0].toFixed(2) + ', ' + (most(lightB)[1] + 1) + ' (' + most(lightB)[0].toFixed(2) + '), ' + lightB[lightB.length - 1].toFixed(2) + '.\n'
+    + 'Pictures where a film changes more than twice its usual: A ' + (sa.length ? sa.map(s => s[0] + 1).join(', ') : 'none') + '; B ' + (sb.length ? sb.map(s => s[0] + 1).join(', ') : 'none') + '.';
+  window.filmed = { want, differ, changeA, changeB, lightA, lightB, show: n => { $('frame').value = n; draw(n); } };
+})();
+let playing = null;
+$('frame').addEventListener('input', () => draw(Number($('frame').value)));
+const nudge = by => { const n = Math.max(0, Math.min(films.a.length - 1, Number($('frame').value) + by)); $('frame').value = n; draw(n); };
+$('back').addEventListener('click', () => nudge(-1)); $('on').addEventListener('click', () => nudge(1));
+addEventListener('keydown', ev => { if (ev.key === 'ArrowLeft') nudge(-1); if (ev.key === 'ArrowRight') nudge(1); });
+$('play').addEventListener('click', () => { if (playing) { clearInterval(playing); playing = null; $('play').textContent = 'Play'; return; } $('play').textContent = 'Pause';
+  playing = setInterval(() => { const n = (Number($('frame').value) + 1) % films.a.length; $('frame').value = n; draw(n); }, 1000 / want.hz * (Number(asked.get('slow')) || 1)); });
+</script>
+<script src="../set-aside.js"></script>
+</body>
+</html>

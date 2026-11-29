@@ -1,0 +1,359 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Particles in three dimensions</title>
+<style>
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%;background:#0b0c0f;color:#ecebe6;font:400 14px/1.45 Inter,system-ui,-apple-system,"Segoe UI",sans-serif;overflow:hidden}
+  #c{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none;cursor:grab}
+  #c.turning{cursor:grabbing}
+  button{font:inherit;color:inherit}
+  .bar{position:fixed;left:0;right:0;bottom:0;display:flex;flex-wrap:wrap;gap:8px;justify-content:center;padding:12px 12px calc(12px + env(safe-area-inset-bottom))}
+  .sc{min-height:44px;padding:0 16px;border-radius:22px;border:1px solid #2c2d34;background:rgba(15,16,20,.86);cursor:pointer;white-space:nowrap}
+  .sc:hover{border-color:#5a5b64}
+  .sc[aria-pressed=true]{background:#ecebe6;color:#0b0c0f;border-color:#ecebe6}
+  .top{position:fixed;top:12px;right:12px;display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end;max-width:calc(100vw - 24px)}
+  .tg{min-height:44px;padding:0 14px;border-radius:10px;border:1px solid #2c2d34;background:rgba(15,16,20,.86);cursor:pointer}
+  .tg[aria-pressed=true]{border-color:#ecebe6}
+  .sl{min-height:44px;padding:0 14px;border-radius:10px;border:1px solid #2c2d34;background:rgba(15,16,20,.86);display:flex;align-items:center;gap:10px}
+  .sl input{width:120px;accent-color:#ecebe6}
+  aside{position:fixed;top:68px;left:12px;width:250px;padding:12px;border-radius:12px;border:1px solid #22232a;background:rgba(11,12,15,.88)}
+  aside[hidden]{display:none}
+  aside h2{font:500 12px Inter,system-ui,sans-serif;color:#8d8d96;margin:0 0 8px}
+  aside h2+ul{margin-bottom:12px}
+  aside ul{list-style:none;margin:0;padding:0}
+  aside li{display:flex;align-items:baseline;flex-wrap:wrap;gap:2px 8px;min-height:26px;padding:2px 0}
+  aside i{width:12px;height:12px;border-radius:50%;flex:none;align-self:center}
+  aside small{color:#a3a3ab;font-size:12px}
+  .rep{position:fixed;top:12px;left:16px;min-height:44px;display:flex;align-items:center;color:#8d8d96;font-size:12px;font-variant-numeric:tabular-nums}
+  @media (max-width:640px){.rep{top:auto;bottom:124px}aside{top:120px}}
+</style>
+</head>
+<body>
+<canvas id="c" aria-label="Particles gathering around the chosen shape. Drag to turn."></canvas>
+<div class="rep" id="rep" aria-live="off"></div>
+<div class="top">
+  <a class="tg" href="wells.html" style="display:flex;align-items:center;text-decoration:none;color:inherit">Wells version</a>
+  <label class="sl">Force <input type="range" id="force" min="2" max="40" step="0.5" value="9"></label>
+  <label class="sl">Fade <input type="range" id="fade" min="0.3" max="8" step="0.1" value="2.5"></label>
+  <label class="sl">Looseness <input type="range" id="loose" min="0" max="1" step="0.01" value="0.35"></label>
+  <button class="tg" id="tUni" aria-pressed="true">Universe</button>
+  <button class="tg" id="tSpin" aria-pressed="true">Spin</button>
+  <button class="tg" id="tPersp" aria-pressed="true">Perspective</button>
+  <button class="tg" id="tDepth" aria-pressed="true">Depth</button>
+</div>
+<aside id="uni" aria-label="The universe: every particle and what it is made of"></aside>
+<div class="bar" id="bar" role="group" aria-label="Shapes"></div>
+
+<script src="rabbit.js"></script>
+<script>
+/* ============================================================
+   A throwaway test (20 November 2026): the same particle idea as
+   ../first-particles, in three dimensions. Not the engine.
+
+   A shape is only a list of places: x, y, z and what sits there.
+   Where the places came from does not matter here: the sphere,
+   box, grass, cloud and water are arithmetic, the rabbit is dots from a
+   generated 3D model (rabbit.js, made by
+   ../doodle-to-image/to-dots.py --all-sides).
+
+   Nothing is solid. Particles gather around the places; you can
+   see through every shape.
+
+   Only the universe's particles are ever on show (Craig, 20
+   November): snow, earth, water, green, ember, leaf, mist, fur.
+   There is no drifting ether to see. How one shape gives way to
+   the next is set out above the particle code below.
+   ============================================================ */
+/* ============================================================
+   THE UNIVERSE: every particle there is, and what each is made of.
+   Change this and everything below follows.
+
+   A particle with a colour is single: it cannot be split. A
+   particle with "of" is made up: so many single ones, held
+   together and drawn as one dot whose colour is worked out from
+   what is in it. When it dies it splits into them. (One level
+   only in this test.)
+   ============================================================ */
+const UNIVERSE = {
+  snow:  { color: '#F4F1E8' },
+  earth: { color: '#C9A36B' },
+  water: { color: '#6FB7FF' },
+  green: { color: '#7FD68A' },
+  ember: { color: '#FF8A4C' },
+  leaf:  { of: { green: 2, water: 1 } },
+  mist:  { of: { snow: 2, water: 1 } },
+  // A made-up particle may be given a colour of its own. Without one it is the blend of its parts.
+  // Three furs: one recipe, three colours, so a rabbit can have shading and still be all fur.
+  'dark fur': { of: { snow: 2, earth: 1, water: 1 }, color: '#8D613C' },
+  fur:        { of: { snow: 2, earth: 1, water: 1 }, color: '#C09B7E' },
+  'pale fur': { of: { snow: 2, earth: 1, water: 1 }, color: '#F0DCC4' }
+};
+const RABBIT = (window.GENERATED || {}).rabbit;
+const MADE = Object.keys(UNIVERSE).filter(n => UNIVERSE[n].of), SINGLE = Object.keys(UNIVERSE).filter(n => !UNIVERSE[n].of);
+const KINDS = SINGLE.map(n => UNIVERSE[n].color), K = KINDS.length;
+// Every particle, single ones first. "atoms" is what each is made of.
+const MOLS = [...SINGLE.map((name, k) => ({ name, atoms: [k] })), ...MADE.map(name => ({ name, atoms: Object.entries(UNIVERSE[name].of).flatMap(([part, n]) => { if (!SINGLE.includes(part)) throw new Error(name + ' is made of ' + part + ', which is not a single particle'); return new Array(n).fill(SINGLE.indexOf(part)); }) }))];
+const U = name => { const i = MOLS.findIndex(m => m.name === name); if (i < 0) throw new Error('No particle called ' + name); return i; };
+const rgbOf = hex => [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16));
+const MIX = MOLS.map(m => { const t = [0, 0, 0]; for (const k of m.atoms) rgbOf(KINDS[k]).forEach((v, i) => { t[i] += v / m.atoms.length; }); return t; });
+// MIX is the blend of what a particle is made of. SHOWN is what it looks like: its own colour if it was given one, else the blend.
+const OWN = MOLS.map(m => !!(UNIVERSE[m.name].of && UNIVERSE[m.name].color)), SHOWN = MOLS.map((m, i) => OWN[i] ? rgbOf(UNIVERSE[m.name].color) : MIX[i]);
+const COLORS = SHOWN.map(t => 'rgb(' + t.map(Math.round).join(',') + ')');
+// Going from one colour to another is done in OKLab, a colour space made to match how even a change looks to the eye. A straight
+// line between two colours there keeps its brightness steady and does not dip through mud, as it can in plain red, green and blue.
+const lin = v => { v /= 255; return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }, unlin = v => Math.round(255 * Math.max(0, Math.min(1, v <= 0.0031308 ? v * 12.92 : 1.055 * v ** (1 / 2.4) - 0.055)));
+function toLab(c) {
+  const r = lin(c[0]), g = lin(c[1]), b = lin(c[2]);
+  const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b), m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b), s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
+  return [0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s, 1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s, 0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s];
+}
+function labToCss(L, a, b) {
+  const l = (L + 0.3963377774 * a + 0.2158037573 * b) ** 3, m = (L - 0.1055613458 * a - 0.0638541728 * b) ** 3, s = (L - 0.0894841775 * a - 1.291485548 * b) ** 3;
+  return 'rgb(' + unlin(4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s) + ',' + unlin(-1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s) + ',' + unlin(-0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s) + ')';
+}
+const LAB_SHOWN = SHOWN.map(toLab), LAB_MIX = MIX.map(toLab);
+
+function rng(seed) { let a = seed >>> 0; return () => { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+
+// ---- shapes: each returns places as [x, y, z, what]. y is downward, z is away. ----
+function sphere(n, r, cx, cy, seed, what) {
+  const R = rng(seed), out = [], golden = Math.PI * (3 - Math.sqrt(5));
+  for (let i = 0; i < n; i++) {
+    const y = 1 - 2 * (i + 0.5) / n, q = Math.sqrt(1 - y * y), a = i * golden;
+    const band = Math.min(K - 1, Math.max(0, Math.floor((y * 0.5 + 0.5) * K + (R() - 0.5) * 0.8)));   // bands of kind, top to bottom, a little mixed
+    out.push([cx + Math.cos(a) * q * r, cy + y * r, Math.sin(a) * q * r, what ?? band]);
+  }
+  return out;
+}
+function box(n, half, cx, seed) {
+  const R = rng(seed), out = [];
+  for (let i = 0; i < n; i++) {
+    const face = Math.floor(R() * 6), u = (R() * 2 - 1) * half, v = (R() * 2 - 1) * half, s = face % 2 ? half : -half;
+    const p = face < 2 ? [s, u, v] : face < 4 ? [u, s, v] : [u, v, s];
+    out.push([cx + p[0], p[1], p[2], face % K]);                                                    // each face is one kind
+  }
+  return out;
+}
+// The generated rabbit comes with colours of its own. Here it is made of this universe instead: each of its colours becomes the nearest of the particles it is said to be made of.
+function rabbit(n, size, madeOf) {
+  if (!RABBIT) return [];
+  const as = RABBIT.palette.map(hex => { const c = rgbOf(hex); let best = 0, bd = 1e9; for (const name of madeOf) { const m = SHOWN[U(name)], d = (c[0] - m[0]) ** 2 + (c[1] - m[1]) ** 2 + (c[2] - m[2]) ** 2; if (d < bd) { bd = d; best = U(name); } } return best; });
+  return RABBIT.dots.slice(0, n).map(d => [d[0] * size, d[1] * size, d[2] * size, as[d[3]]]);
+}
+function ribbon(n, seed, what) {           // a winding band, low down
+  const R = rng(seed), out = [];
+  for (let i = 0; i < n; i++) { const x = (R() * 2 - 1) * 1.15; out.push([x, 0.5 + 0.09 * Math.sin(x * 2.2) + (R() - 0.5) * 0.03, 0.3 * Math.sin(x * 1.7) + (R() - 0.5) * 0.26, what]); }
+  return out;
+}
+
+function grass(blades, per, seed) {         // blades standing on a round patch of ground, each leaning its own way
+  const R = rng(seed), out = [];
+  for (let b = 0; b < blades; b++) {
+    const a = R() * 6.283, d = Math.sqrt(R()) * 1.0, h = 0.28 + R() * 0.24, lx = (R() - 0.5) * 0.22, lz = (R() - 0.5) * 0.22;
+    for (let i = 0; i < per; i++) { const t = (i + R()) / per; out.push([Math.cos(a) * d + lx * t * t, 0.62 - h * t, Math.sin(a) * d + lz * t * t, U('leaf')]); }
+  }
+  return out;
+}
+function cloud(n, seed) {                  // a few soft lumps, filled through, high up
+  const R = rng(seed), out = [], lumps = [[-0.42, -0.5, 0, 0.3], [-0.08, -0.6, 0.06, 0.36], [0.3, -0.54, -0.05, 0.32], [0.58, -0.47, 0.03, 0.22], [0.1, -0.45, -0.1, 0.3]];
+  for (let i = 0; i < n; i++) {
+    const l = lumps[Math.floor(R() * lumps.length)]; let x, y, z; do { x = R() * 2 - 1; y = R() * 2 - 1; z = R() * 2 - 1; } while (x * x + y * y + z * z > 1);
+    out.push([l[0] + x * l[3], l[1] + y * l[3] * 0.62, l[2] + z * l[3], U('mist')]);
+  }
+  return out;
+}
+
+const SCENES = {
+  'Ether': [],
+  'Sphere': sphere(6000, 0.62, 0, 0, 1),
+  'Box': box(6000, 0.5, 0, 2),
+  'Sphere and box': [...sphere(3200, 0.4, -0.55, 0, 3), ...box(3200, 0.33, 0.55, 4)]
+};
+if (RABBIT) SCENES['Rabbit'] = rabbit(4200, 1.5, ['dark fur', 'fur', 'pale fur']);
+SCENES['Grass'] = grass(70, 34, 5);                            // every place a leaf: two green and one water
+SCENES['Cloud'] = cloud(2400, 8);                              // every place mist: two snow and one water. The snow is in the ether; most of the water is in the grass.
+SCENES['Water'] = ribbon(2400, 6, U('water'));
+
+// ---- particles ----
+// A particle is one dot of one of the universe's particles. There is no drifting ether to see.
+// Going from one shape to the next (Craig, 20 November):
+//   1. What is no longer wanted dies. First what held it in its shape lets go, and it comes loose.
+//   2. Then what held the particle itself together lets go: a leaf splits into two green and one water.
+//   3. Parts the next shape needs are reused: the water goes to the cloud. Parts nothing needs fade out.
+//   4. Whatever else the next shape needs is pulled out of the ether: it starts at a random point, invisible, and
+//      is as visible as it is near to its place. So it comes out of thin air as it arrives.
+//   5. When all the parts of a made-up particle have reached its place, they become that one particle.
+// A particle the next shape wants as it is does not die: it moves to its new place.
+const MOST = Math.max(...Object.values(SCENES).map(s => s.length)), PER = Math.max(...MOLS.map(m => m.atoms.length)), CAP = MOST * 6;
+const X = new Float32Array(CAP), Y = new Float32Array(CAP), Z = new Float32Array(CAP), VX = new Float32Array(CAP), VY = new Float32Array(CAP), VZ = new Float32Array(CAP);
+const KIND = new Uint8Array(CAP), A = new Float32Array(CAP), WAIT = new Float32Array(CAP);          // what it is, how visible it is (0 = not there), when it may start
+const SLOT = new Int32Array(CAP).fill(-1), PART = new Int8Array(CAP).fill(-1);                      // the place it has (or -1), and which part of that place it is (-1 = all of it)
+const FAR = new Float32Array(CAP);                                                                   // for one that came out of the ether: how far from its place it started (0 = it did not, or has arrived)
+const TINT = new Float32Array(CAP);                                                                  // for a particle with a colour of its own: how far it has gone over to the blend of its parts (0 = its own colour)
+const SPLIT = new Float32Array(CAP), LOOSE = new Uint8Array(CAP);                                   // when a dying made-up particle splits (0 = it will not), and whether it has come loose yet
+const plan = new Map();                                                                             // for each dying made-up particle: where each of its parts will go, or -1
+
+let places = [], offs = new Float32Array(0), parts = new Int32Array(0), whole = new Uint8Array(0);
+let time = 0, loose = 0.35, fade = 2.5, force = 9, showing = 0, leaving = 0, nextFree = 0;
+const pick = rng(99), NEAR = 0.025 ** 2;
+function spawn(kind, x, y, z, a) {
+  for (let n = 0; n < CAP && A[nextFree] > 0; n++) nextFree = (nextFree + 1) % CAP;
+  const p = nextFree; X[p] = x; Y[p] = y; Z[p] = z; VX[p] = VY[p] = VZ[p] = 0; KIND[p] = kind; A[p] = a; SLOT[p] = -1; PART[p] = -1; SPLIT[p] = 0; LOOSE[p] = 0; TINT[p] = 0; FAR[p] = 0; plan.delete(p); return p;
+}
+// (A particle kept for the next shape goes back to its own colour: see TINT in step.)
+// The nearest to a place of a few taken at random from a list. Removes it from the list.
+function take(list, pl, where) {
+  let best = 0, bd = 1e9; const n = Math.min(12, list.length);
+  for (let t = 0; t < n; t++) { const q = Math.floor(pick() * list.length), p = where(list[q]), d = (X[p] - pl[0]) ** 2 + (Y[p] - pl[1]) ** 2 + (Z[p] - pl[2]) ** 2; if (d < bd) { bd = d; best = q; } }
+  const got = list[best]; list[best] = list[list.length - 1]; list.pop(); return got;
+}
+const self = p => p, owner = o => o.p;
+function show(name) {
+  const R = rng((time * 1000 | 0) + places.length + 1);
+  const pools = MOLS.map(() => []), dying = [];
+  for (let p = 0; p < CAP; p++) { if (A[p] <= 0) continue; if (SLOT[p] >= 0) pools[KIND[p]].push(p); else if (SPLIT[p] > 0) dying.push(p); }
+  places = SCENES[name]; offs = new Float32Array(places.length * 4); parts = new Int32Array(places.length * PER).fill(-1); whole = new Uint8Array(places.length);
+  for (let i = 0; i < offs.length; i++) offs[i] = i % 4 < 3 ? (R() + R() + R() - 1.5) * 1.15 : R() * 6.283;
+  const order = places.map((_, i) => i); for (let q = order.length - 1; q > 0; q--) { const r = Math.floor(R() * (q + 1)); const t = order[q]; order[q] = order[r]; order[r] = t; }
+  // A particle the next shape wants as it is moves to a new place.
+  const needs = [];
+  for (const i of order) {
+    const w = places[i][3], pool = pools[w];
+    if (pool.length) { const p = take(pool, places[i], self); FAR[p] = 0; SLOT[p] = i; PART[p] = -1; parts[i * PER] = p; whole[i] = 1; WAIT[p] = time; }
+    else MOLS[w].atoms.forEach((k, j) => needs.push([i, j, k]));
+  }
+  // Everything else that is there dies. Each offers its parts: a single particle offers itself, a made-up one offers what it is made of.
+  const offers = KINDS.map(() => []);
+  for (const pool of pools) for (const p of pool) {
+    SLOT[p] = -1; PART[p] = -1; LOOSE[p] = 0; FAR[p] = 0; WAIT[p] = time + R() * 0.5; const atoms = MOLS[KIND[p]].atoms;
+    if (atoms.length > 1) { SPLIT[p] = WAIT[p] + 1.3 + R() * 0.8; dying.push(p); } else { SPLIT[p] = 0; offers[atoms[0]].push({ p, a: -1 }); }
+  }
+  for (const p of dying) { const atoms = MOLS[KIND[p]].atoms; plan.set(p, atoms.map(() => -1)); atoms.forEach((k, a) => offers[k].push({ p, a })); }
+  // Each part the next shape needs is taken from what is offered, or else appears at random out of the ether.
+  for (const [i, j, k] of needs) {
+    const pl = places[i], single = MOLS[pl[3]].atoms.length === 1, code = i * PER + j;
+    if (offers[k].length) {
+      const o = take(offers[k], pl, owner);
+      if (o.a < 0) { SLOT[o.p] = i; PART[o.p] = single ? -1 : j; parts[code] = o.p; WAIT[o.p] = time; if (single) whole[i] = 1; } else plan.get(o.p)[o.a] = code;
+    } else {
+      let x, y, z; do { x = R() * 2 - 1; y = R() * 2 - 1; z = R() * 2 - 1; } while (x * x + y * y + z * z > 1);
+      const p = spawn(k, x * 1.35, y * 1.35, z * 1.35, 0.0001); FAR[p] = -1; SLOT[p] = i; PART[p] = single ? -1 : j; parts[code] = p; if (single) whole[i] = 1; WAIT[p] = time;                  // the force is on it from the first moment
+    }
+  }
+}
+function step(dt) {
+  time += dt; const t = time; showing = 0; leaving = 0;
+  // THE FORCE. One pull, toward a particle's place, stronger the farther away it is, with drag so it settles and does not swing.
+  // It is what brings a particle in and what keeps it there. Nothing else moves a particle that has a place.
+  const k = force, c = 2 * Math.sqrt(k) * 0.9, off = 0.012 + 0.07 * loose, wob = 0.004 + 0.02 * loose;
+  for (let p = 0; p < CAP; p++) {
+    if (A[p] <= 0) continue; const s = SLOT[p], go = t >= WAIT[p]; let ax = -3 * VX[p], ay = -3 * VY[p], az = -3 * VZ[p];
+    if (s >= 0) {                          // it has a place: pulled toward a point near it, never quite still. The parts of one place share the point.
+      showing++;
+      if (go) {
+        const pl = places[s], o = s * 4, pp = offs[o + 3];
+        const dx = pl[0] + offs[o] * off + wob * Math.sin(t * 1.3 + pp) - X[p], dy = pl[1] + offs[o + 1] * off + wob * Math.cos(t * 1.1 + pp * 1.7) - Y[p], dz = pl[2] + offs[o + 2] * off + wob * Math.sin(t * 0.9 + pp * 2.3) - Z[p];
+        ax = k * dx - c * VX[p]; ay = k * dy - c * VY[p]; az = k * dz - c * VZ[p];
+        // Out of thin air: one that came from the ether is as visible as it is near. Nothing where it starts, all there when it arrives.
+        if (FAR[p] !== 0) { const d = Math.hypot(dx, dy, dz); if (FAR[p] < 0) FAR[p] = d || 1; A[p] = Math.max(0.0001, 1 - d / FAR[p]); if (A[p] > 0.97) { A[p] = 1; FAR[p] = 0; } }
+        else if (A[p] < 1) A[p] = Math.min(1, A[p] + dt);
+        if (TINT[p] > 0) TINT[p] = Math.max(0, TINT[p] - dt / 2.2);      // newly joined: from the blend of its parts to its own colour
+      }
+    } else if (go) {                       // it has none
+      leaving++; ax = -0.8 * VX[p]; ay = -0.8 * VY[p]; az = -0.8 * VZ[p];
+      if (!LOOSE[p]) { LOOSE[p] = 1; VX[p] += (pick() - 0.5) * 0.12; VY[p] += (pick() - 0.5) * 0.12 + 0.03; VZ[p] += (pick() - 0.5) * 0.12; }      // what held it in its shape lets go
+      if (SPLIT[p] > 0) {
+        TINT[p] = Math.min(1, TINT[p] + dt / Math.max(0.2, SPLIT[p] - WAIT[p]));      // before it splits it goes over to the blend of its parts, so the split is no surprise
+        if (t >= SPLIT[p]) {               // what held it together lets go: it becomes its parts
+          const codes = plan.get(p) || [], atoms = MOLS[KIND[p]].atoms;
+          atoms.forEach((kind, a) => {
+            const q = spawn(kind, X[p], Y[p], Z[p], 1), u = pick() * 6.283, v = pick() * 2 - 1, w = Math.sqrt(1 - v * v), code = codes[a] ?? -1;
+            VX[q] = VX[p] + Math.cos(u) * w * 0.16; VY[q] = VY[p] + v * 0.16; VZ[q] = VZ[p] + Math.sin(u) * w * 0.16; LOOSE[q] = 1;
+            if (code >= 0) { const i = Math.floor(code / PER); SLOT[q] = i; PART[q] = MOLS[places[i][3]].atoms.length === 1 ? -1 : code % PER; parts[code] = q; if (PART[q] < 0) whole[i] = 1; WAIT[q] = t; }
+            else WAIT[q] = t + 0.5;        // a part nothing needs: it lingers a moment, then fades
+          });
+          plan.delete(p); A[p] = 0; SPLIT[p] = 0; continue;
+        }
+      } else { A[p] -= dt / fade; if (A[p] <= 0) { A[p] = 0; continue; } }
+    } else leaving++;
+    VX[p] += ax * dt; VY[p] += ay * dt; VZ[p] += az * dt; X[p] += VX[p] * dt; Y[p] += VY[p] * dt; Z[p] += VZ[p] * dt;
+  }
+  // Parts that have all reached their place become the one particle they make.
+  for (let i = 0; i < places.length; i++) {
+    if (whole[i]) continue; const w = places[i][3], n = MOLS[w].atoms.length, a = parts[i * PER]; let ok = a >= 0 && A[a] > 0.9;
+    for (let j = 1; ok && j < n; j++) { const p = parts[i * PER + j]; if (p < 0 || A[p] < 0.9 || (X[p] - X[a]) ** 2 + (Y[p] - Y[a]) ** 2 + (Z[p] - Z[a]) ** 2 > NEAR) ok = false; }
+    if (!ok) continue;
+    for (let j = 1; j < n; j++) A[parts[i * PER + j]] = 0;
+    KIND[a] = w; PART[a] = -1; whole[i] = 1; TINT[a] = 1;
+  }
+}
+
+// ---- drawing: turn, project, and draw far particles smaller and dimmer. Nothing hides anything. ----
+const canvas = document.getElementById('c'), ctx = canvas.getContext('2d');
+let W = 0, H = 0, dpr = 1, yaw = 0.6, pitch = 0.18, spin = true, persp = true, depth = true, frameMs = 0;
+const SX = new Float32Array(CAP), SY = new Float32Array(CAP), SZ = new Float32Array(CAP), LV = new Uint8Array(CAP), LEVELS = 8, OFF = 255;
+function resize() { dpr = Math.min(2, window.devicePixelRatio || 1); W = canvas.clientWidth; H = canvas.clientHeight; canvas.width = Math.round(W * dpr); canvas.height = Math.round(H * dpr); }
+function draw() {
+  ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.globalAlpha = 1; ctx.fillStyle = '#0b0c0f'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+  const cy = Math.cos(yaw), sy = Math.sin(yaw), cp = Math.cos(pitch), sp = Math.sin(pitch);
+  const scale = Math.min(W, H * 1.1) * 0.36 * dpr, mx = canvas.width / 2, my = canvas.height * 0.47, CAM = 4.2, tinted = [];
+  for (let p = 0; p < CAP; p++) {
+    if (A[p] <= 0) { LV[p] = OFF; continue; }
+    const x = X[p] * cy + Z[p] * sy, z0 = -X[p] * sy + Z[p] * cy, y = Y[p] * cp - z0 * sp, z = Y[p] * sp + z0 * cp;
+    const f = persp ? CAM / (CAM + z) : 1; SX[p] = mx + x * f * scale; SY[p] = my + y * f * scale;
+    const near = depth ? Math.max(0, Math.min(1, 0.5 - z / 3.2)) : 0.75;           // 1 = nearest
+    SZ[p] = (KIND[p] < K ? 1.5 : 1.9) * (depth ? 0.7 + 0.8 * near : 1.1) * dpr;     // a made-up particle is a slightly larger dot
+    const a = A[p] * (depth ? 0.3 + 0.7 * near : 0.9);
+    if (TINT[p] > 0 && OWN[KIND[p]]) { LV[p] = OFF; tinted.push(p, a); } else LV[p] = Math.min(LEVELS - 1, Math.floor(a * LEVELS));
+  }
+  for (let col = 0; col < COLORS.length; col++) {
+    ctx.fillStyle = COLORS[col];
+    for (let lv = 0; lv < LEVELS; lv++) {
+      ctx.globalAlpha = (lv + 0.5) / LEVELS;
+      for (let p = 0; p < CAP; p++) if (LV[p] === lv && KIND[p] === col) { const z = SZ[p]; ctx.fillRect(SX[p] - z / 2, SY[p] - z / 2, z, z); }
+    }
+  }
+  for (let q = 0; q < tinted.length; q += 2) {       // somewhere between its own colour and the blend of its parts
+    const p = tinted[q], a = LAB_SHOWN[KIND[p]], b = LAB_MIX[KIND[p]], v = TINT[p], u = v * v * (3 - 2 * v), z = SZ[p];      // eased: slow to start, slow to finish
+    ctx.globalAlpha = tinted[q + 1]; ctx.fillStyle = labToCss(a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u, a[2] + (b[2] - a[2]) * u);
+    ctx.fillRect(SX[p] - z / 2, SY[p] - z / 2, z, z);
+  }
+}
+let last = 0;
+function frame(now) {
+  const dt = Math.min(0.033, (now - last) / 1000 || 0); last = now; const t0 = performance.now();
+  if (spin && !turning) yaw += dt * 0.25;
+  step(dt); draw(); frameMs = frameMs * 0.9 + (performance.now() - t0) * 0.1; requestAnimationFrame(frame);
+}
+
+// ---- the bare page ----
+const bar = document.getElementById('bar');
+function go(name) { show(name); for (const b of bar.children) b.setAttribute('aria-pressed', String(b.textContent === name)); }
+for (const name of Object.keys(SCENES)) { const b = document.createElement('button'); b.className = 'sc'; b.textContent = name; b.setAttribute('aria-pressed', 'false'); b.addEventListener('click', () => go(name)); bar.appendChild(b); }
+function toggle(id, get, set) { const b = document.getElementById(id); b.addEventListener('click', () => { set(!get()); b.setAttribute('aria-pressed', String(get())); }); }
+const uni = document.getElementById('uni');
+{ const list = (title, names, text) => { const h = document.createElement('h2'); h.textContent = title; const ul = document.createElement('ul');
+    for (const n of names) { const li = document.createElement('li'), dot = document.createElement('i'), sm = document.createElement('small'); dot.style.background = COLORS[U(n)]; sm.textContent = text(n); li.append(dot, n, sm); ul.appendChild(li); }
+    uni.append(h, ul); };
+  list('Single particles', SINGLE, () => '');
+  list('Made of others', MADE, n => Object.entries(UNIVERSE[n].of).map(([part, c]) => c + ' ' + part).join(' + ') + (UNIVERSE[n].color ? ' · own colour' : '')); }
+toggle('tUni', () => !uni.hidden, v => { uni.hidden = !v; });
+toggle('tSpin', () => spin, v => { spin = v; }); toggle('tPersp', () => persp, v => { persp = v; }); toggle('tDepth', () => depth, v => { depth = v; });
+document.getElementById('loose').addEventListener('input', ev => { loose = Number(ev.target.value); });
+document.getElementById('force').addEventListener('input', ev => { force = Number(ev.target.value); });
+document.getElementById('fade').addEventListener('input', ev => { fade = Number(ev.target.value); });
+let turning = null;
+canvas.addEventListener('pointerdown', ev => { turning = { x: ev.clientX, y: ev.clientY }; canvas.setPointerCapture(ev.pointerId); canvas.classList.add('turning'); });
+canvas.addEventListener('pointermove', ev => { if (!turning) return; yaw += (ev.clientX - turning.x) * 0.008; pitch = Math.max(-1.4, Math.min(1.4, pitch + (ev.clientY - turning.y) * 0.008)); turning = { x: ev.clientX, y: ev.clientY }; });
+const letGo = () => { turning = null; canvas.classList.remove('turning'); }; canvas.addEventListener('pointerup', letGo); canvas.addEventListener('pointercancel', letGo);
+const repEl = document.getElementById('rep');
+setInterval(() => { repEl.textContent = showing.toLocaleString() + ' particles in place or on their way · ' + leaving.toLocaleString() + ' dying · ' + (Math.round(frameMs * 10) / 10) + ' ms'; }, 500);
+window.addEventListener('resize', resize);
+resize(); go('Ether'); requestAnimationFrame(frame);
+</script>
+<script src="../set-aside.js"></script>
+</body>
+</html>

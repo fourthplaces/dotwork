@@ -1,0 +1,29 @@
+{
+ "home": "welcome",
+ "collections": [
+  {
+   "id": "sample-stories",
+   "title": "Sample Stories",
+   "chapters": [
+    {
+     "title": "",
+     "pages": [
+      {
+       "id": "who-goes-there",
+       "title": "Who Goes There?"
+      },
+      {
+       "id": "echo-on-the-hill",
+       "title": "Echo on the Hill"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "more-stories",
+   "title": "More Stories",
+   "chapters": []
+  }
+ ]
+}

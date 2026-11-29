@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Sketch it and say it; the AI does the rest</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@500;600&display=swap">
+<style>
+body{margin:0}
+a{color:#bcd9ff}a:hover{color:#fff}
+</style>
+</helmet>
+<div style="width: 100%; min-height: 800px; box-sizing: border-box; background: #0b0c0f; color: #ecebe6; font-family: Inter, system-ui, sans-serif; padding: 20px; display: flex; flex-wrap: wrap; gap: 20px; align-items: stretch">
+<div style="flex: 1 1 620px; min-width: 0; display: flex; flex-direction: column; gap: 16px">
+<div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap"><span style="font: 600 16px 'Space Grotesk', Inter, sans-serif">The valley</span><span style="font-size: 13px; color: #a3a3ab">at “wind”</span><span style="flex: 1"></span><div role="group" aria-label="View" style="display: inline-flex; padding: 3px; border-radius: 10px; background: rgba(15,16,20,.9); border: 1px solid #22232a"><button aria-pressed="true" style="min-height: 38px; padding: 0 16px; border: 0; border-radius: 7px; background: #ecebe6; color: #0b0c0f; font: 500 13px Inter, sans-serif; cursor: pointer">Sketch</button><button aria-pressed="false" style="min-height: 38px; padding: 0 16px; border: 0; border-radius: 7px; background: none; color: #c9c9d0; font: 500 13px Inter, sans-serif; cursor: pointer">Particles</button></div></div>
+<div style="position: relative; flex: 1; min-height: 520px; border-radius: 14px; border: 1px solid #22232a; background: #0d0e12; overflow: hidden">
+<svg role="img" aria-label="The sketch. A bird has been tapped and has a ring round it. An arrow is being dragged from it up and to the right, to say which way it goes. Below, a river as one drawn line, and two trees." viewBox="0 0 760 520" preserveAspectRatio="xMidYMid meet" style="width: 100%; height: 100%; display: block" fill="none" stroke-linecap="round" stroke-linejoin="round">
+<path d="M30 430 C150 400 260 440 380 420 C500 400 610 430 730 410" stroke="#8d8d96" stroke-width="4"></path>
+<path d="M120 400v-70M120 330c-26-6-36-30-22-52M120 330c26-6 36-30 22-52" stroke="#8d8d96" stroke-width="4"></path>
+<path d="M610 396v-60M610 336c-22-6-30-26-18-44M610 336c22-6 30-26 18-44" stroke="#8d8d96" stroke-width="4"></path>
+<circle cx="250" cy="250" r="62" stroke="#bcd9ff" stroke-width="1.5" stroke-dasharray="4 6"></circle>
+<path d="M226 258l48-14" stroke="#ecebe6" stroke-width="4"></path>
+<path d="M250 251c-14-30-32-44-58-50" stroke="#ecebe6" stroke-width="4"></path><path d="M250 251c16-26 38-36 64-36" stroke="#ecebe6" stroke-width="4"></path>
+<path d="M312 232 C400 200 470 150 560 96" stroke="#bcd9ff" stroke-width="3"></path><path d="M542 96l20-2-9 18" stroke="#bcd9ff" stroke-width="3"></path>
+<circle cx="560" cy="96" r="13" stroke="#bcd9ff" stroke-width="1.5"></circle>
+</svg>
+<span style="position: absolute; left: 22%; top: 60%; font: 500 12px Inter, sans-serif; color: #0b0c0f; background: #bcd9ff; border-radius: 10px; padding: 3px 9px">Bird, tapped</span>
+<span style="position: absolute; left: 62%; top: 8%; font: 500 12px Inter, sans-serif; color: #0b0c0f; background: #bcd9ff; border-radius: 10px; padding: 3px 9px">drag to say which way it goes</span>
+</div>
+<div style="font-size: 13px; line-height: 1.5; color: #a3a3ab; max-width: 640px">Nothing else is set by hand. How it moves between one word and the next, how its wings beat, how many particles it has: the AI decides, and says what it did.</div>
+</div>
+<aside style="flex: 0 1 340px; min-width: 260px; box-sizing: border-box; padding: 16px; border-radius: 14px; border: 1px solid #22232a; background: rgba(15,16,20,.9); display: flex; flex-direction: column; gap: 14px">
+<div style="display: flex; align-items: center; gap: 8px"><span style="font-size: 12px; line-height: 1.45; color: #a3a3ab; flex: 1">The Bird, as it is at “wind”.</span><button aria-label="Show what the AI wrote" style="width: 44px; height: 44px; border-radius: 10px; border: 1px solid #22232a; background: none; color: #c9c9d0; display: inline-flex; align-items: center; justify-content: center; cursor: pointer"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4 1.5 8 5 12M11 4l3.5 4-3.5 4"></path></svg></button></div><div style="font-size: 14px; line-height: 1.5; color: #ecebe6">It goes the way you dragged: up and to the right, off over the trees. It was perched at “quiet”, so it lifts off from there, and its wings beat as it goes.</div><div style="align-self: flex-end; max-width: 88%; padding: 10px 12px; border-radius: 12px; background: #23252c; font-size: 14px; line-height: 1.45">I don’t like the way it’s flying. It looks stiff.</div><div style="font-size: 14px; line-height: 1.5; color: #ecebe6">Loosened it. The wing tips now follow a little after the shoulders, and it beats more slowly. Have a look in Particles.</div><div style="align-self: flex-end; max-width: 88%; padding: 10px 12px; border-radius: 12px; background: #23252c; font-size: 14px; line-height: 1.45">Better. Let it glide at the end.</div><div style="font-size: 14px; line-height: 1.5; color: #ecebe6">It stops beating for the last stretch and holds its wings out.</div>
+<span style="flex: 1"></span>
+<div><label for="say-bird" style="font-size: 12px; color: #a3a3ab; display: block; margin-bottom: 6px">Say what should happen</label><textarea id="say-bird" rows="2" style="width: 100%; box-sizing: border-box; padding: 10px 12px; border-radius: 10px; border: 1px solid #3a3b44; background: #0b0c0f; color: #ecebe6; font: 400 14px Inter, sans-serif; resize: vertical">And a second bird, following it</textarea></div>
+<div style="display: flex; gap: 8px; align-items: center"><button aria-label="Attach a sketch" style="width: 44px; height: 44px; border-radius: 10px; border: 1px solid #3a3b44; background: none; color: #ecebe6; display: inline-flex; align-items: center; justify-content: center; cursor: pointer"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M13 7.5 8 12.5a3 3 0 0 1-4.2-4.2l5-5a2 2 0 0 1 2.8 2.8l-5 5a1 1 0 0 1-1.4-1.4L9.5 5.5"></path></svg></button><span style="flex: 1"></span><button aria-label="Send" style="width: 44px; height: 44px; border-radius: 10px; border: 0; background: #ecebe6; color: #0b0c0f; display: inline-flex; align-items: center; justify-content: center; cursor: pointer"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M8 13V3"></path><path d="M3.5 7.5 8 3l4.5 4.5"></path></svg></button></div>
+</aside>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":800}}'>
+class Component extends DCLogic {
+renderVals() {
+return {};
+}
+}
+</script>
+</body>
+</html>

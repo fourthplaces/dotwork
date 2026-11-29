@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>The two pictures, checked</title>
+<!-- THE PICTURE PAINTED FROM THE CARD, AGAINST THE PICTURE PAINTED FROM THE PROCESSOR
+     (docs/particle-on-the-card.md, section 9).
+
+     The same show of the book is played tick by tick and painted twice: on the left by the painter as it is fed
+     today, with numbers the processor worked out; on the right by the painter fed from the graphics card. At some
+     ticks both pictures are read back and held against each other, dot of the screen for dot of the screen.
+
+     The two are left on the page as they stood at the last tick looked at, to be looked at. -->
+<style>
+  body {
+    margin: 24px;
+    background: #0b0c0f;
+    color: #d8d7d2;
+    font:
+      15px/1.6 ui-monospace,
+      Menlo,
+      monospace;
+  }
+  h1 {
+    font-size: 15px;
+    font-weight: 600;
+    margin: 0 0 12px;
+  }
+  .yes {
+    color: #8fd19e;
+  }
+  .no {
+    color: #f08a7b;
+  }
+  p {
+    margin: 4px 0;
+  }
+  small {
+    color: #8b8b93;
+  }
+  .two {
+    display: flex;
+    gap: 12px;
+    margin: 12px 0;
+  }
+  .two div {
+    flex: 1;
+  }
+  canvas {
+    width: 100%;
+    aspect-ratio: 4 / 3;
+    display: block;
+  }
+</style>
+<h1 id="all">painting both …</h1>
+<div class="two">
+  <div><canvas id="rows"></canvas><small>from the processor</small></div>
+  <div><canvas id="card"></canvas><small>from the card</small></div>
+</div>
+<div id="says"></div>
+<script type="module">
+import { bookOf, createShow, strokePainter } from '/engine/index.js';
+import { readInPage } from '/book/read.js';
+import { NEAR } from './list.mjs';
+
+const says = document.getElementById('says'),
+  all = document.getElementById('all');
+let yeses = 0,
+  asked = 0;
+const said = (ok, what, found) => {
+  asked++;
+  if (ok) yeses++;
+  const line = document.createElement('p');
+  line.innerHTML =
+    '<span class="' + (ok ? 'yes">yes' : 'no">no ') + '</span> &nbsp;' + what +
+    ' &nbsp;<small>' + found + '</small>';
+  says.appendChild(line);
+};
+
+const book = bookOf(await readInPage('/'), { rate: 120, budget: 20000 }),
+  canvases = { rows: document.getElementById('rows'), card: document.getElementById('card') },
+  fromRows = strokePainter(canvases.rows),
+  fromCard = strokePainter(canvases.card);
+// A canvas's picture, as it stands: every dot of the screen, red, green and blue.
+const pictureOf = canvas => {
+  const gl = canvas.getContext('webgl2'),
+    picture = new Uint8Array(canvas.width * canvas.height * 4);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  gl.readPixels(0, 0, canvas.width, canvas.height, gl.RGBA, gl.UNSIGNED_BYTE, picture);
+  return picture;
+};
+
+async function played(what, { tail, page, taps, ticks, look }) {
+  const forRows = createShow(book, { page, chance: 5, stroke: tail / book.rate }),
+    // (the same show, told that its strokes are worked out on its painter's card)
+    forCard = createShow(book, {
+      ...{ page, chance: 5, stroke: tail / book.rate },
+      strokes: fromCard.strokes
+    });
+  let looked = 0,
+    painted = 0,
+    differ = 0,
+    worst = 0,
+    k = 0;
+  for (const tick of ticks) {
+    for (const [at, to] of taps)
+      if (at === tick) {
+        forRows.tap(to, tick);
+        forCard.tap(to, tick);
+      }
+    fromRows.paint(forRows.at(tick));
+    fromCard.paint(forCard.at(tick));
+    if (!look(tick, k++)) continue;
+    looked++;
+    const a = pictureOf(canvases.rows),
+      b = pictureOf(canvases.card);
+    for (let o = 0; o < a.length; o += 4) {
+      const off = Math.max(
+        Math.abs(a[o] - b[o]),
+        Math.abs(a[o + 1] - b[o + 1]),
+        Math.abs(a[o + 2] - b[o + 2])
+      );
+      // (a dot of the screen with paint on it, in either picture)
+      if (a[o] + a[o + 1] + a[o + 2] > 60 || b[o] + b[o + 1] + b[o + 2] > 60) painted++;
+      if (off > NEAR.screen) differ++;
+      worst = Math.max(worst, off);
+    }
+    await new Promise(next => setTimeout(next, 0));
+  }
+  // (done with: each show gives back what its strokes kept)
+  forRows.letGo();
+  forCard.letGo();
+  said(
+    painted > 1000 * looked && differ <= painted / 1000,
+    what + ': the picture from the card is the picture from the processor',
+    looked + ' pictures looked at, ' + canvases.rows.width + ' by ' + canvases.rows.height +
+      '; of ' + painted + ' painted dots of the screen, ' + differ + ' differ by more than ' +
+      NEAR.screen + ' in 255; the most by ' + worst
+  );
+}
+const run = (from, to, step = 1) =>
+  Array.from({ length: Math.floor((to - from) / step) + 1 }, (_, k) => from + k * step);
+
+await played('a stroke of 12 ticks, through a page turn', {
+  tail: 12,
+  page: 7,
+  taps: [[40, 8]],
+  ticks: run(0, 700),
+  look: (tick, k) => k % 41 === 0 || tick === 45 || tick === 340
+});
+await played('a stroke of 120 ticks, with a tap part-way', {
+  tail: 120,
+  page: 3,
+  taps: [
+    [150, 4],
+    [330, 9]
+  ],
+  ticks: run(0, 700),
+  look: (tick, k) => k % 53 === 0 || tick === 400
+});
+// (and with depth seen, darker and smaller with distance: the two painters are told the same, and
+// the card's reads each dot's depth from its own sheet)
+for (const painter of [fromRows, fromCard]) {
+  painter.set('darker', 0.7);
+  painter.set('smaller', 1);
+}
+await played('the galaxy, at rest and turning away, with depth seen', {
+  tail: 40,
+  page: 10,
+  taps: [[200, 11]],
+  ticks: run(0, 500),
+  look: (tick, k) => k % 47 === 0
+});
+all.textContent =
+  (yeses === asked ? 'all ' + asked + ' yes' : yeses + ' of ' + asked + ' yes') +
+  ': the two pictures, checked';
+document.title = all.textContent;
+</script>
+</html>

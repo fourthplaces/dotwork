@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The particle game</title>
+<style>
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%;background:#0b0c0f;color:#ecebe6;font:400 14px/1.45 Inter,system-ui,-apple-system,"Segoe UI",sans-serif;overflow:hidden}
+  #c{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none;cursor:grab}
+  #c.turning{cursor:grabbing}
+  button{font:inherit;color:inherit}
+  .list{position:fixed;left:12px;top:12px;bottom:12px;width:250px;display:flex;flex-direction:column;gap:8px}
+  .list input{min-height:44px;padding:0 14px;border-radius:10px;border:1px solid #2c2d34;background:rgba(15,16,20,.86);color:inherit;font:inherit;width:100%}
+  .list input:focus{outline:2px solid #ecebe6;outline-offset:1px}
+  #bar{flex:1;overflow-y:auto;display:flex;flex-direction:column;gap:6px;padding-right:4px}
+  #none{color:#8d8d96;font-size:12px;padding:6px 4px}
+  .sc{min-height:40px;padding:8px 12px;border-radius:10px;border:1px solid #2c2d34;background:rgba(15,16,20,.86);cursor:pointer;text-align:left;line-height:1.3;flex:none}
+  .sc[hidden]{display:none}
+  .sc:hover{border-color:#5a5b64}
+  .sc[aria-pressed=true]{background:#ecebe6;color:#0b0c0f;border-color:#ecebe6}
+  .top{position:fixed;top:12px;right:12px;display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end;max-width:calc(100vw - 298px)}
+  .tg{min-height:44px;padding:0 14px;border-radius:10px;border:1px solid #2c2d34;background:rgba(15,16,20,.86);cursor:pointer}
+  .tg[aria-pressed=true]{border-color:#ecebe6}
+  .sl{min-height:44px;padding:0 14px;border-radius:10px;border:1px solid #2c2d34;background:rgba(15,16,20,.86);display:flex;align-items:center;gap:10px}
+  .sl input{width:110px;accent-color:#ecebe6}
+  .rep{position:fixed;bottom:12px;right:16px;min-height:24px;display:flex;align-items:center;color:#8d8d96;font-size:12px;font-variant-numeric:tabular-nums}
+  aside{position:fixed;bottom:48px;right:12px;width:270px;max-height:calc(100vh - 290px);overflow:auto;padding:12px;border-radius:12px;border:1px solid #22232a;background:rgba(11,12,15,.88)}
+  aside[hidden]{display:none}
+  aside h2{font:500 12px Inter,system-ui,sans-serif;color:#8d8d96;margin:0 0 8px}
+  aside ul{list-style:none;margin:0 0 12px;padding:0}
+  aside li{display:flex;align-items:baseline;flex-wrap:wrap;gap:2px 8px;min-height:26px;padding:2px 0}
+  aside i{width:12px;height:12px;border-radius:50%;flex:none;align-self:center}
+  aside small{color:#a3a3ab;font-size:12px}
+  </style>
+</head>
+<body>
+<canvas id="c" aria-label="Particles gathering around the shapes of the chosen scene. Drag to turn, scroll to move nearer or farther."></canvas>
+<div class="rep" id="rep" aria-live="off"></div>
+<div class="top">
+  <label class="sl">Density <input type="range" id="thickness" min="0.1" max="2" step="0.02" value="1"></label>
+  <label class="sl">Speed <input type="range" id="pace" min="0" max="3" step="0.05" value="1"></label>
+  <label class="sl">Attraction <input type="range" id="strength" min="0.2" max="4" step="0.05" value="1"></label>
+  <label class="sl">Growth <input type="range" id="growth" min="0" max="4" step="0.05" value="1"></label>
+  <label class="sl">Wander <input type="range" id="wandering" min="0" max="4" step="0.05" value="1"></label>
+  <label class="sl">Particles <input type="range" id="amount" min="0.25" max="4" step="0.05" value="1"></label>
+  <label class="sl">Swing pace <input type="range" id="swinging" min="0" max="3" step="0.05" value="1"></label>
+  <label class="sl">Follow <input type="range" id="follow" min="0" max="1" step="0.02" value="0.2"></label>
+  <label class="sl">Closeness <input type="range" id="closeness" min="0.1" max="2" step="0.05" value="1"></label>
+  <label class="sl">Fade <input type="range" id="fade" min="0.3" max="8" step="0.1" value="2.5"></label>
+  <label class="sl">Dot size <input type="range" id="dotsize" min="0.3" max="1.5" step="0.05" value="0.65"></label>
+  <button class="tg" id="tPanel" aria-pressed="false">What is here</button>
+  <button class="tg" id="tSpin" aria-pressed="true">Spin</button>
+</div>
+<aside id="panel" hidden aria-label="The colours of the universe, and the shapes of this scene"></aside>
+<nav class="list" aria-label="Scenes">
+  <input type="search" id="find" placeholder="Filter scenes" aria-label="Filter scenes" autocomplete="off">
+  <div id="bar" role="group" aria-label="Scenes"></div>
+  <div id="none" hidden>No scene has those words.</div>
+</nav>
+
+<!-- THE ENGINE -->
+<script src="game.js"></script>        <!-- the rules, and only the rules -->
+<script src="draw.js"></script>        <!-- how it is shown -->
+<script src="camera.js"></script>      <!-- where it is watched from -->
+<script src="scene-file.js"></script>  <!-- reads a scene written as plain data -->
+
+<!-- THE SCENES: content. Each file holds scenes; all-scenes.js joins them into one list. -->
+<script src="../particles-3d/rabbit.js"></script>   <!-- the rabbit's dots, from a generated 3D model -->
+<script src="scenes.js"></script>                   <!-- the universe, and scenes written as code -->
+<script src="scene-files.js"></script>              <!-- four of those written out as data -->
+<script src="doodle-models.js"></script>            <!-- dots from 3D models of four people -->
+<script src="picture-scene.js"></script>            <!-- a picture, read by an AI -->
+<script src="picture-scene-with-hare.js"></script>  <!-- the same, its hare from a 3D model -->
+<script src="picture-scene-2.js"></script>          <!-- the picture read again: interpret, do not copy -->
+<script src="picture-scene-3.js"></script>          <!-- and again, with the main subject sized -->
+<script src="doodle-scene.js"></script>             <!-- a doodle, read by an AI -->
+<script src="two-people-scene.js"></script>         <!-- two people, each in a sphere -->
+<script src="walk-scene.js"></script>               <!-- a person walking -->
+<script src="swing-scene.js"></script>              <!-- birds whose wings swing -->
+<script src="branching-scene.js"></script>          <!-- a path that branches -->
+<script src="golden-thread-scene.js"></script>      <!-- a golden thread -->
+<script src="yin-yang-scene.js"></script>           <!-- a yin-yang -->
+<script src="transitions-scene.js"></script>        <!-- a river becomes an ocean, a boat a surfboard, then a wave -->
+<script src="experiments.js"></script>              <!-- rain, snow, sparks, swaying, notes, stories -->
+<script src="all-scenes.js"></script>               <!-- every scene above, joined into ALL and SCENES -->
+
+<script>
+'use strict';
+// THE PAGE. It joins the engine to the list of scenes and adds the controls. Nothing here decides how anything behaves.
+const $ = id => document.getElementById(id);
+const canvas = $('c'), bar = $('bar'), panel = $('panel'), rep = $('rep');
+const game = createGame(ALL), sight = createView(canvas, game, ALL), view = sight.view, camera = createCamera(view);
+let current = 'Nothing', turning = null, last = 0, frameMs = 0, story = null;
+
+const problems = sceneFile.check(SCENE_FILE);
+if (problems.length) console.warn('The scene file refers to things that are not there:', problems);
+
+// Show one scene. A story (a scene with poses) is shown pose after pose.
+function show(scene) {
+  if (camera.look(scene)) { view.spin = false; $('tSpin').setAttribute('aria-pressed', 'false'); }
+  game.show(scene);
+}
+function go(name) {
+  current = name; const scene = SCENES[name];
+  clearInterval(story); story = null;
+  show(scene); describe();
+  if (scene.poses) { let i = 0; story = setInterval(() => { i = (i + 1) % scene.poses.length; show(scene.poses[i]); }, scene.every * 1000); }
+  for (const b of bar.children) b.setAttribute('aria-pressed', String(b.textContent === name));
+}
+
+// "What is here": the colours of the universe, and the shapes of this scene with how each came by its count.
+function describe() {
+  panel.textContent = '';
+  const list = (title, rows) => {
+    const h = document.createElement('h2'), ul = document.createElement('ul'); h.textContent = title;
+    for (const [dot, name, note] of rows) {
+      const li = document.createElement('li'), small = document.createElement('small'); small.textContent = note;
+      if (dot) { const i = document.createElement('i'); i.style.background = dot; li.append(i); }
+      li.append(name, small); ul.appendChild(li);
+    }
+    panel.append(h, ul);
+  };
+  list('The colours', game.kinds.map((k, i) => [sight.colour[i], ALL[k.name].label || k.name, '']));
+  list('Shapes in this scene (count = density × space)', game.tally().shapes.map(s => {
+    const thinned = s.points < s.wanted ? ' (thinned from ' + s.wanted.toLocaleString() + ')' : '';
+    return [null, s.name, 'density ' + s.density.toFixed(2) + ' × space ' + s.space.toFixed(2) + ' → ' + s.points.toLocaleString() + thinned];
+  }));
+}
+
+// The list of scenes, and its filter: a scene stays in the list if its name has every word typed.
+for (const name of Object.keys(SCENES)) {
+  if (!SCENES[name].shapes.length && name !== 'Nothing') continue;
+  const b = document.createElement('button'); b.className = 'sc'; b.textContent = name; b.setAttribute('aria-pressed', 'false');
+  b.addEventListener('click', () => go(name)); bar.appendChild(b);
+}
+$('find').addEventListener('input', ev => {
+  const words = ev.target.value.toLowerCase().split(/\s+/).filter(Boolean); let shown = 0;
+  for (const b of bar.children) { b.hidden = !words.every(w => b.textContent.toLowerCase().includes(w)); if (!b.hidden) shown++; }
+  $('none').hidden = shown > 0;
+});
+
+// The sliders. Two of them change how many particles there are, so the scene is shown again.
+const slider = (id, use, again) => $(id).addEventListener(again ? 'change' : 'input', ev => { use(Number(ev.target.value)); if (again) go(current); });
+slider('pace', v => { game.pace = v; });
+slider('strength', v => { game.strength = v; });
+slider('growth', v => { game.growth = v; });
+slider('wandering', v => { game.wandering = v; });
+slider('closeness', v => { game.closeness = v; });
+slider('swinging', v => { game.swinging = v; });
+slider('follow', v => { game.tune({ follow: v }); });
+slider('fade', v => { game.tune({ fadeSeconds: v }); });
+slider('dotsize', v => { view.size = v; });
+slider('thickness', v => { game.thickness = v; }, true);
+slider('amount', v => { game.amount = v; }, true);
+$('tSpin').addEventListener('click', ev => { view.spin = !view.spin; ev.target.setAttribute('aria-pressed', String(view.spin)); });
+$('tPanel').addEventListener('click', ev => { panel.hidden = !panel.hidden; ev.target.setAttribute('aria-pressed', String(!panel.hidden)); });
+
+// Taking hold of the scene: drag to turn it, scroll to move nearer or farther. The camera lets go.
+canvas.addEventListener('wheel', ev => {
+  ev.preventDefault(); camera.letGo();
+  view.zoom = Math.max(0.4, Math.min(6, view.zoom * Math.exp(-ev.deltaY * 0.0015)));
+}, { passive: false });
+canvas.addEventListener('pointerdown', ev => {
+  camera.letGo(); turning = { x: ev.clientX, y: ev.clientY };
+  canvas.setPointerCapture(ev.pointerId); canvas.classList.add('turning');
+});
+canvas.addEventListener('pointermove', ev => {
+  if (!turning) return;
+  view.yaw += (ev.clientX - turning.x) * 0.008;
+  view.pitch = Math.max(-1.4, Math.min(1.4, view.pitch + (ev.clientY - turning.y) * 0.008));
+  turning = { x: ev.clientX, y: ev.clientY };
+});
+const letGo = () => { turning = null; canvas.classList.remove('turning'); };
+canvas.addEventListener('pointerup', letGo); canvas.addEventListener('pointercancel', letGo);
+
+function frame(now) {
+  const dt = Math.min(0.033, (now - last) / 1000 || 0), began = performance.now(); last = now;
+  if (view.spin && !turning) view.yaw += dt * 0.25;
+  if (!turning) camera.move(dt);
+  game.step(dt); sight.draw();
+  frameMs = frameMs * 0.9 + (performance.now() - began) * 0.1; requestAnimationFrame(frame);
+}
+setInterval(() => {
+  const t = game.tally();
+  rep.textContent = t.full.toLocaleString() + ' of ' + t.points.toLocaleString() + ' points have their particle · '
+    + t.particles.toLocaleString() + ' particles · ' + (Math.round(frameMs * 10) / 10) + ' ms';
+}, 500);
+window.addEventListener('resize', sight.resize);
+sight.resize(); go('Nothing'); requestAnimationFrame(frame);
+</script>
+<script src="../set-aside.js"></script>
+</body>
+</html>

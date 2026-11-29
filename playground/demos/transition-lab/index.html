@@ -1,0 +1,1047 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Transition Lab</title>
+<!--
+  TRANSITION LAB: particle transitions done the way particle engines do them.
+
+  Craig, 29 November: "the transitions ... it doesn't look like particle engine transitions that I am familiar
+  with, and I suspect that particle engines use specific algorithms for their transitions ... it probably makes
+  more sense to try experimenting with what particle engines actually do. Because they have the look nailed down."
+
+  This is NOT our engine. It borrows only the shapes (the fork's described.js: galaxy, earth, maple and the rest,
+  as clouds of points) and does everything else as a particle engine does:
+
+    - a particle is a soft point of light, never a stroke
+    - every particle is in both shapes: it has a place in the one it leaves and a place in the one it goes to
+    - WHO PARTNERS WHOM is by position (both clouds put in the same order through space), so neighbours stay
+      neighbours; or by chance, to see the difference
+    - THE FLIGHT IS WORKED OUT IN THE SHADER, for every particle at once, from one number: how far through the
+      change it is. Each particle has its own small delay, and a field of noise pushes it off its line mid-flight
+    - one of them, "spring", is a real simulation instead: each particle is pulled to its place and overshoots
+
+  AND THE FIRST THREE ARE SIMULATED, AS A PARTICLE ENGINE'S ARE (Craig, the same day: "is this what particle
+  engines use?? ... transitions look very jagged ... No cutting corners please"). Nothing says where a particle
+  is at a moment. Each has a place and a speed, kept on the card, and at every step is pushed: by the air, which
+  it is taken along by (a field of curl noise, made once and kept as a block of numbers, as an engine's vector
+  field is; and over it a wind, or a whirl), and by a pull to its new place that comes on as the air lets go. A
+  particle the wind has carried off goes out and is born again upwind. Each is drawn out along the way it goes.
+  So these three cannot be asked for a moment out of order: they must be run.
+
+  Run it: python3 playground/demos/serve.py, then /transition-lab/. bundle.mjs packs it to stand alone.
+-->
+<style>
+  :root { color-scheme: dark; }
+  html, body { margin: 0; height: 100%; background: #0b0c0f; color: #b9bbc4; overflow: hidden;
+    font: 14px/1.4 Georgia, 'Times New Roman', serif; -webkit-user-select: none; user-select: none; }
+  canvas { position: fixed; inset: 0; width: 100%; height: 100%; touch-action: none; }
+  .row { position: fixed; left: 0; right: 0; display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none;
+    padding: 0 max(12px, env(safe-area-inset-left, 0px)); z-index: 2; }
+  .row::-webkit-scrollbar { display: none; }
+  #shapes { top: calc(8px + env(safe-area-inset-top, 0px)); }
+  #ways { top: calc(42px + env(safe-area-inset-top, 0px)); }
+  button { font: 13px Georgia, serif; color: #b9bbc4; background: rgba(11, 13, 18, 0.72); border: 1px solid #3a3d48;
+    border-radius: 14px; padding: 5px 11px; cursor: pointer; white-space: nowrap; flex: none; }
+  button.this { color: #ffd58a; border-color: #8a7446; }
+  #ways button.this { color: #9fd4ff; border-color: #456a8a; }
+  /* (what it says and its knobs stand one over the other at the foot, however many rows the knobs take) */
+  #foot { position: fixed; left: 0; right: 0; bottom: calc(10px + env(safe-area-inset-bottom, 0px)); z-index: 2;
+    display: flex; flex-direction: column; gap: 10px; pointer-events: none; }
+  #knobs { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; justify-content: center;
+    padding: 0 12px; pointer-events: auto; }
+  #knobs label { display: flex; align-items: center; gap: 6px; font-size: 13px; }
+  #knobs input[type=range] { width: 84px; accent-color: #ffd58a; }
+  #says { text-align: center; padding: 0 max(16px, 8vw); color: #d9dae0; font-size: 15px; text-wrap: balance;
+    text-shadow: 0 0 8px #0b0c0f, 0 0 8px #0b0c0f; }
+  #says b { color: #9fd4ff; font-weight: normal; }
+  @media (max-width: 520px) { #says { font-size: 14px; } }
+</style>
+<canvas id="room"></canvas>
+<div id="shapes" class="row"></div>
+<div id="ways" class="row"></div>
+<div id="foot">
+<div id="says">making the shapes …</div>
+<div id="knobs">
+  <button id="play">▶ play</button>
+  <label>time <input id="time" type="range" min="0.8" max="6" step="0.1" value="2.6"></label>
+  <label>stagger <input id="stagger" type="range" min="0" max="1.5" step="0.05" value="0.6"></label>
+  <label>noise <input id="noise" type="range" min="0" max="2" step="0.05" value="1"></label>
+  <label>size <input id="size" type="range" min="0.5" max="4" step="0.1" value="1.4"></label>
+  <label>glow <input id="glow" type="range" min="0" max="2.5" step="0.05" value="1"></label>
+  <label>streaks <input id="streaks" type="range" min="0" max="2.5" step="0.05" value="0.8"></label>
+  <button id="pairs"></button>
+  <button id="trails">trails</button>
+</div>
+</div>
+<script type="module">
+import { described } from '/shapes/described.js';
+
+const canvas = document.getElementById('room'),
+  says = document.getElementById('says'),
+  asked = new URLSearchParams(location.search),
+  small = Math.min(innerWidth, innerHeight) < 600,
+  // HOW MANY PARTICLES ("?n="): every shape is this many, so that each has a place in every shape.
+  N = Math.max(1000, Number(asked.get('n')) || (small ? 60000 : 110000)),
+  TAU = Math.PI * 2;
+
+// THE SHAPES: each the fork's described shape, and how it is held: leaned toward us ("tilt"), rolled
+// ("roll"), turning about its own upright ("spin", turns of the hand a second) or only swaying
+// ("sway"); "solid": its far side is not seen. "set": a part of it set its own way first (the atom's
+// rings, which the fork's scene leans one by one).
+const ring = (roll, tilt = -0.36) => ({ roll, tilt });
+const SHAPES = {
+  galaxy: { words: { shape: 'galaxy' }, tilt: 1.0, roll: 0.25, spin: 0.14 },
+  earth: { words: { shape: 'earth' }, roll: -0.41, spin: 0.16, solid: true },
+  maple: { words: { shape: 'maple' }, tilt: 0.14, spin: 0.07, lift: 0.08 },
+  shell: { words: { shape: 'shell' }, sway: 0.5 },
+  atom: {
+    ...{ words: { shape: 'atom' }, spin: 0.25, tilt: 0.1 },
+    set: { ring_1: ring(0), ring_2: ring(1.047), ring_3: ring(-1.047) }
+  },
+  knot: { words: { shape: 'torus knot', winds: 2, loops: 3 }, spin: 0.3, tilt: 0.3 },
+  helix: { words: { shape: 'double helix' }, spin: 0.5, roll: 0.35 },
+  whirlwind: { words: { shape: 'whirlwind' }, spin: 1.1, tilt: 0.15 }
+};
+
+// THE WAYS ACROSS: each a particle engine's own. What each is, in a line, is shown on the page.
+const WAYS = {
+  wind: 'Simulated. A gust crosses from the left and takes each particle along as it reaches it, in air that is never still. What is carried off goes out and is born again upwind, and a pull to its new place takes over as the wind lets go.',
+  swirl: 'Simulated. A whirl that faces you takes everything round, quickest near its middle, and flattens it. Then each particle is pulled out of the whirl to its new place.',
+  flow: 'Simulated. No wind and no whirl: only the restless air, a field of curl noise, that takes each particle where it is going, until the pull to its new place takes over. This is the look most particle engines have.',
+  morph: 'Every particle goes straight from its old place to its new one, each after its own small delay, so the change rolls through in patches.',
+  noise: 'The same, and a swirling field of noise pushes each particle off its line in mid-flight and lets go as it lands. This is the smoky look.',
+  wipe: 'A front sweeps across. Each particle waits for it, then makes a short quick flight of its own.',
+  explode: 'Everything is thrown outward from where it was, hangs as a cloud, and falls inward onto the new shape.',
+  vortex: 'The whole cloud is wound round one axis as it changes, tightest in the middle of the flight.',
+  spring: 'A real simulation: each particle is pulled to its new place as if on a spring, so it overshoots and settles.',
+  dissolve: 'The old shape drifts apart and fades from one end; the new one gathers out of the same dust.',
+  fall: 'Gravity. The old shape drops to the floor as sand, then rises into the new one.'
+};
+// (the numbers the shader knows them by; the simulated are one to it, and differ in their air)
+const WAY_NUMBER = { morph: 0, noise: 1, wipe: 2, explode: 3, vortex: 4, spring: 5, dissolve: 6, fall: 7, wind: 10, swirl: 10, flow: 10 };
+const AIRS = { flow: 0, wind: 1, swirl: 2 };
+
+// ---------------------------------------------------------------------------------------------
+// A SHAPE AS A CLOUD OF POINTS, in the order partners are found by.
+const hexOf = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16));
+const turned = (p, { tilt = 0, roll = 0 }) => {
+  // (about the line across, then about the line toward us)
+  let [x, y, z] = p;
+  [y, z] = [y * Math.cos(tilt) - z * Math.sin(tilt), y * Math.sin(tilt) + z * Math.cos(tilt)];
+  [x, y] = [x * Math.cos(roll) - y * Math.sin(roll), x * Math.sin(roll) + y * Math.cos(roll)];
+  return [x, y, z];
+};
+// (a place's number along one line through space that visits near places together: its three
+// numbers' bits, woven)
+const woven = (x, y, z) => {
+  let key = 0;
+  const q = v => Math.max(0, Math.min(1023, Math.floor((v * 0.5 + 0.5) * 1024)));
+  const a = q(x),
+    b = q(y),
+    c = q(z);
+  for (let bit = 9; bit >= 0; bit--)
+    key = key * 8 + (((a >> bit) & 1) << 2) + (((b >> bit) & 1) << 1) + ((c >> bit) & 1);
+  return key;
+};
+// AN ORDER BY CHANCE, from a number to begin from: always the same from the same number.
+const chanced = seed => {
+  const order = new Uint32Array(N);
+  const random = () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296);
+  for (let i = 0; i < N; i++) order[i] = i;
+  for (let i = N - 1; i > 0; i--) {
+    const j = Math.floor(random() * (i + 1));
+    [order[i], order[j]] = [order[j], order[i]];
+  }
+  return order;
+};
+const rowOf = chanced(2468);
+const clouds = {};
+function cloudOf(name) {
+  if (clouds[name]) return clouds[name];
+  const how = SHAPES[name],
+    painting = described({ ...how.words, dots: N }),
+    paint = painting.palette.map(hexOf),
+    at = new Float32Array(N * 3),
+    keys = new Float64Array(N),
+    order = new Uint32Array(N);
+  for (let i = 0; i < N; i++) {
+    // (the painting's canvas is across and down, and deep is away: here up is up, and near is more)
+    let p = [(painting.x[i] - 1000) / 1000, -(painting.y[i] - 1000) / 1000 + (how.lift || 0), -painting.z[i] / 1000];
+    const part = painting.parts && how.set && how.set[painting.parts[painting.p[i]]];
+    if (part) p = turned(p, part);
+    at.set(p, i * 3);
+    keys[i] = woven(p[0], p[1], p[2]);
+    order[i] = i;
+  }
+  order.sort((a, b) => keys[a] - keys[b]);
+  // (the n-th along the line is kept in a row of chance's choosing, the same row in every shape: so
+  // partners are as they were, and any first so-many rows are of the whole shape, not of a corner)
+  const place = new Float32Array(N * 3),
+    colour = new Uint8Array(N * 3);
+  for (let n = 0; n < N; n++) {
+    const i = order[n],
+      row = rowOf[n];
+    place.set(at.subarray(i * 3, i * 3 + 3), row * 3);
+    colour.set(paint[painting.c[i]], row * 3);
+  }
+  return (clouds[name] = { name, how, place, colour, buffers: {} });
+}
+// ONE ORDER BY CHANCE, the same for every shape: partners by chance are the shape it goes to, in
+// this order.
+const byChance = chanced(12345);
+const shuffled = (rows, wide) => {
+  const out = new rows.constructor(rows.length);
+  for (let n = 0; n < N; n++) for (let k = 0; k < wide; k++) out[n * wide + k] = rows[byChance[n] * wide + k];
+  return out;
+};
+
+// ---------------------------------------------------------------------------------------------
+// THE CARD.
+const gl = canvas.getContext('webgl2', { antialias: false, alpha: false, preserveDrawingBuffer: true });
+// WORDS BOTH PROGRAMS SAY (ID: which particle this is, by the name each program has for it).
+const SHARED = `
+  const float TAU = 6.2831853;
+  float own(float n) { return fract(sin(float(ID) * 12.9898 + n * 78.233) * 43758.5453); }
+  /* A FIELD THAT SWIRLS AND NEITHER GATHERS NOR SPREADS: each number of it is made from the other
+     two places only. Two sizes of it, the smaller quicker. */
+  vec3 swirl(vec3 p, float t) {
+    vec3 a = vec3(sin(p.y * 2.3 + t) + sin(p.z * 3.1 - t * 0.7),
+                  sin(p.z * 2.1 + t * 0.8) + sin(p.x * 2.9 + t),
+                  sin(p.x * 2.5 - t) + sin(p.y * 3.3 + t * 0.6));
+    vec3 b = vec3(sin(p.y * 6.1 - t * 1.3) + sin(p.z * 7.3 + t),
+                  sin(p.z * 5.7 + t * 1.1) + sin(p.x * 6.7 - t),
+                  sin(p.x * 6.3 + t) + sin(p.y * 7.9 - t * 0.9));
+    return a * 0.5 + b * 0.22;
+  }
+  /* a number that changes slowly from place to place: so that near particles set out together */
+  float patch_(vec3 p) {
+    return 0.5 + 0.25 * (sin(p.x * 3.1 + 1.3 + 1.7 * sin(p.y * 2.3)) + sin(p.y * 2.7 + p.z * 3.3 + 0.4));
+  }
+  vec3 round_(vec3 p, float by) { float c = cos(by), s = sin(by); return vec3(p.x * c + p.z * s, p.y, -p.x * s + p.z * c); }
+  /* a shape's own frame: about its own upright, then leaned toward us, then rolled */
+  vec3 held(vec3 p, vec4 f) {
+    p = round_(p, f.z);
+    float c = cos(f.x), s = sin(f.x);
+    p = vec3(p.x, p.y * c - p.z * s, p.y * s + p.z * c);
+    c = cos(f.y); s = sin(f.y);
+    return vec3(p.x * c - p.y * s, p.x * s + p.y * c, p.z);
+  }
+  float eased(float u) { return u * u * u * (u * (u * 6.0 - 15.0) + 10.0); }
+`;
+const VERTEX = `#version 300 es
+  precision highp float;
+  #define ID gl_InstanceID
+  /* where it is in the shape it leaves and in the one it goes to, and its colour in each; for the
+     spring, where its simulation has it; and for the simulated ways, where theirs has it and how
+     much of it is seen ("flown"), and how fast it goes and how far through its own flight it is
+     ("flew") */
+  in vec3 placeA, placeB, sprung;
+  in vec3 colourA, colourB;
+  in vec4 flown, flew;
+  uniform float go;        /* how far through the change it is, from 0 to 1 */
+  uniform int way;
+  uniform float now, stagger, noise, size, dpr, eye, streak, bright;
+  uniform vec2 fit, screen;
+  uniform vec2 look;       /* how the whole is turned by a finger: round, and over */
+  uniform vec4 frameA, frameB;   /* tilt, roll, how far round, solid */
+  out vec4 light;
+  out vec2 across;         /* where on its own mark this is: along it, and over it */
+  out float longer;        /* how many times longer than wide its mark is */
+  ` + SHARED + `
+  /* as it is looked at: turned by the finger */
+  vec3 looked(vec3 p) {
+    p = round_(p, look.x);
+    float c = cos(look.y), s = sin(look.y);
+    return vec3(p.x, p.y * c - p.z * s, p.y * s + p.z * c);
+  }
+  /* where on the canvas, in its dots, from its middle */
+  vec2 onCanvas(vec3 q) { return q.xy * fit * eye / (eye - q.z) * screen * 0.5; }
+
+  void main() {
+    vec3 a = held(placeA, frameA), b = held(placeB, frameB);
+    float h = own(1.0);
+    /* WHEN IT SETS OUT: by where it is (a patch of them together), and a little by its own chance */
+    float wait = stagger * (0.75 * patch_(placeA * 1.3) + 0.25 * h);
+    float share = 1.0;      /* how much of the whole time its own flight takes */
+    if (way == 2) {         /* wipe: the front goes across, and each flight is short */
+      wait = stagger * 1.4 * clamp(0.5 + 0.42 * (a.x + 0.35 * a.y) + 0.08 * h, 0.0, 1.0);
+      share = 0.45;
+    } else if (way == 6) {  /* dissolve: from the top down */
+      wait = stagger * clamp(0.5 - 0.4 * a.y + 0.15 * h, 0.0, 1.0);
+    }
+    /* (the whole time is the longest wait, and one flight after it) */
+    float whole = share + stagger * (way == 2 ? 1.4 : 1.0);
+    float u = clamp((go * whole - wait) / share, 0.0, 1.0);
+    float e = eased(u);
+    float mid = sin(3.14159 * u);     /* none at both ends, all in mid-flight */
+    vec3 p = mix(a, b, e);
+    float seen = 1.0, big = 1.0;
+
+    if (way == 1 || way == 2) {
+      p += swirl(mix(a, b, e) * 1.4 + h * 0.3, now * 0.6) * 0.22 * noise * mid;
+    } else if (way == 3) {
+      /* thrown out from where it was, and gathered from outside where it goes */
+      vec3 from = normalize(a + 0.3 * (vec3(own(2.0), own(3.0), own(4.0)) - 0.5) + 1e-4);
+      vec3 into = normalize(b + 0.3 * (vec3(own(5.0), own(6.0), own(7.0)) - 0.5) + 1e-4);
+      float far = (0.22 + 0.55 * h * h) * (0.6 + 0.5 * noise);
+      float flung = 1.0 - pow(1.0 - min(1.0, u * 2.0), 3.0);        /* out fast, then slowing */
+      float drawn = pow(clamp(u * 2.0 - 1.0, 0.0, 1.0), 2.0);        /* in slowly, then fast */
+      vec3 cloud = mix(a + from * far, b + into * far, smoothstep(0.3, 0.7, u));
+      cloud += swirl(cloud, now * 0.4) * 0.08 * noise;
+      p = u < 0.5 ? mix(a, cloud, flung) : mix(cloud, b, drawn);
+    } else if (way == 4) {
+      /* wound round the upright, more near it, and drawn in a little */
+      float out_ = length(p.xz);
+      p = round_(p, mid * (3.0 + 2.0 * noise) * (1.3 - min(1.0, out_)) * (0.6 + 0.4 * h));
+      p.xz *= 1.0 - 0.35 * mid;
+      p.y += 0.25 * mid * (h - 0.5) * noise;
+    } else if (way == 5) {
+      /* the simulation says where it is, in its own frame; its frame goes over as the change does */
+      p = mix(held(sprung, frameA), held(sprung, frameB), eased(go));
+    } else if (way == 6) {
+      /* it drifts off and goes out; unseen, it is moved; it gathers and comes up */
+      vec3 off = swirl(a * 1.2 + h, now * 0.3) * 0.25 * noise + vec3(0.25, 0.3, 0.0) * (0.5 + h);
+      vec3 on = swirl(b * 1.2 - h, now * 0.3) * 0.25 * noise + vec3(-0.25, -0.2, 0.0) * (0.5 + h);
+      p = u < 0.5 ? a + off * eased(u * 2.0) : b + on * (1.0 - eased(u * 2.0 - 1.0));
+      seen = abs(1.0 - 2.0 * u);
+      seen *= seen;
+      big = 0.4 + 0.6 * seen;
+    } else if (way == 10) {
+      /* the simulation says where it is, and how much of it is seen */
+      p = flown.xyz;
+      seen = flown.w;
+      e = smoothstep(0.3, 0.62, flew.w);
+      mid = sin(3.14159 * flew.w);
+    } else if (way == 7) {
+      /* it drops to the floor, each a little its own way, and lies; then it rises */
+      float floor_ = -0.95 + 0.03 * h;
+      float drop = min(1.0, u / 0.4), rise = clamp((u - 0.55) / 0.45, 0.0, 1.0);
+      vec3 lain = vec3(mix(a.x, b.x, 0.5) * (1.1 + 0.3 * h), floor_, mix(a.z, b.z, 0.5) * (1.1 + 0.3 * h));
+      vec3 down = vec3(mix(a.x, lain.x, drop), a.y + (floor_ - a.y) * drop * drop, mix(a.z, lain.z, drop));
+      /* (one small bounce as it lands) */
+      down.y += 0.06 * (1.0 - h) * max(0.0, sin((drop - 0.82) * 17.0)) * step(0.82, drop);
+      p = rise > 0.0 ? mix(lain, b, eased(rise)) + swirl(b, now * 0.5) * 0.05 * noise * sin(3.14159 * rise) : down;
+    }
+    /* (at rest it is never quite still) */
+    p += swirl(p * 2.0 + h, now * 0.25) * 0.003;
+
+    /* the far side of a solid thing is not seen: by how its own place faces us */
+    vec3 q = looked(p), qa = looked(a), qb = looked(b);
+    float facesA = mix(1.0, smoothstep(-0.12, 0.1, normalize(qa + 1e-5).z), frameA.w);
+    float facesB = mix(1.0, smoothstep(-0.12, 0.1, normalize(qb + 1e-5).z), frameB.w);
+    float t = way == 5 ? eased(go) : e;
+    seen *= mix(facesA, facesB, t);
+
+    float off_ = eye - q.z;
+    float near = eye / off_;
+    /* (in flight it is a little bigger and brighter: it is moving, and would smear) */
+    float lively = float(way != 5 && way != 10);
+    float sized = size * dpr * near * big * (1.0 + 0.3 * mid * lively) * (0.75 + 0.5 * own(9.0));
+    /* ITS MARK IS A SOFT ROUND OF LIGHT, with no edge, and wider than what is seen of it. It is never
+       so small that it would jump from dot to dot of the canvas as it goes: one too small for that
+       is drawn at the least size, and fainter by as much. */
+    float wide = max(3.0, sized * 3.4);
+    float thin = min(1.0, sized * 3.4 / 3.0);
+    /* DRAWN OUT ALONG THE WAY IT GOES: from where it was a moment ago to where it is */
+    vec2 here = onCanvas(q), way_ = vec2(1.0, 0.0);
+    float drawn = 0.0;
+    if (way == 10 && streak > 0.0) {
+      vec2 came = here - onCanvas(looked(p - flew.xyz * streak));
+      drawn = length(came);
+      if (drawn > 0.01) way_ = came / drawn;
+      drawn = min(drawn, 60.0 * dpr);
+    }
+    /* (its mark is four corners: this is one of them) */
+    vec2 corner = vec2(gl_VertexID % 2 == 0 ? -1.0 : 1.0, gl_VertexID < 2 ? -1.0 : 1.0);
+    longer = (wide + drawn) / wide;
+    across = corner * vec2(longer, 1.0);
+    vec2 at = here - way_ * drawn * 0.5
+      + way_ * corner.x * (wide + drawn) * 0.5 + vec2(-way_.y, way_.x) * corner.y * wide * 0.5;
+    gl_Position = vec4(at / (screen * 0.5) * off_, 0.0, off_);
+    vec3 col = mix(colourA, colourB, t);
+    col += (vec3(1.0) - col) * 0.12 * mid * lively * float(way != 6);
+    /* (drawn out, the same light is over more: so it is fainter by nearly as much) */
+    light = vec4(col, bright * seen * thin * thin / mix(1.0, longer, 0.85));
+  }`;
+const FRAGMENT = `#version 300 es
+  precision highp float;
+  in vec4 light;
+  in vec2 across;
+  in float longer;
+  out vec4 paint;
+  void main() {
+    /* a soft round of light, or (drawn out) a soft line of it: most in its middle, and none at its edge */
+    float far = length(vec2(max(abs(across.x) - (longer - 1.0), 0.0), across.y));
+    float a = max(0.0, exp(-3.2 * far * far) - 0.0408) * light.a;
+    paint = vec4(light.rgb * a, 1.0);
+  }`;
+// WHAT IS DONE TO THE WHOLE PICTURE: each is one three-cornered sheet over all of it.
+const OVER_ALL = `#version 300 es
+  out vec2 uv;
+  void main() {
+    vec2 p = vec2(gl_VertexID == 1 ? 3.0 : -1.0, gl_VertexID == 2 ? 3.0 : -1.0);
+    uv = p * 0.5 + 0.5;
+    gl_Position = vec4(p, 0.0, 1.0);
+  }`;
+const COAT = [
+  OVER_ALL,
+  `#version 300 es
+  precision mediump float;
+  uniform vec4 colour;
+  out vec4 paint;
+  void main() { paint = colour; }`
+];
+// (the same picture, smaller: each dot of the smaller is the four it covers, mixed)
+const SMALLER = `#version 300 es
+  precision highp float;
+  uniform sampler2D of;
+  in vec2 uv;
+  out vec4 paint;
+  void main() { paint = texture(of, uv); }`;
+// (the picture spread along one line: each dot takes of its neighbours, less of the further)
+const SPREAD = `#version 300 es
+  precision highp float;
+  uniform sampler2D of;
+  uniform vec2 by;
+  in vec2 uv;
+  out vec4 paint;
+  void main() {
+    vec4 c = texture(of, uv) * 0.227027;
+    c += (texture(of, uv + by * 1.384615) + texture(of, uv - by * 1.384615)) * 0.316216;
+    c += (texture(of, uv + by * 3.230769) + texture(of, uv - by * 3.230769)) * 0.070270;
+    paint = c;
+  }`;
+// THE PICTURE AS IT IS SHOWN. The light was added up with no top to it. Here its glow is laid over it
+// (the same picture, spread), and then it is brought under the brightest the screen can show: by how
+// bright it is and not colour by colour, so that a crowd keeps its colour and does not go white; only
+// what is many times too bright goes toward white, as a thing white-hot.
+const SHOWN = `#version 300 es
+  precision highp float;
+  uniform sampler2D whole, near_, wide_;
+  uniform float glow, open;
+  uniform vec3 ground;
+  in vec2 uv;
+  out vec4 paint;
+  void main() {
+    vec3 c = texture(whole, uv).rgb + glow * (0.3 * texture(near_, uv).rgb + 0.4 * texture(wide_, uv).rgb);
+    float most = max(c.r, max(c.g, c.b));
+    vec3 hue = c / max(most, 1e-5);
+    hue = mix(hue, vec3(1.0), 0.75 * smoothstep(1.2, 9.0, most));
+    vec3 lit = hue * (1.0 - exp(-most * open));
+    paint = vec4(ground + lit * (1.0 - ground), 1.0);
+  }`;
+// THE SIMULATION, a step of it: every particle's place and speed, from what they were.
+const STEP = `#version 300 es
+  precision highp float;
+  precision highp sampler3D;
+  #define ID gl_VertexID
+  in vec3 placeA, placeB;
+  in vec4 was, sped;             /* its place, and how much of it is seen; its speed, and how far through */
+  uniform sampler3D curls;       /* THE AIR: a field of curl noise, kept as a block of numbers */
+  uniform float go, went;        /* how far through the change it is, and was at the last step */
+  uniform float now, stagger, noise;
+  uniform int air;
+  uniform vec4 frameA, frameB;   /* how each shape is held now */
+  uniform vec4 beganA, beganB;   /* and how each was held when the change began */
+  out vec4 is, speeds;
+  ` + SHARED + `
+  const vec3 WIND = vec3(0.9874, 0.158, 0.0);
+  /* the restless air: the block read at two sizes, each drifting its own way, so that it is never the same twice */
+  vec3 restless(vec3 p, float t) {
+    return texture(curls, p * 0.2 + vec3(0.0, t * 0.011, t * 0.027)).xyz
+      + 0.55 * texture(curls, p * 0.47 + vec3(t * 0.043, 0.0, t * -0.019)).xyz;
+  }
+  void main() {
+    vec3 a = held(placeA, frameA), b = held(placeB, frameB);
+    float h = own(1.0), h2 = own(2.0), h3 = own(3.0);
+    /* WHEN IT IS LET GO. Not in patches: each by its own chance, over a slow rise and fall from
+       place to place; and for the wind, as the gust comes to it, the gust's edge a ragged one. */
+    float spread = stagger * 0.6;
+    float turn = air == 1
+      ? clamp(0.5 + 0.42 * dot(a, WIND) + 0.3 * (h - 0.5), 0.0, 1.0)
+      : 0.5 * h + 0.5 * patch_(placeA * 0.6);
+    float whole = 1.0 + spread;
+    float u = clamp(go * whole - spread * turn, 0.0, 1.0);
+    float before = clamp(went * whole - spread * turn, 0.0, 1.0);
+    float d = min(u - before, 0.03);
+    vec3 p = was.xyz, v = sped.xyz;
+    float seen = 1.0;
+    if (u <= 0.0) {
+      p = a;
+      v = vec3(0.0);
+    } else if (u >= 1.0) {
+      p = b;
+      v = vec3(0.0);
+    } else {
+      /* THE AIR WHERE IT IS, and how hard the air takes it along: all at first, and less as the pull comes on */
+      vec3 flow = restless(p, now) * (0.5 + 1.1 * noise);
+      float held_ = 1.0 - smoothstep(0.45, 0.9, u);
+      float pulls = smoothstep(0.3, 0.86, u);
+      if (air == 1) {
+        /* a wind, in gusts that go along it; and it lifts a little */
+        float gust = 0.75 + 0.25 * sin(dot(p, WIND) * 2.1 - now * 2.6 + p.y * 1.3);
+        flow = WIND * 2.9 * gust + flow * 0.9 + vec3(0.0, 0.25, 0.0) * (h2 - 0.3);
+        /* its new place is upwind of its old, or not far enough down it to ride there: then it is
+           carried off, goes out, and is born again upwind of where it is to be, already going */
+        bool rides = dot(held(placeB, beganB) - held(placeA, beganA), WIND) > 0.2;
+        if (!rides) {
+          const float BORN = 0.46;
+          if (before < BORN && u >= BORN) {
+            p = b - WIND * (1.05 + 0.5 * h2) + (vec3(h, h2, h3) - 0.5) * vec3(0.1, 0.34, 0.34);
+            v = WIND * 2.9;
+          }
+          seen = u < BORN ? 1.0 - smoothstep(0.1, BORN - 0.02, u) : smoothstep(BORN, 0.8, u);
+          /* (carried off, it is not pulled at all) */
+          pulls = u < BORN ? 0.0 : smoothstep(BORN, 0.86, u);
+        }
+      } else if (air == 2) {
+        /* a whirl that faces us: round, quickest near its middle and slower far out; drawn in to a
+           ring; and laid flat */
+        float out_ = length(p.xy);
+        vec2 from = p.xy / max(out_, 0.001);
+        flow = flow * 0.45
+          + vec3(-from.y, from.x, 0.0) * 3.4 * out_ / (out_ * out_ + 0.09)
+          - vec3(from, 0.0) * 1.4 * (out_ - 0.42)
+          - vec3(0.0, 0.0, p.z * 3.2);
+      }
+      /* THE PULL TO ITS NEW PLACE: a spring that grows stiffer, and is slowed just so much that it
+         never overshoots */
+      float stiff = 34.0 * pulls;
+      float takes = 9.0 * held_;
+      v += (b - p) * stiff * stiff * d;
+      /* (taken along by the air, and slowed by the spring: both worked out as of the step's end,
+         so that no step, however long, can overdo them) */
+      v = (v + flow * takes * d) / (1.0 + (takes + 2.0 * stiff) * d);
+      p += v * d;
+      /* (and at the very last it is handed to its place) */
+      p = mix(p, b, smoothstep(0.93, 1.0, u));
+    }
+    is = vec4(p, seen);
+    speeds = vec4(v, u);
+  }`;
+const programOf = (vertex, fragment, kept) => {
+  const program = gl.createProgram();
+  for (const [type, text] of [[gl.VERTEX_SHADER, vertex], [gl.FRAGMENT_SHADER, fragment]]) {
+    const shader = gl.createShader(type);
+    gl.shaderSource(shader, text);
+    gl.compileShader(shader);
+    if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(shader));
+    gl.attachShader(program, shader);
+  }
+  if (kept) gl.transformFeedbackVaryings(program, kept, gl.SEPARATE_ATTRIBS);
+  gl.linkProgram(program);
+  if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(program));
+  return program;
+};
+const points = programOf(VERTEX, FRAGMENT),
+  coat = programOf(...COAT),
+  smaller = programOf(OVER_ALL, SMALLER),
+  spread = programOf(OVER_ALL, SPREAD),
+  shownAs = programOf(OVER_ALL, SHOWN),
+  step = programOf(STEP, '#version 300 es\nvoid main() {}', ['is', 'speeds']),
+  stepTold = name => gl.getUniformLocation(step, name),
+  told = name => gl.getUniformLocation(points, name),
+  given = gl.createVertexArray(),
+  none = gl.createVertexArray(),
+  GROUND = [11 / 255, 12 / 255, 15 / 255];
+// A cloud's rows on the card: in its own order, or in the order of chance.
+const bufferOf = (cloud, which, chance) => {
+  const key = which + (chance ? ' by chance' : '');
+  if (!cloud.buffers[key]) {
+    const wide = 3,
+      rows = chance ? shuffled(cloud[which], wide) : cloud[which],
+      buffer = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+    gl.bufferData(gl.ARRAY_BUFFER, rows, gl.STATIC_DRAW);
+    cloud.buffers[key] = { buffer, rows };
+  }
+  return cloud.buffers[key];
+};
+// A buffer handed to a program under a name. To the painter each row is one particle's (it draws four
+// corners for each); to the simulation each row is a point.
+const handed = (name, buffer, colour, { to = points, wide = 3 } = {}) => {
+  const at = gl.getAttribLocation(to, name);
+  if (at < 0) return;
+  gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+  gl.enableVertexAttribArray(at);
+  gl.vertexAttribPointer(at, wide, colour ? gl.UNSIGNED_BYTE : gl.FLOAT, colour, 0, 0);
+  if (to === points) gl.vertexAttribDivisor(at, 1);
+  gl.bindBuffer(gl.ARRAY_BUFFER, null);
+};
+const sprungBuffer = gl.createBuffer();
+gl.bindBuffer(gl.ARRAY_BUFFER, sprungBuffer);
+gl.bufferData(gl.ARRAY_BUFFER, N * 12, gl.DYNAMIC_DRAW);
+
+// THE AIR, MADE ONCE: a block of curl noise, as a particle engine keeps a vector field. Three fields
+// of smooth noise (each corner of a grid has a direction by chance; between corners, how far along
+// each you are, smoothly mixed) are taken as a potential, and the air is its curl: how it turns
+// about each place. What is a curl neither gathers nor spreads, so the air has no springs and no
+// drains, and what it takes along is never bunched. The block meets itself at its edges.
+const curls = (() => {
+  const CELLS = 4,
+    SIDE = 32,
+    random = (() => {
+      let seed = 97531;
+      return () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296);
+    })(),
+    // (a direction at each corner, for each of the three fields)
+    corners = new Float32Array(3 * CELLS * CELLS * CELLS * 3);
+  for (let n = 0; n < corners.length; n += 3) {
+    // (even over the ball)
+    const up = 2 * random() - 1,
+      round = TAU * random(),
+      flat = Math.sqrt(1 - up * up);
+    corners.set([flat * Math.cos(round), flat * Math.sin(round), up], n);
+  }
+  const wrapped = v => ((v % CELLS) + CELLS) % CELLS,
+    fade = f => f * f * f * (f * (f * 6 - 15) + 10),
+    smooth = (field, x, y, z) => {
+      const ix = Math.floor(x),
+        iy = Math.floor(y),
+        iz = Math.floor(z),
+        fx = x - ix,
+        fy = y - iy,
+        fz = z - iz;
+      let sum = 0;
+      for (let c = 0; c < 8; c++) {
+        const ox = c & 1,
+          oy = (c >> 1) & 1,
+          oz = c >> 2,
+          n = (((field * CELLS + wrapped(iz + oz)) * CELLS + wrapped(iy + oy)) * CELLS + wrapped(ix + ox)) * 3,
+          lean = corners[n] * (fx - ox) + corners[n + 1] * (fy - oy) + corners[n + 2] * (fz - oz);
+        sum += lean * (ox ? fade(fx) : 1 - fade(fx)) * (oy ? fade(fy) : 1 - fade(fy)) * (oz ? fade(fz) : 1 - fade(fz));
+      }
+      return sum;
+    },
+    rows = new Float32Array(SIDE * SIDE * SIDE * 4),
+    E = 0.02,
+    // (how one field changes along one line, at a place)
+    along = (field, p, line) => {
+      const hi = [...p],
+        lo = [...p];
+      hi[line] += E;
+      lo[line] -= E;
+      return (smooth(field, ...hi) - smooth(field, ...lo)) / (2 * E);
+    };
+  let squares = 0;
+  for (let k = 0, n = 0; k < SIDE; k++)
+    for (let j = 0; j < SIDE; j++)
+      for (let i = 0; i < SIDE; i++, n += 4) {
+        const p = [(i * CELLS) / SIDE, (j * CELLS) / SIDE, (k * CELLS) / SIDE];
+        rows[n] = along(2, p, 1) - along(1, p, 2);
+        rows[n + 1] = along(0, p, 2) - along(2, p, 0);
+        rows[n + 2] = along(1, p, 0) - along(0, p, 1);
+        squares += rows[n] ** 2 + rows[n + 1] ** 2 + rows[n + 2] ** 2;
+      }
+  // (so that its strength is, over all of it, one)
+  const strength = Math.sqrt(squares / (SIDE * SIDE * SIDE));
+  for (let n = 0; n < rows.length; n++) rows[n] /= strength;
+  const block = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_3D, block);
+  gl.texImage3D(gl.TEXTURE_3D, 0, gl.RGBA16F, SIDE, SIDE, SIDE, 0, gl.RGBA, gl.FLOAT, rows);
+  for (const [name, value] of [['MIN_FILTER', gl.LINEAR], ['MAG_FILTER', gl.LINEAR], ['WRAP_S', gl.REPEAT], ['WRAP_T', gl.REPEAT], ['WRAP_R', gl.REPEAT]])
+    gl.texParameteri(gl.TEXTURE_3D, gl['TEXTURE_' + name], value);
+  return block;
+})();
+// WHAT THE SIMULATION KEEPS: every particle's place and speed, twice over. A step reads one and
+// writes the other, and then they change about.
+const kept = [0, 1].map(() => {
+  const made = { place: gl.createBuffer(), speed: gl.createBuffer(), reads: gl.createVertexArray(), writes: gl.createTransformFeedback() };
+  for (const buffer of [made.place, made.speed]) {
+    gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+    gl.bufferData(gl.ARRAY_BUFFER, N * 16, gl.DYNAMIC_COPY);
+  }
+  gl.bindBuffer(gl.ARRAY_BUFFER, null);
+  gl.bindVertexArray(made.reads);
+  handed('was', made.place, false, { to: step, wide: 4 });
+  handed('sped', made.speed, false, { to: step, wide: 4 });
+  gl.bindVertexArray(null);
+  gl.bindTransformFeedback(gl.TRANSFORM_FEEDBACK, made.writes);
+  gl.bindBufferBase(gl.TRANSFORM_FEEDBACK_BUFFER, 0, made.place);
+  gl.bindBufferBase(gl.TRANSFORM_FEEDBACK_BUFFER, 1, made.speed);
+  gl.bindTransformFeedback(gl.TRANSFORM_FEEDBACK, null);
+  return made;
+});
+let latest = 0;
+
+// THE SHEETS THE LIGHT IS ADDED UP ON, before it is shown: the whole picture, with no top to how
+// bright a dot of it may be (if the card can keep such numbers; if not, it is kept as a screen keeps
+// it, and less is asked of it), and smaller ones of the same for its glow.
+const topless = !!(gl.getExtension('EXT_color_buffer_float') || gl.getExtension('EXT_color_buffer_half_float'));
+const sheetOf = (w, h) => {
+  const texture = gl.createTexture(),
+    frame = gl.createFramebuffer();
+  [w, h] = [Math.max(1, w), Math.max(1, h)];
+  gl.bindTexture(gl.TEXTURE_2D, texture);
+  gl.texStorage2D(gl.TEXTURE_2D, 1, topless ? gl.RGBA16F : gl.RGBA8, w, h);
+  for (const [name, value] of [['MIN_FILTER', gl.LINEAR], ['MAG_FILTER', gl.LINEAR], ['WRAP_S', gl.CLAMP_TO_EDGE], ['WRAP_T', gl.CLAMP_TO_EDGE]])
+    gl.texParameteri(gl.TEXTURE_2D, gl['TEXTURE_' + name], value);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, frame);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  return { texture, frame, w, h };
+};
+let sheets = null;
+function sheetsFor(w, h) {
+  if (sheets)
+    for (const sheet of Object.values(sheets)) {
+      gl.deleteTexture(sheet.texture);
+      gl.deleteFramebuffer(sheet.frame);
+    }
+  sheets = {
+    ...{ whole: sheetOf(w, h), half: sheetOf(w >> 1, h >> 1) },
+    ...{ near: sheetOf(w >> 2, h >> 2), nearOther: sheetOf(w >> 2, h >> 2) },
+    ...{ wide: sheetOf(w >> 4, h >> 4), wideOther: sheetOf(w >> 4, h >> 4), eighth: sheetOf(w >> 3, h >> 3) }
+  };
+}
+// One thing done to the whole picture: onto a sheet (or, with none, onto the canvas), by a program,
+// from the sheets it reads (by the names it has for them).
+function overAll(onto, program, reads, says = () => {}) {
+  gl.bindFramebuffer(gl.FRAMEBUFFER, onto ? onto.frame : null);
+  gl.viewport(0, 0, onto ? onto.w : canvas.width, onto ? onto.h : canvas.height);
+  gl.useProgram(program);
+  Object.entries(reads).forEach(([name, sheet], n) => {
+    gl.activeTexture(gl.TEXTURE0 + n);
+    gl.bindTexture(gl.TEXTURE_2D, sheet.texture);
+    gl.uniform1i(gl.getUniformLocation(program, name), n);
+  });
+  says(name => gl.getUniformLocation(program, name));
+  gl.bindVertexArray(none);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  gl.activeTexture(gl.TEXTURE0);
+}
+
+// ---------------------------------------------------------------------------------------------
+// WHAT IS SHOWN: the shape it is, the one it is going to (if it is going), and how.
+const knob = id => document.getElementById(id);
+let from = null,
+  to = null,
+  began = 0,
+  lasts = 0,
+  next = null,
+  way = Object.hasOwn(WAYS, asked.get('way')) ? asked.get('way') : 'wind',
+  // (a particle engine pairs them as they come, which is by chance; "neighbours" is the other)
+  chance = asked.get('pairs') !== 'neighbours',
+  trails = false,
+  playing = false,
+  rested = 0;
+const look = { round: 0, over: 0 };
+
+function paired() {
+  // (the shape it leaves is in its own order; the one it goes to, in its own or in chance's)
+  gl.bindVertexArray(given);
+  handed('placeA', bufferOf(from, 'place', false).buffer, false);
+  handed('colourA', bufferOf(from, 'colour', false).buffer, true);
+  handed('placeB', bufferOf(to || from, 'place', !!to && chance).buffer, false);
+  handed('colourB', bufferOf(to || from, 'colour', !!to && chance).buffer, true);
+  handed('sprung', sprungBuffer, false);
+  gl.bindVertexArray(null);
+  // (and the simulation is told of the same two)
+  for (const each of kept) {
+    gl.bindVertexArray(each.reads);
+    handed('placeA', bufferOf(from, 'place', false).buffer, false, { to: step });
+    handed('placeB', bufferOf(to || from, 'place', !!to && chance).buffer, false, { to: step });
+  }
+  gl.bindVertexArray(null);
+}
+// THE SIMULATED WAYS: one step, to how far through the change it now is.
+const air = { went: 0, beganA: null, beganB: null };
+function stepped(go, time) {
+  const reads = kept[latest],
+    writes = kept[1 - latest];
+  gl.useProgram(step);
+  gl.uniform1f(stepTold('go'), go);
+  gl.uniform1f(stepTold('went'), air.went);
+  gl.uniform1f(stepTold('now'), time % 3600);
+  gl.uniform1f(stepTold('stagger'), Number(knob('stagger').value));
+  gl.uniform1f(stepTold('noise'), Number(knob('noise').value));
+  gl.uniform1i(stepTold('air'), AIRS[way]);
+  gl.uniform4f(stepTold('frameA'), ...frameOf(from, time));
+  gl.uniform4f(stepTold('frameB'), ...frameOf(to, time));
+  gl.uniform4f(stepTold('beganA'), ...air.beganA);
+  gl.uniform4f(stepTold('beganB'), ...air.beganB);
+  gl.activeTexture(gl.TEXTURE0);
+  gl.bindTexture(gl.TEXTURE_3D, curls);
+  gl.uniform1i(stepTold('curls'), 0);
+  gl.bindVertexArray(reads.reads);
+  gl.bindTransformFeedback(gl.TRANSFORM_FEEDBACK, writes.writes);
+  gl.enable(gl.RASTERIZER_DISCARD);
+  gl.beginTransformFeedback(gl.POINTS);
+  gl.drawArrays(gl.POINTS, 0, shown);
+  gl.endTransformFeedback();
+  gl.disable(gl.RASTERIZER_DISCARD);
+  gl.bindTransformFeedback(gl.TRANSFORM_FEEDBACK, null);
+  gl.bindVertexArray(null);
+  latest = 1 - latest;
+  air.went = go;
+}
+// THE SPRING: a real simulation, in a shape's own frame. Each particle is let go after its own
+// wait, with a small push, and is pulled to its place; it is slowed as it goes.
+const sim = { at: null, speed: null, goal: null, wait: null, since: 0 };
+function sprungFrom() {
+  const start = bufferOf(from, 'place', false).rows,
+    goal = bufferOf(to, 'place', chance).rows,
+    stagger = Number(knob('stagger').value),
+    noise = Number(knob('noise').value);
+  sim.at = new Float32Array(start);
+  sim.goal = goal;
+  sim.speed = new Float32Array(N * 3);
+  sim.wait = new Float32Array(N);
+  sim.since = 0;
+  for (let i = 0; i < N; i++) {
+    const x = start[i * 3],
+      y = start[i * 3 + 1],
+      z = start[i * 3 + 2];
+    sim.wait[i] =
+      stagger * 0.5 * (0.75 * (0.5 + 0.25 * (Math.sin(x * 4 + 1.3 + 1.7 * Math.sin(y * 3)) + Math.sin(y * 3.5 + z * 4.3))) + 0.25 * Math.random());
+    for (let k = 0; k < 3; k++) sim.speed[i * 3 + k] = (Math.random() - 0.5) * 1.6 * noise;
+  }
+  gl.bindBuffer(gl.ARRAY_BUFFER, sprungBuffer);
+  gl.bufferData(gl.ARRAY_BUFFER, sim.at, gl.DYNAMIC_DRAW);
+}
+function sprungOn(seconds) {
+  // (so stiff and so slowed that it overshoots once, and is at rest by the end of its time)
+  const quick = 2.6 / lasts,
+    stiff = 34 * quick * quick,
+    slowed = 5.2 * quick,
+    { at, speed, goal, wait } = sim;
+  let left = Math.min(0.05, seconds);
+  while (left > 1e-5) {
+    const dt = Math.min(left, 1 / 120);
+    left -= dt;
+    sim.since += dt;
+    for (let i = 0; i < N; i++) {
+      if (sim.since < wait[i] * lasts * 0.5) continue;
+      const n = i * 3;
+      for (let k = 0; k < 3; k++) {
+        speed[n + k] += (stiff * (goal[n + k] - at[n + k]) - slowed * speed[n + k]) * dt;
+        at[n + k] += speed[n + k] * dt;
+      }
+    }
+  }
+  gl.bindBuffer(gl.ARRAY_BUFFER, sprungBuffer);
+  gl.bufferSubData(gl.ARRAY_BUFFER, 0, at);
+}
+
+function goTo(name, time = performance.now() / 1000) {
+  if (to) {
+    next = name;
+    return;
+  }
+  if (!from || name === from.name) return;
+  to = cloudOf(name);
+  // (making a shape takes a while: the change begins at the first picture after it, not before)
+  began = null;
+  lasts = Number(knob('time').value);
+  if (way === 'spring') sprungFrom();
+  paired();
+  marked();
+}
+function marked() {
+  for (const button of knob('shapes').children)
+    button.className = button.textContent === (to || from).name ? 'this' : '';
+  for (const button of knob('ways').children) button.className = button.textContent === way ? 'this' : '';
+  says.innerHTML = '<b>' + way + '.</b> ' + WAYS[way];
+}
+
+// How a shape is held at a moment: tilt, roll, how far round, solid.
+const frameOf = (cloud, time) => {
+  const how = cloud.how;
+  return [
+    how.tilt || 0,
+    how.roll || 0,
+    how.sway ? how.sway * Math.sin(time * 0.5) : (how.spin || 0) * time,
+    how.solid ? 1 : 0
+  ];
+};
+let before = 0,
+  shown = N;
+const byHand = asked.get('clock') !== null;
+const slow = [];
+function picture(ms) {
+  const time = ms / 1000,
+    dpr = Math.min(devicePixelRatio || 1, 2.5),
+    w = Math.round(canvas.clientWidth * dpr),
+    h = Math.round(canvas.clientHeight * dpr),
+    sized = canvas.width !== w || canvas.height !== h;
+  if (sized) {
+    canvas.width = w;
+    canvas.height = h;
+  }
+  if (to && began === null) {
+    began = time;
+    before = time;
+    if (way in AIRS) {
+      // (every particle is set where it stands, by one step that goes nowhere)
+      air.went = 0;
+      air.beganA = frameOf(from, time);
+      air.beganB = frameOf(to, time);
+      stepped(0, time);
+    }
+  }
+  let go = to ? Math.min(1, (time - began) / lasts) : 0;
+  if (to && way === 'spring') sprungOn(time - before);
+  if (to && way in AIRS && go > air.went) {
+    // (no step longer than a little: a slow picture is made of several)
+    const steps = Math.min(8, Math.ceil((go - air.went) / 0.006)),
+      from_ = air.went;
+    for (let k = 1; k <= steps; k++) stepped(from_ + ((go - from_) * k) / steps, before + ((time - before) * k) / steps);
+  }
+  // HOW MANY ARE SHOWN: fewer, if the pictures of the last change came too slowly (never changed
+  // in the middle of one)
+  if (to) slow.push(time - before);
+  before = time;
+  // THE LIGHT IS ADDED UP on a sheet of its own. With trails, what was there is left, fainter.
+  if (sized || !sheets) sheetsFor(w, h);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, sheets.whole.frame);
+  gl.viewport(0, 0, w, h);
+  gl.enable(gl.BLEND);
+  if (trails && !sized) {
+    gl.blendColor(0, 0, 0, 0.87);
+    gl.blendFunc(gl.ZERO, gl.CONSTANT_ALPHA);
+    gl.useProgram(coat);
+    gl.bindVertexArray(none);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+  } else {
+    gl.clearColor(0, 0, 0, 1);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+  }
+  // (light is added to light, and nothing is in front of anything)
+  gl.blendFunc(gl.ONE, gl.ONE);
+  gl.useProgram(points);
+  // (the whole of a shape fits the lesser of the canvas's two sizes)
+  const fit = 0.74;
+  gl.uniform2f(told('fit'), w > h ? (fit * h) / w : fit, w > h ? fit : (fit * w) / h);
+  gl.uniform1f(told('eye'), 4.2);
+  gl.uniform1f(told('go'), go);
+  gl.uniform1i(told('way'), to ? WAY_NUMBER[way] : 0);
+  gl.uniform1f(told('now'), time % 3600);
+  gl.uniform1f(told('stagger'), Number(knob('stagger').value));
+  gl.uniform1f(told('noise'), Number(knob('noise').value));
+  // (fewer are each a little bigger: so the whole is as bright)
+  gl.uniform1f(told('size'), Number(knob('size').value) * (small ? 0.8 : 1) * Math.sqrt(N / shown) ** 0.7);
+  gl.uniform2f(told('screen'), w, h);
+  // (how much light one particle is: more, if fewer are shown; and with trails less, for it is added again and again)
+  gl.uniform1f(told('bright'), 0.3 * Math.sqrt(110000 / shown) ** 0.6 * (trails ? 0.45 : 1) * (topless ? 1 : 0.6));
+  // (drawn out by as far as it goes in a thirtieth of a second, by the "streaks" knob)
+  gl.uniform1f(told('streak'), to && way in AIRS ? (Number(knob('streaks').value) * 0.034 * (1 + Number(knob('stagger').value) * 0.6)) / lasts : 0);
+  gl.uniform1f(told('dpr'), dpr);
+  gl.uniform2f(told('look'), look.round, look.over);
+  gl.uniform4f(told('frameA'), ...frameOf(from, time));
+  gl.uniform4f(told('frameB'), ...frameOf(to || from, time));
+  gl.bindVertexArray(given);
+  handed('flown', kept[latest].place, false, { wide: 4 });
+  handed('flew', kept[latest].speed, false, { wide: 4 });
+  gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, shown);
+  gl.bindVertexArray(null);
+  // ITS GLOW: the picture made smaller and spread, twice over (a near glow, and a wide one)
+  gl.disable(gl.BLEND);
+  const spreadOn = (sheet, other) => {
+    overAll(other, spread, { of: sheet }, told_ => gl.uniform2f(told_('by'), 1 / sheet.w, 0));
+    overAll(sheet, spread, { of: other }, told_ => gl.uniform2f(told_('by'), 0, 1 / sheet.h));
+  };
+  overAll(sheets.half, smaller, { of: sheets.whole });
+  overAll(sheets.near, smaller, { of: sheets.half });
+  spreadOn(sheets.near, sheets.nearOther);
+  overAll(sheets.eighth, smaller, { of: sheets.near });
+  overAll(sheets.wide, smaller, { of: sheets.eighth });
+  spreadOn(sheets.wide, sheets.wideOther);
+  // AND IT IS SHOWN
+  overAll(null, shownAs, { whole: sheets.whole, near_: sheets.near, wide_: sheets.wide }, told_ => {
+    gl.uniform1f(told_('glow'), Number(knob('glow').value));
+    gl.uniform1f(told_('open'), topless ? 1.25 : 2.6);
+    gl.uniform3f(told_('ground'), ...GROUND);
+  });
+  gl.bindVertexArray(null);
+
+  if (to && go >= 1) {
+    // (the middle one of how long its pictures took: over 30 thousandths, a quarter fewer next time)
+    slow.sort((a, b) => a - b);
+    if (slow.length > 12 && slow[slow.length >> 1] > 0.03 && asked.get('all') === null) shown = Math.max(15000, Math.round(shown * 0.75));
+    slow.length = 0;
+    from = to;
+    to = null;
+    rested = time;
+    paired();
+    if (next) {
+      const name = next;
+      next = null;
+      goTo(name, time);
+    }
+  } else if (!to && playing && time - rested > 1.6) {
+    const names = Object.keys(SHAPES);
+    goTo(names[(names.indexOf(from.name) + 1) % names.length], time);
+  }
+  if (!byHand) requestAnimationFrame(picture);
+}
+
+// ---------------------------------------------------------------------------------------------
+// THE PAGE.
+for (const name of Object.keys(SHAPES)) {
+  const button = knob('shapes').appendChild(document.createElement('button'));
+  button.textContent = name;
+  button.onclick = () => {
+    playing = false;
+    knob('play').textContent = '▶ play';
+    says.textContent = 'making ' + name + ' …';
+    // (a shape is made when it is first wanted: let the page say so first)
+    setTimeout(() => goTo(name), 20);
+  };
+}
+for (const name of Object.keys(WAYS)) {
+  const button = knob('ways').appendChild(document.createElement('button'));
+  button.textContent = name;
+  button.onclick = () => {
+    // (a way is picked for the next change: one that is going is left to finish)
+    if (to) return;
+    way = name;
+    marked();
+  };
+}
+knob('play').onclick = () => {
+  playing = !playing;
+  knob('play').textContent = playing ? '❚❚ pause' : '▶ play';
+};
+knob('pairs').onclick = () => {
+  if (to) return;
+  chance = !chance;
+  knob('pairs').textContent = chance ? 'by chance' : 'neighbours';
+  knob('pairs').className = chance ? '' : 'this';
+};
+knob('trails').onclick = () => {
+  trails = !trails;
+  knob('trails').className = trails ? 'this' : '';
+};
+// A finger, or the mouse held down, turns the whole.
+let held = null;
+canvas.onpointerdown = e => {
+  held = [e.clientX, e.clientY];
+  canvas.setPointerCapture(e.pointerId);
+};
+canvas.onpointermove = e => {
+  if (!held) return;
+  look.round += (e.clientX - held[0]) * 0.006;
+  look.over = Math.max(-1.3, Math.min(1.3, look.over + (e.clientY - held[1]) * 0.006));
+  held = [e.clientX, e.clientY];
+};
+canvas.onpointerup = canvas.onpointercancel = () => (held = null);
+
+knob('pairs').textContent = chance ? 'by chance' : 'neighbours';
+knob('pairs').className = chance ? '' : 'this';
+from = cloudOf(Object.hasOwn(SHAPES, asked.get('shape')) ? asked.get('shape') : 'galaxy');
+paired();
+marked();
+window.lab = { goTo, set way(name) { way = name; marked(); }, get busy() { return !!to; }, get shown() { return shown; } };
+// ("?clock": no picture is made but when asked for, at the time said: to look at a change picture by picture)
+if (byHand) window.lab.tick = picture;
+else requestAnimationFrame(picture);
+// (the two it will most likely be asked for next are made while it is looked at)
+// (every shape is made while the first is looked at, one at a time and never in the middle of a
+// change: so that none is waited for when it is asked for)
+const yetToMake = Object.keys(SHAPES);
+(function makeNext() {
+  if (!yetToMake.length) return;
+  if (!to) cloudOf(yetToMake.shift());
+  setTimeout(makeNext, 350);
+})();
+</script>

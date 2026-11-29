@@ -1,0 +1,23 @@
+{
+  "name": "@dotwork/stage",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./src/index.d.ts",
+      "default": "./src/stage.js"
+    },
+    "./pool": "./src/pool.js"
+  },
+  "scripts": {
+    "dev": "vite demo --port 5180 --host"
+  },
+  "dependencies": {
+    "three": "0.128.0",
+    "@dotwork/score": "workspace:*"
+  },
+  "devDependencies": {
+    "vite": "^7.0.0"
+  }
+}

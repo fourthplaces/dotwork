@@ -1,0 +1,393 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The drawing, tested</title>
+<!-- THE DRAWING, TESTED  (24 November)
+
+     The painter runs on the graphics card, where the engine's other tests cannot reach. So this page is its test: it
+     has the painter paint a few strokes it knows the answer for, reads the picture back, and says what it found.
+     Open it; every line should say "yes". (It is not part of "npm test": it needs a browser.)
+
+     Craig, 24 November: "Fix everything that's open." One of those was: the drawing has no test. -->
+<style>
+  html,
+  body {
+    margin: 0;
+    background: #0b0c0f;
+    color: #ecebe6;
+    font: 13px/1.6 ui-monospace, Menlo, monospace;
+  }
+  canvas {
+    display: block;
+    width: 480px;
+    height: 360px;
+    border: 1px solid #2a2c33;
+    margin: 12px;
+  }
+  #says {
+    margin: 12px;
+  }
+  .no {
+    color: #ff7a6b;
+  }
+  .yes {
+    color: #8fd18f;
+  }
+</style>
+</head>
+<body>
+<canvas id="canvas"></canvas>
+<div id="says"></div>
+<script type="module">
+import { strokePainter, fitOf, PAGE } from '/engine/index.js';
+const canvas = document.getElementById('canvas'),
+  painter = strokePainter(canvas),
+  { paint } = painter,
+  gl = canvas.getContext('webgl2'),
+  // (the page's own colour, as the engine has it)
+  PAPER = PAGE.colour;
+
+// A FEW STROKES, said as the strokes layer says them: each dot as it is, and the way it came as
+// places along it. "at": the places, across and down, in the picture's own measure.
+function strokesOf(list) {
+  const n = list.length,
+    places = Math.max(...list.map(v => v.at.length)),
+    now = {};
+  for (const prop of ['x', 'y', 'z', 'r', 'g', 'b', 'size', 'seen', 'here'])
+    now[prop] = new Float32Array(n);
+  const path = new Float32Array(n * places * 2),
+    long = new Float32Array(n);
+  list.forEach((v, i) => {
+    const last = v.at[v.at.length - 1];
+    now.x[i] = last[0];
+    now.y[i] = last[1];
+    now.z[i] = v.deep ?? 0;
+    [now.r[i], now.g[i], now.b[i]] = v.colour;
+    now.size[i] = v.size ?? 8;
+    now.seen[i] = v.seen ?? 1;
+    now.here[i] = v.here ?? 1;
+    for (let j = 0; j < places; j++) {
+      // (a way with fewer places than the longest: spread along the ones it has)
+      const f = (j / (places - 1)) * (v.at.length - 1),
+        a = v.at[Math.floor(f)],
+        b = v.at[Math.min(v.at.length - 1, Math.floor(f) + 1)],
+        u = f - Math.floor(f);
+      path[(i * places + j) * 2] = a[0] + (b[0] - a[0]) * u;
+      path[(i * places + j) * 2 + 1] = a[1] + (b[1] - a[1]) * u;
+      if (j) {
+        const o = (i * places + j) * 2;
+        long[i] += Math.hypot(path[o] - path[o - 2], path[o + 1] - path[o - 1]);
+      }
+    }
+  });
+  return { n, places, now, path, long };
+}
+// What is painted at a place of the picture: its colour there, read back from the graphics card.
+function paintedAt(x, y) {
+  const unit = fitOf(canvas.width, canvas.height),
+    px = Math.round(canvas.width / 2 + x * unit),
+    py = Math.round(canvas.height / 2 - y * unit),
+    out = new Uint8Array(4);
+  gl.readPixels(px, py, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, out);
+  return [out[0], out[1], out[2]];
+}
+// How much of a colour is at a place: none of it is the page's own colour, all of it the colour.
+const share = (got, colour) => {
+  const k = colour.indexOf(Math.max(...colour));
+  return (got[k] - PAPER[k]) / (colour[k] - PAPER[k]);
+};
+const RED = [230, 60, 50],
+  GOLD = [240, 200, 60],
+  BLUE = [80, 170, 230];
+
+const found = [];
+const say = (what, yes, more = '') => found.push({ what, yes: !!yes, more });
+const show = list => paint(strokesOf(list));
+
+// 1. A DOT AT REST is a round dot of its colour, where it is, and nowhere else.
+show([
+  {
+    at: [
+      [-0.6, -0.4],
+      [-0.6, -0.4],
+      [-0.6, -0.4]
+    ],
+    colour: RED
+  }
+]);
+say('a dot at rest is painted where it is, in its colour', share(paintedAt(-0.6, -0.4), RED) > 0.9);
+say(
+  'and not beside itself',
+  share(paintedAt(-0.45, -0.4), RED) < 0.05 && share(paintedAt(-0.6, -0.25), RED) < 0.05
+);
+
+// 2. A STRAIGHT STROKE is painted all along its way, and not beside it; and it is round past each
+//    end.
+show([
+  {
+    at: [
+      [-0.8, 0],
+      [-0.4, 0],
+      [0, 0]
+    ],
+    colour: GOLD
+  }
+]);
+say(
+  'a straight stroke is painted all along its way',
+  [-0.8, -0.6, -0.4, -0.2, 0].every(x => share(paintedAt(x, 0), GOLD) > 0.4)
+);
+say(
+  'and not beside it',
+  share(paintedAt(-0.4, 0.1), GOLD) < 0.05 && share(paintedAt(-0.4, -0.1), GOLD) < 0.05
+);
+say(
+  'its ends are round: a little past each end it is still painted, and farther it is not',
+  share(paintedAt(0.012, 0), GOLD) > 0.2 &&
+    share(paintedAt(0.08, 0), GOLD) < 0.05 &&
+    share(paintedAt(-0.88, 0), GOLD) < 0.05
+);
+say(
+  'a drawn-out stroke is fainter than a dot, not thinner',
+  share(paintedAt(-0.4, 0), GOLD) < 0.8 && share(paintedAt(-0.4, 0.02), GOLD) > 0.2
+);
+
+// 3. A STROKE FOLLOWS THE WAY ITS DOT CAME: round a quarter turn, it is painted on the turn and not
+//    on the straight line between its ends.
+const turn = Array.from({ length: 9 }, (_, j) => [
+  0.5 * Math.cos((j / 8) * 1.5708) - 0.2,
+  0.5 * Math.sin((j / 8) * 1.5708) - 0.3
+]);
+show([{ at: turn, colour: BLUE }]);
+say(
+  'a stroke round a bend is painted on the bend, at every place of its way',
+  turn.every(([x, y]) => share(paintedAt(x, y), BLUE) > 0.4)
+);
+say(
+  'and not on the straight line between its two ends',
+  share(paintedAt((turn[0][0] + turn[8][0]) / 2, (turn[0][1] + turn[8][1]) / 2), BLUE) < 0.05
+);
+
+// 4. HOW MUCH OF A DOT IS HERE, and how seen it is: both make it fainter, and with none of it here
+//    nothing is painted.
+show([
+  {
+    at: [
+      [-0.6, 0.5],
+      [-0.6, 0.5],
+      [-0.6, 0.5]
+    ],
+    colour: RED
+  },
+  {
+    at: [
+      [-0.2, 0.5],
+      [-0.2, 0.5],
+      [-0.2, 0.5]
+    ],
+    colour: RED,
+    here: 0.5
+  },
+  {
+    at: [
+      [0.2, 0.5],
+      [0.2, 0.5],
+      [0.2, 0.5]
+    ],
+    colour: RED,
+    seen: 0.5
+  },
+  {
+    at: [
+      [0.6, 0.5],
+      [0.6, 0.5],
+      [0.6, 0.5]
+    ],
+    colour: RED,
+    here: 0
+  }
+]);
+const whole = share(paintedAt(-0.6, 0.5), RED),
+  halfHere = share(paintedAt(-0.2, 0.5), RED),
+  halfSeen = share(paintedAt(0.2, 0.5), RED);
+say(
+  'a dot half here is painted about half as much',
+  Math.abs(halfHere / whole - 0.5) < 0.08,
+  'it is ' + (halfHere / whole).toFixed(2)
+);
+say(
+  'and so is a dot half seen',
+  Math.abs(halfSeen / whole - 0.5) < 0.08,
+  'it is ' + (halfSeen / whole).toFixed(2)
+);
+say('a dot not here at all is not painted', share(paintedAt(0.6, 0.5), RED) < 0.02);
+
+// 5. MANY DOTS, each its own stroke: none is painted where another's is. (The ways go to the
+//    graphics card as one sheet: this is that each dot reads its own.)
+const many = Array.from({ length: 5000 }, (_, i) => ({
+  at: [
+    [-1.1 + (i % 100) * 0.022, -0.8],
+    [-1.1 + (i % 100) * 0.022, -0.8],
+    [-1.1 + (i % 100) * 0.022, -0.8]
+  ],
+  colour: i === 4321 ? GOLD : PAGE.colour,
+  size: 2
+}));
+many[4321].at = [
+  [0.3, -0.2],
+  [0.5, -0.2],
+  [0.7, -0.2]
+];
+many[4321].size = 8;
+show(many);
+say(
+  'among five thousand dots, each reads its own way',
+  share(paintedAt(0.5, -0.2), GOLD) > 0.4 && share(paintedAt(0.5, 0.1), GOLD) < 0.05
+);
+
+// DEPTH, SEEN: two numbers the painter is told, each nothing until it is turned. Craig: "It should
+// get darker as I go further back into layers." Two dots of one colour, one near and one far.
+{
+  const here = x => [x, 0.5],
+    still = (x, deep, size) => ({ at: [here(x), here(x), here(x)], colour: BLUE, deep, size }),
+    two = [still(-0.5, -1.1, 16), still(0.5, 2.7, 16)],
+    unit = fitOf(canvas.width, canvas.height),
+    // (nine tenths of the way out to a full dot's edge: inside a full dot, outside one that is
+    // four fifths as big)
+    out = (0.9 * Math.max(2, unit / 130) * 16 * 0.5) / unit,
+    seenAt = x => share(paintedAt(x, 0.5), BLUE);
+  show(two);
+  say(
+    'told nothing of depth, a far dot is painted as a near one',
+    seenAt(0.5) > 0.9 && seenAt(-0.5) > 0.9
+  );
+  say('and as big', seenAt(0.5 + out) > 0.5 && seenAt(-0.5 + out) > 0.5);
+  painter.set('darker', 1);
+  show(two);
+  say(
+    'darker with distance: the farthest sinks into the page, and the nearest is as it was',
+    seenAt(0.5) < 0.1 && seenAt(-0.5) > 0.9,
+    seenAt(0.5).toFixed(2)
+  );
+  painter.set('darker', 0.5);
+  show(two);
+  say('and by halves', Math.abs(seenAt(0.5) - 0.5) < 0.08, seenAt(0.5).toFixed(2));
+  // (and where "far" is, is told too: where it begins, and how far it goes on)
+  painter.set('darker', 1);
+  painter.set('darkFrom', 2.7);
+  show(two);
+  say('where far begins is told: a dot no farther back than that is at full strength', seenAt(0.5) > 0.9);
+  painter.set('darkFrom', -1.1);
+  painter.set('darkOver', 7.6);
+  show(two);
+  say(
+    'and how far it goes on: a dot half way into it is half as strong',
+    Math.abs(seenAt(0.5) - 0.5) < 0.08,
+    seenAt(0.5).toFixed(2)
+  );
+  painter.set('darkOver', 3.5);
+  painter.set('darker', 0);
+  painter.set('smaller', 1);
+  show(two);
+  say(
+    'smaller with distance: a far dot is four fifths as big, a near one as it was, and neither is darker',
+    seenAt(0.5 + out) < 0.1 && seenAt(-0.5 + out) > 0.5 && seenAt(0.5) > 0.9,
+    seenAt(0.5 + out).toFixed(2)
+  );
+  painter.set('smaller', 0);
+  let refused = false;
+  try {
+    painter.set('brighter', 1);
+  } catch (e) {
+    refused = /brighter/.test(e.message);
+  }
+  say('a word the painter has not is refused', refused);
+  show(two);
+  say('turned back to nothing, it is as it was', seenAt(0.5) > 0.9 && seenAt(0.5 + out) > 0.5);
+}
+
+// 6. A DOT'S LIGHT MATCHES ITS SIZE, AT EVERY SIZE. Craig, 25 November, of the boat and the gull:
+//    "why is it dim to begin with? Why is there opacity?" The edge of a dot was faded over more
+//    than a screen-dot, inside it, whatever its size: so a dot about one screen-dot in radius gave
+//    under a quarter of its light, and a thing shown small was dim. A dot is a round of its
+//    colour, and all the light it gives is its area: a small one as much, for its size, as a big.
+{
+  const unit = fitOf(canvas.width, canvas.height),
+    wide = Math.max(2, unit / 130),
+    radii = [0.75, 1, 1.14, 1.5, 2.4, 3.4, 6],
+    // (each radius at three places, so that it lies on the screen's dots three ways)
+    spots = radii.flatMap((radius, k) =>
+      [0, 1, 2].map(m => ({ radius, x: -0.9 + k * 0.3 + m * 0.0013, y: -0.5 + m * 0.3371 }))
+    ),
+    // (all the light of a dot: how much of its colour is at each screen-dot about it, summed)
+    lightAt = ({ x, y, radius }) => {
+      const half = Math.ceil(radius) + 4,
+        side = 2 * half + 1,
+        px = Math.round(canvas.width / 2 + x * unit) - half,
+        py = Math.round(canvas.height / 2 - y * unit) - half,
+        out = new Uint8Array(side * side * 4);
+      gl.readPixels(px, py, side, side, gl.RGBA, gl.UNSIGNED_BYTE, out);
+      let light = 0,
+        most = 0;
+      for (let i = 0; i < out.length; i += 4) {
+        const here = share([out[i], out[i + 1], out[i + 2]], GOLD);
+        light += here;
+        most = Math.max(most, here);
+      }
+      return { light, most };
+    };
+  show(
+    spots.map(({ x, y, radius }) => ({
+      at: [
+        [x, y],
+        [x, y],
+        [x, y]
+      ],
+      colour: GOLD,
+      size: (2 * radius) / wide
+    }))
+  );
+  const got = spots.map(spot => ({ ...spot, ...lightAt(spot) })),
+    of = one => one.light / (Math.PI * one.radius * one.radius),
+    worst = got.reduce((a, b) => (Math.abs(of(a) - 1) > Math.abs(of(b) - 1) ? a : b)),
+    told = one => 'a dot of radius ' + one.radius + ' gives ' + of(one).toFixed(2) + ' of its area';
+  say(
+    "all the light a dot gives is its area, at every size and wherever it lies on the screen's dots",
+    got.every(one => Math.abs(of(one) - 1) < 0.2),
+    'the farthest from it: ' + told(worst)
+  );
+  const small = got.filter(one => one.radius === 0.75),
+    big = got.filter(one => one.radius === 6),
+    mean = some => some.reduce((sum, one) => sum + of(one), 0) / some.length;
+  say(
+    'a small dot gives as much light for its size as a big one',
+    Math.abs(mean(small) / mean(big) - 1) < 0.15,
+    'it gives ' + (mean(small) / mean(big)).toFixed(2) + ' of what a big one does'
+  );
+  say(
+    'a dot wider than a screen-dot is all its colour in the middle',
+    got.filter(one => one.radius >= 1.5).every(one => one.most > 0.95),
+    'the least: ' + Math.min(...got.filter(one => one.radius >= 1.5).map(one => one.most)).toFixed(2)
+  );
+}
+
+const no = found.filter(f => !f.yes).length;
+document.title = (no ? no + ' NO: ' : 'all ' + found.length + ' yes: ') + 'the drawing, tested';
+document.getElementById('says').innerHTML = found
+  .map(
+    f =>
+      '<div class="' +
+      (f.yes ? 'yes' : 'no') +
+      '">' +
+      (f.yes ? 'yes' : 'NO ') +
+      ' &nbsp; ' +
+      f.what +
+      (f.more ? ' (' + f.more + ')' : '') +
+      '</div>'
+  )
+  .join('');
+</script>
+</body>
+</html>

@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,400;0,500;1,400&display=swap" rel="stylesheet">
+<title>A page of the book</title>
+<style>
+  /* THE LAYOUT IS THE READER'S OWN (apps/reader/index.html), not a new one: the picture fills the screen, the manuscript
+     sits over its left side, which fades to dark, and the page arrows are a column on the right. Only the picture is new:
+     it comes from the particle engine. The reader's play button and library are left out; nothing here speaks or lists. */
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: #0b0c0f; color: #fff; overflow: hidden; }
+  body { font-family: "Cormorant Garamond", Georgia, "Times New Roman", serif; -webkit-font-smoothing: antialiased; }
+  #app { position: relative; height: 100vh; height: 100svh; overflow: hidden; }
+  /* The engine draws its scene in the middle of its canvas. The canvas is wider than the screen and hangs off the right,
+     so the middle of the picture falls right of the words. No engine file is changed for this. */
+  #stage { position: absolute; left: 0; top: 0; width: 124%; height: 100%; display: block; cursor: zoom-in; }
+  #shade { position: absolute; inset: 0; pointer-events: none; transition: opacity 0.6s ease;
+    background: linear-gradient(to right, #0b0c0f 0, #0b0c0f 30%, rgba(11,12,15,0.82) 42%, rgba(11,12,15,0.35) 52%, transparent 62%); }
+  #script { position: absolute; left: 0; top: 0; bottom: 0; width: 48%; display: flex; align-items: center; pointer-events: none; transition: opacity 0.8s ease; }
+  #lines { padding: 0 4vw 0 max(5vw, 46px); }
+  #lines p { margin: 0 0 0.62em; font-weight: 400; font-size: clamp(22px, 3.5vw, 44px); line-height: 1.2; letter-spacing: -0.012em; opacity: 0.86; text-wrap: pretty;
+    text-shadow: 0 0 4px #0b0c0f, 0 0 12px #0b0c0f, 0 0 26px #0b0c0f, 0 0 44px #0b0c0f; }
+  #lines p.now { opacity: 1; }
+  .pg { position: absolute; right: 14px; z-index: 4; width: 80px; height: 80px; padding: 0; border: 0; border-radius: 50%; background: rgba(0, 0, 0, 0.6); cursor: pointer; opacity: 0.75; transition: opacity 0.3s; }
+  .pg svg { width: 100%; height: 100%; display: block; fill: none; stroke: #fff; }
+  .pg circle { stroke: rgba(255, 255, 255, 0.28); stroke-width: 0.69; }
+  .pg path { stroke-width: 1.05; stroke-linecap: round; stroke-linejoin: round; }
+  .pg:hover { opacity: 1; } .pg:disabled { opacity: 0.22; cursor: default; }
+  .pg:focus-visible, #stage:focus-visible { outline: 1px solid #fff; outline-offset: 3px; }
+  #next { bottom: 98px; } #prev { bottom: 14px; }
+  /* Not part of the book: which of the two trial stories is shown. */
+  #which { position: absolute; top: 10px; right: 14px; z-index: 4; display: flex; gap: 16px; }
+  #which button { font: inherit; font-size: 15px; color: #fff; opacity: 0.42; background: none; border: 0; min-height: 44px; padding: 0 4px; cursor: pointer; }
+  #which button[aria-pressed="true"] { opacity: 1; text-decoration: underline; text-underline-offset: 4px; text-decoration-thickness: 1px; }
+  #which button:focus-visible { outline: 1px solid #fff; outline-offset: 3px; }
+  /* Tap the picture to see it whole, as in the reader. */
+  body.full #stage { cursor: zoom-out; width: 100%; }
+  body.full #script, body.full #shade { opacity: 0; }
+  /* A phone held upright is too narrow to split: picture above, manuscript below. */
+  @media (max-aspect-ratio: 1/1) {
+    #stage { width: 100%; height: 50%; }
+    #shade { background: linear-gradient(to bottom, transparent 36%, rgba(11,12,15,0.6) 44%, #0b0c0f 52%); }
+    #script { width: 100%; top: 48%; align-items: flex-start; }
+    #lines { padding: 0 104px 0 46px; }
+    #lines p { font-size: clamp(26px, 7.4vw, 38px); }
+  }
+</style>
+</head>
+<body>
+<div id="app">
+  <canvas id="stage" tabindex="0" role="button" aria-pressed="false" aria-label="The picture of this page, made of particles. Tap to see it whole."></canvas>
+  <div id="shade"></div>
+  <div id="script"><div id="lines" aria-live="polite"></div></div>
+  <nav id="which" aria-label="Which story"><button data-story="boat" aria-pressed="true">The boat</button><button data-story="people" aria-pressed="false">Two people</button></nav>
+  <button id="prev" class="pg" type="button" aria-label="Previous page"><svg viewBox="0 0 44 44" aria-hidden="true"><circle cx="22" cy="22" r="19.9"/><path d="M24.5 16 L18.5 22 L24.5 28"/></svg></button>
+  <button id="next" class="pg" type="button" aria-label="Next page"><svg viewBox="0 0 44 44" aria-hidden="true"><circle cx="22" cy="22" r="19.9"/><path d="M19.5 16 L25.5 22 L19.5 28"/></svg></button>
+</div>
+
+<!-- The engine and the scenes are the playground's own files, used and not copied. -->
+<script src="../particle-game/game.js"></script>
+<script src="../particle-game/draw.js"></script>
+<script src="../particle-game/camera.js"></script>
+<script src="../particle-game/scene-file.js"></script>
+<script src="../particles-3d/rabbit.js"></script>
+<script src="../particle-game/scenes.js"></script>
+<script src="../particle-game/scene-files.js"></script>
+<script src="../particle-game/doodle-models.js"></script>
+<script src="../particle-game/picture-scene.js"></script>
+<script src="../particle-game/picture-scene-with-hare.js"></script>
+<script src="../particle-game/picture-scene-2.js"></script>
+<script src="../particle-game/picture-scene-3.js"></script>
+<script src="../particle-game/doodle-scene.js"></script>
+<script src="../particle-game/two-people-scene.js"></script>
+<script src="../particle-game/walk-scene.js"></script>
+<script src="../particle-game/swing-scene.js"></script>
+<script src="../particle-game/branching-scene.js"></script>
+<script src="../particle-game/golden-thread-scene.js"></script>
+<script src="../particle-game/yin-yang-scene.js"></script>
+<script src="../particle-game/transitions-scene.js"></script>
+<script src="../particle-game/experiments.js"></script>
+<script src="../particle-game/all-scenes.js"></script>
+<script>
+'use strict';
+// A MOCKUP OF A PAGE OF THE BOOK, in the reader's layout. A page is a picture that arrives and stays alive, and some words.
+// Two trial stories. "The boat": a boat on a river, the boat on the ocean, all of it waves; the water and the boat keep
+// their ids from page to page, so each page becomes the next. "Two people": the four scenes of "Two people stay while
+// the world changes"; the two people keep their ids, so they are the same two people on every page. THE WORDS ARE NOT WRITTEN HERE: the author writes them. Each page shows only
+// placeholders, three lines so the column can be judged with more than one line in it.
+const $ = id => document.getElementById(id);
+const canvas = $('stage'), game = createGame(ALL), sight = createView(canvas, game, ALL), view = sight.view, camera = createCamera(view);
+view.spin = false;
+const story = want => SCENES[Object.keys(SCENES).find(n => n.includes(want))].poses;
+const stories = { boat: story('goes out to the ocean'), people: story('Two people stay') };
+let pages = stories.boat, at = 0, last = 0;
+
+function turnTo(n) {
+  at = Math.max(0, Math.min(pages.length - 1, n));
+  camera.look(pages[at]); game.show(pages[at]);
+  $('lines').replaceChildren(...['[YOUR WORDS FOR PAGE ' + (at + 1) + ']', '[A SECOND LINE OF YOUR WORDS]', '[A THIRD LINE]'].map((line, i) => {
+    const p = document.createElement('p'); p.textContent = line; if (!i) p.className = 'now'; return p; }));
+  $('prev').disabled = at === 0; $('next').disabled = at === pages.length - 1;
+}
+$('prev').addEventListener('click', () => turnTo(at - 1));
+$('next').addEventListener('click', () => turnTo(at + 1));
+for (const b of document.querySelectorAll('[data-story]')) b.addEventListener('click', () => { pages = stories[b.dataset.story];
+  for (const o of document.querySelectorAll('[data-story]')) o.setAttribute('aria-pressed', String(o === b)); turnTo(0); });
+window.addEventListener('keydown', ev => { if (ev.key === 'ArrowRight') turnTo(at + 1); if (ev.key === 'ArrowLeft') turnTo(at - 1); });
+const whole = () => { const on = document.body.classList.toggle('full'); canvas.setAttribute('aria-pressed', String(on)); sight.resize(); };
+canvas.addEventListener('click', whole);
+canvas.addEventListener('keydown', ev => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); whole(); } });
+
+function frame(now) {
+  const dt = Math.min(0.033, (now - last) / 1000 || 0); last = now;
+  camera.move(dt); game.step(dt); sight.draw(); requestAnimationFrame(frame);
+}
+window.addEventListener('resize', sight.resize);
+sight.resize(); turnTo(0); requestAnimationFrame(frame);
+</script>
+<script src="../set-aside.js"></script>
+</body>
+</html>
