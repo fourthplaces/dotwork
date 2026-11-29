@@ -10,7 +10,11 @@
    words, each with what it is if not said (PLAIN, below):
 
      mark      what one dot is painted as (MARKS): a stroke along the way it came; or, standing
-               where it is, a soft round, a ring, a tile, a star; or a stroke of chalk
+               where it is, a soft round, a ring, a tile, a star; or a stroke of chalk; or the
+               mark of a brush (below)
+     fat, bristles, dry    of a brush's mark: how many times wider a stroke that is drawn out is
+               than a dot that stands; how many bristles lie across it; and how far the paint
+               gives out toward its end, from 0 (not at all) to 1
      blend     how one dot lies on what is there (BLENDS): as paint (over it), as light (added to
                it), or as ink (darkening it: for a pale ground)
      ground    the colour of the page behind everything
@@ -30,7 +34,7 @@
    It takes from: nothing.
    ============================================================ */
 
-const MARKS = { stroke: 0, soft: 1, ring: 2, tile: 3, chalk: 4, star: 5 };
+const MARKS = { stroke: 0, soft: 1, ring: 2, tile: 3, chalk: 4, star: 5, brush: 6 };
 const BLENDS = { paint: 0, light: 1, ink: 2 };
 // (the marks that stand where the dot is, and are not drawn out along its way)
 const STANDING = ['soft', 'ring', 'tile', 'star'];
@@ -40,6 +44,7 @@ const PLAIN = {
   ...{ mark: 'stroke', blend: 'paint', ground: [11, 12, 15], wideBy: 1, vary: 0, snap: 0 },
   ...{ strength: 1, vivid: 1, tone: 0, low: [0, 0, 0], high: [255, 255, 255], rainbow: 0 },
   ...{ twinkle: 0, glow: 0, glowWide: 5, trail: 0 },
+  ...{ fat: 1, bristles: 6, dry: 0.5 },
   ...{ darker: 0, smaller: 0, darkFrom: -1.1, darkOver: 3.5 }
 };
 
@@ -47,6 +52,13 @@ const PLAIN = {
 const STYLES = {
   // The book's own brush strokes.
   painted: {},
+  // THE MARK OF A BRUSH. Craig, 29 November, of the waves: "Somehow the waves feel a bit pixelly
+  // though. Wondering if we can make them more like a paint brush?" A stroke was one flat colour
+  // to a hard edge, the same width all its way: a dash. A brush leaves the marks of its bristles
+  // along the stroke, some with more paint and some with less; it is pressed down where it is
+  // going and gives out behind, where only the fullest bristles still leave paint; and its end
+  // is ragged and narrower. (painter.js, PAINT, the mark 6.)
+  brushed: { mark: 'brush', fat: 2.4, bristles: 6, dry: 0.7 },
   // The same, each dot giving off light.
   glow: { glow: 0.8 },
   // Small dots and much light (Craig: "more glow. Maybe make particles smaller").

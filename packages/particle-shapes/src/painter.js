@@ -79,7 +79,10 @@ const GIVEN = `#version 300 es
   out vec4 colour;
   out float lit;
   out vec3 place;
-  out float radius;`;
+  out float radius;
+  /* (of a brush's mark: how many times wider a drawn-out stroke is; and each dot's own chance) */
+  uniform float fat;
+  out float chance;`;
 // GIVEN BY THE PROCESSOR: one number for each dot of each thing it wears, and its way as a grid
 // of fine numbers.
 const FROM_ROWS = `
@@ -146,6 +149,10 @@ const RIBBON = `
 
     float len = stands ? 0.0 : howLong * unit;
     float body = seen * here > ${fine(FAINTEST)} ? max(0.35, wide * sized * 0.5) : 0.0;
+    /* (a brush pressed down and drawn along leaves a wider mark than one touched to the canvas) */
+    float drawn = clamp(len / (body * 5.0 + 0.001), 0.0, 1.0);
+    body *= mix(1.0, fat, drawn);
+    chance = own;
     /* (set on a grid, as tiles are: each the size of its square, less the line between) */
     if (snap > 0.5) {
       float cell = max(3.0, wide * wideBy);
@@ -165,6 +172,8 @@ const RIBBON = `
 
     /* a drawn-out stroke is a little fainter, not thinner */
     float fainter = mix(1.0, 0.6, clamp(len / (body * 16.0 + 0.001), 0.0, 1.0));
+    /* (but a brush's paint is as thick however far it is drawn: it gives out bristle by bristle) */
+    if (fat > 1.0) fainter = 1.0;
     /* its colour, as its style has it: how strong, how far onto the style's two colours (by how
        light it was), how far onto a rainbow that lies across the page */
     vec3 c = vec3(r, g, b) / 255.0;
@@ -193,7 +202,11 @@ const PAINT = `#version 300 es
   in vec3 place;
   in float radius;
   in float lit;
+  in float chance;
+  uniform float bristles, dry;
   out vec4 paint_;
+  /* (a chance for each whole number: the same wherever it is asked) */
+  float chanceOf(float n) { return fract(sin(n * 12.9898 + 4.1414) * 43758.5453); }
 
   void main() {
     float dx = place.x - clamp(place.x, 0.0, place.z);
@@ -223,6 +236,31 @@ const PAINT = `#version 300 es
       float points = 1.0 - sqrt(abs(dx) / r_) - sqrt(abs(place.y) / r_);
       shape = max(clamp(points * 2.5, 0.0, 1.0), clamp(radius * 0.22 + 0.5 - far, 0.0, 1.0));
     }
+    vec3 tint = colour.rgb;
+    if (mark == 6 && lit <= 0.0) {
+      /* A BRUSH (styles.js, "brushed"). How far along the stroke this is, from its end (0) to
+         where the brush is now (1); and how far across, from one side to the other. */
+      float r_ = max(radius, 0.001);
+      float s = place.z > 0.5 ? clamp(place.x / place.z, 0.0, 1.0) : 1.0;
+      /* ITS BRISTLES: so many lanes across it, each with its own share of paint, the same all
+         along (they weave a little); between two lanes, between their two shares. */
+      float lane = (place.y / r_ * 0.5 + 0.5) * bristles + chance * 37.0
+        + 0.35 * sin(place.x / (r_ * 3.0) + chance * 6.2832);
+      float within = fract(lane), first = floor(lane) + floor(chance * 977.0);
+      float paint = mix(chanceOf(first), chanceOf(first + 1.0),
+        within * within * (3.0 - 2.0 * within));
+      /* (a mark too small to show a bristle is not striped: it would only flicker) */
+      float fine_ = smoothstep(1.2, 3.5, radius);
+      paint = mix(0.5, paint, fine_);
+      /* IT IS NARROWER AT ITS END, where the brush was leaving the canvas */
+      float held = mix(0.5, 1.0, smoothstep(0.0, 0.4, s));
+      shape = clamp(edge * mix(1.0, held, fine_) + 0.5 - far, 0.0, 1.0);
+      /* AND ITS PAINT GIVES OUT toward that end: only the fullest bristles still leave any */
+      float gone = dry * (1.0 - s) * fine_;
+      shape *= smoothstep(gone - 0.12, gone + 0.12, paint + 0.12);
+      /* (more paint is a ridge that takes the light; less lets the dark under it through) */
+      tint = colour.rgb * (0.78 + 0.4 * paint) + 0.08 * smoothstep(0.75, 1.0, paint) * fine_;
+    }
     float a = colour.a * shape;
     /* (as a glow: strongest at the dot, and gone at its reach) */
     if (lit > 0.0) a = colour.a * lit * out_ * out_ * out_;
@@ -230,8 +268,8 @@ const PAINT = `#version 300 es
     /* HOW IT LIES ON WHAT IS THERE (styles.js, BLENDS; and where it is added, "ribbons"): ink
        darkens (it is handed over as what is left of white); light is handed over already as much
        as it is; paint is handed over with how much of it there is */
-    paint_ = blend == 2 ? vec4(mix(vec3(1.0), colour.rgb, a), 1.0)
-      : blend == 1 || lit > 0.0 ? vec4(colour.rgb * a, a) : vec4(colour.rgb, a);
+    paint_ = blend == 2 ? vec4(mix(vec3(1.0), tint, a), 1.0)
+      : blend == 1 || lit > 0.0 ? vec4(tint * a, a) : vec4(tint, a);
   }`;
 // THE PAINTER OF STROKES. It owns its canvas, and so the graphics card behind it. It gives:
 //   paint(s)        "s" is what the strokes answer with: the dots as they are, and for each THE WAY
@@ -284,7 +322,10 @@ function strokePainter(canvas, told = {}) {
     fresh = true,
     last = { w: 0, h: 0 };
   for (const name in DEPTH) if (toldDepth[name] === undefined) how[name] = style[name];
-  const NUMBERS = ['wideBy', 'still', 'vary', 'snap', 'strength', 'vivid', 'tone', 'rainbow', 'twinkle'],
+  const NUMBERS = [
+      ...['wideBy', 'still', 'vary', 'snap', 'strength', 'vivid', 'tone', 'rainbow', 'twinkle'],
+      ...['fat', 'bristles', 'dry']
+    ],
     WORN = [...NUMBERS, 'mark', 'blend', 'low', 'high', 'now'],
     blended = as =>
       as === 'ink'
