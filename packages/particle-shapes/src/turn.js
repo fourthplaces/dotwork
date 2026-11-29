@@ -31,6 +31,8 @@ const PLAIN = {
   // how the air a dot goes through is stirred (change.js): none said, it is still. Of its words,
   // "turns" is said here in seconds: how long an eddy takes to turn over
   air: CHANGE_NUMBERS.air,
+  // how far a dot that was going somewhere goes on that way, as a share of the page (change.js): none
+  onward: CHANGE_NUMBERS.onward,
   // how a whirl carries its dots, where the turn goes by one ("river": whirl): { turns }, how
   // many times round a dot that is as far out as most goes (WHIRLED, below, where it does not say)
   whirl: null,
@@ -187,6 +189,7 @@ function pageTurn(from, to, told = {}, tick = 0) {
         keeps: how.keeps,
         shows: how.shows,
         drift: how.drift,
+        onward: how.onward,
         resting: ticks(how.comes),
         brush: ticks(how.stroke),
         paces: how.paces,

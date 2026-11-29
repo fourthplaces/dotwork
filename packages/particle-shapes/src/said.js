@@ -143,6 +143,8 @@
                              (change.js; "turns" in seconds)
                    whirl     where it goes by a whirl ("river": whirl): { turns }, how many times
                              round a dot goes (turn.js)
+                   onward    how far a dot that was going somewhere goes on that way before it is
+                             turned onto its way: a share of the page's width (0: not at all)
                  THE NEAREST SAID HOLDS, word by word: the book's own "change", for every scene; over
                  that, what whoever shows the book is told, by a hand on a knob; over that the scene's;
                  and over that, what is said with the tap itself (show.js). Where nobody says, a
@@ -236,7 +238,7 @@ const SAYS = {
   change: {
     ...{ duration: NOT_SAID, river: NOT_SAID, shows: NOT_SAID },
     ...{ keeps: NOT_SAID, ease: NOT_SAID, paces: NOT_SAID, drift: NOT_SAID, air: NOT_SAID },
-    whirl: NOT_SAID
+    ...{ whirl: NOT_SAID, onward: NOT_SAID }
   },
   placing: {
     ...{ of: NOT_SAID, is: NOT_SAID, as: NOT_SAID, at: [0, 0], size: 1, depth: 0 },
@@ -578,6 +580,8 @@ function readBook(book, paintingNamed) {
         throw new Error(whose + ' says ' + word + ' as a share: from 0 to 1');
     if ('drift' in out && !(Number.isFinite(out.drift) && out.drift >= 0))
       throw new Error(whose + ' says its drift as a share of the page: a number, not less than none');
+    if ('onward' in out && !(Number.isFinite(out.onward) && out.onward >= 0))
+      throw new Error(whose + ' says how far onward a dot goes as a share of the page: not less than none');
     return out;
   };
   if (all.changes !== NOT_SAID && (!all.changes || typeof all.changes !== 'object'))

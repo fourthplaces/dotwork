@@ -57,6 +57,7 @@
     <label id="eddies">eddies <input type="range" min="0.08" max="0.8" step="0.01" value="0.3"></label>
     <label id="lift">lift <input type="range" min="0" max="0.8" step="0.01" value="0.3"></label>
     <label id="settle">settle <input type="range" min="0" max="0.9" step="0.01" value="0.4"></label>
+    <label id="onward">onward <input type="range" min="0" max="0.5" step="0.01" value="0.18"></label>
     <label id="trail">flight stroke <input type="range" min="0" max="0.2" step="0.005" value="0.1"></label>
     <label id="seen">seen in flight <input type="range" min="0" max="1" step="0.02" value="1"></label>
     <label id="high">swell height <input type="range" min="0" max="0.03" step="0.001" value="0.012"></label>
@@ -308,6 +309,9 @@ async function open() {
 //     turns          the whirl's own: how many times round a dot is carried, if it is as far out as most
 //     stir, eddies   the air a dot goes through is stirred: how far it pushes a dot aside, and how wide an eddy is
 //     lift, settle   each dot's ease is what a body does: picked up by its stream, and set down by a damped spring
+//     onward         how far a dot that was going somewhere goes on that way before it is turned onto its way, as
+//                    a share of the page (change.js, "onward"). Craig: "the waves ... should be moving in the
+//                    direction they're heading ... the waves all just lift away". 0: it sets out from where it is
 //     flight stroke  how far back the stroke of a dot that travels reaches, in seconds (show.js, "stroke"): shorter,
 //                    and paint in flight is a short mark of the brush, not a long hair
 //     seen in flight how much of a dot that flies to another thing is seen on its way (the manner's "shows"; 1: all
@@ -316,11 +320,11 @@ async function open() {
 const way = document.getElementById('way'),
   wayKnob = name => document.querySelector('#' + name + ' input'),
   [time, turns, stir, eddies, lift, settle] = ['time', 'turns', 'stir', 'eddies', 'lift', 'settle'].map(wayKnob),
-  [trail, seen] = ['trail', 'seen'].map(wayKnob),
+  [trail, seen, onward] = ['trail', 'seen', 'onward'].map(wayKnob),
   EDDY_TURNS = 5;
 for (const manner of Object.keys(written.book.changes)) way.add(new Option(manner, manner));
 way.value = Object.hasOwn(written.book.changes, asked.get('way')) ? asked.get('way') : written.book.change;
-for (const one of [turns, stir, eddies, lift, settle, trail])
+for (const one of [turns, stir, eddies, lift, settle, trail, onward])
   if (asked.has(one.parentNode.id)) one.value = Number(asked.get(one.parentNode.id));
 function told(picked) {
   const manner = { ...PLAIN, ...book.manner(way.value) };
@@ -333,6 +337,7 @@ function told(picked) {
     duration: Number(time.value),
     shows: Number(seen.value),
     stroke: Number(trail.value),
+    onward: Number(onward.value),
     whirl: { turns: Number(turns.value) },
     ...(forces.className === 'this'
       ? {
@@ -344,7 +349,7 @@ function told(picked) {
   for (const word in words) show.set(word, words[word]);
 }
 way.onchange = () => told(true);
-for (const one of [time, turns, stir, eddies, lift, settle, trail, seen]) one.oninput = () => told(false);
+for (const one of [time, turns, stir, eddies, lift, settle, trail, seen, onward]) one.oninput = () => told(false);
 const scenes = document.getElementById('scenes');
 for (const { name } of written.book.scenes) {
   const button = scenes.appendChild(document.createElement('button'));

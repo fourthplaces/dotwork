@@ -108,6 +108,20 @@ const CHANGE_NUMBERS = {
   // natural movement." Only a dot on the wind: one that leaves its thing for another, one that
   // drifts off, one that blows in. A thing that stays is carried whole, and is not stirred.
   air: null,
+  // A DOT THAT WAS GOING SOMEWHERE GOES ON THAT WAY ("onward"): how far, as a share of the page's
+  // width (each dot a little less or more, by chance). None (0): a dot sets out down its way from
+  // wherever it is, whichever way it was going. Craig, 29 November, of waves whose paint runs
+  // along them: "they should be moving in the direction they're heading ... the waves all just
+  // lift away." Which way a dot is heading is ITS OWN MOTION at the tap (its second question,
+  // dots.js: what its stroke shows), not what carries it. So:
+  //   a dot that becomes another   sets out the way it was heading, and is turned onto its way
+  //                                from there; and comes in to its place the way that place's
+  //                                dot is heading (HEADED says how its way is bent)
+  //   a dot that only goes         drifts off the way it was heading, and not by the river
+  //   a dot that only comes        blows in from behind where its dot is heading
+  // A dot that stands has no heading, and goes as it did. (A whirl carries its dots round: a dot
+  // that becomes another by a whirl is not turned by this.)
+  onward: 0,
   // Which chance it is: another number, and other dots go to other places.
   chance: 1
 };
@@ -149,6 +163,21 @@ const OWN_CHANCE = { keeps: 19, takes: 29, river: 23, sets: 31, turnA: 101, turn
 // (and of a dot that drifts: which way it would have gone, how far it drifts, and, with no
 // river, which way the wind of this change blows)
 const DRIFT_CHANCE = { place: 41, far: 43, wind: 47 };
+// WHICH WAY A DOT IS HEADING ("onward"): from where it was so many ticks ago ("back") to where it
+// is. One that has gone less than "least" of the page's width in that time is hardly heading
+// anywhere: it counts for as much less (none, if it stands).
+// HOW ITS WAY IS BENT BY IT: what a weight on a spring does that is given a push, and then stops
+// dead (critically damped): out quickly, the farthest at "peak" of its way, and back slowly. By
+// "home" of its way it is being brought in, and at its end it is in: so it lands on its place.
+// (A shape, for the way; a dot's pace along it is its ease's. Nothing is stepped.)
+const HEADING = { back: 4, least: 0.0006 },
+  HEADED = { peak: 0.18, home: 0.55, chance: 73 };
+const headedAt = s => {
+  if (s <= 0 || s >= 1) return 0;
+  const out = (s / HEADED.peak) * Math.exp(1 - s / HEADED.peak),
+    t = Math.max(0, (s - HEADED.home) / (1 - HEADED.home));
+  return out * (1 - t * t * (3 - 2 * t));
+};
 // (and of each wave of the air: which way it runs, how long it is, where it begins, how quickly
 // it runs and which way)
 const AIR_CHANCE = { way: 53, long: 59, begins: 61, quick: 67, back: 71 };
@@ -331,9 +360,26 @@ function atTheTap(from, to, tick, how) {
     for (let i = 0; i < n; i++) out[i] = left[i] > how.ticks + OVER ? 1 : 0;
     return out;
   };
+  // (which way each dot is heading, and how much that counts: across and down, one long at the
+  // most. Asked only if the change is told to go onward: it is the thing's second question.)
+  const headings = (thing, d, n) => {
+    const out = { x: new Float32Array(n), y: new Float32Array(n) };
+    if (!(how.onward > 0)) return out;
+    const [x, y] = [d.x.slice(0, n), d.y.slice(0, n)],
+      was = thing.was(tick, new Float32Array(n).fill(HEADING.back));
+    for (let i = 0; i < n; i++) {
+      const [dx, dy] = [x[i] - was.x[i], y[i] - was.y[i]],
+        far = Math.hypot(dx, dy),
+        counts = Math.min(1, far / (HEADING.least * PAGE.wide));
+      if (far > 0) [out.x[i], out.y[i]] = [(dx / far) * counts, (dy / far) * counts];
+    }
+    return out;
+  };
   return {
     na,
     nb,
+    headsA: headings(from, p, na),
+    headsB: headings(to, q, nb),
     ax: p.x.slice(0, na),
     ay: p.y.slice(0, na),
     bx: q.x.slice(0, nb),
@@ -676,9 +722,12 @@ function theRestByRiver(atTap, match, how, grows) {
 // lands. See "twoEnds".)
 function waysAndTimes(pairs, atTap, how) {
   const { n, fromRow, toRow, kind, river, free, grown, off } = pairs,
-    { ax, ay, bx, by } = atTap,
+    { ax, ay, bx, by, headsA, headsB } = atTap,
     paces = how.paces,
-    K = river ? Math.max(2, Math.round(how.places)) : 0,
+    // (a way is bent by a river, or by which way its dot was heading)
+    K = river || how.onward > 0 ? Math.max(2, Math.round(how.places)) : 0,
+    // (how far onward a dot goes: each a little less or more, by chance)
+    onward = i => how.onward * PAGE.wide * (0.7 + 0.6 * chanceOf(i, HEADED.chance)),
     rowsOf = many => Array.from({ length: many }, () => new Float32Array(n));
   const asides = { x: rowsOf(K), y: rowsOf(K) },
     wait = new Float32Array(n),
@@ -773,13 +822,34 @@ function waysAndTimes(pairs, atTap, how) {
           Math.hypot(way[0][0] - x, way[0][1] - y) +
           Math.hypot(way[way.length - 1][0] - tx, way[way.length - 1][1] - ty);
       }
+      // IT GOES ON THE WAY IT WAS HEADING ("onward"), and comes in the way its place's dot is
+      // heading: its way is bent so, over what a river bends it. (Not round a whirl.)
+      if (how.onward > 0 && !sweep) {
+        const far = onward(i);
+        for (let j = 0; j < K; j++) {
+          const share = (j + 1) / (K + 1),
+            [out, in_] = [far * headedAt(share), far * headedAt(1 - share)];
+          asides.x[j][i] += headsA.x[a] * out - headsB.x[b] * in_;
+          asides.y[j][i] += headsA.y[a] * out - headsB.y[b] * in_;
+        }
+      }
     }
     if (kind[i] !== BECAME && how.drift > 0) {
       const goes = kind[i] === GOES,
         others = goes ? free.b : free.a,
         far = how.drift * PAGE.wide * (0.5 + chanceOf(i, DRIFT_CHANCE.far));
       let way;
-      if (river && others.length) {
+      // (a dot that was heading somewhere drifts off that way; one whose place's dot is heading
+      // somewhere blows in from behind it. "onward")
+      const [hx, hy] = goes ? [headsA.x[a], headsA.y[a]] : [headsB.x[b], headsB.y[b]],
+        heads = how.onward > 0 && Math.hypot(hx, hy) > 0.5;
+      if (heads) {
+        const to = goes ? 1 : -1;
+        way = [
+          [x, y],
+          [x + to * hx * far, y + to * hy * far]
+        ];
+      } else if (river && others.length) {
         const o = others[Math.floor(chanceOf(i, DRIFT_CHANCE.place) * others.length)],
           [ox, oy] = goes ? [bx[o], by[o]] : [ax[o], ay[o]];
         // (from its own place: a dot that comes, the way to there, said backwards)
