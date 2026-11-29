@@ -203,7 +203,7 @@ const PAINT = `#version 300 es
   in float radius;
   in float lit;
   in float chance;
-  uniform float bristles, dry;
+  uniform float bristles, dry, grain;
   out vec4 paint_;
   /* (a chance for each whole number: the same wherever it is asked) */
   float chanceOf(float n) { return fract(sin(n * 12.9898 + 4.1414) * 43758.5453); }
@@ -251,15 +251,18 @@ const PAINT = `#version 300 es
         within * within * (3.0 - 2.0 * within));
       /* (a mark too small to show a bristle is not striped: it would only flicker) */
       float fine_ = smoothstep(1.2, 3.5, radius);
-      paint = mix(0.5, paint, fine_);
+      /* (nor is one that is told to be flat: styles.js, "grain") */
+      paint = mix(0.5, paint, fine_ * grain);
       /* IT IS NARROWER AT ITS END, where the brush was leaving the canvas */
       float held = mix(0.5, 1.0, smoothstep(0.0, 0.4, s));
       shape = clamp(edge * mix(1.0, held, fine_) + 0.5 - far, 0.0, 1.0);
       /* AND ITS PAINT GIVES OUT toward that end: only the fullest bristles still leave any */
-      float gone = dry * (1.0 - s) * fine_;
+      float gone = dry * (1.0 - s) * fine_ * grain;
       shape *= smoothstep(gone - 0.12, gone + 0.12, paint + 0.12);
       /* (more paint is a ridge that takes the light; less lets the dark under it through) */
-      tint = colour.rgb * (0.78 + 0.4 * paint) + 0.08 * smoothstep(0.75, 1.0, paint) * fine_;
+      tint = colour.rgb * (0.78 + 0.4 * paint)
+        + 0.08 * smoothstep(0.75, 1.0, paint) * fine_ * grain;
+      tint = mix(colour.rgb, tint, grain);
     }
     float a = colour.a * shape;
     /* (as a glow: strongest at the dot, and gone at its reach) */
@@ -324,7 +327,7 @@ function strokePainter(canvas, told = {}) {
   for (const name in DEPTH) if (toldDepth[name] === undefined) how[name] = style[name];
   const NUMBERS = [
       ...['wideBy', 'still', 'vary', 'snap', 'strength', 'vivid', 'tone', 'rainbow', 'twinkle'],
-      ...['fat', 'bristles', 'dry']
+      ...['fat', 'bristles', 'dry', 'grain']
     ],
     WORN = [...NUMBERS, 'mark', 'blend', 'low', 'high', 'now'],
     blended = as =>

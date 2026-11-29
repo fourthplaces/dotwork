@@ -180,6 +180,8 @@ function change(from, to, told = {}, tick = 0) {
     made = {
       ...{ tap: tick, lasts: window_, kinds: KINDS },
       ...{ fromRow, toRow, kind, idA: atTap.idA, idB: atTap.idB, leftB: atTap.leftB },
+      // (which rows grow out of their own thing, or sink back into it: "grownOfItself")
+      grown: pairs.grown,
       ...{ wait: times.wait, takes: times.takes, rests: times.rests },
       ...{ asides: times.asides, drift: times.drift, shows: how.shows, ease: how.ease },
       ...{ brush: how.brush, brushAtTap: atTap.brushAtTap, air: airOf(how), whirl: times.whirl }
@@ -362,8 +364,9 @@ function paired(from, to, atTap, how) {
     };
   theSame(from, to, atTap, match);
   hersInAnotherForm(from, to, atTap, match);
-  const { river, free } = theRestByRiver(atTap, match, how);
-  return { ...whatIsLeftOver(atTap, match), river, free };
+  const grows = grownOfItself(from, to, atTap, match),
+    { river, free } = theRestByRiver(atTap, match, how, grows);
+  return { ...whatIsLeftOver(atTap, match, grows), river, free };
 }
 
 // One number for whose a place is and which place of theirs it is: two rows with the same one are
@@ -373,7 +376,9 @@ const keyOf = (whose, place) => whose * 1048576 + place;
 // WHAT IS LEFT OVER GOES, OR COMES, WHERE IT IS (the last of the four parts of pairing): what
 // there was no pair for, and what will not last the window. And so THE ROWS: a row for every dot
 // of the scene left, then one for every dot that only comes.
-function whatIsLeftOver(atTap, match) {
+// (And which of those GROW OUT OF THEIR OWN THING, or sink back into it: "grown", and how far
+// from the end each has the end it has not is, "off". See "grownOfItself".)
+function whatIsLeftOver(atTap, match, grows) {
   const { na, nb } = atTap,
     { toOf, fromOf, kindA } = match;
   let n = na;
@@ -381,11 +386,14 @@ function whatIsLeftOver(atTap, match) {
   const fromRow = new Int32Array(n),
     toRow = new Int32Array(n),
     kind = new Uint8Array(n),
+    grown = new Uint8Array(n),
+    off = { x: new Float32Array(n), y: new Float32Array(n) },
     count = Object.fromEntries(KINDS.map(name => [name, 0]));
   for (let a = 0; a < na; a++) {
     fromRow[a] = a;
     toRow[a] = toOf[a];
     kind[a] = toOf[a] < 0 ? GOES : kindA[a];
+    if (toOf[a] < 0 && grows.a[a]) [grown[a], off.x[a], off.y[a]] = [1, grows.ax[a], grows.ay[a]];
   }
   let i = na;
   for (let b = 0; b < nb; b++)
@@ -393,10 +401,11 @@ function whatIsLeftOver(atTap, match) {
       fromRow[i] = -1;
       toRow[i] = b;
       kind[i] = COMES;
+      if (grows.b[b]) [grown[i], off.x[i], off.y[i]] = [1, grows.bx[b], grows.by[b]];
       i++;
     }
   for (let i = 0; i < n; i++) count[KINDS[kind[i]]]++;
-  return { n, fromRow, toRow, kind, count };
+  return { n, fromRow, toRow, kind, count, grown, off };
 }
 
 // THE SAME DOT (the first of the four parts of pairing): the same home, the same place. Always.
@@ -510,18 +519,110 @@ function hersInAnotherForm(from, to, atTap, match) {
   }
 }
 
+// A THING THAT HAS MORE DOTS IN THE ONE SCENE THAN IN THE OTHER GROWS THEM OF ITSELF (THE FORK).
+// A thing shown bigger may have more dots (scene.js, "room"; and always, where a book's dots are
+// even: said.js, "evenDots"). Those it has in both scenes are carried, as ever. THOSE IT HAS IN
+// ONLY ONE do not fly in from other things, nor blow in on the wind: each comes up INSIDE THE
+// THING, at its own place in it as the thing stood in the scene left, and is carried out to its
+// place with the dots beside it; and one that goes sinks back into the thing as it is come to.
+// So a thing that comes near is one thing all the way, and only shows more of itself.
+// Craig, 29 November: "When the seagull zooms in, can we keep the dot size the same?"; and, 28
+// November: "The entities that are solid shouldn't fade."
+// WHERE A PLACE OF THE ONE SCENE IS IN THE OTHER is read from the dots the thing keeps: the one
+// straight map (a stretch, a turn, a mirror: least squares) that best takes each kept dot's place
+// at the tap in the scene left to its place in the scene come to, each from the middle of them.
+// It gives: for each row of each scene, whether it is such a dot ("a", "b"), and how far from
+// its own place its other end is ("ax", "ay"; "bx", "by").
+const GROWN = { least: 8, flat: 1e-9 };
+function grownOfItself(from, to, atTap, match) {
+  const { na, nb, ax, ay, bx, by, aSeen, bSeen, aLasts, bLasts } = atTap,
+    { toOf, fromOf } = match,
+    grows = {
+      ...{ a: new Uint8Array(na), b: new Uint8Array(nb) },
+      ...{ ax: new Float32Array(na), ay: new Float32Array(na) },
+      ...{ bx: new Float32Array(nb), by: new Float32Array(nb) }
+    };
+  if (!from.entity || !to.entity) return grows;
+  // (the dots each thing keeps: as rows of the scene left)
+  const kept = new Map();
+  for (let a = 0; a < na; a++) {
+    const b = toOf[a],
+      whose = from.entity[a];
+    if (b < 0 || whose < 0 || to.entity[b] !== whose) continue;
+    let e = kept.get(whose);
+    if (!e) kept.set(whose, (e = []));
+    e.push(a);
+  }
+  const maps = new Map();
+  for (const [whose, rows] of kept) {
+    if (rows.length < GROWN.least) continue;
+    let [cax, cay, cbx, cby] = [0, 0, 0, 0];
+    for (const a of rows) {
+      cax += ax[a];
+      cay += ay[a];
+      cbx += bx[toOf[a]];
+      cby += by[toOf[a]];
+    }
+    [cax, cay, cbx, cby] = [cax, cay, cbx, cby].map(sum => sum / rows.length);
+    // (sums of: its place in the scene left by itself; its place in the scene come to by that)
+    let [xx, xy, yy, ux, uy, vx, vy] = [0, 0, 0, 0, 0, 0, 0];
+    for (const a of rows) {
+      const [x, y] = [ax[a] - cax, ay[a] - cay],
+        [u, v] = [bx[toOf[a]] - cbx, by[toOf[a]] - cby];
+      xx += x * x;
+      xy += x * y;
+      yy += y * y;
+      ux += u * x;
+      uy += u * y;
+      vx += v * x;
+      vy += v * y;
+    }
+    const det = xx * yy - xy * xy;
+    if (!(det > GROWN.flat * (xx + yy) ** 2)) continue;
+    // (the map from the scene left to the scene come to; and, turned round, back again)
+    const m = [(ux * yy - uy * xy) / det, (uy * xx - ux * xy) / det],
+      n = [(vx * yy - vy * xy) / det, (vy * xx - vx * xy) / det],
+      turned = m[0] * n[1] - m[1] * n[0];
+    if (!(Math.abs(turned) > GROWN.flat)) continue;
+    maps.set(whose, {
+      ...{ cax, cay, cbx, cby, m, n },
+      back: [[n[1] / turned, -m[1] / turned], [-n[0] / turned, m[0] / turned]]
+    });
+  }
+  for (let a = 0; a < na; a++) {
+    const map = from.entity[a] >= 0 && maps.get(from.entity[a]);
+    if (!map || toOf[a] >= 0 || !(aSeen[a] > 0) || !aLasts[a]) continue;
+    const [x, y] = [ax[a] - map.cax, ay[a] - map.cay];
+    grows.a[a] = 1;
+    grows.ax[a] = map.cbx + map.m[0] * x + map.m[1] * y - ax[a];
+    grows.ay[a] = map.cby + map.n[0] * x + map.n[1] * y - ay[a];
+  }
+  for (let b = 0; b < nb; b++) {
+    const map = to.entity[b] >= 0 && maps.get(to.entity[b]);
+    if (!map || fromOf[b] >= 0 || !(bSeen[b] > 0) || !bLasts[b]) continue;
+    const [u, v] = [bx[b] - map.cbx, by[b] - map.cby];
+    grows.b[b] = 1;
+    grows.bx[b] = map.cax + map.back[0][0] * u + map.back[0][1] * v - bx[b];
+    grows.by[b] = map.cay + map.back[1][0] * u + map.back[1][1] * v - by[b];
+  }
+  return grows;
+}
+
 // THE REST, BY THE RIVER (the third part): what is free to travel, and where it is free to go, of what will
 // last. Which goes to which is by chance. And the river is made from these, and from nothing else:
 // it gives the river (or none). (If the river is more than one stream, paint goes by the stream
 // that claims it, to a place that stream reaches, by chance among those. What a stream cannot
 // place is left over.)
-function theRestByRiver(atTap, match, how) {
+function theRestByRiver(atTap, match, how, grows) {
   const { na, nb, ax, ay, bx, by, aSeen, bSeen, aLasts, bLasts } = atTap,
     { toOf, fromOf, kindA } = match,
     freeA = [],
     freeB = [];
-  for (let a = 0; a < na; a++) if (toOf[a] < 0 && aSeen[a] > 0 && aLasts[a]) freeA.push(a);
-  for (let b = 0; b < nb; b++) if (fromOf[b] < 0 && bSeen[b] > 0 && bLasts[b]) freeB.push(b);
+  // (but for what grows out of its own thing, or sinks back into it: that goes nowhere else)
+  for (let a = 0; a < na; a++)
+    if (toOf[a] < 0 && aSeen[a] > 0 && aLasts[a] && !grows.a[a]) freeA.push(a);
+  for (let b = 0; b < nb; b++)
+    if (fromOf[b] < 0 && bSeen[b] > 0 && bLasts[b] && !grows.b[b]) freeB.push(b);
   const asDots = (rows, x, y) => ({
     n: rows.length,
     x: Float32Array.from(rows, i => x[i]),
@@ -574,7 +675,7 @@ function theRestByRiver(atTap, match, how) {
 // (HOW MUCH OF IT IS SEEN is not a path: it goes out of sight where it is, and comes up where it
 // lands. See "twoEnds".)
 function waysAndTimes(pairs, atTap, how) {
-  const { n, fromRow, toRow, kind, river, free } = pairs,
+  const { n, fromRow, toRow, kind, river, free, grown, off } = pairs,
     { ax, ay, bx, by } = atTap,
     paces = how.paces,
     K = river ? Math.max(2, Math.round(how.places)) : 0,
@@ -629,6 +730,13 @@ function waysAndTimes(pairs, atTap, how) {
   for (let i = 0; i < n; i++) {
     const a = fromRow[i],
       b = toRow[i];
+    // (what grows out of its own thing is carried with it: the whole window, and no way but
+    // straight from where it is in the thing as it stood)
+    if (grown[i]) {
+      drift.x[i] = off.x[i];
+      drift.y[i] = off.y[i];
+      continue;
+    }
     if (!hasItsOwnTime(kind[i])) continue;
     const x = a >= 0 ? ax[a] : bx[b],
       y = a >= 0 ? ay[a] : by[b];
@@ -704,11 +812,12 @@ function waysAndTimes(pairs, atTap, how) {
   // FITTED INTO THE WINDOW, in whole ticks as the window is: the last of them arrives on its last
   // tick.
   let last = 0;
-  for (let i = 0; i < n; i++) if (hasItsOwnTime(kind[i])) last = Math.max(last, wait[i] + takes[i]);
+  const timed = i => hasItsOwnTime(kind[i]) && !grown[i];
+  for (let i = 0; i < n; i++) if (timed(i)) last = Math.max(last, wait[i] + takes[i]);
   if (last > 0) {
     const fit = how.ticks / last;
     for (let i = 0; i < n; i++)
-      if (hasItsOwnTime(kind[i])) {
+      if (timed(i)) {
         const sets = Math.round(wait[i] * fit),
           arrives = Math.max(sets + 1, Math.round((wait[i] + takes[i]) * fit));
         wait[i] = sets;

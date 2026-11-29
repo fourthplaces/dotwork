@@ -66,7 +66,9 @@ const MADE = {
     // (and how the air it goes through pushes a dot aside: its waves, and how far each pushes)
     // (and the whirl that carries its travelling dots round, if one does: its middle, and how
     // far round each dot sweeps)
-    ...['air', 'whirl']
+    ...['air', 'whirl'],
+    // (and which rows grow out of their own thing, or sink back into it: change.js)
+    'grown'
   ]
 };
 

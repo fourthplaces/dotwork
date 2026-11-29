@@ -45,6 +45,7 @@
   <button id="forces" class="this">forces</button>
   <button id="bones" class="this">bones</button>
   <button id="brush" class="this">brush</button>
+  <button id="even" class="this">even dots</button>
   <button id="fold">knobs</button>
   <span id="folded">
     <label id="high">swell height <input type="range" min="0" max="0.03" step="0.001" value="0.012"></label>
@@ -55,7 +56,8 @@
     <label id="body">body <input type="range" min="0" max="0.12" step="0.004" value="0.032"></label>
     <label id="bend">bend <input type="range" min="0" max="1.2" step="0.05" value="0.5"></label>
     <label id="fat">brush width <input type="range" min="1" max="4" step="0.1" value="2.4"></label>
-    <label id="dry">dry <input type="range" min="0" max="1" step="0.05" value="0.7"></label>
+    <label id="grain">texture <input type="range" min="0" max="1" step="0.05" value="0"></label>
+    <label id="fade">far fade <input type="range" min="0" max="1" step="0.05" value="0.35"></label>
     <label id="long">stroke length <input type="range" min="0.1" max="1.2" step="0.05" value="0.55"></label>
   </span>
 </div>
@@ -72,18 +74,41 @@ const canvas = document.getElementById('room'),
 // (it is painted as the book is: the painter's own style for paintings, "?style=" for another)
 const wearing = Object.hasOwn(STYLES, asked.get('style')) ? asked.get('style') : 'painted';
 canvas.style.background = 'rgb(' + styleOf(wearing).ground.join(',') + ')';
+// EVEN DOTS: every dot is one size, however big its thing is shown (a thing shown bigger has more dots, not bigger
+// ones: the fork's said.js, "evenDots"). Craig, of the gull shown near: "can we keep the dot size the same? They get
+// really big when zooming in". Off: the book as it was, where a thing's dots grow with it.
+// FAR FADE: how much fainter a thing is the farther back it stands (the painter's own "darker": painter.js, DEPTH).
+// Craig: "It would be great to fade items as they are further away". FAR_FROM, FAR_OVER: where far begins, and how
+// much farther back a thing is at its faintest, in the page's own measure: from the boat to a little behind the sky.
+const even = document.getElementById('even'),
+  fadeKnob = document.querySelector('#fade input'),
+  [FAR_FROM, FAR_OVER] = [-0.1, 1.6],
+  faded = () => {
+    painter.set('darkFrom', FAR_FROM);
+    painter.set('darkOver', FAR_OVER);
+    painter.set('darker', Number(fadeKnob.value));
+  };
+if (asked.get('even') === 'off') even.className = '';
+if (asked.has('fade')) fadeKnob.value = Number(asked.get('fade'));
+fadeKnob.oninput = faded;
+faded();
+
 // THE BRUSH: every stroke painted as the mark of a brush (the fork's styles.js, "brushed"), or as the plain stroke it
-// was. It is the painter's alone: the dots are the same dots, at the same places.
+// was. It is the painter's alone: the dots are the same dots, at the same places. (Flat, unless "texture" is turned up:
+// Craig, of its bristles: "I would like to remove the texture. keep it flat".)
 const brush = document.getElementById('brush'),
   brushKnob = name => document.querySelector('#' + name + ' input'),
-  worn = () =>
+  worn = () => {
     painter.wear(
       brush.className === 'this'
-        ? { ...STYLES[wearing], ...STYLES.brushed, fat: Number(brushKnob('fat').value), dry: Number(brushKnob('dry').value) }
+        ? { ...STYLES[wearing], ...STYLES.brushed, fat: Number(brushKnob('fat').value), grain: Number(brushKnob('grain').value) }
         : { ...STYLES[wearing] }
     );
+    // (a style says how depth is seen too: so it is told again what this page's knob says)
+    faded();
+  };
 if (asked.get('brush') === 'off') brush.className = '';
-for (const name of ['fat', 'dry']) {
+for (const name of ['fat', 'grain']) {
   if (asked.has(name)) brushKnob(name).value = Number(asked.get(name));
   brushKnob(name).oninput = worn;
 }
@@ -221,11 +246,12 @@ let show = null,
   tick = 0;
 async function open() {
   const on = forces.className === 'this',
-    which = on ? JSON.stringify(turned()) : 'plain';
+    evenly = even.className === 'this',
+    which = (on ? JSON.stringify(turned()) : 'plain') + (evenly ? ', even' : '');
   if (!opened[which]) {
     making = true;
     const said = on ? natural(written.book, turned()) : written.book,
-      made = bookOf({ ...written, book: said }, { rate, budget });
+      made = bookOf({ ...written, book: { ...said, evenDots: evenly } }, { rate, budget });
     await madeBefore(
       made,
       (n, all) => {
@@ -233,7 +259,7 @@ async function open() {
       },
       onCard ? picture => painter.card.of(picture) : undefined
     );
-    for (const name in opened) if (name !== 'plain') delete opened[name];
+    for (const name in opened) if (!name.startsWith('plain')) delete opened[name];
     opened[which] = made;
     making = false;
   }
@@ -265,6 +291,11 @@ await open();
 forces.onclick = async () => {
   if (making) return;
   forces.className = forces.className === 'this' ? '' : 'this';
+  await open();
+};
+even.onclick = async () => {
+  if (making) return;
+  even.className = even.className === 'this' ? '' : 'this';
   await open();
 };
 bones.onclick = async () => {

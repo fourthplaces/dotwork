@@ -14,7 +14,8 @@
                mark of a brush (below)
      fat, bristles, dry    of a brush's mark: how many times wider a stroke that is drawn out is
                than a dot that stands; how many bristles lie across it; and how far the paint
-               gives out toward its end, from 0 (not at all) to 1
+               gives out toward its end, from 0 (not at all) to 1; and "grain": how much its
+               bristles show, from 0 (the stroke is one flat colour, and whole to its end) to 1
      blend     how one dot lies on what is there (BLENDS): as paint (over it), as light (added to
                it), or as ink (darkening it: for a pale ground)
      ground    the colour of the page behind everything
@@ -44,7 +45,7 @@ const PLAIN = {
   ...{ mark: 'stroke', blend: 'paint', ground: [11, 12, 15], wideBy: 1, vary: 0, snap: 0 },
   ...{ strength: 1, vivid: 1, tone: 0, low: [0, 0, 0], high: [255, 255, 255], rainbow: 0 },
   ...{ twinkle: 0, glow: 0, glowWide: 5, trail: 0 },
-  ...{ fat: 1, bristles: 6, dry: 0.5 },
+  ...{ fat: 1, bristles: 6, dry: 0.5, grain: 1 },
   ...{ darker: 0, smaller: 0, darkFrom: -1.1, darkOver: 3.5 }
 };
 
@@ -59,6 +60,9 @@ const STYLES = {
   // going and gives out behind, where only the fullest bristles still leave paint; and its end
   // is ragged and narrower. (painter.js, PAINT, the mark 6.)
   brushed: { mark: 'brush', fat: 2.4, bristles: 6, dry: 0.7 },
+  // The same brush, and no mark of its bristles: each stroke one flat colour. Craig, the same
+  // day, of the bristles: "I would like to remove the texture. keep it flat".
+  'flat brush': { mark: 'brush', fat: 2.4, grain: 0 },
   // The same, each dot giving off light.
   glow: { glow: 0.8 },
   // Small dots and much light (Craig: "more glow. Maybe make particles smaller").

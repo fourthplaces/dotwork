@@ -194,7 +194,9 @@ function sceneOf(scene, palette, apart = 1, forms = formsOf(palette)) {
       entities[entity.name] = {
         at: [entity.at[0], entity.at[1], entity.depth],
         size: entity.size,
-        scale: ownSize(entity),
+        // (THE FORK, "evenDots": its dots are no bigger for it. Craig, 29 November, of the gull
+        // shown near: "can we keep the dot size the same? They get really big when zooming in")
+        scale: entity.even ? 1 : ownSize(entity),
         set: setBy(entity),
         // HOW FAR APART IN DEPTH THE SCENE'S THINGS STAND: all of it so many times deeper.
         deep: apart,
@@ -227,7 +229,8 @@ function sceneOf(scene, palette, apart = 1, forms = formsOf(palette)) {
             ? [{ axis: WAYS.upright, through: [0, 0, 0], ...entity.spin, round: true }]
             : [])
         ],
-        room: entity.paint && entity.paint.size ? 1 : ownSize(entity) ** 2,
+        // (and where its dots are no bigger, there are more of them: whoever's paint it is)
+        room: entity.paint && entity.paint.size && !entity.even ? 1 : ownSize(entity) ** 2,
         brushSaid: { form: entity.brush ?? null, above: entity.brushAbove ?? null }
       };
       // ITS FORM, made once: the very shapes, wherever it is shown.

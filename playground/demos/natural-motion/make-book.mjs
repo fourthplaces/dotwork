@@ -41,7 +41,8 @@ const book = {
     { name: 'gull, gliding', holds: { sky: sea.sky, clouds: sea.clouds, her: { as: 'gliding', at: [0, -0.05], size: 0.8 } } },
     { name: 'gull, skimming', holds: { ...sea, her: { as: 'skimming', at: [0, -0.02], size: 0.7 } } },
     { name: 'both', holds: { ...sea, boat: { as: 'v135', at: [-0.08, 0.02], size: 0.55 },
-        her: { as: 'gliding', at: [0.22, -0.2], size: 0.26 } } }
+        // (she is far off here, and so stands farther back than the boat: the painter may fade what is far)
+        her: { as: 'gliding', at: [0.22, -0.2], size: 0.26, depth: 0.25 } } }
   ]
 };
 fs.writeFileSync(new URL('book.json', import.meta.url), JSON.stringify(book, null, 1));

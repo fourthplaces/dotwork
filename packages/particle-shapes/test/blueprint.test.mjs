@@ -85,7 +85,7 @@ test('the blueprint lists every record and every name a record has, as the engin
   said['to and fro'].push('flows');
   // (and a line, and so a change, of the air it goes through)
   said.between.push('air', 'whirl');
-  said.change.push('air', 'whirl');
+  said.change.push('air', 'whirl', 'grown');
   assert.deepEqual(said, MADE);
 });
 

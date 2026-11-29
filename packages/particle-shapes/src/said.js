@@ -11,6 +11,8 @@
                  An actor is never gone, only off the stage: a scene that holds its id holds that actor.
                  It may say "offstage", how it stands when no scene places it, said as a placing is:
                  every scene that does not place it then holds it there, and it is carried on and off
+     evenDots    (the fork) true: every dot of the book is one size, however big its entity is shown; shown
+                 bigger, an entity has more dots and no bigger ones (even one whose paint is its own)
      scenes      in order: each places some of the entities. A SCENE IS A STATE OF THE STAGE, and any may
                  be gone to from any other
 
@@ -214,7 +216,7 @@ const listOf = said => (said === NOT_SAID ? [] : [].concat(said));
 const SAYS = {
   book: {
     ...{ title: NOT_SAID, brush: NOT_SAID, entities: NOT_SAID, cast: NOT_SAID, scenes: NOT_SAID },
-    ...{ changes: NOT_SAID, change: NOT_SAID }
+    ...{ changes: NOT_SAID, change: NOT_SAID, evenDots: NOT_SAID }
   },
   entity: {
     ...{ label: NOT_SAID, density: 2, dots: NOT_SAID, paint: NOT_SAID, forms: NOT_SAID },
@@ -309,6 +311,8 @@ function readBook(book, paintingNamed) {
     waiting = [],
     paintings = new Set();
   if (!all.entities || !all.scenes) throw new Error('A book must say its entities and its scenes');
+  if (all.evenDots !== NOT_SAID && typeof all.evenDots !== 'boolean')
+    throw new Error('A book says whether its dots are even ("evenDots") as true or false');
   // (its own list of them: a state said later is put after the last, and the book as it was
   // written is left as it was)
   all.scenes = [...all.scenes];
@@ -801,6 +805,8 @@ function readBook(book, paintingNamed) {
         itself: itself.get(kind),
         paint: entity.paint,
         dots: entity.dots,
+        // (THE FORK: every dot of the book is one size, however big its thing is shown: scene.js)
+        even: all.evenDots === true,
         // (the brush said above its form, the nearest first: its entity's, that of what holds
         // it, the scene's, the book's. Its form's own, and each arrow's, are the form's: below)
         brushAbove: entity.brush ?? (parent ? parent.brush : NOT_SAID) ?? scene.brush ?? all.brush,

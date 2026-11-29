@@ -26,7 +26,9 @@ const ASIDES_ACROSS = 1024,
   // (how many waves the air of a change may be made of: line.js)
   AIR_MOST = AIR_WAVES_MOST,
   // (how many cells across the grid of an end's standings is: two cells to a standing)
-  STANDS_ACROSS = 64;
+  STANDS_ACROSS = 64,
+  // (what a row's kind is said as, more, if it grows out of its own thing: more than any kind)
+  GROWN = 8;
 const CHANGE = `${HEAD}
   /* rows: which row it is of the scene left, and of the scene come to; which kind of dot.
      names: which dot each of those rows held at the tap; and the brush its row of the scene
@@ -150,6 +152,10 @@ const CHANGE = `${HEAD}
 
   void main() {
     int a = int(rows.x), b = int(rows.y), kind = int(rows.z);
+    /* (a row that grows out of its own thing, or sinks back into it, says so with its kind: so
+       many more than it. change.js, "grownOfItself") */
+    bool grown = kind >= ${GROWN};
+    if (grown) kind -= ${GROWN};
     vec4 placeA = cellOf(fromPlace, a), placeB = cellOf(toPlace, b);
     /* HOW LONG BEFORE NOW THIS PLACE OF ITS WAY IS, in ticks (card-scene.js, "ago"). Each end is
        where its own dot was then, its carrying held as now: the end says that itself. Which dot
@@ -242,7 +248,7 @@ const CHANGE = `${HEAD}
         at = ma.xyz + (mb.xyz - ma.xyz) * share + v;
       }
       /* and drawn toward each place of its river: the line used on itself so many times over */
-      bool aside = kind == comes || (itsA && (kind == became || kind == goes));
+      bool aside = !grown && (kind == comes || (itsA && (kind == became || kind == goes)));
       if (share > 0.0 && share < 1.0 && aside) {
         float down[${PLACES_MOST + 2}];
         down[0] = 1.0;
@@ -397,7 +403,7 @@ function changeOn(kit) {
     for (let i = 0; i < n; i++) {
       const a = made.fromRow[i],
         b = made.toRow[i];
-      rows.set([a, b, made.kind[i]], i * 3);
+      rows.set([a, b, made.kind[i] + (made.grown && made.grown[i] ? GROWN : 0)], i * 3);
       if (a >= 0) backA[a] = i;
       if (b >= 0) backB[b] = i;
       names.set(

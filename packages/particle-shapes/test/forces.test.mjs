@@ -21,6 +21,9 @@ import { JOINTS, bonesAt, bent } from '../src/shape-at.js';
 import { flowKept, flown } from '../src/flows.js';
 import { wayOf } from '../src/standing.js';
 import { written } from './the-book.mjs';
+import { row } from './by-hand.mjs';
+import { sceneOf } from '../src/scene.js';
+import { paletteOf } from '../src/palette.js';
 
 const with_ = say => {
   const copy = JSON.parse(JSON.stringify(written.book));
@@ -385,4 +388,95 @@ test('water carries a stroke whole: asked where a dot was, the swell is as it is
     flown([round], [0.2, 0.1, 0], 1, 6.4, 0.5, 7),
     flown([round], [0.2, 0.1, 0], 1, 6.4, 0.5)
   );
+});
+
+// ---------------------------------------------------------------
+// EVEN DOTS, AND A THING THAT GROWS ITS DOTS OF ITSELF. Craig, 29 November, of the gull shown
+// near: "When the seagull zooms in, can we keep the dot size the same? They get really big when
+// zooming in". (src/said.js, "evenDots"; src/scene.js, "room"; src/change.js, "grownOfItself".)
+const GULL = { ax: 0.2, ay: -0.1, bx: -0.3, by: 0.25, grows: 3 },
+  // (a gull of sixteen places on a grid, far off; and near, three times as big, somewhere
+  // else, with forty-eight places more among them)
+  inHer = k => [((k % 8) - 3.5) * 0.01, ((k >> 3) - 3.5) * 0.01],
+  herFar = Array.from({ length: 16 }, (_, k) => {
+    const [x, y] = inHer(k * 4);
+    return row(GULL.ax + x, GULL.ay + y, 'gull|gliding', k * 4, 'gull');
+  }),
+  herNear = Array.from({ length: 64 }, (_, k) => {
+    const [x, y] = inHer(k);
+    return row(GULL.bx + x * GULL.grows, GULL.by + y * GULL.grows, 'gull|gliding', k, 'gull');
+  }),
+  far_ = made([...herFar, ...cloud(40, 5, 'sea', 0, 0.5)]),
+  near_ = made([...herNear, ...cloud(40, 6, 'sky', 0, 0.5)]);
+
+test('a thing with more dots in the scene come to grows them of itself: each comes up at its own place in the thing as it stood, and is carried out with the dots beside it, by no river and on no wind', () => {
+  const c = change(far_, near_, how({ river: riverBetween, drift: 0.2, air: { stirs: 0.1 } }));
+  assert.deepEqual({ ...c.count }, { same: 16, turned: 0, became: 40, goes: 0, comes: 48 });
+  const [first, half, last] = [rows(c, 0), rows(c, 50), rows(c, 100)];
+  let grew = 0;
+  for (const v of first) {
+    if (v.kind !== 'comes') continue;
+    grew++;
+    const k = near_.place[v.to],
+      [x, y] = inHer(k),
+      [mid, end] = [half[v.i], last[v.i]];
+    // (unseen, where that place of hers is in the gull as she was)
+    assert.ok(Math.abs(v.x - (GULL.ax + x)) < 1e-5 && Math.abs(v.y - (GULL.ay + y)) < 1e-5, k);
+    assert.equal(v.seen, 0);
+    // (half way, half way and half seen: straight, as the dots she keeps go)
+    assert.ok(Math.abs(mid.x - (GULL.ax + x + GULL.bx + x * GULL.grows) / 2) < 1e-5, 'aside ' + k);
+    assert.ok(Math.abs(mid.y - (GULL.ay + y + GULL.by + y * GULL.grows) / 2) < 1e-5, 'aside ' + k);
+    assert.ok(Math.abs(mid.seen - 0.5) < 1e-5);
+    // (and at the end it is her dot, where it stands)
+    assert.ok(Math.abs(end.x - (GULL.bx + x * GULL.grows)) < 1e-5 && end.seen === 1);
+  }
+  assert.equal(grew, 48);
+  // (and a dot she keeps is beside the same dots all the way: one of hers that came up between
+  // two she kept is between them still)
+  const hers = v => v.to >= 0 && near_.home[v.to] === near_.home[0],
+    at = k => half.find(v => hers(v) && near_.place[v.to] === k);
+  assert.ok(Math.abs(at(2).x - (at(0).x + at(4).x) / 2) < 1e-5);
+});
+
+test('and one with fewer sinks them back into itself: each goes out of sight where its place is in the thing as it is come to', () => {
+  const c = change(near_, far_, how({ river: riverBetween, drift: 0.2 }));
+  assert.deepEqual({ ...c.count }, { same: 16, turned: 0, became: 40, goes: 48, comes: 0 });
+  const [first, almost] = [rows(c, 0), rows(c, 99.999)];
+  for (const v of first) {
+    if (v.kind !== 'goes') continue;
+    const [x, y] = inHer(near_.place[v.from]),
+      end = almost[v.i];
+    assert.equal(v.seen, 1);
+    assert.ok(Math.abs(end.x - (GULL.ax + x)) < 1e-3 && Math.abs(end.y - (GULL.ay + y)) < 1e-3);
+    assert.ok(end.seen < 1e-3);
+  }
+});
+
+test('a thing that keeps too few dots to say where its places are, grows none of itself: what is left over goes as it did', () => {
+  const few = made([...herFar.slice(0, 4), ...cloud(40, 5, 'sea', 0, 0.5)]),
+    c = change(few, near_, how({ river: riverBetween }));
+  assert.deepEqual({ ...c.count }, { same: 4, turned: 0, became: 40, goes: 0, comes: 60 });
+  assert.ok(!c.made.grown.some(Boolean));
+});
+
+test('a book whose dots are even: a thing shown bigger has no bigger dots but more of them, though its paint is its own', () => {
+  const painting = {
+      ...{ picture: 'by hand', width: 10, height: 10, painted: 1, palette: ['#ff0000'] },
+      ...{ x: [5], y: [5], c: [0] }
+    },
+    framed = evenDots => {
+      const read = readBook(
+        {
+          ...(evenDots === undefined ? {} : { evenDots }),
+          entities: { it: { paint: { size: 0.4 }, forms: { one: { painting: 'p' } } } },
+          scenes: [{ holds: { it: { size: 0.8 } } }]
+        },
+        () => painting
+      );
+      return sceneOf(read.scenes[0], paletteOf(read.paintings, 4)).entities.it;
+    };
+  for (const as of [undefined, false])
+    assert.deepEqual([framed(as).scale, framed(as).room], [2, 1]);
+  assert.deepEqual([framed(true).scale, framed(true).room], [1, 4]);
+  assert.throws(() => framed('yes'), /evenDots/);
 });

@@ -109,7 +109,7 @@ function changeAt(made, from, to) {
 //   asked.
 function twoEnds(from, to, made) {
   // ("tick": the tick of the tap)
-  const { fromRow, toRow, kind, idA, idB, leftB, tap: tick } = made,
+  const { fromRow, toRow, kind, idA, idB, leftB, tap: tick, grown } = made,
     n = kind.length,
     [SAME, TURNED, BECAME, GOES, COMES] = KINDS.map(name => made.kinds.indexOf(name)),
     // AN END: its dots as they are at a tick. And for each row, the place it stands on at that
@@ -234,7 +234,10 @@ function twoEnds(from, to, made) {
       standsOn(A, i, holdsA, a, b, itsA);
       standsOn(B, i, holdsB, b, a, b >= 0);
       // (a dot that flies, while it is that dot; and one that drifts off or blows in: below)
-      drawn[i] = k === COMES || (itsA && (k === BECAME || k === GOES)) ? 1 : 0;
+      // (but not one that grows out of its own thing, or sinks back into it: that is carried with
+      // its thing, change.js, "grownOfItself")
+      drawn[i] =
+        !(grown && grown[i]) && (k === COMES || (itsA && (k === BECAME || k === GOES))) ? 1 : 0;
       whichDot(i, p, q, holdsA, holdsB, now, itsA);
     }
   }
