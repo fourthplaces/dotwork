@@ -86,7 +86,9 @@ const GIVEN = `#version 300 es
   out float chance;
   /* (of a dab: which way the stroke lies on the screen, and how far from round it is here) */
   uniform float dab, big;
-  out vec2 dabbed;`;
+  out vec2 dabbed;
+  /* (how long a stroke is at the most, in its own widths: styles.js, "longest") */
+  uniform float longest;`;
 // GIVEN BY THE PROCESSOR: one number for each dot of each thing it wears, and its way as a grid
 // of fine numbers.
 const FROM_ROWS = `
@@ -127,6 +129,12 @@ const FROM_SHEETS = `
     return its * vec2(1.0, -1.0) * unit;
   }`;
 const RIBBON = `
+  /* a place on this dot's way, between two of its places: so far from the one to the next */
+  vec2 wayAt(float q) {
+    int j = int(floor(q));
+    float part = q - float(j);
+    return part > 0.0 ? mix(placeAt(j), placeAt(j + 1), part) : placeAt(j);
+  }
   void main() {
     given();
     /* which place this corner is at (one less than the first: the round end behind it; one more
@@ -137,13 +145,6 @@ const RIBBON = `
     bool stands = still > 0.5;
     int k = stands ? places - 1 : clamp(column, 0, places - 1);
     float cap = column < 0 ? -1.0 : column >= places ? 1.0 : 0.0;
-
-    /* the place, and the way the ribbon is going there: from the place before it to the one after */
-    vec2 P = placeAt(k);
-    vec2 T = stands ? vec2(0.0) : placeAt(k + 1) - placeAt(k - 1);
-    vec2 whole = stands ? vec2(0.0) : placeAt(places - 1) - placeAt(0);
-    vec2 u = length(T) > 0.01 ? normalize(T) : length(whole) > 0.01 ? normalize(whole) : vec2(1.0, 0.0);
-    vec2 n = vec2(-u.y, u.x);
 
     /* how depth is seen (DEPTH, FAR): how much of it is left by distance, and how big it is */
     float sunk = 1.0 - darker * clamp((deep - darkFrom) / darkOver, 0.0, 1.0);
@@ -161,6 +162,38 @@ const RIBBON = `
     /* (and a dot that stands may be bigger than the book says: styles.js, "big") */
     body *= mix(big, fat, drawn);
     chance = own;
+    /* A STROKE IS NO LONGER THAN SO MANY OF ITS OWN WIDTHS (styles.js, "longest"): a mark of
+       paint has a length on the canvas, however fast what left it was going. So only the end of
+       its way nearest the dot is painted: FROM says where on its way that begins (in places, and
+       parts of one), found by going back along the way from where the dot is until the mark is
+       as long as it may be. (It is the way itself that is cut: nothing is squeezed.) */
+    float from = 0.0;
+    if (!stands && longest > 0.0 && len > longest * 2.0 * body) {
+      float most = longest * 2.0 * body, gone = 0.0;
+      vec2 ahead = placeAt(places - 1);
+      from = float(places - 1);
+      for (int j = places - 2; j >= 0; j--) {
+        vec2 back = placeAt(j);
+        float step_ = length(ahead - back);
+        if (gone + step_ >= most) {
+          from = float(j) + 1.0 - (most - gone) / max(step_, 0.0001);
+          gone = most;
+          break;
+        }
+        gone += step_;
+        from = float(j);
+        ahead = back;
+      }
+      len = gone;
+    }
+    /* the place, and the way the ribbon is going there: from a little before it to a little after */
+    float last = float(places - 1), share = (last - from) / last;
+    float q = from + float(k) * share;
+    vec2 P = wayAt(q);
+    vec2 T = stands ? vec2(0.0) : wayAt(min(last, q + share)) - wayAt(max(from, q - share));
+    vec2 whole = stands ? vec2(0.0) : placeAt(places - 1) - wayAt(from);
+    vec2 u = length(T) > 0.01 ? normalize(T) : length(whole) > 0.01 ? normalize(whole) : vec2(1.0, 0.0);
+    vec2 n = vec2(-u.y, u.x);
     /* A DAB (styles.js, "dab"): a dot that stands is not round. One that is drawn out is a
        stroke, and is as it was. (Its edge is drawn in from its round: so it is made so much
        bigger, and has as much paint as the round had.) */
@@ -368,7 +401,7 @@ function strokePainter(canvas, told = {}) {
   for (const name in DEPTH) if (toldDepth[name] === undefined) how[name] = style[name];
   const NUMBERS = [
       ...['wideBy', 'still', 'vary', 'snap', 'strength', 'vivid', 'tone', 'rainbow', 'twinkle'],
-      ...['fat', 'bristles', 'dry', 'grain', 'dab', 'big']
+      ...['fat', 'bristles', 'dry', 'grain', 'dab', 'big', 'longest']
     ],
     WORN = [...NUMBERS, 'mark', 'blend', 'low', 'high', 'now', 'ground'],
     blended = as =>

@@ -31,6 +31,8 @@
   button.this { color: #ffd58a; border-color: #8a7446; }
   label { display: flex; align-items: center; gap: 6px; background: rgba(11,13,18,0.6); border-radius: 10px; padding: 2px 6px; }
   input { width: 84px; accent-color: #ffd58a; }
+  select { font: 13px Georgia, serif; color: #ffd58a; background: #0b0d12; border: 1px solid #3a3d48; border-radius: 10px;
+    padding: 3px 6px; }
   #folded { display: contents; }
   #folded.off { display: none; }
   #says { position: fixed; left: max(16px, env(safe-area-inset-left, 0px)); z-index: 2;
@@ -46,8 +48,17 @@
   <button id="bones" class="this">bones</button>
   <button id="brush" class="this">brush</button>
   <button id="even" class="this">even dots</button>
+  <label>change <select id="way"></select></label>
   <button id="fold">knobs</button>
   <span id="folded">
+    <label id="time">time <input type="range" min="1" max="10" step="0.1" value="3.5"></label>
+    <label id="turns">turns <input type="range" min="0" max="3" step="0.1" value="1"></label>
+    <label id="stir">stir <input type="range" min="0" max="0.16" step="0.005" value="0.04"></label>
+    <label id="eddies">eddies <input type="range" min="0.08" max="0.8" step="0.01" value="0.3"></label>
+    <label id="lift">lift <input type="range" min="0" max="0.8" step="0.01" value="0.3"></label>
+    <label id="settle">settle <input type="range" min="0" max="0.9" step="0.01" value="0.4"></label>
+    <label id="trail">flight stroke <input type="range" min="0" max="0.2" step="0.005" value="0.1"></label>
+    <label id="seen">seen in flight <input type="range" min="0" max="1" step="0.02" value="1"></label>
     <label id="high">swell height <input type="range" min="0" max="0.03" step="0.001" value="0.012"></label>
     <label id="rock">rock <input type="range" min="0" max="2.5" step="0.05" value="1"></label>
     <label id="swell">swell time <input type="range" min="1" max="8" step="0.1" value="3.4"></label>
@@ -60,12 +71,13 @@
     <label id="dab">dabs <input type="range" min="0" max="1" step="0.05" value="0.6"></label>
     <label id="big">dab size <input type="range" min="0.6" max="3" step="0.05" value="1.6"></label>
     <label id="fade">far fade <input type="range" min="0" max="1" step="0.05" value="0.35"></label>
+    <label id="longest">longest stroke <input type="range" min="0" max="20" step="0.5" value="6"></label>
     <label id="long">stroke length <input type="range" min="0.1" max="1.2" step="0.05" value="0.55"></label>
   </span>
 </div>
 <script type="module">
 import { bookOf, dotsAt, madeBefore, createShow, strokePainter, rateFrom, ticksDue } from '/shapes/index.js';
-import { STYLES, styleOf } from '/shapes/index.js';
+import { STYLES, styleOf, PLAIN } from '/shapes/index.js';
 import { readInPage } from '../described-shapes/read.js';
 
 const canvas = document.getElementById('room'),
@@ -102,12 +114,15 @@ faded();
 // the next (styles.js, "dab", "vary"). Craig: "the dots feel a bit ridget", "I mean not round", "like a paint dot
 // might be", "let's call them dabs". 0: round dots, all one size. DAB SIZE: how many times bigger a dot that stands
 // is than the book says ("can we make the dabs a bit larger?").
+// LONGEST STROKE: how many of its own widths a stroke is long at the most (styles.js, "longest"; 0: as long as its
+// way). Paint that flies from one thing to another is then a mark of the brush, and not a long hair.
 const brush = document.getElementById('brush'),
   brushKnob = name => document.querySelector('#' + name + ' input'),
   dabs = () => ({
     dab: Number(brushKnob('dab').value),
     vary: DAB_VARIES * Number(brushKnob('dab').value),
-    big: Number(brushKnob('big').value)
+    big: Number(brushKnob('big').value),
+    longest: Number(brushKnob('longest').value)
   }),
   DAB_VARIES = 0.35,
   worn = () => {
@@ -120,7 +135,7 @@ const brush = document.getElementById('brush'),
     faded();
   };
 if (asked.get('brush') === 'off') brush.className = '';
-for (const name of ['fat', 'grain', 'dab', 'big']) {
+for (const name of ['fat', 'grain', 'dab', 'big', 'longest']) {
   if (asked.has(name)) brushKnob(name).value = Number(asked.get(name));
   brushKnob(name).oninput = worn;
 }
@@ -282,13 +297,54 @@ async function open() {
   }
   book = opened[which];
   show = createShow(book, { page: book.named(at), ...(onCard ? { strokes: painter.strokes } : {}) });
-  // (and the way from scene to scene has its forces too, or has not: the shapes page shows those)
-  if (on) {
-    show.set('ease', { lifts: 0.3, settles: 0.4 });
-    show.set('air', { stirs: 0.04, eddies: 0.3, turns: 5 });
-  }
+  told(false);
   says.textContent = '';
 }
+
+// IT GOES FROM SCENE TO SCENE IN THE MANNER PICKED ("change": one of the book's "changes", as the shapes page has
+// them), AND THE FORCES ARE LAID OVER IT. Craig, 29 November: "we have a number of effects we worked on, would be
+// lovely to see how they work". The knobs are the shapes page's own:
+//     time           how long the whole change takes, in seconds
+//     turns          the whirl's own: how many times round a dot is carried, if it is as far out as most
+//     stir, eddies   the air a dot goes through is stirred: how far it pushes a dot aside, and how wide an eddy is
+//     lift, settle   each dot's ease is what a body does: picked up by its stream, and set down by a damped spring
+//     flight stroke  how far back the stroke of a dot that travels reaches, in seconds (show.js, "stroke"): shorter,
+//                    and paint in flight is a short mark of the brush, not a long hair
+//     seen in flight how much of a dot that flies to another thing is seen on its way (the manner's "shows"; 1: all
+//                    of it, as solid as paint that stands)
+// With "forces" off, the manner alone: its own ease, drawn by hand, and still air.
+const way = document.getElementById('way'),
+  wayKnob = name => document.querySelector('#' + name + ' input'),
+  [time, turns, stir, eddies, lift, settle] = ['time', 'turns', 'stir', 'eddies', 'lift', 'settle'].map(wayKnob),
+  [trail, seen] = ['trail', 'seen'].map(wayKnob),
+  EDDY_TURNS = 5;
+for (const manner of Object.keys(written.book.changes)) way.add(new Option(manner, manner));
+way.value = Object.hasOwn(written.book.changes, asked.get('way')) ? asked.get('way') : written.book.change;
+for (const one of [turns, stir, eddies, lift, settle, trail])
+  if (asked.has(one.parentNode.id)) one.value = Number(asked.get(one.parentNode.id));
+function told(picked) {
+  const manner = { ...PLAIN, ...book.manner(way.value) };
+  if (picked) time.value = manner.duration;
+  if (picked && asked.has('time')) time.value = Number(asked.get('time'));
+  if (picked) seen.value = manner.shows;
+  if (picked && asked.has('seen')) seen.value = Number(asked.get('seen'));
+  const words = {
+    ...manner,
+    duration: Number(time.value),
+    shows: Number(seen.value),
+    stroke: Number(trail.value),
+    whirl: { turns: Number(turns.value) },
+    ...(forces.className === 'this'
+      ? {
+          ease: { lifts: Number(lift.value), settles: Number(settle.value) },
+          air: { stirs: Number(stir.value), eddies: Number(eddies.value), turns: EDDY_TURNS }
+        }
+      : {})
+  };
+  for (const word in words) show.set(word, words[word]);
+}
+way.onchange = () => told(true);
+for (const one of [time, turns, stir, eddies, lift, settle, trail, seen]) one.oninput = () => told(false);
 const scenes = document.getElementById('scenes');
 for (const { name } of written.book.scenes) {
   const button = scenes.appendChild(document.createElement('button'));

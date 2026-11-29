@@ -20,6 +20,9 @@
                than wide, a little ragged, each its own shape. Craig: "not round", "like a
                paint dot might be", "let's call them dabs". And "big": how many times bigger
                a dot that stands is than the book says (a stroke that is drawn out is not)"
+     longest   how long a stroke is at the most, in its own widths (0: as long as its way). A mark
+               of paint has a length on the canvas, however fast what left it was going: so paint
+               that flies from one thing to another is a mark of the brush, and not a long hair
      blend     how one dot lies on what is there (BLENDS): as paint (over it), as light (added to
                it), or as ink (darkening it: for a pale ground)
      ground    the colour of the page behind everything
@@ -49,7 +52,7 @@ const PLAIN = {
   ...{ mark: 'stroke', blend: 'paint', ground: [11, 12, 15], wideBy: 1, vary: 0, snap: 0 },
   ...{ strength: 1, vivid: 1, tone: 0, low: [0, 0, 0], high: [255, 255, 255], rainbow: 0 },
   ...{ twinkle: 0, glow: 0, glowWide: 5, trail: 0 },
-  ...{ fat: 1, bristles: 6, dry: 0.5, grain: 1, dab: 0, big: 1 },
+  ...{ fat: 1, bristles: 6, dry: 0.5, grain: 1, dab: 0, big: 1, longest: 0 },
   ...{ darker: 0, smaller: 0, darkFrom: -1.1, darkOver: 3.5 }
 };
 

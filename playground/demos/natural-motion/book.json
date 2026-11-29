@@ -1,11 +1,11 @@
 {
  "title": "The boat and the gull",
  "changes": {
-  "page": {
+  "wind": {
    "duration": 3.5,
    "river": "chance",
    "keeps": 1,
-   "shows": 0.5,
+   "shows": 1,
    "drift": 0.3,
    "paces": {
     "least": 0.3,
@@ -14,9 +14,193 @@
     "uneven": 0.3,
     "gusts": 0.5
    }
+  },
+  "morph": {
+   "duration": 2.4,
+   "river": "straight",
+   "keeps": 0,
+   "shows": 1,
+   "drift": 0.1,
+   "paces": {
+    "least": 0.45,
+    "most": 0.85,
+    "far": 1.6,
+    "uneven": 0.5,
+    "gusts": 0
+   }
+  },
+  "burst": {
+   "duration": 3.6,
+   "river": "burst",
+   "keeps": 1,
+   "shows": 1,
+   "drift": 0.35,
+   "paces": {
+    "least": 0.75,
+    "most": 0.97,
+    "far": 3,
+    "uneven": 0.3,
+    "gusts": 0
+   }
+  },
+  "swirl": {
+   "duration": 4.2,
+   "river": "swirl",
+   "keeps": 1,
+   "shows": 1,
+   "drift": 0.3,
+   "paces": {
+    "least": 0.5,
+    "most": 0.85,
+    "far": 2.4,
+    "uneven": 0.3,
+    "gusts": 0.2
+   }
+  },
+  "whirl": {
+   "duration": 4.6,
+   "river": "whirl",
+   "whirl": {
+    "turns": 1
+   },
+   "shows": 1,
+   "drift": 0.3,
+   "paces": {
+    "least": 0.6,
+    "most": 0.9,
+    "far": 3,
+    "uneven": 0.25,
+    "gusts": 0.15
+   }
+  },
+  "winding": {
+   "duration": 4.2,
+   "river": "wind",
+   "keeps": 1,
+   "shows": 1,
+   "drift": 0.3,
+   "paces": {
+    "least": 0.5,
+    "most": 0.85,
+    "far": 2.4,
+    "uneven": 0.3,
+    "gusts": 0.2
+   }
+  },
+  "wandering": {
+   "duration": 4.2,
+   "river": "wander",
+   "keeps": 1,
+   "shows": 1,
+   "drift": 0.3,
+   "paces": {
+    "least": 0.5,
+    "most": 0.85,
+    "far": 2.4,
+    "uneven": 0.3,
+    "gusts": 0.2
+   }
+  },
+  "loops": {
+   "duration": 4.2,
+   "river": "loops",
+   "keeps": 1,
+   "shows": 1,
+   "drift": 0.3,
+   "paces": {
+    "least": 0.5,
+    "most": 0.85,
+    "far": 2.4,
+    "uneven": 0.3,
+    "gusts": 0.2
+   }
+  },
+  "two streams": {
+   "duration": 4.2,
+   "river": "two",
+   "keeps": 1,
+   "shows": 1,
+   "drift": 0.3,
+   "paces": {
+    "least": 0.5,
+    "most": 0.85,
+    "far": 2.4,
+    "uneven": 0.3,
+    "gusts": 0.2
+   }
+  },
+  "two windings": {
+   "duration": 4.2,
+   "river": "windings",
+   "keeps": 1,
+   "shows": 1,
+   "drift": 0.3,
+   "paces": {
+    "least": 0.5,
+    "most": 0.85,
+    "far": 2.4,
+    "uneven": 0.3,
+    "gusts": 0.2
+   }
+  },
+  "three streams": {
+   "duration": 4.2,
+   "river": "three",
+   "keeps": 1,
+   "shows": 1,
+   "drift": 0.3,
+   "paces": {
+    "least": 0.5,
+    "most": 0.85,
+    "far": 2.4,
+    "uneven": 0.3,
+    "gusts": 0.2
+   }
+  },
+  "many rivers": {
+   "duration": 4.2,
+   "river": "many",
+   "keeps": 1,
+   "shows": 1,
+   "drift": 0.3,
+   "paces": {
+    "least": 0.5,
+    "most": 0.85,
+    "far": 2.4,
+    "uneven": 0.3,
+    "gusts": 0.2
+   }
+  },
+  "each its own way": {
+   "duration": 4.2,
+   "river": "own",
+   "keeps": 1,
+   "shows": 1,
+   "drift": 0.3,
+   "paces": {
+    "least": 0.5,
+    "most": 0.85,
+    "far": 2.4,
+    "uneven": 0.3,
+    "gusts": 0.2
+   }
+  },
+  "through the middle": {
+   "duration": 4.2,
+   "river": "middle",
+   "keeps": 1,
+   "shows": 1,
+   "drift": 0.3,
+   "paces": {
+    "least": 0.5,
+    "most": 0.85,
+    "far": 2.4,
+    "uneven": 0.3,
+    "gusts": 0.2
+   }
   }
  },
- "change": "page",
+ "change": "wind",
  "paintings": {
   "starry": {
    "file": "layers/paintings-starry.js",

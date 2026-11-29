@@ -20,10 +20,32 @@ const { sky, clouds, wave_far, wave_mid, wave_near, boat, her } = gull.entities,
   ),
   only = (entity, forms) => ({ ...entity, forms: Object.fromEntries(forms.map(form => [form, entity.forms[form]])) });
 
+// THE ENGINE'S OTHER RIVERS, by what the page calls each (river-kinds.js says what each is).
+const RIVERS_TO_TRY = {
+  winding: 'wind', wandering: 'wander', loops: 'loops', 'two streams': 'two', 'two windings': 'windings',
+  'three streams': 'three', 'many rivers': 'many', 'each its own way': 'own', 'through the middle': 'middle'
+};
 const book = {
   title: 'The boat and the gull',
-  changes: { page: { ...gull.changes.page, duration: 3.5, shows: 0.5 } },
-  change: 'page',
+  // THE WAYS FROM ONE SCENE TO THE NEXT, as the shapes page has them (../described-shapes/make-book.mjs): the wind is
+  // the gull's book's own; then a morph, a burst, a swirl and a whirl; then the engine's other rivers. The page picks
+  // one ("change", below, is the book's). Craig, 29 November: "we have a number of effects we worked on, would be
+  // lovely to see how they work".
+  changes: {
+    // (seen all the way, as the others are: paint is solid, standing or flying)
+    wind: { ...gull.changes.page, duration: 3.5, shows: 1 },
+    morph: { duration: 2.4, river: 'straight', keeps: 0, shows: 1, drift: 0.1,
+      paces: { least: 0.45, most: 0.85, far: 1.6, uneven: 0.5, gusts: 0 } },
+    burst: { duration: 3.6, river: 'burst', keeps: 1, shows: 1, drift: 0.35,
+      paces: { least: 0.75, most: 0.97, far: 3, uneven: 0.3, gusts: 0 } },
+    swirl: { duration: 4.2, river: 'swirl', keeps: 1, shows: 1, drift: 0.3,
+      paces: { least: 0.5, most: 0.85, far: 2.4, uneven: 0.3, gusts: 0.2 } },
+    whirl: { duration: 4.6, river: 'whirl', whirl: { turns: 1 }, shows: 1, drift: 0.3,
+      paces: { least: 0.6, most: 0.9, far: 3, uneven: 0.25, gusts: 0.15 } },
+    ...Object.fromEntries(Object.entries(RIVERS_TO_TRY).map(([name, river]) => [name, { duration: 4.2, river, keeps: 1,
+      shows: 1, drift: 0.3, paces: { least: 0.5, most: 0.85, far: 2.4, uneven: 0.3, gusts: 0.2 } }]))
+  },
+  change: 'wind',
   paintings: Object.fromEntries(['starry', 'boat', 'bird', 'bird_side'].map(group => [group, gull.paintings[group]])),
   entities: {
     sky: only(sky, ['starry_sky_3']),
