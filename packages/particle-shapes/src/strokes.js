@@ -75,45 +75,6 @@ function ownOf(thing) {
   return keys;
 }
 
-// WHICH ROWS ARE ONE THING'S ("layers": the first row and how many, of each in turn, in the order
-// they are painted), for a painter that paints one thing at a time (painter.js, MELT). By which
-// entity each row is part of, which a scene and a change say (dots.js). A FEW ROWS OF ANOTHER
-// AMONG ONE THING'S ARE PAINTED WITH IT (in a change, a dot that is on its way to another thing
-// is still among the rows of the one it left), and there are never more layers than so many:
-// a painter does a pass over the whole picture for each.
-const LAYERS = new WeakMap(),
-  LAYERED = { least: 24, most: 24 };
-function layersOf(thing) {
-  let layers = LAYERS.get(thing);
-  if (layers) return layers;
-  const { n, entity } = thing,
-    runs = [];
-  for (let i = 0; i < n; i++) {
-    const whose = entity ? entity[i] : -1,
-      last = runs[runs.length - 1];
-    if (last && last.whose === whose) last.count++;
-    else runs.push({ whose, first: i, count: 1 });
-  }
-  // (a short run is painted with the one before it; and then two of one thing, side by side,
-  // are one)
-  const joined = [];
-  for (const run of runs) {
-    const last = joined[joined.length - 1];
-    if (last && (run.count < LAYERED.least || last.whose === run.whose)) last.count += run.count;
-    else joined.push({ ...run });
-  }
-  // (and if there are still too many, the smallest goes with the one before it, until not)
-  while (joined.length > LAYERED.most) {
-    let least = 1;
-    for (let k = 2; k < joined.length; k++) if (joined[k].count < joined[least].count) least = k;
-    joined[least - 1].count += joined[least].count;
-    joined.splice(least, 1);
-  }
-  layers = Int32Array.from(joined.flatMap(run => [run.first, run.count]));
-  LAYERS.set(thing, layers);
-  return layers;
-}
-
 function createStrokes(told = {}) {
   let tail = toldTail(told),
     // (rows of its own, as long as the thing last asked about needs: how far back each dot's
@@ -125,10 +86,7 @@ function createStrokes(told = {}) {
     path = null,
     long = null;
   // WHAT IT HANDS ON. The rows are its own, written over at the next asking.
-  const out = {
-    ...{ n: 0, now: null, places: PLACES.least, path: null, long: null },
-    ...{ keys: null, layers: null }
-  };
+  const out = { n: 0, now: null, places: PLACES.least, path: null, long: null, keys: null };
 
   // THE WAY EACH DOT CAME, at a tick: of a thing that holds dots.
   function at(thing, tick) {
@@ -178,7 +136,6 @@ function createStrokes(told = {}) {
     out.path = path;
     out.long = long;
     out.keys = ownOf(thing);
-    out.layers = layersOf(thing);
     return out;
   }
   return {
@@ -196,4 +153,4 @@ function createStrokes(told = {}) {
     letGo() {}
   };
 }
-export { toldTail, PLACES, createStrokes, wholeTicks, placesFor, ownOf, layersOf };
+export { toldTail, PLACES, createStrokes, wholeTicks, placesFor, ownOf };

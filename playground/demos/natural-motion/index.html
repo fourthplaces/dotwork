@@ -59,7 +59,6 @@
     <label id="grain">texture <input type="range" min="0" max="1" step="0.05" value="0"></label>
     <label id="dab">dabs <input type="range" min="0" max="1" step="0.05" value="0.6"></label>
     <label id="big">dab size <input type="range" min="0.6" max="3" step="0.05" value="1.6"></label>
-    <label id="melt">melt <input type="range" min="0" max="1.5" step="0.05" value="0.6"></label>
     <label id="fade">far fade <input type="range" min="0" max="1" step="0.05" value="0.35"></label>
     <label id="long">stroke length <input type="range" min="0.1" max="1.2" step="0.05" value="0.55"></label>
   </span>
@@ -102,16 +101,13 @@ faded();
 // DABS: a dot that stands is not round, but a dab of paint, each its own shape, and a little bigger or smaller than
 // the next (styles.js, "dab", "vary"). Craig: "the dots feel a bit ridget", "I mean not round", "like a paint dot
 // might be", "let's call them dabs". 0: round dots, all one size. DAB SIZE: how many times bigger a dot that stands
-// is than the book says ("can we make the dabs a bit larger?"). MELT: how wet the paint is: the dabs of one thing
-// run into those beside them, in shape and in colour (painter.js, MELT). "Any way for these dabs to smooth into each
-// other? This way it feels more like paint." 0: every dab by itself.
+// is than the book says ("can we make the dabs a bit larger?").
 const brush = document.getElementById('brush'),
   brushKnob = name => document.querySelector('#' + name + ' input'),
   dabs = () => ({
     dab: Number(brushKnob('dab').value),
     vary: DAB_VARIES * Number(brushKnob('dab').value),
-    big: Number(brushKnob('big').value),
-    melt: Number(brushKnob('melt').value)
+    big: Number(brushKnob('big').value)
   }),
   DAB_VARIES = 0.35,
   worn = () => {
@@ -124,7 +120,7 @@ const brush = document.getElementById('brush'),
     faded();
   };
 if (asked.get('brush') === 'off') brush.className = '';
-for (const name of ['fat', 'grain', 'dab', 'big', 'melt']) {
+for (const name of ['fat', 'grain', 'dab', 'big']) {
   if (asked.has(name)) brushKnob(name).value = Number(asked.get(name));
   brushKnob(name).oninput = worn;
 }

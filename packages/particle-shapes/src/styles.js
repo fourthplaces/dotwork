@@ -20,10 +20,6 @@
                than wide, a little ragged, each its own shape. Craig: "not round", "like a
                paint dot might be", "let's call them dabs". And "big": how many times bigger
                a dot that stands is than the book says (a stroke that is drawn out is not)"
-     melt      how wet the paint is, from 0 (dry: every mark by itself) up: the marks of one thing
-               run into those beside them, in shape and in colour (painter.js, MELT). Craig:
-               "Any way for these dabs to smooth into each other?" (Only paint melts: not
-               light, nor ink.)
      blend     how one dot lies on what is there (BLENDS): as paint (over it), as light (added to
                it), or as ink (darkening it: for a pale ground)
      ground    the colour of the page behind everything
@@ -53,7 +49,7 @@ const PLAIN = {
   ...{ mark: 'stroke', blend: 'paint', ground: [11, 12, 15], wideBy: 1, vary: 0, snap: 0 },
   ...{ strength: 1, vivid: 1, tone: 0, low: [0, 0, 0], high: [255, 255, 255], rainbow: 0 },
   ...{ twinkle: 0, glow: 0, glowWide: 5, trail: 0 },
-  ...{ fat: 1, bristles: 6, dry: 0.5, grain: 1, dab: 0, big: 1, melt: 0 },
+  ...{ fat: 1, bristles: 6, dry: 0.5, grain: 1, dab: 0, big: 1 },
   ...{ darker: 0, smaller: 0, darkFrom: -1.1, darkOver: 3.5 }
 };
 

@@ -7,7 +7,7 @@
    from one picture to the next.
    ============================================================ */
 import { ACROSS, HEAD, ONE } from './sheets.js';
-import { toldTail, wholeTicks, placesFor, ownOf, layersOf } from './strokes.js';
+import { toldTail, wholeTicks, placesFor, ownOf } from './strokes.js';
 import { turnedBy } from './told.js';
 
 // (how many across the grid of ways is: every place of every dot, one after another)
@@ -72,8 +72,7 @@ function strokesOn(kit, of, { shown, forgotten }) {
       gl.drawArrays(gl.POINTS, 0, n);
       shown(me, thing, tick, tail);
       // (and each dot's own chance: strokes.js, "ownOf")
-      // (and which rows are one thing's: "layersOf")
-      return { n, places: K, ways, long, now, keys: ownOf(thing), layers: layersOf(thing) };
+      return { n, places: K, ways, long, now, keys: ownOf(thing) };
     }
     return {
       at,
