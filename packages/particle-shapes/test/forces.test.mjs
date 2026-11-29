@@ -22,6 +22,7 @@ import { flowKept, flown } from '../src/flows.js';
 import { wayOf } from '../src/standing.js';
 import { written } from './the-book.mjs';
 import { row } from './by-hand.mjs';
+import { ownOf, layersOf } from '../src/strokes.js';
 import { sceneOf } from '../src/scene.js';
 import { paletteOf } from '../src/palette.js';
 
@@ -479,4 +480,53 @@ test('a book whose dots are even: a thing shown bigger has no bigger dots but mo
     assert.deepEqual([framed(as).scale, framed(as).room], [2, 1]);
   assert.deepEqual([framed(true).scale, framed(true).room], [1, 4]);
   assert.throws(() => framed('yes'), /evenDots/);
+});
+
+test("each dot's own chance is the dot's, not its row's: the same dot has the same one in the scene left, in the change and in the scene come to", () => {
+  const c = change(far_, near_, how({ river: riverBetween })),
+    [left, own, come] = [ownOf(far_), ownOf(c), ownOf(near_)];
+  let [same, became, comes] = [0, 0, 0];
+  for (const v of rows(c, 0)) {
+    if (v.kind === 'same') {
+      same++;
+      assert.equal(left[v.from], come[v.to]);
+      assert.equal(own[v.i], come[v.to]);
+    } else if (v.kind === 'became') {
+      // (a dot that becomes another is the one it is going to be, from the tap on)
+      became++;
+      assert.equal(own[v.i], come[v.to]);
+    } else if (v.kind === 'comes') {
+      comes++;
+      assert.equal(own[v.i], come[v.to]);
+    }
+  }
+  assert.deepEqual([same, became, comes], [16, 40, 48]);
+  // (and no two places of one thing have the same: of sixty-four, all but a few differ widely)
+  assert.ok(new Set(Array.from(come.slice(0, 64), v => v.toFixed(3))).size > 58);
+  assert.ok(come.every(v => v >= 0 && v < 1));
+  assert.equal(ownOf(c), own, 'worked out once');
+});
+
+test("the rows of a thing are told one thing at a time, for a painter that paints so: every row once, in order; a few rows of another among one thing's go with it; never too many", () => {
+  const rowsOf = (whose, count) => Array.from({ length: count }, (_, k) => row(k, 0, whose, k)),
+    // (a sky; a boat with three stray rows of the sky's among its own; a gull)
+    thing = made([
+      ...rowsOf('sky', 40),
+      ...rowsOf('boat', 30),
+      ...rowsOf('sky', 3),
+      ...rowsOf('boat', 30),
+      ...rowsOf('gull', 50)
+    ]);
+  assert.deepEqual([...layersOf(thing)], [0, 40, 40, 63, 103, 50]);
+  assert.equal(layersOf(thing), layersOf(thing), 'worked out once');
+  // (a thing of very many small things is still few layers, and every row is in one)
+  const many = made(Array.from({ length: 60 }, (_, k) => rowsOf('one of ' + k, 30)).flat()),
+    told = [...layersOf(many)];
+  assert.ok(told.length / 2 <= 24, 'layers: ' + told.length / 2);
+  let next = 0;
+  for (let k = 0; k < told.length; k += 2) {
+    assert.equal(told[k], next);
+    next += told[k + 1];
+  }
+  assert.equal(next, many.n);
 });

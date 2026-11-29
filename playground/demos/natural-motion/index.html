@@ -57,6 +57,9 @@
     <label id="bend">bend <input type="range" min="0" max="1.2" step="0.05" value="0.5"></label>
     <label id="fat">brush width <input type="range" min="1" max="4" step="0.1" value="2.4"></label>
     <label id="grain">texture <input type="range" min="0" max="1" step="0.05" value="0"></label>
+    <label id="dab">dabs <input type="range" min="0" max="1" step="0.05" value="0.6"></label>
+    <label id="big">dab size <input type="range" min="0.6" max="3" step="0.05" value="1.6"></label>
+    <label id="melt">melt <input type="range" min="0" max="1.5" step="0.05" value="0.6"></label>
     <label id="fade">far fade <input type="range" min="0" max="1" step="0.05" value="0.35"></label>
     <label id="long">stroke length <input type="range" min="0.1" max="1.2" step="0.05" value="0.55"></label>
   </span>
@@ -96,19 +99,32 @@ faded();
 // THE BRUSH: every stroke painted as the mark of a brush (the fork's styles.js, "brushed"), or as the plain stroke it
 // was. It is the painter's alone: the dots are the same dots, at the same places. (Flat, unless "texture" is turned up:
 // Craig, of its bristles: "I would like to remove the texture. keep it flat".)
+// DABS: a dot that stands is not round, but a dab of paint, each its own shape, and a little bigger or smaller than
+// the next (styles.js, "dab", "vary"). Craig: "the dots feel a bit ridget", "I mean not round", "like a paint dot
+// might be", "let's call them dabs". 0: round dots, all one size. DAB SIZE: how many times bigger a dot that stands
+// is than the book says ("can we make the dabs a bit larger?"). MELT: how wet the paint is: the dabs of one thing
+// run into those beside them, in shape and in colour (painter.js, MELT). "Any way for these dabs to smooth into each
+// other? This way it feels more like paint." 0: every dab by itself.
 const brush = document.getElementById('brush'),
   brushKnob = name => document.querySelector('#' + name + ' input'),
+  dabs = () => ({
+    dab: Number(brushKnob('dab').value),
+    vary: DAB_VARIES * Number(brushKnob('dab').value),
+    big: Number(brushKnob('big').value),
+    melt: Number(brushKnob('melt').value)
+  }),
+  DAB_VARIES = 0.35,
   worn = () => {
     painter.wear(
       brush.className === 'this'
-        ? { ...STYLES[wearing], ...STYLES.brushed, fat: Number(brushKnob('fat').value), grain: Number(brushKnob('grain').value) }
-        : { ...STYLES[wearing] }
+        ? { ...STYLES[wearing], ...STYLES.brushed, fat: Number(brushKnob('fat').value), grain: Number(brushKnob('grain').value), ...dabs() }
+        : { ...STYLES[wearing], ...dabs() }
     );
     // (a style says how depth is seen too: so it is told again what this page's knob says)
     faded();
   };
 if (asked.get('brush') === 'off') brush.className = '';
-for (const name of ['fat', 'grain']) {
+for (const name of ['fat', 'grain', 'dab', 'big', 'melt']) {
   if (asked.has(name)) brushKnob(name).value = Number(asked.get(name));
   brushKnob(name).oninput = worn;
 }
@@ -156,6 +172,8 @@ const turned = () => ({
 });
 
 // THE BOOK WITH FORCES LAID OVER IT: the same book, with what each swing is told besides.
+// (how many times as long a stroke of the sky is as one of the water)
+const SKY_LONG = 1;
 function natural(said, k) {
   const book = structuredClone(said);
   // THE SEA IS WATER WITH WAVES ON IT (the fork's flows.js, "swell"): each dot of a wave goes round as the three
@@ -168,6 +186,9 @@ function natural(said, k) {
     // (and a brush is drawn farther along a wave than the book's short dashes were)
     book.entities[name].brush = k.long;
   }
+  // (and so is the sky: its stars run round their swirls as long strokes of the same brush. Craig: "they should be
+  // longer dabs like the water right?")
+  book.entities.sky.brush = k.long * SKY_LONG;
   // THE BOAT RIDES THAT WATER: lifted as high as the far wave is under it, and tipped as steep (by "rock"), in step
   // with it: so its swing is the water's own. (How high and how far along, in the boat's measure, are for this
   // scene as it is placed: measured, not said by the engine.)

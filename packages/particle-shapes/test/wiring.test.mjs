@@ -83,7 +83,7 @@ const MAY = {
   'change-at.js': ['dots.js', 'line.js', 'standing.js'],
   'change.js': ['line.js', 'change-at.js', 'chance.js', 'nearest.js', 'told.js', 'page.js'],
   // THE STROKES, and whoever paints them. They take nothing of a change or of the book.
-  'strokes.js': ['told.js'],
+  'strokes.js': ['told.js', 'chance.js'],
   'canvas.js': ['page.js'],
   'painter.js': [
     ...['page.js', 'canvas.js', 'sheets.js', 'card.js', 'card-strokes.js', 'told.js', 'styles.js']

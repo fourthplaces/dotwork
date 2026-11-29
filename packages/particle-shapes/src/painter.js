@@ -40,7 +40,8 @@ const EDGE = 1 / 12;
 // that goes back into the page grows darker as it goes, whatever carries it there (a spin, a
 // turn, a change from one state to another). Craig: "darken dots as they move through Z plane."
 //   darker    how far a dot sinks into the dark of the page with distance, from 0 (not at all:
-//             what is settled) to 1: at 1, the farthest is not seen at all
+//             what is settled) to 1: at 1, the farthest is the colour of the page. (THE FORK:
+//             by its colour, and not by how much of it is there.)
 //   smaller   how much smaller a dot is with distance, from 0 to 1: at 1, the farthest is four
 //             fifths as big
 //   darkFrom  WHERE "FAR" BEGINS: a dot is at full strength up to so far back (in the page's own
@@ -63,6 +64,19 @@ const GLOW = { strength: 0.2 };
 // is from the eye, and never under "least" of it. (How far off the eye is, is the page's:
 // page.js.)
 const FAR = { full: 1.3, least: 0.8 };
+// MELT: PAINT THAT IS WET RUNS INTO THE PAINT BESIDE IT (styles.js, "melt"). Craig, 29 November:
+// "Any way for these dabs to smooth into each other? This way it feels more like paint."
+// ONE THING AT A TIME (its "layers": strokes.js), its marks are painted onto a sheet of their
+// own, each running out past its edge and thinning ("markAt"), one over the other: so between
+// two marks that are near, there is paint of both, and their colours go over into each other.
+// THEN THE SHEET IS LAID ON THE PICTURE WHERE IT HOLDS HALF A MARK'S PAINT OR MORE: two marks
+// whose paint meets are one shape, with one edge round both, and a mark by itself is as it was.
+// So the paint of one thing runs together, and still lies whole over the thing behind it.
+// (What is seen less is no smaller for it: how much of a mark is seen is kept beside its paint,
+// and the sheet is laid on so strongly.)
+//   strokes   how much of that a stroke that is drawn out does, of what a dot that stands does
+//   edge      how far either side of the half the sheet's edge is faded, at the least and most
+const MELT = { strokes: 0.35, edge: [0.02, 0.2] };
 // WHERE EACH CORNER OF A RIBBON IS. A ribbon has two corners at each of its places, and two more
 // at each end for its round ends: the graphics card counts them off, and this says where each is.
 // (It is said in two parts. HOW A RIBBON LOOKS is one, written once. WHAT IT IS GIVEN is the
@@ -75,32 +89,43 @@ const GIVEN = `#version 300 es
   uniform float unit, wide, darker, smaller, darkFrom, darkOver, glow, glowWide, halo;
   /* (the style it wears: styles.js) */
   uniform float wideBy, still, vary, snap, strength, vivid, tone, rainbow, twinkle, now;
-  uniform vec3 low, high;
+  uniform vec3 low, high, ground;
   out vec4 colour;
   out float lit;
   out vec3 place;
   out float radius;
   /* (of a brush's mark: how many times wider a drawn-out stroke is; and each dot's own chance) */
   uniform float fat;
-  out float chance;`;
+  out float chance;
+  /* (of a dab: which way the stroke lies on the screen, and how far from round it is here) */
+  uniform float dab, big;
+  out vec2 dabbed;
+  /* (painted wet, one thing at a time: which row the first ribbon of this painting is, how wet
+     the paint is, and so how far past its edge this mark runs. See MELT.) */
+  uniform int first;
+  uniform float wet;
+  out float soft;`;
 // GIVEN BY THE PROCESSOR: one number for each dot of each thing it wears, and its way as a grid
 // of fine numbers.
 const FROM_ROWS = `
-  in float r, g, b, size, seen, here, howLong, deep;
+  in float r, g, b, size, seen, here, howLong, deep, key;
   uniform sampler2D ways;
   void given() {}
   /* one place of this dot's way (asked for one before the first, or after the last, it is that one) */
   vec2 placeAt(int k) {
-    int at = gl_InstanceID * places + clamp(k, 0, places - 1);
+    int at = (gl_InstanceID + first) * places + clamp(k, 0, places - 1);
     ivec2 cell = ivec2(at % ${WAYS_ACROSS}, at / ${WAYS_ACROSS});
     return texelFetch(ways, cell, 0).xy * vec2(1.0, -1.0) * unit;
   }`;
 // GIVEN BY THE CARD: the sheets the strokes' pass filled (card-strokes.js), read where they are.
 const FROM_SHEETS = `
   uniform highp usampler2D ways, longs, look, sight, stands;
+  /* (each dot's own chance is given as a number of its own: strokes.js, "ownOf") */
+  in float key;
   float r, g, b, size, seen, here, howLong, deep;
   vec4 rowOf(highp usampler2D grid) {
-    ivec2 cell = ivec2(gl_InstanceID % ${ACROSS}, gl_InstanceID / ${ACROSS});
+    int row = gl_InstanceID + first;
+    ivec2 cell = ivec2(row % ${ACROSS}, row / ${ACROSS});
     return uintBitsToFloat(texelFetch(grid, cell, 0));
   }
   void given() {
@@ -115,7 +140,7 @@ const FROM_SHEETS = `
     deep = rowOf(stands).z;
   }
   vec2 placeAt(int k) {
-    int at = gl_InstanceID * places + clamp(k, 0, places - 1);
+    int at = (gl_InstanceID + first) * places + clamp(k, 0, places - 1);
     ivec2 cell = ivec2(at % ${WAYS_ACROSS}, at / ${WAYS_ACROSS});
     vec2 its = uintBitsToFloat(texelFetch(ways, cell, 0)).xy;
     return its * vec2(1.0, -1.0) * unit;
@@ -143,16 +168,23 @@ const RIBBON = `
     float sunk = 1.0 - darker * clamp((deep - darkFrom) / darkOver, 0.0, 1.0);
     float off = ${fine(EYE)} + max(0.0, deep);
     float by = clamp(${fine(FAR.full * EYE)} / off, ${fine(FAR.least)}, 1.0);
-    /* (each dot's own chance, for a style in which dots differ) */
-    float own = fract(sin(float(gl_InstanceID) * 12.9898) * 43758.5453);
+    /* (each dot's own chance, for a style in which dots differ: the dot's, whatever row it is
+       in. strokes.js, "ownOf") */
+    float own = key;
     float sized = size * mix(1.0, by, smaller) * wideBy * mix(1.0, 0.3 + 2.0 * own * own, vary);
 
     float len = stands ? 0.0 : howLong * unit;
     float body = seen * here > ${fine(FAINTEST)} ? max(0.35, wide * sized * 0.5) : 0.0;
     /* (a brush pressed down and drawn along leaves a wider mark than one touched to the canvas) */
     float drawn = clamp(len / (body * 5.0 + 0.001), 0.0, 1.0);
-    body *= mix(1.0, fat, drawn);
+    /* (and a dot that stands may be bigger than the book says: styles.js, "big") */
+    body *= mix(big, fat, drawn);
     chance = own;
+    /* A DAB (styles.js, "dab"): a dot that stands is not round. One that is drawn out is a
+       stroke, and is as it was. (Its edge is drawn in from its round: so it is made so much
+       bigger, and has as much paint as the round had.) */
+    dabbed = vec2(atan(u.y, u.x), dab * (1.0 - drawn));
+    body /= 1.0 - 0.3 * dabbed.y;
     /* (set on a grid, as tiles are: each the size of its square, less the line between) */
     if (snap > 0.5) {
       float cell = max(3.0, wide * wideBy);
@@ -160,11 +192,14 @@ const RIBBON = `
       body = body > 0.0 ? cell * 0.5 - 0.6 : 0.0;
     }
     /* (painted a second time as its glow, it reaches so many times wider: GLOW) */
-    lit = halo * glow * ${fine(GLOW.strength)};
+    lit = halo * glow * ${fine(GLOW.strength)} * sunk;
     radius = halo > 0.5 ? body * glowWide : body;
     /* (what is drawn on reaches half a screen-dot past its edge: the edge is faded across one
        screen-dot, half of it either side. See PAINT.) */
-    float reach = radius > 0.0 ? radius + 0.5 : 0.0;
+    /* (and wet paint runs so far past it: less along a stroke that is drawn out, which keeps
+       its own shape) */
+    soft = wet * body * mix(1.0, ${fine(MELT.strokes)}, drawn);
+    float reach = radius > 0.0 ? radius + 0.5 + soft : 0.0;
     float along = len * float(k) / float(places - 1) + cap * reach;
     float across = side * reach;
     gl_Position = vec4((P + u * cap * reach + n * across) / half_, 0.0, 1.0);
@@ -185,7 +220,10 @@ const RIBBON = `
     c = mix(c, bow * (0.35 + 0.65 * light), rainbow);
     float comes = 0.5 + 0.5 * sin(now * (1.5 + 3.0 * own) + own * 40.0);
     float shown = clamp(seen * here, 0.0, 1.0) * strength * mix(1.0, comes * comes, twinkle);
-    colour = vec4(c, min(1.0, shown) * fainter * sunk);
+    /* WHAT IS FAR SINKS INTO THE GROUND BY ITS COLOUR, and is as much there as ever: paint that
+       is far is not thin paint. Craig, 29 November: "far fade should be color change. Not
+       alpha change". */
+    colour = vec4(mix(ground, c, sunk), min(1.0, shown) * fainter);
   }`;
 // WHAT IS PAINTED AT EACH PLACE IN IT: its colour, out to its edge, and round at both ends.
 // THE EDGE IS FADED ACROSS ONE SCREEN-DOT, AND NO MORE: half of it outside, half inside, so that
@@ -203,8 +241,20 @@ const PAINT = `#version 300 es
   in float radius;
   in float lit;
   in float chance;
-  uniform float bristles, dry, grain;
-  out vec4 paint_;
+  in vec2 dabbed;
+  in float soft;
+  uniform float bristles, dry, grain, wet;
+  layout(location = 0) out vec4 paint_;
+  /* (painted wet, it says besides how much of it is seen: see MELT) */
+  layout(location = 1) out vec4 more_;
+  /* HOW MUCH OF A MARK IS AT A PLACE so far from its middle line, whose edge is so far: all of
+     it inside, none outside, faded across one screen-dot. PAINTED WET (MELT), it runs out past
+     its edge and thins: half of it at the edge, so that a mark by itself is as big as it was. */
+  float markAt(float edge, float far) {
+    float runs = max(soft, 0.5);
+    return wet > 0.0 ? 1.0 - smoothstep(edge - runs, edge + runs, far)
+      : clamp(edge + 0.5 - far, 0.0, 1.0);
+  }
   /* (a chance for each whole number: the same wherever it is asked) */
   float chanceOf(float n) { return fract(sin(n * 12.9898 + 4.1414) * 43758.5453); }
 
@@ -213,8 +263,20 @@ const PAINT = `#version 300 es
     float far = length(vec2(dx, place.y));
     float edge = sqrt(max(radius * radius - ${fine(EDGE)}, 0.0));
     float out_ = 1.0 - clamp(far / max(radius, 0.001), 0.0, 1.0);
+    /* A DAB OF PAINT IS NOT ROUND (styles.js, "dab"). Its edge is nearer its middle one way
+       round than another: longer than it is wide, three-cornered, and a little ragged, each
+       as its own chance has it, and lying its own way on the screen (not turned with whatever
+       carries it). Never past the round it was: so nothing of it is cut off. (Mostly the first
+       of those: a small dab that is very ragged only looks rough. Craig: "They still feel a
+       bit rough".) */
+    if (dabbed.y > 0.0 && lit <= 0.0) {
+      float turn = (far > 0.001 ? atan(place.y, dx) : 0.0) + dabbed.x;
+      float wave = 0.68 * cos(2.0 * turn + chance * 39.0) + 0.26 * cos(3.0 * turn + chance * 91.0)
+        + 0.06 * cos(5.0 * turn + chance * 57.0);
+      edge *= 1.0 - 0.3 * dabbed.y * (1.0 - wave);
+    }
     /* THE MARK (styles.js, MARKS). 0, a stroke: out to its edge, round at both ends */
-    float shape = clamp(edge + 0.5 - far, 0.0, 1.0);
+    float shape = markAt(edge, far);
     if (mark == 1) {
       /* a soft round: most at its middle, none at its edge */
       shape = out_ * out_ * (3.0 - 2.0 * out_);
@@ -255,7 +317,7 @@ const PAINT = `#version 300 es
       paint = mix(0.5, paint, fine_ * grain);
       /* IT IS NARROWER AT ITS END, where the brush was leaving the canvas */
       float held = mix(0.5, 1.0, smoothstep(0.0, 0.4, s));
-      shape = clamp(edge * mix(1.0, held, fine_) + 0.5 - far, 0.0, 1.0);
+      shape = markAt(edge * mix(1.0, held, fine_), far);
       /* AND ITS PAINT GIVES OUT toward that end: only the fullest bristles still leave any */
       float gone = dry * (1.0 - s) * fine_ * grain;
       shape *= smoothstep(gone - 0.12, gone + 0.12, paint + 0.12);
@@ -267,6 +329,16 @@ const PAINT = `#version 300 es
     float a = colour.a * shape;
     /* (as a glow: strongest at the dot, and gone at its reach) */
     if (lit > 0.0) a = colour.a * lit * out_ * out_ * out_;
+    more_ = vec4(0.0);
+    if (wet > 0.0) {
+      /* PAINTED WET: its colour and how much of it is here, laid over what is there of its own
+         thing; and how much of it is seen, laid over the same way. What is made of the two is
+         MELT's. */
+      if (shape <= ${fine(FAINTEST)}) discard;
+      paint_ = vec4(tint * shape, shape);
+      more_ = vec4(colour.a * shape, 0.0, 0.0, shape);
+      return;
+    }
     if (a <= ${fine(FAINTEST)}) discard;
     /* HOW IT LIES ON WHAT IS THERE (styles.js, BLENDS; and where it is added, "ribbons"): ink
        darkens (it is handed over as what is left of white); light is handed over already as much
@@ -311,8 +383,20 @@ function strokePainter(canvas, told = {}) {
     },
     looked = Object.keys(how).map(name => asDepth(how[name], name)),
     // (each dot's own numbers, and the row of the dots each is: how far back it is, is "z")
-    PAINTED = ['r', 'g', 'b', 'size', 'seen', 'here', 'howLong', 'deep'],
-    rowOf = { howLong: s => s.long, deep: s => s.now.z },
+    PAINTED = ['r', 'g', 'b', 'size', 'seen', 'here', 'howLong', 'deep', 'key'],
+    // (whoever hands on strokes without each dot's own chance: every row has one of its own)
+    plainKeys = { n: 0, keys: null },
+    keysOf = s => {
+      if (s.keys) return s.keys;
+      if (plainKeys.n < s.n) {
+        plainKeys.n = s.n;
+        plainKeys.keys = Float32Array.from({ length: s.n }, (_, i) =>
+          Math.abs((Math.sin(i * 12.9898) * 43758.5453) % 1)
+        );
+      }
+      return plainKeys.keys;
+    },
+    rowOf = { howLong: s => s.long, deep: s => s.now.z, key: keysOf },
     make = (type, text) => {
       const s = gl.createShader(type);
       gl.shaderSource(s, text);
@@ -327,9 +411,9 @@ function strokePainter(canvas, told = {}) {
   for (const name in DEPTH) if (toldDepth[name] === undefined) how[name] = style[name];
   const NUMBERS = [
       ...['wideBy', 'still', 'vary', 'snap', 'strength', 'vivid', 'tone', 'rainbow', 'twinkle'],
-      ...['fat', 'bristles', 'dry', 'grain']
+      ...['fat', 'bristles', 'dry', 'grain', 'dab', 'big']
     ],
-    WORN = [...NUMBERS, 'mark', 'blend', 'low', 'high', 'now'],
+    WORN = [...NUMBERS, 'mark', 'blend', 'low', 'high', 'now', 'ground'],
     blended = as =>
       as === 'ink'
         ? gl.blendFunc(gl.ZERO, gl.SRC_COLOR)
@@ -377,7 +461,10 @@ function strokePainter(canvas, told = {}) {
     if (!gl.getProgramParameter(program, gl.LINK_STATUS))
       throw new Error(gl.getProgramInfoLog(program));
     const told = Object.fromEntries(
-      ['half_', 'unit', 'wide', 'places', 'halo', ...WORN, ...Object.keys(DEPTH), ...names].map(name => [
+      [
+        ...['half_', 'unit', 'wide', 'places', 'halo', 'first', 'wet'],
+        ...[...WORN, ...Object.keys(DEPTH), ...names]
+      ].map(name => [
         name,
         gl.getUniformLocation(program, name)
       ])
@@ -414,6 +501,7 @@ function strokePainter(canvas, told = {}) {
     gl.uniform1i(told.mark, style.markAs);
     gl.uniform1i(told.blend, style.blendAs);
     for (const name of NUMBERS) gl.uniform1f(told[name], style[name]);
+    gl.uniform3f(told.ground, ...ground);
     gl.uniform3f(told.low, ...style.low.map(v => v / 255));
     gl.uniform3f(told.high, ...style.high.map(v => v / 255));
     gl.uniform1f(told.now, (performance.now() / 1000) % 3600);
@@ -423,9 +511,132 @@ function strokePainter(canvas, told = {}) {
     gl.uniform1i(told.places, places);
     for (const name in DEPTH) gl.uniform1f(told[name], how[name]);
     gl.uniform1f(told.halo, 0);
+    gl.uniform1i(told.first, 0);
+    gl.uniform1f(told.wet, 0);
   }
-  const ribbons = ({ told }, places, n) => {
-    gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 2 * (places + 2), n);
+  // THE SHEET WET PAINT IS PAINTED ON (MELT), as big as the canvas: its paint, and how much of
+  // it is seen. Made when it is first wanted, and again when the canvas is another size.
+  const sheet = { frame: null, paint: null, more: null, w: 0, h: 0 },
+    SHEET_AT = [6, 7];
+  function sheetAt(w, h) {
+    if (!sheet.frame) {
+      sheet.frame = gl.createFramebuffer();
+      [sheet.paint, sheet.more] = SHEET_AT.map(at => {
+        const made = gl.createTexture();
+        gl.activeTexture(gl.TEXTURE0 + at);
+        gl.bindTexture(gl.TEXTURE_2D, made);
+        for (const which of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER])
+          gl.texParameteri(gl.TEXTURE_2D, which, gl.NEAREST);
+        for (const which of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T])
+          gl.texParameteri(gl.TEXTURE_2D, which, gl.CLAMP_TO_EDGE);
+        return made;
+      });
+    }
+    if (w !== sheet.w || h !== sheet.h) {
+      [sheet.w, sheet.h] = [w, h];
+      gl.bindFramebuffer(gl.FRAMEBUFFER, sheet.frame);
+      [sheet.paint, sheet.more].forEach((made, k) => {
+        gl.activeTexture(gl.TEXTURE0 + SHEET_AT[k]);
+        gl.bindTexture(gl.TEXTURE_2D, made);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+        gl.framebufferTexture2D(
+          gl.FRAMEBUFFER,
+          gl.COLOR_ATTACHMENT0 + k,
+          gl.TEXTURE_2D,
+          made,
+          0
+        );
+      });
+      gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1]);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    }
+    // (where laying it on reads it from: whatever else the card was last asked to do)
+    [sheet.paint, sheet.more].forEach((made, k) => {
+      gl.activeTexture(gl.TEXTURE0 + SHEET_AT[k]);
+      gl.bindTexture(gl.TEXTURE_2D, made);
+    });
+    gl.activeTexture(gl.TEXTURE0);
+  }
+  // LAYING THE SHEET ON THE PICTURE (MELT): where it holds half a mark's paint or more, in the
+  // colour that is there, as strongly as it is seen there.
+  const laid = (() => {
+    const program = gl.createProgram();
+    gl.attachShader(
+      program,
+      make(
+        gl.VERTEX_SHADER,
+        `#version 300 es
+        void main() {
+          float across = gl_VertexID == 1 ? 3.0 : -1.0, up = gl_VertexID == 2 ? 3.0 : -1.0;
+          gl_Position = vec4(across, up, 0.0, 1.0);
+        }`
+      )
+    );
+    gl.attachShader(
+      program,
+      make(
+        gl.FRAGMENT_SHADER,
+        `#version 300 es
+        precision highp float;
+        uniform sampler2D paint, more;
+        out vec4 paint_;
+        void main() {
+          ivec2 at = ivec2(gl_FragCoord.xy);
+          vec4 there = texelFetch(paint, at, 0);
+          if (there.a < 0.05) discard;
+          vec4 seen = texelFetch(more, at, 0);
+          float fades =
+            clamp(fwidth(there.a) * 0.75, ${fine(MELT.edge[0])}, ${fine(MELT.edge[1])});
+          float covers = smoothstep(0.5 - fades, 0.5 + fades, there.a);
+          paint_ = vec4(there.rgb / there.a, covers * seen.r / max(seen.a, 0.001));
+        }`
+      )
+    );
+    gl.linkProgram(program);
+    if (!gl.getProgramParameter(program, gl.LINK_STATUS))
+      throw new Error(gl.getProgramInfoLog(program));
+    gl.useProgram(program);
+    gl.uniform1i(gl.getUniformLocation(program, 'paint'), SHEET_AT[0]);
+    gl.uniform1i(gl.getUniformLocation(program, 'more'), SHEET_AT[1]);
+    return { program };
+  })();
+  // EVERY RIBBON, PAINTED. "s": what the strokes answered with (its "layers", if it says them:
+  // which rows are one thing's, in the order they are painted). "rows": the ribbons' own corners
+  // and numbers, as they are bound; "from(first)": told which row a painting begins at, it
+  // gives the ribbons their numbers from there on.
+  const ribbons = ({ program, told }, places, n, s, rows, from) => {
+    const melts = style.melt > 0 && style.blend === 'paint',
+      layers = s.layers && s.layers.length ? s.layers : [0, n];
+    if (melts) {
+      const { w, h } = last;
+      sheetAt(w, h);
+      for (let k = 0; k < layers.length; k += 2) {
+        const [first, count] = [layers[k], Math.min(layers[k + 1], n - layers[k])];
+        if (count <= 0) continue;
+        // (one thing's marks, wet, onto the sheet: each over the last, as paint is)
+        gl.bindFramebuffer(gl.FRAMEBUFFER, sheet.frame);
+        gl.clearColor(0, 0, 0, 0);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+        gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+        gl.useProgram(program);
+        gl.uniform1f(told.wet, style.melt);
+        gl.uniform1i(told.first, first);
+        gl.bindVertexArray(rows);
+        from(first);
+        gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 2 * (places + 2), count);
+        // (and the sheet onto the picture)
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        blended('paint');
+        gl.useProgram(laid.program);
+        gl.bindVertexArray(coat.corners);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+      }
+      gl.useProgram(program);
+      gl.uniform1f(told.wet, 0);
+      gl.uniform1i(told.first, 0);
+      gl.bindVertexArray(rows);
+      from(0);
+    } else gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 2 * (places + 2), n);
     // (and, if it glows, every ribbon again as its light, added to what is painted; in ink, as
     // the wash that runs out from it)
     if (how.glow > 0) {
@@ -445,17 +656,25 @@ function strokePainter(canvas, told = {}) {
     // (the grid of ways: two numbers at each place, across and down)
     waysGrid = gl.createTexture();
   gl.bindVertexArray(given);
-  const rowsOf = Object.fromEntries(
-    PAINTED.map(name => {
-      const at = gl.getAttribLocation(rows.program, name),
-        buffer = gl.createBuffer();
-      gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
-      gl.enableVertexAttribArray(at);
-      gl.vertexAttribPointer(at, 1, gl.FLOAT, false, 0, 0);
-      gl.vertexAttribDivisor(at, 1);
-      return [name, buffer];
-    })
-  );
+  const whereOf = {},
+    rowsOf = Object.fromEntries(
+      PAINTED.map(name => {
+        const at = (whereOf[name] = gl.getAttribLocation(rows.program, name)),
+          buffer = gl.createBuffer();
+        gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+        gl.enableVertexAttribArray(at);
+        gl.vertexAttribPointer(at, 1, gl.FLOAT, false, 0, 0);
+        gl.vertexAttribDivisor(at, 1);
+        return [name, buffer];
+      })
+    ),
+    // (each ribbon's numbers, from a row on: four bytes to a number)
+    rowsFrom = first => {
+      for (const name of PAINTED) {
+        gl.bindBuffer(gl.ARRAY_BUFFER, rowsOf[name]);
+        gl.vertexAttribPointer(whereOf[name], 1, gl.FLOAT, false, 0, first * 4);
+      }
+    };
   gl.bindVertexArray(null);
   gl.bindTexture(gl.TEXTURE_2D, waysGrid);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
@@ -491,7 +710,7 @@ function strokePainter(canvas, told = {}) {
     filled.set(s.path.subarray(0, numbers));
     gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, WAYS_ACROSS, down, gl.RG, gl.FLOAT, filled);
     gl.bindVertexArray(given);
-    ribbons(rows, places, n);
+    ribbons(rows, places, n, s, given, rowsFrom);
   }
 
   // ---------------------------------------------------------------
@@ -500,12 +719,27 @@ function strokePainter(canvas, told = {}) {
   let card = null,
     sheets = null,
     corners = null;
+  // (the chances last given to the card, and for how many dots: given again only when another)
+  const keyed = { buffer: null, keys: null, n: 0, at: -1 },
+    keysFrom = first => {
+      gl.bindBuffer(gl.ARRAY_BUFFER, keyed.buffer);
+      gl.vertexAttribPointer(keyed.at, 1, gl.FLOAT, false, 0, first * 4);
+    };
   const cardOf = () => {
     if (!card) {
       card = createCard(gl);
       sheets = ribbonOf(FROM_SHEETS, ['ways', 'longs', 'look', 'sight', 'stands']);
-      // (a ribbon's corners are counted off by the card: it is given no numbers of its own)
+      // (a ribbon's corners are counted off by the card: it is given no numbers of its own, but
+      // each dot's own chance, one for each ribbon)
       corners = gl.createVertexArray();
+      gl.bindVertexArray(corners);
+      const at = (keyed.at = gl.getAttribLocation(sheets.program, 'key'));
+      keyed.buffer = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, keyed.buffer);
+      gl.enableVertexAttribArray(at);
+      gl.vertexAttribPointer(at, 1, gl.FLOAT, false, 0, 0);
+      gl.vertexAttribDivisor(at, 1);
+      gl.bindVertexArray(null);
     }
     return card;
   };
@@ -524,8 +758,14 @@ function strokePainter(canvas, told = {}) {
       gl.bindTexture(gl.TEXTURE_2D, grid);
       gl.uniform1i(sheets.told[name], k);
     });
+    const keys = keysOf(s);
+    if (keyed.keys !== keys || keyed.n !== s.n) {
+      [keyed.keys, keyed.n] = [keys, s.n];
+      gl.bindBuffer(gl.ARRAY_BUFFER, keyed.buffer);
+      gl.bufferData(gl.ARRAY_BUFFER, keys.subarray(0, s.n), gl.DYNAMIC_DRAW);
+    }
     gl.bindVertexArray(corners);
-    ribbons(sheets, s.places, s.n);
+    ribbons(sheets, s.places, s.n, s, corners, keysFrom);
   }
 
   return {
