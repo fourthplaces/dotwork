@@ -70,7 +70,9 @@ const MADE = {
     // (and which rows grow out of their own thing, or sink back into it: change.js)
     'grown',
     // (and whether paint that only goes or comes leaves and arrives as travelling paint does)
-    'alike'
+    'alike',
+    // (and whether its paint is let go and then gathered: then a dot keeps the stroke it has)
+    'gathered'
   ]
 };
 

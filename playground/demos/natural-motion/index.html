@@ -48,7 +48,7 @@
   <button id="bones" class="this">bones</button>
   <button id="brush" class="this">brush</button>
   <button id="even" class="this">even dots</button>
-  <label>wind <select id="way"></select></label>
+  <label>change <select id="way"></select></label>
   <button id="fold">knobs</button>
   <span id="folded">
     <label id="time">time <input type="range" min="1" max="10" step="0.1" value="4.2"></label>
@@ -64,6 +64,7 @@
     <label id="lift">lift <input type="range" min="0" max="0.8" step="0.01" value="0.3"></label>
     <label id="settle">settle <input type="range" min="0" max="0.9" step="0.01" value="0.4"></label>
     <label id="onward">onward <input type="range" min="0" max="0.5" step="0.01" value="0"></label>
+    <label id="apart">apart <input type="range" min="0" max="0.3" step="0.005" value="0"></label>
     <label id="trail">flight stroke <input type="range" min="0" max="0.4" step="0.005" value="0.2"></label>
     <label id="high">swell height <input type="range" min="0" max="0.03" step="0.001" value="0.012"></label>
     <label id="rock">rock <input type="range" min="0" max="2.5" step="0.05" value="1"></label>
@@ -335,20 +336,26 @@ async function open() {
 //     how far it may go  paint is used again only by a place no farther from it than this, as a share of the page
 //                    ("reach"; 0: however far, by chance: so the whole picture is on the wind)
 //     drift          how far paint that only goes drifts, and from how far paint that only comes blows in
+//     apart          how far a dab that stands drifts, each its own way, before it is gathered to its place (the
+//                    manner's "apart": only "let go, and gather" goes by it; change.js, "gathered")
+// "LET GO, AND GATHER" IS ITS OWN EFFECT, AND NOT A WIND: it says its own pace and its own ease, and the page lays
+// neither "in step", nor lift and settle, nor stirred air over it. Its knobs are time, onward, apart, drift, how far
+// it may go, paint used again and flight stroke. Craig, 30 November: "we can focus on that one effect and then get
+// it looking right".
 // With "forces" off, the manner alone: its own ease, drawn by hand, and still air.
 const way = document.getElementById('way'),
   wayKnob = name => document.querySelector('#' + name + ' input'),
   [time, turns, stir, eddies, lift, settle] = ['time', 'turns', 'stir', 'eddies', 'lift', 'settle'].map(wayKnob),
   [trail, seen, onward, rest] = ['trail', 'seen', 'onward', 'rest'].map(wayKnob),
-  [reuse, reach, drift, step] = ['reuse', 'reach', 'drift', 'step'].map(wayKnob),
+  [reuse, reach, drift, step, apart] = ['reuse', 'reach', 'drift', 'step', 'apart'].map(wayKnob),
   GUSTS = 0.5,
   // (a knob of the page that a manner may say for itself, by the manner's word for it)
   SAID_BY_A_MANNER = [[seen, 'shows'], [rest, 'rests'], [reuse, 'reuses'], [drift, 'drift'], [onward, 'onward'],
-    [reach, 'reach']],
+    [reach, 'reach'], [apart, 'apart']],
   EDDY_TURNS = 5;
 for (const manner of Object.keys(written.book.changes)) way.add(new Option(manner, manner));
 way.value = Object.hasOwn(written.book.changes, asked.get('way')) ? asked.get('way') : written.book.change;
-for (const one of [turns, stir, eddies, lift, settle, trail, onward, step])
+for (const one of [turns, stir, eddies, lift, settle, trail, onward, step, apart])
   if (asked.has(one.parentNode.id)) one.value = Number(asked.get(one.parentNode.id));
 let toldBefore = false;
 function told(picked) {
@@ -364,6 +371,9 @@ function told(picked) {
       else if (word !== 'onward') knob.value = word === 'rests' ? book.comes : manner[word];
       if (asked.has(knob.parentNode.id)) knob.value = Number(asked.get(knob.parentNode.id));
     }
+  // (and the knobs it does not go by are put away while it is picked)
+  for (const one of [step, turns, stir, eddies, lift, settle]) one.parentNode.hidden = !!manner.gathered;
+  apart.parentNode.hidden = !manner.gathered;
   const words = {
     ...manner,
     duration: Number(time.value),
@@ -372,15 +382,17 @@ function told(picked) {
     reuses: Number(reuse.value),
     reach: Number(reach.value),
     // (each dot takes this share of the change, and all the same share: 1, and they all go together)
-    paces:
-      Number(step.value) < 1
+    paces: manner.gathered
+      ? manner.paces
+      : Number(step.value) < 1
         ? { least: Number(step.value), most: Number(step.value), far: 1, uneven: 0, gusts: GUSTS }
         : null,
     drift: Number(drift.value),
     stroke: Number(trail.value),
     onward: Number(onward.value),
+    apart: Number(apart.value),
     whirl: { turns: Number(turns.value) },
-    ...(forces.className === 'this'
+    ...(forces.className === 'this' && !manner.gathered
       ? {
           ease: { lifts: Number(lift.value), settles: Number(settle.value) },
           air: { stirs: Number(stir.value), eddies: Number(eddies.value), turns: EDDY_TURNS }
@@ -389,9 +401,15 @@ function told(picked) {
   };
   for (const word in words) show.set(word, words[word]);
 }
-// (a wind says only its river: picking another leaves every knob where it is)
-way.onchange = () => told(false);
-for (const one of [time, turns, stir, eddies, lift, settle, trail, seen, onward, rest, reuse, reach, drift, step])
+// (a wind says only its river: picking another leaves every knob where it is. But "let go, and gather" has its
+// own numbers: picking it, or leaving it for a wind, sets the knobs to what the manner picked says)
+let gatheredBefore = !!written.book.changes[way.value].gathered;
+way.onchange = () => {
+  const gathers = !!written.book.changes[way.value].gathered;
+  told(gathers !== gatheredBefore);
+  gatheredBefore = gathers;
+};
+for (const one of [time, turns, stir, eddies, lift, settle, trail, seen, onward, rest, reuse, reach, drift, step, apart])
   one.oninput = () => told(false);
 const scenes = document.getElementById('scenes');
 for (const { name } of written.book.scenes) {

@@ -153,6 +153,11 @@
                              where it lands, in seconds (not said: as long as any dot takes to come)
                    onward    how far a dot that was going somewhere goes on that way before it is
                              turned onto its way: a share of the page's width (0: not at all)
+                   gathered  1: free paint is let go and then gathered, by no river. What was heading
+                             somewhere goes on that way ("onward"); what stands drifts apart
+                             ("apart"); then each is drawn to the place nearest where that left it
+                   apart     how far a dot that stands drifts, each its own way, before it is
+                             gathered: a share of the page's width
                  THE NEAREST SAID HOLDS, word by word: the book's own "change", for every scene; over
                  that, what whoever shows the book is told, by a hand on a knob; over that the scene's;
                  and over that, what is said with the tap itself (show.js). Where nobody says, a
@@ -247,7 +252,7 @@ const SAYS = {
     ...{ duration: NOT_SAID, river: NOT_SAID, shows: NOT_SAID },
     ...{ keeps: NOT_SAID, ease: NOT_SAID, paces: NOT_SAID, drift: NOT_SAID, air: NOT_SAID },
     ...{ whirl: NOT_SAID, onward: NOT_SAID, reuses: NOT_SAID, alike: NOT_SAID, rests: NOT_SAID },
-    ...{ reach: NOT_SAID }
+    ...{ reach: NOT_SAID, gathered: NOT_SAID, apart: NOT_SAID }
   },
   placing: {
     ...{ of: NOT_SAID, is: NOT_SAID, as: NOT_SAID, at: [0, 0], size: 1, depth: 0 },
@@ -584,7 +589,7 @@ function readBook(book, paintingNamed) {
         whose + ' goes by a river called ' + out.river + ', and the engine has only: ' +
           ways.map(kind => kind.id).join(', ')
       );
-    for (const word of ['shows', 'keeps', 'reuses', 'alike'])
+    for (const word of ['shows', 'keeps', 'reuses', 'alike', 'gathered'])
       if (word in out && !(out[word] >= 0 && out[word] <= 1))
         throw new Error(whose + ' says ' + word + ' as a share: from 0 to 1');
     if ('drift' in out && !(Number.isFinite(out.drift) && out.drift >= 0))
@@ -593,6 +598,8 @@ function readBook(book, paintingNamed) {
       throw new Error(whose + ' says how long a dot rests in seconds: a number, not less than none');
     if ('reach' in out && !(Number.isFinite(out.reach) && out.reach >= 0))
       throw new Error(whose + ' says how far paint may go as a share of the page: not less than none');
+    if ('apart' in out && !(Number.isFinite(out.apart) && out.apart >= 0))
+      throw new Error(whose + ' says how far apart dots drift as a share of the page: not less than none');
     if ('onward' in out && !(Number.isFinite(out.onward) && out.onward >= 0))
       throw new Error(whose + ' says how far onward a dot goes as a share of the page: not less than none');
     return out;

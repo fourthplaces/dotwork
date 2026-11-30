@@ -98,6 +98,9 @@ const CHANGE_NUMBERS = {
   //                way)
   //   gusts        each dot sets out at a time of its own, by chance (0); or all the dots one
   //                river has claimed set out together, each river at its own time (1); or between
+  //   late         how much of the time a dot has over it may wait before it sets out (1: any of
+  //                it; 0: none, so every dot sets out at the tap, and one with less far to go is
+  //                there the sooner)
   paces: null,
   // THE AIR A DOT GOES THROUGH IS STIRRED: on its way a dot is pushed aside by it, as what the wind
   // carries is. (STIRRED, below, is what each of these is when it is not said.) None: still air.
@@ -122,6 +125,26 @@ const CHANGE_NUMBERS = {
   // A dot that stands has no heading, and goes as it did. (A whirl carries its dots round: a dot
   // that becomes another by a whirl is not turned by this.)
   onward: 0,
+  // PAINT IS LET GO, AND THEN GATHERED ("gathered": 1; 0, as it was). Craig, 30 November: "if
+  // they're moving in one direction, and they're pointed in a specific direction, that is the
+  // direction that they should be headed. And if they are stationary, like just static dabs, they
+  // should just drift apart and then move where they gravitate to next, just like a particle
+  // engine." So, of the paint that is free at the change, and by no river:
+  //   a dot that was heading somewhere   goes on that way ("onward": how far)
+  //   a dot that stands                  drifts off, each its own way: so they drift apart
+  //                                      ("apart": how far, as a share of the page's width)
+  //   and then                           each is drawn to its place: the place NEAREST WHERE THAT
+  //                                      LEFT IT (no farther than "reach", if that is said). It
+  //                                      comes in to a place whose dot is heading somewhere from
+  //                                      behind it: so it lands going that dot's way.
+  //   what no place takes                only goes: the same way, farther ("drift"), and thins out
+  //   a place no paint takes             is made of paint that only comes: the same, backwards
+  // ITS WAY IS ONE CURVE (line.js, "a path"): from where it is, drawn toward where it was going,
+  // then toward its place (LET_GO says where). It sets out with the motion it had and no other,
+  // and lands with none of its own: so nothing starts or stops with a jolt. (A way, and a dot's
+  // pace along it: not a dot pushed about tick by tick. Nothing is stepped.)
+  gathered: 0,
+  apart: 0,
   // PAINT THAT IS NOT HANDED ON GOES, AND THE NEW COMES ("reuses"): of the paint that is free at a
   // change, the share that is used again for another thing, and flies there (1: all that can be;
   // 0: none of it). Craig, 23 November, asked "Should paint that the story does not hand on stop
@@ -150,7 +173,7 @@ const CHANGE_NUMBERS = {
 };
 // HOW A CHANGE IS PACED, where it is told to be: what each of these is when it is not said. (How
 // Craig judged the book's page turn is not here: it is a page turn's, turn.js.)
-const PACED = { least: 0.3, most: 0.7, far: 1, uneven: 0, gusts: 0 };
+const PACED = { least: 0.3, most: 0.7, far: 1, uneven: 0, gusts: 0, late: 1 };
 // HOW THE AIR IS STIRRED, where it is told to be: what each of these is when it is not said.
 const STIRRED = { stirs: 0.04, eddies: 0.3, turns: 300 };
 // THE FIVE KINDS OF DOT IN A CHANGE (change-at.js says what each is), each by its number.
@@ -195,6 +218,18 @@ const DRIFT_CHANCE = { place: 41, far: 43, wind: 47 };
 // (A shape, for the way; a dot's pace along it is its ease's. Nothing is stepped.)
 const HEADING = { back: 4, least: 0.0006 },
   HEADED = { peak: 0.18, home: 0.55, chance: 73 };
+// THE WAY OF A DOT THAT IS LET GO AND THEN GATHERED ("gathered"), as the places it is drawn toward
+// in turn (line.js: the curve never goes outside them). EIGHT, the two ends with them: where it
+// is, twice (so it sets out with no motion but what it had); where it was going, three times (so
+// it goes that way first, and is hardly drawn to its place until it has: "drift apart and THEN
+// move"); from behind its place; and its place, twice (so it lands with no motion of its own).
+// So six between its ends: "places".
+// A dot that only goes, or only comes, has one end only, and goes the one way: how far along it
+// each of the seven is ("alone").
+// And of a dot that stands: which way it drifts, and how far, are each a chance of its own; the
+// least it drifts is so much of the most.
+const LET_GO = { places: 6, alone: [0, 0, 0.2, 0.4, 0.6, 0.8, 1, 1] },
+  APART = { way: 79, far: 83, least: 0.4 };
 const headedAt = s => {
   if (s <= 0 || s >= 1) return 0;
   const out = (s / HEADED.peak) * Math.exp(1 - s / HEADED.peak),
@@ -237,6 +272,7 @@ function change(from, to, told = {}, tick = 0) {
       ...{ wait: times.wait, takes: times.takes, rests: times.rests },
       ...{ asides: times.asides, drift: times.drift, shows: how.shows, ease: how.ease },
       alike: how.alike > 0,
+      gathered: how.gathered > 0,
       ...{ brush: how.brush, brushAtTap: atTap.brushAtTap, air: airOf(how), whirl: times.whirl }
     },
     worked = changeAt(made, from, to);
@@ -388,7 +424,7 @@ function atTheTap(from, to, tick, how) {
   // most. Asked only if the change is told to go onward: it is the thing's second question.)
   const headings = (thing, d, n) => {
     const out = { x: new Float32Array(n), y: new Float32Array(n) };
-    if (!(how.onward > 0)) return out;
+    if (!(how.onward > 0 || how.gathered > 0)) return out;
     const [x, y] = [d.x.slice(0, n), d.y.slice(0, n)],
       was = thing.was(tick, new Float32Array(n).fill(HEADING.back));
     for (let i = 0; i < n; i++) {
@@ -399,11 +435,40 @@ function atTheTap(from, to, tick, how) {
     }
     return out;
   };
+  // WHERE EACH DOT GOES ON TO, LET GO ("gathered"): across and down from where it is. On the way
+  // it was heading, as far as the change says ("onward"); and as much as it is not heading
+  // anywhere, its own way by chance, as far as it says dots drift apart ("apart"). Each a little
+  // less or more, by chance. ("alone": only as far as it is heading somewhere. A place is come to
+  // from behind where its dot is heading, and from nowhere if that stands.)
+  const goesOn = (heads, n, alone) => {
+    const out = { x: new Float32Array(n), y: new Float32Array(n) };
+    if (!(how.gathered > 0)) return out;
+    for (let i = 0; i < n; i++) {
+      const counts = Math.hypot(heads.x[i], heads.y[i]),
+        far = how.onward * PAGE.wide * (0.7 + 0.6 * chanceOf(i, HEADED.chance)),
+        turn = 2 * Math.PI * chanceOf(i, APART.way),
+        off = alone
+          ? 0
+          : (1 - counts) *
+            how.apart *
+            PAGE.wide *
+            (APART.least + (1 - APART.least) * chanceOf(i, APART.far));
+      out.x[i] = heads.x[i] * far + Math.cos(turn) * off;
+      out.y[i] = heads.y[i] * far + Math.sin(turn) * off;
+    }
+    return out;
+  };
+  const headsA = headings(from, p, na),
+    headsB = headings(to, q, nb);
   return {
     na,
     nb,
-    headsA: headings(from, p, na),
-    headsB: headings(to, q, nb),
+    headsA,
+    headsB,
+    onA: goesOn(headsA, na, false),
+    onB: goesOn(headsB, nb, true),
+    // (and a place no paint takes: its paint comes as paint of its kind goes, backwards)
+    offB: goesOn(headsB, nb, false),
     ax: p.x.slice(0, na),
     ay: p.y.slice(0, na),
     bx: q.x.slice(0, nb),
@@ -719,6 +784,32 @@ function theRestByRiver(atTap, match, how, grows) {
     };
   const mineOf = shared(freeA, ax, ay, 'up'),
     yoursOf = shared(freeB, bx, by, 'down');
+  // (LET GO AND GATHERED: each is drawn to the place nearest WHERE BEING LET GO LEFT IT, and that
+  // place is come to from behind where its dot is heading. Whichever there is less of, paint or
+  // places, takes its nearest of the other: so it is the paint near a thing that makes it.
+  // "gathered", "reach", "reuses")
+  if (how.gathered > 0) {
+    const { onA, onB } = atTap,
+      left = { x: ax.map((x, a) => x + onA.x[a]), y: ay.map((y, a) => y + onA.y[a]) },
+      behind = { x: bx.map((x, b) => x - onB.x[b]), y: by.map((y, b) => y - onB.y[b]) },
+      fewer = freeA.length <= freeB.length,
+      one = new Int32Array(Math.min(freeA.length, freeB.length)),
+      other = new Int32Array(one.length),
+      reach = how.reach > 0 ? how.reach * PAGE.wide : 4 * PAGE.wide,
+      made = fewer
+        ? nearestFirst(freeA, freeB, left.x, left.y, behind.x, behind.y, reach, one, other)
+        : nearestFirst(freeB, freeA, behind.x, behind.y, left.x, left.y, reach, one, other),
+      [pairA, pairB] = fewer ? [one, other] : [other, one],
+      share = Math.max(0, Math.min(1, how.reuses ?? 1)),
+      turn = how.chance * 2 + OWN_CHANCE.turnA;
+    for (let k = 0; k < made; k++) {
+      if (share < 1 && chanceOf(pairA[k], turn) >= share) continue;
+      toOf[pairA[k]] = pairB[k];
+      fromOf[pairB[k]] = pairA[k];
+      kindA[pairA[k]] = BECAME;
+    }
+    return { river: null, free: { a: freeA, b: freeB } };
+  }
   // (A PARTICLE CAN ONLY GO SO FAR: then each takes the nearest place no farther than that, and
   // of those pairs only so many are kept: "reach", "reuses")
   if (how.reach > 0) {
@@ -765,10 +856,12 @@ function theRestByRiver(atTap, match, how, grows) {
 // lands. See "twoEnds".)
 function waysAndTimes(pairs, atTap, how) {
   const { n, fromRow, toRow, kind, river, free, grown, off } = pairs,
-    { ax, ay, bx, by, headsA, headsB } = atTap,
+    { ax, ay, bx, by, headsA, headsB, onA, onB, offB } = atTap,
     paces = how.paces,
-    // (a way is bent by a river, or by which way its dot was heading)
-    K = river || how.onward > 0 ? Math.max(2, Math.round(how.places)) : 0,
+    gathered = how.gathered > 0,
+    // (a way is bent by a river, or by which way its dot was heading; or it is that of a dot let
+    // go and then gathered, which is drawn toward its own few places)
+    K = gathered ? LET_GO.places : river || how.onward > 0 ? Math.max(2, Math.round(how.places)) : 0,
     // (how far onward a dot goes: each a little less or more, by chance)
     onward = i => how.onward * PAGE.wide * (0.7 + 0.6 * chanceOf(i, HEADED.chance)),
     rowsOf = many => Array.from({ length: many }, () => new Float32Array(n));
@@ -833,7 +926,21 @@ function waysAndTimes(pairs, atTap, how) {
     const x = a >= 0 ? ax[a] : bx[b],
       y = a >= 0 ? ay[a] : by[b];
     let long = -1; // (how long its way is, if it has one)
-    if (kind[i] === BECAME) {
+    if (gathered && kind[i] === BECAME) {
+      // LET GO, AND THEN GATHERED: drawn toward where it is, where it was going (three times),
+      // and from behind its place to its place. (Each said as how far aside of the straight way.)
+      const [tx, ty] = [bx[b], by[b]],
+        [ox, oy] = [x + onA.x[a], y + onA.y[a]],
+        [ix, iy] = [tx - onB.x[b], ty - onB.y[b]],
+        toward = [[x, y], [ox, oy], [ox, oy], [ox, oy], [ix, iy], [tx, ty]];
+      toward.forEach(([px, py], j) => {
+        const share = (j + 1) / (K + 1);
+        asides.x[j][i] = px - (x + (tx - x) * share);
+        asides.y[j][i] = py - (y + (ty - y) * share);
+      });
+      // (how long its way is, for its pace: out, across and in)
+      long = Math.hypot(ox - x, oy - y) + Math.hypot(ix - ox, iy - oy) + Math.hypot(tx - ix, ty - iy);
+    } else if (kind[i] === BECAME) {
       const tx = bx[b],
         ty = by[b];
       long = Math.hypot(tx - x, ty - y);
@@ -877,7 +984,26 @@ function waysAndTimes(pairs, atTap, how) {
         }
       }
     }
-    if (kind[i] !== BECAME && how.drift > 0) {
+    if (gathered && kind[i] !== BECAME) {
+      // WHAT NO PLACE TAKES ONLY GOES, THE WAY IT WAS LET GO, and farther: as much farther as
+      // "drift" is than "onward" (a dot that stands, as much farther than "apart"). And a place
+      // no paint takes is made of paint that only comes, from behind where its dot is heading:
+      // the same, backwards. From rest at the end it has, evenly on: LET_GO.alone.
+      const goes = kind[i] === GOES,
+        [ux, uy] = goes ? [onA.x[a], onA.y[a]] : [-offB.x[b], -offB.y[b]],
+        farther = how.onward > 0 ? how.drift / how.onward : how.apart > 0 ? how.drift / how.apart : 0,
+        [dx, dy] = [ux * farther, uy * farther],
+        // (the line runs from its A end to its B end: a dot that comes ends at its own place)
+        [vx, vy] = goes ? [dx, dy] : [-dx, -dy];
+      drift.x[i] = dx;
+      drift.y[i] = dy;
+      for (let j = 0; j < K; j++) {
+        const aside = LET_GO.alone[j + 1] - (j + 1) / (K + 1);
+        asides.x[j][i] = vx * aside;
+        asides.y[j][i] = vy * aside;
+      }
+      long = Math.hypot(dx, dy);
+    } else if (kind[i] !== BECAME && how.drift > 0) {
       const goes = kind[i] === GOES,
         others = goes ? free.b : free.a,
         far = how.drift * PAGE.wide * (0.5 + chanceOf(i, DRIFT_CHANCE.far));
@@ -910,7 +1036,7 @@ function waysAndTimes(pairs, atTap, how) {
     }
     // WHEN IT SETS OUT, AND HOW LONG IT TAKES, as shares of the window.
     if (paces) {
-      const { least, most, far, uneven, gusts } = paces,
+      const { least, most, far, uneven, gusts, late } = paces,
         base = long >= 0 ? Math.max(least, most * Math.min(1, long / far)) : (least + most) / 2,
         mine = chanceOf(i, OWN_CHANCE.takes) - 0.5,
         share = Math.min(1, Math.max(LEAST_SHARE, base * (1 + uneven * mine)));
@@ -918,7 +1044,7 @@ function waysAndTimes(pairs, atTap, how) {
       const sets =
         gusts * chanceOf(claimedBy, OWN_CHANCE.river) +
         (1 - gusts) * chanceOf(i, OWN_CHANCE.sets);
-      wait[i] = (1 - share) * sets * how.ticks;
+      wait[i] = (1 - share) * sets * late * how.ticks;
       takes[i] = share * how.ticks;
     }
   }

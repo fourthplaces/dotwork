@@ -60,7 +60,7 @@ const CHANGE = `${HEAD}
      numbers); and where its middle is at the tick, and how many times deeper its scene is. */
   uniform sampler2D standsA, standsB;
   uniform int places, same, turned, became, goes, comes;
-  uniform float since, shows, alike, brush;
+  uniform float since, shows, alike, gathered, brush;
   uniform bool early, arrived;
   /* THE AIR IT GOES THROUGH (change.js, "airOf"): how many waves it is, none if it is still;
      and each wave: how quickly its crests come across, down and in time, and where it begins;
@@ -310,24 +310,29 @@ const CHANGE = `${HEAD}
     /* (and, where the change says they are alike, paint that only goes or only comes is on the
        wind as much: one that goes has the travelling brush from when it sets out; one that
        comes sets out with none, has it on its way, and its place's once it lands) */
+    /* (and paint that is let go keeps the stroke it has, "gathered": its brush on its way is the
+       change's only if that is the longer; if not, its own at the tap, or its place's if it only
+       comes) */
+    float own = gathered > 0.0 ? max(brush, names.z) : brush,
+      its = gathered > 0.0 ? max(brush, sightB.z) : brush;
     if (alike > 0.0 && kind == goes && a >= 0) {
       float sets = times.x + times.z;
-      if (since >= sets) sight.z = toward(names.z, brush, since - sets);
+      if (since >= sets) sight.z = toward(names.z, own, since - sets);
     } else if (alike > 0.0 && kind == comes && b >= 0) {
       float sets = times.x + times.z, lands = times.x + times.y - times.z;
-      if (since >= sets && since < lands) sight.z = toward(0.0, brush, since - sets);
+      if (since >= sets && since < lands) sight.z = toward(0.0, its, since - sets);
       else if (since >= lands)
         sight.z = placeB.w == names.y
-          ? toward(toward(0.0, brush, lands - sets), sightB.z, since - lands)
+          ? toward(toward(0.0, its, lands - sets), sightB.z, since - lands)
           : sightB.z;
     } else if (kind == became && a >= 0 && b >= 0) {
       float sets = times.x + times.z, lands = times.x + times.y - times.z;
       /* (before it sets out it has what its place gives it now, as above. Once it has landed
          it is the dot that travelled only while its place still holds that dot) */
-      if (since >= sets && since < lands) sight.z = toward(names.z, brush, since - sets);
+      if (since >= sets && since < lands) sight.z = toward(names.z, own, since - sets);
       else if (since >= lands)
         sight.z = placeB.w == names.y
-          ? toward(toward(names.z, brush, lands - sets), sightB.z, since - lands)
+          ? toward(toward(names.z, own, lands - sets), sightB.z, since - lands)
           : sightB.z;
     }
     place_ = floatBitsToUint(place);
@@ -479,6 +484,7 @@ function changeOn(kit) {
       gl.uniform1f(at('since'), tick - made.tap);
       gl.uniform1f(at('shows'), made.shows);
       gl.uniform1f(at('alike'), made.alike ? 1 : 0);
+      gl.uniform1f(at('gathered'), made.gathered ? 1 : 0);
       gl.uniform1f(at('brush'), made.brush);
       if (made.whirl) gl.uniform3f(at('whirl'), made.whirl.x, made.whirl.y, made.whirl.least);
       gl.uniform1i(at('airs'), made.air ? made.air.push.length / 2 : 0);

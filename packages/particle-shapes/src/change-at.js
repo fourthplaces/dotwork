@@ -332,8 +332,11 @@ function twoEnds(from, to, made) {
   //   prop. (P may itself be a turn still going, and its brush changing.)
   //   ONCE IT HAS LANDED, IT IS THE DOT THAT TRAVELLED ONLY WHILE ITS PLACE STILL HOLDS THAT DOT.
   //   A dot given again at that place is another dot, with that place's own brush.
+  //   PAINT THAT IS LET GO KEEPS THE STROKE IT HAS ("gathered"): a dot's brush on its way is the
+  //   change's only if that is the longer; if not, its own, as it was at the tap (and one that
+  //   only comes, its place's). So a long stroke that runs on is still a long stroke.
   const toward = (a, b, by) => (a < b ? Math.min(b, a + by) : Math.max(b, a - by)),
-    { brushAtTap } = made;
+    { brushAtTap, gathered } = made;
   // (both ends say it: so wherever the dot is along its way, that is its brush)
   function brushed(q, now) {
     const As = A.dots.brush,
@@ -350,23 +353,30 @@ function twoEnds(from, to, made) {
         sets = tick + wait[i] + rests[i],
         lands = tick + wait[i] + takes[i] - rests[i];
       if (alike && k === GOES && a >= 0) {
-        if (now >= sets) As[i] = Bs[i] = toward(brushAtTap[a], travelling, now - sets);
+        if (now >= sets)
+          As[i] = Bs[i] = toward(
+            brushAtTap[a],
+            gathered ? Math.max(travelling, brushAtTap[a]) : travelling,
+            now - sets
+          );
         continue;
       }
       if (alike && k === COMES && b >= 0) {
         if (now < sets) continue;
-        if (now < lands) As[i] = Bs[i] = toward(0, travelling, now - sets);
+        const flight = gathered ? Math.max(travelling, qb[b]) : travelling;
+        if (now < lands) As[i] = Bs[i] = toward(0, flight, now - sets);
         else if (q.id[b] === idB[b])
-          As[i] = Bs[i] = toward(toward(0, travelling, lands - sets), qb[b], now - lands);
+          As[i] = Bs[i] = toward(toward(0, flight, lands - sets), qb[b], now - lands);
         else As[i] = Bs[i] = qb[b];
         continue;
       }
       if (k !== BECAME || a < 0 || b < 0) continue;
       if (now < sets) continue;
-      if (now < lands) As[i] = Bs[i] = toward(brushAtTap[a], travelling, now - sets);
+      const flight = gathered ? Math.max(travelling, brushAtTap[a]) : travelling;
+      if (now < lands) As[i] = Bs[i] = toward(brushAtTap[a], flight, now - sets);
       else if (q.id[b] === idB[b])
         As[i] = Bs[i] = toward(
-          toward(brushAtTap[a], travelling, lands - sets),
+          toward(brushAtTap[a], flight, lands - sets),
           qb[b],
           now - lands
         );

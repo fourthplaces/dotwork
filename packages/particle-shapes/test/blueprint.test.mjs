@@ -86,7 +86,7 @@ test('the blueprint lists every record and every name a record has, as the engin
   // (and a line, and so a change, of the air it goes through)
   said.between.push('air', 'whirl');
   // (and whether paint that only goes, or only comes, leaves and arrives as travelling paint)
-  said.change.push('air', 'whirl', 'grown', 'alike');
+  said.change.push('air', 'whirl', 'grown', 'alike', 'gathered');
   assert.deepEqual(said, MADE);
 });
 

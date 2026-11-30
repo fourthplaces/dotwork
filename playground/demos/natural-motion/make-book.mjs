@@ -39,6 +39,21 @@ const RIVERS_TO_TRY = {
 // (The page lays over these: each dot takes six tenths of the change, "in step"; a stroke in flight reaches back a
 // fifth of a second and is up to sixteen widths long, so that a stream is long strokes and not short marks.)
 const WIND = { duration: 4.2, keeps: 1, alike: 1, shows: 1, rests: 0, reuses: 1, reach: 0, drift: 1, onward: 0 };
+// ONE EFFECT, ON TWO RULES. Craig, 30 November, of the winds above: "the transition effect still is a little
+// disjointed, inconsistent. If these dabs are moving ... and they're pointed in a specific direction, that is the
+// direction that they should be headed. And if they are stationary, like just static dabs, they should just drift
+// apart and then move where they gravitate to next, just like a particle engine ... I'm wondering if you can create
+// a specific effect centered around this, and then ... we can focus on that one effect and then get it looking right".
+// So this one goes by no river (change.js, "gathered"):
+//   onward     a dab that is going somewhere goes on that way: so far, as a share of the page's width
+//   apart      a dab that stands drifts off its own way, so they drift apart: so far
+//   then       each is drawn to the place nearest where that left it; what no place takes goes on ("drift"), and thins
+//   paces      all are let go at the tap ("late": 0); one with less far to go is there the sooner
+// Its pace is even ("linear"): the curve of its way is what speeds a dab up and sets it down (the page lays no
+// other ease over it, and no stirred air).
+const LET_GO = { duration: 5, river: 'straight', gathered: 1, onward: 0.16, apart: 0.05, drift: 0.32, ease: 'linear',
+  alike: 1, shows: 1, rests: 0, reuses: 1, reach: 0,
+  paces: { least: 0.6, most: 1, far: 1.2, uneven: 0.25, gusts: 0, late: 0 } };
 const book = {
   title: 'The boat and the gull',
   // THE WAYS FROM ONE SCENE TO THE NEXT: ONE WIND, AND THE STREAMS IT GOES BY. Craig, 22 November: "The animations
@@ -46,6 +61,7 @@ const book = {
   // strokes are grouped together. And maybe ... what their path might be". So every way here is WIND, above, and says
   // only its river. (29 November: "I liked swirl and wind".)
   changes: {
+    'let go, and gather': LET_GO,
     'any wind': { ...WIND, river: 'chance' },
     straight: { ...WIND, river: 'straight', keeps: 0 },
     burst: { ...WIND, river: 'burst' },
@@ -53,7 +69,7 @@ const book = {
     whirl: { ...WIND, river: 'whirl', whirl: { turns: 1 } },
     ...Object.fromEntries(Object.entries(RIVERS_TO_TRY).map(([name, river]) => [name, { ...WIND, river }]))
   },
-  change: 'swirl',
+  change: 'let go, and gather',
   paintings: Object.fromEntries(['starry', 'boat', 'bird', 'bird_side'].map(group => [group, gull.paintings[group]])),
   entities: {
     sky: only(sky, ['starry_sky_3']),

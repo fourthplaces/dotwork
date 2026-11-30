@@ -33,6 +33,10 @@ const PLAIN = {
   air: CHANGE_NUMBERS.air,
   // how far a dot that was going somewhere goes on that way, as a share of the page (change.js): none
   onward: CHANGE_NUMBERS.onward,
+  // 1: free paint is let go and then gathered, by no river (change.js); and how far a dot that
+  // stands drifts, each its own way, before it is, as a share of the page
+  gathered: CHANGE_NUMBERS.gathered,
+  apart: CHANGE_NUMBERS.apart,
   // how much of the free paint is used again for another thing (change.js): all that can be
   reuses: CHANGE_NUMBERS.reuses,
   // 1: paint that only goes leaves as travelling paint leaves, and paint that only comes arrives
@@ -200,6 +204,8 @@ function pageTurn(from, to, told = {}, tick = 0) {
         shows: how.shows,
         drift: how.drift,
         onward: how.onward,
+        gathered: how.gathered,
+        apart: how.apart,
         reuses: how.reuses,
         reach: how.reach,
         alike: how.alike,

@@ -1,6 +1,28 @@
 {
  "title": "The boat and the gull",
  "changes": {
+  "let go, and gather": {
+   "duration": 5,
+   "river": "straight",
+   "gathered": 1,
+   "onward": 0.16,
+   "apart": 0.05,
+   "drift": 0.32,
+   "ease": "linear",
+   "alike": 1,
+   "shows": 1,
+   "rests": 0,
+   "reuses": 1,
+   "reach": 0,
+   "paces": {
+    "least": 0.6,
+    "most": 1,
+    "far": 1.2,
+    "uneven": 0.25,
+    "gusts": 0,
+    "late": 0
+   }
+  },
   "any wind": {
    "duration": 4.2,
    "keeps": 1,
@@ -173,7 +195,7 @@
    "river": "middle"
   }
  },
- "change": "swirl",
+ "change": "let go, and gather",
  "paintings": {
   "starry": {
    "file": "layers/paintings-starry.js",
