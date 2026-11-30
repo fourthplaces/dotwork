@@ -25,38 +25,35 @@ const RIVERS_TO_TRY = {
   winding: 'wind', wandering: 'wander', loops: 'loops', 'two streams': 'two', 'two windings': 'windings',
   'three streams': 'three', 'many rivers': 'many', 'each its own way': 'own', 'through the middle': 'middle'
 };
-// A CHANGE OF SCENE, BY THE RULES CRAIG GAVE FOR ONE (the ledger's numbers):
-//   alike, shows, rests   5.18: paint that leaves goes out of sight where it is, and comes up where it lands; never
-//                         both plainly seen and on its way. 6.7 "Arriving would mirror the decay element ... One
-//                         function. Mirrored." 5.11, his settled pace: a change of 6 seconds, six tenths lost to
-//                         sight ("I still want to see the windy, shadowy shapes"), one second to leave
-//   reach, reuses         5.2 "a particle can only go so far": paint is used again only by a place within a fifth
-//                         of the page, the nearest first. The rest goes, and the rest of the new comes (6.12: with
-//                         none used again it is his plainest change, "go and come"; 6.13 "Winds are essential")
-//   onward, drift         6.2 "The direction of where the strokes are headed should remain persistent through all
-//                         transitions"; and what only goes drifts a little way, and no farther
-//   no paces              6.8 "Every leaving and every arriving in change takes the same time." 5.5 "all the colors
-//                         kind of come in at the same time"
-// (What is the same in both scenes is not touched, 6.1, and nothing overshoots, 6.4: those are the engine's.)
-const RULES = { duration: 6, keeps: 1, alike: 1, shows: 0.4, rests: 1, reuses: 1, reach: 0.2, drift: 0.08,
-  onward: 0.12 };
+// A CHANGE OF SCENE IS A WIND: ALL THE PAINT THAT LEAVES RIDES ITS STREAMS, IN FULL SIGHT. Craig, 29 November, 11:27
+// at night, of this page held to the ledger's rules for fading (paint dimmed to four tenths, held still a second,
+// and only what was near used again): "still no bueno. not at all like the wind we created. Far from it. See for
+// yourself". Seen: on the shapes page (../described-shapes, "swirl": "this is honestly the best one") the whole
+// picture becomes long streams of paint, every dot in sight all the way. Here hardly anything travelled. So:
+//   shows 1, rests 0      paint is seen all the way, and sets out at once
+//   reuses 1, reach 0     all the paint that can be is used again, however far
+//   drift 1               what has no place rides the same streams, a page's width or so, and thins out as it goes
+//   onward 0              it joins its stream from where it is (sent straight on the way it was heading, the sea's
+//                         paint was straws pointing every way, and no stream)
+//   alike 1               what only goes leaves as what only comes arrives, played backwards
+// (The page lays over these: each dot takes six tenths of the change, "in step"; a stroke in flight reaches back a
+// fifth of a second and is up to sixteen widths long, so that a stream is long strokes and not short marks.)
+const WIND = { duration: 4.2, keeps: 1, alike: 1, shows: 1, rests: 0, reuses: 1, reach: 0, drift: 1, onward: 0 };
 const book = {
   title: 'The boat and the gull',
-  // THE WAYS FROM ONE SCENE TO THE NEXT: ONE SET OF RULES, AND A WIND TO PICK. Craig, 29 November, of every way tried
-  // here before: "None of these are landing. I think we had some formulas defined for the engine. Basic rules about
-  // how particles should behave". They are his, of 21 to 24 November (docs/particle-ledger.md, sections 5 to 7), and
-  // RULES, above, is those. And 7.3: "The animations should be relatively consistent between all effects. The only
-  // thing that really should change is how these strokes are grouped together. And maybe ... what their path might
-  // be". So every way here is the same rules, and says only its river.
+  // THE WAYS FROM ONE SCENE TO THE NEXT: ONE WIND, AND THE STREAMS IT GOES BY. Craig, 22 November: "The animations
+  // should be relatively consistent between all effects. The only thing that really should change is how these
+  // strokes are grouped together. And maybe ... what their path might be". So every way here is WIND, above, and says
+  // only its river. (29 November: "I liked swirl and wind".)
   changes: {
-    'any wind': { ...RULES, river: 'chance' },
-    straight: { ...RULES, river: 'straight', keeps: 0 },
-    burst: { ...RULES, river: 'burst' },
-    swirl: { ...RULES, river: 'swirl' },
-    whirl: { ...RULES, river: 'whirl', whirl: { turns: 1 } },
-    ...Object.fromEntries(Object.entries(RIVERS_TO_TRY).map(([name, river]) => [name, { ...RULES, river }]))
+    'any wind': { ...WIND, river: 'chance' },
+    straight: { ...WIND, river: 'straight', keeps: 0 },
+    burst: { ...WIND, river: 'burst' },
+    swirl: { ...WIND, river: 'swirl' },
+    whirl: { ...WIND, river: 'whirl', whirl: { turns: 1 } },
+    ...Object.fromEntries(Object.entries(RIVERS_TO_TRY).map(([name, river]) => [name, { ...WIND, river }]))
   },
-  change: 'any wind',
+  change: 'swirl',
   paintings: Object.fromEntries(['starry', 'boat', 'bird', 'bird_side'].map(group => [group, gull.paintings[group]])),
   entities: {
     sky: only(sky, ['starry_sky_3']),

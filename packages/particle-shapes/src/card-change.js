@@ -307,7 +307,20 @@ const CHANGE = `${HEAD}
     /* A DOT THAT TRAVELS: its brush goes toward its target by a tick a tick. Toward the
        change's own while it is on its way, from what its place had at the tap; and toward what
        its new place has, once it has landed (change-at.js, "travellingBrush"). */
-    if (kind == became && a >= 0 && b >= 0) {
+    /* (and, where the change says they are alike, paint that only goes or only comes is on the
+       wind as much: one that goes has the travelling brush from when it sets out; one that
+       comes sets out with none, has it on its way, and its place's once it lands) */
+    if (alike > 0.0 && kind == goes && a >= 0) {
+      float sets = times.x + times.z;
+      if (since >= sets) sight.z = toward(names.z, brush, since - sets);
+    } else if (alike > 0.0 && kind == comes && b >= 0) {
+      float sets = times.x + times.z, lands = times.x + times.y - times.z;
+      if (since >= sets && since < lands) sight.z = toward(0.0, brush, since - sets);
+      else if (since >= lands)
+        sight.z = placeB.w == names.y
+          ? toward(toward(0.0, brush, lands - sets), sightB.z, since - lands)
+          : sightB.z;
+    } else if (kind == became && a >= 0 && b >= 0) {
       float sets = times.x + times.z, lands = times.x + times.y - times.z;
       /* (before it sets out it has what its place gives it now, as above. Once it has landed
          it is the dot that travelled only while its place still holds that dot) */

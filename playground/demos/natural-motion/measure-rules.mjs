@@ -1,7 +1,8 @@
 // THE CHANGE BY THE RULES, MEASURED on this page's own book, by the engine's own sums (no screen):
 //   node measure-rules.mjs "boat, near" "gull, lifting" ['{"reuses":0}': words laid over the book's]
 // Each line it prints is one of Craig's rules for a change of scene, by its number in docs/particle-ledger.md. What
-// the page's "rules" panel says was read off this.
+// the page had on a "rules" panel on 29 November was read off this, with
+// '{"shows":0.4,"rests":1,"reach":0.2,"drift":0.08,"onward":0.12,"duration":6}' laid over (the page is a wind now: make-book.mjs).
 import { readInNode } from '../described-shapes/read.js';
 import { bookOf } from '../../../packages/particle-shapes/src/index.js';
 import { pageTurn, PLAIN } from '../../../packages/particle-shapes/src/turn.js';
@@ -9,7 +10,7 @@ import { PAGE } from '../../../packages/particle-shapes/src/page.js';
 const written = await readInNode('natural-motion/book.json'),
   RATE = 60, book = bookOf(written, { rate: RATE, budget: 12000 }),
   [fromName, toName, extra = '{}'] = process.argv.slice(2),
-  rules = { ...PLAIN, ...book.manner('any wind'), ...JSON.parse(extra) },
+  rules = { ...PLAIN, ...book.manner('swirl'), ...JSON.parse(extra) },
   TAP = 600, from = book.picture(book.named(fromName)), to = book.picture(book.named(toName)),
   turn = pageTurn(from, to, { ...rules, rate: RATE, comes: book.comes, stroke: 0.1, chance: 7 }, TAP),
   c = turn.change, n = c.n, kinds = [...Array(n).keys()].map(i => c.kindOf(i)), W = c.lasts,

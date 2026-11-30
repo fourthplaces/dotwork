@@ -343,9 +343,25 @@ function twoEnds(from, to, made) {
     for (let i = 0; i < n; i++) {
       const a = fromRow[i],
         b = toRow[i];
-      if (kind[i] !== BECAME || a < 0 || b < 0) continue;
-      const sets = tick + wait[i] + rests[i],
+      // (AND PAINT THAT ONLY GOES, OR ONLY COMES, IS ON THE WIND AS MUCH AS PAINT THAT TRAVELS, where
+      // the change says they are alike: one that goes has the travelling brush from when it sets
+      // out; one that comes sets out with none, has it on its way, and its place's once it lands)
+      const k = kind[i],
+        sets = tick + wait[i] + rests[i],
         lands = tick + wait[i] + takes[i] - rests[i];
+      if (alike && k === GOES && a >= 0) {
+        if (now >= sets) As[i] = Bs[i] = toward(brushAtTap[a], travelling, now - sets);
+        continue;
+      }
+      if (alike && k === COMES && b >= 0) {
+        if (now < sets) continue;
+        if (now < lands) As[i] = Bs[i] = toward(0, travelling, now - sets);
+        else if (q.id[b] === idB[b])
+          As[i] = Bs[i] = toward(toward(0, travelling, lands - sets), qb[b], now - lands);
+        else As[i] = Bs[i] = qb[b];
+        continue;
+      }
+      if (k !== BECAME || a < 0 || b < 0) continue;
       if (now < sets) continue;
       if (now < lands) As[i] = Bs[i] = toward(brushAtTap[a], travelling, now - sets);
       else if (q.id[b] === idB[b])
