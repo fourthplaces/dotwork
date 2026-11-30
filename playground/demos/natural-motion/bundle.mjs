@@ -48,4 +48,6 @@ const written = {
   },`
 );
 fs.writeFileSync(out + '/index.html', page);
+// (and the brief for whoever is handed the packed page to work on)
+if (fs.existsSync(new URL('BRIEF.md', here))) fs.copyFileSync(new URL('BRIEF.md', here), out + '/BRIEF.md');
 console.log('packed into ' + out + ': ' + [...named].join(', '));

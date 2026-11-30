@@ -287,6 +287,10 @@ test('the page turn Craig judged is the book\'s own manner, said once: its windo
       paces: { least: 0.3, most: 0.7, far: 2.2, uneven: 0.3, gusts: 0.5 },
       air: null,
       onward: 0,
+      reuses: 1,
+      alike: 0,
+      reach: 0,
+      rests: null,
       whirl: null,
       river: 'chance'
     }
@@ -294,7 +298,7 @@ test('the page turn Craig judged is the book\'s own manner, said once: its windo
   assert.deepEqual(book.ownChange, written.book.changes.page);
   assert.deepEqual({ ...PLAIN, ease: null }, {
     ...{ duration: 2, ease: null, keeps: 1, shows: 1, drift: 0, paces: null, air: null },
-    ...{ onward: 0, whirl: null, river: 'chance' }
+    ...{ onward: 0, reuses: 1, alike: 0, reach: 0, rests: null, whirl: null, river: 'chance' }
   });
   const plain = pageTurn(book.picture(7), book.picture(8), { ...ofBook, chance: 3 }, 30);
   assert.equal(plain.change.lasts, 120, 'two seconds, and every dot the whole of it');

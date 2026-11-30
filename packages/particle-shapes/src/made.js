@@ -68,7 +68,9 @@ const MADE = {
     // far round each dot sweeps)
     ...['air', 'whirl'],
     // (and which rows grow out of their own thing, or sink back into it: change.js)
-    'grown'
+    'grown',
+    // (and whether paint that only goes or comes leaves and arrives as travelling paint does)
+    'alike'
   ]
 };
 

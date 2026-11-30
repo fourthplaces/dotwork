@@ -88,7 +88,9 @@ const GIVEN = `#version 300 es
   uniform float dab, big;
   out vec2 dabbed;
   /* (how long a stroke is at the most, in its own widths: styles.js, "longest") */
-  uniform float longest;`;
+  uniform float longest;
+  /* (how a dot that is less seen is shown: styles.js, "sinks") */
+  uniform float sinks;`;
 // GIVEN BY THE PROCESSOR: one number for each dot of each thing it wears, and its way as a grid
 // of fine numbers.
 const FROM_ROWS = `
@@ -157,6 +159,10 @@ const RIBBON = `
 
     float len = stands ? 0.0 : howLong * unit;
     float body = seen * here > ${fine(FAINTEST)} ? max(0.35, wide * sized * 0.5) : 0.0;
+    /* A DOT THAT IS LESS SEEN SINKS INTO THE GROUND (styles.js, "sinks"): by its colour first, and
+       then it narrows to nothing; it is not thin paint. */
+    float there = clamp(seen * here, 0.0, 1.0);
+    body *= mix(1.0, smoothstep(0.0, 0.3, there), sinks);
     /* (a brush pressed down and drawn along leaves a wider mark than one touched to the canvas) */
     float drawn = clamp(len / (body * 5.0 + 0.001), 0.0, 1.0);
     /* (and a dot that stands may be bigger than the book says: styles.js, "big") */
@@ -230,7 +236,8 @@ const RIBBON = `
     vec3 bow = 0.5 + 0.5 * cos(6.2832 * (where + vec3(0.0, 0.33, 0.67)));
     c = mix(c, bow * (0.35 + 0.65 * light), rainbow);
     float comes = 0.5 + 0.5 * sin(now * (1.5 + 3.0 * own) + own * 40.0);
-    float shown = clamp(seen * here, 0.0, 1.0) * strength * mix(1.0, comes * comes, twinkle);
+    float shown = mix(there, 1.0, sinks) * strength * mix(1.0, comes * comes, twinkle);
+    c = mix(c, ground, sinks * (1.0 - there));
     /* WHAT IS FAR SINKS INTO THE GROUND BY ITS COLOUR, and is as much there as ever: paint that
        is far is not thin paint. Craig, 29 November: "far fade should be color change. Not
        alpha change". */
@@ -401,7 +408,7 @@ function strokePainter(canvas, told = {}) {
   for (const name in DEPTH) if (toldDepth[name] === undefined) how[name] = style[name];
   const NUMBERS = [
       ...['wideBy', 'still', 'vary', 'snap', 'strength', 'vivid', 'tone', 'rainbow', 'twinkle'],
-      ...['fat', 'bristles', 'dry', 'grain', 'dab', 'big', 'longest']
+      ...['fat', 'bristles', 'dry', 'grain', 'dab', 'big', 'longest', 'sinks']
     ],
     WORN = [...NUMBERS, 'mark', 'blend', 'low', 'high', 'now', 'ground'],
     blended = as =>

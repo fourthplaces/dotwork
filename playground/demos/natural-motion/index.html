@@ -38,6 +38,15 @@
   #says { position: fixed; left: max(16px, env(safe-area-inset-left, 0px)); z-index: 2;
     top: calc(46px + env(safe-area-inset-top, 0px));
     font: 12px/1.5 ui-monospace, Menlo, monospace; color: #7b7e88; }
+  #rules { position: fixed; z-index: 3; left: max(16px, env(safe-area-inset-left, 0px));
+    right: max(16px, env(safe-area-inset-right, 0px)); top: calc(46px + env(safe-area-inset-top, 0px));
+    max-width: 620px; max-height: calc(100% - 120px); overflow: auto; box-sizing: border-box; padding: 16px 18px;
+    background: rgba(11,13,18,0.94); border: 1px solid #3a3d48; border-radius: 14px; font: 14px/1.5 Georgia, serif; }
+  #rules h2 { margin: 0 0 6px; font: 17px Georgia, serif; color: #ffd58a; text-wrap: balance; }
+  #rules .lede { margin: 0 0 10px; color: #8d909b; font-size: 13px; }
+  #rules dl { margin: 0 0 10px; }
+  #rules dt { margin-top: 10px; color: #e2e3e8; font-style: italic; }
+  #rules dd { margin: 2px 0 0; padding-left: 12px; border-left: 2px solid #8a7446; color: #b9bbc4; }
   @media (max-width: 600px) { input { width: 68px; } }
 </style>
 <canvas id="room"></canvas>
@@ -48,18 +57,24 @@
   <button id="bones" class="this">bones</button>
   <button id="brush" class="this">brush</button>
   <button id="even" class="this">even dots</button>
-  <label>change <select id="way"></select></label>
+  <label>wind <select id="way"></select></label>
+  <button id="ruled">rules</button>
   <button id="fold">knobs</button>
   <span id="folded">
-    <label id="time">time <input type="range" min="1" max="10" step="0.1" value="3.5"></label>
+    <label id="time">time <input type="range" min="1" max="10" step="0.1" value="6"></label>
+    <label id="seen">seen on the way <input type="range" min="0" max="1" step="0.02" value="0.4"></label>
+    <label id="rest">time to leave <input type="range" min="0" max="2" step="0.05" value="1"></label>
+    <label id="reuse">paint used again <input type="range" min="0" max="1" step="0.05" value="0"></label>
+    <label id="step">in step <input type="range" min="0.3" max="1" step="0.05" value="1"></label>
+    <label id="reach">how far it may go <input type="range" min="0" max="1" step="0.01" value="0.2"></label>
+    <label id="drift">drift <input type="range" min="0" max="0.5" step="0.01" value="0.08"></label>
     <label id="turns">turns <input type="range" min="0" max="3" step="0.1" value="1"></label>
     <label id="stir">stir <input type="range" min="0" max="0.16" step="0.005" value="0.04"></label>
     <label id="eddies">eddies <input type="range" min="0.08" max="0.8" step="0.01" value="0.3"></label>
     <label id="lift">lift <input type="range" min="0" max="0.8" step="0.01" value="0.3"></label>
     <label id="settle">settle <input type="range" min="0" max="0.9" step="0.01" value="0.4"></label>
-    <label id="onward">onward <input type="range" min="0" max="0.5" step="0.01" value="0.18"></label>
+    <label id="onward">onward <input type="range" min="0" max="0.5" step="0.01" value="0.12"></label>
     <label id="trail">flight stroke <input type="range" min="0" max="0.2" step="0.005" value="0.1"></label>
-    <label id="seen">seen in flight <input type="range" min="0" max="1" step="0.02" value="1"></label>
     <label id="high">swell height <input type="range" min="0" max="0.03" step="0.001" value="0.012"></label>
     <label id="rock">rock <input type="range" min="0" max="2.5" step="0.05" value="1"></label>
     <label id="swell">swell time <input type="range" min="1" max="8" step="0.1" value="3.4"></label>
@@ -75,6 +90,41 @@
     <label id="longest">longest stroke <input type="range" min="0" max="20" step="0.5" value="6"></label>
     <label id="long">stroke length <input type="range" min="0.1" max="1.2" step="0.05" value="0.55"></label>
   </span>
+</div>
+<div id="rules" hidden>
+  <h2>The rules this change is held to</h2>
+  <p class="lede">Your words, from the ledger (21 to 24 November). Each was measured on this page's own book, the near boat to
+  the lifting gull, by the engine's sums and not by eye.</p>
+  <dl>
+    <dt>&ldquo;What is the same is not touched.&rdquo;</dt>
+    <dd>The sky and its clouds are in both scenes: 5,024 dots, and not one is moved or dimmed.</dd>
+    <dt>&ldquo;The direction of where the strokes are headed should remain persistent through all transitions.&rdquo;</dt>
+    <dd>3,699 dots of the sea were moving at the tap. All 3,699 are carried on the way they were heading.</dd>
+    <dt>&ldquo;A particle can only go so far.&rdquo;</dt>
+    <dd>Paint is used again only by a place within a fifth of the page, the nearest first: 237 dots of the boat become
+    the gull, a tenth of the page on the average, none farther than a fifth. The sea does not lift into her: it goes.</dd>
+    <dt>It goes out of sight where it is, and comes up where it lands. &ldquo;The colors should only fade in when
+    they&rsquo;re actually in position.&rdquo;</dt>
+    <dd>1.2 million looks at a dot that leaves or arrives: not once is it more than four tenths seen while off its
+    place.</dd>
+    <dt>&ldquo;Fading out means increasing contrast until it matches the background.&rdquo;</dt>
+    <dd>Paint that is less seen takes the colour of the ground and narrows. It is never see-through.</dd>
+    <dt>&ldquo;Arriving would mirror the decay element &hellip; One function. Mirrored.&rdquo;</dt>
+    <dd>A thing that comes is that thing going, played backwards: place and sight agree tick for tick. (The
+    stirred air that &ldquo;forces&rdquo; adds pushes each dot its own way, and is not mirrored.)</dd>
+    <dt>&ldquo;Every leaving and every arriving in change takes the same time.&rdquo;</dt>
+    <dd>6,734 dots leave or arrive. Each takes the whole 6 seconds, with 1 second to leave and 1 to come up.</dd>
+    <dt>Nothing overshoots.</dt>
+    <dd>A dot that goes never turns back, and one that lands stays where it landed.</dd>
+    <dt>&ldquo;The animations should be relatively consistent between all effects. The only thing that really should
+    change is how these strokes are grouped together. And maybe &hellip; what their path might be.&rdquo;</dt>
+    <dd>Every wind in the picker keeps all of the above. It changes only the streams paint goes by.</dd>
+    <dt>The pace you settled: a change of 6 seconds, six tenths lost to sight, one second to leave.</dt>
+    <dd>Those are the knobs &ldquo;time&rdquo;, &ldquo;seen on the way&rdquo; and &ldquo;time to leave&rdquo;. You said
+    &ldquo;So good&rdquo; to 8 seconds, 0.7 seen and 1.5 to leave.</dd>
+  </dl>
+  <p class="lede">With &ldquo;paint used again&rdquo; at none it is your plainest change, &ldquo;go and come&rdquo;. Turn
+  &ldquo;how far it may go&rdquo; up for more wind. Counted with 12,000 dots; your screen may have more or fewer.</p>
 </div>
 <script type="module">
 import { bookOf, dotsAt, madeBefore, createShow, strokePainter, rateFrom, ticksDue } from '/shapes/index.js';
@@ -123,7 +173,10 @@ const brush = document.getElementById('brush'),
     dab: Number(brushKnob('dab').value),
     vary: DAB_VARIES * Number(brushKnob('dab').value),
     big: Number(brushKnob('big').value),
-    longest: Number(brushKnob('longest').value)
+    longest: Number(brushKnob('longest').value),
+    // (paint that is less seen sinks into the ground by its colour, and is as solid as ever: styles.js, "sinks".
+    // Craig: "Fading out means increasing contrast until it matches the background.")
+    sinks: asked.get('sinks') === '0' ? 0 : 1
   }),
   DAB_VARIES = 0.35,
   worn = () => {
@@ -298,7 +351,8 @@ async function open() {
   }
   book = opened[which];
   show = createShow(book, { page: book.named(at), ...(onCard ? { strokes: painter.strokes } : {}) });
-  told(false);
+  told(!toldBefore);
+  toldBefore = true;
   says.textContent = '';
 }
 
@@ -314,28 +368,60 @@ async function open() {
 //                    direction they're heading ... the waves all just lift away". 0: it sets out from where it is
 //     flight stroke  how far back the stroke of a dot that travels reaches, in seconds (show.js, "stroke"): shorter,
 //                    and paint in flight is a short mark of the brush, not a long hair
-//     seen in flight how much of a dot that flies to another thing is seen on its way (the manner's "shows"; 1: all
-//                    of it, as solid as paint that stands)
+//     seen on the way how much of a dot that leaves, or comes, is seen on its way (the manner's "shows"; 1: all of
+//                    it, as solid as paint that stands). Craig settled four tenths: "I still want to see the windy,
+//                    shadowy shapes"
+//     time to leave  how long a dot takes to go out of sight where it is, and to come up where it lands ("rests")
+//     paint used again  how much of the paint nobody has a place for is used again for another thing, and flies
+//                    there ("reuses"). None, by the rule: "Yes, go and come."
+//     in step        how much of the change each dot takes: 1, all of it, and they go together; less, and each
+//                    sets out at a time of its own, and all still take the same time. Craig: "Knobs around how in
+//                    sync the fade out goes ... all at the same time, or they all go at their own time"
+//     how far it may go  paint is used again only by a place no farther from it than this, as a share of the page
+//                    ("reach"; 0: however far, by chance). Craig: "a particle can only go so far"
+//     drift          how far paint that only goes drifts, and from how far paint that only comes blows in
 // With "forces" off, the manner alone: its own ease, drawn by hand, and still air.
 const way = document.getElementById('way'),
   wayKnob = name => document.querySelector('#' + name + ' input'),
   [time, turns, stir, eddies, lift, settle] = ['time', 'turns', 'stir', 'eddies', 'lift', 'settle'].map(wayKnob),
-  [trail, seen, onward] = ['trail', 'seen', 'onward'].map(wayKnob),
+  [trail, seen, onward, rest] = ['trail', 'seen', 'onward', 'rest'].map(wayKnob),
+  [reuse, reach, drift, step] = ['reuse', 'reach', 'drift', 'step'].map(wayKnob),
+  GUSTS = 0.5,
+  // (a knob of the page that a manner may say for itself, by the manner's word for it)
+  SAID_BY_A_MANNER = [[seen, 'shows'], [rest, 'rests'], [reuse, 'reuses'], [drift, 'drift'], [onward, 'onward'],
+    [reach, 'reach']],
   EDDY_TURNS = 5;
 for (const manner of Object.keys(written.book.changes)) way.add(new Option(manner, manner));
 way.value = Object.hasOwn(written.book.changes, asked.get('way')) ? asked.get('way') : written.book.change;
-for (const one of [turns, stir, eddies, lift, settle, trail, onward])
+for (const one of [turns, stir, eddies, lift, settle, trail, onward, step])
   if (asked.has(one.parentNode.id)) one.value = Number(asked.get(one.parentNode.id));
+let toldBefore = false;
 function told(picked) {
   const manner = { ...PLAIN, ...book.manner(way.value) };
   if (picked) time.value = manner.duration;
   if (picked && asked.has('time')) time.value = Number(asked.get('time'));
-  if (picked) seen.value = manner.shows;
-  if (picked && asked.has('seen')) seen.value = Number(asked.get('seen'));
+  // (what the manner says for itself; what it does not say: the page's own for onward, and the book's for how long
+  // a dot rests)
+  const said = book.manner(way.value);
+  if (picked)
+    for (const [knob, word] of SAID_BY_A_MANNER) {
+      if (word in said) knob.value = said[word];
+      else if (word !== 'onward') knob.value = word === 'rests' ? book.comes : manner[word];
+      if (asked.has(knob.parentNode.id)) knob.value = Number(asked.get(knob.parentNode.id));
+    }
   const words = {
     ...manner,
     duration: Number(time.value),
     shows: Number(seen.value),
+    rests: Number(rest.value),
+    reuses: Number(reuse.value),
+    reach: Number(reach.value),
+    // (each dot takes this share of the change, and all the same share: 1, and they all go together)
+    paces:
+      Number(step.value) < 1
+        ? { least: Number(step.value), most: Number(step.value), far: 1, uneven: 0, gusts: GUSTS }
+        : null,
+    drift: Number(drift.value),
     stroke: Number(trail.value),
     onward: Number(onward.value),
     whirl: { turns: Number(turns.value) },
@@ -348,8 +434,10 @@ function told(picked) {
   };
   for (const word in words) show.set(word, words[word]);
 }
-way.onchange = () => told(true);
-for (const one of [time, turns, stir, eddies, lift, settle, trail, seen, onward]) one.oninput = () => told(false);
+// (a wind says only its river: picking another leaves every knob where it is)
+way.onchange = () => told(false);
+for (const one of [time, turns, stir, eddies, lift, settle, trail, seen, onward, rest, reuse, reach, drift, step])
+  one.oninput = () => told(false);
 const scenes = document.getElementById('scenes');
 for (const { name } of written.book.scenes) {
   const button = scenes.appendChild(document.createElement('button'));
@@ -393,8 +481,16 @@ const fold = document.getElementById('fold'),
     fold.className = wide ? 'this' : '';
     folded.className = wide ? '' : 'off';
   };
-folds(innerWidth > 600);
+// (folded at first: there are many, and the picture is what is looked at)
+folds(asked.has('knobs'));
 fold.onclick = () => folds(fold.className !== 'this');
+// THE RULES THE CHANGE IS HELD TO, and what was measured of each: shown when asked for.
+const ruled = document.getElementById('ruled'),
+  rules = document.getElementById('rules');
+ruled.onclick = () => {
+  rules.hidden = !rules.hidden;
+  ruled.className = rules.hidden ? '' : 'this';
+};
 
 // ("?clock": time does not pass by itself. Whoever looks at it frame by frame says how many ticks
 // have gone: page.step(ticks).)

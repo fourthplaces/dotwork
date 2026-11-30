@@ -1,0 +1,1298 @@
+<title>Ways Across the Night</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,500;1,500;1,600&family=Figtree:wght@400;500;600&display=swap">
+<!--
+  WAYS ACROSS THE NIGHT: many different ways of getting from one scene to the next, each a different idea, all in the
+  book's own painted art (the night sea, the boat, the gull). Not the engine: a renderer of its own, written for
+  this page. Craig, 29 November: "I would like to see your artistic rendition of transitions - no limitations with
+  our current engine", "Many different styles and approaches", "keep the current art style".
+
+  How it is made. Every thing is dabs of flat, opaque paint, each worked out afresh every frame on the processor
+  (where it is, which way it lies, how long and wide, its colour) and drawn by the graphics card as one capsule.
+  A WAY ACROSS is a few functions: where a whole thing stands at a moment ("pose"), or what becomes of one dab
+  ("fx"), or paint of its own laid over the picture ("extra"). Nothing is see-through and nothing is blurred: a dab
+  comes and goes by its size, its length or its colour.
+-->
+<style>
+  /* Layout: the painting fills the screen; a row of scenes above it, the ways across and their caption below. */
+  :root {
+    color-scheme: dark;
+    --night: #0a0c12;
+    --ink: #ece5cf;
+    --dim: #9a9db0;
+    --gold: #e6b53a;
+    --line: rgba(236, 229, 207, 0.18);
+    --chip: rgba(10, 12, 18, 0.7);
+    --display: 'Cormorant Garamond', 'Iowan Old Style', Georgia, serif;
+    --ui: 'Figtree', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  }
+  [hidden] { display: none !important; }
+  html, body { height: 100%; }
+  body { background: var(--night); color: var(--ink); font: 14px/1.4 var(--ui); overflow: hidden; }
+  canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+  .bar { position: fixed; left: 0; right: 0; z-index: 2;
+    padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+  #top { top: 0; padding-top: calc(12px + env(safe-area-inset-top, 0px)); display: flex; flex-wrap: wrap; gap: 6px; }
+  #bottom { bottom: 0; padding-bottom: calc(12px + env(safe-area-inset-bottom, 0px)); display: flex;
+    flex-direction: column; gap: 10px;
+    background: linear-gradient(to top, rgba(10, 12, 18, 0.88), rgba(10, 12, 18, 0.55) 62%, rgba(10, 12, 18, 0)); padding-top: 34px; }
+  button { font: 500 13px/1 var(--ui); color: var(--dim); background: var(--chip); border: 1px solid var(--line);
+    border-radius: 999px; padding: 8px 13px; cursor: pointer; white-space: nowrap; letter-spacing: 0.01em; }
+  button:hover { color: var(--ink); }
+  button:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
+  button[aria-pressed="true"] { color: var(--night); background: var(--gold); border-color: var(--gold); font-weight: 600; }
+  #caption { display: flex; flex-direction: column; gap: 2px; min-width: 0; max-width: 34rem; }
+  #no { font: 600 11px/1 var(--ui); letter-spacing: 0.14em; text-transform: uppercase; color: var(--gold); margin-bottom: 6px; }
+  #name { font: italic 600 clamp(26px, 5.4vw, 38px)/1.05 var(--display); color: var(--ink); letter-spacing: 0.005em; text-wrap: balance; }
+  #line { font: 400 14px/1.4 var(--ui); color: var(--dim); min-height: 2.8em; }
+  #ways { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; padding-bottom: 2px;
+    margin-left: calc(-1 * max(16px, env(safe-area-inset-left, 0px))); margin-right: calc(-1 * max(16px, env(safe-area-inset-right, 0px)));
+    padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+  #ways::-webkit-scrollbar { display: none; }
+  @media (min-width: 720px) { #ways { flex-wrap: wrap; overflow: visible; } }
+  #row { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; }
+  #tour { flex: none; color: var(--ink); }
+  #tour[aria-pressed="true"] { color: var(--gold); background: var(--chip); border-color: var(--gold); font-weight: 500; }
+  #wait { position: fixed; inset: 0; display: grid; place-items: center; font: italic 500 22px var(--display); color: var(--dim); z-index: 1; }
+</style>
+<canvas id="night" aria-label="A painted night sea with a boat and a gull, changing from scene to scene"></canvas>
+<div id="wait">mixing the paint</div>
+<div id="top" class="bar" role="group" aria-label="Scenes"></div>
+<div id="bottom" class="bar">
+  <div id="row">
+    <div id="caption"><div id="no"></div><div id="name"></div><div id="line"></div></div>
+    <button id="tour" aria-pressed="false">Play</button>
+  </div>
+  <div id="ways" role="group" aria-label="Ways across"></div>
+</div>
+<script type="module">
+// (the paint: the book's paintings as dots, made by make-data.mjs)
+let DATA;
+try {
+  DATA = await (await fetch('night-data.json')).json();
+} catch (err) {
+  document.getElementById('wait').textContent = 'The paint did not arrive. Try loading the page again.';
+  throw err;
+}
+
+// ---------------------------------------------------------------- small sums
+const { sin, cos, min, max, abs, floor, hypot, atan2, exp, sqrt, round, PI } = Math,
+  TAU = PI * 2,
+  clamp = (v, a = 0, b = 1) => (v < a ? a : v > b ? b : v),
+  lerp = (a, b, t) => a + (b - a) * t,
+  win = (s, a, b) => clamp((s - a) / (b - a)),
+  ss = t => t * t * (3 - 2 * t),
+  io = t => t * t * t * (t * (6 * t - 15) + 10),
+  outC = t => 1 - (1 - t) ** 3,
+  inC = t => t * t * t,
+  inQ = t => t * t,
+  // (comes up a little past its size, and back: a thing that pops)
+  backOut = t => 1 + 2.7 * (t - 1) ** 3 + 1.7 * (t - 1) ** 2,
+  // (drawn back a little before it goes: what a thing does that is pushed off)
+  backIn = t => t * t * (2.3 * t - 1.3),
+  // (comes in past its place and settles: a weight on a spring, let go)
+  settle = t => 1 - exp(-6 * t) * cos(8 * t) * (1 - t),
+  hash = n => { const x = sin(n * 127.1 + 311.7) * 43758.5453; return x - floor(x); },
+  noise1 = x => { const i = floor(x), f = x - i; return lerp(hash(i), hash(i + 1), f * f * (3 - 2 * f)); },
+  noise2 = (x, y) => {
+    const i = floor(x), j = floor(y), f = x - i, g = y - j, u = f * f * (3 - 2 * f), v = g * g * (3 - 2 * g);
+    return lerp(lerp(hash(i + j * 57), hash(i + 1 + j * 57), u), lerp(hash(i + (j + 1) * 57), hash(i + 1 + (j + 1) * 57), u), v);
+  },
+  hex = h => [1, 3, 5].map(k => parseInt(h.slice(k, k + 2), 16) / 255),
+  turnTo = (a, b, t) => { let d = (b - a) % PI; if (d > PI / 2) d -= PI; if (d < -PI / 2) d += PI; return a + d * t; };
+const GROUND = hex('#0a0c12');
+
+// ---------------------------------------------------------------- the canvas, and the page's measure
+// One unit is the picture's width. Across is x, down is y, from the middle of the screen.
+const canvas = document.getElementById('night'),
+  gl = canvas.getContext('webgl2', { antialias: false, alpha: false });
+let W = 1, H = 1, unit = 1, halfW = 0.5, halfH = 0.5, dpr = 1;
+function fit() {
+  dpr = min(2, window.devicePixelRatio || 1);
+  W = canvas.clientWidth || 1;
+  H = canvas.clientHeight || 1;
+  canvas.width = round(W * dpr);
+  canvas.height = round(H * dpr);
+  // (on a tall screen the picture is a little wider than the screen, so that it is not small)
+  unit = max(W / 1.25, min(W * 1.2, H * 1.1));
+  halfW = W / 2 / unit;
+  halfH = H / 2 / unit;
+}
+
+// ---------------------------------------------------------------- the paint: each painting as dabs
+// A painting's dots as the book has them (make-data.mjs): where each is, its colour, which way a stroke lies there
+// ("w", in degrees) and how much room it has along and across ("rl", "ra"), and which part of the thing it is.
+const ARTS = {};
+function artOf(name) {
+  if (ARTS[name]) return ARTS[name];
+  const p = DATA.paintings[name], n = p.x.length, palette = p.palette.map(hex),
+    rows = () => new Float32Array(n),
+    a = { name, n, painted: p.painted, x: rows(), y: rows(), ang: rows(), rl: rows(), ra: rows(), r: rows(), g: rows(), b: rows(),
+      seed: rows(), seed2: rows(), part: new Uint8Array(n) };
+  for (let i = 0; i < n; i++) {
+    a.x[i] = (p.x[i] - 320) / 640;
+    a.y[i] = (p.y[i] - 240) / 640;
+    a.seed[i] = hash(i + name.length * 7.31);
+    a.seed2[i] = hash(i * 1.618 + 5.1);
+    const way = p.w ? p.w[i] : 255;
+    a.ang[i] = way === 255 ? a.seed2[i] * PI : (way * PI) / 180;
+    a.rl[i] = p.rl ? p.rl[i] / 640 : 0;
+    a.ra[i] = p.ra ? p.ra[i] / 640 : 0;
+    // (no two dabs of one tube are quite one colour)
+    const c = palette[p.c[i]], v = 0.92 + 0.16 * hash(i * 2.71 + 3);
+    a.r[i] = min(1, c[0] * v);
+    a.g[i] = min(1, c[1] * v);
+    a.b[i] = min(1, c[2] * v);
+    a.part[i] = p.p ? p.p[i] : 0;
+  }
+  return (ARTS[name] = a);
+}
+
+// THE THINGS OF THE PICTURE. "kind": long strokes, or small dabs. "dens": how many to a page of paint. "k": how
+// near it is, for the view (0: as far as the stars, and it does not move when the view does). "head": which way it
+// is heading, across.
+const wave = (name, high, k, head) => ({ forms: { ['starry_' + name]: 'starry.' + name }, kind: 'stroke', dens: 15000, move: 'wave', k, head,
+  wave: { speed: DATA.waves[name][0].speed * 1.5, path: DATA.waves[name][0].path, high } });
+const THINGS = {
+  sky: { forms: { starry_sky_3: 'starry.sky' }, kind: 'stroke', dens: 5600, move: 'sky', k: 0, head: 1 },
+  clouds: { forms: { starry_clouds: 'starry.clouds' }, kind: 'stroke', dens: 14000, move: 'clouds', k: 0, head: -1 },
+  wave_far: wave('wave_far', 0.006, 0.7, 1),
+  boat: { forms: { v135: 'boat.v135', v180: 'boat.v180' }, kind: 'dab', dens: 64000, move: 'boat', k: 0.8, head: 1 },
+  her: { forms: { lifting: 'bird.starry', gliding: 'bird.starry', skimming: 'bird_side.starry' }, kind: 'dab', dens: 64000, move: 'bird', k: 1, head: 1 },
+  wave_mid: wave('wave_mid', 0.0075, 0.85, -1),
+  wave_near: wave('wave_near', 0.009, 1, 1)
+};
+const ORDER = Object.keys(THINGS);
+// (how she beats her wings in each form: how far, and how many times a second)
+const BEATS = { lifting: { amp: 0.62, rate: 2.4 }, gliding: { amp: 0.16, rate: 0.6 }, skimming: { amp: 0.85, rate: 1.6 } };
+// THE SKY'S SWIRLS, as the book draws them: where each is in the sky's painting, how big, and how fast it turns.
+const SWIRLS = DATA.swirls.filter(a => a.swirl).map((a, n) => ({ x: a.swirl.at[0], y: a.swirl.at[1], R: a.swirl.size * 1.05, om: [0.2, -0.26, 0.34][n] }));
+
+// A THING AS IT STANDS IN A SCENE: which painting, where, how big; and so how many dabs (every dab is one size
+// however near its thing is: a thing shown bigger has more of them).
+function actorOf(thing, hold) {
+  const T = THINGS[thing], art = artOf(T.forms[hold.as]), size = hold.size ?? 1, at = hold.at || [0, 0], depth = hold.depth || 0;
+  return { thing, T, form: hold.as, art, size, x: at[0], y: at[1], depth, side: art.name.startsWith('bird_side'),
+    n: min(art.n, round(T.dens * art.painted * 0.75 * size * size)), fade: 0.35 * clamp((depth + 0.1) / 1.6) };
+}
+const SCENES = DATA.scenes.map(scene => {
+  const actors = ORDER.filter(name => scene.holds[name]).map(name => actorOf(name, scene.holds[name]));
+  return { name: scene.name, actors, by: Object.fromEntries(actors.map(a => [a.thing, a])), sea: !!scene.holds.wave_far };
+});
+
+// ---------------------------------------------------------------- a dab, as it is this moment
+// D is the one dab being worked out. "put" lays it down.
+const D = { x: 0, y: 0, a: 0, hl: 0, hw: 0, r: 0, g: 0, b: 0, s: 0 };
+const MOST = 60000, FLOATS = 9, laid = new Float32Array(MOST * FLOATS);
+let count = 0;
+// ("ALL": what a way across does to every dab of the picture, the ones that stay too. "NOW": the thing being drawn.)
+let ALL = null, NOW = null;
+function put() {
+  if (count >= MOST || !(D.hw > 0.0002)) return;
+  if (ALL) { ALL(); if (!(D.hw > 0.0002)) return; }
+  const o = count++ * FLOATS;
+  laid[o] = D.x; laid[o + 1] = D.y; laid[o + 2] = D.a; laid[o + 3] = max(D.hl, D.hw); laid[o + 4] = D.hw;
+  laid[o + 5] = D.r; laid[o + 6] = D.g; laid[o + 7] = D.b; laid[o + 8] = D.s;
+}
+
+// THE SEA: how high the water is at a place across the page, and how steep. One water for the waves and the boat.
+const swell = (x, t) => sin(TAU * (x * 1.25 - t / 3.4)) + 0.45 * sin(TAU * (x * 2.3 + t / 2.1) + 1.3),
+  steep = (x, t) => TAU * (1.25 * cos(TAU * (x * 1.25 - t / 3.4)) + 0.45 * 2.3 * cos(TAU * (x * 2.3 + t / 2.1) + 1.3));
+// (a wave's own line, as it was painted: how far down it is at a place along it, and which way it runs there)
+let PY = 0, PA = 0;
+function along(path, x) {
+  const f = clamp((x + 0.5) * (path.length - 1), 0, path.length - 1.001), i = floor(f), u = f - i;
+  PY = lerp(path[i][1], path[i + 1][1], u);
+  PA = atan2(path[i + 1][1] - path[i][1], path[i + 1][0] - path[i][0]);
+}
+// WHAT MOVES A THING AS A WHOLE this moment: how the boat is turned by the water, how the gull's wings stand.
+let ROCK = 0, BEAT = { amp: 0.2, ph: 0 }, wings = 0;
+
+// ONE DAB OF A THING AT REST: dab "i" of an actor, at a time, with the thing standing at (px, py), so big ("sz"),
+// and seen so much from the side ("sq": 1, face on). Written into D.
+function restDab(ac, i, t, px, py, sz, sq) {
+  const a = ac.art, T = ac.T, sd = a.seed[i];
+  let lx = a.x[i], ly = a.y[i], ang = a.ang[i], g = 1, hl, hw;
+  if (T.kind === 'stroke') {
+    hw = clamp(a.ra[i] * sz * 0.9, 0.003, 0.0068);
+    hl = max(hw * 1.4, clamp(a.rl[i] * sz * 0.85, 0.008, 0.026));
+  } else {
+    hw = 0.0033 * (0.85 + 0.5 * sd);
+    hl = hw * (1.15 + 0.55 * a.seed2[i]);
+  }
+  switch (T.move) {
+    case 'sky': {
+      // (a swirl turns: all of a piece at its heart, and less toward its rim)
+      for (let n = 0; n < SWIRLS.length; n++) {
+        const w = SWIRLS[n], dx = lx - w.x, dy = ly - w.y, r = hypot(dx, dy);
+        if (r < w.R) {
+          const th = t * w.om * (r < w.R * 0.55 ? 1 : 1 - ss((r - w.R * 0.55) / (w.R * 0.45))), c = cos(th), s = sin(th);
+          lx = w.x + dx * c - dy * s;
+          ly = w.y + dx * s + dy * c;
+          ang += th;
+          break;
+        }
+      }
+      // (and every stroke of the sky breathes a little along itself)
+      const sway = sin(t * (0.3 + 0.5 * sd) + sd * 40) * 0.0045;
+      lx += cos(ang) * sway;
+      ly += sin(ang) * sway;
+      break;
+    }
+    case 'clouds': {
+      lx -= t * 0.004;
+      lx -= floor(lx + 0.5);
+      g = ss(clamp((0.5 - abs(lx)) / 0.04));
+      ly += sin(t * 0.3 + sd * 9) * 0.0015;
+      break;
+    }
+    case 'wave': {
+      // (its paint runs along its own line, the way it is heading; and the water under it rises and falls)
+      const w = T.wave;
+      let x2 = lx + w.speed * t;
+      x2 -= floor(x2 + 0.5);
+      along(w.path, lx);
+      const y0 = PY, a0 = PA;
+      along(w.path, x2);
+      ly += PY - y0;
+      ang += PA - a0;
+      lx = x2;
+      g = ss(clamp((0.5 - abs(lx)) / 0.03));
+      ly += (swell(px + lx * sz, t) * w.high) / sz;
+      break;
+    }
+    case 'boat': {
+      const c = cos(ROCK), s = sin(ROCK), dy = ly - 0.2;
+      [lx, ly] = [lx * c - dy * s, 0.2 + lx * s + dy * c];
+      break;
+    }
+    case 'bird': {
+      const part = a.part[i];
+      if (ac.side) {
+        // (seen from the side her wing beats out of the picture and back: so it is as tall as its beat has it)
+        if (part === 1) {
+          const rx = lx + 0.01, ry = ly + 0.02, u = min(1, hypot(rx, ry) / 0.33);
+          ly = -0.02 + ry * lerp(1, 0.2 + 0.8 * cos(BEAT.ph - 1.1 * u), min(1, BEAT.amp));
+        }
+        ly -= 0.014 * sin(BEAT.ph + 0.6) * min(1, BEAT.amp);
+      } else {
+        // (a wing turns at its shoulder, and bends: the farther out, the later)
+        if (part) {
+          const sx = part === 1 ? -0.049 : 0.049, rx = lx - sx, ry = ly - 0.015, u = min(1, hypot(rx, ry) / 0.38),
+            ph = BEAT.ph - 1.25 * u, th = (part === 1 ? 1 : -1) * BEAT.amp * sin(ph + 0.35 * sin(ph)) * (0.55 + 0.45 * u),
+            c = cos(th), s = sin(th);
+          lx = sx + rx * c - ry * s;
+          ly = 0.015 + rx * s + ry * c;
+          ang += th;
+        }
+        ly -= 0.03 * BEAT.amp * sin(BEAT.ph + 0.5);
+      }
+      break;
+    }
+  }
+  D.x = px + lx * sz * sq;
+  D.y = py + ly * sz;
+  D.a = ang;
+  D.hl = hl * g;
+  D.hw = hw * g;
+  const f = ac.fade;
+  D.r = lerp(a.r[i], GROUND[0], f);
+  D.g = lerp(a.g[i], GROUND[1], f);
+  D.b = lerp(a.b[i], GROUND[2], f);
+  D.s = sd;
+}
+// (what carries a thing this moment, before its dabs are worked out)
+function carried(ac, t, pose) {
+  if (ac.thing === 'boat') {
+    ROCK = Math.atan(steep(pose.x, t) * 0.0075) * 0.9;
+    pose.y += swell(pose.x, t) * 0.0075;
+  }
+  if (ac.thing === 'her') {
+    const beat = BEATS[ac.form];
+    BEAT.amp = pose.amp ?? beat.amp;
+    BEAT.ph = wings;
+    if (ac.form === 'gliding') pose.y += 0.006 * sin(t * 1.9);
+  }
+}
+// (a pose may also say how many dabs the thing has just now ("n"), how big each is ("big": only for a thing passing
+// close by the eye), and how far off it looks ("fade"))
+const POSE = { x: 0, y: 0, size: 1, sq: 1, amp: undefined, n: undefined, big: 1, fade: undefined };
+const poseOf = (x, y, size, sq = 1, amp) => { POSE.x = x; POSE.y = y; POSE.size = size; POSE.sq = sq; POSE.amp = amp; POSE.n = undefined; POSE.big = 1; POSE.fade = undefined; return POSE; };
+// A WHOLE THING, standing as "pose" says; each dab changed by "fx", if there is one.
+function drawActor(ac, t, pose, fx, it, s, from = 0, to = ac.n) {
+  carried(ac, t, pose);
+  const { x, y, size, sq, big } = pose, n = pose.n ?? to, edge = pose.n == null ? 0 : max(6, n * 0.18), keep = ac.fade;
+  if (pose.fade != null) ac.fade = pose.fade;
+  for (let i = from; i < n; i++) {
+    restDab(ac, i, t, x, y, size, sq);
+    if (big !== 1) { D.hl *= big; D.hw *= big; }
+    // (the newest of its dabs are still growing)
+    if (edge && i > n - edge) { const g = (n - i) / edge; D.hl *= g; D.hw *= g; }
+    if (fx) fx(it, i, s, t);
+    put();
+  }
+  ac.fade = keep;
+}
+
+// ---------------------------------------------------------------- from one scene to another
+// WHAT BECOMES OF EACH THING: it stays as it is; it is the same painting somewhere else or another size ("same");
+// it is another painting of the same thing ("turn"); it only leaves ("out"); it only comes ("in").
+function itemsOf(A, B, apart) {
+  const items = [];
+  for (const name of ORDER) {
+    const a = A.by[name], b = B.by[name], T = THINGS[name];
+    if (!a && !b) continue;
+    const kind = !b ? 'out' : !a ? 'in' : a.art !== b.art ? 'turn'
+      : a.x === b.x && a.y === b.y && a.size === b.size && a.depth === b.depth && a.form === b.form ? 'stay' : 'same';
+    // (a way that goes over the whole canvas takes such a thing apart: the one that was, and the one that will be)
+    if (apart && (kind === 'same' || kind === 'turn')) items.push({ thing: name, T, A: a, B: null, kind: 'out', n: a.n }, { thing: name, T, A: null, B: b, kind: 'in', n: b.n });
+    else items.push({ thing: name, T, A: a, B: b, kind, n: (b || a).n });
+  }
+  return items;
+}
+let scene = SCENES.find(s => s.name === 'both'), tr = null, clock = 0;
+
+// A THING THAT IS IN BOTH SCENES, between them: carried from where it stood to where it will, and so far through
+// ("e"). The same painting keeps its dabs, and has more as it comes nearer, each growing where it belongs; another
+// painting of the same thing is turned to, as a card is turned.
+function between(it, t, e, x, y, size) {
+  const { A, B } = it, amp = lerp(BEATS[A.form]?.amp || 0, BEATS[B.form]?.amp || 0, e) + (it.thing === 'her' ? 0.35 * sin(PI * e) : 0);
+  if (it.kind === 'turn') {
+    const first = e < 0.5, ac = first ? A : B;
+    drawActor(ac, t, poseOf(x, y, size, max(0.02, abs(cos(PI * e))), amp));
+    return;
+  }
+  const big = B.n >= A.n ? B : A, few = min(A.n, B.n), grows = B.n >= A.n;
+  big.fade = lerp(A.fade, B.fade, e);
+  const keep = B.fade;
+  drawActor(big, t, poseOf(x, y, size, 1, amp), null, null, 0, 0, few);
+  carried(big, t, poseOf(x, y, size, 1, amp));
+  for (let i = few; i < big.n; i++) {
+    const at = big.art.seed[i] * 0.7, g = ss(win(e, at, at + 0.3));
+    restDab(big, i, t, POSE.x, POSE.y, size, 1);
+    const f = grows ? g : 1 - g;
+    D.hl *= f;
+    D.hw *= f;
+    put();
+  }
+  if (big === B) B.fade = keep; else A.fade = 0.35 * clamp((A.depth + 0.1) / 1.6);
+}
+function drawItem(it, s, t) {
+  const way = tr.way, { A, B } = it;
+  NOW = it;
+  if (way.pose) {
+    const p = way.pose(it, s, t);
+    if (p) {
+      if (A && B && it.kind !== 'stay') return between(it, t, p.e, p.x, p.y, p.size);
+      poseOf(p.x, p.y, p.size, 1, p.amp);
+      POSE.n = p.n; POSE.big = p.big || 1; POSE.fade = p.fade;
+      return drawActor(A || B, t, POSE);
+    }
+  }
+  if (it.kind === 'stay') return drawActor(A, t, poseOf(A.x, A.y, A.size));
+  if (A && B) {
+    const e = io(win(s, 0.12, 0.88)), lift = it.thing === 'her' ? 0.05 * sin(PI * e) : 0;
+    return between(it, t, e, lerp(A.x, B.x, e), lerp(A.y, B.y, e) - lift, lerp(A.size, B.size, e));
+  }
+  const ac = A || B;
+  drawActor(ac, t, poseOf(ac.x, ac.y, ac.size), way.fx, it, s);
+}
+
+// ---------------------------------------------------------------- THE WAYS ACROSS
+// Each: its name, a line about it, how many seconds it takes; and any of
+//   setup(tr)            what it settles once, when it begins
+//   pose(it, s, t)       where a whole thing stands, so far through ("s": 0 to 1). Nothing: the thing is not moved whole
+//   fx(it, i, s, t)      what becomes of one dab of a thing that only leaves or only comes: D, changed
+//   extra(s, t)          paint of its own, laid over everything
+//   frame(s, t)          what it works out once a frame, before anything is drawn
+//   every(s, t)          what it does to every dab of the picture, the ones that stay too: D, changed
+//   apart                a thing in both scenes is taken as one that leaves and one that comes
+const bez = (a, c, b, e) => (1 - e) * (1 - e) * a + 2 * (1 - e) * e * c + e * e * b;
+const STAR = [hex('#e6b53a'), hex('#d8c878'), hex('#cfe0ea')];
+const WAYS = [];
+
+// 1. VOYAGE. One night, one sea, and nothing in it is ever taken apart. To look at the gull the view tilts up and
+// the sea sinks out of sight, the nearer water faster; the gull flies to where she will be; the boat sails off.
+WAYS.push({
+  id: 'voyage', name: 'Voyage', seconds: 4.4,
+  line: 'Nothing is taken apart. The view tilts and travels, the gull flies, and the boat sails off the edge.',
+  setup(tr) {
+    const up = (halfH - 0.05) / 0.7 + 0.04;
+    tr.camA = tr.A.sea ? 0 : up;
+    tr.camB = tr.B.sea ? 0 : up;
+  },
+  pose(it, s) {
+    const { A, B, T } = it, k = T.k, cam = lerp(tr.camA, tr.camB, io(win(s, 0.06, 0.96)));
+    if (it.kind === 'stay') return null;
+    if (A && B) {
+      const e = it.thing === 'her' ? io(win(s, 0, 0.84)) : io(win(s, 0.05, 0.95));
+      return { e, x: lerp(A.x, B.x, e), size: lerp(A.size, B.size, e),
+        y: lerp(A.y - tr.camA * k, B.y - tr.camB * k, e) + cam * k - (it.thing === 'her' ? 0.07 * sin(PI * e) : 0) };
+    }
+    const X = A || B, camX = A ? tr.camA : tr.camB;
+    // (the sea, and a boat on it, stay where they are in the world: the view leaves them, or comes to them)
+    if (tr.camA !== tr.camB && it.thing !== 'her') return { x: X.x, y: X.y - camX * k + cam * k, size: X.size };
+    if (it.thing === 'boat') {
+      const gone = A ? inC(win(s, 0.04, 0.9)) : 1 - outC(win(s, 0.1, 0.96));
+      return { x: A ? lerp(X.x, halfW + 0.45 * X.size, gone) : lerp(X.x, -(halfW + 0.45 * X.size), gone), y: X.y, size: X.size };
+    }
+    // (the gull flies off, far up and away, or flies in from there)
+    const e = A ? io(win(s, 0, 0.9)) : 1 - io(win(s, 0.1, 1)), camO = A ? tr.camB : tr.camA,
+      home = X.y - camX * k, off = -min(halfH, 0.5) * 0.7 - camO * k;
+    return { x: bez(X.x, X.x + 0.12, halfW + 0.3, e), y: bez(home, min(home, off) - 0.16, off, e) + cam * k,
+      size: lerp(X.size, X.size * 0.5, e), amp: lerp(BEATS[X.form].amp, 0.62, sin(PI * e) ** 0.5) };
+  }
+});
+
+// 2. PAPER THEATRE. Every thing is a painted flat. A flat that leaves is drawn back a little, then slides off the
+// way it was heading, the nearer the sooner; one that comes slides in the same way, past its place, and settles.
+WAYS.push({
+  id: 'theatre', name: 'Paper theatre', seconds: 3.6,
+  line: 'Each painted flat slides off the way it was heading. The next slides in behind it and settles.',
+  setup(tr) {
+    let o = 0, n = 0;
+    for (const it of [...tr.items].reverse()) if (it.kind === 'out') it.rank = o++;
+    for (const it of tr.items) if (it.kind === 'in') it.rank = n++;
+  },
+  pose(it, s) {
+    if (it.kind !== 'out' && it.kind !== 'in') return null;
+    const X = it.A || it.B, far = 2 * halfW + 0.95, head = it.T.head, r = it.rank * 0.07;
+    if (it.A) {
+      const e = backIn(win(s, 0.02 + r, 0.5 + r));
+      return { x: X.x + head * e * far, y: X.y - (it.thing === 'her' ? 0.25 * max(0, e) : 0), size: X.size };
+    }
+    const e = settle(win(s, 0.36 + r, 0.94 + r * 0.4));
+    return { x: X.x - head * (1 - e) * far, y: X.y - (it.thing === 'her' ? 0.25 * max(0, 1 - e) : 0), size: X.size };
+  }
+});
+
+// 3. BRUSHWORK. A hand goes over the canvas in rows, to and fro. Where it passes, each old stroke is lifted from
+// its tail, and each new one is laid from its tail forward, wet at first and a little pale.
+const sweepAt = (x, y, sd) => {
+  const S = min(halfH, 0.5), rows = 4, v = clamp((y + 0.14 * x + S) / (2 * S)), row = min(rows - 1, floor(v * rows));
+  let u = clamp((x + halfW) / (2 * halfW));
+  if (row % 2) u = 1 - u;
+  return 0.07 + (0.76 * (row + u)) / rows + 0.025 * sd;
+};
+WAYS.push({
+  id: 'brush', name: 'Brushwork', seconds: 4, apart: true,
+  line: 'A hand goes over the canvas in rows. It lifts each old stroke by its tail and lays each new one down wet.',
+  fx(it, i, s) {
+    const on = sweepAt(D.x, D.y, D.s), full = D.hl, c = cos(D.a), sn = sin(D.a);
+    if (it.B) {
+      const g = win(s, on, on + 0.06);
+      if (g <= 0) return void (D.hw = 0);
+      D.hl = lerp(D.hw, full, ss(g));
+      D.x -= c * (full - D.hl);
+      D.y -= sn * (full - D.hl);
+      D.hw *= min(1, g * 7);
+      const wet = 0.34 * (1 - win(s, on, on + 0.3));
+      D.r += (1 - D.r) * wet; D.g += (1 - D.g) * wet; D.b += (1 - D.b) * wet;
+    } else {
+      const g = 1 - win(s, on - 0.045, on + 0.015);
+      if (g <= 0) return void (D.hw = 0);
+      D.hl = lerp(D.hw, full, ss(g));
+      D.x += c * (full - D.hl);
+      D.y += sn * (full - D.hl);
+      D.hw *= min(1, g * 7);
+    }
+  }
+});
+
+// 4. GREAT WAVE. One great wave crosses the picture, steep in front, foam at its crest, a long back behind. What
+// was there is ahead of it; behind it, as its back falls away, is the next picture.
+const WATER = {
+  foam: ['#eef2f1', '#dfe6e8', '#c3c7ca'].map(hex), pale: ['#83a7b4', '#8dbbb7', '#68b0b5'].map(hex),
+  mid: ['#188397', '#28919f', '#3d758a', '#48a2ac', '#588b99'].map(hex), deep: ['#0f3755', '#0e5771', '#1a4967', '#0b2b49', '#101927'].map(hex),
+  gold: ['#d4ab25', '#d9bd62'].map(hex)
+};
+// (its paint lies in bands under its top, as the book's waves are painted: pale, then blue, a streak of gold, then deep)
+const BANDS = ['foam', 'pale', 'mid', 'pale', 'mid', 'gold', 'mid', 'deep', 'mid', 'deep', 'deep', 'mid', 'deep'];
+const GREAT = { front: 0.4, back: 1.3, at: 0, high: 1, skin: 0.25 };
+const hump = u => exp(-((u / (u > 0 ? GREAT.front : GREAT.back)) ** 2)),
+  // (how far down the page the water's top is, at a place across)
+  topAt = (x, t) => {
+    const h = hump(x - GREAT.at);
+    return halfH + 0.08 - h * GREAT.high + (0.03 * sin(x * 7 + t * 1.7) + 0.014 * sin(x * 16 - t * 2.6)) * min(1, h * 5);
+  };
+WAYS.push({
+  id: 'tide', name: 'Great wave', seconds: 5, apart: true,
+  line: 'One great wave crosses the picture. Ahead of it is what was. Behind it, as its back falls away, is what comes.',
+  setup(tr) {
+    const wide = 2 * halfW + 0.7, tall = 2 * halfH + 0.6, cell = 0.0175, cols = round(wide / cell), rows = min(round(tall / (cell * 0.62)), floor(17000 / cols)),
+      n = cols * rows, w = (tr.water = { n, wide, x: new Float32Array(n), v: new Float32Array(n), col: new Float32Array(n * 3), sd: new Float32Array(n) });
+    for (let k = 0; k < n; k++) {
+      const row = floor(k / cols), col = k % cols, sd = hash(k * 3.3 + 1), v = ((row + hash(k * 7.7)) / rows) * tall - 0.02;
+      w.x[k] = ((col + hash(k * 5.1 + 2)) / cols - 0.5) * wide;
+      w.v[k] = v;
+      w.sd[k] = sd;
+      const band = v < 0.012 ? 0 : 1 + floor(v / 0.05 + 1.1 * noise1(w.x[k] * 2.1 + 5) + 0.3 * sd),
+        from = WATER[BANDS[min(band, BANDS.length - 1)]], c = from[floor(hash(k * 4.7 + 9) * from.length)], shade = 0.9 + 0.2 * hash(k * 2.1);
+      w.col.set([c[0] * shade, c[1] * shade, c[2] * shade], k * 3);
+    }
+  },
+  frame(s) {
+    GREAT.high = 2 * halfH + 0.45;
+    GREAT.at = lerp(-halfW - 1.6 * GREAT.front, halfW + 1.72 * GREAT.back, s);
+  },
+  fx(it, i, s, t) {
+    // (what leaves is ahead of the wave, and what comes is behind it; and neither shows through the water)
+    if (it.A ? D.x < GREAT.at : D.x > GREAT.at) return void (D.hw = 0);
+    const g = win(topAt(D.x, t) - D.y, -0.06, -0.012);
+    D.hl *= g; D.hw *= g;
+  },
+  extra(s, t) {
+    const w = tr.water, { front, back, at, high } = GREAT;
+    for (let k = 0; k < w.n; k++) {
+      const v = w.v[k], sd = w.sd[k], band = floor(v * 9);
+      let x = w.x[k] + t * (0.04 + 0.04 * hash(band)) * (band % 2 ? -1 : 1);
+      x -= w.wide * floor(x / w.wide + 0.5);
+      const u = x - at;
+      if (u > 1.9 * front || u < -1.9 * back) continue;
+      // (its strokes run with its top: up the steep face, over the crest, and down the long back. Near its top the
+      // paint lies in bands along the face, measured square to it; deep down it is only deep)
+      const L = u > 0 ? front : back, slope = ((2 * u) / (L * L)) * hump(u) * high, len = sqrt(1 + slope * slope),
+        q = GREAT.skin * (1 - exp(-v / GREAT.skin));
+      D.x = x - (slope / len) * q;
+      D.y = topAt(x, t) + v - q + q / len;
+      if (D.y > halfH + 0.04 || D.y < -halfH - 0.04 || abs(D.x) > halfW + 0.05) continue;
+      D.a = Math.atan(slope) * exp(-v * 1.6) + 0.2 * sin(sd * 40 + v * 30);
+      D.hw = 0.0085 + 0.003 * sd;
+      D.hl = 0.03 + 0.014 * sd;
+      if (v < 0.012) { D.hw = 0.006 + 0.005 * sd; D.hl = D.hw * 1.3; D.y -= 0.012 * sd * (1 + sin(t * 3 + sd * 30)); }
+      D.r = w.col[k * 3]; D.g = w.col[k * 3 + 1]; D.b = w.col[k * 3 + 2]; D.s = sd;
+      put();
+    }
+    // (the spray its crest throws ahead of it: each dab of foam thrown up and forward, falling, and thrown again)
+    for (let k = 0; k < 420; k++) {
+      const sd = hash(k * 1.7 + 3), x0 = at + lerp(-0.08, 0.34, hash(k * 2.9 + 1) ** 1.4), ph = (t * (0.9 + 0.6 * sd) + hash(k * 4.3) * 7) % 1,
+        c = WATER.foam[k % 3];
+      D.x = x0 + ph * (0.03 + 0.12 * sd);
+      D.y = topAt(x0, t) - 0.012 - (0.1 + 0.06 * sd) * ph + 0.2 * ph * ph;
+      if (D.y > halfH + 0.03) continue;
+      D.a = sd * PI;
+      D.hw = (0.0035 + 0.005 * sd) * (1 - ph * ph);
+      D.hl = D.hw * 1.3;
+      D.r = c[0]; D.g = c[1]; D.b = c[2]; D.s = sd;
+      put();
+    }
+  }
+});
+
+// 5. NIGHT WIND. The air of this sky has currents: it blows across, bends round each swirl, and runs flat along
+// the water. Each dab that leaves is carried down the current it stands in (its own streamline, worked out step by
+// step when the change begins); each that comes rides the current that ends at its place.
+const AIR = { step: 0.05, points: 30 };
+function airAt(x, y, out) {
+  let vx = 1 + 0.45 * -y, vy = 0.16 * sin(x * 5 + 1) + 0.2 * sin(2.7 * x - 1.9 * y + 2);
+  vx += 0.2 * cos(3.1 * y + 1.3 * x + 0.5);
+  for (let n = 0; n < SWIRLS.length; n++) {
+    const w = SWIRLS[n], dx = x - w.x * 1.35, dy = y - w.y * 1.35, r2 = dx * dx + dy * dy, a = w.R * 1.35 * 0.55, pull = (0.11 * sign(w.om) * w.R) / (r2 + a * a);
+    vx -= dy * pull;
+    vy += dx * pull;
+  }
+  vy *= 1 - 0.75 * ss(win(y, 0.04, 0.22));
+  const far = hypot(vx, vy) || 1;
+  out[0] = vx / far;
+  out[1] = vy / far;
+}
+const sign = v => (v < 0 ? -1 : 1), V2 = [0, 0];
+function routed(it, t, back) {
+  const ac = it.A || it.B, P = AIR.points, way = (it.way = new Float32Array(ac.n * P * 2));
+  it.when = new Float32Array(ac.n);
+  carried(ac, t, poseOf(ac.x, ac.y, ac.size));
+  for (let i = 0; i < ac.n; i++) {
+    restDab(ac, i, t, POSE.x, POSE.y, ac.size, 1);
+    let x = D.x, y = D.y;
+    it.when[i] = noise2(x * 2.4 + 3, y * 2.4 + 7);
+    for (let j = 0; j < P; j++) {
+      way[(i * P + j) * 2] = x;
+      way[(i * P + j) * 2 + 1] = y;
+      // (a step down the current, or up it: by the air halfway along the step)
+      airAt(x, y, V2);
+      airAt(x + V2[0] * AIR.step * (back ? -0.5 : 0.5), y + V2[1] * AIR.step * (back ? -0.5 : 0.5), V2);
+      x += V2[0] * AIR.step * (back ? -1 : 1);
+      y += V2[1] * AIR.step * (back ? -1 : 1);
+    }
+  }
+}
+function onWay(it, i, q) {
+  const P = AIR.points, f = clamp(q, 0, 1) * (P - 1.001), j = floor(f), u = f - j, o = (i * P + j) * 2, w = it.way;
+  D.x = lerp(w[o], w[o + 2], u);
+  D.y = lerp(w[o + 1], w[o + 3], u);
+  return atan2(w[o + 3] - w[o + 1], w[o + 2] - w[o]);
+}
+WAYS.push({
+  id: 'wind', name: 'Night wind', seconds: 4.6, apart: true,
+  line: 'The sky has currents. Paint is carried off down the one it stands in, and the next rides in on the wind.',
+  setup(tr, t) {
+    for (const it of tr.items) if (it.kind === 'out' || it.kind === 'in') routed(it, t, it.kind === 'in');
+  },
+  fx(it, i, s) {
+    const own = D.a, stroke = it.T.kind === 'stroke';
+    if (it.A) {
+      const d = 0.34 * it.when[i] + 0.06 * D.s, tau = win(s, d, d + 0.5);
+      if (tau <= 0) return;
+      const [x0, y0] = [D.x, D.y], go = tau ** 1.8, a = onWay(it, i, go), near = min(1, tau * 8), fast = min(1, tau * 2.2), g = 1 - ss(win(tau, 0.72, 1));
+      D.x = lerp(x0, D.x, near); D.y = lerp(y0, D.y, near);
+      D.a = turnTo(own, a, near);
+      D.hl = (stroke ? D.hl * (1 + 0.5 * fast) : D.hw * (1.2 + 3.4 * fast)) * g;
+      D.hw *= g;
+    } else {
+      const d = 0.33 + 0.1 * it.when[i] + 0.05 * D.s, tau = win(s, d, d + 0.5);
+      if (tau <= 0) return void (D.hw = 0);
+      const [x0, y0] = [D.x, D.y], left = (1 - tau) ** 1.9, a = onWay(it, i, left), near = 1 - ss(win(tau, 0.8, 1)), fast = min(1, (1 - tau) * 2.2), g = ss(win(tau, 0, 0.22));
+      D.x = lerp(x0, D.x, near); D.y = lerp(y0, D.y, near);
+      D.a = turnTo(own, a + PI, near);
+      D.hl = (stroke ? D.hl * (1 + 0.5 * fast) : D.hw * (1.2 + 3.4 * fast)) * g;
+      D.hw *= g;
+    }
+  }
+});
+
+// 6. CONSTELLATION. Every thing has its stars: a few of its own dabs, at its tips and corners. What leaves is
+// gathered into its stars, and they stand a moment as a constellation, joined by fine lines. Then the stars cross
+// the sky to where the next thing's stars are, and its paint grows out from them.
+const STARS = { travel: [0.42, 0.62], line: hex('#8ea3ba') };
+function starsOf(it, t) {
+  const ac = it.A || it.B, n = ac.n, K = it.T.kind === 'stroke' ? 7 : 16, px = new Float32Array(n), py = new Float32Array(n);
+  carried(ac, t, poseOf(ac.x, ac.y, ac.size));
+  const y0 = POSE.y;
+  for (let i = 0; i < n; i++) { restDab(ac, i, t, ac.x, y0, ac.size, 1); px[i] = D.hw > 0.001 ? D.x : 99; py[i] = D.y; }
+  // (its stars: of some hundreds of its dabs, the ones farthest from each other, which are its tips and corners)
+  const cand = [];
+  for (let j = 0; j < 420; j++) { const i = floor((j * n) / 420); if (abs(px[i]) < halfW * 0.93 && abs(py[i]) < halfH * 0.93) cand.push(i); }
+  if (!cand.length) cand.push(0);
+  const idx = [cand[floor(cand.length / 2)]], far = cand.map(() => Infinity);
+  while (idx.length < min(K, cand.length)) {
+    const last = idx[idx.length - 1];
+    let best = 0, most = -1;
+    for (let c = 0; c < cand.length; c++) {
+      far[c] = min(far[c], hypot(px[cand[c]] - px[last], py[cand[c]] - py[last]));
+      if (far[c] > most) { most = far[c]; best = c; }
+    }
+    idx.push(cand[best]);
+  }
+  const k = idx.length, near = new Int16Array(n), dist = new Float32Array(n), isStar = new Int16Array(n).fill(-1);
+  let reach = 0.001;
+  for (let i = 0; i < n; i++) {
+    let d = Infinity, j = 0;
+    for (let c = 0; c < k; c++) { const e = hypot(px[i] - px[idx[c]], py[i] - py[idx[c]]); if (e < d) { d = e; j = c; } }
+    near[i] = j; dist[i] = d;
+    if (d < 9 && d > reach) reach = d;
+  }
+  idx.forEach((i, c) => (isStar[i] = c));
+  // (the lines between them: each star joined to the nearest that is already joined)
+  const lines = [], joined = [0];
+  while (joined.length < k) {
+    let best = null, least = Infinity;
+    for (const a of joined) for (let b = 0; b < k; b++) {
+      if (joined.includes(b)) continue;
+      const d = hypot(px[idx[a]] - px[idx[b]], py[idx[a]] - py[idx[b]]);
+      if (d < least) { least = d; best = [a, b]; }
+    }
+    lines.push(best);
+    joined.push(best[1]);
+  }
+  it.st = { idx, k, near, dist, reach, isStar, lines, x: new Float32Array(k), y: new Float32Array(k), star: new Float32Array(k), mate: new Int16Array(k).fill(-1) };
+}
+const starLook = (it, k) => { const sd = hash(k * 7.3 + it.thing.length * 3.1 + (it.A ? 0 : 0.5)); return sd; };
+function rays(x, y, big, col) {
+  // (a star as it is painted: a spot, and four fine rays)
+  for (let q = 0; q < 2; q++) {
+    D.x = x; D.y = y; D.a = q * PI / 2; D.hl = big * 3; D.hw = 0.0012;
+    D.r = col[0]; D.g = col[1]; D.b = col[2]; D.s = 0.5;
+    put();
+  }
+}
+WAYS.push({
+  id: 'stars', name: 'Constellation', seconds: 5.8, apart: true,
+  line: 'Each thing is gathered into its own few stars. They cross the sky, and the next grows out from them.',
+  setup(tr, t) {
+    const outs = [], ins = [];
+    for (const it of tr.items) if (it.kind === 'out' || it.kind === 'in') {
+      starsOf(it, t);
+      for (let k = 0; k < it.st.k; k++) (it.A ? outs : ins).push({ it, k });
+    }
+    this.frame(0, t);
+    // (which star goes to which: taken in order across the page, so that they travel together and do not cross)
+    const across = (a, b) => a.it.st.x[a.k] - b.it.st.x[b.k];
+    outs.sort(across); ins.sort(across);
+    const few = outs.length <= ins.length ? outs : ins, many = few === outs ? ins : outs;
+    tr.pairs = few.map((f, j) => { const m = many[floor(((j + 0.5) * many.length) / few.length)]; return few === outs ? [f, m] : [m, f]; });
+    tr.pairs.forEach(([a, b], j) => { a.it.st.mate[a.k] = j; b.it.st.mate[b.k] = j; });
+  },
+  frame(s, t) {
+    // (where each star is this moment: it is one of the thing's own dabs, and moves as the thing does)
+    for (const it of tr.items) if (it.st) {
+      const ac = it.A || it.B, st = it.st;
+      carried(ac, t, poseOf(ac.x, ac.y, ac.size));
+      const y0 = POSE.y;
+      for (let k = 0; k < st.k; k++) { restDab(ac, st.idx[k], t, ac.x, y0, ac.size, 1); st.x[k] = D.x; st.y[k] = D.y; }
+    }
+  },
+  fx(it, i, s, t) {
+    const st = it.st, k = st.isStar[i], [T0, T1] = STARS.travel;
+    if (k < 0) {
+      // (paint: gathered into its nearest star, the farthest of it first; or grown out of it, the nearest first)
+      const j = st.near[i], off = min(1, st.dist[i] / st.reach);
+      let e;
+      if (it.A) { const d = 0.02 + 0.1 * (1 - off) + 0.02 * D.s; e = inQ(win(s, d, d + 0.15)); }
+      else { const d = 0.66 + 0.13 * off + 0.02 * D.s; e = 1 - outC(win(s, d, d + 0.18)); }
+      if (e >= 1) return void (D.hw = 0);
+      if (e > 0) { D.x = lerp(D.x, st.x[j], 0.7 * e); D.y = lerp(D.y, st.y[j], 0.7 * e); D.hl *= 1 - e; D.hw *= 1 - e; }
+      return;
+    }
+    const sd = starLook(it, k), big = (0.0046 + 0.0026 * sd) * (1 + 0.2 * sin(t * (3 + 5 * sd) + sd * 50)), col = STAR[sd < 0.5 ? 0 : sd < 0.8 ? 1 : 2];
+    let star, show = 1;
+    if (it.A) {
+      star = ss(win(s, 0.04, 0.24));
+      if (st.mate[k] >= 0) show = s < T0 ? 1 : 0;
+      else { const g = 0.4 + 0.14 * sd; show = 1 - inQ(win(s, g, g + 0.06)); }
+    } else {
+      star = 1 - ss(win(s, 0.82, 0.97));
+      if (st.mate[k] >= 0) show = s < T1 ? 0 : 1;
+      else { const l = 0.46 + 0.14 * sd; show = max(0, backOut(win(s, l, l + 0.07))); }
+    }
+    st.star[k] = star * show;
+    if (show <= 0) return void (D.hw = 0);
+    D.hl = lerp(D.hl, big, star) * show; D.hw = lerp(D.hw, big, star) * show;
+    D.r = lerp(D.r, col[0], star); D.g = lerp(D.g, col[1], star); D.b = lerp(D.b, col[2], star);
+  },
+  extra(s, t) {
+    const [T0, T1] = STARS.travel;
+    for (const it of tr.items) if (it.st) {
+      const st = it.st;
+      // (the lines of the constellation: each drawn from one star to the next, and taken up again)
+      for (let l = 0; l < st.lines.length; l++) {
+        const [a, b] = st.lines[l], h = hash(l * 3.7 + 1),
+          f = it.A ? win(s, 0.15 + 0.1 * h, 0.25 + 0.1 * h) * (1 - win(s, 0.35, 0.41)) : win(s, 0.62 + 0.08 * h, 0.7 + 0.08 * h) * (1 - win(s, 0.86, 0.94));
+        if (f <= 0) continue;
+        const dx = st.x[b] - st.x[a], dy = st.y[b] - st.y[a], far = hypot(dx, dy), gap = 0.011, hl = (far * f - gap * 2) / 2;
+        if (hl < 0.002 || far > 0.6) continue;
+        D.x = st.x[a] + (dx / far) * (gap + hl); D.y = st.y[a] + (dy / far) * (gap + hl);
+        D.a = atan2(dy, dx); D.hl = hl; D.hw = 0.00105;
+        D.r = STARS.line[0]; D.g = STARS.line[1]; D.b = STARS.line[2]; D.s = 0.5;
+        put();
+      }
+      for (let k = 0; k < st.k; k++) if (st.star[k] > 0.05) {
+        const sd = starLook(it, k);
+        rays(st.x[k], st.y[k], (0.0046 + 0.0026 * sd) * st.star[k] * (1 + 0.35 * sin(t * (3 + 5 * sd) + sd * 50)), STAR[sd < 0.5 ? 0 : sd < 0.8 ? 1 : 2]);
+      }
+    }
+    // (the stars that cross the sky, each from its place in the old figure to its place in the new)
+    if (s >= T0 && s < T1) for (let j = 0; j < tr.pairs.length; j++) {
+      const [a, b] = tr.pairs[j], A = a.it.st, B = b.it.st, e = io(win(s, T0 + 0.04 * hash(j * 2.3), T1 - 0.04 * hash(j * 5.1))),
+        sa = starLook(a.it, a.k), sb = starLook(b.it, b.k), sd = lerp(sa, sb, e), col = STAR[(e < 0.5 ? sa : sb) < 0.5 ? 0 : (e < 0.5 ? sa : sb) < 0.8 ? 1 : 2],
+        x = lerp(A.x[a.k], B.x[b.k], e), y = lerp(A.y[a.k], B.y[b.k], e) - 0.05 * sin(PI * e) * (0.4 + hash(j * 9.1)),
+        big = (0.0046 + 0.0026 * sd) * (1 + 0.2 * sin(t * (3 + 5 * sd) + sd * 50));
+      D.x = x; D.y = y; D.a = 0; D.hl = big; D.hw = big; D.r = col[0]; D.g = col[1]; D.b = col[2]; D.s = sd;
+      put();
+      rays(x, y, big, col);
+    }
+  }
+});
+
+// 7. INTO THE STAR. The great star of the sky is a whirl, and it takes the picture: every dab that leaves is wound
+// round it and in, quicker the nearer, turning gold; and what comes is unwound out of it.
+function wound(e, sd) {
+  const cx = SWIRLS[1].x * 1.35, cy = SWIRLS[1].y * 1.35, dx = D.x - cx, dy = D.y - cy, r0 = hypot(dx, dy), th0 = atan2(dy, dx),
+    ee = ss(e), r = r0 * (1 - ee) ** 1.4, th = th0 - (2.1 * ee + 1.9 * ee * ee) * (1 + 0.12 / (r0 + 0.12)),
+    own = D.a, g = (1 - ee) ** 0.55, gold = 0.8 * ee * ee, stretch = min(1, e * 4) * (1 - ee);
+  D.x = cx + r * cos(th); D.y = cy + r * sin(th);
+  D.a = turnTo(own, th + PI / 2 + 0.35, min(1, e * 5));
+  D.hl = max(D.hl, D.hw * (1 + 2.6 * stretch)) * g; D.hw *= g;
+  D.r = lerp(D.r, STAR[0][0], gold); D.g = lerp(D.g, STAR[0][1], gold); D.b = lerp(D.b, STAR[0][2], gold);
+  return r0;
+}
+WAYS.push({
+  id: 'whirl', name: 'Into the star', seconds: 4.6, apart: true,
+  line: 'The great star is a whirl. It winds the old picture round and in, and the next unwinds out of it.',
+  fx(it, i, s) {
+    const far = min(1, hypot(D.x - SWIRLS[1].x * 1.35, D.y - SWIRLS[1].y * 1.35) / 1.1);
+    if (it.A) {
+      const d = 0.26 * far + 0.04 * D.s;
+      wound(win(s, d, d + 0.52), D.s);
+    } else {
+      const d = 0.36 + 0.2 * far + 0.03 * D.s, e = 1 - win(s, d, d + 0.41);
+      if (e >= 1) return void (D.hw = 0);
+      wound(e, D.s);
+    }
+  }
+});
+
+// 8. RAIN. The old paint runs: it lets go in streaks and falls off the bottom of the canvas, each dab drawn out
+// thin as it goes. The new falls from above, drop by drop, and each lands with a little squash.
+const FALL = 2.6;
+WAYS.push({
+  id: 'rain', name: 'Rain', seconds: 4, apart: true,
+  line: 'The old paint lets go in streaks and runs off the canvas. The next falls onto it, drop by drop.',
+  fx(it, i, s) {
+    const secs = tr.seconds, streak = noise1(D.x * 13 + (it.A ? 3.7 : 9.2)), own = D.a;
+    if (it.A) {
+      const tau = (s - (0.02 + 0.4 * streak + 0.08 * D.s)) * secs;
+      if (tau <= 0) return;
+      const run = min(1, tau * 2.8);
+      D.y += 0.5 * FALL * tau * tau;
+      D.a = turnTo(own, PI / 2, run);
+      D.hl = max(D.hl, D.hw * 1.2) * (1 + 1.5 * run);
+      D.hw *= 1 - 0.35 * run;
+    } else {
+      const lands = 0.5 + 0.38 * streak + 0.08 * D.s, high = D.y + halfH + 0.08, takes = sqrt((2 * high) / FALL), tau = (s - lands) * secs + takes;
+      if (tau <= 0) return void (D.hw = 0);
+      if (tau < takes) {
+        D.y += -high + 0.5 * FALL * tau * tau;
+        D.a = PI / 2;
+        D.hl = max(D.hl, D.hw * 1.2) * 2.3;
+        D.hw *= 0.7;
+      } else {
+        const bump = exp(-(tau - takes) * 16);
+        D.a = turnTo(PI / 2, own, 1 - bump);
+        D.hw *= 1 + 0.6 * bump;
+        D.hl *= 1 - 0.3 * bump;
+      }
+    }
+  }
+});
+
+// 9. SAILING ON. The view travels on into the picture. What was near comes nearer and passes by: the boat below,
+// the gull overhead, the water under the bow. What is next is far off at first, small and dim, and comes up.
+WAYS.push({
+  id: 'sail', name: 'Sailing on', seconds: 4.8,
+  line: 'The view travels on into the picture. What was near passes by, and what is next comes up out of the distance.',
+  pose(it, s) {
+    if (it.kind !== 'out' && it.kind !== 'in') return null;
+    const X = it.A || it.B, T = it.T, her = it.thing === 'her';
+    if (T.move === 'wave') {
+      // (the water passes under: the nearest of it first. And comes up from under: the farthest first)
+      const low = halfH + 0.3;
+      if (it.A) { const r = (1 - T.k) * 0.45, e = inC(win(s, 0.02 + r, 0.5 + r)); return { x: X.x, y: X.y + e * low, size: X.size * (1 + 0.3 * e) }; }
+      const r = (T.k - 0.7) * 0.4, e = outC(win(s, 0.38 + r, 0.9 + r));
+      return { x: X.x, y: X.y + (1 - e) * low, size: X.size * (1.3 - 0.3 * e) };
+    }
+    const wanted = m => T.dens * X.art.painted * 0.75 * (X.size * m) ** 2, hy = her ? -0.1 : 0.03;
+    if (it.A) {
+      // (it comes nearer, and so is bigger and has more paint; and passes out of the picture, under or over)
+      if (s >= 0.6) return { x: 0, y: 0, size: 1, n: 0 };
+      const e = win(s, 0, 0.6), m = 1 + 1.7 * inQ(e), w = wanted(m), out = inC(e) * (halfH + 0.4 * X.size * m);
+      return { x: X.x * m + (her ? 0.22 : -0.28) * inC(e), y: hy + (X.y - hy) * m + (her ? -out : out), size: X.size * m,
+        n: min(X.art.n, round(w)), big: min(2.3, sqrt(max(1, w / X.art.n))), amp: her ? 0.6 : undefined };
+    }
+    // (far off it is small, a few dabs, and dim; it has all its paint and its colour only when it is here)
+    const e = win(s, 0.24, 1), m = 1 / (1 + 8 * (1 - outC(e)) ** 1.6), from = her ? 0.12 : -0.06;
+    return { x: lerp(from, X.x, m), y: hy + (X.y - hy) * m, size: X.size * m, n: e <= 0 ? 0 : min(X.n, max(3, round(wanted(m)))),
+      fade: lerp(0.8, X.fade, ss(win(m, 0.1, 0.85))) };
+  }
+});
+
+// 10. RIPPLE. A drop falls into the wet picture. One ring spreads from where it fell, the whole canvas rising and
+// falling as it passes, light on its crests; and behind the ring is the next picture.
+WAYS.push({
+  id: 'ripple', name: 'Ripple', seconds: 4, apart: true,
+  line: 'A drop falls into the wet paint. A ring spreads from it across the whole canvas, and behind the ring is what comes.',
+  setup(tr) {
+    const to = tr.B.by.her || tr.B.by.boat || tr.A.by.her || tr.A.by.boat || { x: 0, y: 0 };
+    tr.cx = to.x; tr.cy = to.y + 0.02;
+    tr.far = hypot(halfW + abs(tr.cx), halfH + abs(tr.cy)) + 0.32;
+  },
+  frame(s) { tr.R = tr.far * win(s, 0.1, 1); },
+  fx(it) {
+    const g = win(tr.R - hypot(D.x - tr.cx, D.y - tr.cy), 0.01, 0.07);
+    if (it.A) { D.hl *= 1 - g; D.hw *= 1 - g; } else { D.hl *= g; D.hw *= g; }
+  },
+  every() {
+    if (tr.R <= 0) return;
+    const dx = D.x - tr.cx, dy = D.y - tr.cy, r = hypot(dx, dy) || 1e-6, u = r - tr.R;
+    if (u > 0.07 || u < -0.34) return;
+    // (the ring and the smaller ones that follow it: each dab pushed out and drawn back, and turned to lie along it)
+    const env = exp(-(((u + 0.1) / 0.13) ** 2)) * (u > 0 ? 1 - u / 0.07 : 1), wv = sin((u * TAU) / 0.115), d = 0.02 * env * wv * (1 - 0.45 * tr.R / tr.far);
+    D.x += (dx / r) * d; D.y += (dy / r) * d;
+    D.a = turnTo(D.a, atan2(dx, -dy), 0.6 * env * abs(wv));
+    const lit = 0.34 * env * wv;
+    if (lit > 0) { D.r += (0.88 - D.r) * lit; D.g += (0.94 - D.g) * lit; D.b += (0.95 - D.b) * lit; }
+    else { D.r += (GROUND[0] - D.r) * -lit * 0.7; D.g += (GROUND[1] - D.g) * -lit * 0.7; D.b += (GROUND[2] - D.b) * -lit * 0.7; }
+  },
+  extra(s) {
+    // (the drop)
+    if (s >= 0.1) return;
+    const e = inQ(s / 0.1);
+    D.x = tr.cx; D.y = lerp(-halfH - 0.05, tr.cy, e); D.a = PI / 2; D.hw = 0.0045; D.hl = 0.012 + 0.03 * e;
+    D.r = 0.88; D.g = 0.94; D.b = 0.95; D.s = 0.3;
+    put();
+  }
+});
+
+// 11. PALETTE KNIFE. One pass of a knife across the canvas. It scrapes the old paint up into a ridge that it
+// pushes along and off the edge; and behind it the next picture is spread, smeared at first the way the knife went.
+const KNIFE = { tilt: 0.24, mud: hex('#2c5f78') };
+WAYS.push({
+  id: 'knife', name: 'Palette knife', seconds: 4.8, apart: true,
+  line: 'One pass of the knife. It scrapes the old paint up into a ridge, and spreads the next behind it.',
+  frame(s) { tr.blade = lerp(-halfW - halfH * KNIFE.tilt - 0.08, halfW + halfH * KNIFE.tilt + 0.5, 0.25 * s + 0.75 * ss(win(s, 0.02, 0.98))); },
+  fx(it, i) {
+    const gap = tr.blade + KNIFE.tilt * D.y - D.x, own = D.a, mud = KNIFE.mud;
+    if (it.A) {
+      if (gap <= 0) return;
+      // (most of what the knife takes is soon spread thin and gone; some rides its edge the whole way, and slides down it)
+      const ridge = D.s < 0.42, rides = min(1, gap * 40), g = ridge ? 1 - 0.3 * ss(min(1, gap / 1.2)) : 1 - ss(min(1, gap / 0.11));
+      if (g <= 0) return void (D.hw = 0);
+      D.y += gap * (0.04 + 0.1 * hash(i * 5.7));
+      D.x = tr.blade + KNIFE.tilt * D.y - 0.003 - 0.06 * hash(i * 3.1) ** 1.5 * min(1, gap * 6);
+      D.a = turnTo(own, PI / 2 - Math.atan(KNIFE.tilt), rides);
+      D.hl = max(D.hl, D.hw * 1.3) * (1 + (ridge ? 1.5 : 0.5) * rides) * g;
+      D.hw *= g;
+      const m = 0.28 * rides;
+      D.r += (mud[0] - D.r) * m; D.g += (mud[1] - D.g) * m; D.b += (mud[2] - D.b) * m;
+    } else {
+      const laid = gap - 0.04;
+      if (laid <= 0) return void (D.hw = 0);
+      const r = ss(min(1, laid / 0.26)), full = max(D.hl, D.hw * 1.2), m = 0.3 * (1 - r);
+      D.a = turnTo(0, own, r);
+      D.hl = lerp(full * 2.5, D.hl, r);
+      D.hw *= lerp(0.72, 1, r) * min(1, laid * 60);
+      D.x += (1 - r) * 0.025;
+      D.r += (mud[0] - D.r) * m; D.g += (mud[1] - D.g) * m; D.b += (mud[2] - D.b) * m;
+    }
+  },
+  every() {
+    // (and the sky under the knife is dragged the way it goes, and springs back)
+    if (NOW.kind !== 'stay') return;
+    const gap = tr.blade + KNIFE.tilt * D.y - D.x;
+    if (gap <= 0 || gap > 0.3) return;
+    const r = ss(gap / 0.3);
+    D.a = turnTo(0, D.a, r);
+    D.hl *= lerp(1.6, 1, r);
+    D.x += (1 - r) * 0.015;
+  }
+});
+
+// 12. TILES. The canvas is tiles, and each turns over on its upright: the painting on its back is the next one.
+// They turn one after another, from a corner; a tile is darker as it turns from the light.
+let TILE = { x: 0, turn: 0 };
+function tileAt(x, y, s) {
+  const size = tr.tile, cx = (floor((x + halfW) / size) + 0.5) * size - halfW, cy = (floor((y + halfH) / size) + 0.5) * size - halfH,
+    d = clamp((cx + halfW + (cy + halfH) * 0.7) / (2 * halfW + 2 * halfH * 0.7)), at = 0.04 + 0.62 * d;
+  TILE.x = cx;
+  return (TILE.turn = io(win(s, at, at + 0.32)));
+}
+WAYS.push({
+  id: 'tiles', name: 'Tiles', seconds: 4.2, apart: true,
+  line: 'The canvas is tiles. Each turns over, one after another from a corner, and on its back is what comes.',
+  setup(tr) { tr.tile = (2 * halfW) / round((2 * halfW) / 0.17); },
+  fx(it, i, s) {
+    const e = tileAt(D.x, D.y, s);
+    if (it.A ? e >= 0.5 : e < 0.5) D.hw = 0;
+  },
+  every(s) {
+    const e = tileAt(D.x, D.y, s);
+    if (e <= 0 || e >= 1) return;
+    // (seen from the side a tile is narrow, and so is every stroke on it, each as it lies)
+    const c = abs(cos(PI * e)), ux = cos(D.a) * c, uy = sin(D.a), len = hypot(ux, uy), dark = 0.5 * sin(PI * e);
+    D.x = TILE.x + (D.x - TILE.x) * c;
+    D.a = atan2(uy, ux);
+    let hl = D.hl * len, hw = (D.hw * c) / len;
+    if (hw > hl) { [hl, hw] = [hw, hl]; D.a += PI / 2; }
+    D.hl = hl; D.hw = hw;
+    D.r += (GROUND[0] - D.r) * dark; D.g += (GROUND[1] - D.g) * dark; D.b += (GROUND[2] - D.b) * dark;
+  }
+});
+
+// 13. LIGHTHOUSE. The light goes out of the picture: every colour sinks toward the dark. Then a beam comes round
+// from a light beyond the left edge, and what it finds, and leaves lit behind it, is the next picture.
+const LIGHT = { wide: 0.13, warm: [1, 0.95, 0.74] };
+WAYS.push({
+  id: 'light', name: 'Lighthouse', seconds: 5, apart: true,
+  line: 'The light goes out of the picture. A beam comes round, and what it finds is what comes.',
+  setup(tr) { tr.lx = -halfW - 0.18; tr.ly = 0.12; },
+  frame(s) {
+    tr.beam = lerp(-1.66, 1.62, win(s, 0.2, 0.93));
+    tr.dim = 0.78 * ss(win(s, 0, 0.2));
+    tr.glow = 1 - win(s, 0.86, 1);
+  },
+  fx(it) {
+    const g = win(tr.beam - atan2(D.y - tr.ly, D.x - tr.lx), -0.06, 0.02);
+    if (it.A) { D.hl *= 1 - g; D.hw *= 1 - g; } else { D.hl *= g; D.hw *= g; }
+  },
+  every() {
+    const u = tr.beam - atan2(D.y - tr.ly, D.x - tr.lx), lit = exp(-((u / LIGHT.wide) ** 2)),
+      dim = u < 0 ? tr.dim * (1 - lit) : 0, glow = max(0.6 * lit, u > 0 ? 0.2 * exp(-u / 0.45) * tr.glow : 0), w = LIGHT.warm;
+    D.r += (GROUND[0] - D.r) * dim; D.g += (GROUND[1] - D.g) * dim; D.b += (GROUND[2] - D.b) * dim;
+    D.r += (w[0] - D.r) * glow; D.g += (w[1] - D.g) * glow; D.b += (w[2] - D.b) * glow;
+  }
+});
+
+// 14. ONE THREAD. Each thing is one long thread of paint, laid to and fro in rows. What leaves is drawn off by
+// its end: every dab of it runs along the rows after the one before, and out across the sky and off the canvas.
+// What comes is drawn in the same way, and lays itself down row after row.
+function threaded(it, t) {
+  const ac = it.A || it.B, n = ac.n, sea = it.T.kind === 'stroke', tall = sea ? 0.03 : 0.022, px = new Float32Array(n), py = new Float32Array(n);
+  carried(ac, t, poseOf(ac.x, ac.y, ac.size));
+  const y0 = POSE.y;
+  let top = Infinity, bottom = -Infinity;
+  for (let i = 0; i < n; i++) { restDab(ac, i, t, ac.x, y0, ac.size, 1); px[i] = D.x; py[i] = D.y; top = min(top, D.y); bottom = max(bottom, D.y); }
+  const R = max(1, Math.ceil((bottom - top + 1e-4) / tall)), by = Array.from({ length: R }, () => []), rows = [],
+    arc = new Float32Array(n), off = new Float32Array(n), edge = x => clamp(x, -halfW - 0.08, halfW + 0.08);
+  for (let i = 0; i < n; i++) by[min(R - 1, floor((py[i] - top) / tall))].push(i);
+  // (the thread's way: along the top row, back along the next, and so on to the bottom. Where a row has a gap in it,
+  // as between her wings, the thread steps over the gap)
+  let c = 0;
+  by.forEach((list, r) => {
+    if (!list.length) return;
+    list.sort((a, b) => px[a] - px[b]);
+    const dir = r % 2 ? -1 : 1, runs = [];
+    for (let k = 1, from = 0; k <= list.length; k++) if (k === list.length || px[list[k]] - px[list[k - 1]] > 0.024) { runs.push([from, k - 1]); from = k; }
+    if (dir < 0) runs.reverse();
+    for (const [a, b] of runs) {
+      const lo = edge(px[list[a]]), hi = edge(px[list[b]]), row = { y: top + (r + 0.5) * tall, dir, x0: dir > 0 ? lo : hi, x1: dir > 0 ? hi : lo, c0: c, len: hi - lo };
+      for (let k = a; k <= b; k++) { const i = list[k]; arc[i] = c + clamp(dir * (edge(px[i]) - row.x0), 0, row.len); off[i] = py[i] - row.y; }
+      c += row.len;
+      rows.push(row);
+    }
+  });
+  // (and beyond its end: out, and up and back over the sky in one long curve, and off the far edge. The sea's goes
+  // straight off its own edge)
+  const head = rows[0], out = -head.dir, P = 40, lead = { x: new Float32Array(P), y: new Float32Array(P), cum: new Float32Array(P), len: 0 },
+    high = -min(halfH, 0.5), cub = (a, b, c, d, e) => (1 - e) ** 3 * a + 3 * (1 - e) ** 2 * e * b + 3 * (1 - e) * e * e * c + e ** 3 * d,
+    X = sea ? [head.x0, head.x0, out * (halfW + 0.25), out * (halfW + 0.25)] : [head.x0, head.x0 + out * 0.42, out * 0.4, -out * (halfW + 0.25)],
+    Y = sea ? [head.y, head.y, head.y, head.y] : [head.y, head.y + 0.02, high * (0.95 + 0.2 * hash(n * 0.37)), high * (0.45 + 0.3 * hash(n * 0.73))];
+  for (let j = 0; j < P; j++) {
+    const e = j / (P - 1);
+    lead.x[j] = cub(X[0], X[1], X[2], X[3], e);
+    lead.y[j] = cub(Y[0], Y[1], Y[2], Y[3], e);
+    if (j) lead.cum[j] = lead.cum[j - 1] + hypot(lead.x[j] - lead.x[j - 1], lead.y[j] - lead.y[j - 1]);
+  }
+  lead.len = lead.cum[P - 1];
+  it.th = { rows, arc, off, total: c, lead };
+}
+// (where the thread is, so far along it; before its beginning is beyond its end, out in the sky)
+const AT = { x: 0, y: 0, a: 0 };
+function threadAt(th, a, off) {
+  if (a < 0) {
+    const L = th.lead, d = -a;
+    if (d >= L.len) return false;
+    let j = 1;
+    while (L.cum[j] < d) j++;
+    const u = (d - L.cum[j - 1]) / (L.cum[j] - L.cum[j - 1] || 1), tx = L.x[j] - L.x[j - 1], ty = L.y[j] - L.y[j - 1], far = hypot(tx, ty) || 1;
+    AT.x = lerp(L.x[j - 1], L.x[j], u) - (ty / far) * off;
+    AT.y = lerp(L.y[j - 1], L.y[j], u) + (tx / far) * off;
+    AT.a = atan2(ty, tx);
+    return true;
+  }
+  const rows = th.rows;
+  let r = 0, hi = rows.length - 1;
+  while (r < hi) { const m = (r + hi + 1) >> 1; if (rows[m].c0 > a) hi = m - 1; else r = m; }
+  const row = rows[r];
+  AT.x = row.x0 + row.dir * min(a - row.c0, row.len); AT.y = row.y + off; AT.a = 0;
+  return true;
+}
+WAYS.push({
+  id: 'thread', name: 'One thread', seconds: 5.4, apart: true,
+  line: 'Each thing is one long thread of paint. It is drawn off by its end, row after row, and the next is laid down the same way.',
+  setup(tr, t) { for (const it of tr.items) if (it.kind === 'out' || it.kind === 'in') threaded(it, t); },
+  fx(it, i, s) {
+    const th = it.th, e = it.A ? inQ(win(s, 0.02, 0.56)) * 0.5 + 0.5 * win(s, 0.02, 0.56) : 1 - (outC(win(s, 0.36, 0.97)) * 0.5 + 0.5 * win(s, 0.36, 0.97)), pull = (th.total + th.lead.len) * e;
+    if (pull <= 0) return;
+    threadAt(th, th.arc[i], th.off[i]);
+    const x0 = AT.x, y0 = AT.y;
+    if (!threadAt(th, th.arc[i] - pull, th.off[i])) return void (D.hw = 0);
+    const moving = min(1, pull * 25);
+    D.x += AT.x - x0; D.y += AT.y - y0;
+    D.a = turnTo(D.a, AT.a, moving);
+    if (it.T.kind !== 'stroke') D.hl = max(D.hl, D.hw * (1 + 0.8 * moving));
+  }
+});
+
+// (the order they are shown in)
+{
+  const order = ['voyage', 'sail', 'theatre', 'tide', 'ripple', 'brush', 'knife', 'wind', 'whirl', 'stars', 'rain', 'tiles', 'light', 'thread'];
+  WAYS.sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id));
+}
+
+// ---------------------------------------------------------------- the show
+let way = WAYS[0], pace = 1;
+function go(name, t = clock) {
+  const B = SCENES.find(s => s.name === name);
+  if (!B) return;
+  if (tr) scene = tr.B;
+  if (B === scene) return;
+  tr = { A: scene, B, way, t0: t, seconds: way.seconds * pace, items: itemsOf(scene, B, way.apart) };
+  way.setup?.(tr, t);
+  lit();
+}
+function paint(t, dt) {
+  // (her wings beat as fast as the form she is in has them; between two forms, between the two)
+  let rate = BEATS[(scene.by.her || {}).form]?.rate || 1;
+  count = 0;
+  if (tr) {
+    const s = clamp((t - tr.t0) / tr.seconds), a = tr.A.by.her, b = tr.B.by.her;
+    rate = a && b ? lerp(BEATS[a.form].rate, BEATS[b.form].rate, s) + 1.2 * sin(PI * s) : BEATS[(a || b || {}).form]?.rate || 1;
+    wings += TAU * rate * dt;
+    const way = tr.way;
+    way.frame?.(s, t);
+    ALL = way.every ? () => way.every(s, t) : null;
+    for (const it of tr.items) drawItem(it, s, t);
+    ALL = null;
+    way.extra?.(s, t);
+    if (s >= 1) { scene = tr.B; tr = null; }
+  } else {
+    wings += TAU * rate * dt;
+    for (const ac of scene.actors) drawActor(ac, t, poseOf(ac.x, ac.y, ac.size));
+  }
+  draw();
+}
+
+// ---------------------------------------------------------------- the graphics card: every dab one capsule
+const VERT = `#version 300 es
+  precision highp float;
+  layout(location = 0) in vec2 corner;
+  layout(location = 1) in vec2 at;
+  layout(location = 2) in vec3 lie;   // which way, half its length, half its width
+  layout(location = 3) in vec3 colour;
+  layout(location = 4) in float seed;
+  uniform vec2 half_;
+  uniform float px;
+  out vec2 here; out vec2 dims; out vec3 paint; out float own;
+  void main() {
+    vec2 u = vec2(cos(lie.x), sin(lie.x)), n = vec2(-u.y, u.x);
+    here = corner * (lie.yz + 1.5 / px);
+    vec2 p = at + u * here.x + n * here.y;
+    dims = lie.yz; paint = colour; own = seed;
+    gl_Position = vec4(p.x / half_.x, -p.y / half_.y, 0.0, 1.0);
+  }`;
+const FRAG = `#version 300 es
+  precision highp float;
+  in vec2 here; in vec2 dims; in vec3 paint; in float own;
+  uniform float px;
+  out vec4 colour;
+  void main() {
+    float hl = dims.x, hw = dims.y;
+    // (a stroke is a little narrower toward its tail, where the brush was lifted)
+    float wide = hw * (1.0 - 0.28 * smoothstep(0.0, -hl, here.x) * step(hw * 1.8, hl));
+    vec2 q = vec2(max(abs(here.x) - (hl - hw), 0.0), here.y);
+    float d = length(q) - wide;
+    // (a dab is not round: its edge is drawn in and out, each its own way)
+    float turn = atan(here.y, here.x), round_ = clamp(1.0 - (hl - hw) / (hw * 1.5), 0.0, 1.0);
+    d += hw * round_ * (0.17 * cos(2.0 * turn + own * 39.0) + 0.1 * cos(3.0 * turn + own * 91.0) + 0.04 * cos(5.0 * turn + own * 57.0));
+    float a = clamp(0.5 - d * px, 0.0, 1.0);
+    if (a <= 0.0) discard;
+    colour = vec4(paint, a);
+  }`;
+function shader(type, text) {
+  const s = gl.createShader(type);
+  gl.shaderSource(s, text);
+  gl.compileShader(s);
+  if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+  return s;
+}
+const program = gl.createProgram();
+gl.attachShader(program, shader(gl.VERTEX_SHADER, VERT));
+gl.attachShader(program, shader(gl.FRAGMENT_SHADER, FRAG));
+gl.linkProgram(program);
+if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(program));
+gl.useProgram(program);
+const vao = gl.createVertexArray();
+gl.bindVertexArray(vao);
+gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+gl.enableVertexAttribArray(0);
+gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+const dabs = gl.createBuffer();
+gl.bindBuffer(gl.ARRAY_BUFFER, dabs);
+gl.bufferData(gl.ARRAY_BUFFER, laid.byteLength, gl.DYNAMIC_DRAW);
+[[1, 2, 0], [2, 3, 2], [3, 3, 5], [4, 1, 8]].forEach(([where, many, from]) => {
+  gl.enableVertexAttribArray(where);
+  gl.vertexAttribPointer(where, many, gl.FLOAT, false, FLOATS * 4, from * 4);
+  gl.vertexAttribDivisor(where, 1);
+});
+const told = { half_: gl.getUniformLocation(program, 'half_'), px: gl.getUniformLocation(program, 'px') };
+gl.enable(gl.BLEND);
+gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+function draw() {
+  gl.viewport(0, 0, canvas.width, canvas.height);
+  gl.clearColor(GROUND[0], GROUND[1], GROUND[2], 1);
+  gl.clear(gl.COLOR_BUFFER_BIT);
+  gl.uniform2f(told.half_, halfW, halfH);
+  gl.uniform1f(told.px, unit * dpr);
+  gl.bindBuffer(gl.ARRAY_BUFFER, dabs);
+  gl.bufferSubData(gl.ARRAY_BUFFER, 0, laid, 0, count * FLOATS);
+  gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, count);
+}
+
+// ---------------------------------------------------------------- the page
+const top = document.getElementById('top'), ways = document.getElementById('ways'), tour = document.getElementById('tour'),
+  asked = new URLSearchParams(location.search);
+const chip = (into, text, on) => {
+  const b = into.appendChild(document.createElement('button'));
+  b.textContent = text;
+  b.onclick = on;
+  return b;
+};
+for (const s of SCENES) chip(top, s.name[0].toUpperCase() + s.name.slice(1), () => { touring(false); go(s.name); }).dataset.scene = s.name;
+for (const w of WAYS) chip(ways, w.name, () => { picked(w); });
+function lit() {
+  const at = (tr ? tr.B : scene).name;
+  for (const b of top.children) b.setAttribute('aria-pressed', b.dataset.scene === at);
+  for (const b of ways.children) b.setAttribute('aria-pressed', b.textContent === way.name);
+  document.getElementById('no').textContent = 'No. ' + (WAYS.indexOf(way) + 1) + ' of ' + WAYS.length;
+  document.getElementById('name').textContent = way.name;
+  document.getElementById('line').textContent = way.line;
+}
+// (picking a way shows it at once: on to the next scene of the round)
+const ROUND = ['both', 'gull, gliding', 'gull, skimming', 'boat', 'boat, near', 'gull, lifting'];
+const next = () => ROUND[(ROUND.indexOf((tr ? tr.B : scene).name) + 1) % ROUND.length];
+function picked(w) {
+  touring(false);
+  way = w;
+  if (tr) { scene = tr.B; tr = null; }
+  lit();
+  go(next());
+  rested = 0;
+}
+let onTour = false, rested = 0;
+function touring(on) {
+  onTour = on;
+  tour.setAttribute('aria-pressed', on);
+  tour.textContent = on ? 'Pause' : 'Play';
+  rested = 0;
+}
+tour.onclick = () => touring(!onTour);
+// (a way may be asked for by name: "#tide" at the end of the address; or "?way=tide", where the page is served plainly)
+const named = WAYS.find(w => w.id === (asked.get('way') || location.hash.slice(1)));
+if (named) way = named;
+if (asked.get('scene')) scene = SCENES.find(s => s.name === asked.get('scene')) || scene;
+fit();
+addEventListener('resize', fit);
+lit();
+document.getElementById('wait').hidden = true;
+// ("?clock": time does not pass by itself. Whoever looks frame by frame steps it: page.step(seconds).)
+const byHand = asked.has('clock');
+window.page = {
+  step(seconds) { clock += seconds; paint(clock, seconds); },
+  go: name => go(name), way: id => { way = WAYS.find(w => w.id === id) || way; lit(); }, get count() { return count; }
+};
+if (byHand) paint(clock, 0);
+else {
+  let last = performance.now();
+  if (!matchMedia('(prefers-reduced-motion: reduce)').matches && !asked.has('still') && !named) touring(true);
+  const frame = now => {
+    const dt = min(0.05, (now - last) / 1000);
+    last = now;
+    clock += dt;
+    // (on the tour: a rest at each scene, then on to the next; and a new way each time round)
+    if (onTour && !tr) {
+      rested += dt;
+      if (rested > 1.5) {
+        rested = 0;
+        const to = next();
+        // (each change of scene another way across, in turn)
+        if (toured++) { way = WAYS[(WAYS.indexOf(way) + 1) % WAYS.length]; ways.children[WAYS.indexOf(way)].scrollIntoView({ inline: 'center', block: 'nearest', behavior: 'smooth' }); }
+        go(to);
+      }
+    }
+    paint(clock, dt);
+    requestAnimationFrame(frame);
+  };
+  requestAnimationFrame(frame);
+}
+let toured = 0;
+</script>

@@ -75,9 +75,12 @@ function whirledAt(whirl, ax, ay, bx, by, sweep, share, into) {
 //   rests   how many ticks a dot rests at each end of its own time: one number, or one for each.
 //           For that long after it is due it is still where it was, and for as many at the end it
 //           is already where it is going; it goes in between. Left out: none
+//   back    for each dot, yes or no: it goes its way AS A DOT THAT GOES THE OTHER WAY, PLAYED
+//           BACKWARDS: its ease from the other end. (Craig: "Arriving would mirror the decay
+//           element ... One function. Mirrored.") Left out: none does
 
 // (Every word of a way, for refusing one it has not: a slip would send a dot nowhere, unsaid.)
-const WAY_SAYS = ['ticks', 'ease', 'wait', 'takes', 'rests'];
+const WAY_SAYS = ['ticks', 'ease', 'wait', 'takes', 'rests', 'back'];
 // A WAY AS IT WAS TOLD, looked over: the same thing is handed back, since whoever told it may turn
 // what is in it while the line goes.
 const lookedOver = way => {
@@ -232,8 +235,10 @@ function lineOf(ends, way, began, asides = {}, air = null, whirl = null) {
       each = wait && typeof wait !== 'number',
       takes = way.takes,
       rests = way.rests,
-      rested = rests && typeof rests !== 'number';
+      rested = rests && typeof rests !== 'number',
+      back = way.back;
     let was = NaN,
+      wasBack = false,
       share = 0;
     for (let i = 0; i < n; i++) {
       const rest = rested ? rests[i] || 0 : rests || 0,
@@ -241,9 +246,11 @@ function lineOf(ends, way, began, asides = {}, air = null, whirl = null) {
         gone =
           (since - (each ? wait[i] || 0 : wait || 0) - rest) /
           Math.max(SOONEST, (takes ? takes[i] : ticks) - 2 * rest);
-      if (gone !== was) {
+      const turned = !!(back && back[i]);
+      if (gone !== was || turned !== wasBack) {
         was = gone;
-        share = gone <= 0 ? 0 : gone >= 1 ? 1 : ease(gone);
+        wasBack = turned;
+        share = gone <= 0 ? 0 : gone >= 1 ? 1 : turned ? 1 - ease(1 - gone) : ease(gone);
       }
       SHARE[i] = share;
     }

@@ -122,6 +122,29 @@ const CHANGE_NUMBERS = {
   // A dot that stands has no heading, and goes as it did. (A whirl carries its dots round: a dot
   // that becomes another by a whirl is not turned by this.)
   onward: 0,
+  // PAINT THAT IS NOT HANDED ON GOES, AND THE NEW COMES ("reuses"): of the paint that is free at a
+  // change, the share that is used again for another thing, and flies there (1: all that can be;
+  // 0: none of it). Craig, 23 November, asked "Should paint that the story does not hand on stop
+  // travelling, and simply go and come?": "Yes, go and come." And, 21 November: "a particle can
+  // only go so far." (The ledger, 6.12 and 5.2.) What is not used again only goes, where it is and
+  // the way it was heading; and what it would have made only comes. (This engine pairs free paint
+  // by chance, the whole page over: so used again, the sea's paint is the gull's, and is seen to
+  // lift into her. Craig, 29 November: "the waves all just lift away.")
+  reuses: 1,
+  // A PARTICLE CAN ONLY GO SO FAR ("reach"): paint is used again only by a place no farther from
+  // it than this, as a share of the page's width, and the nearest first. Craig, 21 November: "It's
+  // slightly jarring to see particles fly across the screen ... a particle can only go so far."
+  // (The ledger, 5.2.) What has no place so near only goes; and a place with no paint so near is
+  // made of paint that only comes. None (0): by chance, however far, as it was.
+  reach: 0,
+  // PAINT THAT ONLY GOES LEAVES AS PAINT THAT TRAVELS LEAVES, AND PAINT THAT ONLY COMES ARRIVES AS
+  // IT ARRIVES ("alike": 1; 0, as it was: it fades evenly all its way). So with "shows" less than
+  // 1 a dot that only goes sinks to that where it is, then drifts on and is gone; and one that
+  // only comes blows in no more seen than that, and comes up where it lands: each resting at
+  // each end of its own time as a travelling dot does ("resting"). Craig, 23 November: "Arriving
+  // would mirror the decay element ... One function. Mirrored." And: "the colors should only fade
+  // in when they're actually in position." (The ledger, 6.7, 5.7 and 5.18.)
+  alike: 0,
   // Which chance it is: another number, and other dots go to other places.
   chance: 1
 };
@@ -213,6 +236,7 @@ function change(from, to, told = {}, tick = 0) {
       grown: pairs.grown,
       ...{ wait: times.wait, takes: times.takes, rests: times.rests },
       ...{ asides: times.asides, drift: times.drift, shows: how.shows, ease: how.ease },
+      alike: how.alike > 0,
       ...{ brush: how.brush, brushAtTap: atTap.brushAtTap, air: airOf(how), whirl: times.whirl }
     },
     worked = changeAt(made, from, to);
@@ -695,12 +719,31 @@ function theRestByRiver(atTap, match, how, grows) {
     };
   const mineOf = shared(freeA, ax, ay, 'up'),
     yoursOf = shared(freeB, bx, by, 'down');
+  // (A PARTICLE CAN ONLY GO SO FAR: then each takes the nearest place no farther than that, and
+  // of those pairs only so many are kept: "reach", "reuses")
+  if (how.reach > 0) {
+    const pairA = new Int32Array(Math.min(freeA.length, freeB.length)),
+      pairB = new Int32Array(pairA.length),
+      made = nearestFirst(freeA, freeB, ax, ay, bx, by, how.reach * PAGE.wide, pairA, pairB),
+      share = Math.max(0, Math.min(1, how.reuses ?? 1)),
+      turn = how.chance * 2 + OWN_CHANCE.turnA;
+    for (let k = 0; k < made; k++) {
+      if (share < 1 && chanceOf(pairA[k], turn) >= share) continue;
+      toOf[pairA[k]] = pairB[k];
+      fromOf[pairB[k]] = pairA[k];
+      kindA[pairA[k]] = BECAME;
+    }
+    return { river, free: { a: freeA, b: freeB } };
+  }
   for (const [g, rowsOfA] of mineOf) {
     const rowsOfB = yoursOf.get(g);
     if (!rowsOfB) continue;
     const mine = byChance(rowsOfA, how.chance * 2 + OWN_CHANCE.turnA),
       yours = byChance(rowsOfB, how.chance * 2 + OWN_CHANCE.turnB);
-    for (let k = 0; k < Math.min(mine.length, yours.length); k++) {
+    // (only so much of it is used again: "reuses")
+    const share = Math.max(0, Math.min(1, how.reuses ?? 1));
+    const most = Math.floor(Math.min(mine.length, yours.length) * share + 1e-9);
+    for (let k = 0; k < most; k++) {
       toOf[mine[k]] = yours[k];
       fromOf[yours[k]] = mine[k];
       kindA[mine[k]] = BECAME;
@@ -902,7 +945,8 @@ function waysAndTimes(pairs, atTap, how) {
   if (how.shows < 1) {
     const resting = Math.max(0, Math.round(how.resting));
     for (let i = 0; i < n; i++)
-      if (leavesItsThing(kind[i])) rests[i] = Math.min(resting, Math.floor(takes[i] / REST_PART));
+      if (leavesItsThing(kind[i]) || (how.alike > 0 && (kind[i] === GOES || kind[i] === COMES)))
+        rests[i] = Math.min(resting, Math.floor(takes[i] / REST_PART));
   }
   return { asides, drift, wait, takes, rests, whirl: sweep ? { ...river.whirl, sweep } : null };
 }

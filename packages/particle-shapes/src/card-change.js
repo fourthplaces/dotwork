@@ -60,7 +60,7 @@ const CHANGE = `${HEAD}
      numbers); and where its middle is at the tick, and how many times deeper its scene is. */
   uniform sampler2D standsA, standsB;
   uniform int places, same, turned, became, goes, comes;
-  uniform float since, shows, brush;
+  uniform float since, shows, alike, brush;
   uniform bool early, arrived;
   /* THE AIR IT GOES THROUGH (change.js, "airOf"): how many waves it is, none if it is still;
      and each wave: how quickly its crests come across, down and in time, and where it begins;
@@ -191,7 +191,7 @@ const CHANGE = `${HEAD}
       if (!holdsA) seenA.x = 0.0;
       if (!holdsB) seenB.x = 0.0;
       float wait = times.x, takes = times.y, rest = times.z;
-      if (shows < 1.0 && kind == became) {
+      if (shows < 1.0 && (kind == became || (alike > 0.0 && (kind == goes || kind == comes)))) {
         /* a dot that changes place lets go of its old place where it is, and comes up where it
            lands */
         float own = since - wait;
@@ -229,7 +229,9 @@ const CHANGE = `${HEAD}
          its own moment. Any other is carried across: read now.) */
       float sinceOwn = kind == became ? since - before : since;
       float gone = (sinceOwn - wait - rest) / max(${fine(SOONEST)}, takes - 2.0 * rest);
-      float share = gone <= 0.0 ? 0.0 : gone >= 1.0 ? 1.0 : eased(gone);
+      /* (a dot that only goes leaves as one that only comes arrives, played backwards: "alike") */
+      float share = gone <= 0.0 ? 0.0 : gone >= 1.0 ? 1.0
+        : alike > 0.0 && kind == goes ? 1.0 - eased(1.0 - gone) : eased(gone);
       vec3 at = share <= 0.0 ? atA : share >= 1.0 ? atB : atA + (atB - atA) * share;
       /* A THING TURNED ANOTHER WAY AT THE ONE END THAN AT THE OTHER GOES ROUND (line.js,
          "rounded"): its middle goes straight, its turn the short way round, and where the dot
@@ -463,6 +465,7 @@ function changeOn(kit) {
         gl.uniform1i(at(name), numberOf(name));
       gl.uniform1f(at('since'), tick - made.tap);
       gl.uniform1f(at('shows'), made.shows);
+      gl.uniform1f(at('alike'), made.alike ? 1 : 0);
       gl.uniform1f(at('brush'), made.brush);
       if (made.whirl) gl.uniform3f(at('whirl'), made.whirl.x, made.whirl.y, made.whirl.least);
       gl.uniform1i(at('airs'), made.air ? made.air.push.length / 2 : 0);

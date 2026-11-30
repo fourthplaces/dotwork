@@ -37,7 +37,9 @@ function changeAt(made, from, to) {
       ease: made.ease,
       wait: made.wait,
       takes: made.takes,
-      rests: made.rests
+      rests: made.rests,
+      // (a dot that only goes leaves as one that only comes arrives, played backwards: "alike")
+      back: made.alike ? Uint8Array.from(made.kind, k => (made.kinds[k] === 'goes' ? 1 : 0)) : null
     }),
     ends = twoEnds(from, to, made);
   // (how often its record was turned: its two ends would then say otherwise)
@@ -283,6 +285,7 @@ function twoEnds(from, to, made) {
   // lets go, its old end is less and less seen; and its new end is as little seen until it has
   // landed there. The line does the rest, as for any dot.
   const shows = made.shows,
+    alike = made.alike,
     dims = shows < 1,
     { wait, takes, rests } = made,
     smooth = t => t * t * (3 - 2 * t);
@@ -294,7 +297,9 @@ function twoEnds(from, to, made) {
       if (A.dark[i]) As[i] = 0;
       if (B.dark[i]) Bs[i] = 0;
       // (only a dot that leaves its thing for another: a thing that stays is in full sight)
-      if (!dims || kind[i] !== BECAME) continue;
+      // (and, where the change says so, paint that only goes or only comes: "alike")
+      const k = kind[i];
+      if (!dims || !(k === BECAME || (alike && (k === GOES || k === COMES)))) continue;
       // (how far it has let go of its old place, and how far it has come up in its new one: each
       // from none to all)
       const own = since - wait[i],

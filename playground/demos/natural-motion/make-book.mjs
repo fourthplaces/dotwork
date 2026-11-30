@@ -25,27 +25,38 @@ const RIVERS_TO_TRY = {
   winding: 'wind', wandering: 'wander', loops: 'loops', 'two streams': 'two', 'two windings': 'windings',
   'three streams': 'three', 'many rivers': 'many', 'each its own way': 'own', 'through the middle': 'middle'
 };
+// A CHANGE OF SCENE, BY THE RULES CRAIG GAVE FOR ONE (the ledger's numbers):
+//   alike, shows, rests   5.18: paint that leaves goes out of sight where it is, and comes up where it lands; never
+//                         both plainly seen and on its way. 6.7 "Arriving would mirror the decay element ... One
+//                         function. Mirrored." 5.11, his settled pace: a change of 6 seconds, six tenths lost to
+//                         sight ("I still want to see the windy, shadowy shapes"), one second to leave
+//   reach, reuses         5.2 "a particle can only go so far": paint is used again only by a place within a fifth
+//                         of the page, the nearest first. The rest goes, and the rest of the new comes (6.12: with
+//                         none used again it is his plainest change, "go and come"; 6.13 "Winds are essential")
+//   onward, drift         6.2 "The direction of where the strokes are headed should remain persistent through all
+//                         transitions"; and what only goes drifts a little way, and no farther
+//   no paces              6.8 "Every leaving and every arriving in change takes the same time." 5.5 "all the colors
+//                         kind of come in at the same time"
+// (What is the same in both scenes is not touched, 6.1, and nothing overshoots, 6.4: those are the engine's.)
+const RULES = { duration: 6, keeps: 1, alike: 1, shows: 0.4, rests: 1, reuses: 1, reach: 0.2, drift: 0.08,
+  onward: 0.12 };
 const book = {
   title: 'The boat and the gull',
-  // THE WAYS FROM ONE SCENE TO THE NEXT, as the shapes page has them (../described-shapes/make-book.mjs): the wind is
-  // the gull's book's own; then a morph, a burst, a swirl and a whirl; then the engine's other rivers. The page picks
-  // one ("change", below, is the book's). Craig, 29 November: "we have a number of effects we worked on, would be
-  // lovely to see how they work".
+  // THE WAYS FROM ONE SCENE TO THE NEXT: ONE SET OF RULES, AND A WIND TO PICK. Craig, 29 November, of every way tried
+  // here before: "None of these are landing. I think we had some formulas defined for the engine. Basic rules about
+  // how particles should behave". They are his, of 21 to 24 November (docs/particle-ledger.md, sections 5 to 7), and
+  // RULES, above, is those. And 7.3: "The animations should be relatively consistent between all effects. The only
+  // thing that really should change is how these strokes are grouped together. And maybe ... what their path might
+  // be". So every way here is the same rules, and says only its river.
   changes: {
-    // (seen all the way, as the others are: paint is solid, standing or flying)
-    wind: { ...gull.changes.page, duration: 3.5, shows: 1 },
-    morph: { duration: 2.4, river: 'straight', keeps: 0, shows: 1, drift: 0.1,
-      paces: { least: 0.45, most: 0.85, far: 1.6, uneven: 0.5, gusts: 0 } },
-    burst: { duration: 3.6, river: 'burst', keeps: 1, shows: 1, drift: 0.35,
-      paces: { least: 0.75, most: 0.97, far: 3, uneven: 0.3, gusts: 0 } },
-    swirl: { duration: 4.2, river: 'swirl', keeps: 1, shows: 1, drift: 0.3,
-      paces: { least: 0.5, most: 0.85, far: 2.4, uneven: 0.3, gusts: 0.2 } },
-    whirl: { duration: 4.6, river: 'whirl', whirl: { turns: 1 }, shows: 1, drift: 0.3,
-      paces: { least: 0.6, most: 0.9, far: 3, uneven: 0.25, gusts: 0.15 } },
-    ...Object.fromEntries(Object.entries(RIVERS_TO_TRY).map(([name, river]) => [name, { duration: 4.2, river, keeps: 1,
-      shows: 1, drift: 0.3, paces: { least: 0.5, most: 0.85, far: 2.4, uneven: 0.3, gusts: 0.2 } }]))
+    'any wind': { ...RULES, river: 'chance' },
+    straight: { ...RULES, river: 'straight', keeps: 0 },
+    burst: { ...RULES, river: 'burst' },
+    swirl: { ...RULES, river: 'swirl' },
+    whirl: { ...RULES, river: 'whirl', whirl: { turns: 1 } },
+    ...Object.fromEntries(Object.entries(RIVERS_TO_TRY).map(([name, river]) => [name, { ...RULES, river }]))
   },
-  change: 'wind',
+  change: 'any wind',
   paintings: Object.fromEntries(['starry', 'boat', 'bird', 'bird_side'].map(group => [group, gull.paintings[group]])),
   entities: {
     sky: only(sky, ['starry_sky_3']),

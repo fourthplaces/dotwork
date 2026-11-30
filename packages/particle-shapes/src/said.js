@@ -143,6 +143,14 @@
                              (change.js; "turns" in seconds)
                    whirl     where it goes by a whirl ("river": whirl): { turns }, how many times
                              round a dot goes (turn.js)
+                   reuses    how much of the paint that is free is used again for another thing, and
+                             flies there (1: all that can be; 0: none: it goes, and the new comes)
+                   reach     how far paint may go to be used again, as a share of the page's width:
+                             the nearest place first (0: however far, by chance)
+                   alike     1: paint that only goes leaves as travelling paint leaves, and paint that
+                             only comes arrives as it arrives ("shows", and the rest at each end)
+                   rests     how long a dot takes to go out of sight where it is, and to come up
+                             where it lands, in seconds (not said: as long as any dot takes to come)
                    onward    how far a dot that was going somewhere goes on that way before it is
                              turned onto its way: a share of the page's width (0: not at all)
                  THE NEAREST SAID HOLDS, word by word: the book's own "change", for every scene; over
@@ -238,7 +246,8 @@ const SAYS = {
   change: {
     ...{ duration: NOT_SAID, river: NOT_SAID, shows: NOT_SAID },
     ...{ keeps: NOT_SAID, ease: NOT_SAID, paces: NOT_SAID, drift: NOT_SAID, air: NOT_SAID },
-    ...{ whirl: NOT_SAID, onward: NOT_SAID }
+    ...{ whirl: NOT_SAID, onward: NOT_SAID, reuses: NOT_SAID, alike: NOT_SAID, rests: NOT_SAID },
+    ...{ reach: NOT_SAID }
   },
   placing: {
     ...{ of: NOT_SAID, is: NOT_SAID, as: NOT_SAID, at: [0, 0], size: 1, depth: 0 },
@@ -575,11 +584,15 @@ function readBook(book, paintingNamed) {
         whose + ' goes by a river called ' + out.river + ', and the engine has only: ' +
           ways.map(kind => kind.id).join(', ')
       );
-    for (const word of ['shows', 'keeps'])
+    for (const word of ['shows', 'keeps', 'reuses', 'alike'])
       if (word in out && !(out[word] >= 0 && out[word] <= 1))
         throw new Error(whose + ' says ' + word + ' as a share: from 0 to 1');
     if ('drift' in out && !(Number.isFinite(out.drift) && out.drift >= 0))
       throw new Error(whose + ' says its drift as a share of the page: a number, not less than none');
+    if ('rests' in out && !(Number.isFinite(out.rests) && out.rests >= 0))
+      throw new Error(whose + ' says how long a dot rests in seconds: a number, not less than none');
+    if ('reach' in out && !(Number.isFinite(out.reach) && out.reach >= 0))
+      throw new Error(whose + ' says how far paint may go as a share of the page: not less than none');
     if ('onward' in out && !(Number.isFinite(out.onward) && out.onward >= 0))
       throw new Error(whose + ' says how far onward a dot goes as a share of the page: not less than none');
     return out;
