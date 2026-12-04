@@ -2,6 +2,15 @@
 
 Visual particle & GPU shader designer with natural spring-based transitions, live multi-canvas boards, and local project storage.
 
+## LayerThing for macOS
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="designers/layerthing-macos/docs/images/designer-dark.webp">
+  <img src="designers/layerthing-macos/docs/images/designer-light.webp" alt="The Currents artwork open in LayerThing, with three canvases listed on the left and the Dials inspector on the right.">
+</picture>
+
+[Open the Currents demo and build the Mac app](designers/layerthing-macos/README.md).
+
 ## Workspace layout
 
 | Path | Description |
