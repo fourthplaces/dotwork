@@ -1,0 +1,15 @@
+[workspace]
+resolver = "2"
+members = [
+    "dotwork-core",
+    "dotwork-brushwork",
+    # Next phases (see docs/unified-engine-and-designers-plan.md & docs/skin-dsl-and-springs.md):
+    # "dotwork-studio",
+    # "targets/dotwork-ffi",
+    # "targets/dotwork-wasm",
+    # "targets/dotwork-cli",
+]
+
+[workspace.package]
+edition = "2021"
+license = "MIT"

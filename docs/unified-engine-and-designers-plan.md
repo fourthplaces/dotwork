@@ -45,15 +45,16 @@ Both designer apps follow the **exact same architectural strategy**:
 | `wasm-pack` / `wasm-bindgen` | Installed | `0.13.1` / `0.2.106` (exact match for existing `runtime_wasm.js`) |
 | `swift` / `xcodebuild` | Installed | Apple Swift `6.2.4` (`swiftlang-6.2.4.1.4`), macOS 26 SDK |
 | `node` / `pnpm` / `python3` | Installed | `v24.0.1` / `10.28.0` / `3.14.2` |
-| `xcodegen` | **Missing** | **Phase 0 Prerequisite:** `brew install xcodegen` |
+| `xcodegen` | Installed | `/opt/homebrew/bin/xcodegen` (`designers/layerthing-macos` already folded on `dev`) |
 | `cbindgen` | Optional | `cargo install cbindgen` (or maintain audited `dotwork_ffi.h` verified by Rust FFI layout tests) |
 
-### 1.4 Elegance Guardrails (3 Architectural Traps to Avoid)
+### 1.4 Elegance Guardrails (4 Architectural Traps to Avoid)
 
 To keep the implementation genuinely clean rather than an over-engineered bridge:
-1. **Keep the FFI boundary tiny (~12 functions, never field-by-field):** Use JSON command/snapshot envelopes at the human-speed authoring boundary (clicks, menu actions, MCP commands, save/load — <1ms) and ONE zero-copy `float*` buffer fill (`dotwork_canvas_pack_dials_f32x4`) on the 60fps GPU hot path. Never mirror dozens of granular Rust structs across C-ABI.
-2. **One canonical internal IR — edge codecs only:** Never branch `if layerthing { ... } else { ... }` inside `dotwork-eval` or `dotwork-studio`. Decode `look.json`, `render-module/v2`, `*.layerthing`, and `render-document/v2` at the **edge** in `dotwork-schema` into one unified internal model (preserving unknown keys for lossless round-tripping).
-3. **Keep canvas hosts dumb and narrow (honor Tim's rule):** The Rust core owns *what* a canvas's dials, states, transitions, and compiled shader source are; each platform host (`MetalCanvasHost`, `WebCanvasHost`, `WebGL2Engine`, `BrushworkHost`) owns *how* pixels hit the screen. Never build a monolithic mega-renderer that fights native Metal or `WKWebView`.
+1. **Keep the FFI boundary tiny (~12 functions, never field-by-field):** Use JSON command/snapshot envelopes at the human-speed authoring boundary (clicks, menu actions, MCP commands, save/load — <1ms) and ONE zero-copy uniform-arena fill (`dotwork_canvas_eval_frame`) on the 60/120fps GPU hot path. Never mirror dozens of granular Rust structs across C-ABI.
+2. **One canonical internal IR — edge codecs only:** Never branch `if layerthing { ... } else { ... }` inside `dotwork-core` or `dotwork-studio`. Decode `look.json`, `render-module/v2`, `*.layerthing`, and `render-document/v2` at the **edge** into one unified `dotwork.skin/v1` IR (preserving unknown keys for lossless round-tripping).
+3. **Designer Renderer = Consumer Player (zero duplicated GPU hosts):** Apple has **one** `DotworkPlayer` Metal engine used by macOS LayerThing (`MetalCanvasHost` + `MetalResampler`), iOS `LayerThingPlayer`, and third-party SwiftUI apps. Web has **one** `@dotwork/player` engine used by `dotwork-web` Studio and third-party React/HTML embeds. What you see in the designer is byte-for-byte what ships in consumer apps.
+4. **Keep the Rust workspace lean (4 crates + thin targets, not 11):** Separate only the one wall that matters — pure zero-I/O runtime (`dotwork-core`) vs. stateful authoring (`dotwork-studio`) + optional heavy GPU (`dotwork-brushwork`) + thin targets (`targets/{dotwork-ffi, dotwork-wasm, dotwork-cli}`).
 
 ---
 
@@ -109,17 +110,17 @@ flowchart TB
 ```text
 dotwork/
 ├── libs/                               # SHARED LIBRARIES (consumed by any designer, press, or CLI)
-│   ├── rust/                           # Single Cargo workspace — the Dotwork Rust Editor Core
+│   ├── rust/                           # Single Cargo workspace — Lean 4-Crate Dotwork Rust Core
 │   │   ├── Cargo.toml                  # workspace members + shared dependency versions
-│   │   ├── dotwork-schema/             # Pure serde formats + deterministic writer + LookValidator
-│   │   ├── dotwork-eval/               # Pure dial math, StateMachine, Natural Springs, RenderPlan, packing
-│   │   ├── dotwork-shader/             # MetalSource builder + naga WGSL -> MSL / GLSL ES 300 compiler
-│   │   ├── dotwork-studio/             # Stateful BoardSession, CanvasSession, Undo, Activity, CommandCatalog
-│   │   ├── dotwork-export/             # Standalone Metal folder, Web folder, render-bundle/v2 exporter
-│   │   ├── dotwork-ffi/                # C-ABI FFI staticlib + header + modulemap for macOS Swift
-│   │   ├── dotwork-wasm/               # wasm-bindgen crate -> libs/render-host/wasm/{pkg-studio,pkg-reader}
-│   │   ├── dotwork-cli/                # `layerthing` / `dotwork` binary (call, commands, check, render, export, mcp)
-│   │   └── dotwork-brushwork/          # Native wgpu/Metal Brushwork painterly engine (renamed from crates/dotwork-painterly)
+│   │   ├── dotwork-core/               # Pure zero-I/O engine: Skin IR + edge codecs, Dials, StateMachine+Springs,
+│   │   │                               # Naga WGSL->MSL/GLSL/SPIR-V compiler, .dotwork bundle & type codegen
+│   │   ├── dotwork-studio/             # Stateful authoring: WorkspaceHost, Boards, Undo, Activity,
+│   │   │                               # held-dial deferral, CommandCatalog, 4-stage compile orchestrator
+│   │   ├── dotwork-brushwork/          # Optional native wgpu/Metal Brushwork painterly engine
+│   │   └── targets/
+│   │       ├── dotwork-ffi/            # Thin C-ABI + UniFFI shell (Apple XCFramework + Android .aar)
+│   │       ├── dotwork-wasm/           # Thin wasm-bindgen shell -> libs/render-host/wasm/{pkg-studio,pkg-reader}
+│   │       └── dotwork-cli/            # Single binary: serve, compile, export, render, check, call, mcp
 │   │
 │   ├── spices/                         # Single shared Spice Drawer (metal/, glsl/, wgsl/, js/)
 │   ├── bridge/                         # Shared Web Canvas Bridge (layerthing.js, states.test.js, states.vectors.json)

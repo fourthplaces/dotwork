@@ -283,17 +283,18 @@ flowchart LR
     Text -->|"overlay"| Riso
 ```
 
-### 4.2 Pass Kinds (Closed, Small Set of 6)
+### 4.2 Pass Kinds — Compile-Time Flattening (7 Authoring Kinds → 3 Runtime Player Passes)
 
-| `pass.kind` | Stage | What It Executes | Runs On |
+Authoring manifests can declare rich composition (`skin`) and Stage 1 AI/ML (`ml`) steps, **but `dotwork compile` flattens them before writing `.dotwork`**. As a result, every native Consumer Player (Web, Apple Metal, Android GLES3/Vulkan) executes **only 3 runtime pass primitives** (plus the sandboxed `web-frame` legacy escape hatch):
+
+| Authoring `pass.kind` | Stage | Compiled `.dotwork` Runtime Pass | Runs On |
 |---|---|---|---|
-| `wgsl` | `bake` or `live` | Write-once WGSL compiled via Naga to Metal / GLSL ES 3.00 / WGSL / SPIR-V | Web, macOS, iOS, Android |
-| `metal` | `live` | Legacy LayerThing raw `.metal` look (`LTFrame` + `LTDials`) | macOS, iOS |
-| `brushwork` | `bake` + `live` | Dotwork painterly engine (dot sampling, KM pigment, impasto, Fluid Wind/River) | Web (WebGL2), Apple/Android (wgpu/Metal) |
-| `overlay` | `live` | Declarative typography & vector boxes rasterized to an alpha texture (CoreText / Canvas2D / Skia) | Web, macOS, iOS, Android |
-| `ml` | `prepare` | Declarative AI/ML step (`foreground-cutout`, `depth-map`, `layer-decompose`, `doodle-to-painting`) via local Core ML or `dotwork serve` provider | Designer / `dotwork compile` (output baked into `.dotwork`!) |
-| `skin` | any | Sub-skin composition: mounts another `.dotwork` or skin folder as a node, piping upstream `surface`s into its `slots` | Every target |
-| `web-frame` | `live` | Legacy HTML/CSS/JS look (sandboxed `WKWebView` or `<iframe>`) | macOS, Web |
+| `wgsl` / `metal` | `bake` or `live` | **`shader`** (fullscreen GPU pass, optional `feedback: true`, `rgba8` / `rgba16f`) | Web, macOS, iOS, Android |
+| `brushwork` | `bake` + `live` | **`brushwork`** (instanced painterly dot-field + backplate pass) | Web, Apple, Android |
+| `overlay` | `live` | **`overlay`** (declarative typography/vector alpha texture: CoreText / Canvas2D / Skia) | Web, macOS, iOS, Android |
+| `skin` *(compile-time only)* | any | *(inlined/flattened into parent `shader` / `brushwork` / `overlay` passes with wired `$root` roles)* | Compiler only — 0 player complexity |
+| `ml` *(compile-time only)* | `prepare` | *(executed by local Core ML or `dotwork serve`, baked into static `image`/`mask` `Slot`)* | Compiler only — 0 player complexity |
+| `web-frame` *(legacy escape hatch)* | `live` | **`web-frame`** (sandboxed `WKWebView` or `<iframe>` for HTML/CSS looks like `Pop`/`Poster`) | macOS, Web |
 
 ### 4.3 Concrete Pass Features (Only What's Needed, Zero Bloat)
 - **Intermediate formats & scaling:** Each GPU pass declares `output: { format: "rgba8_unorm" | "rgba16_float", scale: 1.0 | 0.5 | 0.25 }`. `rgba16_float` preserves HDR headroom between passes before final tone-mapping.
@@ -434,9 +435,13 @@ Before freezing `dotwork.skin/v1`, we stress-tested the unified 5-document archi
 
 ---
 
-## 8. Concrete Implementation Order in `libs/rust/`
+## 8. Concrete Implementation Order in `libs/rust/` (Lean 4-Crate Workspace)
 
-1. **`dotwork-schema`:** Define `Skin` (`dotwork.skin/v1`), `Slot`, `Param`, `Signal`, `Scene`, `Pass`, `TransitionSlots`, plus edge decoders for `look.json`, `module.json`, `*.layerthing`, and `BookDocument` + step-alignment validator warning.
-2. **`dotwork-eval`:** Implement closed-form `PhysicalSpring` `(x, v)` in `StateMachine.Carry`, shortest-arc `wrap`, recursive `resolve_motion`, and `PackedLayout` byte-buffer packer; keep `LegacyCurveSpring` passing all 8,926 `states.vectors.json` checks.
-3. **`dotwork-shader`:** Implement `FrameUniforms` (`y_sign`) + `Params` WGSL codegen from `Skin.params`, Naga Metal binding map (`[[buffer(0)]]`, `[[buffer(1)]]`, `[[texture(n)]]`), and `ShaderBundle` emission (MSL + GLSL ES 3.00 + WGSL + SPIR-V + `PackedLayout`).
-4. **Proof on `Currents` first:** Port `currents-wgsl` to `dotwork.skin/v1` (using `lt_grad`, compiler-generated `Params`, and native `scenes`), delete `sync_currents_shader.py` + hand-written `look.metal`, and run the exact same compiled `.dotwork` bundle in macOS LayerThing, iOS `LayerThingPlayer`, and Dotwork Web!
+1. **`libs/rust/dotwork-core`** *(pure, zero-I/O — compiles to WASM, Apple, Android, and Native)*:
+   - `skin`: `dotwork.skin/v1` IR + edge decoders for `look.json`, `module.json`, `*.layerthing`, and `BookDocument` + step-alignment validator.
+   - `dials`: Exact `clamp`, `overrides`, `seed_floats` (FNV-1a), deterministic `u64` `roll`, and `wrap`.
+   - `spring` + `state`: Closed-form analytic `PhysicalSpring` `(x, v)` in `StateMachine.Carry`, shortest-arc `wrap`, recursive `resolve_motion`, plus `LegacyCurveSpring` passing all 8,926 `states.vectors.json` checks.
+   - `layout` + `shader`: 48-byte `FrameUniforms` (`y_sign`) + compiler-generated std140 `Params` + Naga Metal/GLSL/SPIR-V/WGSL binding map + `.dotwork` bundle & TS/Swift/Kotlin type codegen.
+2. **`libs/rust/dotwork-studio`**: Stateful `WorkspaceHost`, `BoardSession`, Undo, Activity, held-dial deferral, unified `CommandCatalog`, and 4-stage `compile` orchestrator (inlining `kind: "skin"` and running `ml` prepare providers).
+3. **`libs/rust/targets/{dotwork-ffi, dotwork-wasm, dotwork-cli}`**: Thin FFI/WASM/CLI wrappers exposing `dotwork_canvas_eval_frame(...)` and regenerating `pkg-reader` (`< 150 KB` gzipped) + `pkg-studio`.
+4. **V1 Vertical Slice on `Currents` first:** Compile `currents.dotwork` from `dotwork-core`, run it identically through **one** `DotworkPlayer` (macOS `MetalCanvasHost` + iOS `LayerThingPlayer`) and **one** `@dotwork/player` (Web Studio + embed), and delete `sync_currents_shader.py`, hand-written `look.metal`, and the orphaned WASM blobs.

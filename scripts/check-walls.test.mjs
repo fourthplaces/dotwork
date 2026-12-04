@@ -101,3 +101,12 @@ test('moved web domains still enforce sibling imports, purity and dispatch owner
   assert.equal(run.status, 1, run.output);
   for (const wall of [1, 6, 7, 12]) assert.match(run.output, new RegExp(`wall ${wall} `));
 });
+
+test('wall 15 keeps libs/rust/dotwork-core pure and zero-I/O', () => {
+  const run = check({
+    'libs/rust/dotwork-core/Cargo.toml': '[dependencies]\nwgpu = "24"\n',
+    'libs/rust/dotwork-core/src/bad.rs': 'use std::fs;\nuse dotwork_studio::Host;\n',
+  });
+  assert.equal(run.status, 1, run.output);
+  assert.equal((run.output.match(/wall 15/g) ?? []).length, 3, run.output);
+});

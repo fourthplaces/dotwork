@@ -100,12 +100,33 @@ const isSrc = (f) => f.pkgRoot && f.rel.startsWith(f.pkgRoot + '/src/');
 for (const f of all) {
   // Wall 13: shared libraries cannot depend on any designer, even in build code.
   // Wall 14: a designer can use shared libs and its own UI, never another designer.
+  // Wall 15: libs/rust/dotwork-core stays pure & zero-I/O (no studio/wgpu/fs/net/process).
   const designer = f.rel.match(/^designers\/([^/]+)\//)?.[1];
   for (const imp of f.imports) {
     const targetDesigner = imp.target.match(/^designers\/([^/]+)(?:\/|$)/)?.[1];
     if (!targetDesigner) continue;
     if (f.rel.startsWith('libs/')) fail(13, f, `shared library imports designer ${imp.spec}`);
     else if (designer && designer !== targetDesigner) fail(14, f, `designer '${designer}' imports '${targetDesigner}' (${imp.spec})`);
+  }
+  if (f.rel.startsWith('libs/rust/dotwork-core/')) {
+    if (f.rel.endsWith('Cargo.toml')) {
+      for (const bad of ['dotwork-studio', 'dotwork-brushwork', 'wgpu', 'winit', 'tokio', 'reqwest']) {
+        if (new RegExp(`^\\s*${bad}\\s*=`, 'm').test(f.text)) {
+          fail(15, f, `dotwork-core Cargo.toml depends on ${bad} (must stay pure zero-I/O)`);
+        }
+      }
+    } else if (f.rel.endsWith('.rs')) {
+      for (const [label, re] of [
+        ['std::fs', /\bstd::fs\b/],
+        ['std::net', /\bstd::net\b/],
+        ['std::process', /\bstd::process\b/],
+        ['dotwork_studio', /\bdotwork_studio\b/],
+        ['dotwork_brushwork', /\bdotwork_brushwork\b/],
+        ['wgpu', /\bwgpu::/],
+      ]) {
+        if (re.test(f.code)) fail(15, f, `dotwork-core uses ${label} (must stay pure zero-I/O)`);
+      }
+    }
   }
   if (!isSrc(f)) continue;
 
@@ -359,4 +380,4 @@ if (broken.length > 0) {
   process.exit(1);
 }
 
-console.log(`The walls hold: ${all.length} files checked across ${TARGET_ROOTS.length} web packages (walls 1–14).`);
+console.log(`The walls hold: ${all.length} files checked across ${TARGET_ROOTS.length} web packages (walls 1–15).`);
