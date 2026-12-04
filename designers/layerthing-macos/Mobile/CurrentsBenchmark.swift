@@ -52,9 +52,15 @@ final class CurrentsBenchmark {
         /// The view's own frame-rate request (MTKView `preferredFramesPerSecond`).
         var preferredFPS: Int?
 
+        /// The view's request when it's a usable rate (positive), else nil.
+        private var viewFPS: Int? { preferredFPS.flatMap { $0 > 0 ? $0 : nil } }
+        /// The display's maximum when it's a usable rate (positive), else nil.
+        private var displayFPS: Int? { displayMaxFPS.flatMap { $0 > 0 ? $0 : nil } }
+
         /// The rate frames can't beat: the lower of the view's request and the display's maximum.
+        /// Zero or negative rates are ignored, as if missing.
         var capFPS: Int? {
-            switch (preferredFPS.flatMap { $0 > 0 ? $0 : nil }, displayMaxFPS.flatMap { $0 > 0 ? $0 : nil }) {
+            switch (viewFPS, displayFPS) {
             case let (view?, display?): return min(view, display)
             case let (view?, nil): return view
             case let (nil, display?): return display
@@ -66,7 +72,8 @@ final class CurrentsBenchmark {
         var summary: String {
             var cap = ""
             if let capFPS {
-                let parts = [preferredFPS.map { "view \($0) fps" }, displayMaxFPS.map { "display \($0) Hz" }].compactMap { $0 }
+                // The same positive rates the cap was taken from, so an ignored rate never shows.
+                let parts = [viewFPS.map { "view \($0) fps" }, displayFPS.map { "display \($0) Hz" }].compactMap { $0 }
                 cap = " (cap \(capFPS) fps: \(parts.joined(separator: ", ")))"
             }
             var lines = [

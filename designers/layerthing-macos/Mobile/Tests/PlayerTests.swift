@@ -260,17 +260,31 @@ nonisolated final class PlayerTests: XCTestCase {
         XCTAssertNil(timedOut.gpuMedianMs)
     }
 
-    @MainActor func testBenchmarkCapIsTheLowerOfViewAndDisplay() {
-        func cap(_ view: Int?, _ display: Int?) -> Int? {
-            CurrentsBenchmark.Result(frames: 0, sampleSeconds: 5, framesPerSecond: 0, medianIntervalMs: 0, p95IntervalMs: 0,
-                                     worstIntervalMs: 0, width: 1, height: 1, gpuMedianMs: nil, gpuP95Ms: nil,
-                                     gpuSamples: 0, displayMaxFPS: display, preferredFPS: view).capFPS
+    /// The cap is the lower of the positive view and display rates; zero, negative and missing rates are
+    /// ignored by both the cap and the summary's cap text.
+    @MainActor func testBenchmarkCapAndSummaryIgnoreZeroNegativeAndMissingRates() {
+        let drawn = "Drawn: 300 frames in 5.00 s = 60.0 fps"
+        let cases: [(view: Int?, display: Int?, cap: Int?, line: String)] = [
+            (60, 120, 60, drawn + " (cap 60 fps: view 60 fps, display 120 Hz)"),
+            (120, 60, 60, drawn + " (cap 60 fps: view 120 fps, display 60 Hz)"),
+            (nil, 120, 120, drawn + " (cap 120 fps: display 120 Hz)"),
+            (0, 120, 120, drawn + " (cap 120 fps: display 120 Hz)"),
+            (-1, 120, 120, drawn + " (cap 120 fps: display 120 Hz)"),
+            (30, nil, 30, drawn + " (cap 30 fps: view 30 fps)"),
+            (60, 0, 60, drawn + " (cap 60 fps: view 60 fps)"),
+            (60, -30, 60, drawn + " (cap 60 fps: view 60 fps)"),
+            (nil, nil, nil, drawn),
+            (0, -5, nil, drawn),
+        ]
+        for item in cases {
+            let made = CurrentsBenchmark.Result(
+                frames: 300, sampleSeconds: 5, framesPerSecond: 60, medianIntervalMs: 16.67, p95IntervalMs: 17,
+                worstIntervalMs: 18, width: 1, height: 1, gpuMedianMs: nil, gpuP95Ms: nil, gpuSamples: 0,
+                displayMaxFPS: item.display, preferredFPS: item.view)
+            let label = "view \(String(describing: item.view)), display \(String(describing: item.display))"
+            XCTAssertEqual(made.capFPS, item.cap, label)
+            XCTAssertEqual(made.summary.split(separator: "\n").first.map(String.init), item.line, label)
         }
-        XCTAssertEqual(cap(60, 120), 60)
-        XCTAssertEqual(cap(120, 60), 60)
-        XCTAssertEqual(cap(nil, 120), 120)
-        XCTAssertEqual(cap(30, nil), 30)
-        XCTAssertNil(cap(nil, nil))
     }
 
     // MARK: - Controls and the player controller

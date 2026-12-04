@@ -20,17 +20,25 @@ The compatibility target is the native macOS LayerThing application at [fourthpl
 
 The reference directory keeps the original tests, fixtures, documentation and visual resources together. [SHA-256 digests](upstream-files.sha256) identify all 238 tracked upstream files. Paths in both digest files are relative to the LayerThing project root. In a preserved upstream checkout, run `shasum -a 256 -c /absolute/path/to/blueprint/layerthing/upstream-files.sha256`. In the rebuilt app directory, use `preserved-ui.sha256` to check the original Swift presentation files. The digests in both files are the originals and are never updated for rebuild patches.
 
-### Documented patch to a preserved file
+### Documented patches to preserved files
 
-Swift 6.2.4 rejects line 334 of `App/Sources/Board/BoardViewController.swift` as ambiguous between `CGFloat` and `Double` arithmetic. The rebuild wraps one operand: `boardView.zoom` becomes `Double(boardView.zoom)`. `CGFloat` is a 64-bit `Double` on every supported platform, so the stored zoom is unchanged.
+Run the checksum check from the rebuilt app directory. It reports 41 of the 43 files as `OK` and flags the two files below as `FAILED`. [Rebuilt app directory](../../designers/layerthing-macos/)
 
-`preserved-ui.sha256` keeps the original digest, so `shasum -a 256 -c` reports this file as `FAILED` and the other 42 as `OK`. To prove the wrap is the only change, undo just that substitution and hash the result in the rebuilt app directory:
+```sh
+shasum -a 256 -c ../../blueprint/layerthing/preserved-ui.sha256
+```
+
+**BoardViewController.swift** wraps `boardView.zoom` in `Double(...)` to resolve an ambiguous multiplication on Swift 6.2.4. Removing the conversion in the output stream reproduces the original digest `9cb7a649dc274a17e0ef804e4799012756673c4bfa9d3b8e456f1fa588caaaae`.
 
 ```sh
 sed '334s/Double(boardView\.zoom)/boardView.zoom/' App/Sources/Board/BoardViewController.swift | shasum -a 256
 ```
 
-The output must be `9cb7a649dc274a17e0ef804e4799012756673c4bfa9d3b8e456f1fa588caaaae`, the pinned digest.
+**CanvasHosting.swift** adds `triggerDidFire(_:)` and its default implementation. After the model pushes the dial values, `WebCanvasHost` forwards each trigger to the page. The Metal host reads the last input time from the model and uses the empty default. Removing the two additions in the output stream reproduces the original digest `b4ea64b9902d575df8b5e8f6cee4b1cb6da80815ca2163fbe571dfab5cf312d9`.
+
+```sh
+sed -e '18,20d' -e '60,61d' App/Sources/Canvas/CanvasHosting.swift | shasum -a 256
+```
 
 ## Acceptance checks
 
@@ -51,4 +59,4 @@ For an end-to-end check, build with `AGENT_NAME=dotwork`, open a temporary copy 
 
 The [native project](../../designers/layerthing-macos/) builds the macOS app and release CLI. On December 3, 2026, its 205 AppKit tests and 128 engine tests passed. The engine suite includes a [native comparison](../../designers/layerthing-macos/Engine/Tests/LayerThingEngineTests/NativeVectorParityTests.swift) against the reference state vectors. JavaScriptCore passed all 8,926 bridge checks.
 
-The live app passed all 24 end-to-end sections on three consecutive independent runs. Each run used a new board copy and a private socket. The Specks, Tide and Screen offline renders matched the reference PNGs byte for byte at 160 × 120 pixels and 0.5 seconds. In a browser, the exported Poster displayed its Dials panel, honored the three-column URL override, and changed its first word from LOOK to TURN on a tap. Those runs were made before the Swift 6.2.4 patch, and all 43 preserved Swift presentation files matched their original digests at that time. Now 42 files match unchanged. `BoardViewController.swift` matches only after its [one documented line](#documented-patch-to-a-preserved-file) is restored.
+The live app passed all 24 end-to-end sections on three consecutive independent runs. Each run used a new board copy and a private socket. The Specks, Tide and Screen offline renders matched the reference PNGs byte for byte at 160 × 120 pixels and 0.5 seconds. In a browser, the exported Poster displayed its Dials panel, honored the three-column URL override, and changed its first word from LOOK to TURN on a tap. Those runs predate both patches, when all 43 preserved Swift presentation files matched their original digests; now two match only after their [documented patches](#documented-patches-to-preserved-files) are undone.
