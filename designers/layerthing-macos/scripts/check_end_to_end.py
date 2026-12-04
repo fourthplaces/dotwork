@@ -869,6 +869,7 @@ class Suite:
             ("Launch instance B", lambda: self.launch("B"), True),
             ("Reopen the saved board", self.sec_reopen, False),
             ("MCP", self.sec_mcp, False),
+            ("Zoomed web screenshot", self.sec_zoomed_web, False),
             ("Quit instance B", self.sec_stop_b, False),
         ]
         aborted = None
@@ -1937,6 +1938,73 @@ class Suite:
 
         got = self.call("dials.get", {"canvas": SPECKS})
         expect(same(got["values"].get("cells"), 8), "the app really took the MCP dials_set", got["values"].get("cells"))
+
+    def sec_zoomed_web(self):
+        """A web canvas on a board saved at 60% screenshots its whole page at full size: no shrunk page in a
+        corner with the board's margins round it. The page is two grey bands, 25% and 75% of its width, so a
+        shrunk, cropped, stretched or wrongly sized page changes their shares; it also turns its wide band
+        mid-grey if its own window isn't the canvas size. Last in instance B: a third board would change
+        what earlier sections expect of app.status and of commands that name no board."""
+        if self.app is None:
+            raise Skip("instance B isn't running")
+        root = self.fixtures / "zoomed"
+        web = root / "bands" / "outputs" / "web"
+        web.mkdir(parents=True)
+        (root / "bands" / "look.json").write_text(json.dumps({
+            "format": "layerthing.look", "version": 1, "name": "Bands",
+            "outputs": [{"kind": "web", "entry": "outputs/web/index.html"}],
+            "dials": [{"id": "unused", "label": "Unused", "type": "bool", "default": False}],
+        }, indent=2), encoding="utf-8")
+        (web / "index.html").write_text("""<!doctype html>
+<html><head><meta charset="utf-8"><style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #ffffff; }
+  #narrow { position: fixed; left: 0; top: 0; width: 25vw; height: 100vh; background: #202020; }
+  #wide { position: fixed; left: 25vw; top: 0; width: 75vw; height: 100vh; background: #c0c0c0; }
+  body.off #wide { background: #808080; }
+</style></head><body><div id="narrow"></div><div id="wide"></div><script>
+  const lt = window.layerthing;
+  const check = () => {
+    const c = lt && lt.canvas;
+    const fits = !!c && Math.round(innerWidth) === Math.round(c.width) && Math.round(innerHeight) === Math.round(c.height);
+    document.body.className = fits ? "" : "off";
+    requestAnimationFrame(() => lt && lt.frame());
+  };
+  if (lt) lt.on("size", check);
+  addEventListener("resize", check);
+  check();
+  requestAnimationFrame(() => { check(); if (lt) lt.ready(); });
+</script></body></html>
+""", encoding="utf-8")
+        board_file = root / "zoomed.layerthing"
+        board_file.write_text(json.dumps({
+            "format": "layerthing.board", "version": 1,
+            "canvases": [{"id": "bands", "look": "bands", "output": "web", "size": [900, 600], "position": [0, 0]}],
+            "viewport": {"center": [450, 300], "zoom": 0.6},
+        }, indent=2), encoding="utf-8")
+
+        opened = self.call("board.open", {"path": str(board_file)}, timeout=T_SLOW_CALL)
+        board = opened.get("board")
+        expect(board == "zoomed", "the zoomed board opens beside the reopened one", opened)
+        self.wait_ready(["bands"], board=board)
+
+        def whole(size, stem):
+            shots = []
+
+            def attempt():
+                _, image = self.screenshot("bands", "%s-%d.png" % (stem, len(shots)), size, board=board)
+                shots.append(image)
+                dark, light = image.fraction_near((0x20, 0x20, 0x20), 8), image.fraction_near((0xc0, 0xc0, 0xc0), 8)
+                self.poll_note = "dark %.3f, light %.3f; %s" % (dark, light, image.describe())
+                return image if abs(dark - 0.25) < 0.03 and abs(light - 0.75) < 0.03 else None
+
+            image = self.poll("the %dx%d page to fill its whole screenshot at 60%% zoom" % tuple(size), attempt, 30.0, interval=0.5)
+            expect(image.fraction_near((0x20, 0x20, 0x20), 8) + image.fraction_near((0xc0, 0xc0, 0xc0), 8) > 0.97,
+                   "nothing but the page shows in the %dx%d screenshot: no margins, no mid-grey" % tuple(size), image.describe())
+
+        whole((900, 600), "zoomed-wide")
+        result = self.call("canvas.resize", {"canvas": "bands", "board": board, "size": [480, 720]})
+        expect(same(result.get("size"), [480, 720]), "the zoomed web canvas takes a portrait size", result)
+        whole((480, 720), "zoomed-tall")
 
     def sec_stop_b(self):
         proc = self.app

@@ -98,6 +98,8 @@ final class WebCanvasHost: NSObject, CanvasHosting, WKNavigationDelegate, WKScri
 
     /// The page keeps its whole size under the window's toolbar: no obscured insets.
     static func keepWholePage(_ webView: WKWebView) {
+        // Opt out of WebKit automatic obscured insets.
+        webView.obscuredContentInsets = NSEdgeInsets(top: 1, left: 0, bottom: 0, right: 0)
         webView.obscuredContentInsets = NSEdgeInsetsZero
     }
 
