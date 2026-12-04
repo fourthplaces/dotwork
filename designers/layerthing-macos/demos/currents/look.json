@@ -1,0 +1,63 @@
+{
+  "format": "layerthing.look",
+  "version": 1,
+  "name": "Currents (Tame Impala)",
+  "about": "Flow lines on a tilted plane, parted by a chrome ball and stirred into a wake behind it, with one hot stream through the middle. Study after the Tame Impala Currents cover (art by Robert Beatty). Ported from Dotwork's currents-wgsl module: the Metal output (the default) runs its compiled Metal, adapted only to LayerThing's dials and frame, and draws continuously; the web output runs its compiled GLSL unchanged, for older boards and browser export. Tap stirs or calms the water.",
+  "outputs": [
+    { "kind": "metal", "entry": "outputs/metal/look.metal", "spices": ["currents"], "continuous": true },
+    { "kind": "web", "entry": "outputs/web/index.html", "spices": ["js/rng.js"] }
+  ],
+  "dials": [
+    { "id": "tilt", "label": "Tilt", "group": "Camera", "type": "number", "min": 25, "max": 80, "step": 0.5, "default": 47, "sweet": [40, 55] },
+    { "id": "fov", "label": "Lens", "group": "Camera", "type": "number", "min": 15, "max": 70, "step": 0.5, "default": 34, "sweet": [28, 42] },
+
+    { "id": "flow", "label": "Flow angle", "group": "Flow", "type": "number", "min": -90, "max": 90, "step": 1, "default": 31, "sweet": [15, 40] },
+    { "id": "lines", "label": "Lines", "group": "Flow", "type": "number", "min": 20, "max": 260, "step": 1, "default": 118, "sweet": [80, 150] },
+    { "id": "duty", "label": "Line weight", "group": "Flow", "type": "number", "min": 0.2, "max": 0.9, "step": 0.01, "default": 0.56, "sweet": [0.5, 0.65] },
+    { "id": "wake", "label": "Wake", "group": "Flow", "type": "number", "min": 0, "max": 0.3, "step": 0.005, "default": 0.18, "sweet": [0.1, 0.22] },
+    { "id": "swirl", "label": "Swirl size", "group": "Flow", "type": "number", "min": 1, "max": 14, "step": 0.1, "default": 3, "sweet": [2.2, 4.5] },
+    { "id": "fold", "label": "Fold", "group": "Flow", "type": "number", "min": 0, "max": 1.5, "step": 0.02, "default": 0.9, "sweet": [0.5, 1.1] },
+    { "id": "islands", "label": "Islands", "group": "Flow", "type": "number", "min": 0, "max": 1, "step": 0.01, "default": 0.12, "sweet": [0.05, 0.25] },
+    { "id": "reach", "label": "Reach", "group": "Flow", "type": "number", "min": -0.6, "max": 0.6, "step": 0.01, "default": 0.03, "sweet": [-0.1, 0.15] },
+    { "id": "bend", "label": "Bend", "group": "Flow", "type": "number", "min": 0, "max": 0.3, "step": 0.005, "default": 0.05, "sweet": [0.02, 0.1] },
+    { "id": "speed", "label": "Speed", "group": "Flow", "type": "number", "min": 0, "max": 1, "step": 0.01, "default": 0.18, "sweet": [0, 0.35] },
+    { "id": "seed", "label": "Seed", "group": "Flow", "type": "seed", "default": "currents" },
+
+    { "id": "ballX", "label": "Ball across", "group": "Ball", "type": "number", "min": 0.1, "max": 0.9, "step": 0.005, "default": 0.545, "sweet": [0.4, 0.65] },
+    { "id": "ballY", "label": "Ball down", "group": "Ball", "type": "number", "min": 0.1, "max": 0.9, "step": 0.001, "default": 0.672, "sweet": [0.5, 0.7] },
+    { "id": "ballSize", "label": "Ball size", "group": "Ball", "type": "number", "min": 0.02, "max": 0.3, "step": 0.002, "default": 0.086, "sweet": [0.08, 0.14] },
+    { "id": "pool", "label": "Pool", "group": "Ball", "type": "number", "min": 0.8, "max": 2.5, "step": 0.02, "default": 1.08, "sweet": [1.1, 1.5] },
+    { "id": "chrome", "label": "Chrome", "group": "Ball", "type": "color", "default": "#b9b9bd", "sweet": ["#b9b9bd", "#d8c9a8", "#9fb6c9"] },
+
+    { "id": "stream", "label": "Stream width", "group": "Stream", "type": "number", "min": 0, "max": 0.06, "step": 0.0005, "default": 0.0125, "sweet": [0.008, 0.02] },
+    { "id": "hot1", "label": "Stream far", "group": "Stream", "type": "color", "default": "#e3202b", "sweet": ["#e3202b", "#2bd6c4", "#ffe14a"] },
+    { "id": "hot2", "label": "Stream at ball", "group": "Stream", "type": "color", "default": "#ff5a93", "sweet": ["#ff5a93", "#6ee7ff", "#ff9a3c"] },
+    { "id": "hot3", "label": "Stream near", "group": "Stream", "type": "color", "default": "#ffab1f", "sweet": ["#ffab1f", "#b7ff5a", "#ff5a5a"] },
+
+    { "id": "ink", "label": "Lines", "group": "Ink", "type": "color", "default": "#c9a3ea", "sweet": ["#c9a3ea", "#a3d5ea", "#eac7a3", "#b9eaa3"] },
+    { "id": "deep", "label": "Line shade", "group": "Ink", "type": "color", "default": "#5a2c96", "sweet": ["#5a2c96", "#1f5d8c", "#8c4a1f"] },
+    { "id": "far", "label": "Far tint", "group": "Ink", "type": "color", "default": "#7b3fd0", "sweet": ["#7b3fd0", "#2f7fd0", "#d03f6b"] },
+    { "id": "gap", "label": "Gaps", "group": "Ink", "type": "color", "default": "#0a0410", "sweet": ["#0a0410", "#041010", "#100804"] },
+
+    { "id": "relief", "label": "Relief", "group": "Finish", "type": "number", "min": 0, "max": 1, "step": 0.02, "default": 0.9, "sweet": [0.6, 1] },
+    { "id": "gloss", "label": "Gloss", "group": "Finish", "type": "number", "min": 0, "max": 1, "step": 0.02, "default": 0.6, "sweet": [0.4, 0.8] },
+    { "id": "grain", "label": "Grain", "group": "Finish", "type": "number", "min": 0, "max": 1, "step": 0.02, "default": 0.5, "sweet": [0.3, 0.6] },
+    { "id": "dusk", "label": "Dusk", "group": "Finish", "type": "number", "min": 0, "max": 1, "step": 0.01, "default": 0.85, "sweet": [0.6, 1] },
+    { "id": "stir", "label": "Stir", "group": "Flow", "type": "number", "min": 0, "max": 1, "step": 0.01, "default": 1, "hidden": true }
+  ],
+  "inputs": [
+    { "id": "tap", "label": "Stir / Calm", "kind": "trigger" }
+  ],
+  "states": [
+    { "id": "calm", "layer": "water", "values": { "stir": 0 } },
+    { "id": "stirred", "layer": "water", "values": { "stir": 1 } }
+  ],
+  "transitions": [
+    { "from": "calm", "to": "stirred", "layer": "water", "when": "tap", "duration": 2.4, "curve": "easeOut" },
+    { "from": "stirred", "to": "calm", "layer": "water", "when": "tap", "duration": 1.6, "curve": "easeInOut" }
+  ],
+  "layers": [
+    { "id": "water", "dials": ["stir"], "initial": "stirred" }
+  ],
+  "sizes": ["1:1"]
+}

@@ -1,0 +1,924 @@
+App/Sources/App/BoardDocument.swift
+final class BoardDocument: NSDocument 
+static let savePause: Duration = .seconds(1)
+override init() 
+nonisolated override class var autosavesInPlace: Bool 
+override var displayName: String! 
+override func makeWindowControllers() 
+override func showWindows() 
+var boardViewController: BoardViewController? 
+nonisolated override func read(from url: URL, ofType typeName: String) throws 
+nonisolated override func writeSafely(to url: URL, ofType typeName: String, for saveOperation: NSDocument.SaveOperationType) throws 
+override func data(ofType typeName: String) throws -> Data 
+nonisolated override var fileURL: URL? 
+func cancelScheduledSave() 
+
+App/Sources/Board/FreezePolicy.swift
+enum FreezePolicy 
+static let smallSide: CGFloat = 64
+static let linger: TimeInterval = 5
+struct Candidate: Equatable 
+struct Plan: Equatable 
+static func plan(_ candidates: [Candidate], now: TimeInterval, webCap: Int = webCap, wakeBudget: Int = wakeBudget, linger: TimeInterval = linger) -> Plan 
+
+App/Sources/Canvas/CanvasHosting.swift
+protocol CanvasHosting: AnyObject 
+var view: NSView 
+var isActive: Bool 
+func reload(restartClock: Bool)
+func dialsDidChange(_ ids: [String])
+func lookDidReload(changed: [String])
+func filesDidChange(_ paths: Set<String>)
+func sizeDidChange()
+func snapshot() async throws -> CGImage
+func thumbnail(maxSide: CGFloat) async throws -> CGImage
+func tearDown()
+var isFrozen: Bool 
+func freeze() async
+func thaw()
+var onStale: (() -> Void)? 
+var onFrame: (() -> Void)? 
+func setDisplayScale(_ scale: CGFloat)
+var gpuFrameTime: Double? 
+extension CanvasHosting 
+func reload() 
+func setDisplayScale(_ scale: CGFloat) 
+var gpuFrameTime: Double? 
+extension CanvasModel 
+var pixelSize: CGSize 
+var hostKind: Result<OutputKind, CommandError> 
+enum LookProblem 
+static func unreadable(_ folder: URL?, _ error: any Error) -> String 
+static func folderGone(_ folder: URL) -> String 
+enum AppResources 
+static var spices: URL? 
+static var bridge: URL? 
+static let sourceRoot: URL? = 
+static func sourceTree(at path: String?) -> URL? 
+
+App/Sources/Canvas/CanvasImage.swift
+enum CanvasImage 
+static func exactly(_ image: CGImage, size: CGSize) throws -> CGImage 
+static func scaled(_ image: CGImage, maxSide: CGFloat) throws -> CGImage 
+static func fromBGRA(_ data: Data, width: Int, height: Int) throws -> CGImage 
+static func writePNG(_ image: CGImage, to url: URL) throws 
+
+App/Sources/Canvas/CanvasPrinter.swift
+enum CanvasPrinter 
+static func printInfo(for size: CGSize, base: NSPrintInfo = .shared) -> NSPrintInfo 
+static func run(_ image: CGImage, title: String, in window: NSWindow) 
+
+App/Sources/Canvas/LookSchemeHandler.swift
+final class LookSchemeHandler: NSObject, WKURLSchemeHandler 
+weak var canvas: CanvasModel?
+var onMissing: ((String) -> Void)?
+private(set) var requested: Set<String> = []
+init(canvas: CanvasModel) 
+func forgetRequests() 
+static func url(canvasID: String, entry: String) -> URL? 
+static func isSafeRelativePath(_ path: String) -> Bool 
+static func file(_ relative: String, in root: URL) -> URL? 
+func webView(_ webView: WKWebView, start task: any WKURLSchemeTask) 
+func webView(_ webView: WKWebView, stop task: any WKURLSchemeTask) 
+static func mimeType(for file: URL) -> String 
+
+App/Sources/Canvas/LookWatcher.swift
+final class LookWatcher 
+final class Token 
+static let quiet: Duration = .milliseconds(60)
+func watch(_ folder: URL, moved: (() -> Void)? = nil, handler: @escaping (Set<String>) -> Void) -> Token 
+func cancel(_ token: Token) 
+static func ignored(_ relative: String) -> Bool 
+
+App/Sources/Canvas/MetalCanvasHost.swift
+final class MetalContext 
+let device: any MTLDevice
+let queue: any MTLCommandQueue
+final class MetalCanvasHost: CanvasHosting 
+let canvas: CanvasModel
+private(set) var gpuFrameTime: Double?
+var onStale: (() -> Void)?
+var onFrame: (() -> Void)?
+var view: NSView 
+init(canvas: CanvasModel) 
+func reload(restartClock: Bool) 
+static func readable(_ error: any Error, source: String) -> String 
+func dialsDidChange(_ ids: [String]) 
+func lookDidReload(changed: [String]) 
+func filesDidChange(_ paths: Set<String>) 
+func sizeDidChange() 
+func setDisplayScale(_ scale: CGFloat) 
+func freeze() async 
+func thaw() 
+func snapshot() async throws -> CGImage 
+func thumbnail(maxSide: CGFloat) async throws -> CGImage 
+func tearDown() 
+nonisolated struct UncheckedSendable<Value>: @unchecked Sendable 
+let value: Value
+final class DisplayLinkTarget: NSObject 
+var action: (() -> Void)?
+@objc func fire() 
+final class MetalCanvasView: NSView 
+override init(frame: NSRect) 
+required init?(coder: NSCoder) 
+var metalLayer: CAMetalLayer 
+override func makeBackingLayer() -> CALayer 
+
+App/Sources/Canvas/MetalResampler.swift
+final class MetalResampler 
+private(set) static var shared: MetalResampler?
+let pipeline: any MTLRenderPipelineState
+let sampler: any MTLSamplerState
+struct LTResampleOut 
+convenience init(device: any MTLDevice) throws 
+static func load() async 
+static func fullTexture(_ size: CGSize, device: any MTLDevice) -> (any MTLTexture)? 
+static func encodeMipmaps(_ texture: any MTLTexture, into buffer: any MTLCommandBuffer) 
+func encode(from source: any MTLTexture, into target: any MTLTexture, buffer: any MTLCommandBuffer) 
+nonisolated static func drawableSize(canvas: CGSize, scale: CGFloat) -> CGSize 
+
+App/Sources/Canvas/WebCanvasHost.swift
+final class WebCanvasHost: NSObject, CanvasHosting, WKNavigationDelegate, WKScriptMessageHandler 
+let canvas: CanvasModel
+static let readyFallback: Duration = .seconds(1)
+static let pictureSide: CGFloat = 640
+var view: NSView 
+var onStale: (() -> Void)?
+var onFrame: (() -> Void)?
+init(canvas: CanvasModel, frozen: Bool = false) 
+func reload(restartClock: Bool) 
+func dialsDidChange(_ ids: [String]) 
+func lookDidReload(changed: [String]) 
+func filesDidChange(_ paths: Set<String>) 
+func sizeDidChange() 
+func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) 
+func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) 
+func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: any Error) 
+func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: any Error) 
+func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy 
+func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse) async -> WKNavigationResponsePolicy 
+func webViewWebContentProcessDidTerminate(_ webView: WKWebView) 
+func snapshot() async throws -> CGImage 
+func thumbnail(maxSide: CGFloat) async throws -> CGImage 
+func freeze() async 
+func thaw() 
+func tearDown() 
+final class BoardWebView: WKWebView 
+override func mouseMoved(with event: NSEvent) 
+override func mouseEntered(with event: NSEvent) 
+override func mouseExited(with event: NSEvent) 
+override func cursorUpdate(with event: NSEvent) 
+override func performKeyEquivalent(with event: NSEvent) -> Bool 
+override var acceptsFirstResponder: Bool 
+override func registerForDraggedTypes(_ newTypes: [NSPasteboard.PasteboardType]) 
+final class WeakScriptHandler: NSObject, WKScriptMessageHandler 
+weak var target: (any WKScriptMessageHandler)?
+func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) 
+extension JSONValue 
+init?(any value: Any) 
+
+App/Sources/Canvas/WebCanvasPolicy.swift
+struct WebOrigin: Equatable 
+let scheme: String
+let host: String
+let port: Int?
+init(scheme: String, host: String, port: Int?) 
+init?(_ url: URL) 
+enum WebCanvasPolicy 
+static func expectedOrigin(canvasID: String, url: String?, entry: String?) -> WebOrigin? 
+static func acceptsMessage(isMainFrame: Bool, from origin: WebOrigin, expected: WebOrigin?) -> Bool 
+static func allowsNavigation(to url: URL?, isMainFrame: Bool, expected: WebOrigin?) -> Bool 
+
+App/Sources/Commands/AppCommandHandler.swift
+nonisolated final class AppCommandHandler: CommandHandling 
+func handle(_ command: CommandName, params: [String: JSONValue]) async throws -> JSONValue 
+enum AppCommands 
+static func run(_ command: CommandName, _ p: Params) async throws -> JSONValue 
+static func checkValues(_ values: [String: JSONValue], specs: [DialSpec]) throws 
+static func rollPlan(_ canvas: CanvasModel, named: [String]?) -> (ids: [String], skipped: [String: String]) 
+static func resetPlan(_ canvas: CanvasModel, named: [String]?) -> (ids: [String], skipped: [String: String]) 
+static func time(_ date: Date) -> String 
+static func logs(_ canvas: CanvasModel, level: String?, limit: Int) -> JSONValue 
+static func activity(_ model: BoardModel, since: String?) throws -> JSONValue 
+static var screenshotsFolder: URL 
+static func screenshotProblem(_ url: URL) -> String? 
+static func pruneScreenshots(in folder: URL, prefix: String, keep: Int) 
+static func settle(_ canvas: CanvasModel, wait: Bool) async 
+static func statusFields(_ canvas: CanvasModel) -> [String: JSONValue] 
+static func json(_ value: some Encodable) throws -> JSONValue 
+static func dial(_ spec: DialSpec, on canvas: CanvasModel, driven: [String: String]) throws -> JSONValue 
+static func graph(_ canvas: CanvasModel) throws -> JSONValue 
+static func layers(_ canvas: CanvasModel) -> JSONValue 
+static func states(_ canvas: CanvasModel) throws -> JSONValue 
+static var boards: [BoardDocument] 
+static func name(of document: BoardDocument) -> String 
+static func board(_ p: Params, openNewIfNone: Bool = false) throws -> BoardDocument 
+static func canvas(_ p: Params) throws -> (BoardDocument, CanvasModel) 
+static func page(_ p: Params) throws -> (BoardDocument, PageSpec) 
+static func pages(_ model: BoardModel) -> JSONValue 
+static func summary(_ document: BoardDocument) -> JSONValue 
+static func describe(_ canvas: CanvasModel, selected: String?) -> JSONValue 
+static func errors(_ canvas: CanvasModel, board: String) -> [JSONValue] 
+static func status() -> JSONValue 
+struct Params 
+let raw: [String: JSONValue]
+init(_ raw: [String: JSONValue]) 
+func string(_ key: String) -> String? 
+func strings(_ key: String) -> [String]? 
+func object(_ key: String) -> [String: JSONValue]? 
+func numbers(_ key: String) throws -> [Double]? 
+func path(_ key: String, relativeTo base: URL?) throws -> URL 
+
+App/Sources/Commands/BoardActions.swift
+enum BoardActions 
+static let webPageSize: [Double] = [1440, 900]
+static let gap: Double = 100
+static func lookFolder(_ path: String, board: BoardModel) throws -> URL 
+static func noPage(_ wanted: String, on board: BoardModel) -> String 
+static func size(preset: String?, size: [Double]?, look: Look?) throws -> [Double] 
+static func nextPosition(on board: BoardModel, page id: String? = nil) -> [Double] 
+static func spawn(on document: BoardDocument, look path: String?, url: String?, output: String?, preset: String?, size: [Double]?, position: [Double]?, dials: [String: JSONValue]?, page: String? = nil, select: Bool = true, origin: EditOrigin = .designer) throws -> CanvasModel 
+
+App/Sources/Model/Activity.swift
+struct ActivityEntry: Identifiable 
+enum Kind 
+let id: UUID
+let date: Date
+let origin: EditOrigin?
+let canvasID: String
+let kind: Kind
+let summary: String
+let canRevert: Bool
+init(id: UUID = UUID(), date: Date = Date(), origin: EditOrigin?, canvasID: String, kind: Kind, summary: String, canRevert: Bool) 
+enum ActivityInverse 
+case dials([String: JSONValue?])
+case position([Double])
+case size([Double])
+case remove
+case putBack(CanvasModel, index: Int, selected: Bool)
+struct WeakCanvas 
+weak var canvas: CanvasModel?
+struct ActivityRecord 
+var kind: ActivityEntry.Kind
+var origin: EditOrigin?
+var summary: String
+var inverse: ActivityInverse?
+var coalesceKey: String?
+extension BoardModel 
+static let activityCoalescing: TimeInterval = 0.5
+func record(_ record: ActivityRecord, canvasID: String) 
+func record(_ record: ActivityRecord, canvas: CanvasModel) 
+func revert(_ entry: ActivityEntry) 
+func refreshRevertability() 
+static func dialList(_ ids: [String], on canvas: CanvasModel) -> String 
+extension CanvasModel 
+func dialIndex(_ id: String) -> Int? 
+
+App/Sources/Model/BoardModel.swift
+final class BoardModel 
+var fileURL: URL?
+var canvases: [CanvasModel] = []
+var selectedID: String?
+var viewport: Viewport
+var pages: [PageSpec]
+private(set) var pageID: String
+var activity: [ActivityEntry] = []
+@ObservationIgnored var activityInverses: [UUID: ActivityInverse] = [:]
+@ObservationIgnored var activityKeys: [UUID: String] = [:]
+@ObservationIgnored var activityTargets: [UUID: WeakCanvas] = [:]
+@ObservationIgnored var needsFit: Bool
+@ObservationIgnored var unknownKeys: [String: JSONValue]
+@ObservationIgnored var onChange: (() -> Void)?
+@ObservationIgnored var onViewportChange: (() -> Void)?
+@ObservationIgnored var onReveal: ((String) -> Void)?
+@ObservationIgnored weak var undoManager: UndoManager? 
+init(board: Board, fileURL: URL?) 
+static func pages(of board: Board) -> [PageSpec] 
+var folder: URL? 
+var name: String 
+var selected: CanvasModel? 
+var pageCanvases: [CanvasModel] 
+var page: PageSpec 
+func page(_ id: String) -> PageSpec? 
+func canvases(onPage id: String) -> [CanvasModel] 
+func isShowing(_ canvas: CanvasModel) -> Bool 
+func findPage(_ wanted: String) -> PageSpec? 
+func showPage(_ id: String) 
+func addPage(name: String? = nil, show: Bool = true, origin: EditOrigin = .designer) -> PageSpec 
+func removePage(_ id: String, origin: EditOrigin = .designer) 
+func renamePage(_ id: String, to name: String, origin: EditOrigin = .designer) 
+func move(_ canvasID: String, toPage id: String, origin: EditOrigin = .designer) 
+func movePages(from offsets: IndexSet, to destination: Int) 
+var problemCount: Int 
+func canvas(_ id: String) -> CanvasModel? 
+func clearLogs() 
+var board: Board 
+func board(relativeTo folder: URL?) -> Board 
+func makeCanvas(_ spec: CanvasSpec) -> CanvasModel 
+func nextCanvasID() -> String 
+func add(_ spec: CanvasSpec, origin: EditOrigin = .designer) -> CanvasModel 
+func duplicate(_ id: String, origin: EditOrigin = .designer) -> CanvasModel? 
+func moveCanvases(from offsets: IndexSet, to destination: Int) 
+func remove(_ id: String, origin: EditOrigin = .designer) 
+func restore(_ canvas: CanvasModel, at index: Int, selected: Bool, origin: EditOrigin = .designer) 
+func replace(with board: Board) 
+func reveal(_ id: String) 
+func setViewport(_ new: Viewport) 
+func fileURLDidChange(to url: URL?) 
+static func lookPath(_ look: URL, from folder: URL?) -> String 
+static func relativePath(from base: URL, to target: URL) -> String 
+static func real(_ url: URL) -> URL 
+static func hasLook(_ folder: URL) -> Bool 
+nonisolated static func describe(_ error: Error) -> String 
+
+App/Sources/Model/CanvasModel+Display.swift
+extension CanvasModel 
+var kindName: String 
+var sizeText: String 
+var presetName: String? 
+var summaryText: String 
+func requestReload() 
+extension CanvasModel.Status 
+var isFailure: Bool 
+
+App/Sources/Model/CanvasModel+States.swift
+struct StateRun 
+var start: CFTimeInterval?
+var epoch: Double = 0
+var epochInputs: [String: JSONValue] = [:]
+var carry: [String: StateMachine.Carry] = [:]
+var events: [StateMachine.InputEvent] = []
+var lastInput: Double = 0
+extension CanvasModel 
+func canvasTime(at hostTime: CFTimeInterval = CACurrentMediaTime()) -> Double 
+func secondsSinceInput(at hostTime: CFTimeInterval = CACurrentMediaTime()) -> Double 
+var clockRunning: Bool 
+var isTransitioning: Bool 
+func stopClock() 
+func startClock() 
+func refreshRendered(at hostTime: CFTimeInterval = CACurrentMediaTime(), push: Bool = true) -> Bool 
+var stateOwnedDials: [String: String] 
+func setInputs(_ values: [String: JSONValue]) 
+func trigger(_ input: String) -> Bool 
+var blendPositions: [String: Double] 
+func inputSpec(_ id: String) -> InputSpec? 
+func checkInputs(_ values: [String: JSONValue]) throws 
+func checkTrigger(_ id: String) throws 
+func reloadGraph() 
+func refreshWarnings() 
+var viewGraph: GraphSpec 
+
+App/Sources/Model/CanvasModel.swift
+enum EditOrigin: Equatable, Sendable 
+case designer, claude
+func undoName(_ action: String) -> String 
+struct DialChange: Equatable, Sendable 
+var origin: EditOrigin
+var date: Date
+struct DialDriver: Equatable, Sendable 
+var layer: String
+var state: String
+final class CanvasModel: Identifiable 
+enum Status: Equatable 
+struct LogLine: Equatable, Identifiable 
+var spec: CanvasSpec
+var lookFolder: URL?
+var look: Look?
+var declaredDials: [DialSpec] = []
+var values: [String: JSONValue] = [:]
+var locked: Set<String> = []
+var status: Status = .loading 
+var logs: [LogLine] = []
+private(set) var lastLoad: Date?
+var inputValues: [String: JSONValue] = [:]
+var layerStatus: [String: StateMachine.LayerStatus] = [:]
+var renderedValues: [String: JSONValue] = [:]
+var graph: GraphSpec?
+var lastChanges: [String: DialChange] = [:]
+var warnings: [String] = []
+var highlightedDials: Set<String> = []
+var thumbnail: NSImage?
+@ObservationIgnored var onActivity: ((ActivityRecord) -> Void)?
+var dialDrivers: [String: DialDriver] = [:]
+private(set) var heldDials: [String: JSONValue?] = [:]
+@ObservationIgnored var onReveal: (() -> Void)?
+@ObservationIgnored var onNeedsTicks: (() -> Void)?
+@ObservationIgnored var onDialsChanged: (([String]) -> Void)?
+@ObservationIgnored var onSpecChanged: (() -> Void)?
+@ObservationIgnored weak var host: (any CanvasHosting)?
+@ObservationIgnored weak var undoManager: UndoManager?
+static let undoCoalescing: TimeInterval = 0.5
+init(spec: CanvasSpec, lookFolder: URL?, look: Look?) 
+let id: String
+var title: String 
+var output: LookOutput? 
+var dialSpecs: [DialSpec] 
+func spec(for id: String) -> DialSpec? 
+func set(_ newValues: [String: JSONValue], origin: EditOrigin = .designer) -> [String: JSONValue] 
+func roll(_ ids: [String]? = nil, origin: EditOrigin = .designer) -> [String: JSONValue] 
+func reset(_ ids: [String]? = nil, origin: EditOrigin = .designer) -> [String: JSONValue] 
+func beginInteractiveEdit(_ id: String) 
+func endInteractiveEdit(_ id: String) 
+func isHeld(_ id: String) -> Bool 
+func isWaiting(_ id: String) -> Bool 
+var waitingDials: Set<String> 
+func endAllHolds() 
+func toggleLock(_ id: String) 
+func setLock(_ id: String, _ lock: Bool, origin: EditOrigin = .designer) 
+var isBeingMoved: Bool 
+func checkNotMoving() throws 
+func move(to position: [Double], origin: EditOrigin = .designer) 
+func beginInteractiveMove() 
+func endInteractiveMove(cancel: Bool = false) 
+func resize(to size: [Double], origin: EditOrigin = .designer) 
+func declare(_ specs: [DialSpec]) -> [String] 
+func reloadLook() throws -> [String] 
+func log(level: String, text: String) 
+var errorsSinceLoad: [LogLine] 
+func clearLogs() 
+func beginLoad() 
+func noteFileChange(_ paths: Set<String>) 
+var savedDials: [String: JSONValue]? 
+
+App/Sources/Model/UndoSteps.swift
+extension UndoManager 
+func registerStep<Target: AnyObject>(_ name: String, target: Target, _ step: @escaping @MainActor @Sendable (Target) -> Void) 
+
+Engine/Sources/LayerThingEngine/Board.swift
+public struct Board: Codable, Hashable, Sendable 
+public var format: String = "layerthing.board"
+public var version: Int = Board.currentVersion
+public var canvases: [CanvasSpec]
+public var viewport: Viewport?
+public var pages: [PageSpec]?
+public var page: String?
+public var unknown: [String: JSONValue] = [:]
+public init(canvases: [CanvasSpec] = [], viewport: Viewport? = nil, pages: [PageSpec]? = nil, page: String? = nil) 
+enum CodingKeys: String, CodingKey, CaseIterable 
+public init(from decoder: Decoder) throws 
+public func encode(to encoder: Encoder) throws 
+public struct PageSpec: Codable, Hashable, Sendable, Identifiable 
+public var id: String
+public var name: String
+public var viewport: Viewport?
+public var unknown: [String: JSONValue] = [:]
+public init(id: String, name: String, viewport: Viewport? = nil) 
+enum CodingKeys: String, CodingKey, CaseIterable 
+public init(from decoder: Decoder) throws 
+public func encode(to encoder: Encoder) throws 
+public struct CanvasSpec: Codable, Hashable, Sendable, Identifiable 
+public var id: String
+public var name: String?
+public var page: String?
+public var look: String?
+public var output: OutputKind?
+public var url: String?
+public var size: [Double]
+public var position: [Double]
+public var dials: [String: JSONValue]?
+public var locked: [String]?
+public var unknown: [String: JSONValue] = [:]
+public init(id: String, name: String? = nil, page: String? = nil, look: String? = nil, output: OutputKind? = nil, url: String? = nil, size: [Double], position: [Double], dials: [String: JSONValue]? = nil, locked: [String]? = nil) 
+enum CodingKeys: String, CodingKey, CaseIterable 
+public init(from decoder: Decoder) throws 
+public func encode(to encoder: Encoder) throws 
+public var width: Double 
+public var height: Double 
+public var x: Double 
+public var y: Double 
+enum UnknownKeys 
+struct Key: CodingKey 
+static func read(from decoder: Decoder, known: [String]) throws -> [String: JSONValue] 
+static func write(_ values: [String: JSONValue], to encoder: Encoder) throws 
+public struct Viewport: Codable, Hashable, Sendable 
+public var center: [Double]
+public var zoom: Double
+public init(center: [Double], zoom: Double) 
+public struct SizePreset: Hashable, Sendable, Identifiable 
+public var id: String
+public var label: String
+public var width: Double
+public var height: Double
+public static let all: [SizePreset] = [
+public static func named(_ id: String) -> SizePreset? 
+public enum LookFile 
+public static func loadLook(folder: URL) throws -> Look 
+public static func loadBoard(_ url: URL) throws -> Board 
+public static func decodeLook(_ data: Data) throws -> Look 
+public static func decodeBoard(_ data: Data) throws -> Board 
+static func withHeader(_ data: Data, format: String) throws -> Data 
+public static func encode<T: Encodable>(_ value: T) throws -> Data 
+public static func encodeBoard(_ board: Board) throws -> Data 
+enum StableJSON 
+static func text(_ value: JSONValue, order: ([String]) -> [String]) -> String 
+static func write(_ value: JSONValue, path: [String], indent: Int, order: ([String]) -> [String]) -> String 
+static func isFlat(_ value: JSONValue) -> Bool 
+static func isPlain(_ value: JSONValue) -> Bool 
+static func number(_ n: Double) -> String 
+static func string(_ s: String) -> String 
+extension JSONEncoder 
+
+Engine/Sources/LayerThingEngine/CommandCatalog.swift
+public enum CommandCatalog 
+public static let all: [CommandSpec] = CommandName.allCases.map 
+public static func spec(for name: CommandName) -> CommandSpec 
+static let readOnly: Set<CommandName> = [
+public static func named(_ name: String) -> CommandSpec? 
+public static func toolName(_ name: CommandName) -> String 
+public static func toolName(_ command: String) -> String 
+public static func command(forTool tool: String) -> CommandName? 
+static func summary(_ name: CommandName) -> String 
+static func params(_ name: CommandName) -> JSONValue 
+static let wait: JSONValue = [
+static let preset: JSONValue = [
+static func onCanvas(_ properties: [String: JSONValue], required: [String] = []) -> JSONValue 
+static func object(_ properties: [String: JSONValue], required: [String] = []) -> JSONValue 
+static func string(_ description: String) -> JSONValue 
+static func pair(_ description: String) -> JSONValue 
+static func ids(_ description: String) -> JSONValue 
+
+Engine/Sources/LayerThingEngine/Commands.swift
+public enum CommandName: String, CaseIterable, Codable, Sendable 
+case appStatus = "app.status"
+case appCommands = "app.commands"
+case boardOpen = "board.open"
+case boardSave = "board.save"
+case boardList = "board.list"
+case pageList = "page.list"
+case pageAdd = "page.add"
+case pageShow = "page.show"
+case pageRename = "page.rename"
+case canvasSpawn = "canvas.spawn"
+case canvasClose = "canvas.close"
+case canvasMove = "canvas.move"
+case canvasResize = "canvas.resize"
+case canvasSelect = "canvas.select"
+case canvasScreenshot = "canvas.screenshot"
+case canvasReload = "canvas.reload"
+case canvasLogs = "canvas.logs"
+case dialsGet = "dials.get"
+case dialsSet = "dials.set"
+case dialsRoll = "dials.roll"
+case dialsReset = "dials.reset"
+case dialsLock = "dials.lock"
+case graphGet = "graph.get"
+case statesGet = "states.get"
+case inputsSet = "inputs.set"
+case inputsTrigger = "inputs.trigger"
+case activityList = "activity.list"
+case lookCheck = "look.check"
+public struct CommandSpec: Codable, Hashable, Sendable 
+public var name: String
+public var summary: String
+public var params: JSONValue
+public var readOnly: Bool?
+public var destructive: Bool?
+public init(name: String, summary: String, params: JSONValue, readOnly: Bool? = nil, destructive: Bool? = nil) 
+public struct CommandRequest: Codable, Sendable 
+public var id: Int
+public var command: String
+public var params: [String: JSONValue]
+public init(id: Int, command: String, params: [String: JSONValue] = [:]) 
+public struct CommandResponse: Codable, Sendable 
+public var id: Int
+public var ok: Bool
+public var result: JSONValue?
+public var error: String?
+public init(id: Int, ok: Bool, result: JSONValue? = nil, error: String? = nil) 
+public struct CommandError: Error, LocalizedError, Hashable, Sendable 
+public var message: String
+public init(_ message: String) 
+public var errorDescription: String? 
+public protocol CommandHandling: AnyObject, Sendable 
+func handle(_ command: CommandName, params: [String: JSONValue]) async throws -> JSONValue
+public enum ControlPaths 
+public static var supportDirectory: URL 
+public static var socket: URL 
+public enum LookCheck 
+public static func run(folder: URL) -> JSONValue 
+static func result(_ fields: [String: JSONValue], problems: [String], unknown: [String]) -> JSONValue 
+static func unknownKeys<T: Equatable>(_ data: Data, file: String, decode: (Data) throws -> T) -> [String] 
+enum PathStep: Hashable 
+static func replacing(_ value: JSONValue, at path: ArraySlice<PathStep>, with new: JSONValue) -> JSONValue 
+static func describe(_ path: [PathStep]) -> String 
+static func describe(_ error: Error) -> String 
+
+Engine/Sources/LayerThingEngine/ControlClient.swift
+public final class ControlClient: Sendable 
+public let socketPath: URL
+public init(socketPath: URL = ControlPaths.socket) 
+public func send(_ command: String, params: [String: JSONValue] = [:], timeout: TimeInterval = 30) async throws -> JSONValue 
+public func sendSync(_ command: String, params: [String: JSONValue] = [:], timeout: TimeInterval = 30) throws -> JSONValue 
+public var isListening: Bool 
+static func seconds(_ t: TimeInterval) -> String 
+public enum ControlClientError: Error, LocalizedError, Hashable, Sendable 
+case unreachable(String)
+case timedOut(String)
+case connectionFailed(String)
+case badReply(String)
+public var message: String 
+public var errorDescription: String? 
+extension ControlPaths 
+public static func appToLaunch(environment: [String: String], executable: URL) -> URL? 
+
+Engine/Sources/LayerThingEngine/ControlServer.swift
+public final class ControlServer: @unchecked Sendable 
+public let socketPath: URL
+public let handler: CommandHandling
+public init(socketPath: URL = ControlPaths.socket, handler: CommandHandling) 
+public var isRunning: Bool 
+public func start() throws 
+public func stop() 
+func remove(_ connection: ControlConnection) 
+func reply(to line: Data) async -> Data 
+func response(to line: Data) async -> CommandResponse 
+static func encode(_ response: CommandResponse) -> Data 
+final class ControlConnection: @unchecked Sendable 
+init(fd: Int32, server: ControlServer) 
+func start() 
+func cancel() 
+
+Engine/Sources/LayerThingEngine/Dials.swift
+public enum Dials 
+public static func resolved(specs: [DialSpec], overrides: [String: JSONValue]?) -> [String: JSONValue] 
+public static func clamp(_ spec: DialSpec, _ value: JSONValue) -> JSONValue 
+static func clamped(_ spec: DialSpec, _ value: JSONValue) -> JSONValue? 
+public static func check(_ spec: DialSpec, _ value: JSONValue) -> String? 
+public static func overrides(specs: [DialSpec], values: [String: JSONValue]) -> [String: JSONValue] 
+static func wholeNumber(_ n: Double?) -> Int64? 
+static func decimals(_ x: Double) -> Int 
+static func rounded(_ n: Double, places: Int) -> Double 
+public enum HexColor 
+public static func parse(_ hex: String) -> (r: Double, g: Double, b: Double, a: Double)? 
+public static func canonical(_ hex: String) -> String? 
+public static func hex(r: Double, g: Double, b: Double) -> String 
+extension Dials 
+public static func roll<R: RandomNumberGenerator>(specs: [DialSpec], current: [String: JSONValue], ids: [String]? = nil, locked: Set<String> = [], using rng: inout R) -> [String: JSONValue] 
+static func rollOne<R: RandomNumberGenerator>(_ spec: DialSpec, using rng: inout R) -> JSONValue 
+
+Engine/Sources/LayerThingEngine/Export.swift
+public enum Export 
+public enum Output: String, CaseIterable, Sendable 
+public struct Result: Sendable 
+public static func sourceRoot(near starts: [URL]) -> URL? 
+public static func metal(folder: URL, spices: URL?, to destination: URL, request: Render.Request) throws -> Result 
+static func standalone(_ source: String) -> String 
+static func statesJSON(_ look: Look) throws -> JSONValue 
+static func metalReadme(look: Look, output: LookOutput, request: Render.Request, time: Double) -> String 
+static func shortest(_ x: Float) -> String 
+static func packing(_ spec: DialSpec) -> String 
+public static func web(folder: URL, spices: URL?, bridge: URL, to destination: URL) throws -> Result 
+static func withBridge(_ html: String, src: String) -> String 
+static func webReadme(look: Look, output: LookOutput) -> String 
+static func prepare(_ destination: URL) throws 
+static func tree(_ folder: URL) throws -> [String] 
+static func relative(_ url: URL, in folder: URL) -> String? 
+static func join(_ a: String, _ b: String) -> String 
+static func write(_ text: String, to path: String, in folder: URL) throws 
+static func asJSON<T: Encodable>(_ value: T) throws -> JSONValue 
+static func json(_ value: JSONValue, order: @escaping ([String]) -> [String]) -> String 
+static func dialOrder(_ path: [String]) -> [String] 
+static func stateOrder(_ path: [String]) -> [String] 
+
+Engine/Sources/LayerThingEngine/Graph.swift
+public struct GraphSpec: Codable, Hashable, Sendable 
+public var format: String = "layerthing.graph"
+public var version: Int = 1
+public var nodes: [Node]
+public var wires: [Wire]
+public init(nodes: [Node], wires: [Wire] = []) 
+public struct Node: Codable, Hashable, Sendable, Identifiable 
+public struct Wire: Codable, Hashable, Sendable 
+public func node(_ id: String) -> Node? 
+extension GraphSpec 
+public static func fallback(for look: Look) -> GraphSpec 
+static func slug(_ text: String) -> String 
+extension GraphSpec 
+public struct LayoutMetrics: Hashable, Sendable 
+public func laidOut(_ metrics: LayoutMetrics = LayoutMetrics()) -> GraphSpec 
+public func depths() -> [String: Int] 
+extension LookFile 
+public static func loadGraph(folder: URL) throws -> GraphSpec? 
+public static func decodeGraph(_ data: Data) throws -> GraphSpec 
+
+Engine/Sources/LayerThingEngine/JSONValue.swift
+public enum JSONValue: Codable, Hashable, Sendable 
+case null
+case bool(Bool)
+case number(Double)
+case string(String)
+case array([JSONValue])
+case object([String: JSONValue])
+public init(from decoder: Decoder) throws 
+public func encode(to encoder: Encoder) throws 
+public var number: Double? 
+public var string: String? 
+public var bool: Bool? 
+public var array: [JSONValue]? 
+public var object: [String: JSONValue]? 
+public subscript(key: String) -> JSONValue? 
+extension JSONValue: ExpressibleByStringLiteral, ExpressibleByFloatLiteral, ExpressibleByIntegerLiteral,
+public init(stringLiteral value: String) 
+public init(floatLiteral value: Double) 
+public init(integerLiteral value: Int) 
+public init(booleanLiteral value: Bool) 
+public init(arrayLiteral elements: JSONValue...) 
+public init(dictionaryLiteral elements: (String, JSONValue)...) 
+public init(nilLiteral: ()) 
+
+Engine/Sources/LayerThingEngine/Look.swift
+public struct Look: Codable, Hashable, Sendable 
+public var format: String = "layerthing.look"
+public var version: Int = 1
+public var name: String
+public var about: String?
+public var outputs: [LookOutput]
+public var dials: [DialSpec]
+public var inputs: [InputSpec]?
+public var states: [StateSpec]?
+public var transitions: [TransitionSpec]?
+public var layers: [LayerSpec]?
+public var presets: [String]?
+public init(name: String, about: String? = nil, outputs: [LookOutput], dials: [DialSpec]) 
+enum CodingKeys: String, CodingKey 
+public init(from decoder: Decoder) throws 
+public func encode(to encoder: Encoder) throws 
+public func output(_ kind: OutputKind?) -> LookOutput? 
+public func dial(_ id: String) -> DialSpec? 
+public enum OutputKind: String, Codable, Hashable, Sendable, CaseIterable 
+case web, metal, webgl2, webgpu, react
+public struct LookOutput: Codable, Hashable, Sendable 
+public var kind: OutputKind
+public var entry: String
+public var spices: [String]?
+public init(kind: OutputKind, entry: String, spices: [String]? = nil) 
+public enum DialType: String, Codable, Hashable, Sendable 
+case number, color, bool, choice, seed
+public struct DialSpec: Codable, Hashable, Sendable, Identifiable 
+public var id: String
+public var label: String?
+public var type: DialType
+public var min: Double?
+public var max: Double?
+public var step: Double?
+public var sweet: [JSONValue]?
+public var options: [String]?
+public var group: String?
+public var cost: String?
+public var hidden: Bool?
+public var help: String?
+public init(id: String, label: String? = nil, type: DialType, min: Double? = nil, max: Double? = nil, step: Double? = nil, default value: JSONValue, sweet: [JSONValue]? = nil, options: [String]? = nil, group: String? = nil, cost: String? = nil, hidden: Bool? = nil, help: String? = nil) 
+public var displayLabel: String 
+public var isLive: Bool 
+public struct InputSpec: Codable, Hashable, Sendable 
+public var id: String
+public var kind: InputKind
+public var label: String?
+public var optional: Bool?
+public var options: [String]?
+public var min: Double?
+public var max: Double?
+public var displayLabel: String 
+public enum InputKind: Hashable, Sendable, Codable, CustomStringConvertible 
+case image, number, choice, trigger, bool
+case unknown(String)
+public static let known: [InputKind] = [.image, .number, .choice, .trigger, .bool]
+public init(_ text: String) 
+public var text: String 
+public var description: String 
+public init(from decoder: Decoder) throws 
+public func encode(to encoder: Encoder) throws 
+public struct StateSpec: Codable, Hashable, Sendable 
+public var id: String
+public var label: String?
+public var layer: String?
+public var values: [String: JSONValue]
+public struct TransitionSpec: Codable, Hashable, Sendable 
+public var from: String          // state id, or "*"
+public var to: String
+public var layer: String?
+public var duration: Double?     // seconds; 0 or missing jumps
+public var curve: String?        // "linear", "easeInOut", "cubic(x1,y1,x2,y2)", "spring(...)"
+public var when: String?         // condition on inputs, e.g. "tap", "theme == purple"
+public var interruptible: Bool?
+public struct LayerSpec: Codable, Hashable, Sendable 
+public var id: String
+public var label: String?
+public var dials: [String]
+public var initial: String?
+public var blend: BlendSpec?
+public struct BlendSpec: Codable, Hashable, Sendable 
+public var input: String
+public var stops: [[JSONValue]]
+extension StateSpec 
+public var displayLabel: String 
+extension LayerSpec 
+public var displayLabel: String 
+public enum LabelText 
+public static func fromID(_ id: String) -> String 
+
+Engine/Sources/LayerThingEngine/LookValidator.swift
+public enum LookValidator 
+public static func problems(_ look: Look) -> [String] 
+public static func problems(_ look: Look, graph: GraphSpec?) -> [String] 
+static func identifierProblems(_ id: String) -> [String] 
+static func dialProblems(_ dial: DialSpec) -> [String] 
+static func rangeProblems(_ name: String, _ label: String, _ n: Double, _ dial: DialSpec) -> [String] 
+static func isColor(_ value: JSONValue) -> Bool 
+static func format(_ n: Double) -> String 
+static func describe(_ value: JSONValue) -> String 
+static let metalReserved: Set<String> = [
+static let metalMacros: Set<String> = [
+extension LookValidator 
+static func stateProblems(_ look: Look) -> [String] 
+static func conditionProblems(_ when: String, _ name: String, _ inputs: [String: InputSpec]) -> [String] 
+static func typeProblem(_ value: JSONValue, _ dial: DialSpec) -> String? 
+static func duplicates(_ ids: [String], _ kind: String) -> [String] 
+extension LookValidator 
+public static func graphProblems(_ graph: GraphSpec, look: Look) -> [String] 
+
+Engine/Sources/LayerThingEngine/MCPServer.swift
+public final class MCPServer: Sendable 
+public typealias Call = @Sendable (String, [String: JSONValue]) throws -> JSONValue
+public typealias Catalog = @Sendable () -> [CommandSpec]?
+static let compatibleVersions: Set<String> = ["2024-11-05", "2025-03-26", "2025-06-18"]
+let call: Call
+let catalog: Catalog
+let version: String
+public init(version: String = "0.1", catalog: @escaping Catalog =  self.version = version self.catalog = catalog self.call = call }  /// The reply to one incoming line, without a trailing newline, or nil when none is due /// (notifications, and responses to requests this server never sends). public func reply(to line: String) -> String?  guard !line.trimmingCharacters(in: .whitespaces).isEmpty else  let reply: JSONValue? if let message = try? JSONDecoder().decode(JSONValue.self, from: Data(line.utf8))  reply = handle(message) } else  reply = Self.error(.null, -32700, "Parse error: each line must be one JSON-RPC message.") } return reply.map(Self.encode) }  func handle(_ message: JSONValue) -> JSONValue?  guard let fields = message.object else  return Self.error(.null, -32600, "Invalid request: expected a JSON-RPC object.") } guard let method = fields["method"]?.string else  // A response to a request this server never sends needs no answer; anything else with an id is a bad request. guard let id = fields["id"], fields["result"] == nil, fields["error"] == nil else  return Self.error(id, -32600, "Invalid request: a request needs a method.") } // No id means a notification: act on it if needed, never answer. guard let id = fields["id"] else  let params = fields["params"]?.object ?? [:] switch method  case "initialize": let asked = params["protocolVersion"]?.string ?? "" return Self.result(id, [ "protocolVersion": .string(Self.compatibleVersions.contains(asked) ? asked : Self.protocolVersion), "capabilities": ["tools": ["listChanged": false]], "serverInfo": ["name": "layerthing", "version": .string(version)], "instructions": .string(Self.instructions), ]) case "ping": return Self.result(id, [:]) case "tools/list": return Self.result(id, ["tools": .array((catalog() ?? CommandCatalog.all).map(Self.tool))]) case "tools/call": guard let tool = params["name"]?.string else  return Self.error(id, -32602, "tools/call needs a tool name.") } guard let command = CommandCatalog.command(forTool: tool)?.rawValue ?? catalog()?.first(where:  return Self.error(id, -32602, "Unknown tool \"\(tool)\".") } let arguments: [String: JSONValue] switch params["arguments"]  case nil, .null?: arguments = [:] case .object(let object)?: arguments = object default: return Self.error(id, -32602, "Tool arguments must be a JSON object.") } return Self.result(id, run(command, arguments)) default: return Self.error(id, -32601, "Method not found: \(method)") } }  /// One catalog entry as an MCP tool, with hints a client can use to decide what needs a confirmation. static func tool(_ spec: CommandSpec) -> JSONValue  var annotations: [String: JSONValue] = ["readOnlyHint": .bool(spec.readOnly ?? false), "openWorldHint": false] if spec.readOnly != true  return [ "name": .string(CommandCatalog.toolName(spec.name)), "description": .string(spec.summary), "inputSchema": spec.params, "annotations": .object(annotations), ] }  /// A tool result. Command failures come back as `isError` results, so Claude reads the message. func run(_ command: String, _ arguments: [String: JSONValue]) -> JSONValue  let result: JSONValue do  result = try call(command, arguments) } catch  return ["content": [["type": "text", "text": .string(error.localizedDescription)]], "isError": true] } var content: [JSONValue] = [["type": "text", "text": .string(Self.compact(result))]] if command == CommandName.canvasScreenshot.rawValue, let path = result.string ?? result["path"]?.string  do  let preview = try ScreenshotPreview.make(path: path) if let note = preview.note  content.append(["type": "image", "data": .string(preview.data.base64EncodedString()), "mimeType": .string(preview.mimeType)]) } catch  content.append(["type": "text", "text": .string("Couldn't attach the screenshot: \(error.localizedDescription)")]) } } return ["content": .array(content)] }  // MARK: JSON-RPC  static func result(_ id: JSONValue, _ result: JSONValue) -> JSONValue  ["jsonrpc": "2.0", "id": id, "result": result] }  static func error(_ id: JSONValue, _ code: Int, _ message: String) -> JSONValue  ["jsonrpc": "2.0", "id": id, "error": ["code": .number(Double(code)), "message": .string(message)]] }  /// One line of compact JSON. Never contains a raw newline. static func encode(_ value: JSONValue) -> String  let encoder = JSONEncoder() encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes] if let data = try? encoder.encode(value)  let fallback = error(value["id"] ?? .null, -32603, "Internal error: the reply couldn't be written as JSON.") return String(decoding: (try? encoder.encode(fallback)) ?? Data(), as: UTF8.self) }  /// One line of JSON for a tool result's text: Claude reads it as well as the pretty form, in fewer tokens. public static func compact(_ value: JSONValue) -> String  let encoder = JSONEncoder() encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes] return (try? encoder.encode(value)).map  }  public static func pretty(_ value: JSONValue) -> String  let encoder = JSONEncoder() encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes] return (try? encoder.encode(value)).map  } }  /// The image Claude sees for `canvas.screenshot`. The file on disk stays lossless and full size; /// the preview only shrinks when Claude's vision limits would otherwise shrink or reject it. enum ScreenshotPreview  /// Claude 4.7 and later read images up to 2576 px on the long edge and 4784 visual tokens /// (28x28 px each); larger ones are downscaled by the API anyway. static let maxLongEdge = 2576 static let maxTokens = 4784 /// 5 MB once base64-encoded: the per-image cap on Bedrock and some Google Cloud setups /// (the Claude API itself allows 10 MB). Source: platform.claude.com vision docs, 2026-12-01. static let maxBytes = 3_750_000  struct Preview  var data: Data var mimeType: String var note: String? }  static func make(path: String) throws -> Preview  guard let data = FileManager.default.contents(atPath: path) else  throw CommandError("there's no readable file at \(path).") } guard let source = CGImageSourceCreateWithData(data as CFData, nil), let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any], let width = properties[kCGImagePropertyPixelWidth] as? Int, let height = properties[kCGImagePropertyPixelHeight] as? Int, width > 0, height > 0 else  throw CommandError("\(path) isn't an image.") } let isPNG = data.starts(with: [0x89, 0x50, 0x4E, 0x47]) var scale = fittingScale(width: width, height: height) if scale == 1 && isPNG && data.count <= maxBytes  return Preview(data: data, mimeType: "image/png") }  // Shrink to fit, as PNG while it's small enough, then as high-quality JPEG. var formats: [(type: String, mime: String, quality: Double?)] = [("public.png", "image/png", nil)] for _ in 0..<6  formats.append(("public.jpeg", "image/jpeg", 0.9)) let w = max(1, Int((Double(width) * scale).rounded())), h = max(1, Int((Double(height) * scale).rounded())) for format in formats  guard let image = thumbnail(source, longEdge: max(w, h)), let encoded = encode(image, type: format.type, quality: format.quality) else  if encoded.count <= maxBytes  let kind = format.mime == "image/png" ? "PNG" : "JPEG" return Preview(data: encoded, mimeType: format.mime, note: "Preview is a \(image.width)x\(image.height) \(kind), scaled from \(width)x\(height) " + "to fit Claude's image limits. The lossless full-size PNG is at \(path).") } } formats = [] scale *= 0.75 } throw CommandError("\(path) is too large to attach even when scaled down.") }  /// The largest scale, at most 1, that keeps the image inside the long-edge and visual-token limits. static func fittingScale(width: Int, height: Int) -> Double  var scale = min(1, Double(maxLongEdge) / Double(max(width, height))) func tokens(_ s: Double) -> Int  Int((Double(width) * s / 28).rounded(.up)) * Int((Double(height) * s / 28).rounded(.up)) } while tokens(scale) > maxTokens  return scale }  static func thumbnail(_ source: CGImageSource, longEdge: Int) -> CGImage?  CGImageSourceCreateThumbnailAtIndex(source, 0, [ kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true, kCGImageSourceThumbnailMaxPixelSize: longEdge, ] as CFDictionary) }  static func encode(_ image: CGImage, type: String, quality: Double?) -> Data?  let data = NSMutableData() guard let destination = CGImageDestinationCreateWithData(data as CFMutableData, type as CFString, 1, nil) else  let options = quality.map  CGImageDestinationAddImage(destination, image, options) return CGImageDestinationFinalize(destination) ? data as Data : nil } }
+public func reply(to line: String) -> String? 
+func handle(_ message: JSONValue) -> JSONValue? 
+static func tool(_ spec: CommandSpec) -> JSONValue 
+func run(_ command: String, _ arguments: [String: JSONValue]) -> JSONValue 
+static func result(_ id: JSONValue, _ result: JSONValue) -> JSONValue 
+static func error(_ id: JSONValue, _ code: Int, _ message: String) -> JSONValue 
+static func encode(_ value: JSONValue) -> String 
+public static func compact(_ value: JSONValue) -> String 
+public static func pretty(_ value: JSONValue) -> String 
+enum ScreenshotPreview 
+struct Preview 
+static func make(path: String) throws -> Preview 
+static func fittingScale(width: Int, height: Int) -> Double 
+static func thumbnail(_ source: CGImageSource, longEdge: Int) -> CGImage? 
+static func encode(_ image: CGImage, type: String, quality: Double?) -> Data? 
+
+Engine/Sources/LayerThingEngine/MetalSource.swift
+public enum MetalSource 
+struct LTVertexOut 
+struct LTFrame 
+public static func build(look: Look, output: LookOutput, lookFolder: URL, spicesFolder: URL?) throws -> String 
+static func escaped(_ path: String) -> String 
+public static func dialsStruct(_ specs: [DialSpec]) -> String 
+public static func pack(values: [String: JSONValue], specs: [DialSpec]) -> [SIMD4<Float>] 
+public static func seedFloats(_ seed: String) -> SIMD4<Float> 
+static func identifier(_ id: String) -> String 
+
+Engine/Sources/LayerThingEngine/Render.swift
+public enum Render 
+public struct Request: Sendable 
+public struct Picture: Hashable, Sendable 
+public static func values(look: Look, request: Request) throws -> (values: [String: JSONValue], time: Double) 
+static func starting(_ look: Look, in state: String?) throws -> (Look, [String: JSONValue]) 
+public static func restTime(look: Look, inputs: [String: JSONValue] = [:], base: [String: JSONValue]? = nil) -> Double 
+public static func look(folder: URL, spices: URL?, request: Request) throws -> Picture 
+public static func draw(source: String, specs: [DialSpec], values: [String: JSONValue], width: Int, height: Int, time: Double, seconds: Double) throws -> Picture 
+static func compile(_ source: String, on device: any MTLDevice) throws -> any MTLRenderPipelineState 
+public static func image(_ picture: Picture) throws -> CGImage 
+public static func writePNG(_ picture: Picture, to url: URL) throws 
+public static func readPNG(_ url: URL) throws -> Picture 
+public static func size(_ text: String) -> (width: Int, height: Int)? 
+public static func defaultSize(for look: Look) -> (width: Int, height: Int) 
+
+Engine/Sources/LayerThingEngine/StateMachine.swift
+public enum StateMachine 
+public struct InputEvent: Codable, Hashable, Sendable 
+public struct LayerStatus: Hashable, Sendable 
+public struct Evaluation: Hashable, Sendable 
+public struct Carry: Hashable, Sendable 
+public static func values(look: Look, inputs: [String: JSONValue] = [:], events: [InputEvent] = [], time: Double, base: [String: JSONValue]? = nil) -> [String: JSONValue] 
+public static func evaluate(look: Look, inputs: [String: JSONValue] = [:], events: [InputEvent] = [], time: Double, base: [String: JSONValue]? = nil, carry: [String: Carry] = [:]) -> Evaluation 
+extension StateMachine 
+struct Layer 
+struct LayerRun 
+static func mix(_ a: JSONValue, _ b: JSONValue, _ p: Double, type: DialType?, discreteTakesTarget: Bool) -> JSONValue 
+static func hex(r: Double, g: Double, b: Double, a: Double) -> String 
+extension StateMachine 
+struct Condition: Hashable 
+extension StateMachine 
+public enum Curve: Hashable, Sendable 
+
+Engine/Sources/LayerThingEngine/UnixSocket.swift
+enum UnixSocket 
+struct Failure: Error, LocalizedError 
+struct TimedOut: Error 
+static func failure(_ what: String, _ code: Int32 = errno) -> Failure 
+static func withAddress<T>(_ path: String, _ body: (UnsafePointer<sockaddr>, socklen_t) throws -> T) throws -> T 
+static func makeSocket() throws -> Int32 
+static func configure(_ fd: Int32) 
+static func setNonBlocking(_ fd: Int32) 
+static func open(_ path: String) throws -> Int32 
+static func isListening(_ path: String) -> Bool 
+static func wait(_ fd: Int32, for events: Int32, until deadline: ContinuousClock.Instant) throws 
+static func writeAll(_ fd: Int32, _ data: Data, until deadline: ContinuousClock.Instant) throws 
+static func readLine(_ fd: Int32, buffer: inout Data, until deadline: ContinuousClock.Instant) throws -> Data? 
+static func newline(in data: Data, from offset: Int) -> Int? 

@@ -1,0 +1,27 @@
+{
+  "format": "layerthing.look",
+  "version": 1,
+  "name": "Screen",
+  "about": "Two inks through halftone screens on paper, in Metal. It is built almost entirely from spices: halftone, paper, color, noise and hash.",
+  "outputs": [
+    { "kind": "metal", "entry": "outputs/metal/look.metal", "spices": ["hash", "noise", "color", "halftone", "paper"] }
+  ],
+  "dials": [
+    { "id": "ink1", "label": "Ink 1", "type": "color", "default": "#e8452c", "group": "Inks",
+      "sweet": ["#e8452c", "#f2b632", "#ff6fa8", "#2fb56a"] },
+    { "id": "ink2", "label": "Ink 2", "type": "color", "default": "#2a5cd8", "group": "Inks",
+      "sweet": ["#2a5cd8", "#1b1a1f", "#0f7f86", "#6a4bb5"] },
+    { "id": "paper", "label": "Paper", "type": "color", "default": "#f4efe6", "group": "Inks",
+      "sweet": ["#f4efe6", "#f6f3ec", "#efe7d8"] },
+    { "id": "field", "label": "Field", "type": "choice", "options": ["blobs", "ramp"], "default": "blobs", "group": "Picture" },
+    { "id": "seed", "label": "Seed", "type": "seed", "default": "a1", "group": "Picture" },
+    { "id": "screen", "label": "Dot", "type": "choice", "options": ["round", "cosine", "line"], "default": "cosine", "group": "Screen",
+      "help": "The shape of the screen. Cosine dots chain together at half coverage." },
+    { "id": "cell", "label": "Dot size", "type": "number", "min": 4, "max": 40, "default": 12, "sweet": [8, 18], "group": "Screen" },
+    { "id": "angle1", "label": "Angle 1", "type": "number", "min": 0, "max": 90, "step": 1, "default": 15, "group": "Screen" },
+    { "id": "angle2", "label": "Angle 2", "type": "number", "min": 0, "max": 90, "step": 1, "default": 75, "group": "Screen" },
+    { "id": "gain", "label": "Dot gain", "type": "number", "min": 0, "max": 1, "default": 0.2, "sweet": [0.05, 0.4], "group": "Press" },
+    { "id": "tooth", "label": "Paper tooth", "type": "number", "min": 0, "max": 1, "default": 0.5, "sweet": [0.3, 0.8], "group": "Press" }
+  ],
+  "sizes": ["1:1", "a4"]
+}
