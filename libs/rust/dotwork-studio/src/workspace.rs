@@ -24,13 +24,13 @@ use dotwork_schema::{
 };
 use serde_json::{json, Map, Value};
 
-use crate::board::BoardSession;
+use crate::board::{decode_board_bytes, BoardSession};
 use crate::canvas::LoadedLook;
 use crate::clock::Clock;
 use crate::error::CommandError;
 use crate::project::{
     is_zip, manifest_chunks, BrushworkProject, CompileProgress, CompileService, DotworkLoader, DotworkProject,
-    JsonDotworkLoader, LookProject, OpenedProject, ProjectData, StoreChunks, BOOK_FILE,
+    EmbeddedBoardPackage, JsonDotworkLoader, LookProject, OpenedProject, ProjectData, StoreChunks, BOOK_FILE,
 };
 use crate::store::{normalize, AccessPolicy, ExpectedRev, ProjectStore, Rev, Roots, StoreEntry, StoreError, Stored};
 
@@ -162,6 +162,7 @@ struct Loaded {
     file: PathBuf,
     rev: Rev,
     data: ProjectData,
+    board_package: Option<EmbeddedBoardPackage>,
 }
 
 /// Projects in the roots, through a store, with an injected `.dotwork` loader and compiler.
@@ -383,6 +384,7 @@ impl WorkspaceHost {
                 file: loaded.file,
                 rev: loaded.rev,
                 data: loaded.data,
+                board_package: loaded.board_package,
                 granted: grants.added,
             }),
             Err(error) => {
@@ -440,24 +442,24 @@ impl WorkspaceHost {
         let extension = target.extension().and_then(|ext| ext.to_str());
         let dotwork = |stored: &Stored, grants: &mut Grants<'_>| -> Result<Loaded, CommandError> {
             let project = self.read_dotwork(target, &stored.bytes, Some(grants)).map_err(|error| cant(&error))?;
-            Ok(Loaded { kind: ProjectKind::Dotwork, file: target.to_path_buf(), rev: stored.rev.clone(), data: ProjectData::Dotwork(Box::new(project)) })
+            Ok(Loaded {
+                kind: ProjectKind::Dotwork,
+                file: target.to_path_buf(),
+                rev: stored.rev.clone(),
+                data: ProjectData::Dotwork(Box::new(project)),
+                board_package: None,
+            })
         };
-        if extension == Some(DOTWORK_EXTENSION) || is_zip(&stored.bytes) {
-            return dotwork(&stored, grants);
-        }
-        let text = stored.text().map_err(|_| cant(&"it isn't a ZIP .dotwork or UTF-8 JSON."))?;
-        let raw: Value = serde_json::from_str(text).map_err(|error| cant(&format!("it isn't JSON ({error}).")))?;
-        let format = raw.get("format").and_then(Value::as_str);
-        if extension == Some(BOARD_EXTENSION) || format == Some(BOARD_FORMAT) {
-            if let Some(other) = format.filter(|format| *format != BOARD_FORMAT) {
-                return Err(cant(&format!("it is a \"{other}\" file, not a board ({BOARD_FORMAT}).")));
-            }
-            let board = Board::from_json(text).map_err(|error| cant(&error))?;
+        let grant_board_looks = |board: &Board, grants: &mut Grants<'_>| {
             // Looks beside the board and saves reach its folder; looks elsewhere, their own folders,
             // and only folders that really are looks: a board can't widen access to anything else.
+            // Embedded looks (`bundle:<id>`) live inside the `.layerthing` archive and need no folder grant.
             let folder = target.parent().map_or_else(|| target.to_path_buf(), Path::to_path_buf);
             grants.grant(&folder);
             for spec in &board.canvases {
+                if spec.embedded_look_id().is_some() {
+                    continue;
+                }
                 let Some(look) = &spec.look else { continue };
                 let look = Path::new(look);
                 let joined = if look.is_absolute() { look.to_path_buf() } else { folder.join(look) };
@@ -468,7 +470,41 @@ impl WorkspaceHost {
                 };
                 grants.grant_if(&joined, |granted| self.store.read(&granted.join(LOOK_FILE)).is_ok());
             }
-            return Ok(Loaded { kind: ProjectKind::Board, file: target.to_path_buf(), rev: stored.rev.clone(), data: ProjectData::Board(Box::new(board)) });
+        };
+        if is_zip(&stored.bytes) {
+            let zip_board = extension == Some(BOARD_EXTENSION) || is_zip_board_archive(&stored.bytes);
+            if zip_board {
+                let (board, package) = decode_board_bytes(&stored.bytes).map_err(|error| cant(&error))?;
+                grant_board_looks(&board, grants);
+                return Ok(Loaded {
+                    kind: ProjectKind::Board,
+                    file: target.to_path_buf(),
+                    rev: stored.rev.clone(),
+                    data: ProjectData::Board(Box::new(board)),
+                    board_package: package,
+                });
+            }
+            return dotwork(&stored, grants);
+        }
+        if extension == Some(DOTWORK_EXTENSION) {
+            return dotwork(&stored, grants);
+        }
+        let text = stored.text().map_err(|_| cant(&"it isn't a ZIP .layerthing/.dotwork or UTF-8 JSON."))?;
+        let raw: Value = serde_json::from_str(text).map_err(|error| cant(&format!("it isn't JSON ({error}).")))?;
+        let format = raw.get("format").and_then(Value::as_str);
+        if extension == Some(BOARD_EXTENSION) || format == Some(BOARD_FORMAT) {
+            if let Some(other) = format.filter(|format| *format != BOARD_FORMAT) {
+                return Err(cant(&format!("it is a \"{other}\" file, not a board ({BOARD_FORMAT}).")));
+            }
+            let board = Board::from_json(text).map_err(|error| cant(&error))?;
+            grant_board_looks(&board, grants);
+            return Ok(Loaded {
+                kind: ProjectKind::Board,
+                file: target.to_path_buf(),
+                rev: stored.rev.clone(),
+                data: ProjectData::Board(Box::new(board)),
+                board_package: None,
+            });
         }
         if format == Some(DOTWORK_FORMAT) {
             return dotwork(&stored, grants);
@@ -483,6 +519,7 @@ impl WorkspaceHost {
                 file: target.to_path_buf(),
                 rev: stored.rev.clone(),
                 data: ProjectData::Brushwork(Box::new(BrushworkProject { book })),
+                board_package: None,
             });
         }
         Err(WorkspaceHost::not_a_project(target))
@@ -538,6 +575,7 @@ impl WorkspaceHost {
             file,
             rev: stored.rev.clone(),
             data: ProjectData::Look(Box::new(LookProject { loaded, problems, unknown_keys })),
+            board_package: None,
         })
     }
 
@@ -551,6 +589,7 @@ impl WorkspaceHost {
             file: file.to_path_buf(),
             rev: stored.rev.clone(),
             data: ProjectData::Brushwork(Box::new(BrushworkProject { book })),
+            board_package: None,
         })
     }
 
@@ -558,9 +597,14 @@ impl WorkspaceHost {
     pub fn open_board(&self, path: &Path) -> Result<BoardSession, CommandError> {
         let opened = self.open(path)?;
         match opened.data {
-            ProjectData::Board(board) => {
-                Ok(BoardSession::from_board(self.store(), self.clock(), Some(opened.path), Some(opened.rev), *board))
-            }
+            ProjectData::Board(board) => Ok(BoardSession::from_board_package(
+                self.store(),
+                self.clock(),
+                Some(opened.path),
+                Some(opened.rev),
+                *board,
+                opened.board_package,
+            )),
             _ => {
                 self.release(&opened.granted);
                 Err(CommandError::new(format!("{} isn't a board (.layerthing).", opened.path.display())))
@@ -941,6 +985,18 @@ impl WorkspaceHost {
             }
             other => Err(CommandError::new(format!("No workspace command {other}."))),
         }
+    }
+}
+
+fn is_zip_board_archive(bytes: &[u8]) -> bool {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        dotwork_export::is_board_archive(bytes)
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = bytes;
+        false
     }
 }
 

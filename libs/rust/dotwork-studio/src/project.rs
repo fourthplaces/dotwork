@@ -430,6 +430,14 @@ impl ProjectData {
     }
 }
 
+/// Optional embedded payload carried by a single-file ZIP `.layerthing` archive
+/// (`preview.png`, `skins/<id>/...`, `assets/...`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct EmbeddedBoardPackage {
+    pub preview_png: Option<Vec<u8>>,
+    pub entries: BTreeMap<String, Vec<u8>>,
+}
+
 /// What `workspace.open` found and loaded.
 #[derive(Clone, Debug)]
 pub struct OpenedProject {
@@ -441,6 +449,8 @@ pub struct OpenedProject {
     /// That file's revision when it was read.
     pub rev: Rev,
     pub data: ProjectData,
+    /// Embedded skins, assets, and preview thumbnail when `path` was a ZIP `.layerthing` archive.
+    pub board_package: Option<EmbeddedBoardPackage>,
     /// What this open made reachable outside the roots (desktop policy only); empty inside them.
     pub granted: Vec<PathBuf>,
 }

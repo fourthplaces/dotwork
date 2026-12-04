@@ -68,8 +68,8 @@ pub use native::{ExportCompiler, ExportLoader};
 pub use origin::EditOrigin;
 pub use project::{
     is_zip, manifest_chunks, BrushworkProject, BundleContainer, CompileOutput, CompileProgress, CompileService,
-    DotworkLoader, DotworkProject, JsonDotworkLoader, LookProject, ManifestChunk, OpenedProject, ProjectData, ReadFile,
-    StoreChunks, BOOK_FILE, CHUNK_FOLDER_SUFFIX,
+    DotworkLoader, DotworkProject, EmbeddedBoardPackage, JsonDotworkLoader, LookProject, ManifestChunk, OpenedProject,
+    ProjectData, ReadFile, StoreChunks, BOOK_FILE, CHUNK_FOLDER_SUFFIX,
 };
 pub use sha256::{content_hash, sha256_hex, HASH_PREFIX};
 pub use store::{

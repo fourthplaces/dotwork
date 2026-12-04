@@ -100,7 +100,10 @@ pub mod upgrade;
 pub mod validate;
 pub mod wire;
 
-pub use board::{format_board_json, Board, CanvasSpec, PageSpec, Viewport, BOARD_EXTENSION, BOARD_FORMAT, BOARD_VERSION};
+pub use board::{
+    format_board_json, Board, CanvasSpec, PageSpec, Viewport, BOARD_EXTENSION, BOARD_FORMAT, BOARD_VERSION,
+    BUNDLE_LOOK_PREFIX,
+};
 pub use book::{
     BookBackplate, BookDocument, BookEntity, BookHold, BookScene, ChangeTransition, NodeTransitionConfig,
     PhaseTransitionKind, PhaseTransitionOverride, WindMode,

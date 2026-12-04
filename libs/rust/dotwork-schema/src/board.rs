@@ -14,6 +14,8 @@ use crate::look::OutputKind;
 
 pub const BOARD_FORMAT: &str = "layerthing.board";
 pub const BOARD_EXTENSION: &str = "layerthing";
+/// Prefix on `CanvasSpec.look` naming a look embedded inside a ZIP `.layerthing` archive (`skins/<id>/`).
+pub const BUNDLE_LOOK_PREFIX: &str = "bundle:";
 /// The newest board version this build reads and writes.
 pub const BOARD_VERSION: i64 = 1;
 
@@ -182,6 +184,11 @@ impl CanvasSpec {
 
     pub fn y(&self) -> f64 {
         self.position.get(1).copied().unwrap_or(0.0)
+    }
+
+    /// When `look` is `"bundle:<id>"`, returns `<id>` (embedded under `skins/<id>/` in a `.layerthing` archive).
+    pub fn embedded_look_id(&self) -> Option<&str> {
+        self.look.as_deref().and_then(|raw| raw.strip_prefix(BUNDLE_LOOK_PREFIX))
     }
 }
 

@@ -1,6 +1,27 @@
 # Portable `DotworkStudio` Host & Swift 6 Pressure-Test Plan
 
-> **Goal:** Design a clean, Paperclip-inspired portable Rust **`DotworkStudio` Host** that manages workspaces, project galleries, boards, looks, compilation, and Claude MCP — embedded **in-process via FFI** inside native macOS Swift (`designers/layerthing-macos/`) and runnable as **`dotwork-server`** (HTTP/WebSocket) for the Web Designer (local or hosted online) — and **pressure-test it concretely in a real Swift 6 + Metal target** before committing to the full wiring.
+> **Goal:** Design a clean, document-centric portable Rust **`DotworkStudio` Host** centered on cross-platform single-file **`.layerthing` projects** (`Project → Pages → Canvases` — plain JSON OR self-contained ZIP archive with embedded `bundle:<id>` skins, assets, and `preview.png`) — embedded **in-process via FFI** inside native macOS Swift (`designers/layerthing-macos/`) and runnable as **`dotwork-server`** (HTTP/WebSocket) for the Web Designer (local or hosted online) — and **pressure-test it concretely in a real Swift 6 + Metal target** before committing to the full wiring.
+
+---
+
+## 0. Document-Centric Single-File Project Model (`*.layerthing` vs `*.dotwork`)
+
+**One project file = one Studio window**, using the existing `.layerthing` extension across macOS, Windows, Linux, iOS, and Web — mirroring `.dotwork`'s "one extension, two containers" pattern:
+
+```text
+MyProject.layerthing     ← ONE extension across macOS, Windows, Linux, iOS, Web
+├── Plain JSON form      ← lightweight `layerthing.board` v1 JSON referencing external look folders
+└── ZIP archive form     ← single self-contained file (double-click on any OS, drag into Web):
+    ├── preview.png      ← stored uncompressed (STORE) for instant QuickLook / Web thumbnails
+    ├── board.json       ← `layerthing.board` v1 JSON (pages[] → canvases[], DEFLATE)
+    ├── skins/<id>/...   ← embedded looks/skins referenced as "bundle:<id>" in `canvas.look`
+    └── assets/...       ← embedded textures/media (STORE for binary media, DEFLATE for text)
+```
+
+- **Clear product/engine naming split (never conflated):**
+  - **LayerThing = the designer app → `*.layerthing` (Authoring Project — Issue #2):** Multi-page Studio project (`Pages → Canvases`). Plain JSON for lightweight repo boards OR deterministic single-file ZIP (`dotwork_export::BoardArchive`) carrying embedded skins, assets, and `preview.png`. `BoardArchive::pack_folder` / `unpack_to_folder` convert losslessly between single-file `.layerthing` and an unpacked Git folder (`board.json`, `preview.png`, `skins/`, `assets/`).
+  - **Dotwork = the engine → `*.dotwork` (Compiled Deliverable — Issue #1):** Closed-algebra compiled single artwork (`skin + config + baked`) produced by the Dotwork engine and consumed by `@dotwork/player` / `DotworkPlayer` or remixed via `dotwork compile`.
+- **Optional Recents / Cloud Library:** On desktop, Finder/Explorer + native `Open Recent` is primary; on Web/Cloud, a lightweight library view lists `.layerthing` projects backed by `FileSystemStore` or S3+Postgres.
 
 ---
 
@@ -47,7 +68,9 @@ Every capability lives as a clean Rust library crate under `libs/rust/`, and a *
 | `dotwork compile <in>` | `dotwork-export` + `dotwork-shader` | Runs the 4-stage pipeline (`Medium → Prepare → Bake → Live`) on a skin OR remixes an existing `.dotwork` with overrides, emitting `.dotwork` + `.d.ts` + `RenderReceipt` |
 | `dotwork export <in>` | `dotwork-export` | Exports standalone Web folder, raw Metal folder, or `.dotwork` bundle |
 | `dotwork render <in>` | `dotwork-eval` + `dotwork-shader` + `wgpu` | Headless GPU render to lossless PNG (any `SizePreset` / 300ppi) or `--fps 60` frame sequence |
-| `dotwork check <path>` | `dotwork-schema` | Validates `look.json`, `graph.json`, `*.dotwork`, and unknown keys |
+| `dotwork pack <dir> -o <file.layerthing>` | `dotwork-export` | Packs an unpacked Git project folder into a cross-platform single-file ZIP `.layerthing` archive |
+| `dotwork unpack <file.layerthing> -o <dir>` | `dotwork-export` | Unpacks a ZIP `.layerthing` archive into a Git-friendly folder (`board.json`, `skins/`, `assets/`) |
+| `dotwork check <path>` | `dotwork-schema` | Validates `*.layerthing`, `look.json`, `graph.json`, `*.dotwork`, and unknown keys |
 | `dotwork workspace ...` | `dotwork-studio::workspace` | Lists, inspects, or scaffolds projects in the workspace gallery from CLI/scripts |
 | `dotwork call <cmd>` | `dotwork-studio::commands` | Sends any CommandCatalog call to running macOS LayerThing (Unix socket) OR `dotwork serve` (HTTP/WS) |
 | `dotwork mcp` | `dotwork-studio::commands` | Stdio MCP server for Claude / Astra routing transparently to macOS LayerThing OR `dotwork serve` |

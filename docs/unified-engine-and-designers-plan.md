@@ -114,8 +114,8 @@ dotwork/
 │   │   ├── Cargo.toml                  # workspace members + shared dependency versions
 │   │   ├── dotwork-core/               # Pure zero-I/O engine: Skin IR + edge codecs, Dials, StateMachine+Springs,
 │   │   │                               # Naga WGSL->MSL/GLSL/SPIR-V compiler, .dotwork bundle & type codegen
-│   │   ├── dotwork-studio/             # Stateful authoring: WorkspaceHost, Boards, Undo, Activity,
-│   │   │                               # held-dial deferral, CommandCatalog, 4-stage compile orchestrator
+│   │   ├── dotwork-studio/             # Stateful authoring: BoardSession/CanvasSession (plain JSON + single-file ZIP .layerthing),
+│   │   │                               # WorkspaceHost, Undo, Activity, held-dial deferral, CommandCatalog, 4-stage compile orchestrator
 │   │   ├── dotwork-brushwork/          # Optional native wgpu/Metal Brushwork painterly engine
 │   │   └── targets/
 │   │       ├── dotwork-ffi/            # Thin C-ABI + UniFFI shell (Apple XCFramework + Android .aar)

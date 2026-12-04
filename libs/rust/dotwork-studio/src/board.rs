@@ -10,7 +10,7 @@
 //!   ([`ExpectedRev`](crate::ExpectedRev)): a file changed by someone else since is a conflict, never
 //!   overwritten.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
@@ -23,6 +23,7 @@ use crate::clock::Clock;
 use crate::error::CommandError;
 use crate::ids::CanvasInstanceId;
 use crate::origin::EditOrigin;
+use crate::project::{is_zip, EmbeddedBoardPackage};
 use crate::store::{normalize, ExpectedRev, ProjectStore, Rev, StoreError};
 use crate::undo::{UndoAction, UndoStack};
 
@@ -73,20 +74,23 @@ pub struct BoardSession {
     activity: ActivityLog,
     undo: UndoStack,
     dirty: bool,
+    /// `true` when this board was opened as (or carries) a single-file ZIP `.layerthing` archive.
+    is_archive: bool,
+    /// Optional root `preview.png` stored inside a ZIP `.layerthing` archive.
+    preview_png: Option<Vec<u8>>,
+    /// Embedded `skins/<id>/...` and `assets/...` files carried by a ZIP `.layerthing` archive.
+    embedded_files: BTreeMap<String, Vec<u8>>,
 }
 
 impl BoardSession {
-    /// Reads a board file through the store.
+    /// Reads a board file (plain JSON or single-file ZIP `.layerthing` archive) through the store.
     pub fn open(store: Arc<dyn ProjectStore>, clock: Arc<dyn Clock>, path: &Path) -> Result<BoardSession, CommandError> {
         let path = normalize(path)
             .ok_or_else(|| CommandError::new(format!("A board path must be absolute, not {}", path.display())))?;
         let stored = store.read(&path).map_err(|error| CommandError::new(error.to_string()))?;
-        let board = stored
-            .text()
-            .map_err(|error| error.to_string())
-            .and_then(|text| Board::from_json(text).map_err(|error| error.to_string()))
+        let (board, package) = decode_board_bytes(&stored.bytes)
             .map_err(|error| CommandError::new(format!("Can't read {}: {error}", path.display())))?;
-        Ok(BoardSession::from_board(store, clock, Some(path), Some(stored.rev), board))
+        Ok(BoardSession::from_board_package(store, clock, Some(path), Some(stored.rev), board, package))
     }
 
     /// A new board with no file yet.
@@ -102,8 +106,25 @@ impl BoardSession {
         rev: Option<Rev>,
         board: Board,
     ) -> BoardSession {
+        BoardSession::from_board_package(store, clock, path, rev, board, None)
+    }
+
+    /// A session over a board and optional embedded ZIP `.layerthing` package already read at `rev`.
+    pub(crate) fn from_board_package(
+        store: Arc<dyn ProjectStore>,
+        clock: Arc<dyn Clock>,
+        path: Option<PathBuf>,
+        rev: Option<Rev>,
+        board: Board,
+        package: Option<EmbeddedBoardPackage>,
+    ) -> BoardSession {
         let pages = pages_of(&board);
         let showing = pages.iter().find(|page| Some(&page.id) == board.page.as_ref()).unwrap_or(&pages[0]).clone();
+        let is_archive = package.is_some();
+        let (preview_png, embedded_files) = match package {
+            Some(pkg) => (pkg.preview_png, pkg.entries),
+            None => (None, BTreeMap::new()),
+        };
         let mut session = BoardSession {
             store,
             clock,
@@ -122,6 +143,9 @@ impl BoardSession {
             activity: ActivityLog::new(),
             undo: UndoStack::default(),
             dirty: false,
+            is_archive,
+            preview_png,
+            embedded_files,
         };
         for spec in board.canvases {
             let canvas = session.make_canvas(spec);
@@ -188,6 +212,46 @@ impl BoardSession {
     /// Something the board file stores changed since it was read or saved.
     pub fn is_dirty(&self) -> bool {
         self.dirty
+    }
+
+    /// Whether this board is stored as a single-file ZIP `.layerthing` archive.
+    pub fn is_archive(&self) -> bool {
+        self.is_archive || !self.embedded_files.is_empty() || self.preview_png.is_some()
+    }
+
+    /// Root `preview.png` bytes carried by a ZIP `.layerthing` archive, when present.
+    pub fn preview_png(&self) -> Option<&[u8]> {
+        self.preview_png.as_deref()
+    }
+
+    /// Updates or clears the root `preview.png` thumbnail (enabling ZIP archive saving when set).
+    pub fn set_preview_png(&mut self, png: Option<Vec<u8>>) {
+        self.preview_png = png;
+        if self.preview_png.is_some() {
+            self.is_archive = true;
+        }
+        self.dirty = true;
+    }
+
+    /// Embedded `skins/<id>/...` and `assets/...` entries carried by a ZIP `.layerthing` archive.
+    pub fn embedded_files(&self) -> &BTreeMap<String, Vec<u8>> {
+        &self.embedded_files
+    }
+
+    /// Embeds a skin file at `skins/<skin_id>/<rel_path>` inside this `.layerthing` project archive.
+    pub fn embed_skin_file(&mut self, skin_id: &str, rel_path: &str, bytes: Vec<u8>) {
+        self.embedded_files
+            .insert(format!("skins/{skin_id}/{rel_path}"), bytes);
+        self.is_archive = true;
+        self.dirty = true;
+    }
+
+    /// Embeds an asset file at `assets/<rel_path>` inside this `.layerthing` project archive.
+    pub fn embed_asset(&mut self, rel_path: &str, bytes: Vec<u8>) {
+        self.embedded_files
+            .insert(format!("assets/{rel_path}"), bytes);
+        self.is_archive = true;
+        self.dirty = true;
     }
 
     pub fn undo_name(&self) -> Option<&str> {
@@ -264,15 +328,19 @@ impl BoardSession {
         if !spec.page.as_ref().is_some_and(|page| self.pages.iter().any(|known| &known.id == page)) {
             spec.page = Some(self.pages[0].id.clone());
         }
-        let (folder, loaded) = match spec.look.clone() {
-            None => (None, None),
-            Some(path) => match self.resolve_look(&path) {
-                Some(folder) => {
-                    let loaded = load_look(self.store.as_ref(), &folder);
-                    (Some(folder), Some(loaded))
-                }
-                None => (None, Some(Err(format!("Can't read {path}/{LOOK_FILE}: the board has no folder yet.")))),
-            },
+        let (folder, loaded) = if let Some(skin_id) = spec.embedded_look_id() {
+            (None, Some(load_embedded_look(&self.embedded_files, skin_id)))
+        } else {
+            match spec.look.clone() {
+                None => (None, None),
+                Some(path) => match self.resolve_look(&path) {
+                    Some(folder) => {
+                        let loaded = load_look(self.store.as_ref(), &folder);
+                        (Some(folder), Some(loaded))
+                    }
+                    None => (None, Some(Err(format!("Can't read {path}/{LOOK_FILE}: the board has no folder yet.")))),
+                },
+            }
         };
         self.used_ids.insert(spec.id.clone());
         let mut journal = Journal::new(self.clock.now());
@@ -872,8 +940,14 @@ impl BoardSession {
     /// Reads a canvas's look again through the store (`canvas.reload`, or the file watcher with the
     /// changed names, which are logged).
     pub fn reload_canvas(&mut self, id: &str, changed: &[String]) -> Result<(), CommandError> {
-        let folder = self.require(id)?.look_folder().map(Path::to_path_buf);
-        let loaded = folder.as_ref().map(|folder| load_look(self.store.as_ref(), folder));
+        let canvas = self.require(id)?;
+        let embedded = canvas.spec().embedded_look_id().map(str::to_string);
+        let folder = canvas.look_folder().map(Path::to_path_buf);
+        let loaded = if let Some(skin_id) = embedded {
+            Some(load_embedded_look(&self.embedded_files, &skin_id))
+        } else {
+            folder.as_ref().map(|folder| load_look(self.store.as_ref(), folder))
+        };
         self.with_canvas(id, |canvas, journal| {
             canvas.note_file_change(changed, journal);
             match loaded {
@@ -1056,8 +1130,13 @@ impl BoardSession {
     }
 
     fn write_to(&mut self, path: PathBuf, expected: ExpectedRev) -> Result<PathBuf, CommandError> {
-        let text = self.to_json();
-        match self.store.write(&path, text.as_bytes(), &expected) {
+        let bytes = if self.is_archive() {
+            encode_board_archive_bytes(self.to_board(), self.preview_png.clone(), self.embedded_files.clone())
+                .map_err(CommandError::new)?
+        } else {
+            self.to_json().into_bytes()
+        };
+        match self.store.write(&path, &bytes, &expected) {
             Ok(rev) => {
                 let folder = self.folder();
                 for canvas in &mut self.canvases {
@@ -1082,13 +1161,21 @@ impl BoardSession {
     pub fn reload(&mut self) -> Result<(), CommandError> {
         let Some(path) = self.path.clone() else { return Ok(()) };
         let stored = self.store.read(&path).map_err(|error| CommandError::new(error.to_string()))?;
-        let board = stored
-            .text()
-            .map_err(|error| error.to_string())
-            .and_then(|text| Board::from_json(text).map_err(|error| error.to_string()))
+        let (board, package) = decode_board_bytes(&stored.bytes)
             .map_err(|error| CommandError::new(format!("Can't read {}: {error}", path.display())))?;
         let selection = self.selected.clone();
         self.stash_viewport();
+        self.is_archive = package.is_some();
+        match package {
+            Some(pkg) => {
+                self.preview_png = pkg.preview_png;
+                self.embedded_files = pkg.entries;
+            }
+            None => {
+                self.preview_png = None;
+                self.embedded_files.clear();
+            }
+        }
         let kept: HashMap<String, Option<Viewport>> =
             self.pages.iter().map(|page| (page.id.clone(), page.viewport.clone())).collect();
         self.pages = pages_of(&board)
@@ -1217,6 +1304,73 @@ pub(crate) fn load_look(store: &dyn ProjectStore, folder: &Path) -> Result<Loade
     let mut loaded = LoadedLook::from_texts(text, graph_text).map_err(|error| failed(&error))?;
     loaded.warnings.extend(warnings);
     Ok(loaded)
+}
+
+/// Reads an embedded look (`skins/<skin_id>/look.json` and optional `graph.json`) from a ZIP `.layerthing` archive.
+fn load_embedded_look(entries: &BTreeMap<String, Vec<u8>>, skin_id: &str) -> Result<LoadedLook, String> {
+    let look_key = format!("skins/{skin_id}/{LOOK_FILE}");
+    let failed = |error: &dyn std::fmt::Display| format!("Can't read {look_key}: {error}");
+    let look_bytes = entries
+        .get(&look_key)
+        .ok_or_else(|| format!("Can't read {look_key}: missing from .layerthing archive."))?;
+    let text = std::str::from_utf8(look_bytes).map_err(|error| failed(&error))?;
+    let mut warnings = Vec::new();
+    let graph_key = format!("skins/{skin_id}/{GRAPH_FILE}");
+    let graph_text = match entries.get(&graph_key) {
+        Some(bytes) => match std::str::from_utf8(bytes) {
+            Ok(text) => Some(text),
+            Err(error) => {
+                warnings.push(format!("graph.json: {error}"));
+                None
+            }
+        },
+        None => None,
+    };
+    let mut loaded = LoadedLook::from_texts(text, graph_text).map_err(|error| failed(&error))?;
+    loaded.warnings.extend(warnings);
+    Ok(loaded)
+}
+
+/// Decodes either a plain-JSON `.layerthing` board or a single-file ZIP `.layerthing` archive.
+pub(crate) fn decode_board_bytes(bytes: &[u8]) -> Result<(Board, Option<EmbeddedBoardPackage>), String> {
+    if is_zip(bytes) {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let archive = dotwork_export::BoardArchive::from_bytes(bytes, dotwork_export::ReadLimits::default())
+                .map_err(|error| error.to_string())?;
+            return Ok((
+                archive.board,
+                Some(EmbeddedBoardPackage {
+                    preview_png: archive.preview_png,
+                    entries: archive.entries,
+                }),
+            ));
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            return Err("ZIP .layerthing archives require a native build or host unzipper.".to_string());
+        }
+    }
+    let text = std::str::from_utf8(bytes).map_err(|error| error.to_string())?;
+    let board = Board::from_json(text).map_err(|error| error.to_string())?;
+    Ok((board, None))
+}
+
+fn encode_board_archive_bytes(
+    board: Board,
+    preview_png: Option<Vec<u8>>,
+    entries: BTreeMap<String, Vec<u8>>,
+) -> Result<Vec<u8>, String> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let archive = dotwork_export::BoardArchive { board, preview_png, entries };
+        archive.to_bytes().map_err(|error| error.to_string())
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (board, preview_png, entries);
+        Err("Writing ZIP .layerthing archives requires a native build.".to_string())
+    }
 }
 
 /// How a board in `folder` names a look folder: relative when the board has a folder, else absolute.

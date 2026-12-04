@@ -782,12 +782,13 @@ impl Studio {
                         index
                     }
                     None => {
-                        let session = BoardSession::from_board(
+                        let session = BoardSession::from_board_package(
                             self.workspace.store(),
                             self.workspace.clock(),
                             Some(path.clone()),
                             Some(opened.rev),
                             *board,
+                            opened.board_package,
                         );
                         self.boards.push(session);
                         self.boards.len() - 1

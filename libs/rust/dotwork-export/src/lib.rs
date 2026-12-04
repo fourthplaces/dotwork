@@ -23,6 +23,7 @@
 #![forbid(unsafe_code)]
 
 pub mod assets;
+pub mod board_archive;
 pub mod build;
 pub mod compile;
 pub mod container;
@@ -37,6 +38,10 @@ pub mod standalone;
 pub mod upgrade_skin;
 
 pub use assets::{check_asset, extension_for, is_binary_media};
+pub use board_archive::{
+    is_board_archive, read_board_preview, BoardArchive, BOARD_ARCHIVE_ENTRY, BOARD_ASSETS_DIR,
+    BOARD_PREVIEW_ENTRY, BOARD_SKINS_DIR,
+};
 pub use build::{
     bundle_for_module, bundle_from_module_dir, read_module, render_host_module, sandboxed_module, skin_for_module,
     BuildOptions, MAIN_NODE,

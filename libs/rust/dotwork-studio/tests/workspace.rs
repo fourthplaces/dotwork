@@ -553,3 +553,74 @@ fn the_portable_store_and_host_agree_with_the_disk() {
     assert_eq!(host.loader().name(), "dotwork-export");
     assert_eq!(host.compiler().map(|compiler| compiler.name()), Some("dotwork-export"));
 }
+
+#[test]
+fn single_file_zip_layerthing_opens_edits_saves_and_reopens_with_embedded_skins() {
+    let s = space("zip-layerthing", AccessPolicy::LocalDesktop);
+    let project_path = s.outside("Studio.layerthing");
+    std::fs::create_dir_all(project_path.parent().unwrap()).unwrap();
+
+    // Build a self-contained single-file ZIP `.layerthing` project outside workspace roots
+    // (simulating a designer double-clicking a `.layerthing` file anywhere on macOS/Windows/Linux).
+    let mut c1 = dotwork_schema::CanvasSpec::new("c1", vec![1080.0, 1080.0], vec![0.0, 0.0]);
+    c1.name = Some("Currents Hero".into());
+    c1.page = Some("p1".into());
+    c1.look = Some("bundle:currents".into());
+    let mut board = dotwork_schema::Board::new(vec![c1], None);
+    board.pages = Some(vec![
+        dotwork_schema::PageSpec::new("p1", "Hero"),
+        dotwork_schema::PageSpec::new("p2", "Explorations"),
+    ]);
+    board.page = Some("p1".into());
+
+    let mut archive = dotwork_export::BoardArchive::new(board);
+    archive.preview_png = Some(vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 99]);
+    archive
+        .insert_skin_file(
+            "currents",
+            "look.json",
+            br#"{
+              "name": "Currents",
+              "outputs": [{ "kind": "metal", "entry": "look.metal" }],
+              "dials": [{ "id": "flow", "type": "number", "min": 0, "max": 100, "default": 31 }]
+            }"#
+            .to_vec(),
+        )
+        .unwrap();
+    archive
+        .insert_asset("paper.png", vec![1, 2, 3, 4])
+        .unwrap();
+    archive.save_to_path(&project_path).unwrap();
+
+    // Opening via WorkspaceHost recognizes it as a Board (not a .dotwork deliverable) and loads the embedded skin.
+    let opened = s.host.open(&project_path).unwrap();
+    assert_eq!(opened.kind, ProjectKind::Board);
+    assert!(opened.board_package.is_some());
+
+    let mut session = s.host.open_board(&project_path).unwrap();
+    assert!(session.is_archive());
+    assert_eq!(session.pages().len(), 2);
+    assert_eq!(session.preview_png(), archive.preview_png.as_deref());
+    let canvas = session.canvas("c1").unwrap();
+    assert!(canvas.look().is_some(), "embedded bundle:currents look should load without external folders");
+    assert_eq!(canvas.values().get("flow").and_then(Value::as_f64), Some(31.0));
+
+    // Edit a dial and save back — the file remains a valid ZIP `.layerthing` archive preserving embedded files.
+    let mut edits = serde_json::Map::new();
+    edits.insert("flow".into(), json!(64));
+    session.set_dials("c1", &edits, dotwork_studio::EditOrigin::Designer).unwrap();
+    session.save().unwrap();
+
+    let saved_bytes = std::fs::read(&project_path).unwrap();
+    assert!(dotwork_export::is_board_archive(&saved_bytes));
+    assert_eq!(
+        dotwork_export::read_board_preview(&saved_bytes, dotwork_export::ReadLimits::default()).unwrap(),
+        archive.preview_png
+    );
+
+    // Reopen and verify the updated dial, pages, preview, and embedded assets survived intact.
+    let reopened = s.host.open_board(&project_path).unwrap();
+    assert_eq!(reopened.canvas("c1").unwrap().values().get("flow").and_then(Value::as_f64), Some(64.0));
+    assert_eq!(reopened.embedded_files().get("assets/paper.png"), Some(&vec![1, 2, 3, 4]));
+    assert_eq!(reopened.pages().len(), 2);
+}
