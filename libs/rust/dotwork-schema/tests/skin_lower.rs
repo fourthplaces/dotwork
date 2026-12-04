@@ -165,13 +165,17 @@ fn the_currents_skin_lowers_to_a_closed_package() {
     assert_eq!(seed.press.as_ref().map(|press| &press.policy), Some(&PressKind::Rollable));
     assert_eq!(module.param("stir").and_then(|stir| stir.hidden), Some(true));
     let inputs = module.inputs.as_deref().unwrap_or_default();
-    assert_eq!(inputs.len(), 1);
+    assert_eq!(inputs.len(), 2);
     assert_eq!(
         (inputs[0].id.as_str(), inputs[0].kind.as_deref(), inputs[0].port.as_deref()),
         ("tap", Some("trigger"), Some("signal"))
     );
+    assert_eq!(
+        (inputs[1].id.as_str(), inputs[1].kind.as_deref(), inputs[1].port.as_deref()),
+        ("scroll", Some("scalar"), Some("signal"))
+    );
     assert_eq!(module.presets.keys().collect::<Vec<_>>(), ["currents-classic", "cyan-wake", "amber-dusk"]);
-    assert_eq!(module.states.as_deref().unwrap_or_default().len(), 2);
+    assert_eq!(module.states.as_deref().unwrap_or_default().len(), 5);
     let transitions = module.transitions.as_deref().unwrap_or_default();
     assert_eq!(transitions.len(), 2);
     assert_eq!(transitions[0].curve.as_deref(), Some("spring(0)"));
@@ -180,6 +184,7 @@ fn the_currents_skin_lowers_to_a_closed_package() {
     assert_eq!(transitions[0].unknown.get("motion"), Some(&json!({ "kind": "spring", "duration": 2.4, "bounce": 0.0 })));
     let layers = module.layers.as_deref().unwrap_or_default();
     assert_eq!(layers[0].dials, Some(vec!["stir".to_string()]));
+    assert_eq!(layers[1].id, "scroll_sweep");
     assert_eq!(module.extra.as_ref().and_then(|extra| extra.get("sizes")), Some(&json!(["1:1", "4:5", "9:16"])));
 
     let interface = &document.interface;
@@ -188,12 +193,25 @@ fn the_currents_skin_lowers_to_a_closed_package() {
     let roles: Vec<&str> = interface.roles.iter().map(|role| role.role.as_str()).collect();
     assert_eq!(roles, ["chrome", "accent", "ink", "paper"]);
     assert_eq!(interface.cues.iter().map(|cue| cue.id.as_str()).collect::<Vec<_>>(), ["tap"]);
+    assert_eq!(interface.drivers.iter().map(|d| d.id.as_str()).collect::<Vec<_>>(), ["scroll"]);
     assert_eq!(document.cues[0].action.action, "trigger_input");
     assert_eq!(document.cues[0].action.node.as_deref(), Some("main"));
     assert_eq!(document.cues[0].action.input.as_deref(), Some("tap"));
 
     let scenes: Vec<&str> = document.scenes.iter().map(|scene| scene.id.as_str()).collect();
-    assert_eq!(scenes, ["currents-classic", "cyan-wake", "amber-dusk", "state-water-calm", "state-water-stirred"]);
+    assert_eq!(
+        scenes,
+        [
+            "currents-classic",
+            "cyan-wake",
+            "amber-dusk",
+            "state-water-calm",
+            "state-water-stirred",
+            "state-scroll_sweep-scroll_start",
+            "state-scroll_sweep-scroll_mid",
+            "state-scroll_sweep-scroll_end"
+        ]
+    );
     assert_eq!(document.scenes[1].body.kind, "overrides");
     assert_eq!(document.scenes[1].body.params["main"]["ink"], json!("#a3d5ea"));
     assert_eq!(

@@ -65,7 +65,10 @@
 //! The player is `Send`, holds no threads, timers or I/O, and is deterministic: the same bundle and
 //! the same calls give the same frames.
 
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
+
+#[allow(unsafe_code)]
+pub mod cabi;
 
 use std::collections::BTreeMap;
 use std::fmt;

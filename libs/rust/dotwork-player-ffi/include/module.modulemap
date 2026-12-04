@@ -1,0 +1,4 @@
+module CDotworkPlayerFFI {
+    header "dotwork_player_ffi.h"
+    export *
+}

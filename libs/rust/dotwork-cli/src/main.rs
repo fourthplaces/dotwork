@@ -8,19 +8,26 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use dotwork_export::{
+    bundle_from_module_dir, bundle_from_skin_source_with_remix, compile as compile_bundle, kotlin, parse_platforms,
+    swift, typescript, write_atomic, BuildOptions, Container, ExportError, PackedBundle, Remix, Runners, SlotFill,
+};
 use dotwork_schema::skin::{Skin, Validation, SKIN_FILE};
+use dotwork_schema::Platform;
 use dotwork_studio::catalog;
-use serde_json::{Map, Value};
+use serde_json::{json, Map, Value};
 
 const USAGE: &str = "\
 dotwork: compile, export, check, and drive Dotwork skins and studio sessions.
 
   dotwork compile <in> [--targets web,ios,android] [--set k=v] [--role r=#hex] [--slot k=v]
-                       [--spices <dir>] --out <file.dotwork> [--swift <Art.swift>]
-                       [--types <art.d.ts>] [--kotlin <Art.kt>]
+                       [--scene <id>] [--seed <seed>] [--spices <dir>] [--container auto|json|zip]
+                       --out <file.dotwork> [--swift <Art.swift>] [--types <art.d.ts>]
+                       [--kotlin <Art.kt>] [--kotlin-package <pkg>] [--name <Name>] [--receipt]
                                          Compile a skin or remix a .dotwork bundle
   dotwork commands [--json]              List the commands (--json: the full catalog with params)
-  dotwork check <skin or look folder>    Check a skin or look folder without a studio
+  dotwork check <skin, look, or .dotwork>
+                                         Check a skin folder, look folder, or .dotwork bundle
   dotwork export <in> --target web --to <folder>
                                          Export a standalone web player folder
   dotwork render <in> --out <file.png>   Render a frame to PNG
@@ -38,9 +45,10 @@ fn main() -> ExitCode {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     let rest = arguments.get(1..).unwrap_or(&[]);
     let code = match arguments.first().map(String::as_str) {
+        Some("compile") => run_compile(rest),
         Some("commands") => list_commands(rest),
         Some("check") => check(rest),
-        Some(name @ ("compile" | "call" | "render" | "export" | "mcp")) => {
+        Some(name @ ("call" | "render" | "export" | "mcp")) => {
             eprintln!("dotwork {name} is not wired yet.");
             exit::USAGE
         }
@@ -54,6 +62,360 @@ fn main() -> ExitCode {
         }
     };
     ExitCode::from(code)
+}
+
+fn infer_mime(path: &Path) -> &'static str {
+    match path
+        .extension()
+        .and_then(OsStr::to_str)
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("png") => "image/png",
+        Some("jpg" | "jpeg") => "image/jpeg",
+        Some("webp") => "image/webp",
+        Some("gif") => "image/gif",
+        Some("svg") => "image/svg+xml",
+        Some("json") => "application/json",
+        _ => "application/octet-stream",
+    }
+}
+
+fn parse_kv(raw: &str) -> Result<(&str, &str), String> {
+    raw.split_once('=')
+        .filter(|(k, _)| !k.trim().is_empty())
+        .ok_or_else(|| format!("Expected key=value, got \"{raw}\"."))
+}
+
+fn parse_scalar(raw: &str) -> Value {
+    serde_json::from_str::<Value>(raw).unwrap_or_else(|_| Value::String(raw.to_string()))
+}
+
+fn discover_spices(input_dir: &Path, explicit: Option<&Path>) -> Option<PathBuf> {
+    if let Some(p) = explicit {
+        return Some(p.to_path_buf());
+    }
+    let mut cur = Some(input_dir);
+    while let Some(dir) = cur {
+        let candidate = dir.join("libs/spices");
+        if candidate.is_dir() {
+            return Some(candidate);
+        }
+        let sibling = dir.join("spices");
+        if sibling.is_dir() {
+            return Some(sibling);
+        }
+        cur = dir.parent();
+    }
+    None
+}
+
+fn run_compile(arguments: &[String]) -> u8 {
+    let mut input: Option<PathBuf> = None;
+    let mut out_path: Option<PathBuf> = None;
+    let mut targets_arg: Option<String> = None;
+    let mut spices_arg: Option<PathBuf> = None;
+    let mut swift_path: Option<PathBuf> = None;
+    let mut types_path: Option<PathBuf> = None;
+    let mut kotlin_path: Option<PathBuf> = None;
+    let mut kotlin_package: Option<String> = None;
+    let mut type_name: Option<String> = None;
+    let mut container = Container::Auto;
+    let mut print_receipt = false;
+    let mut remix = Remix::default();
+
+    let mut i = 0;
+    while i < arguments.len() {
+        let arg = arguments[i].as_str();
+        let next = |idx: &mut usize, flag: &str| -> Result<&str, u8> {
+            *idx += 1;
+            arguments.get(*idx).map(String::as_str).ok_or_else(|| {
+                eprintln!("{flag} requires a value.");
+                exit::USAGE
+            })
+        };
+        match arg {
+            "--out" | "-o" => match next(&mut i, arg) {
+                Ok(v) => out_path = Some(PathBuf::from(v)),
+                Err(c) => return c,
+            },
+            "--targets" => match next(&mut i, arg) {
+                Ok(v) => targets_arg = Some(v.to_string()),
+                Err(c) => return c,
+            },
+            "--spices" => match next(&mut i, arg) {
+                Ok(v) => spices_arg = Some(PathBuf::from(v)),
+                Err(c) => return c,
+            },
+            "--swift" => match next(&mut i, arg) {
+                Ok(v) => swift_path = Some(PathBuf::from(v)),
+                Err(c) => return c,
+            },
+            "--types" => match next(&mut i, arg) {
+                Ok(v) => types_path = Some(PathBuf::from(v)),
+                Err(c) => return c,
+            },
+            "--kotlin" => match next(&mut i, arg) {
+                Ok(v) => kotlin_path = Some(PathBuf::from(v)),
+                Err(c) => return c,
+            },
+            "--kotlin-package" => match next(&mut i, arg) {
+                Ok(v) => kotlin_package = Some(v.to_string()),
+                Err(c) => return c,
+            },
+            "--name" => match next(&mut i, arg) {
+                Ok(v) => type_name = Some(v.to_string()),
+                Err(c) => return c,
+            },
+            "--scene" => match next(&mut i, arg) {
+                Ok(v) => remix.scene = Some(v.to_string()),
+                Err(c) => return c,
+            },
+            "--seed" => match next(&mut i, arg) {
+                Ok(v) => remix.seed = Some(v.to_string()),
+                Err(c) => return c,
+            },
+            "--container" => match next(&mut i, arg) {
+                Ok("auto") => container = Container::Auto,
+                Ok("json") => container = Container::Json,
+                Ok("zip") => container = Container::Zip,
+                Ok(other) => {
+                    eprintln!("Unknown container \"{other}\". Use auto, json, or zip.");
+                    return exit::USAGE;
+                }
+                Err(c) => return c,
+            },
+            "--set" => {
+                let raw = match next(&mut i, arg) {
+                    Ok(v) => v,
+                    Err(c) => return c,
+                };
+                match parse_kv(raw) {
+                    Ok((k, v)) => {
+                        remix.params.insert(k.to_string(), parse_scalar(v));
+                    }
+                    Err(e) => {
+                        eprintln!("{e}");
+                        return exit::USAGE;
+                    }
+                }
+            }
+            "--role" => {
+                let raw = match next(&mut i, arg) {
+                    Ok(v) => v,
+                    Err(c) => return c,
+                };
+                match parse_kv(raw) {
+                    Ok((k, v)) => {
+                        remix.roles.insert(k.to_string(), v.to_string());
+                    }
+                    Err(e) => {
+                        eprintln!("{e}");
+                        return exit::USAGE;
+                    }
+                }
+            }
+            "--slot" => {
+                let raw = match next(&mut i, arg) {
+                    Ok(v) => v,
+                    Err(c) => return c,
+                };
+                match parse_kv(raw) {
+                    Ok((k, v)) => {
+                        let p = Path::new(v);
+                        let fill = if p.is_file() {
+                            match std::fs::read(p) {
+                                Ok(bytes) => SlotFill::Asset { mime_type: infer_mime(p).to_string(), bytes },
+                                Err(e) => {
+                                    eprintln!("read {}: {e}", p.display());
+                                    return exit::COMMAND_ERROR;
+                                }
+                            }
+                        } else {
+                            SlotFill::Text(v.to_string())
+                        };
+                        remix.slots.insert(k.to_string(), fill);
+                    }
+                    Err(e) => {
+                        eprintln!("{e}");
+                        return exit::USAGE;
+                    }
+                }
+            }
+            "--receipt" => print_receipt = true,
+            flag if flag.starts_with('-') => {
+                eprintln!("Unknown flag \"{flag}\".");
+                return exit::USAGE;
+            }
+            positional => {
+                if input.is_some() {
+                    eprintln!("Unexpected extra argument \"{positional}\".");
+                    return exit::USAGE;
+                }
+                input = Some(PathBuf::from(positional));
+            }
+        }
+        i += 1;
+    }
+
+    let Some(input_path) = input else {
+        eprintln!("Usage: dotwork compile <skin dir or .dotwork> --out <file.dotwork> [options]");
+        return exit::USAGE;
+    };
+    let Some(out_path) = out_path else {
+        eprintln!("Missing required --out <file.dotwork>.");
+        return exit::USAGE;
+    };
+
+    let platforms = match targets_arg.as_deref() {
+        Some(list) => match parse_platforms(list) {
+            Ok(p) => Some(p),
+            Err(e) => {
+                eprintln!("{e}");
+                return exit::USAGE;
+            }
+        },
+        None => None,
+    };
+    remix.platforms = platforms.clone();
+
+    let is_skin_file = input_path.is_file() && input_path.file_name() == Some(OsStr::new(SKIN_FILE));
+    let is_module_file = input_path.is_file() && input_path.file_name() == Some(OsStr::new("module.json"));
+
+    let compiled = if input_path.is_file() && !is_skin_file && !is_module_file {
+        PackedBundle::read_file(&input_path)
+            .and_then(|base| compile_bundle(&base, &remix, &Runners::new()))
+    } else {
+        let dir = if input_path.is_dir() {
+            input_path.clone()
+        } else {
+            input_path.parent().unwrap_or(Path::new(".")).to_path_buf()
+        };
+        let spices = discover_spices(&dir, spices_arg.as_deref());
+        let build_platforms = platforms.unwrap_or_else(|| vec![Platform::Web, Platform::Ios, Platform::Android]);
+        let options = BuildOptions { platforms: build_platforms, ..BuildOptions::default() };
+        if dir.join(SKIN_FILE).is_file() {
+            let read = |path: &Path| {
+                std::fs::read(path).map_err(|e| ExportError::Io { path: path.to_path_buf(), message: e.to_string() })
+            };
+            bundle_from_skin_source_with_remix(&dir, &read, spices.as_deref(), &options, &remix, Runners::new())
+        } else {
+            bundle_from_module_dir(&dir, spices.as_deref(), &options, Runners::new()).and_then(|(base, mut report)| {
+                if !remix.params.is_empty()
+                    || !remix.roles.is_empty()
+                    || !remix.slots.is_empty()
+                    || remix.scene.is_some()
+                    || remix.seed.is_some()
+                {
+                    let (remixed, r2) = compile_bundle(&base, &remix, &Runners::new())?;
+                    report.ran.extend(r2.ran);
+                    report.kept.extend(r2.kept);
+                    Ok((remixed, report))
+                } else {
+                    Ok((base, report))
+                }
+            })
+        }
+    };
+
+    let (packed, report) = match compiled {
+        Ok(pair) => pair,
+        Err(e) => {
+            eprintln!("Compile failed: {e}");
+            return exit::COMMAND_ERROR;
+        }
+    };
+
+    if let Err(e) = packed.write_file(&out_path, container) {
+        eprintln!("Failed to write {}: {e}", out_path.display());
+        return exit::COMMAND_ERROR;
+    }
+    let raw_written = std::fs::read(&out_path).unwrap_or_default();
+    let written_container = if raw_written.starts_with(b"PK\x03\x04") { "zip" } else { "json" };
+    let written_bytes = raw_written.len();
+
+    let name = type_name.unwrap_or_else(|| {
+        if !packed.bundle.skin.document.id.is_empty() {
+            packed
+                .bundle
+                .skin
+                .document
+                .id
+                .strip_prefix("doc-")
+                .unwrap_or(&packed.bundle.skin.document.id)
+                .to_string()
+        } else {
+            input_path
+                .file_stem()
+                .and_then(OsStr::to_str)
+                .unwrap_or("Dotwork")
+                .to_string()
+        }
+    });
+
+    let mut generated = Map::new();
+    if let Some(ref ts_path) = types_path {
+        match typescript(&packed.bundle, &name).and_then(|code| write_atomic(ts_path, code.as_bytes())) {
+            Ok(()) => {
+                generated.insert("types".to_string(), json!(ts_path.display().to_string()));
+            }
+            Err(e) => {
+                eprintln!("Failed to write TypeScript declarations: {e}");
+                return exit::COMMAND_ERROR;
+            }
+        }
+    }
+    if let Some(ref sw_path) = swift_path {
+        match swift(&packed.bundle, &name).and_then(|code| write_atomic(sw_path, code.as_bytes())) {
+            Ok(()) => {
+                generated.insert("swift".to_string(), json!(sw_path.display().to_string()));
+            }
+            Err(e) => {
+                eprintln!("Failed to write Swift declarations: {e}");
+                return exit::COMMAND_ERROR;
+            }
+        }
+    }
+    if let Some(ref kt_path) = kotlin_path {
+        match kotlin(&packed.bundle, &name, kotlin_package.as_deref())
+            .and_then(|code| write_atomic(kt_path, code.as_bytes()))
+        {
+            Ok(()) => {
+                generated.insert("kotlin".to_string(), json!(kt_path.display().to_string()));
+            }
+            Err(e) => {
+                eprintln!("Failed to write Kotlin declarations: {e}");
+                return exit::COMMAND_ERROR;
+            }
+        }
+    }
+
+    let summary = if print_receipt {
+        json!({
+            "ok": true,
+            "out": out_path.display().to_string(),
+            "container": written_container,
+            "bytes": written_bytes,
+            "skinHash": packed.bundle.skin_hash,
+            "ran": report.ran,
+            "kept": report.kept,
+            "generated": generated,
+            "receipt": packed.bundle.receipt,
+        })
+    } else {
+        json!({
+            "ok": true,
+            "out": out_path.display().to_string(),
+            "container": written_container,
+            "bytes": written_bytes,
+            "skinHash": packed.bundle.skin_hash,
+            "ran": report.ran,
+            "kept": report.kept,
+            "generated": generated,
+        })
+    };
+    println!("{}", serde_json::to_string_pretty(&summary).unwrap_or_default());
+    exit::DONE
 }
 
 fn list_commands(arguments: &[String]) -> u8 {
@@ -92,20 +454,39 @@ fn check(arguments: &[String]) -> u8 {
         return exit::USAGE;
     };
     let path = Path::new(folder);
-    let result = match skin_file(path) {
-        Some(file) => {
-            let mut result = skin_check(&file);
-            // A folder that also carries look.json keeps its look check.
-            let look = file.with_file_name(LOOK_FILE);
-            if look.is_file() {
-                let look = dotwork_schema::look_check(&look);
-                let ok = result["ok"] == true && look["ok"] == true;
-                result["look"] = look;
-                result["ok"] = Value::Bool(ok);
-            }
-            result
+    let result = if path.is_file() && path.extension().and_then(OsStr::to_str) == Some("dotwork") {
+        match PackedBundle::read_file(path) {
+            Ok(packed) => json!({
+                "path": path.display().to_string(),
+                "kind": "dotwork",
+                "ok": true,
+                "skinHash": packed.bundle.skin_hash,
+                "problems": [],
+                "warnings": [],
+            }),
+            Err(err) => json!({
+                "path": path.display().to_string(),
+                "kind": "dotwork",
+                "ok": false,
+                "problems": [err.to_string()],
+                "warnings": [],
+            }),
         }
-        None => dotwork_schema::look_check(path),
+    } else {
+        match skin_file(path) {
+            Some(file) => {
+                let mut result = skin_check(&file);
+                let look = file.with_file_name(LOOK_FILE);
+                if look.is_file() {
+                    let look = dotwork_schema::look_check(&look);
+                    let ok = result["ok"] == true && look["ok"] == true;
+                    result["look"] = look;
+                    result["ok"] = Value::Bool(ok);
+                }
+                result
+            }
+            None => dotwork_schema::look_check(path),
+        }
     };
     match serde_json::to_string_pretty(&result) {
         Ok(text) => println!("{text}"),
@@ -132,10 +513,6 @@ fn skin_file(path: &Path) -> Option<PathBuf> {
     file.is_file().then_some(file)
 }
 
-/// `check` of a `dotwork.skin/v1` folder: `{ folder, name?, ok, problems, warnings }`. The file is
-/// read strictly and validated once: the validation's problems keep the skin from running as written
-/// and its warnings don't fail the check. Only a skin without problems is lowered to the package a
-/// `.dotwork` carries, so each problem is reported once.
 fn skin_check(file: &Path) -> Value {
     let folder = file.parent().unwrap_or(Path::new("."));
     let mut fields = Map::new();

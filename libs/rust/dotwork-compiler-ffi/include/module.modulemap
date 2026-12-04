@@ -1,0 +1,4 @@
+module CDotworkCompilerFFI {
+    header "dotwork_compiler_ffi.h"
+    export *
+}

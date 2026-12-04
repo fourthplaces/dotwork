@@ -50,15 +50,32 @@
   ],
 
   "signals": [
-    { "id": "tap", "label": "Stir / Calm", "kind": "cue" }
+    { "id": "tap", "label": "Stir / Calm", "kind": "cue" },
+    { "id": "scroll", "label": "Scroll", "kind": "driver", "type": "number", "min": 0, "max": 1 }
   ],
 
   "layers": [
-    { "id": "water", "owns": ["stir"], "initial": "stirred" }
+    { "id": "water", "owns": ["stir"], "initial": "stirred" },
+    {
+      "id": "scroll_sweep",
+      "label": "Scroll Sweep",
+      "owns": ["tilt", "flow", "wake", "ballX"],
+      "blend": {
+        "input": "scroll",
+        "stops": [
+          { "at": 0, "state": "scroll_start" },
+          { "at": 0.5, "state": "scroll_mid" },
+          { "at": 1, "state": "scroll_end" }
+        ]
+      }
+    }
   ],
   "states": [
     { "id": "calm", "layer": "water", "values": { "stir": 0 } },
-    { "id": "stirred", "layer": "water", "values": { "stir": 1 } }
+    { "id": "stirred", "layer": "water", "values": { "stir": 1 } },
+    { "id": "scroll_start", "layer": "scroll_sweep", "values": { "tilt": 47, "flow": 31, "wake": 0.18, "ballX": 0.545 } },
+    { "id": "scroll_mid", "layer": "scroll_sweep", "values": { "tilt": 56, "flow": 18, "wake": 0.22, "ballX": 0.48 } },
+    { "id": "scroll_end", "layer": "scroll_sweep", "values": { "tilt": 64, "flow": 5, "wake": 0.24, "ballX": 0.42 } }
   ],
   "transitions": [
     { "from": "calm", "to": "stirred", "layer": "water", "when": "tap", "motion": { "kind": "spring", "duration": 2.4, "bounce": 0.0 } },

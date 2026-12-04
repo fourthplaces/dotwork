@@ -172,12 +172,21 @@ fn the_skin_carries_the_modules_params_scenes_and_states() {
         assert_eq!(scene["params"], preset["values"], "{id}");
     }
 
-    // The water layer, its states, and the tap transitions as springs of the same durations.
-    assert_eq!(skin["states"], module["states"]);
+    // The water layer, its states, and the tap transitions as springs of the same durations,
+    // plus the scroll_sweep continuous blend layer.
+    let water_states: Vec<&Value> = skin["states"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|s| s["layer"] == "water")
+        .collect();
+    assert_eq!(json!(water_states), module["states"]);
     let layer = &skin["layers"][0];
     let original_layer = &module["layers"][0];
     assert_eq!((&layer["id"], &layer["initial"]), (&original_layer["id"], &original_layer["initial"]));
     assert_eq!(layer["owns"], original_layer["dials"]);
+    let scroll_layer = skin["layers"].as_array().unwrap().iter().find(|l| l["id"] == "scroll_sweep").expect("scroll_sweep layer");
+    assert_eq!(scroll_layer["blend"]["input"], "scroll");
     let transitions = skin["transitions"].as_array().unwrap();
     let original_transitions = module["transitions"].as_array().unwrap();
     assert_eq!(transitions.len(), original_transitions.len());
@@ -190,10 +199,12 @@ fn the_skin_carries_the_modules_params_scenes_and_states() {
         assert_eq!(transition["motion"]["bounce"], 0.0);
     }
 
-    // The tap input is the skin's cue signal.
+    // The tap input is the skin's cue signal, alongside the scroll driver.
     let tap = &module["inputs"][0];
     assert_eq!(tap["kind"], "trigger");
-    assert_eq!(skin["signals"], json!([{ "id": tap["id"], "label": tap["label"], "kind": "cue" }]));
+    let signals = skin["signals"].as_array().unwrap();
+    assert!(signals.iter().any(|s| *s == json!({ "id": tap["id"], "label": tap["label"], "kind": "cue" })));
+    assert!(signals.iter().any(|s| s["id"] == "scroll" && s["kind"] == "driver"));
 
     // One live wgsl pass with the module's libs and output.
     let pass = main_pass(&skin);

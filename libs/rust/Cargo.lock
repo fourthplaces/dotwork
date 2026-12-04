@@ -511,6 +511,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "dotwork-compiler-ffi"
+version = "0.1.0"
+dependencies = [
+ "dotwork-export",
+ "dotwork-schema",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "dotwork-core"
 version = "0.1.0"
 dependencies = [

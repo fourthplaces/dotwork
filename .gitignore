@@ -8,3 +8,8 @@ target/
 .DS_Store
 *.log
 .env
+.build/
+.swiftpm/
+libs/swift/Artifacts/
+*.xcodeproj/
+*.xcworkspace/
