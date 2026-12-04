@@ -1,0 +1,143 @@
+import type {
+  BoardCanvasItem,
+  BookDocument,
+  Box,
+  InspectorSection,
+  PersistedBoardSnapshot,
+  PlaytestStateSnapshot,
+  RenderedEntity,
+  RollMode,
+  StyleKnobs,
+  Swatch,
+} from '@dotwork/stage-protocol';
+
+export type EntityTransform = {
+  at: [number, number];
+  size: number;
+};
+
+export type PatchOp =
+  | { op: 'add_entity'; entityId: string; entity: Record<string, unknown>; hold: Record<string, unknown> }
+  | { op: 'update_hold'; entityId: string; hold: Record<string, unknown> }
+  | { op: 'update_entity'; entityId: string; entity: Record<string, unknown> }
+  | { op: 'set_entity_painting'; entityId: string; paintingName: string; imageUrl: string; formName?: string }
+  | { op: 'remove_entity'; entityId: string }
+  | { op: 'set_visibility'; entityId: string; hidden: boolean }
+  | { op: 'scale_speed'; entityId?: string; scale: number }
+  | { op: 'set_style'; look?: string; overrides?: Record<string, unknown>; resetOverrides?: boolean }
+  | { op: 'add_scene'; sceneId: string; label: string; fromSceneIndex: number }
+  | { op: 'rename_scene'; sceneId: string; label: string }
+  | { op: 'remove_scene'; sceneId: string };
+
+export type DesignerPatch = {
+  id?: string;
+  summary?: string;
+  look?: string;
+  ops: PatchOp[];
+};
+
+export type OpEntry = {
+  id: string;
+  at: string;
+  by: 'user' | 'ai';
+  label: string;
+  noteId?: string;
+  look?: string;
+  /** Optional scene/state index this entry applies to (undefined = active/legacy scene). */
+  sceneIndex?: number;
+  coalesceKey?: string;
+  ops: PatchOp[];
+};
+
+export type VariationBranch = {
+  id: string;
+  label: string;
+  sourceImageUrl: string | null;
+  baseKind: 'crafted' | 'auto-image';
+  look: string;
+  knobs: StyleKnobs;
+  styleOverrides?: Record<string, unknown>;
+  history: OpEntry[];
+  cursor: number;
+};
+
+export type ProjectOverrides = {
+  look: string;
+  knobs: StyleKnobs;
+  hiddenEntityIds: string[];
+  entityTints: Record<string, string>;
+  entityTransforms: Record<string, EntityTransform>;
+  designerPatches: DesignerPatch[];
+  canvasSource: 'crafted' | 'auto';
+  autoImageUrl: string | null;
+  autoImageLabel: string | null;
+  /** Currently active variation branch id ('crafted' or choiceId like 'v1', 'v2', 'v3'). */
+  activeBranchId?: string;
+  /** Per-variation independent edit branches & op-log histories. */
+  branches?: Record<string, VariationBranch>;
+};
+
+export type StageState = {
+  loading: boolean;
+  progressText: string;
+  progressDetail: string;
+  progressValue: number | null;
+  playing: boolean;
+  fps: number;
+  dotCount: number;
+  sceneIndex: number;
+  /** Which (projectId, branchId) the currently loaded baseBook corresponds to. */
+  loadedBranchKey: string | null;
+  /** Base compiled book for the active project/branch before Studio overrides are projected. */
+  baseBook: BookDocument | null;
+  /** Runtime sampled paintings for regenerated entities (kept out of persisted studio-state.json). */
+  runtimePaintings: Record<string, Record<string, unknown>>;
+  entities: RenderedEntity[];
+  rects: Record<string, Box>;
+  colours: Swatch[];
+  overridesByProject: Record<string, ProjectOverrides>;
+  renderBoardsByProject: Record<string, PersistedBoardSnapshot>;
+  playtest: PlaytestStateSnapshot | null;
+  renderInspectorSections: InspectorSection[];
+  lastCueFlash: { cueId: string; source: 'manual' | 'crossing'; seq: number } | null;
+  morphAlpha: number;
+  rollMode: RollMode;
+  coreMLAvailable: boolean;
+  cutoutBusy: boolean;
+  hasAuthoring: boolean;
+  canvases: BoardCanvasItem[];
+  activeCanvasId: string | null;
+  authoringCanUndo: boolean;
+  authoringCanRedo: boolean;
+};
+
+export const initialStageState: StageState = {
+  loading: false,
+  progressText: '',
+  progressDetail: '',
+  progressValue: null,
+  playing: true,
+  fps: 0,
+  dotCount: 0,
+  sceneIndex: 0,
+  loadedBranchKey: null,
+  baseBook: null,
+  runtimePaintings: {},
+  entities: [],
+  rects: {},
+  colours: [],
+  overridesByProject: {},
+  renderBoardsByProject: {},
+  playtest: null,
+  renderInspectorSections: [],
+  lastCueFlash: null,
+  morphAlpha: 0,
+  rollMode: 'explore15',
+  coreMLAvailable: false,
+  cutoutBusy: false,
+  hasAuthoring: false,
+  canvases: [],
+  activeCanvasId: null,
+  authoringCanUndo: false,
+  authoringCanRedo: false,
+};

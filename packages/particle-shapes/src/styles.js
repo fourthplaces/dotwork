@@ -23,10 +23,6 @@
      longest   how long a stroke is at the most, in its own widths (0: as long as its way). A mark
                of paint has a length on the canvas, however fast what left it was going: so paint
                that flies from one thing to another is a mark of the brush, and not a long hair
-     sinks     how a dot that is less seen is shown, from 0 to 1. 0: as thinner paint (it is seen
-               through). 1: it sinks into the ground by its colour, and narrows as it goes, and is
-               as solid as ever. Craig, 21 November: "Fading out means increasing contrast until it
-               matches the background"; 29 November: "color change. Not alpha change"
      blend     how one dot lies on what is there (BLENDS): as paint (over it), as light (added to
                it), or as ink (darkening it: for a pale ground)
      ground    the colour of the page behind everything
@@ -46,7 +42,16 @@
    It takes from: nothing.
    ============================================================ */
 
-const MARKS = { stroke: 0, soft: 1, ring: 2, tile: 3, chalk: 4, star: 5, brush: 6 };
+const MARKS = {
+  stroke: 0,
+  soft: 1,
+  ring: 2,
+  tile: 3,
+  chalk: 4,
+  star: 5,
+  brush: 6,
+  grain: 7
+};
 const BLENDS = { paint: 0, light: 1, ink: 2 };
 // (the marks that stand where the dot is, and are not drawn out along its way)
 const STANDING = ['soft', 'ring', 'tile', 'star'];
@@ -56,7 +61,9 @@ const PLAIN = {
   ...{ mark: 'stroke', blend: 'paint', ground: [11, 12, 15], wideBy: 1, vary: 0, snap: 0 },
   ...{ strength: 1, vivid: 1, tone: 0, low: [0, 0, 0], high: [255, 255, 255], rainbow: 0 },
   ...{ twinkle: 0, glow: 0, glowWide: 5, trail: 0 },
-  ...{ fat: 1, bristles: 6, dry: 0.5, grain: 1, dab: 0, big: 1, longest: 0, sinks: 0 },
+  ...{ fat: 1, bristles: 6, dry: 0.5, grain: 1, dab: 0, big: 1, longest: 0 },
+  ...{ relief: 0, paper: 0, bend: 0, painterly: 0, brushScale: 1, framed: 0 },
+  ...{ accumulate: 0, depthBrush: 0, flowOrient: 0, pigmentMix: 0, lightX: 1.2, lightY: 1.2, lightHeight: 0.5, outlines: 0 },
   ...{ darker: 0, smaller: 0, darkFrom: -1.1, darkOver: 3.5 }
 };
 
@@ -127,7 +134,69 @@ const STYLES = {
   // A rainbow that lies across the page: each dot takes its colour from where it is.
   prism: { blend: 'light', rainbow: 1, wideBy: 0.8, glow: 1, glowWide: 6 },
   // Depth: what is far back is small and dark.
-  deep: { darker: 0.92, smaller: 1, darkFrom: -0.3, darkOver: 0.62, glow: 0.6, wideBy: 1.25 }
+  deep: { darker: 0.92, smaller: 1, darkFrom: -0.3, darkOver: 0.62, glow: 0.6, wideBy: 1.25 },
+  // Fine crisp paint dabs on solid forms with lingering fluid particle trails in motion.
+  'fluid dust': {
+    ...{ mark: 'stroke', ground: [11, 12, 15], wideBy: 0.74, vary: 0.45, strength: 0.96 },
+    ...{ dab: 0.78, big: 1.18, vivid: 1.15, glow: 0, trail: 0.64, longest: 4.5 }
+  },
+  // Fine-grained luminous gouache pigment: crisp, breathable, gentle motion trails.
+  'fine gouache': {
+    ...{ mark: 'grain', ground: [10, 12, 16], wideBy: 0.96, vary: 0.35, strength: 0.96 },
+    ...{ vivid: 1.12, glow: 0.14, glowWide: 4, trail: 0.52, longest: 4 }
+  },
+  // Fine sumi-e ink & mineral pigment on Japanese washi paper with soft trails.
+  'sumi-e': {
+    ...{ mark: 'grain', blend: 'ink', ground: [242, 236, 224], wideBy: 0.78, vary: 0.4 },
+    ...{ strength: 0.9, vivid: 1.38, tone: 0.38, low: [120, 112, 102], high: [24, 28, 40] },
+    ...{ glow: 0.22, glowWide: 3.5, trail: 0.64, longest: 4.5 }
+  },
+  // Experiment A: Tactile impasto brush strokes with curved bristles, paper tooth, and directional relief lighting.
+  impasto: {
+    ...{ mark: 'brush', ground: [13, 15, 20], wideBy: 1.45, vary: 0.45, strength: 0.98 },
+    ...{ fat: 2.8, bristles: 10, dry: 0.52, grain: 0.92, dab: 0.55, big: 1.45, longest: 6 },
+    ...{ vivid: 1.18, relief: 0.55, paper: 0.22, bend: 0.28, trail: 0.42 }
+  },
+  // Sunlit acrylic/oil strokes on warm woven linen (Maxime Heckel painting9 study).
+  'oil on linen': {
+    ...{ mark: 'brush', ground: [236, 230, 218], wideBy: 1.55, vary: 0.42, strength: 0.98 },
+    ...{ fat: 2.7, bristles: 10, dry: 0.58, grain: 0.88, dab: 0.62, big: 1.52, longest: 6.5 },
+    ...{ vivid: 1.16, relief: 0.62, paper: 0.36, bend: 0.32, trail: 0.35 }
+  },
+  // Full multi-pass matted oil painting (native scene G-Buffer depth + flow, selective-refresh
+  // progressive accumulation, Kubelka-Munk pigment mixing, Sobel impasto relief, cold-press paper).
+  'oil painting': {
+    ...{ mark: 'brush', ground: [13, 15, 20], wideBy: 1.75, vary: 0.28, strength: 1.0 },
+    ...{ fat: 2.1, bristles: 6, dry: 0.45, grain: 0.35, dab: 0.52, big: 1.38, longest: 7.5 },
+    ...{ vivid: 1.2, glow: 0.16, glowWide: 3.2 },
+    ...{ painterly: 1.0, brushScale: 1.0, relief: 0.52, paper: 0.22, bend: 0.26, framed: 0 },
+    ...{ accumulate: 1, depthBrush: 0.65, flowOrient: 0.35, pigmentMix: 0.9, lightX: 1.2, lightY: 1.2, lightHeight: 0.5, outlines: 0 }
+  },
+  // Gallery-framed matted oil painting with organic deckled painted overhang over crisp cold-press paper.
+  'oil framed': {
+    ...{ mark: 'brush', ground: [14, 16, 22], wideBy: 1.75, vary: 0.28, strength: 1.0 },
+    ...{ fat: 2.1, bristles: 6, dry: 0.45, grain: 0.35, dab: 0.52, big: 1.38, longest: 7.5 },
+    ...{ vivid: 1.2, glow: 0.16, glowWide: 3.2 },
+    ...{ painterly: 1.0, brushScale: 1.0, relief: 0.56, paper: 0.24, bend: 0.28, framed: 1 },
+    ...{ accumulate: 1, depthBrush: 0.68, flowOrient: 0.35, pigmentMix: 0.92, lightX: 1.2, lightY: 1.2, lightHeight: 0.5, outlines: 0 }
+  },
+  // High-fidelity Maxime Heckel painting9 study: bold progressive layered oil strokes,
+  // Kubelka-Munk spectral pigment mixing, true depth-adaptive brush, raking light, deckled mat.
+  'gallery oil': {
+    ...{ mark: 'brush', ground: [18, 22, 32], wideBy: 1.85, vary: 0.3, strength: 1.0 },
+    ...{ fat: 2.25, bristles: 6, dry: 0.42, grain: 0.32, dab: 0.56, big: 1.44, longest: 7.5 },
+    ...{ vivid: 1.22, glow: 0.12, glowWide: 2.8 },
+    ...{ painterly: 1.0, brushScale: 1.3, relief: 0.72, paper: 0.16, bend: 0.34, framed: 1 },
+    ...{ accumulate: 1, depthBrush: 0.72, flowOrient: 0.35, pigmentMix: 1.0, lightX: 1.2, lightY: 1.2, lightHeight: 0.5, outlines: 0 }
+  },
+  // Hybrid matted paint blend: thick layered oil strokes underneath with crisp luminous particle highlights.
+  'matted blend': {
+    ...{ mark: 'brush', ground: [12, 14, 19], wideBy: 1.55, vary: 0.32, strength: 0.98 },
+    ...{ fat: 1.95, bristles: 7, dry: 0.5, grain: 0.48, dab: 0.52, big: 1.32, longest: 6.5 },
+    ...{ vivid: 1.18, glow: 0.18, glowWide: 3.2 },
+    ...{ painterly: 0.72, brushScale: 0.95, relief: 0.44, paper: 0.18, bend: 0.22, framed: 0 },
+    ...{ accumulate: 1, depthBrush: 0.55, flowOrient: 0.3, pigmentMix: 0.85, lightX: 1.2, lightY: 1.2, lightHeight: 0.5, outlines: 0 }
+  }
 };
 
 const isColour = c =>

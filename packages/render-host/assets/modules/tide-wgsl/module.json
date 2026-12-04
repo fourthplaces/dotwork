@@ -1,0 +1,53 @@
+{
+  "schema": "render-module/v2",
+  "id": "tide-wgsl",
+  "name": "Tide — OKLab Bands (Write-Once WGSL)",
+  "description": "Bands of colour that drift seamlessly in OKLab. Three simultaneous LayerThing state layers: a 12s drift loop, a tap that lifts bands with cast shadows, and a scroll blend layer that tilts them.",
+  "temporal": "continuous",
+  "targets": [
+    { "backend": "wgsl", "entry": "shader.wgsl", "libs": ["lt::hash", "lt::noise", "lt::color"] }
+  ],
+  "inputs": [
+    { "id": "tap", "label": "Lift / Calm", "required": false, "port": "signal", "kind": "trigger" },
+    { "id": "scroll", "label": "Tilt (Scroll)", "required": false, "port": "signal", "kind": "scalar" }
+  ],
+  "outputs": [
+    { "id": "out", "label": "Tide Frame", "port": "surface", "format": "rgba8_unorm", "role": "color" }
+  ],
+  "params": [
+    { "id": "top", "label": "Top", "group": "Colour", "type": "color", "role": "accent", "default": "#f7c873", "press": { "policy": "sweet_palette", "colors": ["#f7c873", "#f2e9dc", "#ffd1dc", "#c8f0e0"] } },
+    { "id": "bottom", "label": "Bottom", "group": "Colour", "type": "color", "role": "paper", "default": "#1f3a8a", "press": { "policy": "sweet_palette", "colors": ["#1f3a8a", "#0b3d2e", "#5b1d5e", "#1b1a1f"] } },
+    { "id": "shape", "label": "Shape", "group": "Shape", "type": "choice", "options": ["bands", "rings"], "default": "bands" },
+    { "id": "bands", "label": "Bands", "group": "Shape", "type": "number", "min": 3, "max": 24, "step": 1, "default": 9, "press": { "policy": "sweet_range", "min": 6, "max": 14 } },
+    { "id": "wobble", "label": "Wobble", "group": "Shape", "type": "number", "min": 0, "max": 1, "step": 0.01, "default": 0.35, "press": { "policy": "sweet_range", "min": 0.15, "max": 0.6 } },
+    { "id": "grain", "label": "Grain", "group": "Shape", "type": "bool", "default": true },
+    { "id": "seed", "label": "Seed", "group": "Shape", "type": "seed", "default": "a1", "press": { "policy": "rollable" } },
+    { "id": "phase", "label": "Phase", "group": "Shape", "type": "number", "min": 0, "max": 1, "step": 0.01, "default": 0, "hidden": true },
+    { "id": "lift", "label": "Lift", "group": "Shape", "type": "number", "min": 0, "max": 1, "step": 0.01, "default": 0, "hidden": true },
+    { "id": "tilt", "label": "Tilt", "group": "Shape", "type": "number", "min": 0, "max": 1, "step": 0.01, "default": 0, "hidden": true }
+  ],
+  "presets": {
+    "amber-indigo": { "label": "Amber Indigo", "values": { "top": "#f7c873", "bottom": "#1f3a8a", "shape": "bands", "bands": 9, "wobble": 0.35, "grain": true } },
+    "emerald-mist": { "label": "Emerald Mist", "values": { "top": "#c8f0e0", "bottom": "#0b3d2e", "shape": "rings", "bands": 12, "wobble": 0.45, "grain": true } },
+    "blush-plum": { "label": "Blush Plum", "values": { "top": "#ffd1dc", "bottom": "#5b1d5e", "shape": "bands", "bands": 7, "wobble": 0.25, "grain": true } }
+  },
+  "states": [
+    { "id": "start", "layer": "drift", "values": { "phase": 0 } },
+    { "id": "end", "layer": "drift", "values": { "phase": 1 } },
+    { "id": "calm", "layer": "motion", "values": { "lift": 0 } },
+    { "id": "raised", "layer": "motion", "values": { "lift": 1 } },
+    { "id": "flat", "layer": "page", "values": { "tilt": 0 } },
+    { "id": "steep", "layer": "page", "values": { "tilt": 1 } }
+  ],
+  "transitions": [
+    { "from": "start", "to": "end", "layer": "drift", "duration": 12, "curve": "linear" },
+    { "from": "end", "to": "start", "layer": "drift" },
+    { "from": "calm", "to": "raised", "layer": "motion", "when": "tap", "duration": 0.9, "curve": "easeInOut" },
+    { "from": "raised", "to": "calm", "layer": "motion", "when": "tap", "duration": 0.6, "curve": "spring(0.3)" }
+  ],
+  "layers": [
+    { "id": "drift", "dials": ["phase"], "initial": "start" },
+    { "id": "motion", "dials": ["lift"], "initial": "calm" },
+    { "id": "page", "dials": ["tilt"], "blend": { "input": "scroll", "stops": [{ "at": 0, "state": "flat" }, { "at": 1, "state": "steep" }] } }
+  ]
+}

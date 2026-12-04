@@ -10,7 +10,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHeld, bookOf } from '../src/index.js';
-import { readInNode } from '../../../playground/demos/book/read.js';
+import { readInNode } from '../../../docs/demos/book/read.js';
 import { sameChance as lcg } from './shared.mjs';
 import { SUMS } from '../src/shape-at.js';
 const written = await readInNode();

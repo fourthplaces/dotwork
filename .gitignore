@@ -1,12 +1,10 @@
 node_modules/
 dist/
 data/
+projects/
+__pycache__/
+*.pyc
+target/
 .DS_Store
 *.log
 .env
-e2e-shots
-reflections
-
-# Source clips for the particle video trial: see playground/demos/particle-video/source/CREDITS.md
-playground/demos/particle-video/source/*.ogv
-playground/demos/particle-video/tracks.js

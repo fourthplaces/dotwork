@@ -9,7 +9,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readBook, bookOf, createShow, PLAIN } from '../src/index.js';
-import { readInNode } from '../../../playground/demos/book/read.js';
+import { readInNode } from '../../../docs/demos/book/read.js';
 import { sameChance } from './shared.mjs';
 
 const written = await readInNode(),

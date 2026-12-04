@@ -10,7 +10,7 @@
    ============================================================ */
 
 // Into how many short straight pieces a line is kept.
-const STEPS = 240;
+const STEPS = 720;
 import { TAU } from './page.js';
 
 // A curve through every point (Catmull-Rom): where it is, a share "u" of the way from p1 to p2.
@@ -135,4 +135,21 @@ function whereOn(line, u, into) {
   return into;
 }
 
-export { drawnLine, whereOn, spiral, STEPS };
+// SAMPLE A 1D PROFILE CURVE (array of numbers) over u in [0, 1]; returns 1 when unsaid.
+function sampleCurve(curve, u) {
+  if (!curve || !curve.length) return 1;
+  if (curve.length === 1) return curve[0];
+  const f = Math.max(0, Math.min(1, u)) * (curve.length - 1),
+    i = Math.min(curve.length - 2, Math.floor(f));
+  return curve[i] + (curve[i + 1] - curve[i]) * (f - i);
+}
+
+// SAMPLE A 1D PROFILE INTO "count" EVEN STRETCHES (matching widths along a stream).
+function profileOf(curve, count) {
+  if (!curve || !curve.length) return null;
+  const out = new Float32Array(count);
+  for (let i = 0; i < count; i++) out[i] = sampleCurve(curve, (i + 0.5) / count);
+  return out;
+}
+
+export { drawnLine, whereOn, spiral, sampleCurve, profileOf, STEPS };

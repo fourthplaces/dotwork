@@ -1,0 +1,13 @@
+{
+  "name": "@dotwork/stage-protocol",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Engine-neutral serializable wire contract (StageHost, optional AuthoringHost, InspectorSection, pure geometry) shared by particle-host, render-host, dotwork-ui, and Dotwork Studio.",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "test": "tsx --test test/*.test.ts"
+  }
+}

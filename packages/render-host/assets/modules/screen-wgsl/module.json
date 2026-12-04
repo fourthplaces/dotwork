@@ -1,0 +1,32 @@
+{
+  "schema": "render-module/v2",
+  "id": "screen-wgsl",
+  "name": "Screen — Halftone Print (Write-Once WGSL)",
+  "description": "Two subtractive inks printed through angled halftone screens on fibrous paper stock. Built directly from LayerThing's WGSL spices (halftone, paper, color, noise, hash).",
+  "temporal": "clockless",
+  "targets": [
+    { "backend": "wgsl", "entry": "shader.wgsl", "libs": ["lt::hash", "lt::noise", "lt::color", "lt::halftone", "lt::paper"] }
+  ],
+  "inputs": [],
+  "outputs": [
+    { "id": "out", "label": "Screen Print", "port": "surface", "format": "rgba8_unorm", "role": "color" }
+  ],
+  "params": [
+    { "id": "ink1", "label": "Ink 1", "group": "Inks", "type": "color", "role": "ink", "default": "#e8452c", "press": { "policy": "sweet_palette", "colors": ["#e8452c", "#f2b632", "#ff6fa8", "#2fb56a"] } },
+    { "id": "ink2", "label": "Ink 2", "group": "Inks", "type": "color", "role": "accent", "default": "#2a5cd8", "press": { "policy": "sweet_palette", "colors": ["#2a5cd8", "#1b1a1f", "#0f7f86", "#6a4bb5"] } },
+    { "id": "paper", "label": "Paper", "group": "Inks", "type": "color", "role": "paper", "default": "#f4efe6", "press": { "policy": "sweet_palette", "colors": ["#f4efe6", "#f6f3ec", "#efe7d8"] } },
+    { "id": "field", "label": "Field", "group": "Picture", "type": "choice", "options": ["blobs", "ramp"], "default": "blobs" },
+    { "id": "seed", "label": "Seed", "group": "Picture", "type": "seed", "default": "a1", "press": { "policy": "rollable" } },
+    { "id": "screen", "label": "Dot", "group": "Screen", "type": "choice", "options": ["round", "cosine", "line"], "default": "cosine" },
+    { "id": "cell", "label": "Dot size", "group": "Screen", "type": "number", "min": 4, "max": 40, "step": 0.5, "default": 12, "press": { "policy": "sweet_range", "min": 8, "max": 18 } },
+    { "id": "angle1", "label": "Angle 1", "group": "Screen", "type": "number", "min": 0, "max": 90, "step": 1, "default": 15 },
+    { "id": "angle2", "label": "Angle 2", "group": "Screen", "type": "number", "min": 0, "max": 90, "step": 1, "default": 75 },
+    { "id": "gain", "label": "Dot gain", "group": "Press", "type": "number", "min": 0, "max": 1, "step": 0.02, "default": 0.2, "press": { "policy": "sweet_range", "min": 0.05, "max": 0.4 } },
+    { "id": "tooth", "label": "Paper tooth", "group": "Press", "type": "number", "min": 0, "max": 1, "step": 0.02, "default": 0.5, "press": { "policy": "sweet_range", "min": 0.3, "max": 0.8 } }
+  ],
+  "presets": {
+    "vermilion-cobalt": { "label": "Vermilion & Cobalt", "values": { "ink1": "#e8452c", "ink2": "#2a5cd8", "paper": "#f4efe6", "field": "blobs", "screen": "cosine", "cell": 12 } },
+    "marigold-pine": { "label": "Marigold & Pine", "values": { "ink1": "#f2b632", "ink2": "#0f7f86", "paper": "#f6f3ec", "field": "blobs", "screen": "round", "cell": 14 } },
+    "rose-plum-lines": { "label": "Rose & Plum Lines", "values": { "ink1": "#ff6fa8", "ink2": "#6a4bb5", "paper": "#efe7d8", "field": "ramp", "screen": "line", "cell": 10 } }
+  }
+}

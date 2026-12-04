@@ -33,7 +33,7 @@
    that record alone, in a file of its own (change-at.js).
    ============================================================ */
 import { ticksOf, AIR_WAVES_MOST, whirledAt } from './line.js';
-import { KINDS, leavingAt, changeAt } from './change-at.js';
+import { KINDS, CARRY, leavingAt, changeAt } from './change-at.js';
 import { toldOver, turnedBy, notLessThanNone } from './told.js';
 import { chanceOf } from './chance.js';
 import { nearestFirst } from './nearest.js';
@@ -98,9 +98,6 @@ const CHANGE_NUMBERS = {
   //                way)
   //   gusts        each dot sets out at a time of its own, by chance (0); or all the dots one
   //                river has claimed set out together, each river at its own time (1); or between
-  //   late         how much of the time a dot has over it may wait before it sets out (1: any of
-  //                it; 0: none, so every dot sets out at the tap, and one with less far to go is
-  //                there the sooner)
   paces: null,
   // THE AIR A DOT GOES THROUGH IS STIRRED: on its way a dot is pushed aside by it, as what the wind
   // carries is. (STIRRED, below, is what each of these is when it is not said.) None: still air.
@@ -125,57 +122,39 @@ const CHANGE_NUMBERS = {
   // A dot that stands has no heading, and goes as it did. (A whirl carries its dots round: a dot
   // that becomes another by a whirl is not turned by this.)
   onward: 0,
-  // PAINT IS LET GO, AND THEN GATHERED ("gathered": 1; 0, as it was). Craig, 30 November: "if
-  // they're moving in one direction, and they're pointed in a specific direction, that is the
-  // direction that they should be headed. And if they are stationary, like just static dabs, they
-  // should just drift apart and then move where they gravitate to next, just like a particle
-  // engine." So, of the paint that is free at the change, and by no river:
-  //   a dot that was heading somewhere   goes on that way ("onward": how far)
-  //   a dot that stands                  drifts off, each its own way: so they drift apart
-  //                                      ("apart": how far, as a share of the page's width)
-  //   and then                           each is drawn to its place: the place NEAREST WHERE THAT
-  //                                      LEFT IT (no farther than "reach", if that is said). It
-  //                                      comes in to a place whose dot is heading somewhere from
-  //                                      behind it: so it lands going that dot's way.
-  //   what no place takes                only goes: the same way, farther ("drift"), and thins out
-  //   a place no paint takes             is made of paint that only comes: the same, backwards
-  // ITS WAY IS ONE CURVE (line.js, "a path"): from where it is, drawn toward where it was going,
-  // then toward its place (LET_GO says where). It sets out with the motion it had and no other,
-  // and lands with none of its own: so nothing starts or stops with a jolt. (A way, and a dot's
-  // pace along it: not a dot pushed about tick by tick. Nothing is stepped.)
-  gathered: 0,
-  apart: 0,
-  // PAINT THAT IS NOT HANDED ON GOES, AND THE NEW COMES ("reuses"): of the paint that is free at a
-  // change, the share that is used again for another thing, and flies there (1: all that can be;
-  // 0: none of it). Craig, 23 November, asked "Should paint that the story does not hand on stop
-  // travelling, and simply go and come?": "Yes, go and come." And, 21 November: "a particle can
-  // only go so far." (The ledger, 6.12 and 5.2.) What is not used again only goes, where it is and
-  // the way it was heading; and what it would have made only comes. (This engine pairs free paint
-  // by chance, the whole page over: so used again, the sea's paint is the gull's, and is seen to
-  // lift into her. Craig, 29 November: "the waves all just lift away.")
-  reuses: 1,
-  // A PARTICLE CAN ONLY GO SO FAR ("reach"): paint is used again only by a place no farther from
-  // it than this, as a share of the page's width, and the nearest first. Craig, 21 November: "It's
-  // slightly jarring to see particles fly across the screen ... a particle can only go so far."
-  // (The ledger, 5.2.) What has no place so near only goes; and a place with no paint so near is
-  // made of paint that only comes. None (0): by chance, however far, as it was.
-  reach: 0,
-  // PAINT THAT ONLY GOES LEAVES AS PAINT THAT TRAVELS LEAVES, AND PAINT THAT ONLY COMES ARRIVES AS
-  // IT ARRIVES ("alike": 1; 0, as it was: it fades evenly all its way). So with "shows" less than
-  // 1 a dot that only goes sinks to that where it is, then drifts on and is gone; and one that
-  // only comes blows in no more seen than that, and comes up where it lands: each resting at
-  // each end of its own time as a travelling dot does ("resting"). Craig, 23 November: "Arriving
-  // would mirror the decay element ... One function. Mirrored." And: "the colors should only fade
-  // in when they're actually in position." (The ledger, 6.7, 5.7 and 5.18.)
-  alike: 0,
+  // EACH THING LEAVES AND ARRIVES AS ITSELF ("apart"): no paint crosses from one thing into
+  // another. Whole bodies sail or fly off/on screen; flowing things run out/in along their
+  // heading, fading by colour. None: legacy pairing by river.
+  apart: null,
+  // OPTIONAL PER-ENTITY OVERRIDES ("byEntity"): map of numeric entityId -> { enter?, exit? },
+  // where each phase is { kind: 'fade' | 'cut' | 'wind', windMode?, delay?, duration? }
+  // (delay & duration as shares [0..1] of the transition window). Works in BOTH apart & river modes.
+  byEntity: null,
   // Which chance it is: another number, and other dots go to other places.
   chance: 1
 };
 // HOW A CHANGE IS PACED, where it is told to be: what each of these is when it is not said. (How
 // Craig judged the book's page turn is not here: it is a page turn's, turn.js.)
-const PACED = { least: 0.3, most: 0.7, far: 1, uneven: 0, gusts: 0, late: 1 };
+const PACED = { least: 0.3, most: 0.7, far: 1, uneven: 0, gusts: 0 };
 // HOW THE AIR IS STIRRED, where it is told to be: what each of these is when it is not said.
 const STIRRED = { stirs: 0.04, eddies: 0.3, turns: 300 };
+// HOW THINGS LEAVE AND ARRIVE APART, where it is told to be: mode (which fluid wind variation),
+// travel (share of page width), subside (gentle wave roll), curl (swirl strength), gust (peel
+// coherence), stagger (leaving/arriving beat), still (same-place beat threshold below which
+// newcomers emerge in place instead of flying in), emerge / wind (optional entity-id overrides).
+const APART_MODES = ['starry', 'trade', 'vortices', 'tide', 'gather', 'still'],
+  APART = {
+    mode: 'starry',
+    travel: 0.48,
+    subside: 0.08,
+    curl: 0.45,
+    gust: 0.45,
+    stagger: 0.22,
+    still: 0.2,
+    emerge: null,
+    wind: null
+  },
+  APART_CHANCE = { along: 79, far: 83, takes: 89, eddy: 97, phase: 103, vort: 107, drag: 109 };
 // THE FIVE KINDS OF DOT IN A CHANGE (change-at.js says what each is), each by its number.
 const [SAME, TURNED, BECAME, GOES, COMES] = KINDS.keys();
 // A dot that becomes another, only goes or only comes HAS A TIME OF ITS OWN within the window. One
@@ -218,18 +197,6 @@ const DRIFT_CHANCE = { place: 41, far: 43, wind: 47 };
 // (A shape, for the way; a dot's pace along it is its ease's. Nothing is stepped.)
 const HEADING = { back: 4, least: 0.0006 },
   HEADED = { peak: 0.18, home: 0.55, chance: 73 };
-// THE WAY OF A DOT THAT IS LET GO AND THEN GATHERED ("gathered"), as the places it is drawn toward
-// in turn (line.js: the curve never goes outside them). EIGHT, the two ends with them: where it
-// is, twice (so it sets out with no motion but what it had); where it was going, three times (so
-// it goes that way first, and is hardly drawn to its place until it has: "drift apart and THEN
-// move"); from behind its place; and its place, twice (so it lands with no motion of its own).
-// So six between its ends: "places".
-// A dot that only goes, or only comes, has one end only, and goes the one way: how far along it
-// each of the seven is ("alone").
-// And of a dot that stands: which way it drifts, and how far, are each a chance of its own; the
-// least it drifts is so much of the most.
-const LET_GO = { places: 6, alone: [0, 0, 0.2, 0.4, 0.6, 0.8, 1, 1] },
-  APART = { way: 79, far: 83, least: 0.4 };
 const headedAt = s => {
   if (s <= 0 || s >= 1) return 0;
   const out = (s / HEADED.peak) * Math.exp(1 - s / HEADED.peak),
@@ -253,7 +220,7 @@ function change(from, to, told = {}, tick = 0) {
   const how = heard(told),
     atTap = atTheTap(from, to, tick, how),
     pairs = paired(from, to, atTap, how),
-    times = waysAndTimes(pairs, atTap, how),
+    times = waysAndTimes(pairs, atTap, how, from, to),
     { n, fromRow, toRow, kind } = pairs,
     // (how long it lasts: every dot was fitted into the window, in "waysAndTimes")
     window_ = ticksOf({ ticks: how.ticks, wait: times.wait, takes: times.takes }),
@@ -267,12 +234,11 @@ function change(from, to, told = {}, tick = 0) {
     made = {
       ...{ tap: tick, lasts: window_, kinds: KINDS },
       ...{ fromRow, toRow, kind, idA: atTap.idA, idB: atTap.idB, leftB: atTap.leftB },
-      // (which rows grow out of their own thing, or sink back into it: "grownOfItself")
+      // (which rows grow out of their own thing, and which are carried apart)
       grown: pairs.grown,
+      carry: times.carry,
       ...{ wait: times.wait, takes: times.takes, rests: times.rests },
       ...{ asides: times.asides, drift: times.drift, shows: how.shows, ease: how.ease },
-      alike: how.alike > 0,
-      gathered: how.gathered > 0,
       ...{ brush: how.brush, brushAtTap: atTap.brushAtTap, air: airOf(how), whirl: times.whirl }
     },
     worked = changeAt(made, from, to);
@@ -356,6 +322,22 @@ function heard(told) {
       if (!(Number.isFinite(how.air[word]) && how.air[word] >= 0))
         throw new Error('The air of a change says ' + word + ' as a number, not less than none');
   }
+  if (how.apart) {
+    const raw = how.apart === true ? {} : how.apart;
+    how.apart = toldOver(APART, raw, 'How things leave and arrive apart');
+    if (!APART_MODES.includes(how.apart.mode))
+      throw new Error('Apart mode must be one of: ' + APART_MODES.join(', '));
+    for (const word of ['travel', 'subside', 'curl', 'gust', 'stagger', 'still'])
+      if (!(Number.isFinite(how.apart[word]) && how.apart[word] >= 0))
+        throw new Error('Apart says ' + word + ' as a number, not less than none');
+    for (const word of ['emerge', 'wind'])
+      if (how.apart[word] !== null && !Array.isArray(how.apart[word]))
+        throw new Error('Apart says ' + word + ' as a list of entity ids, or null');
+    how.apart.stagger = Math.min(0.85, how.apart.stagger);
+  } else how.apart = null;
+  if (how.byEntity !== null && (typeof how.byEntity !== 'object' || Array.isArray(how.byEntity))) {
+    throw new Error('Per-entity transition overrides must be an object map or null');
+  }
   return how;
 }
 
@@ -424,7 +406,7 @@ function atTheTap(from, to, tick, how) {
   // most. Asked only if the change is told to go onward: it is the thing's second question.)
   const headings = (thing, d, n) => {
     const out = { x: new Float32Array(n), y: new Float32Array(n) };
-    if (!(how.onward > 0 || how.gathered > 0)) return out;
+    if (!(how.onward > 0) && !how.apart) return out;
     const [x, y] = [d.x.slice(0, n), d.y.slice(0, n)],
       was = thing.was(tick, new Float32Array(n).fill(HEADING.back));
     for (let i = 0; i < n; i++) {
@@ -435,40 +417,11 @@ function atTheTap(from, to, tick, how) {
     }
     return out;
   };
-  // WHERE EACH DOT GOES ON TO, LET GO ("gathered"): across and down from where it is. On the way
-  // it was heading, as far as the change says ("onward"); and as much as it is not heading
-  // anywhere, its own way by chance, as far as it says dots drift apart ("apart"). Each a little
-  // less or more, by chance. ("alone": only as far as it is heading somewhere. A place is come to
-  // from behind where its dot is heading, and from nowhere if that stands.)
-  const goesOn = (heads, n, alone) => {
-    const out = { x: new Float32Array(n), y: new Float32Array(n) };
-    if (!(how.gathered > 0)) return out;
-    for (let i = 0; i < n; i++) {
-      const counts = Math.hypot(heads.x[i], heads.y[i]),
-        far = how.onward * PAGE.wide * (0.7 + 0.6 * chanceOf(i, HEADED.chance)),
-        turn = 2 * Math.PI * chanceOf(i, APART.way),
-        off = alone
-          ? 0
-          : (1 - counts) *
-            how.apart *
-            PAGE.wide *
-            (APART.least + (1 - APART.least) * chanceOf(i, APART.far));
-      out.x[i] = heads.x[i] * far + Math.cos(turn) * off;
-      out.y[i] = heads.y[i] * far + Math.sin(turn) * off;
-    }
-    return out;
-  };
-  const headsA = headings(from, p, na),
-    headsB = headings(to, q, nb);
   return {
     na,
     nb,
-    headsA,
-    headsB,
-    onA: goesOn(headsA, na, false),
-    onB: goesOn(headsB, nb, true),
-    // (and a place no paint takes: its paint comes as paint of its kind goes, backwards)
-    offB: goesOn(headsB, nb, false),
+    headsA: headings(from, p, na),
+    headsB: headings(to, q, nb),
     ax: p.x.slice(0, na),
     ay: p.y.slice(0, na),
     bx: q.x.slice(0, nb),
@@ -500,8 +453,10 @@ function paired(from, to, atTap, how) {
   theSame(from, to, atTap, match);
   hersInAnotherForm(from, to, atTap, match);
   const grows = grownOfItself(from, to, atTap, match),
-    { river, free } = theRestByRiver(atTap, match, how, grows);
-  return { ...whatIsLeftOver(atTap, match, grows), river, free };
+    { river, free } = how.apart
+      ? { river: null, free: { a: [], b: [] } }
+      : theRestByRiver(from, to, atTap, match, how, grows);
+  return { ...whatIsLeftOver(atTap, match, grows, Boolean(how.apart)), river, free };
 }
 
 // One number for whose a place is and which place of theirs it is: two rows with the same one are
@@ -510,36 +465,76 @@ const keyOf = (whose, place) => whose * 1048576 + place;
 
 // WHAT IS LEFT OVER GOES, OR COMES, WHERE IT IS (the last of the four parts of pairing): what
 // there was no pair for, and what will not last the window. And so THE ROWS: a row for every dot
-// of the scene left, then one for every dot that only comes.
-// (And which of those GROW OUT OF THEIR OWN THING, or sink back into it: "grown", and how far
-// from the end each has the end it has not is, "off". See "grownOfItself".)
-function whatIsLeftOver(atTap, match, grows) {
+// of the scene left, then one for every dot that only comes (or, in apart mode, merged in the
+// destination scene's layer order so arriving background entities stay behind staying foreground
+// entities). (And which of those GROW OUT OF THEIR OWN THING, or sink back into it: "grown", and
+// how far from the end each has the end it has not is, "off". See "grownOfItself".)
+function whatIsLeftOver(atTap, match, grows, byTarget = false) {
   const { na, nb } = atTap,
     { toOf, fromOf, kindA } = match;
-  let n = na;
-  for (let b = 0; b < nb; b++) if (fromOf[b] < 0) n++;
+  let n = na,
+    hasMatch = false;
+  for (let b = 0; b < nb; b++) {
+    if (fromOf[b] < 0) n++;
+    else hasMatch = true;
+  }
   const fromRow = new Int32Array(n),
     toRow = new Int32Array(n),
     kind = new Uint8Array(n),
     grown = new Uint8Array(n),
     off = { x: new Float32Array(n), y: new Float32Array(n) },
     count = Object.fromEntries(KINDS.map(name => [name, 0]));
-  for (let a = 0; a < na; a++) {
-    fromRow[a] = a;
-    toRow[a] = toOf[a];
-    kind[a] = toOf[a] < 0 ? GOES : kindA[a];
-    if (toOf[a] < 0 && grows.a[a]) [grown[a], off.x[a], off.y[a]] = [1, grows.ax[a], grows.ay[a]];
-  }
-  let i = na;
-  for (let b = 0; b < nb; b++)
-    if (fromOf[b] < 0) {
-      fromRow[i] = -1;
-      toRow[i] = b;
-      kind[i] = COMES;
-      if (grows.b[b]) [grown[i], off.x[i], off.y[i]] = [1, grows.bx[b], grows.by[b]];
+  if (byTarget && hasMatch) {
+    let i = 0,
+      aNext = 0;
+    const emitGoes = a => {
+      fromRow[i] = a;
+      toRow[i] = -1;
+      kind[i] = GOES;
+      if (grows.a[a]) [grown[i], off.x[i], off.y[i]] = [1, grows.ax[a], grows.ay[a]];
       i++;
+    };
+    for (let b = 0; b < nb; b++) {
+      const a = fromOf[b];
+      if (a >= 0) {
+        while (aNext < a) {
+          if (toOf[aNext] < 0) emitGoes(aNext);
+          aNext++;
+        }
+        fromRow[i] = a;
+        toRow[i] = b;
+        kind[i] = kindA[a];
+        i++;
+      } else {
+        fromRow[i] = -1;
+        toRow[i] = b;
+        kind[i] = COMES;
+        if (grows.b[b]) [grown[i], off.x[i], off.y[i]] = [1, grows.bx[b], grows.by[b]];
+        i++;
+      }
     }
-  for (let i = 0; i < n; i++) count[KINDS[kind[i]]]++;
+    while (aNext < na) {
+      if (toOf[aNext] < 0) emitGoes(aNext);
+      aNext++;
+    }
+  } else {
+    for (let a = 0; a < na; a++) {
+      fromRow[a] = a;
+      toRow[a] = toOf[a];
+      kind[a] = toOf[a] < 0 ? GOES : kindA[a];
+      if (toOf[a] < 0 && grows.a[a]) [grown[a], off.x[a], off.y[a]] = [1, grows.ax[a], grows.ay[a]];
+    }
+    let i = na;
+    for (let b = 0; b < nb; b++)
+      if (fromOf[b] < 0) {
+        fromRow[i] = -1;
+        toRow[i] = b;
+        kind[i] = COMES;
+        if (grows.b[b]) [grown[i], off.x[i], off.y[i]] = [1, grows.bx[b], grows.by[b]];
+        i++;
+      }
+  }
+  for (let k = 0; k < n; k++) count[KINDS[kind[k]]]++;
   return { n, fromRow, toRow, kind, count, grown, off };
 }
 
@@ -748,16 +743,24 @@ function grownOfItself(from, to, atTap, match) {
 // it gives the river (or none). (If the river is more than one stream, paint goes by the stream
 // that claims it, to a place that stream reaches, by chance among those. What a stream cannot
 // place is left over.)
-function theRestByRiver(atTap, match, how, grows) {
+function theRestByRiver(from, to, atTap, match, how, grows) {
   const { na, nb, ax, ay, bx, by, aSeen, bSeen, aLasts, bLasts } = atTap,
     { toOf, fromOf, kindA } = match,
+    byEnt = how.byEntity,
     freeA = [],
     freeB = [];
-  // (but for what grows out of its own thing, or sinks back into it: that goes nowhere else)
-  for (let a = 0; a < na; a++)
+  // (but for what grows out of its own thing, or sinks back into it, or carries an explicit
+  // per-entity Enter/Exit override: carve those out of the shared river pool so they obey their override)
+  for (let a = 0; a < na; a++) {
+    const eid = from.entity ? from.entity[a] : -1;
+    if (byEnt && eid >= 0 && byEnt[eid]?.exit) continue;
     if (toOf[a] < 0 && aSeen[a] > 0 && aLasts[a] && !grows.a[a]) freeA.push(a);
-  for (let b = 0; b < nb; b++)
+  }
+  for (let b = 0; b < nb; b++) {
+    const eid = to.entity ? to.entity[b] : -1;
+    if (byEnt && eid >= 0 && byEnt[eid]?.enter) continue;
     if (fromOf[b] < 0 && bSeen[b] > 0 && bLasts[b] && !grows.b[b]) freeB.push(b);
+  }
   const asDots = (rows, x, y) => ({
     n: rows.length,
     x: Float32Array.from(rows, i => x[i]),
@@ -784,57 +787,12 @@ function theRestByRiver(atTap, match, how, grows) {
     };
   const mineOf = shared(freeA, ax, ay, 'up'),
     yoursOf = shared(freeB, bx, by, 'down');
-  // (LET GO AND GATHERED: each is drawn to the place nearest WHERE BEING LET GO LEFT IT, and that
-  // place is come to from behind where its dot is heading. Whichever there is less of, paint or
-  // places, takes its nearest of the other: so it is the paint near a thing that makes it.
-  // "gathered", "reach", "reuses")
-  if (how.gathered > 0) {
-    const { onA, onB } = atTap,
-      left = { x: ax.map((x, a) => x + onA.x[a]), y: ay.map((y, a) => y + onA.y[a]) },
-      behind = { x: bx.map((x, b) => x - onB.x[b]), y: by.map((y, b) => y - onB.y[b]) },
-      fewer = freeA.length <= freeB.length,
-      one = new Int32Array(Math.min(freeA.length, freeB.length)),
-      other = new Int32Array(one.length),
-      reach = how.reach > 0 ? how.reach * PAGE.wide : 4 * PAGE.wide,
-      made = fewer
-        ? nearestFirst(freeA, freeB, left.x, left.y, behind.x, behind.y, reach, one, other)
-        : nearestFirst(freeB, freeA, behind.x, behind.y, left.x, left.y, reach, one, other),
-      [pairA, pairB] = fewer ? [one, other] : [other, one],
-      share = Math.max(0, Math.min(1, how.reuses ?? 1)),
-      turn = how.chance * 2 + OWN_CHANCE.turnA;
-    for (let k = 0; k < made; k++) {
-      if (share < 1 && chanceOf(pairA[k], turn) >= share) continue;
-      toOf[pairA[k]] = pairB[k];
-      fromOf[pairB[k]] = pairA[k];
-      kindA[pairA[k]] = BECAME;
-    }
-    return { river: null, free: { a: freeA, b: freeB } };
-  }
-  // (A PARTICLE CAN ONLY GO SO FAR: then each takes the nearest place no farther than that, and
-  // of those pairs only so many are kept: "reach", "reuses")
-  if (how.reach > 0) {
-    const pairA = new Int32Array(Math.min(freeA.length, freeB.length)),
-      pairB = new Int32Array(pairA.length),
-      made = nearestFirst(freeA, freeB, ax, ay, bx, by, how.reach * PAGE.wide, pairA, pairB),
-      share = Math.max(0, Math.min(1, how.reuses ?? 1)),
-      turn = how.chance * 2 + OWN_CHANCE.turnA;
-    for (let k = 0; k < made; k++) {
-      if (share < 1 && chanceOf(pairA[k], turn) >= share) continue;
-      toOf[pairA[k]] = pairB[k];
-      fromOf[pairB[k]] = pairA[k];
-      kindA[pairA[k]] = BECAME;
-    }
-    return { river, free: { a: freeA, b: freeB } };
-  }
   for (const [g, rowsOfA] of mineOf) {
     const rowsOfB = yoursOf.get(g);
     if (!rowsOfB) continue;
     const mine = byChance(rowsOfA, how.chance * 2 + OWN_CHANCE.turnA),
       yours = byChance(rowsOfB, how.chance * 2 + OWN_CHANCE.turnB);
-    // (only so much of it is used again: "reuses")
-    const share = Math.max(0, Math.min(1, how.reuses ?? 1));
-    const most = Math.floor(Math.min(mine.length, yours.length) * share + 1e-9);
-    for (let k = 0; k < most; k++) {
+    for (let k = 0; k < Math.min(mine.length, yours.length); k++) {
       toOf[mine[k]] = yours[k];
       fromOf[yours[k]] = mine[k];
       kindA[mine[k]] = BECAME;
@@ -854,20 +812,24 @@ function theRestByRiver(atTap, match, how, grows) {
 //   WHERE IT RESTS    if it is less seen on its way
 // (HOW MUCH OF IT IS SEEN is not a path: it goes out of sight where it is, and comes up where it
 // lands. See "twoEnds".)
-function waysAndTimes(pairs, atTap, how) {
+function waysAndTimes(pairs, atTap, how, from, to) {
   const { n, fromRow, toRow, kind, river, free, grown, off } = pairs,
-    { ax, ay, bx, by, headsA, headsB, onA, onB, offB } = atTap,
+    { ax, ay, bx, by, headsA, headsB } = atTap,
     paces = how.paces,
-    gathered = how.gathered > 0,
-    // (a way is bent by a river, or by which way its dot was heading; or it is that of a dot let
-    // go and then gathered, which is drawn toward its own few places)
-    K = gathered ? LET_GO.places : river || how.onward > 0 ? Math.max(2, Math.round(how.places)) : 0,
+    // (a way is bent by a river, by which way its dot was heading, or by an apart/entity curve)
+    hasByEntity = Boolean(how.byEntity && Object.keys(how.byEntity).length > 0),
+    K = how.apart || hasByEntity
+      ? Math.min(14, Math.max(2, Math.round(how.places)))
+      : river || how.onward > 0
+        ? Math.max(2, Math.round(how.places))
+        : 0,
     // (how far onward a dot goes: each a little less or more, by chance)
     onward = i => how.onward * PAGE.wide * (0.7 + 0.6 * chanceOf(i, HEADED.chance)),
     rowsOf = many => Array.from({ length: many }, () => new Float32Array(n));
   const asides = { x: rowsOf(K), y: rowsOf(K) },
     wait = new Float32Array(n),
     takes = new Float32Array(n).fill(how.ticks),
+    carry = new Uint8Array(n),
     // (how far, across and down, the end it does not have is from the end it has: a dot that
     // only goes, or only comes)
     drift = { x: new Float32Array(n), y: new Float32Array(n) },
@@ -922,25 +884,15 @@ function waysAndTimes(pairs, atTap, how) {
       drift.y[i] = off.y[i];
       continue;
     }
-    if (!hasItsOwnTime(kind[i])) continue;
+    if (how.apart || !hasItsOwnTime(kind[i])) continue;
+    if (hasByEntity) {
+      if (kind[i] === GOES && a >= 0 && from.entity && how.byEntity[from.entity[a]]?.exit) continue;
+      if (kind[i] === COMES && b >= 0 && to.entity && how.byEntity[to.entity[b]]?.enter) continue;
+    }
     const x = a >= 0 ? ax[a] : bx[b],
       y = a >= 0 ? ay[a] : by[b];
     let long = -1; // (how long its way is, if it has one)
-    if (gathered && kind[i] === BECAME) {
-      // LET GO, AND THEN GATHERED: drawn toward where it is, where it was going (three times),
-      // and from behind its place to its place. (Each said as how far aside of the straight way.)
-      const [tx, ty] = [bx[b], by[b]],
-        [ox, oy] = [x + onA.x[a], y + onA.y[a]],
-        [ix, iy] = [tx - onB.x[b], ty - onB.y[b]],
-        toward = [[x, y], [ox, oy], [ox, oy], [ox, oy], [ix, iy], [tx, ty]];
-      toward.forEach(([px, py], j) => {
-        const share = (j + 1) / (K + 1);
-        asides.x[j][i] = px - (x + (tx - x) * share);
-        asides.y[j][i] = py - (y + (ty - y) * share);
-      });
-      // (how long its way is, for its pace: out, across and in)
-      long = Math.hypot(ox - x, oy - y) + Math.hypot(ix - ox, iy - oy) + Math.hypot(tx - ix, ty - iy);
-    } else if (kind[i] === BECAME) {
+    if (kind[i] === BECAME) {
       const tx = bx[b],
         ty = by[b];
       long = Math.hypot(tx - x, ty - y);
@@ -984,26 +936,7 @@ function waysAndTimes(pairs, atTap, how) {
         }
       }
     }
-    if (gathered && kind[i] !== BECAME) {
-      // WHAT NO PLACE TAKES ONLY GOES, THE WAY IT WAS LET GO, and farther: as much farther as
-      // "drift" is than "onward" (a dot that stands, as much farther than "apart"). And a place
-      // no paint takes is made of paint that only comes, from behind where its dot is heading:
-      // the same, backwards. From rest at the end it has, evenly on: LET_GO.alone.
-      const goes = kind[i] === GOES,
-        [ux, uy] = goes ? [onA.x[a], onA.y[a]] : [-offB.x[b], -offB.y[b]],
-        farther = how.onward > 0 ? how.drift / how.onward : how.apart > 0 ? how.drift / how.apart : 0,
-        [dx, dy] = [ux * farther, uy * farther],
-        // (the line runs from its A end to its B end: a dot that comes ends at its own place)
-        [vx, vy] = goes ? [dx, dy] : [-dx, -dy];
-      drift.x[i] = dx;
-      drift.y[i] = dy;
-      for (let j = 0; j < K; j++) {
-        const aside = LET_GO.alone[j + 1] - (j + 1) / (K + 1);
-        asides.x[j][i] = vx * aside;
-        asides.y[j][i] = vy * aside;
-      }
-      long = Math.hypot(dx, dy);
-    } else if (kind[i] !== BECAME && how.drift > 0) {
+    if (kind[i] !== BECAME && how.drift > 0) {
       const goes = kind[i] === GOES,
         others = goes ? free.b : free.a,
         far = how.drift * PAGE.wide * (0.5 + chanceOf(i, DRIFT_CHANCE.far));
@@ -1036,7 +969,7 @@ function waysAndTimes(pairs, atTap, how) {
     }
     // WHEN IT SETS OUT, AND HOW LONG IT TAKES, as shares of the window.
     if (paces) {
-      const { least, most, far, uneven, gusts, late } = paces,
+      const { least, most, far, uneven, gusts } = paces,
         base = long >= 0 ? Math.max(least, most * Math.min(1, long / far)) : (least + most) / 2,
         mine = chanceOf(i, OWN_CHANCE.takes) - 0.5,
         share = Math.min(1, Math.max(LEAST_SHARE, base * (1 + uneven * mine)));
@@ -1044,16 +977,17 @@ function waysAndTimes(pairs, atTap, how) {
       const sets =
         gusts * chanceOf(claimedBy, OWN_CHANCE.river) +
         (1 - gusts) * chanceOf(i, OWN_CHANCE.sets);
-      wait[i] = (1 - share) * sets * late * how.ticks;
+      wait[i] = (1 - share) * sets * how.ticks;
       takes[i] = share * how.ticks;
     }
   }
+  if (how.apart || hasByEntity) apartWays(pairs, atTap, how, from, to, asides, drift, wait, takes, carry, K);
   // FITTED INTO THE WINDOW, in whole ticks as the window is: the last of them arrives on its last
-  // tick.
+  // tick. (When explicit per-entity timing overrides are active and fit within how.ticks, preserve them.)
   let last = 0;
   const timed = i => hasItsOwnTime(kind[i]) && !grown[i];
   for (let i = 0; i < n; i++) if (timed(i)) last = Math.max(last, wait[i] + takes[i]);
-  if (last > 0) {
+  if (last > 0 && (!hasByEntity || last > how.ticks)) {
     const fit = how.ticks / last;
     for (let i = 0; i < n; i++)
       if (timed(i)) {
@@ -1061,6 +995,13 @@ function waysAndTimes(pairs, atTap, how) {
           arrives = Math.max(sets + 1, Math.round((wait[i] + takes[i]) * fit));
         wait[i] = sets;
         takes[i] = arrives - sets;
+      }
+  } else if (hasByEntity) {
+    for (let i = 0; i < n; i++)
+      if (timed(i)) {
+        const sets = Math.max(0, Math.round(wait[i]));
+        wait[i] = sets;
+        takes[i] = Math.max(1, Math.round(takes[i]));
       }
   }
   // WHERE IT RESTS. A dot that is less seen on its way (CHANGE_NUMBERS.shows) is never both plainly seen and
@@ -1071,11 +1012,345 @@ function waysAndTimes(pairs, atTap, how) {
   if (how.shows < 1) {
     const resting = Math.max(0, Math.round(how.resting));
     for (let i = 0; i < n; i++)
-      if (leavesItsThing(kind[i]) || (how.alike > 0 && (kind[i] === GOES || kind[i] === COMES)))
-        rests[i] = Math.min(resting, Math.floor(takes[i] / REST_PART));
+      if (leavesItsThing(kind[i])) rests[i] = Math.min(resting, Math.floor(takes[i] / REST_PART));
   }
-  return { asides, drift, wait, takes, rests, whirl: sweep ? { ...river.whirl, sweep } : null };
+  return {
+    asides,
+    drift,
+    wait,
+    takes,
+    rests,
+    carry,
+    whirl: sweep ? { ...river.whirl, sweep } : null
+  };
+}
+
+// EACH THING LEAVES AND ARRIVES AS ITSELF ("apart"). Unmatched entities are grouped by entity id
+// and advected once at the tap through a real 2D fluid-particle field (drag + curl + vortices +
+// gusts), then baked into the record's Bezier `asides` so playback runs 100% on the GPU at 60fps:
+//   starry    multi-octave Starry Night curl-noise night breeze
+//   trade     travelling gust front with Kelvin-Helmholtz wake waves
+//   vortices  travelling Lamb-Oseen whirlpools swirling paint into spirals
+//   tide      heavy laminar wave currents below; buoyant thermal embers/mist above
+//   gather    coherent flocking paint ribbons swooping through curl currents
+//   still     meditative, viscous, low-frequency oil-in-water drift
+function apartWays(pairs, atTap, how, from, to, asides, drift, wait, takes, carry, K) {
+  const { n, fromRow, toRow, kind, grown } = pairs,
+    { ax, ay, bx, by, aSeen, bSeen, headsA, headsB } = atTap,
+    apartCfg = how.apart || APART,
+    byEnt = how.byEntity,
+    onlyOverrides = !how.apart,
+    { mode: baseMode, travel, subside, curl, gust, stagger, still, emerge, wind } = apartCfg,
+    goesBy = new Map(),
+    comesBy = new Map(),
+    put = (map, key, row) => {
+      let list = map.get(key);
+      if (!list) map.set(key, (list = []));
+      list.push(row);
+    };
+  let carriedCount = 0;
+  for (let i = 0; i < n; i++) {
+    if (grown[i]) continue;
+    if (kind[i] === GOES && fromRow[i] >= 0) {
+      const eid = from.entity ? from.entity[fromRow[i]] : -1;
+      if (!onlyOverrides || (byEnt && eid >= 0 && byEnt[eid]?.exit)) {
+        put(goesBy, eid, i);
+        carriedCount++;
+      }
+    } else if (kind[i] === COMES && toRow[i] >= 0) {
+      const eid = to.entity ? to.entity[toRow[i]] : -1;
+      if (!onlyOverrides || (byEnt && eid >= 0 && byEnt[eid]?.enter)) {
+        put(comesBy, eid, i);
+        carriedCount++;
+      }
+    }
+  }
+  const samePlace = !onlyOverrides && n > 0 && carriedCount / n < still,
+    emergeSet = emerge ? new Set(emerge) : null,
+    windSet = wind ? new Set(wind) : null,
+    isInPlace = entityId =>
+      Boolean(
+        (emergeSet && emergeSet.has(entityId)) || (!(windSet && windSet.has(entityId)) && samePlace)
+      );
+  const hasGoes = goesBy.size > 0,
+    hasComes = comesBy.size > 0,
+    leaveWin = [0, hasComes ? Math.max(0.32, 1 - stagger * 0.55) : 0.96],
+    arriveWin = [hasGoes ? Math.min(0.68, stagger) : 0.04, 1],
+    eddies = Array.from({ length: 4 }, (_, m) => {
+      const ang = Math.PI * (m / 4 + 0.3 * chanceOf(how.chance * 13 + m, APART_CHANCE.eddy)),
+        scale = baseMode === 'still' ? (m < 2 ? 0.85 : 0.46) : m < 2 ? 0.54 : m < 3 ? 0.28 : 0.16,
+        freq = (2 * Math.PI) / (scale * PAGE.wide),
+        phase = 2 * Math.PI * chanceOf(how.chance * 17 + m, APART_CHANCE.phase),
+        amp = (m < 2 ? 0.65 : m < 3 ? 0.35 : 0.18) / freq;
+      return { kx: Math.cos(ang) * freq, ky: Math.sin(ang) * freq, phase, amp };
+    }),
+    vortices = Array.from({ length: 4 }, (_, k) => ({
+      x: -0.95 + k * 0.65 + (chanceOf(how.chance * 29 + k, APART_CHANCE.vort) - 0.5) * 0.3,
+      y:
+        -0.45 +
+        (k % 2 ? 0.6 : 0.12) +
+        (chanceOf(how.chance * 31 + k, APART_CHANCE.vort) - 0.5) * 0.25,
+      r2: (0.34 + 0.22 * chanceOf(how.chance * 37 + k, APART_CHANCE.vort)) ** 2,
+      spin: (k % 2 ? 1 : -1) * (1.15 + 0.5 * chanceOf(how.chance * 41 + k, APART_CHANCE.vort))
+    })),
+    flocks = Array.from({ length: 8 }, (_, k) => ({
+      phase: 2 * Math.PI * chanceOf(how.chance * 43 + k, APART_CHANCE.vort),
+      freq: 1.5 + 1.2 * chanceOf(how.chance * 47 + k, APART_CHANCE.vort),
+      lane: (k / 7 - 0.5) * 1.4
+    })),
+    curlAt = (x, y, t) => {
+      let psi = 0,
+        vx = 0,
+        vy = 0;
+      for (const e of eddies) {
+        const a = e.kx * x + e.ky * y + e.phase + t * 0.65,
+          c = Math.cos(a) * e.amp;
+        psi += Math.sin(a) * e.amp;
+        vx += c * e.ky;
+        vy -= c * e.kx;
+      }
+      return [vx, vy, psi];
+    },
+    vortexAt = (x, y, t) => {
+      let vx = 0,
+        vy = 0;
+      for (const v of vortices) {
+        const dx = x - (v.x + t * 0.18),
+          dy = y - v.y,
+          r2 = dx * dx + dy * dy + 1e-4,
+          r = Math.sqrt(r2),
+          core = (v.spin * (1 - Math.exp(-r2 / v.r2))) / Math.max(r, 0.12),
+          tang = core * Math.exp(-r2 / (v.r2 * 4));
+        vx += (-dy / r) * tang;
+        vy += (dx / r) * tang;
+      }
+      return [vx, vy];
+    },
+    ptsX = new Float32Array(K + 2),
+    ptsY = new Float32Array(K + 2);
+  const advect = (i, x0, y0, dist, sign, dirX, dirY, isWave, roll, flockId, mode = baseMode) => {
+    const totalSteps = K + 1,
+      dt = 1 / totalSteps,
+      drag = (mode === 'still' ? 3.2 : 5.4) * (0.72 + 0.56 * chanceOf(i, APART_CHANCE.drag));
+    let px = x0,
+      py = y0,
+      vx = dirX * dist * 0.42,
+      vy = dirY * dist * 0.42;
+    ptsX[0] = px;
+    ptsY[0] = py;
+    for (let s = 1; s <= totalSteps; s++) {
+      const t = s * dt,
+        [cx, cy] = curlAt(px, py, sign * t);
+      let wx = 0,
+        wy = 0;
+      if (isWave) {
+        const cw = mode === 'tide' ? 0.2 : 0.48;
+        wx = dirX + cx * curl * cw;
+        wy = dirY + sign * (Math.max(-0.04, sign * cy * curl * cw * 0.45) + roll);
+        if (mode === 'vortices') {
+          const [vvx, vvy] = vortexAt(px, py, t);
+          wx += vvx * curl * 0.35;
+          wy += sign * Math.max(-0.04, sign * vvy * curl * 0.14);
+        }
+      } else if (mode === 'trade') {
+        const wake = Math.sin(px * 5.2 + t * 6.5) * 0.85;
+        wx = dirX * 0.95 + cx * curl * 1.15;
+        wy = dirY * 0.3 + (wake + cy * 1.45) * curl;
+      } else if (mode === 'vortices') {
+        const [vvx, vvy] = vortexAt(px, py, t);
+        wx = dirX * 0.42 + (vvx * 1.75 + cx * 0.7) * curl;
+        wy = dirY * 0.3 + (vvy * 1.75 + cy * 0.7) * curl;
+      } else if (mode === 'tide') {
+        const lift = py < 0.05 ? -0.82 : -0.4;
+        wx = dirX * 0.52 + cx * curl * 1.35;
+        wy = lift + cy * curl * 1.25;
+      } else if (mode === 'gather') {
+        const f = flocks[flockId & 7],
+          ang = Math.sin(t * f.freq * Math.PI + f.phase) * 1.45;
+        wx = dirX * 0.55 + Math.cos(ang) * 0.85 + cx * curl * 1.1;
+        wy = dirY * 0.25 + f.lane * 0.55 + Math.sin(ang) * 0.85 + cy * curl * 1.1;
+      } else {
+        const cGain = mode === 'still' ? 1.8 : 2.35;
+        wx = dirX * 0.5 + cx * curl * cGain;
+        wy = dirY * 0.32 + cy * curl * cGain;
+      }
+      const wm = Math.hypot(wx, wy) || 1;
+      wx = (wx / wm) * dist;
+      wy = (wy / wm) * dist;
+      const df = Math.min(1, drag * dt);
+      vx += (wx - vx) * df;
+      vy += (wy - vy) * df;
+      px += sign * vx * dt;
+      py += sign * vy * dt;
+      ptsX[s] = px;
+      ptsY[s] = py;
+    }
+    const dx = ptsX[K + 1] - x0,
+      dy = ptsY[K + 1] - y0;
+    drift.x[i] = dx;
+    drift.y[i] = dy;
+    // Slight overshoot compensation so Bezier stays true to curved vortex/curl paths
+    const boost = mode === 'vortices' ? 1.32 : 1.22;
+    for (let j = 0; j < K; j++) {
+      const share = (j + 1) / (K + 1);
+      if (sign > 0) {
+        asides.x[j][i] = (ptsX[j + 1] - (x0 + dx * share)) * boost;
+        asides.y[j][i] = (ptsY[j + 1] - (y0 + dy * share)) * boost;
+      } else {
+        asides.x[j][i] = (ptsX[K - j] - (x0 + dx * (1 - share))) * boost;
+        asides.y[j][i] = (ptsY[K - j] - (y0 + dy * (1 - share))) * boost;
+      }
+    }
+  };
+  const placeGroup = (rows, goes, win, mode = baseMode) => {
+    const xs = goes ? ax : bx,
+      ys = goes ? ay : by,
+      seen = goes ? aSeen : bSeen,
+      heads = goes ? headsA : headsB,
+      rowOf = goes ? fromRow : toRow,
+      slow = mode === 'still' ? 0.62 : 1,
+      [winStart, winEnd] = win,
+      winLen = Math.max(0.05, winEnd - winStart);
+    let count = 0,
+      sy = 0,
+      hxSum = 0,
+      hySum = 0,
+      moving = 0;
+    const measure = onlySeen => {
+      for (const i of rows) {
+        const r = rowOf[i];
+        if (onlySeen && !(seen[r] > 0)) continue;
+        count++;
+        sy += ys[r];
+        const hx = heads.x[r],
+          hy = heads.y[r];
+        hxSum += hx;
+        hySum += hy;
+        if (Math.hypot(hx, hy) > 0.35) moving++;
+      }
+    };
+    measure(true);
+    if (!count) measure(false);
+    const cy = count ? sy / count : 0,
+      mov = count ? moving / count : 0,
+      coh = count ? Math.hypot(hxSum, hySum) / count : 0,
+      sign = goes ? 1 : -1,
+      isFlow = mov > 0.6 && coh > 0.45 && Math.abs(hxSum) > Math.abs(hySum),
+      ux = isFlow ? hxSum / (coh * count) : 1,
+      uy = isFlow ? hySum / (coh * count) : cy <= 0 ? -0.35 : 0.05,
+      um = Math.hypot(ux, uy) || 1,
+      [bxDir, byDir] = [ux / um, uy / um];
+    let minP = Infinity,
+      maxP = -Infinity;
+    for (const i of rows) {
+      const r = rowOf[i];
+      if (count && !(seen[r] > 0)) continue;
+      const p = xs[r] * bxDir + ys[r] * byDir;
+      if (p < minP) minP = p;
+      if (p > maxP) maxP = p;
+    }
+    const span = maxP - minP,
+      roll = (cy >= 0 ? 1 : -1) * subside * 0.45;
+    for (const i of rows) {
+      const r = rowOf[i],
+        px = xs[r],
+        py = ys[r],
+        scale = isFlow
+          ? 0.8 + 0.4 * chanceOf(i, APART_CHANCE.far)
+          : 0.65 + 0.72 * chanceOf(i, APART_CHANCE.far),
+        [, , psi] = curlAt(px, py, 0),
+        flockId = Math.floor(Math.max(0, Math.min(0.99, 0.5 + psi * 2.5 + py * 0.45)) * 8);
+      carry[i] = isFlow ? CARRY.flow : CARRY.body;
+      let dxDir = bxDir,
+        dyDir = byDir;
+      if (isFlow) {
+        const hx = heads.x[r],
+          hy = heads.y[r],
+          hm = Math.hypot(hx, hy);
+        if (hm > 0.3) {
+          const mx = bxDir * 0.65 + (hx / hm) * 0.35,
+            my = byDir * 0.65 + (hy / hm) * 0.35,
+            mm = Math.hypot(mx, my) || 1;
+          dxDir = mx / mm;
+          dyDir = my / mm;
+        }
+      }
+      const dist = travel * slow * PAGE.wide * scale * (isFlow ? 1.15 : 1);
+      advect(i, px, py, dist, sign, dxDir, dyDir, isFlow, roll, flockId, mode);
+      const raw = span > 1e-6 ? (px * bxDir + py * byDir - minP) / span : 0.5,
+        peel =
+          mode === 'trade'
+            ? Math.max(0, Math.min(1, (px + 1.2) / 2.4)) * 0.82 + (0.5 + psi * 1.4) * 0.18
+            : raw * (isFlow ? 0.6 : 0.42) + (0.5 + psi * 2.2) * (isFlow ? 0.4 : 0.58),
+        g = Math.max(0, Math.min(1, gust)),
+        rand = chanceOf(i, APART_CHANCE.along),
+        u = Math.max(0, Math.min(1, peel * g + rand * (1 - g) + (rand - 0.5) * 0.16)),
+        dur = (0.44 + 0.18 * chanceOf(i, APART_CHANCE.takes)) * winLen;
+      wait[i] = (winStart + u * (winLen - dur)) * how.ticks;
+      takes[i] = dur * how.ticks;
+    }
+  };
+  const placeInSpot = (rows, goes, win) => {
+    const xs = goes ? ax : bx,
+      ys = goes ? ay : by,
+      rowOf = goes ? fromRow : toRow,
+      [winStart, winEnd] = win,
+      winLen = Math.max(0.05, winEnd - winStart);
+    for (const i of rows) {
+      const r = rowOf[i],
+        [, , psi] = curlAt(xs[r], ys[r], 0),
+        rand = chanceOf(i, APART_CHANCE.along),
+        u = Math.max(0, Math.min(1, (0.5 + psi * 1.8) * 0.55 + rand * 0.45)),
+        dur = (0.48 + 0.22 * chanceOf(i, APART_CHANCE.takes)) * winLen;
+      carry[i] = CARRY.place;
+      wait[i] = (winStart + u * (winLen - dur)) * how.ticks;
+      takes[i] = dur * how.ticks;
+    }
+  };
+  const placeCut = (rows, win) => {
+    const atTick = Math.max(0, Math.min(how.ticks - 1, win[0] * how.ticks));
+    for (const i of rows) {
+      carry[i] = CARRY.place;
+      wait[i] = atTick;
+      takes[i] = 1;
+    }
+  };
+  const winWithOverride = (baseWin, spec) => {
+    if (!spec) return baseWin;
+    const hasDelay = typeof spec.delay === 'number' && Number.isFinite(spec.delay) && spec.delay > 0;
+    const hasDur = typeof spec.duration === 'number' && Number.isFinite(spec.duration) && spec.duration > 0;
+    if (!hasDelay && !hasDur) return baseWin;
+    const start = hasDelay ? Math.max(0, Math.min(0.95, spec.delay)) : baseWin[0];
+    const len = hasDur
+      ? Math.max(0.03, Math.min(1 - start, spec.duration))
+      : Math.max(0.05, baseWin[1] - start);
+    return [start, Math.min(1, start + len)];
+  };
+  const runEntityRows = (entityId, rows, goes, baseWin, spec) => {
+    const win = winWithOverride(baseWin, spec);
+    if (spec?.kind === 'fade') {
+      placeInSpot(rows, goes, win);
+      return;
+    }
+    if (spec?.kind === 'cut') {
+      placeCut(rows, win);
+      return;
+    }
+    if (spec?.kind === 'wind') {
+      const m = spec.windMode && APART_MODES.includes(spec.windMode) ? spec.windMode : baseMode;
+      placeGroup(rows, goes, win, m);
+      return;
+    }
+    if (isInPlace(entityId)) placeInSpot(rows, goes, win);
+    else placeGroup(rows, goes, win, baseMode);
+  };
+  for (const [entityId, rows] of goesBy) {
+    runEntityRows(entityId, rows, true, leaveWin, byEnt?.[entityId]?.exit);
+  }
+  for (const [entityId, rows] of comesBy) {
+    runEntityRows(entityId, rows, false, arriveWin, byEnt?.[entityId]?.enter);
+  }
 }
 
 // (and the whirl's own sum, for whoever makes a whirl: turn.js)
-export { CHANGE_NUMBERS, PACED, STIRRED, AIR_WAVES, change, whirledAt };
+export { CHANGE_NUMBERS, PACED, STIRRED, APART, AIR_WAVES, change, whirledAt };

@@ -143,21 +143,8 @@
                              (change.js; "turns" in seconds)
                    whirl     where it goes by a whirl ("river": whirl): { turns }, how many times
                              round a dot goes (turn.js)
-                   reuses    how much of the paint that is free is used again for another thing, and
-                             flies there (1: all that can be; 0: none: it goes, and the new comes)
-                   reach     how far paint may go to be used again, as a share of the page's width:
-                             the nearest place first (0: however far, by chance)
-                   alike     1: paint that only goes leaves as travelling paint leaves, and paint that
-                             only comes arrives as it arrives ("shows", and the rest at each end)
-                   rests     how long a dot takes to go out of sight where it is, and to come up
-                             where it lands, in seconds (not said: as long as any dot takes to come)
                    onward    how far a dot that was going somewhere goes on that way before it is
                              turned onto its way: a share of the page's width (0: not at all)
-                   gathered  1: free paint is let go and then gathered, by no river. What was heading
-                             somewhere goes on that way ("onward"); what stands drifts apart
-                             ("apart"); then each is drawn to the place nearest where that left it
-                   apart     how far a dot that stands drifts, each its own way, before it is
-                             gathered: a share of the page's width
                  THE NEAREST SAID HOLDS, word by word: the book's own "change", for every scene; over
                  that, what whoever shows the book is told, by a hand on a knob; over that the scene's;
                  and over that, what is said with the tap itself (show.js). Where nobody says, a
@@ -238,12 +225,17 @@ const SAYS = {
     ...{ brush: NOT_SAID, arc: NOT_SAID, loose: NOT_SAID, varies: 0 }
   },
   form: {
-    ...{ painting: NOT_SAID, only: NOT_SAID, density: NOT_SAID, body: NOT_SAID, spin: NOT_SAID },
+    ...{ painting: NOT_SAID, thread: NOT_SAID, only: NOT_SAID, density: NOT_SAID, body: NOT_SAID, spin: NOT_SAID },
     ...{ swing: NOT_SAID, still: NOT_SAID, stroke: 0 },
     ...{ runs: NOT_SAID, arrows: NOT_SAID },
-    // (THE FORK: each dot's own motion in space, flows.js)
-    ...{ brush: NOT_SAID, flows: NOT_SAID, solid: NOT_SAID }
+    // (THE FORK: each dot's own motion in space, flows.js; and declarative palette overrides)
+    ...{ brush: NOT_SAID, flows: NOT_SAID, solid: NOT_SAID, palette: NOT_SAID }
   },
+  thread: {
+    ...{ palette: NOT_SAID, width: 0.0022, speed: 0.016, shimmer: 0.55, loop: true },
+    ...{ sparks: false, sparkCount: 28, dotMin: 0.08, dotMax: 0.15, alphaMin: 0.46, alphaMax: 0.96 }
+  },
+  curve: { kind: 'cubic', loops: 0, loopSize: 0.04, loopGap: 0.10, minRadius: 0.048, seed: 1 },
   scene: {
     ...{ wide: 1, holds: NOT_SAID },
     ...{ brush: NOT_SAID, change: NOT_SAID, name: NOT_SAID, after: NOT_SAID }
@@ -251,8 +243,7 @@ const SAYS = {
   change: {
     ...{ duration: NOT_SAID, river: NOT_SAID, shows: NOT_SAID },
     ...{ keeps: NOT_SAID, ease: NOT_SAID, paces: NOT_SAID, drift: NOT_SAID, air: NOT_SAID },
-    ...{ whirl: NOT_SAID, onward: NOT_SAID, reuses: NOT_SAID, alike: NOT_SAID, rests: NOT_SAID },
-    ...{ reach: NOT_SAID, gathered: NOT_SAID, apart: NOT_SAID }
+    ...{ whirl: NOT_SAID, onward: NOT_SAID, apart: NOT_SAID, byEntity: NOT_SAID }
   },
   placing: {
     ...{ of: NOT_SAID, is: NOT_SAID, as: NOT_SAID, at: [0, 0], size: 1, depth: 0 },
@@ -260,11 +251,12 @@ const SAYS = {
     ...{ faces: NOT_SAID, on: NOT_SAID, under: NOT_SAID },
     ...{ paintFrom: NOT_SAID, through: NOT_SAID },
     ...{ effects: NOT_SAID, children: NOT_SAID },
+    ...{ follows: NOT_SAID, curve: NOT_SAID },
     // (and anything its form says of how it looks and moves, said for it here: LOOKS, below)
     ...{ swing: NOT_SAID, still: NOT_SAID, spin: NOT_SAID, stroke: NOT_SAID },
     ...{ runs: NOT_SAID, arrows: NOT_SAID, body: NOT_SAID },
     ...{ density: NOT_SAID, brush: NOT_SAID, dots: NOT_SAID, flows: NOT_SAID },
-    solid: NOT_SAID
+    ...{ solid: NOT_SAID, palette: NOT_SAID }
   },
   effect: { move: NOT_SAID, duration: NOT_SAID, returns: NOT_SAID },
   turn: { axis: NOT_SAID, angle: NOT_SAID },
@@ -278,11 +270,12 @@ const SAYS = {
   },
   joint: { about: NOT_SAID, angle: NOT_SAID, set: 0, late: 0, soft: 0.06 },
   spin: { duration: NOT_SAID, phase: 0, reverse: NOT_SAID, axis: NOT_SAID },
-  runs: { by: NOT_SAID, speed: NOT_SAID, round: NOT_SAID },
+  runs: { by: NOT_SAID, speed: NOT_SAID, round: NOT_SAID, radial: NOT_SAID, phase: NOT_SAID },
   paint: { size: NOT_SAID, as: NOT_SAID },
   arrow: {
     ...{ path: NOT_SAID, swirl: NOT_SAID, speed: NOT_SAID, reach: NOT_SAID },
-    ...{ run: 0, vary: 0, strung: 0, duration: NOT_SAID, returns: NOT_SAID, brush: NOT_SAID }
+    ...{ run: 0, vary: 0, strung: 0, duration: NOT_SAID, returns: NOT_SAID, brush: NOT_SAID },
+    ...{ loop: false, pace: NOT_SAID, size: NOT_SAID, opacity: NOT_SAID, spread: NOT_SAID }
   },
   swirl: { at: NOT_SAID, size: NOT_SAID, turns: 1.75, inward: true }
 };
@@ -292,7 +285,7 @@ const SAYS = {
 // arrows) is said whole there, and takes the place of its form's: it is not added to it.
 const LOOKS = [
   ...['swing', 'still', 'spin', 'stroke', 'runs', 'arrows'],
-  ...['body', 'density', 'brush', 'flows', 'solid']
+  ...['body', 'density', 'brush', 'flows', 'solid', 'palette']
 ];
 // WHAT A SCENE SAID "AFTER" ANOTHER DOES NOT TAKE FROM IT: what is its own. Its name, the move
 // to it, and the story's words for it.
@@ -325,7 +318,13 @@ const WAITING = {
 function readBook(book, paintingNamed) {
   const all = toldOver(SAYS.book, book, 'A book'),
     waiting = [],
-    paintings = new Set();
+    paintings = new Set(),
+    paletteEntries = new Map(),
+    paletteEntryOf = pal => {
+      const key = pal.join(',');
+      if (!paletteEntries.has(key)) paletteEntries.set(key, { palette: pal });
+      return paletteEntries.get(key);
+    };
   if (!all.entities || !all.scenes) throw new Error('A book must say its entities and its scenes');
   if (all.evenDots !== NOT_SAID && typeof all.evenDots !== 'boolean')
     throw new Error('A book says whether its dots are even ("evenDots") as true or false');
@@ -453,13 +452,26 @@ function readBook(book, paintingNamed) {
       whose = lower(of);
     if (out.body !== NOT_SAID) out.body = bodySaid(out.body, of);
     brushSaid(out, of);
-    if (out.runs) out.runs = inner('runs', whose)(out.runs);
-    if (out.runs && out.runs.round && !(Math.hypot(...[].concat(out.runs.by)) > 0))
-      throw new Error(of + ' has a run that goes round, and must say how far ("by")');
+    if (out.runs) {
+      out.runs = inner('runs', whose)(out.runs);
+      if (out.runs.radial === NOT_SAID) delete out.runs.radial;
+      if (out.runs.phase === NOT_SAID) delete out.runs.phase;
+    }
+    if (out.runs && (out.runs.round || out.runs.radial) && !(Math.hypot(...[].concat(out.runs.by)) > 0))
+      throw new Error(of + ' has a run that goes round or radial, and must say how far ("by")');
     if (out.swing !== NOT_SAID) out.swing = swingsSaid(out.swing, whose);
     if (out.spin !== NOT_SAID) out.spin = spinSaid(out.spin, whose);
     if (out.solid !== NOT_SAID && typeof out.solid !== 'boolean')
       throw new Error(of + ' must say solid as true or false');
+    if (out.palette !== NOT_SAID) {
+      if (
+        !Array.isArray(out.palette) ||
+        !out.palette.length ||
+        !out.palette.every(c => typeof c === 'string' && /^#[0-9a-fA-F]{6}$/.test(c))
+      )
+        throw new Error(of + ' must say palette as #rrggbb colours');
+      out.palette = [...out.palette];
+    }
     // (THE FORK: its flows, each said whole, and kept as flows.js keeps one)
     if (out.flows !== NOT_SAID) {
       const flows = listOf(out.flows);
@@ -476,6 +488,17 @@ function readBook(book, paintingNamed) {
             'An arrow of ' + whose + ' that returns says its duration, the seconds each way; ' +
               'and one that does not, says none'
           );
+        const curveCheck = (val, word, min) => {
+          if (val === NOT_SAID) return;
+          if (!Array.isArray(val) || !val.length || !val.every(n => Number.isFinite(n) && n >= min))
+            throw new Error('An arrow of ' + whose + ' must say ' + word + ' as numbers >= ' + min);
+        };
+        if (typeof whole.loop !== 'boolean')
+          throw new Error('An arrow of ' + whose + ' must say loop as true or false');
+        curveCheck(whole.pace, 'pace', 0.05);
+        curveCheck(whole.size, 'size', 0.01);
+        curveCheck(whole.opacity, 'opacity', 0);
+        curveCheck(whole.spread, 'spread', 0.01);
         brushSaid(whole, 'An arrow of ' + whose);
         return whole.swirl ? { ...whole, swirl: inner('swirl', whose)(whole.swirl) } : whole;
       });
@@ -498,17 +521,42 @@ function readBook(book, paintingNamed) {
     for (const called of some) {
       const of = 'The form ' + called + ' of ' + name,
         form = toldOver(SAYS.form, entity.forms[called], of);
-      // (THE FORK: a painting by its name, or SAID IN WORDS, { shape, ... }: described.js
-      // makes it by formula, and it is then a painting as any other is)
+      // (THE FORK: a painting by its name, SAID IN WORDS { shape, ... }, OR a first-class live thread)
+      const isThread = form.thread !== NOT_SAID;
       const inWords = form.painting && typeof form.painting === 'object';
-      if (typeof form.painting !== 'string' && !inWords)
-        throw new Error(of + ' must name its painting, or say it in words');
+      if (isThread && form.painting !== NOT_SAID)
+        throw new Error(of + ' says both thread and painting: say one or the other');
+      if (!isThread && typeof form.painting !== 'string' && !inWords)
+        throw new Error(of + ' must name its painting, say it in words, or say its thread');
+      let thread = NOT_SAID;
+      if (isThread) {
+        thread = inner('thread', lower(of))(form.thread);
+        if (!Array.isArray(thread.palette) || !thread.palette.length || !thread.palette.every(c => typeof c === 'string' && /^#[0-9a-fA-F]{6}$/.test(c)))
+          throw new Error(of + ' thread must say palette as #rrggbb colours');
+        if (!(Number.isFinite(thread.width) && thread.width >= 0))
+          throw new Error(of + ' thread must say width >= 0');
+        if (!Number.isFinite(thread.speed))
+          throw new Error(of + ' thread must say speed as a number');
+        if (!(thread.shimmer >= 0 && thread.shimmer <= 1))
+          throw new Error(of + ' thread must say shimmer from 0 to 1');
+        if (typeof thread.loop !== 'boolean' || typeof thread.sparks !== 'boolean')
+          throw new Error(of + ' thread must say loop and sparks as true or false');
+        if (!(Number.isInteger(thread.sparkCount) && thread.sparkCount > 0))
+          throw new Error(of + ' thread must say sparkCount as a whole number > 0');
+        if (!(thread.dotMin > 0 && thread.dotMax >= thread.dotMin))
+          throw new Error(of + ' thread must say dotMin > 0 and dotMax >= dotMin');
+        if (!(thread.alphaMin >= 0 && thread.alphaMax <= 1 && thread.alphaMax >= thread.alphaMin))
+          throw new Error(of + ' thread must say alphaMin/alphaMax within 0 to 1');
+      }
       const looks = looked(form, of);
       forms[called] = {
         ...looks,
-        painting: inWords
-          ? described(form.painting, 'The painting of ' + lower(of))
-          : paintingNamed(form.painting),
+        ...(isThread ? { thread } : {}),
+        painting: isThread
+          ? { width: 1, height: 1, painted: 0.12, palette: thread.palette, x: [], y: [], c: [] }
+          : inWords
+            ? described(form.painting, 'The painting of ' + lower(of))
+            : paintingNamed(form.painting),
         density: form.density ?? entity.density,
         swing: looks.swing ?? [],
         arrows: looks.arrows ?? []
@@ -589,19 +637,18 @@ function readBook(book, paintingNamed) {
         whose + ' goes by a river called ' + out.river + ', and the engine has only: ' +
           ways.map(kind => kind.id).join(', ')
       );
-    for (const word of ['shows', 'keeps', 'reuses', 'alike', 'gathered'])
+    for (const word of ['shows', 'keeps'])
       if (word in out && !(out[word] >= 0 && out[word] <= 1))
         throw new Error(whose + ' says ' + word + ' as a share: from 0 to 1');
     if ('drift' in out && !(Number.isFinite(out.drift) && out.drift >= 0))
       throw new Error(whose + ' says its drift as a share of the page: a number, not less than none');
-    if ('rests' in out && !(Number.isFinite(out.rests) && out.rests >= 0))
-      throw new Error(whose + ' says how long a dot rests in seconds: a number, not less than none');
-    if ('reach' in out && !(Number.isFinite(out.reach) && out.reach >= 0))
-      throw new Error(whose + ' says how far paint may go as a share of the page: not less than none');
-    if ('apart' in out && !(Number.isFinite(out.apart) && out.apart >= 0))
-      throw new Error(whose + ' says how far apart dots drift as a share of the page: not less than none');
     if ('onward' in out && !(Number.isFinite(out.onward) && out.onward >= 0))
       throw new Error(whose + ' says how far onward a dot goes as a share of the page: not less than none');
+    if ('apart' in out && out.apart !== null && typeof out.apart !== 'boolean' &&
+      typeof out.apart !== 'object')
+      throw new Error(whose + ' says apart as true, false, or its numbers');
+    if ('byEntity' in out && out.byEntity !== null && typeof out.byEntity !== 'object')
+      throw new Error(whose + ' says byEntity as an object map or null');
     return out;
   };
   if (all.changes !== NOT_SAID && (!all.changes || typeof all.changes !== 'object'))
@@ -739,6 +786,54 @@ function readBook(book, paintingNamed) {
           throw new Error(
             where + ', ' + tie + ' ' + placing[word] + ', which the scene does not hold'
           );
+      // LIVE THREAD TARGETS & CURVE LOGIC: a thread form declares the actors and/or 3D waypoints it follows.
+      // Each entry in `follows` may be:
+      //   - an actor name (string) held in this scene
+      //   - a static 3D waypoint [across, down] or [across, down, deep]
+      //   - a live actor-relative offset { of: 'actorName', offset: [dx, dy] | [dx, dy, dz] }
+      if (form.thread) {
+        if (!Array.isArray(placing.follows) || placing.follows.length < 2)
+          throw new Error(where + ', a thread, must say follows as at least two targets');
+        placing.follows = placing.follows.map(entry => {
+          if (typeof entry === 'string') {
+            if (!tree.some(other => other.name === entry))
+              throw new Error(where + ', follows ' + entry + ', which the scene does not hold');
+            if (entry === name)
+              throw new Error(where + ', cannot follow itself');
+            return entry;
+          }
+          if (Array.isArray(entry) && (entry.length === 2 || entry.length === 3) && entry.every(Number.isFinite)) {
+            return [entry[0], entry[1], entry[2] || 0];
+          }
+          if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
+            const { of: refId, offset } = entry;
+            if (typeof refId !== 'string' || !tree.some(other => other.name === refId))
+              throw new Error(where + ', follows offset of ' + refId + ', which the scene does not hold');
+            if (refId === name)
+              throw new Error(where + ', cannot follow itself');
+            if (!Array.isArray(offset) || ![2, 3].includes(offset.length) || !offset.every(Number.isFinite))
+              throw new Error(where + ', follows offset must be [dx, dy] or [dx, dy, dz]');
+            return { of: refId, offset: [offset[0], offset[1], offset[2] || 0] };
+          }
+          throw new Error(where + ', follows entry must be an actor name, [x, y, z], or { of, offset }');
+        });
+        const curve = placing.curve === NOT_SAID ? { ...SAYS.curve } : inner('curve', where)(placing.curve);
+        if (curve.kind !== 'cubic' && curve.kind !== 'steer')
+          throw new Error(where + ', curve kind must be "cubic" or "steer"');
+        if (!(curve.loops >= 0 && curve.loops <= 1.5))
+          throw new Error(where + ', curve loops must be from 0 to 1.5');
+        if (!(Number.isFinite(curve.loopSize) && curve.loopSize > 0))
+          throw new Error(where + ', curve loopSize must be > 0');
+        if (!(Number.isFinite(curve.loopGap) && curve.loopGap >= 0))
+          throw new Error(where + ', curve loopGap must be >= 0');
+        if (!(Number.isFinite(curve.minRadius) && curve.minRadius > 0))
+          throw new Error(where + ', curve minRadius must be > 0');
+        if (!Number.isFinite(curve.seed))
+          throw new Error(where + ', curve seed must be a number');
+        placing.curve = curve;
+      } else if (placing.follows !== NOT_SAID || placing.curve !== NOT_SAID) {
+        throw new Error(where + ', says follows or curve, which only a thread form may say');
+      }
       // HOW IT IS TURNED, each turn said whole; and how it is stretched: three numbers.
       if (placing.turn !== NOT_SAID)
         placing.turn = listOf(placing.turn).map(one => {
@@ -789,13 +884,18 @@ function readBook(book, paintingNamed) {
       // (where its middle is, and how large it is: a child says both of its parent)
       one.size = placing.size * share;
       one.at = parent ? placing.at.map((far, k) => parent.at[k] + far * share) : placing.at;
-      // (every form of an entity that is shown is one of the book's paintings)
-      for (const each of Object.values(entity.forms)) paintings.add(each.painting);
+      // (every form of an entity that is shown is one of the book's paintings; any palette
+      // override on a form or hold is registered too so its colours join the book's universe)
+      for (const each of Object.values(entity.forms)) {
+        paintings.add(each.painting);
+        if (each.palette !== NOT_SAID) paintings.add(paletteEntryOf(each.palette));
+      }
+      if (here.palette !== NOT_SAID) paintings.add(paletteEntryOf(here.palette));
       if (!itself.has(kind)) itself.set(kind, (entity.paint && entity.paint.size) || one.size);
       // (which form it is shown as is handed on once, by its name: "form"; and the tree is handed
       // on as what each stands on, where it is, and what carries it)
       const placed = { ...placing, at: one.at, size: one.size, depth: placing.depth * share };
-      for (const word of ['turn', 'stretch']) if (placed[word] === NOT_SAID) delete placed[word];
+      for (const word of ['turn', 'stretch', 'follows', 'curve']) if (placed[word] === NOT_SAID) delete placed[word];
       delete placed.as;
       delete placed.of;
       // WHAT IT SAYS WHERE IT STANDS HOLDS HERE, OVER ITS FORM'S: its swing, whether it is held

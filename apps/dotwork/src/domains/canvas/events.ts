@@ -1,0 +1,15 @@
+import type { Point, Size } from '@dotwork/stage-protocol';
+
+export type CanvasEvent =
+  | { type: 'ui/canvasResized'; size: Size }
+  | { type: 'ui/canvasClicked'; point: Point; altKey: boolean }
+  | {
+      type: 'ui/canvasPanned';
+      delta: Point;
+      mousePosition: Point;
+      metaKey: boolean;
+      ctrlKey: boolean;
+    }
+  | { type: 'ui/canvasZoomStepped'; direction: 'in' | 'out' }
+  | { type: 'ui/canvasZoomReset' }
+  | { type: 'ui/commentModeToggled' };

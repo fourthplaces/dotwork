@@ -1,0 +1,28 @@
+{
+  "schema": "render-module/v2",
+  "id": "specks-wgsl",
+  "name": "Specks (Write-Once WGSL)",
+  "description": "Scattered ink specks over warm tactile paper, written once in WGSL and compiled via naga to WebGPU, WebGL2 GLSL ES 3.00, and Apple Metal MSL.",
+  "temporal": "continuous",
+  "targets": [
+    { "backend": "wgsl", "entry": "shader.wgsl", "libs": ["std::hash", "std::paper", "std::blend"] }
+  ],
+  "outputs": [
+    { "id": "out", "label": "Output", "port": "surface", "format": "rgba8_unorm", "role": "color" }
+  ],
+  "params": [
+    { "id": "paper", "label": "Paper", "group": "Inks", "role": "paper", "type": "color", "default": "#f4efe4", "press": { "policy": "sweet_palette", "colors": ["#f4efe4", "#ede6d6", "#18181c"] } },
+    { "id": "ink", "label": "Ink", "group": "Inks", "role": "ink", "type": "color", "default": "#1d3fbb", "press": { "policy": "sweet_palette", "colors": ["#1d3fbb", "#e8452c", "#007a5e", "#f4efe4"] } },
+    { "id": "accent", "label": "Accent", "group": "Inks", "role": "accent", "type": "color", "default": "#e8452c", "press": { "policy": "sweet_palette", "colors": ["#e8452c", "#ff48b0", "#f2b632"] } },
+    { "id": "density", "label": "Density", "group": "Specks", "type": "number", "min": 6, "max": 60, "step": 1, "default": 22, "press": { "policy": "sweet_range", "min": 14, "max": 36 } },
+    { "id": "radius", "label": "Speck Size", "group": "Specks", "type": "number", "min": 0.05, "max": 0.45, "step": 0.01, "default": 0.22, "press": { "policy": "sweet_range", "min": 0.12, "max": 0.34 } },
+    { "id": "tooth", "label": "Paper Tooth", "group": "Paper", "type": "number", "min": 0, "max": 1, "step": 0.05, "default": 0.65, "press": { "policy": "sweet_range", "min": 0.3, "max": 0.9 } },
+    { "id": "drift", "label": "Drift Speed", "group": "Motion", "type": "number", "min": 0, "max": 1, "step": 0.02, "default": 0.18, "press": { "policy": "sweet_range", "min": 0.05, "max": 0.4 } },
+    { "id": "seed", "label": "Seed", "group": "Specks", "type": "seed", "default": "a1", "press": { "policy": "rollable" } }
+  ],
+  "presets": {
+    "cobalt-cream": { "label": "Cobalt on Cream", "values": { "paper": "#f4efe4", "ink": "#1d3fbb", "accent": "#e8452c", "density": 22, "radius": 0.22 } },
+    "night-gold": { "label": "Midnight Gold", "values": { "paper": "#141418", "ink": "#f2b632", "accent": "#ff48b0", "density": 28, "radius": 0.18 } }
+  },
+  "sizing": { "native_width": 1080, "native_height": 1080, "physical_scale_mm_per_px": 0.0846666667 }
+}

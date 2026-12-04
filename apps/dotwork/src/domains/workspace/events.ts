@@ -1,0 +1,11 @@
+import type { DesignPopoverId, ProjectSummary } from './state.ts';
+
+export type WorkspaceEvent =
+  | { type: 'ui/appOpened'; projectId?: string | null; projects: ProjectSummary[] }
+  | { type: 'ui/projectOpened'; projectId: string }
+  | { type: 'ui/homePressed' }
+  | { type: 'ui/panelToggled'; side: 'left' | 'right' }
+  | { type: 'ui/rightTabSelected'; tab: 'chat' | 'design' }
+  | { type: 'ui/designPopoverToggled'; popover: DesignPopoverId | null }
+  | { type: 'ui/panelsAllToggled' }
+  | { type: 'ui/newProjectSubmitted'; title: string; imageDataUrl?: string | null };

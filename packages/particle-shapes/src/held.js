@@ -26,7 +26,7 @@
 import { seedOf, sourceOf } from './chance.js';
 import { ARC, heldAt, laid } from './held-at.js';
 import { frameOf as standingOf, turnOfFrame } from './standing.js';
-import { shapeAt, colourOf, pathsOf } from './shape-at.js';
+import { shapeAt, colourOf, pathsOf, sampleCurve } from './shape-at.js';
 import { NOT_SAID, toldOver } from './told.js';
 import { STREAK } from './clock.js';
 
@@ -165,11 +165,16 @@ function createHeld(universe, scene, told = {}) {
       const arc = new Float32Array(ARC + 1),
         probe = spot.slice();
       let long = 0;
+      const pace = shape.arrow.pace;
       for (let k = 0; k <= ARC; k++) {
         probe[0] = Math.min(0.99999, k / ARC);
         // (as it is laid: a line on ground that leans back is as long as it is there)
         laid(frame, at(probe, 0, k % 2 ? ODD : EVEN));
-        if (k) long += Math.hypot(ODD[0] - EVEN[0], ODD[1] - EVEN[1], ODD[2] - EVEN[2]);
+        if (k) {
+          const step = Math.hypot(ODD[0] - EVEN[0], ODD[1] - EVEN[1], ODD[2] - EVEN[2]);
+          const rate = pace ? Math.max(0.05, sampleCurve(pace, (k - 0.5) / ARC)) : 1;
+          long += step / rate;
+        }
         arc[k] = long;
       }
       arcs.set(spot[1], arc);
@@ -183,7 +188,7 @@ function createHeld(universe, scene, told = {}) {
     const n = countOf(shape),
       seed = seedOf(String(shape.id)),
       random = sourceOf(seed),
-      spots = Array.from({ length: n }, (_, q) => shape.spot(random, q));
+      spots = Array.from({ length: n }, (_, q) => shape.spot(random, q, n));
     return {
       // (which form of its entity it is part of, as the shape says: a dot is its entity, that
       // form and its place)

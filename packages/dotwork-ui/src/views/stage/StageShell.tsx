@@ -1,0 +1,80 @@
+import { useEffect, useRef } from 'react';
+import type { ReactNode } from 'react';
+import type { Point, Transform } from '@dotwork/stage-protocol';
+import { normalizeWheel } from './normalizeWheel.ts';
+
+export type StageWheelPayload = {
+  delta: Point;
+  mousePosition: Point;
+  metaKey: boolean;
+  ctrlKey: boolean;
+};
+
+export function StageShell(props: {
+  transform: Transform;
+  leftPanelOpen?: boolean;
+  rightPanelOpen?: boolean;
+  onWheel?: (payload: StageWheelPayload) => void;
+  renderLayer: ReactNode;
+  boardLayer?: ReactNode;
+  toolsLayer: ReactNode;
+  chromeLayer?: ReactNode;
+}) {
+  const shellRef = useRef<HTMLDivElement | null>(null);
+  const onWheelRef = useRef(props.onWheel);
+  onWheelRef.current = props.onWheel;
+
+  useEffect(() => {
+    const el = shellRef.current;
+    if (!el) return;
+    const handleWheel = (ev: WheelEvent) => {
+      if (!onWheelRef.current) return;
+      ev.preventDefault();
+      const { pixelX, pixelY } = normalizeWheel(ev);
+      const rect = el.getBoundingClientRect();
+      onWheelRef.current({
+        delta: { x: pixelX, y: pixelY },
+        mousePosition: { x: ev.clientX - rect.left, y: ev.clientY - rect.top },
+        metaKey: ev.metaKey,
+        ctrlKey: ev.ctrlKey,
+      });
+    };
+    el.addEventListener('wheel', handleWheel, { passive: false });
+    return () => el.removeEventListener('wheel', handleWheel);
+  }, []);
+
+  const { x, y, z } = props.transform;
+
+  return (
+    <div
+      ref={shellRef}
+      className="dw-stage-shell"
+      data-testid="stage-shell"
+      data-left-open={props.leftPanelOpen === false ? 'false' : 'true'}
+      data-right-open={props.rightPanelOpen === false ? 'false' : 'true'}
+    >
+      <div
+        className="dw-render-layer"
+        style={{
+          transform: `translateX(${x}px) translateY(${y}px) scale(${z}) translateZ(0)`,
+          transformOrigin: 'top left',
+        }}
+      >
+        {props.renderLayer}
+      </div>
+      {props.boardLayer ? (
+        <div
+          className="dw-board-stage"
+          style={{
+            transform: `translateX(${x}px) translateY(${y}px) scale(${z}) translateZ(0)`,
+            transformOrigin: 'top left',
+          }}
+        >
+          {props.boardLayer}
+        </div>
+      ) : null}
+      {props.toolsLayer}
+      {props.chromeLayer}
+    </div>
+  );
+}

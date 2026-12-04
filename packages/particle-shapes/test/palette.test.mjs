@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { paletteOf } from '../src/palette.js';
 import { readBook } from '../src/index.js';
-import { readInNode } from '../../../playground/demos/book/read.js';
+import { readInNode } from '../../../docs/demos/book/read.js';
 
 const reds = ['#ff0000', '#f00000', '#e00808'],
   blues = ['#0000ff', '#0808f0'],

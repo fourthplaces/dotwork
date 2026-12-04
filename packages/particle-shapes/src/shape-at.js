@@ -18,7 +18,7 @@
    ============================================================ */
 import { ownOf } from './chance.js';
 import { TAU } from './page.js';
-import { whereOn } from './drawn-line.js';
+import { whereOn, sampleCurve } from './drawn-line.js';
 import { flown } from './flows.js';
 
 // Into how many stretches a stream's width is read from its painting.
@@ -51,6 +51,13 @@ const widthAt = (widths, u) => {
     m = Math.min(STRETCHES - 1, n + 1);
   return Math.max(THINNEST, widths[n] + (widths[m] - widths[n]) * (f - n));
 };
+const profileAt = (profile, u) => {
+  if (!profile) return 1;
+  const f = Math.max(0, Math.min(STRETCHES - 1, u * STRETCHES - 0.5)),
+    n = Math.floor(f),
+    m = Math.min(STRETCHES - 1, n + 1);
+  return profile[n] + (profile[m] - profile[n]) * (f - n);
+};
 
 // WHAT EACH DOT OF A PAINTING COMES TO, from what a shape is made of. A shape's record holds its
 // painting's own rows of numbers ("painted": where each dot is on the painting, which way the
@@ -69,8 +76,16 @@ const acrossOf = (made, i) => (made.painted.x[i] / made.painted.width - 0.5) * m
   // its nudge in depth; and its own share of a disc's thickness, to one side or the other
   nudgeOf = i => (((i * 7919) % 1000) / 1000 - 0.5) * NUDGE,
   thickOf = i => ((i * 104729) % 1000) / 1000 - 0.5;
-// THE COLOUR OF A DOT OF A PAINTING, by its name in the book's.
-const colourOfDot = (made, i) => made.colours[made.painted.c[i]];
+// THE COLOUR OF A DOT OF A PAINTING, by its name in the book's; its thickness (s) & opacity (o) (both 1 if unsaid).
+const colourOfDot = (made, i) => made.colours[made.painted.c[i]],
+  scaleOfDot = (made, i) => {
+    const s = made.painted.s;
+    return s ? s[i] : 1;
+  },
+  alphaOfDot = (made, i) => {
+    const o = made.painted.o;
+    return o ? o[i] : 1;
+  };
 
 // HOW DEEP A DOT IS OF ITSELF, from its entity's own plane, in the scene's measure: its small
 // nudge; and, if its painting says how deep each of its dots is ("z": in the painting's own
@@ -228,8 +243,15 @@ function stays(made) {
     let x = acrossOf(made, i) + spot[2],
       y = downOf(made, i) + spot[3];
     if (runs) {
-      x += runs.by[0] * (u - spot[4]);
-      y += runs.by[1] * (u - spot[4]);
+      if (runs.radial) {
+        const r = Math.hypot(x, y) || 1,
+          d = runs.by[0] * (u - spot[4]);
+        x += (x / r) * d;
+        y += (y / r) * d;
+      } else {
+        x += runs.by[0] * (u - spot[4]);
+        y += runs.by[1] * (u - spot[4]);
+      }
     }
     // STROKE: a still dot slides along the way the brush went there, to and fro.
     if (slides) {
@@ -324,7 +346,9 @@ const SUMS = {
   // A spot is [how far along its run, which dot, two small nudges, how far along it began].
   stays: {
     at: stays,
-    colour: (made, spot) => colourOfDot(made, made.dots[spot[1]])
+    colour: (made, spot) => colourOfDot(made, made.dots[spot[1]]),
+    size: (made, spot) => scaleOfDot(made, made.dots[spot[1]]),
+    alpha: (made, spot) => alphaOfDot(made, made.dots[spot[1]])
   },
   // A spot is [how far along the arrow, which of this shape's dots].
   runs: {
@@ -336,6 +360,8 @@ const SUMS = {
         flow(there(spot[0], members[spot[1]], into), members[spot[1]], moment, held);
     },
     colour: (made, spot) => colourOfDot(made, made.stream.dots[made.members[spot[1]]]),
+    size: (made, spot) => scaleOfDot(made, made.stream.dots[made.members[spot[1]]]),
+    alpha: (made, spot) => alphaOfDot(made, made.stream.dots[made.members[spot[1]]]),
     // It takes another dot of its shape, by chance, and its run is set about where that dot was
     // painted: it starts half a run before it. (Started AT its painted place, the paint as a
     // whole drifts toward the line's end.)
@@ -358,7 +384,22 @@ const SUMS = {
         return flow(there(u, spot[1], into), spot[1], moment, held);
       };
     },
-    colour: (made, spot) => colourOfDot(made, made.stream.dots[spot[1]])
+    colour: (made, spot) => colourOfDot(made, made.stream.dots[spot[1]]),
+    size: (made, spot) => scaleOfDot(made, made.stream.dots[spot[1]]),
+    alpha: (made, spot) => alphaOfDot(made, made.stream.dots[spot[1]])
+  },
+  // A live Thread: spot is [u0, lateralFrac, colourIndex, dotScale, dotAlpha, glintPhase].
+  // Evaluated live against targetFrames in held-at.js and card-scene.js.
+  thread: {
+    at: () => (_, __, into) => {
+      into[0] = 0;
+      into[1] = 0;
+      into[2] = 0;
+      return into;
+    },
+    colour: (made, spot) => made.colours[spot[2]],
+    size: (_, spot) => spot[3],
+    alpha: (_, spot) => spot[4]
   }
 };
 const sumOf = made => {
@@ -367,15 +408,17 @@ const sumOf = made => {
   return sum;
 };
 // WHAT A SHAPE IS, FROM WHAT IT IS MADE OF: where a spot of it is at a moment (it gives
-// at(spot, moment, into)); the colour of a spot; and how a place of it begins again.
+// at(spot, moment, into)); the colour, thickness and opacity of a spot; and how a place begins again.
 const shapeAt = made => sumOf(made).at(made),
   colourOf = (made, spot) => sumOf(made).colour(made, spot),
+  sizeOf = (made, spot) => (sumOf(made).size ? sumOf(made).size(made, spot) : 1),
+  alphaOf = (made, spot) => (sumOf(made).alpha ? sumOf(made).alpha(made, spot) : 1),
   againBy = (made, run, spot, random) => sumOf(made).again(made, run, spot, random),
   pathsOf = made => sumOf(made).paths(made);
 
-export { STRETCHES, THINNEST, BRUSH, DRIFT, within, widthAt, shapeAt };
-export { SUMS, BODIES, acrossOf, downOf, lieOf, ownTurnOf, deepOf, thickOf };
+export { STRETCHES, THINNEST, BRUSH, DRIFT, within, widthAt, profileAt, shapeAt };
+export { SUMS, BODIES, acrossOf, downOf, lieOf, ownTurnOf, deepOf, thickOf, scaleOfDot, alphaOfDot };
 export { JOINTS, bonesAt, bent };
-export { colourOf, againBy, pathsOf };
+export { colourOf, sizeOf, alphaOf, againBy, pathsOf, sampleCurve };
 // (a whole turn, handed on to what works out where a frame has its dots: held-at.js)
 export { TAU };

@@ -13,7 +13,7 @@
    It settles this once. Where a place of a shape is at a moment is worked out from what the shape is made of, in
    a file of its own (shape-at.js).
    ============================================================ */
-import { drawnLine, spiral } from './drawn-line.js';
+import { drawnLine, spiral, sampleCurve, profileOf } from './drawn-line.js';
 import { ownOf, inTurn } from './chance.js';
 import { TAU } from './page.js';
 import { STRETCHES, within, widthAt, acrossOf, downOf } from './shape-at.js';
@@ -170,9 +170,21 @@ function paintedBy(entity, scene, names) {
     painted = {
       ...{ x: p.x, y: p.y, a: p.a || null, c: p.c, width: p.width, height: p.height },
       // (and how deep each dot is, if the painting says: dots in space)
-      z: p.z || null
+      z: p.z || null,
+      // (and each dot's own thickness scale and opacity, if the painting says)
+      s: p.s || null,
+      o: p.o || null
     },
-    colours = p.palette.map(text => names.get(text));
+    pal = entity.palette || p.palette,
+    colours = p.palette.map((_, i) =>
+      names.get(
+        pal[
+          pal.length >= p.palette.length
+            ? i
+            : Math.round((i * (pal.length - 1)) / Math.max(1, p.palette.length - 1))
+        ]
+      )
+    );
 
   // WHAT IT IS IN DEPTH ("body": said.js), with its shape's numbers in the scene's measure, at
   // the size the entity is itself at: a hill's rise; how thick a disc is, twice, and how wide
@@ -260,10 +272,18 @@ function paintedBy(entity, scene, names) {
         // comes in at the other.
         spot(random, nth = 0) {
           const n = take(nth),
-            u = runs && !runs.round ? random() : 0,
+            u = runs && !runs.round && !runs.radial ? random() : 0,
             dx = (random() - 0.5) * 0.01,
             dy = (random() - 0.5) * 0.01;
-          if (!runs || !runs.round) return [u, n, dx, dy, u];
+          if (!runs || (!runs.round && !runs.radial)) return [u, n, dx, dy, u];
+          if (runs.radial) {
+            const [travel, inner = 0] = made.runs.by,
+              i = rest[n],
+              r = Math.hypot(acrossOf(made, i), downOf(made, i)),
+              began = Math.max(0, Math.min(1, (r - inner) / (travel || 1))),
+              start = (((began + (runs.phase || 0)) % 1) + 1) % 1;
+            return [start, n, dx * 0.35, dy * 0.35, began];
+          }
           const [bx, by] = made.runs.by,
             i = rest[n],
             along =
@@ -290,7 +310,13 @@ function paintedBy(entity, scene, names) {
       // (how long the line is, at the entity's own size)
       long = line.length * wide;
     // (what of the stream its sums are made of: the line as its numbers, and nothing to be run)
-    const handed = { line: line.made, widths: stream.widths, dots, along, across },
+    const widths =
+        arrow.spread !== NOT_SAID
+          ? stream.widths.map((w, i) => w * sampleCurve(arrow.spread, (i + 0.5) / STRETCHES))
+          : stream.widths,
+      sizes = arrow.size !== NOT_SAID ? profileOf(arrow.size, STRETCHES) : null,
+      opacities = arrow.opacity !== NOT_SAID ? profileOf(arrow.opacity, STRETCHES) : null,
+      handed = { line: line.made, widths, sizes, opacities, dots, along, across },
       // (THE FORK: paint that runs along a line is moved by its thing's flows too: flows.js)
       flows = entity.flows && entity.flows.length ? entity.flows : null,
       streamed = { placing, painted, colours, stream: handed, vary, long, flows };
@@ -345,9 +371,11 @@ function paintedBy(entity, scene, names) {
           ...summed({ sum: 'runs', ...streamed, members }),
           arrow: {
             speed: Math.abs(arrow.speed) * faster * scene.wide,
+            ...(arrow.loop ? { loop: true } : {}),
+            ...(arrow.pace !== NOT_SAID ? { pace: arrow.pace } : {}),
             // RUN: a dot runs so far ("run", a share of the line) and starts again as another dot
             // of the painting, taken by chance (shape-at.js, "againBy").
-            ...(arrow.run > 0 && !strung ? { run: arrow.run, again: true } : {})
+            ...(!arrow.loop && arrow.run > 0 && !strung ? { run: arrow.run, again: true } : {})
           }
         })
       );

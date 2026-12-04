@@ -75,12 +75,9 @@ function whirledAt(whirl, ax, ay, bx, by, sweep, share, into) {
 //   rests   how many ticks a dot rests at each end of its own time: one number, or one for each.
 //           For that long after it is due it is still where it was, and for as many at the end it
 //           is already where it is going; it goes in between. Left out: none
-//   back    for each dot, yes or no: it goes its way AS A DOT THAT GOES THE OTHER WAY, PLAYED
-//           BACKWARDS: its ease from the other end. (Craig: "Arriving would mirror the decay
-//           element ... One function. Mirrored.") Left out: none does
 
 // (Every word of a way, for refusing one it has not: a slip would send a dot nowhere, unsaid.)
-const WAY_SAYS = ['ticks', 'ease', 'wait', 'takes', 'rests', 'back'];
+const WAY_SAYS = ['ticks', 'ease', 'wait', 'takes', 'rests'];
 // A WAY AS IT WAS TOLD, looked over: the same thing is handed back, since whoever told it may turn
 // what is in it while the line goes.
 const lookedOver = way => {
@@ -148,7 +145,7 @@ const easeOfWay = way => easeOf(way.ease ?? 'easeInOut');
 //                  go the straight way: it is carried round ("rounded", below).
 //   own            (it may say none) for each dot, whether its way along the line is its own
 //   retold         (it may say none) a number that is another one whenever it would say otherwise
-// (Two things that hold dots, row for row, are such ends: playground/demos/transition-room/lines.js.)
+// (Two things that hold dots, row for row, are such ends: docs/demos/transition-room/lines.js.)
 //
 // THE AIR IT GOES THROUGH MAY BE STIRRED ("air": it may be nothing. change.js, "airOf", says what
 // it is): then a dot that is drawn aside is pushed aside by the air too, across and down, by where
@@ -235,10 +232,8 @@ function lineOf(ends, way, began, asides = {}, air = null, whirl = null) {
       each = wait && typeof wait !== 'number',
       takes = way.takes,
       rests = way.rests,
-      rested = rests && typeof rests !== 'number',
-      back = way.back;
+      rested = rests && typeof rests !== 'number';
     let was = NaN,
-      wasBack = false,
       share = 0;
     for (let i = 0; i < n; i++) {
       const rest = rested ? rests[i] || 0 : rests || 0,
@@ -246,11 +241,9 @@ function lineOf(ends, way, began, asides = {}, air = null, whirl = null) {
         gone =
           (since - (each ? wait[i] || 0 : wait || 0) - rest) /
           Math.max(SOONEST, (takes ? takes[i] : ticks) - 2 * rest);
-      const turned = !!(back && back[i]);
-      if (gone !== was || turned !== wasBack) {
+      if (gone !== was) {
         was = gone;
-        wasBack = turned;
-        share = gone <= 0 ? 0 : gone >= 1 ? 1 : turned ? 1 - ease(1 - gone) : ease(gone);
+        share = gone <= 0 ? 0 : gone >= 1 ? 1 : ease(gone);
       }
       SHARE[i] = share;
     }
@@ -386,12 +379,12 @@ function lineOf(ends, way, began, asides = {}, air = null, whirl = null) {
     },
     // (same tick, same answer: dots.js)
     at: sameAt(tick => {
-      const { a, b, drawn, round } = ends.at(tick);
+      const { a, b, drawn, stir, round } = ends.at(tick);
       along(tick, drawn, null, null);
       laid(PROPS, a, b, mine);
       if (round) rounded(round, a, b, mine);
       if (whirl) whirled(a, b, drawn, mine);
-      if (air) stirred(tick, drawn, null, null, mine);
+      if (air) stirred(tick, stir || drawn, null, null, mine);
       // (which dot it is: the dot it is going to be; or, going to be none, the dot it was. It
       // lasts as long as the sooner of the two. And it has been as long as the dot it is: the
       // one whose name it has.)
@@ -407,12 +400,12 @@ function lineOf(ends, way, began, asides = {}, air = null, whirl = null) {
     // Any other is carried along the line: it is as far along as it is at the tick, and only
     // its ends were elsewhere.
     was(tick, ago) {
-      const { a, b, drawn, round } = ends.was(tick, ago);
+      const { a, b, drawn, stir, round } = ends.was(tick, ago);
       along(tick, drawn, ago, ends.own);
       laid(WERE, a, b, WAS);
       if (round) rounded(round, a, b, WAS);
       if (whirl) whirled(a, b, drawn, WAS);
-      if (air) stirred(tick, drawn, ago, ends.own, WAS);
+      if (air) stirred(tick, stir || drawn, ago, ends.own, WAS);
       return WAS;
     },
     done: tick => tick - began >= ticksOf(way)

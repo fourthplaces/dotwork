@@ -1,0 +1,1958 @@
+// Multi-surface Main-Thread Particle StageHost + AuthoringHost.
+// Shares ONE CompiledBook across N live sibling canvases (e.g. Scene 1 beside Scene 6 of The Gull,
+// or Crafted beside a Rolled painterly take), with full 6-block DSL parity via sampler.ts:
+//   Roll (Sweet | Explore | Wild), Sweep 4, Preview, Morph A↔B, Pick subset, Locks,
+//   + Save Current / Remove Variant, Spawn Surface, Undo/Redo, and River/Apart Transitions.
+
+import {
+  bookOf,
+  createShow,
+  dotsAt,
+  madeBefore,
+  PLAIN,
+  strokePainter,
+  type CompiledBook,
+  type PainterBackplate,
+  type ShowHandle,
+} from '@dotwork/particle-shapes';
+import {
+  exploreControls,
+  interpolateControlMaps,
+  type AuthoringHost,
+  type AuthoringSnapshot,
+  type BoardCanvasItem,
+  type BookBackplate,
+  type BookDocument,
+  type BookHold,
+  type Box,
+  type InspectorControlValue,
+  type InspectorSection,
+  type LayerNode,
+  type PlaybackSnapshot,
+  type PlaytestCandidateItem,
+  type RenderedEntity,
+  type RendererCommand,
+  type RendererFact,
+  type RenderStyle,
+  type RollMode,
+  type StageHost,
+  type SurfaceId,
+  type SurfaceSpawnSource,
+  type Swatch,
+  type VariantItem,
+  type VariantPatchItem,
+} from './protocol.ts';
+import { DEFAULT_STYLE_KNOBS } from './protocol.ts';
+import { DEFAULT_PALETTE } from './palette.ts';
+import { resolveRenderStyle } from './style.ts';
+import {
+  DEFAULT_PARTICLE_TRANSITION,
+  applyParticleTransitionControlValue,
+  buildParticleTransitionManner,
+  buildParticleTransitionSection,
+  cloneParticleTransition,
+  compileBookEntityTransitions,
+  getParticleTransitionStroke,
+  inspectSceneSections,
+  particleInspectorAdapter,
+  sanitizeEntitiesForCompile,
+  sanitizeHoldsForCompile,
+  type ParticleTransitionConfig,
+} from './inspector.ts';
+import {
+  computeEntityNormRect,
+  type PaintingResolver,
+} from './rendererCore.ts';
+
+export type MainStageHostOptions = {
+  resolvePainting?: PaintingResolver;
+  useGpuCard?: boolean;
+};
+
+interface ParticleSavedVariant {
+  id: string;
+  label: string;
+  sceneIndex: number;
+  style: RenderStyle;
+}
+
+interface ParticleEphemeralCandidate {
+  id: string;
+  label: string;
+  exploredOutsideSweet: boolean;
+  values: Record<string, InspectorControlValue>;
+  patches: VariantPatchItem[];
+}
+
+interface SurfaceCheckpoint {
+  style: RenderStyle;
+  sceneIndex: number;
+  savedVariants: ParticleSavedVariant[];
+}
+
+interface ParticleSurfaceSlot {
+  id: SurfaceId;
+  title: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  sceneIndex: number;
+  style: RenderStyle;
+  activeVariantId: string | null;
+  canvas: HTMLCanvasElement | null;
+  painter: ReturnType<typeof strokePainter> | null;
+  show: ShowHandle | null;
+  undoStack: SurfaceCheckpoint[];
+  redoStack: SurfaceCheckpoint[];
+}
+
+function cloneJson<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value)) as T;
+}
+
+function prettyName(id: string): string {
+  return String(id || '')
+    .replace(/^sk_/, '')
+    .replace(/_/g, ' ')
+    .replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
+function formatPatchVal(v: InspectorControlValue): string {
+  if (typeof v === 'number') {
+    return Math.abs(v) >= 10
+      ? String(Math.round(v * 10) / 10)
+      : String(Math.round(v * 100) / 100);
+  }
+  if (typeof v === 'boolean') return v ? 'On' : 'Off';
+  return String(v);
+}
+
+function primaryColorOf(
+  entityId: string,
+  hold: BookHold,
+  book: BookDocument,
+  paintingNamed: PaintingResolver,
+): string {
+  const ent = (book.entities?.[entityId] ?? {}) as Record<string, unknown>;
+  if (Array.isArray(hold.palette) && hold.palette.length > 0) {
+    return String(hold.palette[Math.floor(hold.palette.length * 0.65)]);
+  }
+  if (Array.isArray(ent.palette) && ent.palette.length > 0) {
+    return String(ent.palette[Math.floor(ent.palette.length * 0.65)]);
+  }
+  const forms = (ent.forms ?? {}) as Record<string, Record<string, unknown>>;
+  const form = typeof hold.as === 'string' ? forms[hold.as] : forms.main ?? Object.values(forms)[0];
+  if (form) {
+    if (Array.isArray(form.palette) && form.palette.length > 0) {
+      return String(form.palette[Math.floor(form.palette.length * 0.65)]);
+    }
+    const thread = form.thread as { palette?: string[] } | undefined;
+    if (thread?.palette?.length) {
+      return String(thread.palette[Math.floor(thread.palette.length * 0.65)]);
+    }
+    const pObj = form.painting as { colours?: string[]; palette?: string[] } | string | undefined;
+    if (typeof pObj === 'string') {
+      const resolved = paintingNamed(pObj) as { palette?: string[] } | null;
+      if (resolved?.palette?.length) {
+        return String(resolved.palette[Math.floor(resolved.palette.length * 0.65)]);
+      }
+    } else if (pObj && Array.isArray(pObj.colours) && pObj.colours.length > 0) {
+      return String(pObj.colours[Math.floor(pObj.colours.length * 0.65)]);
+    } else if (pObj && Array.isArray(pObj.palette) && pObj.palette.length > 0) {
+      return String(pObj.palette[Math.floor(pObj.palette.length * 0.65)]);
+    }
+  }
+  return '#e8c47a';
+}
+
+function extractEntitiesForScene(
+  book: BookDocument,
+  sceneIndex: number,
+  paintingNamed: PaintingResolver,
+): { entities: RenderedEntity[]; rects: Record<string, Box>; palette: Swatch[] } {
+  const sc = book.scenes?.[Math.max(0, Math.min(sceneIndex, (book.scenes?.length || 1) - 1))];
+  if (!sc?.holds) {
+    return {
+      entities: [],
+      rects: {},
+      palette: DEFAULT_PALETTE.map((c) => ({ hex: c.hex, name: c.name, entities: [] })),
+    };
+  }
+
+  type RawNode = { id: string; parentId: string | null; entity: RenderedEntity };
+  const raw: RawNode[] = [];
+
+  const collectHolds = (
+    holdsMap: Record<string, BookHold>,
+    treeParentId: string | null,
+    parentAt: [number, number],
+    parentSize: number,
+  ) => {
+    for (const [id, hold] of Object.entries(holdsMap)) {
+      if (!hold || typeof hold !== 'object') continue;
+      const entityKey = typeof hold.of === 'string' ? hold.of : id;
+      const ent = (book.entities?.[entityKey] ?? {}) as Record<string, unknown>;
+      const forms = (ent.forms ?? {}) as Record<string, Record<string, unknown>>;
+      const form = typeof hold.as === 'string' ? forms[hold.as] : forms.main ?? Object.values(forms)[0];
+      const localAt: [number, number] =
+        Array.isArray(hold.at) && hold.at.length >= 2
+          ? [Number(hold.at[0]) || 0, Number(hold.at[1]) || 0]
+          : [0, 0];
+      const localSize = typeof hold.size === 'number' && Number.isFinite(hold.size) ? hold.size : 1.0;
+      const worldAt: [number, number] = treeParentId
+        ? [parentAt[0] + localAt[0] * parentSize, parentAt[1] + localAt[1] * parentSize]
+        : localAt;
+      const worldSize = treeParentId ? localSize * parentSize : localSize;
+      const isBackdrop = /sky|backdrop|background|night/i.test(id);
+      const normRect = computeEntityNormRect(id, { ...hold, at: worldAt, size: worldSize });
+      const body = form?.body as { shape?: string } | undefined;
+      const parentId = treeParentId ?? (typeof hold.on === 'string' ? hold.on : null);
+      const isPrimitive = Boolean(
+        form?.thread ||
+          (form?.painting && typeof form.painting === 'object') ||
+          body?.shape === 'ball' ||
+          /ripple|orb|sphere|thread/i.test(id),
+      );
+
+      raw.push({
+        id,
+        parentId,
+        entity: {
+          id,
+          name: typeof ent.label === 'string' && ent.label.trim() ? ent.label.trim() : prettyName(id),
+          color: primaryColorOf(entityKey, hold, book, paintingNamed),
+          dots: typeof hold.dots === 'number' ? hold.dots : typeof ent.dots === 'number' ? ent.dots : 0,
+          indent: 0,
+          parentId,
+          hasChildren: false,
+          bodyShape: body?.shape ?? null,
+          at: worldAt,
+          size: worldSize,
+          isBackdrop,
+          renderMode: isPrimitive ? 'primitive' : 'particles',
+          role: typeof ent.role === 'string' ? ent.role : undefined,
+          depth: typeof hold.depth === 'number' ? hold.depth : 0,
+          normRect,
+        },
+      });
+
+      if (hold.children && typeof hold.children === 'object' && !Array.isArray(hold.children)) {
+        collectHolds(hold.children, id, worldAt, worldSize);
+      }
+    }
+  };
+
+  collectHolds(sc.holds, null, [0, 0], 1);
+
+  const byId = new Map(raw.map((r) => [r.id, r]));
+  const childrenByParent = new Map<string, RawNode[]>();
+  const roots: RawNode[] = [];
+  for (const r of raw) {
+    if (r.parentId && r.parentId !== r.id && byId.has(r.parentId)) {
+      const list = childrenByParent.get(r.parentId) ?? [];
+      list.push(r);
+      childrenByParent.set(r.parentId, list);
+    } else {
+      roots.push(r);
+    }
+  }
+
+  const entities: RenderedEntity[] = [];
+  const visited = new Set<string>();
+  const visit = (node: RawNode, depth: number) => {
+    if (visited.has(node.id)) return;
+    visited.add(node.id);
+    const kids = childrenByParent.get(node.id) ?? [];
+    entities.push({
+      ...node.entity,
+      indent: depth,
+      parentId: depth > 0 ? node.parentId : null,
+      hasChildren: kids.length > 0,
+    });
+    for (const child of kids) visit(child, depth + 1);
+  };
+  for (const r of roots) visit(r, 0);
+  for (const r of raw) visit(r, 0);
+
+  const backplateEntities: RenderedEntity[] = [];
+  if (Array.isArray(book.backplates)) {
+    const sortedBp = [...book.backplates].sort((a, b) => (b.depth ?? 0) - (a.depth ?? 0));
+    for (const bp of sortedBp) {
+      if (!bp || !bp.id || bp.visible === false || visited.has(bp.id)) continue;
+      visited.add(bp.id);
+      const b = Array.isArray(bp.bbox) && bp.bbox.length >= 4 ? bp.bbox : [0.02, 0.02, 0.98, 0.98];
+      const normRect: Box = {
+        x: Math.max(0.01, Math.min(0.95, b[0])),
+        y: Math.max(0.01, Math.min(0.95, b[1])),
+        width: Math.max(0.04, Math.min(0.98, b[2] - b[0])),
+        height: Math.max(0.04, Math.min(0.98, b[3] - b[1])),
+      };
+      backplateEntities.push({
+        id: bp.id,
+        name: bp.label || prettyName(bp.id),
+        color: bp.color || '#8ec5e8',
+        dots: 0,
+        indent: 0,
+        parentId: null,
+        hasChildren: false,
+        bodyShape: null,
+        at: [0, 0],
+        size: bp.size || 1.12,
+        isBackdrop: bp.role === 'sky' || bp.role === 'background' || /sky|backdrop|background/i.test(bp.id),
+        renderMode: 'plane',
+        role: bp.role || 'sky',
+        depth: typeof bp.depth === 'number' ? bp.depth : 0.4,
+        normRect,
+      });
+    }
+  }
+  const allEntities = [...backplateEntities, ...entities];
+  const rects: Record<string, Box> = {};
+  for (const e of allEntities) rects[e.id] = e.normRect;
+  const palette: Swatch[] = DEFAULT_PALETTE.map((c) => ({
+    hex: c.hex,
+    name: c.name,
+    entities: allEntities.filter((e) => e.color.toLowerCase() === c.hex.toLowerCase()).map((e) => e.id),
+  }));
+  return { entities: allEntities, rects, palette };
+}
+
+function measureCompiledRects(
+  built: CompiledBook | null,
+  sceneIdx: number,
+  entities: RenderedEntity[],
+  stageW: number,
+  stageH: number,
+): Record<string, Box> {
+  const rects: Record<string, Box> = {};
+  for (const e of entities) rects[e.id] = e.normRect;
+  if (!built || built.count <= 0 || typeof built.entityId !== 'function') return rects;
+  const clampedIdx = Math.max(0, Math.min(sceneIdx, built.count - 1));
+  const pic = built.picture(clampedIdx);
+  const entArr = pic?.entity;
+  if (!pic || !entArr || pic.n <= 0) return rects;
+  const frame = pic.at(0);
+  const xs = frame?.x;
+  const ys = frame?.y;
+  if (!xs || !ys) return rects;
+
+  const idToName = new Map<number, string>();
+  const nonBackdrops = new Set<string>();
+  for (const e of entities) {
+    if (e.isBackdrop) continue;
+    idToName.set(built.entityId(e.id), e.id);
+    nonBackdrops.add(e.id);
+  }
+  if (nonBackdrops.size === 0) return rects;
+
+  const buckets = new Map<string, { xs: number[]; ys: number[] }>();
+  for (const name of nonBackdrops) buckets.set(name, { xs: [], ys: [] });
+
+  const w = Math.max(1, stageW);
+  const h = Math.max(1, stageH);
+  const unit = Math.min(w / 2.4, h / 1.8);
+  const total = Math.min(pic.n, entArr.length, xs.length, ys.length);
+  const step = Math.max(1, Math.floor(total / 12000));
+
+  for (let i = 0; i < total; i += step) {
+    const name = idToName.get(entArr[i]);
+    if (!name) continue;
+    const x = xs[i];
+    const y = ys[i];
+    if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+    const b = buckets.get(name)!;
+    b.xs.push(0.5 + (x * unit) / w);
+    b.ys.push(0.5 + (y * unit) / h);
+  }
+
+  for (const [name, b] of buckets.entries()) {
+    if (b.xs.length < 8) continue;
+    b.xs.sort((a, c) => a - c);
+    b.ys.sort((a, c) => a - c);
+    const lo = Math.floor(b.xs.length * 0.02);
+    const hi = Math.max(lo, Math.min(b.xs.length - 1, Math.floor(b.xs.length * 0.98)));
+    const pad = 0.015;
+    const minX = Math.max(0.01, Math.min(0.95, b.xs[lo] - pad));
+    const maxX = Math.max(minX + 0.06, Math.min(0.99, b.xs[hi] + pad));
+    const minY = Math.max(0.01, Math.min(0.95, b.ys[lo] - pad));
+    const maxY = Math.max(minY + 0.06, Math.min(0.99, b.ys[hi] + pad));
+    rects[name] = { x: minX, y: minY, width: maxX - minX, height: maxY - minY };
+  }
+  return rects;
+}
+
+function applyStyleValuesMap(
+  baseStyle: RenderStyle,
+  values: Record<string, InspectorControlValue>,
+  book: BookDocument,
+  sceneIndex: number,
+  subset?: string[],
+): RenderStyle {
+  const allow = subset && subset.length > 0 ? new Set(subset) : null;
+  let next: RenderStyle = {
+    look: baseStyle.look,
+    knobs: { ...baseStyle.knobs },
+    overrides: baseStyle.overrides ? cloneJson(baseStyle.overrides) : {},
+  };
+  for (const [controlId, val] of Object.entries(values)) {
+    if (allow && !allow.has(controlId)) continue;
+    const patch = particleInspectorAdapter.translateChange(book, sceneIndex, next, null, controlId, val);
+    if (!patch || patch.kind !== 'style') continue;
+    if (patch.look) next.look = patch.look;
+    if (patch.resetOverrides) next.overrides = {};
+    if (patch.overrides) {
+      next.overrides = { ...(next.overrides ?? {}), ...patch.overrides };
+    }
+  }
+  return next;
+}
+
+function entitiesToLayerNodes(entities: RenderedEntity[]): LayerNode[] {
+  return entities.map((e) => ({
+    id: e.id,
+    parentId: e.parentId ?? null,
+    name: e.name,
+    kind: e.renderMode === 'plane' ? 'plane' : 'entity',
+    badge: e.renderMode === 'plane' ? 'Plane' : e.dots > 0 ? `${Math.round(e.dots / 100) / 10}k` : null,
+    color: e.color,
+    indent: e.indent,
+    hasChildren: e.hasChildren,
+    toggleable: true,
+    focusable: true,
+    normRect: e.normRect,
+  }));
+}
+
+export function createMainStageHost(
+  fallbackCanvas: HTMLCanvasElement,
+  options: MainStageHostOptions = {},
+): StageHost {
+  const { resolvePainting = () => null, useGpuCard = true } = options;
+  const listeners = new Set<(fact: RendererFact) => void>();
+  const emit = (fact: RendererFact) => {
+    for (const listener of [...listeners]) listener(fact);
+  };
+
+  let stageWidth = 1280;
+  let stageHeight = 800;
+  let dpr = 1;
+  let book: BookDocument | null = null;
+  let compiled: CompiledBook | null = null;
+  let gpuBackplates: PainterBackplate[] = [];
+  let playing = true;
+  let calm = false;
+  let driverScroll = 0;
+  let highlightIds: string[] | null = null;
+  let tick = 0;
+  let compileSeq = 0;
+  let lastCompileSig = '';
+  let disposed = false;
+  let rafHandle: number | null = null;
+  let lastFrameMs = 0;
+  let fpsAvg = 60;
+  let statsCounter = 0;
+  let surfaceCounter = 1;
+  let rollSeq = 1;
+  let sweepSeq = 1;
+  let variantSeq = 1;
+
+  let rollMode: RollMode = 'explore15';
+  let defaultTransition: ParticleTransitionConfig = cloneParticleTransition(DEFAULT_PARTICLE_TRANSITION);
+  const transitionBySceneKey = new Map<string, ParticleTransitionConfig>();
+  const lockedControls = new Set<string>();
+  const styleBySceneKey = new Map<string, RenderStyle>();
+  let savedVariants: ParticleSavedVariant[] = [];
+  let candidates: ParticleEphemeralCandidate[] = [];
+  let previewCandidateId: string | null = null;
+  let previewBaselineStyle: RenderStyle | null = null;
+
+  let activeSurfaceId: SurfaceId = '';
+  const surfaces = new Map<SurfaceId, ParticleSurfaceSlot>();
+  const pendingElements = new Map<SurfaceId, HTMLCanvasElement>();
+
+  function sceneKeyFor(idx: number, sourceBook: BookDocument | null = book): string {
+    const raw = sourceBook?.scenes?.[idx] as { id?: string } | undefined;
+    return typeof raw?.id === 'string' && raw.id ? raw.id : String(idx);
+  }
+
+  function resolveTransitionForScene(idx: number): ParticleTransitionConfig {
+    return transitionBySceneKey.get(sceneKeyFor(idx)) ?? defaultTransition;
+  }
+
+  function rememberSceneStyle(slot: ParticleSurfaceSlot) {
+    styleBySceneKey.set(sceneKeyFor(slot.sceneIndex), cloneJson(slot.style));
+  }
+
+  function paintingNamed(name: string): unknown {
+    const inline = (book as { paintings?: Record<string, unknown> } | null)?.paintings?.[name];
+    if (inline) return inline;
+    return resolvePainting(name);
+  }
+
+  function getActiveSurface(): ParticleSurfaceSlot | null {
+    return surfaces.get(activeSurfaceId) ?? surfaces.values().next().value ?? null;
+  }
+
+  function applyStyleToSurface(slot: ParticleSurfaceSlot) {
+    if (!slot.painter) return;
+    const resolved = resolveRenderStyle(slot.style);
+    slot.painter.wear(resolved);
+    slot.painter.set('darkFrom', -0.15);
+    slot.painter.set('darkOver', 1.6);
+    slot.painter.set('darker', 0.32);
+    slot.painter.set('smaller', 0);
+  }
+
+  function applyShowDefaultsToSlot(targetShow: ShowHandle, cfg: ParticleTransitionConfig = defaultTransition) {
+    const defaults: Record<string, unknown> = {
+      ...PLAIN,
+      ...buildParticleTransitionManner(cfg),
+      stroke: getParticleTransitionStroke(cfg),
+    };
+    for (const k of Object.keys(defaults)) targetShow.set(k, defaults[k]);
+  }
+
+  function applyHighlightToSurface(slot: ParticleSurfaceSlot) {
+    if (!slot.painter) return;
+    const activeBackplates: BookBackplate[] = Array.isArray(book?.backplates) ? book!.backplates! : [];
+    const isActive = slot.id === activeSurfaceId;
+    const hasHighlight = isActive && Boolean(highlightIds && highlightIds.length > 0);
+    const hlSet = hasHighlight ? new Set(highlightIds!) : null;
+
+    if (typeof slot.painter.setBackplateState === 'function') {
+      if (!hlSet || activeBackplates.length === 0) {
+        slot.painter.setBackplateState(null);
+      } else {
+        const bpState: Record<string, { dim: number }> = {};
+        for (const bp of activeBackplates) {
+          bpState[bp.id] = { dim: hlSet.has(bp.id) ? 1 : 0.18 };
+        }
+        slot.painter.setBackplateState(bpState);
+      }
+    }
+
+    if (typeof slot.painter.focus !== 'function') return;
+    if (!hlSet || !compiled || compiled.count <= 0) {
+      slot.painter.focus(null);
+      return;
+    }
+    const clampedIdx = Math.max(0, Math.min(slot.sceneIndex, compiled.count - 1));
+    const pic = compiled.picture(clampedIdx);
+    const entArr = pic?.entity;
+    if (!pic || !entArr || pic.n <= 0) {
+      slot.painter.focus(null);
+      return;
+    }
+    const allowed = new Set<number>();
+    for (const name of highlightIds!) {
+      const idx = compiled.entityId(name);
+      if (idx >= 0) allowed.add(idx);
+    }
+    const highlightedIsBackplateOnly =
+      allowed.size === 0 && activeBackplates.some((bp) => hlSet.has(bp.id));
+    if (allowed.size === 0 && !highlightedIsBackplateOnly) {
+      slot.painter.focus(null);
+      return;
+    }
+    const mask = new Float32Array(pic.n);
+    for (let i = 0; i < pic.n; i++) {
+      mask[i] = allowed.has(entArr[i]) ? 1 : 0;
+    }
+    slot.painter.focus(mask);
+  }
+
+  function resizeSurfaceBacking(slot: ParticleSurfaceSlot) {
+    if (!slot.canvas) return;
+    const w = Math.max(120, Math.round(slot.width));
+    const h = Math.max(120, Math.round(slot.height));
+    const pixelCapDpr = Math.sqrt(2_350_000 / Math.max(1, w * h * Math.max(1, surfaces.size)));
+    const effDpr = Math.max(1, Math.min(2, dpr || 1, pixelCapDpr));
+    const rw = Math.round(w * effDpr);
+    const rh = Math.round(h * effDpr);
+    if (slot.canvas.width !== rw || slot.canvas.height !== rh) {
+      slot.canvas.width = rw;
+      slot.canvas.height = rh;
+    }
+  }
+
+  function detachSurfacePainter(slot: ParticleSurfaceSlot) {
+    if (slot.show) {
+      try {
+        slot.show.letGo();
+      } catch {
+        // ignore cleanup error
+      }
+      slot.show = null;
+    }
+    if (slot.painter) {
+      if (compiled && useGpuCard) {
+        const card = slot.painter.card as { drop?: (pic: unknown) => void } | undefined;
+        if (typeof card?.drop === 'function') {
+          for (let i = 0; i < compiled.count; i++) card.drop(compiled.picture(i));
+        }
+      }
+      slot.painter.dispose?.();
+      slot.painter = null;
+    }
+    slot.canvas = null;
+  }
+
+  function mountCompiledOntoSurface(slot: ParticleSurfaceSlot) {
+    if (!compiled || !slot.canvas || disposed) return;
+    if (!slot.painter) {
+      resizeSurfaceBacking(slot);
+      slot.painter = strokePainter(slot.canvas);
+    }
+    slot.painter.setBackplates?.(gpuBackplates.length > 0 ? gpuBackplates : null);
+    if (useGpuCard && slot.painter.card && typeof slot.painter.card.of === 'function') {
+      for (let i = 0; i < compiled.count; i++) {
+        slot.painter.card.of(compiled.picture(i));
+      }
+    }
+    if (slot.show) {
+      try {
+        slot.show.letGo();
+      } catch {
+        // ignore
+      }
+    }
+    const clampedPage = Math.max(0, Math.min(slot.sceneIndex, compiled.count - 1));
+    slot.sceneIndex = clampedPage;
+    slot.show = createShow(compiled, {
+      page: clampedPage,
+      ...(useGpuCard ? { strokes: slot.painter.strokes } : {}),
+    }) as ShowHandle;
+    applyStyleToSurface(slot);
+    applyShowDefaultsToSlot(slot.show);
+    applyHighlightToSurface(slot);
+  }
+
+  function paintSurface(slot: ParticleSurfaceSlot): number {
+    if (!slot.show || !slot.painter || disposed) return 0;
+    resizeSurfaceBacking(slot);
+    const out = slot.show.at(tick);
+    slot.painter.setClock?.(tick / 60);
+    slot.painter.paint(out);
+    return Number(out?.n ?? out?.count ?? 0);
+  }
+
+  function paintAllSurfaces(): number {
+    let activeDots = 0;
+    for (const slot of surfaces.values()) {
+      const dots = paintSurface(slot);
+      if (slot.id === activeSurfaceId) activeDots = dots;
+    }
+    return activeDots;
+  }
+
+  function stopLoop() {
+    if (rafHandle !== null) {
+      globalThis.cancelAnimationFrame?.(rafHandle);
+      rafHandle = null;
+    }
+  }
+
+  function scheduleFrame() {
+    if (disposed || !playing || calm || !compiled || surfaces.size === 0 || rafHandle !== null) return;
+    rafHandle = globalThis.requestAnimationFrame?.(onFrame) ?? null;
+  }
+
+  function onFrame(nowMs: number) {
+    rafHandle = null;
+    if (disposed || !playing || calm || !compiled) return;
+    if (lastFrameMs > 0) {
+      const dt = Math.max(1, nowMs - lastFrameMs);
+      fpsAvg = fpsAvg * 0.9 + (1000 / dt) * 0.1;
+    }
+    lastFrameMs = nowMs;
+    tick += 1;
+    try {
+      const dotCount = paintAllSurfaces();
+      statsCounter += 1;
+      if (statsCounter % 30 === 0) {
+        emit({ kind: 'statsSampled', fps: Math.round(fpsAvg), dotCount });
+      }
+    } finally {
+      scheduleFrame();
+    }
+  }
+
+  function buildSurfaceLayers(slot: ParticleSurfaceSlot): LayerNode[] {
+    if (!book) return [];
+    const { entities } = extractEntitiesForScene(book, slot.sceneIndex, paintingNamed);
+    const rects = measureCompiledRects(compiled, slot.sceneIndex, entities, slot.width, slot.height);
+    const withRects = entities.map((e) => ({ ...e, normRect: rects[e.id] ?? e.normRect }));
+    return entitiesToLayerNodes(withRects);
+  }
+
+  function emitBoard() {
+    if (surfaces.size === 0) return;
+    const canvases: BoardCanvasItem[] = [...surfaces.values()].map((s) => {
+      const sceneLabel = book?.scenes?.[s.sceneIndex]?.name;
+      return {
+        id: s.id,
+        title: s.title,
+        presetLabel: sceneLabel || s.style.look,
+        variantId: s.activeVariantId ?? String(s.sceneIndex),
+        x: Math.round(s.x),
+        y: Math.round(s.y),
+        width: Math.round(s.width),
+        height: Math.round(s.height),
+        layers: buildSurfaceLayers(s),
+      };
+    });
+    emit({ kind: 'boardSynced', canvases, activeCanvasId: activeSurfaceId });
+  }
+
+  function buildAllSectionsForActive(slot: ParticleSurfaceSlot): InspectorSection[] {
+    const sections = inspectSceneSections(slot.style, lockedControls);
+    if (compiled && compiled.count > 1) {
+      const key = sceneKeyFor(slot.sceneIndex);
+      const hasOverride = transitionBySceneKey.has(key);
+      const activeConfig = hasOverride ? transitionBySceneKey.get(key)! : defaultTransition;
+      const activeLabel = book?.scenes?.[slot.sceneIndex]?.name || `Scene ${slot.sceneIndex + 1}`;
+      sections.push(
+        buildParticleTransitionSection(activeConfig, {
+          scopeMode: hasOverride ? 'state' : 'all',
+          activeStateLabel: activeLabel,
+          includePreviewAction: true,
+        }),
+      );
+    }
+    return sections;
+  }
+
+  function emitActiveState() {
+    const slot = getActiveSurface();
+    if (!slot) return;
+    const sections = buildAllSectionsForActive(slot);
+    const bookScenes = (book?.scenes ?? []).map((sc, idx) => {
+      const raw = sc as { id?: string; name?: string; custom?: boolean } | undefined;
+      return {
+        id: typeof raw?.id === 'string' && raw.id ? raw.id : String(idx),
+        label: raw?.name || `Scene ${idx + 1}`,
+        custom: Boolean(raw?.custom),
+        sceneIndex: idx,
+      };
+    });
+    const savedSceneItems = savedVariants.map((v) => ({
+      id: v.id,
+      label: v.label,
+      custom: true,
+    }));
+    const allScenes = [
+      ...bookScenes.map(({ id, label, custom }) => ({ id, label, custom })),
+      ...savedSceneItems,
+    ];
+
+    const activeVariantId = slot.activeVariantId ?? sceneKeyFor(slot.sceneIndex);
+    const activeSceneIndex = Math.max(
+      0,
+      allScenes.findIndex((s) => s.id === activeVariantId),
+    );
+
+    const candidateItems: PlaytestCandidateItem[] = candidates.map((c) => ({
+      id: c.id,
+      label: c.exploredOutsideSweet ? `${c.label} ✦` : c.label,
+      active: previewCandidateId === c.id,
+      exploredOutsideSweet: c.exploredOutsideSweet,
+      patches: c.patches,
+    }));
+
+    const variants: VariantItem[] = [
+      ...bookScenes.map((sc): VariantItem => ({
+        id: sc.id,
+        label: sc.label,
+        lifecycle: sc.custom ? 'saved' : 'builtIn',
+        active: !previewCandidateId && activeVariantId === sc.id && slot.sceneIndex === sc.sceneIndex,
+      })),
+      ...savedVariants.map((sv): VariantItem => ({
+        id: sv.id,
+        label: sv.label,
+        lifecycle: 'saved',
+        active: !previewCandidateId && activeVariantId === sv.id,
+      })),
+      ...candidateItems.map((cand): VariantItem => ({
+        id: cand.id,
+        label: cand.label,
+        lifecycle: 'ephemeral',
+        active: Boolean(cand.active),
+        exploredOutsideSweet: cand.exploredOutsideSweet,
+        patches: cand.patches,
+      })),
+    ];
+
+    const cues = [{ id: 'pulse', label: 'Pulse' }];
+    const drivers = [{ id: 'scroll', label: 'Scroll', value: driverScroll }];
+    const playback: PlaybackSnapshot = {
+      calm,
+      drivers,
+      cues,
+      supportsResetSim: true,
+    };
+    const layers = buildSurfaceLayers(slot);
+    const authoringSnap: AuthoringSnapshot = {
+      surfaceId: slot.id,
+      capabilities: {
+        roll: true,
+        sweep: true,
+        cutout: false,
+        exportBundle: false,
+        saveVariant: true,
+        multiSurface: true,
+      },
+      rollMode,
+      variants,
+      previewVariantId: previewCandidateId,
+      layers,
+      canUndo: slot.undoStack.length > 0,
+      canRedo: slot.redoStack.length > 0,
+    };
+
+    emit({ kind: 'inspectorUpdated', sections });
+    emit({ kind: 'playbackSynced', playback });
+    emit({ kind: 'authoringSynced', authoring: authoringSnap });
+    emit({ kind: 'layersSynced', surfaceId: slot.id, layers });
+    emit({
+      kind: 'playtestSynced',
+      playtest: {
+        scenes: allScenes,
+        activeSceneIndex,
+        cues,
+        drivers,
+        calm,
+        supportsCutout: false,
+        supportsExportBundle: false,
+        supportsRoll: true,
+        supportsSweep: true,
+        supportsSaveVariant: true,
+        supportsMultiSurface: true,
+        rollMode,
+        variants,
+        candidates: candidateItems,
+        previewCandidateId,
+      },
+    });
+    emit({
+      kind: 'historySynced',
+      canUndo: slot.undoStack.length > 0,
+      canRedo: slot.redoStack.length > 0,
+    });
+  }
+
+  function pushUndo(slot: ParticleSurfaceSlot) {
+    slot.undoStack.push({
+      style: cloneJson(slot.style),
+      sceneIndex: slot.sceneIndex,
+      savedVariants: cloneJson(savedVariants),
+    });
+    if (slot.undoStack.length > 50) slot.undoStack.shift();
+    slot.redoStack = [];
+  }
+
+  function clearPreview(restoreBaseline = true) {
+    const slot = getActiveSurface();
+    if (previewCandidateId && restoreBaseline && previewBaselineStyle && slot) {
+      slot.style = cloneJson(previewBaselineStyle);
+      applyStyleToSurface(slot);
+      paintSurface(slot);
+    }
+    previewCandidateId = null;
+    previewBaselineStyle = null;
+  }
+
+  function collectRollableControls(slot: ParticleSurfaceSlot, groupId?: string | null) {
+    const sections = inspectSceneSections(slot.style, lockedControls).filter((s) =>
+      groupId ? s.id === groupId : s.role === 'dials',
+    );
+    const controls = sections.flatMap((s) => s.controls);
+    // Keep `style.look` stable unless full_range or explicitly targeting `scene-look`
+    return controls.filter((c) => {
+      if (c.id === 'style.look' && groupId !== 'scene-look' && rollMode !== 'full_range') {
+        return false;
+      }
+      return true;
+    });
+  }
+
+  function nextCanvasPosition(width: number, height: number): { x: number; y: number } {
+    if (surfaces.size === 0) {
+      return {
+        x: Math.round((stageWidth - width) / 2),
+        y: Math.round((stageHeight - height) / 2) - 10,
+      };
+    }
+    let maxRight = -Infinity;
+    let refY = Math.round((stageHeight - height) / 2) - 10;
+    for (const s of surfaces.values()) {
+      const right = s.x + s.width;
+      if (right > maxRight) {
+        maxRight = right;
+        refY = s.y;
+      }
+    }
+    return { x: Math.round(maxRight + 32), y: Math.round(refY) };
+  }
+
+  function createSurfaceSlot(opts: {
+    id?: SurfaceId;
+    title: string;
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+    sceneIndex: number;
+    style: RenderStyle;
+    activeVariantId?: string | null;
+    initialCanvas?: HTMLCanvasElement | null;
+  }): ParticleSurfaceSlot {
+    const id = opts.id ?? `canvas-${surfaceCounter++}`;
+    const slot: ParticleSurfaceSlot = {
+      id,
+      title: opts.title,
+      x: opts.x,
+      y: opts.y,
+      width: opts.width,
+      height: opts.height,
+      sceneIndex: opts.sceneIndex,
+      style: cloneJson(opts.style),
+      activeVariantId: opts.activeVariantId ?? String(opts.sceneIndex),
+      canvas: null,
+      painter: null,
+      show: null,
+      undoStack: [],
+      redoStack: [],
+    };
+    surfaces.set(id, slot);
+    const el = pendingElements.get(id) ?? opts.initialCanvas ?? null;
+    if (el) {
+      pendingElements.delete(id);
+      slot.canvas = el;
+      if (compiled) {
+        mountCompiledOntoSurface(slot);
+        paintSurface(slot);
+      }
+    }
+    return slot;
+  }
+
+  async function compileAndSwap(nextBook: BookDocument, nextScene: number, nextStyle?: RenderStyle) {
+    const seq = ++compileSeq;
+    const prevBook = book;
+    book = nextBook;
+    const clampedScene = Math.max(0, Math.min(nextScene, Math.max(0, (nextBook.scenes?.length || 1) - 1)));
+    const sc = nextBook.scenes?.[clampedScene];
+    if (!sc) {
+      emit({ kind: 'loadFailed', message: 'Book has no scenes to render.' });
+      return;
+    }
+
+    const multiScene = (nextBook.scenes?.length ?? 0) > 1;
+
+    const sanitizeScene = (s: BookDocument['scenes'][number] | undefined, fallbackName: string) => {
+      const { id: _id, custom: _custom, change: _ch, ...rest } = (s ?? {}) as Record<string, unknown>;
+      return {
+        ...rest,
+        name: (typeof s?.name === 'string' && s.name) || fallbackName,
+        holds: sanitizeHoldsForCompile(s?.holds),
+      };
+    };
+
+    const { change: _bookChange, ...bookRest } = nextBook as Record<string, unknown>;
+    const compileBook = {
+      ...bookRest,
+      entities: sanitizeEntitiesForCompile(nextBook.entities),
+      evenDots: true,
+      scenes: multiScene
+        ? nextBook.scenes.map((s, i) => sanitizeScene(s, `scene-${i}`))
+        : [sanitizeScene(sc, 'scene')],
+    };
+    delete (compileBook as Record<string, unknown>).paintings;
+    delete (compileBook as Record<string, unknown>).backplates;
+    delete (compileBook as Record<string, unknown>).layeredManifest;
+
+    const rawBackplates = Array.isArray(nextBook.backplates) ? nextBook.backplates : [];
+    const nextCompileSig = JSON.stringify({
+      compileBook,
+      backplates: rawBackplates.map(({ pixels: _p, ...rest }) => rest),
+    });
+    const activeBefore = getActiveSurface();
+    if (
+      compiled &&
+      surfaces.size > 0 &&
+      nextCompileSig === lastCompileSig &&
+      activeBefore &&
+      activeBefore.sceneIndex === (multiScene ? clampedScene : 0)
+    ) {
+      return;
+    }
+
+    gpuBackplates = rawBackplates
+      .filter((bp) => bp && bp.pixels && (bp.width ?? 0) > 0 && (bp.height ?? 0) > 0)
+      .map((bp) => ({
+        id: bp.id,
+        pixels: bp.pixels!,
+        width: bp.width!,
+        height: bp.height!,
+        depth: bp.depth,
+        size: bp.size,
+        parallax: bp.parallax,
+        parallaxDuration: bp.parallaxDuration,
+        drift: bp.drift,
+        wrap: bp.wrap,
+        opacity: bp.opacity,
+        visible: bp.visible !== false,
+      }));
+
+    try {
+      emit({ kind: 'loadProgress', detail: 'Compiling particle simulation…', value: 0.72 });
+      const budget = Math.round(dotsAt(stageWidth, stageHeight) * 1.25);
+      const built = bookOf(
+        { book: compileBook, paintingNamed },
+        { rate: 60, budget },
+      );
+
+      let lastPct = -1;
+      await madeBefore(built, (done: number, total: number) => {
+        const frac = total > 0 ? done / total : 1;
+        const pct = Math.round(frac * 20);
+        if (pct !== lastPct) {
+          lastPct = pct;
+          emit({
+            kind: 'loadProgress',
+            detail: 'Preparing GPU particle sheets…',
+            value: 0.76 + 0.18 * frac,
+          });
+        }
+      });
+
+      if (seq !== compileSeq || disposed) return;
+      emit({ kind: 'loadProgress', detail: 'Painting first frame…', value: 0.96 });
+
+      // Drop old GPU textures from existing painters before swapping `compiled`
+      if (compiled && compiled !== built && useGpuCard) {
+        for (const s of surfaces.values()) {
+          const card = s.painter?.card as { drop?: (pic: unknown) => void } | undefined;
+          if (typeof card?.drop === 'function') {
+            for (let i = 0; i < compiled.count; i++) card.drop(compiled.picture(i));
+          }
+        }
+      }
+      compiled = built;
+      lastCompileSig = nextCompileSig;
+
+      const resolvedInitialStyle: RenderStyle = nextStyle
+        ? cloneJson(nextStyle)
+        : { look: 'brushed', knobs: { ...DEFAULT_STYLE_KNOBS } };
+
+      if (surfaces.size === 0) {
+        const heroW = Math.max(480, Math.min(820, Math.round(stageWidth - 520)));
+        const heroH = Math.max(360, Math.min(580, Math.round(stageHeight - 170)));
+        const initialSceneIdx = multiScene ? clampedScene : 0;
+        const initialKey = sceneKeyFor(initialSceneIdx, nextBook);
+        styleBySceneKey.set(initialKey, cloneJson(resolvedInitialStyle));
+        const firstTitle =
+          nextBook.scenes?.[clampedScene]?.name ||
+          (multiScene ? `Scene ${clampedScene + 1}` : nextBook.name || 'Canvas 1');
+        const first = createSurfaceSlot({
+          title: firstTitle,
+          x: Math.round((stageWidth - heroW) / 2),
+          y: Math.round((stageHeight - heroH) / 2) - 10,
+          width: heroW,
+          height: heroH,
+          sceneIndex: initialSceneIdx,
+          style: resolvedInitialStyle,
+          activeVariantId: initialKey,
+          initialCanvas: fallbackCanvas,
+        });
+        activeSurfaceId = first.id;
+      } else {
+        for (const s of surfaces.values()) {
+          if (s.id === activeSurfaceId) {
+            const prevKey = sceneKeyFor(s.sceneIndex, prevBook ?? nextBook);
+            styleBySceneKey.set(prevKey, cloneJson(s.style));
+            const targetIdx = multiScene ? clampedScene : 0;
+            const targetKey = sceneKeyFor(targetIdx, nextBook);
+            if (!styleBySceneKey.has(targetKey)) {
+              styleBySceneKey.set(targetKey, cloneJson(s.style));
+            }
+            s.sceneIndex = targetIdx;
+            if (!savedVariants.some((sv) => sv.id === s.activeVariantId)) {
+              s.activeVariantId = targetKey;
+              s.title = nextBook.scenes?.[targetIdx]?.name || s.title;
+            }
+            const remembered = styleBySceneKey.get(targetKey);
+            if (remembered) {
+              s.style = cloneJson(remembered);
+            } else if (nextStyle) {
+              s.style = cloneJson(nextStyle);
+            }
+          } else {
+            if (!multiScene) s.sceneIndex = 0;
+            else s.sceneIndex = Math.max(0, Math.min(s.sceneIndex, built.count - 1));
+          }
+          if (s.canvas) mountCompiledOntoSurface(s);
+        }
+      }
+
+      const activeSlot = getActiveSurface();
+      const dotCount = paintAllSurfaces();
+      const activeIdx = activeSlot ? activeSlot.sceneIndex : 0;
+      const { entities, palette } = extractEntitiesForScene(nextBook, activeIdx, paintingNamed);
+      const rects = measureCompiledRects(
+        built,
+        activeIdx,
+        entities,
+        activeSlot?.width ?? stageWidth,
+        activeSlot?.height ?? stageHeight,
+      );
+      const entitiesWithRects = entities.map((e) => ({ ...e, normRect: rects[e.id] ?? e.normRect }));
+      emit({
+        kind: 'bookLoaded',
+        sceneIndex: activeIdx,
+        entities: entitiesWithRects,
+        rects,
+        palette,
+        dotCount,
+      });
+      emitBoard();
+      emitActiveState();
+      if (playing && !calm) scheduleFrame();
+    } catch (err) {
+      emit({ kind: 'loadFailed', message: err instanceof Error ? err.message : String(err) });
+    }
+  }
+
+  function sceneHasEntity(holds: Record<string, BookHold> | undefined, targetId: string): boolean {
+    if (!holds || typeof holds !== 'object') return false;
+    if (targetId in holds) return true;
+    for (const hold of Object.values(holds)) {
+      if (hold?.children && sceneHasEntity(hold.children, targetId)) return true;
+    }
+    return false;
+  }
+
+  function playTransitionBetween(
+    slot: ParticleSurfaceSlot,
+    fromIdx: number,
+    toIdx: number,
+    cfg: ParticleTransitionConfig,
+  ) {
+    if (!compiled || compiled.count < 2 || !slot.painter) return;
+    const byEntity = compileBookEntityTransitions(book, compiled, fromIdx, toIdx);
+    const manner = {
+      ...buildParticleTransitionManner(cfg),
+      ...(byEntity ? { byEntity } : {}),
+    };
+    if (slot.show) {
+      try {
+        slot.show.letGo();
+      } catch {
+        // ignore
+      }
+    }
+    slot.show = createShow(compiled, {
+      page: fromIdx,
+      ...(useGpuCard ? { strokes: slot.painter.strokes } : {}),
+    }) as ShowHandle;
+    applyShowDefaultsToSlot(slot.show, cfg);
+    slot.show.tap?.(toIdx, tick, manner);
+    applyHighlightToSurface(slot);
+    paintSurface(slot);
+    if (playing && !calm) scheduleFrame();
+  }
+
+  function replayTransitionOnSlot(slot: ParticleSurfaceSlot) {
+    if (!compiled || compiled.count < 2 || !slot.painter) return;
+    const targetIdx = Math.max(0, Math.min(slot.sceneIndex, compiled.count - 1));
+    const fromIdx = targetIdx > 0 ? targetIdx - 1 : 1;
+    const cfg = resolveTransitionForScene(targetIdx);
+    playTransitionBetween(slot, fromIdx, targetIdx, cfg);
+  }
+
+  function previewEntityTransitionOnSlot(
+    slot: ParticleSurfaceSlot,
+    targetEntityId: string | null | undefined,
+    phase: 'enter' | 'exit',
+  ) {
+    if (!compiled || compiled.count < 2 || !slot.painter || !book) return;
+    const currentIdx = Math.max(0, Math.min(slot.sceneIndex, compiled.count - 1));
+    if (!targetEntityId) {
+      replayTransitionOnSlot(slot);
+      return;
+    }
+    // Find a scene where targetEntityId is absent so Enter or Exit fires cleanly for that entity
+    const scenes = book.scenes ?? [];
+    const preferredOrder: number[] = [];
+    if (phase === 'enter') {
+      if (currentIdx > 0) preferredOrder.push(currentIdx - 1);
+      if (currentIdx + 1 < scenes.length) preferredOrder.push(currentIdx + 1);
+    } else {
+      if (currentIdx + 1 < scenes.length) preferredOrder.push(currentIdx + 1);
+      if (currentIdx > 0) preferredOrder.push(currentIdx - 1);
+    }
+    for (let i = 0; i < scenes.length; i++) {
+      if (i !== currentIdx && !preferredOrder.includes(i)) preferredOrder.push(i);
+    }
+    const absentIdx = preferredOrder.find((idx) => !sceneHasEntity(scenes[idx]?.holds, targetEntityId));
+    if (absentIdx === undefined) {
+      replayTransitionOnSlot(slot);
+      return;
+    }
+    const fromIdx = phase === 'enter' ? absentIdx : currentIdx;
+    const toIdx = phase === 'enter' ? currentIdx : absentIdx;
+    const cfg = resolveTransitionForScene(toIdx);
+    playTransitionBetween(slot, fromIdx, toIdx, cfg);
+  }
+
+  function applyTransitionControl(
+    controlId: string,
+    value: InspectorControlValue,
+    targetEntityId?: string | null,
+  ): boolean {
+    if (controlId === 'entity.transition.previewIn' || controlId === 'entity.transition.previewOut') {
+      const slot = getActiveSurface();
+      if (!slot) return false;
+      const phase = controlId === 'entity.transition.previewIn' ? 'enter' : 'exit';
+      previewEntityTransitionOnSlot(slot, targetEntityId, phase);
+      emit({ kind: 'cueFired', cueId: `preview:${phase}:${targetEntityId ?? slot.sceneIndex}`, source: 'manual' });
+      return true;
+    }
+    if (!controlId.startsWith('particle.transition.')) return false;
+    const slot = getActiveSurface();
+    if (!slot) return false;
+    const key = sceneKeyFor(slot.sceneIndex);
+
+    if (controlId === 'particle.transition.preview') {
+      replayTransitionOnSlot(slot);
+      emit({ kind: 'cueFired', cueId: `preview:${slot.sceneIndex}`, source: 'manual' });
+      return true;
+    }
+
+    if (controlId === 'particle.transition.scope') {
+      if (value === 'state') {
+        if (!transitionBySceneKey.has(key)) {
+          transitionBySceneKey.set(key, cloneParticleTransition(defaultTransition));
+        }
+      } else if (value === 'all') {
+        transitionBySceneKey.delete(key);
+      } else {
+        return false;
+      }
+      emitActiveState();
+      return true;
+    }
+
+    const isStateScoped = transitionBySceneKey.has(key);
+    const currentCfg = isStateScoped ? transitionBySceneKey.get(key)! : defaultTransition;
+    const nextCfg = applyParticleTransitionControlValue(currentCfg, controlId, value);
+    if (!nextCfg) return false;
+
+    if (isStateScoped) {
+      transitionBySceneKey.set(key, nextCfg);
+    } else {
+      defaultTransition = nextCfg;
+      for (const s of surfaces.values()) {
+        if (s.show) applyShowDefaultsToSlot(s.show, defaultTransition);
+      }
+    }
+    emitActiveState();
+    return true;
+  }
+
+  function goToSceneOnSlot(
+    slot: ParticleSurfaceSlot,
+    targetIdx: number,
+    durationSecs?: number,
+    variantIdOverride?: string | null,
+  ) {
+    if (!compiled || !slot.show) return;
+    rememberSceneStyle(slot);
+    const clamped = Math.max(0, Math.min(targetIdx, compiled.count - 1));
+    const prevIdx = slot.sceneIndex;
+    const cfg = resolveTransitionForScene(clamped);
+    slot.show.set('stroke', getParticleTransitionStroke(cfg));
+    const byEntity = compileBookEntityTransitions(book, compiled, prevIdx, clamped);
+    const manner = {
+      ...buildParticleTransitionManner(cfg, durationSecs),
+      ...(byEntity ? { byEntity } : {}),
+    };
+    if (typeof slot.show.tap === 'function' && clamped !== prevIdx) {
+      slot.show.tap(clamped, tick, manner);
+    }
+    slot.sceneIndex = clamped;
+    const nextKey = sceneKeyFor(clamped);
+    slot.activeVariantId = variantIdOverride ?? nextKey;
+    if (!variantIdOverride) {
+      const remembered = styleBySceneKey.get(nextKey);
+      if (remembered) {
+        slot.style = cloneJson(remembered);
+        applyStyleToSurface(slot);
+      }
+    }
+    const scName = book?.scenes?.[clamped]?.name;
+    if (!variantIdOverride && scName) slot.title = scName;
+    applyHighlightToSurface(slot);
+    paintSurface(slot);
+    if (book && slot.id === activeSurfaceId) {
+      const { entities } = extractEntitiesForScene(book, clamped, paintingNamed);
+      const rects = measureCompiledRects(compiled, clamped, entities, slot.width, slot.height);
+      emit({ kind: 'rectsUpdated', rects });
+    }
+    emit({ kind: 'cueFired', cueId: `scene:${clamped}`, source: 'manual' });
+    emitBoard();
+    emitActiveState();
+  }
+
+  function spawnSurfaceInternal(requestedId: SurfaceId | undefined, source?: SurfaceSpawnSource) {
+    if (!book || !compiled) return;
+    const ref = getActiveSurface();
+    const w = ref ? Math.min(480, ref.width) : 440;
+    const h = ref ? Math.min(420, ref.height) : 400;
+    const pos = nextCanvasPosition(w, h);
+
+    if (source?.kind === 'duplicate') {
+      const src = surfaces.get(source.sourceSurfaceId) ?? ref;
+      if (!src) return;
+      const created = createSurfaceSlot({
+        id: requestedId,
+        title: `${src.title} Copy`,
+        x: pos.x,
+        y: pos.y,
+        width: src.width,
+        height: src.height,
+        sceneIndex: src.sceneIndex,
+        style: src.style,
+        activeVariantId: src.activeVariantId,
+      });
+      activeSurfaceId = created.id;
+      emitBoard();
+      emitActiveState();
+      return;
+    }
+
+    if (source?.kind === 'variant') {
+      const saved = savedVariants.find((v) => v.id === source.variantId);
+      if (saved) {
+        const created = createSurfaceSlot({
+          id: requestedId,
+          title: saved.label,
+          x: pos.x,
+          y: pos.y,
+          width: w,
+          height: h,
+          sceneIndex: saved.sceneIndex,
+          style: saved.style,
+          activeVariantId: saved.id,
+        });
+        activeSurfaceId = created.id;
+        emitBoard();
+        emitActiveState();
+        return;
+      }
+      const byIdIdx = (book.scenes ?? []).findIndex(
+        (s) => (s as { id?: string } | undefined)?.id === source.variantId,
+      );
+      const parsedIdx = Number(source.variantId);
+      const byNameIdx = (book.scenes ?? []).findIndex((s) => s?.name === source.variantId);
+      const targetIdx =
+        byIdIdx >= 0
+          ? byIdIdx
+          : Number.isInteger(parsedIdx) && parsedIdx >= 0 && parsedIdx < compiled.count
+            ? parsedIdx
+            : byNameIdx >= 0
+              ? byNameIdx
+              : 0;
+      const scTitle = book.scenes?.[targetIdx]?.name || `Scene ${targetIdx + 1}`;
+      const scKey = sceneKeyFor(targetIdx);
+      const created = createSurfaceSlot({
+        id: requestedId,
+        title: scTitle,
+        x: pos.x,
+        y: pos.y,
+        width: w,
+        height: h,
+        sceneIndex: targetIdx,
+        style: styleBySceneKey.get(scKey) ?? ref?.style ?? { look: 'brushed', knobs: { ...DEFAULT_STYLE_KNOBS } },
+        activeVariantId: scKey,
+      });
+      activeSurfaceId = created.id;
+      emitBoard();
+      emitActiveState();
+      return;
+    }
+
+    // Default addCanvas: pick next unused scene on multi-scene books, or clone active style
+    const usedScenes = new Set([...surfaces.values()].map((s) => s.sceneIndex));
+    let targetScene = ref?.sceneIndex ?? 0;
+    if (compiled.count > 1) {
+      for (let i = 0; i < compiled.count; i++) {
+        if (!usedScenes.has(i)) {
+          targetScene = i;
+          break;
+        }
+      }
+    }
+    const label =
+      compiled.count > 1
+        ? book.scenes?.[targetScene]?.name || `Scene ${targetScene + 1}`
+        : `Canvas ${surfaces.size + 1}`;
+    const created = createSurfaceSlot({
+      id: requestedId,
+      title: label,
+      x: pos.x,
+      y: pos.y,
+      width: w,
+      height: h,
+      sceneIndex: targetScene,
+      style: ref?.style ?? { look: 'brushed', knobs: { ...DEFAULT_STYLE_KNOBS } },
+      activeVariantId: String(targetScene),
+    });
+    activeSurfaceId = created.id;
+    emitBoard();
+    emitActiveState();
+  }
+
+  const authoring: AuthoringHost = {
+    undo() {
+      const slot = getActiveSurface();
+      if (!slot || slot.undoStack.length === 0) return;
+      clearPreview(false);
+      slot.redoStack.push({
+        style: cloneJson(slot.style),
+        sceneIndex: slot.sceneIndex,
+        savedVariants: cloneJson(savedVariants),
+      });
+      const prev = slot.undoStack.pop()!;
+      slot.style = cloneJson(prev.style);
+      savedVariants = cloneJson(prev.savedVariants);
+      applyStyleToSurface(slot);
+      if (prev.sceneIndex !== slot.sceneIndex) {
+        goToSceneOnSlot(slot, prev.sceneIndex, 0.2);
+      } else {
+        paintSurface(slot);
+        emitBoard();
+        emitActiveState();
+      }
+    },
+    redo() {
+      const slot = getActiveSurface();
+      if (!slot || slot.redoStack.length === 0) return;
+      clearPreview(false);
+      slot.undoStack.push({
+        style: cloneJson(slot.style),
+        sceneIndex: slot.sceneIndex,
+        savedVariants: cloneJson(savedVariants),
+      });
+      const next = slot.redoStack.pop()!;
+      slot.style = cloneJson(next.style);
+      savedVariants = cloneJson(next.savedVariants);
+      applyStyleToSurface(slot);
+      if (next.sceneIndex !== slot.sceneIndex) {
+        goToSceneOnSlot(slot, next.sceneIndex, 0.2);
+      } else {
+        paintSurface(slot);
+        emitBoard();
+        emitActiveState();
+      }
+    },
+    setControl(controlId, value, targetEntityId) {
+      if (applyTransitionControl(controlId, value, targetEntityId)) return;
+      const slot = getActiveSurface();
+      if (!slot || !book || !controlId.startsWith('style.')) return;
+      clearPreview(false);
+      pushUndo(slot);
+      slot.style = applyStyleValuesMap(slot.style, { [controlId]: value }, book, slot.sceneIndex);
+      rememberSceneStyle(slot);
+      applyStyleToSurface(slot);
+      paintSurface(slot);
+      emitActiveState();
+    },
+    setParam(paramId, value) {
+      const cid = paramId.startsWith('style.') ? paramId : `style.${paramId}`;
+      authoring.setControl?.(cid, value as InspectorControlValue);
+    },
+    applyPreset(presetId) {
+      authoring.setControl?.('style.look', presetId);
+    },
+    rollParams(mode, groupId) {
+      const slot = getActiveSurface();
+      if (!slot || !book) return;
+      clearPreview(false);
+      if (mode) rollMode = mode;
+      const sections = inspectSceneSections(slot.style, lockedControls);
+      const sample = exploreControls(sections, lockedControls, {
+        count: 1,
+        mode: rollMode,
+        seed: `particle-roll-${rollSeq++}-${tick}`,
+        groupId: groupId ?? null,
+      })[0];
+      if (!sample) return;
+      pushUndo(slot);
+      slot.style = applyStyleValuesMap(slot.style, sample.values, book, slot.sceneIndex);
+      rememberSceneStyle(slot);
+      applyStyleToSurface(slot);
+      paintSurface(slot);
+      emitActiveState();
+    },
+    toggleParamLock(paramId, locked) {
+      const cid = paramId.startsWith('style.') ? paramId : `style.${paramId}`;
+      if (locked) lockedControls.add(cid);
+      else lockedControls.delete(cid);
+      emitActiveState();
+    },
+    setLayerState() {},
+    setSlotText() {},
+    setDemoSample() {},
+    setSlotAsset() {},
+    readSourceSlot(requestId) {
+      emit({ kind: 'exportFailed', requestId, message: 'Cutout is not applicable to particle scenes.' });
+    },
+    sweepCandidates(count = 4, explore = true, mode) {
+      const slot = getActiveSurface();
+      if (!slot || !book) return;
+      clearPreview(true);
+      const resolvedMode: RollMode = mode ?? (explore ? rollMode : 'sweet_only');
+      if (mode) rollMode = mode;
+      const sections = inspectSceneSections(slot.style, lockedControls);
+      const sampled = exploreControls(sections, lockedControls, {
+        count,
+        mode: resolvedMode,
+        seed: `particle-sweep-${sweepSeq++}-${tick}`,
+        labelPrefix: 'Candidate',
+      });
+      candidates = sampled.map((s) => ({
+        id: s.id,
+        label: s.label,
+        exploredOutsideSweet: s.exploredOutsideSweet,
+        values: s.values,
+        patches: s.patches,
+      }));
+      emitActiveState();
+    },
+    previewCandidate(candidateId) {
+      const slot = getActiveSurface();
+      if (!slot || !book) return;
+      if (!candidateId) {
+        clearPreview(true);
+        emitActiveState();
+        return;
+      }
+      const cand = candidates.find((c) => c.id === candidateId);
+      if (!cand) return;
+      if (!previewBaselineStyle) previewBaselineStyle = cloneJson(slot.style);
+      previewCandidateId = cand.id;
+      slot.style = applyStyleValuesMap(previewBaselineStyle, cand.values, book, slot.sceneIndex);
+      applyStyleToSurface(slot);
+      paintSurface(slot);
+      emitActiveState();
+    },
+    morphCandidates(fromId, toId, t) {
+      const slot = getActiveSurface();
+      if (!slot || !book) return;
+      const from = candidates.find((c) => c.id === fromId);
+      const to = candidates.find((c) => c.id === toId);
+      if (!from || !to) return;
+      if (!previewBaselineStyle) previewBaselineStyle = cloneJson(slot.style);
+      previewCandidateId = to.id;
+      const blended = interpolateControlMaps(from.values, to.values, t);
+      slot.style = applyStyleValuesMap(previewBaselineStyle, blended, book, slot.sceneIndex);
+      applyStyleToSurface(slot);
+      paintSurface(slot);
+    },
+    applyCandidate(candidateId, subset) {
+      const slot = getActiveSurface();
+      if (!slot || !book) return;
+      const cand = candidates.find((c) => c.id === candidateId);
+      if (!cand) return;
+      const base = previewBaselineStyle ? cloneJson(previewBaselineStyle) : cloneJson(slot.style);
+      clearPreview(false);
+      pushUndo(slot);
+      slot.style = applyStyleValuesMap(base, cand.values, book, slot.sceneIndex, subset);
+      rememberSceneStyle(slot);
+      applyStyleToSurface(slot);
+      paintSurface(slot);
+      emitActiveState();
+    },
+    saveCurrentVariant(label) {
+      const slot = getActiveSurface();
+      if (!slot) return;
+      pushUndo(slot);
+      const seq = variantSeq++;
+      const id = `take-${seq}`;
+      const cleanLabel = label?.trim() || `Take ${seq}`;
+      savedVariants = [
+        ...savedVariants,
+        { id, label: cleanLabel, sceneIndex: slot.sceneIndex, style: cloneJson(slot.style) },
+      ];
+      slot.activeVariantId = id;
+      slot.title = cleanLabel;
+      emitBoard();
+      emitActiveState();
+    },
+    promoteCandidate(candidateId, label) {
+      const slot = getActiveSurface();
+      if (!slot || !book) return;
+      const cand = candidates.find((c) => c.id === candidateId);
+      if (!cand) return;
+      const base = previewBaselineStyle ? cloneJson(previewBaselineStyle) : cloneJson(slot.style);
+      const promotedStyle = applyStyleValuesMap(base, cand.values, book, slot.sceneIndex);
+      clearPreview(false);
+      pushUndo(slot);
+      const seq = variantSeq++;
+      const id = `take-${seq}`;
+      const cleanLabel = label?.trim() || `Take ${seq}`;
+      savedVariants = [
+        ...savedVariants,
+        { id, label: cleanLabel, sceneIndex: slot.sceneIndex, style: promotedStyle },
+      ];
+      slot.style = promotedStyle;
+      slot.activeVariantId = id;
+      slot.title = cleanLabel;
+      applyStyleToSurface(slot);
+      paintSurface(slot);
+      emitBoard();
+      emitActiveState();
+    },
+    renameVariant(variantId, label) {
+      const clean = label.trim();
+      if (!clean) return;
+      const idx = savedVariants.findIndex((v) => v.id === variantId);
+      if (idx < 0) return;
+      savedVariants = savedVariants.map((v, i) => (i === idx ? { ...v, label: clean } : v));
+      for (const s of surfaces.values()) {
+        if (s.activeVariantId === variantId) s.title = clean;
+      }
+      emitBoard();
+      emitActiveState();
+    },
+    removeVariant(variantId) {
+      const slot = getActiveSurface();
+      if (!slot || !savedVariants.some((v) => v.id === variantId)) return;
+      pushUndo(slot);
+      savedVariants = savedVariants.filter((v) => v.id !== variantId);
+      if (slot.activeVariantId === variantId) {
+        slot.activeVariantId = sceneKeyFor(slot.sceneIndex);
+        slot.title = book?.scenes?.[slot.sceneIndex]?.name || book?.name || 'Canvas 1';
+      }
+      emitBoard();
+      emitActiveState();
+    },
+    exportBundle(requestId) {
+      emit({ kind: 'exportFailed', requestId, message: 'Bundle export is available for Render Modules.' });
+    },
+    spawnSurface(surfaceId, source) {
+      spawnSurfaceInternal(surfaceId, source);
+    },
+    addCanvas(presetId) {
+      spawnSurfaceInternal(undefined, presetId ? { kind: 'variant', variantId: presetId } : undefined);
+    },
+    duplicateCanvas(canvasId) {
+      spawnSurfaceInternal(undefined, { kind: 'duplicate', sourceSurfaceId: canvasId });
+    },
+    removeCanvas(canvasId) {
+      if (surfaces.size <= 1) return;
+      const target = surfaces.get(canvasId);
+      if (!target) return;
+      detachSurfacePainter(target);
+      surfaces.delete(canvasId);
+      pendingElements.delete(canvasId);
+      if (activeSurfaceId === canvasId) {
+        activeSurfaceId = surfaces.keys().next().value ?? '';
+      }
+      emitBoard();
+      emitActiveState();
+    },
+    selectCanvas(canvasId) {
+      if (!surfaces.has(canvasId) || activeSurfaceId === canvasId) return;
+      clearPreview(true);
+      activeSurfaceId = canvasId;
+      for (const s of surfaces.values()) applyHighlightToSurface(s);
+      const slot = getActiveSurface();
+      if (slot && book) {
+        const { entities } = extractEntitiesForScene(book, slot.sceneIndex, paintingNamed);
+        const rects = measureCompiledRects(compiled, slot.sceneIndex, entities, slot.width, slot.height);
+        emit({ kind: 'rectsUpdated', rects });
+      }
+      emitBoard();
+      emitActiveState();
+    },
+    moveCanvas(canvasId, x, y) {
+      const target = surfaces.get(canvasId);
+      if (!target) return;
+      target.x = Math.round(x);
+      target.y = Math.round(y);
+      emitBoard();
+    },
+    attachCanvasElement(canvasId, el) {
+      const slot = surfaces.get(canvasId);
+      if (!el) {
+        pendingElements.delete(canvasId);
+        if (slot) detachSurfacePainter(slot);
+        return;
+      }
+      if (!slot) {
+        pendingElements.set(canvasId, el);
+        return;
+      }
+      if (slot.canvas === el) return;
+      detachSurfacePainter(slot);
+      slot.canvas = el;
+      if (compiled) {
+        mountCompiledOntoSurface(slot);
+        paintSurface(slot);
+      }
+    },
+  };
+
+  function send(cmd: RendererCommand) {
+    if (disposed) return;
+    switch (cmd.kind) {
+      case 'mount':
+      case 'resize': {
+        stageWidth = Math.max(320, Math.round(cmd.width));
+        stageHeight = Math.max(240, Math.round(cmd.height));
+        dpr = Math.max(1, Math.min(2, cmd.dpr || 1));
+        for (const s of surfaces.values()) resizeSurfaceBacking(s);
+        paintAllSurfaces();
+        const active = getActiveSurface();
+        if (book && active) {
+          const { entities } = extractEntitiesForScene(book, active.sceneIndex, paintingNamed);
+          const rects = measureCompiledRects(compiled, active.sceneIndex, entities, active.width, active.height);
+          emit({ kind: 'rectsUpdated', rects });
+        }
+        return;
+      }
+      case 'mountSurface':
+      case 'resizeSurface': {
+        const target = surfaces.get(cmd.surfaceId);
+        if (target) {
+          target.width = Math.max(120, Math.round(cmd.viewport.width));
+          target.height = Math.max(120, Math.round(cmd.viewport.height));
+          dpr = Math.max(1, Math.min(2, cmd.viewport.dpr || dpr));
+          resizeSurfaceBacking(target);
+          paintSurface(target);
+        }
+        return;
+      }
+      case 'unmountSurface':
+        authoring.removeCanvas(cmd.surfaceId);
+        return;
+      case 'setActiveSurface':
+        authoring.selectCanvas(cmd.surfaceId);
+        return;
+      case 'setBook':
+        void compileAndSwap(cmd.book, cmd.sceneIndex ?? 0, cmd.style);
+        return;
+      case 'setScene':
+        if (book) void compileAndSwap(book, cmd.sceneIndex);
+        return;
+      case 'setStyle': {
+        const slot = getActiveSurface();
+        if (!slot) return;
+        clearPreview(false);
+        slot.style = cloneJson(cmd.style);
+        rememberSceneStyle(slot);
+        applyStyleToSurface(slot);
+        paintSurface(slot);
+        emitActiveState();
+        return;
+      }
+      case 'setHighlight':
+        highlightIds = cmd.entityIds && cmd.entityIds.length > 0 ? [...cmd.entityIds] : null;
+        for (const s of surfaces.values()) applyHighlightToSurface(s);
+        paintAllSurfaces();
+        return;
+      case 'setPlaying':
+        playing = cmd.playing;
+        if (playing && !calm) {
+          lastFrameMs = 0;
+          scheduleFrame();
+        } else {
+          stopLoop();
+        }
+        return;
+      case 'seek':
+        tick = Math.max(0, Math.round(cmd.timeSeconds * 60));
+        paintAllSurfaces();
+        return;
+      case 'goToScene': {
+        const slot = getActiveSurface();
+        if (!slot) return;
+        const builtInCount = book?.scenes?.length ?? 0;
+        if (cmd.sceneIndex >= builtInCount) {
+          const saved = savedVariants[cmd.sceneIndex - builtInCount];
+          if (saved) {
+            slot.style = cloneJson(saved.style);
+            applyStyleToSurface(slot);
+            slot.title = saved.label;
+            goToSceneOnSlot(slot, saved.sceneIndex, cmd.durationSecs, saved.id);
+          }
+          return;
+        }
+        goToSceneOnSlot(slot, cmd.sceneIndex, cmd.durationSecs);
+        return;
+      }
+      case 'goToVariant': {
+        const slot = cmd.surfaceId ? (surfaces.get(cmd.surfaceId) ?? getActiveSurface()) : getActiveSurface();
+        if (!slot) return;
+        activeSurfaceId = slot.id;
+        const saved = savedVariants.find((v) => v.id === cmd.variantId);
+        if (saved) {
+          clearPreview(false);
+          slot.style = cloneJson(saved.style);
+          applyStyleToSurface(slot);
+          slot.title = saved.label;
+          goToSceneOnSlot(slot, saved.sceneIndex, cmd.durationSecs, saved.id);
+          return;
+        }
+        const cand = candidates.find((c) => c.id === cmd.variantId);
+        if (cand) {
+          authoring.previewCandidate(cand.id);
+          return;
+        }
+        const byId = (book?.scenes ?? []).findIndex(
+          (s) => (s as { id?: string } | undefined)?.id === cmd.variantId,
+        );
+        const parsed = Number(cmd.variantId);
+        const byName = (book?.scenes ?? []).findIndex((s) => s?.name === cmd.variantId);
+        const targetIdx =
+          byId >= 0
+            ? byId
+            : Number.isInteger(parsed) && parsed >= 0 && compiled && parsed < compiled.count
+              ? parsed
+              : byName >= 0
+                ? byName
+                : -1;
+        if (targetIdx >= 0) {
+          goToSceneOnSlot(slot, targetIdx, cmd.durationSecs);
+        }
+        return;
+      }
+      case 'setControl':
+        authoring.setControl?.(cmd.controlId, cmd.value);
+        return;
+      case 'fireCue':
+        tick += 8;
+        paintAllSurfaces();
+        emit({ kind: 'cueFired', cueId: cmd.cueId, source: 'manual' });
+        return;
+      case 'setDriver': {
+        if (cmd.driver === 'scroll' && typeof cmd.value === 'number' && Number.isFinite(cmd.value)) {
+          const prev = driverScroll;
+          driverScroll = Math.max(0, Math.min(1, cmd.value));
+          tick = Math.round(driverScroll * 360);
+          paintAllSurfaces();
+          if ((prev < 0.5 && driverScroll >= 0.5) || (prev >= 0.5 && driverScroll < 0.5)) {
+            emit({ kind: 'cueFired', cueId: 'midpoint', source: 'crossing' });
+          }
+          emitActiveState();
+        }
+        return;
+      }
+      case 'setCalm':
+        calm = Boolean(cmd.calm);
+        if (calm) {
+          stopLoop();
+        } else if (playing) {
+          lastFrameMs = 0;
+          scheduleFrame();
+        }
+        emitActiveState();
+        return;
+      case 'resetSim': {
+        if (!compiled) return;
+        tick = 0;
+        driverScroll = 0;
+        for (const s of surfaces.values()) {
+          if (s.canvas) mountCompiledOntoSurface(s);
+        }
+        paintAllSurfaces();
+        emitActiveState();
+        if (playing && !calm) {
+          lastFrameMs = 0;
+          scheduleFrame();
+        }
+        return;
+      }
+      case 'captureOutput': {
+        const slot = getActiveSurface();
+        const targetCanvas = slot?.canvas ?? fallbackCanvas;
+        if (!targetCanvas) {
+          emit({ kind: 'exportFailed', requestId: cmd.requestId, message: 'Canvas is not mounted.' });
+          return;
+        }
+        try {
+          if (slot) paintSurface(slot);
+          emit({
+            kind: 'outputCaptured',
+            requestId: cmd.requestId,
+            format: cmd.format,
+            dataUrl: targetCanvas.toDataURL('image/png'),
+          });
+        } catch (err) {
+          emit({
+            kind: 'exportFailed',
+            requestId: cmd.requestId,
+            message: err instanceof Error ? err.message : 'Failed to capture PNG.',
+          });
+        }
+        return;
+      }
+      case 'captureFrames': {
+        const slot = getActiveSurface();
+        const targetCanvas = slot?.canvas ?? fallbackCanvas;
+        if (!slot?.show || !slot.painter || !targetCanvas) {
+          emit({ kind: 'framesCaptured', requestId: cmd.requestId, frames: [] });
+          return;
+        }
+        const baseTick = tick;
+        const frames: string[] = [];
+        const tmp = document.createElement('canvas');
+        tmp.width = 640;
+        tmp.height = 400;
+        const ctx = tmp.getContext('2d');
+        for (const sec of cmd.times) {
+          const targetTick = baseTick + Math.round(sec * 60);
+          slot.painter.setClock?.(targetTick / 60);
+          slot.painter.paint(slot.show.at(targetTick));
+          if (ctx) {
+            ctx.drawImage(targetCanvas, 0, 0, 640, 400);
+            frames.push(tmp.toDataURL('image/jpeg', 0.8));
+          }
+        }
+        slot.painter.setClock?.(baseTick / 60);
+        slot.painter.paint(slot.show.at(baseTick));
+        emit({ kind: 'framesCaptured', requestId: cmd.requestId, frames });
+        return;
+      }
+      case 'dispose':
+        dispose();
+        return;
+    }
+  }
+
+  function dispose() {
+    if (disposed) return;
+    disposed = true;
+    stopLoop();
+    for (const s of surfaces.values()) detachSurfacePainter(s);
+    surfaces.clear();
+    pendingElements.clear();
+    compiled = null;
+    listeners.clear();
+  }
+
+  return {
+    send,
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    dispose,
+    authoring,
+  };
+}

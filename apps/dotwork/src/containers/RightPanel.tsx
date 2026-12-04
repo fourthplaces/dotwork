@@ -1,0 +1,379 @@
+import {
+  DesignPopover,
+  InspectorView,
+  RightDesignerPanel,
+  StatesSection,
+  type EntityStatesScope,
+} from '@dotwork/ui';
+import { useDotwork, useSend } from '../app/hooks.ts';
+import {
+  selectActiveBranch,
+  selectActiveProject,
+  selectActiveScope,
+  selectInspectorSections,
+  selectScopedNotes,
+} from '../app/selectors.ts';
+
+export function RightPanel() {
+  const send = useSend();
+  const project = useDotwork(selectActiveProject);
+  const activeBranch = useDotwork(selectActiveBranch);
+  const open = useDotwork((s) => s.workspace.rightPanelOpen);
+  const activeTab = useDotwork((s) => s.workspace.rightPanelTab);
+  const designPopover = useDotwork((s) => s.workspace.designPopover);
+  const scope = useDotwork(selectActiveScope);
+  const notes = useDotwork(selectScopedNotes);
+  const inspectorSections = useDotwork(selectInspectorSections);
+  const attachments = useDotwork((s) => s.notes.attachments);
+  const turn = useDotwork((s) => s.designer.turn);
+  const playtest = useDotwork((s) => s.stage.playtest);
+  const rollMode = useDotwork((s) => s.stage.rollMode);
+  const lastCueFlash = useDotwork((s) => s.stage.lastCueFlash);
+  const morphAlpha = useDotwork((s) => s.stage.morphAlpha);
+  const coreMLAvailable = useDotwork((s) => s.stage.coreMLAvailable);
+  const cutoutBusy = useDotwork((s) => s.stage.cutoutBusy);
+
+  if (!project || !scope) return null;
+
+  const syncedNotes = notes.map((n) =>
+    n.isSeed
+      ? {
+          ...n,
+          replies: n.replies.map((r) =>
+            r.choices?.length
+              ? {
+                  ...r,
+                  selectedChoiceId: r.choices.some((c) => c.id === activeBranch.id)
+                    ? activeBranch.id
+                    : r.selectedChoiceId,
+                }
+              : r,
+          ),
+        }
+      : n,
+  );
+
+  const scopeTitle =
+    scope.kind === 'pin'
+      ? scope.entityName
+        ? `Pin · ${scope.entityName}`
+        : 'Pin'
+      : scope.kind === 'focusedEntity' || scope.kind === 'selectedEntity'
+        ? scope.entity.name
+        : scope.project.title;
+
+  const targetEntityId =
+    scope.kind === 'pin'
+      ? scope.pin.entityId ?? null
+      : scope.kind === 'focusedEntity' || scope.kind === 'selectedEntity'
+        ? scope.entity.id
+        : null;
+
+  const pinId = scope.kind === 'pin' ? scope.pin.id : null;
+
+  const handleInspectorChange = (
+    targetId: string | null,
+    controlId: string,
+    value: number | string | boolean,
+    coalesceKey?: string,
+  ) =>
+    send({
+      type: 'ui/inspectorControlChanged',
+      targetId,
+      controlId,
+      value,
+      coalesceKey,
+    });
+
+  const isEntityScope = scope.kind === 'focusedEntity' || scope.kind === 'selectedEntity';
+
+  // Lift entity.form into the unified STATES list when a multi-form entity is selected
+  let entityStates: EntityStatesScope | null = null;
+  if (isEntityScope) {
+    for (const sec of inspectorSections) {
+      const formCtrl = sec.controls.find((c) => c.id === 'entity.form' && c.kind === 'select');
+      if (formCtrl && formCtrl.kind === 'select' && formCtrl.options.length > 0) {
+        entityStates = {
+          scopeLabel: scope.entity.name,
+          activeValue: formCtrl.value,
+          options: formCtrl.options,
+          onSelect: (val) => handleInspectorChange(sec.targetId ?? targetEntityId, 'entity.form', val),
+        };
+        break;
+      }
+    }
+  }
+
+  // Filter redundant preset & lifted entity.form controls out of Dials
+  const dialsSections = inspectorSections
+    .filter((s) => (!s.role || s.role === 'inputs' || s.role === 'dials') && s.id !== 'render-preset')
+    .map((sec) => {
+      if (!entityStates) return sec;
+      const remaining = sec.controls.filter((c) => c.id !== 'entity.form');
+      return remaining.length === sec.controls.length ? sec : { ...sec, controls: remaining };
+    })
+    .filter((sec) => sec.controls.length > 0);
+
+  const transitionSections = inspectorSections.filter((s) => s.role === 'transition');
+  const stateSections = inspectorSections.filter(
+    (s) => s.role === 'state' && s.id !== 'render-preset',
+  );
+  const transitionSummary =
+    transitionSections.length === 0
+      ? null
+      : (transitionSections[0]?.summary ?? 'Edit');
+  const transitionTitle =
+    isEntityScope ? `Transition · ${scope.entity.name}` : 'Transition';
+
+  const crossingFlash = lastCueFlash?.source === 'crossing';
+  const hasPlaybackSection =
+    stateSections.length > 0 ||
+    (playtest?.drivers?.length ?? 0) > 0 ||
+    (playtest?.cues?.length ?? 0) > 0 ||
+    Boolean(playtest);
+
+  const statesSection = (
+    <StatesSection
+      isEntityScope={isEntityScope}
+      entityStates={entityStates}
+      variants={playtest?.variants ?? []}
+      supportsExplore={Boolean(playtest && (playtest.supportsRoll || playtest.supportsSweep))}
+      supportsSave={Boolean(playtest?.supportsSaveVariant)}
+      supportsMultiSurface={Boolean(playtest?.supportsMultiSurface)}
+      activePopover={designPopover}
+      transitionSummary={transitionSummary}
+      onTogglePopover={(popover) => send({ type: 'ui/designPopoverToggled', popover })}
+      onSelectVariant={(variantIndex) => send({ type: 'ui/sceneTapped', sceneIndex: variantIndex })}
+      onSaveCurrentVariant={(label) => send({ type: 'ui/variantSaved', label })}
+      onRenameVariant={(variantId, label) => send({ type: 'ui/variantRenamed', variantId, label })}
+      onRemoveVariant={(variantId) => send({ type: 'ui/variantRemoved', variantId })}
+      onOpenVariantAsCanvas={(variantId) => send({ type: 'ui/variantOpenedAsCanvas', variantId })}
+    />
+  );
+
+  const dialsFooter = playtest ? (
+    <>
+      {hasPlaybackSection ? (
+        <section className="dw-insp-section" data-testid="design-triggers-section">
+          <div className="dw-insp-section-title">Triggers &amp; Playback</div>
+          {stateSections.length > 0 ? (
+            <InspectorView
+              sections={stateSections}
+              onChange={handleInspectorChange}
+            />
+          ) : null}
+          <div className="dw-insp-controls">
+            {(playtest.drivers ?? []).map((driver) => {
+              const pct = Math.round(Math.max(0, Math.min(1, driver.value)) * 100);
+              return (
+                <div key={driver.id} className="dw-insp-row dw-insp-row--stack">
+                  <div className="dw-insp-label-row">
+                    <span className="dw-insp-label-wrap">
+                      <span className="dw-insp-label">{driver.label}</span>
+                      {crossingFlash ? (
+                        <span className="dw-playtest-cross-dot" title="Driver threshold crossed" />
+                      ) : null}
+                    </span>
+                    <span className="dw-insp-val">{pct}%</span>
+                  </div>
+                  <input
+                    type="range"
+                    className="dw-insp-slider"
+                    min={0}
+                    max={1}
+                    step={0.01}
+                    value={driver.value}
+                    aria-label={driver.label}
+                    data-testid={`design-driver-${driver.id}`}
+                    onChange={(e) =>
+                      send({
+                        type: 'ui/driverChanged',
+                        driver: driver.id,
+                        value: Number(e.target.value),
+                      })
+                    }
+                  />
+                </div>
+              );
+            })}
+
+            {(playtest.cues ?? []).length > 0 ? (
+              <div className="dw-wb-btn-row">
+                {playtest.cues.map((cue) => {
+                  const flashed = lastCueFlash?.cueId === cue.id;
+                  return (
+                    <button
+                      key={cue.id}
+                      type="button"
+                      className={`dw-wb-btn${flashed ? ' dw-wb-btn--active' : ''}`}
+                      data-testid={`design-cue-${cue.id}`}
+                      onClick={() => send({ type: 'ui/cueFired', cueId: cue.id })}
+                    >
+                      {cue.label}
+                    </button>
+                  );
+                })}
+              </div>
+            ) : null}
+
+            <div className="dw-insp-row dw-insp-row--inline">
+              <span className="dw-insp-label">Calm Mode</span>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={playtest.calm}
+                data-testid="design-calm"
+                className={`dw-insp-switch${playtest.calm ? ' dw-insp-switch--on' : ''}`}
+                onClick={() => send({ type: 'ui/calmToggled', calm: !playtest.calm })}
+              >
+                <span className="dw-insp-switch-thumb" />
+              </button>
+            </div>
+          </div>
+        </section>
+      ) : null}
+
+      <section className="dw-insp-section dw-dials-footer" data-testid="dials-export-footer">
+        <div className="dw-insp-section-title">Output</div>
+        <div className="dw-wb-btn-row">
+          {playtest.supportsCutout && coreMLAvailable ? (
+            <button
+              type="button"
+              className={`dw-wb-btn${cutoutBusy ? ' dw-wb-btn--active' : ''}`}
+              disabled={cutoutBusy}
+              data-testid="design-cutout"
+              title="Run native Core ML foreground subject cutout"
+              onClick={() => send({ type: 'ui/cutoutRequested' })}
+            >
+              {cutoutBusy ? 'Cutout…' : 'Cutout'}
+            </button>
+          ) : null}
+          <button
+            type="button"
+            className="dw-wb-btn"
+            data-testid="design-export-png"
+            onClick={() => send({ type: 'ui/stillExportRequested' })}
+          >
+            PNG
+          </button>
+          {playtest.supportsExportBundle ? (
+            <button
+              type="button"
+              className="dw-wb-btn"
+              data-testid="design-export-bundle"
+              onClick={() => send({ type: 'ui/bundleExportRequested' })}
+            >
+              .rlbundle
+            </button>
+          ) : null}
+          {playtest.supportsExportBundle ? (
+            <button
+              type="button"
+              className="dw-wb-btn"
+              data-testid="design-open-embed"
+              onClick={() => send({ type: 'ui/embedRequested' })}
+            >
+              Embed
+            </button>
+          ) : null}
+        </div>
+      </section>
+    </>
+  ) : undefined;
+
+  const activePopoverNode =
+    designPopover &&
+    (designPopover === 'explore' || transitionSections.length > 0) ? (
+      <DesignPopover
+        kind={designPopover}
+        playtest={playtest}
+        rollMode={rollMode}
+        morphAlpha={morphAlpha}
+        transitionSections={transitionSections}
+        transitionTitle={transitionTitle}
+        onClose={() => send({ type: 'ui/designPopoverToggled', popover: null })}
+        onChangeRollMode={(mode) => send({ type: 'ui/rollModeChanged', mode })}
+        onRoll={() => send({ type: 'ui/paramsRolled', mode: rollMode })}
+        onSweep={(count, explore) => send({ type: 'ui/candidateSwept', count, explore })}
+        onPreviewCandidate={(candidateId) => send({ type: 'ui/candidatePreviewed', candidateId })}
+        onApplyCandidate={(candidateId, subset) =>
+          send({ type: 'ui/candidateApplied', candidateId, subset })
+        }
+        onPromoteCandidate={(candidateId, label) =>
+          send({ type: 'ui/candidatePromoted', candidateId, label })
+        }
+        onMorphCandidates={(fromId, toId, t) =>
+          send({ type: 'ui/candidateMorphed', fromId, toId, t })
+        }
+        onSaveCurrentVariant={(label) => send({ type: 'ui/variantSaved', label })}
+        onInspectorChange={handleInspectorChange}
+      />
+    ) : null;
+
+  return (
+    <RightDesignerPanel
+      open={open}
+      activeTab={activeTab}
+      scopeTitle={scopeTitle}
+      canStepBack={scope.kind !== 'project'}
+      messages={syncedNotes}
+      pendingAttachments={attachments}
+      workingPhase={turn?.phase ?? null}
+      inspectorSections={dialsSections}
+      statesSection={statesSection}
+      designPopover={activePopoverNode}
+      dialsFooter={dialsFooter}
+      onSelectTab={(tab) => send({ type: 'ui/rightTabSelected', tab })}
+      onInspectorChange={handleInspectorChange}
+      onInspectorLockToggle={(targetId, controlId, locked) =>
+        send({
+          type: 'ui/inspectorLockToggled',
+          targetId,
+          controlId,
+          locked,
+        })
+      }
+      onToggleOpen={() => send({ type: 'ui/panelToggled', side: 'right' })}
+      onStepBack={() => send({ type: 'ui/scopeBackPressed' })}
+      onSendMessage={(text) =>
+        send({
+          type: 'ui/messageSubmitted',
+          projectId: project.id,
+          text,
+          isRule: false,
+          entityId: targetEntityId,
+          pinId,
+          attachments,
+        })
+      }
+      onAddAttachment={(file) =>
+        send({ type: 'ui/attachmentAdded', name: file.name, url: file.url, kind: file.kind })
+      }
+      onRemoveAttachment={(attachmentId) => send({ type: 'ui/attachmentRemoved', attachmentId })}
+      onPickChoice={(noteId, replyId, choiceId) => {
+        const note = notes.find((n) => n.id === noteId);
+        const reply = note?.replies.find((r) => r.id === replyId);
+        const choice = reply?.choices?.find((c) => c.id === choiceId);
+        send({
+          type: 'ui/variationPicked',
+          noteId,
+          replyId,
+          choiceId,
+          choiceLabel: choice?.label,
+          choiceUrl: choice?.url,
+        });
+      }}
+      onFlagRefinement={(text) =>
+        send({
+          type: 'ui/refinementFlagged',
+          projectId: project.id,
+          projectTitle: project.title,
+          entityId: targetEntityId,
+          title: text.slice(0, 80),
+          userRequest: text,
+          whyBlocked: `Flagged from ${scopeTitle}.`,
+        })
+      }
+    />
+  );
+}

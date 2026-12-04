@@ -1,0 +1,45 @@
+{
+  "schema": "render-module/v2",
+  "id": "layerthing-poster",
+  "name": "Poster — Type Grid (Canvas 2D)",
+  "description": "A pure typographic grid poster with zero shader: dials drive columns, weight, tracking, casing, rules, and seeded accent picks, and tapping swaps word sets.",
+  "temporal": "clockless",
+  "targets": [
+    { "backend": "plugin", "runtime": "poster-canvas/v1" }
+  ],
+  "inputs": [
+    { "id": "tap", "label": "Swap Words", "required": false, "port": "signal", "kind": "trigger" },
+    { "id": "headline", "label": "Custom Words (comma-separated)", "required": false, "port": "data", "kind": "text" }
+  ],
+  "outputs": [
+    { "id": "out", "label": "Poster Frame", "port": "surface", "format": "rgba8_unorm", "role": "color" }
+  ],
+  "params": [
+    { "id": "paper", "label": "Paper", "group": "Colour", "type": "color", "role": "paper", "default": "#f4f1ea", "press": { "policy": "sweet_palette", "colors": ["#f4f1ea", "#1b1a1f", "#eef0ec"] } },
+    { "id": "ink", "label": "Ink", "group": "Colour", "type": "color", "role": "ink", "default": "#1b1a1f", "press": { "policy": "sweet_palette", "colors": ["#1b1a1f", "#f4f1ea", "#1f3a8a"] } },
+    { "id": "accent", "label": "Accent", "group": "Colour", "type": "color", "role": "accent", "default": "#e8452c", "press": { "policy": "sweet_palette", "colors": ["#e8452c", "#2a5cd8", "#2fb56a", "#f2b632"] } },
+    { "id": "columns", "label": "Columns", "group": "Layout", "type": "number", "min": 1, "max": 4, "step": 1, "default": 2 },
+    { "id": "weight", "label": "Weight", "group": "Type", "type": "number", "min": 100, "max": 900, "step": 100, "default": 800, "press": { "policy": "sweet_range", "min": 600, "max": 900 } },
+    { "id": "tracking", "label": "Tracking", "group": "Type", "type": "number", "min": -0.08, "max": 0.3, "step": 0.01, "default": -0.03, "press": { "policy": "sweet_range", "min": -0.05, "max": 0.05 } },
+    { "id": "casing", "label": "Case", "group": "Type", "type": "choice", "options": ["upper", "lower", "title"], "default": "upper" },
+    { "id": "rules", "label": "Rules", "group": "Layout", "type": "bool", "default": true },
+    { "id": "seed", "label": "Seed", "group": "Layout", "type": "seed", "default": "a1", "press": { "policy": "rollable" } },
+    { "id": "set", "label": "Word Set", "group": "Layout", "type": "number", "min": 0, "max": 1, "step": 1, "default": 0, "hidden": true }
+  ],
+  "presets": {
+    "swiss-cream": { "label": "Swiss Cream", "values": { "paper": "#f4f1ea", "ink": "#1b1a1f", "accent": "#e8452c", "columns": 2, "weight": 800, "tracking": -0.03, "casing": "upper", "rules": true } },
+    "obsidian-gold": { "label": "Obsidian Gold", "values": { "paper": "#1b1a1f", "ink": "#f4f1ea", "accent": "#f2b632", "columns": 2, "weight": 700, "tracking": 0.02, "casing": "title", "rules": true } },
+    "cobalt-specimen": { "label": "Cobalt Specimen", "values": { "paper": "#eef0ec", "ink": "#1f3a8a", "accent": "#2fb56a", "columns": 4, "weight": 900, "tracking": -0.04, "casing": "upper", "rules": true } }
+  },
+  "states": [
+    { "id": "first", "layer": "words", "values": { "set": 0 } },
+    { "id": "second", "layer": "words", "values": { "set": 1 } }
+  ],
+  "transitions": [
+    { "from": "first", "to": "second", "layer": "words", "when": "tap" },
+    { "from": "second", "to": "first", "layer": "words", "when": "tap" }
+  ],
+  "layers": [
+    { "id": "words", "dials": ["set"], "initial": "first" }
+  ]
+}

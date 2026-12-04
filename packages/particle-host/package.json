@@ -1,0 +1,18 @@
+{
+  "name": "@dotwork/particle-host",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Encapsulated production particle rendering runtime (main thread and OffscreenCanvas Web Worker) behind a serializable RendererCommand/RendererFact protocol.",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./protocol": "./src/protocol-entry.ts"
+  },
+  "scripts": {
+    "test": "tsx --test test/*.test.ts"
+  },
+  "dependencies": {
+    "@dotwork/particle-shapes": "workspace:*",
+    "@dotwork/stage-protocol": "workspace:*"
+  }
+}

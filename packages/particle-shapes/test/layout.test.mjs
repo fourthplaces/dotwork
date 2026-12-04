@@ -16,7 +16,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 const package_ = path.join(path.dirname(fileURLToPath(import.meta.url)), '..'),
-  demos = path.join(package_, '..', '..', 'playground/demos');
+  demos = path.join(package_, '..', '..', 'docs/demos');
 // (every file of the engine, its tests and the scripts that measure it: whatever is in the folder)
 const inFolder = (folder, ending) =>
   fs

@@ -24,7 +24,7 @@ import {
   RIVERS,
   dots
 } from '../src/index.js';
-import { readInNode } from '../../../playground/demos/book/read.js';
+import { readInNode } from '../../../docs/demos/book/read.js';
 // (a page turn by itself is the show's inner part: taken from its own file)
 import { pageTurn } from '../src/turn.js';
 import { sameChance, allTheStroke } from './shared.mjs';
@@ -287,12 +287,7 @@ test('the page turn Craig judged is the book\'s own manner, said once: its windo
       paces: { least: 0.3, most: 0.7, far: 2.2, uneven: 0.3, gusts: 0.5 },
       air: null,
       onward: 0,
-      reuses: 1,
-      alike: 0,
-      gathered: 0,
-      apart: 0,
-      reach: 0,
-      rests: null,
+      apart: null,
       whirl: null,
       river: 'chance'
     }
@@ -300,8 +295,7 @@ test('the page turn Craig judged is the book\'s own manner, said once: its windo
   assert.deepEqual(book.ownChange, written.book.changes.page);
   assert.deepEqual({ ...PLAIN, ease: null }, {
     ...{ duration: 2, ease: null, keeps: 1, shows: 1, drift: 0, paces: null, air: null },
-    ...{ onward: 0, reuses: 1, alike: 0, reach: 0, rests: null, whirl: null, river: 'chance' },
-    ...{ gathered: 0, apart: 0 }
+    ...{ onward: 0, apart: null, whirl: null, river: 'chance' }
   });
   const plain = pageTurn(book.picture(7), book.picture(8), { ...ofBook, chance: 3 }, 30);
   assert.equal(plain.change.lasts, 120, 'two seconds, and every dot the whole of it');

@@ -1,0 +1,50 @@
+export type AttachmentRef = {
+  id: string;
+  name: string;
+  url: string;
+  kind?: string;
+};
+
+export type VariationChoice = {
+  id: string;
+  label: string;
+  url: string;
+};
+
+export type NoteReply = {
+  id: string;
+  author: 'user' | 'designer';
+  text: string;
+  at: string;
+  images?: Array<{ label: string; url: string }>;
+  choices?: VariationChoice[];
+  selectedChoiceId?: string | null;
+  patchSummary?: string | null;
+};
+
+export type NoteItem = {
+  id: string;
+  projectId: string;
+  entityId?: string | null;
+  stage?: string;
+  pin?: { x: number; y: number } | null;
+  isRule?: boolean;
+  isSeed?: boolean;
+  resolved?: boolean;
+  text: string;
+  at: string;
+  attachments?: AttachmentRef[];
+  replies: NoteReply[];
+};
+
+export type NotesState = {
+  items: NoteItem[];
+  showCompleted: boolean;
+  attachments: AttachmentRef[];
+};
+
+export const initialNotesState: NotesState = {
+  items: [],
+  showCompleted: false,
+  attachments: [],
+};

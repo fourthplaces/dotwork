@@ -1,0 +1,133 @@
+import { useState } from 'react';
+import type { MouseEvent as ReactMouseEvent } from 'react';
+import type { Box, Point, Size, Transform } from '@dotwork/stage-protocol';
+import { Selectable } from './Selectable.tsx';
+
+export type StagePinItem = {
+  id: string;
+  index: number;
+  x: number;
+  y: number;
+  active: boolean;
+  label: string;
+};
+
+export type StageDraftPin = {
+  x: number;
+  y: number;
+  entityName: string | null;
+};
+
+export type ToolsLayerProps = {
+  stageSize: Size;
+  transform: Transform;
+  placingComment: boolean;
+  selected: { id: string; label: string; box: Box } | null;
+  highlighted: { id: string; label: string; box: Box } | null;
+  pins: StagePinItem[];
+  draftPin: StageDraftPin | null;
+  onCanvasClick: (point: Point, altKey: boolean) => void;
+  onPinClick: (pinId: string) => void;
+  onDraftPinSubmit: (text: string, isRule: boolean) => void;
+  onDraftPinDismiss: () => void;
+};
+
+export function ToolsLayer(props: ToolsLayerProps) {
+  const [pinText, setPinText] = useState('');
+
+  const handleClick = (ev: ReactMouseEvent<HTMLDivElement>) => {
+    const rect = ev.currentTarget.getBoundingClientRect();
+    props.onCanvasClick(
+      { x: ev.clientX - rect.left, y: ev.clientY - rect.top },
+      ev.altKey,
+    );
+  };
+
+  return (
+    <div
+      className={`dw-tools-layer${props.placingComment ? ' dw-tools-layer--comment' : ''}`}
+      data-testid="tools-layer"
+      onClick={handleClick}
+    >
+      {props.highlighted ? (
+        <Selectable
+          label={props.highlighted.label}
+          box={props.highlighted.box}
+          transform={props.transform}
+          variant="hover"
+        />
+      ) : null}
+
+      {props.selected ? (
+        <Selectable
+          label={props.selected.label}
+          box={props.selected.box}
+          transform={props.transform}
+          variant="selected"
+        />
+      ) : null}
+
+      {props.pins.map((pin) => {
+        const px = pin.x * props.stageSize.width * props.transform.z + props.transform.x;
+        const py = pin.y * props.stageSize.height * props.transform.z + props.transform.y;
+        return (
+          <button
+            key={pin.id}
+            type="button"
+            className={`dw-pin-marker${pin.active ? ' dw-pin-marker--active' : ''}`}
+            style={{ left: `${px}px`, top: `${py}px` }}
+            title={pin.label}
+            onClick={(e) => {
+              e.stopPropagation();
+              props.onPinClick(pin.id);
+            }}
+          >
+            {pin.index}
+          </button>
+        );
+      })}
+
+      {props.draftPin ? (
+        <div
+          className="dw-pin-bubble"
+          style={{
+            left: `${props.draftPin.x * props.stageSize.width * props.transform.z + props.transform.x}px`,
+            top: `${props.draftPin.y * props.stageSize.height * props.transform.z + props.transform.y}px`,
+          }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 6, fontSize: 11, color: 'var(--dw-muted)' }}>
+            <span>{props.draftPin.entityName ? `Pin on ${props.draftPin.entityName}` : 'Canvas pin'}</span>
+            <button type="button" onClick={props.onDraftPinDismiss}>✕</button>
+          </div>
+          <textarea
+            value={pinText}
+            placeholder="Describe a note or change here…"
+            onChange={(e) => setPinText(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.shiftKey && pinText.trim()) {
+                e.preventDefault();
+                props.onDraftPinSubmit(pinText.trim(), false);
+                setPinText('');
+              }
+            }}
+          />
+          <div style={{ display: 'flex', justifyContent: 'flex-end', alignItems: 'center', marginTop: 8 }}>
+            <button
+              type="button"
+              className="dw-pill-btn dw-pill-btn--primary"
+              disabled={!pinText.trim()}
+              onClick={() => {
+                if (!pinText.trim()) return;
+                props.onDraftPinSubmit(pinText.trim(), false);
+                setPinText('');
+              }}
+            >
+              Pin
+            </button>
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+}

@@ -12,7 +12,7 @@
 // ONE THING COMES IN BY ANOTHER DOOR, and is held here by name, since an import cannot show it:
 // the screen's own things (the document, how fine its dots are) are touched only by the files that
 // draw a page. The book as written is not read by the engine at all: it is read beside the book
-// (playground/demos/book/read.js), and handed in.
+// (docs/demos/book/read.js), and handed in.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -63,14 +63,15 @@ const MAY = {
   ],
   'palette.js': [],
   'drawn-line.js': ['page.js'],
+  'thread-curve.js': ['page.js', 'chance.js'],
   // (a shape at a moment, worked out from what it is made of: it takes nothing of how one is made)
   'shape-at.js': ['chance.js', 'page.js', 'drawn-line.js', 'flows.js'],
   'painted.js': ['drawn-line.js', 'shape-at.js', 'chance.js', 'page.js', 'told.js'],
   // HOW A THING STANDS IN SPACE: one standing, and where that is at a moment.
   'standing.js': ['page.js'],
-  'scene.js': ['painted.js', 'standing.js'],
+  'scene.js': ['painted.js', 'standing.js', 'thread-curve.js'],
   // (what is held at a moment, worked out from what each holding is made of)
-  'held-at.js': ['chance.js', 'shape-at.js', 'standing.js'],
+  'held-at.js': ['chance.js', 'shape-at.js', 'standing.js', 'thread-curve.js'],
   'held.js': ['held-at.js', 'shape-at.js', 'standing.js', 'chance.js', 'told.js', 'clock.js'],
   'picture.js': ['dots.js', 'names.js', 'told.js', 'clock.js'],
   // (a thing made of things: it knows only what holds dots)
@@ -80,13 +81,20 @@ const MAY = {
   'rivers.js': ['chance.js', 'told.js', 'page.js'],
   'river-kinds.js': [],
   // (a change at a tick, worked out from what it is made of: it takes nothing of how one is made)
-  'change-at.js': ['dots.js', 'line.js', 'standing.js'],
+  'change-at.js': ['dots.js', 'line.js', 'page.js', 'standing.js'],
   'change.js': ['line.js', 'change-at.js', 'chance.js', 'nearest.js', 'told.js', 'page.js'],
   // THE STROKES, and whoever paints them. They take nothing of a change or of the book.
   'strokes.js': ['told.js', 'chance.js'],
   'canvas.js': ['page.js'],
+  'backplates.js': ['page.js'],
+  'impasto.js': [],
+  'painterly-paper.js': [],
+  'painterly-pigment.js': [],
+  'painterly-shaders.js': ['painterly-pigment.js'],
+  'painterly.js': ['painterly-shaders.js'],
   'painter.js': [
-    ...['page.js', 'canvas.js', 'sheets.js', 'card.js', 'card-strokes.js', 'told.js', 'styles.js']
+    ...['page.js', 'canvas.js', 'sheets.js', 'card.js', 'card-strokes.js', 'told.js', 'styles.js'],
+    ...['painterly-paper.js', 'impasto.js', 'painterly.js', 'backplates.js']
   ],
   'ways.js': ['canvas.js', 'page.js', 'told.js'],
   // THE GRAPHICS CARD. Sheets know nothing of a layer. Each layer's pass takes the sheets, and
@@ -96,10 +104,10 @@ const MAY = {
   'made.js': [],
   'card-scene.js': [
     ...['sheets.js', 'chance.js', 'made.js', 'held-at.js', 'drawn-line.js', 'shape-at.js'],
-    ...['clock.js', 'standing.js', 'flows.js']
+    ...['clock.js', 'standing.js', 'flows.js', 'thread-curve.js']
   ],
   'card-things.js': ['made.js'],
-  'card-change.js': ['sheets.js', 'made.js', 'line.js', 'standing.js'],
+  'card-change.js': ['sheets.js', 'made.js', 'line.js', 'page.js', 'standing.js'],
   'card-strokes.js': ['sheets.js', 'strokes.js', 'told.js'],
   'card.js': [
     ...['sheets.js', 'card-scene.js', 'card-things.js', 'card-change.js', 'card-strokes.js']

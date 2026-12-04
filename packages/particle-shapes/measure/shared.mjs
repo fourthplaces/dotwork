@@ -11,7 +11,7 @@
 // book as a page does: by the engine's own show (src/show.js), so what is measured is what a page
 // plays. A time printed here is close to a browser's on the same machine.
 import * as engine from '../src/index.js';
-import { readInNode } from '../../../playground/demos/book/read.js';
+import { readInNode } from '../../../docs/demos/book/read.js';
 
 const written = await readInNode();
 export { engine };

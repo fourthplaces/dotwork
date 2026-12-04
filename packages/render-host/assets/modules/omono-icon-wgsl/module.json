@@ -1,0 +1,34 @@
+{
+  "schema": "render-module/v2",
+  "id": "omono-icon-wgsl",
+  "name": "Omono Icon Style Filter (Write-Once WGSL)",
+  "description": "Clockless deterministic image-to-image WGSL style filter: turns any uploaded or generated icon/subject into a cohesive squircle badge with Sobel ink outlines, 2-tone palette quantization, Core ML mask isolation, and tactile paper grain.",
+  "temporal": "clockless",
+  "targets": [
+    { "backend": "wgsl", "entry": "shader.wgsl", "libs": ["std::hash", "std::noise", "std::color", "std::paper"] }
+  ],
+  "inputs": [
+    { "id": "source", "label": "Icon / Subject Image", "required": false, "port": "surface", "kind": "image" },
+    { "id": "mask", "label": "Foreground Cutout Mask (Core ML)", "required": false, "port": "surface", "kind": "mask" }
+  ],
+  "outputs": [
+    { "id": "out", "label": "Styled Icon", "port": "surface", "format": "rgba8_unorm", "role": "color" }
+  ],
+  "params": [
+    { "id": "paper", "label": "Badge Ground", "group": "Palette", "type": "color", "role": "paper", "default": "#f6f2e8", "press": { "policy": "sweet_palette", "colors": ["#f6f2e8", "#eef2f8", "#edf3ec", "#1a1c24"] } },
+    { "id": "ink", "label": "Primary Ink", "group": "Palette", "type": "color", "role": "ink", "default": "#1c2030", "press": { "policy": "sweet_palette", "colors": ["#1c2030", "#1b3b96", "#1d4d38", "#f4efe4"] } },
+    { "id": "accent", "label": "Accent Ink", "group": "Palette", "type": "color", "role": "accent", "default": "#e25232", "press": { "policy": "sweet_palette", "colors": ["#e25232", "#3b82f6", "#d9822b", "#ff48b0", "#e9c46a"] } },
+    { "id": "outline", "label": "Ink Outline Weight", "group": "Line & Tone", "type": "number", "min": 0, "max": 2.5, "step": 0.05, "default": 1.15, "press": { "policy": "sweet_range", "min": 0.5, "max": 1.8 } },
+    { "id": "posterize", "label": "Tone Steps", "group": "Line & Tone", "type": "number", "min": 2, "max": 8, "step": 1, "default": 4, "press": { "policy": "sweet_range", "min": 2, "max": 5 } },
+    { "id": "cornerRadius", "label": "Badge Radius", "group": "Frame", "type": "number", "min": 0, "max": 0.48, "step": 0.02, "default": 0.22, "press": { "policy": "sweet_range", "min": 0.12, "max": 0.36 } },
+    { "id": "tooth", "label": "Paper Grain", "group": "Texture", "type": "number", "min": 0, "max": 1, "step": 0.05, "default": 0.45, "press": { "policy": "sweet_range", "min": 0.15, "max": 0.75 } },
+    { "id": "useMask", "label": "Use Core ML Mask", "group": "Source", "type": "bool", "default": true },
+    { "id": "seed", "label": "Seed", "group": "Texture", "type": "seed", "default": "omono1", "press": { "policy": "rollable" } }
+  ],
+  "presets": {
+    "studio-mono": { "label": "Studio Mono", "values": { "paper": "#f6f2e8", "ink": "#1c2030", "accent": "#e25232", "outline": 1.2, "posterize": 3, "cornerRadius": 0.22, "tooth": 0.45 } },
+    "blueprint": { "label": "Blueprint", "values": { "paper": "#eef3fb", "ink": "#18378f", "accent": "#2d9cdb", "outline": 1.4, "posterize": 4, "cornerRadius": 0.18, "tooth": 0.35 } },
+    "forest-stamp": { "label": "Forest Stamp", "values": { "paper": "#edf3ec", "ink": "#1d4d38", "accent": "#d9822b", "outline": 1.0, "posterize": 3, "cornerRadius": 0.28, "tooth": 0.65 } },
+    "night-glyph": { "label": "Night Glyph", "values": { "paper": "#1a1c24", "ink": "#f4efe4", "accent": "#e9c46a", "outline": 1.3, "posterize": 4, "cornerRadius": 0.24, "tooth": 0.3 } }
+  }
+}

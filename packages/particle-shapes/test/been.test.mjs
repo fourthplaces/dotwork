@@ -12,7 +12,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { bookOf, PROPS, dots, change } from '../src/index.js';
 import { still, through } from './shared.mjs';
-import { readInNode } from '../../../playground/demos/book/read.js';
+import { readInNode } from '../../../docs/demos/book/read.js';
 import { pageTurn } from '../src/turn.js';
 
 const written = await readInNode(),

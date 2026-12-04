@@ -1,10 +1,10 @@
-# @dotwork/particle-engine
+# @findinglight/particle-engine
 
 Pictures made of dots. A scene holds points; a change of page takes each dot
 from one scene to the next by a river; the strokes draw the way each dot came.
 
 This is the engine that shows the storybook
-(`playground/demos/transition-room/book.html`). The older engine,
+(`docs/demos/transition-room/book.html`). The older engine,
 `packages/particle-game`, is set aside.
 
 ## How the work is judged
@@ -83,20 +83,20 @@ From the top of the repo, `npm run test:engine` runs the same tests.
 
 ## Its pages
 
-They live in `playground/demos/transition-room`, and reach the engine at `/engine/`,
+They live in `docs/demos/transition-room`, and reach the engine at `/engine/`,
 an address the demos' server lends it. The card's checks live with the engine,
 in `checks/` (`checks/list.mjs` names them and says how near is the same), and
 the server lends them `/checks/`; `/checks/index.html` runs them all:
 
 ```bash
-python3 playground/demos/serve.py 8650
+python3 docs/demos/serve.py 8650
 ```
 
 ## What it stands on
 
 The book as written (its scenes, cast and paintings) is not part of the
 engine, and nor is reading it. The book lists its own painting files, and
-`playground/demos/book/read.js` reads them, in a page or in node, and hands the
+`docs/demos/book/read.js` reads them, in a page or in node, and hands the
 engine the book and its paintings by name. The engine reads no file.
 
 What makes a written scene into what the engine holds is the engine's own:
@@ -122,6 +122,8 @@ Every page of the record says near its top whether it is current or history
 - `docs/particle-names.md`: a plan for the engine's names, not yet approved.
 - `docs/particle-ledger.md`: Craig's decisions, in his words.
 - `docs/particle-studio.md`: the running record of what was built.
+- `docs/particle-3d-paths-and-surfaces.md`: 3D surfaces, mounted 2D objects, directed paths, and camera design.
+- `docs/particle-creative-edges-and-rules.md`: living catalog of entity types, traits/decorators, pairwise snapping, and game-engine rules.
 
 Every other `docs/particle-*.md` page is history: how something was reached,
 or a design that was built. The blueprint says what is true now.

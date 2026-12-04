@@ -4,7 +4,7 @@
    Everything a page or a measuring script takes from the engine, it takes from here; and so does a test, but one
    that holds a single file's inner parts, which takes those from that file.
    Each file of the engine says at its top which other files it takes from. The engine reads no file: the book is
-   read beside it (playground/demos/book/read.js), and handed to it.
+   read beside it (docs/demos/book/read.js), and handed to it.
 
    It hands out only what something takes: a name with no user is not here.
    ============================================================ */

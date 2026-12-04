@@ -1,0 +1,27 @@
+// Main entrypoint for @dotwork/particle-host.
+// Exposes the pure protocol + geometry + encapsulated production renderer hosts (Main & Worker).
+
+export * from './protocol-entry.ts';
+export { createMainStageHost, type MainStageHostOptions } from './mainHost.ts';
+export { createWorkerStageHost } from './workerHost.ts';
+export { computeEntityNormRect } from './rendererCore.ts';
+export {
+  particleInspectorAdapter,
+  inspectSceneSections,
+  PARTICLE_TRANSITION_REGISTRY,
+  buildParticleTransitionSection,
+  buildParticleTransitionManner,
+  buildEntityTransitionSection,
+  compileBookEntityTransitions,
+  resolveNodeTransition,
+  translateEntityTransitionChange,
+  DEFAULT_PARTICLE_TRANSITION,
+  WIND_MODE_OPTIONS,
+  RIVER_OPTIONS,
+  createParticleTransitionConfig,
+  type ParticleTransitionConfig,
+  type ParticleTransitionKind,
+  type ParticleWindMode,
+  type ResolvedNodeTransition,
+  type ResolvedPhaseTransition,
+} from './inspector.ts';

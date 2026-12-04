@@ -1,7 +1,7 @@
 // WHAT THE TESTS AND THE MEASURING SCRIPTS SHARE, each written once. Nothing here makes anything
 // when it is read: it is small things to call.
 import { lineOf } from '../src/line.js';
-import { linesBy } from '../../../playground/demos/transition-room/lines.js';
+import { linesBy } from '../../../docs/demos/transition-room/lines.js';
 
 // A LINE BETWEEN TWO THINGS, by itself, and dots that stand still: the makers the pages that show
 // a line use (the engine makes a line only inside a change).

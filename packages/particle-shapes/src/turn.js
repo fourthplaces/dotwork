@@ -33,20 +33,10 @@ const PLAIN = {
   air: CHANGE_NUMBERS.air,
   // how far a dot that was going somewhere goes on that way, as a share of the page (change.js): none
   onward: CHANGE_NUMBERS.onward,
-  // 1: free paint is let go and then gathered, by no river (change.js); and how far a dot that
-  // stands drifts, each its own way, before it is, as a share of the page
-  gathered: CHANGE_NUMBERS.gathered,
+  // each thing leaves and arrives as itself, without reusing another thing's paint (change.js): off
   apart: CHANGE_NUMBERS.apart,
-  // how much of the free paint is used again for another thing (change.js): all that can be
-  reuses: CHANGE_NUMBERS.reuses,
-  // 1: paint that only goes leaves as travelling paint leaves, and paint that only comes arrives
-  // as it arrives (change.js): as it was, it fades evenly all its way
-  alike: CHANGE_NUMBERS.alike,
-  // how far paint may go to be used again, as a share of the page's width (change.js): however far
-  reach: CHANGE_NUMBERS.reach,
-  // how long a dot takes to go out of sight where it is and to come up where it lands, in
-  // seconds: none said, as long as any dot of the book takes to come ("comes", below)
-  rests: null,
+  // optional per-entity Enter/Exit transition overrides (change.js): { [entityId]: { enter?, exit? } }
+  byEntity: CHANGE_NUMBERS.byEntity,
   // how a whirl carries its dots, where the turn goes by one ("river": whirl): { turns }, how
   // many times round a dot that is as far out as most goes (WHIRLED, below, where it does not say)
   whirl: null,
@@ -191,6 +181,30 @@ function pageTurn(from, to, told = {}, tick = 0) {
     chance = how.chance !== NOT_SAID ? how.chance : 1 + Math.floor((how.random || Math.random)() * 1e6),
     went = named || RIVERS[Math.floor(chanceOf(chance, KIND_BY_CHANCE) * RIVERS.length)],
     ticks = seconds => ticksIn(seconds, how.rate);
+  const normalizedByEntity = (() => {
+    if (!how.byEntity || typeof how.byEntity !== 'object') return null;
+    const totalDur = Math.max(0.05, Number(how.duration) || 2);
+    const out = {};
+    const normPhase = p => {
+      if (!p || typeof p !== 'object') return undefined;
+      return {
+        ...p,
+        ...(typeof p.delay === 'number' && Number.isFinite(p.delay) && p.delay > 0
+          ? { delay: Math.max(0, Math.min(0.95, p.delay / totalDur)) }
+          : {}),
+        ...(typeof p.duration === 'number' && Number.isFinite(p.duration) && p.duration > 0
+          ? { duration: Math.max(0.03, Math.min(1, p.duration / totalDur)) }
+          : {})
+      };
+    };
+    for (const [k, spec] of Object.entries(how.byEntity)) {
+      if (!spec || typeof spec !== 'object') continue;
+      const enter = normPhase(spec.enter);
+      const exit = normPhase(spec.exit);
+      if (enter || exit) out[k] = { ...(enter ? { enter } : {}), ...(exit ? { exit } : {}) };
+    }
+    return Object.keys(out).length > 0 ? out : null;
+  })();
   return {
     chance,
     went,
@@ -204,12 +218,9 @@ function pageTurn(from, to, told = {}, tick = 0) {
         shows: how.shows,
         drift: how.drift,
         onward: how.onward,
-        gathered: how.gathered,
         apart: how.apart,
-        reuses: how.reuses,
-        reach: how.reach,
-        alike: how.alike,
-        resting: ticks(how.rests ?? how.comes),
+        byEntity: normalizedByEntity,
+        resting: ticks(how.comes),
         brush: ticks(how.stroke),
         paces: how.paces,
         air: how.air ? { ...how.air, turns: (how.air.turns ?? EDDY_TURNS) * how.rate } : how.air,

@@ -35,11 +35,11 @@ const freePort = () =>
       probe.close(() => found(port));
     });
   });
-// The pages, served as they are served by hand (playground/demos/serve.py, which lends this folder the
+// The pages, served as they are served by hand (docs/demos/serve.py, which lends this folder the
 // address /checks/): until told to stop.
 async function served() {
   const port = await freePort(),
-    serve = fileURLToPath(new URL('../../../playground/demos/serve.py', import.meta.url)),
+    serve = fileURLToPath(new URL('../../../docs/demos/serve.py', import.meta.url)),
     server = spawn('python3', [serve, String(port)], { stdio: 'ignore' });
   for (let tries = 0; tries < 50; tries++) {
     const up = await fetch('http://127.0.0.1:' + port + '/checks/list.mjs')
@@ -49,7 +49,7 @@ async function served() {
     await new Promise(next => setTimeout(next, 100));
   }
   server.kill();
-  throw new Error('The pages could not be served: playground/demos/serve.py did not answer');
+  throw new Error('The pages could not be served: docs/demos/serve.py did not answer');
 }
 // WHAT ONE PAGE SAYS OF ITSELF: its title, once it has run. ("browser": the browser's own file.
 // "kept": a folder of its own for the browser to keep its things in, and not the user's.)

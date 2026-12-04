@@ -5,7 +5,10 @@
   "description": "A FORK of particle-engine in which a painting may be said in words (a torus knot, a galaxy, a double helix). Pictures made of dots. A scene holds points; a change of page takes each dot from one scene to the next; the strokes draw the way each dot came.",
   "type": "module",
   "exports": {
-    ".": "./src/index.js"
+    ".": {
+      "types": "./src/index.d.ts",
+      "default": "./src/index.js"
+    }
   },
   "scripts": {
     "test": "node --test test/*.test.mjs",

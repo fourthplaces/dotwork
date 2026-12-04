@@ -512,8 +512,8 @@ const SHAPES = {
           shade = Math.max(0, Math.min(6.99, lit * 7 + about(random) * 0.8)),
           set = (u, v, lighter, lie) =>
             waiting.push([
-              (c[0] + a[0] * u + b[0] * v) * size,
-              -(c[1] + a[1] * u + b[1] * v) * size,
+              Math.max(-1, Math.min(1, (c[0] + a[0] * u + b[0] * v) * size)),
+              Math.max(-1, Math.min(1, -(c[1] + a[1] * u + b[1] * v) * size)),
               (c[2] + a[2] * u + b[2] * v) * size,
               at(3 + Math.max(0, Math.min(7, Math.floor(shade) + lighter))),
               part,

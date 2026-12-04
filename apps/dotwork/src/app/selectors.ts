@@ -1,0 +1,252 @@
+// Pure named selectors over DotworkState.
+// ALL derived views and filtering live here (Unplug frontend.md Rule 1).
+
+import {
+  DEFAULT_STYLE_KNOBS,
+  normalizedBoxToStage,
+} from '@dotwork/particle-host/protocol';
+import type {
+  BookDocument,
+  Box,
+  InspectorSection,
+  RenderStyle,
+  RenderedEntity,
+} from '@dotwork/particle-host/protocol';
+import type { DotworkState } from './state.ts';
+import { activeInspectorAdapter } from './inspector.ts';
+import type { ProjectSummary } from '../domains/workspace/state.ts';
+import type { ProjectOverrides } from '../domains/stage/state.ts';
+import {
+  listBookEntities,
+  projectBook,
+  resolveActiveBranch,
+  resolveBranchStateAtCursor,
+} from '../domains/stage/projectBook.ts';
+import type { VariationBranch } from '../domains/stage/state.ts';
+import type { NoteItem } from '../domains/notes/state.ts';
+
+export type EntityRow = RenderedEntity & {
+  hidden: boolean;
+  selected: boolean;
+  hovered: boolean;
+  focused: boolean;
+};
+
+export type ActiveScope =
+  | { kind: 'pin'; pin: NoteItem; entityName: string | null }
+  | { kind: 'focusedEntity'; entity: RenderedEntity }
+  | { kind: 'selectedEntity'; entity: RenderedEntity }
+  | { kind: 'project'; project: ProjectSummary };
+
+export const selectActiveProject = (s: DotworkState): ProjectSummary | null =>
+  s.workspace.openProjectId
+    ? s.workspace.projects.find((p) => p.id === s.workspace.openProjectId) ?? null
+    : null;
+
+export const selectActiveOverrides = (s: DotworkState): ProjectOverrides => {
+  const proj = selectActiveProject(s);
+  const existing = proj ? s.stage.overridesByProject[proj.id] : undefined;
+  const autoOnly = !proj?.pipeline?.canvas && Boolean(proj?.pipeline?.illustration || proj?.pipeline?.sketch);
+  return {
+    look: existing?.look ?? proj?.defaultLook ?? 'brushed',
+    knobs: { ...DEFAULT_STYLE_KNOBS, ...(existing?.knobs ?? {}) },
+    hiddenEntityIds: existing?.hiddenEntityIds ?? [],
+    entityTints: existing?.entityTints ?? {},
+    entityTransforms: existing?.entityTransforms ?? {},
+    designerPatches: existing?.designerPatches ?? [],
+    canvasSource: existing?.canvasSource ?? (autoOnly ? 'auto' : 'crafted'),
+    autoImageUrl: existing?.autoImageUrl ?? proj?.pipeline?.illustration ?? proj?.pipeline?.sketch ?? null,
+    autoImageLabel: existing?.autoImageLabel ?? proj?.title ?? null,
+    activeBranchId: existing?.activeBranchId ?? (autoOnly ? 'v1' : 'crafted'),
+    branches: existing?.branches,
+  };
+};
+
+export const selectActiveBranch = (s: DotworkState): VariationBranch =>
+  resolveActiveBranch(selectActiveOverrides(s));
+
+export const selectEntityRows = (s: DotworkState): EntityRow[] => {
+  const ov = selectActiveOverrides(s);
+  const { hiddenIds } = resolveBranchStateAtCursor(ov, s.stage.sceneIndex);
+  const source = s.stage.baseBook
+    ? listBookEntities(s.stage.baseBook, s.stage.sceneIndex, ov, s.stage.rects, s.stage.runtimePaintings)
+    : s.stage.entities;
+  return source.map((ent) => ({
+    ...ent,
+    hidden: hiddenIds.has(ent.id),
+    selected: s.selection.entityId === ent.id,
+    hovered: s.selection.hoveredEntityId === ent.id,
+    focused: s.selection.focusedEntityId === ent.id,
+  }));
+};
+
+export const selectSelectedEntity = (s: DotworkState): RenderedEntity | null =>
+  s.selection.entityId
+    ? selectEntityRows(s).find((e) => e.id === s.selection.entityId) ?? null
+    : null;
+
+export const selectFocusedEntity = (s: DotworkState): RenderedEntity | null =>
+  s.selection.focusedEntityId
+    ? selectEntityRows(s).find((e) => e.id === s.selection.focusedEntityId) ?? null
+    : null;
+
+function normToActiveSurfaceBox(norm: Box, s: DotworkState): Box {
+  const frames = s.canvas.frames;
+  if (frames.length > 0) {
+    const active = frames.find((f) => f.id === s.canvas.activeFrameId) ?? frames[0];
+    if (active) {
+      return {
+        x: active.x + norm.x * active.width,
+        y: active.y + norm.y * active.height,
+        width: norm.width * active.width,
+        height: norm.height * active.height,
+      };
+    }
+  }
+  return normalizedBoxToStage(norm, s.canvas.size);
+}
+
+/** Bounding box in stage pixel space for the currently selected entity. */
+export const selectSelectedBox = (s: DotworkState): { entity: RenderedEntity; box: Box } | null => {
+  const ent = selectSelectedEntity(s);
+  if (!ent) return null;
+  const { hiddenIds } = resolveBranchStateAtCursor(selectActiveOverrides(s), s.stage.sceneIndex);
+  if (hiddenIds.has(ent.id)) return null;
+
+  const norm = s.stage.rects[ent.id] ?? ent.normRect;
+  if (!norm) return null;
+  return { entity: ent, box: normToActiveSurfaceBox(norm, s) };
+};
+
+/** Hover preview box in stage pixel space (only when hovering a different entity than selected). */
+export const selectHighlightedBox = (s: DotworkState): { entity: RenderedEntity; box: Box } | null => {
+  const hoverId = s.selection.hoveredEntityId;
+  if (!hoverId || hoverId === s.selection.entityId) return null;
+  const ent = s.stage.entities.find((e) => e.id === hoverId);
+  if (!ent) return null;
+  const { hiddenIds } = resolveBranchStateAtCursor(selectActiveOverrides(s), s.stage.sceneIndex);
+  if (hiddenIds.has(ent.id)) return null;
+  const norm = s.stage.rects[ent.id] ?? ent.normRect;
+  if (!norm) return null;
+  return { entity: ent, box: normToActiveSurfaceBox(norm, s) };
+};
+
+export const selectActiveScope = (s: DotworkState): ActiveScope | null => {
+  const proj = selectActiveProject(s);
+  if (!proj) return null;
+
+  if (s.selection.pinId) {
+    const pin = s.notes.items.find((n) => n.id === s.selection.pinId);
+    if (pin && (!pin.resolved || s.notes.showCompleted)) {
+      const entityName = pin.entityId
+        ? s.stage.entities.find((e) => e.id === pin.entityId)?.name ?? pin.entityId
+        : null;
+      return { kind: 'pin', pin, entityName };
+    }
+  }
+  const focused = selectFocusedEntity(s);
+  if (focused) return { kind: 'focusedEntity', entity: focused };
+  const selected = selectSelectedEntity(s);
+  if (selected) return { kind: 'selectedEntity', entity: selected };
+  return { kind: 'project', project: proj };
+};
+
+export const selectScopedNotes = (s: DotworkState): NoteItem[] => {
+  const proj = selectActiveProject(s);
+  if (!proj) return [];
+  const all = s.notes.items.filter(
+    (n) => n.projectId === proj.id && (s.notes.showCompleted || !n.resolved),
+  );
+  const scope = selectActiveScope(s);
+  if (!scope || scope.kind === 'project') return all;
+  if (scope.kind === 'pin') return [scope.pin];
+  const eid = scope.entity.id;
+  return all.filter((n) => n.entityId === eid);
+};
+
+export const selectVisiblePins = (s: DotworkState): NoteItem[] => {
+  const proj = selectActiveProject(s);
+  if (!proj) return [];
+  return s.notes.items.filter(
+    (n) => n.projectId === proj.id && Boolean(n.pin) && (s.notes.showCompleted || !n.resolved),
+  );
+};
+
+export const selectProjectSources = (s: DotworkState) => {
+  const pid = s.workspace.openProjectId;
+  return s.sources.items.filter((src) => !src.projectId || src.projectId === pid);
+};
+
+export const selectProjectEscalations = (s: DotworkState) => {
+  const pid = s.workspace.openProjectId;
+  return s.designer.escalations.filter((e) => e.projectId === pid && e.status === 'open');
+};
+
+/**
+ * Pure projection of the open project's Book + Studio overrides + Focus isolation
+ * into a standard production BookDocument for the encapsulated renderer.
+ */
+export const selectProjectedBook = (s: DotworkState): BookDocument | null => {
+  if (!s.stage.baseBook) return null;
+  const ov = selectActiveOverrides(s);
+  return projectBook(
+    s.stage.baseBook,
+    s.stage.sceneIndex,
+    ov,
+    s.selection.focusedEntityId,
+    s.stage.runtimePaintings,
+  );
+};
+
+export const selectRenderStyle = (s: DotworkState): RenderStyle => {
+  const ov = selectActiveOverrides(s);
+  const { branch, look, styleOverrides } = resolveBranchStateAtCursor(ov, s.stage.sceneIndex);
+  return Object.keys(styleOverrides).length > 0
+    ? { look, knobs: branch.knobs, overrides: styleOverrides }
+    : { look, knobs: branch.knobs };
+};
+
+export const selectInspectorSections = (s: DotworkState): InspectorSection[] => {
+  const hostSections = s.stage.renderInspectorSections;
+  const targetId = s.selection.focusedEntityId ?? s.selection.entityId ?? null;
+  if (targetId && s.stage.baseBook) {
+    const ov = selectActiveOverrides(s);
+    const projected = projectBook(
+      s.stage.baseBook,
+      s.stage.sceneIndex,
+      ov,
+      null,
+      s.stage.runtimePaintings,
+    );
+    const style = selectRenderStyle(s);
+    const canvasTransitionSummary = hostSections.find((sec) => sec.role === 'transition')?.summary;
+    const entitySections = activeInspectorAdapter.inspect(
+      projected,
+      s.stage.sceneIndex,
+      style,
+      targetId,
+      { canvasTransitionSummary },
+    );
+    const hasEntityTransition = entitySections.some((sec) => sec.role === 'transition');
+    if (hasEntityTransition) return entitySections;
+    const hostTransitions = hostSections.filter((sec) => sec.role === 'transition');
+    return [...entitySections, ...hostTransitions];
+  }
+  if (hostSections.length > 0) {
+    return hostSections;
+  }
+  if (!s.stage.baseBook) return [];
+  const ov = selectActiveOverrides(s);
+  const projected = projectBook(
+    s.stage.baseBook,
+    s.stage.sceneIndex,
+    ov,
+    null,
+    s.stage.runtimePaintings,
+  );
+  const style = selectRenderStyle(s);
+  return activeInspectorAdapter.inspect(projected, s.stage.sceneIndex, style, null);
+};
+
+export const selectIsPending = (s: DotworkState): boolean =>
+  Object.keys(s.store.pending).length > 0 || s.designer.turn !== null;

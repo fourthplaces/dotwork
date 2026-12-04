@@ -17,8 +17,9 @@ import { ARC, standsOf } from './held-at.js';
 import { standsAt } from './standing.js';
 import { STEPS } from './drawn-line.js';
 import { STRETCHES, THINNEST, BRUSH, DRIFT, acrossOf, downOf, lieOf, ownTurnOf } from './shape-at.js';
-import { deepOf, thickOf, colourOf, JOINTS, bonesAt } from './shape-at.js';
+import { deepOf, thickOf, scaleOfDot, alphaOfDot, colourOf, JOINTS, bonesAt } from './shape-at.js';
 import { FLOWN, flowsTold } from './flows.js';
+import { THREAD_SAMPLES, solveThreadCurve } from './thread-curve.js';
 
 // (how far a clock has run, with its whole turns taken off: the card counts to seven digits, and
 // would lose the fine part of a long time. This is for what turns round and comes back: a slide
@@ -30,7 +31,7 @@ const STANDS_EVERY = 64;
 const SWINGS = 4;
 // A LINE'S LENGTH ALONG ITS WAY is kept at so many places (held.js, "arcsOf": ARC is held-at.js's): one
 // row of them for each path, so many numbers across a grid.
-const ARCS_ACROSS = (ARC + 1) * 31;
+const ARCS_ACROSS = (ARC + 1) * 15;
 // (how many times a search by halving may halve, among so many)
 const halvings = many => Math.ceil(Math.log2(many)) + 1;
 // A place's round is given again by chance among the dots its shape may show. The card works
@@ -106,15 +107,18 @@ const PLACED = `
   /* how long a dot that does not come and go has been: always (held-at.js, ALWAYS) */
   const float ALWAYS = uintBitsToFloat(0x7F800000u);
   /* "been": how long the dot has been this dot, in seconds; it is handed on in ticks */
-  void written(bool held, vec3 inside, float name, vec3 colour, float here, float been) {
+  void written(
+    bool held, vec3 inside, float name, vec3 colour,
+    float here, float been, float dotScale, float dotAlpha
+  ) {
     /* its frame sets it down: its one standing at this moment (standing.js) */
     vec4 placed = vec4(standsAbout + standsBy * inside, name);
     /* the number it carries, from its round: never less than 0, which is for a row with no dot
        (picture.js, "namedBy") */
     placed.w = placed.w < 0.0 ? -2.0 * placed.w - 1.0 : 2.0 * placed.w;
     place_ = floatBitsToUint(held ? placed : vec4(0, 0, 0, -1));
-    look_ = floatBitsToUint(held ? vec4(colour, scale) : vec4(0));
-    sight_ = floatBitsToUint(held ? vec4(strong, here, brush, been * rate) : vec4(0));
+    look_ = floatBitsToUint(held ? vec4(colour, scale * dotScale) : vec4(0));
+    sight_ = floatBitsToUint(held ? vec4(strong * dotAlpha, here, brush, been * rate) : vec4(0));
     /* (its cell: its row's, and of that the place of its way) */
     int at = (first + DOT) * ofWay + PLACE;
     vec2 cell = vec2(at % sheet.x, at / sheet.x) + 0.5;
@@ -157,15 +161,16 @@ const STAYS = `${HEAD}
      since: where it stood in its running a little while ago: which round, and how far into it. */
   in vec2 painted;
   in vec4 lay;
-  in vec3 more;
+  in vec4 more;
   in vec3 colour;
   in float began;
   in vec2 since;
+  in float dotAlpha;
   /* runs: whether each dot runs a short arrow. went: how far its paint has run since then.
      each: how fast. by: which way its arrow goes, and how far.
      slides: how far a dot slides along the brush; slideTurn: how far that clock has run.
      swing: about where (across, down), how far, how far its clock has run. */
-  uniform bool runs;
+  uniform bool runs, radialRun;
   uniform float went, each;
   uniform vec2 by;
   uniform float slides, slideTurn;
@@ -211,8 +216,15 @@ const STAYS = `${HEAD}
     float x = painted.x, y = painted.y;
     if (runs) {
       /* (its run goes through where it was painted: shape-at.js, "stays") */
-      x += by.x * (u - began);
-      y += by.y * (u - began);
+      if (radialRun) {
+        float r = max(length(vec2(x, y)), 1e-5);
+        float d = by.x * (u - began);
+        x += (x / r) * d;
+        y += (y / r) * d;
+      } else {
+        x += by.x * (u - began);
+        y += by.y * (u - began);
+      }
     }
     if (slides > 0.0 && lay.z > 0.5) {
       float turn = slides * sin(TAU * (slideTurn - ${fine(BRUSH.turns)} * before + x * ${fine(BRUSH.across)} +
@@ -254,7 +266,9 @@ const STAYS = `${HEAD}
     /* (how far behind its own middle it is, as its frame sets it down: in shares of its width) */
     float behind = (standsBy * inside).z / (length(standsBy[0]) * flowUnit);
     if (solid > 0.5) here *= 1.0 - smoothstep(-0.03, 0.05, behind);
-    written(held, inside, name, colour, here, been);
+    float alpha = dotAlpha;
+    if (runs && radialRun) alpha *= smoothstep(0.0, 0.16, u) * smoothstep(0.0, 0.72, 1.0 - u);
+    written(held, inside, name, colour, here, been, more.w, alpha);
   }`;
 
 // THE SUM FOR A SHAPE WHOSE PAINT RUNS ALONG A DRAWN LINE: shape-at.js, "alongBy";
@@ -319,12 +333,14 @@ const RUNS = `${HEAD}
     float d = length(side);
     return vec4(from.xy + (to.xy - from.xy) * f, side / (d != 0.0 ? d : 1.0));
   }
-  /* shape-at.js, "widthAt": how wide the stream is, so far along its line */
-  float wideAt(float u) {
+  /* shape-at.js, "widthAt" + "profileAt": stream width (.x), size (.y), and opacity (.z) at u */
+  vec3 wideAt(float u) {
     float f = clamp(u * ${STRETCHES}.0 - 0.5, 0.0, ${STRETCHES - 1}.0);
     int n = int(floor(f)), m = min(${STRETCHES - 1}, n + 1);
-    float a = texelFetch(widths, ivec2(n, 0), 0).r, b = texelFetch(widths, ivec2(m, 0), 0).r;
-    return max(${fine(THINNEST)}, a + (b - a) * (f - float(n)));
+    vec3 a = texelFetch(widths, ivec2(n, 0), 0).rgb;
+    vec3 b = texelFetch(widths, ivec2(m, 0), 0).rgb;
+    vec3 v = a + (b - a) * (f - float(n));
+    return vec3(max(${fine(THINNEST)}, v.x), v.y, v.z);
   }
 
   void main() {
@@ -334,7 +350,12 @@ const RUNS = `${HEAD}
     float before = ago();
     bool held = true;
     if (how == 2) u = fold(began.x + fro * sin(TAU * (froTurn - froPace * before)));
-    else if (how == 1) {
+    else if (how == 3) {
+      float all = arcAt(n, ${ARC});
+      held = all > 0.0;
+      float w = mod(since.y + went - each * before, all);
+      u = shareAt(n, w);
+    } else if (how == 1) {
       float all = arcAt(n, ${ARC});
       held = all > 0.0;
       float l = since.y + went, rounds = floor(l / all);
@@ -371,11 +392,48 @@ const RUNS = `${HEAD}
         sin(TAU * ((u * long_) / (${fine(DRIFT.least)} + ${fine(DRIFT.more)} * its.z) + its.w))
       : 0.0;
     vec4 on = where(u);
-    float beside = (its.y + drift) * wideAt(u);
+    vec3 wp = wideAt(u);
+    float beside = (its.y + drift) * wp.x;
     vec2 at = (on.xy + on.zw * beside) * wide;
     vec3 inside = flown(placed(at.x, at.y, more.a, most.x), flowNow - before, its.z, flowNow);
-    written(held, inside, name, shown, here, been);
+    written(held, inside, name, shown, here, been, most.y * wp.y, most.z * wp.z);
   }`;
+
+// THE SUM FOR A LIVE THREAD: parametric particles gliding along a live 3D C2 spline through
+// followed actors (thread-curve.js). One 8 KB RGBA32F curve texture uploaded per frame.
+const THREAD = `${HEAD}
+  in vec4 param;
+  in float phase;
+  in vec3 colour;
+  uniform sampler2D curve;
+  uniform float width, speed, shimmer, now;
+  uniform bool looped;
+  ${PLACED}
+  void main() {
+    const float HALF_TAU = TAU * 0.5;
+    float t = now - ago();
+    float rawU = param.x + speed * t;
+    float u = looped ? fract(rawU) : clamp(rawU, 0.0, 1.0);
+    float f = looped ? u * ${THREAD_SAMPLES}.0 : u * ${THREAD_SAMPLES - 1}.0;
+    int k0 = int(floor(f));
+    float frac = f - float(k0);
+    int i0 = looped ? (k0 % ${THREAD_SAMPLES}) : min(${THREAD_SAMPLES - 1}, k0);
+    int i1 = looped ? ((k0 + 1) % ${THREAD_SAMPLES}) : min(${THREAD_SAMPLES - 1}, k0 + 1);
+    vec4 s0 = texelFetch(curve, ivec2(i0, 0), 0);
+    vec4 s1 = texelFetch(curve, ivec2(i1, 0), 0);
+    vec3 p = mix(s0.xyz, s1.xyz, frac);
+    float da = s1.w - s0.w;
+    if (da > HALF_TAU) da -= TAU;
+    if (da < -HALF_TAU) da += TAU;
+    float ang = s0.w + da * frac;
+    vec2 nrm = vec2(-sin(ang), cos(ang));
+    p.xy += nrm * (param.y * width);
+    float wave = 0.5 + 0.5 * sin(u * TAU * 7.0 + phase + t * 2.2);
+    float ds = param.z * (1.0 + shimmer * (wave * 0.56 - 0.22));
+    float daOut = clamp(param.w * (1.0 + shimmer * (wave * 0.48 - 0.34)), 0.08, 1.0);
+    written(true, p, 0.0, colour, 1.0, ALWAYS, ds, daOut);
+  }`;
+
 // A SCENE ON A CARD. "kit": what a pass is made with (sheets.js). It gives scene(picture): a
 // scene on the card, from a picture of the engine (picture.js). That says which rows it works out
 // ("rows": each a first row and how many), and fill(tick) gives its sheet at that tick.
@@ -383,6 +441,7 @@ function sceneOn(kit) {
   const { gl, sumOf, writing, gridOf, gridFor, rowsOf, reading, asked, letGo } = kit,
     stays = sumOf(STAYS),
     runs = sumOf(RUNS),
+    thread = sumOf(THREAD),
     // (for a shape whose paint does not run: its sum reads no lengths, and is given this)
     noArcs = gridOf([0], ARCS_ACROSS, 1),
     // (and for a sum asked only where its dots are now: it reads nobody's reach, and is given this)
@@ -398,39 +457,58 @@ function sceneOn(kit) {
   // its paint runs)
   const shapeOf = holding => ({ id: holding.shapeId, made: holding.made, arrow: holding.arrow });
   // What every sum is told of where an entity's plane is, and of its frame (the sums' "placed").
-  const STANDS = { by: new Float64Array(9), about: [0, 0, 0] };
-  function placing(sum, sheet, holding, first, comes, moment, rate, motion, way) {
+  const STANDS = { by: new Float64Array(9), about: [0, 0, 0] },
+    STANDS_MAT = new Float32Array(9),
+    ZERO_SWING = new Float32Array(SWINGS * 4),
+    ZERO_LAG = new Float32Array(SWINGS * 2),
+    ZERO_AXES = new Float32Array(SWINGS * 4),
+    ZERO_RESTS = new Float32Array(SWINGS * JOINTS * 4),
+    ZERO_NOWS = new Float32Array(SWINGS * JOINTS * 4),
+    ZERO_SOFTS = new Float32Array(SWINGS * JOINTS).fill(1),
+    SWING_BUF = new Float32Array(SWINGS * 4),
+    LAG_BUF = new Float32Array(SWINGS * 2),
+    AXES_BUF = new Float32Array(SWINGS * 4),
+    RESTS_BUF = new Float32Array(SWINGS * JOINTS * 4),
+    NOWS_BUF = new Float32Array(SWINGS * JOINTS * 4),
+    SOFTS_BUF = new Float32Array(SWINGS * JOINTS),
+    BONE_NOW_BUF = new Float64Array(JOINTS * 4);
+  function placingInfoOf(holding) {
+    const P = listed('placing', holding.made.placing, 'Where ' + holding.shapeId + ' is placed'),
+      shape = BODY_NUMBER[P.body.shape];
+    return {
+      size: P.size,
+      wide: P.wide,
+      tall: P.tall,
+      shape,
+      bx: shape === 1 ? P.body.rise : shape === 2 ? P.body.thick : 0,
+      by: shape === 2 ? P.body.across : 0
+    };
+  }
+  function placing(sum, sheet, holding, pInfo, first, comes, moment, rate, motion, way) {
     const { at } = sum,
-      { frame, strong } = holding,
-      P = listed('placing', holding.made.placing, 'Where ' + holding.shapeId + ' is placed');
+      { frame, strong } = holding;
     gl.uniform1i(at('first'), first);
     gl.uniform2i(at('sheet'), sheet.across, sheet.down);
     gl.uniform1i(at('ofWay'), way ? way.places : 1);
     gl.uniform1f(at('tail'), way ? way.tail : 0);
     gl.uniform1i(at('mapped'), way && way.asks ? 1 : 0);
-    // (where its entity stands at this moment: its one standing, which the processor's own sum
-    // says: standing.js, "standsAt". So the card is told one table and one place, and need not
-    // know there are turns, motions, or things that hold things. A table is told a column at a
-    // time.)
+    // (where its entity stands at this moment: standing.js, "standsAt"; column-major into STANDS_MAT)
     const { by, about } = standsAt(frame, moment, motion, STANDS);
-    gl.uniformMatrix3fv(at('standsBy'), false, [0, 1, 2].flatMap(c => [by[c], by[c + 3], by[c + 6]]));
-    gl.uniform3f(at('standsAbout'), ...about);
+    STANDS_MAT[0] = by[0]; STANDS_MAT[1] = by[3]; STANDS_MAT[2] = by[6];
+    STANDS_MAT[3] = by[1]; STANDS_MAT[4] = by[4]; STANDS_MAT[5] = by[7];
+    STANDS_MAT[6] = by[2]; STANDS_MAT[7] = by[5]; STANDS_MAT[8] = by[8];
+    gl.uniformMatrix3fv(at('standsBy'), false, STANDS_MAT);
+    gl.uniform3f(at('standsAbout'), about[0], about[1], about[2]);
     gl.uniform1f(at('scale'), frame.scale);
     gl.uniform1f(at('strong'), strong);
-    // (its brush, in whole ticks: a holding says it in seconds)
     gl.uniform1f(at('brush'), ticksIn(holding.brush || 0, rate));
     gl.uniform1f(at('comes'), comes);
     gl.uniform1f(at('rate'), rate);
-    gl.uniform1f(at('size'), P.size);
-    gl.uniform1f(at('wide'), P.wide);
-    gl.uniform1f(at('tall'), P.tall);
-    // (which shape its body is: one of the four a book may say, said.js)
-    const shape = BODY_NUMBER[P.body.shape];
-    gl.uniform1i(at('body'), shape);
-    gl.uniform2f(
-      at('bodyBy'),
-      ...(shape === 1 ? [P.body.rise, 0] : shape === 2 ? [P.body.thick, P.body.across] : [0, 0])
-    );
+    gl.uniform1f(at('size'), pInfo.size);
+    gl.uniform1f(at('wide'), pInfo.wide);
+    gl.uniform1f(at('tall'), pInfo.tall);
+    gl.uniform1i(at('body'), pInfo.shape);
+    gl.uniform2f(at('bodyBy'), pInfo.bx, pInfo.by);
   }
   // HOW FAR PAINT HAS RUN IS COUNTED FROM A MOMENT NOT LONG BEFORE. The card counts to seven
   // digits: told how far paint has run since the first moment, it loses the fine part as hours
@@ -478,9 +556,10 @@ function sceneOn(kit) {
       n = spots.length,
       painted = new Float32Array(n * 2),
       lay = new Float32Array(n * 4),
-      more = new Float32Array(n * 3),
+      more = new Float32Array(n * 4),
       colours = new Float32Array(n * 3),
-      began = new Float32Array(n);
+      began = new Float32Array(n),
+      alphas = new Float32Array(n);
     for (let i = 0; i < n; i++) {
       const spot = spots[i],
         dot = made.dots[spot[1]],
@@ -491,25 +570,32 @@ function sceneOn(kit) {
       lay[i * 4 + 1] = lie === lie ? Math.sin(lie) : 0;
       lay[i * 4 + 2] = lie === lie ? 1 : 0;
       lay[i * 4 + 3] = ownTurnOf(dot);
-      more[i * 3] = made.carries ? made.carries[spot[1]] : -1;
-      more[i * 3 + 1] = deepOf(made, dot);
-      more[i * 3 + 2] = thickOf(dot);
+      more[i * 4] = made.carries ? made.carries[spot[1]] : -1;
+      more[i * 4 + 1] = deepOf(made, dot);
+      more[i * 4 + 2] = thickOf(dot);
+      more[i * 4 + 3] = scaleOfDot(made, dot);
       colours.set(bookColours[colour[i]].rgb, i * 3);
-      began[i] = spot[0];
+      began[i] = spot[4] ?? spot[0];
+      alphas[i] = alphaOfDot(made, dot);
     }
     if (made.swings.length > SWINGS)
       throw new Error('A shape has more swings than the card is given room for: ' + shape.id);
     const rows = rowsOf(stays, [
         ['painted', painted, 2],
         ['lay', lay, 4],
-        ['more', more, 3],
+        ['more', more, 4],
         ['colour', colours, 3],
         ['began', began, 1],
-        ['since', new Float32Array(n * 2), 2]
+        ['since', new Float32Array(n * 2), 2],
+        ['dotAlpha', alphas, 1]
       ]),
       arcs = shape.arrow ? arcsOf(holding, spots) : noArcs,
       sinceStood = shape.arrow ? runningFrom(holding, rows, n) : null,
-      flowed = flowsTold(made.flows);
+      flowed = flowsTold(made.flows),
+      pInfo = placingInfoOf(holding),
+      hasSwings = made.swings.length > 0,
+      hasBones = made.swings.some(s => !!s.chain),
+      flowUnit = pInfo.wide / pInfo.size;
     return {
       first,
       n,
@@ -517,46 +603,70 @@ function sceneOn(kit) {
       fill(sheet, base, moment, comes, rate, motion, way) {
         const { at } = stays;
         gl.useProgram(stays.program);
-        placing(stays, sheet, holding, base + first, comes, moment, rate, motion, way);
+        placing(stays, sheet, holding, pInfo, base + first, comes, moment, rate, motion, way);
         reading(stays, [['arcs', arcs], ...wayRead(way)]);
         gl.uniform1i(at('runs'), shape.arrow ? 1 : 0);
+        gl.uniform1i(at('radialRun'), made.runs && made.runs.radial ? 1 : 0);
         gl.uniform1f(at('went'), shape.arrow ? shape.arrow.speed * sinceStood(moment) : 0);
         gl.uniform1f(at('each'), shape.arrow ? Math.abs(shape.arrow.speed) : 0);
         gl.uniform2f(at('by'), made.runs ? made.runs.by[0] : 0, made.runs ? made.runs.by[1] : 0);
         gl.uniform1f(at('slides'), made.slides);
         gl.uniform1f(at('slideTurn'), turnOf(BRUSH.turns * moment));
-        const swing = new Float32Array(SWINGS * 4),
-          lag = new Float32Array(SWINGS * 2);
-        made.swings.forEach((s, k) => {
-          swing.set([s.aboutX, s.aboutY, s.angle, turnOf(s.pace * moment + s.phase)], k * 4);
-          lag.set([s.lag, s.power || 0], k * 2);
-        });
-        gl.uniform4fv(at('swing[0]'), swing);
-        gl.uniform2fv(at('lag[0]'), lag);
-        // (THE FORK: the bones of each swing that has them, as they are at this moment)
-        const axes = new Float32Array(SWINGS * 4),
-          rests = new Float32Array(SWINGS * JOINTS * 4),
-          nows = new Float32Array(SWINGS * JOINTS * 4),
-          softs = new Float32Array(SWINGS * JOINTS).fill(1),
-          now = new Float64Array(JOINTS * 4);
-        made.swings.forEach((s, k) => {
-          if (!s.chain) return;
-          axes.set([...s.chain.axis, s.chain.joints.length], k * 4);
-          nows.set(bonesAt(s, moment, now), k * JOINTS * 4);
-          s.chain.joints.forEach((joint, j) => {
-            rests.set([joint.x, joint.y, joint.dx, joint.dy], (k * JOINTS + j) * 4);
-            softs[k * JOINTS + j] = joint.soft;
-          });
-        });
-        gl.uniform4fv(at('boneAxis[0]'), axes);
-        gl.uniform4fv(at('boneRest[0]'), rests);
-        gl.uniform4fv(at('boneNow[0]'), nows);
-        gl.uniform1fv(at('boneSoft[0]'), softs);
+        if (hasSwings) {
+          SWING_BUF.fill(0);
+          LAG_BUF.fill(0);
+          for (let k = 0; k < made.swings.length; k++) {
+            const s = made.swings[k];
+            SWING_BUF[k * 4] = s.aboutX;
+            SWING_BUF[k * 4 + 1] = s.aboutY;
+            SWING_BUF[k * 4 + 2] = s.angle;
+            SWING_BUF[k * 4 + 3] = turnOf(s.pace * moment + s.phase);
+            LAG_BUF[k * 2] = s.lag;
+            LAG_BUF[k * 2 + 1] = s.power || 0;
+          }
+          gl.uniform4fv(at('swing[0]'), SWING_BUF);
+          gl.uniform2fv(at('lag[0]'), LAG_BUF);
+        } else {
+          gl.uniform4fv(at('swing[0]'), ZERO_SWING);
+          gl.uniform2fv(at('lag[0]'), ZERO_LAG);
+        }
+        if (hasBones) {
+          AXES_BUF.fill(0);
+          RESTS_BUF.fill(0);
+          NOWS_BUF.fill(0);
+          SOFTS_BUF.fill(1);
+          for (let k = 0; k < made.swings.length; k++) {
+            const s = made.swings[k];
+            if (!s.chain) continue;
+            AXES_BUF[k * 4] = s.chain.axis[0];
+            AXES_BUF[k * 4 + 1] = s.chain.axis[1];
+            AXES_BUF[k * 4 + 2] = s.chain.axis[2];
+            AXES_BUF[k * 4 + 3] = s.chain.joints.length;
+            NOWS_BUF.set(bonesAt(s, moment, BONE_NOW_BUF), k * JOINTS * 4);
+            for (let j = 0; j < s.chain.joints.length; j++) {
+              const joint = s.chain.joints[j], o = (k * JOINTS + j) * 4;
+              RESTS_BUF[o] = joint.x;
+              RESTS_BUF[o + 1] = joint.y;
+              RESTS_BUF[o + 2] = joint.dx;
+              RESTS_BUF[o + 3] = joint.dy;
+              SOFTS_BUF[k * JOINTS + j] = joint.soft;
+            }
+          }
+          gl.uniform4fv(at('boneAxis[0]'), AXES_BUF);
+          gl.uniform4fv(at('boneRest[0]'), RESTS_BUF);
+          gl.uniform4fv(at('boneNow[0]'), NOWS_BUF);
+          gl.uniform1fv(at('boneSoft[0]'), SOFTS_BUF);
+        } else {
+          gl.uniform4fv(at('boneAxis[0]'), ZERO_AXES);
+          gl.uniform4fv(at('boneRest[0]'), ZERO_RESTS);
+          gl.uniform4fv(at('boneNow[0]'), ZERO_NOWS);
+          gl.uniform1fv(at('boneSoft[0]'), ZERO_SOFTS);
+        }
         // (THE FORK: its flows, and the moment they are a sum of)
         gl.uniform1iv(at('flowKind[0]'), flowed.kinds);
         gl.uniform3fv(at('flowAxis[0]'), flowed.axes);
         gl.uniform4fv(at('flowBy[0]'), flowed.bys);
-        gl.uniform1f(at('flowUnit'), made.placing.wide / made.placing.size);
+        gl.uniform1f(at('flowUnit'), flowUnit);
         gl.uniform1f(at('flowNow'), moment);
         gl.uniform1f(at('solid'), made.solid ? 1 : 0);
         asked(rows, n, way ? way.places : 1);
@@ -598,7 +708,7 @@ function sceneOn(kit) {
         [
           ...[stream.along[m], stream.across[m], ownOf(dot), ownOf(dot + 7)],
           ...[...rgbOf[colourOf(made, [0, k])], deepOf(made, dot)],
-          ...[thickOf(dot), 0, 0, 0]
+          ...[thickOf(dot), scaleOfDot(made, dot), alphaOfDot(made, dot), 0]
         ],
         k * 12
       );
@@ -614,7 +724,20 @@ function sceneOn(kit) {
       ]),
       sinceStood = shape.arrow ? runningFrom(holding, rows, n) : null,
       flowed = flowsTold(made.flows),
-      grids = [
+      widePack = new Float32Array(stream.widths.length * 4),
+      looped = !!(shape.arrow && shape.arrow.loop);
+    for (let k = 0; k < stream.widths.length; k++) {
+      widePack.set(
+        [
+          stream.widths[k],
+          stream.sizes ? stream.sizes[k] : 1,
+          stream.opacities ? stream.opacities[k] : 1,
+          0
+        ],
+        k * 4
+      );
+    }
+    const grids = [
         [
           'arcs',
           shape.arrow
@@ -627,8 +750,10 @@ function sceneOn(kit) {
         ['members', gridOf(kept, MEMBERS_ACROSS, 4)],
         ['line', gridOf(line, xs.length, 4)],
         ['far', gridOf(Float32Array.from(far), far.length, 1)],
-        ['widths', gridOf(Float32Array.from(stream.widths), stream.widths.length, 1)]
-      ];
+        ['widths', gridOf(widePack, stream.widths.length, 4)]
+      ],
+      pInfo = placingInfoOf(holding),
+      flowUnit = pInfo.wide / pInfo.size;
     return {
       first,
       n,
@@ -636,9 +761,9 @@ function sceneOn(kit) {
       fill(sheet, base, moment, comes, rate, motion, way) {
         const { at } = runs;
         gl.useProgram(runs.program);
-        placing(runs, sheet, holding, base + first, comes, moment, rate, motion, way);
+        placing(runs, sheet, holding, pInfo, base + first, comes, moment, rate, motion, way);
         reading(runs, [...grids, ...wayRead(way)]);
-        gl.uniform1i(at('how'), made.sum === 'to and fro' ? 2 : rounds ? 0 : 1);
+        gl.uniform1i(at('how'), made.sum === 'to and fro' ? 2 : looped ? 3 : rounds ? 0 : 1);
         gl.uniform1f(at('went'), shape.arrow ? shape.arrow.speed * sinceStood(moment) : 0);
         gl.uniform1f(at('each'), shape.arrow ? Math.abs(shape.arrow.speed) : 0);
         gl.uniform1f(at('run'), rounds ? shape.arrow.run : 0);
@@ -657,8 +782,84 @@ function sceneOn(kit) {
         gl.uniform1iv(at('flowKind[0]'), flowed.kinds);
         gl.uniform3fv(at('flowAxis[0]'), flowed.axes);
         gl.uniform4fv(at('flowBy[0]'), flowed.bys);
-        gl.uniform1f(at('flowUnit'), made.placing.wide / made.placing.size);
+        gl.uniform1f(at('flowUnit'), flowUnit);
         gl.uniform1f(at('flowNow'), moment);
+        asked(rows, n, way ? way.places : 1);
+      }
+    };
+  }
+
+  // ONE LIVE THREAD, as the card is given it: parametric spots once + live 3D curve per tick.
+  const IDENT3 = new Float32Array([1, 0, 0, 0, 1, 0, 0, 0, 1]);
+  function threading(holding, first, bookColours) {
+    const { spots, colour, frame, strong } = holding,
+      made = listed('thread', holding.made, holding.shapeId),
+      n = spots.length,
+      param = new Float32Array(n * 4),
+      phase = new Float32Array(n),
+      colours = new Float32Array(n * 3);
+    for (let i = 0; i < n; i++) {
+      const sp = spots[i];
+      param[i * 4] = sp[0];
+      param[i * 4 + 1] = sp[1];
+      param[i * 4 + 2] = sp[3];
+      param[i * 4 + 3] = sp[4];
+      phase[i] = sp[5];
+      colours.set(bookColours[colour[i]].rgb, i * 3);
+    }
+    const rows = rowsOf(thread, [
+        ['param', param, 4],
+        ['phase', phase, 1],
+        ['colour', colours, 3]
+      ]),
+      curveBuf = new Float32Array(THREAD_SAMPLES * 4),
+      curveGrid = gridOf(curveBuf, THREAD_SAMPLES, 4),
+      anchors = made.targetFrames.map(() => [0, 0, 0]),
+      anchorsStatic = made.targetFrames.every(
+        tf => !tf.sways.length && !tf.motions.length && !(tf.held && tf.held.length)
+      );
+    let solvedMoment = NaN,
+      solvedMotion = NaN;
+    return {
+      first,
+      n,
+      letGo: () => letGo(rows, curveGrid),
+      fill(sheet, base, moment, comes, rate, motion, way) {
+        const needsSolve = isNaN(solvedMoment) || (!anchorsStatic && (moment !== solvedMoment || motion !== solvedMotion));
+        if (needsSolve) {
+          solvedMoment = moment;
+          solvedMotion = motion;
+          for (let j = 0; j < made.targetFrames.length; j++) {
+            const { about } = standsAt(made.targetFrames[j], moment, motion, STANDS);
+            anchors[j][0] = about[0];
+            anchors[j][1] = about[1];
+            anchors[j][2] = about[2];
+          }
+          solveThreadCurve(anchors, made.curve, curveBuf);
+          gl.activeTexture(gl.TEXTURE0);
+          gl.bindTexture(gl.TEXTURE_2D, curveGrid);
+          gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, THREAD_SAMPLES, 1, gl.RGBA, gl.FLOAT, curveBuf);
+        }
+        const { at } = thread;
+        gl.useProgram(thread.program);
+        gl.uniform1i(at('first'), base + first);
+        gl.uniform2i(at('sheet'), sheet.across, sheet.down);
+        gl.uniform1i(at('ofWay'), way ? way.places : 1);
+        gl.uniform1f(at('tail'), way ? way.tail : 0);
+        gl.uniform1i(at('mapped'), way && way.asks ? 1 : 0);
+        gl.uniformMatrix3fv(at('standsBy'), false, IDENT3);
+        gl.uniform3f(at('standsAbout'), 0, 0, made.depthOffset);
+        gl.uniform1f(at('scale'), frame.scale);
+        gl.uniform1f(at('strong'), strong);
+        gl.uniform1f(at('brush'), ticksIn(holding.brush || 0, rate));
+        gl.uniform1f(at('comes'), comes);
+        gl.uniform1f(at('rate'), rate);
+        gl.uniform1f(at('width'), made.width);
+        gl.uniform1f(at('speed'), made.speed);
+        gl.uniform1f(at('shimmer'), made.shimmer);
+        gl.uniform1i(at('looped'), made.loop ? 1 : 0);
+        gl.uniform1f(at('now'), moment);
+        reading(thread, [['curve', curveGrid], ...wayRead(way)]);
         asked(rows, n, way ? way.places : 1);
       }
     };
@@ -679,6 +880,8 @@ function sceneOn(kit) {
       if (sum === 'stays') shapes.push(staying(holding, first, top.colours));
       else if (sum === 'runs' || sum === 'to and fro')
         shapes.push(running(holding, first, top.colours));
+      else if (sum === 'thread')
+        shapes.push(threading(holding, first, top.colours));
       else throw new Error('The card has no sum for the shape ' + holding.shapeId + ': ' + sum);
     }
     return writing({

@@ -9,7 +9,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { bookOf, change, riverBetween, createStrokes } from '../src/index.js';
-import { readInNode } from '../../../playground/demos/book/read.js';
+import { readInNode } from '../../../docs/demos/book/read.js';
 import { readBook } from '../src/said.js';
 import { paced } from './by-hand.mjs';
 import { heldIn } from './shared.mjs';

@@ -37,7 +37,7 @@ The engine itself is not touched by any of this.
 9. **Finer dots, and more of them.** The demo page asks for three times a page's dots (`?more=`),
    and a dot may be as small as a third of a screen-dot across.
 
-Seen working: `playground/demos/described-shapes` (run `python3 playground/demos/serve.py`, open
+Seen working: `docs/demos/described-shapes` (run `python3 docs/demos/serve.py`, open
 `/described-shapes/`). Its tests: `test/described.test.mjs`.
 
 Not done: the card-against-processor check pages have not been run for flows, and it has only been

@@ -16,7 +16,7 @@ import {
   bookOf,
   dotsFor
 } from '../src/index.js';
-import { readInNode } from '../../../playground/demos/book/read.js';
+import { readInNode } from '../../../docs/demos/book/read.js';
 import { shapeAt } from '../src/shape-at.js';
 
 const written = await readInNode(),

@@ -1,7 +1,7 @@
 /* ============================================================
    THE BOOK, AS PICTURES
 
-   The book as written (read beside it, by playground/demos/book/read.js, and handed in) says a scene for each of its
+   The book as written (read beside it, by docs/demos/book/read.js, and handed in) says a scene for each of its
    pages. This makes of it what the engine shows: for each page a thing made of things (things.js): a picture
    (picture.js) for each thing the page holds, each of a top layer of its own (held.js).
 
@@ -46,7 +46,7 @@ const dotsAt = (wide, high) => {
 };
 
 // EVERY PICTURE OF THE BOOK, each made when it is first asked for. "written": the book as written,
-// as playground/demos/book/read.js reads it: the book, and its paintings by name. It is told:
+// as docs/demos/book/read.js reads it: the book, and its paintings by name. It is told:
 //   rate      how many ticks make a second, on the screen it is shown on
 //   budget    how many dots a page has at the most (how thickly it is painted follows: "dotsFor")
 //   comes     how long a dot takes to come and to go, in seconds.
@@ -137,6 +137,7 @@ function bookOf(written, told = {}) {
     },
     // (its scenes by name, in order; and which one a name is: said.js)
     names: sceneNames,
+    entityId: name => names(JSON.stringify(['entity', name])),
     state,
     named(name) {
       const n = said.scenes.findIndex(scene => scene.name === name);

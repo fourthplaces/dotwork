@@ -1,0 +1,77 @@
+import type {
+  BoardCanvasItem,
+  Box,
+  InspectorControlValue,
+  InspectorSection,
+  PersistedBoardSnapshot,
+  PlaytestStateSnapshot,
+  RenderedEntity,
+  RollMode,
+  Swatch,
+} from '@dotwork/stage-protocol';
+
+export type StageEvent =
+  | { type: 'ui/playToggled' }
+  | { type: 'ui/entityVisibilityToggled'; entityId: string }
+  | { type: 'ui/entityDeleted'; entityId: string }
+  | {
+      type: 'ui/inspectorControlChanged';
+      targetId: string | null;
+      controlId: string;
+      value: InspectorControlValue;
+      coalesceKey?: string;
+    }
+  | { type: 'ui/historyUndone' }
+  | { type: 'ui/historyRedone' }
+  | { type: 'ui/historyScrubbed'; cursor: number }
+  | { type: 'ui/sceneTapped'; sceneIndex: number }
+  | { type: 'ui/cueFired'; cueId: string }
+  | { type: 'ui/driverChanged'; driver: string; value: number }
+  | { type: 'ui/calmToggled'; calm: boolean }
+  | { type: 'ui/simReset' }
+  | { type: 'ui/paramsRolled'; mode?: RollMode; groupId?: string | null }
+  | { type: 'ui/rollModeChanged'; mode: RollMode }
+  | { type: 'ui/variantSaved'; label?: string }
+  | { type: 'ui/candidatePromoted'; candidateId: string; label?: string }
+  | { type: 'ui/variantRenamed'; variantId: string; label: string }
+  | { type: 'ui/variantRemoved'; variantId: string }
+  | { type: 'ui/variantOpenedAsCanvas'; variantId: string }
+  | { type: 'ui/inspectorLockToggled'; targetId: string | null; controlId: string; locked: boolean }
+  | { type: 'ui/stillExportRequested' }
+  | { type: 'ui/bundleExportRequested' }
+  | { type: 'ui/embedRequested' }
+  | { type: 'ui/cutoutRequested' }
+  | { type: 'ui/candidateSwept'; count: number; explore: boolean }
+  | { type: 'ui/candidatePreviewed'; candidateId: string | null }
+  | { type: 'ui/candidateApplied'; candidateId: string; subset?: string[] }
+  | { type: 'ui/candidateMorphed'; fromId: string; toId: string; t: number }
+  | { type: 'ui/canvasAdded' }
+  | { type: 'ui/canvasDuplicated'; canvasId: string }
+  | { type: 'ui/canvasRemoved'; canvasId: string }
+  | { type: 'ui/canvasSelected'; canvasId: string }
+  | { type: 'ui/canvasMoved'; canvasId: string; x: number; y: number }
+  | { type: 'ui/canvasLayerToggled'; canvasId: string; layerId: string }
+  | { type: 'ui/canvasLayerActivated'; canvasId: string; layerId: string }
+  | {
+      type: 'stage/loaded';
+      sceneIndex: number;
+      entities: RenderedEntity[];
+      rects: Record<string, Box>;
+      palette: Swatch[];
+      dotCount: number;
+    }
+  | { type: 'stage/hostAttached'; hasAuthoring: boolean }
+  | { type: 'stage/loadProgress'; detail: string; value: number }
+  | { type: 'stage/loadFailed'; said: string }
+  | { type: 'stage/rectsCaptured'; rects: Record<string, Box> }
+  | { type: 'stage/statsSampled'; fps: number; dotCount: number }
+  | { type: 'stage/playtestSynced'; playtest: PlaytestStateSnapshot }
+  | { type: 'stage/inspectorUpdated'; sections: InspectorSection[] }
+  | { type: 'stage/boardSynced'; canvases: BoardCanvasItem[]; activeCanvasId: string }
+  | { type: 'stage/boardSnapshotted'; projectId: string; snapshot: PersistedBoardSnapshot }
+  | { type: 'stage/historySynced'; canUndo: boolean; canRedo: boolean }
+  | { type: 'stage/cueFlashed'; cueId: string; source: 'manual' | 'crossing' }
+  | { type: 'stage/capabilitiesChecked'; coreMLAvailable: boolean }
+  | { type: 'stage/cutoutStarted' }
+  | { type: 'stage/cutoutFinished'; ok: boolean; text: string }
+  | { type: 'stage/exportFinished'; ok: boolean; text: string };

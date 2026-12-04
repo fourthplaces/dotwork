@@ -1,7 +1,7 @@
 // THE BOOK ITSELF, for the tests that are held on its real scenes: its pictures, the valley and the
 // sea (pages 8 and 9), and a change from the one to the other. Made once for each test file.
 import { bookOf, change, riverBetween } from '../src/index.js';
-import { readInNode } from '../../../playground/demos/book/read.js';
+import { readInNode } from '../../../docs/demos/book/read.js';
 import {
   paced
 } from './by-hand.mjs';

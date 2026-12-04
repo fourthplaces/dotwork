@@ -1,0 +1,548 @@
+// Engine-neutral serializable wire contract between any consumer (Production App OR Dotwork Studio)
+// and any encapsulated rendering host (Particle Main/Worker StageHost OR Rust Render Board Host).
+//
+// Clean capability split:
+//   - StageHost: strictly production-pure playback, scenes, cues, drivers, and output capture.
+//   - AuthoringHost (optional `host.authoring`): studio-only authoring (params, locks, roll,
+//     candidates, undo/redo, source slot read, bundle export, multi-canvas board management).
+
+import type { Box } from './geom.ts';
+
+export type BookEntity = Record<string, unknown>;
+
+export type BookHold = {
+  at?: [number, number];
+  size?: number;
+  on?: string;
+  children?: Record<string, BookHold>;
+  palette?: Record<string, unknown> | string[];
+  [key: string]: unknown;
+};
+
+export type BookScene = {
+  name?: string;
+  holds?: Record<string, BookHold>;
+  [key: string]: unknown;
+};
+
+export type BookBackplate = {
+  id: string;
+  label?: string;
+  role?: string;
+  imageUrl?: string;
+  color?: string;
+  /** Pre-decoded RGBA8 pixels (length = width * height * 4) for instant WebGL upload in Worker or Main host. */
+  pixels?: Uint8Array;
+  width?: number;
+  height?: number;
+  depth: number;
+  size: number;
+  parallax?: [number, number];
+  parallaxDuration?: number;
+  drift?: [number, number];
+  wrap?: boolean;
+  opacity?: number;
+  visible?: boolean;
+  bbox?: [number, number, number, number];
+};
+
+export type BookDocument = {
+  name?: string;
+  palette?: Record<string, unknown>;
+  entities: Record<string, BookEntity>;
+  scenes: BookScene[];
+  backplates?: BookBackplate[];
+  [key: string]: unknown;
+};
+
+export type StyleKnobs = {
+  density: number;
+  fat: number;
+  soft: number;
+  glow: number;
+  vivid: number;
+  flow: number;
+};
+
+export const DEFAULT_STYLE_KNOBS: StyleKnobs = {
+  density: 1,
+  fat: 1,
+  soft: 1,
+  glow: 1,
+  vivid: 1,
+  flow: 1,
+};
+
+export type RenderStyle = {
+  look: string;
+  knobs: StyleKnobs;
+  overrides?: Record<string, unknown>;
+};
+
+export type Swatch = {
+  hex: string;
+  name?: string;
+  entities: string[];
+};
+
+export type RenderedEntity = {
+  id: string;
+  name: string;
+  color: string;
+  dots: number;
+  indent: number;
+  parentId?: string | null;
+  hasChildren?: boolean;
+  bodyShape: string | null;
+  at: [number, number];
+  size: number;
+  isBackdrop: boolean;
+  renderMode?: 'plane' | 'particles' | 'primitive';
+  role?: string;
+  depth?: number;
+  /** Normalized bounding box [0..1] in stage space. */
+  normRect: Box;
+};
+
+export type SurfaceId = string;
+
+export type SurfaceViewport = {
+  width: number;
+  height: number;
+  dpr: number;
+};
+
+/** Pure editor viewport metadata — owned by the Studio board, never inside engine documents or bundles. */
+export type BoardFrame = {
+  id: SurfaceId;
+  title: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  variantId?: string | null;
+};
+
+export type RollMode = 'sweet_only' | 'explore15' | 'full_range';
+
+export type ExploreRequest = {
+  count: number;
+  mode: RollMode;
+  commit: boolean;
+  groupId?: string | null;
+};
+
+export type PlaytestSceneItem = {
+  id: string;
+  label: string;
+  custom?: boolean;
+};
+
+export type PlaytestCueItem = {
+  id: string;
+  label: string;
+};
+
+export type PlaytestDriverItem = {
+  id: string;
+  label: string;
+  value: number;
+};
+
+export type VariantPatchItem = {
+  paramId: string;
+  label: string;
+  valueText: string;
+};
+
+export type PlaytestCandidatePatchItem = VariantPatchItem;
+
+export type VariantLifecycle = 'builtIn' | 'saved' | 'ephemeral';
+
+export type VariantItem = {
+  id: string;
+  label: string;
+  lifecycle: VariantLifecycle;
+  active?: boolean;
+  modified?: boolean;
+  exploredOutsideSweet?: boolean;
+  thumbnailUrl?: string | null;
+  patches?: VariantPatchItem[];
+};
+
+export type PlaytestCandidateItem = {
+  id: string;
+  label: string;
+  active?: boolean;
+  exploredOutsideSweet?: boolean;
+  patches?: PlaytestCandidatePatchItem[];
+};
+
+export type LayerNodeKind = 'pass' | 'input' | 'mask' | 'state' | 'entity' | 'plane';
+export type CanvasLayerKind = LayerNodeKind;
+
+/** Unified engine-emitted node inside a Surface (passes, inputs, masks, live states, planes, entities). */
+export type LayerNode = {
+  id: string;
+  parentId?: string | null;
+  name: string;
+  kind: LayerNodeKind;
+  badge?: string | null;
+  color?: string | null;
+  indent?: number;
+  hasChildren?: boolean;
+  hidden?: boolean;
+  selected?: boolean;
+  focused?: boolean;
+  toggleable?: boolean;
+  focusable?: boolean;
+  deletable?: boolean;
+  normRect?: Box;
+};
+
+export type CanvasLayerItem = LayerNode;
+
+export type BoardCanvasItem = BoardFrame & {
+  presetLabel?: string;
+  /** Engine-emitted primitives inside this canvas (passes, input slots, state layers, entities). */
+  layers?: LayerNode[];
+};
+
+export type SurfaceSpawnSource =
+  | { kind: 'preset'; presetId?: string }
+  | { kind: 'variant'; variantId: string }
+  | { kind: 'duplicate'; sourceSurfaceId: SurfaceId };
+
+export type SavedVariantSpec = {
+  id: string;
+  label: string;
+  params: Record<string, unknown>;
+  layerStates?: Record<string, string>;
+  presetId: string | null;
+};
+
+export type PersistedSurfaceSnapshot = {
+  id: SurfaceId;
+  title: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  studioDocJson: string;
+  slotTexts: Record<string, string>;
+  pinnedLayerStates: Record<string, string>;
+  activeSample: string;
+  sourceDataUrl: string | null;
+  maskDataUrl: string | null;
+  activeSceneIndex: number;
+};
+
+export type PersistedBoardSnapshot = {
+  engineId: string;
+  moduleId: string;
+  variantSeq: number;
+  variants: SavedVariantSpec[];
+  transitionDurationSecs: number;
+  transitionCurve: string;
+  transitionByStateId?: Record<string, { durationSecs: number; curve: string }>;
+  activeSurfaceId: SurfaceId;
+  surfaces: PersistedSurfaceSnapshot[];
+};
+
+/** Universal production-pure playback state valid on every StageHost. */
+export type PlaybackSnapshot = {
+  calm: boolean;
+  drivers: PlaytestDriverItem[];
+  cues: PlaytestCueItem[];
+  supportsResetSim: boolean;
+};
+
+/** Universal studio authoring state emitted by any host implementing AuthoringHost. */
+export type AuthoringSnapshot = {
+  surfaceId: SurfaceId;
+  capabilities: {
+    roll: boolean;
+    sweep: boolean;
+    cutout: boolean;
+    exportBundle: boolean;
+    saveVariant: boolean;
+    multiSurface: boolean;
+  };
+  rollMode: RollMode;
+  variants: VariantItem[];
+  previewVariantId: string | null;
+  layers: LayerNode[];
+  canUndo: boolean;
+  canRedo: boolean;
+};
+
+export type PlaytestStateSnapshot = {
+  scenes: PlaytestSceneItem[];
+  activeSceneIndex: number;
+  cues: PlaytestCueItem[];
+  drivers: PlaytestDriverItem[];
+  calm: boolean;
+  supportsCutout: boolean;
+  supportsExportBundle: boolean;
+  supportsRoll?: boolean;
+  supportsSweep?: boolean;
+  supportsSaveVariant?: boolean;
+  supportsMultiSurface?: boolean;
+  rollMode?: RollMode;
+  variants?: VariantItem[];
+  candidates: PlaytestCandidateItem[];
+  previewCandidateId: string | null;
+};
+
+export type BundleDestination = 'download' | 'embed';
+
+/** Strictly production-pure playback, cue, driver, and output-capture commands. */
+export type RendererCommand =
+  | { kind: 'mount'; width: number; height: number; dpr: number }
+  | { kind: 'resize'; width: number; height: number; dpr: number }
+  | { kind: 'mountSurface'; surfaceId: SurfaceId; viewport: SurfaceViewport }
+  | { kind: 'resizeSurface'; surfaceId: SurfaceId; viewport: SurfaceViewport }
+  | { kind: 'unmountSurface'; surfaceId: SurfaceId }
+  | { kind: 'setActiveSurface'; surfaceId: SurfaceId }
+  | { kind: 'setBook'; book: BookDocument; sceneIndex?: number; style?: RenderStyle }
+  | { kind: 'setScene'; sceneIndex: number }
+  | { kind: 'setStyle'; style: RenderStyle }
+  | { kind: 'setHighlight'; entityIds: string[] | null }
+  | { kind: 'setPlaying'; playing: boolean }
+  | { kind: 'seek'; timeSeconds: number }
+  | { kind: 'captureFrames'; requestId: string; times: number[] }
+  | { kind: 'goToScene'; sceneIndex: number; durationSecs?: number; curve?: string }
+  | { kind: 'goToVariant'; surfaceId?: SurfaceId; variantId: string; durationSecs?: number; curve?: string }
+  | { kind: 'setControl'; controlId: string; value: InspectorControlValue }
+  | { kind: 'fireCue'; cueId: string }
+  | { kind: 'setDriver'; driver: string; value: number | boolean }
+  | { kind: 'setCalm'; calm: boolean }
+  | { kind: 'resetSim' }
+  | { kind: 'captureOutput'; requestId: string; format: 'png' }
+  | { kind: 'dispose' };
+
+/** Typed past-tense facts emitted by any StageHost (and its optional AuthoringHost). */
+export type RendererFact =
+  | {
+      kind: 'bookLoaded';
+      sceneIndex: number;
+      entities: RenderedEntity[];
+      rects: Record<string, Box>;
+      palette: Swatch[];
+      dotCount: number;
+    }
+  | { kind: 'loadProgress'; detail: string; value: number }
+  | { kind: 'loadFailed'; message: string }
+  | { kind: 'rectsUpdated'; rects: Record<string, Box> }
+  | { kind: 'statsSampled'; fps: number; dotCount: number }
+  | { kind: 'framesCaptured'; requestId: string; frames: string[] }
+  | { kind: 'cueFired'; cueId: string; source: 'manual' | 'crossing' }
+  | { kind: 'outputCaptured'; requestId: string; format: 'png'; dataUrl: string }
+  | { kind: 'sourceSlotRead'; requestId: string; dataUrl: string }
+  | { kind: 'bundleExported'; requestId: string; destination: BundleDestination; bundleJson: string }
+  | { kind: 'exportFailed'; requestId: string; message: string }
+  | { kind: 'playbackSynced'; playback: PlaybackSnapshot }
+  | { kind: 'authoringSynced'; authoring: AuthoringSnapshot }
+  | { kind: 'playtestSynced'; playtest: PlaytestStateSnapshot }
+  | { kind: 'inspectorUpdated'; sections: InspectorSection[] }
+  | { kind: 'layersSynced'; surfaceId: SurfaceId; layers: LayerNode[] }
+  | { kind: 'boardSynced'; canvases: BoardCanvasItem[]; activeCanvasId: string }
+  | { kind: 'boardStateSnapshotted'; snapshot: PersistedBoardSnapshot }
+  | { kind: 'historySynced'; canUndo: boolean; canRedo: boolean };
+
+/** Optional studio-only authoring capability implemented symmetrically by RenderHost, ParticleHost, and future styles. */
+export type AuthoringHost = {
+  undo: () => void;
+  redo: () => void;
+  setControl?: (controlId: string, value: InspectorControlValue, targetEntityId?: string | null) => void;
+  setParam: (paramId: string, value: unknown) => void;
+  applyPreset: (presetId: string) => void;
+  rollParams: (mode?: RollMode, groupId?: string | null) => void;
+  toggleParamLock: (paramId: string, locked: boolean) => void;
+  setLayerState: (layerId: string, stateId: string) => void;
+  setSlotText: (slot: string, text: string) => void;
+  setDemoSample: (sampleId: string) => void;
+  setSlotAsset: (slot: string, dataUrl: string, mime?: string) => void;
+  readSourceSlot: (requestId: string) => void;
+  sweepCandidates: (count?: number, explore?: boolean, mode?: RollMode) => void;
+  previewCandidate: (candidateId: string | null) => void;
+  morphCandidates: (fromId: string, toId: string, t: number) => void;
+  applyCandidate: (candidateId: string, subset?: string[]) => void;
+  saveCurrentVariant?: (label?: string) => void;
+  promoteCandidate?: (candidateId: string, label?: string) => void;
+  renameVariant?: (variantId: string, label: string) => void;
+  removeVariant?: (variantId: string) => void;
+  exportBundle: (requestId: string, destination: BundleDestination) => void;
+  spawnSurface?: (surfaceId: SurfaceId, source?: SurfaceSpawnSource) => void;
+  hydrateSnapshot?: (snapshot: PersistedBoardSnapshot) => void;
+  addCanvas: (presetId?: string) => void;
+  duplicateCanvas: (canvasId: string) => void;
+  removeCanvas: (canvasId: string) => void;
+  selectCanvas: (canvasId: string) => void;
+  moveCanvas: (canvasId: string, x: number, y: number) => void;
+  toggleCanvasLayer?: (canvasId: string, layerId: string) => void;
+  activateCanvasLayer?: (canvasId: string, layerId: string) => void;
+  attachCanvasElement: (canvasId: string, canvas: HTMLCanvasElement | null) => void;
+};
+
+export type StageHost = {
+  send: (command: RendererCommand) => void;
+  subscribe: (listener: (fact: RendererFact) => void) => () => void;
+  dispose: () => void;
+  /** Optional authoring capability (present on studio-authorable hosts like RenderBoardHost). */
+  readonly authoring?: AuthoringHost;
+};
+
+// Engine-agnostic declarative inspector contract.
+export type InspectorControlValue = number | string | boolean;
+
+export type InspectorControlSpec =
+  | {
+      kind: 'slider';
+      id: string;
+      label: string;
+      value: number;
+      min: number;
+      max: number;
+      step: number;
+      unit?: string;
+      sweetRange?: [number, number];
+      locked?: boolean;
+      lockable?: boolean;
+      livePreview?: boolean;
+    }
+  | {
+      kind: 'select';
+      id: string;
+      label: string;
+      value: string;
+      options: Array<{ value: string; label: string }>;
+      locked?: boolean;
+      lockable?: boolean;
+    }
+  | {
+      kind: 'color';
+      id: string;
+      label: string;
+      value: string;
+      swatches?: string[];
+      locked?: boolean;
+      lockable?: boolean;
+    }
+  | {
+      kind: 'toggle';
+      id: string;
+      label: string;
+      value: boolean;
+      locked?: boolean;
+      lockable?: boolean;
+    }
+  | {
+      kind: 'seed';
+      id: string;
+      label: string;
+      value: string;
+      locked?: boolean;
+      lockable?: boolean;
+    }
+  | {
+      kind: 'text';
+      id: string;
+      label: string;
+      value: string;
+      placeholder?: string;
+    }
+  | {
+      kind: 'pills';
+      id: string;
+      label: string;
+      value: string;
+      options: Array<{ value: string; label: string }>;
+    }
+  | {
+      kind: 'image';
+      id: string;
+      label: string;
+      value: string;
+      samples?: Array<{ id: string; label: string }>;
+    }
+  | {
+      kind: 'action';
+      id: string;
+      label: string;
+      active?: boolean;
+      disabled?: boolean;
+      busy?: boolean;
+      accent?: boolean;
+    };
+
+export type InspectorSectionRole = 'dials' | 'inputs' | 'state' | 'transition';
+
+export type InspectorSection = {
+  id: string;
+  title: string;
+  scope: 'scene' | 'entity';
+  role?: InspectorSectionRole;
+  /** Optional concise 1-line summary (e.g. "Starry Wind · 4.8s") rendered on compact popover trigger rows. */
+  summary?: string;
+  targetId?: string | null;
+  controls: InspectorControlSpec[];
+};
+
+export type ControlValue = InspectorControlValue;
+export type ControlSpec = InspectorControlSpec;
+export type ControlGroupRole = InspectorSectionRole;
+export type ControlGroup = InspectorSection;
+
+export type InspectorSingleControlPatch =
+  | {
+      kind: 'style';
+      label: string;
+      look?: string;
+      overrides?: Record<string, unknown>;
+      resetOverrides?: boolean;
+    }
+  | {
+      kind: 'hold';
+      label: string;
+      entityId: string;
+      hold: Record<string, unknown>;
+    }
+  | {
+      kind: 'entity';
+      label: string;
+      entityId: string;
+      entity: Record<string, unknown>;
+    };
+
+export type InspectorControlPatch =
+  | InspectorSingleControlPatch
+  | {
+      kind: 'batch';
+      label: string;
+      patches: InspectorSingleControlPatch[];
+    };
+
+export type InspectorInspectContext = {
+  /** Concise summary of the active Canvas-level transition (e.g. "Starry Wind · 4.8s") for inheritance display. */
+  canvasTransitionSummary?: string;
+};
+
+export type InspectorAdapter<TBook = BookDocument> = {
+  engineId: string;
+  inspect: (
+    book: TBook,
+    sceneIndex: number,
+    style: RenderStyle,
+    targetEntityId: string | null,
+    context?: InspectorInspectContext,
+  ) => InspectorSection[];
+  translateChange: (
+    book: TBook,
+    sceneIndex: number,
+    style: RenderStyle,
+    targetEntityId: string | null,
+    controlId: string,
+    value: InspectorControlValue,
+  ) => InspectorControlPatch | null;
+};

@@ -9,7 +9,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { bookOf } from '../src/index.js';
 import { readBook } from '../src/said.js';
-import { readInNode } from '../../../playground/demos/book/read.js';
+import { readInNode } from '../../../docs/demos/book/read.js';
 import { heldIn } from './shared.mjs';
 
 const RATE = 120,
@@ -171,4 +171,42 @@ test('a scene says the move to it in one word, "change": how long, and by which 
   assert.throws(() => read(said => (said.scenes[LAND].wind = 'rising')), /nothing called wind/);
   no(said => (said.scenes[LAND].turn = { duration: 2 }), /nothing called turn/);
   assert.throws(() => read(said => (said.scenes[LAND].duration = 3)), /nothing called duration/);
+});
+
+test('a palette override follows nearest-said: hold wins over form, form wins over painting, and invalid colours are refused', () => {
+  const formPal = ['#112233', '#224466', '#336699', '#4488cc', '#55aaff'];
+  const holdPal = ['#cc2244', '#ee4466', '#ff6688', '#ff99aa', '#ffccd5'];
+  const book = bookWith(said => {
+    riverForm(said).palette = formPal;
+    river(said).palette = holdPal;
+  });
+  const other = written.book.scenes.findIndex((scene, n) => n !== LAND && scene.holds.river);
+  assert.ok(other >= 0, 'the book holds the river on another page');
+
+  const avgRed = pageIdx => {
+    const pic = book.picture(pageIdx);
+    const thing = pic.made.things.find(t => t.made.top.who().some(w => w.shape.startsWith('river')));
+    const dots = thing.at(0);
+    let sum = 0, count = 0;
+    for (let i = 0; i < dots.n; i++) {
+      if (dots.id[i] >= 0) { sum += dots.r[i]; count++; }
+    }
+    return sum / count;
+  };
+
+  // On LAND, the hold's crimson-pink palette overrides the form's blue palette;
+  // on the other page, the form's blue palette overrides the painting's default.
+  const redLand = avgRed(LAND);
+  const redOther = avgRed(other);
+  assert.ok(redLand > 190, `expected hold crimson palette on LAND (avgR=${redLand})`);
+  assert.ok(redOther < 90, `expected form blue palette on other page (avgR=${redOther})`);
+
+  assert.throws(
+    () => readWith(said => (river(said).palette = ['not-a-hex'])),
+    /palette as #rrggbb colours/
+  );
+  assert.throws(
+    () => readWith(said => (riverForm(said).palette = [])),
+    /palette as #rrggbb colours/
+  );
 });

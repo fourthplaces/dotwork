@@ -3,18 +3,17 @@
   "private": true,
   "packageManager": "pnpm@10.28.0",
   "scripts": {
-    "dev": "pnpm -r --parallel dev",
-    "build": "pnpm -r build",
-    "typecheck": "tsc -p tsconfig.json",
-    "test": "tsx --test apps/server/test/*.test.ts packages/importer/test/*.test.ts packages/score/test/*.test.ts packages/content/test/*.test.ts packages/stage/test/*.test.ts",
-    "test:engine": "node --test packages/particle-engine/test/*.test.mjs",
-    "e2e": "node scripts/e2e.mjs",
-    "test:shapes": "node --test packages/particle-shapes/test/*.test.mjs",
-    "test:glue": "node --test packages/particle-glue/test/*.test.mjs"
+    "dev": "pnpm --filter @dotwork/studio dev",
+    "server": "python3 server/serve.py 8650",
+    "build": "pnpm --filter @dotwork/render-host build:embed && pnpm --filter @dotwork/studio build",
+    "typecheck": "tsc -p tsconfig.dotwork.json",
+    "typecheck:dotwork": "tsc -p tsconfig.dotwork.json",
+    "walls": "node scripts/check-walls.mjs",
+    "test": "pnpm --filter @dotwork/stage-protocol test && pnpm --filter @dotwork/machine test && pnpm --filter @dotwork/particle-host test && pnpm --filter @dotwork/render-host test && pnpm --filter @dotwork/studio test && node --test packages/particle-shapes/test/wiring.test.mjs packages/particle-shapes/test/described.test.mjs packages/particle-shapes/test/painterly.test.mjs packages/particle-shapes/test/thread.test.mjs",
+    "check:dotwork": "node scripts/check-walls.mjs && pnpm typecheck:dotwork && pnpm --filter @dotwork/render-host build:embed && pnpm test && pnpm --filter @dotwork/studio build"
   },
   "devDependencies": {
-    "@types/node": "^26.6.6",
-    "playwright-core": "^1.65.1",
+    "@types/node": "^22.0.0",
     "tsx": "^4.23.15",
     "typescript": "^5.6.0"
   }

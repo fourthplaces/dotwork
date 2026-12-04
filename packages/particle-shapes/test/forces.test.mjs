@@ -506,3 +506,113 @@ test("each dot's own chance is the dot's, not its row's: the same dot has the sa
   assert.ok(come.every(v => v >= 0 && v < 1));
   assert.equal(ownOf(c), own, 'worked out once');
 });
+
+test('apart: nothing crosses from one entity to another; particles swirl organically and waves keep their heading', () => {
+  // A flowing sea (moving right) and a low boat (still) leave; a high gull (still) arrives.
+  const wave = Array.from({ length: 30 }, (_, k) =>
+      row(-1 + (k / 29) * 2, 0.5, 'wave', k, 'wave', { red: 210, vx: 0.015 })
+    ),
+    boat = Array.from({ length: 20 }, (_, k) =>
+      row(-0.2 + (k % 5) * 0.1, 0.1 + Math.floor(k / 5) * 0.08, 'boat', k, 'boat', { red: 230 })
+    ),
+    gull = Array.from({ length: 20 }, (_, k) =>
+      row(-0.2 + (k % 5) * 0.1, -0.3 + Math.floor(k / 5) * 0.06, 'gull', k, 'gull', { red: 220 })
+    ),
+    withVel = list => {
+      const base = made(list),
+        vx = Float32Array.from(list, r => r.vx || 0);
+      return {
+        ...base,
+        was(tick, ago) {
+          const d = base.at(tick),
+            x = d.x.slice(),
+            y = d.y.slice();
+          for (let i = 0; i < base.n; i++) x[i] -= vx[i] * ago[i];
+          return { x, y };
+        }
+      };
+    };
+  const A = withVel([...wave, ...boat]),
+    B = withVel(gull),
+    c = change(A, B, how({ apart: true, river: riverBetween, ease: 'linear' }), 0);
+  assert.equal(c.count.became, 0, 'no paint crosses between entities');
+  assert.equal(c.count.goes, 50);
+  assert.equal(c.count.comes, 20);
+  const { carry, drift, wait, takes } = c.made;
+  // Wave dots are carried as flowing (2) and drift rightward (+x) without lifting high.
+  for (let i = 0; i < 30; i++) {
+    assert.equal(carry[i], 2);
+    assert.ok(drift.x[i] > 0.3, 'wave drifts in heading direction');
+    assert.ok(drift.y[i] > -0.2, 'wave does not lift into the sky');
+  }
+  // Boat dots peel off organically with varied curl paths and timings.
+  const boatWaits = new Set();
+  for (let i = 30; i < 50; i++) {
+    assert.equal(carry[i], 1);
+    assert.ok(Math.hypot(drift.x[i], drift.y[i]) > 0.3);
+    boatWaits.add(wait[i]);
+  }
+  assert.ok(boatWaits.size > 3, 'boat particles peel organically, not all on one tick');
+  // Gull dots arrive as organic swirling particles (1).
+  for (let i = 50; i < 70; i++) {
+    assert.equal(carry[i], 1);
+    assert.ok(Math.hypot(drift.x[i], drift.y[i]) > 0.3);
+  }
+  // Just before lifting off, a particle stays opaque and full bright colour.
+  const startBoat = c.at(Math.round(wait[30] + takes[30] * 0.05));
+  assert.equal(startBoat.seen[30], 1, 'particle stays opaque as it starts peeling off');
+  assert.equal(startBoat.r[30], 230, 'particle keeps full colour at departure');
+  // Mid-departure, paint contrast-fades into the background colour before dropping seen.
+  const midWave = c.at(Math.round(wait[0] + takes[0] * 0.5));
+  assert.equal(midWave.seen[0], 1, 'particle stays opaque while contrast-fading into background');
+  assert.ok(midWave.r[0] < 25, 'particle blends into background by mid-flight');
+  // Arriving particles stay blended into the background in flight and fade in upon arrival.
+  const midGullR = c.at(Math.round(wait[50] + takes[50] * 0.4)).r[50];
+  const lateGullR = c.at(Math.round(wait[50] + takes[50] * 0.96)).r[50];
+  assert.ok(midGullR < 25, 'arriving particle stays blended into background in flight');
+  assert.ok(lateGullR > 200, 'arriving particle blooms back to full colour upon arrival');
+  // Every wind variation keeps entities apart and waves flowing along their heading.
+  for (const mode of ['starry', 'trade', 'vortices', 'tide', 'gather', 'still']) {
+    const v = change(A, B, how({ apart: { mode }, river: riverBetween, ease: 'linear' }), 0);
+    assert.equal(v.count.became, 0, mode + ': no cross-entity pairing');
+    assert.ok(v.made.drift.x[0] > 0.2, mode + ': wave drifts forward');
+    assert.ok(v.made.drift.y[0] > -0.2, mode + ': wave stays out of sky');
+  }
+  // Same-place beat: when most of the scene stays put, newcomers emerge gently in place
+  // (carry = 3, zero cross-screen drift) instead of flying in from off-screen.
+  const stable = Array.from({ length: 120 }, (_, k) =>
+      row(-0.6 + (k % 12) * 0.1, -0.4 + Math.floor(k / 12) * 0.08, 'tree', k, 'tree', { red: 180 })
+    ),
+    leaves = Array.from({ length: 12 }, (_, k) =>
+      row(-0.1 + k * 0.02, -0.1, 'leaves', k, 'leaves', { red: 240 })
+    ),
+    beat = change(made(stable), made([...stable, ...leaves]), how({ apart: true, ease: 'linear' }), 0);
+  assert.equal(beat.count.same, 120);
+  assert.equal(beat.count.comes, 12);
+  for (let i = 120; i < 132; i++) {
+    assert.equal(beat.made.carry[i], 3, 'newcomer emerges in place on a same-place beat');
+    assert.equal(beat.made.drift.x[i], 0, 'no cross-screen drift when emerging in place');
+    assert.equal(beat.made.drift.y[i], 0, 'no cross-screen drift when emerging in place');
+  }
+  // Explicit per-entity emerge override works even during a full world change.
+  const gullId = B.entity[0],
+    over = change(A, B, how({ apart: { emerge: [gullId] }, ease: 'linear' }), 0);
+  assert.equal(over.made.carry[50], 3, 'explicit emerge keeps entity in place during world change');
+  assert.equal(over.made.drift.x[50], 0);
+  assert.equal(over.made.carry[30], 1, 'other entities still ride the wind');
+  // Backward depth order: an arriving background entity (river) renders BEFORE a staying
+  // foreground entity (boat), matching destination paint order with zero depth inversion.
+  const boatStay = Array.from({ length: 10 }, (_, k) =>
+      row(0, 0.1 + k * 0.01, 'boat', k, 'boat', { red: 230 })
+    ),
+    riverBg = Array.from({ length: 10 }, (_, k) =>
+      row(0, -0.2 + k * 0.04, 'river', k, 'river', { red: 120, vy: 0.04 })
+    ),
+    back = change(made(boatStay), made([...riverBg, ...boatStay]), how({ apart: true }), 0);
+  // First 10 rows must be river (COMES, toRow 0..9), next 10 must be boat (SAME, toRow 10..19).
+  for (let i = 0; i < 10; i++) {
+    assert.equal(back.made.toRow[i], i, 'arriving background river paints first');
+    assert.equal(back.made.carry[i], 1, 'vertical river swirls organically (not rigid wave flow)');
+  }
+  for (let i = 10; i < 20; i++) assert.equal(back.made.toRow[i], i, 'staying boat paints on top');
+});

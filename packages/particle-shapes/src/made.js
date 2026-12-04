@@ -51,10 +51,15 @@ const MADE = {
   'to and fro': [
     ...['sum', 'placing', 'painted', 'colours', 'stream', 'vary', 'long', 'yoyo', 'reach', 'flows']
   ],
+  // A LIVE THREAD: parametric particles flowing along a live 3D C2 spline through followed actors.
+  thread: [
+    ...['sum', 'colours', 'targetFrames', 'curve'],
+    ...['width', 'speed', 'shimmer', 'loop', 'sparks', 'depthOffset']
+  ],
   // A STREAM: a drawn line and the paint that runs along it (painted.js, "drawnOn"): the line,
-  // how wide the stream is at each stretch of it, and each of its dots with how far along and
-  // across it was painted.
-  stream: ['line', 'widths', 'dots', 'along', 'across'],
+  // how wide the stream is at each stretch of it, optional along-path size/opacity profiles, and
+  // each of its dots with how far along and across it was painted.
+  stream: ['line', 'widths', 'sizes', 'opacities', 'dots', 'along', 'across'],
   // A DRAWN LINE (drawn-line.js): how long it is, and its short pieces.
   line: ['length', 'xs', 'ys', 'sideX', 'sideY', 'far'],
   // A CHANGE (change.js).
@@ -67,12 +72,8 @@ const MADE = {
     // (and the whirl that carries its travelling dots round, if one does: its middle, and how
     // far round each dot sweeps)
     ...['air', 'whirl'],
-    // (and which rows grow out of their own thing, or sink back into it: change.js)
-    'grown',
-    // (and whether paint that only goes or comes leaves and arrives as travelling paint does)
-    'alike',
-    // (and whether its paint is let go and then gathered: then a dot keeps the stroke it has)
-    'gathered'
+    // (which rows grow out of their own thing, and which are carried apart: change.js)
+    ...['grown', 'carry']
   ]
 };
 

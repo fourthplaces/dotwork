@@ -47,7 +47,8 @@
                  and is asked once)
    ============================================================ */
 import { paintedBy, ownSize, turnsWhole } from './painted.js';
-import { WAYS, setOf, setsNothing } from './standing.js';
+import { WAYS, setOf, setsNothing, frameOf as standingOf, standsAt } from './standing.js';
+import { planThreadLoops } from './thread-curve.js';
 
 // An entity that stands on another is this much nearer than the other is under its foot; and its
 // foot is this far down its own painting.
@@ -163,7 +164,7 @@ function formsOf(palette) {
     const called = JSON.stringify([
       ...[entity.name, entity.form, wide, entity.swing, !!entity.still],
       ...[entity.stroke, entity.runs, entity.arrows, entity.body],
-      ...[entity.density, entity.dots]
+      ...[entity.density, entity.dots, entity.palette]
     ]);
     if (!made.has(called)) made.set(called, paintedBy(entity, { wide }, palette.names));
     return made.get(called);
@@ -173,72 +174,149 @@ function formsOf(palette) {
 // WHAT ONE SCENE HOLDS. "scene": the scene, as the book was read (said.js): how "wide" it is, and
 // what it "holds". "palette": the book's colours (palette.js). "apart": how far apart in depth its
 // entities stand (1: as said).
+// Build a first-class live Thread shape whose curve follows target actors' live 3D centres.
+function threadShapeOf(entity, entities, palette, wide, apart) {
+  const th = entity.thread,
+    colours = (entity.palette || th.palette).map(hex => palette.names.get(hex)),
+    targetFrames = entity.follows.map(entry => {
+      if (Array.isArray(entry)) {
+        return {
+          ...standingOf({ at: [entry[0] * wide, entry[1] * wide, (entry[2] || 0) * wide], deep: apart }),
+          scale: 1,
+          held: null
+        };
+      }
+      if (entry && typeof entry === 'object') {
+        const target = entities[entry.of],
+          [dx, dy, dz] = entry.offset;
+        return {
+          ...standingOf({
+            ...target,
+            at: [target.at[0] + dx * wide, target.at[1] + dy * wide, target.at[2] + dz * wide]
+          }),
+          scale: target.scale ?? 1,
+          held: target.heldBy ? [...target.heldBy].reverse().map(standingOf) : null
+        };
+      }
+      const target = entities[entry];
+      return {
+        ...standingOf(target),
+        scale: target.scale ?? 1,
+        held: target.heldBy ? [...target.heldBy].reverse().map(standingOf) : null
+      };
+    }),
+    pLen = colours.length,
+    TAU = Math.PI * 2,
+    tmpStands = { by: new Float64Array(9), about: [0, 0, 0] },
+    restAnchors = targetFrames.map(tf => {
+      const { about } = standsAt(tf, 0, 0, tmpStands);
+      return [about[0], about[1], about[2]];
+    }),
+    curveSpec = {
+      ...entity.curve,
+      loop: th.loop,
+      loopSize: entity.curve.loopSize * wide,
+      loopGap: entity.curve.loopGap * wide,
+      minRadius: (entity.curve.minRadius || 0.048) * wide
+    };
+  curveSpec.plan = curveSpec.kind === 'cubic' ? planThreadLoops(restAnchors, curveSpec) : null;
+  return {
+    id: entity.name + ':thread',
+    entity: entity.name,
+    form: entity.form,
+    density: entity.density,
+    space: 1,
+    whole: entity.dots !== undefined,
+    count: entity.dots,
+    moves: true,
+    made: {
+      sum: 'thread',
+      colours,
+      targetFrames,
+      curve: curveSpec,
+      width: th.width * wide,
+      speed: th.speed,
+      shimmer: th.shimmer,
+      loop: th.loop,
+      sparks: th.sparks,
+      depthOffset: entity.depth * apart
+    },
+    spot(random, q, n = 1) {
+      if (th.sparks) {
+        const sc = th.sparkCount,
+          sparkIdx = q % sc,
+          u0 = (((sparkIdx + 0.5) / sc) + (random() - 0.5) * 0.0026 + 1) % 1,
+          rf = Math.pow(random(), 0.72),
+          lateral = (random() < 0.5 ? 1 : -1) * rf,
+          ci = rf < 0.38 ? pLen - 1 : Math.max(0, pLen - 2 - (rf > 0.72 ? 1 : 0)),
+          dotScale = th.dotMax - (th.dotMax - th.dotMin) * rf,
+          dotAlpha = rf < 0.5 ? th.alphaMax : th.alphaMax - (th.alphaMax - th.alphaMin) * ((rf - 0.5) / 0.5);
+        return [u0, lateral, ci, dotScale, dotAlpha, sparkIdx * 1.618034];
+      }
+      const u0 = (q + random()) / Math.max(1, n),
+        lateral = random() + random() - 1,
+        isGlint = random() < 0.16 * (0.5 + th.shimmer),
+        ci = isGlint
+          ? pLen - 1
+          : Math.min(pLen - 1, Math.floor((0.20 + (1 - Math.abs(lateral)) * 0.48 + random() * 0.32) * pLen)),
+        dotScale = th.dotMin + (th.dotMax - th.dotMin) * (isGlint ? 0.65 + 0.35 * random() : random()),
+        dotAlpha = isGlint
+          ? Math.min(1, th.alphaMax * 1.05)
+          : th.alphaMin + (th.alphaMax - th.alphaMin) * (1 - 0.35 * Math.abs(lateral)) * (0.72 + 0.28 * random());
+      return [u0, lateral, ci, dotScale, dotAlpha, random() * TAU];
+    }
+  };
+}
+
 function sceneOf(scene, palette, apart = 1, forms = formsOf(palette)) {
   const all = asTheyStand(scene, apart),
-    entities = {},
-    shapes = inPaintingOrder(all).flatMap(entity => {
-      // ITS ENTITY'S FRAME: ITS ONE STANDING HERE (standing.js). Where its middle is, how deep,
-      // and how big it is; what share of its own size it is shown at; and:
-      // HOW IT IS SET ("set"): one table of its stretch ("stretch": how much more or less along
-      // its own across, down and deep), its turns ("turn": each so far about a line through its
-      // middle, the first said first) and WHICH WAY IT FACES ("faces": facing left, it is its
-      // own mirror). Craig: "can we rotate her horizontally too? This should be possible with
-      // any entity." THERE IS NO CAMERA: nothing is drawn in or out by how far off it is.
-      // HOW MUCH ROOM ITS PAINT TAKES HERE ("room"): so many times what its form says, which is
-      // for the size it is itself at. Shown twice as big, its paint takes four times the room.
-      // (An entity that says a size of its own is counted at that size wherever it is shown.)
-      // WHAT BRUSH IS SAID FOR IT HERE ("brushSaid"): by the form it is shown as ("form"), and above
-      // that, the nearest first: its entity, this scene, the book ("above"). Nothing, where
-      // nobody says. Which of the two a shape takes is the top layer's (held.js, "brushOf").
-      const whole = entity.still ? [] : (entity.swing || []).filter(turnsWhole);
-      entities[entity.name] = {
-        at: [entity.at[0], entity.at[1], entity.depth],
-        size: entity.size,
-        // (THE FORK, "evenDots": its dots are no bigger for it. Craig, 29 November, of the gull
-        // shown near: "can we keep the dot size the same? They get really big when zooming in")
-        scale: entity.even ? 1 : ownSize(entity),
-        set: setBy(entity),
-        // HOW FAR APART IN DEPTH THE SCENE'S THINGS STAND: all of it so many times deeper.
-        deep: apart,
-        // (a child: how much nearer us it is than its parent's standing sets it down)
-        nearer: entity.nearer || 0,
-        // WHAT CARRIES IT TO AND FRO ("sways"): each motion that moves it, its own and those of
-        // all that hold it (said.js lays the tree out): how far, and how long that takes.
-        sways: entity.sways || [],
-        // WHAT GOES ON OF ITSELF AND TURNS IT WHOLE ("motions": standing.js, "movedAt"): each
-        // swing of the whole of it (painted.js, "turnsWhole"), to and fro about a line through
-        // the place it says (from its middle, in shares of its size here), in the plane of its
-        // painting if it says no other; and then its spin, which goes on round, about its own
-        // upright if it says no other.
-        motions: [
-          ...whole.map(({ about, axis, angle, pace, phase, power, rides, heavy, sits }) => ({
-            ...{ axis: axis || WAYS.depth, angle, pace, phase, power },
-            // (it rides water: and is lifted so far, in shares of its size here)
-            ...(rides !== undefined ? { rides: rides * scene.wide, heavy, sits } : {}),
-            through: [about[0] * scene.wide, about[1] * scene.wide, (about[2] || 0) * scene.wide]
+    ordered = inPaintingOrder(all),
+    entities = {};
+  // 1. Settle every held entity's standing frame first, so relational entities (such as a live
+  // Thread following floating orbs) can reference any target actor regardless of paint order.
+  for (const entity of ordered) {
+    const whole = entity.still ? [] : (entity.swing || []).filter(turnsWhole);
+    entities[entity.name] = {
+      at: [entity.at[0], entity.at[1], entity.depth],
+      size: entity.size,
+      // (THE FORK, "evenDots": its dots are no bigger for it. Craig, 29 November, of the gull
+      // shown near: "can we keep the dot size the same? They get really big when zooming in")
+      scale: entity.even ? 1 : ownSize(entity),
+      set: setBy(entity),
+      // HOW FAR APART IN DEPTH THE SCENE'S THINGS STAND: all of it so many times deeper.
+      deep: apart,
+      // (a child: how much nearer us it is than its parent's standing sets it down)
+      nearer: entity.nearer || 0,
+      // WHAT CARRIES IT TO AND FRO ("sways"): each motion that moves it, its own and those of
+      // all that hold it (said.js lays the tree out): how far, and how long that takes.
+      sways: entity.sways || [],
+      // WHAT GOES ON OF ITSELF AND TURNS IT WHOLE ("motions": standing.js, "movedAt")
+      motions: [
+        ...whole.map(({ about, axis, angle, pace, phase, power, rides, heavy, sits }) => ({
+          ...{ axis: axis || WAYS.depth, angle, pace, phase, power },
+          // (it rides water: and is lifted so far, in shares of its size here)
+          ...(rides !== undefined ? { rides: rides * scene.wide, heavy, sits } : {}),
+          through: [about[0] * scene.wide, about[1] * scene.wide, (about[2] || 0) * scene.wide]
+        })),
+        // (and the whole of it answers a part of it that beats: carried up and down so far, in
+        // step with that part)
+        ...(entity.still ? [] : entity.swing || [])
+          .filter(swing => swing.answers !== undefined)
+          .map(({ pace, phase, power, answers }) => ({
+            ...{ axis: WAYS.depth, angle: 0, pace, phase, power, through: [0, 0, 0] },
+            lifts: answers * scene.wide
           })),
-          // (and the whole of it answers a part of it that beats: carried up and down so far, in
-          // step with that part)
-          ...(entity.still ? [] : entity.swing || [])
-            .filter(swing => swing.answers !== undefined)
-            .map(({ pace, phase, power, answers }) => ({
-              ...{ axis: WAYS.depth, angle: 0, pace, phase, power, through: [0, 0, 0] },
-              lifts: answers * scene.wide
-            })),
-          ...(entity.spin
-            ? [{ axis: WAYS.upright, through: [0, 0, 0], ...entity.spin, round: true }]
-            : [])
-        ],
-        // (and where its dots are no bigger, there are more of them: whoever's paint it is)
-        room: entity.paint && entity.paint.size && !entity.even ? 1 : ownSize(entity) ** 2,
-        brushSaid: { form: entity.brush ?? null, above: entity.brushAbove ?? null }
-      };
-      // ITS FORM, made once: the very shapes, wherever it is shown.
-      return forms(entity, scene.wide);
-    });
+        ...(entity.spin
+          ? [{ axis: WAYS.upright, through: [0, 0, 0], ...entity.spin, round: true }]
+          : [])
+      ],
+      // (and where its dots are no bigger, there are more of them: whoever's paint it is)
+      room: entity.paint && entity.paint.size && !entity.even ? 1 : ownSize(entity) ** 2,
+      brushSaid: { form: entity.brush ?? null, above: entity.brushAbove ?? null }
+    };
+  }
   // WHAT HOLDS IT, AND HANDS IT ITS STANDING ("heldBy"): of all that hold a thing, the nearest
-  // first, each that is set another way than it was painted, or goes on of itself. What it holds
-  // is set down with it, about its middle. (Nothing, for a thing that nothing holds so: most.)
+  // first, each that is set another way than it was painted, or goes on of itself.
   const named = Object.fromEntries(all.map(entity => [entity.name, entity]));
   for (const entity of all) {
     const turning = [];
@@ -248,6 +326,12 @@ function sceneOf(scene, palette, apart = 1, forms = formsOf(palette)) {
     }
     entities[entity.name].heldBy = turning.length ? turning : null;
   }
+  // 2. Build shapes in painting order (live Threads directly from targetFrames; painted forms via formsOf).
+  const shapes = ordered.flatMap(entity =>
+    entity.thread
+      ? [threadShapeOf(entity, entities, palette, scene.wide, apart)]
+      : forms(entity, scene.wide)
+  );
   return { entities, shapes };
 }
 

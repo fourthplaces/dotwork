@@ -14,7 +14,7 @@ import { THINNEST } from '../src/shape-at.js';
 import { SOONEST } from '../src/line.js';
 
 const package_ = path.join(path.dirname(fileURLToPath(import.meta.url)), '..'),
-  demos = path.join(package_, '..', '..', 'playground/demos'),
+  demos = path.join(package_, '..', '..', 'docs/demos'),
   inFolder = (folder, ending) =>
     fs
       .readdirSync(folder)

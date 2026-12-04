@@ -54,7 +54,16 @@ import { TAU, SEA, SEA_HIGHEST } from './page.js';
 // How many flows one form may have: the card is given room for so many.
 const FLOWS = 3;
 // The kinds, each by the number the card knows it by (0: none).
-const KIND_NUMBER = { orbit: 1, torus: 2, wander: 3, wave: 4, twist: 5, pulse: 6, swell: 7 };
+const KIND_NUMBER = {
+  orbit: 1,
+  torus: 2,
+  wander: 3,
+  wave: 4,
+  twist: 5,
+  pulse: 6,
+  swell: 7,
+  curl: 8
+};
 // WHAT EACH KIND SAYS, with what a word is if it is not said (null: it must be said). In the order
 // its four numbers are kept ("by"); a kind's rate is kept as rounds a second, from the "duration"
 // it says.
@@ -65,7 +74,8 @@ const KINDS = {
   wave: { far: null, duration: null, waves: 1 },
   twist: { angle: null, duration: null, waves: 1 },
   pulse: { far: null, duration: null, waves: 1 },
-  swell: { far: null, duration: null, waves: 1 }
+  swell: { far: null, duration: null, waves: 1 },
+  curl: { far: null, duration: null, grain: 1, gust: 0 }
 };
 // The line a kind turns about, or moves along, if it says none.
 const OWN_WAY = {
@@ -75,7 +85,8 @@ const OWN_WAY = {
     wave: [0, 1, 0],
     twist: [0, 1, 0],
     pulse: [0, 1, 0],
-    swell: [0, 1, 0]
+    swell: [0, 1, 0],
+    curl: [1, 0, 0]
   },
   ALONG = { across: 0, upright: 1, depth: 2 };
 
@@ -121,7 +132,8 @@ function flowKept(said, wayOf, whose) {
       wave: () => [told.far, rate, told.waves, ALONG[along ?? 'across']],
       twist: () => [told.angle, rate, told.waves, 0],
       pulse: () => [told.far, rate, told.waves, 0],
-      swell: () => [told.far, rate, told.waves, 0]
+      swell: () => [told.far, rate, told.waves, 0],
+      curl: () => [told.far, rate, told.grain, told.gust]
     }[kind]()
   };
 }
@@ -212,6 +224,22 @@ function flown(flows, p, unit, t, own, held = t) {
         p[0] -= way * ring * Math.sin(round);
         p[1] -= ring * Math.cos(round);
       }
+    } else if (kind === 8) {
+      // Divergence-free two-octave curl eddies + sweeping directional breeze gust.
+      const ph = TAU * (t * by[1] + own * 0.12),
+        g = by[2] * TAU,
+        x = p[0] * g,
+        y = p[1] * g,
+        a1 = x + 0.7 * y - ph,
+        a2 = 1.7 * x - 1.3 * y + ph * 0.7,
+        cx = 0.7 * Math.cos(a1) + 0.715 * Math.sin(a2),
+        cy = -Math.cos(a1) + 0.935 * Math.sin(a2),
+        cz = 0.35 * Math.sin(x - y + ph * 0.8),
+        gust = by[3] * (0.45 + 0.55 * Math.sin(x * 0.65 - ph * 0.85)),
+        f = by[0] * 0.45;
+      p[0] += f * cx + by[0] * gust * a[0];
+      p[1] += f * cy + by[0] * gust * a[1];
+      p[2] += f * cz + by[0] * gust * a[2];
     }
   }
   p[0] *= unit;
@@ -279,6 +307,16 @@ const FLOWN = `
           p.y -= ring * cos(round_);
         }`
         ).join('')}
+      } else if (kind == 8) {
+        float ph = TAU * (t * by.y + own * 0.12), g = by.z * TAU;
+        float x = p.x * g, y = p.y * g;
+        float a1 = x + 0.7 * y - ph, a2 = 1.7 * x - 1.3 * y + ph * 0.7;
+        vec3 ed = vec3(
+          0.7 * cos(a1) + 0.715 * sin(a2),
+          -cos(a1) + 0.935 * sin(a2),
+          0.35 * sin(x - y + ph * 0.8));
+        float gust = by.w * (0.45 + 0.55 * sin(x * 0.65 - ph * 0.85));
+        p += by.x * (0.45 * ed + gust * a);
       }
     }
     return p * flowUnit;

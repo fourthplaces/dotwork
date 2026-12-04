@@ -1,0 +1,346 @@
+import { useEffect, useState } from 'react';
+import type {
+  InspectorControlValue,
+  InspectorSection,
+  PlaytestStateSnapshot,
+  RollMode,
+  VariantItem,
+} from '@dotwork/stage-protocol';
+import { IconClose } from '../../primitives/Icons.tsx';
+import { InspectorView } from './InspectorView.tsx';
+
+export type DesignPopoverProps = {
+  kind: 'explore' | 'transition';
+  playtest: PlaytestStateSnapshot | null;
+  rollMode: RollMode;
+  morphAlpha: number;
+  transitionSections: InspectorSection[];
+  transitionTitle?: string;
+  onClose: () => void;
+  onChangeRollMode: (mode: RollMode) => void;
+  onRoll: () => void;
+  onSweep: (count: number, explore: boolean) => void;
+  onPreviewCandidate: (candidateId: string | null) => void;
+  onApplyCandidate: (candidateId: string, subset?: string[]) => void;
+  onPromoteCandidate: (candidateId: string, label?: string) => void;
+  onMorphCandidates: (fromId: string, toId: string, t: number) => void;
+  onSaveCurrentVariant: (label?: string) => void;
+  onInspectorChange: (
+    targetId: string | null,
+    controlId: string,
+    value: InspectorControlValue,
+    coalesceKey?: string,
+  ) => void;
+};
+
+const LETTERS = ['A', 'B', 'C', 'D', 'E', 'F'];
+
+const ROLL_MODE_OPTIONS: Array<{ value: RollMode; label: string; title: string }> = [
+  { value: 'sweet_only', label: 'Sweet', title: 'Stay strictly inside curated sweet ranges' },
+  { value: 'explore15', label: 'Explore', title: 'Sweet ranges with 15% bounded exploration' },
+  { value: 'full_range', label: 'Wild', title: 'Full parameter range' },
+];
+
+export function DesignPopover(props: DesignPopoverProps) {
+  const { kind, playtest, rollMode, morphAlpha } = props;
+  const [pickingId, setPickingId] = useState<string | null>(null);
+  const [selectedParams, setSelectedParams] = useState<Record<string, boolean>>({});
+
+  const ephemeralVariants: VariantItem[] = (playtest?.variants ?? []).filter(
+    (v) => v.lifecycle === 'ephemeral',
+  );
+  const pickingCand = pickingId ? ephemeralVariants.find((c) => c.id === pickingId) ?? null : null;
+
+  useEffect(() => {
+    if (pickingId && !pickingCand) setPickingId(null);
+  }, [pickingId, pickingCand]);
+
+  const openPicker = (cand: VariantItem) => {
+    if (pickingId === cand.id) {
+      setPickingId(null);
+      return;
+    }
+    const next: Record<string, boolean> = {};
+    for (const p of cand.patches ?? []) next[p.paramId] = true;
+    setSelectedParams(next);
+    setPickingId(cand.id);
+    props.onPreviewCandidate(cand.id);
+  };
+
+  const chosenIds = pickingCand
+    ? (pickingCand.patches ?? []).map((p) => p.paramId).filter((id) => Boolean(selectedParams[id]))
+    : [];
+
+  const hasMorphPair = ephemeralVariants.length >= 2;
+  const firstCand = ephemeralVariants[0];
+  const secondCand = ephemeralVariants[1];
+
+  return (
+    <aside
+      className="dw-design-popover"
+      role="dialog"
+      aria-label={kind === 'explore' ? 'Explore variations' : 'Transition settings'}
+      data-testid="design-popover"
+      data-popover-kind={kind}
+    >
+      <div className="dw-design-popover-head">
+        <span className="dw-design-popover-title">
+          {kind === 'explore' ? 'Explore' : (props.transitionTitle || 'Transition')}
+        </span>
+        <button
+          type="button"
+          className="dw-panel-collapse"
+          title="Close (Esc)"
+          aria-label="Close popover"
+          data-testid="close-design-popover"
+          onClick={props.onClose}
+        >
+          <IconClose />
+        </button>
+      </div>
+
+      <div className="dw-design-popover-body">
+        {kind === 'transition' ? (
+          <div
+            className={props.transitionSections.length === 1 ? 'dw-popover-transition-single' : undefined}
+            data-testid="popover-transition-content"
+          >
+            <InspectorView
+              sections={props.transitionSections}
+              onChange={props.onInspectorChange}
+            />
+          </div>
+        ) : (
+          <div className="dw-popover-explore" data-testid="popover-explore-content">
+            <div className="dw-popover-mode-row">
+              <span className="dw-insp-label">Range</span>
+              <div className="dw-mode-seg" role="radiogroup" aria-label="Roll tightness">
+                {ROLL_MODE_OPTIONS.map((opt) => {
+                  const active = rollMode === opt.value;
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      role="radio"
+                      aria-checked={active}
+                      title={opt.title}
+                      data-testid={`roll-mode-${opt.value}`}
+                      className={`dw-mode-seg-btn${active ? ' dw-mode-seg-btn--active' : ''}`}
+                      onClick={() => props.onChangeRollMode(opt.value)}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="dw-wb-btn-row">
+              {playtest?.supportsRoll ? (
+                <button
+                  type="button"
+                  className="dw-wb-btn dw-wb-btn--accent"
+                  data-testid="design-roll"
+                  title="Roll unlocked dials (respects locked controls)"
+                  onClick={props.onRoll}
+                >
+                  Roll
+                </button>
+              ) : null}
+              <button
+                type="button"
+                className="dw-wb-btn dw-wb-btn--accent"
+                data-testid="design-sweep"
+                title="Generate 4 bounded look candidates"
+                onClick={() => props.onSweep(4, rollMode !== 'sweet_only')}
+              >
+                Sweep 4
+              </button>
+            </div>
+
+            {ephemeralVariants.length > 0 ? (
+              <div className="dw-wb-candidates" data-testid="design-candidates">
+                <div className="dw-wb-cand-list">
+                  {ephemeralVariants.map((cand, idx) => {
+                    const active = playtest?.previewCandidateId === cand.id;
+                    const badge = LETTERS[idx] ?? String(idx + 1);
+                    const hasPatches = Boolean(cand.patches && cand.patches.length > 0);
+                    return (
+                      <div
+                        key={cand.id}
+                        className={`dw-wb-cand-row${active ? ' dw-wb-cand-row--active' : ''}`}
+                      >
+                        <button
+                          type="button"
+                          className="dw-wb-cand-preview"
+                          data-testid={`candidate-preview-${idx}`}
+                          aria-pressed={active}
+                          title={cand.label}
+                          onClick={() => props.onPreviewCandidate(active ? null : cand.id)}
+                        >
+                          <span className="dw-playtest-idx">{badge}</span>
+                          <span>{cand.exploredOutsideSweet ? 'Take ✦' : `Take ${idx + 1}`}</span>
+                        </button>
+                        <div className="dw-wb-cand-actions">
+                          {hasPatches ? (
+                            <button
+                              type="button"
+                              className={`dw-wb-mini${pickingId === cand.id ? ' dw-wb-mini--active' : ''}`}
+                              data-testid={`candidate-pick-${idx}`}
+                              onClick={() => openPicker(cand)}
+                            >
+                              Pick
+                            </button>
+                          ) : null}
+                          <button
+                            type="button"
+                            className="dw-wb-mini"
+                            data-testid={`candidate-apply-${idx}`}
+                            onClick={() => {
+                              setPickingId(null);
+                              props.onApplyCandidate(cand.id);
+                            }}
+                          >
+                            Apply
+                          </button>
+                          {playtest?.supportsSaveVariant ? (
+                            <button
+                              type="button"
+                              className="dw-wb-mini"
+                              title="Save as permanent State"
+                              data-testid={`candidate-save-${idx}`}
+                              onClick={() => {
+                                setPickingId(null);
+                                props.onPromoteCandidate(cand.id);
+                              }}
+                            >
+                              Save
+                            </button>
+                          ) : null}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {pickingCand && pickingCand.patches && pickingCand.patches.length > 0 ? (
+                  <div className="dw-wb-pick-box" data-testid="candidate-pick-popover">
+                    <div className="dw-pick-head">
+                      <span className="dw-pick-title">Pick from {pickingCand.label}</span>
+                      <div className="dw-pick-head-actions">
+                        <button
+                          type="button"
+                          className="dw-pick-link"
+                          onClick={() => {
+                            const all: Record<string, boolean> = {};
+                            for (const p of pickingCand.patches ?? []) all[p.paramId] = true;
+                            setSelectedParams(all);
+                          }}
+                        >
+                          All
+                        </button>
+                        <button
+                          type="button"
+                          className="dw-pick-link"
+                          onClick={() => setSelectedParams({})}
+                        >
+                          None
+                        </button>
+                      </div>
+                    </div>
+                    <div className="dw-pick-list">
+                      {pickingCand.patches.map((patch) => (
+                        <label key={patch.paramId} className="dw-pick-row">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(selectedParams[patch.paramId])}
+                            data-testid={`candidate-pick-param-${patch.paramId}`}
+                            onChange={() =>
+                              setSelectedParams((prev) => ({
+                                ...prev,
+                                [patch.paramId]: !prev[patch.paramId],
+                              }))
+                            }
+                          />
+                          <span className="dw-pick-param">{patch.label}</span>
+                          <span className="dw-pick-val">{patch.valueText}</span>
+                        </label>
+                      ))}
+                    </div>
+                    <div className="dw-pick-foot">
+                      <button
+                        type="button"
+                        className="dw-wb-btn dw-wb-btn--active"
+                        disabled={chosenIds.length === 0}
+                        data-testid="candidate-pick-apply"
+                        onClick={() => {
+                          props.onApplyCandidate(pickingCand.id, chosenIds);
+                          setPickingId(null);
+                        }}
+                      >
+                        Apply ({chosenIds.length})
+                      </button>
+                    </div>
+                  </div>
+                ) : null}
+
+                {hasMorphPair && firstCand && secondCand ? (
+                  <div className="dw-insp-row dw-insp-row--stack">
+                    <div className="dw-insp-label-row">
+                      <span className="dw-insp-label">Morph A ↔ B</span>
+                      <span className="dw-insp-val">{Math.round(morphAlpha * 100)}%</span>
+                    </div>
+                    <input
+                      type="range"
+                      className="dw-insp-slider"
+                      min={0}
+                      max={1}
+                      step={0.005}
+                      value={morphAlpha}
+                      aria-label="Morph between candidate A and B"
+                      data-testid="candidate-morph-slider"
+                      onChange={(e) =>
+                        props.onMorphCandidates(firstCand.id, secondCand.id, Number(e.target.value))
+                      }
+                    />
+                  </div>
+                ) : null}
+
+                {playtest?.previewCandidateId ? (
+                  <button
+                    type="button"
+                    className="dw-wb-btn"
+                    data-testid="candidate-exit-preview"
+                    onClick={() => {
+                      setPickingId(null);
+                      props.onPreviewCandidate(null);
+                    }}
+                  >
+                    Exit Preview
+                  </button>
+                ) : null}
+              </div>
+            ) : (
+              <p className="dw-popover-hint">
+                Roll unlocked dials live, or Sweep 4 to compare, pick individual dials, and morph between takes.
+              </p>
+            )}
+
+            {playtest?.supportsSaveVariant ? (
+              <div className="dw-popover-foot">
+                <button
+                  type="button"
+                  className="dw-wb-btn"
+                  data-testid="popover-save-state"
+                  onClick={() => props.onSaveCurrentVariant()}
+                >
+                  + Save Current as State
+                </button>
+              </div>
+            ) : null}
+          </div>
+        )}
+      </div>
+    </aside>
+  );
+}

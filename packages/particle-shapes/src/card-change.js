@@ -12,6 +12,7 @@
 import { ACROSS, HEAD, REACH, fine } from './sheets.js';
 import { listed } from './made.js';
 import { SOONEST, AIR_TAKES, AIR_LETS_GO, AIR_WAVES_MOST, easeOfWay } from './line.js';
+import { PAGE } from './page.js';
 import { standsAt, sameTurn } from './standing.js';
 
 // THE SUM FOR A CHANGE (what it says again is at the top of this file). One dot to each row;
@@ -27,8 +28,9 @@ const ASIDES_ACROSS = 1024,
   AIR_MOST = AIR_WAVES_MOST,
   // (how many cells across the grid of an end's standings is: two cells to a standing)
   STANDS_ACROSS = 64,
-  // (what a row's kind is said as, more, if it grows out of its own thing: more than any kind)
-  GROWN = 8;
+  // (what a row's kind is said as, more, if it grows out of its own thing or is carried apart)
+  GROWN = 8,
+  CARRY_STEP = 16;
 const CHANGE = `${HEAD}
   /* rows: which row it is of the scene left, and of the scene come to; which kind of dot.
      names: which dot each of those rows held at the tap; and the brush its row of the scene
@@ -60,7 +62,7 @@ const CHANGE = `${HEAD}
      numbers); and where its middle is at the tick, and how many times deeper its scene is. */
   uniform sampler2D standsA, standsB;
   uniform int places, same, turned, became, goes, comes;
-  uniform float since, shows, alike, gathered, brush;
+  uniform float since, shows, brush;
   uniform bool early, arrived;
   /* THE AIR IT GOES THROUGH (change.js, "airOf"): how many waves it is, none if it is still;
      and each wave: how quickly its crests come across, down and in time, and where it begins;
@@ -151,11 +153,12 @@ const CHANGE = `${HEAD}
   }
 
   void main() {
-    int a = int(rows.x), b = int(rows.y), kind = int(rows.z);
-    /* (a row that grows out of its own thing, or sinks back into it, says so with its kind: so
-       many more than it. change.js, "grownOfItself") */
-    bool grown = kind >= ${GROWN};
-    if (grown) kind -= ${GROWN};
+    int a = int(rows.x), b = int(rows.y), flags = int(rows.z);
+    /* (rows grown of their own thing, or carried apart, pack flags into rows.z) */
+    int carry = flags / ${CARRY_STEP};
+    flags -= carry * ${CARRY_STEP};
+    bool grown = flags >= ${GROWN};
+    int kind = grown ? flags - ${GROWN} : flags;
     vec4 placeA = cellOf(fromPlace, a), placeB = cellOf(toPlace, b);
     /* HOW LONG BEFORE NOW THIS PLACE OF ITS WAY IS, in ticks (card-scene.js, "ago"). Each end is
        where its own dot was then, its carrying held as now: the end says that itself. Which dot
@@ -191,7 +194,7 @@ const CHANGE = `${HEAD}
       if (!holdsA) seenA.x = 0.0;
       if (!holdsB) seenB.x = 0.0;
       float wait = times.x, takes = times.y, rest = times.z;
-      if (shows < 1.0 && (kind == became || (alike > 0.0 && (kind == goes || kind == comes)))) {
+      if (shows < 1.0 && kind == became) {
         /* a dot that changes place lets go of its old place where it is, and comes up where it
            lands */
         float own = since - wait;
@@ -225,13 +228,11 @@ const CHANGE = `${HEAD}
       }
 
       /* how far along its way it is, by its ease */
-      /* (a dot that leaves its thing for another: how far along it is, is its own, and read at
-         its own moment. Any other is carried across: read now.) */
-      float sinceOwn = kind == became ? since - before : since;
+      /* (a dot that leaves its thing for another, or moves apart as a particle: how far along
+         it is, is its own, and read at its own moment. Any other is carried across: read now.) */
+      float sinceOwn = (kind == became || carry > 0) ? since - before : since;
       float gone = (sinceOwn - wait - rest) / max(${fine(SOONEST)}, takes - 2.0 * rest);
-      /* (a dot that only goes leaves as one that only comes arrives, played backwards: "alike") */
-      float share = gone <= 0.0 ? 0.0 : gone >= 1.0 ? 1.0
-        : alike > 0.0 && kind == goes ? 1.0 - eased(1.0 - gone) : eased(gone);
+      float share = gone <= 0.0 ? 0.0 : gone >= 1.0 ? 1.0 : eased(gone);
       vec3 at = share <= 0.0 ? atA : share >= 1.0 ? atB : atA + (atB - atA) * share;
       /* A THING TURNED ANOTHER WAY AT THE ONE END THAN AT THE OTHER GOES ROUND (line.js,
          "rounded"): its middle goes straight, its turn the short way round, and where the dot
@@ -284,8 +285,8 @@ const CHANGE = `${HEAD}
           + (ra + (rb - ra) * share) * vec2(u.x * rc - u.y * rs, u.x * rs + u.y * rc);
       }
       /* and pushed aside by the air it goes through, where it is and at its own tick: taken
-         hold of as it leaves, let go as it lands (line.js, "stirred") */
-      if (airs > 0 && share > 0.0 && share < 1.0 && aside) {
+         hold of as it leaves, let go as it lands (line.js, "stirred"). */
+      if (airs > 0 && share > 0.0 && share < 1.0 && aside && carry != 3) {
         float held = smooth_(min(1.0, share / ${fine(AIR_TAKES)}))
           * smooth_(min(1.0, (1.0 - share) / ${fine(AIR_LETS_GO)}));
         vec2 here = at.xy, pushed = vec2(0.0);
@@ -299,6 +300,26 @@ const CHANGE = `${HEAD}
       place = vec4(at, name);
       look = share <= 0.0 ? lookOfA : share >= 1.0 ? lookOfB : lookOfA + (lookOfB - lookOfA) * share;
       vec2 seen = share <= 0.0 ? seenA : share >= 1.0 ? seenB : seenA + (seenB - seenA) * share;
+      if (carry > 0 && (kind == goes || kind == comes)) {
+        float u = kind == goes ? share : 1.0 - share;
+        bool inSpot = carry == 3;
+        float dark = inSpot ? smooth_(clamp(u / 0.92, 0.0, 1.0))
+          : kind == goes ? smooth_(clamp((u - 0.08) / 0.46, 0.0, 1.0))
+          : smooth_(clamp((u - 0.02) / 0.44, 0.0, 1.0));
+        float vis = inSpot ? 1.0 - smooth_(clamp((u - 0.86) / 0.14, 0.0, 1.0))
+          : kind == goes ? 1.0 - smooth_(clamp((u - 0.52) / 0.18, 0.0, 1.0))
+          : 1.0 - smooth_(clamp((u - 0.46) / 0.14, 0.0, 1.0));
+        vec4 srcLook = kind == goes ? lookOfA : lookOfB;
+        float srcSeen = kind == goes ? seenA.x : seenB.x;
+        vec3 bg = vec3(${PAGE.colour.map(fine).join(', ')});
+        vec3 rel = clamp((srcLook.rgb - bg) / max(vec3(1.0), vec3(255.0) - bg), 0.0, 1.0);
+        vec3 crushed = pow(max(rel, vec3(1e-5)), vec3(1.0 + 3.2 * dark)) * step(vec3(1e-5), rel);
+        look = vec4(
+          bg + (vec3(255.0) - bg) * crushed * (1.0 - dark),
+          srcLook.w * (1.0 - (inSpot ? 0.35 : 0.48) * dark)
+        );
+        seen.x = srcSeen * vis;
+      }
       /* its brush: that of its two ends, as every number of a dot */
       float ofA = ownA ? sightA.z : sightB.z, ofB = ownB ? sightB.z : sightA.z;
       float brushNow = share <= 0.0 ? ofA : share >= 1.0 ? ofB : ofA + (ofB - ofA) * share;
@@ -307,33 +328,23 @@ const CHANGE = `${HEAD}
     /* A DOT THAT TRAVELS: its brush goes toward its target by a tick a tick. Toward the
        change's own while it is on its way, from what its place had at the tap; and toward what
        its new place has, once it has landed (change-at.js, "travellingBrush"). */
-    /* (and, where the change says they are alike, paint that only goes or only comes is on the
-       wind as much: one that goes has the travelling brush from when it sets out; one that
-       comes sets out with none, has it on its way, and its place's once it lands) */
-    /* (and paint that is let go keeps the stroke it has, "gathered": its brush on its way is the
-       change's only if that is the longer; if not, its own at the tap, or its place's if it only
-       comes) */
-    float own = gathered > 0.0 ? max(brush, names.z) : brush,
-      its = gathered > 0.0 ? max(brush, sightB.z) : brush;
-    if (alike > 0.0 && kind == goes && a >= 0) {
-      float sets = times.x + times.z;
-      if (since >= sets) sight.z = toward(names.z, own, since - sets);
-    } else if (alike > 0.0 && kind == comes && b >= 0) {
-      float sets = times.x + times.z, lands = times.x + times.y - times.z;
-      if (since >= sets && since < lands) sight.z = toward(0.0, its, since - sets);
-      else if (since >= lands)
-        sight.z = placeB.w == names.y
-          ? toward(toward(0.0, its, lands - sets), sightB.z, since - lands)
-          : sightB.z;
-    } else if (kind == became && a >= 0 && b >= 0) {
+    if (kind == became && a >= 0 && b >= 0) {
       float sets = times.x + times.z, lands = times.x + times.y - times.z;
       /* (before it sets out it has what its place gives it now, as above. Once it has landed
          it is the dot that travelled only while its place still holds that dot) */
-      if (since >= sets && since < lands) sight.z = toward(names.z, own, since - sets);
+      if (since >= sets && since < lands) sight.z = toward(names.z, brush, since - sets);
       else if (since >= lands)
         sight.z = placeB.w == names.y
-          ? toward(toward(names.z, own, lands - sets), sightB.z, since - lands)
+          ? toward(toward(names.z, brush, lands - sets), sightB.z, since - lands)
           : sightB.z;
+    } else if (carry == 1) {
+      float sets = times.x, lands = times.x + times.y;
+      if (kind == goes && a >= 0 && since >= sets)
+        sight.z = toward(names.z, brush, since - sets);
+      else if (kind == comes && b >= 0) {
+        if (since < lands) sight.z = brush;
+        else sight.z = placeB.w == names.y ? toward(brush, sightB.z, since - lands) : sightB.z;
+      }
     }
     place_ = floatBitsToUint(place);
     look_ = floatBitsToUint(look);
@@ -422,8 +433,12 @@ function changeOn(kit) {
       throw new Error('A change is drawn toward more places than the card has room for');
     for (let i = 0; i < n; i++) {
       const a = made.fromRow[i],
-        b = made.toRow[i];
-      rows.set([a, b, made.kind[i] + (made.grown && made.grown[i] ? GROWN : 0)], i * 3);
+        b = made.toRow[i],
+        carry = made.carry ? made.carry[i] : 0;
+      rows.set(
+        [a, b, made.kind[i] + (made.grown && made.grown[i] ? GROWN : 0) + carry * CARRY_STEP],
+        i * 3
+      );
       if (a >= 0) backA[a] = i;
       if (b >= 0) backB[b] = i;
       names.set(
@@ -483,8 +498,6 @@ function changeOn(kit) {
         gl.uniform1i(at(name), numberOf(name));
       gl.uniform1f(at('since'), tick - made.tap);
       gl.uniform1f(at('shows'), made.shows);
-      gl.uniform1f(at('alike'), made.alike ? 1 : 0);
-      gl.uniform1f(at('gathered'), made.gathered ? 1 : 0);
       gl.uniform1f(at('brush'), made.brush);
       if (made.whirl) gl.uniform3f(at('whirl'), made.whirl.x, made.whirl.y, made.whirl.least);
       gl.uniform1i(at('airs'), made.air ? made.air.push.length / 2 : 0);

@@ -1,0 +1,39 @@
+{
+  "schema": "render-module/v1",
+  "id": "layerthing-pop",
+  "name": "LayerThing: Pop (WebGL2)",
+  "description": "Port of LayerThing's example Pop look onto render-module/v1: shared GLSL hash/noise libs, validRange rolling, and pure clockless spring transitions on tap.",
+  "shaderLibs": ["hash.glsl", "noise.glsl"],
+  "stages": ["field", "final"],
+  "inputs": [
+    { "id": "tap", "type": "trigger", "label": "Tap / Toggle" }
+  ],
+  "params": [
+    { "id": "paper", "label": "Paper", "type": "color", "role": "paper", "default": "#f4f1ea", "validRange": ["#f4f1ea", "#1b1a1f", "#eef0ec", "#f7ecd9"], "group": "Colors" },
+    { "id": "ink", "label": "Ink", "type": "color", "role": "ink", "default": "#e8452c", "validRange": ["#e8452c", "#2a5cd8", "#2fb56a", "#f2b632", "#141418"], "group": "Colors" },
+    { "id": "cells", "label": "Cells", "type": "number", "min": 3, "max": 36, "step": 1, "default": 9, "validRange": [6, 16], "group": "Grid" },
+    { "id": "wobble", "label": "Wobble", "type": "number", "min": 0, "max": 1, "step": 0.01, "default": 0.3, "validRange": [0.1, 0.65], "group": "Grid" },
+    { "id": "seed", "label": "Seed", "type": "seed", "default": "a1", "group": "Grid" },
+    { "id": "open", "label": "Open", "type": "number", "min": 0, "max": 1, "step": 0.01, "default": 1, "hidden": true }
+  ],
+  "presets": {
+    "editorial": { "label": "Editorial Red", "values": { "paper": "#f4f1ea", "ink": "#e8452c", "cells": 9, "wobble": 0.3 } },
+    "midnight": { "label": "Midnight Cobalt", "values": { "paper": "#161822", "ink": "#f2b632", "cells": 14, "wobble": 0.45 } },
+    "fine-grid": { "label": "Fine Botanical", "values": { "paper": "#eef0ec", "ink": "#2fb56a", "cells": 22, "wobble": 0.2 } }
+  },
+  "states": [
+    { "id": "shut", "layer": "motion", "values": { "open": 0 } },
+    { "id": "open", "layer": "motion", "values": { "open": 1 } }
+  ],
+  "transitions": [
+    { "from": "shut", "to": "open", "layer": "motion", "duration": 1.2, "curve": "spring(0.4)" },
+    { "from": "open", "to": "shut", "layer": "motion", "when": "tap", "duration": 0.35, "curve": "easeIn" }
+  ],
+  "layers": [
+    { "id": "motion", "params": ["open"], "initial": "shut" }
+  ],
+  "targets": [
+    { "backend": "webgl2", "entry": "renderer.js" },
+    { "backend": "metal", "entry": "shader.metal" }
+  ]
+}

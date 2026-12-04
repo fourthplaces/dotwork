@@ -1,0 +1,183 @@
+import type { Recipe } from '@dotwork/machine';
+import {
+  boxArea,
+  boxIntersectsPoint,
+  getScaledPoint,
+  normalizedBoxToStage,
+} from '@dotwork/particle-host/protocol';
+import type { Point } from '@dotwork/particle-host/protocol';
+import type { DotworkState } from '../../app/state.ts';
+import type { DotworkEvent } from '../../app/events.ts';
+
+function hitTestEntity(state: DotworkState, screenPoint: Point): { id: string; name: string } | null {
+  const pid = state.workspace.openProjectId;
+  const hidden = new Set(pid ? state.stage.overridesByProject[pid]?.hiddenEntityIds ?? [] : []);
+  const stagePoint = getScaledPoint(screenPoint, state.canvas.transform);
+
+  const activeFrame =
+    state.canvas.frames.length > 0
+      ? state.canvas.frames.find((f) => f.id === state.canvas.activeFrameId) ?? state.canvas.frames[0]
+      : null;
+
+  const hits: Array<{ id: string; name: string; area: number; isBackdrop: boolean }> = [];
+  for (const ent of state.stage.entities) {
+    if (hidden.has(ent.id)) continue;
+    const normRect = state.stage.rects[ent.id] ?? ent.normRect;
+    if (!normRect) continue;
+    const stageBox = activeFrame
+      ? {
+          x: activeFrame.x + normRect.x * activeFrame.width,
+          y: activeFrame.y + normRect.y * activeFrame.height,
+          width: normRect.width * activeFrame.width,
+          height: normRect.height * activeFrame.height,
+        }
+      : normalizedBoxToStage(normRect, state.canvas.size);
+    if (boxIntersectsPoint(stageBox, stagePoint)) {
+      hits.push({
+        id: ent.id,
+        name: ent.name,
+        area: boxArea(stageBox),
+        isBackdrop: ent.isBackdrop,
+      });
+    }
+  }
+
+  if (hits.length === 0) return null;
+
+  // Prefer foreground entities over full-bleed backdrops; among ties pick smallest bounding area.
+  hits.sort((a, b) => {
+    if (a.isBackdrop !== b.isBackdrop) return a.isBackdrop ? 1 : -1;
+    return a.area - b.area;
+  });
+
+  // Clicking bare backdrop should clear selection unless no foreground entity exists.
+  const best = hits[0];
+  if (best.isBackdrop) return null;
+  return { id: best.id, name: best.name };
+}
+
+export const selectionReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) => {
+  const sel = draft.selection;
+  switch (event.type) {
+    case 'ui/projectOpened':
+    case 'ui/homePressed':
+    case 'ui/variationPicked':
+    case 'ui/newProjectSubmitted': {
+      sel.entityId = null;
+      sel.focusedEntityId = null;
+      sel.hoveredEntityId = null;
+      sel.pinId = null;
+      sel.draftPin = null;
+      return;
+    }
+    case 'ui/entityHovered': {
+      // Hover NEVER touches selection.entityId!
+      sel.hoveredEntityId = event.entityId;
+      return;
+    }
+    case 'ui/entitySelected': {
+      sel.entityId = event.entityId;
+      sel.pinId = null;
+      sel.draftPin = null;
+      return;
+    }
+    case 'ui/entityFocusToggled': {
+      const next = sel.focusedEntityId === event.entityId ? null : event.entityId;
+      sel.focusedEntityId = next;
+      if (next) sel.entityId = next;
+      sel.pinId = null;
+      sel.draftPin = null;
+      return;
+    }
+    case 'ui/entityFocusExited': {
+      sel.focusedEntityId = null;
+      return;
+    }
+    case 'ui/entityDeleted': {
+      if (sel.entityId === event.entityId) sel.entityId = null;
+      if (sel.focusedEntityId === event.entityId) sel.focusedEntityId = null;
+      if (sel.hoveredEntityId === event.entityId) sel.hoveredEntityId = null;
+      return;
+    }
+    case 'ui/pinSelected': {
+      sel.pinId = event.pinId;
+      sel.draftPin = null;
+      if (event.pinId) {
+        const pin = draft.notes.items.find((n) => n.id === event.pinId);
+        if (pin?.entityId) sel.entityId = pin.entityId;
+      }
+      return;
+    }
+    case 'ui/draftPinDismissed': {
+      sel.draftPin = null;
+      return;
+    }
+    case 'ui/pinSubmitted': {
+      sel.draftPin = null;
+      return;
+    }
+    case 'ui/canvasClicked': {
+      const stagePoint = getScaledPoint(event.point, draft.canvas.transform);
+      const nx = Math.max(0.03, Math.min(0.97, stagePoint.x / Math.max(1, draft.canvas.size.width)));
+      const ny = Math.max(0.08, Math.min(0.92, stagePoint.y / Math.max(1, draft.canvas.size.height)));
+      const hit = hitTestEntity(draft, event.point);
+
+      if (draft.canvas.placingComment || event.altKey) {
+        const entityId = sel.entityId || hit?.id || null;
+        const entityName = entityId
+          ? draft.stage.entities.find((e) => e.id === entityId)?.name ?? entityId
+          : null;
+        sel.draftPin = { x: nx, y: ny, entityId, entityName };
+        sel.pinId = null;
+        return;
+      }
+
+      if (sel.draftPin) {
+        sel.draftPin = null;
+        return;
+      }
+      if (sel.pinId) {
+        sel.pinId = null;
+        return;
+      }
+      if (hit) {
+        sel.entityId = hit.id;
+        return;
+      }
+      if (!sel.focusedEntityId) {
+        sel.entityId = null;
+      }
+      return;
+    }
+    case 'ui/scopeBackPressed': {
+      if (sel.pinId) {
+        sel.pinId = null;
+      } else if (sel.focusedEntityId) {
+        sel.focusedEntityId = null;
+      } else if (sel.entityId) {
+        sel.entityId = null;
+      }
+      return;
+    }
+    case 'ui/escapePressed': {
+      if (
+        draft.modals.doodle ||
+        draft.modals.newProject ||
+        draft.canvas.placingComment ||
+        draft.workspace.designPopover
+      ) {
+        return;
+      }
+      if (sel.draftPin) {
+        sel.draftPin = null;
+      } else if (sel.pinId) {
+        sel.pinId = null;
+      } else if (sel.focusedEntityId) {
+        sel.focusedEntityId = null;
+      } else if (sel.entityId) {
+        sel.entityId = null;
+      }
+      return;
+    }
+  }
+};

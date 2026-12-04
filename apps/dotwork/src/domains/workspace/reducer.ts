@@ -1,0 +1,147 @@
+import type { Recipe } from '@dotwork/machine';
+import type { DotworkState } from '../../app/state.ts';
+import type { DotworkEvent } from '../../app/events.ts';
+
+export const workspaceReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) => {
+  const ws = draft.workspace;
+  switch (event.type) {
+    case 'ui/appOpened': {
+      ws.now = event.at;
+      ws.projects = event.projects;
+      const openProj = event.projectId
+        ? event.projects.find((p) => p.id === event.projectId) ?? null
+        : null;
+      if (openProj) {
+        ws.openProjectId = openProj.id;
+        ws.screen = 'workspace';
+        if (openProj.engine === 'render-module') ws.rightPanelTab = 'design';
+      } else {
+        ws.screen = 'home';
+        ws.openProjectId = null;
+      }
+      return;
+    }
+    case 'store/hydrated': {
+      for (const cp of event.customProjects) {
+        if (!ws.projects.some((p) => p.id === cp.id)) {
+          ws.projects.unshift(cp);
+        }
+      }
+      if (ws.openProjectId && !ws.projects.some((p) => p.id === ws.openProjectId)) {
+        ws.openProjectId = null;
+        ws.screen = 'home';
+      }
+      return;
+    }
+    case 'ui/projectOpened': {
+      const openProj = ws.projects.find((p) => p.id === event.projectId);
+      if (!openProj) return;
+      ws.openProjectId = openProj.id;
+      ws.screen = 'workspace';
+      ws.designPopover = null;
+      ws.now = event.at;
+      if (openProj.engine === 'render-module') ws.rightPanelTab = 'design';
+      return;
+    }
+    case 'ui/homePressed': {
+      ws.screen = 'home';
+      ws.designPopover = null;
+      ws.now = event.at;
+      return;
+    }
+    case 'catalog/thumbnailReady': {
+      ws.thumbnails[event.projectId] = event.url;
+      return;
+    }
+    case 'ui/doodleSaved': {
+      ws.rightPanelOpen = true;
+      ws.rightPanelTab = 'chat';
+      ws.designPopover = null;
+      if (draft.canvas.size.width < 900) ws.leftPanelOpen = false;
+      return;
+    }
+    case 'ui/rightTabSelected': {
+      ws.rightPanelTab = event.tab;
+      ws.rightPanelOpen = true;
+      if (event.tab !== 'design') ws.designPopover = null;
+      return;
+    }
+    case 'ui/designPopoverToggled': {
+      if (event.popover === null) {
+        ws.designPopover = null;
+      } else {
+        ws.designPopover = ws.designPopover === event.popover ? null : event.popover;
+        ws.rightPanelTab = 'design';
+        ws.rightPanelOpen = true;
+      }
+      return;
+    }
+    case 'ui/escapePressed': {
+      if (draft.modals.doodle || draft.modals.newProject || draft.canvas.placingComment) return;
+      if (ws.designPopover !== null) {
+        ws.designPopover = null;
+      }
+      return;
+    }
+    case 'ui/canvasResized': {
+      const prevWidth = draft.canvas.size.width;
+      const nextWidth = event.size.width;
+      if (prevWidth >= 560 && nextWidth < 560) {
+        ws.leftPanelOpen = false;
+        ws.rightPanelOpen = false;
+      } else if (prevWidth >= 900 && nextWidth < 900) {
+        // Splitscreen: tuck Entities into a 1-click corner icon, keep Chat visible beside the canvas
+        ws.leftPanelOpen = false;
+        ws.rightPanelOpen = true;
+      }
+      return;
+    }
+    case 'ui/panelToggled': {
+      const narrow = draft.canvas.size.width < 900;
+      if (event.side === 'left') {
+        ws.leftPanelOpen = !ws.leftPanelOpen;
+        if (narrow && ws.leftPanelOpen) ws.rightPanelOpen = false;
+      } else {
+        ws.rightPanelOpen = !ws.rightPanelOpen;
+        if (!ws.rightPanelOpen) ws.designPopover = null;
+        if (narrow && ws.rightPanelOpen) ws.leftPanelOpen = false;
+      }
+      return;
+    }
+    case 'ui/panelsAllToggled': {
+      if (ws.leftPanelOpen || ws.rightPanelOpen) {
+        ws.leftPanelOpen = false;
+        ws.rightPanelOpen = false;
+        ws.designPopover = null;
+      } else {
+        const narrow = draft.canvas.size.width < 900;
+        ws.leftPanelOpen = !narrow;
+        ws.rightPanelOpen = true;
+      }
+      return;
+    }
+    case 'ui/newProjectSubmitted': {
+      const id = `custom-${event.id}`;
+      const project = {
+        id,
+        title: event.title.trim() || 'Untitled Study',
+        collectionTitle: 'Custom Study',
+        bookId: null,
+        sceneIndex: 0,
+        defaultLook: 'brushed',
+        isDrawingsOnly: !event.imageDataUrl,
+        isCustom: true,
+        pipeline: {
+          sketch: event.imageDataUrl || null,
+          illustration: event.imageDataUrl || null,
+          canvas: false,
+        },
+      };
+      ws.projects.unshift(project);
+      ws.openProjectId = id;
+      ws.screen = 'workspace';
+      ws.now = event.at;
+      return;
+    }
+  }
+};

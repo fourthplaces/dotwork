@@ -1,0 +1,151 @@
+import { useCallback, useRef } from 'react';
+import type { MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent } from 'react';
+import type { BoardCanvasItem } from '@dotwork/stage-protocol';
+
+export type CanvasBoardLayerProps = {
+  canvases: BoardCanvasItem[];
+  activeCanvasId: string;
+  zoom: number;
+  onSelectCanvas: (canvasId: string) => void;
+  onMoveCanvas: (canvasId: string, x: number, y: number) => void;
+  onCanvasElement: (canvasId: string, el: HTMLCanvasElement | null) => void;
+  onSurfaceClick?: (canvasId: string, normPoint: { x: number; y: number }, altKey: boolean) => void;
+};
+
+type DragSession = {
+  canvasId: string;
+  pointerId: number;
+  startClientX: number;
+  startClientY: number;
+  originX: number;
+  originY: number;
+};
+
+export function CanvasBoardLayer(props: CanvasBoardLayerProps) {
+  const {
+    canvases,
+    activeCanvasId,
+    zoom,
+    onSelectCanvas,
+    onMoveCanvas,
+    onCanvasElement,
+    onSurfaceClick,
+  } = props;
+  const dragRef = useRef<DragSession | null>(null);
+  const elMapRef = useRef(new Map<string, HTMLCanvasElement>());
+  const onCanvasElementRef = useRef(onCanvasElement);
+  onCanvasElementRef.current = onCanvasElement;
+  const refCallbacksRef = useRef(new Map<string, (el: HTMLCanvasElement | null) => void>());
+
+  const getCanvasRef = useCallback((canvasId: string) => {
+    let fn = refCallbacksRef.current.get(canvasId);
+    if (!fn) {
+      fn = (el: HTMLCanvasElement | null) => {
+        const prev = elMapRef.current.get(canvasId) ?? null;
+        if (prev === el) return;
+        if (el) {
+          elMapRef.current.set(canvasId, el);
+        } else {
+          elMapRef.current.delete(canvasId);
+        }
+        onCanvasElementRef.current(canvasId, el);
+      };
+      refCallbacksRef.current.set(canvasId, fn);
+    }
+    return fn;
+  }, []);
+
+  const handleTitlePointerDown = (
+    ev: ReactPointerEvent<HTMLDivElement>,
+    item: BoardCanvasItem,
+  ) => {
+    if (ev.button !== 0) return;
+    ev.stopPropagation();
+    onSelectCanvas(item.id);
+    ev.currentTarget.setPointerCapture(ev.pointerId);
+    dragRef.current = {
+      canvasId: item.id,
+      pointerId: ev.pointerId,
+      startClientX: ev.clientX,
+      startClientY: ev.clientY,
+      originX: item.x,
+      originY: item.y,
+    };
+  };
+
+  const handleTitlePointerMove = (ev: ReactPointerEvent<HTMLDivElement>) => {
+    const drag = dragRef.current;
+    if (!drag || drag.pointerId !== ev.pointerId) return;
+    ev.stopPropagation();
+    const scale = Math.max(0.15, zoom || 1);
+    const nextX = drag.originX + (ev.clientX - drag.startClientX) / scale;
+    const nextY = drag.originY + (ev.clientY - drag.startClientY) / scale;
+    onMoveCanvas(drag.canvasId, Math.round(nextX), Math.round(nextY));
+  };
+
+  const handleTitlePointerUp = (ev: ReactPointerEvent<HTMLDivElement>) => {
+    const drag = dragRef.current;
+    if (!drag || drag.pointerId !== ev.pointerId) return;
+    if (ev.currentTarget.hasPointerCapture(ev.pointerId)) {
+      ev.currentTarget.releasePointerCapture(ev.pointerId);
+    }
+    dragRef.current = null;
+  };
+
+  const handleBodyClick = (ev: ReactMouseEvent<HTMLDivElement>, item: BoardCanvasItem) => {
+    if (!onSurfaceClick) return;
+    const rect = ev.currentTarget.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    const nx = (ev.clientX - rect.left) / rect.width;
+    const ny = (ev.clientY - rect.top) / rect.height;
+    onSurfaceClick(item.id, { x: nx, y: ny }, ev.altKey);
+  };
+
+  return (
+    <div className="dw-board-layer" data-testid="canvas-board-layer">
+      {canvases.map((item) => {
+        const active = item.id === activeCanvasId;
+        return (
+          <div
+            key={item.id}
+            className={`dw-board-card${active ? ' dw-board-card--active' : ''}`}
+            data-testid={`board-card-${item.id}`}
+            data-active={active ? 'true' : 'false'}
+            style={{
+              left: `${item.x}px`,
+              top: `${item.y}px`,
+              width: `${item.width}px`,
+              height: `${item.height}px`,
+            }}
+            onPointerDown={(ev) => {
+              ev.stopPropagation();
+              if (!active) onSelectCanvas(item.id);
+            }}
+          >
+            <div
+              className="dw-board-card-head"
+              data-testid={`board-drag-${item.id}`}
+              title="Drag to reposition canvas"
+              onPointerDown={(ev) => handleTitlePointerDown(ev, item)}
+              onPointerMove={handleTitlePointerMove}
+              onPointerUp={handleTitlePointerUp}
+              onPointerCancel={handleTitlePointerUp}
+            >
+              <span className="dw-board-card-title">{item.title}</span>
+              <span className="dw-board-card-dim">
+                {item.width}×{item.height}
+              </span>
+            </div>
+            <div
+              className="dw-board-card-body"
+              style={{ width: `${item.width}px`, height: `${item.height}px` }}
+              onClick={(ev) => handleBodyClick(ev, item)}
+            >
+              <canvas ref={getCanvasRef(item.id)} />
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}

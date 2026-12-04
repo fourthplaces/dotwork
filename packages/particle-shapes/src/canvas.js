@@ -10,8 +10,9 @@ import { fitOf } from './page.js';
 // how many of the screen's dots make one of the page's ("dpr"), and the fit ("unit").
 const sizedTo = canvas => {
   const dpr = globalThis.devicePixelRatio || 1,
-    w = Math.round(canvas.clientWidth * dpr),
-    h = Math.round(canvas.clientHeight * dpr);
+    hasClient = typeof canvas.clientWidth === 'number' && canvas.clientWidth > 0,
+    w = hasClient ? Math.round(canvas.clientWidth * dpr) : canvas.width,
+    h = hasClient ? Math.round(canvas.clientHeight * dpr) : canvas.height;
   if (canvas.width !== w || canvas.height !== h) {
     canvas.width = w;
     canvas.height = h;

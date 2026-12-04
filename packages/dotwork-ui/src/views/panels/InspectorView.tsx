@@ -1,0 +1,674 @@
+import { useEffect, useRef, useState } from 'react';
+import type {
+  InspectorControlSpec,
+  InspectorControlValue,
+  InspectorSection,
+} from '@dotwork/stage-protocol';
+
+export type InspectorViewProps = {
+  sections: InspectorSection[];
+  onChange: (
+    targetId: string | null,
+    controlId: string,
+    value: InspectorControlValue,
+    coalesceKey?: string,
+  ) => void;
+  onToggleLock?: (targetId: string | null, controlId: string, locked: boolean) => void;
+};
+
+function formatSliderValue(value: number, step: number, unit?: string): string {
+  let formatted: string;
+  if (step >= 1) {
+    formatted = Math.round(value).toLocaleString('en-US');
+  } else if (step >= 0.1) {
+    formatted = value.toFixed(1);
+  } else if (step >= 0.01) {
+    formatted = value.toFixed(2);
+  } else if (step >= 0.001) {
+    formatted = value.toFixed(3);
+  } else {
+    formatted = value.toFixed(4);
+  }
+  return unit ? `${formatted}${unit}` : formatted;
+}
+
+function LockButton(props: {
+  controlId: string;
+  label: string;
+  locked: boolean;
+  onToggle: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      className={`dw-insp-lock${props.locked ? ' dw-insp-lock--on' : ''}`}
+      aria-pressed={props.locked}
+      title={props.locked ? `Unlock ${props.label}` : `Lock ${props.label} during Roll`}
+      aria-label={props.locked ? `Unlock ${props.label}` : `Lock ${props.label}`}
+      data-testid={`inspector-lock-${props.controlId}`}
+      onClick={props.onToggle}
+    >
+      <svg width="11" height="11" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+        {props.locked ? (
+          <path
+            d="M4.5 7V5a3.5 3.5 0 0 1 7 0v2M3.5 7h9a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1V8a1 1 0 0 1 1-1Z"
+            stroke="currentColor"
+            strokeWidth="1.5"
+            strokeLinecap="round"
+          />
+        ) : (
+          <path
+            d="M11.5 5a3.5 3.5 0 0 0-7 0v2M3.5 7h9a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1V8a1 1 0 0 1 1-1Z"
+            stroke="currentColor"
+            strokeWidth="1.4"
+            strokeLinecap="round"
+            opacity="0.6"
+          />
+        )}
+      </svg>
+    </button>
+  );
+}
+
+function SliderControlRow(props: {
+  targetId: string | null;
+  control: Extract<InspectorControlSpec, { kind: 'slider' }>;
+  onChange: InspectorViewProps['onChange'];
+  onToggleLock?: InspectorViewProps['onToggleLock'];
+}) {
+  const { targetId, control, onChange, onToggleLock } = props;
+  const [dragging, setDragging] = useState(false);
+  const [localValue, setLocalValue] = useState(control.value);
+  const dragSeqRef = useRef(0);
+  const activeKeyRef = useRef<string | undefined>(undefined);
+  const pendingValueRef = useRef<number>(control.value);
+
+  useEffect(() => {
+    if (!dragging) {
+      setLocalValue(control.value);
+      pendingValueRef.current = control.value;
+    }
+  }, [control.value, dragging]);
+
+  const span = control.max > control.min ? control.max - control.min : 1;
+  const pct =
+    control.max > control.min
+      ? Math.max(0, Math.min(100, ((localValue - control.min) / span) * 100))
+      : 0;
+
+  let sweetLeftPct: number | null = null;
+  let sweetWidthPct: number | null = null;
+  if (control.sweetRange && control.max > control.min) {
+    const lo = Math.max(0, Math.min(100, ((control.sweetRange[0] - control.min) / span) * 100));
+    const hi = Math.max(lo, Math.min(100, ((control.sweetRange[1] - control.min) / span) * 100));
+    sweetLeftPct = lo;
+    sweetWidthPct = Math.max(2, hi - lo);
+  }
+
+  return (
+    <div
+      className={`dw-insp-row dw-insp-row--stack${control.locked ? ' dw-insp-row--locked' : ''}`}
+      data-testid={`inspector-control-${control.id}`}
+    >
+      <div className="dw-insp-label-row">
+        <span className="dw-insp-label-wrap">
+          {control.lockable && onToggleLock ? (
+            <LockButton
+              controlId={control.id}
+              label={control.label}
+              locked={Boolean(control.locked)}
+              onToggle={() => onToggleLock(targetId, control.id, !control.locked)}
+            />
+          ) : null}
+          <label className="dw-insp-label" htmlFor={`dw-ctl-${control.id}`}>
+            {control.label}
+          </label>
+        </span>
+        <span className="dw-insp-val">
+          {formatSliderValue(localValue, control.step, control.unit)}
+        </span>
+      </div>
+      <div className="dw-insp-slider-wrap">
+        {sweetLeftPct !== null && sweetWidthPct !== null ? (
+          <div
+            className="dw-insp-sweet-band"
+            data-testid={`inspector-sweet-${control.id}`}
+            title={`Sweet zone: ${control.sweetRange![0]} – ${control.sweetRange![1]}`}
+            style={{ left: `${sweetLeftPct}%`, width: `${sweetWidthPct}%` }}
+            aria-hidden="true"
+          />
+        ) : null}
+        <input
+          id={`dw-ctl-${control.id}`}
+          type="range"
+          className="dw-insp-slider"
+          min={control.min}
+          max={control.max}
+          step={control.step}
+          value={localValue}
+          style={{
+            background: `linear-gradient(to right, rgba(242, 241, 236, 0.72) 0%, rgba(242, 241, 236, 0.72) ${pct}%, rgba(255, 255, 255, 0.12) ${pct}%, rgba(255, 255, 255, 0.12) 100%)`,
+          }}
+          onPointerDown={() => {
+            dragSeqRef.current += 1;
+            activeKeyRef.current = `${targetId ?? 'scene'}:${control.id}:${dragSeqRef.current}`;
+            setDragging(true);
+          }}
+          onChange={(e) => {
+            const next = Number(e.target.value);
+            if (!Number.isFinite(next)) return;
+            setLocalValue(next);
+            pendingValueRef.current = next;
+            if (control.livePreview) {
+              onChange(targetId, control.id, next, activeKeyRef.current);
+            }
+          }}
+          onPointerUp={() => {
+            setDragging(false);
+            if (!control.livePreview && pendingValueRef.current !== control.value) {
+              onChange(targetId, control.id, pendingValueRef.current, activeKeyRef.current);
+            }
+            activeKeyRef.current = undefined;
+          }}
+          onPointerCancel={() => {
+            setDragging(false);
+            setLocalValue(control.value);
+            activeKeyRef.current = undefined;
+          }}
+          onKeyUp={(e) => {
+            if (
+              e.key === 'ArrowLeft' ||
+              e.key === 'ArrowRight' ||
+              e.key === 'ArrowUp' ||
+              e.key === 'ArrowDown' ||
+              e.key === 'Enter'
+            ) {
+              if (!control.livePreview && pendingValueRef.current !== control.value) {
+                dragSeqRef.current += 1;
+                onChange(
+                  targetId,
+                  control.id,
+                  pendingValueRef.current,
+                  `${targetId ?? 'scene'}:${control.id}:${dragSeqRef.current}`,
+                );
+              }
+            }
+          }}
+        />
+      </div>
+    </div>
+  );
+}
+
+function SelectControlRow(props: {
+  targetId: string | null;
+  control: Extract<InspectorControlSpec, { kind: 'select' }>;
+  onChange: InspectorViewProps['onChange'];
+  onToggleLock?: InspectorViewProps['onToggleLock'];
+}) {
+  const { targetId, control, onChange, onToggleLock } = props;
+  return (
+    <div
+      className={`dw-insp-row dw-insp-row--inline${control.locked ? ' dw-insp-row--locked' : ''}`}
+      data-testid={`inspector-control-${control.id}`}
+    >
+      <span className="dw-insp-label-wrap">
+        {control.lockable && onToggleLock ? (
+          <LockButton
+            controlId={control.id}
+            label={control.label}
+            locked={Boolean(control.locked)}
+            onToggle={() => onToggleLock(targetId, control.id, !control.locked)}
+          />
+        ) : null}
+        <label className="dw-insp-label" htmlFor={`dw-ctl-${control.id}`}>
+          {control.label}
+        </label>
+      </span>
+      <select
+        id={`dw-ctl-${control.id}`}
+        className="dw-insp-select"
+        value={control.value}
+        onChange={(e) => onChange(targetId, control.id, e.target.value)}
+      >
+        {control.options.map((opt) => (
+          <option key={opt.value} value={opt.value}>
+            {opt.label}
+          </option>
+        ))}
+      </select>
+    </div>
+  );
+}
+
+function ColorControlRow(props: {
+  targetId: string | null;
+  control: Extract<InspectorControlSpec, { kind: 'color' }>;
+  onChange: InspectorViewProps['onChange'];
+  onToggleLock?: InspectorViewProps['onToggleLock'];
+}) {
+  const { targetId, control, onChange, onToggleLock } = props;
+  const pickSeqRef = useRef(0);
+  const currentHex = control.value.toLowerCase();
+
+  return (
+    <div
+      className={`dw-insp-row dw-insp-row--stack${control.locked ? ' dw-insp-row--locked' : ''}`}
+      data-testid={`inspector-control-${control.id}`}
+    >
+      <div className="dw-insp-label-row">
+        <span className="dw-insp-label-wrap">
+          {control.lockable && onToggleLock ? (
+            <LockButton
+              controlId={control.id}
+              label={control.label}
+              locked={Boolean(control.locked)}
+              onToggle={() => onToggleLock(targetId, control.id, !control.locked)}
+            />
+          ) : null}
+          <span className="dw-insp-label">{control.label}</span>
+        </span>
+        <label className="dw-insp-color-chip" title="Choose color">
+          <span className="dw-insp-color-dot" style={{ background: control.value }} />
+          <span className="dw-insp-val">{control.value.toUpperCase()}</span>
+          <input
+            type="color"
+            className="dw-insp-color-native"
+            value={control.value}
+            onClick={() => {
+              pickSeqRef.current += 1;
+            }}
+            onChange={(e) => {
+              onChange(
+                targetId,
+                control.id,
+                e.target.value,
+                `${targetId ?? 'scene'}:${control.id}:${pickSeqRef.current}`,
+              );
+            }}
+          />
+        </label>
+      </div>
+      {control.swatches && control.swatches.length > 0 ? (
+        <div className="dw-insp-swatches">
+          {control.swatches.map((hex) => {
+            const active = hex.toLowerCase() === currentHex;
+            return (
+              <button
+                key={hex}
+                type="button"
+                className={`dw-insp-swatch${active ? ' dw-insp-swatch--active' : ''}`}
+                style={{ background: hex }}
+                title={hex.toUpperCase()}
+                aria-label={`${control.label} ${hex}`}
+                aria-pressed={active}
+                onClick={() => onChange(targetId, control.id, hex)}
+              />
+            );
+          })}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function ToggleControlRow(props: {
+  targetId: string | null;
+  control: Extract<InspectorControlSpec, { kind: 'toggle' }>;
+  onChange: InspectorViewProps['onChange'];
+  onToggleLock?: InspectorViewProps['onToggleLock'];
+}) {
+  const { targetId, control, onChange, onToggleLock } = props;
+  return (
+    <div
+      className={`dw-insp-row dw-insp-row--inline${control.locked ? ' dw-insp-row--locked' : ''}`}
+      data-testid={`inspector-control-${control.id}`}
+    >
+      <span className="dw-insp-label-wrap">
+        {control.lockable && onToggleLock ? (
+          <LockButton
+            controlId={control.id}
+            label={control.label}
+            locked={Boolean(control.locked)}
+            onToggle={() => onToggleLock(targetId, control.id, !control.locked)}
+          />
+        ) : null}
+        <span className="dw-insp-label">{control.label}</span>
+      </span>
+      <button
+        type="button"
+        role="switch"
+        aria-checked={control.value}
+        className={`dw-insp-switch${control.value ? ' dw-insp-switch--on' : ''}`}
+        onClick={() => onChange(targetId, control.id, !control.value)}
+      >
+        <span className="dw-insp-switch-thumb" />
+      </button>
+    </div>
+  );
+}
+
+function SeedControlRow(props: {
+  targetId: string | null;
+  control: Extract<InspectorControlSpec, { kind: 'seed' }>;
+  onChange: InspectorViewProps['onChange'];
+  onToggleLock?: InspectorViewProps['onToggleLock'];
+}) {
+  const { targetId, control, onChange, onToggleLock } = props;
+  const [draft, setDraft] = useState(control.value);
+
+  useEffect(() => {
+    setDraft(control.value);
+  }, [control.value]);
+
+  return (
+    <div
+      className={`dw-insp-row dw-insp-row--stack${control.locked ? ' dw-insp-row--locked' : ''}`}
+      data-testid={`inspector-control-${control.id}`}
+    >
+      <div className="dw-insp-label-row">
+        <span className="dw-insp-label-wrap">
+          {control.lockable && onToggleLock ? (
+            <LockButton
+              controlId={control.id}
+              label={control.label}
+              locked={Boolean(control.locked)}
+              onToggle={() => onToggleLock(targetId, control.id, !control.locked)}
+            />
+          ) : null}
+          <label className="dw-insp-label" htmlFor={`dw-ctl-${control.id}`}>
+            {control.label}
+          </label>
+        </span>
+      </div>
+      <div className="dw-insp-seed-row">
+        <input
+          id={`dw-ctl-${control.id}`}
+          type="text"
+          className="dw-insp-text dw-insp-text--mono"
+          value={draft}
+          data-testid={`inspector-seed-${control.id}`}
+          onChange={(e) => {
+            const next = e.target.value;
+            setDraft(next);
+            if (next.trim()) onChange(targetId, control.id, next);
+          }}
+        />
+        <button
+          type="button"
+          className="dw-insp-reroll-btn"
+          title="Re-roll seed"
+          aria-label="Re-roll seed"
+          data-testid={`inspector-reroll-${control.id}`}
+          onClick={() => onChange(targetId, control.id, '__reroll__')}
+        >
+          ↻
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function TextControlRow(props: {
+  targetId: string | null;
+  control: Extract<InspectorControlSpec, { kind: 'text' }>;
+  onChange: InspectorViewProps['onChange'];
+}) {
+  const { targetId, control, onChange } = props;
+  const [draft, setDraft] = useState(control.value);
+
+  useEffect(() => {
+    setDraft(control.value);
+  }, [control.value]);
+
+  return (
+    <div className="dw-insp-row dw-insp-row--stack" data-testid={`inspector-control-${control.id}`}>
+      <label className="dw-insp-label" htmlFor={`dw-ctl-${control.id}`}>
+        {control.label}
+      </label>
+      <input
+        id={`dw-ctl-${control.id}`}
+        type="text"
+        className="dw-insp-text"
+        value={draft}
+        placeholder={control.placeholder}
+        data-testid={`inspector-text-${control.id}`}
+        onChange={(e) => {
+          const next = e.target.value;
+          setDraft(next);
+          onChange(targetId, control.id, next);
+        }}
+      />
+    </div>
+  );
+}
+
+function PillsControlRow(props: {
+  targetId: string | null;
+  control: Extract<InspectorControlSpec, { kind: 'pills' }>;
+  onChange: InspectorViewProps['onChange'];
+}) {
+  const { targetId, control, onChange } = props;
+  return (
+    <div className="dw-insp-row dw-insp-row--stack" data-testid={`inspector-control-${control.id}`}>
+      <span className="dw-insp-label">{control.label}</span>
+      <div className="dw-insp-pills" role="group" aria-label={control.label}>
+        {control.options.map((opt) => {
+          const active = opt.value === control.value;
+          return (
+            <button
+              key={opt.value}
+              type="button"
+              className={`dw-insp-pill${active ? ' dw-insp-pill--active' : ''}`}
+              aria-pressed={active}
+              data-testid={`inspector-pill-${control.id}-${opt.value}`}
+              onClick={() => onChange(targetId, control.id, opt.value)}
+            >
+              {opt.label}
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+function ImageControlRow(props: {
+  targetId: string | null;
+  control: Extract<InspectorControlSpec, { kind: 'image' }>;
+  onChange: InspectorViewProps['onChange'];
+}) {
+  const { targetId, control, onChange } = props;
+  const fileRef = useRef<HTMLInputElement | null>(null);
+
+  return (
+    <div className="dw-insp-row dw-insp-row--stack" data-testid={`inspector-control-${control.id}`}>
+      <div className="dw-insp-label-row">
+        <span className="dw-insp-label">{control.label}</span>
+        <button
+          type="button"
+          className="dw-insp-upload-btn"
+          data-testid={`inspector-upload-${control.id}`}
+          onClick={() => fileRef.current?.click()}
+        >
+          Upload…
+        </button>
+        <input
+          ref={fileRef}
+          type="file"
+          accept="image/*"
+          className="dw-sr-only"
+          onChange={(e) => {
+            const file = e.target.files?.[0];
+            e.target.value = '';
+            if (!file) return;
+            const reader = new FileReader();
+            reader.onload = () => {
+              if (typeof reader.result === 'string') {
+                onChange(targetId, control.id, reader.result);
+              }
+            };
+            reader.readAsDataURL(file);
+          }}
+        />
+      </div>
+      {control.samples && control.samples.length > 0 ? (
+        <div className="dw-insp-pills" role="group" aria-label="Demo samples">
+          {control.samples.map((s) => {
+            const active = control.value === s.id;
+            return (
+              <button
+                key={s.id}
+                type="button"
+                className={`dw-insp-pill${active ? ' dw-insp-pill--active' : ''}`}
+                aria-pressed={active}
+                data-testid={`inspector-sample-${s.id}`}
+                onClick={() => onChange(targetId, control.id, `sample:${s.id}`)}
+              >
+                {s.label}
+              </button>
+            );
+          })}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function ActionControlRow(props: {
+  targetId: string | null;
+  control: Extract<InspectorControlSpec, { kind: 'action' }>;
+  onChange: InspectorViewProps['onChange'];
+}) {
+  const { targetId, control, onChange } = props;
+  return (
+    <div className="dw-insp-row" data-testid={`inspector-control-${control.id}`}>
+      <button
+        type="button"
+        disabled={control.disabled || control.busy}
+        className={`dw-wb-btn dw-insp-action-btn${control.accent ? ' dw-wb-btn--accent' : ''}${control.active ? ' dw-wb-btn--active' : ''}`}
+        data-testid={`inspector-action-${control.id}`}
+        onClick={() => onChange(targetId, control.id, true)}
+      >
+        {control.label}
+      </button>
+    </div>
+  );
+}
+
+export function InspectorView(props: InspectorViewProps) {
+  if (props.sections.length === 0) {
+    return (
+      <div className="dw-insp-empty" data-testid="design-inspector-empty">
+        No controls exposed for this scene.
+      </div>
+    );
+  }
+
+  return (
+    <div className="dw-insp" data-testid="design-inspector">
+      {props.sections.map((section) => (
+        <section
+          key={section.id}
+          className="dw-insp-section"
+          data-testid={`inspector-section-${section.id}`}
+        >
+          <div className="dw-insp-section-title">{section.title}</div>
+          <div className="dw-insp-controls">
+            {section.controls.map((control) => {
+              const targetId = section.targetId ?? null;
+              switch (control.kind) {
+                case 'slider':
+                  return (
+                    <SliderControlRow
+                      key={control.id}
+                      targetId={targetId}
+                      control={control}
+                      onChange={props.onChange}
+                      onToggleLock={props.onToggleLock}
+                    />
+                  );
+                case 'select':
+                  return (
+                    <SelectControlRow
+                      key={control.id}
+                      targetId={targetId}
+                      control={control}
+                      onChange={props.onChange}
+                      onToggleLock={props.onToggleLock}
+                    />
+                  );
+                case 'color':
+                  return (
+                    <ColorControlRow
+                      key={control.id}
+                      targetId={targetId}
+                      control={control}
+                      onChange={props.onChange}
+                      onToggleLock={props.onToggleLock}
+                    />
+                  );
+                case 'toggle':
+                  return (
+                    <ToggleControlRow
+                      key={control.id}
+                      targetId={targetId}
+                      control={control}
+                      onChange={props.onChange}
+                      onToggleLock={props.onToggleLock}
+                    />
+                  );
+                case 'seed':
+                  return (
+                    <SeedControlRow
+                      key={control.id}
+                      targetId={targetId}
+                      control={control}
+                      onChange={props.onChange}
+                      onToggleLock={props.onToggleLock}
+                    />
+                  );
+                case 'text':
+                  return (
+                    <TextControlRow
+                      key={control.id}
+                      targetId={targetId}
+                      control={control}
+                      onChange={props.onChange}
+                    />
+                  );
+                case 'pills':
+                  return (
+                    <PillsControlRow
+                      key={control.id}
+                      targetId={targetId}
+                      control={control}
+                      onChange={props.onChange}
+                    />
+                  );
+                case 'image':
+                  return (
+                    <ImageControlRow
+                      key={control.id}
+                      targetId={targetId}
+                      control={control}
+                      onChange={props.onChange}
+                    />
+                  );
+                case 'action':
+                  return (
+                    <ActionControlRow
+                      key={control.id}
+                      targetId={targetId}
+                      control={control}
+                      onChange={props.onChange}
+                    />
+                  );
+              }
+            })}
+          </div>
+        </section>
+      ))}
+    </div>
+  );
+}

@@ -18,7 +18,7 @@
    THE CANVAS IS THE PAINTER'S ALONE. It sets the graphics card up once, when it is made, and every painting after
    trusts that nothing else has drawn on that canvas.
    ============================================================ */
-import { PAGE, EYE } from './page.js';
+import { EYE } from './page.js';
 import { sizedTo } from './canvas.js';
 // (how many across a sheet of dots is; and how many across the grid of ways: the painter's own
 // grid of ways, from the processor, is as many across as the card's)
@@ -27,6 +27,10 @@ import { WAYS_ACROSS } from './card-strokes.js';
 import { createCard } from './card.js';
 import { toldOver, turnedBy, notLessThanNone } from './told.js';
 import { styleOf } from './styles.js';
+import { createPaperTexture } from './painterly-paper.js';
+import { createImpastoPass } from './impasto.js';
+import { createPainterlyPipeline } from './painterly.js';
+import { createBackplatePass } from './backplates.js';
 
 // HOW WIDE A STROKE IS: one unit of the page is so many strokes across; and never under so many of
 // the canvas's own units.
@@ -89,8 +93,10 @@ const GIVEN = `#version 300 es
   out vec2 dabbed;
   /* (how long a stroke is at the most, in its own widths: styles.js, "longest") */
   uniform float longest;
-  /* (how a dot that is less seen is shown: styles.js, "sinks") */
-  uniform float sinks;`;
+  /* (optional per-dot focus brightness [0..1]; defaults to 1.0 when unset) */
+  in float focus;
+  /* (native scene G-Buffer payload: x=normDepth, yz=encoded screen-space flow tangent) */
+  out vec3 gbufData;`;
 // GIVEN BY THE PROCESSOR: one number for each dot of each thing it wears, and its way as a grid
 // of fine numbers.
 const FROM_ROWS = `
@@ -158,15 +164,12 @@ const RIBBON = `
     float sized = size * mix(1.0, by, smaller) * wideBy * mix(1.0, 0.3 + 2.0 * own * own, vary);
 
     float len = stands ? 0.0 : howLong * unit;
-    float body = seen * here > ${fine(FAINTEST)} ? max(0.35, wide * sized * 0.5) : 0.0;
-    /* A DOT THAT IS LESS SEEN SINKS INTO THE GROUND (styles.js, "sinks"): by its colour first, and
-       then it narrows to nothing; it is not thin paint. */
-    float there = clamp(seen * here, 0.0, 1.0);
-    body *= mix(1.0, smoothstep(0.0, 0.3, there), sinks);
+    float rawBody = wide * sized * 0.5;
     /* (a brush pressed down and drawn along leaves a wider mark than one touched to the canvas) */
-    float drawn = clamp(len / (body * 5.0 + 0.001), 0.0, 1.0);
-    /* (and a dot that stands may be bigger than the book says: styles.js, "big") */
-    body *= mix(big, fat, drawn);
+    float drawn = clamp(len / (max(0.35, rawBody) * 5.0 + 0.001), 0.0, 1.0);
+    /* (and a dot that stands may be bigger than the book says: styles.js, "big"; floor after
+       scaling so intentionally fine per-dot strands can stay genuinely hair-thin even in brushed) */
+    float body = seen * here > ${fine(FAINTEST)} ? max(0.35, rawBody * mix(big, fat, drawn)) : 0.0;
     chance = own;
     /* A STROKE IS NO LONGER THAN SO MANY OF ITS OWN WIDTHS (styles.js, "longest"): a mark of
        paint has a length on the canvas, however fast what left it was going. So only the end of
@@ -212,7 +215,8 @@ const RIBBON = `
       body = body > 0.0 ? cell * 0.5 - 0.6 : 0.0;
     }
     /* (painted a second time as its glow, it reaches so many times wider: GLOW) */
-    lit = halo * glow * ${fine(GLOW.strength)} * sunk;
+    float litFocus = clamp(focus, 0.0, 1.0);
+    lit = halo * glow * ${fine(GLOW.strength)} * sunk * litFocus;
     radius = halo > 0.5 ? body * glowWide : body;
     /* (what is drawn on reaches half a screen-dot past its edge: the edge is faded across one
        screen-dot, half of it either side. See PAINT.) */
@@ -236,12 +240,18 @@ const RIBBON = `
     vec3 bow = 0.5 + 0.5 * cos(6.2832 * (where + vec3(0.0, 0.33, 0.67)));
     c = mix(c, bow * (0.35 + 0.65 * light), rainbow);
     float comes = 0.5 + 0.5 * sin(now * (1.5 + 3.0 * own) + own * 40.0);
-    float shown = mix(there, 1.0, sinks) * strength * mix(1.0, comes * comes, twinkle);
-    c = mix(c, ground, sinks * (1.0 - there));
+    float shown = clamp(seen * here, 0.0, 1.0) * strength * mix(1.0, comes * comes, twinkle);
     /* WHAT IS FAR SINKS INTO THE GROUND BY ITS COLOUR, and is as much there as ever: paint that
        is far is not thin paint. Craig, 29 November: "far fade should be color change. Not
        alpha change". */
-    colour = vec4(mix(ground, c, sunk), min(1.0, shown) * fainter);
+    float dimColor = mix(0.22, 1.0, litFocus);
+    float dimAlpha = mix(0.35, 1.0, litFocus);
+    colour = vec4(mix(ground, c, sunk * dimColor), min(1.0, shown) * fainter * dimAlpha);
+    float normDepth = clamp((deep + 0.8) / 2.2, 0.0, 1.0);
+    vec2 flowVec = (!stands && len > 0.5 && halo <= 0.5)
+      ? u * clamp(len / 14.0, 0.0, 1.0)
+      : vec2(0.0);
+    gbufData = vec3(normDepth, flowVec * 0.5 + 0.5);
   }`;
 // WHAT IS PAINTED AT EACH PLACE IN IT: its colour, out to its edge, and round at both ends.
 // THE EDGE IS FADED ACROSS ONE SCREEN-DOT, AND NO MORE: half of it outside, half inside, so that
@@ -260,14 +270,35 @@ const PAINT = `#version 300 es
   in float lit;
   in float chance;
   in vec2 dabbed;
-  uniform float bristles, dry, grain;
-  out vec4 paint_;
+  in vec3 gbufData;
+  uniform int gbufMode;
+  uniform float bristles, dry, grain, bend, relief, paper;
+  layout(location = 0) out vec4 paint_;
+  layout(location = 1) out vec4 height_;
   /* (a chance for each whole number: the same wherever it is asked) */
   float chanceOf(float n) { return fract(sin(n * 12.9898 + 4.1414) * 43758.5453); }
+  float toothNoise(vec2 p) {
+    vec2 cell = floor(p);
+    vec2 f = fract(p);
+    vec2 u = f * f * (3.0 - 2.0 * f);
+    float a = fract(sin(dot(cell, vec2(12.9898, 78.233))) * 43758.5453);
+    float b = fract(sin(dot(cell + vec2(1.0, 0.0), vec2(12.9898, 78.233))) * 43758.5453);
+    float c = fract(sin(dot(cell + vec2(0.0, 1.0), vec2(12.9898, 78.233))) * 43758.5453);
+    float d = fract(sin(dot(cell + vec2(1.0, 1.0), vec2(12.9898, 78.233))) * 43758.5453);
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+  }
 
   void main() {
     float dx = place.x - clamp(place.x, 0.0, place.z);
-    float far = length(vec2(dx, place.y));
+    /* Optional parabolic stroke curvature inspired by Maxime Heckel painting9 */
+    float py = place.y;
+    if (bend > 0.001 && place.z > 0.5 && lit <= 0.0) {
+      float sn = clamp(place.x / max(place.z, 0.001), 0.0, 1.0) * 2.0 - 1.0;
+      float sgn = chance > 0.5 ? 1.0 : -1.0;
+      py -= sgn * bend * radius * 0.75 * (1.0 - sn * sn);
+    }
+    float far = length(vec2(dx, py));
+    if (far > radius + 0.5) discard;
     float edge = sqrt(max(radius * radius - ${fine(EDGE)}, 0.0));
     float out_ = 1.0 - clamp(far / max(radius, 0.001), 0.0, 1.0);
     /* A DAB OF PAINT IS NOT ROUND (styles.js, "dab"). Its edge is nearer its middle one way
@@ -277,7 +308,7 @@ const PAINT = `#version 300 es
        of those: a small dab that is very ragged only looks rough. Craig: "They still feel a
        bit rough".) */
     if (dabbed.y > 0.0 && lit <= 0.0) {
-      float turn = (far > 0.001 ? atan(place.y, dx) : 0.0) + dabbed.x;
+      float turn = (far > 0.001 ? atan(py, dx) : 0.0) + dabbed.x;
       float wave = 0.68 * cos(2.0 * turn + chance * 39.0) + 0.26 * cos(3.0 * turn + chance * 91.0)
         + 0.06 * cos(5.0 * turn + chance * 57.0);
       edge *= 1.0 - 0.3 * dabbed.y * (1.0 - wave);
@@ -293,7 +324,7 @@ const PAINT = `#version 300 es
       shape = clamp(thick + 0.5 - abs(far - (edge - thick)), 0.0, 1.0);
     } else if (mark == 3) {
       /* a tile: square */
-      shape = clamp(edge + 0.5 - max(abs(dx), abs(place.y)), 0.0, 1.0);
+      shape = clamp(edge + 0.5 - max(abs(dx), abs(py)), 0.0, 1.0);
     } else if (mark == 4) {
       /* chalk: the stroke, where the board's grain takes it */
       vec2 grain = floor(gl_FragCoord.xy / 1.5);
@@ -302,10 +333,11 @@ const PAINT = `#version 300 es
     } else if (mark == 5) {
       /* a star: four points, and a bright middle */
       float r_ = max(radius, 0.001);
-      float points = 1.0 - sqrt(abs(dx) / r_) - sqrt(abs(place.y) / r_);
+      float points = 1.0 - sqrt(abs(dx) / r_) - sqrt(abs(py) / r_);
       shape = max(clamp(points * 2.5, 0.0, 1.0), clamp(radius * 0.22 + 0.5 - far, 0.0, 1.0));
     }
     vec3 tint = colour.rgb;
+    float ridgeHeight = 0.55 * out_;
     if (mark == 6 && lit <= 0.0) {
       /* A BRUSH (styles.js, "brushed"). How far along the stroke this is, from its end (0) to
          where the brush is now (1); and how far across, from one side to the other. */
@@ -313,15 +345,16 @@ const PAINT = `#version 300 es
       float s = place.z > 0.5 ? clamp(place.x / place.z, 0.0, 1.0) : 1.0;
       /* ITS BRISTLES: so many lanes across it, each with its own share of paint, the same all
          along (they weave a little); between two lanes, between their two shares. */
-      float lane = (place.y / r_ * 0.5 + 0.5) * bristles + chance * 37.0
+      float lane = (py / r_ * 0.5 + 0.5) * bristles + chance * 37.0
         + 0.35 * sin(place.x / (r_ * 3.0) + chance * 6.2832);
       float within = fract(lane), first = floor(lane) + floor(chance * 977.0);
       float paint = mix(chanceOf(first), chanceOf(first + 1.0),
         within * within * (3.0 - 2.0 * within));
+      float tooth = toothNoise(gl_FragCoord.xy * 0.55);
       /* (a mark too small to show a bristle is not striped: it would only flicker) */
       float fine_ = smoothstep(1.2, 3.5, radius);
       /* (nor is one that is told to be flat: styles.js, "grain") */
-      paint = mix(0.5, paint, fine_ * grain);
+      paint = mix(0.5, paint * 0.82 + tooth * 0.18, fine_ * grain);
       /* IT IS NARROWER AT ITS END, where the brush was leaving the canvas */
       float held = mix(0.5, 1.0, smoothstep(0.0, 0.4, s));
       shape = clamp(edge * mix(1.0, held, fine_) + 0.5 - far, 0.0, 1.0);
@@ -329,9 +362,19 @@ const PAINT = `#version 300 es
       float gone = dry * (1.0 - s) * fine_ * grain;
       shape *= smoothstep(gone - 0.12, gone + 0.12, paint + 0.12);
       /* (more paint is a ridge that takes the light; less lets the dark under it through) */
-      tint = colour.rgb * (0.78 + 0.4 * paint)
+      float load = mix(0.32, 0.96, smoothstep(0.0, 0.78, s));
+      ridgeHeight = load * (0.28 + 0.72 * paint) * (0.82 + 0.18 * tooth) * (0.4 + 0.6 * out_);
+      /* When real impasto Sobel lighting is active, let the light pass sculpt the ridges instead of double-shading */
+      float bakedShade = 1.0 - clamp(relief, 0.0, 1.0) * 0.65;
+      vec3 shaded = colour.rgb * (0.78 + 0.4 * paint)
         + 0.08 * smoothstep(0.75, 1.0, paint) * fine_ * grain;
-      tint = mix(colour.rgb, tint, grain);
+      tint = mix(colour.rgb, shaded, grain * bakedShade);
+    } else if (mark == 7 && lit <= 0.0) {
+      /* ULTRA-FINE MICRO-GRAIN (styles.js, "grain"): soft Gaussian core with tapering tail. */
+      float u = far / max(radius, 0.001);
+      float s = place.z > 0.5 ? clamp(place.x / place.z, 0.0, 1.0) : 1.0;
+      shape = exp(-u * u * 2.4) * clamp((1.0 - u) * 3.0, 0.0, 1.0) * mix(0.28, 1.0, s);
+      ridgeHeight = shape * 0.6;
     }
     float a = colour.a * shape;
     /* (as a glow: strongest at the dot, and gone at its reach) */
@@ -342,6 +385,9 @@ const PAINT = `#version 300 es
        as it is; paint is handed over with how much of it there is */
     paint_ = blend == 2 ? vec4(mix(vec3(1.0), tint, a), 1.0)
       : blend == 1 || lit > 0.0 ? vec4(tint * a, a) : vec4(tint, a);
+    height_ = gbufMode == 1
+      ? (lit > 0.0 ? vec4(0.0) : vec4(gbufData, a))
+      : (lit > 0.0 ? vec4(0.0) : vec4(vec3(clamp(ridgeHeight, 0.0, 1.0)), a));
   }`;
 // THE PAINTER OF STROKES. It owns its canvas, and so the graphics card behind it. It gives:
 //   paint(s)        "s" is what the strokes answer with: the dots as they are, and for each THE WAY
@@ -408,7 +454,7 @@ function strokePainter(canvas, told = {}) {
   for (const name in DEPTH) if (toldDepth[name] === undefined) how[name] = style[name];
   const NUMBERS = [
       ...['wideBy', 'still', 'vary', 'snap', 'strength', 'vivid', 'tone', 'rainbow', 'twinkle'],
-      ...['fat', 'bristles', 'dry', 'grain', 'dab', 'big', 'longest', 'sinks']
+      ...['fat', 'bristles', 'dry', 'grain', 'dab', 'big', 'longest', 'relief', 'paper', 'bend']
     ],
     WORN = [...NUMBERS, 'mark', 'blend', 'low', 'high', 'now', 'ground'],
     blended = as =>
@@ -437,8 +483,12 @@ function strokePainter(canvas, told = {}) {
         `#version 300 es
         precision mediump float;
         uniform vec4 colour;
-        out vec4 paint_;
-        void main() { paint_ = colour; }`
+        layout(location = 0) out vec4 paint_;
+        layout(location = 1) out vec4 height_;
+        void main() {
+          paint_ = colour;
+          height_ = vec4(0.0, 0.0, 0.0, colour.a);
+        }`
       )
     );
     gl.linkProgram(program);
@@ -448,6 +498,20 @@ function strokePainter(canvas, told = {}) {
       corners: gl.createVertexArray()
     };
   })();
+  // Lazy surface passes sharing one pre-baked cold-press paper texture and one SurfacePass seam:
+  //   { gbufMode, writeBackplateAux, beginScene, present, reset, dispose }.
+  // Zero GPU allocation or shader compilation unless a style actually uses impasto or painterly.
+  let sharedPaperTex = null;
+  const getPaperTex = () => {
+    if (!sharedPaperTex) sharedPaperTex = createPaperTexture(gl, 256).tex;
+    return sharedPaperTex;
+  };
+  const impasto = createImpastoPass(gl, { makeShader: make, getPaperTex });
+  const painterly = createPainterlyPipeline(gl, { makeShader: make, getPaperTex });
+  const backplates = createBackplatePass(gl, { makeShader: make });
+  let activeSurface = null;
+  let surfaceDirectSmall = false;
+  let clockSeconds = 0;
   // A ribbon's program, for one of the two things it may be given; with where each thing it is
   // told goes.
   const ribbonOf = (given, names) => {
@@ -458,7 +522,7 @@ function strokePainter(canvas, told = {}) {
     if (!gl.getProgramParameter(program, gl.LINK_STATUS))
       throw new Error(gl.getProgramInfoLog(program));
     const told = Object.fromEntries(
-      ['half_', 'unit', 'wide', 'places', 'halo', ...WORN, ...Object.keys(DEPTH), ...names].map(name => [
+      ['half_', 'unit', 'wide', 'places', 'halo', 'gbufMode', ...WORN, ...Object.keys(DEPTH), ...names].map(name => [
         name,
         gl.getUniformLocation(program, name)
       ])
@@ -468,40 +532,79 @@ function strokePainter(canvas, told = {}) {
   // What is the same whichever it is given: the canvas at its size, the ground, how wide a stroke
   // is, and how paint lies over paint. It is set at every painting: the card's passes use the
   // same graphics card, and leave it otherwise.
+  // (a steady frame clock for twinkle, taking no wall-clock time from the machine)
+  let painted = 0;
+  let lastGround = [0, 0, 0];
   function begun({ program, told }, places) {
     const { w, h, unit } = sizedTo(canvas),
-      ground = style.ground.map(v => v / 255);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    gl.viewport(0, 0, w, h);
+      ground = style.ground.map(v => v / 255),
+      hasBackplates = backplates.hasAny(),
+      sameSize = w === last.w && h === last.h;
+    lastGround = ground;
+
+    const candidate =
+      style.painterly > 0.001
+        ? painterly
+        : style.relief > 0.001 || style.paper > 0.001
+          ? impasto
+          : null;
+    const surfaceTarget = candidate
+      ? candidate.beginScene(w, h, unit, style, ground, fresh || !sameSize, hasBackplates)
+      : null;
+    activeSurface = surfaceTarget ? candidate : null;
+    surfaceDirectSmall = Boolean(surfaceTarget && surfaceTarget.directSmall);
+
+    let drawW = w, drawH = h, drawUnit = unit;
+    if (surfaceTarget) {
+      drawW = surfaceTarget.drawW;
+      drawH = surfaceTarget.drawH;
+      drawUnit = surfaceTarget.drawUnit;
+    } else {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.viewport(0, 0, drawW, drawH);
+    }
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+
     // THE GROUND: the page, in the style's colour. Or, in a style that leaves a trail, a thin coat
     // of it over the last picture (which the canvas was asked to keep), so that what was painted
     // sinks into the ground a little at each painting.
-    if (style.trail > 0 && !fresh && w === last.w && h === last.h) {
+    const needsTrailCoat = surfaceTarget
+      ? Boolean(surfaceTarget.needsTrailCoat)
+      : !hasBackplates && style.trail > 0 && !fresh && sameSize;
+    if (needsTrailCoat) {
       gl.useProgram(coat.program);
       gl.uniform4f(coat.colour, ...ground, 1 - style.trail);
       gl.bindVertexArray(coat.corners);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
-    } else {
+    } else if (!surfaceTarget) {
       gl.clearColor(...ground, 1);
       gl.clear(gl.COLOR_BUFFER_BIT);
     }
+
+    if (hasBackplates) {
+      backplates.draw({ drawW, drawH, drawUnit, ground, vivid: style.vivid, clockSeconds, activeSurface });
+    }
     fresh = false;
     last = { w, h };
+
     // (paint lies over paint; light is added to light, less where there is more; ink darkens)
+    if (activeSurface && activeSurface.gbufMode === 1 && style.blend !== 'paint') {
+      gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
+    }
     blended(style.blend);
     gl.useProgram(program);
     gl.uniform1i(told.mark, style.markAs);
     gl.uniform1i(told.blend, style.blendAs);
+    gl.uniform1i(told.gbufMode, activeSurface ? activeSurface.gbufMode : 0);
     for (const name of NUMBERS) gl.uniform1f(told[name], style[name]);
     gl.uniform3f(told.ground, ...ground);
     gl.uniform3f(told.low, ...style.low.map(v => v / 255));
     gl.uniform3f(told.high, ...style.high.map(v => v / 255));
-    gl.uniform1f(told.now, (performance.now() / 1000) % 3600);
-    gl.uniform2f(told.half_, w / 2, h / 2);
-    gl.uniform1f(told.unit, unit);
-    gl.uniform1f(told.wide, Math.max(LOOK.least, unit / LOOK.across));
+    gl.uniform1f(told.now, (painted++ / 60) % 3600);
+    gl.uniform2f(told.half_, drawW / 2, drawH / 2);
+    gl.uniform1f(told.unit, drawUnit);
+    gl.uniform1f(told.wide, Math.max(LOOK.least, drawUnit / LOOK.across));
     gl.uniform1i(told.places, places);
     for (const name in DEPTH) gl.uniform1f(told[name], how[name]);
     gl.uniform1f(told.halo, 0);
@@ -511,11 +614,16 @@ function strokePainter(canvas, told = {}) {
     // (and, if it glows, every ribbon again as its light, added to what is painted; in ink, as
     // the wash that runs out from it)
     if (how.glow > 0) {
+      if (activeSurface) gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
       blended(style.blend === 'ink' ? 'ink' : 'light');
       gl.uniform1f(told.halo, 1);
       gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 2 * (places + 2), n);
+      if (activeSurface) gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1]);
     }
     gl.bindVertexArray(null);
+    if (activeSurface) {
+      activeSurface.present(lastGround, style, surfaceDirectSmall);
+    }
   };
 
   // ---------------------------------------------------------------
@@ -544,6 +652,30 @@ function strokePainter(canvas, told = {}) {
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  // Optional per-dot focus mask ([0..1] per instance). Defaults to constant 1.0 when unset.
+  const focusBuf = gl.createBuffer();
+  let focusMask = null;
+  let focusUploaded = null;
+  const applyFocusAttrib = (prog, vao, n) => {
+    const at = gl.getAttribLocation(prog, 'focus');
+    if (at < 0) return;
+    gl.bindVertexArray(vao);
+    if (focusMask && focusMask.length >= n) {
+      gl.bindBuffer(gl.ARRAY_BUFFER, focusBuf);
+      if (focusUploaded !== focusMask) {
+        gl.bufferData(gl.ARRAY_BUFFER, focusMask, gl.DYNAMIC_DRAW);
+        focusUploaded = focusMask;
+      }
+      gl.enableVertexAttribArray(at);
+      gl.vertexAttribPointer(at, 1, gl.FLOAT, false, 0, 0);
+      gl.vertexAttribDivisor(at, 1);
+    } else {
+      gl.disableVertexAttribArray(at);
+      gl.vertexAttrib1f(at, 1.0);
+    }
+    gl.bindVertexArray(null);
+  };
+
   let rowsOfGrid = 0,
     filled = null;
   function fromRows(s) {
@@ -561,6 +693,7 @@ function strokePainter(canvas, told = {}) {
         gl.DYNAMIC_DRAW
       );
     }
+    applyFocusAttrib(rows.program, given, n);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, waysGrid);
     gl.uniform1i(rows.told.ways, 0);
@@ -623,6 +756,7 @@ function strokePainter(canvas, told = {}) {
       gl.bindBuffer(gl.ARRAY_BUFFER, keyed.buffer);
       gl.bufferData(gl.ARRAY_BUFFER, keys.subarray(0, s.n), gl.DYNAMIC_DRAW);
     }
+    applyFocusAttrib(sheets.program, corners, s.n);
     gl.bindVertexArray(corners);
     ribbons(sheets, s.places, s.n);
   }
@@ -631,6 +765,42 @@ function strokePainter(canvas, told = {}) {
     // (what it is given says which it is: ways on the card, or a path of numbers)
     paint: s => (s.ways ? fromSheets(s) : fromRows(s)),
     strokes: told => cardOf().strokes(told),
+    focus(mask) {
+      focusMask = mask && mask.length > 0 ? mask : null;
+      focusUploaded = null;
+      fresh = true;
+    },
+    setClock(seconds) {
+      clockSeconds = Number.isFinite(seconds) ? seconds : 0;
+    },
+    setBackplates(list) {
+      backplates.set(list);
+      fresh = true;
+    },
+    setBackplateState(stateMap) {
+      backplates.setState(stateMap);
+      fresh = true;
+    },
+    dispose() {
+      painterly.dispose();
+      impasto.dispose();
+      backplates.dispose();
+      if (sharedPaperTex) {
+        gl.deleteTexture(sharedPaperTex);
+        sharedPaperTex = null;
+      }
+      gl.deleteProgram(coat.program);
+      gl.deleteVertexArray(coat.corners);
+      gl.deleteProgram(rows.program);
+      gl.deleteVertexArray(given);
+      for (const buf of Object.values(rowsOf)) gl.deleteBuffer(buf);
+      gl.deleteTexture(waysGrid);
+      gl.deleteBuffer(focusBuf);
+      if (sheets) gl.deleteProgram(sheets.program);
+      if (corners) gl.deleteVertexArray(corners);
+      if (keyed.buffer) gl.deleteBuffer(keyed.buffer);
+      activeSurface = null;
+    },
     // HOW DEPTH IS SEEN MAY BE TURNED WHILE IT PLAYS, by name: heard at the next painting.
     set: turnedBy(
       'A painter',
@@ -642,9 +812,25 @@ function strokePainter(canvas, told = {}) {
     // IT MAY BE TOLD ANOTHER STYLE WHILE IT PLAYS (styles.js): by name, or as its words. How depth
     // is seen, and how it glows, are the style's too, and are turned to what it says.
     wear(another) {
+      const prev = style;
       style = styleOf(another, 'The style of a painter');
       for (const name in DEPTH) how[name] = asDepth(style[name], name);
-      fresh = true;
+      const keepPainterly =
+        prev.painterly > 0.001 &&
+        style.painterly > 0.001 &&
+        prev.brushScale === style.brushScale &&
+        prev.framed === style.framed &&
+        prev.accumulate === style.accumulate &&
+        prev.depthBrush === style.depthBrush &&
+        prev.flowOrient === style.flowOrient &&
+        prev.pigmentMix === style.pigmentMix &&
+        prev.ground[0] === style.ground[0] &&
+        prev.ground[1] === style.ground[1] &&
+        prev.ground[2] === style.ground[2];
+      if (!keepPainterly) {
+        fresh = true;
+        painterly.reset();
+      }
     },
     get style() {
       return { ...style };

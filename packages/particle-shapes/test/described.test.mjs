@@ -118,5 +118,8 @@ test('the card is told each flow as rows of numbers, with room for all of them',
   assert.equal(told.kinds.length, FLOWS);
   assert.equal(told.kinds[0], 6);
   assert.equal(told.kinds[1], 0);
-  assert.deepEqual(Object.keys(KINDS), ['orbit', 'torus', 'wander', 'wave', 'twist', 'pulse', 'swell']);
+  assert.deepEqual(
+    Object.keys(KINDS),
+    ['orbit', 'torus', 'wander', 'wave', 'twist', 'pulse', 'swell', 'curl']
+  );
 });

@@ -112,8 +112,23 @@ function createCard(gl) {
     needs.delete(who);
     swept();
   }
+  // A SCENE OR BOOK NO LONGER SHOWN MAY BE DROPPED explicitly by a multi-project host (such as the
+  // Studio): its GPU textures and framebuffers are returned immediately, and if ever asked for
+  // again later, of(thing) rebuilds it cleanly.
+  function drop(thing) {
+    if (!thing) return;
+    const onCard = made.get(thing);
+    if (onCard) {
+      onCard.letGo();
+      made.delete(thing);
+    }
+    if (holds(thing)) thing.made.things.forEach(drop);
+  }
   return {
-    ...{ of, strokes, read: kit.read, readGrid: kit.readGrid },
+    ...{ of, drop, strokes, read: kit.read, readGrid: kit.readGrid },
+    get holding() {
+      return kit.holding;
+    },
     letGo() {
       needs.clear();
       made.clear();

@@ -1,0 +1,106 @@
+import type { Recipe } from '@dotwork/machine';
+import { centerTransformZoom, DEFAULT_TRANSFORM } from '@dotwork/stage-protocol';
+import type { DotworkState } from '../../app/state.ts';
+import type { DotworkEvent } from '../../app/events.ts';
+
+const MIN_ZOOM = 0.25;
+const MAX_ZOOM = 6;
+const ZOOM_SENSITIVITY = 100;
+const ZOOM_STEP = 1.25;
+
+const clampZoom = (z: number) => Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, z));
+
+export const canvasReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) => {
+  const cv = draft.canvas;
+  switch (event.type) {
+    case 'ui/canvasResized': {
+      cv.size = event.size;
+      return;
+    }
+    case 'ui/projectOpened': {
+      cv.transform = { ...DEFAULT_TRANSFORM };
+      cv.placingComment = false;
+      cv.frames = [];
+      cv.activeFrameId = null;
+      return;
+    }
+    case 'ui/homePressed': {
+      cv.frames = [];
+      cv.activeFrameId = null;
+      return;
+    }
+    case 'stage/boardSynced': {
+      const prevById = new Map(cv.frames.map((f) => [f.id, f]));
+      cv.frames = event.canvases.map((c) => {
+        const prev = prevById.get(c.id);
+        return {
+          id: c.id,
+          title: c.title,
+          x: prev ? prev.x : Math.round(c.x),
+          y: prev ? prev.y : Math.round(c.y),
+          width: Math.round(c.width),
+          height: Math.round(c.height),
+          variantId: c.variantId ?? prev?.variantId ?? null,
+        };
+      });
+      cv.activeFrameId = event.activeCanvasId || cv.frames[0]?.id || null;
+      return;
+    }
+    case 'ui/canvasSelected': {
+      if (cv.frames.some((f) => f.id === event.canvasId)) {
+        cv.activeFrameId = event.canvasId;
+      }
+      return;
+    }
+    case 'ui/canvasMoved': {
+      const target = cv.frames.find((f) => f.id === event.canvasId);
+      if (target) {
+        target.x = Math.round(event.x);
+        target.y = Math.round(event.y);
+      }
+      return;
+    }
+    case 'ui/canvasPanned': {
+      if (event.metaKey || event.ctrlKey) {
+        const nextZoom = clampZoom(
+          cv.transform.z + (cv.transform.z * -event.delta.y) / ZOOM_SENSITIVITY,
+        );
+        cv.transform = centerTransformZoom(cv.transform, cv.size, nextZoom, event.mousePosition);
+      } else {
+        cv.transform = {
+          ...cv.transform,
+          x: cv.transform.x - event.delta.x,
+          y: cv.transform.y - event.delta.y,
+        };
+      }
+      return;
+    }
+    case 'ui/canvasZoomStepped': {
+      const factor = event.direction === 'in' ? ZOOM_STEP : 1 / ZOOM_STEP;
+      const nextZoom = clampZoom(+(cv.transform.z * factor).toFixed(3));
+      cv.transform = centerTransformZoom(cv.transform, cv.size, nextZoom);
+      return;
+    }
+    case 'ui/canvasZoomReset': {
+      cv.transform = { ...DEFAULT_TRANSFORM };
+      return;
+    }
+    case 'ui/commentModeToggled': {
+      cv.placingComment = !cv.placingComment;
+      return;
+    }
+    case 'ui/canvasClicked': {
+      if (cv.placingComment || event.altKey) {
+        cv.placingComment = false;
+      }
+      return;
+    }
+    case 'ui/escapePressed': {
+      if (draft.modals.doodle || draft.modals.newProject) return;
+      if (cv.placingComment) {
+        cv.placingComment = false;
+      }
+      return;
+    }
+  }
+};

@@ -1,0 +1,626 @@
+import type { Recipe } from '@dotwork/machine';
+import { DEFAULT_STYLE_KNOBS } from '@dotwork/particle-host/protocol';
+import type { DotworkState } from '../../app/state.ts';
+import type { DotworkEvent } from '../../app/events.ts';
+import { activeInspectorAdapter } from '../../app/inspector.ts';
+import type { OpEntry, PatchOp, ProjectOverrides, VariationBranch } from './state.ts';
+import { prettyEntityName, projectBook, resolveBranchStateAtCursor } from './projectBook.ts';
+
+function defaultBranchForProject(
+  draft: DotworkState,
+  projectId: string,
+): { activeBranchId: string; branch: VariationBranch } {
+  const proj = draft.workspace.projects.find((p) => p.id === projectId);
+  const autoOnly = !proj?.pipeline?.canvas && Boolean(proj?.pipeline?.illustration || proj?.pipeline?.sketch);
+  if (autoOnly) {
+    const imgUrl = proj?.pipeline?.illustration ?? proj?.pipeline?.sketch ?? null;
+    return {
+      activeBranchId: 'v1',
+      branch: {
+        id: 'v1',
+        label: proj?.title ?? 'Study',
+        sourceImageUrl: imgUrl,
+        baseKind: 'auto-image',
+        look: proj?.defaultLook || 'brushed',
+        knobs: { ...DEFAULT_STYLE_KNOBS },
+        history: [],
+        cursor: 0,
+      },
+    };
+  }
+  return {
+    activeBranchId: 'crafted',
+    branch: {
+      id: 'crafted',
+      label: proj?.title ?? 'Crafted',
+      sourceImageUrl: null,
+      baseKind: 'crafted',
+      look: proj?.defaultLook || 'brushed',
+      knobs: { ...DEFAULT_STYLE_KNOBS },
+      history: [],
+      cursor: 0,
+    },
+  };
+}
+
+function ensureOverrides(draft: DotworkState, projectId: string): ProjectOverrides {
+  const existing = draft.stage.overridesByProject[projectId];
+  if (existing) {
+    if (!existing.branches || Object.keys(existing.branches).length === 0) {
+      const def = defaultBranchForProject(draft, projectId);
+      // Migrate any legacy flat patches/hidden IDs into the initial branch history
+      const migrated: OpEntry[] = [];
+      for (const [i, p] of (existing.designerPatches ?? []).entries()) {
+        migrated.push({
+          id: p.id ?? `migrated-${i}`,
+          at: '',
+          by: 'ai',
+          label: p.summary || 'AI edit',
+          look: p.look,
+          ops: p.ops ?? [],
+        });
+      }
+      for (const hid of existing.hiddenEntityIds ?? []) {
+        migrated.push({
+          id: `migrated-hide-${hid}`,
+          at: '',
+          by: 'user',
+          label: `Hid ${prettyEntityName(hid)}`,
+          ops: [{ op: 'set_visibility', entityId: hid, hidden: true }],
+        });
+      }
+      def.branch.look = existing.look || def.branch.look;
+      def.branch.knobs = { ...DEFAULT_STYLE_KNOBS, ...(existing.knobs ?? {}) };
+      def.branch.history = migrated;
+      def.branch.cursor = migrated.length;
+      existing.activeBranchId = existing.activeBranchId || def.activeBranchId;
+      existing.branches = { [def.branch.id]: def.branch };
+    }
+    return existing;
+  }
+
+  const proj = draft.workspace.projects.find((p) => p.id === projectId);
+  const def = defaultBranchForProject(draft, projectId);
+  const created: ProjectOverrides = {
+    look: def.branch.look,
+    knobs: { ...DEFAULT_STYLE_KNOBS },
+    hiddenEntityIds: [],
+    entityTints: {},
+    entityTransforms: {},
+    designerPatches: [],
+    canvasSource: def.branch.baseKind === 'auto-image' ? 'auto' : 'crafted',
+    autoImageUrl: def.branch.sourceImageUrl ?? proj?.pipeline?.illustration ?? null,
+    autoImageLabel: def.branch.label,
+    activeBranchId: def.activeBranchId,
+    branches: { [def.branch.id]: def.branch },
+  };
+  draft.stage.overridesByProject[projectId] = created;
+  return created;
+}
+
+function ensureActiveBranch(draft: DotworkState, projectId: string): VariationBranch {
+  const ov = ensureOverrides(draft, projectId);
+  const bid = ov.activeBranchId || 'crafted';
+  if (!ov.branches) ov.branches = {};
+  if (!ov.branches[bid]) {
+    const def = defaultBranchForProject(draft, projectId);
+    ov.branches[bid] = { ...def.branch, id: bid };
+  }
+  return ov.branches[bid];
+}
+
+function appendOpEntry(branch: VariationBranch, entry: OpEntry) {
+  // Coalesce continuous gestures (e.g. dragging a live slider) into a single undoable history entry
+  if (
+    entry.coalesceKey &&
+    branch.cursor === branch.history.length &&
+    branch.history.length > 0 &&
+    branch.history[branch.history.length - 1]?.coalesceKey === entry.coalesceKey
+  ) {
+    branch.history[branch.history.length - 1] = entry;
+    return;
+  }
+  // Truncate any redo tail when appending a new edit at an earlier cursor
+  if (branch.cursor < branch.history.length) {
+    branch.history = branch.history.slice(0, branch.cursor);
+  }
+  branch.history.push(entry);
+  branch.cursor = branch.history.length;
+}
+
+export const stageReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) => {
+  const st = draft.stage;
+  switch (event.type) {
+    case 'store/hydrated': {
+      for (const [pid, ov] of Object.entries(event.overridesByProject)) {
+        const clonedBranches: Record<string, VariationBranch> = {};
+        if (ov.branches && typeof ov.branches === 'object') {
+          for (const [bid, br] of Object.entries(ov.branches)) {
+            if (!br || typeof br !== 'object') continue;
+            const hist = Array.isArray(br.history) ? br.history.map((e) => ({ ...e, ops: [...(e.ops ?? [])] })) : [];
+            const cur = typeof br.cursor === 'number' ? Math.max(0, Math.min(hist.length, br.cursor)) : hist.length;
+            clonedBranches[bid] = {
+              id: br.id || bid,
+              label: br.label || bid,
+              sourceImageUrl: br.sourceImageUrl ?? null,
+              baseKind: br.baseKind === 'auto-image' ? 'auto-image' : 'crafted',
+              look: br.look || ov.look || 'brushed',
+              knobs: { ...DEFAULT_STYLE_KNOBS, ...(br.knobs ?? {}) },
+              styleOverrides: br.styleOverrides ? { ...br.styleOverrides } : undefined,
+              history: hist,
+              cursor: cur,
+            };
+          }
+        }
+        st.overridesByProject[pid] = {
+          look: ov.look || 'brushed',
+          knobs: { ...DEFAULT_STYLE_KNOBS, ...(ov.knobs ?? {}) },
+          hiddenEntityIds: [...(ov.hiddenEntityIds ?? [])],
+          entityTints: { ...(ov.entityTints ?? {}) },
+          entityTransforms: { ...(ov.entityTransforms ?? {}) },
+          designerPatches: [...(ov.designerPatches ?? [])],
+          canvasSource: ov.canvasSource || 'crafted',
+          autoImageUrl: ov.autoImageUrl ?? null,
+          autoImageLabel: ov.autoImageLabel ?? null,
+          activeBranchId: ov.activeBranchId,
+          branches: Object.keys(clonedBranches).length > 0 ? clonedBranches : undefined,
+        };
+      }
+      if (event.renderBoardsByProject && typeof event.renderBoardsByProject === 'object') {
+        for (const [pid, snap] of Object.entries(event.renderBoardsByProject)) {
+          if (snap && typeof snap === 'object' && Array.isArray(snap.surfaces)) {
+            st.renderBoardsByProject[pid] = snap;
+          }
+        }
+      }
+      return;
+    }
+    case 'ui/projectOpened': {
+      st.loading = true;
+      st.progressText = 'Opening project';
+      st.progressDetail = 'Preparing workspace…';
+      st.progressValue = 0.08;
+      st.loadedBranchKey = null;
+      st.baseBook = null;
+      st.entities = [];
+      st.rects = {};
+      st.colours = [];
+      st.dotCount = 0;
+      st.fps = 0;
+      st.playtest = null;
+      st.renderInspectorSections = [];
+      st.lastCueFlash = null;
+      st.morphAlpha = 0;
+      st.cutoutBusy = false;
+      st.canvases = [];
+      st.activeCanvasId = null;
+      st.authoringCanUndo = false;
+      st.authoringCanRedo = false;
+      return;
+    }
+    case 'ui/homePressed': {
+      st.loading = false;
+      st.progressText = '';
+      st.progressDetail = '';
+      st.progressValue = null;
+      st.loadedBranchKey = null;
+      st.dotCount = 0;
+      st.fps = 0;
+      st.playtest = null;
+      st.renderInspectorSections = [];
+      st.lastCueFlash = null;
+      st.morphAlpha = 0;
+      st.cutoutBusy = false;
+      st.hasAuthoring = false;
+      st.canvases = [];
+      st.activeCanvasId = null;
+      st.authoringCanUndo = false;
+      st.authoringCanRedo = false;
+      return;
+    }
+    case 'ui/variationPicked': {
+      const pid = draft.workspace.openProjectId;
+      if (!pid) return;
+      const proj = draft.workspace.projects.find((p) => p.id === pid);
+      const ov = ensureOverrides(draft, pid);
+      if (!ov.branches) ov.branches = {};
+      const clickedId = event.choiceId;
+      // Clicking an already-active study illustration on a crafted scene toggles cleanly back to Crafted.
+      const bid =
+        proj?.pipeline?.canvas && clickedId !== 'crafted' && ov.activeBranchId === clickedId
+          ? 'crafted'
+          : clickedId;
+
+      if (!ov.branches[bid]) {
+        const note = draft.notes.items.find((n) => n.id === event.noteId);
+        const reply = note?.replies.find((r) => r.id === event.replyId);
+        const choice = reply?.choices?.find((c) => c.id === bid);
+        const url = event.choiceUrl ?? choice?.url ?? null;
+        const label = bid === 'crafted' ? (proj?.title ?? 'Crafted') : (event.choiceLabel ?? choice?.label ?? bid);
+        ov.branches[bid] = {
+          id: bid,
+          label,
+          sourceImageUrl: bid === 'crafted' ? null : url,
+          baseKind: bid === 'crafted' ? 'crafted' : url ? 'auto-image' : 'crafted',
+          look: ov.look || 'brushed',
+          knobs: { ...DEFAULT_STYLE_KNOBS },
+          history: [],
+          cursor: 0,
+        };
+      }
+
+      if (ov.activeBranchId !== bid) {
+        ov.activeBranchId = bid;
+        st.loading = true;
+        st.progressText = `Switching to ${ov.branches[bid].label}`;
+        st.progressDetail = ov.branches[bid].baseKind === 'auto-image'
+          ? 'Analyzing illustration into 3D primitives…'
+          : 'Loading crafted 3D scene…';
+        st.progressValue = ov.branches[bid].baseKind === 'auto-image' ? null : 0.15;
+      }
+      return;
+    }
+    case 'catalog/bookLoadStarted': {
+      st.loading = true;
+      st.progressText = event.progressText;
+      st.progressDetail = event.progressDetail ?? '';
+      st.progressValue = event.progressValue ?? null;
+      return;
+    }
+    case 'catalog/bookLoadProgress': {
+      if (draft.workspace.openProjectId !== event.projectId) return;
+      st.loading = true;
+      st.progressDetail = event.detail;
+      st.progressValue = event.value;
+      return;
+    }
+    case 'catalog/bookLoaded': {
+      if (draft.workspace.openProjectId !== event.projectId) return;
+      const branchId = event.branchId || ensureOverrides(draft, event.projectId).activeBranchId || 'crafted';
+      st.loadedBranchKey = `${event.projectId}::${branchId}`;
+      st.baseBook = event.book;
+      st.sceneIndex = event.sceneIndex;
+      st.progressDetail = 'Compiling particle simulation on GPU…';
+      st.progressValue = 0.70;
+      if (event.suggestedLook) {
+        const br = ensureActiveBranch(draft, event.projectId);
+        if (br.history.length === 0) br.look = event.suggestedLook;
+      }
+      return;
+    }
+    case 'catalog/bookLoadFailed': {
+      st.loading = false;
+      st.progressText = '';
+      st.progressDetail = '';
+      st.progressValue = null;
+      return;
+    }
+    case 'stage/loadProgress': {
+      if (!st.loading) return;
+      st.progressDetail = event.detail;
+      st.progressValue = event.value;
+      return;
+    }
+    case 'stage/loaded': {
+      st.loading = false;
+      st.progressText = '';
+      st.progressDetail = '';
+      st.progressValue = null;
+      st.sceneIndex = event.sceneIndex;
+      st.entities = event.entities;
+      st.rects = { ...st.rects, ...event.rects };
+      st.colours = event.palette;
+      st.dotCount = event.dotCount;
+      return;
+    }
+    case 'stage/loadFailed': {
+      st.loading = false;
+      st.progressText = '';
+      st.progressDetail = '';
+      st.progressValue = null;
+      return;
+    }
+    case 'stage/rectsCaptured': {
+      st.rects = event.rects;
+      return;
+    }
+    case 'stage/statsSampled': {
+      st.fps = event.fps;
+      st.dotCount = event.dotCount;
+      return;
+    }
+    case 'stage/playtestSynced': {
+      st.playtest = event.playtest;
+      st.sceneIndex = event.playtest.activeSceneIndex;
+      return;
+    }
+    case 'stage/hostAttached': {
+      st.hasAuthoring = event.hasAuthoring;
+      return;
+    }
+    case 'stage/boardSynced': {
+      st.canvases = event.canvases;
+      st.activeCanvasId = event.activeCanvasId;
+      return;
+    }
+    case 'stage/boardSnapshotted': {
+      st.renderBoardsByProject[event.projectId] = event.snapshot;
+      return;
+    }
+    case 'ui/rollModeChanged': {
+      st.rollMode = event.mode;
+      return;
+    }
+    case 'stage/historySynced': {
+      st.authoringCanUndo = event.canUndo;
+      st.authoringCanRedo = event.canRedo;
+      return;
+    }
+    case 'stage/inspectorUpdated': {
+      st.renderInspectorSections = event.sections;
+      return;
+    }
+    case 'stage/cueFlashed': {
+      st.lastCueFlash = {
+        cueId: event.cueId,
+        source: event.source,
+        seq: (st.lastCueFlash?.seq ?? 0) + 1,
+      };
+      return;
+    }
+    case 'stage/capabilitiesChecked': {
+      st.coreMLAvailable = event.coreMLAvailable;
+      return;
+    }
+    case 'stage/cutoutStarted': {
+      st.cutoutBusy = true;
+      return;
+    }
+    case 'stage/cutoutFinished': {
+      st.cutoutBusy = false;
+      return;
+    }
+    case 'ui/candidateMorphed': {
+      st.morphAlpha = Math.max(0, Math.min(1, event.t));
+      return;
+    }
+    case 'ui/playToggled': {
+      st.playing = !st.playing;
+      return;
+    }
+    case 'ui/variantSaved': {
+      const pid = draft.workspace.openProjectId;
+      if (!pid || !st.baseBook || st.baseBook.renderModuleId) return;
+      const ov = ensureOverrides(draft, pid);
+      const projected = projectBook(st.baseBook, st.sceneIndex, ov, null, st.runtimePaintings);
+      const nextIdx = projected.scenes.length;
+      const sceneId = `state-${event.id.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 10) || String(nextIdx + 1)}`;
+      const label = event.label?.trim() || `State ${nextIdx + 1}`;
+      const br = ensureActiveBranch(draft, pid);
+      appendOpEntry(br, {
+        id: `op-${event.id}`,
+        at: event.at,
+        by: 'user',
+        label: `Added ${label}`,
+        ops: [{ op: 'add_scene', sceneId, label, fromSceneIndex: st.sceneIndex }],
+      });
+      st.sceneIndex = nextIdx;
+      return;
+    }
+    case 'ui/variantRenamed': {
+      const pid = draft.workspace.openProjectId;
+      const clean = event.label.trim();
+      if (!pid || !clean || !st.baseBook || st.baseBook.renderModuleId) return;
+      const ov = ensureOverrides(draft, pid);
+      const projected = projectBook(st.baseBook, st.sceneIndex, ov, null, st.runtimePaintings);
+      const exists = projected.scenes.some(
+        (sc) => (sc as { id?: string }).id === event.variantId,
+      );
+      if (!exists) return;
+      const br = ensureActiveBranch(draft, pid);
+      appendOpEntry(br, {
+        id: `op-${event.id}`,
+        at: event.at,
+        by: 'user',
+        label: `Renamed to ${clean}`,
+        ops: [{ op: 'rename_scene', sceneId: event.variantId, label: clean }],
+      });
+      return;
+    }
+    case 'ui/variantRemoved': {
+      const pid = draft.workspace.openProjectId;
+      if (!pid || !st.baseBook || st.baseBook.renderModuleId) return;
+      const ov = ensureOverrides(draft, pid);
+      const projected = projectBook(st.baseBook, st.sceneIndex, ov, null, st.runtimePaintings);
+      const matchIdx = projected.scenes.findIndex(
+        (sc) => (sc as { id?: string; custom?: boolean }).id === event.variantId && Boolean((sc as { custom?: boolean }).custom),
+      );
+      if (matchIdx < 0) return;
+      const matchLabel = projected.scenes[matchIdx]?.name || event.variantId;
+      const br = ensureActiveBranch(draft, pid);
+      appendOpEntry(br, {
+        id: `op-${event.id}`,
+        at: event.at,
+        by: 'user',
+        label: `Removed ${matchLabel}`,
+        ops: [{ op: 'remove_scene', sceneId: event.variantId }],
+      });
+      const remaining = Math.max(1, projected.scenes.length - 1);
+      if (st.sceneIndex >= remaining) {
+        st.sceneIndex = remaining - 1;
+      } else if (st.sceneIndex > matchIdx) {
+        st.sceneIndex = Math.max(0, st.sceneIndex - 1);
+      }
+      return;
+    }
+    case 'ui/entityVisibilityToggled': {
+      const pid = draft.workspace.openProjectId;
+      if (!pid) return;
+      const ov = ensureOverrides(draft, pid);
+      const { hiddenIds } = resolveBranchStateAtCursor(ov, st.sceneIndex);
+      const nextHidden = !hiddenIds.has(event.entityId);
+      const br = ensureActiveBranch(draft, pid);
+      appendOpEntry(br, {
+        id: `op-${event.id}`,
+        at: event.at,
+        by: 'user',
+        sceneIndex: st.sceneIndex,
+        label: `${nextHidden ? 'Hid' : 'Showed'} ${prettyEntityName(event.entityId)}`,
+        ops: [{ op: 'set_visibility', entityId: event.entityId, hidden: nextHidden }],
+      });
+      return;
+    }
+    case 'ui/entityDeleted': {
+      const pid = draft.workspace.openProjectId;
+      if (!pid) return;
+      const br = ensureActiveBranch(draft, pid);
+      appendOpEntry(br, {
+        id: `op-${event.id}`,
+        at: event.at,
+        by: 'user',
+        sceneIndex: st.sceneIndex,
+        label: `Deleted ${prettyEntityName(event.entityId)}`,
+        ops: [{ op: 'remove_entity', entityId: event.entityId }],
+      });
+      return;
+    }
+    case 'ui/layerDepthAdjusted': {
+      const pid = draft.workspace.openProjectId;
+      if (!pid || pid !== event.projectId) return;
+      const br = ensureActiveBranch(draft, pid);
+      const rounded = Math.round(event.depth * 100) / 100;
+      const coalesceKey = `layer-depth:${st.sceneIndex}:${event.layerId}`;
+      const last = br.cursor > 0 ? br.history[br.cursor - 1] : null;
+      const nextEntry = {
+        id: `op-${event.id}`,
+        at: event.at,
+        by: 'user' as const,
+        sceneIndex: st.sceneIndex,
+        label: `Depth ${prettyEntityName(event.layerId)} (${rounded > 0 ? `+${rounded}` : rounded})`,
+        coalesceKey,
+        ops: [{ op: 'update_hold' as const, entityId: event.layerId, hold: { depth: rounded } }],
+      };
+      if (last && last.coalesceKey === coalesceKey) {
+        br.history[br.cursor - 1] = nextEntry;
+      } else {
+        appendOpEntry(br, nextEntry);
+      }
+      return;
+    }
+    case 'ui/inspectorControlChanged': {
+      if (
+        event.controlId.startsWith('render.') ||
+        event.controlId.startsWith('particle.') ||
+        event.controlId === 'entity.transition.previewIn' ||
+        event.controlId === 'entity.transition.previewOut' ||
+        (st.hasAuthoring && event.controlId.startsWith('style.'))
+      ) {
+        return;
+      }
+      const pid = draft.workspace.openProjectId;
+      if (!pid || !st.baseBook) return;
+      const ov = ensureOverrides(draft, pid);
+      const { branch, look, styleOverrides } = resolveBranchStateAtCursor(ov, st.sceneIndex);
+      const projected = projectBook(st.baseBook, st.sceneIndex, ov, null);
+      const patch = activeInspectorAdapter.translateChange(
+        projected,
+        st.sceneIndex,
+        { look, knobs: branch.knobs, overrides: styleOverrides },
+        event.targetId,
+        event.controlId,
+        event.value,
+      );
+      if (!patch) return;
+
+      const toOp = (p: Exclude<typeof patch, { kind: 'batch' }>): PatchOp => {
+        if (p.kind === 'style') {
+          return {
+            op: 'set_style',
+            look: p.look,
+            overrides: p.overrides,
+            resetOverrides: p.resetOverrides,
+          };
+        }
+        if (p.kind === 'hold') {
+          return { op: 'update_hold', entityId: p.entityId, hold: p.hold };
+        }
+        return { op: 'update_entity', entityId: p.entityId, entity: p.entity };
+      };
+
+      const ops: PatchOp[] =
+        patch.kind === 'batch' ? patch.patches.map(toOp) : [toOp(patch)];
+
+      const br = ensureActiveBranch(draft, pid);
+      appendOpEntry(br, {
+        id: `op-${event.id}`,
+        at: event.at,
+        by: 'user',
+        sceneIndex: st.sceneIndex,
+        label: patch.label,
+        coalesceKey: event.coalesceKey ? `${st.sceneIndex}:${event.coalesceKey}` : undefined,
+        ops,
+      });
+      return;
+    }
+    case 'designer/patchProposed': {
+      if (event.paintings) {
+        for (const [pName, pData] of Object.entries(event.paintings)) {
+          st.runtimePaintings[pName] = pData;
+        }
+      }
+      const br = ensureActiveBranch(draft, event.projectId);
+      if (event.patch.ops.length > 0 || event.patch.look) {
+        const firstOp = event.patch.ops[0];
+        const firstTarget = firstOp && 'entityId' in firstOp ? firstOp.entityId : undefined;
+        const fallbackLabel = event.patch.look
+          ? `Look: ${event.patch.look}`
+          : firstTarget
+            ? `Updated ${prettyEntityName(firstTarget)}`
+            : 'AI edit';
+        appendOpEntry(br, {
+          id: `op-${event.id}`,
+          at: event.at,
+          by: 'ai',
+          sceneIndex: st.sceneIndex,
+          label: event.patch.summary || fallbackLabel,
+          look: event.patch.look,
+          ops: event.patch.ops,
+        });
+      }
+      return;
+    }
+    case 'ui/historyUndone': {
+      if (st.authoringCanUndo) return;
+      const pid = draft.workspace.openProjectId;
+      if (!pid) return;
+      const br = ensureActiveBranch(draft, pid);
+      if (br.cursor > 0) br.cursor -= 1;
+      if (st.baseBook && !st.baseBook.renderModuleId) {
+        const ov = ensureOverrides(draft, pid);
+        const projected = projectBook(st.baseBook, 0, ov, null, st.runtimePaintings);
+        st.sceneIndex = Math.max(0, Math.min(st.sceneIndex, Math.max(0, projected.scenes.length - 1)));
+      }
+      return;
+    }
+    case 'ui/historyRedone': {
+      if (st.authoringCanRedo) return;
+      const pid = draft.workspace.openProjectId;
+      if (!pid) return;
+      const br = ensureActiveBranch(draft, pid);
+      if (br.cursor < br.history.length) br.cursor += 1;
+      if (st.baseBook && !st.baseBook.renderModuleId) {
+        const ov = ensureOverrides(draft, pid);
+        const projected = projectBook(st.baseBook, 0, ov, null, st.runtimePaintings);
+        st.sceneIndex = Math.max(0, Math.min(st.sceneIndex, Math.max(0, projected.scenes.length - 1)));
+      }
+      return;
+    }
+    case 'ui/historyScrubbed': {
+      const pid = draft.workspace.openProjectId;
+      if (!pid) return;
+      const br = ensureActiveBranch(draft, pid);
+      br.cursor = Math.max(0, Math.min(br.history.length, Math.round(event.cursor)));
+      return;
+    }
+  }
+};

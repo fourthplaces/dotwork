@@ -1,0 +1,20 @@
+{
+  "name": "@dotwork/ui",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Pure visual Primitives, dumb Studio Views, and Paperclip ToolsLayer overlay for Dotwork Studio.",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./styles.css": "./src/styles.css"
+  },
+  "peerDependencies": {
+    "react": "^19.0.0"
+  },
+  "dependencies": {
+    "@dotwork/stage-protocol": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/react": "^19.0.0"
+  }
+}

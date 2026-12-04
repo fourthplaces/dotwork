@@ -12,11 +12,12 @@
    holding is taken. held.js, "arcsOf".) Asked about any moment, in any order, it says the same. A test holds it.
    ============================================================ */
 import { chanceOf, roundSource } from './chance.js';
-import { shapeAt, colourOf, againBy } from './shape-at.js';
+import { shapeAt, colourOf, sizeOf, alphaOf, profileAt, againBy, TAU } from './shape-at.js';
 import { standsAt, swayed, setDown } from './standing.js';
+import { THREAD_SAMPLES, solveThreadCurve, sampleThreadAt } from './thread-curve.js';
 
 // Into how many pieces a line is measured along its way (held.js, "arcsOf").
-const ARC = 32;
+const ARC = 128;
 // HOW FAR ALONG A LINE A SHARE OF ITS WAY IS, and what share of its way so far along is: read from
 // how much of the line there is at each of its pieces ("arc").
 const lengthAt = (arc, u) => {
@@ -112,7 +113,12 @@ function insideOf(holding) {
     if (k !== 0)
       againBy(made, arrow.run, spot, roundSource(seed, i, k));
     round[i] = k;
-    roundSpot[i] = { spot, colour: k !== 0 ? colourNumbers[colourOf(made, spot)] : colour[i] };
+    roundSpot[i] = {
+      spot,
+      colour: k !== 0 ? colourNumbers[colourOf(made, spot)] : colour[i],
+      size: sizeOf(made, spot),
+      alpha: alphaOf(made, spot)
+    };
     return roundSpot[i];
   }
   // ("held": now. THE DOT IS THE ONE ITS PLACE HOLDS NOW; asked about an earlier moment, it is that
@@ -123,6 +129,8 @@ function insideOf(holding) {
     out[4] = 0;
     out[5] = ALWAYS;
     out[6] = ALWAYS;
+    out[7] = sizeOf(made, spot);
+    out[8] = alphaOf(made, spot);
     if (!moves) {
       // (a holding that does not move is asked where each of its places is once)
       const o = i * 3;
@@ -136,18 +144,22 @@ function insideOf(holding) {
       // (which round it is in, how far into it, and how long a round is: "standsOf", above)
       if (!stands(i, held, STOOD)) return false;
       const k = STOOD[0],
-        // (asked where it was: so much less far into its round, and never before its beginning)
-        within =
-          held > moment
-            ? Math.max(0, STOOD[1] - Math.abs(arrow.speed) * (held - moment))
-            : STOOD[1],
-        runs = arrow.run > 0 && arrow.again;
+        looped = !!arrow.loop,
+        long = STOOD[2],
+        delta = held > moment ? Math.abs(arrow.speed) * (held - moment) : 0,
+        // (asked where it was: wraps cleanly on a closed loop; otherwise never before round start)
+        within = looped
+          ? (((STOOD[1] - delta) % long) + long) % long
+          : Math.max(0, STOOD[1] - delta),
+        runs = !looped && arrow.run > 0 && arrow.again;
       let u, more;
       if (runs) {
         const run = STOOD[2],
           now = spotOfRound(i, k);
         spot = now.spot;
         out[3] = now.colour;
+        out[7] = now.size;
+        out[8] = now.alpha;
         const arc = arcOf(spot),
           l = lengthAt(arc, spot[0]) + within;
         // (it has come to the end of its line before the end of its run: its round is over)
@@ -155,17 +167,25 @@ function insideOf(holding) {
         u = shareAt(arc, l);
         more = Math.min(run - within, arc[ARC] - l);
       } else {
-        const arc = arcOf(spot),
-          long = STOOD[2];
+        const arc = arcOf(spot);
         u = shareAt(arc, within);
         more = long - within;
       }
-      out[4] = k;
+      out[4] = looped ? 0 : k;
       // (how far it has come and how far it has to go, in its line's own length; and so in time,
-      // at the pace it has)
+      // at the pace it has; a closed loop never fades at its seam)
       const each = Math.abs(arrow.speed);
-      out[5] = each > 0 ? within / each : ALWAYS;
-      out[6] = each > 0 ? more / each : ALWAYS;
+      out[5] = looped || !(each > 0) ? ALWAYS : within / each;
+      out[6] = looped || !(each > 0) ? ALWAYS : more / each;
+      if (made.stream) {
+        out[7] *= profileAt(made.stream.sizes, u);
+        out[8] *= profileAt(made.stream.opacities, u);
+      }
+      if (made.runs && made.runs.radial) {
+        const fi = Math.max(0, Math.min(1, u / 0.16)),
+          fo = Math.max(0, Math.min(1, (1 - u) / 0.72));
+        out[8] *= fi * fi * (3 - 2 * fi) * fo * fo * (3 - 2 * fo);
+      }
       SPOT.length = spot.length;
       for (let j = 1; j < spot.length; j++) SPOT[j] = spot[j];
       SPOT[0] = u;
@@ -212,16 +232,23 @@ function heldAt(holdings) {
     keys = { WHO: new Int32Array(room), PLACE: new Int32Array(room), ROUND: new Int32Array(room) },
     { X, Y, Z, COLOUR, SIZE, STRONG, BEEN, LEFT, BRUSH } = points,
     { WHO, PLACE, ROUND } = keys,
-    each = holdings.map(holding => ({
-      id: holding.id,
-      n: holding.spots.length,
-      frame: holding.frame,
-      strong: holding.strong,
-      brush: holding.brush || 0,
-      inside: insideOf(holding)
-    })),
-    // (what "inside" says of one point: seven numbers, written over for each)
-    IN = [0, 0, 0, 0, 0, 0, 0],
+    each = holdings.map(holding => {
+      const isThread = holding.made && holding.made.sum === 'thread';
+      return {
+        id: holding.id,
+        n: holding.spots.length,
+        frame: holding.frame,
+        strong: holding.strong,
+        brush: holding.brush || 0,
+        isThread,
+        holding: isThread ? holding : null,
+        curveBuf: isThread ? new Float32Array(THREAD_SAMPLES * 4) : null,
+        inside: isThread ? null : insideOf(holding)
+      };
+    }),
+    // (what "inside" says of one point: nine numbers, written over for each)
+    IN = [0, 0, 0, 0, 0, 0, 0, 1, 1],
+    CURVE_PT = [0, 0, 0, 0],
     // (and where a whole holding stands at the moment: one table and one place, standing.js)
     STANDS = { by: new Float64Array(9), about: [0, 0, 0] },
     middles = new Float64Array(holdings.length * 3);
@@ -234,9 +261,52 @@ function heldAt(holdings) {
   // The same points are held, in the same order, as at the moment itself.
   function at(moment, motion = 1, ago = null) {
     let n = 0;
-    for (const { id, n: places, frame, strong, brush, inside } of each) {
-      const from = n,
-        { by, about } = standsAt(frame, moment, motion, STANDS);
+    for (const item of each) {
+      const { id, n: places, frame, strong, brush, inside, isThread, holding, curveBuf } = item;
+      const from = n;
+      if (isThread) {
+        const { made, spots, colour } = holding;
+        const anchors = made.targetFrames.map(tf => {
+          const { about } = standsAt(tf, moment, motion, STANDS);
+          return [about[0], about[1], about[2]];
+        });
+        solveThreadCurve(anchors, made.curve, curveBuf);
+        let mx = 0, my = 0, mz = 0;
+        for (const a of anchors) { mx += a[0]; my += a[1]; mz += a[2]; }
+        const inv = anchors.length ? 1 / anchors.length : 0;
+        middles[id * 3] = mx * inv;
+        middles[id * 3 + 1] = my * inv;
+        middles[id * 3 + 2] = mz * inv + made.depthOffset;
+
+        const { width, speed, shimmer, loop, depthOffset } = made;
+        for (let i = 0; i < places; i++) {
+          const spot = spots[i];
+          const t = ago ? moment - ago(id, i) : moment;
+          const rawU = spot[0] + speed * t;
+          const u = loop ? (((rawU % 1) + 1) % 1) : Math.max(0, Math.min(1, rawU));
+          sampleThreadAt(curveBuf, u, loop, CURVE_PT);
+          const nx = -Math.sin(CURVE_PT[3]);
+          const ny = Math.cos(CURVE_PT[3]);
+          const wave = 0.5 + 0.5 * Math.sin(u * TAU * 7.0 + spot[5] + t * 2.2);
+          const ds = spot[3] * (1.0 + shimmer * (wave * 0.56 - 0.22));
+          const da = Math.max(0.08, Math.min(1.0, spot[4] * (1.0 + shimmer * (wave * 0.48 - 0.34))));
+          X[n] = CURVE_PT[0] + nx * (spot[1] * width);
+          Y[n] = CURVE_PT[1] + ny * (spot[1] * width);
+          Z[n] = CURVE_PT[2] + depthOffset;
+          COLOUR[n] = colour[i];
+          ROUND[n] = 0;
+          BEEN[n] = ALWAYS;
+          LEFT[n] = ALWAYS;
+          SIZE[n] = frame.scale * ds;
+          STRONG[n] = strong * da;
+          PLACE[n] = i;
+          n++;
+        }
+        BRUSH.fill(brush, from, n);
+        WHO.fill(id, from, n);
+        continue;
+      }
+      const { by, about } = standsAt(frame, moment, motion, STANDS);
       middles.set(about, id * 3);
       for (let i = 0; i < places; i++) {
         if (!inside(i, ago ? moment - ago(id, i) : moment, IN, moment)) continue;
@@ -247,12 +317,12 @@ function heldAt(holdings) {
         ROUND[n] = IN[4];
         BEEN[n] = IN[5];
         LEFT[n] = IN[6];
+        SIZE[n] = frame.scale * IN[7];
+        STRONG[n] = strong * IN[8];
         PLACE[n] = i;
         n++;
       }
       // (what is the same for every point of an entity is said once for them all)
-      SIZE.fill(frame.scale, from, n);
-      STRONG.fill(strong, from, n);
       BRUSH.fill(brush, from, n);
       WHO.fill(id, from, n);
     }

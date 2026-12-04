@@ -11,7 +11,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readBook, bookOf, change, createStrokes, BOOK_NUMBERS } from '../src/index.js';
-import { readInNode } from '../../../playground/demos/book/read.js';
+import { readInNode } from '../../../docs/demos/book/read.js';
 import { heldIn } from './shared.mjs';
 import { PAGE } from '../src/page.js';
 import { swayed } from '../src/held-at.js';
