@@ -1,0 +1,549 @@
+//! The `.dotwork` file (docs/export-and-player-api.md, sections 1.3, 6 (decision 1) and 8.5): one extension, two
+//! containers, the same pure data. [`Container::Auto`] (the default) writes ZIP when the bundle holds
+//! binary media and JSON when it doesn't.
+//!
+//! - **JSON**: the [`DotworkBundle`] with every asset inline (`dataBase64`). For shader-only bundles.
+//!   A JSON bundle read from a file may also point at content-hashed sibling chunks
+//!   (`<name>.dotwork.assets/<hash>.webp`), resolved next to the file: the progressive form
+//!   [`crate::publish_progressive`] writes and [`crate::ProgressiveBundle`] reads manifest first.
+//! - **ZIP**: `bundle.json` (the same bundle, each asset a `chunk`), the poster as the literal entry
+//!   [`POSTER_ENTRY`] (`poster.webp`) so a reader can show frame zero before parsing anything else,
+//!   and every other asset at `assets/<hex digest>.<ext>`. Entries are sorted, stored (not deflated)
+//!   and stamped 1980-01-01 00:00 with mode 0644, so the same bundle always makes the same bytes.
+//!   Bundles from before WebP posters keep their PNG poster at `assets/<hex digest>.png`; they read
+//!   the same way.
+//!
+//! Reading checks everything before handing a bundle over, and reads no asset's bytes before it is
+//! known what they must be. The ZIP's directory is checked first (entry paths relative and inside, no
+//! entry repeated, encrypted or larger than [`ReadLimits`] allow), then `bundle.json` is read and
+//! parsed; every entry must be one an asset names (nothing rides along), and each asset must declare a
+//! `sha256:` hash and a byte count equal to its entry's size. Only then are its bytes read (the `zip`
+//! crate checks each entry's CRC as it reads), hashed and checked to be what their media type says.
+//! Finally the bundle may have no [`DotworkBundle::problems`]. No player or engine code is ever
+//! written into a bundle: only a `web-frame` bundle may carry scripts at all.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::{Cursor, Read, Seek, Write};
+use std::path::Path;
+
+use dotwork_schema::{BundleAsset, DotworkBundle, Preload};
+use serde_json::{json, Map, Value};
+use zip::write::SimpleFileOptions;
+use zip::{CompressionMethod, ZipArchive, ZipWriter};
+
+use crate::assets::{check_asset, decode_base64, encode_base64, extension_for, is_binary_media};
+use crate::error::{ExportError, Result};
+use crate::files::{parent_of, write_atomic};
+use crate::hash::{content_hash, hash_hex, value_hash};
+
+/// The bundle's entry in a ZIP `.dotwork`.
+pub const BUNDLE_ENTRY: &str = "bundle.json";
+/// Where a ZIP `.dotwork` keeps its assets.
+pub const ASSET_FOLDER: &str = "assets";
+/// The poster's entry in a ZIP `.dotwork` when it is WebP: frame zero, findable by name.
+pub const POSTER_ENTRY: &str = "poster.webp";
+/// The poster's media type.
+pub const POSTER_MIME_TYPE: &str = "image/webp";
+pub(crate) const ZIP_MAGIC: &[u8] = b"PK\x03\x04";
+pub(crate) const EMPTY_ZIP_MAGIC: &[u8] = b"PK\x05\x06";
+
+/// Which container a `.dotwork` is written as. [`Container::Auto`], the default, picks one per
+/// bundle ([`Container::resolve`]): ZIP when any asset is binary media (an image such as the poster,
+/// SPIR-V, a model: anything that isn't JSON or text), JSON otherwise. So a shader-only web bundle
+/// stays one readable JSON file, and media are never inflated by base64.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Container {
+    #[default]
+    Auto,
+    Json,
+    Zip,
+}
+
+impl Container {
+    /// The container this bundle is written as: [`Container::Json`] or [`Container::Zip`], never
+    /// [`Container::Auto`].
+    pub fn resolve(self, packed: &PackedBundle) -> Container {
+        match self {
+            Container::Auto => {
+                if packed.bundle.baked.assets.values().any(|asset| is_binary_media(&asset.mime_type)) {
+                    Container::Zip
+                } else {
+                    Container::Json
+                }
+            }
+            chosen => chosen,
+        }
+    }
+}
+
+/// How much a reader takes in before refusing a bundle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReadLimits {
+    pub max_entries: usize,
+    pub max_entry_bytes: u64,
+    pub max_total_bytes: u64,
+    /// The most a manifest read first ([`crate::ProgressiveBundle`]: a JSON `.dotwork`, or a ZIP's
+    /// `bundle.json`) may be.
+    pub max_manifest_bytes: u64,
+}
+
+impl Default for ReadLimits {
+    fn default() -> ReadLimits {
+        ReadLimits { max_entries: 10_000, max_entry_bytes: 1 << 30, max_total_bytes: 4 << 30, max_manifest_bytes: 16 << 20 }
+    }
+}
+
+/// A bundle and the bytes of each of its assets, by asset key. In memory an asset's `dataBase64` and
+/// `chunk` mean nothing: the bytes are here, and the writer sets whichever the container uses.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PackedBundle {
+    pub bundle: DotworkBundle,
+    pub assets: BTreeMap<String, Vec<u8>>,
+}
+
+impl PackedBundle {
+    pub fn new(bundle: DotworkBundle) -> PackedBundle {
+        PackedBundle { bundle, assets: BTreeMap::new() }
+    }
+
+    /// Adds bytes as a content-addressed asset (its key is its hash) and returns the key. Adding the
+    /// same bytes and type again changes nothing.
+    pub fn add_asset(&mut self, mime_type: &str, bytes: Vec<u8>, preload: Option<Preload>, scene: Option<String>) -> String {
+        let hash = content_hash(&bytes);
+        let key = hash.clone();
+        let asset = BundleAsset {
+            mime_type: mime_type.to_string(),
+            hash,
+            data_base64: None,
+            chunk: None,
+            bytes: Some(bytes.len() as u64),
+            preload,
+            scene,
+            unknown: Default::default(),
+        };
+        self.bundle.baked.assets.insert(key.clone(), asset);
+        self.assets.insert(key.clone(), bytes);
+        key
+    }
+
+    /// Recomputes `skinHash` ([`skin_hash`]).
+    pub fn rehash_skin(&mut self) {
+        self.bundle.skin_hash = skin_hash(&self.bundle);
+    }
+
+    /// The bundle as a container writes it: each asset inline (JSON) or a chunk (ZIP), with its
+    /// byte count. [`Container::Auto`] is resolved first.
+    pub fn sealed(&self, container: Container) -> Result<DotworkBundle> {
+        let zip = container.resolve(self) == Container::Zip;
+        let mut bundle = self.bundle.clone();
+        let poster = bundle.baked.poster.clone();
+        for (key, asset) in &mut bundle.baked.assets {
+            let bytes = self.assets.get(key).ok_or_else(|| {
+                ExportError::Container(format!("Asset \"{key}\" is in the bundle without its bytes."))
+            })?;
+            asset.bytes = Some(bytes.len() as u64);
+            if zip {
+                asset.data_base64 = None;
+                let is_poster = poster.as_deref() == Some(key.as_str()) && asset.mime_type == POSTER_MIME_TYPE;
+                asset.chunk = Some(if is_poster { POSTER_ENTRY.to_string() } else { chunk_path(asset) });
+            } else {
+                asset.data_base64 = Some(encode_base64(bytes));
+                asset.chunk = None;
+            }
+        }
+        for key in self.assets.keys() {
+            if !bundle.baked.assets.contains_key(key) {
+                return Err(ExportError::Container(format!(
+                    "Bytes for asset \"{key}\" have no record in baked.assets."
+                )));
+            }
+        }
+        Ok(bundle)
+    }
+
+    /// Everything that keeps the packed bundle from being written: the bundle's problems, its
+    /// `skinHash`, then each asset's bytes against its record.
+    pub fn check(&self) -> Result<()> {
+        let sealed = self.sealed(Container::Zip)?;
+        let problems = sealed.problems();
+        if !problems.is_empty() {
+            return Err(ExportError::Bundle(problems));
+        }
+        let expected = skin_hash(&sealed);
+        if sealed.skin_hash != expected {
+            return Err(ExportError::Container(format!(
+                "The bundle's skinHash {} isn't the hash of its skin ({expected}).",
+                sealed.skin_hash
+            )));
+        }
+        for (key, asset) in &sealed.baked.assets {
+            check_asset(key, asset, &self.assets[key], &sealed.runtime_class)?;
+        }
+        Ok(())
+    }
+
+    /// The JSON container: pretty JSON, every asset inline.
+    pub fn to_json(&self) -> Result<String> {
+        self.check()?;
+        let bundle = self.sealed(Container::Json)?;
+        Ok(format!("{}\n", bundle.to_json()))
+    }
+
+    /// The ZIP container, byte for byte the same for the same bundle.
+    pub fn to_zip(&self) -> Result<Vec<u8>> {
+        self.check()?;
+        let bundle = self.sealed(Container::Zip)?;
+        let mut entries: BTreeMap<String, &[u8]> = BTreeMap::new();
+        for (key, asset) in &bundle.baked.assets {
+            let path = asset.chunk.clone().unwrap_or_default();
+            if entries.insert(path.clone(), &self.assets[key]).is_some() {
+                return Err(ExportError::Container(format!("Two assets would both be the entry \"{path}\".")));
+            }
+        }
+        let zipped = (|| -> zip::result::ZipResult<Vec<u8>> {
+            let options = SimpleFileOptions::default()
+                .compression_method(CompressionMethod::Stored)
+                .last_modified_time(zip::DateTime::default())
+                .unix_permissions(0o644);
+            let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+            zip.start_file(BUNDLE_ENTRY, options)?;
+            zip.write_all(format!("{}\n", bundle.to_json()).as_bytes())?;
+            for (path, bytes) in entries {
+                zip.start_file(path.as_str(), options)?;
+                zip.write_all(bytes)?;
+            }
+            Ok(zip.finish()?.into_inner())
+        })();
+        zipped.map_err(|error| ExportError::Container(format!("Couldn't write the ZIP: {error}.")))
+    }
+
+    /// Either container; [`Container::Auto`] picks one ([`Container::resolve`]).
+    pub fn to_bytes(&self, container: Container) -> Result<Vec<u8>> {
+        match container.resolve(self) {
+            Container::Zip => self.to_zip(),
+            _ => self.to_json().map(String::into_bytes),
+        }
+    }
+
+    /// Writes the file atomically: a reader sees the old file or the whole new one.
+    pub fn write_file(&self, path: &Path, container: Container) -> Result<()> {
+        write_atomic(path, &self.to_bytes(container)?)
+    }
+
+    /// Reads either container, telling them apart by their first bytes. A JSON bundle's chunks, if
+    /// any, are looked for under `chunk_root`.
+    pub fn from_bytes(bytes: &[u8], chunk_root: Option<&Path>, limits: ReadLimits) -> Result<PackedBundle> {
+        if bytes.starts_with(ZIP_MAGIC) || bytes.starts_with(EMPTY_ZIP_MAGIC) {
+            return PackedBundle::from_zip(bytes, limits);
+        }
+        let text = std::str::from_utf8(bytes)
+            .map_err(|_| ExportError::Container("A .dotwork is a ZIP or UTF-8 JSON; this is neither.".to_string()))?;
+        PackedBundle::from_json(text.trim_start_matches('\u{feff}'), chunk_root, limits)
+    }
+
+    /// Reads a `.dotwork` file, every asset at once (for editing; a player reads progressively with
+    /// [`crate::ProgressiveBundle`]). A JSON bundle's chunks are looked for beside it.
+    pub fn read_file(path: &Path) -> Result<PackedBundle> {
+        let bytes = std::fs::read(path).map_err(|error| ExportError::io(path, error))?;
+        PackedBundle::from_bytes(&bytes, Some(parent_of(path)), ReadLimits::default())
+    }
+
+    pub fn from_json(text: &str, chunk_root: Option<&Path>, limits: ReadLimits) -> Result<PackedBundle> {
+        let bundle = DotworkBundle::from_json(text)?;
+        let mut assets = BTreeMap::new();
+        let mut total = 0u64;
+        for (key, asset) in &bundle.baked.assets {
+            let bytes = match (&asset.data_base64, &asset.chunk) {
+                (Some(data), None) => {
+                    declared_hash(key, asset)?;
+                    decode_base64(key, data)?
+                }
+                (None, Some(chunk)) => {
+                    let size = declared(key, asset, limits)?;
+                    read_chunk(key, chunk, size, chunk_root)?
+                }
+                _ => {
+                    return Err(ExportError::Container(format!(
+                        "Asset \"{key}\" needs exactly one of dataBase64 or chunk."
+                    )))
+                }
+            };
+            total += bytes.len() as u64;
+            if total > limits.max_total_bytes {
+                return Err(too_much(limits));
+            }
+            assets.insert(key.clone(), bytes);
+        }
+        PackedBundle::verified(bundle, assets)
+    }
+
+    pub fn from_zip(bytes: &[u8], limits: ReadLimits) -> Result<PackedBundle> {
+        let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(zip_error)?;
+        let entries = directory(&mut archive, limits)?;
+        let (index, size) = *entries
+            .get(BUNDLE_ENTRY)
+            .ok_or_else(|| ExportError::Container(format!("The ZIP has no {BUNDLE_ENTRY}.")))?;
+        let text = String::from_utf8(read_entry(&mut archive, BUNDLE_ENTRY, index, size)?)
+            .map_err(|_| ExportError::Container(format!("{BUNDLE_ENTRY} isn't UTF-8.")))?;
+        let bundle = DotworkBundle::from_json(&text)?;
+
+        // Which entry each asset is, all checked before any asset's bytes are read.
+        let chunks = zip_chunks(&bundle, &entries, limits)?;
+        let mut assets = BTreeMap::new();
+        for (key, asset) in &bundle.baked.assets {
+            let data = match (chunks.get(key), &asset.data_base64) {
+                (Some(&(_, index, size)), _) => read_entry(&mut archive, key, index, size)?,
+                (None, Some(data)) => decode_base64(key, data)?,
+                (None, None) => unreachable!("every asset is checked to be a chunk or inline"),
+            };
+            assets.insert(key.clone(), data);
+        }
+        PackedBundle::verified(bundle, assets)
+    }
+
+    /// The read bundle, checked, with its assets' `dataBase64` and `chunk` cleared (the bytes are in
+    /// `assets`).
+    pub(crate) fn verified(mut bundle: DotworkBundle, assets: BTreeMap<String, Vec<u8>>) -> Result<PackedBundle> {
+        for (key, asset) in &bundle.baked.assets {
+            check_asset(key, asset, &assets[key], &bundle.runtime_class)?;
+        }
+        let problems = bundle.problems();
+        if !problems.is_empty() {
+            return Err(ExportError::Bundle(problems));
+        }
+        for asset in bundle.baked.assets.values_mut() {
+            asset.data_base64 = None;
+            asset.chunk = None;
+        }
+        Ok(PackedBundle { bundle, assets })
+    }
+
+    /// The poster's bytes and media type, when the bundle has one.
+    pub fn poster(&self) -> Option<(&str, &[u8])> {
+        let key = self.bundle.baked.poster.as_ref()?;
+        let asset = self.bundle.baked.assets.get(key)?;
+        Some((asset.mime_type.as_str(), self.assets.get(key)?.as_slice()))
+    }
+}
+
+/// `skinHash`: the `sha256:` of the canonical JSON of `{ "skin": <skin>, "sources": { <module>:
+/// <hash of its compiled-from WGSL> } }`. The skin alone doesn't hold shader source, so two skins
+/// with the same manifests and different WGSL or spices hash differently; `--upgrade-skin` tells them
+/// apart.
+pub fn skin_hash(bundle: &DotworkBundle) -> String {
+    let sources: Map<String, Value> = bundle
+        .baked
+        .shaders
+        .iter()
+        .filter_map(|(module, shader)| {
+            let wgsl = shader.targets.wgsl.as_deref()?;
+            Some((module.clone(), Value::from(content_hash(wgsl.as_bytes()))))
+        })
+        .collect();
+    value_hash(&json!({
+        "skin": serde_json::to_value(&bundle.skin).unwrap_or(Value::Null),
+        "sources": sources,
+    }))
+}
+
+/// `assets/<hex digest>.<ext>`.
+fn chunk_path(asset: &BundleAsset) -> String {
+    let digest = hash_hex(&asset.hash).unwrap_or("unhashed");
+    format!("{ASSET_FOLDER}/{digest}.{}", extension_for(&asset.mime_type))
+}
+
+/// A path inside a bundle: relative, `/`-separated, no empty, `.` or `..` steps, no backslashes, drive
+/// letters or control characters.
+pub fn is_safe_entry_path(path: &str) -> bool {
+    !path.is_empty()
+        && !path.starts_with('/')
+        && !path.contains('\\')
+        && !path.contains(':')
+        && !path.chars().any(char::is_control)
+        && path.split('/').all(|part| !part.is_empty() && part != "." && part != "..")
+}
+
+pub(crate) fn zip_error(error: zip::result::ZipError) -> ExportError {
+    ExportError::Container(format!("The ZIP doesn't read: {error}."))
+}
+
+/// Which ZIP entry each chunked asset is, by asset key (its entry, index and size), checked against
+/// the directory before any asset's bytes are read: each chunk is an entry of exactly its declared
+/// size and `sha256:` hash, no entry is two assets, and every entry is the bundle or an asset (nothing
+/// rides along). Inline assets need a declared hash too.
+pub(crate) fn zip_chunks(
+    bundle: &DotworkBundle,
+    entries: &BTreeMap<String, (usize, u64)>,
+    limits: ReadLimits,
+) -> Result<BTreeMap<String, (String, usize, u64)>> {
+    let mut chunks = BTreeMap::new();
+    let mut used: BTreeSet<&str> = BTreeSet::from([BUNDLE_ENTRY]);
+    for (key, asset) in &bundle.baked.assets {
+        match (&asset.data_base64, &asset.chunk) {
+            (Some(_), None) => declared_hash(key, asset)?,
+            (None, Some(chunk)) => {
+                let (path, &(index, size)) = entries.get_key_value(chunk.as_str()).ok_or_else(|| {
+                    ExportError::Container(format!("Asset \"{key}\" is chunk \"{chunk}\", which isn't in the ZIP."))
+                })?;
+                let wanted = declared(key, asset, limits)?;
+                if wanted != size {
+                    return Err(ExportError::Container(format!(
+                        "Asset \"{key}\" declares {wanted} bytes; its entry \"{chunk}\" holds {size}."
+                    )));
+                }
+                if !used.insert(path.as_str()) {
+                    return Err(ExportError::Container(format!("Two assets are both the entry \"{chunk}\".")));
+                }
+                chunks.insert(key.clone(), (chunk.clone(), index, size));
+            }
+            _ => {
+                return Err(ExportError::Container(format!(
+                    "Asset \"{key}\" needs exactly one of dataBase64 or chunk."
+                )))
+            }
+        }
+    }
+    let extra: Vec<&str> = entries.keys().map(String::as_str).filter(|path| !used.contains(path)).collect();
+    if !extra.is_empty() {
+        return Err(ExportError::Container(format!(
+            "The ZIP holds entries no asset names: {}. A .dotwork carries only its bundle and its assets.",
+            extra.join(", ")
+        )));
+    }
+    Ok(chunks)
+}
+
+pub(crate) fn too_much(limits: ReadLimits) -> ExportError {
+    ExportError::Container(format!(
+        "The bundle's assets come to more than {} bytes, the most this reader takes.",
+        limits.max_total_bytes
+    ))
+}
+
+/// The asset's hash is a `sha256:` content hash.
+pub(crate) fn declared_hash(key: &str, asset: &BundleAsset) -> Result<()> {
+    if hash_hex(&asset.hash).is_none() {
+        return Err(ExportError::Container(format!(
+            "Asset \"{key}\" has hash \"{}\"; a content hash is \"sha256:\" and 64 lower-case hex digits.",
+            asset.hash
+        )));
+    }
+    Ok(())
+}
+
+/// A chunk's declared size, after its hash; both are required before its bytes are read.
+pub(crate) fn declared(key: &str, asset: &BundleAsset, limits: ReadLimits) -> Result<u64> {
+    declared_hash(key, asset)?;
+    let size = asset.bytes.ok_or_else(|| {
+        ExportError::Container(format!("Asset \"{key}\" is a chunk and doesn't declare its bytes."))
+    })?;
+    if size > limits.max_entry_bytes {
+        return Err(ExportError::Container(format!(
+            "Asset \"{key}\" is {size} bytes; this reader takes at most {} per asset.",
+            limits.max_entry_bytes
+        )));
+    }
+    Ok(size)
+}
+
+/// The ZIP's directory, read without reading any entry's data: each file's index and size, by name.
+pub(crate) fn directory<R: Read + Seek>(
+    archive: &mut ZipArchive<R>,
+    limits: ReadLimits,
+) -> Result<BTreeMap<String, (usize, u64)>> {
+    if archive.len() > limits.max_entries {
+        return Err(ExportError::Container(format!(
+            "The ZIP has {} entries; this reader takes at most {}.",
+            archive.len(),
+            limits.max_entries
+        )));
+    }
+    let mut entries = BTreeMap::new();
+    let mut total = 0u64;
+    for index in 0..archive.len() {
+        let file = archive.by_index_raw(index).map_err(zip_error)?;
+        let name = file.name().to_string();
+        let shown = name.escape_debug().to_string();
+        if !is_safe_entry_path(name.trim_end_matches('/')) {
+            return Err(ExportError::Container(format!("ZIP entry \"{shown}\" isn't a path inside the bundle.")));
+        }
+        if file.is_dir() {
+            continue;
+        }
+        if file.encrypted() {
+            return Err(ExportError::Container(format!("ZIP entry \"{shown}\" is encrypted.")));
+        }
+        let size = file.size();
+        if size > limits.max_entry_bytes {
+            return Err(ExportError::Container(format!(
+                "ZIP entry \"{shown}\" is {size} bytes; this reader takes at most {} per entry.",
+                limits.max_entry_bytes
+            )));
+        }
+        total = total.saturating_add(size);
+        if total > limits.max_total_bytes {
+            return Err(too_much(limits));
+        }
+        if entries.insert(name, (index, size)).is_some() {
+            return Err(ExportError::Container(format!("ZIP entry \"{shown}\" appears twice.")));
+        }
+    }
+    Ok(entries)
+}
+
+/// Exactly `size` bytes of one entry; reading to its end makes the zip crate check its CRC-32.
+pub(crate) fn read_entry<R: Read + Seek>(
+    archive: &mut ZipArchive<R>,
+    name: &str,
+    index: usize,
+    size: u64,
+) -> Result<Vec<u8>> {
+    let mut file = archive.by_index(index).map_err(zip_error)?;
+    let mut data = Vec::with_capacity(usize::try_from(size.min(1 << 24)).unwrap_or(0));
+    (&mut file)
+        .take(size + 1)
+        .read_to_end(&mut data)
+        .map_err(|error| ExportError::Container(format!("ZIP entry for \"{name}\" doesn't read: {error}.")))?;
+    if data.len() as u64 != size {
+        return Err(ExportError::Container(format!(
+            "ZIP entry for \"{name}\" says {size} bytes and holds {}.",
+            data.len()
+        )));
+    }
+    Ok(data)
+}
+
+/// A JSON bundle's chunk: a file under `root`, which it may not step out of, of exactly its declared
+/// size.
+pub(crate) fn read_chunk(key: &str, chunk: &str, size: u64, root: Option<&Path>) -> Result<Vec<u8>> {
+    if !is_safe_entry_path(chunk) {
+        return Err(ExportError::Container(format!(
+            "Asset \"{key}\" has chunk \"{chunk}\"; a chunk is a relative path inside the bundle."
+        )));
+    }
+    let root = root.ok_or_else(|| {
+        ExportError::Container(format!(
+            "Asset \"{key}\" is the chunk \"{chunk}\"; read the bundle from its file so its chunks can be found."
+        ))
+    })?;
+    let base = std::fs::canonicalize(root).map_err(|error| ExportError::io(root, error))?;
+    let path = base.join(chunk);
+    let real = std::fs::canonicalize(&path).map_err(|error| ExportError::io(&path, error))?;
+    if !real.starts_with(&base) {
+        return Err(ExportError::Container(format!("Asset \"{key}\"'s chunk \"{chunk}\" leads outside the bundle's folder.")));
+    }
+    let actual = std::fs::metadata(&real).map_err(|error| ExportError::io(&real, error))?.len();
+    if actual != size {
+        return Err(ExportError::Container(format!(
+            "Asset \"{key}\" declares {size} bytes; its chunk \"{chunk}\" holds {actual}."
+        )));
+    }
+    let mut data = Vec::with_capacity(usize::try_from(size.min(1 << 24)).unwrap_or(0));
+    std::fs::File::open(&real)
+        .and_then(|file| file.take(size + 1).read_to_end(&mut data))
+        .map_err(|error| ExportError::io(&real, error))?;
+    if data.len() as u64 != size {
+        return Err(ExportError::Container(format!("Asset \"{key}\"'s chunk changed size while it was read.")));
+    }
+    Ok(data)
+}

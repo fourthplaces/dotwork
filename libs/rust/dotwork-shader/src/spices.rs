@@ -1,0 +1,138 @@
+//! Finding spices (Metal) and libs (WGSL) in a look's or module's own folder and in the shared
+//! spice drawer (`libs/spices`).
+//!
+//! The rule is `MetalSource.build`'s: `<folder>/spices/<lang>/<name>.<ext>` first, then
+//! `<drawer>/<lang>/<name>.<ext>`. A spice is named, not pathed. A name with a `..` step would reach
+//! outside both folders, so it is refused before any file is looked at.
+
+use std::path::{Path, PathBuf};
+
+use crate::error::{ShaderError, SpiceNameProblem};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpiceLang {
+    Metal,
+    Wgsl,
+}
+
+impl SpiceLang {
+    /// The drawer's folder for this language, which is also the file extension.
+    pub fn folder(self) -> &'static str {
+        match self {
+            SpiceLang::Metal => "metal",
+            SpiceLang::Wgsl => "wgsl",
+        }
+    }
+}
+
+/// A spice file found and read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedSpice {
+    /// As the look or manifest lists it: `hash`, or `lt::hash` for a WGSL lib.
+    pub listed: String,
+    /// The spice's own name: `hash`.
+    pub name: String,
+    pub path: PathBuf,
+    /// What `#line` and diagnostics call the file. It is `spices/<lang>/<name>.<lang>` for the look's or
+    /// module's own copy, and the full drawer path otherwise, as `MetalSource.swift` writes it.
+    pub label: String,
+    /// Whether it came from the look's or module's own `spices/` folder.
+    pub local: bool,
+    pub text: String,
+}
+
+/// Refuses a name with a `..` step (the same sentence as Swift), one that starts with `/`, or an
+/// empty one. `listed` is the name to quote.
+pub fn check_name(name: &str, listed: &str) -> Result<(), ShaderError> {
+    let problem = if name.split('/').any(|step| step == "..") {
+        Some(SpiceNameProblem::DotDot)
+    } else if name.starts_with('/') {
+        Some(SpiceNameProblem::Absolute)
+    } else if name.is_empty() {
+        Some(SpiceNameProblem::Empty)
+    } else {
+        None
+    };
+    match problem {
+        Some(problem) => Err(ShaderError::SpiceName { name: listed.to_string(), problem }),
+        None => Ok(()),
+    }
+}
+
+/// Finds and reads the spice `name`. It looks in `<owner_dir>/spices/<lang>/` before
+/// `<spices_dir>/<lang>/`. `owner_dir` is the look or module folder.
+pub fn resolve(
+    lang: SpiceLang,
+    listed: &str,
+    name: &str,
+    owner_dir: Option<&Path>,
+    spices_dir: Option<&Path>,
+) -> Result<ResolvedSpice, ShaderError> {
+    check_name(name, listed)?;
+    let folder = lang.folder();
+    let local_name = format!("spices/{folder}/{name}.{folder}");
+    let local = owner_dir.map(|dir| dir.join(&local_name));
+    let shared = spices_dir.map(|dir| dir.join(format!("{folder}/{name}.{folder}")));
+
+    let (path, is_local) = if let Some(path) = local.as_ref().filter(|path| path.is_file()) {
+        (path.clone(), true)
+    } else if let Some(path) = shared.as_ref().filter(|path| path.is_file()) {
+        (path.clone(), false)
+    } else {
+        return Err(ShaderError::SpiceMissing { name: listed.to_string(), local, shared });
+    };
+    let text = std::fs::read_to_string(&path)
+        .map_err(|error| ShaderError::Io { path: path.clone(), message: error.to_string() })?;
+    let label = if is_local { local_name } else { path.display().to_string() };
+    Ok(ResolvedSpice { listed: listed.to_string(), name: name.to_string(), path, label, local: is_local, text })
+}
+
+/// The spice a WGSL lib names: `lt::hash` and a bare `hash` are the drawer's `wgsl/hash.wgsl`.
+pub fn wgsl_lib_spice_name(listed: &str) -> Result<&str, ShaderError> {
+    match listed.split_once("::") {
+        None => Ok(listed),
+        Some(("lt", name)) => Ok(name),
+        Some(("std", _)) => Err(ShaderError::LibNamespace {
+            lib: listed.to_string(),
+            reason: "std:: libs were built into the old rm_shader compiler and aren't in this repository. \
+                     Link an lt:: spice from libs/spices/wgsl (its functions have their own prefixed names) \
+                     or put the functions in the module."
+                .to_string(),
+        }),
+        Some((namespace, _)) => Err(ShaderError::LibNamespace {
+            lib: listed.to_string(),
+            reason: format!("\"{namespace}::\" isn't a lib namespace this build knows; lt:: is the spice drawer."),
+        }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_are_checked_before_files() {
+        assert!(matches!(
+            check_name("../secret", "../secret"),
+            Err(ShaderError::SpiceName { problem: SpiceNameProblem::DotDot, .. })
+        ));
+        assert!(matches!(
+            check_name("a/../b", "a/../b"),
+            Err(ShaderError::SpiceName { problem: SpiceNameProblem::DotDot, .. })
+        ));
+        assert!(check_name("a..b", "a..b").is_ok());
+        assert!(matches!(
+            check_name("/etc/x", "/etc/x"),
+            Err(ShaderError::SpiceName { problem: SpiceNameProblem::Absolute, .. })
+        ));
+        assert!(matches!(check_name("", ""), Err(ShaderError::SpiceName { problem: SpiceNameProblem::Empty, .. })));
+    }
+
+    #[test]
+    fn lib_namespaces() {
+        assert_eq!(wgsl_lib_spice_name("lt::hash").unwrap(), "hash");
+        assert_eq!(wgsl_lib_spice_name("noise").unwrap(), "noise");
+        assert!(matches!(wgsl_lib_spice_name("std::hash"), Err(ShaderError::LibNamespace { .. })));
+        assert!(matches!(wgsl_lib_spice_name("acme::hash"), Err(ShaderError::LibNamespace { .. })));
+    }
+}

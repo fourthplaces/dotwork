@@ -1,0 +1,21 @@
+[package]
+name = "dotwork-wasm"
+description = "The Dotwork Web Designer's binding to the Rust editor core. Phase 1 is only workspace membership and the plain-Rust surface the wasm-bindgen layer will wrap in Phase 2 (WasmRenderStudio, WasmRenderPlayer, WasmStudioProject, upgradeLegacyModuleJson, ...)."
+version.workspace = true
+edition.workspace = true
+rust-version = "1.89"
+publish.workspace = true
+
+[lib]
+# cdylib is what wasm-pack builds; rlib lets the workspace's tests link it.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+dotwork-schema.workspace = true
+dotwork-eval.workspace = true
+dotwork-shader.workspace = true
+dotwork-studio.workspace = true
+serde_json.workspace = true
+
+[lints.rust]
+unsafe_code = "forbid"

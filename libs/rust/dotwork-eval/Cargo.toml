@@ -1,0 +1,20 @@
+[package]
+name = "dotwork-eval"
+description = "Dotwork's pure evaluator: dial clamp/check/roll, the LayerThing StateMachine and its O(1) StateRun, curves and natural springs with velocity carry, LTDials and WGSL Params packing, RenderPlan and the project timeline. A line-for-line port of LayerThingEngine (Swift) and libs/bridge/layerthing.js, checked against libs/bridge/states.vectors.json."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+# The typed file model (Crate 1). dotwork-eval sits directly above it in the crate DAG and reads its
+# documents, manifests, bundles and sequences through `typed` (schema -> Value -> runtime structs).
+dotwork-schema.workspace = true
+# The one wire format every crate shares. Numbers keep u64/i64 exactly (no arbitrary_precision);
+# float_roundtrip (set in the workspace) reads golden decimals back bit for bit.
+serde_json.workspace = true
+
+[dev-dependencies]
+# tests/alloc.rs only: counts heap allocations around a closure through its safe API (the crate
+# installs its own global allocator), so the repo's tests stay free of `unsafe`.
+allocation-counter = "0.8"

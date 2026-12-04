@@ -1,0 +1,22 @@
+[package]
+name = "dotwork-shader"
+description = "Dotwork shader compilation: the LayerThing Metal source assembler (prelude, LTDials, spices, look) and the write-once WGSL compiler (host prelude and bindings, lib linking, naga parse and validate, then the selected targets with the host's resource layout: WGSL, GLSL ES 3.00 at highp, MSL 2.4 and SPIR-V 1.0)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+# The typed IR at the edge: `ModuleView::from_manifest`, `LookView::from_look` and
+# `HostLayout::from_manifest` read dotwork-schema's ModuleManifest and Look directly.
+dotwork-schema.workspace = true
+# wgsl-in, msl-out, glsl-out and spv-out come from the workspace entry.
+naga.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+# The tests read every SPIR-V module back with naga's SPIR-V front end and validate it again.
+naga = { workspace = true, features = ["spv-in"] }
+
+[lints.rust]
+unsafe_code = "forbid"

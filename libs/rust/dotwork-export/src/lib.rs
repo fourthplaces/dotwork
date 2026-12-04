@@ -1,0 +1,64 @@
+//! `dotwork-export`: everything that leaves the editor (docs/export-and-player-api.md).
+//!
+//! - [`container`]: the `.dotwork` file, JSON or a deterministic ZIP, verified on read (paths, CRCs,
+//!   sizes, content hashes, media types, the bundle's problems) and written atomically.
+//! - [`compile`]: the remix compiler. Overrides go into `config`; each stage re-runs only when its
+//!   input hash changed, through a runner (the built-in shader stage, a poster renderer, or an AI/ML
+//!   step the caller supplies) or fails with [`ExportError::NoRunner`]; a [`RenderReceipt`] records
+//!   what made the result. `--targets web,ios,android` selects the shader targets.
+//! - [`build`]: a bundle from a module folder, or from the render host's paired
+//!   `modules/<id>/` + `compiled/<id>/shader.wgsl` layout.
+//! - [`progressive`]: the progressive `.dotwork` (a small manifest, content-hashed sibling chunks
+//!   published before it) and a manifest-first reader whose [`LoadingPlan`] says what frame zero,
+//!   each scene and the next scene need.
+//! - [`published`]: `render-bundle/v2` from a `.dotwork`, for the render host and native players.
+//! - [`upgrade_skin`]: a bundle's config re-applied onto a newer skin, with warnings.
+//! - [`declare`]: `--types` (TypeScript), `--swift` and `--kotlin` from the public interface.
+//! - [`standalone`]: the LayerThing Metal and Web exports, ported from `Export.swift`.
+//! - [`player`]: the static web export, the player beside the bundles, never inside one.
+//! - [`hash`], [`assets`], [`files`]: content hashes, asset checks, atomic files.
+//!
+//! [`RenderReceipt`]: dotwork_schema::RenderReceipt
+
+#![forbid(unsafe_code)]
+
+pub mod assets;
+pub mod build;
+pub mod compile;
+pub mod container;
+pub mod declare;
+pub mod error;
+pub mod files;
+pub mod hash;
+pub mod player;
+pub mod progressive;
+pub mod published;
+pub mod standalone;
+pub mod upgrade_skin;
+
+pub use assets::{check_asset, extension_for, is_binary_media};
+pub use build::{
+    bundle_for_module, bundle_from_module_dir, read_module, render_host_module, sandboxed_module, skin_for_module,
+    BuildOptions, MAIN_NODE,
+};
+pub use compile::{
+    apply_remix, compile, encode_png, encode_webp, parse_platforms, resolved_param, runner_name, stage_input_hash,
+    target_set, CompileReport, NewAsset, PosterRenderer, PosterStage, RenderedFrame, Remix, Runners, ShaderSource,
+    ShaderStage, SlotFill, StageOutput, StageRunner, SHADER_TOOL,
+};
+pub use container::{
+    is_safe_entry_path, skin_hash, Container, PackedBundle, ReadLimits, ASSET_FOLDER, BUNDLE_ENTRY, POSTER_ENTRY,
+    POSTER_MIME_TYPE,
+};
+pub use declare::{kotlin, swift, typescript, Surface};
+pub use error::{ExportError, Result};
+pub use files::{check_destination, file_inside, write_atomic, Staging};
+pub use hash::{canonical_json, content_hash, hash_hex, value_hash, HASH_PREFIX};
+pub use player::{web_player, Artwork, PLAYER_FILE};
+pub use progressive::{
+    publish_progressive, ChunkSource, LoadingPlan, ProgressiveBundle, ProgressiveOptions, PublishReport, SiblingChunks,
+    ASSETS_SUFFIX,
+};
+pub use published::{published_bundle, Published};
+pub use standalone::{metal, web, MetalRenderer, Reference, ReferenceRequest, BRIDGE_PATH};
+pub use upgrade_skin::{upgrade_skin, SkinUpgrade};

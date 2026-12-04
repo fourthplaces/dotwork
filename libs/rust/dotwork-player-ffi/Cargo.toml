@@ -1,0 +1,26 @@
+[package]
+name = "dotwork-player-ffi"
+description = "The lean native Dotwork player core: plays a precompiled, pure-data .dotwork bundle (or render-bundle/v2) with dotwork-schema and dotwork-eval alone. No shader compiler, GPU, studio, export or Brushwork code is linked in. The C ABI that the Swift and JNI SDKs call is Phase 3; this crate is the safe Rust core it will wrap."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+# rlib for Rust hosts and tests; staticlib (Apple) and cdylib (Android JNI .so) so the native
+# packaging in Phase 3 links this exact crate.
+crate-type = ["rlib", "staticlib", "cdylib"]
+
+# Internal dependencies: dotwork-schema and dotwork-eval only. Both depend only on serde and
+# serde_json, so no naga, wgpu, studio, export or Brushwork code reaches a player build, even through
+# feature unification.
+[dependencies]
+dotwork-schema.workspace = true
+dotwork-eval.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+# tests/alloc.rs only: counts heap allocations around a closure through its safe API (the crate
+# installs its own global allocator), so the repo's tests stay free of `unsafe`. Never linked into a
+# player build.
+allocation-counter = "0.8"
