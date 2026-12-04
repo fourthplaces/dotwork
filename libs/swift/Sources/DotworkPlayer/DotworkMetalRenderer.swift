@@ -19,6 +19,7 @@ public final class DotworkMetalRenderer: @unchecked Sendable {
     private let clearTexture: MTLTexture
     private let whiteTexture: MTLTexture
     private let binaryArchive: MTLBinaryArchive?
+    private let binaryArchiveURL: URL?
 
     private struct CompiledPass {
         let info: DotworkPassInfo
@@ -82,7 +83,9 @@ public final class DotworkMetalRenderer: @unchecked Sendable {
         self.sampler = samp
         self.clearTexture = try Self.makeSolidTexture(device: dev, rgba: [0, 0, 0, 0])
         self.whiteTexture = try Self.makeSolidTexture(device: dev, rgba: [255, 255, 255, 255])
-        self.binaryArchive = Self.openBinaryArchive(device: dev)
+        let openedArchive = Self.openBinaryArchive(device: dev)
+        self.binaryArchive = openedArchive.archive
+        self.binaryArchiveURL = openedArchive.url
 
         // Compile every pass's Metal MSL 2.4 shader library up front.
         var compiled: [CompiledPass] = []
@@ -111,9 +114,9 @@ public final class DotworkMetalRenderer: @unchecked Sendable {
         self.preloadSlotTextures()
     }
 
-    private static func openBinaryArchive(device: MTLDevice) -> MTLBinaryArchive? {
+    private static func openBinaryArchive(device: MTLDevice) -> (archive: MTLBinaryArchive?, url: URL?) {
         guard let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else {
-            return nil
+            return (nil, nil)
         }
         let dir = caches.appendingPathComponent("Dotwork", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -122,7 +125,7 @@ public final class DotworkMetalRenderer: @unchecked Sendable {
         if FileManager.default.fileExists(atPath: url.path) {
             desc.url = url
         }
-        return try? device.makeBinaryArchive(descriptor: desc)
+        return (try? device.makeBinaryArchive(descriptor: desc), url)
     }
 
     private static func makeSolidTexture(device: MTLDevice, rgba: [UInt8]) throws -> MTLTexture {
@@ -228,6 +231,11 @@ public final class DotworkMetalRenderer: @unchecked Sendable {
         }
         let pso = try device.makeRenderPipelineState(descriptor: desc)
         pipelines[key] = pso
+        if let archive = binaryArchive, let archiveURL = binaryArchiveURL {
+            if (try? archive.addRenderPipelineFunctions(descriptor: desc)) != nil {
+                try? archive.serialize(to: archiveURL)
+            }
+        }
         return pso
     }
 

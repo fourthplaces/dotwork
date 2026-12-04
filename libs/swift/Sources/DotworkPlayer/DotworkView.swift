@@ -194,6 +194,8 @@ private final class DotworkHostUIView: UIView {
 
     private var posterView: UIImageView?
     private var loadedSource: DotworkView.Source?
+    private var latestConfig: DotworkViewConfig?
+    private var loadTask: Task<Void, Never>?
     private var renderer: DotworkMetalRenderer?
     private var displayLink: CADisplayLink?
     private var lastTimestamp: CFTimeInterval?
@@ -211,7 +213,7 @@ private final class DotworkHostUIView: UIView {
     override init(frame: CGRect) {
         super.init(frame: frame)
         metalLayer.pixelFormat = .bgra8Unorm
-        metalLayer.framebufferOnly = false
+        metalLayer.framebufferOnly = true
         backgroundColor = .clear
         observeLifecycle()
     }
@@ -278,14 +280,19 @@ private final class DotworkHostUIView: UIView {
     }
 
     func apply(config: DotworkViewConfig) {
+        self.latestConfig = config
         self.stopAtPass = config.stopAtPass
         self.onCue = config.onCue
         self.explicitCalm = config.calm
 
         if loadedSource != config.source {
             loadedSource = config.source
-            loadSource(config)
+            loadSourceAsync(config)
         }
+        applyControlsIfReady(config)
+    }
+
+    private func applyControlsIfReady(_ config: DotworkViewConfig) {
         guard let session = renderer?.session else { return }
 
         applyEffectiveCalm()
@@ -320,43 +327,65 @@ private final class DotworkHostUIView: UIView {
         drawOneFrame(dt: 0)
     }
 
-    private func loadSource(_ config: DotworkViewConfig) {
-        do {
-            let bundle: DotworkBundle
-            switch config.source {
-            case .named(let name, let resBundle):
-                bundle = try DotworkBundle.named(name, in: resBundle)
-            case .url(let url):
-                bundle = try DotworkBundle(url: url)
-            case .data(let data):
-                bundle = try DotworkBundle(data: data)
-            }
+    private func loadSourceAsync(_ config: DotworkViewConfig) {
+        loadTask?.cancel()
+        renderer = nil
+        let source = config.source
+        let allowOutsideSweet = config.allowOutsideSweet
 
-            if let posterBytes = bundle.posterData, let img = UIImage(data: posterBytes) {
-                let iv = posterView ?? UIImageView(frame: bounds)
-                iv.image = img
-                iv.contentMode = .scaleAspectFill
-                iv.clipsToBounds = true
-                if iv.superview == nil {
-                    addSubview(iv)
+        loadTask = Task.detached(priority: .userInitiated) { [weak self] in
+            do {
+                let bundle: DotworkBundle
+                switch source {
+                case .named(let name, let resBundle):
+                    bundle = try DotworkBundle.named(name, in: resBundle)
+                case .url(let url):
+                    bundle = try DotworkBundle(url: url)
+                case .data(let data):
+                    bundle = try DotworkBundle(data: data)
                 }
-                posterView = iv
-            }
 
-            let session = try DotworkSession(
-                bundle: bundle,
-                options: DotworkOptions(allowOutsideSweet: config.allowOutsideSweet)
-            )
-            let device = MTLCreateSystemDefaultDevice()
-            metalLayer.device = device
-            self.renderer = try DotworkMetalRenderer(device: device, session: session)
-            self.lastParams = [:]
-            self.lastRoles = [:]
-            self.lastDrivers = [:]
-            self.lastSceneId = nil
-            updateDrawableSize()
-        } catch {
-            self.renderer = nil
+                if let posterBytes = bundle.posterData {
+                    await MainActor.run { [weak self] in
+                        guard let self, self.loadedSource == source, let img = UIImage(data: posterBytes) else { return }
+                        let iv = self.posterView ?? UIImageView(frame: self.bounds)
+                        iv.image = img
+                        iv.contentMode = .scaleAspectFill
+                        iv.clipsToBounds = true
+                        iv.alpha = 1
+                        if iv.superview == nil { self.addSubview(iv) }
+                        self.posterView = iv
+                    }
+                }
+
+                guard !Task.isCancelled else { return }
+                let session = try DotworkSession(
+                    bundle: bundle,
+                    options: DotworkOptions(allowOutsideSweet: allowOutsideSweet)
+                )
+                let device = MTLCreateSystemDefaultDevice()
+                let builtRenderer = try DotworkMetalRenderer(device: device, session: session)
+                guard !Task.isCancelled else { return }
+
+                await MainActor.run { [weak self] in
+                    guard let self, self.loadedSource == source else { return }
+                    self.metalLayer.device = builtRenderer.device
+                    self.renderer = builtRenderer
+                    self.lastParams = [:]
+                    self.lastRoles = [:]
+                    self.lastDrivers = [:]
+                    self.lastSceneId = nil
+                    self.updateDrawableSize()
+                    if let current = self.latestConfig {
+                        self.applyControlsIfReady(current)
+                    }
+                }
+            } catch {
+                await MainActor.run { [weak self] in
+                    guard let self, self.loadedSource == source else { return }
+                    self.renderer = nil
+                }
+            }
         }
     }
 
@@ -435,6 +464,8 @@ private struct DotworkMetalRepresentable: NSViewRepresentable {
 private final class DotworkHostNSView: NSView {
     private let metalLayer = CAMetalLayer()
     private var loadedSource: DotworkView.Source?
+    private var latestConfig: DotworkViewConfig?
+    private var loadTask: Task<Void, Never>?
     private var renderer: DotworkMetalRenderer?
     private var timer: Timer?
     private var lastTick: TimeInterval?
@@ -450,7 +481,7 @@ private final class DotworkHostNSView: NSView {
         super.init(frame: frameRect)
         wantsLayer = true
         metalLayer.pixelFormat = .bgra8Unorm
-        metalLayer.framebufferOnly = false
+        metalLayer.framebufferOnly = true
         layer = metalLayer
     }
 
@@ -459,6 +490,8 @@ private final class DotworkHostNSView: NSView {
     override func viewWillMove(toWindow newWindow: NSWindow?) {
         super.viewWillMove(toWindow: newWindow)
         if newWindow == nil {
+            loadTask?.cancel()
+            loadTask = nil
             timer?.invalidate()
             timer = nil
         }
@@ -484,13 +517,18 @@ private final class DotworkHostNSView: NSView {
     }
 
     func apply(config: DotworkViewConfig) {
+        self.latestConfig = config
         self.stopAtPass = config.stopAtPass
         self.onCue = config.onCue
 
         if loadedSource != config.source {
             loadedSource = config.source
-            loadSource(config)
+            loadSourceAsync(config)
         }
+        applyControlsIfReady(config)
+    }
+
+    private func applyControlsIfReady(_ config: DotworkViewConfig) {
         guard let session = renderer?.session else { return }
 
         let autoCalm = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
@@ -525,31 +563,51 @@ private final class DotworkHostNSView: NSView {
         drawOneFrame(dt: 0)
     }
 
-    private func loadSource(_ config: DotworkViewConfig) {
-        do {
-            let bundle: DotworkBundle
-            switch config.source {
-            case .named(let name, let resBundle):
-                bundle = try DotworkBundle.named(name, in: resBundle)
-            case .url(let url):
-                bundle = try DotworkBundle(url: url)
-            case .data(let data):
-                bundle = try DotworkBundle(data: data)
+    private func loadSourceAsync(_ config: DotworkViewConfig) {
+        loadTask?.cancel()
+        renderer = nil
+        let source = config.source
+        let allowOutsideSweet = config.allowOutsideSweet
+
+        loadTask = Task.detached(priority: .userInitiated) { [weak self] in
+            do {
+                let bundle: DotworkBundle
+                switch source {
+                case .named(let name, let resBundle):
+                    bundle = try DotworkBundle.named(name, in: resBundle)
+                case .url(let url):
+                    bundle = try DotworkBundle(url: url)
+                case .data(let data):
+                    bundle = try DotworkBundle(data: data)
+                }
+                guard !Task.isCancelled else { return }
+                let session = try DotworkSession(
+                    bundle: bundle,
+                    options: DotworkOptions(allowOutsideSweet: allowOutsideSweet)
+                )
+                let device = MTLCreateSystemDefaultDevice()
+                let builtRenderer = try DotworkMetalRenderer(device: device, session: session)
+                guard !Task.isCancelled else { return }
+
+                await MainActor.run { [weak self] in
+                    guard let self, self.loadedSource == source else { return }
+                    self.metalLayer.device = builtRenderer.device
+                    self.renderer = builtRenderer
+                    self.lastParams = [:]
+                    self.lastRoles = [:]
+                    self.lastDrivers = [:]
+                    self.lastSceneId = nil
+                    self.updateDrawableSize()
+                    if let current = self.latestConfig {
+                        self.applyControlsIfReady(current)
+                    }
+                }
+            } catch {
+                await MainActor.run { [weak self] in
+                    guard let self, self.loadedSource == source else { return }
+                    self.renderer = nil
+                }
             }
-            let session = try DotworkSession(
-                bundle: bundle,
-                options: DotworkOptions(allowOutsideSweet: config.allowOutsideSweet)
-            )
-            let device = MTLCreateSystemDefaultDevice()
-            metalLayer.device = device
-            self.renderer = try DotworkMetalRenderer(device: device, session: session)
-            self.lastParams = [:]
-            self.lastRoles = [:]
-            self.lastDrivers = [:]
-            self.lastSceneId = nil
-            updateDrawableSize()
-        } catch {
-            self.renderer = nil
         }
     }
 

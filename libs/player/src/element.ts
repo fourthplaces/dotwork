@@ -16,7 +16,6 @@ const OBSERVED = [
   'calm',
   'playing',
   'max-dpr',
-  'adaptive-dpr',
   'scroll-bind',
   'scroll-smooth',
   'scroll-target',
@@ -103,7 +102,6 @@ export class DotworkCanvasElement extends HTMLElement {
       calm: parseCalmAttr(this.getAttribute('calm')),
       playing: this.getAttribute('playing') !== 'false',
       maxDpr: Number(this.getAttribute('max-dpr')) || 2,
-      adaptiveDpr: this.hasAttribute('adaptive-dpr') && this.getAttribute('adaptive-dpr') !== 'false',
       pauseWhenOffscreen: this.getAttribute('pause-when-offscreen') !== 'false',
       stopAtPass: this.getAttribute('stop-at-pass') || null,
     };
@@ -189,7 +187,6 @@ export class DotworkCanvasElement extends HTMLElement {
       driver,
       smooth: Number.isFinite(smooth) ? smooth : 0.24,
       onProgress: (value, velocity) => {
-        this.player?.setScrollActivity(Math.abs(velocity) > 0.12);
         this.dispatchEvent(new CustomEvent('dotwork-scroll', { detail: { value, velocity, driver }, bubbles: true }));
       },
     });

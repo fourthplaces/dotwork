@@ -11,10 +11,12 @@ publish.workspace = true
 crate-type = ["cdylib", "rlib"]
 
 [features]
-# pkg-studio. scripts/build-rust-wasm.sh builds pkg-reader with `--no-default-features`, which links
-# no shader compiler and no studio code.
-default = ["studio"]
-studio = ["dep:dotwork-shader", "dep:dotwork-studio"]
+# - default (`pkg-studio`): WasmRenderStudio + WasmStudioProject + WasmRenderPlayer + WasmDotworkPlayer
+# - `--no-default-features --features reader` (`pkg-reader`): WasmRenderPlayer + WasmDotworkPlayer + legacy helpers
+# - `--no-default-features` (`pkg-player`): WasmDotworkPlayer only (lean consumer web player)
+default = ["reader", "studio"]
+reader = []
+studio = ["reader", "dep:dotwork-shader", "dep:dotwork-studio"]
 
 [dependencies]
 dotwork-schema.workspace = true
@@ -34,3 +36,6 @@ dotwork-studio = { workspace = true, optional = true }
 # Not `forbid`: wasm-bindgen's generated glue (`export_name` shims, unsafe ABI conversions) is unsafe
 # code, so the modules holding `#[wasm_bindgen]` items allow it. Everything else stays safe.
 unsafe_code = "deny"
+
+[package.metadata.wasm-pack.profile.release]
+wasm-opt = ["-Oz", "--enable-bulk-memory", "--enable-nontrapping-float-to-int", "--enable-sign-ext", "--strip-debug"]

@@ -15,6 +15,7 @@
 //! only be made inside a wasm runtime.
 
 mod artwork;
+#[cfg(feature = "reader")]
 mod reader;
 
 // wasm-bindgen's generated glue is unsafe code (see Cargo.toml's lints).
@@ -24,12 +25,14 @@ mod project;
 #[cfg(feature = "studio")]
 mod studio;
 
+#[cfg(feature = "reader")]
 pub use exports::{
     wasm_evaluate_project_timeline, wasm_seed_to_vec4, wasm_upgrade_legacy_module, wasm_upgrade_project,
 };
 #[cfg(feature = "studio")]
 pub use project::WasmStudioProject;
 pub use artwork::WasmDotworkPlayer;
+#[cfg(feature = "reader")]
 pub use reader::WasmRenderPlayer;
 #[cfg(feature = "studio")]
 pub use studio::WasmRenderStudio;
@@ -42,16 +45,19 @@ pub(crate) fn js_error(message: String) -> JsError {
 }
 
 /// `seedToVec4`: four floats in 0-1 from a seed string.
+#[cfg(feature = "reader")]
 pub fn seed_to_vec4(seed: &str) -> [f32; 4] {
     dotwork_eval::seed_to_vec4(seed)
 }
 
 /// `upgradeLegacyModuleJson`: a Dotwork `look.json` or `render-module/v1` as `render-module/v2`.
+#[cfg(feature = "reader")]
 pub fn upgrade_legacy_module_json(raw: &str) -> Result<String, String> {
     dotwork_schema::upgrade_legacy_module_json(raw).map_err(|error| error.to_string())
 }
 
 /// `upgradeProjectJson`: a `render-project/v2`, or a `dotwork.board` as one.
+#[cfg(feature = "reader")]
 pub fn upgrade_project_json(raw: &str) -> Result<String, String> {
     dotwork_schema::upgrade_project_json(raw).map_err(|error| error.to_string())
 }
@@ -59,6 +65,7 @@ pub fn upgrade_project_json(raw: &str) -> Result<String, String> {
 /// `evaluateProjectTimelineJson`: a project sequence at `t_secs` (`SequenceFrame`). The entries are
 /// a JSON array of `SequenceItem`s (with an optional `title` each), or a `ProjectSequence`
 /// (`{"items": [...]}`).
+#[cfg(feature = "reader")]
 pub fn evaluate_project_timeline_json(entries_json: &str, t_secs: f64) -> Result<String, String> {
     let entries: serde_json::Value =
         serde_json::from_str(entries_json).map_err(|e| format!("entries_json isn't JSON: {e}."))?;
@@ -77,6 +84,7 @@ pub fn catalog_json() -> String {
 
 // The free JS exports, named as the original runtime named them. Plain `//` comments only: a doc
 // comment would add JSDoc to runtime_wasm.d.ts.
+#[cfg(feature = "reader")]
 #[allow(unsafe_code)]
 mod exports {
     use wasm_bindgen::prelude::*;

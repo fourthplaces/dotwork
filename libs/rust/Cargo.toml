@@ -30,10 +30,15 @@ license = "MIT"
 # What the inheriting crates' own code uses (for example `<[[T; N]]>::as_flattened`, stable since
 # 1.80). Cargo.lock may hold newer dependency releases that need a newer toolchain; building at 1.80
 # takes a lock resolved for it (Cargo 1.84+: `CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS=fallback
-# cargo update`). Crates needing more state their own floor: dotwork-studio, dotwork-ffi,
-# dotwork-wasm and dotwork-cli (1.89); dotwork-brushwork leaves it to wgpu 24.
+# cargo update`). Crates needing more state their own floor: dotwork-studio, dotwork-player-ffi,
+# dotwork-compiler-ffi, dotwork-wasm and dotwork-cli (1.89); dotwork-brushwork leaves it to wgpu 24.
 rust-version = "1.80"
 publish = false
+
+# Strip debuginfo in release artifacts while keeping unwind for C-ABI `catch_unwind` guards
+# and avoiding LLVM bitcode bloat in Apple staticlib XCFrameworks.
+[profile.release]
+strip = "debuginfo"
 
 [workspace.dependencies]
 serde = { version = "1", features = ["derive"] }

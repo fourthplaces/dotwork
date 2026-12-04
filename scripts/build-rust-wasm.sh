@@ -57,7 +57,16 @@ if command -v wasm-bindgen >/dev/null 2>&1; then
 fi
 
 case "$PROFILE" in
-  release) profile_flag=(--release) ;;
+  release)
+    profile_flag=(--release)
+    # Size-optimize the entire wasm dependency graph (full LTO, opt-level=z, panic=abort).
+    # Keep strip=none for rustc so target_features survives for wasm-bindgen; wasm-opt strips debug.
+    export CARGO_PROFILE_RELEASE_OPT_LEVEL="${CARGO_PROFILE_RELEASE_OPT_LEVEL:-z}"
+    export CARGO_PROFILE_RELEASE_LTO="${CARGO_PROFILE_RELEASE_LTO:-true}"
+    export CARGO_PROFILE_RELEASE_CODEGEN_UNITS="${CARGO_PROFILE_RELEASE_CODEGEN_UNITS:-1}"
+    export CARGO_PROFILE_RELEASE_PANIC="${CARGO_PROFILE_RELEASE_PANIC:-abort}"
+    export CARGO_PROFILE_RELEASE_STRIP="none"
+    ;;
   dev) profile_flag=(--dev) ;;
   *) die "DOTWORK_WASM_PROFILE is release or dev, not $PROFILE." ;;
 esac
@@ -73,23 +82,24 @@ trap cleanup EXIT
 
 echo "build-rust-wasm: $(wasm-pack --version), wasm-bindgen $WASM_BINDGEN_VERSION, $PROFILE"
 
-# build <package> [cargo args...]
+# build <package> <out_name> [cargo args...]
 build() {
-  local package="$1"
-  shift
-  echo "build-rust-wasm: building $package"
+  local package="$1" out_name="$2"
+  shift 2
+  echo "build-rust-wasm: building $package ($out_name)"
   wasm-pack build "$CRATE" \
     --target web \
     "${profile_flag[@]}" \
     ${opt_flag[@]+"${opt_flag[@]}"} \
     --no-pack \
     --out-dir "$STAGE/$package" \
-    --out-name "$OUT_NAME" \
+    --out-name "$out_name" \
     -- "$@"
 }
 
-build pkg-studio
-build pkg-reader --no-default-features
+build pkg-studio "$OUT_NAME"
+build pkg-reader "$OUT_NAME" --no-default-features --features reader
+build pkg-player "player_wasm" --no-default-features
 
 FILES=("$OUT_NAME.js" "${OUT_NAME}_bg.wasm" "$OUT_NAME.d.ts" "${OUT_NAME}_bg.wasm.d.ts")
 
@@ -156,44 +166,50 @@ STUDIO_API=(
   'evaluateTimelineJson(t_secs: number): string;'
 )
 
-# check <package> <must declare: yes|no studio API>
+# check <package> <out_name> <mode: studio|reader|player>
 check() {
-  local package="$1" studio="$2" dts="$STAGE/$1/$OUT_NAME.d.ts" js="$STAGE/$1/$OUT_NAME.js" line file
-  for file in "${FILES[@]}"; do
+  local package="$1" out_name="$2" mode="$3" dts="$STAGE/$1/$2.d.ts" js="$STAGE/$1/$2.js" line file
+  local pkg_files=("$out_name.js" "${out_name}_bg.wasm" "$out_name.d.ts" "${out_name}_bg.wasm.d.ts")
+  for file in "${pkg_files[@]}"; do
     [ -s "$STAGE/$package/$file" ] || die "$package: wasm-pack wrote no $file."
   done
-  for line in "${READER_API[@]}"; do
-    grep -qF -- "$line" "$dts" || die "$package: $OUT_NAME.d.ts lost \`$line\`."
-  done
+  if [ "$mode" != player ]; then
+    for line in "${READER_API[@]}"; do
+      grep -qF -- "$line" "$dts" || die "$package: $out_name.d.ts lost \`$line\`."
+    done
+  fi
   for line in "${ARTWORK_API[@]}"; do
-    grep -qF -- "$line" "$dts" || die "$package: $OUT_NAME.d.ts lost \`$line\`."
+    grep -qF -- "$line" "$dts" || die "$package: $out_name.d.ts lost \`$line\`."
   done
-  for line in "${STUDIO_API[@]}"; do
-    if [ "$studio" = yes ]; then
-      grep -qF -- "$line" "$dts" || die "$package: $OUT_NAME.d.ts lost \`$line\`."
-    fi
-  done
-  if [ "$studio" = no ] && grep -qE 'class (WasmRenderStudio|WasmStudioProject)' "$dts"; then
-    die "$package: the reader exports studio classes; it must be built with --no-default-features."
+  if [ "$mode" = studio ]; then
+    for line in "${STUDIO_API[@]}"; do
+      grep -qF -- "$line" "$dts" || die "$package: $out_name.d.ts lost \`$line\`."
+    done
+  fi
+  if [ "$mode" != studio ] && grep -qE 'class (WasmRenderStudio|WasmStudioProject)' "$dts"; then
+    die "$package: exports studio classes; it must be built without the studio feature."
+  fi
+  if [ "$mode" = player ] && grep -qE 'class WasmRenderPlayer' "$dts"; then
+    die "$package: exports legacy WasmRenderPlayer; it must be built with --no-default-features."
   fi
   # A web-target module: it fetches or is handed its .wasm, never inlines it.
-  # wasm-bindgen ≤0.2.99 writes `export function initSync(…)`;
-  # 0.2.130 writes `export { initSync, __wbg_init as default };`.
   grep -qF "export function initSync" "$js" \
     || grep -qF "export { initSync" "$js" \
-    || die "$package: $OUT_NAME.js is not a --target web module."
-  grep -qF "${OUT_NAME}_bg.wasm" "$js" || die "$package: $OUT_NAME.js doesn't load ${OUT_NAME}_bg.wasm."
+    || die "$package: $out_name.js is not a --target web module."
+  grep -qF "${out_name}_bg.wasm" "$js" || die "$package: $out_name.js doesn't load ${out_name}_bg.wasm."
 }
 
-check pkg-studio yes
-check pkg-reader no
+check pkg-studio "$OUT_NAME" studio
+check pkg-reader "$OUT_NAME" reader
+check pkg-player "player_wasm" player
 
 # Swap each package in: the old one moves aside, the new one renames into place, the old one goes.
 # The two renames are on one filesystem; if the second fails the old package comes back.
 install_package() {
-  local package="$1" file
+  local package="$1" out_name="$2" file
+  local pkg_files=("$out_name.js" "${out_name}_bg.wasm" "$out_name.d.ts" "${out_name}_bg.wasm.d.ts")
   mkdir -p "$STAGE/next-$package"
-  for file in "${FILES[@]}"; do
+  for file in "${pkg_files[@]}"; do
     mv "$STAGE/$package/$file" "$STAGE/next-$package/$file"
   done
   if [ -e "$WASM_DIR/$package" ]; then
@@ -203,8 +219,9 @@ install_package() {
     [ -e "$STAGE/old-$package" ] && mv "$STAGE/old-$package" "$WASM_DIR/$package"
     die "couldn't move $package into place; the previous package is back."
   fi
-  echo "build-rust-wasm: wrote libs/render-host/wasm/$package ($(wc -c < "$WASM_DIR/$package/${OUT_NAME}_bg.wasm" | tr -d ' ') bytes of wasm)"
+  echo "build-rust-wasm: wrote libs/render-host/wasm/$package ($(wc -c < "$WASM_DIR/$package/${out_name}_bg.wasm" | tr -d ' ') bytes of wasm)"
 }
 
-install_package pkg-studio
-install_package pkg-reader
+install_package pkg-studio "$OUT_NAME"
+install_package pkg-reader "$OUT_NAME"
+install_package pkg-player "player_wasm"

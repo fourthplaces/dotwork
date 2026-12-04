@@ -35,8 +35,6 @@ export interface PlayerOptions {
   pauseWhenOffscreen?: boolean;
   /** Optional debug/inspector hook: stop after rendering the named pass. */
   stopAtPass?: string | null;
-  /** Temporarily reduce DPR toward 1.0 during active high-velocity scroll to lock 60/120fps. */
-  adaptiveDpr?: boolean;
 }
 
 export interface DotworkPlayer<T extends DotworkConfigShape = DotworkConfigShape> {
@@ -67,8 +65,6 @@ export interface DotworkPlayer<T extends DotworkConfigShape = DotworkConfigShape
   setCalm(calm: CalmSetting): void;
   setFit(fit: Fit): void;
   setStopAtPass(passId: string | null): void;
-  /** Hint current scroll speed (`0..n`) so adaptive DPR can keep frame pacing locked. */
-  setScrollActivity(active: boolean): void;
   requestFrame(): void;
   resize(): void;
   getSnapshot(): PlayerSnapshot;
@@ -117,9 +113,6 @@ class PlayerImpl {
   private engine: Engine | null = null;
   private session: EngineSession | null = null;
   private posterImg: HTMLImageElement | null = null;
-  private adaptiveDpr: boolean;
-  private scrollActive = false;
-  private scrollSettleTimer: ReturnType<typeof setTimeout> | null = null;
   private timeline: Timeline;
   private time = 0;
   private frameCount = 0;
@@ -164,7 +157,6 @@ class PlayerImpl {
     this.physicalScale = opts.physicalScale;
     this.pauseWhenOffscreen = opts.pauseWhenOffscreen ?? true;
     this.stopAtPass = opts.stopAtPass ?? null;
-    this.adaptiveDpr = opts.adaptiveDpr ?? false;
     this.ac = new AbortController();
     if (opts.signal) opts.signal.addEventListener('abort', () => this.dispose(), { once: true });
 
@@ -474,23 +466,6 @@ class PlayerImpl {
     this.scheduleFrame();
   }
 
-  setScrollActivity(active: boolean) {
-    if (!this.adaptiveDpr) return;
-    if (active) {
-      if (this.scrollSettleTimer) {
-        clearTimeout(this.scrollSettleTimer);
-        this.scrollSettleTimer = null;
-      }
-      this.scrollActive = true;
-    } else if (this.scrollActive && !this.scrollSettleTimer) {
-      this.scrollSettleTimer = setTimeout(() => {
-        this.scrollSettleTimer = null;
-        this.scrollActive = false;
-        this.scheduleFrame();
-      }, 180);
-    }
-  }
-
   private effectiveCalm(): boolean {
     if (this.calm === 'auto') {
       return typeof matchMedia !== 'undefined' && matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -513,8 +488,7 @@ class PlayerImpl {
 
   private frameSize(): FrameSize {
     const box = fitBox(this.cssWidth, this.cssHeight, this.aspect, this.fit);
-    const effectiveMaxDpr = this.adaptiveDpr && this.scrollActive ? Math.min(this.maxDpr, 1.0) : this.maxDpr;
-    const backing = backingSize(box.width, box.height, devicePixelRatio, effectiveMaxDpr);
+    const backing = backingSize(box.width, box.height, devicePixelRatio, this.maxDpr);
     return { width: backing.width, height: backing.height, dpr: backing.dpr, mmPerPx: mmPerPx(this.physicalScale, backing.dpr) };
   }
 
@@ -655,7 +629,6 @@ class PlayerImpl {
     this.disposed = true;
     this.ac.abort();
     if (this.rafId) cancelAnimationFrame(this.rafId);
-    if (this.scrollSettleTimer) clearTimeout(this.scrollSettleTimer);
     this.posterImg?.remove();
     this.posterImg = null;
     this.ro?.disconnect();
