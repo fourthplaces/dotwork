@@ -49,43 +49,49 @@ func runCLI(_ arguments: [String], socket: URL, input: String = "", directory: U
     return Run(status: process.terminationStatus, out: out, err: err ?? "", seconds: Date().timeIntervalSince(start))
 }
 
-@Test func cliCallPrintsResultsAndErrors() throws {
+/// `runCLI` for a CLI that talks to an in-process `ControlServer`. The server answers from a task,
+/// so the wait for the child happens on its own thread, leaving the cooperative pool free.
+func runCLIAgainstServer(_ arguments: [String], socket: URL, input: String = "") async throws -> Run {
+    try await offPool { try runCLI(arguments, socket: socket, input: input) }
+}
+
+@Test func cliCallPrintsResultsAndErrors() async throws {
     let path = tempSocketPath()
     let server = ControlServer(socketPath: path, handler: FakeHandler())
     try server.start()
     defer { server.stop() }
 
-    let status = try runCLI(["call", "app.status"], socket: path)
+    let status = try await runCLIAgainstServer(["call", "app.status"], socket: path)
     #expect(status.status == 0)
     #expect(status.out == "{\n  \"boards\" : [\n    \"b1\"\n  ],\n  \"errors\" : [\n\n  ]\n}\n")
     #expect(status.err == "")
 
-    let set = try runCLI(["call", "dials.set", ##"{"canvas": "c1", "values": {"ink1": "#ff48b0"}}"##], socket: path)
+    let set = try await runCLIAgainstServer(["call", "dials.set", ##"{"canvas": "c1", "values": {"ink1": "#ff48b0"}}"##], socket: path)
     #expect(set.status == 0)
     #expect(try JSONDecoder().decode(JSONValue.self, from: Data(set.out.utf8)) == ["values": ["ink1": "#ff48b0"]])
 
-    let failed = try runCLI(["call", "canvas.close", #"{"canvas": "c9"}"#], socket: path)
+    let failed = try await runCLIAgainstServer(["call", "canvas.close", #"{"canvas": "c9"}"#], socket: path)
     #expect(failed.status == 1)
     #expect(failed.out == "")
     #expect(failed.err == "No canvas c9. Canvases: c1, c2\n")
 
-    let unknown = try runCLI(["call", "canvas.explode"], socket: path)
+    let unknown = try await runCLIAgainstServer(["call", "canvas.explode"], socket: path)
     #expect(unknown.status == 2)
     #expect(unknown.err.hasPrefix("Unknown command \"canvas.explode\""))
 
-    let badParams = try runCLI(["call", "dials.get", "[1]"], socket: path)
+    let badParams = try await runCLIAgainstServer(["call", "dials.get", "[1]"], socket: path)
     #expect(badParams.status == 2)
     #expect(badParams.err.hasPrefix("Params must be a JSON object"))
 
-    let commands = try runCLI(["commands"], socket: path)
+    let commands = try await runCLIAgainstServer(["commands"], socket: path)
     #expect(commands.status == 0)
     #expect(commands.out.split(separator: "\n").map { String($0.split(separator: " ").first ?? "") }
         == CommandName.allCases.map(\.rawValue))
 
-    let json = try runCLI(["commands", "--json"], socket: path)
+    let json = try await runCLIAgainstServer(["commands", "--json"], socket: path)
     #expect(json.status == 0)
     #expect(try JSONDecoder().decode([CommandSpec].self, from: Data(json.out.utf8)) == CommandCatalog.all)
-    #expect(try runCLI(["commands", "--yaml"], socket: path).status == 2)
+    #expect(try await runCLIAgainstServer(["commands", "--yaml"], socket: path).status == 2)
 }
 
 @Test func cliWithOverrideNeverLaunchesTheApp() throws {
@@ -106,7 +112,7 @@ func runCLI(_ arguments: [String], socket: URL, input: String = "", directory: U
     #expect(reply["result"]?["content"]?.array?.first?["text"]?.string?.contains("LayerThing wasn't started") == true)
 }
 
-@Test func mcpEndToEnd() throws {
+@Test func mcpEndToEnd() async throws {
     let path = tempSocketPath()
     let folder = URL(fileURLWithPath: "/tmp/lt-test-mcp-\(UUID().uuidString.prefix(8))")
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -118,7 +124,7 @@ func runCLI(_ arguments: [String], socket: URL, input: String = "", directory: U
     try server.start()
     defer { server.stop() }
 
-    let run = try runCLI(["mcp"], socket: path, input: """
+    let run = try await runCLIAgainstServer(["mcp"], socket: path, input: """
     {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}
     {"jsonrpc":"2.0","method":"notifications/initialized"}
     {"jsonrpc":"2.0","id":2,"method":"tools/list"}

@@ -33,21 +33,13 @@ func imageSize(_ data: Data) -> (Int, Int)? {
     return (w, h)
 }
 
-/// Runs `MCPServer` against the fake handler, synchronously.
+/// Runs `MCPServer` against the fake handler's answers, synchronously.
 func fakeMCP(screenshot: URL? = nil, catalog: @escaping MCPServer.Catalog = { nil }) -> MCPServer {
-    let handler = FakeHandler()
-    return MCPServer(catalog: catalog) { command, params in
+    MCPServer(catalog: catalog) { command, params in
         guard let name = CommandName(rawValue: command) else { return ["ran": .string(command)] }
         var params = params
         if name == .canvasScreenshot, let screenshot { params["path"] = .string(screenshot.path) }
-        let box = ResultBox()
-        let done = DispatchSemaphore(value: 0)
-        Task {
-            do { box.value = .success(try await handler.handle(name, params: params)) } catch { box.value = .failure(error) }
-            done.signal()
-        }
-        done.wait()
-        return try box.value!.get()
+        return try FakeHandler.answer(name, params: params)
     }
 }
 
