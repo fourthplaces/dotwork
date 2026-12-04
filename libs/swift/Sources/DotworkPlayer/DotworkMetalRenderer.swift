@@ -1,0 +1,440 @@
+import CDotworkPlayerFFI
+import CoreGraphics
+import Foundation
+import ImageIO
+import Metal
+
+/// Shared multi-pass Metal MSL 2.4 renderer for any `DotworkSession`.
+/// Uses `.storageModeShared` everywhere for seamless macOS + iOS/iOS Simulator parity,
+/// zero-allocation uniform arena evaluation, optional `MTLBinaryArchive` caching,
+/// ping-pong feedback buffers, and `stopAtPass` intermediate pass inspection.
+public final class DotworkMetalRenderer: @unchecked Sendable {
+    public let device: MTLDevice
+    public let commandQueue: MTLCommandQueue
+    public let session: DotworkSession
+    public let planInfo: DotworkFramePlanInfo
+
+    private let arenaBuffer: MTLBuffer
+    private let sampler: MTLSamplerState
+    private let clearTexture: MTLTexture
+    private let whiteTexture: MTLTexture
+    private let binaryArchive: MTLBinaryArchive?
+
+    private struct CompiledPass {
+        let info: DotworkPassInfo
+        let library: MTLLibrary
+        let vsFunction: MTLFunction
+        let fsFunction: MTLFunction
+    }
+
+    private struct PipelineKey: Hashable {
+        let passIndex: Int
+        let pixelFormat: UInt
+    }
+
+    private struct PassTargets {
+        var textures: [MTLTexture]
+        var width: Int
+        var height: Int
+        var readIndex: Int
+    }
+
+    private let compiledPasses: [CompiledPass]
+    private var pipelines: [PipelineKey: MTLRenderPipelineState] = [:]
+    private var passTargets: [Int: PassTargets] = [:]
+    private var slotTextures: [String: MTLTexture] = [:]
+    private var flagsStorage: [DotworkPassFrameFlags]
+
+    public init(
+        device: MTLDevice? = MTLCreateSystemDefaultDevice(),
+        commandQueue: MTLCommandQueue? = nil,
+        session: DotworkSession
+    ) throws {
+        guard let dev = device else {
+            throw DotworkError.metalUnavailable
+        }
+        guard let queue = commandQueue ?? dev.makeCommandQueue() else {
+            throw DotworkError.metalUnavailable
+        }
+        self.device = dev
+        self.commandQueue = queue
+        self.session = session
+
+        // Open the native zero-alloc frame plan for Apple Metal (y_sign = -1.0, 256-byte uniform alignment).
+        let plan = try session.openFramePlan(ySign: -1.0, alignment: 256)
+        self.planInfo = plan
+
+        let bufferLen = max(plan.arenaLength, 256)
+        guard let arena = dev.makeBuffer(length: bufferLen, options: .storageModeShared) else {
+            throw DotworkError.render("Failed to allocate shared Metal uniform arena (\(bufferLen) bytes).")
+        }
+        self.arenaBuffer = arena
+        self.flagsStorage = Array(repeating: DotworkPassFrameFlags(), count: max(plan.passCount, 1))
+
+        let sampDesc = MTLSamplerDescriptor()
+        sampDesc.minFilter = .linear
+        sampDesc.magFilter = .linear
+        sampDesc.sAddressMode = .clampToEdge
+        sampDesc.tAddressMode = .clampToEdge
+        guard let samp = dev.makeSamplerState(descriptor: sampDesc) else {
+            throw DotworkError.render("Failed to allocate Metal sampler state.")
+        }
+        self.sampler = samp
+        self.clearTexture = try Self.makeSolidTexture(device: dev, rgba: [0, 0, 0, 0])
+        self.whiteTexture = try Self.makeSolidTexture(device: dev, rgba: [255, 255, 255, 255])
+        self.binaryArchive = Self.openBinaryArchive(device: dev)
+
+        // Compile every pass's Metal MSL 2.4 shader library up front.
+        var compiled: [CompiledPass] = []
+        compiled.reserveCapacity(plan.passes.count)
+        let compileOpts = MTLCompileOptions()
+        compileOpts.languageVersion = .version2_4
+        for pass in plan.passes {
+            guard let msl = pass.metalMsl, !msl.isEmpty else {
+                throw DotworkError.shaderCompile("Pass \"\(pass.id)\" has no compiled metal_msl target.")
+            }
+            let lib: MTLLibrary
+            do {
+                lib = try dev.makeLibrary(source: msl, options: compileOpts)
+            } catch {
+                throw DotworkError.shaderCompile("Pass \"\(pass.id)\" MSL compile failed: \(error.localizedDescription)")
+            }
+            guard let vs = lib.makeFunction(name: "vs_main"),
+                  let fs = lib.makeFunction(name: "fs_main") else {
+                throw DotworkError.shaderCompile("Pass \"\(pass.id)\" MSL missing vs_main or fs_main.")
+            }
+            compiled.append(CompiledPass(info: pass, library: lib, vsFunction: vs, fsFunction: fs))
+        }
+        self.compiledPasses = compiled
+
+        // Preload any bundled image/mask slot textures.
+        self.preloadSlotTextures()
+    }
+
+    private static func openBinaryArchive(device: MTLDevice) -> MTLBinaryArchive? {
+        guard let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else {
+            return nil
+        }
+        let dir = caches.appendingPathComponent("Dotwork", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let url = dir.appendingPathComponent("pipelines.metallib")
+        let desc = MTLBinaryArchiveDescriptor()
+        if FileManager.default.fileExists(atPath: url.path) {
+            desc.url = url
+        }
+        return try? device.makeBinaryArchive(descriptor: desc)
+    }
+
+    private static func makeSolidTexture(device: MTLDevice, rgba: [UInt8]) throws -> MTLTexture {
+        let desc = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .rgba8Unorm,
+            width: 1,
+            height: 1,
+            mipmapped: false
+        )
+        desc.usage = [.shaderRead]
+        desc.storageMode = .shared
+        guard let tex = device.makeTexture(descriptor: desc) else {
+            throw DotworkError.render("Failed to create 1x1 fallback texture.")
+        }
+        rgba.withUnsafeBytes { bytes in
+            tex.replace(region: MTLRegionMake2D(0, 0, 1, 1), mipmapLevel: 0, withBytes: bytes.baseAddress!, bytesPerRow: 4)
+        }
+        return tex
+    }
+
+    private func preloadSlotTextures() {
+        for asset in session.media {
+            for use in asset.uses where use.use == "slot" {
+                guard let slotId = use.slot else { continue }
+                if let data = session.assetData(forKey: asset.key),
+                   let tex = decodeTexture(from: data) {
+                    slotTextures[slotId] = tex
+                }
+            }
+        }
+    }
+
+    public func setSlotTexture(_ slotId: String, texture: MTLTexture?) {
+        if let texture {
+            slotTextures[slotId] = texture
+        } else {
+            slotTextures.removeValue(forKey: slotId)
+        }
+    }
+
+    public func setSlotImage(_ slotId: String, imageData: Data) {
+        if let tex = decodeTexture(from: imageData) {
+            slotTextures[slotId] = tex
+        }
+    }
+
+    private func decodeTexture(from data: Data) -> MTLTexture? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let cgImage = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
+            return nil
+        }
+        let width = cgImage.width
+        let height = cgImage.height
+        guard width > 0, height > 0 else { return nil }
+        var pixels = [UInt8](repeating: 0, count: width * height * 4)
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+        guard let ctx = CGContext(
+            data: &pixels,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: width * 4,
+            space: colorSpace,
+            bitmapInfo: bitmapInfo
+        ) else {
+            return nil
+        }
+        ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
+
+        let desc = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .rgba8Unorm,
+            width: width,
+            height: height,
+            mipmapped: false
+        )
+        desc.usage = [.shaderRead]
+        desc.storageMode = .shared
+        guard let tex = device.makeTexture(descriptor: desc) else { return nil }
+        pixels.withUnsafeBytes { bytes in
+            tex.replace(
+                region: MTLRegionMake2D(0, 0, width, height),
+                mipmapLevel: 0,
+                withBytes: bytes.baseAddress!,
+                bytesPerRow: width * 4
+            )
+        }
+        return tex
+    }
+
+    private func pipeline(forPass index: Int, pixelFormat: MTLPixelFormat) throws -> MTLRenderPipelineState {
+        let key = PipelineKey(passIndex: index, pixelFormat: pixelFormat.rawValue)
+        if let existing = pipelines[key] {
+            return existing
+        }
+        let pass = compiledPasses[index]
+        let desc = MTLRenderPipelineDescriptor()
+        desc.vertexFunction = pass.vsFunction
+        desc.fragmentFunction = pass.fsFunction
+        desc.colorAttachments[0].pixelFormat = pixelFormat
+        if let archive = binaryArchive {
+            desc.binaryArchives = [archive]
+        }
+        let pso = try device.makeRenderPipelineState(descriptor: desc)
+        pipelines[key] = pso
+        return pso
+    }
+
+    private func ensureTarget(forPass index: Int, pass: DotworkPassInfo, width: Int, height: Int) throws -> PassTargets {
+        let w = max(1, width)
+        let h = max(1, height)
+        if let existing = passTargets[index], existing.width == w, existing.height == h {
+            return existing
+        }
+        let pixelFormat: MTLPixelFormat = pass.output.format == "rgba16_float" ? .rgba16Float : .rgba8Unorm
+        let makeTex = { () throws -> MTLTexture in
+            let desc = MTLTextureDescriptor.texture2DDescriptor(
+                pixelFormat: pixelFormat,
+                width: w,
+                height: h,
+                mipmapped: false
+            )
+            desc.usage = [.renderTarget, .shaderRead]
+            desc.storageMode = .shared
+            guard let tex = self.device.makeTexture(descriptor: desc) else {
+                throw DotworkError.render("Failed to allocate pass texture for \(pass.id).")
+            }
+            return tex
+        }
+        let count = pass.feedback != nil ? 2 : 1
+        var textures: [MTLTexture] = []
+        for _ in 0..<count {
+            textures.append(try makeTex())
+        }
+        let created = PassTargets(textures: textures, width: w, height: h, readIndex: 0)
+        passTargets[index] = created
+        return created
+    }
+
+    /// Evaluates the session into the shared uniform arena (0 heap allocations) and encodes
+    /// all live passes up to `stopAtPass` (or the final output pass if `nil`) into `commandBuffer`.
+    /// Returns the target `frameRateHz` (`0` = idle, `60` = ambient, `120` = interactive).
+    @discardableResult
+    public func encodeFrame(
+        into commandBuffer: MTLCommandBuffer,
+        target: MTLTexture,
+        stopAtPass: String? = nil
+    ) throws -> UInt32 {
+        let arenaPtr = UnsafeMutableRawBufferPointer(start: arenaBuffer.contents(), count: arenaBuffer.length)
+        let hz: UInt32 = try flagsStorage.withUnsafeMutableBufferPointer { flagsBuf in
+            try session.evalFrame(into: arenaPtr, flags: flagsBuf)
+        }
+
+        let lastIndex: Int
+        if let stopId = stopAtPass,
+           let idx = compiledPasses.firstIndex(where: { $0.info.id == stopId || $0.info.node == stopId }) {
+            lastIndex = idx
+        } else {
+            lastIndex = compiledPasses.count - 1
+        }
+        guard lastIndex >= 0 else { return hz }
+
+        for idx in 0...lastIndex {
+            let compiled = compiledPasses[idx]
+            let info = compiled.info
+            let isFinal = (idx == lastIndex)
+            let passFlags = flagsStorage[idx]
+
+            let destTex: MTLTexture
+            if isFinal && info.feedback == nil {
+                destTex = target
+            } else {
+                let w = passFlags.width_px > 0 ? Int(passFlags.width_px) : max(1, Int(Double(target.width) * info.output.scale))
+                let h = passFlags.height_px > 0 ? Int(passFlags.height_px) : max(1, Int(Double(target.height) * info.output.scale))
+                var targets = try ensureTarget(forPass: idx, pass: info, width: w, height: h)
+                let writeIdx = targets.textures.count > 1 ? (1 - targets.readIndex) : 0
+                destTex = targets.textures[writeIdx]
+                targets.readIndex = writeIdx
+                passTargets[idx] = targets
+            }
+
+            let pso = try pipeline(forPass: idx, pixelFormat: destTex.pixelFormat)
+            let rpd = MTLRenderPassDescriptor()
+            rpd.colorAttachments[0].texture = destTex
+            rpd.colorAttachments[0].loadAction = .clear
+            rpd.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0)
+            rpd.colorAttachments[0].storeAction = .store
+
+            guard let enc = commandBuffer.makeRenderCommandEncoder(descriptor: rpd) else {
+                throw DotworkError.render("Failed to create Metal render encoder for pass \(info.id).")
+            }
+            enc.setRenderPipelineState(pso)
+
+            let frameOffset = info.frameOffset ?? 0
+            let paramsOffset = info.paramsOffset ?? 0
+            enc.setVertexBuffer(arenaBuffer, offset: frameOffset, index: 0)
+            enc.setVertexBuffer(arenaBuffer, offset: paramsOffset, index: 1)
+            enc.setFragmentBuffer(arenaBuffer, offset: frameOffset, index: 0)
+            enc.setFragmentBuffer(arenaBuffer, offset: paramsOffset, index: 1)
+
+            for input in info.inputs {
+                guard let slot = input.textureSlot else { continue }
+                let tex = resolveInputTexture(input: input, currentPassIndex: idx, feedbackClear: passFlags.feedback_clear != 0)
+                enc.setFragmentTexture(tex, index: Int(slot))
+                enc.setFragmentSamplerState(sampler, index: Int(slot))
+            }
+
+            enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+            enc.endEncoding()
+
+            // If the final pass has feedback enabled, blit its output into `target`.
+            if isFinal && info.feedback != nil && destTex !== target {
+                if let blit = commandBuffer.makeBlitCommandEncoder() {
+                    let copyW = min(destTex.width, target.width)
+                    let copyH = min(destTex.height, target.height)
+                    blit.copy(
+                        from: destTex,
+                        sourceSlice: 0,
+                        sourceLevel: 0,
+                        sourceOrigin: MTLOrigin(x: 0, y: 0, z: 0),
+                        sourceSize: MTLSize(width: copyW, height: copyH, depth: 1),
+                        to: target,
+                        destinationSlice: 0,
+                        destinationLevel: 0,
+                        destinationOrigin: MTLOrigin(x: 0, y: 0, z: 0)
+                    )
+                    blit.endEncoding()
+                }
+            }
+        }
+
+        return hz
+    }
+
+    private func resolveInputTexture(input: DotworkPassInput, currentPassIndex: Int, feedbackClear: Bool) -> MTLTexture {
+        switch input.source.kind {
+        case "pass":
+            if let srcIdx = input.source.passIndex, let t = passTargets[srcIdx] {
+                return t.textures[t.readIndex]
+            }
+            return clearTexture
+        case "feedback":
+            if feedbackClear {
+                return clearTexture
+            }
+            if let t = passTargets[currentPassIndex], t.textures.count > 1 {
+                return t.textures[1 - t.readIndex]
+            }
+            return clearTexture
+        case "slot":
+            if let slotName = input.source.slot {
+                if let tex = slotTextures[slotName] {
+                    return tex
+                }
+                return slotName.lowercased().contains("mask") ? whiteTexture : clearTexture
+            }
+            return clearTexture
+        default:
+            return clearTexture
+        }
+    }
+
+    /// Renders one frame offscreen to a `CGImage` (for tests, thumbnails, and headless capture).
+    public func renderOffscreen(
+        width: Int,
+        height: Int,
+        scale: Double = 1.0,
+        stopAtPass: String? = nil
+    ) throws -> CGImage {
+        let pxW = max(1, Int(Double(width) * scale))
+        let pxH = max(1, Int(Double(height) * scale))
+        session.setSurface(widthPoints: Double(width), heightPoints: Double(height), scale: scale)
+
+        let desc = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .bgra8Unorm,
+            width: pxW,
+            height: pxH,
+            mipmapped: false
+        )
+        desc.usage = [.renderTarget, .shaderRead]
+        desc.storageMode = .shared
+        guard let target = device.makeTexture(descriptor: desc) else {
+            throw DotworkError.render("Failed to create offscreen target texture.")
+        }
+        guard let cmd = commandQueue.makeCommandBuffer() else {
+            throw DotworkError.render("Failed to create Metal command buffer.")
+        }
+        _ = try encodeFrame(into: cmd, target: target, stopAtPass: stopAtPass)
+        cmd.commit()
+        cmd.waitUntilCompleted()
+
+        var bytes = [UInt8](repeating: 0, count: pxW * pxH * 4)
+        target.getBytes(&bytes, bytesPerRow: pxW * 4, from: MTLRegionMake2D(0, 0, pxW, pxH), mipmapLevel: 0)
+
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let bitmapInfo = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
+        guard let provider = CGDataProvider(data: Data(bytes) as CFData),
+              let image = CGImage(
+                  width: pxW,
+                  height: pxH,
+                  bitsPerComponent: 8,
+                  bitsPerPixel: 32,
+                  bytesPerRow: pxW * 4,
+                  space: colorSpace,
+                  bitmapInfo: CGBitmapInfo(rawValue: bitmapInfo),
+                  provider: provider,
+                  decode: nil,
+                  shouldInterpolate: false,
+                  intent: .defaultIntent
+              ) else {
+            throw DotworkError.render("Failed to build CGImage from offscreen Metal texture.")
+        }
+        return image
+    }
+}

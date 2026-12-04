@@ -1,0 +1,592 @@
+import Foundation
+import Metal
+import QuartzCore
+import SwiftUI
+
+#if os(iOS)
+import UIKit
+#elseif os(macOS)
+import AppKit
+#endif
+
+/// Declarative SwiftUI view for any `.dotwork` bundle, backed by native Metal (`DotworkMetalRenderer`).
+///
+/// ```swift
+/// DotworkView("currents")
+///     .param("wake", wake)
+///     .role("ink", "#c9a3ea")
+///     .scene("amber-dusk", spring: .snappy)
+///     .driver("scroll", scrollProgress)
+///     .onCue { cue in ... }
+/// ```
+public struct DotworkView: View {
+    public enum Source: Equatable, Sendable {
+        case named(String, Bundle)
+        case url(URL)
+        case data(Data)
+    }
+
+    private let source: Source
+    private var params: [String: DotworkValue] = [:]
+    private var roles: [String: String] = [:]
+    private var drivers: [String: Double] = [:]
+    private var sceneId: String?
+    private var sceneTransition: DotworkTransition?
+    private var cueTrigger: (id: String, nonce: Int)?
+    private var playing: Bool = true
+    private var calm: Bool?
+    private var allowOutsideSweet: Bool = false
+    private var stopAtPass: String?
+    private var onCueHandler: (@MainActor (DotworkEvent) -> Void)?
+
+    public init(_ name: String, bundle: Bundle = .main) {
+        self.source = .named(name, bundle)
+    }
+
+    public init(url: URL) {
+        self.source = .url(url)
+    }
+
+    public init(data: Data) {
+        self.source = .data(data)
+    }
+
+    // MARK: - Declarative Modifiers
+
+    public func param(_ id: String, _ value: Double) -> DotworkView {
+        var copy = self
+        copy.params[id] = .number(value)
+        return copy
+    }
+
+    public func param(_ id: String, _ value: String) -> DotworkView {
+        var copy = self
+        copy.params[id] = .string(value)
+        return copy
+    }
+
+    public func param(_ id: String, _ value: Bool) -> DotworkView {
+        var copy = self
+        copy.params[id] = .bool(value)
+        return copy
+    }
+
+    public func role(_ role: String, _ hex: String) -> DotworkView {
+        var copy = self
+        copy.roles[role] = hex
+        return copy
+    }
+
+    public func scene(_ id: String, spring: DotworkSpring = .smooth) -> DotworkView {
+        var copy = self
+        copy.sceneId = id
+        copy.sceneTransition = .spring(spring)
+        return copy
+    }
+
+    public func scene(_ id: String, transition: DotworkTransition) -> DotworkView {
+        var copy = self
+        copy.sceneId = id
+        copy.sceneTransition = transition
+        return copy
+    }
+
+    public func driver(_ id: String, _ value: Double) -> DotworkView {
+        var copy = self
+        copy.drivers[id] = value
+        return copy
+    }
+
+    public func fireCue(_ id: String, nonce: Int) -> DotworkView {
+        var copy = self
+        copy.cueTrigger = (id, nonce)
+        return copy
+    }
+
+    public func playing(_ isPlaying: Bool) -> DotworkView {
+        var copy = self
+        copy.playing = isPlaying
+        return copy
+    }
+
+    public func calm(_ isCalm: Bool?) -> DotworkView {
+        var copy = self
+        copy.calm = isCalm
+        return copy
+    }
+
+    public func allowOutsideSweet(_ allow: Bool) -> DotworkView {
+        var copy = self
+        copy.allowOutsideSweet = allow
+        return copy
+    }
+
+    public func stopAtPass(_ passId: String?) -> DotworkView {
+        var copy = self
+        copy.stopAtPass = passId
+        return copy
+    }
+
+    public func onCue(_ handler: @escaping @MainActor (DotworkEvent) -> Void) -> DotworkView {
+        var copy = self
+        copy.onCueHandler = handler
+        return copy
+    }
+
+    private var config: DotworkViewConfig {
+        DotworkViewConfig(
+            source: source,
+            params: params,
+            roles: roles,
+            drivers: drivers,
+            sceneId: sceneId,
+            sceneTransition: sceneTransition,
+            cueTrigger: cueTrigger,
+            playing: playing,
+            calm: calm,
+            allowOutsideSweet: allowOutsideSweet,
+            stopAtPass: stopAtPass,
+            onCue: onCueHandler
+        )
+    }
+
+    public var body: some View {
+        DotworkMetalRepresentable(config: config)
+    }
+}
+
+private struct DotworkViewConfig {
+    let source: DotworkView.Source
+    let params: [String: DotworkValue]
+    let roles: [String: String]
+    let drivers: [String: Double]
+    let sceneId: String?
+    let sceneTransition: DotworkTransition?
+    let cueTrigger: (id: String, nonce: Int)?
+    let playing: Bool
+    let calm: Bool?
+    let allowOutsideSweet: Bool
+    let stopAtPass: String?
+    let onCue: (@MainActor (DotworkEvent) -> Void)?
+}
+
+// MARK: - Platform Metal Host View
+
+#if os(iOS)
+private struct DotworkMetalRepresentable: UIViewRepresentable {
+    let config: DotworkViewConfig
+
+    func makeUIView(context: Context) -> DotworkHostUIView {
+        let view = DotworkHostUIView()
+        view.apply(config: config)
+        return view
+    }
+
+    func updateUIView(_ uiView: DotworkHostUIView, context: Context) {
+        uiView.apply(config: config)
+    }
+}
+
+@MainActor
+private final class DotworkHostUIView: UIView {
+    override class var layerClass: AnyClass { CAMetalLayer.self }
+    private var metalLayer: CAMetalLayer { layer as! CAMetalLayer }
+
+    private var posterView: UIImageView?
+    private var loadedSource: DotworkView.Source?
+    private var renderer: DotworkMetalRenderer?
+    private var displayLink: CADisplayLink?
+    private var lastTimestamp: CFTimeInterval?
+    private var lastParams: [String: DotworkValue] = [:]
+    private var lastRoles: [String: String] = [:]
+    private var lastDrivers: [String: Double] = [:]
+    private var lastSceneId: String?
+    private var lastCueNonce: Int = -1
+    private var stopAtPass: String?
+    private var onCue: (@MainActor (DotworkEvent) -> Void)?
+    private var isBackgrounded = false
+    private var lastCommandBuffer: MTLCommandBuffer?
+    private var explicitCalm: Bool?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        metalLayer.pixelFormat = .bgra8Unorm
+        metalLayer.framebufferOnly = false
+        backgroundColor = .clear
+        observeLifecycle()
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
+
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+    }
+
+    private func observeLifecycle() {
+        let nc = NotificationCenter.default
+        nc.addObserver(self, selector: #selector(willResignActive), name: UIApplication.willResignActiveNotification, object: nil)
+        nc.addObserver(self, selector: #selector(didBecomeActive), name: UIApplication.didBecomeActiveNotification, object: nil)
+        nc.addObserver(self, selector: #selector(powerOrMotionChanged), name: UIAccessibility.reduceMotionStatusDidChangeNotification, object: nil)
+        nc.addObserver(self, selector: #selector(powerOrMotionChanged), name: .NSProcessInfoPowerStateDidChange, object: nil)
+    }
+
+    @objc private func willResignActive() {
+        isBackgrounded = true
+        displayLink?.isPaused = true
+        renderer?.session.setPlaying(false)
+        lastCommandBuffer?.waitUntilCompleted()
+        lastCommandBuffer = nil
+    }
+
+    @objc private func didBecomeActive() {
+        isBackgrounded = false
+        lastTimestamp = nil
+        renderer?.session.setPlaying(true)
+        ensureDisplayLink()
+        drawOneFrame(dt: 0)
+    }
+
+    @objc private func powerOrMotionChanged() {
+        applyEffectiveCalm()
+    }
+
+    private func applyEffectiveCalm() {
+        let autoCalm = UIAccessibility.isReduceMotionEnabled || ProcessInfo.processInfo.isLowPowerModeEnabled
+        renderer?.session.setCalm(explicitCalm ?? autoCalm)
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        posterView?.frame = bounds
+        updateDrawableSize()
+        drawOneFrame(dt: 0)
+    }
+
+    private func updateDrawableSize() {
+        let scale = min(window?.screen.scale ?? UIScreen.main.scale, 2.0)
+        metalLayer.contentsScale = scale
+        let w = max(1, Int(bounds.width * scale))
+        let h = max(1, Int(bounds.height * scale))
+        if Int(metalLayer.drawableSize.width) != w || Int(metalLayer.drawableSize.height) != h {
+            metalLayer.drawableSize = CGSize(width: w, height: h)
+        }
+        renderer?.session.setSurface(
+            widthPoints: Double(max(bounds.width, 1)),
+            heightPoints: Double(max(bounds.height, 1)),
+            scale: Double(scale)
+        )
+    }
+
+    func apply(config: DotworkViewConfig) {
+        self.stopAtPass = config.stopAtPass
+        self.onCue = config.onCue
+        self.explicitCalm = config.calm
+
+        if loadedSource != config.source {
+            loadedSource = config.source
+            loadSource(config)
+        }
+        guard let session = renderer?.session else { return }
+
+        applyEffectiveCalm()
+        session.setPlaying(config.playing && !isBackgrounded)
+
+        for (k, v) in config.params where lastParams[k] != v {
+            try? session.setParam(k, value: v)
+        }
+        lastParams = config.params
+
+        for (r, hex) in config.roles where lastRoles[r] != hex {
+            try? session.setRole(r, hex: hex)
+        }
+        lastRoles = config.roles
+
+        for (d, v) in config.drivers where lastDrivers[d] != v {
+            try? session.setDriver(d, value: v)
+        }
+        lastDrivers = config.drivers
+
+        if let s = config.sceneId, s != lastSceneId {
+            try? session.goToScene(s, transition: config.sceneTransition)
+            lastSceneId = s
+        }
+
+        if let cue = config.cueTrigger, cue.nonce != lastCueNonce {
+            try? session.fireCue(cue.id)
+            lastCueNonce = cue.nonce
+        }
+
+        ensureDisplayLink()
+        drawOneFrame(dt: 0)
+    }
+
+    private func loadSource(_ config: DotworkViewConfig) {
+        do {
+            let bundle: DotworkBundle
+            switch config.source {
+            case .named(let name, let resBundle):
+                bundle = try DotworkBundle.named(name, in: resBundle)
+            case .url(let url):
+                bundle = try DotworkBundle(url: url)
+            case .data(let data):
+                bundle = try DotworkBundle(data: data)
+            }
+
+            if let posterBytes = bundle.posterData, let img = UIImage(data: posterBytes) {
+                let iv = posterView ?? UIImageView(frame: bounds)
+                iv.image = img
+                iv.contentMode = .scaleAspectFill
+                iv.clipsToBounds = true
+                if iv.superview == nil {
+                    addSubview(iv)
+                }
+                posterView = iv
+            }
+
+            let session = try DotworkSession(
+                bundle: bundle,
+                options: DotworkOptions(allowOutsideSweet: config.allowOutsideSweet)
+            )
+            let device = MTLCreateSystemDefaultDevice()
+            metalLayer.device = device
+            self.renderer = try DotworkMetalRenderer(device: device, session: session)
+            self.lastParams = [:]
+            self.lastRoles = [:]
+            self.lastDrivers = [:]
+            self.lastSceneId = nil
+            updateDrawableSize()
+        } catch {
+            self.renderer = nil
+        }
+    }
+
+    private func ensureDisplayLink() {
+        if displayLink == nil {
+            let link = CADisplayLink(target: self, selector: #selector(tick(_:)))
+            link.add(to: .main, forMode: .common)
+            displayLink = link
+        }
+        displayLink?.isPaused = isBackgrounded
+    }
+
+    @objc private func tick(_ link: CADisplayLink) {
+        let now = link.timestamp
+        let dt = lastTimestamp.map { min(max(now - $0, 0), 0.25) } ?? 0
+        lastTimestamp = now
+        drawOneFrame(dt: dt)
+    }
+
+    private func drawOneFrame(dt: Double) {
+        guard !isBackgrounded, let renderer, bounds.width > 0, bounds.height > 0 else { return }
+        if dt > 0 {
+            renderer.session.advance(dt: dt)
+        }
+        guard let drawable = metalLayer.nextDrawable(),
+              let cmd = renderer.commandQueue.makeCommandBuffer() else {
+            return
+        }
+        do {
+            let hz = try renderer.encodeFrame(into: cmd, target: drawable.texture, stopAtPass: stopAtPass)
+            cmd.present(drawable)
+            cmd.commit()
+            lastCommandBuffer = cmd
+
+            if let pv = posterView, pv.alpha > 0 {
+                pv.alpha = 0
+                pv.removeFromSuperview()
+                posterView = nil
+            }
+            if hz == 0 {
+                displayLink?.isPaused = true
+            } else {
+                displayLink?.isPaused = false
+                if #available(iOS 15.0, *) {
+                    let rate = Float(hz)
+                    displayLink?.preferredFrameRateRange = CAFrameRateRange(minimum: min(60, rate), maximum: rate, preferred: rate)
+                }
+            }
+            if let onCue, let events = try? renderer.session.takeEvents(), !events.isEmpty {
+                for ev in events where ev.type == "cue" {
+                    onCue(ev)
+                }
+            }
+        } catch {
+            displayLink?.isPaused = true
+        }
+    }
+}
+
+#elseif os(macOS)
+private struct DotworkMetalRepresentable: NSViewRepresentable {
+    let config: DotworkViewConfig
+
+    func makeNSView(context: Context) -> DotworkHostNSView {
+        let view = DotworkHostNSView()
+        view.apply(config: config)
+        return view
+    }
+
+    func updateNSView(_ nsView: DotworkHostNSView, context: Context) {
+        nsView.apply(config: config)
+    }
+}
+
+@MainActor
+private final class DotworkHostNSView: NSView {
+    private let metalLayer = CAMetalLayer()
+    private var loadedSource: DotworkView.Source?
+    private var renderer: DotworkMetalRenderer?
+    private var timer: Timer?
+    private var lastTick: TimeInterval?
+    private var lastParams: [String: DotworkValue] = [:]
+    private var lastRoles: [String: String] = [:]
+    private var lastDrivers: [String: Double] = [:]
+    private var lastSceneId: String?
+    private var lastCueNonce: Int = -1
+    private var stopAtPass: String?
+    private var onCue: (@MainActor (DotworkEvent) -> Void)?
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        metalLayer.pixelFormat = .bgra8Unorm
+        metalLayer.framebufferOnly = false
+        layer = metalLayer
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        if newWindow == nil {
+            timer?.invalidate()
+            timer = nil
+        }
+    }
+
+    override func layout() {
+        super.layout()
+        updateDrawableSize()
+        drawOneFrame(dt: 0)
+    }
+
+    private func updateDrawableSize() {
+        let scale = min(window?.backingScaleFactor ?? 2.0, 2.0)
+        metalLayer.contentsScale = scale
+        let w = max(1, Int(bounds.width * scale))
+        let h = max(1, Int(bounds.height * scale))
+        metalLayer.drawableSize = CGSize(width: w, height: h)
+        renderer?.session.setSurface(
+            widthPoints: Double(max(bounds.width, 1)),
+            heightPoints: Double(max(bounds.height, 1)),
+            scale: Double(scale)
+        )
+    }
+
+    func apply(config: DotworkViewConfig) {
+        self.stopAtPass = config.stopAtPass
+        self.onCue = config.onCue
+
+        if loadedSource != config.source {
+            loadedSource = config.source
+            loadSource(config)
+        }
+        guard let session = renderer?.session else { return }
+
+        let autoCalm = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        session.setCalm(config.calm ?? autoCalm)
+        session.setPlaying(config.playing)
+
+        for (k, v) in config.params where lastParams[k] != v {
+            try? session.setParam(k, value: v)
+        }
+        lastParams = config.params
+
+        for (r, hex) in config.roles where lastRoles[r] != hex {
+            try? session.setRole(r, hex: hex)
+        }
+        lastRoles = config.roles
+
+        for (d, v) in config.drivers where lastDrivers[d] != v {
+            try? session.setDriver(d, value: v)
+        }
+        lastDrivers = config.drivers
+
+        if let s = config.sceneId, s != lastSceneId {
+            try? session.goToScene(s, transition: config.sceneTransition)
+            lastSceneId = s
+        }
+        if let cue = config.cueTrigger, cue.nonce != lastCueNonce {
+            try? session.fireCue(cue.id)
+            lastCueNonce = cue.nonce
+        }
+
+        ensureTimer()
+        drawOneFrame(dt: 0)
+    }
+
+    private func loadSource(_ config: DotworkViewConfig) {
+        do {
+            let bundle: DotworkBundle
+            switch config.source {
+            case .named(let name, let resBundle):
+                bundle = try DotworkBundle.named(name, in: resBundle)
+            case .url(let url):
+                bundle = try DotworkBundle(url: url)
+            case .data(let data):
+                bundle = try DotworkBundle(data: data)
+            }
+            let session = try DotworkSession(
+                bundle: bundle,
+                options: DotworkOptions(allowOutsideSweet: config.allowOutsideSweet)
+            )
+            let device = MTLCreateSystemDefaultDevice()
+            metalLayer.device = device
+            self.renderer = try DotworkMetalRenderer(device: device, session: session)
+            self.lastParams = [:]
+            self.lastRoles = [:]
+            self.lastDrivers = [:]
+            self.lastSceneId = nil
+            updateDrawableSize()
+        } catch {
+            self.renderer = nil
+        }
+    }
+
+    private func ensureTimer() {
+        guard timer == nil else { return }
+        timer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let now = CACurrentMediaTime()
+                let dt = self.lastTick.map { min(max(now - $0, 0), 0.25) } ?? (1.0 / 60.0)
+                self.lastTick = now
+                self.drawOneFrame(dt: dt)
+            }
+        }
+    }
+
+    private func drawOneFrame(dt: Double) {
+        guard let renderer, bounds.width > 0, bounds.height > 0 else { return }
+        if dt > 0 { renderer.session.advance(dt: dt) }
+        guard let drawable = metalLayer.nextDrawable(),
+              let cmd = renderer.commandQueue.makeCommandBuffer() else {
+            return
+        }
+        if let hz = try? renderer.encodeFrame(into: cmd, target: drawable.texture, stopAtPass: stopAtPass) {
+            cmd.present(drawable)
+            cmd.commit()
+            if hz == 0 {
+                timer?.invalidate()
+                timer = nil
+                lastTick = nil
+            }
+            if let onCue, let events = try? renderer.session.takeEvents(), !events.isEmpty {
+                for ev in events where ev.type == "cue" {
+                    onCue(ev)
+                }
+            }
+        }
+    }
+}
+#endif

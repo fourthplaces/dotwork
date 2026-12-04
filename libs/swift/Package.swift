@@ -1,0 +1,65 @@
+// swift-tools-version: 6.0
+import PackageDescription
+
+let package = Package(
+    name: "Dotwork",
+    platforms: [
+        .macOS(.v14),
+        .iOS(.v15),
+    ],
+    products: [
+        .library(
+            name: "DotworkPlayer",
+            targets: ["DotworkPlayer"]
+        ),
+        .library(
+            name: "DotworkCompiler",
+            targets: ["DotworkCompiler"]
+        ),
+    ],
+    targets: [
+        .binaryTarget(
+            name: "DotworkPlayerFFI",
+            path: "Artifacts/DotworkPlayerFFI.xcframework"
+        ),
+        .binaryTarget(
+            name: "DotworkCompilerFFI",
+            path: "Artifacts/DotworkCompilerFFI.xcframework"
+        ),
+        .target(
+            name: "DotworkPlayer",
+            dependencies: [
+                "DotworkPlayerFFI",
+            ],
+            swiftSettings: [
+                .swiftLanguageMode(.v6),
+            ]
+        ),
+        .target(
+            name: "DotworkCompiler",
+            dependencies: [
+                .target(name: "DotworkCompilerFFI", condition: .when(platforms: [.macOS])),
+            ],
+            swiftSettings: [
+                .swiftLanguageMode(.v6),
+            ]
+        ),
+        .testTarget(
+            name: "DotworkPlayerTests",
+            dependencies: ["DotworkPlayer"],
+            resources: [
+                .copy("Resources"),
+            ],
+            swiftSettings: [
+                .swiftLanguageMode(.v6),
+            ]
+        ),
+        .testTarget(
+            name: "DotworkCompilerTests",
+            dependencies: ["DotworkCompiler", "DotworkPlayer"],
+            swiftSettings: [
+                .swiftLanguageMode(.v6),
+            ]
+        ),
+    ]
+)
