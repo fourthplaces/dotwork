@@ -1,6 +1,6 @@
 # Dotwork Unified Skin DSL, Render Graph & Analytic Springs (`dotwork.skin/v1`)
 
-> **Goal:** Lock down the minimal, orthogonal Lego-block primitives for the entire Dotwork + LayerThing + Brushwork ecosystem before Rust implementation (`libs/rust/dotwork-schema`, `dotwork-eval`, `dotwork-shader`) cements the IR.
+> **Goal:** Lock down the minimal, orthogonal Lego-block primitives for the entire Dotwork + Brushwork ecosystem before Rust implementation (`libs/rust/dotwork-schema`, `dotwork-eval`, `dotwork-shader`) cements the IR.
 >
 > **Companion Specs:**
 > - [unified-engine-and-designers-plan.md](unified-engine-and-designers-plan.md) — Monorepo architecture, Cargo crates, and macOS/Web designer shells.
@@ -12,7 +12,7 @@
 
 ## 1. The 6 Orthogonal Primitives (+ 1 Authoring Container)
 
-Every artwork in the ecosystem — a single-shader LayerThing look (`Specks`, `Tide`, `Currents`), a multi-pass finishing chain (`Brushwork → RisoPrint → PaperGrain`), a feedback simulation, an editorial poster with live typography, or a 12-scene Brushwork storybook — compiles into **one canonical IR** built from **6 orthogonal runtime primitives**:
+Every artwork in the ecosystem — a single-shader declarative look (`Specks`, `Tide`, `Currents`), a multi-pass finishing chain (`Brushwork → RisoPrint → PaperGrain`), a feedback simulation, an editorial poster with live typography, or a 12-scene Brushwork storybook — compiles into **one canonical IR** built from **6 orthogonal runtime primitives**:
 
 ```mermaid
 flowchart TB
@@ -26,7 +26,7 @@ flowchart TB
         Transitions["6. Transitions<br/>Cascading Enter / Change / Exit<br/>Analytic Velocity Springs · Fluid Wind / River"]
     end
 
-    Board["Authoring Container Only: Board (.layerthing)<br/>Spatial workbench of live skin instances for rolling &amp; comparing.<br/>Never required by @dotwork/player or DotworkPlayer."]
+    Board["Authoring Container Only: Board (.dotwork-board)<br/>Spatial workbench of live skin instances for rolling &amp; comparing.<br/>Never required by @dotwork/player or DotworkPlayer."]
 
     Board -.->|"instantiates &amp; overrides"| Skin
     Slots --> Passes
@@ -41,7 +41,7 @@ flowchart TB
 | Old Duplicate Terms | Unified Primitive in `dotwork.skin/v1` | Rule |
 |---|---|---|
 | `Look` / `RenderModule` / `Skin` / `Book` | **`Skin`** | One canonical recipe type. `look.json` and `module.json` decode into `Skin` at the edge in `dotwork-schema`. |
-| `Dial` (`sweet`) / `Param` (`press.policy`) | **`Param`** *(UI label: "Dials" in LayerThing)* | One schema carrying `min`/`max`/`step`, `sweet`, `role`, `cost`, `unit`, `wrap`. |
+| `Dial` (`sweet`) / `Param` (`press.policy`) | **`Param`** *(UI label: "Dials")* | One schema carrying `min`/`max`/`step`, `sweet`, `role`, `cost`, `unit`, `wrap`. |
 | `Preset` (in `module.json`) / board canvas hack (in iOS `PlayerDemo`) / `Scene` (in Brushwork) | **`Scene`** | First-class inside `Skin.scenes[]` — a named snapshot of base `params` + layer `states` + optional Brushwork entity visibility/transforms. |
 | `Input` (`trigger`/`number`/`choice`/`bool`) / `Driver` / `Cue` | **`Signal`** (`driver` or `cue`) | Continuous values (`number`/`vec2`/`bool`/`choice`) are **drivers**; one-shot pulses (`trigger`) are **cues**. |
 | `graph.json` (cosmetic UI layout) / `RenderDocument` DAG | **`Pass` DAG** (`passes[]` + `edges[]`) | One executable graph that *also* drives the Designer's `⌥⌘G` Graph View (legacy `graph.json` remains supported as layout-only metadata). |
@@ -54,7 +54,7 @@ flowchart TB
 ### 2.1 Ergonomic Design Principle: Small Things Stay Small
 A simple single-shader look should **not** require verbose DAG boilerplate.
 - If a skin has a single live shader, `passes` can be omitted (or contain 1 entry) — `dotwork-schema` expands it to a 1-node `live` DAG automatically.
-- Legacy `look.json` (`format: "layerthing.look"`) and `module.json` (`schema: "render-module/v2"`) remain 100% supported as **edge codecs** into this exact IR, preserving unknown keys for lossless round-tripping.
+- Legacy `look.json` (`format: "dotwork.look"`) and `module.json` (`schema: "render-module/v2"`) remain 100% supported as **edge codecs** into this exact IR, preserving unknown keys for lossless round-tripping.
 
 ### 2.2 Complete Schema Overview
 
@@ -181,12 +181,12 @@ A simple single-shader look should **not** require verbose DAG boilerplate.
 }
 ```
 
-### 2.3 Canonical Number Step & Clamping Rule (Resolving PR #3 Drift)
-In PR #3, `module.json` had `ballY: { step: 0.005, default: 0.672 }` while LayerThing's `Dials.clamp` snaps every value to `step` from `min` (which would alter `0.672 → 0.670`).
+### 2.3 Canonical Number Step & Clamping Rule
+When a `number` param specifies `min`, `max`, and `step`, unaligned defaults (e.g. `step: 0.005, default: 0.672`) would silently shift under step snapping (`0.672 → 0.670`).
 
 **Unified rule in `dotwork-eval` & `dotwork-schema`:**
 1. **Validation (`dotwork check`):** Emits a clear warning whenever a `number` param's `default` or `sweet` bound is not aligned to `min + k * step` (within `1e-9`), catching misconfigured steps immediately at author time.
-2. **Clamping (`Dials::clamp`):** Keeps Tim's exact round-half-away-from-zero step-snap + `[min, max]` clamp + decimal cleanup (`max(decimals(step), decimals(min), decimals(max))`) so LayerThing tests, board persistence, and slider ticks stay 100% deterministic and free of `0.30000000000000004` noise.
+2. **Clamping (`Dials::clamp`):** Uses exact round-half-away-from-zero step-snap + `[min, max]` clamp + decimal cleanup (`max(decimals(step), decimals(min), decimals(max))`) so evaluator tests, board persistence, and slider ticks stay 100% deterministic and free of `0.30000000000000004` noise.
 3. **Shortest-arc wrapping (`wrap`):** A `number` param may declare `"wrap": 360` (e.g. `camera.yaw`, `angle`). Clamping wraps modulo `[min, max)` instead of hard-clamping at edges, and transitions automatically take the shortest angular path.
 
 ---
@@ -235,7 +235,7 @@ Authors **never** hand-write `struct Params` or manually align `_pad0_` fields.
 3. **Every runtime packs from `PackedLayout`:**
    - Rust `dotwork_canvas_pack_params(studio, board, canvas, pass, out_bytes, cap)` writes straight into `MTLBuffer.contents()` (macOS/iOS), `Float32Array` (WebGL2/WebGPU), or `ByteBuffer` (Android) at **0.3 µs/frame**.
    - **Reordering or adding a param in `skin.json` can NEVER cause silent zero-init or offset drift**, because `struct Params` and `PackedLayout` are emitted together from the exact same `ShaderBundle` hash!
-   - **Legacy LayerThing Metal looks (`kind: "metal"`):** Continue using `LTFrame` + `LTDials` (`float4` per dial) through the exact same `PackedLayout` mechanism (`packing: "float4_per_dial"`), with the pipeline storing `(pipeline_state, compiled_layout)` as an atomic pair so a failed live reload can never mismatch buffer layout (fixing PR #3 Finding #2 by construction).
+   - **Single-pass float4 packing (`packing: "float4_per_dial"`):** Supported through the exact same `PackedLayout` mechanism, with the pipeline storing `(pipeline_state, compiled_layout)` as an atomic pair so a failed live reload can never mismatch buffer layout.
 
 ### 3.3 Proper Naga Binding Map (No More `[[user(fake0)]]`)
 When compiling WGSL → Metal MSL in `dotwork-shader`, configure Naga's `msl::Options::per_entry_point_map` explicitly:
@@ -324,7 +324,7 @@ Authoring manifests can declare rich composition (`skin`) and Stage 1 AI/ML (`ml
 ## 5. Analytic Velocity-Preserving Springs & Unified `Enter/Change/Exit` Cascade
 
 ### 5.1 Reconciling Pure O(1) `StateMachine(t)` With Real Physics Springs
-LayerThing's `StateMachine.evaluate(look, inputs, events, time, base, carry)` has two huge strengths:
+The Dotwork state machine (`StateMachine::evaluate(look, inputs, events, time, base, carry)`) has two huge strengths:
 1. It is a **pure mathematical function** of time — identical at 60Hz, 120Hz, variable refresh, scrubbed playback, and headless `render(time:)`.
 2. Using `StateRun` (`epoch + carry`), evaluation is **O(1)** even across hours of uptime.
 
@@ -366,7 +366,7 @@ Given perceptual **duration** $T > 0$ (seconds) and **bounce** $b \in (-1, 0.95]
 
 5. **Mid-flight interruption at $t = t_{\text{cut}}$:**
    Compute $(x(t_{\text{cut}}), v(t_{\text{cut}}))$ in O(1), construct the new spring with $d_0 = x(t_{\text{cut}}) - x_{\text{target,new}}$ and $v_0 = v(t_{\text{cut}})$, and reset `began = t_cut`.
-   - **Backward compatibility:** Legacy LayerThing `look.json` files specifying `"curve": "spring(0.4)"` with `duration` continue to pass every single vector in `Bridge/states.vectors.json` by decoding `look.json`'s `"curve": "spring(...)"` to `Motion::LegacyCurveSpring` (exact existing formula) while `dotwork.skin/v1` `"motion": { "kind": "spring", "duration": ..., "bounce": ... }` uses the analytic velocity-carrying `Motion::PhysicalSpring`!
+   - **Backward compatibility:** Legacy `look.json` files specifying `"curve": "spring(0.4)"` with `duration` continue to pass every single vector in `libs/bridge/states.vectors.json` by decoding `look.json`'s `"curve": "spring(...)"` to `Motion::LegacyCurveSpring` (exact existing formula) while `dotwork.skin/v1` `"motion": { "kind": "spring", "duration": ..., "bounce": ... }` uses the analytic velocity-carrying `Motion::PhysicalSpring`!
 
 ### 5.3 Unified `MotionSpec` & Recursive `Enter / Change / Exit` Tree Cascade
 
@@ -389,7 +389,7 @@ pub struct TransitionSlots {
 }
 ```
 
-**Single resolution function shared by LayerThing layers, multi-pass nodes, and Brushwork entity trees:**
+**Single resolution function shared by state layers, multi-pass nodes, and Brushwork entity trees:**
 ```text
 resolve_motion(node, target_scene_or_state, phase):
   1. node.state_overrides[target][phase]   (if != Inherit)
@@ -408,8 +408,8 @@ resolve_motion(node, target_scene_or_state, phase):
 
 | Capability | Which Primitive Handles It | Zero-Special-Case Check |
 |---|---|---|
-| Legacy LayerThing looks (`Specks`, `Tide`, `Screen`, `Pop`, `Poster`) | Edge codec `look.json → Skin` (`passes[0].kind = metal \| web-frame`) | Exact `states.vectors.json` parity; existing `.layerthing` boards untouched |
-| `Currents` on macOS, iOS, Android, Web | `Skin` with 1 `wgsl` pass + 3 `scenes` + `water` layer + `lt_grad` (`y_sign`) | Kills `sync_currents_shader.py`, `look.metal`, and `currents.layerthing` preset smuggling |
+| Legacy `look.json` skins (`Specks`, `Tide`, `Screen`, `Pop`, `Poster`) | Edge codec `look.json → Skin` (`passes[0].kind = metal \| web-frame`) | Exact `states.vectors.json` parity; existing boards untouched |
+| `Currents` on macOS, iOS, Android, Web | `Skin` with 1 `wgsl` pass + 3 `scenes` + `water` layer + `lt_grad` (`y_sign`) | Zero hand-written platform shader forks or preset smuggling |
 | `Brushwork → RisoPrint → PaperGrain` | 3-pass `Skin` DAG (`brushwork` → `skin(riso)` → `wgsl(grain)`) | Shared `$root.ink`/`$root.paper` roles; `bake` passes hash-cached |
 | Editorial Poster with live `headline` on iOS/Android/Web | `overlay` pass → `wgsl` finish pass (`runtimeClass: "sandboxed-gpu"`) | Crisp native typography without dropping into `web-frame` / WebKit |
 | Fluid / Reaction-Diffusion / Trails | `wgsl` pass with `feedback: true` | Automatic ping-pong FBO/MTLTexture pair bound to `prev` |
@@ -420,13 +420,13 @@ resolve_motion(node, target_scene_or_state, phase):
 
 ## 7. Adversarial Pressure Test — 8 Real Cracks Found & Resolved
 
-Before freezing `dotwork.skin/v1`, we stress-tested the unified 5-document architecture against actual repo code (`libs/particle-shapes`, `libs/render-host`, PR #3 macOS/iOS LayerThing) and mobile/multi-pass targets. Eight real cracks surfaced — each now has an explicit contract rule:
+Before freezing `dotwork.skin/v1`, we stress-tested the unified architecture against actual repo code (`libs/particle-shapes`, `libs/render-host`, Apple/Web players) and mobile/multi-pass targets. Eight real cracks surfaced — each now has an explicit contract rule:
 
 | # | Pressure-Test Failure Mode | Crack Caught | Resolution (Locked Into Spec) |
 |---|---|---|---|
 | **1** | **Brushwork on iOS / Android vs. Web** | `libs/particle-shapes` is 52 JS files (WebGL2 only), while `libs/rust/dotwork-brushwork` is an early `wgpu` prototype. Claiming Brushwork `.dotwork` bundles run natively everywhere today would silently fail on mobile or fork two engines. | Every `.dotwork` declares explicit `capabilities: ["wgsl" \| "brushwork-gpu" \| "brushwork-js" \| "web-frame"]`. Native Apple/Android players show clean `poster` + capability error if a bundle needs `brushwork-js` or `web-frame`. Long-term convergence: move Brushwork Stage 2 dot-sampling + Stage 3 GPU rendering into one shared Rust + WGSL `dotwork-brushwork` engine (zero JS/Rust engine fork). |
 | **2** | **`Scene` vs. `Layer` States vs. Consumer `params` Overrides** | Switching `cyan-wake` → `classic` could leak prior scene dials, wipe consumer React `params` props, or snap colors abruptly instead of springing. | **4-layer value precedence stack (bottom → top):** (0) Skin defaults → (1) Active `Scene.params` *(sprung via Scene `MotionSpec` on switch, resetting unmentioned scene dials to default)* → (2) Active `StateMachine` layers *(only their `owns[]` dials; switching scenes preserves layers not explicitly named in `Scene.states`)* → (3) Live overrides *(Designer manual edits or React/Swift/Kotlin `params`/`roles` props, yielding to Layer 2 while a state drives that dial)*. |
-| **3** | **Color Space & HDR Gamma Mismatches** | LayerThing mixes in sRGB (`states.vectors.json`) and draws `.bgra8Unorm` display-sRGB; modern transitions want OKLab; multi-pass `rgba16_float` bloom breaks if fed gamma-encoded sRGB. | Add `mixSpace?: "srgb" \| "oklab"` on `Skin` (default `"srgb"` for legacy `look.json`, `"oklab"` for `dotwork.skin/v1`) and explicit `colorSpace: "srgb" \| "linear"` per pass (`rgba8_unorm` defaults `"srgb"`, `rgba16_float` defaults `"linear"`). |
+| **3** | **Color Space & HDR Gamma Mismatches** | Legacy looks mix in sRGB (`states.vectors.json`) and draw `.bgra8Unorm` display-sRGB; modern transitions want OKLab; multi-pass `rgba16_float` bloom breaks if fed gamma-encoded sRGB. | Add `mixSpace?: "srgb" \| "oklab"` on `Skin` (default `"srgb"` for legacy `look.json`, `"oklab"` for `dotwork.skin/v1`) and explicit `colorSpace: "srgb" \| "linear"` per pass (`rgba8_unorm` defaults `"srgb"`, `rgba16_float` defaults `"linear"`). |
 | **4** | **Ping-Pong `feedback: true` Under Resize, Freeze & Offline Render** | Resizing changes `prev` texture dimensions; freezing drops VRAM; offline `dotwork render --time 5` can't jump straight to `t = 5` on a stateful feedback sim. | Feedback passes declare `onResize: "clear" \| "resample"` (default `"clear"`) and `warmupFrames?: u32` (stepped deterministically at fixed `dt = 1/60` for `dotwork render` and `poster.png`). Metal `FreezePolicy` pauses ticking while retaining the frozen snapshot cover (and optionally retaining the single `.private` ping-pong texture when small). |
 | **5** | **Toggling `calm` (Reduced Motion) Snapping `ambient_secs` to `0`** | Setting `ambient_secs = 0` (or multiplying total `ambient_secs * (1 - calm)` in a shader) violently jumps running wave/flow animations backward to `t = 0`. | Host/evaluator **integrates `ambient_secs` continuously** (`dt * (calm ? 0 : 1)`), holding `ambient_secs` seamlessly at its current value when `calm` activates — zero jump! Also scale `mm_per_px` by `1 / pass.scale` per pass so half-res passes preserve physical scale. |
 | **6** | **Single-Pass FFI (`pack_dials_f32x4`) Breaks on Multi-Pass & Std140 `Params`** | `studio-host-and-swift-ffi.md`'s initial `dotwork_canvas_pack_dials_f32x4` assumed one flat `float4` array per canvas. | Replace hot-path packer with **`dotwork_canvas_eval_frame(...)`**: evaluates clocks, springs, and all live passes in one zero-alloc call, writing packed `FrameUniforms` + `Params` bytes straight into a caller-owned arena (e.g. `MTLBuffer.contents()`), returning per-pass byte slices + dirty flags. |
@@ -438,10 +438,10 @@ Before freezing `dotwork.skin/v1`, we stress-tested the unified 5-document archi
 ## 8. Concrete Implementation Order in `libs/rust/` (Lean 4-Crate Workspace)
 
 1. **`libs/rust/dotwork-core`** *(pure, zero-I/O — compiles to WASM, Apple, Android, and Native)*:
-   - `skin`: `dotwork.skin/v1` IR + edge decoders for `look.json`, `module.json`, `*.layerthing`, and `BookDocument` + step-alignment validator.
+   - `skin`: `dotwork.skin/v1` IR + edge decoders for `look.json`, `module.json`, `*.dotwork-board`, and `BookDocument` + step-alignment validator.
    - `dials`: Exact `clamp`, `overrides`, `seed_floats` (FNV-1a), deterministic `u64` `roll`, and `wrap`.
    - `spring` + `state`: Closed-form analytic `PhysicalSpring` `(x, v)` in `StateMachine.Carry`, shortest-arc `wrap`, recursive `resolve_motion`, plus `LegacyCurveSpring` passing all 8,926 `states.vectors.json` checks.
    - `layout` + `shader`: 48-byte `FrameUniforms` (`y_sign`) + compiler-generated std140 `Params` + Naga Metal/GLSL/SPIR-V/WGSL binding map + `.dotwork` bundle & TS/Swift/Kotlin type codegen.
 2. **`libs/rust/dotwork-studio`**: Stateful `WorkspaceHost`, `BoardSession`, Undo, Activity, held-dial deferral, unified `CommandCatalog`, and 4-stage `compile` orchestrator (inlining `kind: "skin"` and running `ml` prepare providers).
-3. **`libs/rust/targets/{dotwork-ffi, dotwork-wasm, dotwork-cli}`**: Thin FFI/WASM/CLI wrappers exposing `dotwork_canvas_eval_frame(...)` and regenerating `pkg-reader` (`< 150 KB` gzipped) + `pkg-studio`.
-4. **V1 Vertical Slice on `Currents` first:** Compile `currents.dotwork` from `dotwork-core`, run it identically through **one** `DotworkPlayer` (macOS `MetalCanvasHost` + iOS `LayerThingPlayer`) and **one** `@dotwork/player` (Web Studio + embed), and delete `sync_currents_shader.py`, hand-written `look.metal`, and the orphaned WASM blobs.
+3. **Targets (`dotwork-player-ffi`, `dotwork-compiler-ffi`, `dotwork-wasm`, `dotwork-cli`)**: Thin FFI/WASM/CLI wrappers exposing `eval_frame_into(...)` and generating `pkg-player`, `pkg-reader`, `pkg-studio`, and Apple XCFrameworks.
+4. **V1 Vertical Slice on `Currents`:** Compile `currents.dotwork` from `dotwork-export`, run it identically through **one** `DotworkPlayer` (macOS + iOS Metal) and **one** `@dotwork/player` (WebGPU + WebGL2).

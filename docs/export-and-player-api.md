@@ -1,6 +1,6 @@
 # Dotwork Export Pipeline & Consumer Player API — Architecture & Affordances Spec
 
-> **Goal:** Define the complete, end-to-end contract for turning any **Medium + Skin** (WGSL/Metal Render Module, LayerThing Look, or Brushwork painterly book) into a lightweight, portable, interactive **`.dotwork`** artifact — and every affordance available to host apps (React, plain HTML/Embed, Native iOS/macOS Swift, and bulk press pipelines).
+> **Goal:** Define the complete, end-to-end contract for turning any **Medium + Skin** (WGSL/Metal Render Module, declarative Look, or Brushwork painterly book) into a lightweight, portable, interactive **`.dotwork`** artifact — and every affordance available to host apps (React, plain HTML/Embed, Native iOS/macOS Swift, and bulk press pipelines).
 
 ---
 
@@ -24,7 +24,7 @@ A single **`.dotwork`** artifact holds three cleanly separated sections:
 - **Play immediately:** Drop `landscape.dotwork` straight into `<DotworkCanvas bundle={landscape} />` (React) or `DotworkView` (Swift) — runs at 60fps from `baked` + `config`.
 - **Remix with a new medium (inheriting all your tuned knobs!):** Run `dotwork compile landscape.dotwork --slot source=./harbor.png --out harbor.dotwork`. Because `source` changed, only the stages depending on `source` re-run; **all of your tuned landscape knobs, palette roles, and transitions automatically carry over** into `harbor.dotwork`!
 - **Remix with knob overrides only:** Run `dotwork compile harbor.dotwork --set impasto=0.4 --out harbor-soft.dotwork`. Heavy ML/AI & dot-baking stages see an unchanged input hash and skip in 0ms!
-- **Round-trip back into the Designer:** Drop `harbor.dotwork` straight back into LayerThing macOS or Dotwork Web Studio to keep editing — there is no lossy one-way export wall.
+- **Round-trip back into the Designer:** Drop `harbor.dotwork` straight back into a native macOS host or Dotwork Web Studio to keep editing — there is no lossy one-way export wall.
 - **Slim production strip (`--production`):** Same `.dotwork` type, optionally pruning authoring-only intermediates and locking `PublicInterface` for minimal download size.
 
 ### 1.2 The 4-Stage Dependency Pipeline (`Medium → Prepare → Bake → Live`)
@@ -59,7 +59,7 @@ Never embed player/engine JS inside a `.dotwork` file and never rely on custom b
 
 ## 2. Complete Inventory of Consumer Affordances (8 Orthogonal Groups)
 
-Every engine in Dotwork (WGSL Render Modules, LayerThing Looks, and Brushwork Painterly Books) maps cleanly onto the **same 8 consumer affordances**:
+Every engine in Dotwork (WGSL Render Modules, declarative Skins, and Brushwork Painterly Books) maps cleanly onto the **same 8 consumer affordances**:
 
 ### 2.1 Medium & Live Slots (`slots`)
 What the host app can still pass dynamically at runtime (for slots left unbaked in the Public Interface):
@@ -240,7 +240,7 @@ For plain HTML, Substack, Webflow, or Notion (`<iframe>`):
 
 Both surfaces invoke the **exact same `dotwork-export` Rust crate** so output is 100% deterministic and identical.
 
-### 4.1 Designer Export Modal (`⌘E` in both macOS LayerThing & Web Designer)
+### 4.1 Designer Export Modal (`⌘E` in Web Designer & Native Hosts)
 1. **Left column — Public Interface & Baking:**
    - Choose which **Dials**, **Color Roles**, **Slots** (Baked vs Live), **Scenes/States**, **Drivers**, and **Cues** to expose to the host app.
    - Toggle **Sweet-Spot Guard** (clamp consumer inputs to sweet spots) and **Include `poster.webp` fallback** (frame zero, really rendered; see §8.5).
@@ -286,9 +286,9 @@ dotwork render ./dist/harbor.dotwork --out ./dist/harbor.png --size 4:5
 | `libs/rust/dotwork-export` | Produces `.dotwork` bundles (`render-bundle/v2` + Brushwork book bundles), `.d.ts` codegen from `PublicInterface`, raw Metal folders, and standalone Web folders. |
 | `libs/rust/dotwork-wasm` (`pkg-reader`) | Lean public reader WASM (`WasmRenderPlayer`) — zero studio/undo/authoring bloat. |
 | `libs/player/` (`@dotwork/player`) | New shared lightweight consumer package: `<dotwork-canvas>` Web Component, `@dotwork/player/react` (`<DotworkCanvas />`, `useDotwork`, zero-re-render `scrollTarget` & pointer binders, shared WebGL2 context pool + Brushwork player adapter). Replaces ad-hoc `packages/render-host/src/embed/`. |
-| `libs/player-swift/` (`DotworkPlayer`) | Thin Swift Package (`DotworkView` for SwiftUI/AppKit/UIKit) powered by `DotworkFFI` + Metal for iOS/macOS apps. |
+| `libs/swift/` (`DotworkPlayer`, `DotworkCompiler`) | Two-product Swift Package (`DotworkView` for SwiftUI/AppKit/UIKit powered by `DotworkPlayerFFI` + Metal on iOS/macOS, plus macOS-only `DotworkCompiler` over `DotworkCompilerFFI`). |
 | `libs/rust/dotwork-cli` | Exposes `dotwork compile`, `dotwork export`, and `dotwork render` using `dotwork-export`. |
-| `designers/layerthing-macos` & `designers/dotwork-web` | Shared Export Modal (`⌘E`) UI calling `dotwork-export` with live Player preview + snippet copy. |
+| `designers/dotwork-web` & external native hosts | Shared Export Modal (`⌘E`) UI calling `dotwork-export` / `DotworkCompiler` with live Player preview + snippet copy. |
 
 ---
 
@@ -317,7 +317,7 @@ Before locking the API, we stress-tested the closed-algebra `.dotwork` format an
 | **6** | **External 60fps Signals & Live Video/Canvas Inputs** *(Audio FFT, Framer Motion, GSAP, Webcam/Video)* | Passing 60fps numbers via React state causes 60fps React reconciler thrash; static URL image slots can't feed live `<video>`. | `drivers` accepts **subscribables** (`{ get(): number; on?: ... }` — directly compatible with Framer Motion `MotionValue`, GSAP, Lenis, or signals) polled inside the Player's single `rAF` loop with zero React re-renders. `slots` accepts live `HTMLVideoElement` / `HTMLCanvasElement` / `MediaStream` with per-frame GPU texture upload. |
 | **7** | **3D Scenes & Camera Rigs** *(`Camera3D` orbit + 2D title overlay)* | Linearly interpolating yaw angles across `359° → 1°` spins the camera 358° the wrong way. | `dotwork-eval` uses **shortest-arc angular interpolation** for `camera3d.yaw_deg` / `pitch_deg` through natural springs, while `interactive="orbit"` maps drag/pinch directly into damped spring camera orbit. |
 | **8** | **SSR / Zero-JS / Substack / Notion & Deterministic Video (Remotion)** | Next.js/Astro SSR has no `window`/WebGL; Substack strips `<script>`; Remotion & 4K video export need frame-exact deterministic stepping. | `<DotworkCanvas />` is **100% SSR-safe**: renders zero-CLS `poster.webp` on server and progressively hydrates on client. `dotwork export --target embed` emits `iframe.html` + oEmbed metadata for script-stripped platforms. Controlled `time={frame / fps}` + `await player.renderFrameAt(t)` + `dotwork render --fps 60` give frame-exact deterministic video/print capture. |
-| **9** | **Untrusted / Community `.dotwork` Security Boundary** | Mixing pure declarative WGSL/Brushwork skins with arbitrary HTML/JS looks creates an XSS risk if embedded directly into a host React app. | Explicit **`runtimeClass: "sandboxed-gpu" | "brushwork" | "web-frame"`** on every `.dotwork`: `"sandboxed-gpu"` and `"brushwork"` execute **zero arbitrary JavaScript** (validated `naga` shaders + declarative state machine only) and mount directly; `"web-frame"` runs strictly inside a sandboxed `<iframe>` (`sandbox="allow-scripts"`) on Web or non-persistent `layerthing://` `WKWebView` on macOS. |
+| **9** | **Untrusted / Community `.dotwork` Security Boundary** | Mixing pure declarative WGSL/Brushwork skins with arbitrary HTML/JS looks creates an XSS risk if embedded directly into a host React app. | Explicit **`runtimeClass: "sandboxed-gpu" | "brushwork" | "web-frame"`** on every `.dotwork`: `"sandboxed-gpu"` and `"brushwork"` execute **zero arbitrary JavaScript** (validated `naga` shaders + declarative state machine only) and mount directly; `"web-frame"` runs strictly inside a sandboxed `<iframe>` (`sandbox="allow-scripts"`) on Web or a non-persistent custom-scheme `WKWebView` on macOS. |
 | **10** | **Long-Lived Backward Compatibility & Remixes** | Updating a skin's shader or adding a new dial shouldn't break older `.dotwork` files or lose tuned `config` values on remix. | Every `.dotwork` carries `format`, `version`, `skinHash`, and preserves unknown keys losslessly. `dotwork compile base.dotwork --upgrade-skin ./skins/v2` cleanly re-applies `base.dotwork`'s saved `config` onto a newer skin version, warning clearly if any knob was removed or its sweet range shifted! |
 
 ---

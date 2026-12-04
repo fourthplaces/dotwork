@@ -8,7 +8,7 @@ use std::path::Path;
 
 use serde_json::{json, Value};
 
-use crate::{check_path, compile_request};
+use crate::{check_path, compile_request, inspect_path};
 
 fn into_c_string(text: String) -> *mut c_char {
     let clean = text.replace('\0', " ");
@@ -68,6 +68,23 @@ pub unsafe extern "C" fn dotwork_compiler_check_json(path: *const c_char) -> *mu
             return json!({ "ok": false, "error": "path is not valid UTF-8." }).to_string();
         };
         check_path(Path::new(raw)).to_string()
+    }));
+    match res {
+        Ok(text) => into_c_string(text),
+        Err(payload) => panic_json(payload),
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn dotwork_compiler_inspect_json(path: *const c_char) -> *mut c_char {
+    let res = catch_unwind(AssertUnwindSafe(|| {
+        if path.is_null() {
+            return json!({ "ok": false, "error": "Null path pointer." }).to_string();
+        }
+        let Ok(raw) = CStr::from_ptr(path).to_str() else {
+            return json!({ "ok": false, "error": "path is not valid UTF-8." }).to_string();
+        };
+        inspect_path(Path::new(raw)).to_string()
     }));
     match res {
         Ok(text) => into_c_string(text),

@@ -99,6 +99,21 @@ const isSrc = (f) => f.pkgRoot && f.rel.startsWith(f.pkgRoot + '/src/');
 
 const EXTERNAL_HOST_RE = /\b(layerthing|LTDials|lt_vertex)\b|\.layerthing/i;
 
+function walkDocs(dir) {
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir).flatMap((name) => {
+    const full = join(dir, name);
+    if (statSync(full).isDirectory()) return walkDocs(full);
+    return /\.md$/.test(name) ? [full] : [];
+  });
+}
+
+for (const docPath of walkDocs(join(root, 'docs'))) {
+  const rel = relative(root, docPath);
+  const hit = readFileSync(docPath, 'utf8').match(EXTERNAL_HOST_RE);
+  if (hit) fail(16, { rel }, `contains disallowed external host reference "${hit[0]}"`);
+}
+
 for (const f of all) {
   // Wall 16: zero external host product leakage inside libs/ or designers/dotwork-web/.
   if (f.rel.startsWith('libs/') || f.rel.startsWith('designers/dotwork-web/')) {

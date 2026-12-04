@@ -13,6 +13,26 @@ private func repoRoot() -> URL {
         .deletingLastPathComponent()
 }
 
+@Test func compilerInspectsCurrentsAndOmonoWithoutCompiling() throws {
+    let currentsDir = repoRoot().appendingPathComponent("libs/render-host/assets/modules/currents-wgsl")
+    let inspected = try DotworkCompiler.inspect(path: currentsDir)
+    #expect(inspected.ok)
+    #expect(inspected.name?.contains("Currents") == true)
+    let iface = try #require(inspected.interface)
+    #expect(iface.params.count >= 20)
+    #expect(!iface.roles.isEmpty)
+    #expect(!iface.scenes.isEmpty)
+    #expect(!iface.cues.isEmpty)
+    #expect(!inspected.passes.isEmpty)
+    #expect(inspected.defaultRoles["ink"] != nil)
+
+    let omonoDir = repoRoot().appendingPathComponent("libs/render-host/assets/modules/omono-icon-wgsl")
+    let omono = try DotworkCompiler.inspect(path: omonoDir)
+    #expect(omono.ok)
+    let omonoIface = try #require(omono.interface)
+    #expect(omonoIface.slots.contains(where: { $0.id == "source" && $0.kind == "image" }))
+}
+
 @Test func compilerChecksAndCompilesCurrentsToPlayableMetalBundle() throws {
     let currentsDir = repoRoot().appendingPathComponent("libs/render-host/assets/modules/currents-wgsl")
 

@@ -1,3 +1,4 @@
+import DotworkPlayer
 import Foundation
 
 #if os(macOS)
@@ -112,8 +113,59 @@ public struct DotworkCheckResult: Codable, Sendable {
     public let warnings: [String]?
 }
 
+public struct DotworkInspectPass: Codable, Sendable, Identifiable, Equatable {
+    public let id: String
+    public let kind: String
+    public let stage: String
+    public let output: String
+}
+
+public struct DotworkInspectResult: Codable, Sendable {
+    public let ok: Bool
+    public let error: String?
+    public let name: String?
+    public let about: String?
+    public let runtimeClass: String?
+    public let skinHash: String?
+    public let defaultRoles: [String: String]
+    public let passes: [DotworkInspectPass]
+    public let interface: DotworkInterface?
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.ok = try c.decode(Bool.self, forKey: .ok)
+        self.error = try c.decodeIfPresent(String.self, forKey: .error)
+        self.name = try c.decodeIfPresent(String.self, forKey: .name)
+        self.about = try c.decodeIfPresent(String.self, forKey: .about)
+        self.runtimeClass = try c.decodeIfPresent(String.self, forKey: .runtimeClass)
+        self.skinHash = try c.decodeIfPresent(String.self, forKey: .skinHash)
+        self.defaultRoles = try c.decodeIfPresent([String: String].self, forKey: .defaultRoles) ?? [:]
+        self.passes = try c.decodeIfPresent([DotworkInspectPass].self, forKey: .passes) ?? []
+        self.interface = try c.decodeIfPresent(DotworkInterface.self, forKey: .interface)
+    }
+}
+
 /// Stateless macOS-only in-process compiler wrapping `dotwork-export` + `dotwork-shader`.
 public enum DotworkCompiler {
+    /// Fast, zero-compile metadata inspection for a `skin.json` folder, `module.json` folder,
+    /// or compiled `.dotwork` bundle. Never runs shader compilation or writes temp files.
+    public static func inspect(path: URL) throws -> DotworkInspectResult {
+        #if os(macOS)
+        let rawPtr = path.path.withCString { dotwork_compiler_inspect_json($0) }
+        guard let rawPtr else {
+            throw DotworkCompilerError.compileFailed("Inspect returned null.")
+        }
+        defer { dotwork_compiler_string_free(rawPtr) }
+        let replyStr = String(cString: rawPtr)
+        let result = try JSONDecoder().decode(DotworkInspectResult.self, from: Data(replyStr.utf8))
+        if !result.ok {
+            throw DotworkCompilerError.compileFailed(result.error ?? "Inspect failed.")
+        }
+        return result
+        #else
+        throw DotworkCompilerError.unsupportedPlatform
+        #endif
+    }
     public static func compile(_ request: DotworkCompileRequest) throws -> DotworkCompileResult {
         #if os(macOS)
         let data = try JSONEncoder().encode(request)

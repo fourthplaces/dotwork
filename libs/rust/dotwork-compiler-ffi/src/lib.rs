@@ -12,7 +12,9 @@ use dotwork_export::{
     bundle_from_module_dir, bundle_from_skin_source_with_remix, compile, kotlin, parse_platforms, swift, typescript,
     write_atomic, BuildOptions, Container, ExportError, PackedBundle, Remix, Runners, SlotFill,
 };
-use dotwork_schema::skin::{Skin, Validation, SKIN_FILE};
+use dotwork_schema::bundle::Skin as PackageSkin;
+use dotwork_schema::module::{ParamSpec, PressKind};
+use dotwork_schema::skin::{decode_skin, Skin, Stage, Validation, RECIPE_KEY, SKIN_FILE};
 use dotwork_schema::{Platform, LOOK_FILE};
 use serde_json::{json, Map, Value};
 
@@ -375,6 +377,293 @@ pub fn check_path(path: &Path) -> Value {
     dotwork_schema::look_check(path)
 }
 
+fn sweet_from_param(spec: &ParamSpec) -> Option<Vec<Value>> {
+    let press = spec.press.as_ref()?;
+    match press.policy {
+        PressKind::SweetRange => match (press.min, press.max) {
+            (Some(lo), Some(hi)) => Some(vec![json!(lo), json!(hi)]),
+            _ => None,
+        },
+        PressKind::SweetPalette => press
+            .colors
+            .as_ref()
+            .map(|c| c.iter().cloned().map(Value::String).collect()),
+        PressKind::SweetOptions => press
+            .options
+            .as_ref()
+            .map(|o| o.iter().cloned().map(Value::String).collect()),
+        _ => None,
+    }
+}
+
+fn build_inspect_payload(
+    name: String,
+    about: Option<String>,
+    runtime_class: String,
+    skin_hash: Option<String>,
+    pkg: &PackageSkin,
+    recipe: Option<&Skin>,
+    config_roles: Option<&BTreeMap<String, String>>,
+) -> Value {
+    let doc = &pkg.document;
+    let public = &doc.interface;
+
+    let find_param = |node_id: &str, param_id: &str| -> Option<&ParamSpec> {
+        let node = doc.nodes.iter().find(|n| n.id == node_id)?;
+        let module = pkg.modules.get(&node.module)?;
+        module.params.iter().find(|p| p.id == param_id)
+    };
+
+    let params: Vec<Value> = public
+        .params
+        .iter()
+        .filter_map(|p| {
+            let spec = find_param(&p.target.node, &p.target.param)?;
+            Some(json!({
+                "id": p.id,
+                "label": p.label.as_deref().or(spec.label.as_deref()),
+                "group": spec.group,
+                "node": p.target.node,
+                "param": p.target.param,
+                "kind": spec.kind.as_str(),
+                "default": spec.default,
+                "min": spec.min,
+                "max": spec.max,
+                "step": spec.step,
+                "sweet": sweet_from_param(spec),
+                "options": spec.options,
+                "hidden": spec.hidden,
+            }))
+        })
+        .collect();
+
+    let mut default_roles: BTreeMap<String, String> = BTreeMap::new();
+    let roles: Vec<Value> = public
+        .roles
+        .iter()
+        .map(|r| {
+            if let Some(hex) = config_roles.and_then(|m| m.get(&r.role)) {
+                default_roles.insert(r.role.clone(), hex.clone());
+            } else if let Some(first) = r.targets.first() {
+                if let Some(hex) = find_param(&first.node, &first.param).and_then(|s| s.default.as_str()) {
+                    default_roles.insert(r.role.clone(), hex.to_string());
+                }
+            }
+            json!({
+                "role": r.role,
+                "targets": r.targets.iter().map(|t| json!({ "node": t.node, "param": t.param })).collect::<Vec<_>>(),
+            })
+        })
+        .collect();
+
+    let normalize_slot_kind = |node_id: &str, port_id: &str, raw_kind: &str| -> String {
+        if raw_kind != "surface" {
+            return raw_kind.to_string();
+        }
+        if let Some(node) = doc.nodes.iter().find(|n| n.id == node_id) {
+            if let Some(module) = pkg.modules.get(&node.module) {
+                if let Some(input) = module.inputs.iter().flatten().find(|i| i.id == port_id) {
+                    if let Some(k) = input.kind.as_deref() {
+                        if matches!(k, "image" | "mask") {
+                            return k.to_string();
+                        }
+                    }
+                }
+            }
+        }
+        if port_id == "mask" {
+            "mask".to_string()
+        } else {
+            "image".to_string()
+        }
+    };
+
+    let mut slots: Vec<Value> = public
+        .slots
+        .iter()
+        .map(|s| {
+            let kind = normalize_slot_kind(&s.target.node, &s.target.port, s.kind.as_str());
+            json!({
+                "id": s.id,
+                "label": s.label,
+                "kind": kind,
+                "node": s.target.node,
+                "port": s.target.port,
+            })
+        })
+        .collect();
+    for spec in &pkg.slots {
+        if !public.slots.iter().any(|s| s.id == spec.id) {
+            if let Some(target) = &spec.target {
+                let kind = normalize_slot_kind(&target.node, &target.port, spec.kind.as_str());
+                slots.push(json!({
+                    "id": spec.id,
+                    "label": spec.label,
+                    "kind": kind,
+                    "node": target.node,
+                    "port": target.port,
+                    "fallback": spec.fallback,
+                }));
+            }
+        }
+    }
+
+    let cues: Vec<Value> = public
+        .cues
+        .iter()
+        .map(|c| json!({ "id": c.id, "label": c.label }))
+        .collect();
+    let drivers: Vec<Value> = public
+        .drivers
+        .iter()
+        .map(|d| json!({ "id": d.id, "label": d.label, "kind": d.kind }))
+        .collect();
+    let scenes: Vec<Value> = doc
+        .scenes
+        .iter()
+        .map(|s| json!({ "id": s.id, "label": s.label }))
+        .collect();
+
+    let mut layers: Vec<Value> = Vec::new();
+    if let Some(skin) = recipe {
+        for layer in &skin.layers {
+            let state_ids: Vec<&str> = skin
+                .states
+                .iter()
+                .filter(|st| st.layer.as_deref() == Some(layer.id.as_str()) || (st.layer.is_none() && skin.layers.len() == 1))
+                .map(|st| st.id.as_str())
+                .collect();
+            layers.push(json!({
+                "id": layer.id,
+                "label": layer.label,
+                "states": state_ids,
+                "initial": layer.initial,
+            }));
+        }
+    }
+
+    let passes: Vec<Value> = if let Some(skin) = recipe {
+        skin.passes
+            .iter()
+            .filter(|p| matches!(p.stage.as_ref().unwrap_or(&Stage::Live), Stage::Live))
+            .map(|p| {
+                json!({
+                    "id": p.id,
+                    "kind": p.kind.as_str(),
+                    "stage": p.stage.as_ref().unwrap_or(&Stage::Live).as_str(),
+                    "output": p.output.as_ref().and_then(|o| o.id.as_deref()).unwrap_or("out"),
+                })
+            })
+            .collect()
+    } else {
+        doc.nodes
+            .iter()
+            .map(|n| {
+                json!({
+                    "id": n.id,
+                    "kind": "wgsl",
+                    "stage": "live",
+                    "output": "out",
+                })
+            })
+            .collect()
+    };
+
+    json!({
+        "ok": true,
+        "name": name,
+        "about": about,
+        "runtimeClass": runtime_class,
+        "skinHash": skin_hash,
+        "defaultRoles": default_roles,
+        "passes": passes,
+        "interface": {
+            "runtimeClass": runtime_class,
+            "skinHash": skin_hash,
+            "params": params,
+            "roles": roles,
+            "slots": slots,
+            "scenes": scenes,
+            "drivers": drivers,
+            "cues": cues,
+            "layers": if layers.is_empty() { Value::Null } else { Value::Array(layers) },
+        }
+    })
+}
+
+/// Fast, zero-compile metadata inspection for a `skin.json` folder, `module.json` folder,
+/// or `.dotwork` bundle (JSON or ZIP). Never runs Naga or writes temporary files.
+pub fn inspect_path(path: &Path) -> Value {
+    match try_inspect_path(path) {
+        Ok(val) => val,
+        Err(msg) => json!({ "ok": false, "error": msg }),
+    }
+}
+
+fn try_inspect_path(path: &Path) -> Result<Value, String> {
+    if path.is_file() && path.extension().and_then(OsStr::to_str) == Some("dotwork") {
+        let packed = PackedBundle::read_file(path).map_err(|e| e.to_string())?;
+        let bundle = &packed.bundle;
+        let recipe = bundle
+            .skin
+            .unknown
+            .get(RECIPE_KEY)
+            .and_then(|v| Skin::from_value(v.clone()).ok());
+        let name = recipe
+            .as_ref()
+            .map(|s| s.name.clone())
+            .or_else(|| bundle.skin.modules.values().next().map(|m| m.name.clone()))
+            .unwrap_or_else(|| {
+                path.file_stem()
+                    .and_then(OsStr::to_str)
+                    .unwrap_or("Dotwork")
+                    .to_string()
+            });
+        let about = recipe
+            .as_ref()
+            .and_then(|s| s.about.clone())
+            .or_else(|| bundle.skin.modules.values().next().and_then(|m| m.description.clone()));
+        return Ok(build_inspect_payload(
+            name,
+            about,
+            bundle.runtime_class.as_str().to_string(),
+            Some(bundle.skin_hash.clone()),
+            &bundle.skin,
+            recipe.as_ref(),
+            Some(&bundle.config.roles),
+        ));
+    }
+
+    let manifest_file = if path.is_dir() {
+        let skin = path.join(SKIN_FILE);
+        let module = path.join("module.json");
+        if skin.is_file() {
+            skin
+        } else if module.is_file() {
+            module
+        } else {
+            return Err(format!("No {SKIN_FILE} or module.json in {}", path.display()));
+        }
+    } else {
+        path.to_path_buf()
+    };
+
+    let raw = std::fs::read_to_string(&manifest_file)
+        .map_err(|e| format!("read {}: {e}", manifest_file.display()))?;
+    let skin = decode_skin(&raw).map_err(|e| format!("{}: {e}", manifest_file.display()))?;
+    let pkg = skin.lower().map_err(|e| format!("{}: {e}", manifest_file.display()))?;
+    let runtime_class = skin.effective_runtime_class().as_str().to_string();
+    Ok(build_inspect_payload(
+        skin.name.clone(),
+        skin.about.clone(),
+        runtime_class,
+        None,
+        &pkg,
+        Some(&skin),
+        None,
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -401,5 +690,26 @@ mod tests {
         let currents = repo().join("libs/render-host/assets/modules/currents-wgsl");
         let res = check_path(&currents);
         assert_eq!(res["ok"], true, "{res}");
+    }
+
+    #[test]
+    fn inspects_currents_and_omono_without_compiling() {
+        let currents = repo().join("libs/render-host/assets/modules/currents-wgsl");
+        let res = inspect_path(&currents);
+        assert_eq!(res["ok"], true, "{res}");
+        assert!(res["name"].as_str().unwrap().contains("Currents"));
+        let params = res["interface"]["params"].as_array().unwrap();
+        assert!(params.len() >= 20, "expected Currents params, got {}", params.len());
+        assert!(!res["interface"]["roles"].as_array().unwrap().is_empty());
+        assert!(!res["interface"]["scenes"].as_array().unwrap().is_empty());
+        assert!(!res["interface"]["cues"].as_array().unwrap().is_empty());
+        assert!(!res["passes"].as_array().unwrap().is_empty());
+        assert!(res["defaultRoles"].as_object().unwrap().contains_key("ink"));
+
+        let omono = repo().join("libs/render-host/assets/modules/omono-icon-wgsl");
+        let omono_res = inspect_path(&omono);
+        assert_eq!(omono_res["ok"], true, "{omono_res}");
+        let slots = omono_res["interface"]["slots"].as_array().unwrap();
+        assert!(slots.iter().any(|s| s["id"] == "source" && s["kind"] == "image"));
     }
 }

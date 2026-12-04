@@ -38,6 +38,7 @@ let package = Package(
         .target(
             name: "DotworkCompiler",
             dependencies: [
+                "DotworkPlayer",
                 .target(name: "DotworkCompilerFFI", condition: .when(platforms: [.macOS])),
             ],
             swiftSettings: [
