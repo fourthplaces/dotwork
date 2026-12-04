@@ -7,6 +7,8 @@ Visual particle & GPU shader designer with natural spring-based transitions, liv
 | Path | Description |
 | --- | --- |
 | `apps/dotwork` | Dotwork Studio (`@dotwork/studio`) — domain-organized visual designer UI. |
+| [designers/layerthing-macos](designers/layerthing-macos/) | LayerThing's native macOS designer and command-line tool. |
+| [blueprint/layerthing](blueprint/layerthing/) | Pinned LayerThing behavior, original acceptance tests, sample boards, and UI checksums. |
 | `packages/dotwork-ui` | Pure React UI kit and styling (`@dotwork/ui`). |
 | `packages/machine` | Deterministic state-machine runtime (`@dotwork/machine`). |
 | `packages/stage-protocol` | Zero-dependency engine/stage wire contract (`@dotwork/stage-protocol`). |

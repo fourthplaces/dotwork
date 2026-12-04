@@ -1,0 +1,8 @@
+{
+  "format": "layerthing.board",
+  "version": 1,
+  "canvases": [
+    { "id": "c1", "look": ".", "output": "metal", "size": [1080, 1080], "position": [0, 0] }
+  ],
+  "viewport": { "center": [540, 600], "zoom": 0.5 }
+}

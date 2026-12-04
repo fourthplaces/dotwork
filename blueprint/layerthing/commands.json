@@ -1,0 +1,761 @@
+[
+  {
+    "destructive" : false,
+    "name" : "app.status",
+    "params" : {
+      "properties" : {
+
+      },
+      "required" : [
+
+      ],
+      "type" : "object"
+    },
+    "readOnly" : true,
+    "summary" : "Show what LayerThing has open: boards, their canvases with each one's status, and errors such as shader compile failures."
+  },
+  {
+    "destructive" : false,
+    "name" : "app.commands",
+    "params" : {
+      "properties" : {
+
+      },
+      "required" : [
+
+      ],
+      "type" : "object"
+    },
+    "readOnly" : true,
+    "summary" : "List the commands this running LayerThing answers, with their params, as the catalog."
+  },
+  {
+    "destructive" : false,
+    "name" : "board.open",
+    "params" : {
+      "properties" : {
+        "path" : {
+          "description" : "Path to a .layerthing board file.",
+          "type" : "string"
+        }
+      },
+      "required" : [
+        "path"
+      ],
+      "type" : "object"
+    },
+    "readOnly" : false,
+    "summary" : "Open a board file (.layerthing) in LayerThing and return a summary of it and its canvases."
+  },
+  {
+    "destructive" : false,
+    "name" : "board.save",
+    "params" : {
+      "properties" : {
+        "board" : {
+          "description" : "Board name, file name or path, as app.status lists them. Needed when several boards are open.",
+          "type" : "string"
+        }
+      },
+      "required" : [
+
+      ],
+      "type" : "object"
+    },
+    "readOnly" : false,
+    "summary" : "Save a board to its file now and return the file's path."
+  },
+  {
+    "destructive" : false,
+    "name" : "board.list",
+    "params" : {
+      "properties" : {
+        "board" : {
+          "description" : "Board name, file name or path, as app.status lists them. Needed when several boards are open.",
+          "type" : "string"
+        }
+      },
+      "required" : [
+
+      ],
+      "type" : "object"
+    },
+    "readOnly" : true,
+    "summary" : "List a board's pages and its canvases with id, title, page, look, output, size, position, status and whether each is selected. Only the showing page's canvases are drawn."
+  },
+  {
+    "destructive" : false,
+    "name" : "page.list",
+    "params" : {
+      "properties" : {
+        "board" : {
+          "description" : "Board name, file name or path, as app.status lists them. Needed when several boards are open.",
+          "type" : "string"
+        }
+      },
+      "required" : [
+
+      ],
+      "type" : "object"
+    },
+    "readOnly" : true,
+    "summary" : "List a board's pages (id, name, how many canvases, which one is showing). A page is a named group of canvases; one shows at a time."
+  },
+  {
+    "destructive" : false,
+    "name" : "page.add",
+    "params" : {
+      "properties" : {
+        "board" : {
+          "description" : "Board name, file name or path, as app.status lists them. Needed when several boards are open.",
+          "type" : "string"
+        },
+        "name" : {
+          "description" : "The page's name. Missing means \"Page 2\", \"Page 3\" and so on.",
+          "type" : "string"
+        },
+        "show" : {
+          "description" : "Switch the designer's view to the new page. Defaults to false.",
+          "type" : "boolean"
+        }
+      },
+      "required" : [
+
+      ],
+      "type" : "object"
+    },
+    "readOnly" : false,
+    "summary" : "Add a page to a board and return its id. With show, switch the designer's view to it; by default their view stays where it is."
+  },
+  {
+    "destructive" : false,
+    "name" : "page.show",
+    "params" : {
+      "properties" : {
+        "board" : {
+          "description" : "Board name, file name or path, as app.status lists them. Needed when several boards are open.",
+          "type" : "string"
+        },
+        "page" : {
+          "description" : "Page id or name, as listed by page.list (for example \"p2\").",
+          "type" : "string"
+        }
+      },
+      "required" : [
+        "page"
+      ],
+      "type" : "object"
+    },
+    "readOnly" : false,
+    "summary" : "Show a page, so its canvases are drawn and can be screenshot. This changes what the designer sees, so only do it when they asked or when you need a screenshot from that page."
+  },
+  {
+    "destructive" : false,
+    "name" : "page.rename",
+    "params" : {
+      "properties" : {
+        "board" : {
+          "description" : "Board name, file name or path, as app.status lists them. Needed when several boards are open.",
+          "type" : "string"
+        },
+        "name" : {
+          "description" : "The new name.",
+          "type" : "string"
+        },
+        "page" : {
+          "description" : "Page id or name, as listed by page.list (for example \"p2\").",
+          "type" : "string"
+        }
+      },
+      "required" : [
+        "page",
+        "name"
+      ],
+      "type" : "object"
+    },
+    "readOnly" : false,
+    "summary" : "Rename a page. The designer can undo it."
+  },
+  {
+    "destructive" : false,
+    "name" : "canvas.spawn",
+    "params" : {
+      "properties" : {
+        "board" : {
+          "description" : "Board name, file name or path, as app.status lists them. Needed when several boards are open.",
+          "type" : "string"
+        },
+        "dials" : {
+          "description" : "Starting dial values, by dial id, where they differ from the look's defaults. A value of the wrong type is refused.",
+          "type" : "object"
+        },
+        "look" : {
+          "description" : "Look folder, absolute or relative to the board file. Give look or url.",
+          "type" : "string"
+        },
+        "output" : {
+          "description" : "Which of the look's outputs to draw. Defaults to its first.",
+          "enum" : [
+            "web",
+            "metal",
+            "webgl2",
+            "webgpu",
+            "react"
+          ],
+          "type" : "string"
+        },
+        "page" : {
+          "description" : "Page id or name to add the canvas to. Missing means the showing page. A canvas on a page that isn't showing loads when the page is shown.",
+          "type" : "string"
+        },
+        "position" : {
+          "description" : "Top-left corner on the board, [x, y], in board units (1 unit = 1 canvas pixel).",
+          "items" : {
+            "type" : "number"
+          },
+          "maxItems" : 2,
+          "minItems" : 2,
+          "type" : "array"
+        },
+        "preset" : {
+          "description" : "Size preset: 1:1 1080x1080, 4:5 1080x1350, 9:16 1080x1920, 16:9 1920x1080, 3:2 1620x1080, 2:3 1080x1620, iphone 1179x2556, iphone-se 750x1334, og 1200x630, a4 2480x3508, a3 3508x4961, letter 2550x3300, tabloid 3300x5100.",
+          "enum" : [
+            "1:1",
+            "4:5",
+            "9:16",
+            "16:9",
+            "3:2",
+            "2:3",
+            "iphone",
+            "iphone-se",
+            "og",
+            "a4",
+            "a3",
+            "letter",
+            "tabloid"
+          ],
+          "type" : "string"
+        },
+        "select" : {
+          "description" : "Select the new canvas and bring it into view. Defaults to false while the designer has another canvas selected, so their fiddling isn't interrupted; the canvas is marked as new from Claude instead.",
+          "type" : "boolean"
+        },
+        "size" : {
+          "description" : "Size in pixels, [width, height]. Give preset or size; preset wins.",
+          "items" : {
+            "type" : "number"
+          },
+          "maxItems" : 2,
+          "minItems" : 2,
+          "type" : "array"
+        },
+        "url" : {
+          "description" : "Any URL, such as a running dev server, for a plain web canvas. Give look or url.",
+          "type" : "string"
+        },
+        "wait" : {
+          "description" : "Return once the canvas is ready or failed, or after 10 s, instead of right away.",
+          "type" : "boolean"
+        }
+      },
+      "required" : [
+
+      ],
+      "type" : "object"
+    },
+    "readOnly" : false,
+    "summary" : "Add a canvas to a board, showing a look folder or a URL. Returns the new canvas id, its board, its status, and whether it was selected; unselected canvases show the designer a New mark. With wait, returns once it's ready or failed."
+  },
+  {
+    "destructive" : true,
+    "name" : "canvas.close",
+    "params" : {
+      "properties" : {
+        "board" : {
+          "description" : "Board name, file name or path, as app.status lists them. Needed when several boards are open.",
+          "type" : "string"
+        },
+        "canvas" : {
+          "description" : "Canvas id, as listed by board.list (for example \"c1\").",
+          "type" : "string"
+        }
+      },
+      "required" : [
+        "canvas"
+      ],
+      "type" : "object"
+    },
+    "readOnly" : false,
+    "summary" : "Close a canvas, removing it from its board. The designer can undo it."
+  },
+  {
+    "destructive" : false,
+    "name" : "canvas.move",
+    "params" : {
+      "properties" : {
+        "board" : {
+          "description" : "Board name, file name or path, as app.status lists them. Needed when several boards are open.",
+          "type" : "string"
+        },
+        "canvas" : {
+          "description" : "Canvas id, as listed by board.list (for example \"c1\").",
+          "type" : "string"
+        },
+        "page" : {
+          "description" : "Page id or name to move the canvas to.",
+          "type" : "string"
+        },
+        "position" : {
+          "description" : "New top-left corner on the board, [x, y], in board units. Give position or page.",
+          "items" : {
+            "type" : "number"
+          },
+          "maxItems" : 2,
+          "minItems" : 2,
+          "type" : "array"
+        }
+      },
+      "required" : [
+        "canvas"
+      ],
+      "type" : "object"
+    },
+    "readOnly" : false,
+    "summary" : "Move a canvas so its top-left corner sits at a board position, or to another page, or both."
+  },
+  {
+    "destructive" : false,
+    "name" : "canvas.resize",
+    "params" : {
+      "properties" : {
+        "board" : {
+          "description" : "Board name, file name or path, as app.status lists them. Needed when several boards are open.",
+          "type" : "string"
+        },
+        "canvas" : {
+          "description" : "Canvas id, as listed by board.list (for example \"c1\").",
+          "type" : "string"
+        },
+        "preset" : {
+          "description" : "Size preset: 1:1 1080x1080, 4:5 1080x1350, 9:16 1080x1920, 16:9 1920x1080, 3:2 1620x1080, 2:3 1080x1620, iphone 1179x2556, iphone-se 750x1334, og 1200x630, a4 2480x3508, a3 3508x4961, letter 2550x3300, tabloid 3300x5100.",
+          "enum" : [
+            "1:1",
+            "4:5",
+            "9:16",
+            "16:9",
+            "3:2",
+            "2:3",
+            "iphone",
+            "iphone-se",
+            "og",
+            "a4",
+            "a3",
+            "letter",
+            "tabloid"
+          ],
+          "type" : "string"
+        },
+        "size" : {
+          "description" : "New size in pixels, [width, height]. Give preset or size.",
+          "items" : {
+            "type" : "number"
+          },
+          "maxItems" : 2,
+          "minItems" : 2,
+          "type" : "array"
+        }
+      },
+      "required" : [
+        "canvas"
+      ],
+      "type" : "object"
+    },
+    "readOnly" : false,
+    "summary" : "Change a canvas's size in pixels, by preset or exact size."
+  },
+  {
+    "destructive" : false,
+    "name" : "canvas.select",
+    "params" : {
+      "properties" : {
+        "board" : {
+          "description" : "Board name, file name or path, as app.status lists them. Needed when several boards are open.",
+          "type" : "string"
+        },
+        "canvas" : {
+          "description" : "Canvas id, as listed by board.list (for example \"c1\").",
+          "type" : "string"
+        }
+      },
+      "required" : [
+        "canvas"
+      ],
+      "type" : "object"
+    },
+    "readOnly" : false,
+    "summary" : "Select a canvas so the dial panel shows it to the designer. This moves their focus, so only do it when they asked to see that canvas."
+  },
+  {
+    "destructive" : false,
+    "name" : "canvas.screenshot",
+    "params" : {
+      "properties" : {
+        "board" : {
+          "description" : "Board name, file name or path, as app.status lists them. Needed when several boards are open.",
+          "type" : "string"
+        },
+        "canvas" : {
+          "description" : "Canvas id, as listed by board.list (for example \"c1\").",
+          "type" : "string"
+        },
+        "path" : {
+          "description" : "Where to write the PNG; must end in .png and may only replace a PNG. Defaults to a file the app picks, keeping the newest 20 per canvas.",
+          "type" : "string"
+        }
+      },
+      "required" : [
+        "canvas"
+      ],
+      "type" : "object"
+    },
+    "readOnly" : false,
+    "summary" : "Save a canvas's own pixels as a lossless PNG and return its path. Use it to see what a look draws. The canvas must be on the showing page."
+  },
+  {
+    "destructive" : false,
+    "name" : "canvas.reload",
+    "params" : {
+      "properties" : {
+        "board" : {
+          "description" : "Board name, file name or path, as app.status lists them. Needed when several boards are open.",
+          "type" : "string"
+        },
+        "canvas" : {
+          "description" : "Canvas id, as listed by board.list (for example \"c1\").",
+          "type" : "string"
+        },
+        "wait" : {
+          "description" : "Return once the canvas is ready or failed, or after 10 s, instead of right away.",
+          "type" : "boolean"
+        }
+      },
+      "required" : [
+        "canvas"
+      ],
+      "type" : "object"
+    },
+    "readOnly" : false,
+    "summary" : "Reload a canvas from disk, picking up edits to its look.json and output code. Returns its status (loading, ready or failed, with the error); with wait, returns once it's ready or failed."
+  },
+  {
+    "destructive" : false,
+    "name" : "canvas.logs",
+    "params" : {
+      "properties" : {
+        "board" : {
+          "description" : "Board name, file name or path, as app.status lists them. Needed when several boards are open.",
+          "type" : "string"
+        },
+        "canvas" : {
+          "description" : "Canvas id, as listed by board.list (for example \"c1\").",
+          "type" : "string"
+        },
+        "level" : {
+          "description" : "Only lines at this level, such as \"error\". Missing means every level.",
+          "type" : "string"
+        },
+        "limit" : {
+          "description" : "Most recent lines to return. Defaults to 50; the app keeps the last 100.",
+          "minimum" : 1,
+          "type" : "integer"
+        }
+      },
+      "required" : [
+        "canvas"
+      ],
+      "type" : "object"
+    },
+    "readOnly" : true,
+    "summary" : "Get a canvas's recent page log lines (what the page sent to layerthing.log, and load errors), oldest first. The text is the page's own, not LayerThing's."
+  },
+  {
+    "destructive" : false,
+    "name" : "dials.get",
+    "params" : {
+      "properties" : {
+        "board" : {
+          "description" : "Board name, file name or path, as app.status lists them. Needed when several boards are open.",
+          "type" : "string"
+        },
+        "canvas" : {
+          "description" : "Canvas id, as listed by board.list (for example \"c1\").",
+          "type" : "string"
+        }
+      },
+      "required" : [
+        "canvas"
+      ],
+      "type" : "object"
+    },
+    "readOnly" : true,
+    "summary" : "Get a canvas's dial specs (type, range, sweet spot, options, group), current values, locked dials, and the dials a state is setting right now (driven) with what shows instead (rendered)."
+  },
+  {
+    "destructive" : false,
+    "name" : "dials.set",
+    "params" : {
+      "properties" : {
+        "board" : {
+          "description" : "Board name, file name or path, as app.status lists them. Needed when several boards are open.",
+          "type" : "string"
+        },
+        "canvas" : {
+          "description" : "Canvas id, as listed by board.list (for example \"c1\").",
+          "type" : "string"
+        },
+        "values" : {
+          "description" : "New values by dial id: a number for number dials, \"#rrggbb\" or \"#rrggbbaa\" for colours, true or false for bools, one of the options for choices, a string or whole number for seeds. Numbers outside a dial's range are clamped; a value of the wrong type is refused.",
+          "type" : "object"
+        }
+      },
+      "required" : [
+        "canvas",
+        "values"
+      ],
+      "type" : "object"
+    },
+    "readOnly" : false,
+    "summary" : "Set some of a canvas's dials and return the values after clamping each to its range. A value of the wrong type is refused. Dials the designer is dragging right now come back under deferred and apply when they let go; dials a state is setting right now come back under driven, and the new value shows once the state lets go."
+  },
+  {
+    "destructive" : false,
+    "name" : "dials.roll",
+    "params" : {
+      "properties" : {
+        "board" : {
+          "description" : "Board name, file name or path, as app.status lists them. Needed when several boards are open.",
+          "type" : "string"
+        },
+        "canvas" : {
+          "description" : "Canvas id, as listed by board.list (for example \"c1\").",
+          "type" : "string"
+        },
+        "dials" : {
+          "description" : "Dial ids to roll. Missing means every live, visible dial that isn't locked, held by the designer, or set by a state right now. Named dials roll even when hidden, rebake or driven; locked and held ones never do.",
+          "items" : {
+            "type" : "string"
+          },
+          "type" : "array"
+        }
+      },
+      "required" : [
+        "canvas"
+      ],
+      "type" : "object"
+    },
+    "readOnly" : false,
+    "summary" : "Randomize dials within their sweet spots and return the new values. With no dials named, rolls the live, visible dials that aren't locked, held by the designer, or set by a state right now; those come back under skipped with the reason."
+  },
+  {
+    "destructive" : false,
+    "name" : "dials.reset",
+    "params" : {
+      "properties" : {
+        "board" : {
+          "description" : "Board name, file name or path, as app.status lists them. Needed when several boards are open.",
+          "type" : "string"
+        },
+        "canvas" : {
+          "description" : "Canvas id, as listed by board.list (for example \"c1\").",
+          "type" : "string"
+        },
+        "dials" : {
+          "description" : "Dial ids to reset. Missing means every dial that isn't locked; named locked dials are reset too.",
+          "items" : {
+            "type" : "string"
+          },
+          "type" : "array"
+        }
+      },
+      "required" : [
+        "canvas"
+      ],
+      "type" : "object"
+    },
+    "readOnly" : false,
+    "summary" : "Reset dials to the look's defaults and return the values. With no dials named, locked dials are left alone; locked and held dials come back under skipped with the reason."
+  },
+  {
+    "destructive" : false,
+    "name" : "dials.lock",
+    "params" : {
+      "properties" : {
+        "board" : {
+          "description" : "Board name, file name or path, as app.status lists them. Needed when several boards are open.",
+          "type" : "string"
+        },
+        "canvas" : {
+          "description" : "Canvas id, as listed by board.list (for example \"c1\").",
+          "type" : "string"
+        },
+        "dials" : {
+          "description" : "Dial ids to lock or unlock.",
+          "items" : {
+            "type" : "string"
+          },
+          "type" : "array"
+        },
+        "locked" : {
+          "description" : "true to lock, false to unlock.",
+          "type" : "boolean"
+        }
+      },
+      "required" : [
+        "canvas",
+        "dials",
+        "locked"
+      ],
+      "type" : "object"
+    },
+    "readOnly" : false,
+    "summary" : "Lock or unlock dials. Locked dials keep their value when the designer or Claude rolls, and when either resets all dials. Returns the canvas's locked dials."
+  },
+  {
+    "destructive" : false,
+    "name" : "graph.get",
+    "params" : {
+      "properties" : {
+        "board" : {
+          "description" : "Board name, file name or path, as app.status lists them. Needed when several boards are open.",
+          "type" : "string"
+        },
+        "canvas" : {
+          "description" : "Canvas id, as listed by board.list (for example \"c1\").",
+          "type" : "string"
+        }
+      },
+      "required" : [
+        "canvas"
+      ],
+      "type" : "object"
+    },
+    "readOnly" : true,
+    "summary" : "Get a canvas's node view: nodes with their dials' specs and current values, and the wires between them."
+  },
+  {
+    "destructive" : false,
+    "name" : "states.get",
+    "params" : {
+      "properties" : {
+        "board" : {
+          "description" : "Board name, file name or path, as app.status lists them. Needed when several boards are open.",
+          "type" : "string"
+        },
+        "canvas" : {
+          "description" : "Canvas id, as listed by board.list (for example \"c1\").",
+          "type" : "string"
+        }
+      },
+      "required" : [
+        "canvas"
+      ],
+      "type" : "object"
+    },
+    "readOnly" : true,
+    "summary" : "Get a canvas's inputs with their values, its states, and each layer's current state and progress."
+  },
+  {
+    "destructive" : false,
+    "name" : "inputs.set",
+    "params" : {
+      "properties" : {
+        "board" : {
+          "description" : "Board name, file name or path, as app.status lists them. Needed when several boards are open.",
+          "type" : "string"
+        },
+        "canvas" : {
+          "description" : "Canvas id, as listed by board.list (for example \"c1\").",
+          "type" : "string"
+        },
+        "values" : {
+          "description" : "New values by input id: a number for number inputs (0 to 1 unless the look says otherwise), one of the options for choices, true or false for bools. Fire triggers with inputs.trigger.",
+          "type" : "object"
+        }
+      },
+      "required" : [
+        "canvas",
+        "values"
+      ],
+      "type" : "object"
+    },
+    "readOnly" : false,
+    "summary" : "Set some of a canvas's inputs (numbers, choices, bools) and return the inputs and each layer's status after the change."
+  },
+  {
+    "destructive" : false,
+    "name" : "inputs.trigger",
+    "params" : {
+      "properties" : {
+        "board" : {
+          "description" : "Board name, file name or path, as app.status lists them. Needed when several boards are open.",
+          "type" : "string"
+        },
+        "canvas" : {
+          "description" : "Canvas id, as listed by board.list (for example \"c1\").",
+          "type" : "string"
+        },
+        "input" : {
+          "description" : "Id of a trigger input, as listed by states.get (for example \"tap\").",
+          "type" : "string"
+        }
+      },
+      "required" : [
+        "canvas",
+        "input"
+      ],
+      "type" : "object"
+    },
+    "readOnly" : false,
+    "summary" : "Fire a trigger input (a tap) on a canvas. Returns fired (false when no transition answered it) and each layer's status after it."
+  },
+  {
+    "destructive" : false,
+    "name" : "activity.list",
+    "params" : {
+      "properties" : {
+        "board" : {
+          "description" : "Board name, file name or path, as app.status lists them. Needed when several boards are open.",
+          "type" : "string"
+        },
+        "since" : {
+          "description" : "The cursor from an earlier activity.list. Missing means everything still listed (the last 500 changes).",
+          "type" : "string"
+        }
+      },
+      "required" : [
+
+      ],
+      "type" : "object"
+    },
+    "readOnly" : true,
+    "summary" : "List what changed on a board, oldest first: who (designer or claude) changed which canvas and how, plus file changes and failures. Pass the returned cursor as since to get only what's new."
+  },
+  {
+    "destructive" : false,
+    "name" : "look.check",
+    "params" : {
+      "properties" : {
+        "path" : {
+          "description" : "Absolute path to a look folder, or to its look.json.",
+          "type" : "string"
+        }
+      },
+      "required" : [
+        "path"
+      ],
+      "type" : "object"
+    },
+    "readOnly" : true,
+    "summary" : "Check a look folder without loading it on a canvas: whether look.json and graph.json read, the problems the validator finds, and keys LayerThing ignores (often a misspelling)."
+  }
+]

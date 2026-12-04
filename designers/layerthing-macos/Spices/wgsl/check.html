@@ -1,0 +1,90 @@
+<!doctype html>
+<!--
+  Compiles every WGSL spice in WebGPU, in the order a look pastes them, with a
+  fragment shader that calls each function, and builds a render pipeline from
+  it. Serve the repo (python3 -m http.server, from the repo root) and open
+  /Spices/wgsl/check.html in a browser with WebGPU. It shows "ok" or the
+  compiler's messages, and sets <html data-result="ok|fail"> for headless runs.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>WGSL spice check</title>
+<style>body { font: 13px/1.4 ui-monospace, Menlo, monospace; margin: 16px; white-space: pre-wrap; }</style>
+</head>
+<body>
+<script type="module">
+const files = ["hash", "noise", "paper", "color", "dither", "halftone", "blend"];
+const calls = `
+@vertex fn check_vertex(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+  return vec4f(vec2f(f32(i & 1u), f32(i >> 1u)) * 4.0 - 1.0, 0.0, 1.0);
+}
+
+@fragment fn check_fragment(@builtin(position) at: vec4f) -> @location(0) vec4f {
+  let p = at.xy;
+  let p3 = vec3f(p, 1.5);
+  var v = hash_11(p.x) + hash_12(p) + hash_13(p3) + hash_21(p.x).x + hash_22(p).y + hash_23(p3).x
+    + hash_31(p.x).z + hash_32(p).y + hash_33(p3).x + hash_42(p).w
+    + f32(hash_pcg(u32(p.x)) & 1u) + f32(hash_pcg2(vec2u(p)).x & 1u) + f32(hash_pcg3(vec3u(p3)).z & 1u)
+    + hash_cell(vec2i(p)) + hash_cell3(vec3i(p3)).y;
+  v += noise_value2(p) + noise_value3(p3) + noise_gradient2(p) + noise_gradient3(p3)
+    + noise_fbm2(p, 4) + noise_fbm3(p3, 3) + noise_fbmValue2(p, 3) + noise_ridged2(p, 3) + noise_warp2(p, 2).x
+    + noise_cellValue2(p) + noise_cellValue3(p3) + noise_cellGradient2(p) + noise_cellGradient3(p3);
+  let s = paper_stock(p, vec3f(1.0)) + paper_stock(p, vec3f(1.0, 2.0, 0.5));
+  let sheet = paper_sheet(p, s, vec3f(0.9), 0.5, 0.09, vec3f(0.02, 0.006, -0.012), 0.011, 3.4);
+  v += paper_fibre(s) + paper_resist(s) + paper_grain(p) + sheet.x;
+  let lin = color_toLinear(vec3f(0.5));
+  v += color_toSRGB(lin).x + color_luminance(lin) + color_mixOKLab(lin, vec3f(0.1, 0.2, 0.3), 0.5).y
+    + color_fromOKLab(color_toOKLab(lin)).z;
+  v += dither_bayer4(vec2i(p)) + dither_bayer8(vec2i(p)) + dither_ign(p) + dither_quantize(0.5, 4.0, 0.5);
+  v += halftone_cell(p, 0.26, 9.0).x + halftone_round(0.4, p, 0.26, 9.0, 1.0) + halftone_euclid(0.4, p, 0.26, 9.0, 1.0)
+    + halftone_line(0.4, p, 0.26, 9.0, 1.0) + halftone_gain(0.4, 0.3);
+  let o = blend_over(vec4f(0.5), vec4f(0.2), blend_mode(i32(p.x) % 26, vec3f(0.3), vec3f(0.6)));
+  v += blend_darken(vec3f(0.2), vec3f(0.4)).x + o.x;
+  let modes = blend_multiply(vec3f(0.3), vec3f(0.6)) + blend_colorBurn(vec3f(0.3), vec3f(0.6)) + blend_linearBurn(vec3f(0.3), vec3f(0.6))
+    + blend_darkerColor(vec3f(0.3), vec3f(0.6)) + blend_lighten(vec3f(0.3), vec3f(0.6)) + blend_screen(vec3f(0.3), vec3f(0.6))
+    + blend_colorDodge(vec3f(0.3), vec3f(0.6)) + blend_add(vec3f(0.3), vec3f(0.6)) + blend_lighterColor(vec3f(0.3), vec3f(0.6))
+    + blend_overlay(vec3f(0.3), vec3f(0.6)) + blend_softLight(vec3f(0.3), vec3f(0.6)) + blend_hardLight(vec3f(0.3), vec3f(0.6))
+    + blend_vividLight(vec3f(0.3), vec3f(0.6)) + blend_linearLight(vec3f(0.3), vec3f(0.6)) + blend_pinLight(vec3f(0.3), vec3f(0.6))
+    + blend_hardMix(vec3f(0.3), vec3f(0.6)) + blend_difference(vec3f(0.3), vec3f(0.6)) + blend_exclusion(vec3f(0.3), vec3f(0.6))
+    + blend_subtract(vec3f(0.3), vec3f(0.6)) + blend_divide(vec3f(0.3), vec3f(0.6)) + blend_hue(vec3f(0.3), vec3f(0.6))
+    + blend_saturation(vec3f(0.3), vec3f(0.6)) + blend_color(vec3f(0.3), vec3f(0.6)) + blend_luminosity(vec3f(0.3), vec3f(0.6));
+  v += modes.x;
+  return vec4f(vec3f(fract(v)), 1.0);
+}`;
+
+const show = (ok, text) => {
+  document.documentElement.dataset.result = ok ? "ok" : "fail";
+  document.body.textContent = text;
+};
+
+try {
+  const sources = await Promise.all(files.map(async (name) => {
+    const response = await fetch(`${name}.wgsl`);
+    if (!response.ok) throw new Error(`${name}.wgsl: ${response.status}`);
+    return response.text();
+  }));
+  if (!navigator.gpu) throw new Error("no WebGPU here");
+  const adapter = await navigator.gpu.requestAdapter();
+  if (!adapter) throw new Error("no WebGPU adapter here");
+  const device = await adapter.requestDevice();
+  const code = sources.join("\n") + "\n" + calls;
+  device.pushErrorScope("validation");
+  const module = device.createShaderModule({ code });
+  const info = await module.getCompilationInfo();
+  const messages = info.messages.map((m) => `${m.type} at line ${m.lineNum}:${m.linePos}: ${m.message}\n  ${code.split("\n")[m.lineNum - 1] || ""}`);
+  if (info.messages.some((m) => m.type === "error")) throw new Error(messages.join("\n"));
+  await device.createRenderPipelineAsync({
+    layout: "auto",
+    vertex: { module, entryPoint: "check_vertex" },
+    fragment: { module, entryPoint: "check_fragment", targets: [{ format: "bgra8unorm" }] },
+  });
+  const error = await device.popErrorScope();
+  if (error) throw new Error(error.message);
+  show(true, `ok: ${files.join(", ")} compile into a WebGPU pipeline` + (messages.length ? `\n${messages.join("\n")}` : ""));
+} catch (error) {
+  show(false, `fail: ${error.message || error}`);
+}
+</script>
+</body>
+</html>

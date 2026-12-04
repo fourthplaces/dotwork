@@ -1,0 +1,32 @@
+{
+  "format": "layerthing.look",
+  "version": 1,
+  "name": "Pop",
+  "about": "A grid of dots that pop open when the canvas loads and shut on a tap, then pop open again. A small test of the bridge: states in a browser and spices through lt.spice.",
+  "outputs": [
+    { "kind": "web", "entry": "outputs/web/index.html", "spices": ["js/rng.js", "glsl/hash.glsl", "glsl/noise.glsl"] }
+  ],
+  "dials": [
+    { "id": "paper", "label": "Paper", "type": "color", "default": "#f4f1ea", "sweet": ["#f4f1ea", "#1b1a1f", "#eef0ec"] },
+    { "id": "ink", "label": "Ink", "type": "color", "default": "#e8452c", "sweet": ["#e8452c", "#2a5cd8", "#2fb56a", "#f2b632"] },
+    { "id": "cells", "label": "Cells", "type": "number", "min": 3, "max": 30, "step": 1, "default": 9, "sweet": [6, 14] },
+    { "id": "wobble", "label": "Wobble", "type": "number", "min": 0, "max": 1, "default": 0.3, "sweet": [0.1, 0.6] },
+    { "id": "seed", "label": "Seed", "type": "seed", "default": "a1" },
+    { "id": "open", "label": "Open", "type": "number", "min": 0, "max": 1, "default": 1, "hidden": true }
+  ],
+  "inputs": [
+    { "id": "tap", "kind": "trigger" }
+  ],
+  "states": [
+    { "id": "shut", "layer": "motion", "values": { "open": 0 } },
+    { "id": "open", "layer": "motion", "values": { "open": 1 } }
+  ],
+  "transitions": [
+    { "from": "shut", "to": "open", "layer": "motion", "duration": 1.2, "curve": "spring(0.4)" },
+    { "from": "open", "to": "shut", "layer": "motion", "when": "tap", "duration": 0.3, "curve": "easeIn" }
+  ],
+  "layers": [
+    { "id": "motion", "dials": ["open"], "initial": "shut" }
+  ],
+  "sizes": ["1:1"]
+}
