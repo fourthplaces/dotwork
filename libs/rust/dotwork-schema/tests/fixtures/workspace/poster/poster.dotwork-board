@@ -1,0 +1,8 @@
+{
+  "format": "dotwork.board",
+  "version": 1,
+  "canvases": [
+    { "id": "c1", "look": ".", "output": "web", "size": [1080, 1350], "position": [0, 0] }
+  ],
+  "viewport": { "center": [540, 600], "zoom": 0.5 }
+}

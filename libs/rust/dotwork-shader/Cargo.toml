@@ -1,6 +1,6 @@
 [package]
 name = "dotwork-shader"
-description = "Dotwork shader compilation: the LayerThing Metal source assembler (prelude, LTDials, spices, look) and the write-once WGSL compiler (host prelude and bindings, lib linking, naga parse and validate, then the selected targets with the host's resource layout: WGSL, GLSL ES 3.00 at highp, MSL 2.4 and SPIR-V 1.0)."
+description = "Dotwork shader compilation: the Dotwork Metal source assembler (prelude, FlatDials, spices, look) and the write-once WGSL compiler (host prelude and bindings, lib linking, naga parse and validate, then the selected targets with the host's resource layout: WGSL, GLSL ES 3.00 at highp, MSL 2.4 and SPIR-V 1.0)."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

@@ -1,4 +1,4 @@
-// Standalone strict TypeScript WebGL2 LayerThing Pop engine.
+// Standalone strict TypeScript WebGL2 Dotwork Pop engine.
 // ZERO v1 `core/evaluator.js` or `core/schema.js` imports — driven purely by Rust `EvaluatedPass` + `seedToVec4`.
 
 import type { CanvasEngine, RenderFrameInput } from './types.js';

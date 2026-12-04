@@ -16,7 +16,7 @@ pub fn repo() -> PathBuf {
 }
 
 pub fn examples() -> PathBuf {
-    repo().join("examples")
+    PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../dotwork-schema/tests/fixtures/workspace"))
 }
 
 /// dotwork-export's `glow` module fixture and the spice drawer, to build real `.dotwork` bundles.

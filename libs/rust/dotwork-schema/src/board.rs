@@ -1,7 +1,6 @@
-//! `*.layerthing` boards: which canvases, at what size and place, on which pages (`Board.swift`).
+//! Dotwork board files: which canvases, at what size and place, on which pages.
 //!
-//! [`format_board_json`] writes a board exactly as the macOS app does (`LookFile.encodeBoard`), so a
-//! board saved by either one diffs cleanly against the other.
+//! [`format_board_json`] writes a board deterministically so diffs stay clean.
 
 use std::path::Path;
 
@@ -12,9 +11,9 @@ use crate::decode::{self, SchemaError};
 use crate::json::{self, ELEMENT};
 use crate::look::OutputKind;
 
-pub const BOARD_FORMAT: &str = "layerthing.board";
-pub const BOARD_EXTENSION: &str = "layerthing";
-/// Prefix on `CanvasSpec.look` naming a look embedded inside a ZIP `.layerthing` archive (`skins/<id>/`).
+pub const BOARD_FORMAT: &str = "dotwork.board";
+pub const BOARD_EXTENSION: &str = "dotwork-board";
+/// Prefix on `CanvasSpec.look` naming a look embedded inside a ZIP board archive (`skins/<id>/`).
 pub const BUNDLE_LOOK_PREFIX: &str = "bundle:";
 /// The newest board version this build reads and writes.
 pub const BOARD_VERSION: i64 = 1;
@@ -71,7 +70,7 @@ impl Board {
         decode::typed(value)
     }
 
-    /// Reads a `*.layerthing` file (`LookFile.loadBoard`).
+    /// Reads a `*.dotwork-board` file (`LookFile.loadBoard`).
     pub fn load(path: &Path) -> Result<Board, SchemaError> {
         Board::from_json(&decode::read_text(path)?)
     }
@@ -186,7 +185,7 @@ impl CanvasSpec {
         self.position.get(1).copied().unwrap_or(0.0)
     }
 
-    /// When `look` is `"bundle:<id>"`, returns `<id>` (embedded under `skins/<id>/` in a `.layerthing` archive).
+    /// When `look` is `"bundle:<id>"`, returns `<id>` (embedded under `skins/<id>/` in a `.dotwork-board` archive).
     pub fn embedded_look_id(&self) -> Option<&str> {
         self.look.as_deref().and_then(|raw| raw.strip_prefix(BUNDLE_LOOK_PREFIX))
     }

@@ -484,7 +484,7 @@ impl WorkspaceHost {
 
     fn not_a_project(target: &Path) -> CommandError {
         CommandError::new(format!(
-            "Can't open {}: it isn't a board (.layerthing), a look folder (look.json), a Brushwork folder (book.json), a skin folder (skin.json) or a .dotwork file.",
+            "Can't open {}: it isn't a board (.dotwork-board), a look folder (look.json), a Brushwork folder (book.json), a skin folder (skin.json) or a .dotwork file.",
             target.display()
         ))
     }
@@ -538,7 +538,7 @@ impl WorkspaceHost {
         let grant_board_looks = |board: &Board, grants: &mut Grants<'_>| {
             // Looks beside the board and saves reach its folder; looks elsewhere, their own folders,
             // and only folders that really are looks: a board can't widen access to anything else.
-            // Embedded looks (`bundle:<id>`) live inside the `.layerthing` archive and need no folder grant.
+            // Embedded looks (`bundle:<id>`) live inside the `.dotwork-board` archive and need no folder grant.
             let folder = target.parent().map_or_else(|| target.to_path_buf(), Path::to_path_buf);
             grants.grant(&folder);
             for spec in &board.canvases {
@@ -574,7 +574,7 @@ impl WorkspaceHost {
         if extension == Some(DOTWORK_EXTENSION) {
             return dotwork(&stored, grants);
         }
-        let text = stored.text().map_err(|_| cant(&"it isn't a ZIP .layerthing/.dotwork or UTF-8 JSON."))?;
+        let text = stored.text().map_err(|_| cant(&"it isn't a ZIP .dotwork-board/.dotwork or UTF-8 JSON."))?;
         let raw: Value = serde_json::from_str(text).map_err(|error| cant(&format!("it isn't JSON ({error}).")))?;
         let format = raw.get("format").and_then(Value::as_str);
         if extension == Some(BOARD_EXTENSION) || format == Some(BOARD_FORMAT) {
@@ -716,7 +716,7 @@ impl WorkspaceHost {
             )),
             _ => {
                 self.release(&opened.granted);
-                Err(CommandError::new(format!("{} isn't a board (.layerthing).", opened.path.display())))
+                Err(CommandError::new(format!("{} isn't a board (.dotwork-board).", opened.path.display())))
             }
         }
     }
@@ -810,13 +810,13 @@ impl WorkspaceHost {
         let metal = format!(
             "// {comment}: a starting point.\n\
              //\n\
-             // The app pastes the prelude (LTVertexOut, LTFrame), the generated LTDials\n\
+             // The app pastes the prelude (LTVertexOut, LTFrame), the generated FlatDials\n\
              // struct and any spices above this file. Every dial is a float4: a number\n\
              // or a bool is in .x, a colour in .rgb, a seed in all four.\n\
              \n\
              fragment float4 look_main(LTVertexOut in [[stage_in]],\n\
              \x20                         constant LTFrame& frame [[buffer(0)]],\n\
-             \x20                         constant LTDials& d [[buffer(1)]]) {{\n\
+             \x20                         constant FlatDials& d [[buffer(1)]]) {{\n\
              \x20   float2 g = in.uv * frame.size / frame.size.y * d.scale.x;\n\
              \x20   float stripe = step(0.5, fract(g.x + g.y));\n\
              \x20   return float4(mix(d.paper.rgb, d.ink.rgb, stripe), 1.0);\n\
@@ -1284,16 +1284,8 @@ impl WorkspaceHost {
     }
 }
 
-fn is_zip_board_archive(bytes: &[u8]) -> bool {
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        dotwork_export::is_board_archive(bytes)
-    }
-    #[cfg(target_arch = "wasm32")]
-    {
-        let _ = bytes;
-        false
-    }
+fn is_zip_board_archive(_bytes: &[u8]) -> bool {
+    false
 }
 
 fn file_card(kind: ProjectKind, entry: &StoreEntry) -> ProjectCard {

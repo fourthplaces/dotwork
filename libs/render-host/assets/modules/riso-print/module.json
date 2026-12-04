@@ -1,8 +1,8 @@
 {
   "schema": "render-module/v1",
   "id": "riso-print",
-  "name": "Roots-Art / LayerThing: Riso Print (WebGL2)",
-  "description": "Two-drum risograph halftone & paper-tooth print pass using LayerThing's GLSL shader libs. Accepts image + Core ML cutout mask + headline text, or live canvas output from another module.",
+  "name": "Roots-Art / Riso Print (WebGL2)",
+  "description": "Two-drum risograph halftone & paper-tooth print pass using Dotwork's GLSL shader libs. Accepts image + Core ML cutout mask + headline text, or live canvas output from another module.",
   "shaderLibs": ["hash.glsl", "noise.glsl", "color.glsl", "halftone.glsl", "paper.glsl"],
   "stages": ["source", "separation", "halftone", "paper", "final"],
   "inputs": [

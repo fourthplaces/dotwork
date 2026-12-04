@@ -147,14 +147,14 @@ fn identifier_problems(id: &str) -> Vec<String> {
         )];
     }
     if LookValidator::METAL_RESERVED.contains(&id) {
-        return vec![format!("Dial id \"{id}\" is a Metal keyword, so the generated LTDials struct won't compile. Rename it.")];
+        return vec![format!("Dial id \"{id}\" is a Metal keyword, so the generated FlatDials struct won't compile. Rename it.")];
     }
     if LookValidator::METAL_MACROS.contains(&id) {
-        return vec![format!("Dial id \"{id}\" is a Metal macro, so the generated LTDials struct won't compile. Rename it.")];
+        return vec![format!("Dial id \"{id}\" is a Metal macro, so the generated FlatDials struct won't compile. Rename it.")];
     }
     if id == "float4" {
         return vec![
-            "Dial id \"float4\" is the type of every LTDials field, so the struct won't compile once another dial follows it. Rename it."
+            "Dial id \"float4\" is the type of every FlatDials field, so the struct won't compile once another dial follows it. Rename it."
                 .to_string(),
         ];
     }
@@ -546,7 +546,7 @@ fn type_problem(value: &Value, dial: &DialSpec) -> Option<String> {
 
 // MARK: - look.check
 
-/// `look.check` and `layerthing check` (`LookCheck.run`): read a look folder the way the app does and
+/// `look.check` and `dotwork check` (`LookCheck.run`): read a look folder the way the app does and
 /// say what's wrong. The result is `{ folder, name?, ok, problems, unknownKeys }`; `ok` is true when
 /// there are neither problems nor unknown keys. A path to `look.json` means its folder.
 pub fn look_check(folder: &Path) -> Value {
@@ -631,7 +631,7 @@ pub fn detect_unknown_keys(raw_json: &str, file_name: &str) -> Vec<String> {
     }
 }
 
-const PROBE: &str = "\u{1}layerthing-probe";
+const PROBE: &str = "\u{1}dotwork-probe";
 
 enum Step {
     Key(String),

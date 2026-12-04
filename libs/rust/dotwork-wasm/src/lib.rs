@@ -46,12 +46,12 @@ pub fn seed_to_vec4(seed: &str) -> [f32; 4] {
     dotwork_eval::seed_to_vec4(seed)
 }
 
-/// `upgradeLegacyModuleJson`: a LayerThing `look.json` or `render-module/v1` as `render-module/v2`.
+/// `upgradeLegacyModuleJson`: a Dotwork `look.json` or `render-module/v1` as `render-module/v2`.
 pub fn upgrade_legacy_module_json(raw: &str) -> Result<String, String> {
     dotwork_schema::upgrade_legacy_module_json(raw).map_err(|error| error.to_string())
 }
 
-/// `upgradeProjectJson`: a `render-project/v2`, or a `layerthing.board` as one.
+/// `upgradeProjectJson`: a `render-project/v2`, or a `dotwork.board` as one.
 pub fn upgrade_project_json(raw: &str) -> Result<String, String> {
     dotwork_schema::upgrade_project_json(raw).map_err(|error| error.to_string())
 }
@@ -113,7 +113,7 @@ mod tests {
 
     #[cfg(feature = "studio")]
     #[test]
-    fn the_catalog_lists_layerthing_studio_and_workspace_commands() {
+    fn the_catalog_lists_dotwork_studio_and_workspace_commands() {
         let catalog: Value = serde_json::from_str(&catalog_json()).unwrap();
         let names: Vec<&str> =
             catalog["commands"].as_array().unwrap().iter().map(|c| c["name"].as_str().unwrap()).collect();
@@ -135,7 +135,7 @@ mod tests {
         let raw = std::fs::read_to_string(format!("{MODULES}/pop/module.json")).expect("pop module.json");
         let upgraded: Value = serde_json::from_str(&upgrade_legacy_module_json(&raw).expect("upgrade")).unwrap();
         assert_eq!(upgraded["schema"], json!("render-module/v2"));
-        assert_eq!(upgraded["id"], json!("layerthing-pop"));
+        assert_eq!(upgraded["id"], json!("pop"));
         assert!(upgrade_legacy_module_json("not json").is_err());
         assert!(upgrade_project_json(r#"{"schema": "something/else"}"#).is_err());
     }

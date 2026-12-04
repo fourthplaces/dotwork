@@ -1,4 +1,4 @@
-//! The one error type this crate returns, with the LayerThing sentences where `MetalSource.swift` has one.
+//! The one error type this crate returns, with the Dotwork sentences where `MetalSource.swift` has one.
 
 use std::fmt;
 use std::path::PathBuf;

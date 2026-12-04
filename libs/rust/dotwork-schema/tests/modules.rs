@@ -1,5 +1,5 @@
 //! render-module manifests: every module in libs/render-host reads and writes back what it read, and
-//! the upgrades (render-module/v1 and LayerThing looks to render-module/v2) agree with the hand-ported
+//! the upgrades (render-module/v1 and Dotwork looks to render-module/v2) agree with the hand-ported
 //! v2 modules beside them.
 
 mod common;
@@ -150,7 +150,7 @@ fn typed_fields_read_their_shapes() {
 fn v1_pop_upgrades_to_v2() {
     let pop = upgraded_module("pop");
     assert_eq!(pop.schema, MODULE_SCHEMA);
-    assert_eq!(pop.id, "layerthing-pop");
+    assert_eq!(pop.id, "pop");
     // A v1 manifest has no `temporal`; pop's transitions take time, so it needs a clock.
     assert_eq!(pop.temporal, Temporal::Continuous);
     assert_eq!(pop.param("cells").unwrap().press, Some(PressPolicy::sweet_range(6.0, 16.0)));
@@ -334,7 +334,7 @@ fn other_files_are_refused() {
     let newer = upgrade_legacy_module(r#"{"schema": "render-module/v9", "id": "x"}"#).unwrap_err();
     assert!(matches!(newer, SchemaError::Invalid(_)), "{newer:?}");
     assert!(newer.to_string().contains("render-module/v9"), "{newer}");
-    let board = upgrade_legacy_module(r#"{"format": "layerthing.board", "canvases": []}"#).unwrap_err();
+    let board = upgrade_legacy_module(r#"{"format": "dotwork.board", "canvases": []}"#).unwrap_err();
     assert!(matches!(board, SchemaError::Invalid(_)), "{board:?}");
     assert!(upgrade_legacy_module("{ nope").is_err());
 }
@@ -376,7 +376,7 @@ fn projects_upgrade_to_the_current_schema() {
         r#"{"schema": "render-project/v3", "id": "p", "title": "P"}"#,
         r#"{"schema": "render-module/v2", "id": "p", "title": "P"}"#,
         r#"{"id": "p", "title": "P", "canvases": []}"#,
-        r#"{"format": "layerthing.look", "name": "x"}"#,
+        r#"{"format": "dotwork.look", "name": "x"}"#,
         "[]",
     ] {
         let error = upgrade_project(other).unwrap_err();
@@ -390,8 +390,8 @@ fn projects_upgrade_to_the_current_schema() {
 #[test]
 fn boards_upgrade_to_projects() {
     // The example board, read from its file by what it says.
-    let project = upgrade_project_file(&common::examples().join("examples.layerthing")).unwrap();
-    assert_eq!((project.schema.as_str(), project.id.as_str(), project.title.as_str()), (RENDER_PROJECT_SCHEMA, "layerthing-board", BOARD_PROJECT_TITLE));
+    let project = upgrade_project_file(&common::examples().join("examples.dotwork-board")).unwrap();
+    assert_eq!((project.schema.as_str(), project.id.as_str(), project.title.as_str()), (RENDER_PROJECT_SCHEMA, "dotwork-board", BOARD_PROJECT_TITLE));
     assert_eq!(project.canvases.len(), 11);
     let roll6 = project.canvases.iter().find(|canvas| canvas.id == "roll6").unwrap();
     assert_eq!(roll6.document.node("main").unwrap().module, "screen");
@@ -400,7 +400,7 @@ fn boards_upgrade_to_projects() {
     assert_eq!(roll6.output_profile.as_deref(), Some("metal"));
     assert_eq!(roll6.unknown["locked"], json!(["ink1", "ink2"]));
     assert_eq!(roll6.unknown["dials"]["cell"], json!(24));
-    assert_eq!(project.unknown["legacy_format"], json!("layerthing.board"));
+    assert_eq!(project.unknown["legacy_format"], json!("dotwork.board"));
     assert!(!project.unknown.contains_key("legacy_version"));
     assert_eq!(project.unknown["pages"][1]["name"], json!("One look, six rolls"));
     assert_eq!(project.viewport.as_ref().unwrap().zoom, 0.25);
@@ -408,7 +408,7 @@ fn boards_upgrade_to_projects() {
     // Any board: its own title, a named canvas, a url canvas, an odd version, and keys this build
     // doesn't know, at every depth, kept exactly.
     let board = r##"{
-      "format": "layerthing.board", "version": 0, "title": "Studio Wall",
+      "format": "dotwork.board", "version": 0, "title": "Studio Wall",
       "canvases": [
         { "id": "a", "name": "Hero", "look": "looks/tide", "size": [800, 600], "position": [10, 20],
           "spin": { "deg": 9007199254740993 } },
@@ -433,7 +433,7 @@ fn boards_upgrade_to_projects() {
     // Written and read again, it's a project.
     assert_eq!(upgrade_project(&upgrade_project_json(board).unwrap()).unwrap(), project);
 
-    // A board from a newer LayerThing is refused as the app refuses it.
-    let newer = upgrade_project(r#"{"format": "layerthing.board", "version": 2, "canvases": []}"#).unwrap_err();
+    // A board from a newer Dotwork is refused as the app refuses it.
+    let newer = upgrade_project(r#"{"format": "dotwork.board", "version": 2, "canvases": []}"#).unwrap_err();
     assert!(matches!(newer, SchemaError::NewerBoard { .. }), "{newer:?}");
 }

@@ -279,7 +279,7 @@ pub struct Slot {
     pub extra: Map<String, Value>,
 }
 
-/// A tunable control (a LayerThing dial).
+/// A tunable control (a Dotwork dial).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Param {
@@ -443,7 +443,7 @@ pub enum MotionSpec {
     /// The analytic, velocity-carrying spring: perceptual `duration` (seconds) and `bounce` in
     /// (-1, 0.95] (0 when unset).
     Spring { duration: f64, bounce: Option<f64>, delay: Option<f64> },
-    /// A timing curve as LayerThing writes it: `linear` (when unset), `easeIn`, `easeOut`,
+    /// A timing curve as Dotwork writes it: `linear` (when unset), `easeIn`, `easeOut`,
     /// `easeInOut`, `cubic(x1, y1, x2, y2)`. `spring(bounce)` here is the legacy curve spring, not
     /// [`MotionSpec::Spring`].
     Curve { curve: Option<String>, duration: Option<f64>, delay: Option<f64> },
@@ -896,7 +896,7 @@ impl MotionSpec {
         }
     }
 
-    /// A LayerThing `spring(bounce)` curve: the legacy formula, which carries no velocity.
+    /// A Dotwork `spring(bounce)` curve: the legacy formula, which carries no velocity.
     pub fn is_legacy_curve_spring(&self) -> bool {
         matches!(self.curve(), Some(parse::Curve::Spring { .. }))
     }

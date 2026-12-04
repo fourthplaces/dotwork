@@ -1,7 +1,7 @@
 //! `dotwork-schema`: every file format the Dotwork editor core reads and writes, decoded at the edge
 //! into one typed model.
 //!
-//! - LayerThing: `look.json` ([`Look`]), `*.layerthing` boards ([`Board`], written byte for byte the
+//! - `look.json` ([`Look`]), `*.dotwork-board` boards ([`Board`], written byte for byte the
 //!   way the macOS app writes them by [`format_board_json`]) and `graph.json` ([`GraphSpec`]).
 //! - Dotwork: `render-module/v2` ([`ModuleManifest`]), `render-document/v2` ([`RenderDocument`]),
 //!   [`StudioDocument`], `render-bundle/v2` ([`PublishedBundle`]), [`RenderProject`] and the closed,
@@ -12,8 +12,8 @@
 //!   ([`NodeTransitionConfig`]), as libs/stage-protocol types them.
 //! - [`LookValidator`] and [`look_check`] / [`detect_unknown_keys`], with the same sentences as
 //!   `LookValidator.swift` and `LookCheck` in `Commands.swift`.
-//! - [`upgrade_legacy_module_json`] (LayerThing `look.json` or `render-module/v1` to
-//!   `render-module/v2`) and [`upgrade_project_json`] (`render-project/v2`, or a `layerthing.board`
+//! - [`upgrade_legacy_module_json`] (Dotwork `look.json` or `render-module/v1` to
+//!   `render-module/v2`) and [`upgrade_project_json`] (`render-project/v2`, or a `dotwork.board`
 //!   as a project), each matching the runtime's old upgrade (`upgradeLegacyModuleJson`,
 //!   `upgradeProjectJson`) key for key: their JSON goes through [`module_wire_value`] /
 //!   [`project_wire_value`], which write the lists and `null`s the old upgrade always wrote. The typed
@@ -147,7 +147,7 @@ pub use validate::{detect_unknown_keys, look_check, LookValidator};
 pub use wire::{module_wire_value, project_wire_value};
 
 /// The `.dotwork` package skin of any skin source: an authored `skin.json`, a `look.json`, a
-/// `render-module/v1` or `v2` manifest, a `layerthing.board` or a brushwork book, read as a canonical
+/// `render-module/v1` or `v2` manifest, a `dotwork.board` or a brushwork book, read as a canonical
 /// skin ([`skin::decode_skin`]) and lowered ([`skin::Skin::lower`]): every node, edge, module, scene,
 /// param, state, slot and stage, with the whole canonical skin under `unknown.recipe`
 /// ([`skin::RECIPE_KEY`]). A skin with problems is refused with [`SchemaError::Invalid`], the problems

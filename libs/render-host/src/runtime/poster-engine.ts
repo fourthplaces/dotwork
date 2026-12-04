@@ -1,4 +1,4 @@
-// Pure Canvas 2D renderer for `plugin: poster-canvas/v1` (LayerThing Poster — zero shader!).
+// Pure Canvas 2D renderer for `plugin: poster-canvas/v1` (Dotwork Poster — zero shader!).
 // Drives columns, weight, tracking, casing, rules, seeded accent picks, custom words, and tap word-set swap.
 
 import type { CanvasEngine, RenderFrameInput } from './types.js';

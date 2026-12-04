@@ -24,7 +24,7 @@ for (const folder of TARGET_ROOTS) {
 function walkFiles(dir) {
   if (!existsSync(dir)) return [];
   return readdirSync(dir).flatMap((name) => {
-    if (['node_modules', 'dist', '.git', '.build', 'build', 'target'].includes(name) || name.endsWith('.xcodeproj')) return [];
+    if (['node_modules', 'dist', '.git', '.build', 'build', 'target'].includes(name) || name.endsWith('.xcodeproj') || name.endsWith('.xcframework')) return [];
     const full = join(dir, name);
     if (statSync(full).isDirectory()) return walkFiles(full);
     return /\.(ts|tsx|js|mjs|cjs|css|rs|swift|toml|json|yml|yaml|h|c|cpp|m|mm|metal|wgsl|html)$/.test(name) ? [full] : [];
@@ -97,7 +97,14 @@ const fail = (wall, file, why) => broken.push(`wall ${wall}  ${file.rel}: ${why}
 
 const isSrc = (f) => f.pkgRoot && f.rel.startsWith(f.pkgRoot + '/src/');
 
+const EXTERNAL_HOST_RE = /\b(layerthing|LTDials|lt_vertex)\b|\.layerthing/i;
+
 for (const f of all) {
+  // Wall 16: zero external host product leakage inside libs/ or designers/dotwork-web/.
+  if (f.rel.startsWith('libs/') || f.rel.startsWith('designers/dotwork-web/')) {
+    const hit = f.text.match(EXTERNAL_HOST_RE);
+    if (hit) fail(16, f, `contains disallowed external host reference "${hit[0]}"`);
+  }
   // Wall 13: shared libraries cannot depend on any designer, even in build code.
   // Wall 14: a designer can use shared libs and its own UI, never another designer.
   // Wall 15: libs/rust/dotwork-core stays pure & zero-I/O (no studio/wgpu/fs/net/process).
@@ -380,4 +387,4 @@ if (broken.length > 0) {
   process.exit(1);
 }
 
-console.log(`The walls hold: ${all.length} files checked across ${TARGET_ROOTS.length} web packages (walls 1–15).`);
+console.log(`The walls hold: ${all.length} files checked across ${TARGET_ROOTS.length} web packages (walls 1–16).`);

@@ -1,5 +1,4 @@
-//! Every case, curve and clamp in libs/bridge/states.vectors.json, checked the way
-//! libs/bridge/states.test.js checks the JavaScript bridge, and counted the same way:
+//! Every case, curve and clamp in tests/fixtures/states.vectors.json, checked and counted:
 //!
 //! - each expected time of each run of each case: one check per dial in the union of the computed
 //!   and expected values, plus one for the layers (state and progress of every layer), evaluated
@@ -7,10 +6,8 @@
 //! - each curve: one check that the name is known or not, plus one per sample;
 //! - each clamp case: one check.
 //!
-//! The vectors were written by the Swift engine (LayerThingEngine). On macOS Rust's `exp`, `sin` and
-//! `cos` are Apple's libm, the one Swift used, so every number must match exactly. Elsewhere state
-//! and curve numbers may differ by four machine epsilons (as states.test.js allows on V8); clamps
-//! are exact everywhere.
+//! On macOS Rust's `exp`, `sin` and `cos` use Apple's libm, so every number must match exactly.
+//! Elsewhere state and curve numbers may differ by four machine epsilons; clamps are exact everywhere.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -18,7 +15,7 @@ use std::fs;
 use dotwork_eval::{clamp, Carries, Curve, DialSpec, InputEvent, Look, Machine};
 use serde_json::{Map, Value};
 
-const VECTORS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../bridge/states.vectors.json");
+const VECTORS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/states.vectors.json");
 
 /// What states.test.js counts for the vectors file as committed.
 const TOTAL_CHECKS: usize = 8926;

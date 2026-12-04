@@ -95,7 +95,7 @@ function rng_utf8_(text) {
   return out;
 }
 
-// Engine/Sources/LayerThingEngine/MetalSource.swift, seedFloats.
+// Engine/Sources/DotworkEval/MetalSource.swift, seedFloats.
 export function rng_seedFloats(seed) {
   let h = 0xcbf29ce484222325n;
   for (const b of rng_utf8_(seed)) h = BigInt.asUintN(64, (h ^ BigInt(b)) * 0x100000001b3n);

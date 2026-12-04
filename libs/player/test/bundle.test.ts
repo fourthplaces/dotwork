@@ -6,8 +6,9 @@ import assert from 'node:assert/strict';
 import {
   bundleProblems, requiredCapabilities, engineKind, fromPublished, toPublished,
   normalizeColor, guardValue, resolveInterface, slotAssets, isDotworkBundle, isPublishedBundle,
-  DOTWORK_FORMAT, type DotworkBundleJson, type InterfaceParam,
+  DOTWORK_FORMAT, type DotworkBundleJson,
 } from '../src/bundle.ts';
+import type { InterfaceParam } from '../src/types.ts';
 import {
   loadingPlan, keysFor, openBytes, openSync, checkAsset, imageSize,
   type LoadingPlan,

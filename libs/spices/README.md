@@ -17,8 +17,8 @@ every function carries the spice's name as a prefix. See docs/CONTRACT.md,
 | rng | | | | yes | Seeded random streams per purpose, and a seed's four Metal floats |
 
 A Metal look lists spices by name in its output's `spices` and the app pastes
-them in. A web page asks the bridge: `await layerthing.spice("glsl/hash.glsl")`
-gives the source text, `layerthing.spiceURL("js/rng.js")` an address to
+them in. A web page asks the bridge: `await dotwork.spice("glsl/hash.glsl")`
+gives the source text, `dotwork.spiceURL("js/rng.js")` an address to
 `import()`. A copy at `<look>/spices/<lang>/<file>` wins over the drawer, in the
 app and in a browser.
 

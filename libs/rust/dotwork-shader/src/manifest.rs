@@ -10,8 +10,23 @@ use dotwork_schema::ModuleManifest;
 use serde_json::Value;
 
 use crate::error::ShaderError;
-use crate::look::{list, string_field};
 use crate::wgsl_layout::HostLayout;
+
+fn list<'a>(value: Option<&'a Value>, key: &str) -> Result<&'a [Value], ShaderError> {
+    match value {
+        None | Some(Value::Null) => Ok(&[]),
+        Some(Value::Array(items)) => Ok(items.as_slice()),
+        Some(_) => Err(ShaderError::Input(format!("\"{key}\" must be an array."))),
+    }
+}
+
+fn string_field(value: &Value, key: &str, place: &str) -> Result<String, ShaderError> {
+    value
+        .get(key)
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .ok_or_else(|| ShaderError::Input(format!("{place} has no \"{key}\".")))
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParamView {

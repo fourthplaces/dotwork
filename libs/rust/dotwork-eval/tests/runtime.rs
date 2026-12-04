@@ -278,7 +278,7 @@ fn a_reload_mid_transition_lands_that_node_and_blends_the_rest() {
 
 // MARK: - Packed cache
 
-/// The cache holds the frame's packed floats, and its LTDials are what a host packs from the values.
+/// The cache holds the frame's packed floats, and its FlatDials are what a host packs from the values.
 /// On a frame with no transition the floats are also exactly what a host packs from the values
 /// (mid-transition they are blended lane by lane instead).
 fn check_cache(runtime: &LiveRuntime, plan: &RenderPlan, modules: &ModuleSet) {

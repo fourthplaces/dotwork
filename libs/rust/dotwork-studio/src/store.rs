@@ -527,10 +527,10 @@ mod tests {
         assert_eq!(listed.len(), 1);
         assert!(listed[0].is_dir && listed[0].name == "d");
         // An opened document counts only under the desktop policy.
-        store.roots().grant(Path::new("/elsewhere/board.layerthing"));
-        assert_eq!(store.read(Path::new("/elsewhere/board.layerthing")).unwrap_err().kind(), "denied");
+        store.roots().grant(Path::new("/elsewhere/board.dotwork-board"));
+        assert_eq!(store.read(Path::new("/elsewhere/board.dotwork-board")).unwrap_err().kind(), "denied");
         let desktop = MemoryStore::new(store.roots().clone(), AccessPolicy::LocalDesktop);
-        desktop.write(Path::new("/elsewhere/board.layerthing"), b"{}", &ExpectedRev::Absent).unwrap();
+        desktop.write(Path::new("/elsewhere/board.dotwork-board"), b"{}", &ExpectedRev::Absent).unwrap();
         assert_eq!(desktop.write(Path::new("/elsewhere/other"), b"{}", &ExpectedRev::Any).unwrap_err().kind(), "denied");
     }
 

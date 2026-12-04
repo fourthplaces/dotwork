@@ -7,7 +7,7 @@ use serde_json::{json, Map, Value};
 
 /// A board written by hand in the style of the ones in examples/, with a few keys this build doesn't know.
 const HAND_WRITTEN_BOARD: &str = r##"{
-  "format": "layerthing.board",
+  "format": "dotwork.board",
   "version": 1,
   "canvases": [
     { "id": "c1", "look": "../flux", "output": "web", "size": [1080, 1350], "position": [0, 0] },
@@ -75,7 +75,7 @@ fn the_example_boards_write_back_unchanged() {
 #[test]
 fn the_example_look_boards_are_already_in_the_apps_layout() {
     for name in ["pop", "poster", "screen", "tide"] {
-        let path = common::examples().join(name).join(format!("{name}.layerthing"));
+        let path = common::examples().join(name).join(format!("{name}.dotwork-board"));
         let text = common::read(&path);
         assert_eq!(format_board_json(&Board::from_json(&text).unwrap()), text, "{}", path.display());
     }
@@ -83,7 +83,7 @@ fn the_example_look_boards_are_already_in_the_apps_layout() {
 
 #[test]
 fn the_examples_board_keeps_its_pages_dials_and_locks() {
-    let board = Board::load(&common::examples().join("examples.layerthing")).unwrap();
+    let board = Board::load(&common::examples().join("examples.dotwork-board")).unwrap();
     let pages: Vec<(&str, &str)> =
         board.pages.as_ref().unwrap().iter().map(|page| (page.id.as_str(), page.name.as_str())).collect();
     assert_eq!(pages, [("p1", "Looks"), ("p2", "One look, six rolls")]);
@@ -115,7 +115,7 @@ fn boards_write_keys_in_a_fixed_order_without_float_noise() {
     assert_eq!(
         text,
         r##"{
-  "format": "layerthing.board",
+  "format": "dotwork.board",
   "version": 1,
   "canvases": [
     {
@@ -142,13 +142,13 @@ fn boards_write_keys_in_a_fixed_order_without_float_noise() {
 
 #[test]
 fn newer_boards_are_refused_with_a_plain_error() {
-    let newer = r#"{"format": "layerthing.board", "version": 2, "canvases": [], "layout": "grid"}"#;
+    let newer = r#"{"format": "dotwork.board", "version": 2, "canvases": [], "layout": "grid"}"#;
     let error = Board::from_json(newer).unwrap_err();
     assert_eq!(error, SchemaError::NewerBoard { version: "2".to_string() });
-    assert_eq!(error.to_string(), "This board was saved by a newer LayerThing (board version 2). This build reads version 1.");
+    assert_eq!(error.to_string(), "This board was saved by a newer Dotwork (board version 2). This build reads version 1.");
     // The version is checked before the rest of the board is read.
     let broken = Board::from_json(r#"{"version": 3, "canvases": "not a list"}"#).unwrap_err();
-    assert_eq!(broken.to_string(), "This board was saved by a newer LayerThing (board version 3). This build reads version 1.");
+    assert_eq!(broken.to_string(), "This board was saved by a newer Dotwork (board version 3). This build reads version 1.");
     assert_eq!(Board::from_json(r#"{"version": 1, "canvases": []}"#).unwrap().version, 1);
 }
 

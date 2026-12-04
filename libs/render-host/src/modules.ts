@@ -6,11 +6,11 @@ export type StarterRenderModuleId =
   | 'currents-wgsl'
   | 'tide-wgsl'
   | 'screen-wgsl'
-  | 'layerthing-poster'
+  | 'poster'
   | 'omono-icon-wgsl'
   | 'specks-wgsl'
   | 'riso-print'
-  | 'layerthing-pop';
+  | 'pop';
 
 export interface StarterRenderProjectSpec {
   id: string;
@@ -59,14 +59,14 @@ export const STARTER_RENDER_PROJECTS: StarterRenderProjectSpec[] = [
     compiledDir: '../assets/compiled/screen-wgsl',
   },
   {
-    id: 'render:layerthing-poster',
-    moduleId: 'layerthing-poster',
+    id: 'render:poster',
+    moduleId: 'poster',
     title: 'Poster (Type Grid)',
     collectionTitle: 'Render Modules',
     badge: 'Canvas 2D',
     supportsCutout: false,
     manifestPath: '../assets/modules/poster/module.json',
-    thumbnailUrl: new URL('../assets/thumbnails/layerthing-poster.jpg', import.meta.url).href,
+    thumbnailUrl: new URL('../assets/thumbnails/poster.jpg', import.meta.url).href,
   },
   {
     id: 'render:omono-icon-wgsl',
@@ -101,14 +101,14 @@ export const STARTER_RENDER_PROJECTS: StarterRenderProjectSpec[] = [
     thumbnailUrl: new URL('../assets/thumbnails/riso-print.jpg', import.meta.url).href,
   },
   {
-    id: 'render:layerthing-pop',
-    moduleId: 'layerthing-pop',
-    title: 'LayerThing Pop',
+    id: 'render:pop',
+    moduleId: 'pop',
+    title: 'Dotwork Pop',
     collectionTitle: 'Render Modules',
     badge: 'State Machine',
     supportsCutout: false,
     manifestPath: '../assets/modules/pop/module.json',
-    thumbnailUrl: new URL('../assets/thumbnails/layerthing-pop.jpg', import.meta.url).href,
+    thumbnailUrl: new URL('../assets/thumbnails/pop.jpg', import.meta.url).href,
   },
 ];
 

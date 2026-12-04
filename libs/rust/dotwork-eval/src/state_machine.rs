@@ -1,4 +1,4 @@
-//! LayerThingEngine/StateMachine.swift, line for line: a look's states, transitions, blends and
+//! DotworkEval/StateMachine.swift, line for line: a look's states, transitions, blends and
 //! layers as a pure function. The same look, inputs, input history and time always give the same
 //! dial values. Nothing here keeps a clock; the caller passes the time in seconds since the look
 //! started.
@@ -88,7 +88,7 @@ impl LayerStatus {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Motion {
     Rest(Option<String>),
-    /// A legacy LayerThing transition: every dial along one curve (the engine's, bit for bit).
+    /// A legacy Dotwork transition: every dial along one curve (the engine's, bit for bit).
     Moving {
         from: Map<String, Value>,
         to: String,

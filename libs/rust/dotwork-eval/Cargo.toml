@@ -1,6 +1,6 @@
 [package]
 name = "dotwork-eval"
-description = "Dotwork's pure evaluator: dial clamp/check/roll, the LayerThing StateMachine and its O(1) StateRun, curves and natural springs with velocity carry, LTDials and WGSL Params packing, RenderPlan and the project timeline. A line-for-line port of LayerThingEngine (Swift) and libs/bridge/layerthing.js, checked against libs/bridge/states.vectors.json."
+description = "Dotwork's pure evaluator: dial clamp/check/roll, the Dotwork StateMachine and its O(1) StateRun, curves and natural springs with velocity carry, FlatDials and WGSL Params packing, RenderPlan and the project timeline. A line-for-line port of DotworkEval (Swift) and libs/bridge/dotwork-bridge.js, checked against libs/bridge/states.vectors.json."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

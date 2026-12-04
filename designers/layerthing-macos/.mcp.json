@@ -1,8 +1,0 @@
-{
-  "mcpServers": {
-    "layerthing": {
-      "command": "Engine/.build/release/layerthing",
-      "args": ["mcp"]
-    }
-  }
-}

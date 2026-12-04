@@ -1,7 +1,7 @@
 {
   "schema": "render-project/v2",
-  "id": "layerthing-board",
-  "title": "LayerThing Board",
+  "id": "dotwork-board",
+  "title": "Dotwork Board",
   "canvases": [
     {
       "id": "pop",
@@ -221,7 +221,7 @@
     }
   ],
   "viewport": { "center": [1720, 1400], "zoom": 0.25 },
-  "legacy_format": "layerthing.board",
+  "legacy_format": "dotwork.board",
   "page": "p1",
   "pages": [
     { "id": "p1", "name": "Looks" },

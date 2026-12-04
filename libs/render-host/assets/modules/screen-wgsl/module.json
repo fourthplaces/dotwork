@@ -2,7 +2,7 @@
   "schema": "render-module/v2",
   "id": "screen-wgsl",
   "name": "Screen — Halftone Print (Write-Once WGSL)",
-  "description": "Two subtractive inks printed through angled halftone screens on fibrous paper stock. Built directly from LayerThing's WGSL spices (halftone, paper, color, noise, hash).",
+  "description": "Two subtractive inks printed through angled halftone screens on fibrous paper stock. Built directly from Dotwork's WGSL spices (halftone, paper, color, noise, hash).",
   "temporal": "clockless",
   "targets": [
     { "backend": "wgsl", "entry": "shader.wgsl", "libs": ["lt::hash", "lt::noise", "lt::color", "lt::halftone", "lt::paper"] }

@@ -1,7 +1,7 @@
 // Writes what the runtime's old upgrade (`upgradeLegacyModuleJson` in the checked-in
 // libs/render-host/wasm/pkg-studio build) makes of every module under libs/render-host/assets/modules,
 // one file per module folder in tests/golden/upgrade/, and what `upgradeProjectJson` makes of
-// examples/examples.layerthing in tests/golden/project/examples.json. tests/upgrade_goldens.rs compares
+// examples/examples.dotwork-board in tests/golden/project/examples.json. tests/upgrade_goldens.rs compares
 // `upgrade_legacy_module_json` and `upgrade_project_json` against these files.
 //
 //   node libs/rust/dotwork-schema/tests/golden/upgrade_goldens.mjs
@@ -46,7 +46,7 @@ console.log(`${folders.length - failed} of ${folders.length} modules`);
 // And `upgradeProjectJson` on the example board, into tests/golden/project/examples.json.
 const projects = new URL('project/', import.meta.url);
 mkdirSync(projects, { recursive: true });
-const board = new URL('../../../../../examples/examples.layerthing', import.meta.url);
+const board = new URL('../../../../../examples/examples.dotwork-board', import.meta.url);
 try {
   const upgraded = upgradeProjectJson(readFileSync(board, 'utf8'));
   JSON.parse(upgraded);
@@ -55,6 +55,6 @@ try {
   console.log(`wrote ${fileURLToPath(target)}`);
 } catch (error) {
   failed += 1;
-  console.error(`examples.layerthing: the old project upgrade refused it: ${error}`);
+  console.error(`examples.dotwork-board: the old project upgrade refused it: ${error}`);
 }
 process.exit(failed === 0 && folders.length > 0 ? 0 : 1);

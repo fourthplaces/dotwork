@@ -32,7 +32,7 @@ test('both designers may use shared libraries and web app may use its own UI', (
     'designers/dotwork-web/ui/src/index.ts': "export { view } from './view.ts';",
     'designers/dotwork-web/ui/src/view.ts': 'export const view = 1;',
     'designers/dotwork-web/app/src/main.tsx': "import { view } from '@dotwork/ui';",
-    'designers/layerthing-macos/host.js': "import '@dotwork/stage-protocol';",
+    'designers/native-studio/host.js': "import '@dotwork/stage-protocol';",
   });
   assert.equal(run.status, 0, run.output);
 });
@@ -64,7 +64,7 @@ test('wall 13 resolves package aliases and manifest dependencies', () => {
 test('wall 14 rejects cross-designer paths and package aliases', () => {
   const run = check({
     'designers/dotwork-web/ui/package.json': '{"name":"@dotwork/ui"}',
-    'designers/layerthing-macos/host.js': "import '../dotwork-web/app/view.js';\nimport '@dotwork/ui';",
+    'designers/native-studio/host.js': "import '../dotwork-web/app/view.js';\nimport '@dotwork/ui';",
   });
   assert.equal(run.status, 1, run.output);
   assert.equal((run.output.match(/wall 14/g) ?? []).length, 2, run.output);
@@ -86,7 +86,7 @@ test('walls cover Cargo path dependencies, Swift packages and module imports', (
 test('walls cover stylesheet imports and C headers', () => {
   const run = check({
     'libs/helper/style.css': '@import "../../designers/dotwork-web/ui/styles.css";',
-    'libs/native/bridge.h': '#include "../../designers/layerthing-macos/BridgeKit/bridge.h"',
+    'libs/native/bridge.h': '#include "../../designers/native-studio/BridgeKit/bridge.h"',
   });
   assert.equal(run.status, 1, run.output);
   assert.equal((run.output.match(/wall 13/g) ?? []).length, 2, run.output);
@@ -109,4 +109,15 @@ test('wall 15 keeps libs/rust/dotwork-core pure and zero-I/O', () => {
   });
   assert.equal(run.status, 1, run.output);
   assert.equal((run.output.match(/wall 15/g) ?? []).length, 3, run.output);
+});
+
+test('wall 16 enforces zero external host leakage in libs/ and designers/dotwork-web/', () => {
+  const run = check({
+    'libs/rust/dotwork-core/src/leak.rs': '// layerthing reference\n',
+    'libs/player/src/leak.ts': 'export const ext = ".layerthing";\n',
+    'designers/dotwork-web/app/src/leak.ts': 'export const s = "LTDials";\n',
+    'libs/spices/leak.wgsl': '// lt_vertex\n',
+  });
+  assert.equal(run.status, 1, run.output);
+  assert.equal((run.output.match(/wall 16/g) ?? []).length, 4, run.output);
 });

@@ -2,7 +2,7 @@
 //   /System/Library/Frameworks/JavaScriptCore.framework/Versions/Current/Helpers/jsc -m libs/spices/js/rng.test.js
 // or import it from a page. Prints "rng: ok" or throws with what differs.
 //
-// The seed vectors come from Engine/Tests/LayerThingEngineTests/MetalSourceTests.swift
+// The seed vectors come from Engine/Tests/DotworkEvalTests/MetalSourceTests.swift
 // (seedHashIsStable), where the engine pins MetalSource.seedFloats.
 
 import { rng, rng_hash, rng_seedFloats } from "./rng.js";

@@ -676,7 +676,7 @@ fn frames_at_controlled_times_never_depend_on_order() {
         }
         let dials = q.lt_dials("fg").expect("fg").to_vec();
         match seen.iter().find(|(s, _)| *s == t) {
-            Some((_, first)) => assert_eq!(&dials, first, "LTDials at {t} again"),
+            Some((_, first)) => assert_eq!(&dials, first, "FlatDials at {t} again"),
             None => seen.push((t, dials)),
         }
     }

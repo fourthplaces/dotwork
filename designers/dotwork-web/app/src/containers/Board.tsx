@@ -1,4 +1,4 @@
-// Board screen containers: a LayerThing board, look or bundle opened from the workspace gallery.
+// Board screen containers: a Dotwork board, look or bundle opened from the workspace gallery.
 // Stateless: they read the machine and send designer acts; engines do the rest.
 
 import {

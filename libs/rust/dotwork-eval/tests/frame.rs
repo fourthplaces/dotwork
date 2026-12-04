@@ -1,5 +1,5 @@
 //! The native hot path ([`FramePlan`]) against the canonical evaluator, through the public API:
-//! - every frame's packed params equal [`LiveRuntime::evaluate`]'s bit for bit, std140 and LTDials,
+//! - every frame's packed params equal [`LiveRuntime::evaluate`]'s bit for bit, std140 and FlatDials,
 //!   over a script of legacy curves and their interruptions, skin springs mixing colours in OKLab
 //!   and in sRGB (with a wrapped angle taking the short way), a lagging driver re-aimed while a
 //!   state moves, a blend layer, scene blends and every settlement;

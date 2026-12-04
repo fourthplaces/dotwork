@@ -1,6 +1,6 @@
 //! Uniform packing for the two shader calling conventions.
 //!
-//! - **LTDials** (LayerThing Metal, `MetalSource.pack`): one `float4` per dial in spec order;
+//! - **FlatDials** (Dotwork Metal, `MetalSource.pack`): one `float4` per dial in spec order;
 //!   numbers `(n, 0, 0, 0)`, bools `(1|0, 0, 0, 0)`, colours RGBA, choices `(index, 0, 0, 0)`, seeds
 //!   [`seed_to_vec4`]. No dials still makes one zero `float4`, to match `_unused`.
 //! - **WGSL `Params`** (write-once WGSL render modules, compiled by naga to MSL and GLSL): params in
@@ -22,7 +22,7 @@ use crate::color::HexColor;
 use crate::spec::{DialSpec, DialType};
 use crate::value::{from_f32, number};
 
-// MARK: - LTDials
+// MARK: - FlatDials
 
 /// `MetalSource.pack`: one `float4` per dial, `values[id] ?? default`.
 pub fn pack_lt_dials(values: &Map<String, Value>, specs: &[DialSpec]) -> Vec<[f32; 4]> {
@@ -68,7 +68,7 @@ pub fn lt_dial(spec: &DialSpec, value: &Value) -> [f32; 4] {
             }
             out
         }
-        // One float4 holds the camera's angles, distance and lens; LTDials has no room for its target.
+        // One float4 holds the camera's angles, distance and lens; FlatDials has no room for its target.
         DialType::Camera3d => {
             let mut out = [0.0; 8];
             camera8(value, &mut out);
@@ -254,7 +254,7 @@ pub fn pack_wgsl_params_into(values: &Map<String, Value>, specs: &[DialSpec], la
         if spec.ty == DialType::Camera3d {
             camera8(value, &mut lanes);
         } else {
-            // Scalars, colours, seeds and vectors use the LTDials lanes, cut to their width.
+            // Scalars, colours, seeds and vectors use the FlatDials lanes, cut to their width.
             lanes[..4].copy_from_slice(&lt_dial(spec, value));
         }
         for (i, lane) in lanes.iter().take(width).enumerate() {

@@ -13,7 +13,7 @@ use serde_json::{Map, Value};
 
 use crate::decode::{self, SchemaError};
 
-pub const LOOK_FORMAT: &str = "layerthing.look";
+pub const LOOK_FORMAT: &str = "dotwork.look";
 pub const LOOK_FILE: &str = "look.json";
 
 fn look_format() -> String {

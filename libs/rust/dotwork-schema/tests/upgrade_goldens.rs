@@ -189,7 +189,7 @@ fn every_module_upgrades_the_way_the_old_runtime_did() {
 fn the_example_board_upgrades_to_the_project_the_old_runtime_made() {
     let golden = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/golden/project/examples.json"));
     let theirs = common::read_value(&golden);
-    let board = common::examples().join("examples.layerthing");
+    let board = common::examples().join("examples.dotwork-board");
     let ours: Value = serde_json::from_str(&upgrade_project_json(&common::read(&board)).unwrap()).unwrap();
     let mut found = Vec::new();
     differences(&ours, &theirs, "", &mut found);

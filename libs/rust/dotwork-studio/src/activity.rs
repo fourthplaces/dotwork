@@ -1,5 +1,5 @@
 //! A board's activity: every change by the designer or Claude, plus file changes and failures, with
-//! Revert where there is something to put back (LayerThing's Activity.swift).
+//! Revert where there is something to put back (Dotwork's Activity.swift).
 //!
 //! An entry's inverse is bound to the [`CanvasInstanceId`] it was recorded on, not to the canvas's
 //! board id, so Revert never acts on a different canvas that later took the same id.

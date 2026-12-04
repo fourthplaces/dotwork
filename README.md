@@ -1,25 +1,25 @@
 # Dotwork
 
-Visual particle & GPU shader designer with natural spring-based transitions, live multi-canvas boards, and local project storage.
+Visual particle & GPU shader engine, multi-target `.dotwork` compiler, native Swift Package (`DotworkPlayer` + `DotworkCompiler`), lean Web Player (`@dotwork/player`), and visual Designer (`designers/dotwork-web/`).
 
 ## Workspace layout
 
 | Path | Description |
 | --- | --- |
-| `designers/dotwork-web/app` | Dotwork Studio (`@dotwork/studio`) — domain-organized visual designer UI. |
+| `libs/rust/` | Shared Rust workspace: `dotwork-core`, `dotwork-schema`, `dotwork-eval`, `dotwork-shader`, `dotwork-export`, `dotwork-studio`, `dotwork-server`, `dotwork-wasm`, `dotwork-player-ffi`, `dotwork-compiler-ffi`, `dotwork-cli`, `dotwork-brushwork`. |
+| `libs/swift/` | Two-product Swift Package (`DotworkPlayer` for macOS/iOS + `DotworkCompiler` for macOS) and `Examples/DotworkIOSDemo/`. |
+| `libs/player/` | Lean consumer Web Player (`@dotwork/player`), `<dotwork-canvas>` Web Component, React `<DotworkCanvas />`, and scroll-bound Currents demo. |
+| `libs/render-host/` | WGSL / WebGL2 Render Module runtime, WASM bindings, and starter modules. |
+| `libs/particle-shapes/` | Standalone WebGL2 Brushwork particle & painterly engine (`@dotwork/particle-shapes`). |
+| `libs/particle-host/` | Stage host adapter over `particle-shapes` (`@dotwork/particle-host`). |
+| `libs/stage-protocol/` | Zero-dependency engine/stage wire contract (`@dotwork/stage-protocol`). |
+| `libs/machine/` | Deterministic state-machine runtime (`@dotwork/machine`). |
+| `libs/spices/` | Shared shader libraries (`wgsl/`, `glsl/`, `metal/`). |
+| `designers/dotwork-web/app` | Dotwork Web Designer (`@dotwork/studio`). |
 | `designers/dotwork-web/ui` | Pure React UI kit and styling (`@dotwork/ui`). |
-| `libs/machine` | Deterministic state-machine runtime (`@dotwork/machine`). |
-| `libs/stage-protocol` | Zero-dependency engine/stage wire contract (`@dotwork/stage-protocol`). |
-| `libs/particle-shapes` | Standalone WebGL2 Brushwork particle & painterly engine (`@dotwork/particle-shapes`). |
-| `libs/particle-host` | Stage host adapter over `particle-shapes` (`@dotwork/particle-host`). |
-| `libs/render-host` | WGSL / WebGL2 Render Module runtime & embed (`@dotwork/render-host`). |
-| `libs/rust/dotwork-brushwork` | Native Rust / wgpu Metal Brushwork sandbox; the shared Rust workspace follows in Phase 1. |
-| `designers/layerthing-macos/` | Native AppKit / Metal / WebKit LayerThing app, temporarily retaining its Swift engine baseline. |
-| `libs/bridge/` and `libs/spices/` | Shared LayerThing web bridge, state vectors, and shader ingredients. |
-| `examples/` | Five shared LayerThing looks and example boards. |
-| `server/` | Zero-dependency Python local backend for projects, studio state, notes, and layered image decomposition. |
-| `scripts/check-walls.mjs` | Architectural boundary checker (walls 1–14). |
-| `docs/dotwork-transitions-and-natural-motion.md` | Canonical transitions & natural motion specification. |
+| `server/` | Local Python backend for projects, studio state, notes, and layered image decomposition. |
+| `scripts/check-walls.mjs` | Architectural boundary checker (walls 1–16). |
+| `docs/` | Architecture, skin DSL & springs, export & player API specs. |
 
 ## Running locally
 
@@ -47,31 +47,10 @@ Personal design files, books, sketches, references, and studio workspace state a
 
 Set `DOTWORK_PROJECTS_DIR=/path/to/your/projects` to point the local server at any folder on your machine.
 
-- `projects/packs/<pack-id>/` — Self-contained project packs with a `pack.json` manifest.
-- `projects/custom/<id>.dotwork.json` — Individual custom design files saved from the Designer.
-- `projects/.workspace/` — Studio state (`studio-state.json`), notes (`gallery-notes.json`), uploaded sources (`studio-sources/`), references (`references/`), escalations (`escalations.json`), and cached image layers (`layered-cache/`).
-
 ## Verification
 
 ```bash
+RUSTC_WRAPPER='' cargo test --manifest-path libs/rust/Cargo.toml --workspace
 pnpm check:dotwork
+swift test --package-path libs/swift
 ```
-
-For the native macOS baseline (macOS 26, Xcode with Swift 6.2, and XcodeGen):
-
-```bash
-brew install xcodegen
-AGENT_NAME=dotwork make -C designers/layerthing-macos agent-verify
-```
-
-App tests are hostless. Agent builds use `cool.wizard.LayerThing.agent` and claim no documents.
-Never launch or replace the designer's running build. Any app smoke test must use a copied
-board in `/tmp/lt-dotwork/`, `-LTHeadless YES -LTSocket /tmp/lt-dotwork/x.sock
--ApplePersistenceIgnoreState YES`, and `LAYERTHING_SOCKET=/tmp/lt-dotwork/x.sock`;
-kill only that test PID and remove the temporary directory afterward.
-
-The phased shared-core migration is specified in
-[the unified engine plan](docs/unified-engine-and-designers-plan.md).
-[LayerThing import notes](designers/layerthing-macos/docs/DOTWORK-IMPORT.md) record
-its upstream revision and the Phase 0 adaptation. The WASM binaries and Swift engine
-remain the existing baselines until their planned Rust replacements pass parity gates.

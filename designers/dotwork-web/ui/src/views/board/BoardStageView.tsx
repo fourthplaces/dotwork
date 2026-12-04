@@ -4,7 +4,7 @@ import type { Transform } from '@dotwork/stage-protocol';
 import { normalizeWheel } from '../stage/normalizeWheel.ts';
 import type { StageWheelPayload } from '../stage/StageShell.tsx';
 
-/** One canvas on a LayerThing board, at its board geometry. */
+/** One canvas on a Dotwork board, at its board geometry. */
 export type BoardCanvasCard = {
   id: string;
   title: string;
@@ -240,7 +240,7 @@ export function BoardStageView(props: BoardStageViewProps) {
                           ? (c.error ?? 'This canvas failed to load.')
                           : c.artwork === 'failed'
                             ? (c.artworkError ?? 'The web renderer could not draw this look.')
-                            : 'Drawn by LayerThing. No web renderer for this look yet.'}
+                            : 'Drawn by Dotwork. No web renderer for this look yet.'}
                       </span>
                     </div>
                   ) : null}

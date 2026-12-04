@@ -1,5 +1,5 @@
 //! A command's refusal, as a plain sentence for Claude and the designer (`CommandError` in
-//! LayerThingEngine).
+//! DotworkEval).
 
 use std::fmt;
 

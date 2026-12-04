@@ -1,8 +1,8 @@
 {
   "schema": "render-module/v1",
-  "id": "layerthing-pop",
-  "name": "LayerThing: Pop (WebGL2)",
-  "description": "Port of LayerThing's example Pop look onto render-module/v1: shared GLSL hash/noise libs, validRange rolling, and pure clockless spring transitions on tap.",
+  "id": "pop",
+  "name": "Pop (WebGL2)",
+  "description": "Port of Dotwork's example Pop look onto render-module/v1: shared GLSL hash/noise libs, validRange rolling, and pure clockless spring transitions on tap.",
   "shaderLibs": ["hash.glsl", "noise.glsl"],
   "stages": ["field", "final"],
   "inputs": [

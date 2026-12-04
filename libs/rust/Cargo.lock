@@ -504,6 +504,7 @@ dependencies = [
 name = "dotwork-cli"
 version = "0.1.0"
 dependencies = [
+ "dotwork-export",
  "dotwork-schema",
  "dotwork-studio",
  "serde_json",
@@ -541,17 +542,6 @@ dependencies = [
  "sha2",
  "tempfile",
  "zip",
-]
-
-[[package]]
-name = "dotwork-ffi"
-version = "0.1.0"
-dependencies = [
- "dotwork-eval",
- "dotwork-schema",
- "dotwork-shader",
- "dotwork-studio",
- "serde_json",
 ]
 
 [[package]]

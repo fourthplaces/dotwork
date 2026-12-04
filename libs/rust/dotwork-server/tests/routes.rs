@@ -8,7 +8,6 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use dotwork_export::BoardArchive;
 use dotwork_schema::{Board, CanvasSpec, LOOK_FILE};
 use dotwork_server::config::ServerConfig;
 use dotwork_server::{RunningServer, Server, Subscription};
@@ -59,7 +58,7 @@ fn write_file(path: &Path, bytes: &[u8]) {
 /// A minimal look with one dial and one output.
 fn ink_look() -> String {
     serde_json::to_string_pretty(&json!({
-        "format": "layerthing.look",
+        "format": "dotwork.look",
         "version": 1,
         "name": "Ink",
         "outputs": [{ "kind": "metal", "entry": "outputs/metal/look.metal" }],
@@ -104,11 +103,11 @@ fn two_canvas_board() -> String {
     board.to_json()
 }
 
-/// Write the fixtures: `root/ink/look.json` and `root/boards/main.layerthing`.
+/// Write the fixtures: `root/ink/look.json` and `root/boards/main.dotwork-board`.
 fn write_fixtures(root: &Path) {
     write_file(&root.join("ink/look.json"), ink_look().as_bytes());
     write_file(&root.join("ink/outputs/metal/look.metal"), b"// metal stub");
-    write_file(&root.join("boards/main.layerthing"), main_board().as_bytes());
+    write_file(&root.join("boards/main.dotwork-board"), main_board().as_bytes());
 }
 
 /// Start a server on a free port with a private temp root and a fast watcher (or no watcher).
@@ -342,7 +341,7 @@ fn catalog_call_and_changed_event() {
     assert_eq!(reply["ok"], true);
 
     // dials.set through the board (the param is "values", not "dials").
-    let board_path = root.join("boards/main.layerthing").display().to_string();
+    let board_path = root.join("boards/main.dotwork-board").display().to_string();
     let call = json!({
         "command": "dials.set",
         "params": { "board": board_path, "canvas": "c1", "values": { "scale": 11 } },
@@ -404,7 +403,7 @@ fn snapshot_format() {
     write_fixtures(root.path());
     let server = start(vec![root.path().to_path_buf()], None);
     let addr = server.addr().to_string();
-    let board_path = root.join("boards/main.layerthing");
+    let board_path = root.join("boards/main.dotwork-board");
 
     let url = format!("/api/dotwork/snapshot?board={}", percent_encode(&board_path.display().to_string()));
     let (status, _, body) = raw_http(&addr, "GET", &url, None, &[]);
@@ -447,7 +446,7 @@ fn revert_and_undo() {
     write_fixtures(root.path());
     let server = start(vec![root.path().to_path_buf()], None);
     let addr = server.addr().to_string();
-    let board_path = root.join("boards/main.layerthing").display().to_string();
+    let board_path = root.join("boards/main.dotwork-board").display().to_string();
 
     // Open the board and make an edit (the catalog param is "values").
     let call = json!({ "command": "dials.set", "params": { "board": board_path, "canvas": "c1", "values": { "scale": 20 } }, "origin": "designer" });
@@ -478,7 +477,7 @@ fn compare_and_swap_saves() {
     write_fixtures(root.path());
     let server = start(vec![root.path().to_path_buf()], None);
     let addr = server.addr().to_string();
-    let board_path = root.join("boards/main.layerthing");
+    let board_path = root.join("boards/main.dotwork-board");
     let board = board_path.display().to_string();
 
     // Open and edit.
@@ -494,7 +493,7 @@ fn compare_and_swap_saves() {
     let _saved_rev = reply["rev"].as_str().expect("saved rev");
 
     // External write simulating another tool.
-    let external = "{ \"format\": \"layerthing.board\", \"version\": 1, \"canvases\": [] }\n";
+    let external = "{ \"format\": \"dotwork.board\", \"version\": 1, \"canvases\": [] }\n";
     std::fs::write(&board_path, external).unwrap();
 
     // Now try to save again (default expectedRev is what the session wrote → conflict with disk).
@@ -578,7 +577,7 @@ fn external_reload_clean_board() {
     write_fixtures(root.path());
     let server = start(vec![root.path().to_path_buf()], Some(50));
     let addr = server.addr().to_string();
-    let board_path = root.join("boards/main.layerthing");
+    let board_path = root.join("boards/main.dotwork-board");
     let board = board_path.display().to_string();
     let mut subscription = server.hub().subscribe();
 
@@ -605,7 +604,7 @@ fn external_conflict_dirty_board() {
     write_fixtures(root.path());
     let server = start(vec![root.path().to_path_buf()], Some(50));
     let addr = server.addr().to_string();
-    let board_path = root.join("boards/main.layerthing");
+    let board_path = root.join("boards/main.dotwork-board");
     let board = board_path.display().to_string();
     let mut subscription = server.hub().subscribe();
 
@@ -648,7 +647,7 @@ fn look_edit_reloads_canvas() {
     write_fixtures(root.path());
     let server = start(vec![root.path().to_path_buf()], Some(50));
     let addr = server.addr().to_string();
-    let board = root.join("boards/main.layerthing").display().to_string();
+    let board = root.join("boards/main.dotwork-board").display().to_string();
     let mut subscription = server.hub().subscribe();
 
     // Open the board and set scale to 11.
@@ -685,66 +684,6 @@ fn look_edit_reloads_canvas() {
             assert_eq!(val, 11.0, "scale should be preserved at 11");
         }
     }
-}
-
-#[test]
-fn zip_board() {
-    let root = TempDir::new("zip");
-    write_fixtures(root.path());
-
-    // Create a ZIP .layerthing.
-    let board = Board::new(
-        vec![{
-            let mut spec = CanvasSpec::new("c1", vec![800.0, 600.0], vec![0.0, 0.0]);
-            spec.look = Some("bundle:k".into());
-            spec
-        }],
-        None,
-    );
-    let look = ink_look();
-    let mut archive = BoardArchive::new(board);
-    archive.entries.insert(format!("skins/k/{LOOK_FILE}"), look.as_bytes().to_vec());
-    let zip_bytes = archive.to_bytes().expect("BoardArchive::to_bytes");
-    let zip_path = root.join("boards/packed.layerthing");
-    write_file(&zip_path, &zip_bytes);
-
-    let server = start(vec![root.path().to_path_buf()], None);
-    let addr = server.addr().to_string();
-
-    // Snapshot of a ZIP board.
-    let url = format!("/api/dotwork/snapshot?board={}", percent_encode(&zip_path.display().to_string()));
-    let (status, _, body) = raw_http(&addr, "GET", &url, None, &[]);
-    assert_eq!(status, 200);
-    let snap = json_body(&body);
-    assert_eq!(snap["ok"], true);
-    assert_eq!(snap["archive"], true);
-    let embedded = snap["embedded"].as_array().expect("embedded entries");
-    assert!(!embedded.is_empty(), "embedded should list entry names");
-
-    // GET /api/dotwork/file?board=...&entry=skins/k/look.json
-    let url = format!(
-        "/api/dotwork/file?board={}&entry=skins/k/{}",
-        percent_encode(&zip_path.display().to_string()),
-        LOOK_FILE
-    );
-    let (status, _, body) = raw_http(&addr, "GET", &url, None, &[]);
-    assert_eq!(status, 200);
-    let content: Value = serde_json::from_str(&body).expect("embedded look.json is JSON");
-    assert_eq!(content["name"], "Ink");
-
-    // Missing entry → 404.
-    let url = format!(
-        "/api/dotwork/file?board={}&entry=nonexistent",
-        percent_encode(&zip_path.display().to_string())
-    );
-    let (status, _, _) = raw_http(&addr, "GET", &url, None, &[]);
-    assert_eq!(status, 404);
-
-    // The file route with ?path= should serve the ZIP as application/zip bytes.
-    let url = format!("/api/dotwork/file?path={}", percent_encode(&zip_path.display().to_string()));
-    let (status, headers, _) = raw_http(&addr, "GET", &url, None, &[]);
-    assert_eq!(status, 200);
-    assert!(header_value_contains(&headers, "application/zip"), "ZIP content type");
 }
 
 #[test]
@@ -786,7 +725,7 @@ fn sse_stream() {
     assert!(collected.contains("\"ready\""), "SSE should emit a ready event:\n{collected}");
 
     // Trigger a mutation so a changed event appears.
-    let board = root.join("boards/main.layerthing").display().to_string();
+    let board = root.join("boards/main.dotwork-board").display().to_string();
     let call = json!({ "command": "dials.set", "params": { "board": board, "canvas": "c1", "values": { "scale": 5 } }, "origin": "designer" });
     raw_http(&addr, "POST", "/api/dotwork/call", Some(&call.to_string()), &[]);
 

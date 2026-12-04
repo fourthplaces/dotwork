@@ -1,10 +1,5 @@
-//! `layerthing` (alias `dotwork`): the command line over the Rust editor core.
+//! `dotwork`: the command line over the Dotwork Rust core.
 //!
-//! Phase 1 answers what needs no running app and no renderer: `commands [--json]` from the unified
-//! catalog and `check <look folder>` from dotwork-schema. `call` (the Unix socket client and app
-//! launch), `render` (wgpu), `export` (dotwork-export) and `mcp` (stdio JSON-RPC) are Phase 3 and
-//! say so with the usage exit code. Exit codes are the Swift CLI's: 0 done, 1 the command failed (or
-//! check found problems), 2 usage, 3 the app isn't running, 4 no answer in time, 5 connection broken.
 //! stdout carries only results; everything else goes to stderr.
 
 #![forbid(unsafe_code)]
@@ -18,19 +13,20 @@ use dotwork_studio::catalog;
 use serde_json::{Map, Value};
 
 const USAGE: &str = "\
-layerthing: drive a running LayerThing from the command line or from Claude.
+dotwork: compile, export, check, and drive Dotwork skins and studio sessions.
 
-  layerthing commands [--json]           List the commands (--json: the full catalog with params)
-  layerthing call <command> ['<json>']   Run one command and print its result as JSON
-  layerthing check <look folder>         Check a look folder without the app
-  layerthing render <look folder> --out <file.png> [--size WxH] [--dials '<json>'] [--state <id>] [--time <s>]
-                                         Draw a Metal look to a PNG without the app
-  layerthing export <look folder> --output metal|web --to <folder> [render options]
-                                         Write the look out so it runs without LayerThing
-  layerthing mcp                         Serve MCP on stdin and stdout, one tool per command
+  dotwork compile <in> [--targets web,ios,android] [--set k=v] [--role r=#hex] [--slot k=v]
+                       [--spices <dir>] --out <file.dotwork> [--swift <Art.swift>]
+                       [--types <art.d.ts>] [--kotlin <Art.kt>]
+                                         Compile a skin or remix a .dotwork bundle
+  dotwork commands [--json]              List the commands (--json: the full catalog with params)
+  dotwork check <skin or look folder>    Check a skin or look folder without a studio
+  dotwork export <in> --target web --to <folder>
+                                         Export a standalone web player folder
+  dotwork render <in> --out <file.png>   Render a frame to PNG
+  dotwork mcp                            Serve MCP on stdin and stdout, one tool per command
 
-Exit codes: 0 done, 1 the app answered with an error (or check found problems), 2 usage,
-3 LayerThing isn't running and couldn't be started, 4 no answer in time, 5 connection refused or broken.";
+Exit codes: 0 done, 1 command failed (or check found problems), 2 usage.";
 
 mod exit {
     pub const DONE: u8 = 0;
@@ -44,8 +40,8 @@ fn main() -> ExitCode {
     let code = match arguments.first().map(String::as_str) {
         Some("commands") => list_commands(rest),
         Some("check") => check(rest),
-        Some(name @ ("call" | "render" | "export" | "mcp")) => {
-            eprintln!("layerthing {name} isn't in this build yet: it arrives with the Phase 3 CLI.");
+        Some(name @ ("compile" | "call" | "render" | "export" | "mcp")) => {
+            eprintln!("dotwork {name} is not wired yet.");
             exit::USAGE
         }
         None | Some("help" | "-h" | "--help") => {
@@ -84,7 +80,7 @@ fn list_commands(arguments: &[String]) -> u8 {
             }
         }
         _ => {
-            eprintln!("Usage: layerthing commands [--json]");
+            eprintln!("Usage: dotwork commands [--json]");
             exit::USAGE
         }
     }
@@ -92,14 +88,14 @@ fn list_commands(arguments: &[String]) -> u8 {
 
 fn check(arguments: &[String]) -> u8 {
     let [folder] = arguments else {
-        eprintln!("Usage: layerthing check <look or skin folder>");
+        eprintln!("Usage: dotwork check <look or skin folder>");
         return exit::USAGE;
     };
     let path = Path::new(folder);
     let result = match skin_file(path) {
         Some(file) => {
             let mut result = skin_check(&file);
-            // A folder that is also a LayerThing look keeps its look check: the app reads look.json.
+            // A folder that also carries look.json keeps its look check.
             let look = file.with_file_name(LOOK_FILE);
             if look.is_file() {
                 let look = dotwork_schema::look_check(&look);

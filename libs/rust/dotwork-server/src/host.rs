@@ -279,7 +279,7 @@ impl StudioHost {
         self.call(CallRequest::new("activity.revert", json!({ "board": board, "id": id }), EditOrigin::Designer))
     }
 
-    /// An entry inside a ZIP `.layerthing` (`skins/<id>/look.json`, `assets/...`, `preview.png`).
+    /// An entry inside a ZIP `.dotwork-board` (`skins/<id>/look.json`, `assets/...`, `preview.png`).
     pub fn embedded(&self, board: &str, entry: &str) -> Result<Vec<u8>, CallError> {
         let (board, entry) = (board.to_string(), entry.to_string());
         self.run(move |state| state.embedded(&board, &entry))?
@@ -458,7 +458,7 @@ fn changed(hub: &Hub, fields: Vec<(&str, Value)>) {
 fn board_scoped(command: &str) -> bool {
     match catalog::named(command) {
         Some(spec) => {
-            matches!(spec.kind, CommandKind::LayerThing | CommandKind::Studio)
+            matches!(spec.kind, CommandKind::Board | CommandKind::Studio)
                 && !matches!(command, "app.status" | "app.commands" | "board.open" | "look.check")
         }
         None => adapter_command(command).is_some(),

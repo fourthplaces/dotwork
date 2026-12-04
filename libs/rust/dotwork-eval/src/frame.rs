@@ -1,7 +1,7 @@
 //! The native hot path (docs/skin-dsl-and-springs.md, sections 3.1, 3.2, 4.3 and 7, cracks 4-6):
 //! a [`FramePlan`] for a document's live passes evaluates the clocks, states, springs, driver lag
 //! filters and any scene transition, and writes each pass's 48-byte [`FrameRecord`] and its packed
-//! params (std140 `Params`, or legacy LayerThing `float4` per dial) straight into a caller-owned
+//! params (std140 `Params`, or legacy Dotwork `float4` per dial) straight into a caller-owned
 //! byte arena (a mapped `MTLBuffer`, a `Float32Array`'s buffer, a `ByteBuffer`).
 //!
 //! The work is split by when it may allocate:
@@ -165,7 +165,7 @@ pub enum ParamPacking {
     /// The compiler-generated std140 `Params` struct, at the bundle's packed layout.
     #[default]
     Std140,
-    /// Legacy LayerThing Metal looks: `LTDials`, one `float4` per dial (`float4_per_dial`).
+    /// Legacy Dotwork Metal looks: `FlatDials`, one `float4` per dial (`float4_per_dial`).
     Float4PerDial,
 }
 
@@ -571,7 +571,7 @@ impl ParamsTable {
 // MARK: - Values as the clamps, mixes and packing read them
 
 /// Packed lanes of one dial: what `make_pass` and `lt_dial` pack, before the f32 cast (std140
-/// width up to 8; LTDials takes the first 4).
+/// width up to 8; FlatDials takes the first 4).
 type Packed = [f64; 8];
 
 /// A number value as the evaluator reads it: `number()` (what packing and `mix` read) and what
@@ -1224,7 +1224,7 @@ struct BlendLayer {
 }
 
 /// A frozen scene pass's lanes for one dial: its floats (std140 blends), and its value as
-/// `blend_pass` mixes values (LTDials blends).
+/// `blend_pass` mixes values (FlatDials blends).
 #[derive(Clone, Copy, Debug)]
 struct Frozen {
     floats: Packed,
@@ -1894,7 +1894,7 @@ fn blend_floats(ty: DialType, from: &Packed, to: &Packed, p: f64, space: MixSpac
     out
 }
 
-/// `blend_pass` on values, for `LTDials`: numbers as `blend_scalar`, colours mixed (in the mix
+/// `blend_pass` on values, for `FlatDials`: numbers as `blend_scalar`, colours mixed (in the mix
 /// space) and written as hex, vectors linearly, cameras along the shorter arc, the rest (and any
 /// value that doesn't mix) as the nearer end.
 #[allow(clippy::needless_range_loop)] // lane i of both ends

@@ -57,11 +57,11 @@ describe('@dotwork/render-host', () => {
       'currents-wgsl',
       'tide-wgsl',
       'screen-wgsl',
-      'layerthing-poster',
+      'poster',
       'omono-icon-wgsl',
       'specks-wgsl',
       'riso-print',
-      'layerthing-pop',
+      'pop',
     ]);
     const omono = STARTER_RENDER_PROJECTS.find((p) => p.moduleId === 'omono-icon-wgsl');
     assert.equal(omono?.supportsCutout, true);

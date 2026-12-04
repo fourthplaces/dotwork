@@ -106,9 +106,12 @@ export function buildGraph(b: DotworkBundleJson): PassGraph | null {
 }
 
 const VERT = `#version 300 es
+precision highp float;
+smooth out vec2 _vs2fs_location0;
 void main() {
-  vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));
-  gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
+  vec2 pos = vec2(float((gl_VertexID & 1) * 4 - 1), float(((gl_VertexID >> 1) & 1) * 4 - 1));
+  _vs2fs_location0 = vec2(pos.x * 0.5 + 0.5, 0.5 - pos.y * 0.5);
+  gl_Position = vec4(pos, 0.0, 1.0);
 }`;
 
 interface Program {

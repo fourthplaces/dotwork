@@ -280,21 +280,23 @@ impl RenderDocumentSession {
 
     fn cmd_preview_scene(&mut self, cmd: &Value) -> Result<StudioReply, CommandError> {
         let scene = text(cmd, "scene_id").unwrap_or("base");
+        let clock = cmd.get("clock").map(FrameClock::from_value).unwrap_or(self.clock);
+        let transition = cmd.get("transition").map(eval::SceneTransitionRequest::from_value).unwrap_or_else(|| {
+            eval::SceneTransitionRequest { mode: "cut".to_owned(), ..Default::default() }
+        });
         if scene.is_empty() || scene == "base" {
             // Go to the first scene (or leave it alone if no scenes).
             if let Some(first) = self.document.scenes.first().map(|s| s.id.clone()) {
-                let cut = eval::SceneTransitionRequest { mode: "cut".to_owned(), ..Default::default() };
                 self.runtime
-                    .go_to_scene(&self.document, &self.modules, &first, &cut, &self.clock)
+                    .go_to_scene(&self.document, &self.modules, &first, &transition, &clock)
                     .map_err(|e| CommandError::new(e.message))?;
             }
             return Ok(reply_applied(vec![json!({ "fact": "scene", "scene": "base" })]));
         }
         // Try as a document scene.
         if self.document.scene(scene).is_some() {
-            let cut = eval::SceneTransitionRequest { mode: "cut".to_owned(), ..Default::default() };
             self.runtime
-                .go_to_scene(&self.document, &self.modules, scene, &cut, &self.clock)
+                .go_to_scene(&self.document, &self.modules, scene, &transition, &clock)
                 .map_err(|e| CommandError::new(e.message))?;
             return Ok(reply_applied(vec![json!({ "fact": "scene", "scene": scene })]));
         }
@@ -306,7 +308,7 @@ impl RenderDocumentSession {
                 // Try pinning this layer's state on the first node's state run.
                 if let Some(first_node) = self.document.nodes.first() {
                     let pins = vec![(layer.to_owned(), state.to_owned())];
-                    self.runtime.pin_states(&self.document, &self.modules, &first_node.id, &pins, &self.clock);
+                    self.runtime.pin_states(&self.document, &self.modules, &first_node.id, &pins, &clock);
                     return Ok(reply_applied(vec![json!({ "fact": "scene", "scene": scene })]));
                 }
             }
@@ -452,7 +454,8 @@ impl RenderDocumentSession {
 
     fn cmd_preview_cue(&mut self, cmd: &Value) -> Result<StudioReply, CommandError> {
         let cue = text(cmd, "cue_id").ok_or_else(|| CommandError::new("Give cue_id."))?;
-        match self.runtime.fire_cue(&self.document, &self.modules, cue, &self.clock) {
+        let clock = cmd.get("clock").map(FrameClock::from_value).unwrap_or(self.clock);
+        match self.runtime.fire_cue(&self.document, &self.modules, cue, &clock) {
             Ok(_) => Ok(reply_applied(vec![json!({ "fact": "cue_fired", "cue": cue })])),
             Err(e) => {
                 if self.document.cue(cue).is_some() {
@@ -466,13 +469,14 @@ impl RenderDocumentSession {
 
     fn cmd_preview_driver(&mut self, cmd: &Value) -> Result<StudioReply, CommandError> {
         let driver = text(cmd, "driver").ok_or_else(|| CommandError::new("Give driver."))?;
+        let clock = cmd.get("clock").map(FrameClock::from_value).unwrap_or(self.clock);
         let raw = present(cmd, "value")
             .and_then(|v| v.get("value"))
             .cloned()
             .unwrap_or(Value::Null);
         let x = number(&raw).ok_or_else(|| CommandError::new(format!("{driver} takes a number.")))?;
         self.runtime
-            .set_driver(&self.document, &self.modules, driver, x, &self.clock)
+            .set_driver(&self.document, &self.modules, driver, x, &clock)
             .map_err(|e| CommandError::new(e.message))?;
         Ok(reply_applied(vec![json!({ "fact": "driver", "driver": driver })]))
     }

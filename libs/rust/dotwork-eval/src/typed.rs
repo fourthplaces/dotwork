@@ -66,7 +66,7 @@ impl Look {
         Self::from_value(&wire(serde_json::to_value(manifest), "the module manifest")?)
     }
 
-    /// A typed LayerThing `look.json`.
+    /// A typed Dotwork `look.json`.
     pub fn from_schema(look: &schema::Look) -> Result<Self, SpecError> {
         Self::from_value(&wire(serde_json::to_value(look), "the look")?)
     }

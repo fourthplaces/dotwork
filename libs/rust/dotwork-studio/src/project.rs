@@ -488,7 +488,7 @@ impl ProjectData {
     }
 }
 
-/// Optional embedded payload carried by a single-file ZIP `.layerthing` archive
+/// Optional embedded payload carried by a single-file ZIP `.dotwork-board` archive
 /// (`preview.png`, `skins/<id>/...`, `assets/...`).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct EmbeddedBoardPackage {
@@ -507,7 +507,7 @@ pub struct OpenedProject {
     /// That file's revision when it was read.
     pub rev: Rev,
     pub data: ProjectData,
-    /// Embedded skins, assets, and preview thumbnail when `path` was a ZIP `.layerthing` archive.
+    /// Embedded skins, assets, and preview thumbnail when `path` was a ZIP `.dotwork-board` archive.
     pub board_package: Option<EmbeddedBoardPackage>,
     /// What this open made reachable outside the roots (desktop policy only); empty inside them.
     pub granted: Vec<PathBuf>,

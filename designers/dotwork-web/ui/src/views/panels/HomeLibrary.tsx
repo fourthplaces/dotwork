@@ -11,7 +11,7 @@ export type HomeProjectCard = {
 
 export type HomeWorkspaceKind = 'board' | 'look' | 'dotwork' | 'brushwork' | 'skin';
 
-/** A `workspace.list` card: a LayerThing board, look, `.dotwork`, Brushwork book or skin. */
+/** A `workspace.list` card: a Dotwork board, look, `.dotwork`, Brushwork book or skin. */
 export type HomeWorkspaceCard = {
   path: string;
   title: string;

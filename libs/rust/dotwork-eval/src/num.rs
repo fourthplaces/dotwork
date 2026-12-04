@@ -1,6 +1,6 @@
 //! Swift `Double` semantics the evaluator reproduces exactly.
 //!
-//! LayerThingEngine is the reference. Its results depend on details of Swift's standard library
+//! DotworkEval is the reference. Its results depend on details of Swift's standard library
 //! that Rust does differently by default: `min`/`max` with NaN, `.rounded()` (halves away from
 //! zero, which `f64::round` matches), `Double(String)`, the shortest-digits `description` that
 //! `Dials.decimals` counts, and `CharacterSet.whitespaces`.

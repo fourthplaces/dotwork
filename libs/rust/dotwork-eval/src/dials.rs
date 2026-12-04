@@ -1,4 +1,4 @@
-//! Dial maths from LayerThingEngine/Dials.swift, line for line: `clamp`, `check`, `resolved`,
+//! Dial maths from DotworkEval/Dials.swift, line for line: `clamp`, `check`, `resolved`,
 //! `overrides`, `roll`, plus the seed hash `MetalSource.seedFloats` and the roll/reset plans the app
 //! gives Claude (`AppCommandHandler.rollPlan` / `resetPlan`).
 

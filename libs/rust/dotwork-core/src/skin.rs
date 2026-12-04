@@ -720,7 +720,7 @@ pub struct ValidationIssue {
 }
 
 impl Skin {
-    /// Edge decoder: parses `dotwork.skin/v1`, legacy LayerThing `look.json`,
+    /// Edge decoder: parses `dotwork.skin/v1`, legacy Dotwork `look.json`,
     /// or Dotwork `render-module/v2` (`module.json`) into the single canonical `Skin` IR.
     pub fn from_json_str(raw: &str) -> Result<Self, serde_json::Error> {
         Self::from_value(serde_json::from_str(raw)?)
@@ -729,8 +729,8 @@ impl Skin {
     /// [`Skin::from_json_str`] over parsed JSON. A `dotwork.skin/v1` value has its `public` and
     /// `runtimeClass` defaults settled (see the module notes) before it is read.
     pub fn from_value(mut v: Value) -> Result<Self, serde_json::Error> {
-        if v.get("format").and_then(Value::as_str) == Some("layerthing.look") {
-            return decode_layerthing_look(&v);
+        if v.get("format").and_then(Value::as_str) == Some("dotwork.look") {
+            return decode_dotwork_look(&v);
         }
         if v.get("schema").and_then(Value::as_str) == Some("render-module/v2") {
             return decode_render_module_v2(&v);
@@ -880,7 +880,7 @@ fn srgb_output(pass: &mut Pass) {
     pass.color_space = Some(ColorSpace::Srgb);
 }
 
-fn decode_layerthing_look(v: &Value) -> Result<Skin, serde_json::Error> {
+fn decode_dotwork_look(v: &Value) -> Result<Skin, serde_json::Error> {
     let name = v
         .get("name")
         .and_then(Value::as_str)
@@ -1203,9 +1203,9 @@ mod tests {
     }
 
     #[test]
-    fn layerthing_look_decodes_to_canonical_skin() {
+    fn dotwork_look_decodes_to_canonical_skin() {
         let json = r#"{
-            "format": "layerthing.look",
+            "format": "dotwork.look",
             "version": 1,
             "name": "Specks",
             "outputs": [{ "kind": "metal", "entry": "outputs/metal/look.metal", "continuous": true }],

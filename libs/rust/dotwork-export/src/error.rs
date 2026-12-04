@@ -25,7 +25,7 @@ pub enum ExportError {
     /// A remix override names something the skin doesn't have, or a value it can't take.
     Remix(String),
     /// The export was refused before anything was written (a folder that isn't empty, a look with no
-    /// such output, a missing spice). The sentence is the one the LayerThing app gives.
+    /// such output, a missing spice). The sentence is the one the Dotwork app gives.
     Refused(String),
     /// A declaration (TypeScript, Swift, Kotlin) couldn't be generated.
     Declaration(String),

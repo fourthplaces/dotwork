@@ -1,5 +1,5 @@
 //! Every file a skin can arrive as, read as a canonical skin ([`decode_skin`]): an authored
-//! `skin.json`, a LayerThing `look.json`, a `render-module/v1` or `v2` manifest, a `layerthing.board`
+//! `skin.json`, a Dotwork `look.json`, a `render-module/v1` or `v2` manifest, a `dotwork.board`
 //! or a brushwork book. Pure: nothing is read from disk, and a board's looks stay named by their `ref`.
 //!
 //! - A look or module (through [`upgrade_legacy_module`]) is one pass `main`: `wgsl`, else `metal`,

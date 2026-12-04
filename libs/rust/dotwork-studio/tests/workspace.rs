@@ -17,7 +17,7 @@ use dotwork_studio::{
 };
 use serde_json::{json, Value};
 
-/// A root holding a copy of the examples (five looks and `examples.layerthing`), a native host on
+/// A root holding a copy of the examples (five looks and `examples.dotwork-board`), a native host on
 /// it, and room beside the root for things outside it.
 struct Space {
     dir: TempDir,
@@ -89,7 +89,7 @@ fn the_gallery_lists_each_project_once_as_a_card() {
     assert_eq!((screen.title.as_str(), screen.kind, screen.tags.as_slice()), ("Screen", ProjectKind::Look, ["metal".to_string()].as_slice()));
     assert_eq!(screen.thumbnail_path.as_deref(), Some(s.root.join("screen/thumbnail.png").as_path()));
     let board = cards.iter().find(|card| card.kind == ProjectKind::Board).unwrap();
-    assert_eq!((board.title.as_str(), board.path.clone()), ("examples", s.root.join("examples.layerthing")));
+    assert_eq!((board.title.as_str(), board.path.clone()), ("examples", s.root.join("examples.dotwork-board")));
     assert!(board.tags.is_empty() && board.thumbnail_path.is_none());
 
     let found = s.host.list(None, Some("SCREEN")).unwrap();
@@ -120,7 +120,7 @@ fn the_desktop_adds_and_removes_roots_and_a_host_only_removes() {
 
     let before = s.host.roots().configured();
     refused(s.host.add_root(&s.outside("missing")), "No folder at");
-    refused(s.host.add_root(&s.root.join("examples.layerthing")), "isn't a folder");
+    refused(s.host.add_root(&s.root.join("examples.dotwork-board")), "isn't a folder");
     refused(s.host.add_root(Path::new("relative")), "absolute");
     assert_eq!(s.host.roots().configured(), before, "a refused root is taken back");
 
@@ -146,28 +146,28 @@ fn open_refuses_what_isnt_a_project_and_says_why() {
     write(&at("garbage.dotwork"), b"not a bundle");
     write(&at("broken.dotwork"), b"PK\x03\x04 not really a zip");
     write(&at("plain.json"), br#"{ "hello": 1 }"#);
-    write(&at("notjson.layerthing"), b"{ nope");
-    write(&at("nocanvases.layerthing"), br#"{ "format": "layerthing.board", "version": 1 }"#);
-    write(&at("wrong.layerthing"), br#"{ "format": "layerthing.look", "canvases": [] }"#);
-    write(&at("lookfile.json"), br#"{ "format": "layerthing.look", "name": "x" }"#);
-    write(&at("binary.layerthing"), [0xffu8, 0xfe, 0x00]);
+    write(&at("notjson.dotwork-board"), b"{ nope");
+    write(&at("nocanvases.dotwork-board"), br#"{ "format": "dotwork.board", "version": 1 }"#);
+    write(&at("wrong.dotwork-board"), br#"{ "format": "dotwork.look", "canvases": [] }"#);
+    write(&at("lookfile.json"), br#"{ "format": "dotwork.look", "name": "x" }"#);
+    write(&at("binary.dotwork-board"), [0xffu8, 0xfe, 0x00]);
     std::fs::create_dir_all(at("empty")).unwrap();
 
     for (path, words) in [
         ("garbage.dotwork", "Can't open"),
         ("broken.dotwork", "Can't open"),
-        ("plain.json", "isn't a board (.layerthing), a look folder"),
-        ("notjson.layerthing", "isn't JSON"),
-        ("nocanvases.layerthing", "canvases"),
-        ("wrong.layerthing", "not a board"),
+        ("plain.json", "isn't a board (.dotwork-board), a look folder"),
+        ("notjson.dotwork-board", "isn't JSON"),
+        ("nocanvases.dotwork-board", "canvases"),
+        ("wrong.dotwork-board", "not a board"),
         ("lookfile.json", "a look is its folder"),
-        ("binary.layerthing", "UTF-8 JSON"),
+        ("binary.dotwork-board", "UTF-8 JSON"),
         ("empty", "isn't a board"),
         ("missing.dotwork", "Nothing at"),
     ] {
         refused(s.host.open(&at(path)), words);
     }
-    refused(s.host.open(Path::new("relative/board.layerthing")), "absolute");
+    refused(s.host.open(Path::new("relative/board.dotwork-board")), "absolute");
     let reply = s.host.dispatch("workspace.open", &json!({ "path": text(&at("garbage.dotwork")) }));
     assert!(reply.is_err(), "the command refuses as the method does");
     assert!(s.host.roots().opened().is_empty(), "nothing inside the roots is ever granted");
@@ -177,13 +177,13 @@ fn open_refuses_what_isnt_a_project_and_says_why() {
 fn open_decodes_each_kind_into_its_typed_project() {
     let s = space("decode", AccessPolicy::LocalDesktop);
 
-    let board = s.host.open(&s.root.join("examples.layerthing")).unwrap();
-    assert_eq!((board.kind, board.file.clone()), (ProjectKind::Board, s.root.join("examples.layerthing")));
+    let board = s.host.open(&s.root.join("examples.dotwork-board")).unwrap();
+    assert_eq!((board.kind, board.file.clone()), (ProjectKind::Board, s.root.join("examples.dotwork-board")));
     let ProjectData::Board(decoded) = &board.data else { panic!("not a board") };
     assert_eq!((decoded.canvases.len(), decoded.pages.as_ref().map(Vec::len)), (11, Some(2)));
     let json = board.to_json();
     assert_eq!((json["project"]["canvases"].as_array().unwrap().len(), json["project"]["pages"].as_array().unwrap().len()), (11, 2));
-    assert_eq!(json["rev"], json!(Rev::of(&std::fs::read(s.root.join("examples.layerthing")).unwrap()).as_str()));
+    assert_eq!(json["rev"], json!(Rev::of(&std::fs::read(s.root.join("examples.dotwork-board")).unwrap()).as_str()));
     assert!(board.granted.is_empty());
 
     for path in [s.root.join("screen"), s.root.join("screen/look.json")] {
@@ -249,10 +249,10 @@ fn an_open_outside_the_roots_grants_that_project_only_and_a_failed_one_grants_no
     let store = s.host.store();
     copy_dir(&examples().join("screen"), &s.outside("screen"));
     write(&s.outside("notes/secret.txt"), b"secret");
-    let board_file = s.outside("boards/b.layerthing");
+    let board_file = s.outside("boards/b.dotwork-board");
     write(
         &board_file,
-        serde_json::to_vec(&json!({ "format": "layerthing.board", "version": 1, "canvases": [
+        serde_json::to_vec(&json!({ "format": "dotwork.board", "version": 1, "canvases": [
             { "id": "a", "look": "../screen", "size": [100, 100], "position": [0, 0] },
             { "id": "b", "look": "../notes", "size": [100, 100], "position": [200, 0] },
             { "id": "c", "look": "/", "size": [100, 100], "position": [400, 0] }
@@ -279,8 +279,8 @@ fn an_open_outside_the_roots_grants_that_project_only_and_a_failed_one_grants_no
 
     // Failed opens take back what they granted on the way.
     write(&s.outside("garbage.dotwork"), b"garbage");
-    write(&s.outside("broken/b.layerthing"), b"{}");
-    for path in [s.outside("garbage.dotwork"), s.outside("broken/b.layerthing"), s.outside("notes"), s.outside("nothing-here")] {
+    write(&s.outside("broken/b.dotwork-board"), b"{}");
+    for path in [s.outside("garbage.dotwork"), s.outside("broken/b.dotwork-board"), s.outside("notes"), s.outside("nothing-here")] {
         assert!(s.host.open(&path).is_err(), "{}", path.display());
         assert!(s.host.roots().opened().is_empty(), "{} left a grant", path.display());
     }
@@ -313,9 +313,9 @@ fn each_open_holds_its_own_grants_until_it_lets_go() {
     copy_dir(&examples().join("screen"), &s.outside("screen"));
     let (screen, look_json) = (s.outside("screen"), s.outside("screen/look.json"));
     let board = |folder: &str| {
-        let file = s.outside(folder).join("b.layerthing");
+        let file = s.outside(folder).join("b.dotwork-board");
         let canvases = json!([{ "id": "a", "look": "../screen", "size": [100, 100], "position": [0, 0] }]);
-        write(&file, serde_json::to_vec(&json!({ "format": "layerthing.board", "version": 1, "canvases": canvases })).unwrap());
+        write(&file, serde_json::to_vec(&json!({ "format": "dotwork.board", "version": 1, "canvases": canvases })).unwrap());
         file
     };
     let (one, two) = (board("one"), board("two"));
@@ -367,7 +367,7 @@ fn each_open_holds_its_own_grants_until_it_lets_go() {
 fn the_studio_keeps_what_it_opens_typed_and_shows_boards() {
     let s = space("studio", AccessPolicy::LocalDesktop);
     write(&s.root.join("glow.dotwork"), glow("web").to_bytes(Container::Zip).unwrap());
-    let board_path = s.root.join("examples.layerthing");
+    let board_path = s.root.join("examples.dotwork-board");
     let mut studio = Studio::new(s.host);
 
     let reply = studio.call(EditOrigin::Claude, "workspace.open", &json!({ "path": text(&board_path) })).unwrap();
@@ -401,11 +401,11 @@ fn create_makes_boards_looks_and_brushwork_books_inside_the_roots() {
     let root = &s.root;
 
     let card = s.host.create(ProjectKind::Board, None, "Mood", root).unwrap();
-    assert_eq!((card.kind, card.path.clone(), card.title.as_str()), (ProjectKind::Board, root.join("Mood.layerthing"), "Mood"));
+    assert_eq!((card.kind, card.path.clone(), card.title.as_str()), (ProjectKind::Board, root.join("Mood.dotwork-board"), "Mood"));
     let ProjectData::Board(board) = s.host.open(&card.path).unwrap().data else { panic!("not a board") };
     assert!(board.canvases.is_empty());
     refused(s.host.create(ProjectKind::Board, None, "Mood", root), "already exists");
-    assert_eq!(s.host.create(ProjectKind::Board, None, "a/b: c", root).unwrap().path, root.join("a-b- c.layerthing"));
+    assert_eq!(s.host.create(ProjectKind::Board, None, "a/b: c", root).unwrap().path, root.join("a-b- c.dotwork-board"));
 
     let look = s.host.create(ProjectKind::Look, None, "Stripes", root).unwrap();
     assert_eq!((look.kind, look.title.as_str(), look.tags.as_slice()), (ProjectKind::Look, "Stripes", ["metal".to_string()].as_slice()));
@@ -539,7 +539,7 @@ fn the_portable_store_and_host_agree_with_the_disk() {
     let card = host.create(ProjectKind::Brushwork, None, "Twin Orbs", Path::new("/work")).unwrap();
     assert_eq!(card.path, PathBuf::from("/work/Twin Orbs"));
     assert_eq!(host.open(&card.path).unwrap().kind, ProjectKind::Brushwork);
-    refused(host.open(Path::new("/elsewhere/x.layerthing")), "");
+    refused(host.open(Path::new("/elsewhere/x.dotwork-board")), "");
     assert!(host.compiler().is_none());
 
     // And a disk store built by hand behaves as `WorkspaceHost::local`'s.
@@ -552,75 +552,4 @@ fn the_portable_store_and_host_agree_with_the_disk() {
     assert_eq!(host.list(None, None).unwrap().len(), 1);
     assert_eq!(host.loader().name(), "dotwork-export");
     assert_eq!(host.compiler().map(|compiler| compiler.name()), Some("dotwork-export"));
-}
-
-#[test]
-fn single_file_zip_layerthing_opens_edits_saves_and_reopens_with_embedded_skins() {
-    let s = space("zip-layerthing", AccessPolicy::LocalDesktop);
-    let project_path = s.outside("Studio.layerthing");
-    std::fs::create_dir_all(project_path.parent().unwrap()).unwrap();
-
-    // Build a self-contained single-file ZIP `.layerthing` project outside workspace roots
-    // (simulating a designer double-clicking a `.layerthing` file anywhere on macOS/Windows/Linux).
-    let mut c1 = dotwork_schema::CanvasSpec::new("c1", vec![1080.0, 1080.0], vec![0.0, 0.0]);
-    c1.name = Some("Currents Hero".into());
-    c1.page = Some("p1".into());
-    c1.look = Some("bundle:currents".into());
-    let mut board = dotwork_schema::Board::new(vec![c1], None);
-    board.pages = Some(vec![
-        dotwork_schema::PageSpec::new("p1", "Hero"),
-        dotwork_schema::PageSpec::new("p2", "Explorations"),
-    ]);
-    board.page = Some("p1".into());
-
-    let mut archive = dotwork_export::BoardArchive::new(board);
-    archive.preview_png = Some(vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 99]);
-    archive
-        .insert_skin_file(
-            "currents",
-            "look.json",
-            br#"{
-              "name": "Currents",
-              "outputs": [{ "kind": "metal", "entry": "look.metal" }],
-              "dials": [{ "id": "flow", "type": "number", "min": 0, "max": 100, "default": 31 }]
-            }"#
-            .to_vec(),
-        )
-        .unwrap();
-    archive
-        .insert_asset("paper.png", vec![1, 2, 3, 4])
-        .unwrap();
-    archive.save_to_path(&project_path).unwrap();
-
-    // Opening via WorkspaceHost recognizes it as a Board (not a .dotwork deliverable) and loads the embedded skin.
-    let opened = s.host.open(&project_path).unwrap();
-    assert_eq!(opened.kind, ProjectKind::Board);
-    assert!(opened.board_package.is_some());
-
-    let mut session = s.host.open_board(&project_path).unwrap();
-    assert!(session.is_archive());
-    assert_eq!(session.pages().len(), 2);
-    assert_eq!(session.preview_png(), archive.preview_png.as_deref());
-    let canvas = session.canvas("c1").unwrap();
-    assert!(canvas.look().is_some(), "embedded bundle:currents look should load without external folders");
-    assert_eq!(canvas.values().get("flow").and_then(Value::as_f64), Some(31.0));
-
-    // Edit a dial and save back — the file remains a valid ZIP `.layerthing` archive preserving embedded files.
-    let mut edits = serde_json::Map::new();
-    edits.insert("flow".into(), json!(64));
-    session.set_dials("c1", &edits, dotwork_studio::EditOrigin::Designer).unwrap();
-    session.save().unwrap();
-
-    let saved_bytes = std::fs::read(&project_path).unwrap();
-    assert!(dotwork_export::is_board_archive(&saved_bytes));
-    assert_eq!(
-        dotwork_export::read_board_preview(&saved_bytes, dotwork_export::ReadLimits::default()).unwrap(),
-        archive.preview_png
-    );
-
-    // Reopen and verify the updated dial, pages, preview, and embedded assets survived intact.
-    let reopened = s.host.open_board(&project_path).unwrap();
-    assert_eq!(reopened.canvas("c1").unwrap().values().get("flow").and_then(Value::as_f64), Some(64.0));
-    assert_eq!(reopened.embedded_files().get("assets/paper.png"), Some(&vec![1, 2, 3, 4]));
-    assert_eq!(reopened.pages().len(), 2);
 }

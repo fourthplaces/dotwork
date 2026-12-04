@@ -1,6 +1,6 @@
 {
   "schema": "render-module/v2",
-  "id": "layerthing-poster",
+  "id": "poster",
   "name": "Poster — Type Grid (Canvas 2D)",
   "description": "A pure typographic grid poster with zero shader: dials drive columns, weight, tracking, casing, rules, and seeded accent picks, and tapping swaps word sets.",
   "temporal": "clockless",

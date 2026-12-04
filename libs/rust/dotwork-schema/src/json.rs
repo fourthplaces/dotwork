@@ -1,4 +1,4 @@
-//! JSON text, written the way LayerThing writes it.
+//! JSON text, written the way Dotwork writes it.
 //!
 //! There is no JSON value type here: every value is a [`serde_json::Value`], whose integers keep their
 //! exact `u64`/`i64` value and whose decimals read back bit for bit (the workspace turns on serde_json's
@@ -133,7 +133,7 @@ pub(crate) fn string_text(text: &str) -> String {
 }
 
 /// `LookValidator.format`: a whole number below 10^15 without a decimal point, anything else the way
-/// Swift prints a `Double`. Every number in a LayerThing message is written this way.
+/// Swift prints a `Double`. Every number in a Dotwork message is written this way.
 pub fn format_number(n: f64) -> String {
     if n == n.round() && n.abs() < 1e15 {
         return format!("{}", n as i64);

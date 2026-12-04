@@ -895,7 +895,7 @@ impl NodeRuntime {
 struct PackedCache {
     /// WGSL `Params`, one `vec4<f32>` row per 16 bytes.
     params: Vec<[f32; 4]>,
-    /// LTDials, one `float4` per dial.
+    /// FlatDials, one `float4` per dial.
     lt_dials: Vec<[f32; 4]>,
 }
 
@@ -1041,7 +1041,7 @@ impl LiveRuntime {
         self.packed.get(node).map(|c| c.params.as_flattened())
     }
 
-    /// The last evaluated frame's LTDials for a node: one `float4` per dial in spec order (one zero
+    /// The last evaluated frame's FlatDials for a node: one `float4` per dial in spec order (one zero
     /// `float4` for a module with no dials). Allocates nothing.
     pub fn lt_dials(&self, node: &str) -> Option<&[[f32; 4]]> {
         self.packed.get(node).map(|c| c.lt_dials.as_slice())

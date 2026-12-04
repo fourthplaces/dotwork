@@ -1,6 +1,6 @@
-//! `layerthing check`, run as the binary: an authored skin's diagnostics each appear once (the skin
+//! `dotwork check`, run as the binary: an authored skin's diagnostics each appear once (the skin
 //! is validated once, and lowered only when it has no problems), its warnings don't fail it, and a
-//! LayerThing look folder is still checked the way the app reads it, alone or beside a skin.
+//! legacy look folder is still checked, alone or beside a skin.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -15,9 +15,9 @@ fn scratch(name: &str) -> PathBuf {
     folder
 }
 
-/// `layerthing check <path>`: its exit code and the JSON it prints.
+/// `dotwork check <path>`: its exit code and the JSON it prints.
 fn check(path: &Path) -> (i32, Value) {
-    let output = Command::new(env!("CARGO_BIN_EXE_layerthing")).arg("check").arg(path).output().expect("run layerthing");
+    let output = Command::new(env!("CARGO_BIN_EXE_dotwork")).arg("check").arg(path).output().expect("run dotwork");
     let result: Value = serde_json::from_slice(&output.stdout).unwrap_or_else(|error| {
         panic!("{error}: {}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr))
     });

@@ -1,0 +1,15 @@
+{
+  "format": "dotwork.graph",
+  "version": 1,
+  "nodes": [
+    { "id": "colour", "title": "Colour", "note": "Two ends, mixed through OKLab.", "dials": ["top", "bottom"] },
+    { "id": "shape", "title": "Shape", "note": "Where the bands run, and how far noise bends them.", "dials": ["shape", "bands", "wobble", "seed"] },
+    { "id": "finish", "title": "Finish", "dials": ["grain"] },
+    { "id": "canvas", "title": "Canvas" }
+  ],
+  "wires": [
+    { "from": "colour", "to": "finish", "label": "bands" },
+    { "from": "shape", "to": "finish" },
+    { "from": "finish", "to": "canvas" }
+  ]
+}

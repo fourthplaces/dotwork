@@ -39,7 +39,7 @@ export type BoardEngineDeps = {
   boardFetch?: typeof fetch;
   boardApiBase?: string;
   openBoardEvents?: (url: string) => BoardEventSource | null;
-  /** The original Rust WASM `upgradeProjectJson` (layerthing.board -> render-project/v2). */
+  /** The original Rust WASM `upgradeProjectJson` (dotwork.board -> render-project/v2). */
   upgradeProjectJson?: (raw: string) => string;
   readBoardPrefs?: (path: string) => BoardPrefs | null;
   writeBoardPrefs?: (path: string, prefs: BoardPrefs) => void;

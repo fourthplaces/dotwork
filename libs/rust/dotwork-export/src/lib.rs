@@ -16,7 +16,6 @@
 //! - [`published`]: `render-bundle/v2` from a `.dotwork`, for the render host and native players.
 //! - [`upgrade_skin`]: a bundle's config re-applied onto a newer skin, with warnings.
 //! - [`declare`]: `--types` (TypeScript), `--swift` and `--kotlin` from the public interface.
-//! - [`standalone`]: the LayerThing Metal and Web exports, ported from `Export.swift`.
 //! - [`player`]: the static web export, the player beside the bundles, never inside one.
 //! - [`hash`], [`assets`], [`files`]: content hashes (exact for bytes and artifacts, quantized
 //!   StableJSON for skins and stage inputs), asset checks, atomic files.
@@ -26,7 +25,6 @@
 #![forbid(unsafe_code)]
 
 pub mod assets;
-pub mod board_archive;
 pub mod build;
 pub mod compile;
 mod compose;
@@ -38,14 +36,9 @@ pub mod hash;
 pub mod player;
 pub mod progressive;
 pub mod published;
-pub mod standalone;
 pub mod upgrade_skin;
 
 pub use assets::{check_asset, extension_for, is_binary_media};
-pub use board_archive::{
-    is_board_archive, read_board_preview, BoardArchive, BOARD_ARCHIVE_ENTRY, BOARD_ASSETS_DIR,
-    BOARD_PREVIEW_ENTRY, BOARD_SKINS_DIR,
-};
 pub use build::{
     bundle_for_module, bundle_for_skin, bundle_from_module_dir, bundle_from_skin_source,
     bundle_from_skin_source_with_remix, read_module, read_skin, render_host_module, sandboxed_module,
@@ -74,5 +67,4 @@ pub use progressive::{
     ASSETS_SUFFIX,
 };
 pub use published::{published_bundle, Published};
-pub use standalone::{metal, web, MetalRenderer, Reference, ReferenceRequest, BRIDGE_PATH};
 pub use upgrade_skin::{upgrade_skin, SkinUpgrade};

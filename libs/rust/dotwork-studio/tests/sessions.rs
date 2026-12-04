@@ -209,7 +209,7 @@ fn revert_puts_back_one_edit_and_never_touches_a_replaced_canvas() {
 
     // The board file read again: every canvas is a new instance, so old entries revert nothing,
     // even though a canvas has the same id.
-    board.save_as(Path::new("/work/board.layerthing"), ExpectedRev::Absent).unwrap();
+    board.save_as(Path::new("/work/board.dotwork-board"), ExpectedRev::Absent).unwrap();
     board.reload().unwrap();
     assert_ne!(board.canvas("c1").unwrap().instance(), instance);
     let refused = board.revert(&claudes).unwrap_err();
@@ -218,7 +218,7 @@ fn revert_puts_back_one_edit_and_never_touches_a_replaced_canvas() {
     assert_eq!(board.undo_name(), None, "undo steps went with the canvases they pointed at");
 
     // Another writer changed the file: saving over it is refused, a reload takes their change.
-    let path = Path::new("/work/board.layerthing");
+    let path = Path::new("/work/board.dotwork-board");
     let theirs = store.read(path).unwrap().text().unwrap().replace("\"c1\"", "\"theirs\"");
     store.write(path, theirs.as_bytes(), &ExpectedRev::Any).unwrap();
     set(&mut board, json!({ "gain": 0.25 }), EditOrigin::Designer);

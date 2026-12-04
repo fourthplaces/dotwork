@@ -167,7 +167,7 @@ impl ProjectSession {
         Self { project, selected, revision: 1, undo: Vec::new(), redo: Vec::new() }
     }
 
-    /// A `render-project/v2` project or a LayerThing `layerthing.board`, through the typed upgrade
+    /// A `render-project/v2` project or a Dotwork `dotwork.board`, through the typed upgrade
     /// ([`dotwork_schema::upgrade_project`]). A project that names no schema, as older ones may, is
     /// read as a project, as the original runtime read every project, and gets the current schema.
     /// Errors start with [`INVALID_PROJECT`].
@@ -975,7 +975,7 @@ mod tests {
         assert!(!session.can_redo());
         let project = &session.snapshot()["project"];
         assert_eq!(project["pages"][1]["name"], json!("One look, six rolls"));
-        assert_eq!(project["legacy_format"], json!("layerthing.board"));
+        assert_eq!(project["legacy_format"], json!("dotwork.board"));
         assert_eq!(project["canvases"][10]["locked"], json!(["ink1", "ink2"]));
     }
 
@@ -994,7 +994,7 @@ mod tests {
 
     #[test]
     fn boards_and_schemaless_projects_load() {
-        let board = r#"{"format": "layerthing.board", "version": 1, "title": "Two Looks", "canvases": [
+        let board = r#"{"format": "dotwork.board", "version": 1, "title": "Two Looks", "canvases": [
             {"id": "a", "look": "looks/a", "size": [100, 100], "position": [0, 0]},
             {"id": "b", "name": "Bee", "look": "looks/b", "size": [100, 100], "position": [200, 0], "dials": {"x": 1}}
         ]}"#;
@@ -1011,7 +1011,7 @@ mod tests {
         assert_eq!(session.project().schema, RENDER_PROJECT_SCHEMA);
         assert_eq!(session.project().canvases[0].document.schema, RENDER_DOCUMENT_SCHEMA);
 
-        let newer = r#"{"format": "layerthing.board", "version": 99, "canvases": []}"#;
+        let newer = r#"{"format": "dotwork.board", "version": 99, "canvases": []}"#;
         assert!(ProjectSession::from_json(newer).unwrap_err().starts_with(INVALID_PROJECT));
     }
 

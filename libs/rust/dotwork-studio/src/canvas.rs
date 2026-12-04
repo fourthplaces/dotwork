@@ -1,4 +1,4 @@
-//! One canvas on a board (LayerThing's CanvasModel): its board entry, look, base dial values, locks,
+//! One canvas on a board (Dotwork's CanvasModel): its board entry, look, base dial values, locks,
 //! the designer's held dials with Claude's deferred sets, the states run, page logs, takes and
 //! candidate sweeps.
 //!
@@ -908,7 +908,7 @@ impl CanvasSession {
         }
     }
 
-    /// The rendered values packed as `LTDials` rows (one `float4` per dial, look order) into `out`.
+    /// The rendered values packed as `FlatDials` rows (one `float4` per dial, look order) into `out`.
     /// Returns how many rows were written. No allocation.
     pub fn pack_lt_dials(&self, out: &mut [[f32; 4]]) -> usize {
         eval::pack_lt_dials_into(self.run.rendered(), &self.runtime.dials, out)

@@ -289,7 +289,7 @@ async fn health(State(app): State<App>) -> Response {
 fn content_type(path: &Path, bytes: &[u8]) -> &'static str {
     let extension = path.extension().map(|extension| extension.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
     match extension.as_str() {
-        "layerthing" | "dotwork" => {
+        "dotwork" | "dotwork-board" => {
             if bytes.starts_with(b"PK") {
                 "application/zip"
             } else {
@@ -365,7 +365,7 @@ async fn file(State(app): State<App>, Query(query): Query<HashMap<String, String
     }
     refusal(
         StatusCode::BAD_REQUEST,
-        CallError::bad_request("Give path (an absolute path), or board and entry (an entry inside a .layerthing)."),
+        CallError::bad_request("Give path (an absolute path), or board and entry (an entry inside a .dotwork-board)."),
     )
 }
 
@@ -484,8 +484,8 @@ mod tests {
 
     #[test]
     fn files_are_never_served_as_pages_or_scripts() {
-        assert_eq!(content_type(Path::new("/r/a.layerthing"), b"PK\x03\x04"), "application/zip");
-        assert_eq!(content_type(Path::new("/r/a.layerthing"), b"{}"), "application/json");
+        assert_eq!(content_type(Path::new("/r/a.dotwork-board"), b"PK\x03\x04"), "application/zip");
+        assert_eq!(content_type(Path::new("/r/a.dotwork-board"), b"{}"), "application/json");
         assert_eq!(content_type(Path::new("/r/look.metal"), b""), "text/plain; charset=utf-8");
         for page in ["index.html", "app.js", "x.mjs", "frame.htm", "none"] {
             assert_eq!(content_type(Path::new(page), b"<script>"), "application/octet-stream", "{page}");

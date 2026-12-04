@@ -124,7 +124,7 @@ fn tide_defaults_land_where_the_shader_reads_them() {
     assert_eq!(&buffer[..19], &again.floats[..19]);
     assert_eq!(buffer[19], -1.0, "_pad0 is untouched");
 
-    // LTDials: one float4 per param, in manifest order.
+    // FlatDials: one float4 per param, in manifest order.
     let lt = pack_lt_dials(values, &look.dials);
     assert_eq!(lt.len(), look.dials.len());
     assert_eq!(lt[2], [1.0, 0.0, 0.0, 0.0]);

@@ -1,4 +1,4 @@
-//! The one error every codec returns, and the edge rules the LayerThing files share.
+//! The one error every codec returns, and the edge rules the Dotwork files share.
 //!
 //! Decoding itself is serde: typed structs with `#[serde(flatten)] unknown` maps. What lives here is
 //! the part serde can't say in an attribute: a hand-written `look.json`, board or `graph.json` may
@@ -15,9 +15,9 @@ use serde_json::Value;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SchemaError {
     /// The text isn't JSON, or a value doesn't have the shape its format needs. The message is serde's,
-    /// with a missing key written the way LayerThing writes it (`missing "name"`).
+    /// with a missing key written the way Dotwork writes it (`missing "name"`).
     Decode(String),
-    /// A board saved by a newer build; `version` is written as LayerThing writes numbers.
+    /// A board saved by a newer build; `version` is written as Dotwork writes numbers.
     NewerBoard { version: String },
     /// A file that couldn't be read from disk.
     Io(String),
@@ -33,7 +33,7 @@ impl fmt::Display for SchemaError {
             }
             SchemaError::NewerBoard { version } => write!(
                 f,
-                "This board was saved by a newer LayerThing (board version {version}). This build reads version {}.",
+                "This board was saved by a newer Dotwork (board version {version}). This build reads version {}.",
                 crate::board::BOARD_VERSION
             ),
         }
@@ -45,7 +45,7 @@ impl std::error::Error for SchemaError {}
 impl From<serde_json::Error> for SchemaError {
     fn from(error: serde_json::Error) -> Self {
         let text = error.to_string();
-        // serde says "missing field `name`"; LayerThing says `missing "name"`.
+        // serde says "missing field `name`"; Dotwork says `missing "name"`.
         if let Some(rest) = text.strip_prefix("missing field `") {
             if let Some((key, tail)) = rest.split_once('`') {
                 return SchemaError::Decode(format!("missing \"{key}\"{tail}"));
@@ -55,7 +55,7 @@ impl From<serde_json::Error> for SchemaError {
     }
 }
 
-/// The version every LayerThing format starts at, and what a file that leaves it out means.
+/// The version every Dotwork format starts at, and what a file that leaves it out means.
 pub(crate) fn first_version() -> i64 {
     1
 }

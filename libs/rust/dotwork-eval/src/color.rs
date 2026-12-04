@@ -1,4 +1,4 @@
-//! `HexColor` from LayerThingEngine/Dials.swift: the one way a colour is written (`#rrggbb` or
+//! `HexColor` from DotworkEval/Dials.swift: the one way a colour is written (`#rrggbb` or
 //! `#rrggbbaa`, lowercase), parsing to 0-1 RGBA, and writing back.
 
 use crate::num::{swift_max, swift_min, trim_whitespaces};
@@ -59,7 +59,7 @@ impl HexColor {
 // MARK: - Mix spaces
 
 /// Where colours interpolate (docs/skin-dsl-and-springs.md, section 7, crack 3): `srgb`, the
-/// LayerThing engine's per-channel mix that every legacy `look.json` and states vector uses, or
+/// Dotwork engine's per-channel mix that every legacy `look.json` and states vector uses, or
 /// `oklab`, perceptual, the default for `dotwork.skin/v1`. Alpha mixes linearly in both.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 pub enum MixSpace {

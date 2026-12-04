@@ -10,7 +10,7 @@ use serde_json::{Map, Value};
 use crate::decode::{self, SchemaError};
 use crate::look::Look;
 
-pub const GRAPH_FORMAT: &str = "layerthing.graph";
+pub const GRAPH_FORMAT: &str = "dotwork.graph";
 pub const GRAPH_FILE: &str = "graph.json";
 
 fn graph_format() -> String {

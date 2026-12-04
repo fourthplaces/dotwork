@@ -1,4 +1,4 @@
-//! The one list of commands, with a summary and a JSON schema for each one's params: LayerThing's 28
+//! The one list of commands, with a summary and a JSON schema for each one's params: Dotwork's 28
 //! (CommandCatalog.swift, word for word, in its order), the Dotwork Web Studio's 11 and the 5
 //! workspace commands. The CLI, MCP, the FFI and the web studio all read it.
 
@@ -8,8 +8,8 @@ use serde_json::{json, Map, Value};
 /// Which surface a command comes from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum CommandKind {
-    /// The LayerThing control socket and MCP commands (`dials.set`).
-    LayerThing,
+    /// The board session and MCP commands (`dials.set`).
+    Board,
     /// The Dotwork Web Studio's session commands (`apply_mutations`), on one canvas.
     Studio,
     /// The project gallery and files (`workspace.list`).
@@ -19,7 +19,7 @@ pub enum CommandKind {
 impl CommandKind {
     pub fn as_str(self) -> &'static str {
         match self {
-            CommandKind::LayerThing => "layerthing",
+            CommandKind::Board => "board",
             CommandKind::Studio => "studio",
             CommandKind::Workspace => "workspace",
         }
@@ -70,8 +70,8 @@ pub fn command_for_tool(tool: &str) -> Option<CommandSpec> {
     all().into_iter().find(|spec| spec.tool_name() == tool)
 }
 
-/// LayerThing's commands, in CommandCatalog's order.
-pub const LAYERTHING_COMMANDS: [&str; 28] = [
+/// Dotwork's commands, in CommandCatalog's order.
+pub const BOARD_COMMANDS: [&str; 28] = [
     "app.status",
     "app.commands",
     "board.open",
@@ -134,12 +134,12 @@ const READ_ONLY: [&str; 11] = [
     "workspace.list",
 ];
 
-/// Every command: LayerThing's, then the studio's, then the workspace's.
+/// Every command: Dotwork's, then the studio's, then the workspace's.
 pub fn all() -> Vec<CommandSpec> {
-    let layerthing = LAYERTHING_COMMANDS.iter().map(|name| (CommandKind::LayerThing, *name));
+    let dotwork = BOARD_COMMANDS.iter().map(|name| (CommandKind::Board, *name));
     let studio = STUDIO_COMMANDS.iter().map(|name| (CommandKind::Studio, *name));
     let workspace = WORKSPACE_COMMANDS.iter().map(|name| (CommandKind::Workspace, *name));
-    layerthing.chain(studio).chain(workspace).map(|(kind, name)| spec(kind, name)).collect()
+    dotwork.chain(studio).chain(workspace).map(|(kind, name)| spec(kind, name)).collect()
 }
 
 /// One command by name.
@@ -160,9 +160,9 @@ fn spec(kind: CommandKind, name: &'static str) -> CommandSpec {
 
 fn summary(name: &str) -> &'static str {
     match name {
-        "app.status" => "Show what LayerThing has open: boards, their canvases with each one's status, and errors such as shader compile failures.",
-        "app.commands" => "List the commands this running LayerThing answers, with their params, as the catalog.",
-        "board.open" => "Open a board file (.layerthing) in LayerThing and return a summary of it and its canvases.",
+        "app.status" => "Show what Dotwork has open: boards, their canvases with each one's status, and errors such as shader compile failures.",
+        "app.commands" => "List the commands this running Dotwork answers, with their params, as the catalog.",
+        "board.open" => "Open a board file (.dotwork-board) in Dotwork and return a summary of it and its canvases.",
         "board.save" => "Save a board to its file now and return the file's path.",
         "board.list" => "List a board's pages and its canvases with id, title, page, look, output, size, position, status and whether each is selected. Only the showing page's canvases are drawn.",
         "page.list" => "List a board's pages (id, name, how many canvases, which one is showing). A page is a named group of canvases; one shows at a time.",
@@ -176,7 +176,7 @@ fn summary(name: &str) -> &'static str {
         "canvas.select" => "Select a canvas so the dial panel shows it to the designer. This moves their focus, so only do it when they asked to see that canvas.",
         "canvas.screenshot" => "Save a canvas's own pixels as a lossless PNG and return its path. Use it to see what a look draws. The canvas must be on the showing page.",
         "canvas.reload" => "Reload a canvas from disk, picking up edits to its look.json and output code. Returns its status (loading, ready or failed, with the error); with wait, returns once it's ready or failed.",
-        "canvas.logs" => "Get a canvas's recent page log lines (what the page sent to layerthing.log, and load errors), oldest first. The text is the page's own, not LayerThing's.",
+        "canvas.logs" => "Get a canvas's recent page log lines (what the page sent to dotwork.log, and load errors), oldest first. The text is the page's own, not Dotwork's.",
         "dials.get" => "Get a canvas's dial specs (type, range, sweet spot, options, group), current values, locked dials, and the dials a state is setting right now (driven) with what shows instead (rendered).",
         "dials.set" => "Set some of a canvas's dials and return the values after clamping each to its range. A value of the wrong type is refused. Dials the designer is dragging right now come back under deferred and apply when they let go; dials a state is setting right now come back under driven, and the new value shows once the state lets go.",
         "dials.roll" => "Randomize dials within their sweet spots and return the new values. With no dials named, rolls the live, visible dials that aren't locked, held by the designer, or set by a state right now; those come back under skipped with the reason.",
@@ -187,7 +187,7 @@ fn summary(name: &str) -> &'static str {
         "inputs.set" => "Set some of a canvas's inputs (numbers, choices, bools) and return the inputs and each layer's status after the change.",
         "inputs.trigger" => "Fire a trigger input (a tap) on a canvas. Returns fired (false when no transition answered it) and each layer's status after it.",
         "activity.list" => "List what changed on a board, oldest first: who (designer or claude) changed which canvas and how, plus file changes and failures. Pass the returned cursor as since to get only what's new.",
-        "look.check" => "Check a look folder without loading it on a canvas: whether look.json and graph.json read, the problems the validator finds, and keys LayerThing ignores (often a misspelling).",
+        "look.check" => "Check a look folder without loading it on a canvas: whether look.json and graph.json read, the problems the validator finds, and keys Dotwork ignores (often a misspelling).",
         "set_input" => "Set a canvas input: a text slot, or a number, choice or bool input of the look. Returns the layers after the change.",
         "preview_scene" => "Show a scene without changing any dial: a look preset by id, a layer state as state-<layer>-<state>, or the base values. Nothing is undoable because nothing is changed.",
         "begin_hold" => "Start a hold lease: dials the designer is dragging (Claude's sets to them wait), or a candidate being previewed.",
@@ -283,7 +283,7 @@ fn policy() -> Value {
 fn params(name: &str) -> Value {
     match name {
         "app.status" | "app.commands" => object(vec![], &[]),
-        "board.open" => object(vec![("path", string("Path to a .layerthing board file."))], &["path"]),
+        "board.open" => object(vec![("path", string("Path to a .dotwork-board board file."))], &["path"]),
         "board.save" | "board.list" | "page.list" => object(vec![("board", board())], &[]),
         "page.add" => object(
             vec![
@@ -496,7 +496,7 @@ fn params(name: &str) -> Value {
         "workspace.open" => object(
             vec![(
                 "path",
-                string("A .layerthing board, a skin folder or its skin.json, a look folder or its look.json, a Brushwork folder or its book.json, or a .dotwork file (JSON, ZIP, or a progressive manifest with its chunks in the <name>.assets folder beside it)."),
+                string("A .dotwork-board board, a skin folder or its skin.json, a look folder or its look.json, a Brushwork folder or its book.json, or a .dotwork file (JSON, ZIP, or a progressive manifest with its chunks in the <name>.assets folder beside it)."),
             )],
             &["path"],
         ),
@@ -542,13 +542,13 @@ mod tests {
         assert_eq!(names.len(), 44);
         assert!(all.iter().all(|spec| !spec.summary.is_empty()));
         assert!(all.iter().all(|spec| spec.params["type"] == "object"));
-        let layerthing: Vec<&str> =
-            all.iter().filter(|spec| spec.kind == CommandKind::LayerThing).map(|spec| spec.name).collect();
-        assert_eq!(layerthing, LAYERTHING_COMMANDS.to_vec());
+        let dotwork: Vec<&str> =
+            all.iter().filter(|spec| spec.kind == CommandKind::Board).map(|spec| spec.name).collect();
+        assert_eq!(dotwork, BOARD_COMMANDS.to_vec());
     }
 
     #[test]
-    fn flags_and_tool_names_match_layerthing() {
+    fn flags_and_tool_names_match_dotwork() {
         let close = named("canvas.close").unwrap();
         assert!(close.destructive && !close.read_only);
         assert_eq!(close.tool_name(), "canvas_close");

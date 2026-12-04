@@ -1,4 +1,4 @@
-//! Transition curves from LayerThingEngine/StateMachine.swift (`StateMachine.Curve`), bit for bit,
+//! Transition curves from DotworkEval/StateMachine.swift (`StateMachine.Curve`), bit for bit,
 //! and Dotwork's natural springs with velocity carry for interrupted transitions.
 //!
 //! A curve maps 0-1 time to 0-1 progress (springs overshoot in between): `linear`, `easeIn`,

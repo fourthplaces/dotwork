@@ -36,7 +36,7 @@ fn depths(pairs: &[(&str, usize)]) -> BTreeMap<String, usize> {
 fn graph_decodes_the_contract_example() {
     let graph = GraphSpec::from_json(
         r#"{
-      "format": "layerthing.graph",
+      "format": "dotwork.graph",
       "version": 1,
       "nodes": [
         { "id": "path", "title": "Path", "note": "One winding line; stripes are offset copies.",
@@ -82,7 +82,7 @@ fn graphs_keep_unknown_keys_and_write_back() {
     assert_eq!(
         written,
         json!({
-            "format": "layerthing.graph",
+            "format": "dotwork.graph",
             "version": 1,
             "nodes": [{ "id": "a", "title": "a", "colour": "red", "dials": ["x"] }],
             "wires": [{ "from": "a", "to": "a", "weight": 2 }],

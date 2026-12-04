@@ -1957,7 +1957,7 @@ impl Player {
         self.live.runtime.packed_floats(node)
     }
 
-    /// A node's LTDials from the last frame: one `float4` per dial. Allocates nothing.
+    /// A node's FlatDials from the last frame: one `float4` per dial. Allocates nothing.
     pub fn lt_dials(&self, node: &str) -> Option<&[[f32; 4]]> {
         self.live.runtime.lt_dials(node)
     }

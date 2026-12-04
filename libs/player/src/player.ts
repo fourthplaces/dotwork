@@ -197,7 +197,9 @@ class PlayerImpl {
       let url = urls.get(key);
       if (!url) {
         const bytes = await loaded.load(key, this.ac.signal);
-        const blob = new Blob([bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)], { type: loaded.assets[key]?.mimeType ?? 'application/octet-stream' });
+        const copy = new Uint8Array(bytes.byteLength);
+        copy.set(bytes);
+        const blob = new Blob([copy.buffer], { type: loaded.assets[key]?.mimeType ?? 'application/octet-stream' });
         url = URL.createObjectURL(blob);
         urls.set(key, url);
       }

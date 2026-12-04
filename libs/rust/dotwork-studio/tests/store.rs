@@ -26,7 +26,7 @@ fn writers_racing_for_one_revision_land_exactly_once() {
     let dir = TempDir::new("race");
     let (store, root) = store_in(&dir, AccessPolicy::RootsOnly);
     let store = Arc::new(store);
-    let path = root.join("board.layerthing");
+    let path = root.join("board.dotwork-board");
     let first = store.write(&path, b"0", &ExpectedRev::Absent).unwrap();
     let writers = 12;
     let barrier = Arc::new(Barrier::new(writers));
@@ -160,8 +160,8 @@ fn opened_documents_count_only_on_the_desktop() {
     let dir = TempDir::new("policy");
     let outside = dir.join("elsewhere");
     std::fs::create_dir_all(&outside).unwrap();
-    std::fs::write(outside.join("doc.layerthing"), b"{}").unwrap();
-    let doc = outside.join("doc.layerthing");
+    std::fs::write(outside.join("doc.dotwork-board"), b"{}").unwrap();
+    let doc = outside.join("doc.dotwork-board");
 
     let (roots_only, _) = store_in(&dir, AccessPolicy::RootsOnly);
     let desktop = FileSystemStore::new(roots_only.roots().clone(), dir.join("blobs"), AccessPolicy::LocalDesktop);
@@ -184,7 +184,7 @@ fn the_memory_store_keeps_the_same_rules() {
     let (disk, root) = store_in(&dir, AccessPolicy::RootsOnly);
     let memory = MemoryStore::new(Roots::new([root.clone()]), AccessPolicy::RootsOnly);
     let stores: [&dyn ProjectStore; 2] = [&disk, &memory];
-    let path = root.join("x/board.layerthing");
+    let path = root.join("x/board.dotwork-board");
     let mut revs = Vec::new();
     for store in stores {
         let first = store.write(&path, b"one", &ExpectedRev::Absent).unwrap();

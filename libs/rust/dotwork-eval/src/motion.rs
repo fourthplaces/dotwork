@@ -233,7 +233,7 @@ impl TransitionSlots {
     }
 }
 
-/// One node of a motion tree: a LayerThing layer, a pass, a Brushwork entity.
+/// One node of a motion tree: a Dotwork layer, a pass, a Brushwork entity.
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct MotionNode {
     pub id: String,

@@ -1,4 +1,4 @@
-//! Answering commands: LayerThing's on a board ([`BoardSession::dispatch`]), the web studio's on a
+//! Answering commands: Dotwork's on a board ([`BoardSession::dispatch`]), the web studio's on a
 //! canvas ([`BoardSession::execute_studio`]), and the app-level router over open boards and the
 //! workspace ([`Studio`]).
 //!
@@ -164,7 +164,7 @@ fn with_skipped(mut result: Value, skipped: &BTreeMap<String, String>) -> Value 
     result
 }
 
-// MARK: - LayerThing commands on a board
+// MARK: - Dotwork commands on a board
 
 impl BoardSession {
     fn canvas_param(&self, params: &Value) -> Result<String, CommandError> {
@@ -173,7 +173,7 @@ impl BoardSession {
         Ok(id.to_string())
     }
 
-    /// Answers one of LayerThing's board commands (everything but `app.*`, `board.open` and
+    /// Answers one of Dotwork's board commands (everything but `app.*`, `board.open` and
     /// `look.check`, which [`Studio::call`] answers).
     pub fn dispatch(&mut self, origin: EditOrigin, command: &str, params: &Value) -> Result<CommandReply, CommandError> {
         let board = self.name();
@@ -874,7 +874,7 @@ impl Studio {
                 Ok(CommandReply::new(json!({ "commands": commands })))
             }
             "board.open" => {
-                let path = text(params, "path").ok_or_else(|| CommandError::new("Give a path to a .layerthing board file."))?;
+                let path = text(params, "path").ok_or_else(|| CommandError::new("Give a path to a .dotwork-board board file."))?;
                 let board = self.open_board(std::path::Path::new(path))?;
                 let opened = board.path().map(std::path::Path::to_path_buf).unwrap_or_default();
                 Ok(CommandReply::new(board.summary()).with(CommandEffect::OpenBoard { path: opened }))
@@ -896,7 +896,7 @@ impl Studio {
                     cmd["cmd"] = Value::from(command);
                     Ok(CommandReply::new(board.execute_studio(&canvas, origin, &cmd).to_json()))
                 }
-                Some(CommandKind::LayerThing) => self.board_mut(text(params, "board"))?.dispatch(origin, command, params),
+                Some(CommandKind::Board) => self.board_mut(text(params, "board"))?.dispatch(origin, command, params),
                 None => Err(CommandError::new(format!("No command {command}. app.commands lists them."))),
             },
         }

@@ -184,7 +184,7 @@ fn reading_is_strict() {
     }
     assert!(refused(|value| value["colour"] = json!("red")).contains("colour"));
     assert!(refused(|value| value["passes"][0]["shader"] = json!("x.wgsl")).contains("shader"));
-    assert!(refused(|value| value["format"] = json!("layerthing.look")).contains("\"dotwork.skin\""));
+    assert!(refused(|value| value["format"] = json!("dotwork.look")).contains("\"dotwork.skin\""));
     assert!(refused(|value| {
         value.as_object_mut().unwrap().remove("format");
     })

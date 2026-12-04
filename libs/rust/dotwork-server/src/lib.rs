@@ -18,10 +18,10 @@
 //! | `POST /api/dotwork/call` `{command, params?, origin?: "designer"\|"claude", expectedRev?}` | `{ok: true, result, effects, board?, rev?, dirty?}` or `{ok: false, error, code}` |
 //! | `GET /api/dotwork/events` | SSE: first `{type: "ready"}`, then `{type: "changed", command?, path?, board?, canvas?, origin?, effects?, external?, conflict?, gallery?, seq}`. With `Upgrade: websocket`, the same events as text frames, and `{id?, command, params, origin, expectedRev?}` frames answered by `{type: "reply", id, ...call reply}` |
 //! | `GET /api/dotwork/ws` | The WebSocket, by its own name |
-//! | `GET /api/dotwork/snapshot?board=<abs>` | `{ok: true, board: <layerthing.board wire JSON>, path, name, rev, dirty, archive, embedded, preview, external, showing, selected, pages, undo, redo, activity: [...], activityCursor, canvases: [...], errors, opened}` |
+//! | `GET /api/dotwork/snapshot?board=<abs>` | `{ok: true, board: <dotwork.board wire JSON>, path, name, rev, dirty, archive, embedded, preview, external, showing, selected, pages, undo, redo, activity: [...], activityCursor, canvases: [...], errors, opened}` |
 //! | `POST /api/dotwork/revert` `{board, id}` | Reverts one activity entry's inverse as the designer's edit: a call reply |
 //! | `GET /api/dotwork/file?path=<abs>` | The file's bytes when the store admits it (inside the roots, no hidden name below the root); `ETag` is its revision |
-//! | `GET /api/dotwork/file?board=<abs>&entry=skins/<id>/look.json` | An entry inside a ZIP `.layerthing` (or its `preview.png`) |
+//! | `GET /api/dotwork/file?board=<abs>&entry=skins/<id>/look.json` | An entry inside a ZIP `.dotwork-board` (or its `preview.png`) |
 //! | `GET /api/dotwork/commands` | `{ok: true, result: {commands}}`: the catalog plus this server's board commands |
 //! | `GET /api/dotwork/health` | `{ok: true, result: {server, version, policy, roots, routes, subscribers, watching}}` |
 //!

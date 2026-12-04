@@ -56,27 +56,27 @@ const dialValues = (v: unknown): Record<string, DialValue> => {
 // MARK: - Looks -> web render modules
 
 /**
- * The starter render module that draws a LayerThing look on the web. Only looks whose dials match a
+ * The starter render module that draws a Dotwork look on the web. Only looks whose dials match a
  * module's params one for one are listed; any other look shows its status and dials over a
  * placeholder rather than the wrong art.
  */
 const LOOK_MODULES: Record<string, string> = {
-  pop: 'layerthing-pop',
+  pop: 'pop',
   specks: 'specks-wgsl',
   tide: 'tide-wgsl',
   screen: 'screen-wgsl',
-  poster: 'layerthing-poster',
+  poster: 'poster',
 };
 
 const STARTER_MODULE_IDS = new Set([
   'currents-wgsl',
   'tide-wgsl',
   'screen-wgsl',
-  'layerthing-poster',
+  'poster',
   'omono-icon-wgsl',
   'specks-wgsl',
   'riso-print',
-  'layerthing-pop',
+  'pop',
 ]);
 
 /** `pop`, `examples/pop`, `/abs/pop/look.json` and `pop/` all name the look `pop`. */
@@ -130,7 +130,7 @@ export function normalizeGallery(result: unknown): GalleryCard[] {
 
 /** The kind a path most likely is, for a `?board=` link (the server's open says for sure). */
 export function guessKind(path: string): GalleryKind {
-  if (/\.(layerthing|zip)$/i.test(path)) return 'board';
+  if (/\.(dotwork-board|zip)$/i.test(path)) return 'board';
   if (/\.dotwork(\.json)?$/i.test(path)) return 'dotwork';
   if (/(^|\/)skin\.json$/i.test(path)) return 'skin';
   if (/(^|\/)book\.json$/i.test(path)) return 'brushwork';
@@ -139,7 +139,7 @@ export function guessKind(path: string): GalleryKind {
 
 export function fileStem(path: string): string {
   const base = path.replace(/\\/g, '/').replace(/\/+$/, '').split('/').pop() ?? path;
-  return base.replace(/\.(layerthing|dotwork|json|zip)$/i, '') || base;
+  return base.replace(/\.(dotwork-board|dotwork|json|zip)$/i, '') || base;
 }
 
 /** An authorized file through the server, for `<img src>` and fetch. */
@@ -507,7 +507,7 @@ function mergeLive(base: CanvasDraft | null, raw: unknown): CanvasDraft | null {
 
 /**
  * A board's content from its project (render-project/v2 from upgradeProjectJson, or the
- * layerthing.board itself when no upgrade is at hand) and the session's live canvases and activity.
+ * dotwork.board itself when no upgrade is at hand) and the session's live canvases and activity.
  */
 export function normalizeBoardContent(input: {
   project: unknown;

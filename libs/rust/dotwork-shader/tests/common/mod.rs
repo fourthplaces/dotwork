@@ -2,7 +2,7 @@
 //!
 //! Every fixture is a real file in this repository, found relative to this crate.
 //!
-//! Metal source is verified the way LayerThing loads it: `MTLDevice.makeLibrary(source:options:)` on
+//! Metal source is verified the way Dotwork loads it: `MTLDevice.makeLibrary(source:options:)` on
 //! this Mac's GPU, through a small Swift helper built once with `xcrun swiftc`, which also checks that
 //! the library has the functions the host looks up. When the helper can't be built or run, Xcode's
 //! offline compiler (`xcrun metal`) is used instead. On macOS, when neither can run, the tests fail
@@ -236,7 +236,7 @@ pub fn metal_available() -> bool {
     metal_verifier().is_some()
 }
 
-/// Checks Metal source with the compiler's default language version (how LayerThing loads looks): it
+/// Checks Metal source with the compiler's default language version (how Dotwork loads looks): it
 /// compiles into a library and, with the runtime helper, the library has each of `functions`. `Err`
 /// holds the compiler's diagnostics or the missing names.
 pub fn metal_compile(source: &str, functions: &[&str]) -> Result<(), String> {

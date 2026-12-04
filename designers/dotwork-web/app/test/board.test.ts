@@ -6,7 +6,7 @@ import { createMachine } from '@dotwork/machine';
 import { initialState, type DotworkState } from '../src/app/state.ts';
 import type { DotworkEvent } from '../src/app/events.ts';
 import { rootReducer } from '../src/app/reducer.ts';
-import type { GalleryCard, BoardPrefs } from '../src/domains/board/state.ts';
+import type { BoardCanvas, GalleryCard, BoardPrefs } from '../src/domains/board/state.ts';
 import type { BoardContent } from '../src/domains/board/events.ts';
 import {
   lookModuleFor,
@@ -63,11 +63,11 @@ const INSETS_ZERO: Insets = { left: 0, right: 0, top: 0, bottom: 0 };
 
 describe('lookModuleFor', () => {
   it('maps known look names to modules', () => {
-    assert.equal(lookModuleFor('pop'), 'layerthing-pop');
+    assert.equal(lookModuleFor('pop'), 'pop');
     assert.equal(lookModuleFor('specks'), 'specks-wgsl');
     assert.equal(lookModuleFor('tide'), 'tide-wgsl');
     assert.equal(lookModuleFor('screen'), 'screen-wgsl');
-    assert.equal(lookModuleFor('poster'), 'layerthing-poster');
+    assert.equal(lookModuleFor('poster'), 'poster');
   });
 
   it('recognises starter module IDs directly', () => {
@@ -77,7 +77,7 @@ describe('lookModuleFor', () => {
   });
 
   it('extracts look name from paths', () => {
-    assert.equal(lookModuleFor('/looks/pop/look.json'), 'layerthing-pop');
+    assert.equal(lookModuleFor('/looks/pop/look.json'), 'pop');
     assert.equal(lookModuleFor('examples/specks/'), 'specks-wgsl');
     assert.equal(lookModuleFor('C:\\art\\tide'), 'tide-wgsl');
   });
@@ -94,7 +94,7 @@ describe('normalizeGallery', () => {
   it('extracts cards from workspace.list result', () => {
     const result = {
       projects: [
-        { id: 'a', path: '/a.layerthing', title: 'Board A', kind: 'board', tags: ['v1'] },
+        { id: 'a', path: '/a.dotwork-board', title: 'Board A', kind: 'board', tags: ['v1'] },
         { id: 'b', path: '/b', title: 'Look B', kind: 'look' },
       ],
     };
@@ -142,7 +142,7 @@ describe('normalizeBoardContent', () => {
     const content = normalizeBoardContent({ project });
     assert.equal(content.canvases.length, 1);
     assert.equal(content.canvases[0].title, 'Pop One');
-    assert.equal(content.canvases[0].moduleId, 'layerthing-pop');
+    assert.equal(content.canvases[0].moduleId, 'pop');
     assert.equal(content.canvases[0].x, 100);
     assert.equal(content.canvases[0].y, 200);
     assert.equal(content.pages.length, 1);
@@ -181,7 +181,7 @@ describe('lookContent', () => {
     const look = { name: 'Pop', dials: [{ id: 'hue', type: 'number', default: 0.5 }], inputs: [] };
     const content = lookContent({ title: 'Pop', path: '/looks/pop', look, graph: null });
     assert.equal(content.canvases.length, 1);
-    assert.equal(content.canvases[0].moduleId, 'layerthing-pop');
+    assert.equal(content.canvases[0].moduleId, 'pop');
     assert.equal(content.canvases[0].dials.length, 1);
     assert.equal(content.canvases[0].values.hue, 0.5);
   });
@@ -336,8 +336,8 @@ describe('readActivity + readLogs', () => {
 });
 
 describe('guessKind', () => {
-  it('guesses board from .layerthing and .zip', () => {
-    assert.equal(guessKind('/a/my.layerthing'), 'board');
+  it('guesses board from .dotwork-board and .zip', () => {
+    assert.equal(guessKind('/a/my.dotwork-board'), 'board');
     assert.equal(guessKind('/a/archive.zip'), 'board');
   });
   it('guesses dotwork from .dotwork and .dotwork.json', () => {
@@ -351,7 +351,7 @@ describe('guessKind', () => {
 
 describe('fileStem', () => {
   it('strips known extensions', () => {
-    assert.equal(fileStem('/projects/my-board.layerthing'), 'my-board');
+    assert.equal(fileStem('/projects/my-board.dotwork-board'), 'my-board');
     assert.equal(fileStem('/projects/bundle.dotwork'), 'bundle');
   });
   it('handles trailing slashes', () => {
@@ -422,7 +422,7 @@ describe('fitTransform + viewportTransform', () => {
 describe('workspaceCards', () => {
   it('maps gallery cards to view model', () => {
     const gallery: GalleryCard[] = [
-      { id: '1', title: 'My Board', kind: 'board', path: '/a.layerthing', updatedAt: null, thumbnailPath: null, tags: ['demo'] },
+      { id: '1', title: 'My Board', kind: 'board', path: '/a.dotwork-board', updatedAt: null, thumbnailPath: null, tags: ['demo'] },
     ];
     const cards = workspaceCards(gallery);
     assert.equal(cards.length, 1);
@@ -438,10 +438,35 @@ describe('dialSections', () => {
       normalizeDialSpec({ id: 'b', type: 'number', default: 0, group: 'Shape' })!,
       normalizeDialSpec({ id: 'c', type: 'number', default: 0, group: 'Color' })!,
     ];
-    const values = { a: 0.5, b: 1, c: 0.3 };
-    const sections = dialSections(dials, values, [], []);
+    const canvas: BoardCanvas = {
+      id: 'c1',
+      title: 'Test',
+      page: 'p1',
+      x: 0,
+      y: 0,
+      width: 1080,
+      height: 1080,
+      look: null,
+      moduleId: null,
+      output: null,
+      url: null,
+      status: 'ready',
+      error: null,
+      isNew: false,
+      warnings: [],
+      dials,
+      values: { a: 0.5, b: 1, c: 0.3 },
+      locked: [],
+      driven: [],
+      graph: null,
+      logs: [],
+      triggers: [],
+      artwork: 'idle',
+      artworkError: null,
+    };
+    const sections = dialSections(canvas);
     assert.ok(sections.length >= 2);
-    const colorSection = sections.find((s) => s.label === 'Color');
+    const colorSection = sections.find((s) => s.title === 'Color');
     assert.ok(colorSection);
     assert.equal(colorSection!.controls.length, 2);
   });
@@ -468,7 +493,7 @@ describe('board reducer', () => {
       canvases: [
         {
           id: 'c1', title: 'Pop', page: 'p1', x: 0, y: 0, width: 1080, height: 1080,
-          look: 'pop', moduleId: 'layerthing-pop', output: null, url: null,
+          look: 'pop', moduleId: 'pop', output: null, url: null,
           status: 'ready', error: null, isNew: false, warnings: [],
           dials: [{ id: 'hue', label: 'Hue', type: 'number', min: 0, max: 1, step: 0.01, options: [], sweet: [], group: null, help: null, hidden: false, default: 0.5 }],
           values: { hue: 0.5 }, locked: [], driven: [], graph: null, logs: [], triggers: [],
@@ -478,10 +503,10 @@ describe('board reducer', () => {
       activity: [],
       viewport: null,
     };
-    let s = dispatch(initialState, { type: 'ui/appOpened', projects: [], boardPath: '/test.layerthing' });
+    let s = dispatch(initialState, { type: 'ui/appOpened', projects: [], boardPath: '/test.dotwork-board' });
     s = dispatch(s, {
       type: 'board/opened',
-      doc: { path: '/test.layerthing', kind: 'board', title: 'Test Board', rev: '1', live: true, summary: null, problems: [] },
+      doc: { path: '/test.dotwork-board', kind: 'board', title: 'Test Board', rev: '1', live: true, summary: null, problems: [] },
       content,
       prefs: null,
     });
@@ -494,7 +519,7 @@ describe('board reducer', () => {
   });
 
   it('opens to board screen when boardPath is provided', () => {
-    const s = dispatch(initialState, { type: 'ui/appOpened', projects: [], boardPath: '/test.layerthing' });
+    const s = dispatch(initialState, { type: 'ui/appOpened', projects: [], boardPath: '/test.dotwork-board' });
     assert.equal(s.workspace.screen, 'board');
   });
 
@@ -571,7 +596,7 @@ describe('board reducer', () => {
     assert.equal(s.board.dirty, true);
     s = dispatch(s, { type: 'ui/boardSavePressed' });
     assert.equal(s.board.saving, true);
-    s = dispatch(s, { type: 'board/saved', path: '/test.layerthing', rev: '2' });
+    s = dispatch(s, { type: 'board/saved', path: '/test.dotwork-board', rev: '2' });
     assert.equal(s.board.saving, false);
     assert.equal(s.board.dirty, false);
   });
@@ -613,9 +638,9 @@ describe('board reducer', () => {
   });
 
   it('board/openFailed returns to home', () => {
-    let s = dispatch(initialState, { type: 'ui/appOpened', projects: [], boardPath: '/bad.layerthing' });
+    let s = dispatch(initialState, { type: 'ui/appOpened', projects: [], boardPath: '/bad.dotwork-board' });
     assert.equal(s.workspace.screen, 'board');
-    s = dispatch(s, { type: 'board/openFailed', path: '/bad.layerthing', said: 'Not found' });
+    s = dispatch(s, { type: 'board/openFailed', path: '/bad.dotwork-board', said: 'Not found' });
     assert.equal(s.workspace.screen, 'home');
     assert.ok(s.board.notice);
     assert.equal(s.board.notice!.kind, 'error');

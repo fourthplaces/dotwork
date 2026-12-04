@@ -1,6 +1,6 @@
 //! Older files into the current formats, so every host loads one model.
 //!
-//! [`upgrade_legacy_module`] turns a LayerThing `look.json` or a `render-module/v1` manifest into
+//! [`upgrade_legacy_module`] turns a Dotwork `look.json` or a `render-module/v1` manifest into
 //! `render-module/v2` (a v2 manifest passes through). The mapping, field by field:
 //!
 //! | look.json / v1                         | render-module/v2                                        |
@@ -75,7 +75,7 @@ const MODULE_KEYS: &[&str] = &[
     "states", "transitions", "layers", "stages", "sizing", "pipeline", "extra",
 ];
 
-/// A LayerThing `look.json` (with or without its `format`), a `render-module/v1` or a
+/// A Dotwork `look.json` (with or without its `format`), a `render-module/v1` or a
 /// `render-module/v2` manifest, as `render-module/v2`.
 pub fn upgrade_legacy_module(raw: &str) -> Result<ModuleManifest, SchemaError> {
     let header: Header = serde_json::from_str(raw)?;
@@ -84,7 +84,7 @@ pub fn upgrade_legacy_module(raw: &str) -> Result<ModuleManifest, SchemaError> {
         Some(LEGACY_MODULE_SCHEMA) => module_from_v1(serde_json::from_str(raw)?, header.temporal.is_some()),
         Some(other) => {
             return Err(SchemaError::Invalid(format!(
-                "\"{other}\" isn't a module schema this build reads; it reads {MODULE_SCHEMA}, {LEGACY_MODULE_SCHEMA} and LayerThing look.json."
+                "\"{other}\" isn't a module schema this build reads; it reads {MODULE_SCHEMA}, {LEGACY_MODULE_SCHEMA} and Dotwork look.json."
             )))
         }
         None => match header.format.as_deref() {
@@ -150,21 +150,21 @@ pub fn upgrade_legacy_module_json(raw: &str) -> Result<String, SchemaError> {
 }
 
 /// What the runtime's old project upgrade said about anything that isn't a project or a board.
-pub const UNRECOGNIZED_PROJECT: &str = "Unrecognized project schema; expected render-project/v2 or layerthing.board";
+pub const UNRECOGNIZED_PROJECT: &str = "Unrecognized project schema; expected render-project/v2 or dotwork.board";
 
 /// The title a board gets as a project when it has none of its own (the old upgrade's).
-pub const BOARD_PROJECT_TITLE: &str = "LayerThing Board";
+pub const BOARD_PROJECT_TITLE: &str = "Dotwork Board";
 
-/// A `render-project/v2` project, or a LayerThing `layerthing.board` as one (the runtime's old
+/// A `render-project/v2` project, or a Dotwork `dotwork.board` as one (the runtime's old
 /// `upgradeProjectJson`). A canvas document with no `schema` gets `render-document/v2`. Anything else
-/// is refused with [`UNRECOGNIZED_PROJECT`]; a board saved by a newer LayerThing is refused as the app
+/// is refused with [`UNRECOGNIZED_PROJECT`]; a board saved by a newer Dotwork is refused as the app
 /// refuses it.
 ///
 /// A board becomes a project canvas by canvas, in order:
 ///
-/// | layerthing.board                  | render-project/v2                                                      |
+/// | dotwork.board                  | render-project/v2                                                      |
 /// |-----------------------------------|------------------------------------------------------------------------|
-/// | `title` (else "LayerThing Board") | `title`, and `id` as its slug                                           |
+/// | `title` (else "Dotwork Board") | `title`, and `id` as its slug                                           |
 /// | canvas `id`, `name`               | canvas `id`, `title` (the name, else the id)                            |
 /// | canvas `look`                     | a `document` (id: the canvas id) with one node `main` running that module, output `main.out` |
 /// | canvas `output`                   | `output_profile`                                                       |
@@ -202,7 +202,7 @@ pub fn upgrade_project_json(raw: &str) -> Result<String, SchemaError> {
     Ok(serde_json::to_string_pretty(&project_wire_value(&project)).unwrap_or_default())
 }
 
-/// [`upgrade_project`] on a file: a `*.layerthing` board or a project, told apart by what it says, not
+/// [`upgrade_project`] on a file: a `*.dotwork-board` board or a project, told apart by what it says, not
 /// by its name.
 pub fn upgrade_project_file(path: &Path) -> Result<RenderProject, SchemaError> {
     upgrade_project(&decode::read_text(path)?)

@@ -1,7 +1,7 @@
-//! The board's undo and redo stacks, as data (LayerThing registers closures with NSUndoManager; here
+//! The board's undo and redo stacks, as data (Dotwork registers closures with NSUndoManager; here
 //! a step is a list of [`UndoAction`]s the board performs).
 //!
-//! The rules NSUndoManager and `UndoSteps.swift` give LayerThing, kept here:
+//! The rules NSUndoManager and `UndoSteps.swift` give Dotwork, kept here:
 //! - A fresh edit pushes a step and clears redo.
 //! - Performing a step's actions registers their opposites into one step on the other stack, under
 //!   the same name ("Redo Add Canvas by Claude" stays that).

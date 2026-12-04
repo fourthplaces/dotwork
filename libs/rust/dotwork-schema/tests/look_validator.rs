@@ -13,7 +13,7 @@ use serde_json::{json, Value};
 
 /// The example look from docs/CONTRACT.md.
 const CONTRACT_LOOK: &str = r##"{
-  "format": "layerthing.look",
+  "format": "dotwork.look",
   "version": 1,
   "name": "Flux",
   "about": "Striped riso posters from one winding path.",
@@ -70,7 +70,7 @@ fn finds_duplicate_and_bad_ids() {
             "Dial id \"2fast\" isn't a valid identifier: use letters, digits and _, and don't start with a digit.",
             "Dial id \"\" isn't a valid identifier: use letters, digits and _, and don't start with a digit.",
             "Dial id \"café\" isn't a valid identifier: use letters, digits and _, and don't start with a digit.",
-            "Dial id \"half\" is a Metal keyword, so the generated LTDials struct won't compile. Rename it.",
+            "Dial id \"half\" is a Metal keyword, so the generated FlatDials struct won't compile. Rename it.",
         ]
     );
 }
@@ -186,8 +186,8 @@ fn finds_metal_names_steps_sizes_outputs_and_inputs() {
     assert_eq!(
         problems(&look),
         [
-            "Dial id \"FLT_MAX\" is a Metal macro, so the generated LTDials struct won't compile. Rename it.".to_string(),
-            "Dial id \"float4\" is the type of every LTDials field, so the struct won't compile once another dial follows it. Rename it.".to_string(),
+            "Dial id \"FLT_MAX\" is a Metal macro, so the generated FlatDials struct won't compile. Rename it.".to_string(),
+            "Dial id \"float4\" is the type of every FlatDials field, so the struct won't compile once another dial follows it. Rename it.".to_string(),
             "Dial \"flat\": step 0 should be above 0.".to_string(),
             "Dial \"back\": step -0.1 should be above 0.".to_string(),
             "The look has 2 metal outputs; a canvas only ever uses the first.".to_string(),
@@ -436,6 +436,6 @@ fn unknown_keys_are_named_by_path() {
         detect_unknown_keys(r#"{"nodes": [{"id": "n", "colour": 1}], "wires": [{"from": "n", "to": "n", "w": 2}]}"#, "x/graph.json"),
         ["x/graph.json: nodes[0].colour", "x/graph.json: wires[0].w"]
     );
-    assert_eq!(detect_unknown_keys(r#"{"a": 1}"#, "board.layerthing"), Vec::<String>::new());
+    assert_eq!(detect_unknown_keys(r#"{"a": 1}"#, "board.dotwork-board"), Vec::<String>::new());
     assert_eq!(detect_unknown_keys("{ nope", "look.json"), Vec::<String>::new());
 }

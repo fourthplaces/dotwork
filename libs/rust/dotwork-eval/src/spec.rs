@@ -1,7 +1,7 @@
 //! The typed runtime view of a look, read once from `serde_json::Value`.
 //!
 //! One reader covers both shapes the evaluator runs:
-//! - LayerThing `look.json` (`dials`, `inputs` with kinds `number|choice|bool|trigger|image`), and
+//! - Dotwork `look.json` (`dials`, `inputs` with kinds `number|choice|bool|trigger|image`), and
 //! - Dotwork `render-module/v2` (`params` with `press` roll policies, inputs with kind `scalar`,
 //!   layers that name `params`, blend stops as `{at, state}` objects, `presets`).
 //!
@@ -39,7 +39,7 @@ impl fmt::Display for SpecError {
 
 impl std::error::Error for SpecError {}
 
-/// What kind of value a dial holds. The first five are LayerThing's; the vector and camera types
+/// What kind of value a dial holds. The first five are Dotwork's; the vector and camera types
 /// are render-module/v2's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum DialType {
@@ -332,7 +332,7 @@ pub struct TransitionSpec {
     pub interruptible: Option<bool>,
     /// A `dotwork.skin/v1` motion. When set it replaces `duration` and `curve`;
     /// [`MotionSpec::Inherit`] takes each dial's motion from the look's [`MotionTree`] by phase.
-    /// `None` is the legacy LayerThing transition (`duration` + `curve`, the engine's exact curves).
+    /// `None` is the legacy Dotwork transition (`duration` + `curve`, the engine's exact curves).
     pub motion: Option<MotionSpec>,
 }
 

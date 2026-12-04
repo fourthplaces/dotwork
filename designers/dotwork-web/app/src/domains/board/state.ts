@@ -1,4 +1,4 @@
-// Board domain state: the workspace gallery (`workspace.list`) and the one open LayerThing board,
+// Board domain state: the workspace gallery (`workspace.list`) and the one open Dotwork board,
 // look, `.dotwork` or other project, as the Dotwork Studio session (dotwork-studio::Studio /
 // WorkspaceHost) describes it. Written ONLY by the board reducer.
 

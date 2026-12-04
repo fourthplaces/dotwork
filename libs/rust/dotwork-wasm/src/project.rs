@@ -30,7 +30,7 @@ pub struct WasmStudioProject {
 
 #[wasm_bindgen]
 impl WasmStudioProject {
-    // A `render-project/v2` project (what `upgradeProjectJson` returns), a LayerThing board, or an
+    // A `render-project/v2` project (what `upgradeProjectJson` returns), a Dotwork board, or an
     // older project with no schema. Revision 1, the first canvas selected.
     #[wasm_bindgen(constructor)]
     pub fn new(project_json: &str) -> Result<WasmStudioProject, JsValue> {

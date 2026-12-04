@@ -58,6 +58,25 @@ function dotworkWorkspace(): Plugin {
         console.warn(`[dotwork-workspace] failed to start companion: ${err}`);
       }
 
+      // Wait briefly for the companion health endpoint before Vite serves the first gallery request.
+      if (child) {
+        const deadline = Date.now() + (Number(process.env.DOTWORK_SERVER_WAIT_MS) || 15_000);
+        while (Date.now() < deadline && child && child.exitCode === null) {
+          const probe = new AbortController();
+          const t = setTimeout(() => probe.abort(), 300);
+          try {
+            const resp = await fetch(`http://127.0.0.1:${port}/api/dotwork/health`, {
+              signal: probe.signal,
+            });
+            clearTimeout(t);
+            if (resp.ok) break;
+          } catch {
+            clearTimeout(t);
+          }
+          await new Promise((r) => setTimeout(r, 150));
+        }
+      }
+
       // Clean up on server close or process exit.
       const kill = () => {
         if (child && !child.killed) {

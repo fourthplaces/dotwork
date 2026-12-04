@@ -13,7 +13,7 @@ pub fn repo() -> PathBuf {
 }
 
 pub fn examples() -> PathBuf {
-    repo().join("examples")
+    PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/workspace"))
 }
 
 pub fn modules_dir() -> PathBuf {
@@ -40,7 +40,7 @@ pub fn example_looks() -> Vec<String> {
     names
 }
 
-/// Every `*.layerthing` board under examples/, at any depth up to one folder down.
+/// Every `*.dotwork-board` board under the workspace fixture, at any depth up to one folder down.
 pub fn example_boards() -> Vec<PathBuf> {
     let mut boards = Vec::new();
     let mut folders = vec![examples()];
@@ -48,7 +48,7 @@ pub fn example_boards() -> Vec<PathBuf> {
     for folder in folders {
         for entry in std::fs::read_dir(&folder).expect("folder").filter_map(Result::ok) {
             let path = entry.path();
-            if path.extension().and_then(|ext| ext.to_str()) == Some("layerthing") {
+            if path.extension().and_then(|ext| ext.to_str()) == Some("dotwork-board") {
                 boards.push(path);
             }
         }

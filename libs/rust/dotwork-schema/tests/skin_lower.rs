@@ -733,7 +733,7 @@ fn what_a_host_saves_beyond_the_skin_format_is_refused_strictly() {
 #[test]
 fn a_look_or_module_the_core_decodes_saves_as_a_skin_that_validates_and_lowers() {
     let look = r#"{
-      "format": "layerthing.look",
+      "format": "dotwork.look",
       "version": 1,
       "name": "Specks",
       "outputs": [{ "kind": "metal", "entry": "outputs/metal/look.metal", "continuous": true }],

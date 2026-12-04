@@ -2,7 +2,7 @@
   "schema": "render-module/v2",
   "id": "tide-wgsl",
   "name": "Tide — OKLab Bands (Write-Once WGSL)",
-  "description": "Bands of colour that drift seamlessly in OKLab. Three simultaneous LayerThing state layers: a 12s drift loop, a tap that lifts bands with cast shadows, and a scroll blend layer that tilts them.",
+  "description": "Bands of colour that drift seamlessly in OKLab. Three simultaneous Dotwork state layers: a 12s drift loop, a tap that lifts bands with cast shadows, and a scroll blend layer that tilts them.",
   "temporal": "continuous",
   "targets": [
     { "backend": "wgsl", "entry": "shader.wgsl", "libs": ["lt::hash", "lt::noise", "lt::color"] }

@@ -2,7 +2,7 @@
 //! libs/render-host/src/runtime/types.ts). A module is one style function: its targets, ports,
 //! params with their press policy, presets, and the same states, transitions and layers a look has.
 //!
-//! Older modules (`render-module/v1`) and LayerThing looks become this through [`crate::upgrade`].
+//! Older modules (`render-module/v1`) and Dotwork looks become this through [`crate::upgrade`].
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -99,7 +99,7 @@ pub enum ParamCost {
 }
 
 impl ParamCost {
-    /// A LayerThing dial's `cost` word: a tier when it names one, otherwise a custom word.
+    /// A Dotwork dial's `cost` word: a tier when it names one, otherwise a custom word.
     pub fn from_word(word: &str) -> ParamCost {
         match CostTier::from(word) {
             CostTier::Other(custom) => ParamCost::Custom { custom },
@@ -340,7 +340,7 @@ pub struct ModuleBlend {
     pub unknown: Map<String, Value>,
 }
 
-/// A blend stop: `{ "at": 0, "state": "flat" }` or LayerThing's `[0, "flat"]`. Anything else is kept
+/// A blend stop: `{ "at": 0, "state": "flat" }` or Dotwork's `[0, "flat"]`. Anything else is kept
 /// as written.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]

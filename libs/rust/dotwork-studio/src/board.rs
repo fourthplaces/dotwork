@@ -1,4 +1,4 @@
-//! An open board (LayerThing's BoardModel and BoardActions): its pages, canvases, selection, view,
+//! An open board (Dotwork's BoardModel and BoardActions): its pages, canvases, selection, view,
 //! undo/redo and activity, read and written through a [`ProjectStore`].
 //!
 //! - Canvas ids are `c<n>`, never one the board has used this session, even for a canvas closed
@@ -29,7 +29,7 @@ use crate::undo::{UndoAction, UndoStack};
 
 /// Default size for a `url` canvas: a laptop browser window.
 pub const WEB_PAGE_SIZE: [f64; 2] = [1440.0, 900.0];
-/// Default size for a look canvas whose look prefers no size preset (LayerThing's setting default).
+/// Default size for a look canvas whose look prefers no size preset (Dotwork's setting default).
 pub const NEW_CANVAS_SIZE: [f64; 2] = [1080.0, 1080.0];
 /// Gap between a new canvas and the rightmost one on its page.
 pub const GAP: f64 = 100.0;
@@ -74,16 +74,16 @@ pub struct BoardSession {
     activity: ActivityLog,
     undo: UndoStack,
     dirty: bool,
-    /// `true` when this board was opened as (or carries) a single-file ZIP `.layerthing` archive.
+    /// `true` when this board was opened as (or carries) a single-file ZIP `.dotwork-board` archive.
     is_archive: bool,
-    /// Optional root `preview.png` stored inside a ZIP `.layerthing` archive.
+    /// Optional root `preview.png` stored inside a ZIP `.dotwork-board` archive.
     preview_png: Option<Vec<u8>>,
-    /// Embedded `skins/<id>/...` and `assets/...` files carried by a ZIP `.layerthing` archive.
+    /// Embedded `skins/<id>/...` and `assets/...` files carried by a ZIP `.dotwork-board` archive.
     embedded_files: BTreeMap<String, Vec<u8>>,
 }
 
 impl BoardSession {
-    /// Reads a board file (plain JSON or single-file ZIP `.layerthing` archive) through the store.
+    /// Reads a board file (plain JSON or single-file ZIP `.dotwork-board` archive) through the store.
     pub fn open(store: Arc<dyn ProjectStore>, clock: Arc<dyn Clock>, path: &Path) -> Result<BoardSession, CommandError> {
         let path = normalize(path)
             .ok_or_else(|| CommandError::new(format!("A board path must be absolute, not {}", path.display())))?;
@@ -109,7 +109,7 @@ impl BoardSession {
         BoardSession::from_board_package(store, clock, path, rev, board, None)
     }
 
-    /// A session over a board and optional embedded ZIP `.layerthing` package already read at `rev`.
+    /// A session over a board and optional embedded ZIP `.dotwork-board` package already read at `rev`.
     pub(crate) fn from_board_package(
         store: Arc<dyn ProjectStore>,
         clock: Arc<dyn Clock>,
@@ -214,12 +214,12 @@ impl BoardSession {
         self.dirty
     }
 
-    /// Whether this board is stored as a single-file ZIP `.layerthing` archive.
+    /// Whether this board is stored as a single-file ZIP `.dotwork-board` archive.
     pub fn is_archive(&self) -> bool {
         self.is_archive || !self.embedded_files.is_empty() || self.preview_png.is_some()
     }
 
-    /// Root `preview.png` bytes carried by a ZIP `.layerthing` archive, when present.
+    /// Root `preview.png` bytes carried by a ZIP `.dotwork-board` archive, when present.
     pub fn preview_png(&self) -> Option<&[u8]> {
         self.preview_png.as_deref()
     }
@@ -233,12 +233,12 @@ impl BoardSession {
         self.dirty = true;
     }
 
-    /// Embedded `skins/<id>/...` and `assets/...` entries carried by a ZIP `.layerthing` archive.
+    /// Embedded `skins/<id>/...` and `assets/...` entries carried by a ZIP `.dotwork-board` archive.
     pub fn embedded_files(&self) -> &BTreeMap<String, Vec<u8>> {
         &self.embedded_files
     }
 
-    /// Embeds a skin file at `skins/<skin_id>/<rel_path>` inside this `.layerthing` project archive.
+    /// Embeds a skin file at `skins/<skin_id>/<rel_path>` inside this `.dotwork-board` project archive.
     pub fn embed_skin_file(&mut self, skin_id: &str, rel_path: &str, bytes: Vec<u8>) {
         self.embedded_files
             .insert(format!("skins/{skin_id}/{rel_path}"), bytes);
@@ -246,7 +246,7 @@ impl BoardSession {
         self.dirty = true;
     }
 
-    /// Embeds an asset file at `assets/<rel_path>` inside this `.layerthing` project archive.
+    /// Embeds an asset file at `assets/<rel_path>` inside this `.dotwork-board` project archive.
     pub fn embed_asset(&mut self, rel_path: &str, bytes: Vec<u8>) {
         self.embedded_files
             .insert(format!("assets/{rel_path}"), bytes);
@@ -1108,7 +1108,7 @@ impl BoardSession {
     pub fn save(&mut self) -> Result<PathBuf, CommandError> {
         let Some(path) = self.path.clone() else {
             return Err(CommandError::new(format!(
-                "{} isn't saved yet. Save it once in LayerThing to give it a file.",
+                "{} isn't saved yet. Save it once in Dotwork to give it a file.",
                 self.name()
             )));
         };
@@ -1306,13 +1306,13 @@ pub(crate) fn load_look(store: &dyn ProjectStore, folder: &Path) -> Result<Loade
     Ok(loaded)
 }
 
-/// Reads an embedded look (`skins/<skin_id>/look.json` and optional `graph.json`) from a ZIP `.layerthing` archive.
+/// Reads an embedded look (`skins/<skin_id>/look.json` and optional `graph.json`) from a ZIP `.dotwork-board` archive.
 fn load_embedded_look(entries: &BTreeMap<String, Vec<u8>>, skin_id: &str) -> Result<LoadedLook, String> {
     let look_key = format!("skins/{skin_id}/{LOOK_FILE}");
     let failed = |error: &dyn std::fmt::Display| format!("Can't read {look_key}: {error}");
     let look_bytes = entries
         .get(&look_key)
-        .ok_or_else(|| format!("Can't read {look_key}: missing from .layerthing archive."))?;
+        .ok_or_else(|| format!("Can't read {look_key}: missing from .dotwork-board archive."))?;
     let text = std::str::from_utf8(look_bytes).map_err(|error| failed(&error))?;
     let mut warnings = Vec::new();
     let graph_key = format!("skins/{skin_id}/{GRAPH_FILE}");
@@ -1331,25 +1331,10 @@ fn load_embedded_look(entries: &BTreeMap<String, Vec<u8>>, skin_id: &str) -> Res
     Ok(loaded)
 }
 
-/// Decodes either a plain-JSON `.layerthing` board or a single-file ZIP `.layerthing` archive.
+/// Decodes a plain-JSON `.dotwork-board` board.
 pub(crate) fn decode_board_bytes(bytes: &[u8]) -> Result<(Board, Option<EmbeddedBoardPackage>), String> {
     if is_zip(bytes) {
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            let archive = dotwork_export::BoardArchive::from_bytes(bytes, dotwork_export::ReadLimits::default())
-                .map_err(|error| error.to_string())?;
-            return Ok((
-                archive.board,
-                Some(EmbeddedBoardPackage {
-                    preview_png: archive.preview_png,
-                    entries: archive.entries,
-                }),
-            ));
-        }
-        #[cfg(target_arch = "wasm32")]
-        {
-            return Err("ZIP .layerthing archives require a native build or host unzipper.".to_string());
-        }
+        return Err("ZIP board archives are not supported by Dotwork.".to_string());
     }
     let text = std::str::from_utf8(bytes).map_err(|error| error.to_string())?;
     let board = Board::from_json(text).map_err(|error| error.to_string())?;
@@ -1361,16 +1346,8 @@ fn encode_board_archive_bytes(
     preview_png: Option<Vec<u8>>,
     entries: BTreeMap<String, Vec<u8>>,
 ) -> Result<Vec<u8>, String> {
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        let archive = dotwork_export::BoardArchive { board, preview_png, entries };
-        archive.to_bytes().map_err(|error| error.to_string())
-    }
-    #[cfg(target_arch = "wasm32")]
-    {
-        let _ = (board, preview_png, entries);
-        Err("Writing ZIP .layerthing archives requires a native build.".to_string())
-    }
+    let _ = (board, preview_png, entries);
+    Err("ZIP board archives are not supported by Dotwork.".to_string())
 }
 
 /// How a board in `folder` names a look folder: relative when the board has a folder, else absolute.

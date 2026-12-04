@@ -30,7 +30,7 @@ fn decimals_of(v: f64) -> u32 {
     places
 }
 
-/// Canonical number clamp matching LayerThing `Dials.clamp` semantics, plus optional
+/// Canonical number clamp matching Dotwork `Dials.clamp` semantics, plus optional
 /// shortest-arc modular `wrap` (e.g. `wrap = 360.0` for angles).
 pub fn clamp_number(
     raw: f64,
@@ -103,7 +103,7 @@ pub fn hex_to_rgba(hex: &str) -> Option<[f32; 4]> {
 
 /// Four floats in `0..=1` from a seed string: 64-bit FNV-1a over UTF-8 bytes,
 /// split into four 16-bit lanes from the low end, each divided by `65535.0`.
-/// Bit-identical to LayerThing `MetalSource.seedFloats` and Dotwork `rng_seedFloats`.
+/// Bit-identical to Dotwork `MetalSource.seedFloats` and Dotwork `rng_seedFloats`.
 pub fn seed_floats(seed: &str) -> [f32; 4] {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for &b in seed.as_bytes() {

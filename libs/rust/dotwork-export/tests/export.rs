@@ -9,10 +9,9 @@ use std::path::{Path, PathBuf};
 
 use dotwork_export::{
     build::bundle_for_module, bundle_from_module_dir, check_destination, compile, content_hash, is_binary_media,
-    kotlin, metal, parse_platforms, published_bundle, read_module, render_host_module,
-    standalone::{dials_json, standalone_source, with_bridge},
+    kotlin, parse_platforms, published_bundle, read_module, render_host_module,
     swift, typescript, upgrade_skin, web_player, write_atomic, Artwork, BuildOptions, Container, ExportError,
-    PackedBundle, PosterRenderer, PosterStage, ReadLimits, Reference, RenderedFrame, Remix, Runners, ShaderSource,
+    PackedBundle, PosterRenderer, PosterStage, ReadLimits, RenderedFrame, Remix, Runners, ShaderSource,
     ShaderStage, SlotFill, Staging, StageOutput, StageRunner, POSTER_ENTRY, POSTER_MIME_TYPE,
 };
 use dotwork_export::{skin_shader_keys, CAPABILITIES_KEY, RECIPE_KEY};
@@ -381,48 +380,6 @@ fn upgrading_the_skin_carries_the_config_and_says_what_changed() {
     assert_eq!(config.params["main"]["mode"], json!("hard edge"));
     assert!(config.roles.is_empty());
     assert_eq!(upgraded.report.ran, ["shaders"], "the module changed, so its shaders were compiled again");
-}
-
-#[test]
-fn the_metal_export_matches_export_swift() {
-    let look = repo().join("examples/specks");
-    let dir = tempfile::tempdir().unwrap();
-    let destination = dir.path().join("specks-metal");
-    let files = metal(&look, Some(&spices()), &destination, Reference::Omit).unwrap();
-    assert_eq!(files, ["README.md", "dials.json", "look.metal", "states.json"]);
-    let source = std::fs::read_to_string(destination.join("look.metal")).unwrap();
-    assert!(source.starts_with("// Specks, exported from LayerThing. README.md says how to call it.\n"), "{source}");
-    assert!(source.contains("// spice: hash\n") && source.contains("// look: outputs/metal/look.metal\n"), "{source}");
-    assert!(!source.contains("\n#line 1 \""), "the #line marks after spice and look notes are gone");
-    let raw: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(look.join("look.json")).unwrap()).unwrap();
-    assert_eq!(std::fs::read_to_string(destination.join("dials.json")).unwrap(), dials_json(&raw));
-    assert!(dials_json(&raw).starts_with("{\n  \"dials\": [\n"));
-    let readme = std::fs::read_to_string(destination.join("README.md")).unwrap();
-    assert!(readme.contains("| Slot | Field | Type | Packing | Default, packed |"));
-    assert!(!readme.contains("reference.png"), "no picture was drawn, so none is listed");
-
-    // A second export into the same folder is refused, and leaves it as it was.
-    let again = metal(&look, Some(&spices()), &destination, Reference::Omit).unwrap_err();
-    assert!(again.to_string().ends_with("isn't empty. Export into a new folder, or empty this one first."));
-    assert_eq!(std::fs::read_dir(&destination).unwrap().count(), 4);
-}
-
-#[test]
-fn standalone_drops_only_line_marks_after_notes() {
-    let source = "a\n// spice: hash\n#line 1 \"spices/metal/hash.metal\"\nb\n#line 1 \"kept\"\n// look: x\n#line 1 \"look.metal\"\nc";
-    assert_eq!(standalone_source(source), "a\n// spice: hash\nb\n#line 1 \"kept\"\n// look: x\nc");
-}
-
-#[test]
-fn the_bridge_tag_lands_where_export_swift_puts_it() {
-    let tag = "<script src=\"bridge/layerthing.js\"></script>";
-    let src = "bridge/layerthing.js";
-    assert_eq!(with_bridge("<head><SCRIPT type=module>x</script>", src), format!("<head>{tag}\n<SCRIPT type=module>x</script>"));
-    assert_eq!(with_bridge("<head><scripts></scripts></head>", src), format!("<head><scripts></scripts>{tag}\n</head>"));
-    assert_eq!(with_bridge("<!DOCTYPE html><p>", src), format!("<!DOCTYPE html>\n{tag}<p>"));
-    assert_eq!(with_bridge("<p>", src), format!("{tag}\n<p>"));
-    let done = format!("{tag}\n<p>");
-    assert_eq!(with_bridge(&done, src), done);
 }
 
 #[test]

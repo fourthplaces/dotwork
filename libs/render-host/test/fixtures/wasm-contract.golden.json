@@ -2,156 +2,50 @@
   "schema": "dotwork.render-host.wasm-contract/v1",
   "contract": {
     "catalogNames": [
-      {
-        "name": "document.inspect",
-        "description": "Inspect the current StudioDocument, PublicInterface, and available modules.",
-        "input_schema": {
-          "properties": {},
-          "type": "object"
-        }
-      },
-      {
-        "name": "document.mutate",
-        "description": "Apply structured mutations (param edits, preset switches, locks) with revision check and non-clobbering hold deferral.",
-        "input_schema": {
-          "properties": {
-            "expected_revision": {
-              "type": "integer"
-            },
-            "mode": {
-              "enum": [
-                "apply",
-                "propose_candidate"
-              ],
-              "type": "string"
-            },
-            "mutations": {
-              "type": "array"
-            }
-          },
-          "required": [
-            "mutations"
-          ],
-          "type": "object"
-        }
-      },
-      {
-        "name": "modules.validate_and_preview",
-        "description": "Validate a candidate ModuleManifest (v2 or legacy) and return structured notices. Registered modules: [\"currents-wgsl\"]",
-        "input_schema": {
-          "properties": {
-            "manifest_json": {
-              "type": "string"
-            }
-          },
-          "required": [
-            "manifest_json"
-          ],
-          "type": "object"
-        }
-      },
-      {
-        "name": "sketch.upsert_mark",
-        "description": "Create or update a canvas SketchMark (Stroke, DirectedPath, Swirl, Region, Point).",
-        "input_schema": {
-          "required": [
-            "mark"
-          ],
-          "type": "object"
-        }
-      },
-      {
-        "name": "reading.bind",
-        "description": "Bind a SketchMark to a param/port via a 120 Hz local ReadingProjection.",
-        "input_schema": {
-          "required": [
-            "binding"
-          ],
-          "type": "object"
-        }
-      },
-      {
-        "name": "annotations.list",
-        "description": "List all spatial annotations and comment threads.",
-        "input_schema": {
-          "properties": {},
-          "type": "object"
-        }
-      },
-      {
-        "name": "annotations.upsert",
-        "description": "Create or update a spatial Annotation.",
-        "input_schema": {
-          "required": [
-            "annotation"
-          ],
-          "type": "object"
-        }
-      },
-      {
-        "name": "annotations.append",
-        "description": "Append a reply message to an existing Annotation thread without clobbering concurrent replies.",
-        "input_schema": {
-          "required": [
-            "annotation_id",
-            "message"
-          ],
-          "type": "object"
-        }
-      },
-      {
-        "name": "candidates.propose",
-        "description": "Propose a non-destructive Candidate for the Candidate Strip.",
-        "input_schema": {
-          "required": [
-            "candidate"
-          ],
-          "type": "object"
-        }
-      },
-      {
-        "name": "candidates.sweep",
-        "description": "Generate N non-destructive Dice + 15% Exploration Candidates in the Candidate Strip.",
-        "input_schema": {
-          "properties": {
-            "count": {
-              "maximum": 12,
-              "minimum": 1,
-              "type": "integer"
-            },
-            "mode": {
-              "enum": [
-                "sweet_only",
-                "explore15",
-                "full_range"
-              ],
-              "type": "string"
-            },
-            "seed_prefix": {
-              "type": "string"
-            }
-          },
-          "type": "object"
-        }
-      },
-      {
-        "name": "candidates.apply",
-        "description": "Apply a Candidate (fully or cherry-picked param subset) to the active document.",
-        "input_schema": {
-          "required": [
-            "candidate_id"
-          ],
-          "type": "object"
-        }
-      },
-      {
-        "name": "bundle.export",
-        "description": "Package a self-contained PublishedBundle (.rlbundle) with studio-only calibration fixtures stripped by type.",
-        "input_schema": {
-          "properties": {},
-          "type": "object"
-        }
-      }
+      "app.status",
+      "app.commands",
+      "board.open",
+      "board.save",
+      "board.list",
+      "page.list",
+      "page.add",
+      "page.show",
+      "page.rename",
+      "canvas.spawn",
+      "canvas.close",
+      "canvas.move",
+      "canvas.resize",
+      "canvas.select",
+      "canvas.screenshot",
+      "canvas.reload",
+      "canvas.logs",
+      "dials.get",
+      "dials.set",
+      "dials.roll",
+      "dials.reset",
+      "dials.lock",
+      "graph.get",
+      "states.get",
+      "inputs.set",
+      "inputs.trigger",
+      "activity.list",
+      "look.check",
+      "set_input",
+      "preview_scene",
+      "begin_hold",
+      "end_hold",
+      "apply_mutations",
+      "roll",
+      "preview_cue",
+      "preview_driver",
+      "reset_sim",
+      "generate_candidate_sweep",
+      "preview_candidate",
+      "workspace.roots",
+      "workspace.list",
+      "workspace.open",
+      "workspace.create",
+      "workspace.compile"
     ],
     "currents-wgsl": {
       "manifest": "85217f5903f77657",
@@ -173,26 +67,26 @@
           "scroll"
         ]
       },
-      "studioDocument": "0cae492fb81b2beb",
+      "studioDocument": "c78326f6fadeb7e1",
       "live": [
         {
           "sig": "7841547d8b1537b1",
           "frame": {
-            "width": 640,
-            "height": 400,
-            "backing_scale": 2,
-            "mm_per_px": null,
-            "transition_secs": 0,
-            "cue_secs": 0,
-            "cue_remaining_secs": null,
             "ambient_secs": 0,
+            "backing_scale": 2,
+            "calm": false,
+            "cue_remaining_secs": null,
+            "cue_secs": 0,
+            "height": 400,
+            "mm_per_px": null,
             "since_last_input_secs": 0,
-            "calm": false
+            "transition_secs": 0,
+            "width": 640
           },
           "active": "currents-classic",
           "schedule": {
-            "schedule": "animate",
-            "reason": "continuous_module"
+            "reason": "continuous_module",
+            "schedule": "animate"
           },
           "passes": [
             "currents-wgsl:9fb1068bfed8f1e0:4597688c861de475"
@@ -201,21 +95,21 @@
         {
           "sig": "706135168144379c",
           "frame": {
-            "width": 640,
-            "height": 400,
-            "backing_scale": 2,
-            "mm_per_px": null,
-            "transition_secs": 0.5,
-            "cue_secs": 0.5,
-            "cue_remaining_secs": null,
             "ambient_secs": 0.5,
+            "backing_scale": 2,
+            "calm": false,
+            "cue_remaining_secs": null,
+            "cue_secs": 0.5,
+            "height": 400,
+            "mm_per_px": null,
             "since_last_input_secs": 0.5,
-            "calm": false
+            "transition_secs": 0.5,
+            "width": 640
           },
           "active": "currents-classic",
           "schedule": {
-            "schedule": "animate",
-            "reason": "continuous_module"
+            "reason": "continuous_module",
+            "schedule": "animate"
           },
           "passes": [
             "currents-wgsl:9fb1068bfed8f1e0:4597688c861de475"
@@ -224,35 +118,34 @@
         {
           "sig": "7998ee432481c710",
           "frame": {
-            "width": 640,
-            "height": 400,
-            "backing_scale": 2,
-            "mm_per_px": null,
-            "transition_secs": 2.25,
-            "cue_secs": 2.25,
-            "cue_remaining_secs": null,
             "ambient_secs": 2.25,
+            "backing_scale": 2,
+            "calm": false,
+            "cue_remaining_secs": null,
+            "cue_secs": 2.25,
+            "height": 400,
+            "mm_per_px": null,
             "since_last_input_secs": 2.25,
-            "calm": false
+            "transition_secs": 2.25,
+            "width": 640
           },
           "active": "currents-classic",
           "schedule": {
-            "schedule": "animate",
-            "reason": "continuous_module"
+            "reason": "continuous_module",
+            "schedule": "animate"
           },
           "passes": [
             "currents-wgsl:9fb1068bfed8f1e0:4597688c861de475"
           ]
         }
       ],
-      "catalog": "e61cd05f8eb48703",
+      "catalog": "93ba7b048910b501",
       "bundle": {
-        "sig": "56c8f418e1a4475c",
+        "sig": "5197e0c0f8f70aa2",
         "keys": [
           "assets",
           "document",
           "modules",
-          "poster",
           "schema",
           "shaders",
           "slot_assets"
@@ -267,7 +160,7 @@
       },
       "studioPlayer": {
         "iface": {
-          "sig": "83456141b874d100",
+          "sig": "217637a3d082089b",
           "params": 30,
           "cues": [
             "tap",
@@ -285,21 +178,21 @@
           {
             "sig": "7841547d8b1537b1",
             "frame": {
-              "width": 640,
-              "height": 400,
-              "backing_scale": 2,
-              "mm_per_px": null,
-              "transition_secs": 0,
-              "cue_secs": 0,
-              "cue_remaining_secs": null,
               "ambient_secs": 0,
+              "backing_scale": 2,
+              "calm": false,
+              "cue_remaining_secs": null,
+              "cue_secs": 0,
+              "height": 400,
+              "mm_per_px": null,
               "since_last_input_secs": 0,
-              "calm": false
+              "transition_secs": 0,
+              "width": 640
             },
             "active": "currents-classic",
             "schedule": {
-              "schedule": "animate",
-              "reason": "continuous_module"
+              "reason": "continuous_module",
+              "schedule": "animate"
             },
             "passes": [
               "currents-wgsl:9fb1068bfed8f1e0:4597688c861de475"
@@ -308,21 +201,21 @@
           {
             "sig": "706135168144379c",
             "frame": {
-              "width": 640,
-              "height": 400,
-              "backing_scale": 2,
-              "mm_per_px": null,
-              "transition_secs": 0.5,
-              "cue_secs": 0.5,
-              "cue_remaining_secs": null,
               "ambient_secs": 0.5,
+              "backing_scale": 2,
+              "calm": false,
+              "cue_remaining_secs": null,
+              "cue_secs": 0.5,
+              "height": 400,
+              "mm_per_px": null,
               "since_last_input_secs": 0.5,
-              "calm": false
+              "transition_secs": 0.5,
+              "width": 640
             },
             "active": "currents-classic",
             "schedule": {
-              "schedule": "animate",
-              "reason": "continuous_module"
+              "reason": "continuous_module",
+              "schedule": "animate"
             },
             "passes": [
               "currents-wgsl:9fb1068bfed8f1e0:4597688c861de475"
@@ -331,21 +224,21 @@
           {
             "sig": "7998ee432481c710",
             "frame": {
-              "width": 640,
-              "height": 400,
-              "backing_scale": 2,
-              "mm_per_px": null,
-              "transition_secs": 2.25,
-              "cue_secs": 2.25,
-              "cue_remaining_secs": null,
               "ambient_secs": 2.25,
+              "backing_scale": 2,
+              "calm": false,
+              "cue_remaining_secs": null,
+              "cue_secs": 2.25,
+              "height": 400,
+              "mm_per_px": null,
               "since_last_input_secs": 2.25,
-              "calm": false
+              "transition_secs": 2.25,
+              "width": 640
             },
             "active": "currents-classic",
             "schedule": {
-              "schedule": "animate",
-              "reason": "continuous_module"
+              "reason": "continuous_module",
+              "schedule": "animate"
             },
             "passes": [
               "currents-wgsl:9fb1068bfed8f1e0:4597688c861de475"
@@ -359,21 +252,21 @@
         "afterDriver": {
           "sig": "9523cb9586ecbb9f",
           "frame": {
-            "width": 640,
-            "height": 400,
-            "backing_scale": 2,
-            "mm_per_px": null,
-            "transition_secs": 0.5,
-            "cue_secs": 0.5,
-            "cue_remaining_secs": null,
             "ambient_secs": 0.5,
+            "backing_scale": 2,
+            "calm": false,
+            "cue_remaining_secs": null,
+            "cue_secs": 0.5,
+            "height": 400,
+            "mm_per_px": null,
             "since_last_input_secs": 0.5,
-            "calm": false
+            "transition_secs": 0.5,
+            "width": 640
           },
           "active": "currents-classic",
           "schedule": {
-            "schedule": "animate",
-            "reason": "continuous_module"
+            "reason": "continuous_module",
+            "schedule": "animate"
           },
           "passes": [
             "currents-wgsl:a5d291ac827d8c54:4f9692f553e23302"
@@ -383,7 +276,7 @@
       "readerPlayer": "same-as-studioPlayer"
     },
     "tide-wgsl": {
-      "manifest": "658b6b2670de43fa",
+      "manifest": "a93ca735de0d1d27",
       "shaderTargets": [
         "glsl_es300",
         "metal_msl",
@@ -406,26 +299,26 @@
           "scroll"
         ]
       },
-      "studioDocument": "4fa61a3df8fbe5e9",
+      "studioDocument": "a265629ca34fa9d6",
       "live": [
         {
           "sig": "d7439ef320bed1b8",
           "frame": {
-            "width": 640,
-            "height": 400,
-            "backing_scale": 2,
-            "mm_per_px": null,
-            "transition_secs": 0,
-            "cue_secs": 0,
-            "cue_remaining_secs": null,
             "ambient_secs": 0,
+            "backing_scale": 2,
+            "calm": false,
+            "cue_remaining_secs": null,
+            "cue_secs": 0,
+            "height": 400,
+            "mm_per_px": null,
             "since_last_input_secs": 0,
-            "calm": false
+            "transition_secs": 0,
+            "width": 640
           },
           "active": "amber-indigo",
           "schedule": {
-            "schedule": "animate",
-            "reason": "layer_state_transition"
+            "reason": "layer_state_transition",
+            "schedule": "animate"
           },
           "passes": [
             "tide-wgsl:e9a887ad5b9299fd:b0d2e00c8ef7b002"
@@ -434,21 +327,21 @@
         {
           "sig": "908c305b3b882f10",
           "frame": {
-            "width": 640,
-            "height": 400,
-            "backing_scale": 2,
-            "mm_per_px": null,
-            "transition_secs": 0.5,
-            "cue_secs": 0.5,
-            "cue_remaining_secs": null,
             "ambient_secs": 0.5,
+            "backing_scale": 2,
+            "calm": false,
+            "cue_remaining_secs": null,
+            "cue_secs": 0.5,
+            "height": 400,
+            "mm_per_px": null,
             "since_last_input_secs": 0.5,
-            "calm": false
+            "transition_secs": 0.5,
+            "width": 640
           },
           "active": "amber-indigo",
           "schedule": {
-            "schedule": "animate",
-            "reason": "layer_state_transition"
+            "reason": "layer_state_transition",
+            "schedule": "animate"
           },
           "passes": [
             "tide-wgsl:8dc4cb33b0df52bf:daefba7a775fd443"
@@ -457,35 +350,34 @@
         {
           "sig": "8bfbdfe1dc399fa5",
           "frame": {
-            "width": 640,
-            "height": 400,
-            "backing_scale": 2,
-            "mm_per_px": null,
-            "transition_secs": 2.25,
-            "cue_secs": 2.25,
-            "cue_remaining_secs": null,
             "ambient_secs": 2.25,
+            "backing_scale": 2,
+            "calm": false,
+            "cue_remaining_secs": null,
+            "cue_secs": 2.25,
+            "height": 400,
+            "mm_per_px": null,
             "since_last_input_secs": 2.25,
-            "calm": false
+            "transition_secs": 2.25,
+            "width": 640
           },
           "active": "amber-indigo",
           "schedule": {
-            "schedule": "animate",
-            "reason": "layer_state_transition"
+            "reason": "layer_state_transition",
+            "schedule": "animate"
           },
           "passes": [
             "tide-wgsl:fb312c8204d8455a:4b990c17fb4f961a"
           ]
         }
       ],
-      "catalog": "84c83c6263ff27de",
+      "catalog": "93ba7b048910b501",
       "bundle": {
-        "sig": "2c778770b34a1435",
+        "sig": "1a4966d529add024",
         "keys": [
           "assets",
           "document",
           "modules",
-          "poster",
           "schema",
           "shaders",
           "slot_assets"
@@ -500,7 +392,7 @@
       },
       "studioPlayer": {
         "iface": {
-          "sig": "612dcaf26a3014cc",
+          "sig": "4513cecd1ef31642",
           "params": 7,
           "cues": [
             "tap",
@@ -519,21 +411,21 @@
           {
             "sig": "d7439ef320bed1b8",
             "frame": {
-              "width": 640,
-              "height": 400,
-              "backing_scale": 2,
-              "mm_per_px": null,
-              "transition_secs": 0,
-              "cue_secs": 0,
-              "cue_remaining_secs": null,
               "ambient_secs": 0,
+              "backing_scale": 2,
+              "calm": false,
+              "cue_remaining_secs": null,
+              "cue_secs": 0,
+              "height": 400,
+              "mm_per_px": null,
               "since_last_input_secs": 0,
-              "calm": false
+              "transition_secs": 0,
+              "width": 640
             },
             "active": "amber-indigo",
             "schedule": {
-              "schedule": "animate",
-              "reason": "layer_state_transition"
+              "reason": "layer_state_transition",
+              "schedule": "animate"
             },
             "passes": [
               "tide-wgsl:e9a887ad5b9299fd:b0d2e00c8ef7b002"
@@ -542,21 +434,21 @@
           {
             "sig": "908c305b3b882f10",
             "frame": {
-              "width": 640,
-              "height": 400,
-              "backing_scale": 2,
-              "mm_per_px": null,
-              "transition_secs": 0.5,
-              "cue_secs": 0.5,
-              "cue_remaining_secs": null,
               "ambient_secs": 0.5,
+              "backing_scale": 2,
+              "calm": false,
+              "cue_remaining_secs": null,
+              "cue_secs": 0.5,
+              "height": 400,
+              "mm_per_px": null,
               "since_last_input_secs": 0.5,
-              "calm": false
+              "transition_secs": 0.5,
+              "width": 640
             },
             "active": "amber-indigo",
             "schedule": {
-              "schedule": "animate",
-              "reason": "layer_state_transition"
+              "reason": "layer_state_transition",
+              "schedule": "animate"
             },
             "passes": [
               "tide-wgsl:8dc4cb33b0df52bf:daefba7a775fd443"
@@ -565,21 +457,21 @@
           {
             "sig": "8bfbdfe1dc399fa5",
             "frame": {
-              "width": 640,
-              "height": 400,
-              "backing_scale": 2,
-              "mm_per_px": null,
-              "transition_secs": 2.25,
-              "cue_secs": 2.25,
-              "cue_remaining_secs": null,
               "ambient_secs": 2.25,
+              "backing_scale": 2,
+              "calm": false,
+              "cue_remaining_secs": null,
+              "cue_secs": 2.25,
+              "height": 400,
+              "mm_per_px": null,
               "since_last_input_secs": 2.25,
-              "calm": false
+              "transition_secs": 2.25,
+              "width": 640
             },
             "active": "amber-indigo",
             "schedule": {
-              "schedule": "animate",
-              "reason": "layer_state_transition"
+              "reason": "layer_state_transition",
+              "schedule": "animate"
             },
             "passes": [
               "tide-wgsl:fb312c8204d8455a:4b990c17fb4f961a"
@@ -593,21 +485,21 @@
         "afterDriver": {
           "sig": "b303c4bf87c139d5",
           "frame": {
-            "width": 640,
-            "height": 400,
-            "backing_scale": 2,
-            "mm_per_px": null,
-            "transition_secs": 0.5,
-            "cue_secs": 0.5,
-            "cue_remaining_secs": null,
             "ambient_secs": 0.5,
+            "backing_scale": 2,
+            "calm": false,
+            "cue_remaining_secs": null,
+            "cue_secs": 0.5,
+            "height": 400,
+            "mm_per_px": null,
             "since_last_input_secs": 0.5,
-            "calm": false
+            "transition_secs": 0.5,
+            "width": 640
           },
           "active": "amber-indigo",
           "schedule": {
-            "schedule": "animate",
-            "reason": "layer_state_transition"
+            "reason": "layer_state_transition",
+            "schedule": "animate"
           },
           "passes": [
             "tide-wgsl:da8a5a8474a20c50:a7ab783029f4efaa"
@@ -617,7 +509,7 @@
       "readerPlayer": "same-as-studioPlayer"
     },
     "screen-wgsl": {
-      "manifest": "2d572bd1d3afb7fa",
+      "manifest": "a8fc2049c468fd3b",
       "shaderTargets": [
         "glsl_es300",
         "metal_msl",
@@ -634,21 +526,21 @@
           "scroll"
         ]
       },
-      "studioDocument": "47199d8efd463727",
+      "studioDocument": "81dd20c2d88aaba3",
       "live": [
         {
           "sig": "72fa53440b78a6b5",
           "frame": {
-            "width": 640,
-            "height": 400,
-            "backing_scale": 2,
-            "mm_per_px": null,
-            "transition_secs": 0,
-            "cue_secs": 0,
-            "cue_remaining_secs": null,
             "ambient_secs": 0,
+            "backing_scale": 2,
+            "calm": false,
+            "cue_remaining_secs": null,
+            "cue_secs": 0,
+            "height": 400,
+            "mm_per_px": null,
             "since_last_input_secs": 0,
-            "calm": false
+            "transition_secs": 0,
+            "width": 640
           },
           "active": "vermilion-cobalt",
           "schedule": {
@@ -661,16 +553,16 @@
         {
           "sig": "18b6f5005c08e9d2",
           "frame": {
-            "width": 640,
-            "height": 400,
-            "backing_scale": 2,
-            "mm_per_px": null,
-            "transition_secs": 0.5,
-            "cue_secs": 0.5,
-            "cue_remaining_secs": null,
             "ambient_secs": 0.5,
+            "backing_scale": 2,
+            "calm": false,
+            "cue_remaining_secs": null,
+            "cue_secs": 0.5,
+            "height": 400,
+            "mm_per_px": null,
             "since_last_input_secs": 0.5,
-            "calm": false
+            "transition_secs": 0.5,
+            "width": 640
           },
           "active": "vermilion-cobalt",
           "schedule": {
@@ -683,16 +575,16 @@
         {
           "sig": "14be8f257a856961",
           "frame": {
-            "width": 640,
-            "height": 400,
-            "backing_scale": 2,
-            "mm_per_px": null,
-            "transition_secs": 2.25,
-            "cue_secs": 2.25,
-            "cue_remaining_secs": null,
             "ambient_secs": 2.25,
+            "backing_scale": 2,
+            "calm": false,
+            "cue_remaining_secs": null,
+            "cue_secs": 2.25,
+            "height": 400,
+            "mm_per_px": null,
             "since_last_input_secs": 2.25,
-            "calm": false
+            "transition_secs": 2.25,
+            "width": 640
           },
           "active": "vermilion-cobalt",
           "schedule": {
@@ -703,14 +595,13 @@
           ]
         }
       ],
-      "catalog": "74a786fbd44324fd",
+      "catalog": "93ba7b048910b501",
       "bundle": {
-        "sig": "214915344b14d0cd",
+        "sig": "f775c331bc197494",
         "keys": [
           "assets",
           "document",
           "modules",
-          "poster",
           "schema",
           "shaders",
           "slot_assets"
@@ -725,7 +616,7 @@
       },
       "studioPlayer": {
         "iface": {
-          "sig": "c297fab640ff5594",
+          "sig": "bc200d2ebb2b3787",
           "params": 11,
           "cues": [
             "pulse"
@@ -740,16 +631,16 @@
           {
             "sig": "72fa53440b78a6b5",
             "frame": {
-              "width": 640,
-              "height": 400,
-              "backing_scale": 2,
-              "mm_per_px": null,
-              "transition_secs": 0,
-              "cue_secs": 0,
-              "cue_remaining_secs": null,
               "ambient_secs": 0,
+              "backing_scale": 2,
+              "calm": false,
+              "cue_remaining_secs": null,
+              "cue_secs": 0,
+              "height": 400,
+              "mm_per_px": null,
               "since_last_input_secs": 0,
-              "calm": false
+              "transition_secs": 0,
+              "width": 640
             },
             "active": "vermilion-cobalt",
             "schedule": {
@@ -762,16 +653,16 @@
           {
             "sig": "18b6f5005c08e9d2",
             "frame": {
-              "width": 640,
-              "height": 400,
-              "backing_scale": 2,
-              "mm_per_px": null,
-              "transition_secs": 0.5,
-              "cue_secs": 0.5,
-              "cue_remaining_secs": null,
               "ambient_secs": 0.5,
+              "backing_scale": 2,
+              "calm": false,
+              "cue_remaining_secs": null,
+              "cue_secs": 0.5,
+              "height": 400,
+              "mm_per_px": null,
               "since_last_input_secs": 0.5,
-              "calm": false
+              "transition_secs": 0.5,
+              "width": 640
             },
             "active": "vermilion-cobalt",
             "schedule": {
@@ -784,16 +675,16 @@
           {
             "sig": "14be8f257a856961",
             "frame": {
-              "width": 640,
-              "height": 400,
-              "backing_scale": 2,
-              "mm_per_px": null,
-              "transition_secs": 2.25,
-              "cue_secs": 2.25,
-              "cue_remaining_secs": null,
               "ambient_secs": 2.25,
+              "backing_scale": 2,
+              "calm": false,
+              "cue_remaining_secs": null,
+              "cue_secs": 2.25,
+              "height": 400,
+              "mm_per_px": null,
               "since_last_input_secs": 2.25,
-              "calm": false
+              "transition_secs": 2.25,
+              "width": 640
             },
             "active": "vermilion-cobalt",
             "schedule": {
@@ -811,16 +702,16 @@
         "afterDriver": {
           "sig": "da36618c759ed503",
           "frame": {
-            "width": 640,
-            "height": 400,
-            "backing_scale": 2,
-            "mm_per_px": null,
-            "transition_secs": 0.5,
-            "cue_secs": 0.5,
-            "cue_remaining_secs": null,
             "ambient_secs": 0.5,
+            "backing_scale": 2,
+            "calm": false,
+            "cue_remaining_secs": null,
+            "cue_secs": 0.5,
+            "height": 400,
+            "mm_per_px": null,
             "since_last_input_secs": 0.5,
-            "calm": false
+            "transition_secs": 0.5,
+            "width": 640
           },
           "active": "vermilion-cobalt",
           "schedule": {
@@ -833,11 +724,11 @@
       },
       "readerPlayer": "same-as-studioPlayer"
     },
-    "layerthing-poster": {
-      "manifest": "70cf65fb214e889d",
+    "poster": {
+      "manifest": "3b785d6eed8d6ae9",
       "shaderTargets": [],
       "document": {
-        "sig": "799a6c037063c6a4",
+        "sig": "a9c42f4ed4ff83d5",
         "scenes": [
           "swiss-cream",
           "cobalt-specimen",
@@ -849,96 +740,95 @@
           "scroll"
         ]
       },
-      "studioDocument": "9a0e393ad06ff86d",
+      "studioDocument": "a57b7b7a2a2630c2",
       "live": [
         {
-          "sig": "e748fb87b3680bfb",
+          "sig": "e41419b9abb2949a",
           "frame": {
-            "width": 640,
-            "height": 400,
-            "backing_scale": 2,
-            "mm_per_px": null,
-            "transition_secs": 0,
-            "cue_secs": 0,
-            "cue_remaining_secs": null,
             "ambient_secs": 0,
+            "backing_scale": 2,
+            "calm": false,
+            "cue_remaining_secs": null,
+            "cue_secs": 0,
+            "height": 400,
+            "mm_per_px": null,
             "since_last_input_secs": 0,
-            "calm": false
+            "transition_secs": 0,
+            "width": 640
           },
           "active": "swiss-cream",
           "schedule": {
             "schedule": "idle"
           },
           "passes": [
-            "layerthing-poster:8c1aa08f82ebcdf7:57edbb8eba5051f1"
+            "poster:8c1aa08f82ebcdf7:57edbb8eba5051f1"
           ]
         },
         {
-          "sig": "2d55128a9c4aa0e0",
+          "sig": "be362ced8be845f4",
           "frame": {
-            "width": 640,
-            "height": 400,
-            "backing_scale": 2,
-            "mm_per_px": null,
-            "transition_secs": 0.5,
-            "cue_secs": 0.5,
-            "cue_remaining_secs": null,
             "ambient_secs": 0.5,
+            "backing_scale": 2,
+            "calm": false,
+            "cue_remaining_secs": null,
+            "cue_secs": 0.5,
+            "height": 400,
+            "mm_per_px": null,
             "since_last_input_secs": 0.5,
-            "calm": false
+            "transition_secs": 0.5,
+            "width": 640
           },
           "active": "swiss-cream",
           "schedule": {
             "schedule": "idle"
           },
           "passes": [
-            "layerthing-poster:8c1aa08f82ebcdf7:57edbb8eba5051f1"
+            "poster:8c1aa08f82ebcdf7:57edbb8eba5051f1"
           ]
         },
         {
-          "sig": "58231eafeb691ee3",
+          "sig": "ce0295c326ff0a7c",
           "frame": {
-            "width": 640,
-            "height": 400,
-            "backing_scale": 2,
-            "mm_per_px": null,
-            "transition_secs": 2.25,
-            "cue_secs": 2.25,
-            "cue_remaining_secs": null,
             "ambient_secs": 2.25,
+            "backing_scale": 2,
+            "calm": false,
+            "cue_remaining_secs": null,
+            "cue_secs": 2.25,
+            "height": 400,
+            "mm_per_px": null,
             "since_last_input_secs": 2.25,
-            "calm": false
+            "transition_secs": 2.25,
+            "width": 640
           },
           "active": "swiss-cream",
           "schedule": {
             "schedule": "idle"
           },
           "passes": [
-            "layerthing-poster:8c1aa08f82ebcdf7:57edbb8eba5051f1"
+            "poster:8c1aa08f82ebcdf7:57edbb8eba5051f1"
           ]
         }
       ],
-      "catalog": "c7e4ca3a31d1ed78",
+      "catalog": "93ba7b048910b501",
       "bundle": {
-        "sig": "f261fd4da1b6635f",
+        "sig": "f1a7d51849beebd6",
         "keys": [
           "assets",
           "document",
           "modules",
-          "poster",
           "schema",
           "shaders",
           "slot_assets"
         ],
         "schema": "render-bundle/v2",
         "modules": [
-          "layerthing-poster"
+          "poster"
         ],
         "shaders": {}
       },
       "studioPlayer": {
         "iface": {
-          "sig": "b145de7009b129f8",
+          "sig": "fa44e1625d8ce885",
           "params": 9,
           "cues": [
             "tap",
@@ -955,69 +845,69 @@
         },
         "ticks": [
           {
-            "sig": "e748fb87b3680bfb",
+            "sig": "e41419b9abb2949a",
             "frame": {
-              "width": 640,
-              "height": 400,
-              "backing_scale": 2,
-              "mm_per_px": null,
-              "transition_secs": 0,
-              "cue_secs": 0,
-              "cue_remaining_secs": null,
               "ambient_secs": 0,
+              "backing_scale": 2,
+              "calm": false,
+              "cue_remaining_secs": null,
+              "cue_secs": 0,
+              "height": 400,
+              "mm_per_px": null,
               "since_last_input_secs": 0,
-              "calm": false
+              "transition_secs": 0,
+              "width": 640
             },
             "active": "swiss-cream",
             "schedule": {
               "schedule": "idle"
             },
             "passes": [
-              "layerthing-poster:8c1aa08f82ebcdf7:57edbb8eba5051f1"
+              "poster:8c1aa08f82ebcdf7:57edbb8eba5051f1"
             ]
           },
           {
-            "sig": "2d55128a9c4aa0e0",
+            "sig": "be362ced8be845f4",
             "frame": {
-              "width": 640,
-              "height": 400,
-              "backing_scale": 2,
-              "mm_per_px": null,
-              "transition_secs": 0.5,
-              "cue_secs": 0.5,
-              "cue_remaining_secs": null,
               "ambient_secs": 0.5,
+              "backing_scale": 2,
+              "calm": false,
+              "cue_remaining_secs": null,
+              "cue_secs": 0.5,
+              "height": 400,
+              "mm_per_px": null,
               "since_last_input_secs": 0.5,
-              "calm": false
+              "transition_secs": 0.5,
+              "width": 640
             },
             "active": "swiss-cream",
             "schedule": {
               "schedule": "idle"
             },
             "passes": [
-              "layerthing-poster:8c1aa08f82ebcdf7:57edbb8eba5051f1"
+              "poster:8c1aa08f82ebcdf7:57edbb8eba5051f1"
             ]
           },
           {
-            "sig": "58231eafeb691ee3",
+            "sig": "ce0295c326ff0a7c",
             "frame": {
-              "width": 640,
-              "height": 400,
-              "backing_scale": 2,
-              "mm_per_px": null,
-              "transition_secs": 2.25,
-              "cue_secs": 2.25,
-              "cue_remaining_secs": null,
               "ambient_secs": 2.25,
+              "backing_scale": 2,
+              "calm": false,
+              "cue_remaining_secs": null,
+              "cue_secs": 2.25,
+              "height": 400,
+              "mm_per_px": null,
               "since_last_input_secs": 2.25,
-              "calm": false
+              "transition_secs": 2.25,
+              "width": 640
             },
             "active": "swiss-cream",
             "schedule": {
               "schedule": "idle"
             },
             "passes": [
-              "layerthing-poster:8c1aa08f82ebcdf7:57edbb8eba5051f1"
+              "poster:8c1aa08f82ebcdf7:57edbb8eba5051f1"
             ]
           }
         ],
@@ -1026,25 +916,25 @@
           "outcome": "applied"
         },
         "afterDriver": {
-          "sig": "03d6f485f68aac95",
+          "sig": "54d45f5257ebd792",
           "frame": {
-            "width": 640,
-            "height": 400,
-            "backing_scale": 2,
-            "mm_per_px": null,
-            "transition_secs": 0.5,
-            "cue_secs": 0.5,
-            "cue_remaining_secs": null,
             "ambient_secs": 0.5,
+            "backing_scale": 2,
+            "calm": false,
+            "cue_remaining_secs": null,
+            "cue_secs": 0.5,
+            "height": 400,
+            "mm_per_px": null,
             "since_last_input_secs": 0.5,
-            "calm": false
+            "transition_secs": 0.5,
+            "width": 640
           },
           "active": "swiss-cream",
           "schedule": {
             "schedule": "idle"
           },
           "passes": [
-            "layerthing-poster:c652d55655fc098f:8e9502cd07dbbaf7"
+            "poster:c652d55655fc098f:8e9502cd07dbbaf7"
           ]
         }
       },
@@ -1069,21 +959,21 @@
           "scroll"
         ]
       },
-      "studioDocument": "73cadf8587f90854",
+      "studioDocument": "036e003e0eac262b",
       "live": [
         {
           "sig": "1bfd1e09479c9b6b",
           "frame": {
-            "width": 640,
-            "height": 400,
-            "backing_scale": 2,
-            "mm_per_px": null,
-            "transition_secs": 0,
-            "cue_secs": 0,
-            "cue_remaining_secs": null,
             "ambient_secs": 0,
+            "backing_scale": 2,
+            "calm": false,
+            "cue_remaining_secs": null,
+            "cue_secs": 0,
+            "height": 400,
+            "mm_per_px": null,
             "since_last_input_secs": 0,
-            "calm": false
+            "transition_secs": 0,
+            "width": 640
           },
           "active": "studio-mono",
           "schedule": {
@@ -1096,16 +986,16 @@
         {
           "sig": "7c8d490859a05b61",
           "frame": {
-            "width": 640,
-            "height": 400,
-            "backing_scale": 2,
-            "mm_per_px": null,
-            "transition_secs": 0.5,
-            "cue_secs": 0.5,
-            "cue_remaining_secs": null,
             "ambient_secs": 0.5,
+            "backing_scale": 2,
+            "calm": false,
+            "cue_remaining_secs": null,
+            "cue_secs": 0.5,
+            "height": 400,
+            "mm_per_px": null,
             "since_last_input_secs": 0.5,
-            "calm": false
+            "transition_secs": 0.5,
+            "width": 640
           },
           "active": "studio-mono",
           "schedule": {
@@ -1118,16 +1008,16 @@
         {
           "sig": "9df00ffafe717d71",
           "frame": {
-            "width": 640,
-            "height": 400,
-            "backing_scale": 2,
-            "mm_per_px": null,
-            "transition_secs": 2.25,
-            "cue_secs": 2.25,
-            "cue_remaining_secs": null,
             "ambient_secs": 2.25,
+            "backing_scale": 2,
+            "calm": false,
+            "cue_remaining_secs": null,
+            "cue_secs": 2.25,
+            "height": 400,
+            "mm_per_px": null,
             "since_last_input_secs": 2.25,
-            "calm": false
+            "transition_secs": 2.25,
+            "width": 640
           },
           "active": "studio-mono",
           "schedule": {
@@ -1138,14 +1028,13 @@
           ]
         }
       ],
-      "catalog": "bd47d2a4ecabf425",
+      "catalog": "93ba7b048910b501",
       "bundle": {
-        "sig": "bfcd37da054341e7",
+        "sig": "1585790bb81ef296",
         "keys": [
           "assets",
           "document",
           "modules",
-          "poster",
           "schema",
           "shaders",
           "slot_assets"
@@ -1160,7 +1049,7 @@
       },
       "studioPlayer": {
         "iface": {
-          "sig": "250e5ff3c108ff2a",
+          "sig": "b1272d129e3c67b0",
           "params": 9,
           "cues": [
             "pulse"
@@ -1178,16 +1067,16 @@
           {
             "sig": "1bfd1e09479c9b6b",
             "frame": {
-              "width": 640,
-              "height": 400,
-              "backing_scale": 2,
-              "mm_per_px": null,
-              "transition_secs": 0,
-              "cue_secs": 0,
-              "cue_remaining_secs": null,
               "ambient_secs": 0,
+              "backing_scale": 2,
+              "calm": false,
+              "cue_remaining_secs": null,
+              "cue_secs": 0,
+              "height": 400,
+              "mm_per_px": null,
               "since_last_input_secs": 0,
-              "calm": false
+              "transition_secs": 0,
+              "width": 640
             },
             "active": "studio-mono",
             "schedule": {
@@ -1200,16 +1089,16 @@
           {
             "sig": "7c8d490859a05b61",
             "frame": {
-              "width": 640,
-              "height": 400,
-              "backing_scale": 2,
-              "mm_per_px": null,
-              "transition_secs": 0.5,
-              "cue_secs": 0.5,
-              "cue_remaining_secs": null,
               "ambient_secs": 0.5,
+              "backing_scale": 2,
+              "calm": false,
+              "cue_remaining_secs": null,
+              "cue_secs": 0.5,
+              "height": 400,
+              "mm_per_px": null,
               "since_last_input_secs": 0.5,
-              "calm": false
+              "transition_secs": 0.5,
+              "width": 640
             },
             "active": "studio-mono",
             "schedule": {
@@ -1222,16 +1111,16 @@
           {
             "sig": "9df00ffafe717d71",
             "frame": {
-              "width": 640,
-              "height": 400,
-              "backing_scale": 2,
-              "mm_per_px": null,
-              "transition_secs": 2.25,
-              "cue_secs": 2.25,
-              "cue_remaining_secs": null,
               "ambient_secs": 2.25,
+              "backing_scale": 2,
+              "calm": false,
+              "cue_remaining_secs": null,
+              "cue_secs": 2.25,
+              "height": 400,
+              "mm_per_px": null,
               "since_last_input_secs": 2.25,
-              "calm": false
+              "transition_secs": 2.25,
+              "width": 640
             },
             "active": "studio-mono",
             "schedule": {
@@ -1249,16 +1138,16 @@
         "afterDriver": {
           "sig": "a3144f0eea70bbed",
           "frame": {
-            "width": 640,
-            "height": 400,
-            "backing_scale": 2,
-            "mm_per_px": null,
-            "transition_secs": 0.5,
-            "cue_secs": 0.5,
-            "cue_remaining_secs": null,
             "ambient_secs": 0.5,
+            "backing_scale": 2,
+            "calm": false,
+            "cue_remaining_secs": null,
+            "cue_secs": 0.5,
+            "height": 400,
+            "mm_per_px": null,
             "since_last_input_secs": 0.5,
-            "calm": false
+            "transition_secs": 0.5,
+            "width": 640
           },
           "active": "studio-mono",
           "schedule": {
@@ -1288,26 +1177,26 @@
           "scroll"
         ]
       },
-      "studioDocument": "e5bf47b86cdbcf3f",
+      "studioDocument": "2a9f60185076be6d",
       "live": [
         {
           "sig": "10316cb0607d0727",
           "frame": {
-            "width": 640,
-            "height": 400,
-            "backing_scale": 2,
-            "mm_per_px": null,
-            "transition_secs": 0,
-            "cue_secs": 0,
-            "cue_remaining_secs": null,
             "ambient_secs": 0,
+            "backing_scale": 2,
+            "calm": false,
+            "cue_remaining_secs": null,
+            "cue_secs": 0,
+            "height": 400,
+            "mm_per_px": null,
             "since_last_input_secs": 0,
-            "calm": false
+            "transition_secs": 0,
+            "width": 640
           },
           "active": "cobalt-cream",
           "schedule": {
-            "schedule": "animate",
-            "reason": "continuous_module"
+            "reason": "continuous_module",
+            "schedule": "animate"
           },
           "passes": [
             "specks-wgsl:11af76a5f5660d8a:eb96149e8cff6ae5"
@@ -1316,21 +1205,21 @@
         {
           "sig": "a24c2ffceca534da",
           "frame": {
-            "width": 640,
-            "height": 400,
-            "backing_scale": 2,
-            "mm_per_px": null,
-            "transition_secs": 0.5,
-            "cue_secs": 0.5,
-            "cue_remaining_secs": null,
             "ambient_secs": 0.5,
+            "backing_scale": 2,
+            "calm": false,
+            "cue_remaining_secs": null,
+            "cue_secs": 0.5,
+            "height": 400,
+            "mm_per_px": null,
             "since_last_input_secs": 0.5,
-            "calm": false
+            "transition_secs": 0.5,
+            "width": 640
           },
           "active": "cobalt-cream",
           "schedule": {
-            "schedule": "animate",
-            "reason": "continuous_module"
+            "reason": "continuous_module",
+            "schedule": "animate"
           },
           "passes": [
             "specks-wgsl:11af76a5f5660d8a:eb96149e8cff6ae5"
@@ -1339,35 +1228,34 @@
         {
           "sig": "d77b9f587e2cff45",
           "frame": {
-            "width": 640,
-            "height": 400,
-            "backing_scale": 2,
-            "mm_per_px": null,
-            "transition_secs": 2.25,
-            "cue_secs": 2.25,
-            "cue_remaining_secs": null,
             "ambient_secs": 2.25,
+            "backing_scale": 2,
+            "calm": false,
+            "cue_remaining_secs": null,
+            "cue_secs": 2.25,
+            "height": 400,
+            "mm_per_px": null,
             "since_last_input_secs": 2.25,
-            "calm": false
+            "transition_secs": 2.25,
+            "width": 640
           },
           "active": "cobalt-cream",
           "schedule": {
-            "schedule": "animate",
-            "reason": "continuous_module"
+            "reason": "continuous_module",
+            "schedule": "animate"
           },
           "passes": [
             "specks-wgsl:11af76a5f5660d8a:eb96149e8cff6ae5"
           ]
         }
       ],
-      "catalog": "10e5329200be1c8b",
+      "catalog": "93ba7b048910b501",
       "bundle": {
-        "sig": "2f31e5f4a3edd809",
+        "sig": "5a5c14683f037729",
         "keys": [
           "assets",
           "document",
           "modules",
-          "poster",
           "schema",
           "shaders",
           "slot_assets"
@@ -1382,7 +1270,7 @@
       },
       "studioPlayer": {
         "iface": {
-          "sig": "55f3e5c962f223d5",
+          "sig": "d66fea3b94f9f720",
           "params": 8,
           "cues": [
             "pulse"
@@ -1397,21 +1285,21 @@
           {
             "sig": "10316cb0607d0727",
             "frame": {
-              "width": 640,
-              "height": 400,
-              "backing_scale": 2,
-              "mm_per_px": null,
-              "transition_secs": 0,
-              "cue_secs": 0,
-              "cue_remaining_secs": null,
               "ambient_secs": 0,
+              "backing_scale": 2,
+              "calm": false,
+              "cue_remaining_secs": null,
+              "cue_secs": 0,
+              "height": 400,
+              "mm_per_px": null,
               "since_last_input_secs": 0,
-              "calm": false
+              "transition_secs": 0,
+              "width": 640
             },
             "active": "cobalt-cream",
             "schedule": {
-              "schedule": "animate",
-              "reason": "continuous_module"
+              "reason": "continuous_module",
+              "schedule": "animate"
             },
             "passes": [
               "specks-wgsl:11af76a5f5660d8a:eb96149e8cff6ae5"
@@ -1420,21 +1308,21 @@
           {
             "sig": "a24c2ffceca534da",
             "frame": {
-              "width": 640,
-              "height": 400,
-              "backing_scale": 2,
-              "mm_per_px": null,
-              "transition_secs": 0.5,
-              "cue_secs": 0.5,
-              "cue_remaining_secs": null,
               "ambient_secs": 0.5,
+              "backing_scale": 2,
+              "calm": false,
+              "cue_remaining_secs": null,
+              "cue_secs": 0.5,
+              "height": 400,
+              "mm_per_px": null,
               "since_last_input_secs": 0.5,
-              "calm": false
+              "transition_secs": 0.5,
+              "width": 640
             },
             "active": "cobalt-cream",
             "schedule": {
-              "schedule": "animate",
-              "reason": "continuous_module"
+              "reason": "continuous_module",
+              "schedule": "animate"
             },
             "passes": [
               "specks-wgsl:11af76a5f5660d8a:eb96149e8cff6ae5"
@@ -1443,21 +1331,21 @@
           {
             "sig": "d77b9f587e2cff45",
             "frame": {
-              "width": 640,
-              "height": 400,
-              "backing_scale": 2,
-              "mm_per_px": null,
-              "transition_secs": 2.25,
-              "cue_secs": 2.25,
-              "cue_remaining_secs": null,
               "ambient_secs": 2.25,
+              "backing_scale": 2,
+              "calm": false,
+              "cue_remaining_secs": null,
+              "cue_secs": 2.25,
+              "height": 400,
+              "mm_per_px": null,
               "since_last_input_secs": 2.25,
-              "calm": false
+              "transition_secs": 2.25,
+              "width": 640
             },
             "active": "cobalt-cream",
             "schedule": {
-              "schedule": "animate",
-              "reason": "continuous_module"
+              "reason": "continuous_module",
+              "schedule": "animate"
             },
             "passes": [
               "specks-wgsl:11af76a5f5660d8a:eb96149e8cff6ae5"
@@ -1471,21 +1359,21 @@
         "afterDriver": {
           "sig": "6edbbdd76cfce5bf",
           "frame": {
-            "width": 640,
-            "height": 400,
-            "backing_scale": 2,
-            "mm_per_px": null,
-            "transition_secs": 0.5,
-            "cue_secs": 0.5,
-            "cue_remaining_secs": null,
             "ambient_secs": 0.5,
+            "backing_scale": 2,
+            "calm": false,
+            "cue_remaining_secs": null,
+            "cue_secs": 0.5,
+            "height": 400,
+            "mm_per_px": null,
             "since_last_input_secs": 0.5,
-            "calm": false
+            "transition_secs": 0.5,
+            "width": 640
           },
           "active": "cobalt-cream",
           "schedule": {
-            "schedule": "animate",
-            "reason": "continuous_module"
+            "reason": "continuous_module",
+            "schedule": "animate"
           },
           "passes": [
             "specks-wgsl:5df954b804f86f91:ba8f2f8a5068b3b0"
@@ -1495,10 +1383,10 @@
       "readerPlayer": "same-as-studioPlayer"
     },
     "riso-print": {
-      "manifest": "48c96af05787f026",
+      "manifest": "723ef96d7a398112",
       "shaderTargets": [],
       "document": {
-        "sig": "b8a887119d61b188",
+        "sig": "14dd0afad65f6d93",
         "scenes": [
           "editorial",
           "particle-press",
@@ -1509,21 +1397,21 @@
           "scroll"
         ]
       },
-      "studioDocument": "e68f953d5ea2b610",
+      "studioDocument": "a06c5962f80903a2",
       "live": [
         {
           "sig": "3303c76861b8339b",
           "frame": {
-            "width": 640,
-            "height": 400,
-            "backing_scale": 2,
-            "mm_per_px": null,
-            "transition_secs": 0,
-            "cue_secs": 0,
-            "cue_remaining_secs": null,
             "ambient_secs": 0,
+            "backing_scale": 2,
+            "calm": false,
+            "cue_remaining_secs": null,
+            "cue_secs": 0,
+            "height": 400,
+            "mm_per_px": null,
             "since_last_input_secs": 0,
-            "calm": false
+            "transition_secs": 0,
+            "width": 640
           },
           "active": "editorial",
           "schedule": {
@@ -1536,16 +1424,16 @@
         {
           "sig": "68e00f8a3bff1f70",
           "frame": {
-            "width": 640,
-            "height": 400,
-            "backing_scale": 2,
-            "mm_per_px": null,
-            "transition_secs": 0.5,
-            "cue_secs": 0.5,
-            "cue_remaining_secs": null,
             "ambient_secs": 0.5,
+            "backing_scale": 2,
+            "calm": false,
+            "cue_remaining_secs": null,
+            "cue_secs": 0.5,
+            "height": 400,
+            "mm_per_px": null,
             "since_last_input_secs": 0.5,
-            "calm": false
+            "transition_secs": 0.5,
+            "width": 640
           },
           "active": "editorial",
           "schedule": {
@@ -1558,16 +1446,16 @@
         {
           "sig": "b778442b753d3f8c",
           "frame": {
-            "width": 640,
-            "height": 400,
-            "backing_scale": 2,
-            "mm_per_px": null,
-            "transition_secs": 2.25,
-            "cue_secs": 2.25,
-            "cue_remaining_secs": null,
             "ambient_secs": 2.25,
+            "backing_scale": 2,
+            "calm": false,
+            "cue_remaining_secs": null,
+            "cue_secs": 2.25,
+            "height": 400,
+            "mm_per_px": null,
             "since_last_input_secs": 2.25,
-            "calm": false
+            "transition_secs": 2.25,
+            "width": 640
           },
           "active": "editorial",
           "schedule": {
@@ -1578,14 +1466,13 @@
           ]
         }
       ],
-      "catalog": "8d3be3268259fef6",
+      "catalog": "93ba7b048910b501",
       "bundle": {
-        "sig": "2834b05beed345dd",
+        "sig": "6e980bb8d4f1fc2a",
         "keys": [
           "assets",
           "document",
           "modules",
-          "poster",
           "schema",
           "shaders",
           "slot_assets"
@@ -1598,7 +1485,7 @@
       },
       "studioPlayer": {
         "iface": {
-          "sig": "d13f9600f8b3c889",
+          "sig": "32843ecc3685bc09",
           "params": 11,
           "cues": [
             "pulse"
@@ -1617,16 +1504,16 @@
           {
             "sig": "9dcedfba7a06ef12",
             "frame": {
-              "width": 640,
-              "height": 400,
-              "backing_scale": 2,
-              "mm_per_px": null,
-              "transition_secs": 0,
-              "cue_secs": 0,
-              "cue_remaining_secs": null,
               "ambient_secs": 0,
+              "backing_scale": 2,
+              "calm": false,
+              "cue_remaining_secs": null,
+              "cue_secs": 0,
+              "height": 400,
+              "mm_per_px": null,
               "since_last_input_secs": 0,
-              "calm": false
+              "transition_secs": 0,
+              "width": 640
             },
             "active": "editorial",
             "schedule": {
@@ -1639,16 +1526,16 @@
           {
             "sig": "018fd04a2b633f57",
             "frame": {
-              "width": 640,
-              "height": 400,
-              "backing_scale": 2,
-              "mm_per_px": null,
-              "transition_secs": 0.5,
-              "cue_secs": 0.5,
-              "cue_remaining_secs": null,
               "ambient_secs": 0.5,
+              "backing_scale": 2,
+              "calm": false,
+              "cue_remaining_secs": null,
+              "cue_secs": 0.5,
+              "height": 400,
+              "mm_per_px": null,
               "since_last_input_secs": 0.5,
-              "calm": false
+              "transition_secs": 0.5,
+              "width": 640
             },
             "active": "editorial",
             "schedule": {
@@ -1661,16 +1548,16 @@
           {
             "sig": "ef7cdf8974a2d027",
             "frame": {
-              "width": 640,
-              "height": 400,
-              "backing_scale": 2,
-              "mm_per_px": null,
-              "transition_secs": 2.25,
-              "cue_secs": 2.25,
-              "cue_remaining_secs": null,
               "ambient_secs": 2.25,
+              "backing_scale": 2,
+              "calm": false,
+              "cue_remaining_secs": null,
+              "cue_secs": 2.25,
+              "height": 400,
+              "mm_per_px": null,
               "since_last_input_secs": 2.25,
-              "calm": false
+              "transition_secs": 2.25,
+              "width": 640
             },
             "active": "editorial",
             "schedule": {
@@ -1688,16 +1575,16 @@
         "afterDriver": {
           "sig": "38e96b6e45e897ce",
           "frame": {
-            "width": 640,
-            "height": 400,
-            "backing_scale": 2,
-            "mm_per_px": null,
-            "transition_secs": 0.5,
-            "cue_secs": 0.5,
-            "cue_remaining_secs": null,
             "ambient_secs": 0.5,
+            "backing_scale": 2,
+            "calm": false,
+            "cue_remaining_secs": null,
+            "cue_secs": 0.5,
+            "height": 400,
+            "mm_per_px": null,
             "since_last_input_secs": 0.5,
-            "calm": false
+            "transition_secs": 0.5,
+            "width": 640
           },
           "active": "editorial",
           "schedule": {
@@ -1710,11 +1597,11 @@
       },
       "readerPlayer": "same-as-studioPlayer"
     },
-    "layerthing-pop": {
-      "manifest": "0ea9950abda63727",
+    "pop": {
+      "manifest": "06ad9a20a750f246",
       "shaderTargets": [],
       "document": {
-        "sig": "779cd54591b355d9",
+        "sig": "4963be0248814fa5",
         "scenes": [
           "editorial",
           "fine-grid",
@@ -1726,99 +1613,98 @@
           "scroll"
         ]
       },
-      "studioDocument": "0968f7baaacb9c31",
+      "studioDocument": "6c9fd01a0af0e80f",
       "live": [
         {
-          "sig": "c52d9fd68f97ea1c",
+          "sig": "38b2745504c387e6",
           "frame": {
-            "width": 640,
-            "height": 400,
-            "backing_scale": 2,
-            "mm_per_px": null,
-            "transition_secs": 0,
-            "cue_secs": 0,
-            "cue_remaining_secs": null,
             "ambient_secs": 0,
+            "backing_scale": 2,
+            "calm": false,
+            "cue_remaining_secs": null,
+            "cue_secs": 0,
+            "height": 400,
+            "mm_per_px": null,
             "since_last_input_secs": 0,
-            "calm": false
+            "transition_secs": 0,
+            "width": 640
           },
           "active": "editorial",
           "schedule": {
-            "schedule": "animate",
-            "reason": "layer_state_transition"
+            "reason": "layer_state_transition",
+            "schedule": "animate"
           },
           "passes": [
-            "layerthing-pop:7ec14ea21696ecd4:25557b1b4ccbea75"
+            "pop:7ec14ea21696ecd4:25557b1b4ccbea75"
           ]
         },
         {
-          "sig": "5023a701fc56d4ad",
+          "sig": "aa2d071d04211243",
           "frame": {
-            "width": 640,
-            "height": 400,
-            "backing_scale": 2,
-            "mm_per_px": null,
-            "transition_secs": 0.5,
-            "cue_secs": 0.5,
-            "cue_remaining_secs": null,
             "ambient_secs": 0.5,
+            "backing_scale": 2,
+            "calm": false,
+            "cue_remaining_secs": null,
+            "cue_secs": 0.5,
+            "height": 400,
+            "mm_per_px": null,
             "since_last_input_secs": 0.5,
-            "calm": false
+            "transition_secs": 0.5,
+            "width": 640
           },
           "active": "editorial",
           "schedule": {
-            "schedule": "animate",
-            "reason": "layer_state_transition"
+            "reason": "layer_state_transition",
+            "schedule": "animate"
           },
           "passes": [
-            "layerthing-pop:7ec14ea21696ecd4:25557b1b4ccbea75"
+            "pop:7ec14ea21696ecd4:25557b1b4ccbea75"
           ]
         },
         {
-          "sig": "8845d527180c38fe",
+          "sig": "c0709eb882656765",
           "frame": {
-            "width": 640,
-            "height": 400,
-            "backing_scale": 2,
-            "mm_per_px": null,
-            "transition_secs": 2.25,
-            "cue_secs": 2.25,
-            "cue_remaining_secs": null,
             "ambient_secs": 2.25,
+            "backing_scale": 2,
+            "calm": false,
+            "cue_remaining_secs": null,
+            "cue_secs": 2.25,
+            "height": 400,
+            "mm_per_px": null,
             "since_last_input_secs": 2.25,
-            "calm": false
+            "transition_secs": 2.25,
+            "width": 640
           },
           "active": "editorial",
           "schedule": {
-            "schedule": "animate",
-            "reason": "continuous_module"
+            "reason": "continuous_module",
+            "schedule": "animate"
           },
           "passes": [
-            "layerthing-pop:7ec14ea21696ecd4:25557b1b4ccbea75"
+            "pop:7ec14ea21696ecd4:25557b1b4ccbea75"
           ]
         }
       ],
-      "catalog": "4e0b7ddd65bf7eb5",
+      "catalog": "93ba7b048910b501",
       "bundle": {
-        "sig": "862cc620408caa72",
+        "sig": "7a8c84b9de44848b",
         "keys": [
           "assets",
           "document",
           "modules",
-          "poster",
           "schema",
           "shaders",
           "slot_assets"
         ],
         "schema": "render-bundle/v2",
         "modules": [
-          "layerthing-pop"
+          "pop"
         ],
         "shaders": {}
       },
       "studioPlayer": {
         "iface": {
-          "sig": "65d00d0da83687e3",
+          "sig": "8f0c4ec0c3677ce4",
           "params": 5,
           "cues": [
             "tap",
@@ -1834,72 +1720,72 @@
         },
         "ticks": [
           {
-            "sig": "c52d9fd68f97ea1c",
+            "sig": "38b2745504c387e6",
             "frame": {
-              "width": 640,
-              "height": 400,
-              "backing_scale": 2,
-              "mm_per_px": null,
-              "transition_secs": 0,
-              "cue_secs": 0,
-              "cue_remaining_secs": null,
               "ambient_secs": 0,
+              "backing_scale": 2,
+              "calm": false,
+              "cue_remaining_secs": null,
+              "cue_secs": 0,
+              "height": 400,
+              "mm_per_px": null,
               "since_last_input_secs": 0,
-              "calm": false
+              "transition_secs": 0,
+              "width": 640
             },
             "active": "editorial",
             "schedule": {
-              "schedule": "animate",
-              "reason": "layer_state_transition"
+              "reason": "layer_state_transition",
+              "schedule": "animate"
             },
             "passes": [
-              "layerthing-pop:7ec14ea21696ecd4:25557b1b4ccbea75"
+              "pop:7ec14ea21696ecd4:25557b1b4ccbea75"
             ]
           },
           {
-            "sig": "5023a701fc56d4ad",
+            "sig": "aa2d071d04211243",
             "frame": {
-              "width": 640,
-              "height": 400,
-              "backing_scale": 2,
-              "mm_per_px": null,
-              "transition_secs": 0.5,
-              "cue_secs": 0.5,
-              "cue_remaining_secs": null,
               "ambient_secs": 0.5,
+              "backing_scale": 2,
+              "calm": false,
+              "cue_remaining_secs": null,
+              "cue_secs": 0.5,
+              "height": 400,
+              "mm_per_px": null,
               "since_last_input_secs": 0.5,
-              "calm": false
+              "transition_secs": 0.5,
+              "width": 640
             },
             "active": "editorial",
             "schedule": {
-              "schedule": "animate",
-              "reason": "layer_state_transition"
+              "reason": "layer_state_transition",
+              "schedule": "animate"
             },
             "passes": [
-              "layerthing-pop:7ec14ea21696ecd4:25557b1b4ccbea75"
+              "pop:7ec14ea21696ecd4:25557b1b4ccbea75"
             ]
           },
           {
-            "sig": "8845d527180c38fe",
+            "sig": "c0709eb882656765",
             "frame": {
-              "width": 640,
-              "height": 400,
-              "backing_scale": 2,
-              "mm_per_px": null,
-              "transition_secs": 2.25,
-              "cue_secs": 2.25,
-              "cue_remaining_secs": null,
               "ambient_secs": 2.25,
+              "backing_scale": 2,
+              "calm": false,
+              "cue_remaining_secs": null,
+              "cue_secs": 2.25,
+              "height": 400,
+              "mm_per_px": null,
               "since_last_input_secs": 2.25,
-              "calm": false
+              "transition_secs": 2.25,
+              "width": 640
             },
             "active": "editorial",
             "schedule": {
-              "schedule": "animate",
-              "reason": "continuous_module"
+              "reason": "continuous_module",
+              "schedule": "animate"
             },
             "passes": [
-              "layerthing-pop:7ec14ea21696ecd4:25557b1b4ccbea75"
+              "pop:7ec14ea21696ecd4:25557b1b4ccbea75"
             ]
           }
         ],
@@ -1908,26 +1794,26 @@
           "outcome": "applied"
         },
         "afterDriver": {
-          "sig": "ee866595b1a60f10",
+          "sig": "a70f898854d3b6f0",
           "frame": {
-            "width": 640,
-            "height": 400,
-            "backing_scale": 2,
-            "mm_per_px": null,
-            "transition_secs": 0.5,
-            "cue_secs": 0.5,
-            "cue_remaining_secs": null,
             "ambient_secs": 0.5,
+            "backing_scale": 2,
+            "calm": false,
+            "cue_remaining_secs": null,
+            "cue_secs": 0.5,
+            "height": 400,
+            "mm_per_px": null,
             "since_last_input_secs": 0.5,
-            "calm": false
+            "transition_secs": 0.5,
+            "width": 640
           },
           "active": "editorial",
           "schedule": {
-            "schedule": "animate",
-            "reason": "layer_state_transition"
+            "reason": "layer_state_transition",
+            "schedule": "animate"
           },
           "passes": [
-            "layerthing-pop:d98439d7929ffebe:f7ef4c23c024ed1b"
+            "pop:d98439d7929ffebe:f7ef4c23c024ed1b"
           ]
         }
       },
@@ -1935,7 +1821,7 @@
     },
     "project": {
       "initial": {
-        "sig": "64e73f4e06fdc6a6",
+        "sig": "cb60bfee3d014482",
         "revision": 1,
         "selected": "pop",
         "can_undo": false,
@@ -1960,13 +1846,13 @@
           "sig": "e0b1a6bd0804c9a3",
           "total": 64,
           "active": {
-            "phase": "hold",
-            "canvas_index": 0,
+            "active_part": null,
             "canvas_id": "pop",
+            "canvas_index": 0,
             "local_secs": 0,
-            "remaining_secs": 4,
+            "phase": "hold",
             "progress": 0,
-            "active_part": null
+            "remaining_secs": 4
           }
         },
         {
@@ -1974,13 +1860,13 @@
           "sig": "f1c381cfab7f83a5",
           "total": 64,
           "active": {
-            "phase": "hold",
-            "canvas_index": 0,
+            "active_part": null,
             "canvas_id": "pop",
+            "canvas_index": 0,
             "local_secs": 1,
-            "remaining_secs": 3,
+            "phase": "hold",
             "progress": 0.25,
-            "active_part": null
+            "remaining_secs": 3
           }
         },
         {
@@ -1988,13 +1874,13 @@
           "sig": "b8860213bcd3a9c8",
           "total": 64,
           "active": {
-            "phase": "hold",
-            "canvas_index": 0,
+            "active_part": null,
             "canvas_id": "pop",
+            "canvas_index": 0,
             "local_secs": 2.5,
-            "remaining_secs": 1.5,
+            "phase": "hold",
             "progress": 0.625,
-            "active_part": null
+            "remaining_secs": 1.5
           }
         },
         {
@@ -2002,13 +1888,13 @@
           "sig": "944ea5570e9e0b5b",
           "total": 64,
           "active": {
-            "phase": "hold",
-            "canvas_index": 1,
+            "active_part": null,
             "canvas_id": "specks",
+            "canvas_index": 1,
             "local_secs": 0,
-            "remaining_secs": 4,
+            "phase": "hold",
             "progress": 0,
-            "active_part": null
+            "remaining_secs": 4
           }
         },
         {
@@ -2016,13 +1902,13 @@
           "sig": "f2bb0c6be3e6acff",
           "total": 64,
           "active": {
-            "phase": "hold",
-            "canvas_index": 10,
+            "active_part": null,
             "canvas_id": "roll6",
+            "canvas_index": 10,
             "local_secs": 4,
-            "remaining_secs": 0,
+            "phase": "hold",
             "progress": 1,
-            "active_part": null
+            "remaining_secs": 0
           }
         }
       ],
@@ -2032,7 +1918,7 @@
           "outcome": "applied"
         },
         "snapshot": {
-          "sig": "4d497169223ff88c",
+          "sig": "80d4ea048f598818",
           "revision": 2,
           "selected": "pop",
           "can_undo": true,
@@ -2058,7 +1944,7 @@
           "outcome": "applied"
         },
         "snapshot": {
-          "sig": "a812876e41f4a63d",
+          "sig": "a6fc41b41e1a81a3",
           "revision": 3,
           "selected": "pop",
           "can_undo": false,
@@ -2084,7 +1970,7 @@
           "outcome": "applied"
         },
         "snapshot": {
-          "sig": "96a978b4e1e60b4f",
+          "sig": "8ec412484fc833ec",
           "revision": 4,
           "selected": "pop",
           "can_undo": true,
@@ -2110,7 +1996,7 @@
           "outcome": "rejected"
         },
         "snapshot": {
-          "sig": "96a978b4e1e60b4f",
+          "sig": "8ec412484fc833ec",
           "revision": 4,
           "selected": "pop",
           "can_undo": true,

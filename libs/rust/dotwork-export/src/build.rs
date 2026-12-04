@@ -1,6 +1,6 @@
 //! A `.dotwork` from a module folder (`dotwork compile ./skins/currents --targets web,ios,android`).
 //!
-//! The skin is one node, `main`, running the folder's module (`module.json`, or a LayerThing
+//! The skin is one node, `main`, running the folder's module (`module.json`, or a Dotwork
 //! `look.json` upgraded the way the runtime upgrades it). Its public interface comes from the
 //! manifest: every param that isn't hidden, a colour role for each param `role`, a slot for each
 //! medium input, a cue for each `trigger` input, a driver for each `scalar` input. A medium input is

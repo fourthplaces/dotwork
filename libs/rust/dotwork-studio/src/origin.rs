@@ -1,4 +1,4 @@
-//! Who made an edit (`EditOrigin` in LayerThing's CanvasModel.swift).
+//! Who made an edit (`EditOrigin` in Dotwork's CanvasModel.swift).
 
 use std::fmt;
 

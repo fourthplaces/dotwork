@@ -229,8 +229,8 @@ fn the_skin_is_a_dag_of_modules_it_carries() {
 #[test]
 fn only_a_web_frame_bundle_runs_code() {
     let mut plugin = valid();
-    plugin.skin.modules.insert("layerthing-poster".into(), module("poster"));
-    plugin.skin.document.nodes.push(serde_json::from_value(json!({ "id": "type", "module": "layerthing-poster" })).unwrap());
+    plugin.skin.modules.insert("poster".into(), module("poster"));
+    plugin.skin.document.nodes.push(serde_json::from_value(json!({ "id": "type", "module": "poster" })).unwrap());
     plugin.baked.assets.insert(
         "player".into(),
         asset(json!({ "mimeType": "text/javascript; charset=utf-8", "hash": "sha256:js", "chunk": "player.js" })),
@@ -239,7 +239,7 @@ fn only_a_web_frame_bundle_runs_code() {
     assert_eq!(
         plugin.problems(),
         [
-            "Module \"layerthing-poster\" has no wgsl target, so a sandboxed-gpu bundle can't run it; use runtimeClass web-frame.",
+            "Module \"poster\" has no wgsl target, so a sandboxed-gpu bundle can't run it; use runtimeClass web-frame.",
             "Asset \"art\" is image/svg+xml; only a web-frame bundle may carry scripts or pages.",
             "Asset \"player\" is text/javascript; charset=utf-8; only a web-frame bundle may carry scripts or pages.",
         ]

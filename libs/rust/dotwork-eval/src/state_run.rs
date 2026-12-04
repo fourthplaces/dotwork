@@ -1,4 +1,4 @@
-//! `StateRun`, the states runtime's bookkeeping for one canvas (LayerThing
+//! `StateRun`, the states runtime's bookkeeping for one canvas (Dotwork
 //! App/Sources/Model/CanvasModel+States.swift), with the host clock passed in instead of read.
 //!
 //! The canvas clock reads seconds since the canvas showed its first frame and restarts on reload, so

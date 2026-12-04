@@ -1,6 +1,6 @@
-# The Dotwork Rust Editor Core: one Cargo workspace shared by the LayerThing macOS app (through
-# dotwork-ffi), the Dotwork Web Designer (through dotwork-wasm) and the `dotwork` CLI.
-# See docs/unified-engine-and-designers-plan.md, section 4.
+# The Dotwork Rust Core: one Cargo workspace shared by native players (dotwork-player-ffi),
+# native compiler (dotwork-compiler-ffi), Dotwork Web Designer & @dotwork/player (dotwork-wasm),
+# the studio server (dotwork-server), and the `dotwork` CLI.
 
 [workspace]
 resolver = "2"
@@ -12,14 +12,12 @@ members = [
     "dotwork-studio",
     "dotwork-export",
     "dotwork-wasm",
-    "dotwork-ffi",
-    # The lean mobile player: dotwork-schema + dotwork-eval only (no naga, wgpu or studio). See
-    # docs/export-and-player-api.md, section 8, and fourthplaces/dotwork#1.
+    # The lean mobile/native player: dotwork-core + dotwork-schema + dotwork-eval only
+    # (no naga, wgpu, export or studio). See docs/export-and-player-api.md, section 8.
     "dotwork-player-ffi",
     "dotwork-cli",
     "dotwork-brushwork",
-    # The Studio over local HTTP/SSE/WebSocket for the Web Designer (`dotwork-serve`; `dotwork serve`
-    # in Phase 3). See libs/rust/dotwork-server/README.md.
+    # The Studio over local HTTP/SSE/WebSocket for the Web Designer (`dotwork-serve`).
     "dotwork-server",
 ]
 

@@ -1,4 +1,4 @@
-//! `dotwork-eval`: Dotwork's pure evaluator, shared by the LayerThing macOS app (through
+//! `dotwork-eval`: Dotwork's pure evaluator, shared by the Dotwork macOS app (through
 //! dotwork-ffi), the Dotwork Web Designer (through dotwork-wasm) and the `dotwork` CLI.
 //! See docs/unified-engine-and-designers-plan.md, section 4.3 (Crate 2).
 //!
@@ -6,9 +6,9 @@
 //!   `full_range`), roll/reset plans, and the FNV-1a seed hash.
 //! - [`curves`]: the engine's curves bit for bit, and natural springs that carry velocity into an
 //!   interruption.
-//! - [`state_machine`]: LayerThing's states, transitions, blends and layers as a pure function.
+//! - [`state_machine`]: Dotwork's states, transitions, blends and layers as a pure function.
 //! - [`state_run`]: the O(1) epoch + carry runtime around it.
-//! - [`pack`]: LTDials (`float4` per dial) and WGSL `Params` uniform packing.
+//! - [`pack`]: FlatDials (`float4` per dial) and WGSL `Params` uniform packing.
 //! - [`plan`]: a render document's RenderPlan per frame (scenes, transitions with velocity carry and
 //!   shortest-arc cameras, cues, drivers and the built-in `aspect` driver, dice ledger, schedule).
 //! - [`motion`]: section 5's physical springs, shortest-arc lanes and the Enter/Change/Exit
@@ -19,7 +19,7 @@
 //! - [`typed`]: dotwork-schema's typed documents, studio documents, manifests, bundles, skins and
 //!   sequences read into the runtime structs.
 //!
-//! LayerThingEngine (Swift) and libs/bridge/layerthing.js are the reference: every case, curve and
+//! DotworkEval (Swift) and libs/bridge/dotwork-bridge.js are the reference: every case, curve and
 //! clamp in libs/bridge/states.vectors.json is checked by tests/states_vectors.rs. The one raw wire
 //! format is `serde_json::Value`; looks and documents are read once into typed runtime structs
 //! ([`spec::Look`], [`plan::RenderDocument`]), from a `Value` or from dotwork-schema's types.
