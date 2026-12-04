@@ -384,12 +384,12 @@ export const boardEngine: EngineCreator<DotworkState, DotworkEvent, BoardEngineD
     dialTimers.set(canvasId, setTimeout(() => flushDials(canvasId), Math.max(wait, 0)));
   }
 
-  function rollLocally(canvasId: string) {
+  function rollLocally(canvasId: string, only?: string[]) {
     const c = getState().board.canvases.find((x) => x.id === canvasId);
     if (!c) return;
     const values: Record<string, DialValue> = {};
     for (const d of c.dials) {
-      if (d.hidden || c.locked.includes(d.id)) continue;
+      if (only ? !only.includes(d.id) : d.hidden || c.locked.includes(d.id)) continue;
       const v = rollValue(d);
       if (v !== null) values[d.id] = v;
     }
@@ -489,10 +489,11 @@ export const boardEngine: EngineCreator<DotworkState, DotworkEvent, BoardEngineD
         }
         case 'ui/boardDialsRolled': {
           if (!liveBoard()) {
-            rollLocally(event.canvasId);
+            rollLocally(event.canvasId, event.dialIds);
             break;
           }
-          command('dials.roll', { canvas: event.canvasId }, (result) => {
+          const named = event.dialIds && event.dialIds.length > 0 ? { dials: event.dialIds } : {};
+          command('dials.roll', { canvas: event.canvasId, ...named }, (result) => {
             dispatch({ type: 'board/dialsApplied', canvasId: event.canvasId, values: valuesOf(result) });
           });
           break;

@@ -224,6 +224,7 @@ export const boardReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) =
       if (c.page && c.page !== b.activePageId) showPage(draft, c.page);
       b.selectedCanvasId = c.id;
       c.isNew = false;
+      b.lastExternal = null;
       return;
     }
     case 'ui/boardCanvasDragged': {
@@ -242,6 +243,7 @@ export const boardReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) =
       if (value === null) return;
       c.values[event.dialId] = value;
       b.dirty = true;
+      b.lastExternal = null;
       return;
     }
     case 'ui/boardDialLockToggled': {

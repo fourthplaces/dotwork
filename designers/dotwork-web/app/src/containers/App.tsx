@@ -1,19 +1,27 @@
 import { HomeLibrary, StatusToast } from '@dotwork/ui';
 import { useDotwork, useSend } from '../app/hooks.ts';
+import { workspaceCards } from '../domains/board/view.ts';
 import { LeftPanel } from './LeftPanel.tsx';
 import { RightPanel } from './RightPanel.tsx';
 import { Stage } from './Stage.tsx';
 import { Modals } from './Modals.tsx';
+import { BoardScreen } from './Board.tsx';
 
 export function App(props: {
   onCanvasMount: (canvas: HTMLCanvasElement | null) => void;
   onBoardCanvasElement: (canvasId: string, el: HTMLCanvasElement | null) => void;
+  onBoardStageElement: (el: HTMLDivElement | null) => void;
+  onArtworkElement: (canvasId: string, el: HTMLCanvasElement | null) => void;
 }) {
   const send = useSend();
   const screen = useDotwork((s) => s.workspace.screen);
   const projects = useDotwork((s) => s.workspace.projects);
   const thumbnails = useDotwork((s) => s.workspace.thumbnails);
-  const notice = useDotwork((s) => s.store.notice);
+  const gallery = useDotwork((s) => s.board.gallery);
+  const opening = useDotwork((s) => s.board.opening?.path ?? null);
+  const storeNotice = useDotwork((s) => s.store.notice);
+  const boardNotice = useDotwork((s) => s.board.notice);
+  const notice = boardNotice ?? storeNotice;
 
   return (
     <>
@@ -34,9 +42,14 @@ export function App(props: {
               engineBadge: p.engineBadge,
             };
           })}
+          workspace={workspaceCards(gallery)}
+          workspaceOpening={opening}
           onOpenProject={(projectId) => send({ type: 'ui/projectOpened', projectId })}
+          onOpenWorkspaceCard={(card) => send({ type: 'ui/galleryCardOpened', path: card.path, kind: card.kind, title: card.title })}
           onNewProject={() => send({ type: 'ui/modalOpened', modal: 'newProject' })}
         />
+      ) : screen === 'board' ? (
+        <BoardScreen onStageElement={props.onBoardStageElement} onArtworkElement={props.onArtworkElement} />
       ) : (
         <>
           <Stage

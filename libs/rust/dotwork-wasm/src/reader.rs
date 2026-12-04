@@ -7,17 +7,20 @@
 //! runtime. Every call answers JSON in the original runtime's wire:
 //!
 //! - **Plans** ([`plan_wire`]): [`RenderPlan::to_value`] with the original's compatibility kept:
-//!   packed floats written as the shortest decimal of their `f32` (as serde writes an `f32`), the
-//!   unnamed default layer under `default`, `schedule.reason` in the original's words
+//!   `document_revision` from 1 (the original's first revision); packed floats written as the
+//!   shortest decimal of their `f32` (as serde writes an `f32`); every pass's `layers` with the
+//!   unnamed default layer `""` (`{state: null, progress: 1}` when it has no states);
+//!   `needs_prepare` on a node's first frame; `schedule.reason` in the original's words
 //!   (`scene_transition`, `layer_state_transition`, `continuous_module`) and conditions (states and
-//!   continuous modules animate whether or not the cue clock runs), `next_carry` (always `null`:
-//!   this runtime keeps its carries), `cue_beats` once a host sets them, and `cue_remaining_secs`
-//!   to the next beat.
+//!   continuous modules animate whether or not the cue clock runs); `next_carry`, where each node's
+//!   layers stand (`{state, progress, moving, start_secs, duration_secs}` by layer, start on the
+//!   cue clock); `cue_beats` once a host sets them, and `cue_remaining_secs` to the next beat.
 //! - **Outcomes**, tagged by `outcome`: `applied` / `unknown_public_param` / `unknown_role`
 //!   (params and roles, with `targets_updated`), `applied` / `unknown_slot` (inputs), `fired` /
-//!   `unknown_cue` / `failed` (cues), `applied` / `unknown_driver` (drivers, with
-//!   `bindings_updated` and `cues_fired`), `started` / `already_active` / `unknown_scene` (scenes);
-//!   rolls answer `{seed, rolled_nodes, ledger}`.
+//!   `unknown_cue` / `failed` (cues), `applied` / `unknown_driver` (drivers, with the document
+//!   bindings it moved as `bindings_updated` and `cues_fired`; a driver's first value has no
+//!   previous one, so it crosses nothing), `started` / `already_active` / `unknown_scene`
+//!   (scenes); rolls answer `{seed, rolled_nodes, ledger}`.
 //! - **Loading** starts the document's first scene (scene 0: the author's first preset), as the
 //!   original runtime did, unless a `.dotwork` config names its scene.
 //!
@@ -25,15 +28,17 @@
 //! lacks: these are refusals (`Err`, a JS exception). An id the bundle doesn't have is an outcome.
 //!
 //! `WasmRenderStudio` (the `studio` module) shares [`start_runtime`], [`parse_viewport`],
-//! [`parse_clock`] and [`evaluate_wire`], so its live frames are the player's ticks. From Rust it
-//! may also make a player of an exported bundle with `WasmRenderPlayer::new` and call its methods.
+//! [`parse_clock`], [`evaluate_wire`] (with a [`Drawn`] kept beside its runtime) and
+//! [`set_driver_wire`], so its live frames are the player's ticks. From Rust it may also make a
+//! player of an exported bundle with `WasmRenderPlayer::new` and call its methods.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use dotwork_eval::value::{from_f64, number};
 use dotwork_eval::{
-    check, clamp, Curve, DialSpec, DialType, EvaluatedPass, FrameClock, HexColor, InputKind, LayerStatus, LiveRuntime,
-    ModuleSet, RenderDocument, RenderPlan, RollMode, SceneTransitionRequest, Schedule, Surface, ASPECT_DRIVER,
+    check, clamp, Carry, Curve, DialSpec, DialType, DriverOutcome, EvaluatedPass, FrameClock, HexColor, InputKind,
+    LayerStatus, LiveRuntime, ModuleSet, Motion, RenderDocument, RenderPlan, RollMode, SceneTransitionRequest, Schedule,
+    StateRun, Surface, ASPECT_DRIVER,
 };
 use dotwork_schema::skin::Capability;
 use dotwork_schema::{DotworkBundle, PublicInterface, PublishedBundle, SkinConfig, SlotInputValue, SlotSpec, DOTWORK_FORMAT};
@@ -46,8 +51,8 @@ pub use bindings::WasmRenderPlayer;
 const WEB_CAPABILITIES: &[Capability] =
     &[Capability::Wgsl, Capability::BrushworkGpu, Capability::BrushworkJs, Capability::WebFrame];
 
-/// The id the unnamed default layer has on the wire (`state.layer ?? 'default'` in render-host).
-pub(crate) const DEFAULT_LAYER: &str = "default";
+/// The unnamed default layer's id on the wire, as in the evaluator.
+pub(crate) const DEFAULT_LAYER: &str = "";
 
 // MARK: - Shared wire
 
@@ -91,10 +96,32 @@ pub(crate) fn start_runtime(doc: &RenderDocument, modules: &ModuleSet, scene: Op
     Ok(runtime)
 }
 
+/// The nodes a host has been sent frames of, each with the module it drew: the original runtime
+/// asked its host to prepare a node (`needs_prepare`) on the node's first frame, and again when the
+/// node came to run another module. Keep one beside each runtime that [`evaluate_wire`] drives.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Drawn {
+    nodes: BTreeMap<String, String>,
+}
+
+impl Drawn {
+    /// Note this frame's passes; the nodes among them drawn for the first time (or with a new module).
+    fn note(&mut self, passes: &[EvaluatedPass]) -> BTreeSet<String> {
+        let mut fresh = BTreeSet::new();
+        for pass in passes {
+            if self.nodes.get(&pass.node_id) != Some(&pass.module_id) {
+                self.nodes.insert(pass.node_id.clone(), pass.module_id.clone());
+                fresh.insert(pass.node_id.clone());
+            }
+        }
+        fresh
+    }
+}
+
 /// One frame at exactly the host's clock and viewport, in the original wire: the surface's aspect
 /// ratio sets the built-in `aspect` driver first, then the plan is evaluated and written by
 /// [`plan_wire`]. `WasmRenderPlayer.tickJson` and `WasmRenderStudio.evaluateLiveJson` both answer
-/// this.
+/// this; `drawn` is the caller's memory of what it has drawn (see [`Drawn`]).
 pub(crate) fn evaluate_wire(
     runtime: &mut LiveRuntime,
     doc: &RenderDocument,
@@ -102,15 +129,16 @@ pub(crate) fn evaluate_wire(
     clock: &FrameClock,
     surface: &Surface,
     beats: Option<&CueBeats>,
+    drawn: &mut Drawn,
 ) -> Value {
     runtime.follow_surface(doc, modules, surface, clock);
     let mut plan = runtime.evaluate(doc, modules, clock, surface);
     plan.frame_uniforms.cue_remaining_secs = beats.and_then(|b| b.remaining(clock.cue_clock.secs));
-    plan_wire(&plan, runtime, doc, modules, clock, beats)
+    plan_wire(&plan, runtime, doc, modules, clock, beats, drawn)
 }
 
 /// A plan in the original runtime's wire (see the module docs). `runtime` is the one that just
-/// evaluated `plan`.
+/// evaluated `plan` at `clock`; `drawn` notes the plan's passes as drawn.
 pub(crate) fn plan_wire(
     plan: &RenderPlan,
     runtime: &LiveRuntime,
@@ -118,28 +146,45 @@ pub(crate) fn plan_wire(
     modules: &ModuleSet,
     clock: &FrameClock,
     beats: Option<&CueBeats>,
+    drawn: &mut Drawn,
 ) -> Value {
+    let fresh = drawn.note(&plan.passes);
     let mut out = plan.to_value();
     if let Some(o) = out.as_object_mut() {
-        o.insert("passes".to_owned(), passes_wire(&plan.passes));
+        o.insert("document_revision".to_owned(), json!(plan.document_revision.max(1)));
+        o.insert("passes".to_owned(), passes_wire(&plan.passes, &fresh));
         if let (Some(t), Some(wire)) = (&plan.transition, o.get_mut("transition").and_then(Value::as_object_mut)) {
-            wire.insert("from_passes".to_owned(), passes_wire(&t.from_passes));
-            wire.insert("to_passes".to_owned(), passes_wire(&t.to_passes));
+            wire.insert("from_passes".to_owned(), passes_wire(&t.from_passes, &BTreeSet::new()));
+            wire.insert("to_passes".to_owned(), passes_wire(&t.to_passes, &fresh));
         }
         o.insert("schedule".to_owned(), schedule_wire(plan, runtime, doc, modules, clock));
         if let Some(beats) = beats {
             o.insert("cue_beats".to_owned(), beats.to_value());
         }
-        o.insert("next_carry".to_owned(), Value::Null);
+        o.insert("next_carry".to_owned(), next_carry_wire(runtime, doc, clock));
     }
     out
 }
 
-fn passes_wire(passes: &[EvaluatedPass]) -> Value {
-    Value::Array(passes.iter().map(pass_wire).collect())
+fn passes_wire(passes: &[EvaluatedPass], fresh: &BTreeSet<String>) -> Value {
+    Value::Array(
+        passes
+            .iter()
+            .map(|pass| {
+                let mut wire = pass_wire(pass);
+                if fresh.contains(&pass.node_id) {
+                    if let Some(o) = wire.as_object_mut() {
+                        o.insert("needs_prepare".to_owned(), Value::Bool(true));
+                    }
+                }
+                wire
+            })
+            .collect(),
+    )
 }
 
-/// [`EvaluatedPass::to_value`] with its packed floats as `f32` decimals and the default layer named.
+/// [`EvaluatedPass::to_value`] with its packed floats as `f32` decimals and the default layer
+/// always listed.
 pub(crate) fn pass_wire(pass: &EvaluatedPass) -> Value {
     let mut out = pass.to_value();
     if let Some(packed) = out.get_mut("packed").and_then(Value::as_object_mut) {
@@ -163,19 +208,110 @@ pub(crate) fn f32_wire(x: f32) -> Value {
     from_f64(shortest)
 }
 
-/// Layer statuses by id, the unnamed default layer (`""` in the evaluator) as `default` unless a
-/// layer of that name exists.
+/// Layer statuses by id. The unnamed default layer `""` is always there: the evaluator lists it
+/// only when it has states, the original listed it idle (`{state: null, progress: 1}`) otherwise.
 pub(crate) fn layers_wire(layers: &BTreeMap<String, LayerStatus>) -> Value {
-    let named_default = layers.contains_key(DEFAULT_LAYER);
-    Value::Object(
-        layers
-            .iter()
-            .map(|(id, status)| {
-                let id = if id.is_empty() && !named_default { DEFAULT_LAYER } else { id.as_str() };
-                (id.to_owned(), status.to_value())
-            })
-            .collect(),
-    )
+    let mut out: Map<String, Value> = layers.iter().map(|(id, status)| (id.clone(), status.to_value())).collect();
+    out.entry(DEFAULT_LAYER).or_insert_with(|| json!({ "state": null, "progress": 1 }));
+    Value::Object(out)
+}
+
+/// Where each node's layers stand at `clock`, as the original runtime handed them back
+/// (`next_carry`): by node, then by layer, `{state, progress, moving, start_secs, duration_secs}`.
+/// A layer mid-transition is `moving`, heading to `state`, `progress` of the way (linear in time,
+/// as the layer statuses count it), started at `start_secs` on the cue clock and taking
+/// `duration_secs`; a layer at rest is at progress 1 with start and duration 0. Every node lists the
+/// default layer `""`. `runtime` is the one that just evaluated the frame at `clock`, so this reads
+/// the same states the frame shows: cues and inputs fired on the cue clock, a paused or zero clock.
+pub(crate) fn next_carry_wire(runtime: &LiveRuntime, doc: &RenderDocument, clock: &FrameClock) -> Value {
+    let mut out = Map::new();
+    for node in &doc.nodes {
+        if let Some(run) = runtime.state_run(&node.id) {
+            out.insert(node.id.clone(), Value::Object(node_carry(run, clock)));
+        }
+    }
+    Value::Object(out)
+}
+
+fn node_carry(run: &StateRun, clock: &FrameClock) -> Map<String, Value> {
+    let statuses = run.layer_status();
+    let mut layers = Map::new();
+    if !run.look().states.is_empty() {
+        // The carry at this moment (its times counted from now). The run's last frame already took
+        // in every input up to now, so its rendered values stand in for the base: a carry's states
+        // and times don't depend on it, only its starting values do, which the wire leaves out.
+        let now = run.canvas_time(clock.cue_clock.secs);
+        let evaluation = run.evaluate_at(run.rendered(), now);
+        for (id, carry) in &evaluation.carry {
+            layers.insert(id.clone(), layer_carry(Some(carry), statuses.get(id), now));
+        }
+    }
+    for (id, status) in statuses {
+        if !layers.contains_key(id) {
+            layers.insert(id.clone(), layer_carry(None, Some(status), 0.0));
+        }
+    }
+    layers.entry(DEFAULT_LAYER).or_insert_with(|| layer_carry(None, None, 0.0));
+    layers
+}
+
+/// One layer's `next_carry` entry. `carry` is its carry at canvas time `now` (times counted from
+/// `now`); `status` its status in the frame.
+fn layer_carry(carry: Option<&Carry>, status: Option<&LayerStatus>, now: f64) -> Value {
+    let entry = |state: Option<&str>, progress: f64, moving: bool, start: f64, duration: f64| {
+        json!({
+            "state": state,
+            "progress": from_f64(progress),
+            "moving": moving,
+            "start_secs": from_f64(start),
+            "duration_secs": from_f64(duration),
+        })
+    };
+    let unit = |x: f64| x.clamp(0.0, 1.0);
+    match carry.map(|c| &c.motion) {
+        Some(Motion::Moving { to, start, duration, .. }) => {
+            // As the layer status counts it: (now - start) / duration, held to 0-1.
+            let progress = status.map_or_else(|| unit(-start / duration), |s| s.progress);
+            entry(Some(to.as_str()), progress, true, now + start, *duration)
+        }
+        Some(Motion::Lanes(lt)) => {
+            // A skin transition ends when its last dial is at rest; the status's progress is the
+            // time since its start over that span.
+            let elapsed = -lt.start;
+            let progress = status.map_or(0.0, |s| s.progress);
+            let duration = if progress > 0.0 && progress < 1.0 { elapsed / progress } else { elapsed.max(0.0) };
+            entry(Some(lt.to.as_str()), progress, true, now + lt.start, duration)
+        }
+        Some(Motion::Rest(rest)) => {
+            let state = status.and_then(|s| s.state.as_deref()).or(rest.as_deref());
+            entry(state, status.map_or(1.0, |s| s.progress), false, 0.0, 0.0)
+        }
+        None => entry(status.and_then(|s| s.state.as_deref()), status.map_or(1.0, |s| s.progress), false, 0.0, 0.0),
+    }
+}
+
+/// Set a driver as the original runtime did: bindings and module inputs follow it, and cues whose
+/// `at_progress` it crosses from its previous value fire. A driver's first value (none yet, or none
+/// since a reset) has no previous one, so it crosses nothing.
+pub(crate) fn set_driver_wire(
+    runtime: &mut LiveRuntime,
+    doc: &RenderDocument,
+    modules: &ModuleSet,
+    driver: &str,
+    value: f64,
+    clock: &FrameClock,
+) -> Result<DriverOutcome, String> {
+    let first = runtime.driver_value(driver).is_none();
+    let outcome = if first && doc.cues.iter().any(|c| c.at_progress.is_some()) {
+        let mut quiet = doc.clone();
+        for cue in &mut quiet.cues {
+            cue.at_progress = None;
+        }
+        runtime.set_driver(&quiet, modules, driver, value, clock)
+    } else {
+        runtime.set_driver(doc, modules, driver, value, clock)
+    };
+    outcome.map_err(|e| e.message)
 }
 
 /// The original runtime's redraw schedule: a scene transition, then any layer mid-transition (the
@@ -479,6 +615,8 @@ pub(crate) struct Player {
     beats: Option<CueBeats>,
     /// The clock of the last call that carried one; a roll, which carries none, runs at it.
     clock: FrameClock,
+    /// The nodes ticks have drawn (`needs_prepare` on each one's first).
+    drawn: Drawn,
 }
 
 impl Player {
@@ -507,6 +645,7 @@ impl Player {
             seed: "dotwork".to_owned(),
             beats: None,
             clock: FrameClock::default(),
+            drawn: Drawn::default(),
         }
     }
 
@@ -688,8 +827,10 @@ impl Player {
         Ok(())
     }
 
-    /// `setDriverJson`: a scalar driver at the host's clock (bindings retarget their lag filters;
-    /// cues whose `at_progress` it crosses fire).
+    /// `setDriverJson`: a scalar driver at the host's clock (bindings retarget their lag filters, a
+    /// module's own input of that name takes it; cues whose `at_progress` it crosses from its
+    /// previous value fire, none on its first). `bindings_updated` counts the document's bindings
+    /// of the driver: a module input it feeds isn't one.
     pub(crate) fn set_driver_json(&mut self, driver: &str, value_json: &str, clock_json: &str) -> Result<String, String> {
         let raw = parse_json(value_json, "value_json")?;
         let clock = parse_clock(clock_json)?;
@@ -713,10 +854,9 @@ impl Player {
         if bindings == 0 && inputs == 0 && !listed {
             return outcome(json!({ "outcome": "unknown_driver", "driver": driver }));
         }
-        let moved = self.runtime.set_driver(&self.doc, &self.modules, driver, x, &clock).map_err(|e| e.message)?;
+        let moved = set_driver_wire(&mut self.runtime, &self.doc, &self.modules, driver, x, &clock)?;
         self.clock = clock;
-        let updated = if bindings > 0 { bindings } else { inputs };
-        outcome(json!({ "outcome": "applied", "bindings_updated": updated, "cues_fired": moved.crossed }))
+        outcome(json!({ "outcome": "applied", "bindings_updated": bindings, "cues_fired": moved.crossed }))
     }
 
     /// `goToSceneJson`: `transition_json` (`{duration_secs, curve, mode}`) or, when it is absent or
@@ -786,8 +926,9 @@ impl Player {
         outcome(json!({ "seed": seed, "rolled_nodes": rolled_nodes, "ledger": ledger }))
     }
 
-    /// `resetSim`: states start over, transitions and driver filters end; the scene, host values,
-    /// slots and dice ledger stay.
+    /// `resetSim`: states start over, transitions and driver filters end (a driver's next value is
+    /// its first again); the scene, host values, slots, dice ledger and what the host has prepared
+    /// stay.
     pub(crate) fn reset_sim(&mut self) {
         self.runtime.reset();
     }
@@ -797,7 +938,8 @@ impl Player {
         let surface = parse_viewport(viewport_json)?;
         let clock = parse_clock(clock_json)?;
         self.clock = clock;
-        Ok(evaluate_wire(&mut self.runtime, &self.doc, &self.modules, &clock, &surface, self.beats.as_ref()).to_string())
+        let plan = evaluate_wire(&mut self.runtime, &self.doc, &self.modules, &clock, &surface, self.beats.as_ref(), &mut self.drawn);
+        Ok(plan.to_string())
     }
 }
 
@@ -991,16 +1133,99 @@ mod tests {
             json!({"schedule": "animate", "reason": "layer_state_transition"}),
             "a layer mid-transition animates even while the cue clock is paused"
         );
-        assert_eq!(plan["next_carry"], Value::Null);
+        assert_eq!(plan["document_revision"], json!(1), "the original's first revision");
         assert!(plan.get("cue_beats").is_none(), "no beats set, none written");
         assert_eq!(plan["passes"][0]["module_id"], json!("tide-wgsl"));
-        assert_eq!(plan["passes"][0]["needs_prepare"], json!(false));
+        assert_eq!(plan["passes"][0]["needs_prepare"], json!(true), "a node's first frame asks to be prepared");
         let layers = plan["passes"][0]["layers"].as_object().expect("layers");
-        assert!(layers.contains_key("drift") && !layers.contains_key(""), "{layers:?}");
+        assert_eq!(layers[""], json!({"state": null, "progress": 1}), "the default layer, idle: {layers:?}");
+        assert_eq!(layers["drift"], json!({"state": "end", "progress": 0}));
 
         let later = tick(&mut p, 2.25);
         assert_eq!(later["frame_uniforms"]["since_last_input_secs"], json!(2.25), "the host's clock, as passed");
         assert_eq!(later["frame_uniforms"]["cue_secs"], json!(2.25));
+        assert_eq!(later["passes"][0]["needs_prepare"], json!(false), "prepared once");
+        assert_eq!(later["document_revision"], json!(1));
+    }
+
+    #[test]
+    fn next_carry_is_where_each_layer_stands_on_the_cue_clock() {
+        let idle = json!({"state": null, "progress": 1, "moving": false, "start_secs": 0, "duration_secs": 0});
+        let rest = |state: &str| json!({"state": state, "progress": 1, "moving": false, "start_secs": 0, "duration_secs": 0});
+        let drift = |progress: f64| json!({"state": "end", "progress": progress, "moving": true, "start_secs": 0, "duration_secs": 12});
+
+        let mut p = player();
+        let first = tick(&mut p, 0.0);
+        assert_eq!(
+            first["next_carry"],
+            json!({"main": {"": idle, "drift": drift(0.0), "motion": rest("calm"), "page": rest("flat")}})
+        );
+        // Linear in time from the drift's start, as the original counted it.
+        assert_eq!(tick(&mut p, 0.5)["next_carry"]["main"]["drift"], drift(0.041666666666666664));
+        assert_eq!(tick(&mut p, 2.25)["next_carry"]["main"]["drift"], drift(0.1875));
+
+        // A paused clock at zero holds every layer where it starts.
+        let mut held = player();
+        for _ in 0..2 {
+            let plan: Value = serde_json::from_str(&held.tick_json(VIEWPORT, &clock(0.0, "paused")).unwrap()).unwrap();
+            assert_eq!(plan["next_carry"]["main"]["drift"], drift(0.0));
+        }
+
+        // A cue starts a transition at its moment on the cue clock: tap lifts the motion layer
+        // (calm to raised over 0.9 s).
+        let mut cued = player();
+        tick(&mut cued, 0.5);
+        cued.fire_cue_json("lift", &running(1.0)).unwrap();
+        let plan = tick(&mut cued, 1.45);
+        let motion = &plan["next_carry"]["main"]["motion"];
+        assert_eq!(motion["state"], json!("raised"));
+        assert_eq!(motion["moving"], json!(true));
+        assert_eq!(motion["start_secs"], json!(1));
+        assert_eq!(motion["duration_secs"], json!(0.9));
+        assert_eq!(motion["progress"], plan["passes"][0]["layers"]["motion"]["progress"], "the frame's own progress");
+        let progress = motion["progress"].as_f64().expect("progress");
+        assert!((progress - 0.5).abs() < 1e-9, "{progress}");
+        let landed = tick(&mut cued, 3.0);
+        assert_eq!(landed["next_carry"]["main"]["motion"], rest("raised"));
+    }
+
+    #[test]
+    fn a_layer_carry_reads_its_motion() {
+        let status = |state: &str, progress: f64| LayerStatus { state: Some(state.to_owned()), progress };
+        let moving = Carry {
+            motion: Motion::Moving {
+                from: Map::new(),
+                to: "open".to_owned(),
+                start: -0.5,
+                duration: 1.2,
+                curve: Curve::Linear,
+                interruptible: true,
+            },
+            inputs: Map::new(),
+        };
+        assert_eq!(
+            layer_carry(Some(&moving), Some(&status("open", 0.5 / 1.2)), 0.5),
+            json!({"state": "open", "progress": 0.4166666666666667, "moving": true, "start_secs": 0, "duration_secs": 1.2})
+        );
+        assert_eq!(layer_carry(Some(&moving), None, 0.5)["progress"], json!(0.4166666666666667), "counted when no status");
+        let resting = Carry::rest(Some("open".to_owned()), Map::new());
+        assert_eq!(
+            layer_carry(Some(&resting), None, 4.0),
+            json!({"state": "open", "progress": 1, "moving": false, "start_secs": 0, "duration_secs": 0})
+        );
+        let lanes = Carry {
+            motion: Motion::Lanes(dotwork_eval::LaneTransition {
+                to: "lit".to_owned(),
+                start: -1.0,
+                interruptible: true,
+                dials: Vec::new(),
+            }),
+            inputs: Map::new(),
+        };
+        assert_eq!(
+            layer_carry(Some(&lanes), Some(&status("lit", 0.25)), 3.0),
+            json!({"state": "lit", "progress": 0.25, "moving": true, "start_secs": 2, "duration_secs": 4})
+        );
     }
 
     #[test]

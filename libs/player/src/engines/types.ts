@@ -59,6 +59,8 @@ export interface EngineContext {
 
 export interface Engine {
   readonly kind: 'wgsl' | 'brushwork' | 'web-frame';
+  /** Frames depend on earlier frames (a feedback pass): `renderFrameAt` steps from the start at 60 Hz. */
+  readonly stateful?: boolean;
   /** A fresh session in its initial (config) state. `offscreen` sessions never attach to the page. */
   createSession(opts: { offscreen: boolean }): Promise<EngineSession>;
   dispose(): void;

@@ -27,7 +27,7 @@ export type BoardEvent =
   | { type: 'ui/boardCanvasReloaded'; canvasId: string }
   | { type: 'ui/boardDialChanged'; canvasId: string; dialId: string; value: DialValue }
   | { type: 'ui/boardDialLockToggled'; canvasId: string; dialId: string; locked: boolean }
-  | { type: 'ui/boardDialsRolled'; canvasId: string }
+  | { type: 'ui/boardDialsRolled'; canvasId: string; dialIds?: string[] }
   | { type: 'ui/boardDialsReset'; canvasId: string }
   | { type: 'ui/boardInputTriggered'; canvasId: string; inputId: string }
   | { type: 'ui/boardViewToggled'; view?: 'board' | 'graph' }

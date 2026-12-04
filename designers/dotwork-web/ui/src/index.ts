@@ -40,7 +40,43 @@ export {
   type EntityStateOption,
 } from './views/panels/StatesSection.tsx';
 export { DesignPopover, type DesignPopoverProps } from './views/panels/DesignPopover.tsx';
-export { HomeLibrary, type HomeProjectCard } from './views/panels/HomeLibrary.tsx';
+export {
+  HomeLibrary,
+  type HomeProjectCard,
+  type HomeWorkspaceCard,
+  type HomeWorkspaceKind,
+} from './views/panels/HomeLibrary.tsx';
+
+export {
+  BoardStageView,
+  type BoardStageViewProps,
+  type BoardCanvasCard,
+} from './views/board/BoardStageView.tsx';
+export {
+  BoardGraphView,
+  type BoardGraphViewProps,
+  type GraphNodeCard,
+  type GraphWireItem,
+} from './views/board/BoardGraphView.tsx';
+export {
+  BoardSidebar,
+  type BoardSidebarProps,
+  type BoardPageItem,
+  type BoardCanvasRowItem,
+} from './views/board/BoardSidebar.tsx';
+export {
+  BoardDialsPanel,
+  type BoardDialsPanelProps,
+  type BoardSummaryRow,
+} from './views/board/BoardDialsPanel.tsx';
+export { BoardChrome, type BoardChromeProps } from './views/board/BoardChrome.tsx';
+export {
+  ActivityDrawer,
+  formatClock,
+  type ActivityDrawerProps,
+  type ActivityRowItem,
+  type LogRowItem,
+} from './views/board/ActivityDrawer.tsx';
 
 export { ColoursModal } from './views/modals/ColoursModal.tsx';
 export { JsonDrawer } from './views/modals/JsonDrawer.tsx';

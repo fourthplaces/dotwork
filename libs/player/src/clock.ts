@@ -95,10 +95,6 @@ export class Timeline {
       prev = at;
       if (control.kind === 'playing') playing = control.value;
       else if (control.kind === 'calm') calm = control.value;
-      else if (control.kind === 'reset') {
-        cue = 0;
-        ambient = 0;
-      }
       if (INPUT.has(control.kind)) lastInput = at;
     }
     if (playing) cue += t - prev;
