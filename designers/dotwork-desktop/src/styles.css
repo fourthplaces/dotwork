@@ -221,9 +221,212 @@ body,
   transition: background 100ms ease, color 100ms ease;
 }
 
-.desk-chrome-action:hover {
-  background: rgba(236, 235, 230, 0.06);
+.desk-chrome-action:hover,
+.desk-chrome-action.active {
+  background: rgba(236, 235, 230, 0.08);
   color: var(--dw-ink);
+}
+
+/* Monochrome Geist Export Popover */
+.desk-export-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 65;
+}
+
+.desk-export-popover {
+  position: fixed;
+  top: 44px;
+  right: 12px;
+  width: 296px;
+  padding: 14px;
+  border-radius: 12px;
+  background: var(--dw-panel-strong);
+  backdrop-filter: blur(24px) saturate(1.15);
+  -webkit-backdrop-filter: blur(24px) saturate(1.15);
+  border: 1px solid var(--dw-border-strong);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.05),
+    0 24px 60px rgba(0, 0, 0, 0.6);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.desk-export-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.desk-export-title {
+  font-family: var(--dw-font-display);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--dw-ink);
+}
+
+.desk-export-sub {
+  font-size: 11px;
+  color: var(--dw-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.desk-export-group {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.desk-export-group-label {
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--dw-faint);
+}
+
+.desk-export-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 5px;
+}
+
+.desk-export-fmt {
+  height: 29px;
+  padding: 0 9px;
+  border-radius: 7px;
+  border: 1px solid rgba(236, 235, 230, 0.08);
+  background: rgba(236, 235, 230, 0.03);
+  color: var(--dw-prose);
+  font-family: var(--dw-font-sans);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  text-align: left;
+  transition: background 100ms ease, border-color 100ms ease, color 100ms ease;
+}
+
+.desk-export-fmt:hover {
+  background: rgba(236, 235, 230, 0.07);
+  color: var(--dw-ink);
+}
+
+.desk-export-fmt.active {
+  background: rgba(236, 235, 230, 0.13);
+  border-color: var(--dw-ivory);
+  color: var(--dw-ink);
+}
+
+.desk-export-hint {
+  font-size: 11px;
+  color: var(--dw-muted);
+  line-height: 1.4;
+}
+
+.desk-export-opts {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(236, 235, 230, 0.07);
+}
+
+.desk-export-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 11.5px;
+  color: var(--dw-prose);
+}
+
+.desk-export-pills {
+  display: flex;
+  gap: 3px;
+}
+
+.desk-mini-pill {
+  height: 23px;
+  padding: 0 7px;
+  border-radius: 5px;
+  border: 1px solid rgba(236, 235, 230, 0.08);
+  background: rgba(236, 235, 230, 0.03);
+  color: var(--dw-muted);
+  font-family: var(--dw-font-mono);
+  font-size: 10.5px;
+  cursor: pointer;
+}
+
+.desk-mini-pill:hover {
+  color: var(--dw-ink);
+}
+
+.desk-mini-pill.active {
+  background: rgba(236, 235, 230, 0.14);
+  border-color: rgba(236, 235, 230, 0.28);
+  color: var(--dw-ink);
+}
+
+.desk-toggle {
+  width: 30px;
+  height: 17px;
+  padding: 2px;
+  border-radius: 999px;
+  border: 1px solid var(--dw-border-strong);
+  background: rgba(255, 255, 255, 0.08);
+  display: inline-flex;
+  align-items: center;
+  cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease;
+}
+
+.desk-toggle.on {
+  background: var(--dw-ivory);
+  border-color: var(--dw-ivory);
+}
+
+.desk-toggle-thumb {
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  background: var(--dw-ink);
+  transition: transform 120ms ease, background 120ms ease;
+}
+
+.desk-toggle.on .desk-toggle-thumb {
+  transform: translateX(13px);
+  background: var(--dw-ivory-ink);
+}
+
+.desk-export-slider {
+  width: 132px;
+  accent-color: var(--dw-ivory);
+}
+
+.desk-export-go {
+  height: 32px;
+  border-radius: 8px;
+  border: none;
+  background: var(--dw-ivory);
+  color: var(--dw-ivory-ink);
+  font-family: var(--dw-font-sans);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: opacity 110ms ease;
+}
+
+.desk-export-go:hover:not(:disabled) {
+  opacity: 0.9;
+}
+
+.desk-export-go:disabled {
+  opacity: 0.55;
+  cursor: default;
 }
 
 .desk-chrome-sep {

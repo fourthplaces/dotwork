@@ -26,6 +26,10 @@ use tokio::sync::broadcast;
 
 use crate::designer::{DesignerCapabilities, DesignerPatch, DesignerProvider, DesignerTurnInput, DesignerTurnOutput};
 use crate::dotproj::{sha256_hex, DotprojArchive};
+use crate::media_export::{
+    build_timeline_plan, encode_gif, encode_portable_html, encode_sprite_sheet, encode_svg_glyph,
+    encode_video, finalize_loop_frames, ExportArtifact, ExportFormat, ExportRequest, LoopMode,
+};
 use crate::observe::{
     enforce_locks, shared_live_bridge, CaptureOutput, CapturePlan, FrameRenderer, LiveStudioBridge,
     SessionObservation, StagingSet, StudioFocus, VariationProposal,
@@ -541,6 +545,188 @@ impl SessionStore {
         Ok(ExportedDotwork { filename, skin_hash, bytes })
     }
 
+    /// Unified multi-format export pipeline (`.dotwork`, Portable `.html`, `.png`, `.svg` Glyph,
+    /// looping `.gif`, `.mov`, `.mp4`, and Sprite Sheet) built over `dotwork-export` + `FrameRenderer`.
+    pub async fn export_media(
+        &self,
+        session_id: &str,
+        req: ExportRequest,
+    ) -> Result<ExportArtifact, String> {
+        let (title, stem, bundle_json, cached_preview) = {
+            let guard = self.sessions.read().expect("session lock");
+            let s = guard
+                .get(session_id)
+                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let design = req
+                .design_id
+                .as_deref()
+                .filter(|id| !id.is_empty())
+                .and_then(|id| s.designs.iter().find(|d| d.id == id))
+                .or_else(|| s.active_design());
+            let stem = design
+                .map(|d| d.id.clone())
+                .filter(|id| !id.is_empty())
+                .unwrap_or_else(|| slug_stem(&s.title));
+            let bundle_json = design.map(|d| d.bundle_json.clone()).unwrap_or_default();
+            (s.title.clone(), stem, bundle_json, s.preview_png.clone())
+        };
+
+        let ext = req.format.extension();
+        let filename = match req.format {
+            ExportFormat::SpriteSheet => format!("{stem}-sprite.png"),
+            ExportFormat::SvgGlyph => format!("{stem}-glyph.svg"),
+            _ => format!("{stem}.{ext}"),
+        };
+
+        match req.format {
+            ExportFormat::Dotwork => {
+                let exp = self.export_dotwork(session_id, req.design_id.as_deref(), None)?;
+                Ok(ExportArtifact {
+                    filename: exp.filename,
+                    mime_type: req.format.mime_type().to_string(),
+                    format: req.format,
+                    bytes: exp.bytes,
+                    frame_count: 1,
+                    width: None,
+                    height: None,
+                    loop_mode: LoopMode::None,
+                })
+            }
+            ExportFormat::PortableHtml => {
+                let latest_png = match self
+                    .capture_visual(
+                        session_id,
+                        &CapturePlan::Single {
+                            at_secs: None,
+                            preview_patch: None,
+                        },
+                    )
+                    .await
+                {
+                    Ok(cap) => cap.contact_sheet_png.or(cached_preview),
+                    Err(_) => cached_preview,
+                };
+                let effective_bundle = if !bundle_json.is_empty() {
+                    bundle_json
+                } else {
+                    self.export_dotwork(session_id, req.design_id.as_deref(), None)
+                        .ok()
+                        .and_then(|e| String::from_utf8(e.bytes).ok())
+                        .unwrap_or_else(|| "{}".to_string())
+                };
+                let bytes = encode_portable_html(
+                    &title,
+                    &effective_bundle,
+                    latest_png.as_deref(),
+                    req.include_controls,
+                )?;
+                Ok(ExportArtifact {
+                    filename,
+                    mime_type: req.format.mime_type().to_string(),
+                    format: req.format,
+                    bytes,
+                    frame_count: 1,
+                    width: None,
+                    height: None,
+                    loop_mode: LoopMode::None,
+                })
+            }
+            ExportFormat::Png => {
+                let cap = self
+                    .capture_visual(
+                        session_id,
+                        &CapturePlan::Single {
+                            at_secs: None,
+                            preview_patch: None,
+                        },
+                    )
+                    .await?;
+                let bytes = cap
+                    .contact_sheet_png
+                    .ok_or_else(|| "No PNG frame captured.".to_string())?;
+                let (w, h) = image::load_from_memory(&bytes)
+                    .map(|img| (Some(img.width()), Some(img.height())))
+                    .unwrap_or((None, None));
+                Ok(ExportArtifact {
+                    filename,
+                    mime_type: req.format.mime_type().to_string(),
+                    format: req.format,
+                    bytes,
+                    frame_count: 1,
+                    width: w,
+                    height: h,
+                    loop_mode: LoopMode::None,
+                })
+            }
+            ExportFormat::SvgGlyph => {
+                let cap = self
+                    .capture_visual(
+                        session_id,
+                        &CapturePlan::Single {
+                            at_secs: None,
+                            preview_patch: None,
+                        },
+                    )
+                    .await?;
+                let png = cap
+                    .contact_sheet_png
+                    .ok_or_else(|| "No frame captured for SVG glyph.".to_string())?;
+                let threshold = req.glyph_threshold.unwrap_or(0.45);
+                let (bytes, w, h) = encode_svg_glyph(&png, threshold)?;
+                Ok(ExportArtifact {
+                    filename,
+                    mime_type: req.format.mime_type().to_string(),
+                    format: req.format,
+                    bytes,
+                    frame_count: 1,
+                    width: Some(w),
+                    height: Some(h),
+                    loop_mode: LoopMode::None,
+                })
+            }
+            ExportFormat::Gif | ExportFormat::Mov | ExportFormat::Mp4 | ExportFormat::SpriteSheet => {
+                let sampled = build_timeline_plan(&req.timeline);
+                let cap = self.capture_visual(session_id, &sampled.plan).await?;
+                let default_cap_w = match req.format {
+                    ExportFormat::Gif => Some(640),
+                    ExportFormat::SpriteSheet => Some(280),
+                    _ => None,
+                };
+                let max_w = req.max_width.or(default_cap_w);
+                let frames = finalize_loop_frames(&cap.frames, &sampled, max_w)?;
+                let frame_count = frames.len();
+                let w = frames.first().map(|f| f.width());
+                let h = frames.first().map(|f| f.height());
+                let fps = sampled.fps;
+                let format = req.format;
+                let (bytes, out_w, out_h) = tokio::task::spawn_blocking(move || match format {
+                    ExportFormat::Gif => encode_gif(&frames, fps).map(|b| (b, w, h)),
+                    ExportFormat::Mov | ExportFormat::Mp4 => {
+                        encode_video(&frames, fps, format).map(|b| (b, w, h))
+                    }
+                    ExportFormat::SpriteSheet => {
+                        encode_sprite_sheet(&frames, max_w.unwrap_or(280))
+                            .map(|(b, sw, sh)| (b, Some(sw), Some(sh)))
+                    }
+                    _ => unreachable!(),
+                })
+                .await
+                .map_err(|e| e.to_string())??;
+
+                Ok(ExportArtifact {
+                    filename,
+                    mime_type: req.format.mime_type().to_string(),
+                    format: req.format,
+                    bytes,
+                    frame_count,
+                    width: out_w,
+                    height: out_h,
+                    loop_mode: sampled.loop_mode,
+                })
+            }
+        }
+    }
+
     /// Pack the entire session into a `.dotproj` ZIP archive (ready to write to disk by Desktop host).
     pub fn export_dotproj(&self, session_id: &str, preview_png: Option<Vec<u8>>) -> Result<Vec<u8>, String> {
         let session = {
@@ -1045,6 +1231,20 @@ impl Session {
             "designs": designs,
             "activeDesign": active,
         })
+    }
+}
+
+fn slug_stem(title: &str) -> String {
+    let s: String = title
+        .to_ascii_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    let trimmed = s.trim_matches('-');
+    if trimmed.is_empty() {
+        "artwork".to_string()
+    } else {
+        trimmed.to_string()
     }
 }
 

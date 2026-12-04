@@ -13,8 +13,8 @@ use std::sync::Mutex;
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine as _;
 use dotwork_server::{
-    DotprojArchive, EmbeddedSessionServer, OpenSessionInput, ServerCapabilities, SessionStore,
-    DOTPROJ_EXTENSION,
+    DotprojArchive, EmbeddedSessionServer, ExportRequest, OpenSessionInput, ServerCapabilities,
+    SessionStore, DOTPROJ_EXTENSION,
 };
 use serde::{Deserialize, Serialize};
 use tauri::menu::{MenuBuilder, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder};
@@ -527,6 +527,57 @@ fn gallery_close(state: State<'_, DesktopState>, session_id: String) -> Result<(
     state.server.store().close_session(&session_id)
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SavedExportReply {
+    path: String,
+    filename: String,
+    bytes: usize,
+    frame_count: usize,
+}
+
+#[tauri::command]
+async fn export_session_artifact(
+    state: State<'_, DesktopState>,
+    session_id: String,
+    request: ExportRequest,
+) -> Result<Option<SavedExportReply>, String> {
+    let artifact = state.server.store().export_media(&session_id, request).await?;
+    let ext = artifact.format.extension();
+    let label = match artifact.format {
+        dotwork_server::ExportFormat::Dotwork => "Dotwork Bundle",
+        dotwork_server::ExportFormat::PortableHtml => "Portable HTML",
+        dotwork_server::ExportFormat::Png => "PNG Image",
+        dotwork_server::ExportFormat::SvgGlyph => "SVG Glyph",
+        dotwork_server::ExportFormat::Gif => "Animated GIF",
+        dotwork_server::ExportFormat::Mov => "QuickTime Movie",
+        dotwork_server::ExportFormat::Mp4 => "MP4 Video",
+        dotwork_server::ExportFormat::SpriteSheet => "Sprite Sheet PNG",
+    };
+
+    let picked = rfd::FileDialog::new()
+        .set_title(format!("Export {label}"))
+        .set_directory(&state.projects_dir)
+        .set_file_name(&artifact.filename)
+        .add_filter(label, &[ext])
+        .save_file();
+
+    let Some(dst) = picked else {
+        return Ok(None);
+    };
+    std::fs::write(&dst, &artifact.bytes).map_err(|e| format!("write {}: {e}", dst.display()))?;
+    Ok(Some(SavedExportReply {
+        path: dst.display().to_string(),
+        filename: dst
+            .file_name()
+            .and_then(OsStr::to_str)
+            .unwrap_or(&artifact.filename)
+            .to_string(),
+        bytes: artifact.bytes.len(),
+        frame_count: artifact.frame_count,
+    }))
+}
+
 #[tauri::command]
 fn save_exported_dotwork(
     state: State<'_, DesktopState>,
@@ -653,6 +704,7 @@ pub fn run() {
             gallery_create_from_dotwork,
             gallery_save,
             gallery_close,
+            export_session_artifact,
             save_exported_dotwork,
         ])
         .run(tauri::generate_context!())

@@ -86,6 +86,7 @@ pub fn session_routes_inner(store: Arc<SessionStore>) -> Router {
         .route("/api/dotwork/sessions/{id}/command", post(dispatch_command))
         .route("/api/dotwork/sessions/{id}/import-dotwork", post(import_dotwork))
         .route("/api/dotwork/sessions/{id}/export-dotwork", post(export_dotwork))
+        .route("/api/dotwork/sessions/{id}/export", post(export_media))
         .route("/api/dotwork/sessions/{id}/export-dotproj", post(export_dotproj))
         .route("/api/dotwork/sessions/{id}/designer/turn", post(designer_turn))
         .route("/api/dotwork/sessions/{id}/vision", post(run_vision))
@@ -339,6 +340,32 @@ async fn export_dotwork(
         })),
         Ok(Err(e)) => err_json(StatusCode::BAD_REQUEST, e),
         Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn export_media(
+    State(store): State<Arc<SessionStore>>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Response {
+    let req: crate::media_export::ExportRequest = match serde_json::from_slice(&body) {
+        Ok(r) => r,
+        Err(e) => return err_json(StatusCode::BAD_REQUEST, format!("Invalid ExportRequest JSON: {e}")),
+    };
+    match store.export_media(&id, req).await {
+        Ok(art) => ok_json(json!({
+            "ok": true,
+            "filename": art.filename,
+            "mimeType": art.mime_type,
+            "format": art.format,
+            "bytes": art.bytes.len(),
+            "frameCount": art.frame_count,
+            "width": art.width,
+            "height": art.height,
+            "loopMode": art.loop_mode,
+            "dataBase64": B64.encode(&art.bytes),
+        })),
+        Err(e) => err_json(StatusCode::BAD_REQUEST, e),
     }
 }
 

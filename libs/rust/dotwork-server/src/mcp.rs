@@ -258,6 +258,24 @@ pub fn tools_list() -> Value {
                 }
             },
             {
+                "name": "session_export",
+                "description": "Unified export for any session: export as .dotwork bundle, offline single-file portable-html, high-DPI png, monochrome svg-glyph, looping animated gif, mov/mp4 video (fixed duration + seamless/ping-pong/native loop), or sprite-sheet.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "sessionId": { "type": "string" },
+                        "format": { "type": "string", "enum": ["dotwork", "portable-html", "png", "svg-glyph", "gif", "mov", "mp4", "sprite-sheet"] },
+                        "durationSecs": { "type": "number" },
+                        "fps": { "type": "integer" },
+                        "loopMode": { "type": "string", "enum": ["none", "native", "crossfade", "ping-pong"] },
+                        "includeControls": { "type": "boolean" },
+                        "maxWidth": { "type": "integer" },
+                        "glyphThreshold": { "type": "number" }
+                    },
+                    "required": ["sessionId", "format"]
+                }
+            },
+            {
                 "name": "session_export_dotwork",
                 "description": "Compile and export the active design as a portable .dotwork bundle (returns filename, skinHash, and base64 bytes).",
                 "inputSchema": {
@@ -568,6 +586,7 @@ async fn call_tool(store: Arc<SessionStore>, name: &str, args: Value) -> Result<
                 cue: cue.clone(),
                 from_state: from_state.clone(),
                 to_state: to_state.clone(),
+                loop_period_secs: None,
                 preview_patch,
             };
             let cap = store.capture_visual(&sid, &plan).await?;
@@ -761,6 +780,55 @@ async fn call_tool(store: Arc<SessionStore>, name: &str, args: Value) -> Result<
                 "patch": out.patch,
                 "snapshot": snap,
             })))
+        }
+        "session_export" => {
+            let sid = str_arg("sessionId")?;
+            let fmt_str = str_arg("format")?;
+            let format: crate::media_export::ExportFormat =
+                serde_json::from_value(Value::String(fmt_str))
+                    .map_err(|e| format!("Invalid export format: {e}"))?;
+            let loop_mode = match args.get("loopMode").and_then(Value::as_str).unwrap_or("none") {
+                "native" => crate::media_export::LoopMode::Native,
+                "crossfade" => crate::media_export::LoopMode::Crossfade { overlap_ratio: 0.2 },
+                "ping-pong" => crate::media_export::LoopMode::PingPong,
+                _ => crate::media_export::LoopMode::None,
+            };
+            let req = crate::media_export::ExportRequest {
+                format,
+                design_id: args.get("designId").and_then(Value::as_str).map(str::to_string),
+                timeline: crate::media_export::TimelineSpec {
+                    duration_secs: args.get("durationSecs").and_then(Value::as_f64).unwrap_or(3.0) as f32,
+                    fps: args.get("fps").and_then(Value::as_u64).unwrap_or(24) as u32,
+                    warmup_secs: 0.5,
+                    loop_mode,
+                    cue: args.get("cue").and_then(Value::as_str).map(str::to_string),
+                    from_state: args.get("fromState").and_then(Value::as_str).map(str::to_string),
+                    to_state: args.get("toState").and_then(Value::as_str).map(str::to_string),
+                },
+                max_width: args.get("maxWidth").and_then(Value::as_u64).map(|v| v as u32),
+                include_controls: args.get("includeControls").and_then(Value::as_bool).unwrap_or(true),
+                glyph_threshold: args.get("glyphThreshold").and_then(Value::as_f64).map(|v| v as f32),
+            };
+            let art = store.export_media(&sid, req).await?;
+            let mut reply = ToolReply::json(&json!({
+                "ok": true,
+                "filename": art.filename,
+                "mimeType": art.mime_type,
+                "format": art.format,
+                "bytes": art.bytes.len(),
+                "frameCount": art.frame_count,
+                "width": art.width,
+                "height": art.height,
+                "loopMode": art.loop_mode,
+                "dataBase64": B64.encode(&art.bytes),
+            }));
+            if matches!(
+                art.format,
+                crate::media_export::ExportFormat::Png | crate::media_export::ExportFormat::SpriteSheet
+            ) {
+                reply = reply.with_png(&art.bytes);
+            }
+            Ok(reply)
         }
         "session_export_dotwork" => {
             let sid = str_arg("sessionId")?;

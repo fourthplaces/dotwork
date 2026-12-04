@@ -41,6 +41,41 @@ interface OpenedTab {
   engine: string;
 }
 
+type ExportFormatId =
+  | 'dotwork'
+  | 'portable-html'
+  | 'mov'
+  | 'mp4'
+  | 'gif'
+  | 'sprite-sheet'
+  | 'png'
+  | 'svg-glyph';
+
+type ExportLoopKind = 'crossfade' | 'ping-pong' | 'native';
+
+interface SavedExportReply {
+  path: string;
+  filename: string;
+  bytes: number;
+  frameCount: number;
+}
+
+const EXPORT_FORMATS: Array<{
+  id: ExportFormatId;
+  label: string;
+  group: 'Portable' | 'Motion' | 'Still';
+  hint: string;
+}> = [
+  { id: 'dotwork', label: '.dotwork', group: 'Portable', hint: 'Pure-data bundle for Studio & players' },
+  { id: 'portable-html', label: 'HTML Page', group: 'Portable', hint: 'Offline single-file WebGL2 page' },
+  { id: 'mov', label: 'MOV Video', group: 'Motion', hint: 'QuickTime H.264 fixed-duration clip' },
+  { id: 'mp4', label: 'MP4 Video', group: 'Motion', hint: 'Universal web & social video' },
+  { id: 'gif', label: 'GIF', group: 'Motion', hint: 'Pure-Rust animated loop' },
+  { id: 'sprite-sheet', label: 'Sprite Sheet', group: 'Motion', hint: 'Frame strip PNG for engines & CSS' },
+  { id: 'png', label: 'PNG Still', group: 'Still', hint: 'Crisp high-DPI keyframe' },
+  { id: 'svg-glyph', label: 'SVG Glyph', group: 'Still', hint: 'Monochrome vector silhouette' },
+];
+
 function uint8ToBase64(bytes: Uint8Array): string {
   let binary = '';
   const chunk = 0x8000;
@@ -77,6 +112,15 @@ export function App(): React.ReactElement {
   const [navFilter, setNavFilter] = useState<'all' | 'recents' | 'local'>('all');
   const [search, setSearch] = useState('');
   const [dirtyByTab, setDirtyByTab] = useState<Record<string, boolean>>({});
+  const [exportOpen, setExportOpen] = useState(false);
+  const [exportFormat, setExportFormat] = useState<ExportFormatId>('portable-html');
+  const [exportDuration, setExportDuration] = useState<number>(3);
+  const [exportFps, setExportFps] = useState<number>(24);
+  const [exportLoopEnabled, setExportLoopEnabled] = useState<boolean>(true);
+  const [exportLoopKind, setExportLoopKind] = useState<ExportLoopKind>('crossfade');
+  const [exportIncludeControls, setExportIncludeControls] = useState<boolean>(true);
+  const [exportGlyphThreshold, setExportGlyphThreshold] = useState<number>(0.45);
+  const [exportBusy, setExportBusy] = useState<boolean>(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [draggingOverGallery, setDraggingOverGallery] = useState(false);
@@ -258,6 +302,54 @@ export function App(): React.ReactElement {
     [flashNotice],
   );
 
+  const handleRunExport = useCallback(async () => {
+    if (!activeTab || exportBusy) return;
+    setExportBusy(true);
+    setError(null);
+    try {
+      const loopMode = !exportLoopEnabled
+        ? { mode: 'none' }
+        : exportLoopKind === 'crossfade'
+          ? { mode: 'crossfade', overlap_ratio: 0.2 }
+          : { mode: exportLoopKind };
+      const saved = await invoke<SavedExportReply | null>('export_session_artifact', {
+        sessionId: activeTab.sessionId,
+        request: {
+          format: exportFormat,
+          timeline: {
+            durationSecs: exportDuration,
+            fps: exportFps,
+            warmupSecs: 0.5,
+            loopMode,
+          },
+          includeControls: exportIncludeControls,
+          glyphThreshold: exportGlyphThreshold,
+        },
+      });
+      if (saved) {
+        setExportOpen(false);
+        const kb = Math.max(1, Math.round(saved.bytes / 1024));
+        const suffix = saved.frameCount > 1 ? ` · ${saved.frameCount} frames` : '';
+        flashNotice(`Exported ${saved.filename} (${kb} KB${suffix})`);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setExportBusy(false);
+    }
+  }, [
+    activeTab,
+    exportBusy,
+    exportFormat,
+    exportDuration,
+    exportFps,
+    exportLoopEnabled,
+    exportLoopKind,
+    exportIncludeControls,
+    exportGlyphThreshold,
+    flashNotice,
+  ]);
+
   // Wire native macOS File menu actions (`⌘N`, `⌘O`, `⌘I`, `⌘S`, `⌘1`, `⌘W`).
   useEffect(() => {
     if (!isTauri()) return;
@@ -392,12 +484,10 @@ export function App(): React.ReactElement {
           <div className="desk-tabbar-right">
             <button
               type="button"
-              className="desk-chrome-action"
-              onClick={async () => {
-                const res = await studioRefs.current[activeTab.sessionId]?.exportDotwork();
-                if (res) await handleExportDotwork(res);
-              }}
-              title="Export portable .dotwork bundle"
+              className={`desk-chrome-action ${exportOpen ? 'active' : ''}`}
+              onClick={() => setExportOpen((v) => !v)}
+              title="Export .dotwork, Portable HTML, MOV, GIF, PNG, or SVG Glyph"
+              aria-expanded={exportOpen}
             >
               <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
                 <path d="M8 10V2.5M5 5.2 8 2.2l3 3" />
@@ -408,6 +498,159 @@ export function App(): React.ReactElement {
           </div>
         ) : null}
       </header>
+
+      {/* Clean Monochrome Geist Export Popover (wired directly into dotwork-server) */}
+      {exportOpen && activeTab ? (
+        <div className="desk-export-backdrop" onClick={() => !exportBusy && setExportOpen(false)}>
+          <div className="desk-export-popover" onClick={(e) => e.stopPropagation()} role="dialog" aria-label="Export">
+            <div className="desk-export-head">
+              <span className="desk-export-title">Export</span>
+              <span className="desk-export-sub">{activeTab.title}</span>
+            </div>
+
+            {(['Portable', 'Motion', 'Still'] as const).map((group) => (
+              <div key={group} className="desk-export-group">
+                <div className="desk-export-group-label">{group}</div>
+                <div className="desk-export-grid">
+                  {EXPORT_FORMATS.filter((f) => f.group === group).map((fmt) => (
+                    <button
+                      key={fmt.id}
+                      type="button"
+                      className={`desk-export-fmt ${exportFormat === fmt.id ? 'active' : ''}`}
+                      onClick={() => setExportFormat(fmt.id)}
+                      title={fmt.hint}
+                    >
+                      {fmt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ))}
+
+            <div className="desk-export-hint">
+              {EXPORT_FORMATS.find((f) => f.id === exportFormat)?.hint}
+            </div>
+
+            {exportFormat === 'mov' ||
+            exportFormat === 'mp4' ||
+            exportFormat === 'gif' ||
+            exportFormat === 'sprite-sheet' ? (
+              <div className="desk-export-opts">
+                <div className="desk-export-row">
+                  <span>Duration</span>
+                  <div className="desk-export-pills">
+                    {[2, 3, 4, 6].map((sec) => (
+                      <button
+                        key={sec}
+                        type="button"
+                        className={`desk-mini-pill ${exportDuration === sec ? 'active' : ''}`}
+                        onClick={() => setExportDuration(sec)}
+                      >
+                        {sec}s
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="desk-export-row">
+                  <span>FPS</span>
+                  <div className="desk-export-pills">
+                    {[15, 24, 30, 60].map((fps) => (
+                      <button
+                        key={fps}
+                        type="button"
+                        className={`desk-mini-pill ${exportFps === fps ? 'active' : ''}`}
+                        onClick={() => setExportFps(fps)}
+                      >
+                        {fps}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="desk-export-row">
+                  <span>Loop</span>
+                  <button
+                    type="button"
+                    className={`desk-toggle ${exportLoopEnabled ? 'on' : ''}`}
+                    role="switch"
+                    aria-checked={exportLoopEnabled}
+                    onClick={() => setExportLoopEnabled((v) => !v)}
+                  >
+                    <span className="desk-toggle-thumb" />
+                  </button>
+                </div>
+                {exportLoopEnabled ? (
+                  <div className="desk-export-row">
+                    <span>Loop Style</span>
+                    <div className="desk-export-pills">
+                      {(
+                        [
+                          ['crossfade', 'Seamless'],
+                          ['ping-pong', 'Ping-Pong'],
+                          ['native', 'Native'],
+                        ] as const
+                      ).map(([id, lbl]) => (
+                        <button
+                          key={id}
+                          type="button"
+                          className={`desk-mini-pill ${exportLoopKind === id ? 'active' : ''}`}
+                          onClick={() => setExportLoopKind(id)}
+                        >
+                          {lbl}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
+
+            {exportFormat === 'portable-html' ? (
+              <div className="desk-export-opts">
+                <div className="desk-export-row">
+                  <span>Playback controls</span>
+                  <button
+                    type="button"
+                    className={`desk-toggle ${exportIncludeControls ? 'on' : ''}`}
+                    role="switch"
+                    aria-checked={exportIncludeControls}
+                    onClick={() => setExportIncludeControls((v) => !v)}
+                  >
+                    <span className="desk-toggle-thumb" />
+                  </button>
+                </div>
+              </div>
+            ) : null}
+
+            {exportFormat === 'svg-glyph' ? (
+              <div className="desk-export-opts">
+                <div className="desk-export-row">
+                  <span>Threshold</span>
+                  <input
+                    type="range"
+                    min={0.15}
+                    max={0.85}
+                    step={0.05}
+                    value={exportGlyphThreshold}
+                    onChange={(e) => setExportGlyphThreshold(Number(e.target.value))}
+                    className="desk-export-slider"
+                  />
+                </div>
+              </div>
+            ) : null}
+
+            <button
+              type="button"
+              className="desk-export-go"
+              disabled={exportBusy}
+              onClick={() => void handleRunExport()}
+            >
+              {exportBusy
+                ? 'Rendering…'
+                : `Export ${EXPORT_FORMATS.find((f) => f.id === exportFormat)?.label ?? ''}`}
+            </button>
+          </div>
+        </div>
+      ) : null}
 
       {/* Main Content: Figma-Style Home Gallery OR Real Tabbed @dotwork/studio */}
       <div className="desk-workspace">

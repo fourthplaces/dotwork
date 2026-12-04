@@ -623,9 +623,10 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
             if (plan.cue) {
               host.send({ kind: 'fireCue', cueId: plan.cue });
             }
-            for (const t of plan.times.slice(0, 8)) {
+            const settle = plan.times.length > 16 ? 2 : 3;
+            for (const t of plan.times.slice(0, 240)) {
               host.send({ kind: 'seek', timeSeconds: t });
-              await waitAnimationFrames(3);
+              await waitAnimationFrames(settle);
               const png = captureCurrentPng();
               if (png) {
                 frames.push({ label: `t=${t.toFixed(2)}s`, pngBase64: png });

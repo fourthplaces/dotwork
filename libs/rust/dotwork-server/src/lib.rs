@@ -59,6 +59,7 @@ pub mod filmstrip;
 pub mod grpc;
 pub mod host;
 pub mod mcp;
+pub mod media_export;
 pub mod observe;
 mod routes;
 mod server;
@@ -75,6 +76,7 @@ pub use events::{Hub, Subscription};
 pub use filmstrip::{stitch_contact_sheet, CapturedFrame, MotionMetrics};
 pub use grpc::GrpcSessionServer;
 pub use host::{BoardState, CallError, CallRequest, CallReply, StudioHost, ADAPTER_COMMANDS};
+pub use media_export::{ExportArtifact, ExportFormat, ExportRequest, LoopMode, TimelineSpec};
 pub use observe::{
     CaptureOutput, CapturePlan, FrameRenderer, LiveStudioBridge, SessionObservation, StagingSet,
     StudioFocus, VariationProposal,
@@ -98,13 +100,14 @@ pub const ROUTES: [&str; 8] = [
 ];
 
 /// Portable Studio session + MCP routes served by [`standalone_session_router`] and [`EmbeddedSessionServer`].
-pub const SESSION_ROUTES: [&str; 12] = [
+pub const SESSION_ROUTES: [&str; 13] = [
     "/api/dotwork/sessions",
     "/api/dotwork/sessions/capabilities",
     "/api/dotwork/sessions/{id}",
     "/api/dotwork/sessions/{id}/command",
     "/api/dotwork/sessions/{id}/import-dotwork",
     "/api/dotwork/sessions/{id}/export-dotwork",
+    "/api/dotwork/sessions/{id}/export",
     "/api/dotwork/sessions/{id}/export-dotproj",
     "/api/dotwork/sessions/{id}/designer/turn",
     "/api/dotwork/sessions/{id}/vision",

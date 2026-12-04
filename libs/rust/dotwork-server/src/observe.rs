@@ -119,6 +119,9 @@ pub enum CapturePlan {
         from_state: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         to_state: Option<String>,
+        /// Optional native mathematical loop period (`> 0` hints periodic shaders to wrap cleanly).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        loop_period_secs: Option<f32>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         preview_patch: Option<DesignerPatch>,
     },
@@ -178,7 +181,7 @@ impl LiveStudioBridge {
             next_req: AtomicU64::new(1),
             clients: Mutex::new(HashMap::new()),
             pending: Mutex::new(HashMap::new()),
-            timeout: Duration::from_secs(8),
+            timeout: Duration::from_secs(60),
         }
     }
 

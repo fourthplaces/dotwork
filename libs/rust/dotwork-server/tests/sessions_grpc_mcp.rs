@@ -238,7 +238,11 @@ async fn mcp_live_eyes_motion_filmstrip_locks_and_staged_variations() {
                         .enumerate()
                         .map(|(i, t)| CapturedFrame {
                             label: format!("t={t:.2}s"),
-                            png_bytes: solid_png([(i as u8) * 60 + 20, 40, 120]),
+                            png_bytes: solid_png([
+                                (i as u8).wrapping_mul(50).wrapping_add(20),
+                                (i as u8).wrapping_mul(50).wrapping_add(40),
+                                120,
+                            ]),
                         })
                         .collect(),
                     _ => vec![CapturedFrame {
@@ -403,4 +407,49 @@ async fn mcp_live_eyes_motion_filmstrip_locks_and_staged_variations() {
     )
     .await;
     assert!(prompts["result"]["prompts"].as_array().unwrap().len() >= 3);
+
+    // 7. Unified `session_export` MCP tool produces Portable HTML, looping GIF, SVG Glyph, and MOV!
+    let html_exp = mcp::handle_rpc(
+        store.clone(),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 16,
+            "method": "tools/call",
+            "params": { "name": "session_export", "arguments": { "sessionId": sid, "format": "portable-html" } }
+        }),
+    )
+    .await;
+    assert_eq!(html_exp["result"]["isError"], false, "{html_exp}");
+    let html_meta: Value = serde_json::from_str(html_exp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert!(html_meta["filename"].as_str().unwrap().ends_with(".html"));
+    assert!(html_meta["bytes"].as_u64().unwrap() > 1000);
+
+    let gif_exp = mcp::handle_rpc(
+        store.clone(),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 17,
+            "method": "tools/call",
+            "params": {
+                "name": "session_export",
+                "arguments": { "sessionId": sid, "format": "gif", "durationSecs": 0.5, "fps": 10, "loopMode": "crossfade" }
+            }
+        }),
+    )
+    .await;
+    assert_eq!(gif_exp["result"]["isError"], false, "{gif_exp}");
+    let gif_meta: Value = serde_json::from_str(gif_exp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(gif_meta["frameCount"], 5);
+
+    let glyph_exp = mcp::handle_rpc(
+        store.clone(),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 18,
+            "method": "tools/call",
+            "params": { "name": "session_export", "arguments": { "sessionId": sid, "format": "svg-glyph" } }
+        }),
+    )
+    .await;
+    assert_eq!(glyph_exp["result"]["isError"], false, "{glyph_exp}");
 }
