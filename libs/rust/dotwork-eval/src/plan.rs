@@ -847,11 +847,6 @@ impl LagState {
         Self { from: value, target: value, since: 0.0, tau: 0.0 }
     }
 
-    /// Whether the filter still moves (its value is not its target at every later time).
-    pub(crate) fn moving(&self) -> bool {
-        self.tau > 0.0 && self.tau.is_finite() && self.from != self.target
-    }
-
     pub(crate) fn value_at(&self, t: f64) -> f64 {
         if self.tau <= 0.0 || !self.tau.is_finite() {
             return self.target;

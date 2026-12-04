@@ -777,7 +777,7 @@ fn is_relative_inside(path: &str) -> bool {
         && path.split('/').all(|part| !part.is_empty() && part != "." && part != "..")
 }
 
-fn duplicates<'a>(ids: impl IntoIterator<Item = &'a str>, kind: &str) -> Vec<String> {
+pub(crate) fn duplicates<'a>(ids: impl IntoIterator<Item = &'a str>, kind: &str) -> Vec<String> {
     let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
     for id in ids {
         *counts.entry(id).or_insert(0) += 1;
@@ -791,7 +791,7 @@ fn duplicates<'a>(ids: impl IntoIterator<Item = &'a str>, kind: &str) -> Vec<Str
 
 /// The ids that can't be put in order: what's left after repeatedly removing ids with no edge into
 /// them (Kahn). Edges to unknown ids are ignored; a self edge is a loop.
-fn in_cycles<'a>(ids: &BTreeSet<&'a str>, edges: impl Iterator<Item = (&'a str, &'a str)>) -> Vec<&'a str> {
+pub(crate) fn in_cycles<'a>(ids: &BTreeSet<&'a str>, edges: impl Iterator<Item = (&'a str, &'a str)>) -> Vec<&'a str> {
     let mut incoming: BTreeMap<&str, usize> = ids.iter().map(|id| (*id, 0)).collect();
     let mut outgoing: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     for (from, to) in edges {
@@ -815,6 +815,6 @@ fn in_cycles<'a>(ids: &BTreeSet<&'a str>, edges: impl Iterator<Item = (&'a str, 
     incoming.into_keys().collect()
 }
 
-fn quoted_list(ids: &[&str]) -> String {
+pub(crate) fn quoted_list(ids: &[&str]) -> String {
     ids.iter().map(|id| format!("\"{id}\"")).collect::<Vec<_>>().join(", ")
 }

@@ -7,6 +7,9 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+# The runtime's uniform layout: `FrameUniforms` gives the frame's offsets and size, and the
+# std140 lane helpers place each `Params` field, so the compiled shader and the packer agree.
+dotwork-core.workspace = true
 # The typed IR at the edge: `ModuleView::from_manifest`, `LookView::from_look` and
 # `HostLayout::from_manifest` read dotwork-schema's ModuleManifest and Look directly.
 dotwork-schema.workspace = true

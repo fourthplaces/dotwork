@@ -417,7 +417,7 @@ fn input_from_look(input: &InputSpec) -> ModuleInput {
 /// fills; a text slot's placeholder is the old `default`, which stays. Triggers, numbers, bools and
 /// choices are signals of kind `trigger`, `scalar`, `toggle` and `choice`. A type neither knows is a
 /// data port of that kind. Nothing the input already says is replaced.
-fn shape_input(input: &mut ModuleInput, kind: &str) {
+pub(crate) fn shape_input(input: &mut ModuleInput, kind: &str) {
     let (port, signal, role, slot) = match kind {
         "image" => ("surface", None, Some("color"), Some(SlotKind::Image)),
         "surface" => ("surface", None, Some("color"), None),
@@ -510,7 +510,7 @@ fn stop_from_look(stop: &[Value]) -> BlendStop {
 }
 
 /// A sweet spot (`sweet`, or v1's `validRange`) as a press policy, when it has the shape its type needs.
-fn press_from_sweet(kind: &ParamType, sweet: &[Value]) -> Option<PressPolicy> {
+pub(crate) fn press_from_sweet(kind: &ParamType, sweet: &[Value]) -> Option<PressPolicy> {
     match kind {
         ParamType::Number => match sweet {
             [lo, hi] => Some(PressPolicy::sweet_range(lo.as_f64()?, hi.as_f64()?)),
@@ -553,7 +553,7 @@ fn surface_output() -> ModuleOutput {
 /// `continuous` when a transition takes time, since animating it needs a clock; otherwise `clockless`.
 /// (v1 pop, whose one timed transition runs on load, came out `continuous`; riso-print, with none,
 /// `clockless`; the poster look, whose taps jump, matches its `clockless` port.)
-fn temporal_of(transitions: Option<&[TransitionSpec]>) -> Temporal {
+pub(crate) fn temporal_of(transitions: Option<&[TransitionSpec]>) -> Temporal {
     let timed = transitions.unwrap_or(&[]).iter().any(|transition| transition.duration.is_some_and(|seconds| seconds > 0.0));
     if timed {
         Temporal::Continuous

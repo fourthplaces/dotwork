@@ -34,7 +34,7 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter};
 use crate::assets::{check_asset, decode_base64, encode_base64, extension_for, is_binary_media};
 use crate::error::{ExportError, Result};
 use crate::files::{parent_of, write_atomic};
-use crate::hash::{content_hash, hash_hex, value_hash};
+use crate::hash::{content_hash, hash_hex, stable_value_hash, value_hash};
 
 /// The bundle's entry in a ZIP `.dotwork`.
 pub const BUNDLE_ENTRY: &str = "bundle.json";
@@ -169,8 +169,10 @@ impl PackedBundle {
         if !problems.is_empty() {
             return Err(ExportError::Bundle(problems));
         }
+        // The stable hash this build writes, or the exact, unversioned one a bundle from before stable
+        // hashing carries ([`legacy_skin_hash`]): either is the hash of this skin.
         let expected = skin_hash(&sealed);
-        if sealed.skin_hash != expected {
+        if sealed.skin_hash != expected && sealed.skin_hash != legacy_skin_hash(&sealed) {
             return Err(ExportError::Container(format!(
                 "The bundle's skinHash {} isn't the hash of its skin ({expected}).",
                 sealed.skin_hash
@@ -326,11 +328,26 @@ impl PackedBundle {
     }
 }
 
-/// `skinHash`: the `sha256:` of the canonical JSON of `{ "skin": <skin>, "sources": { <module>:
+/// `skinHash`: the stable hash ([`stable_value_hash`]) of `{ "skin": <skin>, "sources": { <module>:
 /// <hash of its compiled-from WGSL> } }`. The skin alone doesn't hold shader source, so two skins
 /// with the same manifests and different WGSL or spices hash differently; `--upgrade-skin` tells them
-/// apart.
+/// apart. A skin's floating values (defaults, ranges, preset values) are quantized to twelve
+/// significant digits, so a value one ULP off on another machine hashes the same; integers, strings
+/// and the WGSL source hashes are exact.
 pub fn skin_hash(bundle: &DotworkBundle) -> String {
+    stable_value_hash(&skin_hash_input(bundle))
+}
+
+/// The `skinHash` a bundle written before stable hashing carries: the exact, unversioned
+/// [`value_hash`] of the same document as [`skin_hash`]. [`PackedBundle::check`] accepts it, so an
+/// older bundle still writes and reads; [`PackedBundle::rehash_skin`] (and so a remix) restamps it
+/// with [`skin_hash`].
+pub fn legacy_skin_hash(bundle: &DotworkBundle) -> String {
+    value_hash(&skin_hash_input(bundle))
+}
+
+/// The document `skinHash` hashes.
+fn skin_hash_input(bundle: &DotworkBundle) -> Value {
     let sources: Map<String, Value> = bundle
         .baked
         .shaders
@@ -340,10 +357,10 @@ pub fn skin_hash(bundle: &DotworkBundle) -> String {
             Some((module.clone(), Value::from(content_hash(wgsl.as_bytes()))))
         })
         .collect();
-    value_hash(&json!({
+    json!({
         "skin": serde_json::to_value(&bundle.skin).unwrap_or(Value::Null),
         "sources": sources,
-    }))
+    })
 }
 
 /// `assets/<hex digest>.<ext>`.

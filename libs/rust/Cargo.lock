@@ -514,6 +514,7 @@ dependencies = [
 name = "dotwork-shader"
 version = "0.1.0"
 dependencies = [
+ "dotwork-core",
  "dotwork-schema",
  "naga",
  "serde_json",

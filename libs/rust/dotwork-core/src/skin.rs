@@ -7,44 +7,29 @@ use std::collections::BTreeMap;
 
 use crate::dials::clamp_number;
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum RuntimeClass {
+    #[default]
     SandboxedGpu,
     Brushwork,
     WebFrame,
 }
 
-impl Default for RuntimeClass {
-    fn default() -> Self {
-        Self::SandboxedGpu
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum TemporalMode {
+    #[default]
     OnDemand,
     Continuous,
 }
 
-impl Default for TemporalMode {
-    fn default() -> Self {
-        Self::OnDemand
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ColorMixSpace {
     Srgb,
+    #[default]
     Oklab,
-}
-
-impl Default for ColorMixSpace {
-    fn default() -> Self {
-        Self::Oklab
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -94,18 +79,13 @@ pub enum ParamType {
     Vec2,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ParamCost {
+    #[default]
     Live,
     Bake,
     Prepare,
-}
-
-impl Default for ParamCost {
-    fn default() -> Self {
-        Self::Live
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -179,9 +159,10 @@ pub struct State {
     pub values: BTreeMap<String, Value>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum MotionSpec {
+    #[default]
     Inherit,
     Cut,
     Spring {
@@ -203,12 +184,6 @@ pub enum MotionSpec {
         #[serde(default)]
         delay: f64,
     },
-}
-
-impl Default for MotionSpec {
-    fn default() -> Self {
-        Self::Inherit
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -243,18 +218,13 @@ pub struct Scene {
     pub states: BTreeMap<String, String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum PassStage {
     Prepare,
     Bake,
+    #[default]
     Live,
-}
-
-impl Default for PassStage {
-    fn default() -> Self {
-        Self::Live
-    }
 }
 
 /// Authoring pass kinds (7 kinds) — `Skin` and `Ml` are flattened at compile time.
@@ -301,17 +271,12 @@ pub enum ColorSpace {
     Linear,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum FeedbackResize {
+    #[default]
     Clear,
     Resample,
-}
-
-impl Default for FeedbackResize {
-    fn default() -> Self {
-        Self::Clear
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

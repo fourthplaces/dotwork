@@ -11,6 +11,10 @@
 //! - [`pack`]: LTDials (`float4` per dial) and WGSL `Params` uniform packing.
 //! - [`plan`]: a render document's RenderPlan per frame (scenes, transitions with velocity carry and
 //!   shortest-arc cameras, cues, drivers and the built-in `aspect` driver, dice ledger, schedule).
+//! - [`motion`]: section 5's physical springs, shortest-arc lanes and the Enter/Change/Exit
+//!   motion tree.
+//! - [`frame`]: the native hot path: a precompiled plan that writes each pass's frame record and
+//!   packed params into a caller-owned uniform arena with no allocation per frame.
 //! - [`timeline`]: a project sequence at a time.
 //! - [`typed`]: dotwork-schema's typed documents, studio documents, manifests, bundles, skins and
 //!   sequences read into the runtime structs.
@@ -41,8 +45,10 @@ pub mod value;
 pub use color::{HexColor, MixSpace, Rgba};
 pub use curves::{Curve, NaturalSpring, Progress, SpringPreset};
 pub use frame::{
-    ArenaError, ClockState, FeedbackSpec, FramePlan, FrameRecord, FrameWrite, OnResize, PassColorSpace, PassFormat, PassSpec,
-    PassWrite, ParamPacking, FRAME_RECORD_BYTES,
+    pass_pixels, warmup_times, ClockState, FeedbackFrame, FeedbackSpec, FrameError, FramePlan, FrameRecord, FrameWrite,
+    InputSource, OnResize, ParamPacking, ParamSlot, ParamsTable, PassColorSpace, PassFormat, PassInput, PassLayout,
+    PassSpec, PassWrite, DEFAULT_MM_PER_PX, DEFAULT_OFFSET_ALIGNMENT, FEEDBACK_INPUT, FRAME_RECORD_BYTES, PARAMS_PACKING,
+    WARMUP_DT,
 };
 pub use motion::{
     rest_span, shortest_delta, Damping, FluidField, MotionNode, MotionSpec, MotionTree, Phase, PhysicalSpring, SpringLane,

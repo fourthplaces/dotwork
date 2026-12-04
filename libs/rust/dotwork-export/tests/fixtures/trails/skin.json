@@ -1,0 +1,40 @@
+{
+  "format": "dotwork.skin",
+  "version": 1,
+  "id": "trails",
+  "name": "Trails",
+  "about": "Two wgsl passes for the export tests: a feedback simulation at half scale, and a finish that tints it.",
+  "runtimeClass": "sandboxed-gpu",
+  "temporal": "continuous",
+
+  "params": [
+    { "id": "decay", "label": "Decay", "type": "number", "min": 0.5, "max": 0.99, "step": 0.01, "default": 0.9, "sweet": [0.85, 0.95] },
+    { "id": "tint", "label": "Tint", "type": "color", "role": "ink", "default": "#e3202b", "sweet": ["#e3202b", "#2bd6c4"] },
+    { "id": "spark", "label": "Spark", "type": "number", "min": 0, "max": 1, "step": 0.01, "default": 0.5, "hidden": true }
+  ],
+
+  "scenes": [
+    { "id": "ember", "label": "Ember", "params": { "tint": "#ff9a3c" } },
+    { "id": "sea-glass", "label": "Sea Glass", "params": { "tint": "#2bd6c4", "decay": 0.95 } }
+  ],
+
+  "passes": [
+    {
+      "id": "sim",
+      "kind": "wgsl",
+      "entry": "shaders/sim.wgsl",
+      "uses": ["lt::hash"],
+      "feedback": true,
+      "output": { "format": "rgba16_float", "scale": 0.5 }
+    },
+    {
+      "id": "finish",
+      "kind": "wgsl",
+      "entry": "shaders/finish.wgsl"
+    }
+  ],
+  "edges": [
+    { "from": "sim.out", "to": "finish.source" }
+  ],
+  "output": "finish.out"
+}

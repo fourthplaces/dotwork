@@ -390,56 +390,15 @@ impl Machine {
         self.layers.iter().find(|l| l.id == layer).map(|l| l.dials.as_slice())
     }
 
-    /// Each layer's motion at `time`, its times counted as `time` is (from the same origin, not
-    /// shifted as a carry is), with the base [`Machine::evaluate`] resolves. For compiling closed-form
-    /// frame programs ([`crate::frame`]); the same walk as `evaluate`.
-    pub(crate) fn motions(
-        &self,
-        inputs: &Map<String, Value>,
-        events: &[InputEvent],
-        time: f64,
-        base: Option<&Map<String, Value>>,
-        carry: &Carries,
-    ) -> (Map<String, Value>, Vec<(String, Motion)>) {
-        let base = resolved(&self.dials, base);
-        let time = swift_max(0.0, time);
-        let mut order: Vec<usize> = (0..events.len()).collect();
-        order.sort_by(|&a, &b| events[a].time.partial_cmp(&events[b].time).unwrap_or(Ordering::Equal).then(a.cmp(&b)));
-        let events: Vec<&InputEvent> = order.into_iter().map(|i| &events[i]).filter(|e| e.time <= time).collect();
-        let mut inputs = inputs.clone();
-        for (id, first) in &self.choice_defaults {
-            if !inputs.contains_key(id) {
-                inputs.insert(id.clone(), Value::String(first.clone()));
-            }
-        }
-        let mut out = Vec::with_capacity(self.layers.len());
-        for layer in &self.layers {
-            if layer.blend.is_some() {
-                continue;
-            }
-            let mut run = LayerRun::new(layer, &base, &self.specs, inputs.clone(), &self.triggers);
-            run.space = self.space;
-            run.tree = Some(&self.tree);
-            let resumed = carry.get(&layer.id).is_some_and(|c| run.resume(c));
-            run.evaluate(&events, time, resumed);
-            out.push((layer.id.clone(), run.motion));
-        }
-        (base, out)
-    }
-
     /// The layers, in evaluation order. For [`crate::frame`].
     pub(crate) fn layers(&self) -> &[Layer] {
         &self.layers
     }
 
-    pub(crate) fn tree(&self) -> &MotionTree {
-        &self.tree
-    }
-
-    /// Layer `index` as an evaluation resumes it before any event or arrival: from its carry, else
-    /// at its initial state after the first check. The motion (times in the evaluation's own),
-    /// the steps taken, and the layer's inputs (the carry's, else `inputs` with choice defaults).
-    pub(crate) fn start(&self, index: usize, inputs: &Map<String, Value>, base: &Map<String, Value>, carry: &Carries) -> (Motion, u32, Map<String, Value>) {
+    /// Layer `index` as an evaluation resumes it before any event, arrival or first check: its
+    /// carry's motion (times in the evaluation's own) and inputs when the carry resumes (`true`),
+    /// else the initial rest and `inputs` with choice defaults (`false`).
+    pub(crate) fn start(&self, index: usize, inputs: &Map<String, Value>, base: &Map<String, Value>, carry: &Carries) -> (Motion, Map<String, Value>, bool) {
         let layer = &self.layers[index];
         let mut inputs = inputs.clone();
         for (id, first) in &self.choice_defaults {
@@ -448,20 +407,42 @@ impl Machine {
             }
         }
         let mut run = LayerRun::new(layer, base, &self.specs, inputs, &self.triggers);
-        run.space = self.space;
-        run.tree = Some(&self.tree);
         let resumed = carry.get(&layer.id).is_some_and(|c| run.resume(c));
-        if !resumed && layer.blend.is_none() {
-            run.check(0.0, None);
-        }
-        (run.motion, run.steps, run.inputs)
+        (run.motion, run.inputs, resumed)
     }
 
-    /// The transition an arrival at rest in `state` fires with these inputs (no trigger).
-    pub(crate) fn rest_candidate(&self, index: usize, state: &str, inputs: &Map<String, Value>, base: &Map<String, Value>) -> Option<usize> {
+    /// The transition an arrival at rest in `state` (`None`: a layer with no state) fires with
+    /// these inputs (no trigger).
+    pub(crate) fn rest_candidate(&self, index: usize, state: Option<&str>, inputs: &Map<String, Value>, base: &Map<String, Value>) -> Option<usize> {
         let mut run = LayerRun::new(&self.layers[index], base, &self.specs, inputs.clone(), &self.triggers);
-        run.motion = Motion::Rest(Some(state.to_owned()));
+        run.motion = Motion::Rest(state.map(str::to_owned));
         run.candidate(None)
+    }
+
+    /// Where blend layer `index` sits for these inputs ([`LayerRun::blended`]'s choice): at one
+    /// state's target (`p` is `None`), or between two at `p`.
+    pub(crate) fn blend_pick(&self, index: usize, inputs: &Map<String, Value>) -> (Option<String>, Option<String>, Option<f64>) {
+        let layer = &self.layers[index];
+        let Some(blend) = &layer.blend else {
+            return (layer.initial.clone(), None, None);
+        };
+        let mut stops: Vec<(f64, &str)> =
+            blend.stops.iter().filter(|s| layer.states.contains_key(&s.state)).map(|s| (s.at, s.state.as_str())).collect();
+        stops.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(Ordering::Equal));
+        let (Some(&first), Some(&last)) = (stops.first(), stops.last()) else {
+            return (layer.initial.clone(), None, None);
+        };
+        let x = inputs.get(&blend.input).and_then(number).unwrap_or(first.0);
+        if x <= first.0 {
+            return (Some(first.1.to_owned()), None, None);
+        }
+        if x >= last.0 {
+            return (Some(last.1.to_owned()), None, None);
+        }
+        let upper = stops.iter().position(|s| s.0 > x).unwrap_or(stops.len() - 1).max(1);
+        let (a, b) = (stops[upper - 1], stops[upper]);
+        let p = if b.0 == a.0 { 1.0 } else { (x - a.0) / (b.0 - a.0) };
+        (Some(a.1.to_owned()), Some(b.1.to_owned()), Some(p))
     }
 
     /// The motion a skin transition gives `dial` leaving `from_state`: its own, or by phase from the
@@ -477,22 +458,6 @@ impl Machine {
             Some(m) => m.clone(),
             None => MotionSpec::Cut,
         }
-    }
-
-    /// The value layer `layer` heads for in `state` for `dial`: the state's own, else the base's.
-    pub(crate) fn goal<'b>(&'b self, layer: &str, state: &str, dial: &str, base: &'b Map<String, Value>) -> Option<&'b Value> {
-        let l = self.layers.iter().find(|l| l.id == layer)?;
-        l.states.get(state).and_then(|s| s.values.get(dial)).or_else(|| base.get(dial))
-    }
-
-    /// Whether `state` of layer `layer` names `dial`.
-    pub(crate) fn names(&self, layer: &str, state: &str, dial: &str) -> bool {
-        self.layers.iter().any(|l| l.id == layer && l.states.get(state).is_some_and(|s| s.values.contains_key(dial)))
-    }
-
-    /// The spec of a dial (the first with its id).
-    pub(crate) fn spec(&self, dial: &str) -> Option<&DialSpec> {
-        self.specs.get(dial)
     }
 
     /// See [`evaluate`].
@@ -569,7 +534,7 @@ pub(crate) struct Layer {
     pub(crate) id: String,
     pub(crate) dials: Vec<String>,
     pub(crate) states: HashMap<String, StateSpec>,
-    initial: Option<String>,
+    pub(crate) initial: Option<String>,
     pub(crate) blend: Option<BlendSpec>,
     pub(crate) transitions: Vec<LayerTransition>,
 }

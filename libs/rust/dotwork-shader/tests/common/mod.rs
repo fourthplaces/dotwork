@@ -18,6 +18,7 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
 
 use serde_json::Value;
@@ -309,11 +310,17 @@ pub fn validate_spirv(
 }
 
 /// Runs `spirv-val --target-env vulkan1.1` on the bytes. `Ok(false)` when it isn't installed.
+///
+/// Each call writes its own scratch file: the label, the process id (test binaries run side by side)
+/// and a per-process call number (parallel tests in one binary validate under the same label), so no
+/// call overwrites or removes another's file.
 fn spirv_val(label: &str, bytes: &[u8]) -> Result<bool, String> {
+    static CALLS: AtomicU64 = AtomicU64::new(0);
     let scratch = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("dotwork-shader");
     std::fs::create_dir_all(&scratch).map_err(|error| format!("{}: {error}", scratch.display()))?;
     let safe: String = label.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).collect();
-    let file = scratch.join(format!("{safe}-{}.spv", std::process::id()));
+    let call = CALLS.fetch_add(1, Ordering::Relaxed);
+    let file = scratch.join(format!("{safe}-{}-{call}.spv", std::process::id()));
     std::fs::write(&file, bytes).map_err(|error| format!("{}: {error}", file.display()))?;
     let result = Command::new("spirv-val").args(["--target-env", "vulkan1.1"]).arg(&file).output();
     let _ = std::fs::remove_file(&file);

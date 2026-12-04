@@ -6,8 +6,8 @@
 //!   input hash changed, through a runner (the built-in shader stage, a poster renderer, or an AI/ML
 //!   step the caller supplies) or fails with [`ExportError::NoRunner`]; a [`RenderReceipt`] records
 //!   what made the result. `--targets web,ios,android` selects the shader targets.
-//! - [`build`]: a bundle from a module folder, or from the render host's paired
-//!   `modules/<id>/` + `compiled/<id>/shader.wgsl` layout.
+//! - [`build`]: a bundle from an authored `skin.json` (each `wgsl` pass compiled from its folder), a
+//!   module folder, or the render host's paired `modules/<id>/` + `compiled/<id>/shader.wgsl` layout.
 //! - [`progressive`]: the progressive `.dotwork` (a small manifest, content-hashed sibling chunks
 //!   published before it) and a manifest-first reader whose [`LoadingPlan`] says what frame zero,
 //!   each scene and the next scene need.
@@ -16,7 +16,8 @@
 //! - [`declare`]: `--types` (TypeScript), `--swift` and `--kotlin` from the public interface.
 //! - [`standalone`]: the LayerThing Metal and Web exports, ported from `Export.swift`.
 //! - [`player`]: the static web export, the player beside the bundles, never inside one.
-//! - [`hash`], [`assets`], [`files`]: content hashes, asset checks, atomic files.
+//! - [`hash`], [`assets`], [`files`]: content hashes (exact for bytes and artifacts, quantized
+//!   StableJSON for skins and stage inputs), asset checks, atomic files.
 //!
 //! [`RenderReceipt`]: dotwork_schema::RenderReceipt
 
@@ -43,22 +44,25 @@ pub use board_archive::{
     BOARD_PREVIEW_ENTRY, BOARD_SKINS_DIR,
 };
 pub use build::{
-    bundle_for_module, bundle_from_module_dir, read_module, render_host_module, sandboxed_module, skin_for_module,
-    BuildOptions, MAIN_NODE,
+    bundle_for_module, bundle_for_skin, bundle_from_module_dir, read_module, read_skin, render_host_module,
+    sandboxed_module, skin_for_module, BuildOptions, MAIN_NODE,
 };
 pub use compile::{
-    apply_remix, compile, encode_png, encode_webp, parse_platforms, resolved_param, runner_name, stage_input_hash,
-    target_set, CompileReport, NewAsset, PosterRenderer, PosterStage, RenderedFrame, Remix, Runners, ShaderSource,
-    ShaderStage, SlotFill, StageOutput, StageRunner, SHADER_TOOL,
+    apply_remix, compile, encode_png, encode_webp, legacy_stage_input_hash, parse_platforms, resolved_param,
+    runner_name, skin_recipe, skin_shader_keys, stage_input_hash, target_set, CompileReport, NewAsset, PosterRenderer,
+    PosterStage, RenderedFrame, Remix, Runners, ShaderSource, ShaderStage, SlotFill, StageOutput, StageRunner,
+    PASS_KEY, RECIPE_KEY, SHADER_TOOL,
 };
 pub use container::{
-    is_safe_entry_path, skin_hash, Container, PackedBundle, ReadLimits, ASSET_FOLDER, BUNDLE_ENTRY, POSTER_ENTRY,
-    POSTER_MIME_TYPE,
+    is_safe_entry_path, legacy_skin_hash, skin_hash, Container, PackedBundle, ReadLimits, ASSET_FOLDER, BUNDLE_ENTRY,
+    POSTER_ENTRY, POSTER_MIME_TYPE,
 };
 pub use declare::{kotlin, swift, typescript, Surface};
 pub use error::{ExportError, Result};
 pub use files::{check_destination, file_inside, write_atomic, Staging};
-pub use hash::{canonical_json, content_hash, hash_hex, value_hash, HASH_PREFIX};
+pub use hash::{
+    canonical_json, content_hash, hash_hex, stable_json, stable_value_hash, value_hash, HASH_PREFIX, STABLE_HASH_TAG,
+};
 pub use player::{web_player, Artwork, PLAYER_FILE};
 pub use progressive::{
     publish_progressive, ChunkSource, LoadingPlan, ProgressiveBundle, ProgressiveOptions, PublishReport, SiblingChunks,

@@ -4,8 +4,10 @@
 //! [`compile`] applies a [`Remix`] to the bundle's `config` (each override checked against the skin),
 //! then walks the skin's stages in dependency order. Each stage's **input hash** covers the stage
 //! itself, the slots it reads, the resolved values of the params it reads, the hashes of the stages it
-//! runs after and the manifests of the modules it bakes for; the shader stage adds the platforms, the
-//! poster stage the whole config. Each output also carries a **runner hash**: the hash of the
+//! runs after and the manifests of the modules it bakes for; the shader stage adds the platforms (and,
+//! for a package skin, what its recipe's `wgsl` passes compile from: entries, libs, feedback, outputs,
+//! the params and texture inputs that make each pass's layout), the poster stage the whole config.
+//! Each output also carries a **runner hash**: the hash of the
 //! runner's [`StageRunner::fingerprint`] (its version and tools, and the files it reads: for shaders
 //! the WGSL with every spice it links). An output is kept when its input hash matches and, if this
 //! compile was given its runner, its runner hash matches too; so a knob that no stage reads re-runs
@@ -16,8 +18,19 @@
 //! `runner:<stage>` for each stage, `slot:<id>` for each slot). The bundle that comes out has no
 //! [`DotworkBundle::problems`].
 //!
-//! Two runners are built in. [`ShaderStage`] (`dotwork/shaders`) compiles every WGSL module with
-//! dotwork-shader for the bundle's platforms (`--targets web,ios,android`): WGSL and GLSL ES 3.00 for
+//! Input hashes, runner hashes, `skinHash` and receipt slot hashes are StableJSON hashes
+//! ([`crate::hash::stable_value_hash`], docs/skin-dsl-and-springs.md section 7, crack 7): a param a few
+//! ULPs off keeps its stage, a change a person could see re-runs it. Integers, strings and bytes are
+//! exact in it, and what is payload rather than taste stays exact: a JSON slot's data and the
+//! compiled shaders enter an input as their exact hash. A bundle written before stable hashing
+//! carries the exact (unversioned) hashes ([`legacy_stage_input_hash`], and the exact hash of a
+//! fingerprint); an output whose hashes match either is current, and a kept output is restamped with
+//! the stable ones (its runner hash only when this compile has its runner).
+//!
+//! Two runners are built in. [`ShaderStage`] (`dotwork/shaders`) compiles every `wgsl` pass of a
+//! package skin's recipe and every other WGSL module with dotwork-shader's [`compile_pass`] for the
+//! bundle's platforms (`--targets web,ios,android`), keeping each compile's packed layout, frame
+//! layout, binding map and pass metadata beside its targets: WGSL and GLSL ES 3.00 for
 //! the web, MSL for iOS and macOS, SPIR-V and GLSL ES 3.00 (high precision) for Android. Only the
 //! targets the platforms need are written, plus the WGSL itself, which is what a later compile
 //! recompiles from; SPIR-V goes into a little-endian `application/spirv` asset. [`PosterStage`]
@@ -33,16 +46,17 @@ use dotwork_schema::{
     RenderReceipt, SlotInputValue, SlotKind, SpirvAsset, SpirvTarget, StageSpec, POSTER_RUNNER, SHADERS_RUNNER,
     SPIRV_MIME_TYPE,
 };
+use dotwork_schema::skin::{split_port, Pass as SkinPass, PassKind, Skin as SkinRecipe};
 use dotwork_shader::{
-    assemble_wgsl, compile_wgsl, HostLayout, ModuleView, TargetSet, WgslInput, WgslMode, GLSL_PRECISION, MSL_VERSION,
-    SPIRV_VERSION,
+    assemble_wgsl, compile_pass, InputView, ModuleView, ParamView, ShaderPass, TargetSet, WgslInput, WgslMode,
+    GLSL_PRECISION, MSL_VERSION, SPIRV_VERSION,
 };
 use image::{ExtendedColorType, ImageEncoder};
 use serde_json::{json, Map, Value};
 
 use crate::container::{PackedBundle, POSTER_MIME_TYPE};
 use crate::error::{ExportError, Result};
-use crate::hash::{content_hash, value_hash};
+use crate::hash::{content_hash, stable_value_hash, value_hash};
 
 /// What a remix puts in a slot.
 #[derive(Debug, Clone, PartialEq)]
@@ -183,29 +197,46 @@ pub fn compile(base: &PackedBundle, remix: &Remix, runners: &Runners<'_>) -> Res
     let shaders = ShaderStage::default();
     let mut report = CompileReport::default();
     let mut hashes: BTreeMap<String, String> = BTreeMap::new();
+    // The same inputs' exact, unversioned hashes, which outputs of older bundles are stamped with.
+    let mut legacy_hashes: BTreeMap<String, String> = BTreeMap::new();
     let mut gpu_ms: Option<f64> = None;
     let mut runner_hashes: BTreeMap<String, String> = BTreeMap::new();
     for stage in order {
         let input_hash = stage_input_hash(&packed.bundle, &stage, &hashes);
+        let legacy_hash = legacy_stage_input_hash(&packed.bundle, &stage, &legacy_hashes);
         hashes.insert(stage.id.clone(), input_hash.clone());
+        legacy_hashes.insert(stage.id.clone(), legacy_hash.clone());
         let name = runner_name(&stage);
         let runner: Option<&dyn StageRunner> = match runners.get(name) {
             Some(runner) => Some(runner),
             None if name == SHADERS_RUNNER => Some(&shaders),
             None => None,
         };
-        let runner_hash = match runner {
-            Some(runner) => Some(value_hash(&runner.fingerprint(&stage, &packed)?)),
-            None => None,
+        // A fingerprint (the runner's tools and the files it reads; strings and integers, exact either
+        // way) is hashed like the inputs: stable, with the exact hash older bundles carry beside it.
+        let (runner_hash, legacy_runner_hash) = match runner {
+            Some(runner) => {
+                let fingerprint = runner.fingerprint(&stage, &packed)?;
+                (Some(stable_value_hash(&fingerprint)), Some(value_hash(&fingerprint)))
+            }
+            None => (None, None),
         };
-        let current = packed.bundle.baked.outputs.iter().find(|output| output.stage == stage.id);
-        // Kept when its declared inputs match and, if this compile has its runner, so does what the
-        // runner reads. Without the runner a matching output is the only one there can be.
-        let keep = current.is_some_and(|output| {
-            output.input_hash == input_hash && (runner_hash.is_none() || output.runner_hash == runner_hash)
-        });
-        if keep {
-            if let Some(stamp) = current.and_then(|output| output.runner_hash.clone()) {
+        // Kept when its declared inputs match (by the stable hash, or by the exact hash an older bundle
+        // carries: an exact match is the same inputs) and, if this compile has its runner, so does
+        // what the runner reads. Without the runner a matching output is the only one there can be.
+        // A kept output is restamped with the stable hashes; without its runner its runnerHash stays.
+        let current = packed.bundle.baked.outputs.iter_mut().find(|output| output.stage == stage.id);
+        if let Some(output) = current.filter(|output| {
+            (output.input_hash == input_hash || output.input_hash == legacy_hash)
+                && (runner_hash.is_none()
+                    || output.runner_hash == runner_hash
+                    || output.runner_hash == legacy_runner_hash)
+        }) {
+            output.input_hash = input_hash;
+            if runner_hash.is_some() {
+                output.runner_hash = runner_hash;
+            }
+            if let Some(stamp) = output.runner_hash.clone() {
                 runner_hashes.insert(stage.id.clone(), stamp);
             }
             report.kept.push(stage.id.clone());
@@ -267,10 +298,39 @@ pub fn resolved_param(bundle: &DotworkBundle, node: &str, param: &str) -> Option
     module.param(param).map(|spec| spec.default.clone())
 }
 
-/// What fills a slot now, as hashed: the config's input, else the fallback, else nothing.
-fn slot_value(bundle: &DotworkBundle, slot: &str) -> Value {
+/// Which canonical text a hash is taken over ([`crate::hash`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Scheme {
+    /// StableJSON: decimals at 12 significant digits, behind the stable tag. What this build stamps.
+    Stable,
+    /// Every decimal bit for bit, untagged: the unversioned hashes of bundles before stable hashing.
+    Exact,
+}
+
+impl Scheme {
+    fn hash(self, value: &Value) -> String {
+        match self {
+            Scheme::Stable => stable_value_hash(value),
+            Scheme::Exact => value_hash(value),
+        }
+    }
+}
+
+/// A JSON slot payload as a stable input holds it: its exact hash, under a key a serialized input
+/// never has (`dataHash`, not `data`), so payloads a few ULPs apart never alias.
+fn pinned_json(data: &Value) -> Value {
+    json!({ "kind": "json", "dataHash": value_hash(data) })
+}
+
+/// What fills a slot now, as hashed: the config's input, else the fallback, else nothing. In the
+/// stable scheme a JSON payload is pinned by its exact hash ([`pinned_json`]); text and asset keys
+/// are strings, exact in both.
+fn slot_value(bundle: &DotworkBundle, slot: &str, scheme: Scheme) -> Value {
     if let Some(input) = bundle.config.slots.get(slot) {
         if *input != SlotInputValue::Clear {
+            if let (Scheme::Stable, SlotInputValue::Json { data }) = (scheme, input) {
+                return pinned_json(data);
+            }
             return serde_json::to_value(input).unwrap_or(Value::Null);
         }
     }
@@ -280,9 +340,43 @@ fn slot_value(bundle: &DotworkBundle, slot: &str) -> Value {
     }
 }
 
-/// The hash a stage's baked output is stamped with.
+/// The config as the poster stage's input holds it; in the stable scheme with its JSON slot payloads
+/// pinned ([`pinned_json`]).
+fn config_value(bundle: &DotworkBundle, scheme: Scheme) -> Value {
+    let mut value = serde_json::to_value(&bundle.config).unwrap_or(Value::Null);
+    if scheme == Scheme::Stable {
+        if let Some(slots) = value.get_mut("slots").and_then(Value::as_object_mut) {
+            for (id, input) in &bundle.config.slots {
+                if let SlotInputValue::Json { data } = input {
+                    slots.insert(id.clone(), pinned_json(data));
+                }
+            }
+        }
+    }
+    value
+}
+
+/// The hash a stage's baked output is stamped with: the StableJSON hash of its declared inputs.
+/// `upstream` holds the stable hashes of the stages it runs after.
 pub fn stage_input_hash(bundle: &DotworkBundle, stage: &StageSpec, upstream: &BTreeMap<String, String>) -> String {
-    let slots: Map<String, Value> = stage.slots.iter().map(|slot| (slot.clone(), slot_value(bundle, slot))).collect();
+    Scheme::Stable.hash(&stage_input(bundle, stage, upstream, Scheme::Stable))
+}
+
+/// The exact, unversioned hash of the same inputs, byte for byte what bundles written before stable
+/// hashing carry as `inputHash`; `upstream` holds the stages' hashes in this same scheme. A compile
+/// keeps an output stamped with it, and stamps it anew with [`stage_input_hash`].
+pub fn legacy_stage_input_hash(
+    bundle: &DotworkBundle,
+    stage: &StageSpec,
+    upstream: &BTreeMap<String, String>,
+) -> String {
+    Scheme::Exact.hash(&stage_input(bundle, stage, upstream, Scheme::Exact))
+}
+
+/// A stage's declared inputs. In [`Scheme::Exact`] this is the value older builds hashed, unchanged.
+fn stage_input(bundle: &DotworkBundle, stage: &StageSpec, upstream: &BTreeMap<String, String>, scheme: Scheme) -> Value {
+    let slots: Map<String, Value> =
+        stage.slots.iter().map(|slot| (slot.clone(), slot_value(bundle, slot, scheme))).collect();
     let params: Map<String, Value> = stage
         .params
         .iter()
@@ -295,7 +389,7 @@ pub fn stage_input_hash(bundle: &DotworkBundle, stage: &StageSpec, upstream: &BT
         stage.after.iter().map(|id| (id.clone(), upstream.get(id).cloned().map_or(Value::Null, Value::from))).collect();
     let modules: Map<String, Value> = stage_modules(bundle, stage)
         .into_iter()
-        .map(|(id, module)| (id.to_string(), Value::from(value_hash(&serde_json::to_value(module).unwrap_or(Value::Null)))))
+        .map(|(id, module)| (id.to_string(), Value::from(scheme.hash(&serde_json::to_value(module).unwrap_or(Value::Null)))))
         .collect();
     let mut input = json!({
         "stage": serde_json::to_value(stage).unwrap_or(Value::Null),
@@ -305,15 +399,23 @@ pub fn stage_input_hash(bundle: &DotworkBundle, stage: &StageSpec, upstream: &BT
         "modules": modules,
     });
     match runner_name(stage) {
-        SHADERS_RUNNER => input["platforms"] = serde_json::to_value(&bundle.baked.platforms).unwrap_or(Value::Null),
+        SHADERS_RUNNER => {
+            input["platforms"] = serde_json::to_value(&bundle.baked.platforms).unwrap_or(Value::Null);
+            // A package skin's passes, as the shader compile reads them. Only a skin with a recipe has
+            // the key, so every module skin's hash stays what it was.
+            if let Some(passes) = pass_inputs(bundle) {
+                input["passes"] = Value::from(scheme.hash(&passes));
+            }
+        }
         POSTER_RUNNER => {
-            input["config"] = serde_json::to_value(&bundle.config).unwrap_or(Value::Null);
-            input["document"] = Value::from(value_hash(&serde_json::to_value(&bundle.skin.document).unwrap_or(Value::Null)));
+            input["config"] = config_value(bundle, scheme);
+            input["document"] = Value::from(scheme.hash(&serde_json::to_value(&bundle.skin.document).unwrap_or(Value::Null)));
+            // Compiled shaders are artifacts: exact in both schemes.
             input["shaders"] = Value::from(value_hash(&serde_json::to_value(&bundle.baked.shaders).unwrap_or(Value::Null)));
         }
         _ => {}
     }
-    value_hash(&input)
+    input
 }
 
 /// The modules a stage bakes for: its node's, or every module when it names no node.
@@ -585,7 +687,7 @@ fn receipt(
         input_hashes.insert(format!("runner:{stage}"), hash.clone());
     }
     for slot in &bundle.skin.slots {
-        input_hashes.insert(format!("slot:{}", slot.id), value_hash(&slot_value(bundle, &slot.id)));
+        input_hashes.insert(format!("slot:{}", slot.id), Scheme::Stable.hash(&slot_value(bundle, &slot.id, Scheme::Stable)));
     }
     let mut shader_hashes: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
     for (module, shader) in &bundle.baked.shaders {
@@ -621,23 +723,51 @@ fn receipt(
     }
 }
 
-/// `dotwork/shaders`: every module with a `wgsl` target, compiled by dotwork-shader for the bundle's
-/// platforms. A module's source is the [`ShaderSource`] given for it (`sources`), else the WGSL the
-/// bundle already carries.
+/// `dotwork/shaders`: every `wgsl` pass of a package skin's recipe ([`RECIPE_KEY`]) and every other
+/// module with a `wgsl` target, each compiled by dotwork-shader ([`compile_pass`]) for the bundle's
+/// platforms.
+///
+/// A recipe pass is compiled against the host layout its params and inputs make: the skin's params
+/// (hidden ones too, in order), a texture input for each DAG edge into the pass (another pass's
+/// output is a `surface`, a slot its kind; the only pass of a skin with no edges reads every slot),
+/// and `prev` when it has `feedback`. Its shader goes into `baked.shaders` under the package module
+/// that runs it (the module named after the pass, else the one whose `wgsl` entry is the pass's,
+/// else, for the pass the skin outputs, the one `wgsl` module no other pass claims), or under the
+/// pass id.
+///
+/// Each baked shader is [`CompiledShader::to_shader_bundle_json`]: the targets, and in its `unknown`
+/// the `frame_layout`, `packed_layout` and `binding_map` of that same compile, plus for a recipe pass
+/// `pass` ([`PASS_KEY`]: the recipe's pass id, its output's id, format, scale and colour space, and
+/// whether it has feedback; the recipe stays the one description of the skin). Keys a bundle's shader
+/// carried that this stage doesn't write are kept when it compiles again.
+///
+/// A unit's source is the [`ShaderSource`] given for its key (`sources`), else the WGSL the bundle
+/// already carries, which is complete (prelude, libs and entry points assembled in) and compiles to
+/// the same shader.
+///
+/// [`CompiledShader::to_shader_bundle_json`]: dotwork_shader::CompiledShader::to_shader_bundle_json
 #[derive(Debug, Clone, Default)]
 pub struct ShaderStage {
     pub spices_dir: Option<PathBuf>,
+    /// By shader key: a module id, or a recipe pass's key ([`skin_shader_keys`]).
     pub sources: BTreeMap<String, ShaderSource>,
 }
 
-/// Where the shader stage reads one module's WGSL. The caller names every path: a manifest only ever
-/// names an entry inside its own folder, so an untrusted manifest can't point the exporter at other
-/// files.
+/// The key of a package skin's `unknown` that holds its full canonical `skin.json` (the
+/// `dotwork.skin/v1` recipe), as dotwork-schema's `bundle_skin_from_json` writes it.
+pub const RECIPE_KEY: &str = "recipe";
+
+/// The key of a baked shader's `unknown` that describes the recipe pass it runs.
+pub const PASS_KEY: &str = "pass";
+
+/// Where the shader stage reads one module's or pass's WGSL. The caller names every path: a manifest
+/// or skin only ever names an entry inside its own folder, so an untrusted one can't point the
+/// exporter at other files.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ShaderSource {
-    /// A module's source folder: the manifest's `wgsl` entry (default `shader.wgsl`), read only from
-    /// inside the folder, with the manifest's libs linked from the folder's `spices/wgsl/` or the
-    /// drawer (`spices_dir`).
+    /// A module's source folder (the manifest's `wgsl` entry, default `shader.wgsl`, with the
+    /// manifest's libs) or a skin folder (the pass's `entry`, with its `uses`): read only from inside
+    /// the folder, the libs linked from the folder's `spices/wgsl/` or the drawer (`spices_dir`).
     Folder(PathBuf),
     /// A complete WGSL file with its libs already linked in, compiled as it is (no libs, no spices):
     /// the render host keeps `assets/modules/<id>/module.json` apart from the first-party
@@ -649,69 +779,294 @@ pub enum ShaderSource {
 /// different output convention compiles again.
 pub const SHADER_TOOL: &str = concat!("dotwork-export ", env!("CARGO_PKG_VERSION"), " with dotwork-shader on naga 24");
 
-/// One module's WGSL as the shader stage reads it, with what compiling it needs.
+/// One `wgsl` pass of a package skin's recipe, as the shader stage compiles it.
+#[derive(Debug, Clone)]
+struct PassPlan {
+    /// Where its shader goes in `baked.shaders` (see [`ShaderStage`]).
+    key: String,
+    pass: SkinPass,
+    /// Its params and texture inputs in the module manifest's representation.
+    view: ModuleView,
+    /// What fills each input, by input id, in input order: `"pass.port"` or a slot id.
+    sources: Vec<(String, String)>,
+}
+
+impl PassPlan {
+    /// What the baked shader records about the pass it runs ([`PASS_KEY`]), in the shader bundle's
+    /// snake_case: the recipe's pass id and what its output texture is (id, format, scale, colour
+    /// space) and whether it is double-buffered. Everything else stays in the recipe; the texture
+    /// inputs are the binding map's.
+    fn to_json(&self) -> Value {
+        let pass = &self.pass;
+        json!({
+            "id": pass.id,
+            "output": {
+                "id": pass.output_id(),
+                "format": pass.output_format().as_str(),
+                "scale": pass.output_scale(),
+                "color_space": pass.effective_color_space().as_str(),
+            },
+            "feedback": pass.has_feedback(),
+        })
+    }
+
+    /// Everything about the pass the shader compile reads, for the stage's input hash: the key, the
+    /// record above, the entry and libs, what fills each input, and the params and input kinds the
+    /// host layout is made from.
+    fn hash_json(&self) -> Value {
+        let params: Vec<Value> =
+            self.view.params.iter().map(|param| json!([param.id, param.kind, param.hidden])).collect();
+        let inputs: Vec<Value> = self
+            .view
+            .inputs
+            .iter()
+            .zip(&self.sources)
+            .map(|(input, (_, from))| json!([input.id, input.kind, from]))
+            .collect();
+        json!({
+            "key": self.key,
+            "pass": self.to_json(),
+            "entry": self.pass.entry,
+            "uses": self.pass.uses.clone().unwrap_or_default(),
+            "params": params,
+            "inputs": inputs,
+        })
+    }
+}
+
+/// What the shader stage compiles: a module manifest's `wgsl` target, or a package skin's pass (planned
+/// once per fingerprint or run, [`pass_plans`], and lent to its unit).
+enum ShaderUnit<'b> {
+    Module { id: &'b str, module: &'b ModuleManifest },
+    Pass(&'b PassPlan),
+}
+
+impl ShaderUnit<'_> {
+    fn key(&self) -> &str {
+        match self {
+            ShaderUnit::Module { id, .. } => id,
+            ShaderUnit::Pass(plan) => plan.key.as_str(),
+        }
+    }
+
+    /// `Module "glow"` or `Pass "main"`, for messages.
+    fn name(&self) -> String {
+        match self {
+            ShaderUnit::Module { id, .. } => format!("Module \"{id}\""),
+            ShaderUnit::Pass(plan) => format!("Pass \"{}\"", plan.pass.id),
+        }
+    }
+}
+
+/// The recipe a package skin carries ([`RECIPE_KEY`]), read strictly; `None` for a skin built from
+/// a module manifest.
+pub fn skin_recipe(bundle: &DotworkBundle) -> Result<Option<SkinRecipe>> {
+    match bundle.skin.unknown.get(RECIPE_KEY) {
+        None => Ok(None),
+        Some(value) => Ok(Some(SkinRecipe::from_value(value.clone())?)),
+    }
+}
+
+/// The keys the recipe's `wgsl` passes compile under, in pass order (see [`ShaderStage`]); empty for
+/// a skin without a recipe.
+pub fn skin_shader_keys(bundle: &DotworkBundle) -> Result<Vec<String>> {
+    Ok(pass_plans(bundle).map_err(ExportError::Refused)?.into_iter().map(|plan| plan.key).collect())
+}
+
+fn pass_plans(bundle: &DotworkBundle) -> Result<Vec<PassPlan>, String> {
+    let Some(recipe) = skin_recipe(bundle).map_err(|error| format!("The skin's recipe doesn't read: {error}"))? else {
+        return Ok(Vec::new());
+    };
+    let params: Vec<ParamView> = recipe
+        .params
+        .iter()
+        .map(|param| ParamView {
+            id: param.id.clone(),
+            kind: param.kind.as_str().to_string(),
+            hidden: param.hidden.unwrap_or(false),
+        })
+        .collect();
+    let passes: Vec<&SkinPass> = recipe.passes.iter().filter(|pass| pass.kind == PassKind::Wgsl).collect();
+    let modules = pass_modules(bundle, &recipe, &passes);
+    let mut plans: Vec<PassPlan> = Vec::new();
+    for (pass, module) in passes.iter().zip(modules) {
+        let mut sources: Vec<(String, String)> = recipe
+            .edges
+            .iter()
+            .filter_map(|edge| {
+                let (to, port) = split_port(&edge.to)?;
+                (to == pass.id).then(|| (port.to_string(), edge.from.clone()))
+            })
+            .collect();
+        if sources.is_empty() && recipe.passes.len() == 1 {
+            // The single-pass shorthand: the only pass reads every slot.
+            sources = recipe.slots.iter().map(|slot| (slot.id.clone(), slot.id.clone())).collect();
+        }
+        let inputs = sources
+            .iter()
+            .map(|(input, from)| InputView { id: input.clone(), kind: Some(input_kind(&recipe, from)), port: None })
+            .collect();
+        let view = ModuleView { id: Some(pass.id.clone()), schema: None, params: params.clone(), inputs, targets: Vec::new() };
+        let key = module.unwrap_or_else(|| pass.id.clone());
+        if let Some(other) = plans.iter().find(|plan| plan.key == key) {
+            return Err(format!("Passes \"{}\" and \"{}\" would both be shader \"{key}\".", other.pass.id, pass.id));
+        }
+        plans.push(PassPlan { key, pass: (*pass).clone(), view, sources });
+    }
+    Ok(plans)
+}
+
+/// What a pass's input takes: another pass's output is a `surface`; a slot, the slot's kind.
+fn input_kind(recipe: &SkinRecipe, from: &str) -> String {
+    if split_port(from).is_some_and(|(pass, _)| recipe.pass(pass).is_some()) {
+        return "surface".to_string();
+    }
+    recipe.slot(from).map_or_else(|| "surface".to_string(), |slot| slot.kind.as_str().to_string())
+}
+
+/// The package module each `wgsl` pass runs as, in pass order: the `wgsl` module named after the
+/// pass, else the one whose `wgsl` entry is the pass's. Then, when exactly one `wgsl` module is left
+/// unclaimed, it is the pass the skin outputs (a one-module package of a one-pass skin, or of a
+/// multi-pass one whose legacy player shows the output), so every `wgsl` module gets its shader.
+fn pass_modules(bundle: &DotworkBundle, recipe: &SkinRecipe, passes: &[&SkinPass]) -> Vec<Option<String>> {
+    let modules: Vec<(&String, &ModuleManifest)> = ShaderStage::modules(bundle).collect();
+    let entry = |module: &ModuleManifest| module.target(&Backend::Wgsl).and_then(|target| target.entry.clone());
+    let mut keys: Vec<Option<String>> = passes
+        .iter()
+        .map(|pass| {
+            if modules.iter().any(|(id, _)| **id == pass.id) {
+                return Some(pass.id.clone());
+            }
+            let same_entry: Vec<&String> = modules
+                .iter()
+                .filter(|(_, module)| pass.entry.is_some() && entry(module) == pass.entry)
+                .map(|(id, _)| *id)
+                .collect();
+            match same_entry.as_slice() {
+                [id] => Some((*id).clone()),
+                _ => None,
+            }
+        })
+        .collect();
+    let unclaimed: Vec<&String> = modules
+        .iter()
+        .map(|(id, _)| *id)
+        .filter(|id| !keys.iter().flatten().any(|key| key == *id))
+        .collect();
+    let output = recipe.output_port().map(|(pass, _)| pass);
+    if let ([module], Some(output)) = (unclaimed.as_slice(), output) {
+        if let Some(index) = passes.iter().position(|pass| pass.id == output) {
+            if keys[index].is_none() {
+                keys[index] = Some((*module).clone());
+            }
+        }
+    }
+    keys
+}
+
+/// The recipe's `wgsl` passes as the shaders stage's input hash takes them; `None` for a skin without
+/// a recipe, so a module skin's hash is what it always was.
+fn pass_inputs(bundle: &DotworkBundle) -> Option<Value> {
+    let recipe = bundle.skin.unknown.get(RECIPE_KEY)?;
+    Some(match pass_plans(bundle) {
+        Ok(plans) => Value::from(plans.iter().map(PassPlan::hash_json).collect::<Vec<_>>()),
+        // The stage refuses it; until then the recipe itself is the input.
+        Err(_) => recipe.clone(),
+    })
+}
+
+/// One unit's WGSL as the shader stage reads it, with what compiling it needs.
 struct ModuleSource {
     text: String,
     label: String,
     dir: Option<PathBuf>,
-    /// The manifest's libs for a folder's source; none for the bundle's WGSL, which has them linked in.
+    /// The libs for a folder's source; none for compiled or the bundle's WGSL, which has them linked in.
     libs: Vec<String>,
-    host: HostLayout,
+    view: ModuleView,
+    feedback: bool,
 }
 
 impl ModuleSource {
-    fn input<'s>(&'s self, spices_dir: Option<&'s Path>, targets: TargetSet) -> WgslInput<'s> {
-        WgslInput {
+    fn pass<'s>(&'s self, spices_dir: Option<&'s Path>, targets: TargetSet) -> ShaderPass<'s> {
+        ShaderPass {
+            view: &self.view,
             source: &self.text,
             label: &self.label,
             libs: &self.libs,
-            host: Some(&self.host),
+            feedback: self.feedback,
             module_dir: self.dir.as_deref(),
             spices_dir,
-            mode: WgslMode::Auto,
             targets,
         }
     }
 }
 
 impl ShaderStage {
-    /// The module's source: from its [`ShaderSource`] when one was given (read once; a folder's entry
+    /// Every unit the stage compiles: the recipe's `wgsl` passes (`plans`, from [`pass_plans`]), and
+    /// each `wgsl` module no pass runs.
+    fn units<'b>(bundle: &'b DotworkBundle, plans: &'b [PassPlan]) -> Vec<ShaderUnit<'b>> {
+        let mut units: Vec<ShaderUnit<'b>> = ShaderStage::modules(bundle)
+            .filter(|(id, _)| !plans.iter().any(|plan| &plan.key == *id))
+            .map(|(id, module)| ShaderUnit::Module { id: id.as_str(), module })
+            .collect();
+        units.extend(plans.iter().map(ShaderUnit::Pass));
+        units
+    }
+
+    /// The unit's source: from its [`ShaderSource`] when one was given (read once; a folder's entry
     /// only from inside the folder), else the WGSL the bundle carries (already complete, its libs
     /// linked in).
-    fn source(&self, id: &str, module: &ModuleManifest, bundle: &DotworkBundle) -> Result<ModuleSource, String> {
-        let view = ModuleView::from_manifest(module);
-        let host = view.host_layout().map_err(|error| format!("Module \"{id}\": {error}"))?;
-        match self.sources.get(id) {
-            Some(ShaderSource::Folder(dir)) => {
+    fn source(&self, unit: &ShaderUnit<'_>, bundle: &DotworkBundle) -> Result<ModuleSource, String> {
+        let key = unit.key();
+        let name = unit.name();
+        let (view, feedback, entry, libs) = match unit {
+            ShaderUnit::Module { module, .. } => {
+                let view = ModuleView::from_manifest(module);
                 let entry =
                     module.target(&Backend::Wgsl).and_then(|target| target.entry.clone()).unwrap_or("shader.wgsl".into());
+                let libs = view.wgsl_target().map(|target| target.libs.clone()).unwrap_or_default();
+                (view, false, Some(entry), libs)
+            }
+            ShaderUnit::Pass(plan) => (
+                plan.view.clone(),
+                plan.pass.has_feedback(),
+                plan.pass.entry.clone(),
+                plan.pass.uses.clone().unwrap_or_default(),
+            ),
+        };
+        match self.sources.get(key) {
+            Some(ShaderSource::Folder(dir)) => {
+                let Some(entry) = entry else {
+                    return Err(format!("{name} names no entry to compile."));
+                };
                 if !crate::container::is_safe_entry_path(&entry) {
-                    return Err(format!("Module \"{id}\"'s wgsl entry \"{entry}\" isn't a path inside its folder."));
+                    return Err(format!("{name}'s wgsl entry \"{entry}\" isn't a path inside its folder."));
                 }
                 let path = crate::files::file_inside(dir, &dir.join(&entry)).map_err(|error| error.to_string())?;
                 let text = std::fs::read_to_string(&path).map_err(|error| format!("{}: {error}", path.display()))?;
-                let libs = view.wgsl_target().map(|target| target.libs.clone()).unwrap_or_default();
-                Ok(ModuleSource { text, label: entry, dir: Some(dir.clone()), libs, host })
+                Ok(ModuleSource { text, label: entry, dir: Some(dir.clone()), libs, view, feedback })
             }
             Some(ShaderSource::Compiled(path)) => {
                 if !path.is_file() {
-                    return Err(format!("Module \"{id}\"'s compiled WGSL {} isn't a file.", path.display()));
+                    return Err(format!("{name}'s compiled WGSL {} isn't a file.", path.display()));
                 }
                 let text = std::fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))?;
                 let label = path.file_name().and_then(|name| name.to_str()).unwrap_or("shader.wgsl").to_string();
-                Ok(ModuleSource { text, label, dir: None, libs: Vec::new(), host })
+                Ok(ModuleSource { text, label, dir: None, libs: Vec::new(), view, feedback })
             }
-            None => match bundle.baked.shaders.get(id).and_then(|shader| shader.targets.wgsl.clone()) {
-                Some(text) => Ok(ModuleSource { text, label: format!("{id}.wgsl"), dir: None, libs: Vec::new(), host }),
+            None => match bundle.baked.shaders.get(key).and_then(|shader| shader.targets.wgsl.clone()) {
+                Some(text) => {
+                    Ok(ModuleSource { text, label: format!("{key}.wgsl"), dir: None, libs: Vec::new(), view, feedback })
+                }
                 None => Err(format!(
-                    "Module \"{id}\" has no WGSL to compile: give its source folder or compiled WGSL, or a bundle that \
+                    "{name} has no WGSL to compile: give its source folder or compiled WGSL, or a bundle that \
                      carries its wgsl."
                 )),
             },
         }
     }
 
-    /// The modules the stage compiles.
+    /// The modules with a `wgsl` target.
     fn modules(bundle: &DotworkBundle) -> impl Iterator<Item = (&String, &ModuleManifest)> {
         bundle.skin.modules.iter().filter(|(_, module)| module.target(&Backend::Wgsl).is_some())
     }
@@ -725,15 +1080,29 @@ impl StageRunner for ShaderStage {
     fn fingerprint(&self, stage: &StageSpec, packed: &PackedBundle) -> Result<Value> {
         let bundle = &packed.bundle;
         let failed = |message: String| ExportError::Stage { stage: stage.id.clone(), message };
+        let targets = target_set(&bundle.baked.platforms);
         let mut sources = Map::new();
-        for (id, module) in ShaderStage::modules(bundle) {
-            let source = self.source(id, module, bundle).map_err(failed)?;
-            let input = source.input(self.spices_dir.as_deref(), target_set(&bundle.baked.platforms));
+        let plans = pass_plans(bundle).map_err(failed)?;
+        for unit in ShaderStage::units(bundle, &plans) {
+            let name = unit.name();
+            let source = self.source(&unit, bundle).map_err(failed)?;
+            let pass = source.pass(self.spices_dir.as_deref(), targets);
+            let host = pass.layout().map_err(|error| failed(format!("{name}: {error}")))?;
+            let input = WgslInput {
+                source: pass.source,
+                label: pass.label,
+                libs: pass.libs,
+                host: Some(&host),
+                module_dir: pass.module_dir,
+                spices_dir: pass.spices_dir,
+                mode: WgslMode::Auto,
+                targets,
+            };
             // The assembled WGSL is exactly what compiles and what the bundle keeps as `wgsl`, so a
-            // module reached through its folder and through the bundle hashes the same when nothing
-            // changed.
-            let (_, assembled, _) = assemble_wgsl(&input).map_err(|error| failed(format!("Module \"{id}\": {error}")))?;
-            sources.insert(id.clone(), Value::from(content_hash(assembled.source.as_bytes())));
+            // module or pass reached through its folder and through the bundle hashes the same when
+            // nothing changed.
+            let (_, assembled, _) = assemble_wgsl(&input).map_err(|error| failed(format!("{name}: {error}")))?;
+            sources.insert(unit.key().to_string(), Value::from(content_hash(assembled.source.as_bytes())));
         }
         Ok(json!({
             "tool": SHADER_TOOL,
@@ -752,15 +1121,28 @@ impl StageRunner for ShaderStage {
         let targets = target_set(platforms);
         let failed = |message: String| ExportError::Stage { stage: stage.id.clone(), message };
         let mut out = StageOutput::default();
-        for (id, module) in ShaderStage::modules(bundle) {
-            let source = self.source(id, module, bundle).map_err(failed)?;
-            let compiled = compile_wgsl(&source.input(self.spices_dir.as_deref(), targets))
-                .map_err(|error| failed(format!("Module \"{id}\": {error}")))?;
-            let mut shader: CompiledShaderBundle = serde_json::from_value(compiled.to_bundle_json())
-                .map_err(|error| failed(format!("Module \"{id}\": {error}")))?;
+        let plans = pass_plans(bundle).map_err(failed)?;
+        for unit in ShaderStage::units(bundle, &plans) {
+            let id = unit.key().to_string();
+            let name = unit.name();
+            let source = self.source(&unit, bundle).map_err(failed)?;
+            let compiled = compile_pass(&source.pass(self.spices_dir.as_deref(), targets))
+                .map_err(|error| failed(format!("{name}: {error}")))?;
+            // The targets, with the frame layout, packed layout and binding map of this same compile.
+            let mut shader: CompiledShaderBundle = serde_json::from_value(compiled.to_shader_bundle_json())
+                .map_err(|error| failed(format!("{name}: {error}")))?;
+            if let ShaderUnit::Pass(plan) = &unit {
+                shader.unknown.insert(PASS_KEY.to_string(), plan.to_json());
+            }
+            // What else the bundle's shader carried (another tool's additions) stays.
+            if let Some(previous) = bundle.baked.shaders.get(&id) {
+                for (key, value) in &previous.unknown {
+                    shader.unknown.entry(key.clone()).or_insert_with(|| value.clone());
+                }
+            }
             if let Some(words) = &compiled.spirv {
                 let bytes = SpirvTarget::words_to_bytes(words);
-                SpirvTarget::check_words(words).map_err(|problem| failed(format!("Module \"{id}\": {problem}")))?;
+                SpirvTarget::check_words(words).map_err(|problem| failed(format!("{name}: {problem}")))?;
                 let key = content_hash(&bytes);
                 shader.targets.spirv = Some(SpirvTarget::Asset(SpirvAsset {
                     asset: key,
@@ -773,7 +1155,7 @@ impl StageRunner for ShaderStage {
                 for target in platform.shader_targets().unwrap_or(&[]) {
                     if !target.is_in(&shader.targets) {
                         return Err(failed(format!(
-                            "Module \"{id}\" compiled without {target}, which the {platform} platform needs."
+                            "{name} compiled without {target}, which the {platform} platform needs."
                         )));
                     }
                 }

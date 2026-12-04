@@ -38,9 +38,20 @@
 //! and for these types std140's, so one byte layout fills the WGSL, MSL and GLSL ES `Params`. The
 //! [`PackedLayout`] (§3.2) is that layout as a table of param, byte offset and kind, emitted with
 //! the compiled shader.
+//!
+//! Both layouts are the runtime's, from dotwork-core: [`FRAME_FIELDS`] are the offsets of
+//! [`dotwork_core::FrameUniforms`] (a host writes its `to_le_bytes()` as they are), and `Params`
+//! places its `f32`, `vec2` and `vec4` fields with core's std140 lanes
+//! ([`dotwork_core::layout::PackedFieldKind`], [`dotwork_core::layout::align_up`],
+//! [`dotwork_core::layout::params_byte_size`]), so they land where
+//! [`dotwork_core::ParamsLayout::pack_into`] writes them. The legacy `vec3` and the WGSL names
+//! (pads, collisions, reserved words) are this crate's.
 
 use std::collections::HashMap;
+use std::mem::offset_of;
 
+use dotwork_core::layout::{align_up, params_byte_size, PackedFieldKind};
+use dotwork_core::{FrameUniforms, FRAME_UNIFORMS_BYTES};
 use serde_json::{json, Value};
 
 use crate::error::ShaderError;
@@ -61,7 +72,7 @@ pub enum FieldType {
 }
 
 impl FieldType {
-    pub fn wgsl(self) -> &'static str {
+    pub const fn wgsl(self) -> &'static str {
         match self {
             FieldType::F32 => "f32",
             FieldType::U32 => "u32",
@@ -71,21 +82,35 @@ impl FieldType {
         }
     }
 
-    /// Bytes, as WGSL's uniform layout counts them.
-    pub fn size(self) -> u32 {
+    /// The dotwork-core lane this field packs as, or `None` for a `u32` (the frame's) and the legacy
+    /// `vec3`, which no core param type has.
+    pub const fn packed_kind(self) -> Option<PackedFieldKind> {
         match self {
-            FieldType::F32 | FieldType::U32 => 4,
-            FieldType::Vec2 => 8,
-            FieldType::Vec3 => 12,
-            FieldType::Vec4 => 16,
+            FieldType::F32 => Some(PackedFieldKind::F32),
+            FieldType::Vec2 => Some(PackedFieldKind::Vec2F32),
+            FieldType::Vec4 => Some(PackedFieldKind::Vec4F32),
+            FieldType::U32 | FieldType::Vec3 => None,
         }
     }
 
-    pub fn align(self) -> u32 {
+    /// Bytes, as WGSL's uniform layout (and std140) counts them: dotwork-core's lanes, with a `u32` as
+    /// wide as an `f32` and a `vec3` three of them.
+    pub const fn size(self) -> u32 {
         match self {
-            FieldType::F32 | FieldType::U32 => 4,
-            FieldType::Vec2 => 8,
-            FieldType::Vec3 | FieldType::Vec4 => 16,
+            FieldType::F32 | FieldType::U32 => PackedFieldKind::F32.size() as u32,
+            FieldType::Vec2 => PackedFieldKind::Vec2F32.size() as u32,
+            FieldType::Vec3 => 3 * PackedFieldKind::F32.size() as u32,
+            FieldType::Vec4 => PackedFieldKind::Vec4F32.size() as u32,
+        }
+    }
+
+    /// The field's alignment: dotwork-core's lanes, with a `u32` aligned as an `f32` and a `vec3` as a
+    /// `vec4`.
+    pub const fn align(self) -> u32 {
+        match self {
+            FieldType::F32 | FieldType::U32 => PackedFieldKind::F32.align() as u32,
+            FieldType::Vec2 => PackedFieldKind::Vec2F32.align() as u32,
+            FieldType::Vec3 | FieldType::Vec4 => PackedFieldKind::Vec4F32.align() as u32,
         }
     }
 
@@ -165,16 +190,18 @@ impl ParamsLayout {
                 )));
             }
             owners.insert(name.clone(), param.id.clone());
-            while offset % ty.align() != 0 {
+            let at = align_up(offset as usize, ty.align() as usize) as u32;
+            while offset < at {
                 pad(&mut fields, &mut offset);
             }
             fields.push(ParamsField { name, param: Some(param.id.clone()), kind: Some(param.kind.clone()), ty, offset });
             offset += ty.size();
         }
-        while offset % 16 != 0 || offset == 0 {
+        let size = params_byte_size(offset as usize) as u32;
+        while offset < size {
             pad(&mut fields, &mut offset);
         }
-        Ok(ParamsLayout { fields, size: offset })
+        Ok(ParamsLayout { fields, size })
     }
 
     /// The field that holds a param.
@@ -300,22 +327,45 @@ pub struct FrameField {
 /// - `aspect`: `resolution.x / resolution.y`.
 /// - `y_sign`: [`ShaderTarget::y_sign`] for the target the host draws with.
 /// - `frame_index`: a frame counter that only goes up, then a `u32` pad to 48 bytes.
+///
+/// Each offset is the field's in [`dotwork_core::FrameUniforms`] (`#[repr(C)]`), the struct a host
+/// fills and writes with `to_le_bytes()`.
 pub const FRAME_FIELDS: [FrameField; 11] = [
-    FrameField { name: "resolution", ty: FieldType::Vec2, offset: 0 },
-    FrameField { name: "backing_scale", ty: FieldType::F32, offset: 8 },
-    FrameField { name: "mm_per_px", ty: FieldType::F32, offset: 12 },
-    FrameField { name: "ambient_secs", ty: FieldType::F32, offset: 16 },
-    FrameField { name: "cue_secs", ty: FieldType::F32, offset: 20 },
-    FrameField { name: "transition_secs", ty: FieldType::F32, offset: 24 },
-    FrameField { name: "calm", ty: FieldType::F32, offset: 28 },
-    FrameField { name: "aspect", ty: FieldType::F32, offset: 32 },
-    FrameField { name: "y_sign", ty: FieldType::F32, offset: 36 },
-    FrameField { name: "frame_index", ty: FieldType::U32, offset: 40 },
-    FrameField { name: "_pad0", ty: FieldType::U32, offset: 44 },
+    frame_field("resolution", FieldType::Vec2, offset_of!(FrameUniforms, resolution)),
+    frame_field("backing_scale", FieldType::F32, offset_of!(FrameUniforms, backing_scale)),
+    frame_field("mm_per_px", FieldType::F32, offset_of!(FrameUniforms, mm_per_px)),
+    frame_field("ambient_secs", FieldType::F32, offset_of!(FrameUniforms, ambient_secs)),
+    frame_field("cue_secs", FieldType::F32, offset_of!(FrameUniforms, cue_secs)),
+    frame_field("transition_secs", FieldType::F32, offset_of!(FrameUniforms, transition_secs)),
+    frame_field("calm", FieldType::F32, offset_of!(FrameUniforms, calm)),
+    frame_field("aspect", FieldType::F32, offset_of!(FrameUniforms, aspect)),
+    frame_field("y_sign", FieldType::F32, offset_of!(FrameUniforms, y_sign)),
+    frame_field("frame_index", FieldType::U32, offset_of!(FrameUniforms, frame_index)),
+    frame_field("_pad0", FieldType::U32, offset_of!(FrameUniforms, _pad0)),
 ];
 
-/// Bytes of the canonical `FrameUniforms`.
-pub const FRAME_SIZE: u32 = 48;
+const fn frame_field(name: &'static str, ty: FieldType, offset: usize) -> FrameField {
+    FrameField { name, ty, offset: offset as u32 }
+}
+
+/// Bytes of the canonical `FrameUniforms`: [`dotwork_core::FRAME_UNIFORMS_BYTES`].
+pub const FRAME_SIZE: u32 = FRAME_UNIFORMS_BYTES as u32;
+
+// The frame's fields tile dotwork-core's `FrameUniforms` from its first byte to its last, each as wide
+// as the core field at its offset, and the legacy frame is everything before `aspect`.
+const _: () = {
+    assert!(std::mem::size_of::<FrameUniforms>() == FRAME_UNIFORMS_BYTES);
+    let mut end = 0;
+    let mut i = 0;
+    while i < FRAME_FIELDS.len() {
+        assert!(FRAME_FIELDS[i].offset == end);
+        assert!(FRAME_FIELDS[i].offset % FRAME_FIELDS[i].ty.align() == 0);
+        end += FRAME_FIELDS[i].ty.size();
+        i += 1;
+    }
+    assert!(end == FRAME_SIZE);
+    assert!(FRAME_FIELDS[LEGACY_FRAME_FIELDS.len()].offset == LEGACY_FRAME_SIZE);
+};
 
 /// The 32-byte `FrameUniforms` the starter modules were compiled with
 /// (`libs/render-host/assets/compiled/*/shader.wgsl`): the canonical frame's first seven fields.
@@ -329,8 +379,8 @@ pub const LEGACY_FRAME_FIELDS: [FrameField; 7] = [
     FRAME_FIELDS[6],
 ];
 
-/// Bytes of the legacy `FrameUniforms`.
-pub const LEGACY_FRAME_SIZE: u32 = 32;
+/// Bytes of the legacy `FrameUniforms`: dotwork-core's `FrameUniforms` up to `aspect`.
+pub const LEGACY_FRAME_SIZE: u32 = offset_of!(FrameUniforms, aspect) as u32;
 
 /// Which `FrameUniforms` a compiled module declares, so its host fills [`FrameLayout::size`] bytes laid
 /// out as [`FrameLayout::fields`]. A kernel is always compiled with [`FrameLayout::Canonical`]; a
@@ -927,6 +977,8 @@ fn fs_main(v: VsOut) -> @location(0) vec4<f32> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use super::*;
     use serde_json::json;
 
@@ -955,6 +1007,104 @@ mod tests {
         let layout = ParamsLayout::from_params(&[]).unwrap();
         assert_eq!(names(&layout), vec![("_pad0", 0), ("_pad1", 4), ("_pad2", 8), ("_pad3", 12)]);
         assert_eq!(layout.size, 16);
+        assert_eq!(layout.size as usize, dotwork_core::ParamsLayout::from_params(&[]).byte_size);
+    }
+
+    /// dotwork-core params with the ids and types of `list`.
+    fn core_params(list: &[(&str, &str)]) -> Vec<dotwork_core::Param> {
+        list.iter()
+            .map(|(id, kind)| {
+                let default = match *kind {
+                    "number" => json!(0.5),
+                    "bool" => json!(true),
+                    "choice" => json!("b"),
+                    "vec2" => json!([0.25, 0.75]),
+                    "color" => json!("#ff8000"),
+                    _ => json!("seed"),
+                };
+                let param = json!({ "id": id, "type": kind, "default": default, "options": ["a", "b"] });
+                serde_json::from_value(param).unwrap()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn params_take_dotwork_cores_lanes() {
+        let lists: [&[(&str, &str)]; 4] = [
+            &[],
+            &[("a", "number"), ("ink", "color"), ("b", "bool"), ("c", "choice")],
+            &[("a", "number"), ("p", "vec2"), ("ink", "color"), ("on", "bool"), ("seed", "seed"), ("r", "choice")],
+            &[("p", "vec2"), ("q", "vec2"), ("a", "number"), ("ink", "color"), ("b", "number"), ("c", "number"), ("e", "vec2")],
+        ];
+        for list in lists {
+            let shader = ParamsLayout::from_params(&params(list)).unwrap().packed();
+            let core = dotwork_core::ParamsLayout::from_params(&core_params(list));
+            let ours: Vec<(&str, u32, Option<PackedFieldKind>)> =
+                shader.params.iter().map(|param| (param.param.as_str(), param.offset, param.ty.packed_kind())).collect();
+            let theirs: Vec<(&str, u32, Option<PackedFieldKind>)> =
+                core.fields.iter().map(|field| (field.param_id.as_str(), field.byte_offset as u32, Some(field.kind))).collect();
+            assert_eq!(ours, theirs, "{list:?}");
+            assert_eq!(shader.size as usize, core.byte_size, "{list:?}");
+        }
+
+        // What core's packer writes lands in the shader's fields.
+        let list = [("a", "number"), ("p", "vec2"), ("ink", "color"), ("on", "bool")];
+        let layout = ParamsLayout::from_params(&params(&list)).unwrap();
+        let core_list = core_params(&list);
+        let core = dotwork_core::ParamsLayout::from_params(&core_list);
+        let mut bytes = vec![0u8; layout.size as usize];
+        assert_eq!(core.pack_into(&core_list, &BTreeMap::new(), &mut bytes), Some(layout.size as usize));
+        let lane = |at: u32| f32::from_le_bytes(bytes[at as usize..at as usize + 4].try_into().unwrap());
+        let at = |id: &str| layout.field(id).unwrap().offset;
+        assert_eq!(lane(at("a")), 0.5);
+        assert_eq!([lane(at("p")), lane(at("p") + 4)], [0.25, 0.75]);
+        assert_eq!([lane(at("ink")), lane(at("ink") + 8), lane(at("ink") + 12)], [1.0, 0.0, 1.0]);
+        assert_eq!(lane(at("on")), 1.0);
+    }
+
+    #[test]
+    fn the_frame_is_dotwork_cores_frame_uniforms() {
+        let frame = FrameUniforms {
+            resolution: [1080.0, 1350.0],
+            backing_scale: 2.0,
+            mm_per_px: 0.25,
+            ambient_secs: 12.5,
+            cue_secs: 0.75,
+            transition_secs: 0.4,
+            calm: 1.0,
+            aspect: 0.8,
+            y_sign: -1.0,
+            frame_index: 42,
+            _pad0: 7,
+        };
+        let bytes = frame.to_le_bytes();
+        assert_eq!(bytes.len() as u32, FRAME_SIZE);
+        let word = |at: u32| -> [u8; 4] { bytes[at as usize..at as usize + 4].try_into().unwrap() };
+        let floats: [(&str, &[f32]); 9] = [
+            ("resolution", &[1080.0, 1350.0]),
+            ("backing_scale", &[2.0]),
+            ("mm_per_px", &[0.25]),
+            ("ambient_secs", &[12.5]),
+            ("cue_secs", &[0.75]),
+            ("transition_secs", &[0.4]),
+            ("calm", &[1.0]),
+            ("aspect", &[0.8]),
+            ("y_sign", &[-1.0]),
+        ];
+        for (name, values) in floats {
+            let field = FrameLayout::Canonical.field(name).unwrap();
+            assert_eq!(field.ty.size() as usize, 4 * values.len(), "{name}");
+            for (i, value) in values.iter().enumerate() {
+                assert_eq!(f32::from_le_bytes(word(field.offset + 4 * i as u32)), *value, "{name}");
+            }
+        }
+        for (name, value) in [("frame_index", 42), ("_pad0", 7)] {
+            let field = FrameLayout::Canonical.field(name).unwrap();
+            assert_eq!(field.ty, FieldType::U32, "{name}");
+            assert_eq!(u32::from_le_bytes(word(field.offset)), value, "{name}");
+        }
+        assert_eq!(LEGACY_FRAME_SIZE as usize, offset_of!(FrameUniforms, aspect));
+        assert_eq!(FrameLayout::Legacy.size(), 32);
     }
 
     #[test]

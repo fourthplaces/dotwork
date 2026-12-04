@@ -231,7 +231,7 @@ fn falls_within(f: &dyn Fn(f64) -> f64, eps: f64, from: f64, cap: f64) -> f64 {
 /// `delta` moved by whole periods into `(-period / 2, period / 2]`: the shorter way round. A
 /// period that isn't finite and positive leaves `delta` alone.
 pub fn shortest_delta(delta: f64, period: f64) -> f64 {
-    if !(period.is_finite() && period > 0.0) || !delta.is_finite() {
+    if !period.is_finite() || period <= 0.0 || !delta.is_finite() {
         return delta;
     }
     let r = delta.rem_euclid(period);

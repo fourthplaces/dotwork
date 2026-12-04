@@ -16,6 +16,16 @@
 //!    [`Player::write_packed`] or [`Player::lt_dials`], reads that allocate nothing;
 //! 4. asks [`Player::frame_rate`] whether to keep ticking: idle, ambient or interactive.
 //!
+//! **The native hot path.** Instead of steps 2 and 3, a host that owns a uniform arena opens a
+//! [`FramePlan`] once ([`Player::open_frame_plan`]) and each frame calls
+//! [`Player::eval_frame_into`], which writes every pass's 48-byte frame record and packed params
+//! straight into the arena with no heap allocation. The plan is prepared again on every control,
+//! seek and replayed control (that work allocates; frames don't), and its params equal
+//! [`Player::frame`]'s bit for bit. A package skin's passes are its recipe's live passes (their
+//! order, scale, format, colour space, feedback and what each input samples); a bundle without a
+//! recipe draws one pass per node. Params go where each pass's compiled shader's packed layout
+//! puts them, read and checked when the bundle loads ([`Player::packed_layout`]).
+//!
 //! Between frames it drives the bundle's public interface: params (held to their sweet range by
 //! default), colour roles, slots, scenes, layer states, cues, drivers and seeded rolls; and it polls
 //! [`Player::take_events`] for what happened, such as cues fired by a driver crossing. It tells the
@@ -52,16 +62,29 @@ use std::fmt;
 use dotwork_eval::plan::CueAction;
 use dotwork_eval::value::{from_f64, number};
 use dotwork_eval::{
-    check, clamp, CueClock, CueClockMode, FrameClock, HexColor, InputKind, LiveRuntime, ModuleSet, RenderDocument,
-    SpecError,
+    check, clamp, CueClock, CueClockMode, FrameClock, FrameError, HexColor, InputKind, LiveRuntime, ModuleSet,
+    RenderDocument, SpecError,
+};
+use dotwork_schema::skin::{
+    split_port, ColorSpace as RecipeColorSpace, OnResize as RecipeOnResize, Pass as RecipePass, PassKind,
+    Skin as Recipe, Stage as RecipeStage,
 };
 use dotwork_schema::{PublicInterface, SkinConfig, SlotSpec, SpirvTarget, DOTWORK_FORMAT};
 use serde_json::{json, Map, Value};
 
 pub use dotwork_eval::{
-    Curve, DialSpec, DialType, NodeRoll, RenderPlan, RollMode, SceneTransitionRequest, Schedule, Surface,
-    ASPECT_DRIVER,
+    Curve, DialSpec, DialType, FeedbackFrame, FeedbackSpec, FramePlan, FrameRecord, FrameWrite, InputSource, NodeRoll,
+    OnResize, ParamPacking, ParamsTable, PassColorSpace, PassFormat, PassInput, PassLayout, PassSpec, PassWrite,
+    RenderPlan, RollMode, SceneTransitionRequest, Schedule, Surface, ASPECT_DRIVER, DEFAULT_OFFSET_ALIGNMENT,
+    FEEDBACK_INPUT, FRAME_RECORD_BYTES,
 };
+
+/// The key of a package skin's `unknown` that holds its whole `dotwork.skin/v1` recipe (passes,
+/// edges, slots, params), where the schema and export workers persist it.
+pub const RECIPE_KEY: &str = "recipe";
+/// The key of a compiled shader's `unknown` that describes the recipe pass it runs (its id, stage,
+/// output, feedback and inputs), as the export's shader stage writes it.
+pub const PASS_KEY: &str = "pass";
 pub use dotwork_schema::{
     BundleAsset, CompiledShaderBundle, DotworkBundle, Preload, PublishedBundle, SlotInputValue,
 };
@@ -74,7 +97,8 @@ pub enum ErrorKind {
     /// Not a bundle, or a bundle that isn't closed and playable.
     InvalidBundle,
     /// A bundle this player never runs: `web-frame` bundles carry scripts and belong in a sandboxed
-    /// web view.
+    /// web view. Also a live pass the native frame plan can't draw (only `wgsl` and `metal` passes
+    /// have uniforms it writes).
     UnsupportedRuntime,
     /// A ZIP `.dotwork` container: the host SDK unpacks it and passes the bundle's JSON.
     UnsupportedContainer,
@@ -565,6 +589,358 @@ struct Setup {
     transition: SceneTransitionRequest,
     /// The scene active when the bundle loaded.
     start_scene: Option<String>,
+    /// The packed `Params` layouts the bundle's compiled shaders carry, by shader key (a module
+    /// id, or a recipe pass's), each read at load and checked against its module's params (a
+    /// pass's against its node's module when the plan compiles). A shader from before packed
+    /// layouts has none and packs by reflection.
+    layouts: BTreeMap<String, ParamsTable>,
+    /// The bytes of `FrameUniforms` each compiled shader reads, by shader key, from its emitted
+    /// frame layout (48 canonical, 32 legacy), checked against [`FrameRecord`] at load.
+    frames: BTreeMap<String, usize>,
+    /// The live passes the hot path draws, in drawing order, worked out and compiled once at load:
+    /// a package skin's recipe passes ([`RECIPE_KEY`]), else one full-size pass per document node.
+    /// A bundle whose passes can't be drawn still plays through [`Player::frame`]; opening the
+    /// hot path reports why.
+    passes: Result<Vec<PassSpec>, PlayerError>,
+}
+
+/// What loading read from a bundle's shaders and recipe for the hot path (see [`Setup`]).
+struct Shaders {
+    layouts: BTreeMap<String, ParamsTable>,
+    frames: BTreeMap<String, usize>,
+    passes: Result<Vec<PassSpec>, PlayerError>,
+}
+
+/// What a bundle's compiled shaders say about filling them, by shader key: the packed `Params`
+/// layouts and the `FrameUniforms` sizes, as the shader compiler emitted them with each shader. A
+/// layout that doesn't read, a params layout that doesn't fit its module's params, or a frame
+/// layout that isn't [`FrameRecord`]'s refuses the bundle.
+#[allow(clippy::type_complexity)]
+fn shader_layouts(
+    shaders: &BTreeMap<String, CompiledShaderBundle>,
+    modules: &ModuleSet,
+) -> Result<(BTreeMap<String, ParamsTable>, BTreeMap<String, usize>), PlayerError> {
+    let mut tables = BTreeMap::new();
+    let mut frames = BTreeMap::new();
+    for (id, shader) in shaders {
+        let failed = |e: dotwork_eval::PlanError| invalid_bundle(format!("Shader {id}: {}", e.message));
+        if let Some(bytes) = FrameRecord::emitted_bytes(shader).map_err(failed)? {
+            frames.insert(id.clone(), bytes);
+        }
+        let Some(table) = ParamsTable::from_shader_bundle(shader).map_err(failed)? else {
+            continue;
+        };
+        // A module's own shader is checked now; a recipe pass's, against the node it draws.
+        if let Some(module) = modules.get(id) {
+            table.check(id, &module.look).map_err(|e| invalid_bundle(e.message))?;
+        }
+        tables.insert(id.clone(), table);
+    }
+    Ok((tables, frames))
+}
+
+/// A recipe that can't be drawn, in one sentence.
+fn undrawable(why: impl std::fmt::Display) -> PlayerError {
+    invalid_bundle(format!("The skin's recipe can't be drawn: {why}."))
+}
+
+/// The texture slot each named input of a compiled shader is bound at, from its emitted binding
+/// map: `None` for a shader without one. A texture the shader was compiled with by the binding
+/// rule alone (no layout, so `input: null`) names no input and is left to the host.
+fn texture_slots(key: &str, shader: &CompiledShaderBundle) -> Result<Option<BTreeMap<String, u32>>, PlayerError> {
+    let bad = |why: &str| invalid_bundle(format!("Shader {key}'s binding map {why}."));
+    let items = match shader.unknown.get("binding_map") {
+        None | Some(Value::Null) => return Ok(None),
+        Some(Value::Array(items)) => items,
+        Some(_) => return Err(bad("isn't a list")),
+    };
+    let mut out = BTreeMap::new();
+    for item in items {
+        if item.get("resource").and_then(Value::as_str) != Some("texture") {
+            continue;
+        }
+        let Some(input) = item.get("input").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(slot) = item.get("slot").and_then(Value::as_u64).and_then(|k| u32::try_from(k).ok()) else {
+            return Err(bad(&format!("binds input {input} at no texture slot")));
+        };
+        if out.insert(input.to_owned(), slot).is_some() {
+            return Err(bad(&format!("binds input {input} twice")));
+        }
+    }
+    Ok(Some(out))
+}
+
+/// The compiled shader that runs a recipe pass: the one whose pass record names it, else the one
+/// keyed by the pass's id. `None` when the bundle carries none (a `metal` pass's look).
+fn pass_shader<'b>(
+    pass: &RecipePass,
+    shaders: &'b BTreeMap<String, CompiledShaderBundle>,
+) -> Result<Option<&'b String>, PlayerError> {
+    let named: Vec<&String> = shaders
+        .iter()
+        .filter(|(_, s)| s.unknown.get(PASS_KEY).and_then(|r| r.get("id")).and_then(Value::as_str) == Some(pass.id.as_str()))
+        .map(|(key, _)| key)
+        .collect();
+    match named.as_slice() {
+        [key] => Ok(Some(*key)),
+        [] => Ok(shaders.get_key_value(&pass.id).map(|(key, _)| key)),
+        _ => Err(undrawable(format!("shaders {named:?} all say they run pass {}", pass.id))),
+    }
+}
+
+/// The document node whose params a recipe pass draws with: the node named after the pass, else
+/// the one node running its shader's module, else the node named after its shader, else the one
+/// node running a module named after the pass, else the document's only node.
+fn pass_node(pass: &RecipePass, shader: Option<&String>, doc: &RenderDocument) -> Option<String> {
+    let by_id = |id: &str| doc.nodes.iter().find(|n| n.id == id);
+    let by_module = |module: &str| {
+        let mut running = doc.nodes.iter().filter(|n| n.module == module);
+        match (running.next(), running.next()) {
+            (Some(node), None) => Some(node),
+            _ => None,
+        }
+    };
+    let only = match doc.nodes.as_slice() {
+        [only] => Some(only),
+        _ => None,
+    };
+    by_id(pass.id.as_str())
+        .or_else(|| shader.and_then(|key| by_module(key.as_str())))
+        .or_else(|| shader.and_then(|key| by_id(key.as_str())))
+        .or_else(|| by_module(pass.id.as_str()))
+        .or(only)
+        .map(|node| node.id.clone())
+}
+
+/// Refuse a compiled shader whose pass record ([`PASS_KEY`]) disagrees with the recipe's pass: the
+/// bundle was baked from another recipe, and its shader would sample or size what isn't drawn.
+///
+/// The record is what the export's shader stage writes: `{id, output: {id, format, scale,
+/// color_space}, feedback}`, the shader's own facts. The pass's stage, `onResize` and
+/// `warmupFrames` are host policy, read from the recipe alone. Each field the record carries must
+/// be the recipe's (numbers compared as numbers); a field it doesn't carry isn't compared.
+fn check_pass_record(pass: &RecipePass, key: &str, shader: &CompiledShaderBundle) -> Result<(), PlayerError> {
+    let Some(record) = shader.unknown.get(PASS_KEY) else {
+        return Ok(());
+    };
+    if !record.is_object() {
+        return Err(invalid_bundle(format!("Shader {key}'s pass record isn't an object: compile the bundle again.")));
+    }
+    let output = record.get("output");
+    let field = |name: &str| output.and_then(|o| o.get(name));
+    let said: [(&str, Option<&Value>, Value); 5] = [
+        ("output id", field("id"), json!(pass.output_id())),
+        ("output format", field("format"), json!(pass.output_format().as_str())),
+        ("output scale", field("scale"), json!(pass.output_scale())),
+        ("colour space", field("color_space"), json!(pass.effective_color_space().as_str())),
+        ("feedback", record.get("feedback"), json!(pass.has_feedback())),
+    ];
+    for (what, got, want) in said {
+        let Some(got) = got else {
+            continue;
+        };
+        let same = match (got.as_f64(), want.as_f64()) {
+            (Some(a), Some(b)) => a == b,
+            _ => *got == want,
+        };
+        if !same {
+            return Err(invalid_bundle(format!(
+                "Shader {key} was compiled for pass {} with {what} {got}, but the recipe says {want}: compile the bundle again.",
+                pass.id
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// A package skin's live passes in drawing order (docs/skin-dsl-and-springs.md, sections 4.2,
+/// 4.3 and 7): each `live` pass after every live pass it samples (else in the recipe's order),
+/// with its node, compiled shader, output, format, scale, colour space, feedback (`onResize`,
+/// `warmupFrames`) and what each input samples, at the texture slot its shader's binding map gives
+/// it. `prepare` and `bake` passes are never drawn: a live pass samples their baked outputs.
+fn recipe_passes(
+    recipe: &Recipe,
+    shaders: &BTreeMap<String, CompiledShaderBundle>,
+    doc: &RenderDocument,
+) -> Result<Vec<PassSpec>, PlayerError> {
+    let mut live: Vec<&RecipePass> = Vec::new();
+    for (i, pass) in recipe.passes.iter().enumerate() {
+        if recipe.passes[..i].iter().any(|p| p.id == pass.id) {
+            return Err(undrawable(format!("two passes are called {}", pass.id)));
+        }
+        match pass.effective_stage() {
+            RecipeStage::Live => live.push(pass),
+            RecipeStage::Prepare | RecipeStage::Bake => {}
+            RecipeStage::Other(word) => {
+                return Err(undrawable(format!("pass {} runs at stage {word}, which this player doesn't know", pass.id)))
+            }
+        }
+    }
+    let live_index = |id: &str| live.iter().position(|p| p.id == id);
+    // What fills each live pass's inputs, in edge order: (input, "pass.port" or a slot id).
+    let mut feeds: Vec<Vec<(&str, &str)>> = vec![Vec::new(); live.len()];
+    for edge in &recipe.edges {
+        let Some((to, port)) = split_port(&edge.to) else {
+            return Err(undrawable(format!("an edge goes to {}, which isn't a pass.port", edge.to)));
+        };
+        if recipe.pass(to).is_none() {
+            return Err(undrawable(format!("an edge feeds {to}, which isn't a pass")));
+        }
+        let from_live = split_port(&edge.from).and_then(|(pass, _)| live_index(pass)).is_some();
+        match live_index(to) {
+            Some(i) => feeds[i].push((port, edge.from.as_str())),
+            None if from_live => {
+                return Err(undrawable(format!("{to} is baked before any frame, but samples {}, a live output", edge.from)))
+            }
+            None => {}
+        }
+    }
+    // The single-pass shorthand: the only pass, fed by no edge, reads every slot.
+    if recipe.passes.len() == 1 && live.len() == 1 && feeds[0].is_empty() {
+        feeds[0] = recipe.slots.iter().map(|slot| (slot.id.as_str(), slot.id.as_str())).collect();
+    }
+    // Drawing order: each pass after the live passes it samples.
+    let mut needs: Vec<Vec<usize>> = vec![Vec::new(); live.len()];
+    for (i, inputs) in feeds.iter().enumerate() {
+        for (_, from) in inputs {
+            if let Some(j) = split_port(from).and_then(|(pass, _)| live_index(pass)) {
+                if j == i {
+                    return Err(undrawable(format!(
+                        "pass {} samples its own output; feedback reads the last frame as {FEEDBACK_INPUT}",
+                        live[i].id
+                    )));
+                }
+                needs[i].push(j);
+            }
+        }
+    }
+    let mut order: Vec<usize> = Vec::with_capacity(live.len());
+    while order.len() < live.len() {
+        match (0..live.len()).find(|i| !order.contains(i) && needs[*i].iter().all(|j| order.contains(j))) {
+            Some(i) => order.push(i),
+            None => return Err(undrawable("its live passes sample each other in a cycle")),
+        }
+    }
+    if order.is_empty() {
+        return Err(undrawable("it has no live pass"));
+    }
+
+    let mut specs: Vec<PassSpec> = Vec::with_capacity(order.len());
+    for &i in &order {
+        let pass = live[i];
+        let packing = match &pass.kind {
+            PassKind::Wgsl => ParamPacking::Std140,
+            PassKind::Metal => ParamPacking::Float4PerDial,
+            other => {
+                return Err(PlayerError::new(
+                    ErrorKind::UnsupportedRuntime,
+                    format!("Pass {} is a {other} pass; the native frame plan draws wgsl and metal passes.", pass.id),
+                ))
+            }
+        };
+        let shader = pass_shader(pass, shaders)?;
+        let node = pass_node(pass, shader, doc).ok_or_else(|| {
+            undrawable(format!("pass {} draws no node of the document (no node or module is named after it or its shader)", pass.id))
+        })?;
+        let format = PassFormat::parse(pass.output_format().as_str())
+            .ok_or_else(|| undrawable(format!("pass {} draws {}, a format this player doesn't know", pass.id, pass.output_format())))?;
+        let color_space = match pass.effective_color_space() {
+            RecipeColorSpace::Srgb => PassColorSpace::Srgb,
+            RecipeColorSpace::Linear => PassColorSpace::Linear,
+            RecipeColorSpace::Other(word) => {
+                return Err(undrawable(format!("pass {} is in colour space {word}, which this player doesn't know", pass.id)))
+            }
+        };
+        let feedback = match (pass.has_feedback(), pass.effective_on_resize()) {
+            (false, _) => None,
+            (true, RecipeOnResize::Clear) => Some(OnResize::Clear),
+            (true, RecipeOnResize::Resample) => Some(OnResize::Resample),
+            (true, RecipeOnResize::Other(word)) => {
+                return Err(undrawable(format!("pass {} resizes by {word}, which this player doesn't know", pass.id)))
+            }
+        }
+        .map(|on_resize| FeedbackSpec { on_resize, warmup_frames: pass.warmup_frames.unwrap_or(0) });
+        let slots = match shader {
+            Some(key) => {
+                check_pass_record(pass, key, &shaders[key])?;
+                texture_slots(key, &shaders[key])?
+            }
+            None => None,
+        };
+        let slot_of = |input: &str| slots.as_ref().and_then(|s| s.get(input).copied());
+        let mut inputs = Vec::with_capacity(feeds[i].len() + 1);
+        for &(port, from) in &feeds[i] {
+            let source = match split_port(from) {
+                Some((p, out)) if recipe.pass(p).is_some() => match live_index(p) {
+                    Some(j) => InputSource::Pass {
+                        pass: order.iter().position(|&k| k == j).unwrap_or(usize::MAX),
+                        port: out.to_owned(),
+                    },
+                    None => InputSource::Baked { pass: p.to_owned(), port: out.to_owned() },
+                },
+                _ if recipe.slot(from).is_some() => InputSource::Slot(from.to_owned()),
+                _ => {
+                    return Err(undrawable(format!(
+                        "pass {}'s input {port} is fed by {from}, neither a pass's output nor a slot",
+                        pass.id
+                    )))
+                }
+            };
+            inputs.push(PassInput { port: port.to_owned(), texture_slot: slot_of(port), from: source });
+        }
+        if feedback.is_some() {
+            inputs.push(PassInput {
+                port: FEEDBACK_INPUT.to_owned(),
+                texture_slot: slot_of(FEEDBACK_INPUT),
+                from: InputSource::Feedback,
+            });
+        }
+        // The shader binds a texture only for an input the recipe fills.
+        if let Some((input, k)) = slots.iter().flatten().find(|(input, _)| !inputs.iter().any(|x| x.port == **input)) {
+            return Err(invalid_bundle(format!(
+                "Pass {}'s compiled shader samples {input} at texture slot {k}, which the recipe doesn't feed: compile the bundle again.",
+                pass.id
+            )));
+        }
+        specs.push(PassSpec {
+            id: pass.id.clone(),
+            node,
+            output: pass.output_id().to_owned(),
+            shader: shader.cloned(),
+            packing,
+            format,
+            scale: pass.output_scale(),
+            color_space: Some(color_space),
+            feedback,
+            inputs,
+        });
+    }
+    Ok(specs)
+}
+
+/// The passes of a bundle without a recipe (a `render-bundle/v2`, or a `.dotwork` from module
+/// manifests): one full-size `rgba8_unorm` std140 pass per document node, in drawing order.
+fn node_passes(doc: &RenderDocument) -> Vec<PassSpec> {
+    doc.node_order().into_iter().map(|i| PassSpec::live(doc.nodes[i].id.clone(), doc.nodes[i].id.clone())).collect()
+}
+
+/// The hot path's passes for a bundle, compiled once at the default alignment, so opening it later
+/// can only fail on the device's own arguments.
+fn frame_passes(
+    recipe: Option<&Recipe>,
+    shaders: &BTreeMap<String, CompiledShaderBundle>,
+    doc: &RenderDocument,
+    modules: &ModuleSet,
+    layouts: &BTreeMap<String, ParamsTable>,
+) -> Result<Vec<PassSpec>, PlayerError> {
+    let passes = match recipe {
+        Some(recipe) => recipe_passes(recipe, shaders, doc)?,
+        None => node_passes(doc),
+    };
+    FramePlan::compile(doc, modules, &passes, layouts, 1.0, DEFAULT_OFFSET_ALIGNMENT).map_err(|e| invalid_bundle(e.message))?;
+    Ok(passes)
 }
 
 /// Everything the host's controls change, with the clock they run on.
@@ -866,6 +1242,12 @@ pub struct Player {
     /// An input arrived since the last frame.
     dirty: bool,
     events: Vec<PlayerEvent>,
+    /// The native hot path, once opened: prepared again whenever `live` changes.
+    hot: Option<FramePlan>,
+    /// Why the last prepare of `hot` failed, if it did.
+    hot_error: Option<String>,
+    /// The next `frame_index` the hot path writes.
+    frame_index: u32,
 }
 
 impl Player {
@@ -918,8 +1300,17 @@ impl Player {
         let doc = RenderDocument::from_schema(&bundle.skin.document).map_err(spec_error)?;
         let modules = ModuleSet::from_skin(&bundle.skin).map_err(spec_error)?;
         let interface = Interface::read(&bundle.skin.document.interface, &bundle.skin.slots, &doc, &modules)?;
+        let (layouts, frames) = shader_layouts(&bundle.baked.shaders, &modules)?;
+        let recipe = match bundle.skin.unknown.get(RECIPE_KEY) {
+            None => None,
+            Some(value) => Some(
+                Recipe::from_value(value.clone()).map_err(|e| invalid_bundle(format!("The skin's recipe doesn't read: {e}")))?,
+            ),
+        };
+        let passes = frame_passes(recipe.as_ref(), &bundle.baked.shaders, &doc, &modules, &layouts);
         let config = bundle.config.clone();
-        let mut player = Self::start(Source::Dotwork(Box::new(bundle)), doc, modules, interface, options);
+        let shaders = Shaders { layouts, frames, passes };
+        let mut player = Self::start(Source::Dotwork(Box::new(bundle)), doc, modules, interface, shaders, options);
         player.apply_config(&config)?;
         player.loaded();
         Ok(player)
@@ -936,17 +1327,36 @@ impl Player {
             )));
         }
         let interface = Interface::read(&bundle.document.interface, &[], &doc, &modules)?;
-        let mut player = Self::start(Source::Published(Box::new(bundle)), doc, modules, interface, options);
+        let (layouts, frames) = shader_layouts(&bundle.shaders, &modules)?;
+        let passes = frame_passes(None, &bundle.shaders, &doc, &modules, &layouts);
+        let shaders = Shaders { layouts, frames, passes };
+        let mut player = Self::start(Source::Published(Box::new(bundle)), doc, modules, interface, shaders, options);
         player.fill_slot_fallbacks();
         player.loaded();
         Ok(player)
     }
 
-    fn start(source: Source, doc: RenderDocument, modules: ModuleSet, interface: Interface, options: PlayerOptions) -> Self {
+    fn start(
+        source: Source,
+        doc: RenderDocument,
+        modules: ModuleSet,
+        interface: Interface,
+        shaders: Shaders,
+        options: PlayerOptions,
+    ) -> Self {
         let stage = Stage { doc, seed: "dotwork".to_owned(), ..Stage::default() };
         Self {
             source,
-            setup: Setup { modules, interface, options, transition: SceneTransitionRequest::default(), start_scene: None },
+            setup: Setup {
+                modules,
+                interface,
+                options,
+                transition: SceneTransitionRequest::default(),
+                start_scene: None,
+                layouts: shaders.layouts,
+                frames: shaders.frames,
+                passes: shaders.passes,
+            },
             origin: Stage::default(),
             timeline: Vec::new(),
             replay: Replay::start(Stage::default()),
@@ -955,6 +1365,9 @@ impl Player {
             plan: None,
             dirty: true,
             events: Vec::new(),
+            hot: None,
+            hot_error: None,
+            frame_index: 0,
         }
     }
 
@@ -1196,6 +1609,10 @@ impl Player {
     pub fn advance(&mut self, dt_secs: f64) {
         let dt = if dt_secs.is_finite() { dt_secs.clamp(0.0, MAX_STEP_SECS) } else { 0.0 };
         let target = self.live.clock.transition.saturating_add(to_nanos(dt));
+        let replaying = self.timeline.get(self.applied).is_some_and(|c| c.at <= target);
+        if replaying {
+            self.land_hot_scene();
+        }
         while let Some(next) = self.timeline.get(self.applied).filter(|c| c.at <= target) {
             self.live.clock.step_to(next.at);
             if let Ok(outcome) = self.live.apply(&self.setup, &next.control) {
@@ -1205,6 +1622,9 @@ impl Player {
             self.dirty = true;
         }
         self.live.clock.step_to(target);
+        if replaying {
+            self.prepare_hot();
+        }
         self.fold_history();
     }
 
@@ -1232,6 +1652,11 @@ impl Player {
             self.events.extend(passed.map(|(_, e)| e.event.clone()));
         }
         self.dirty = true;
+        // A seek is a cut: feedback passes start from clear, and the plan follows the new stage.
+        if let Some(plan) = self.hot.as_mut() {
+            plan.restart_feedback();
+        }
+        self.prepare_hot();
         self.fold_history();
     }
 
@@ -1434,16 +1859,131 @@ impl Player {
         self.live.runtime.write_packed(node, out)
     }
 
+    // MARK: The native hot path
+
+    /// Open the native hot path (docs/skin-dsl-and-springs.md, sections 3.1, 3.2, 4.3 and 7): a
+    /// [`FramePlan`] for the bundle's live passes in drawing order. A package skin's are its
+    /// recipe's ([`RECIPE_KEY`]): each `live` pass after the passes it samples, at its own scale,
+    /// format, colour space and feedback (`onResize`, `warmupFrames`), drawing its node's params
+    /// into its compiled shader's packed layout, with what each input samples
+    /// ([`PassSpec::inputs`]: an earlier pass's output, a baked `prepare` or `bake` output, a slot
+    /// or its own last frame) at the texture slot the shader's binding map gives it. `prepare` and
+    /// `bake` passes are never drawn. A bundle without a recipe draws one full-size std140 pass
+    /// per node.
+    ///
+    /// Each pass's 48-byte [`FrameRecord`] and params block start on `offset_alignment`, the
+    /// device's uniform offset alignment (a power of two, at least 16; [`DEFAULT_OFFSET_ALIGNMENT`]
+    /// is WebGPU's). `y_sign` is +1 for GLES and WebGL2, -1 for Metal, WebGPU and Vulkan. Returns
+    /// the bytes the host's uniform arena needs; [`FramePlan::layouts`] says where each pass's
+    /// bytes go.
+    ///
+    /// From here every control, seek and replayed control prepares the plan again, so each
+    /// [`Player::eval_frame_into`] allocates nothing. Opening again replaces the plan (and its
+    /// feedback history).
+    ///
+    /// Refuses ([`ErrorKind::InvalidValue`]) a sign or alignment a device can't have, or one whose
+    /// arena would overrun the address space; ([`ErrorKind::InvalidBundle`],
+    /// [`ErrorKind::UnsupportedRuntime`]) passes the bundle can't draw, found at load.
+    pub fn open_frame_plan(&mut self, y_sign: f32, offset_alignment: usize) -> Result<usize, PlayerError> {
+        FramePlan::check_device(y_sign, offset_alignment).map_err(|e| invalid_value(e.message))?;
+        let passes = self.setup.passes.as_ref().map_err(Clone::clone)?;
+        // The passes compiled at load, so all compile can refuse now is the arena at this
+        // alignment.
+        let mut plan =
+            FramePlan::compile(&self.live.doc, &self.setup.modules, passes, &self.setup.layouts, y_sign, offset_alignment)
+                .map_err(|e| invalid_value(e.message))?;
+        let clock = self.live.clock.frame_clock();
+        plan.prepare(&mut self.live.runtime, &self.live.doc, &self.setup.modules, &clock, &self.live.surface)
+            .map_err(|e| invalid_bundle(e.message))?;
+        let len = plan.arena_len();
+        self.hot = Some(plan);
+        self.hot_error = None;
+        Ok(len)
+    }
+
+    /// The open hot path: each pass's place in the arena ([`FramePlan::layouts`]) and the bytes it
+    /// needs ([`FramePlan::arena_len`]).
+    pub fn frame_plan(&self) -> Option<&FramePlan> {
+        self.hot.as_ref()
+    }
+
+    /// The packed `Params` layout a compiled shader carries, by its key in the bundle's shaders (a
+    /// module id or a recipe pass's), as read and checked at load (`None` for a shader from before
+    /// packed layouts, which packs by reflection).
+    pub fn packed_layout(&self, shader: &str) -> Option<&ParamsTable> {
+        self.setup.layouts.get(shader)
+    }
+
+    /// The bytes of each pass's [`FrameRecord`] a compiled shader reads, from its emitted frame
+    /// layout as checked at load: 48 (`canonical`) or 32 (`legacy`, the first seven fields). The
+    /// arena always holds the full 48-byte record; a host binds this many. `None` for a shader
+    /// without a frame layout.
+    pub fn frame_layout_bytes(&self, shader: &str) -> Option<usize> {
+        self.setup.frames.get(shader).copied()
+    }
+
+    /// The live passes [`Player::open_frame_plan`] draws, in drawing order, or why the bundle's
+    /// passes can't be drawn natively.
+    pub fn frame_passes(&self) -> Result<&[PassSpec], &PlayerError> {
+        self.setup.passes.as_deref()
+    }
+
+    /// Write the frame at the player's clock into the host's uniform arena (a mapped `MTLBuffer`,
+    /// a `ByteBuffer`, a `Float32Array`'s buffer), with no heap allocation: every pass's frame
+    /// record (its `frame_index` counting the hot path's frames) and packed params, each pass
+    /// saying whether its params changed and what its feedback texture needs. The arena must hold
+    /// [`FramePlan::arena_len`] bytes; a refused frame writes nothing.
+    pub fn eval_frame_into<'a>(&'a mut self, arena: &mut [u8]) -> Result<FrameWrite<'a>, PlayerError> {
+        let clock = self.live.clock.frame_clock();
+        let Some(plan) = self.hot.as_mut() else {
+            return Err(invalid_value("The hot path isn't open: call open_frame_plan first."));
+        };
+        if let Some(reason) = &self.hot_error {
+            return Err(invalid_bundle(format!("The frame plan can't follow this player's state: {reason}")));
+        }
+        match plan.eval_frame(&self.setup.modules, &clock, &self.live.surface, self.frame_index, arena) {
+            Ok(write) => {
+                self.frame_index = self.frame_index.wrapping_add(1);
+                Ok(write)
+            }
+            Err(e @ FrameError::TooSmall { .. }) => Err(invalid_value(e.to_string())),
+            Err(e) => Err(invalid_bundle(e.to_string())),
+        }
+    }
+
+    /// Prepare the open hot path for the live stage as it is now. A failure leaves it unprepared,
+    /// with the reason for [`Player::eval_frame_into`].
+    fn prepare_hot(&mut self) {
+        let Some(plan) = self.hot.as_mut() else {
+            return;
+        };
+        let clock = self.live.clock.frame_clock();
+        self.hot_error = plan
+            .prepare(&mut self.live.runtime, &self.live.doc, &self.setup.modules, &clock, &self.live.surface)
+            .err()
+            .map(|e| e.message);
+    }
+
+    /// Before a control changes the live runtime: land a scene transition the hot path's frames
+    /// saw end, as canonical frames would have.
+    fn land_hot_scene(&mut self) {
+        if let Some(plan) = &self.hot {
+            plan.land_ended(&mut self.live.runtime);
+        }
+    }
+
     // MARK: The public interface
 
     /// Carry out a control now and keep it, with its time, for replay.
     fn control(&mut self, control: Control) -> Result<Outcome, PlayerError> {
+        self.land_hot_scene();
         let mut outcome = self.live.apply(&self.setup, &control)?;
         // Every kept control before `applied` is at or before now, and every one after it later.
         self.timeline.insert(self.applied, Timed { at: self.live.clock.transition, control });
         self.applied += 1;
         self.events.append(&mut outcome.events);
         self.dirty = true;
+        self.prepare_hot();
         Ok(outcome)
     }
 

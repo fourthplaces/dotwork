@@ -6,6 +6,8 @@
 //! - Dotwork: `render-module/v2` ([`ModuleManifest`]), `render-document/v2` ([`RenderDocument`]),
 //!   [`StudioDocument`], `render-bundle/v2` ([`PublishedBundle`]), [`RenderProject`] and the closed,
 //!   pure-data `.dotwork` bundle ([`DotworkBundle`]: skin, config and baked outputs).
+//! - `dotwork.skin/v1` ([`skin::Skin`]): the canonical skin IR, read strictly from `skin.json` and
+//!   checked by [`skin::Skin::validate`]. The crate-root [`Skin`] stays the `.dotwork` envelope's.
 //! - Brushwork: painterly books ([`BookDocument`]) with per-node Enter / Change / Exit overrides
 //!   ([`NodeTransitionConfig`]), as libs/stage-protocol types them.
 //! - [`LookValidator`] and [`look_check`] / [`detect_unknown_keys`], with the same sentences as
@@ -96,6 +98,7 @@ pub mod keyed;
 pub mod look;
 pub mod module;
 pub mod parse;
+pub mod skin;
 pub mod upgrade;
 pub mod validate;
 pub mod wire;
@@ -142,3 +145,35 @@ pub use upgrade::{
 };
 pub use validate::{detect_unknown_keys, look_check, LookValidator};
 pub use wire::{module_wire_value, project_wire_value};
+
+/// The `.dotwork` package skin of any skin source: an authored `skin.json`, a `look.json`, a
+/// `render-module/v1` or `v2` manifest, a `layerthing.board` or a brushwork book, read as a canonical
+/// skin ([`skin::decode_skin`]) and lowered ([`skin::Skin::lower`]): every node, edge, module, scene,
+/// param, state, slot and stage, with the whole canonical skin under `unknown.recipe`
+/// ([`skin::RECIPE_KEY`]). A skin with problems is refused with [`SchemaError::Invalid`], the problems
+/// joined; warnings don't refuse ([`skin_warnings_json`] gives them). A board's looks aren't loaded:
+/// their nodes name the look and the package doesn't carry it (see [`bundle_skin_from_json_with`]).
+pub fn bundle_skin_from_json(raw: &str) -> Result<Skin, SchemaError> {
+    skin::decode_skin(raw)?.lower()
+}
+
+/// [`bundle_skin_from_json`], with `resolve` finding the module a `skin` pass's `ref` (a board canvas's
+/// look) names, so the package carries it. The caller does any reading.
+pub fn bundle_skin_from_json_with(
+    raw: &str,
+    resolve: &dyn Fn(&str) -> Option<ModuleManifest>,
+) -> Result<Skin, SchemaError> {
+    skin::decode_skin(raw)?.lower_with(resolve)
+}
+
+/// The warnings of any skin source ([`bundle_skin_from_json`] reads the same ones): a default or sweet
+/// bound off its param's step. A skin with problems is refused with [`SchemaError::Invalid`], the
+/// problems joined.
+pub fn skin_warnings_json(raw: &str) -> Result<Vec<String>, SchemaError> {
+    let checked = skin::decode_skin(raw)?.validate();
+    if checked.is_ok() {
+        Ok(checked.warnings)
+    } else {
+        Err(SchemaError::Invalid(checked.problems.join(" ")))
+    }
+}

@@ -201,15 +201,9 @@ impl StateRun {
         (&self.epoch_inputs, &self.carry, &self.events)
     }
 
-    /// Each non-blend layer's motion at canvas time `time`, in the epoch's time (canvas time minus
-    /// [`StateRun::epoch`]), and the base the machine resolved. Empty when the look has no states.
-    pub(crate) fn motions_at(&self, base: &Map<String, Value>, time: f64) -> (Map<String, Value>, Vec<(String, crate::state_machine::Motion)>) {
-        if self.look.states.is_empty() {
-            return (base.clone(), Vec::new());
-        }
-        let events: Vec<InputEvent> =
-            self.events.iter().map(|e| InputEvent { time: e.time - self.epoch, ..e.clone() }).collect();
-        self.machine.motions(&self.epoch_inputs, &events, time - self.epoch, Some(base), &self.carry)
+    /// The host time the canvas clock started at (`None`: stopped, held at 0).
+    pub(crate) fn clock_start(&self) -> Option<f64> {
+        self.start
     }
 
     /// `values` with the states applied, each layer's status, whether any layer is mid-transition,
