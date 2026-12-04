@@ -20,11 +20,16 @@ export {
 export { DotworkSessionClient } from './session/client.ts';
 
 export type {
+  ActivityStatus,
   CapturePlan,
   CapturedFramePayload,
   DesignerPatch,
   DesignerTurnResult,
   ExportDotworkResult,
+  ParticipantActivity,
+  ParticipantKind,
+  ParticipantPresence,
+  PlaybackFocus,
   StagingSet,
   StudioActiveDesign,
   StudioCapabilities,

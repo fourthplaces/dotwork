@@ -39,6 +39,10 @@ export {
   type EntityStatesScope,
   type EntityStateOption,
 } from './views/panels/StatesSection.tsx';
+export {
+  TransitionSection,
+  type TransitionSectionProps,
+} from './views/panels/TransitionSection.tsx';
 export { DesignPopover, type DesignPopoverProps } from './views/panels/DesignPopover.tsx';
 export {
   HomeLibrary,

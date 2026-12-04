@@ -6,6 +6,7 @@
 
 use std::convert::Infallible;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use axum::body::Bytes;
@@ -506,12 +507,24 @@ async fn session_ws(
     ws.on_upgrade(move |socket| drive_session_ws(socket, store, id))
 }
 
+static NEXT_WS_PARTICIPANT: AtomicU64 = AtomicU64::new(1);
+
 async fn drive_session_ws(mut socket: WebSocket, store: Arc<SessionStore>, session_id: String) {
+    let ws_num = NEXT_WS_PARTICIPANT.fetch_add(1, Ordering::Relaxed);
+    let participant_id = format!("ws:human-{ws_num}");
     let mut rx = store.subscribe();
     let mut cap_rx = store.live_bridge().attach(&session_id);
+    let initial_awareness = store.awareness(&session_id).unwrap_or_default();
     let _ = socket
         .send(Message::Text(
-            json!({ "type": "ready", "sessionId": session_id }).to_string().into(),
+            json!({
+                "type": "ready",
+                "sessionId": session_id,
+                "participantId": participant_id,
+                "participants": initial_awareness,
+            })
+            .to_string()
+            .into(),
         ))
         .await;
 
@@ -539,6 +552,39 @@ async fn drive_session_ws(mut socket: WebSocket, store: Arc<SessionStore>, sessi
                     Some(Ok(Message::Text(text))) => {
                         if let Ok(req) = serde_json::from_str::<Value>(&text) {
                             let msg_type = req.get("type").and_then(Value::as_str).unwrap_or("");
+                            if msg_type == "presence_update" {
+                                let name = req
+                                    .get("name")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("Designer")
+                                    .to_string();
+                                let focus = req
+                                    .get("focus")
+                                    .cloned()
+                                    .and_then(|v| serde_json::from_value::<crate::observe::StudioFocus>(v).ok());
+                                let activity = req
+                                    .get("activity")
+                                    .cloned()
+                                    .and_then(|v| serde_json::from_value::<crate::observe::ParticipantActivity>(v).ok());
+                                let preview_png = req
+                                    .get("previewPngBase64")
+                                    .and_then(Value::as_str)
+                                    .and_then(|raw| {
+                                        let clean = raw.split(',').next_back().unwrap_or(raw);
+                                        B64.decode(clean).ok()
+                                    });
+                                let presence = crate::observe::ParticipantPresence {
+                                    id: participant_id.clone(),
+                                    kind: crate::observe::ParticipantKind::Human,
+                                    name,
+                                    focus,
+                                    activity,
+                                    updated_at_ms: crate::observe::now_epoch_ms(),
+                                    ttl_ms: None,
+                                };
+                                let _ = store.update_presence(&session_id, presence, preview_png);
+                                continue;
+                            }
                             if msg_type == "capture_response" {
                                 if let Some(req_id) = req.get("requestId").and_then(Value::as_str) {
                                     if let Some(err) = req.get("error").and_then(Value::as_str) {
@@ -593,6 +639,7 @@ async fn drive_session_ws(mut socket: WebSocket, store: Arc<SessionStore>, sessi
     }
 
     store.live_bridge().detach(&session_id);
+    store.remove_presence(&session_id, &participant_id);
 }
 
 async fn mcp_rpc(State(store): State<Arc<SessionStore>>, body: Bytes) -> Response {

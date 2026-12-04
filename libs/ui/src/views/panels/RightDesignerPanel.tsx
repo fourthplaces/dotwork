@@ -56,6 +56,7 @@ export type RightDesignerPanelProps = {
   workingPhase: 'drafting' | 'watching' | 'refining' | null;
   inspectorSections: InspectorSection[];
   statesSection?: ReactNode;
+  transitionSection?: ReactNode;
   designPopover?: ReactNode;
   dialsFooter?: ReactNode;
   onSelectTab: (tab: 'chat' | 'design') => void;
@@ -339,6 +340,7 @@ export function RightDesignerPanel(props: RightDesignerPanelProps) {
           <div className="dw-design-body">
             <div className="dw-design-scroll">
               {props.statesSection}
+              {props.transitionSection}
               <InspectorView
                 sections={props.inspectorSections}
                 onChange={props.onInspectorChange}

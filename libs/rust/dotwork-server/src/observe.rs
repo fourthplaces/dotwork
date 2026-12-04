@@ -3,12 +3,12 @@
 //! Shared identically across MCP (Claude / OpenAI / Cursor), built-in Studio Chat, HTTP/WS, and
 //! future headless GPU renderers — zero per-transport glue.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -16,6 +16,15 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::designer::DesignerPatch;
 use crate::filmstrip::{CapturedFrame, MotionMetrics};
+
+/// Live playback cursor & state reported by `<DotworkStudio />`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaybackFocus {
+    pub playing: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time_secs: Option<f64>,
+}
 
 /// Live focus & selection context continuously synced from `<DotworkStudio />`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -38,6 +47,8 @@ pub struct StudioFocus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_state_label: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub playback: Option<PlaybackFocus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pin: Option<Value>,
     /// Parameters explicitly locked by the user — mechanically protected from AI overwrites.
     #[serde(default)]
@@ -51,6 +62,117 @@ pub struct StudioFocus {
     /// Live viewport metadata (`{ width, height, zoom }`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub viewport: Option<Value>,
+}
+
+/// Role of a live participant in a Dotwork session's ephemeral Awareness plane.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ParticipantKind {
+    Human,
+    Agent,
+    Tool,
+}
+
+/// Transient activity state published by AI agents, tools, or collaborators.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ActivityStatus {
+    Idle,
+    Observing,
+    Thinking,
+    Proposing,
+    Previewing,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ParticipantActivity {
+    pub status: ActivityStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_scope: Option<String>,
+}
+
+/// Ephemeral presence entry for one connected participant (human designer, Chat, MCP agent, or tool).
+/// Never bumps document revision and never enters the undo stack.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ParticipantPresence {
+    pub id: String,
+    pub kind: ParticipantKind,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub focus: Option<StudioFocus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activity: Option<ParticipantActivity>,
+    #[serde(default)]
+    pub updated_at_ms: u64,
+    /// Optional idle TTL in milliseconds (used for stateless HTTP/MCP callers; WS clients clear on close).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ttl_ms: Option<u64>,
+}
+
+pub fn now_epoch_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// Multi-participant ephemeral Awareness table shared across humans, Chat, MCP, and future tools.
+#[derive(Debug, Clone, Default)]
+pub struct AwarenessState {
+    participants: BTreeMap<String, ParticipantPresence>,
+}
+
+impl AwarenessState {
+    pub fn upsert(&mut self, mut presence: ParticipantPresence, now_ms: u64) {
+        if presence.updated_at_ms == 0 {
+            presence.updated_at_ms = now_ms;
+        }
+        self.prune_expired(now_ms);
+        self.participants.insert(presence.id.clone(), presence);
+    }
+
+    pub fn remove(&mut self, participant_id: &str) -> bool {
+        self.participants.remove(participant_id).is_some()
+    }
+
+    pub fn prune_expired(&mut self, now_ms: u64) -> bool {
+        let before = self.participants.len();
+        self.participants.retain(|_, p| match p.ttl_ms {
+            Some(ttl) => now_ms.saturating_sub(p.updated_at_ms) <= ttl,
+            None => true,
+        });
+        self.participants.len() != before
+    }
+
+    pub fn active_list(&self, now_ms: u64) -> Vec<ParticipantPresence> {
+        self.participants
+            .values()
+            .filter(|p| match p.ttl_ms {
+                Some(ttl) => now_ms.saturating_sub(p.updated_at_ms) <= ttl,
+                None => true,
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// Returns the most recently updated human participant's [`StudioFocus`], if any.
+    pub fn primary_human_focus(&self, now_ms: u64) -> Option<&StudioFocus> {
+        self.participants
+            .values()
+            .filter(|p| {
+                p.kind == ParticipantKind::Human
+                    && p.focus.is_some()
+                    && p.ttl_ms
+                        .map(|ttl| now_ms.saturating_sub(p.updated_at_ms) <= ttl)
+                        .unwrap_or(true)
+            })
+            .max_by_key(|p| p.updated_at_ms)
+            .and_then(|p| p.focus.as_ref())
+    }
 }
 
 /// One candidate variation staged by an AI agent for user preview & approval.
@@ -302,6 +424,7 @@ impl FrameRenderer for LiveStudioBridge {
 pub struct SessionObservation {
     pub snapshot: Value,
     pub focus: StudioFocus,
+    pub awareness: Vec<ParticipantPresence>,
     pub staging: StagingSet,
     pub preview_png: Option<Vec<u8>>,
     pub live_studio_attached: bool,

@@ -3,6 +3,7 @@ import type {
   CapturedFramePayload,
   DesignerTurnResult,
   ExportDotworkResult,
+  ParticipantPresence,
   StudioCapabilities,
   StudioEvent,
   StudioFocus,
@@ -43,6 +44,7 @@ export class DotworkSessionClient {
   readonly wsEndpoint: string;
   private readonly http: typeof globalThis.fetch;
   private readonly defaultHeaders: Record<string, string>;
+  private activeWs: WebSocket | null = null;
 
   constructor(options: {
     endpoint: string;
@@ -208,11 +210,35 @@ export class DotworkSessionClient {
     };
   }
 
-  /** Push live Studio selection, locked dials, inspector controls, and optional preview frame to server. */
-  async syncContext(focus: StudioFocus, previewPngBase64?: string | null): Promise<void> {
+  /**
+   * Push live Studio selection, active state, playback, locked dials, inspector controls, and
+   * optional preview frame to server. Prefers the open WebSocket (`presence_update`) for zero HTTP
+   * churn, falling back to `context.sync` over HTTP when disconnected.
+   */
+  async syncContext(
+    focus: StudioFocus,
+    previewPngBase64?: string | null,
+    participantName = 'Designer',
+  ): Promise<void> {
+    if (this.activeWs && this.activeWs.readyState === WebSocket.OPEN) {
+      try {
+        this.activeWs.send(
+          JSON.stringify({
+            type: 'presence_update',
+            name: participantName,
+            focus,
+            ...(previewPngBase64 ? { previewPngBase64 } : {}),
+          }),
+        );
+        return;
+      } catch {
+        // Fall through to HTTP sync if socket write fails.
+      }
+    }
     await this.dispatch(
       'context.sync',
       {
+        participantName,
         focus,
         ...(previewPngBase64 ? { previewPngBase64 } : {}),
       },
@@ -244,6 +270,10 @@ export class DotworkSessionClient {
    */
   connectLiveSocket(handlers: {
     onEvent?: (event: StudioEvent) => void;
+    onPresenceChanged?: (
+      participants: ParticipantPresence[],
+      selfParticipantId: string | null,
+    ) => void;
     onCaptureRequest?: (req: {
       requestId: string;
       plan: CapturePlan;
@@ -256,6 +286,7 @@ export class DotworkSessionClient {
     let closed = false;
     let ws: WebSocket | null = null;
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    let selfParticipantId: string | null = null;
 
     const connect = () => {
       if (closed) return;
@@ -264,12 +295,38 @@ export class DotworkSessionClient {
       } catch {
         return;
       }
+      ws.onopen = () => {
+        this.activeWs = ws;
+      };
       ws.onmessage = (msg) => {
         if (typeof msg.data !== 'string') return;
         let parsed: Record<string, unknown>;
         try {
           parsed = JSON.parse(msg.data) as Record<string, unknown>;
         } catch {
+          return;
+        }
+        if (parsed.type === 'ready') {
+          if (typeof parsed.participantId === 'string') {
+            selfParticipantId = parsed.participantId;
+          }
+          if (Array.isArray(parsed.participants)) {
+            handlers.onPresenceChanged?.(
+              parsed.participants as ParticipantPresence[],
+              selfParticipantId,
+            );
+          }
+          handlers.onEvent?.(parsed as unknown as StudioEvent);
+          return;
+        }
+        if (parsed.eventType === 'presence_changed') {
+          const payload = (parsed.payload ?? {}) as Record<string, unknown>;
+          if (Array.isArray(payload.participants)) {
+            handlers.onPresenceChanged?.(
+              payload.participants as ParticipantPresence[],
+              selfParticipantId,
+            );
+          }
           return;
         }
         if (parsed.type === 'capture_request' && typeof parsed.requestId === 'string') {
@@ -304,6 +361,7 @@ export class DotworkSessionClient {
         handlers.onEvent?.(parsed as unknown as StudioEvent);
       };
       ws.onclose = () => {
+        if (this.activeWs === ws) this.activeWs = null;
         if (closed) return;
         retryTimer = setTimeout(connect, 1500);
       };
@@ -313,6 +371,7 @@ export class DotworkSessionClient {
     return () => {
       closed = true;
       if (retryTimer) clearTimeout(retryTimer);
+      if (this.activeWs === ws) this.activeWs = null;
       try {
         ws?.close();
       } catch {

@@ -38,6 +38,7 @@ import type {
   CapturedFramePayload,
   DesignerPatch,
   ExportDotworkResult,
+  ParticipantPresence,
   StagingSet,
   StudioFocus,
   StudioTrigger,
@@ -113,6 +114,9 @@ function buildStudioFocus(s: DotworkState): StudioFocus {
     focusedEntityId: s.selection.focusedEntityId ?? null,
     activeTab: s.workspace.rightPanelTab,
     activeStateLabel: activeVariant?.label ?? null,
+    playback: {
+      playing: s.stage.playing,
+    },
     pin: s.selection.draftPin
       ? { x: s.selection.draftPin.x, y: s.selection.draftPin.y }
       : null,
@@ -271,6 +275,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
 
     const [isDragging, setIsDragging] = useState(false);
     const [staging, setStaging] = useState<StagingSet>({ proposals: [], previewingId: null });
+    const [collaborators, setCollaborators] = useState<ParticipantPresence[]>([]);
     const previewBaselineRef = useRef<PersistedBoardSnapshot | null>(null);
 
     const sessionClient = useMemo(
@@ -655,6 +660,15 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
 
       const disconnect = sessionClient.connectLiveSocket({
         onCaptureRequest: handleCaptureRequest,
+        onPresenceChanged: (participants, selfId) => {
+          const others = participants.filter((p) => {
+            if (selfId && p.id === selfId) return false;
+            if (p.id === 'human:local') return false;
+            if (p.kind === 'agent' && p.activity?.status === 'idle') return false;
+            return true;
+          });
+          setCollaborators(others);
+        },
         onEvent: (ev) => {
           const payload = ev.payload as Record<string, unknown> | undefined;
           if (!payload || ev.eventType !== 'command_applied') return;
@@ -875,6 +889,39 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
             hideHome
           />
         </MachineProvider>
+
+        {collaborators.length > 0 ? (
+          <div className="dw-presence-bar" role="status" aria-live="polite" data-testid="presence-bar">
+            {collaborators.map((peer) => {
+              const scopeLabel =
+                peer.activity?.targetScope ||
+                peer.focus?.selectedLayerName ||
+                peer.focus?.activeStateLabel ||
+                null;
+              const statusText = peer.activity?.label || peer.activity?.status || null;
+              return (
+                <div
+                  key={peer.id}
+                  className={`dw-presence-chip dw-presence-chip--${peer.kind}`}
+                  title={
+                    [peer.name, statusText, scopeLabel].filter(Boolean).join(' · ')
+                  }
+                >
+                  <span
+                    className={`dw-presence-dot${peer.kind === 'agent' ? ' dw-presence-dot--pulse' : ''}`}
+                  />
+                  <span className="dw-presence-name">{peer.name}</span>
+                  {statusText ? (
+                    <span className="dw-presence-meta">{statusText}</span>
+                  ) : null}
+                  {scopeLabel ? (
+                    <span className="dw-presence-scope">{scopeLabel}</span>
+                  ) : null}
+                </div>
+              );
+            })}
+          </div>
+        ) : null}
 
         {staging.proposals.length > 0 ? (
           <div className="dw-staging-tray" role="region" aria-label="AI proposed variations">

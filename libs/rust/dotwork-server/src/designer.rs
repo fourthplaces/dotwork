@@ -45,6 +45,7 @@ pub struct DesignerTurnInput {
     pub current_roles: BTreeMap<String, String>,
     pub current_scene: Option<String>,
     pub studio_focus: Option<Value>,
+    pub awareness: Option<Value>,
 }
 
 #[derive(Debug, Clone)]
@@ -233,13 +234,25 @@ fn build_system_prompt(input: &DesignerTurnInput) -> String {
             )
         })
         .unwrap_or_default();
+    let awareness_block = input
+        .awareness
+        .as_ref()
+        .and_then(|v| v.as_array())
+        .filter(|arr| !arr.is_empty())
+        .map(|arr| {
+            format!(
+                "\nActive session collaborators & agents (awareness):\n{}\n",
+                serde_json::to_string(arr).unwrap_or_default()
+            )
+        })
+        .unwrap_or_default();
     format!(
         "You are Dotwork Studio's interactive creative director and parameter designer.\n\
          You are editing the live design \"{}\".\n\
          Available public interface (params, roles, scenes, cues, drivers):\n{}\n\
          Current param overrides: {}\n\
          Current role colors: {}\n\
-         Current scene: {}{}\n\
+         Current scene: {}{}{}\n\
          Reply ONLY with a JSON object of shape:\n\
          {{\n  \"reply\": \"short explanation of the visual adjustment\",\n  \
          \"setParams\": {{ \"<paramId>\": <value> }},\n  \
@@ -253,6 +266,7 @@ fn build_system_prompt(input: &DesignerTurnInput) -> String {
         serde_json::to_string(&input.current_roles).unwrap_or_default(),
         input.current_scene.as_deref().unwrap_or("default"),
         focus_block,
+        awareness_block,
     )
 }
 

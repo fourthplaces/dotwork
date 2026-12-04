@@ -78,8 +78,9 @@ pub use grpc::GrpcSessionServer;
 pub use host::{BoardState, CallError, CallRequest, CallReply, StudioHost, ADAPTER_COMMANDS};
 pub use media_export::{ExportArtifact, ExportFormat, ExportRequest, LoopMode, TimelineSpec};
 pub use observe::{
-    CaptureOutput, CapturePlan, FrameRenderer, LiveStudioBridge, SessionObservation, StagingSet,
-    StudioFocus, VariationProposal,
+    ActivityStatus, AwarenessState, CaptureOutput, CapturePlan, FrameRenderer, LiveStudioBridge,
+    ParticipantActivity, ParticipantKind, ParticipantPresence, PlaybackFocus, SessionObservation,
+    StagingSet, StudioFocus, VariationProposal,
 };
 pub use routes::{router, App};
 pub use server::{RunningServer, Server, StartError};

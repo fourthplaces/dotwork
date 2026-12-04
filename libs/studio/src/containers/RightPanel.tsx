@@ -3,6 +3,7 @@ import {
   InspectorView,
   RightDesignerPanel,
   StatesSection,
+  TransitionSection,
   type EntityStatesScope,
 } from '@dotwork/ui';
 import { useDotwork, useSend } from '../app/hooks.ts';
@@ -141,7 +142,6 @@ export function RightPanel() {
       supportsSave={Boolean(playtest?.supportsSaveVariant)}
       supportsMultiSurface={Boolean(playtest?.supportsMultiSurface)}
       activePopover={designPopover}
-      transitionSummary={transitionSummary}
       onTogglePopover={(popover) => send({ type: 'ui/designPopoverToggled', popover })}
       onSelectVariant={(variantIndex) => send({ type: 'ui/sceneTapped', sceneIndex: variantIndex })}
       onSaveCurrentVariant={(label) => send({ type: 'ui/variantSaved', label })}
@@ -150,6 +150,16 @@ export function RightPanel() {
       onOpenVariantAsCanvas={(variantId) => send({ type: 'ui/variantOpenedAsCanvas', variantId })}
     />
   );
+
+  const transitionSection =
+    transitionSections.length > 0 ? (
+      <TransitionSection
+        title={transitionTitle}
+        summary={transitionSummary}
+        sections={transitionSections}
+        onChange={handleInspectorChange}
+      />
+    ) : null;
 
   const dialsFooter = playtest ? (
     <>
@@ -321,6 +331,7 @@ export function RightPanel() {
       workingPhase={turn?.phase ?? null}
       inspectorSections={dialsSections}
       statesSection={statesSection}
+      transitionSection={transitionSection}
       designPopover={activePopoverNode}
       dialsFooter={dialsFooter}
       onSelectTab={(tab) => send({ type: 'ui/rightTabSelected', tab })}

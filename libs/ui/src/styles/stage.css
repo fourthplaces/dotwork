@@ -33,6 +33,82 @@
   font-weight: 500;
 }
 
+/* Ephemeral Collaborator & AI Co-Presence Pill (shown only when an agent or remote peer is active) */
+.dw-presence-bar {
+  position: fixed;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: calc(var(--z-panels) + 4);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  pointer-events: none;
+  max-width: min(560px, calc(100vw - 540px));
+}
+
+.dw-presence-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 10px 0 8px;
+  border-radius: 999px;
+  background: var(--dw-panel-strong);
+  backdrop-filter: blur(18px) saturate(1.1);
+  -webkit-backdrop-filter: blur(18px) saturate(1.1);
+  border: 1px solid var(--dw-border-strong);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.42);
+  font-size: 11px;
+  color: var(--dw-prose);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dw-presence-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--dw-ivory);
+  flex-shrink: 0;
+}
+
+.dw-presence-dot--pulse {
+  animation: dw-presence-pulse 1.6s ease-in-out infinite;
+}
+
+@keyframes dw-presence-pulse {
+  0%, 100% {
+    opacity: 0.45;
+    transform: scale(0.9);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.15);
+  }
+}
+
+.dw-presence-name {
+  font-weight: 500;
+  color: var(--dw-ink);
+}
+
+.dw-presence-meta {
+  color: var(--dw-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dw-presence-scope {
+  font-family: var(--dw-font-mono);
+  font-size: 10px;
+  color: var(--dw-faint);
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(236, 235, 230, 0.06);
+}
+
 /* Non-destructive AI Variations Approval Tray (shown only when MCP/AI stages proposals) */
 .dw-staging-tray {
   position: fixed;

@@ -31,8 +31,9 @@ use crate::media_export::{
     encode_video, finalize_loop_frames, ExportArtifact, ExportFormat, ExportRequest, LoopMode,
 };
 use crate::observe::{
-    enforce_locks, shared_live_bridge, CaptureOutput, CapturePlan, FrameRenderer, LiveStudioBridge,
-    SessionObservation, StagingSet, StudioFocus, VariationProposal,
+    enforce_locks, now_epoch_ms, shared_live_bridge, ActivityStatus, AwarenessState, CaptureOutput,
+    CapturePlan, FrameRenderer, LiveStudioBridge, ParticipantActivity, ParticipantKind,
+    ParticipantPresence, SessionObservation, StagingSet, StudioFocus, VariationProposal,
 };
 use crate::vision::{VisionCapabilities, VisionOp, VisionProvider, VisionResult};
 
@@ -93,6 +94,7 @@ pub struct Session {
     pub assets: BTreeMap<String, Vec<u8>>,
     pub preview_png: Option<Vec<u8>>,
     pub focus: StudioFocus,
+    pub awareness: AwarenessState,
     pub staging: StagingSet,
     undo: Vec<UndoEntry>,
     redo: Vec<UndoEntry>,
@@ -184,8 +186,9 @@ impl SessionStore {
         &self.live_bridge
     }
 
-    /// Observe live Studio focus/selection, staged variations, and latest canvas preview PNG.
+    /// Observe live Studio focus/selection, collaborator awareness, staged variations, and latest canvas preview PNG.
     pub fn observe(&self, session_id: &str) -> Result<SessionObservation, String> {
+        let now = now_epoch_ms();
         let guard = self.sessions.read().expect("session lock");
         let s = guard
             .get(session_id)
@@ -193,10 +196,108 @@ impl SessionStore {
         Ok(SessionObservation {
             snapshot: s.snapshot_json(),
             focus: s.focus.clone(),
+            awareness: s.awareness.active_list(now),
             staging: s.staging.clone(),
             preview_png: s.preview_png.clone(),
             live_studio_attached: self.live_bridge.has_live_client(session_id),
         })
+    }
+
+    /// Upsert one participant's ephemeral presence on a session (never bumps `rev` or undo).
+    /// Also syncs `Session.focus` when a `Human` participant publishes focus state, and optionally
+    /// updates the cached `preview_png`.
+    pub fn update_presence(
+        &self,
+        session_id: &str,
+        presence: ParticipantPresence,
+        preview_png: Option<Vec<u8>>,
+    ) -> Result<Vec<ParticipantPresence>, String> {
+        let now = now_epoch_ms();
+        let (rev, list) = {
+            let mut guard = self.sessions.write().expect("session lock");
+            let s = guard
+                .get_mut(session_id)
+                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            if presence.kind == ParticipantKind::Human {
+                if let Some(ref focus) = presence.focus {
+                    s.focus = focus.clone();
+                }
+            }
+            if let Some(png) = preview_png {
+                s.preview_png = Some(png);
+            }
+            s.awareness.upsert(presence, now);
+            (s.rev, s.awareness.active_list(now))
+        };
+        self.emit(
+            session_id,
+            "presence_changed",
+            rev,
+            json!({ "participants": list }),
+        );
+        Ok(list)
+    }
+
+    /// Remove a participant from a session's ephemeral awareness table (e.g. on WS disconnect).
+    pub fn remove_presence(&self, session_id: &str, participant_id: &str) {
+        let now = now_epoch_ms();
+        let changed = {
+            let mut guard = self.sessions.write().expect("session lock");
+            if let Some(s) = guard.get_mut(session_id) {
+                let removed = s.awareness.remove(participant_id);
+                let pruned = s.awareness.prune_expired(now);
+                if removed || pruned {
+                    if let Some(human_focus) = s.awareness.primary_human_focus(now).cloned() {
+                        s.focus = human_focus;
+                    }
+                    Some((s.rev, s.awareness.active_list(now)))
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        };
+        if let Some((rev, list)) = changed {
+            self.emit(
+                session_id,
+                "presence_changed",
+                rev,
+                json!({ "participants": list }),
+            );
+        }
+    }
+
+    /// Convenience helper for AI agents (built-in Chat, MCP callers, CLI tools) to publish live
+    /// co-presence activity without bumping document revision.
+    pub fn set_agent_activity(
+        &self,
+        session_id: &str,
+        agent_id: &str,
+        name: &str,
+        activity: ParticipantActivity,
+        ttl_ms: Option<u64>,
+    ) {
+        let presence = ParticipantPresence {
+            id: agent_id.to_string(),
+            kind: ParticipantKind::Agent,
+            name: name.to_string(),
+            focus: None,
+            activity: Some(activity),
+            updated_at_ms: now_epoch_ms(),
+            ttl_ms,
+        };
+        let _ = self.update_presence(session_id, presence, None);
+    }
+
+    /// Return the current active collaborator & agent presence list for a session.
+    pub fn awareness(&self, session_id: &str) -> Result<Vec<ParticipantPresence>, String> {
+        let now = now_epoch_ms();
+        let guard = self.sessions.read().expect("session lock");
+        let s = guard
+            .get(session_id)
+            .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+        Ok(s.awareness.active_list(now))
     }
 
     /// Capture live single frame, animation filmstrip, or driver sweep via attached Studio (with
@@ -378,6 +479,7 @@ impl SessionStore {
             assets,
             preview_png,
             focus: StudioFocus::default(),
+            awareness: AwarenessState::default(),
             staging: StagingSet::default(),
             undo: Vec::new(),
             redo: Vec::new(),
@@ -893,10 +995,33 @@ impl SessionStore {
                     }
                 }
                 "context.sync" => {
-                    if let Some(focus_val) = params.get("focus") {
-                        if let Ok(focus) = serde_json::from_value::<StudioFocus>(focus_val.clone()) {
-                            s.focus = focus;
-                        }
+                    let parsed_focus = params
+                        .get("focus")
+                        .and_then(|v| serde_json::from_value::<StudioFocus>(v.clone()).ok());
+                    if let Some(ref focus) = parsed_focus {
+                        s.focus = focus.clone();
+                        let pid = params
+                            .get("participantId")
+                            .and_then(Value::as_str)
+                            .unwrap_or("human:local")
+                            .to_string();
+                        let pname = params
+                            .get("participantName")
+                            .and_then(Value::as_str)
+                            .unwrap_or("Designer")
+                            .to_string();
+                        s.awareness.upsert(
+                            ParticipantPresence {
+                                id: pid,
+                                kind: ParticipantKind::Human,
+                                name: pname,
+                                focus: Some(focus.clone()),
+                                activity: None,
+                                updated_at_ms: now_epoch_ms(),
+                                ttl_ms: Some(120_000),
+                            },
+                            now_epoch_ms(),
+                        );
                     }
                     if let Some(b64) = params.get("previewPngBase64").and_then(Value::as_str) {
                         let clean = b64.split(',').next_back().unwrap_or(b64);
@@ -906,6 +1031,28 @@ impl SessionStore {
                     }
                     // Context heartbeats stay silent on rev/broadcast to avoid feedback loops.
                     return Ok((s.rev, s.snapshot_json()));
+                }
+                "presence.update" => {
+                    let presence: ParticipantPresence = serde_json::from_value(params.clone())
+                        .map_err(|e| format!("Invalid presence payload: {e}"))?;
+                    let now = now_epoch_ms();
+                    if presence.kind == ParticipantKind::Human {
+                        if let Some(ref focus) = presence.focus {
+                            s.focus = focus.clone();
+                        }
+                    }
+                    s.awareness.upsert(presence, now);
+                    let list = s.awareness.active_list(now);
+                    let rev = s.rev;
+                    let snap = s.snapshot_json();
+                    drop(guard);
+                    self.emit(
+                        session_id,
+                        "presence_changed",
+                        rev,
+                        json!({ "participants": list }),
+                    );
+                    return Ok((rev, snap));
                 }
                 "variations.propose" => {
                     let raw = params
@@ -1001,7 +1148,8 @@ impl SessionStore {
         prompt: String,
         frames_base64: Vec<String>,
     ) -> Result<(DesignerTurnOutput, Value), String> {
-        let input = {
+        let now = now_epoch_ms();
+        let (input, target_scope) = {
             let guard = self.sessions.read().expect("session lock");
             let s = guard
                 .get(session_id)
@@ -1009,8 +1157,15 @@ impl SessionStore {
             let d = s
                 .active_design()
                 .ok_or_else(|| "No active design in session. Drop or load a .dotwork file first.".to_string())?;
-            DesignerTurnInput {
-                prompt,
+            let scope = s
+                .focus
+                .selected_layer_name
+                .clone()
+                .or_else(|| s.focus.active_state_label.clone())
+                .or_else(|| Some(d.name.clone()));
+            let awareness = s.awareness.active_list(now);
+            let turn_in = DesignerTurnInput {
+                prompt: prompt.clone(),
                 frames_base64,
                 design_name: d.name.clone(),
                 interface: d.interface.clone(),
@@ -1018,10 +1173,38 @@ impl SessionStore {
                 current_roles: d.roles.clone(),
                 current_scene: d.scene.clone(),
                 studio_focus: serde_json::to_value(&s.focus).ok(),
-            }
+                awareness: serde_json::to_value(&awareness).ok(),
+            };
+            (turn_in, scope)
         };
 
-        let output = self.designer.turn(&input).await?;
+        let short_label = {
+            let trimmed = prompt.trim();
+            if trimmed.chars().count() > 42 {
+                let prefix: String = trimmed.chars().take(41).collect();
+                format!("{prefix}…")
+            } else if trimmed.is_empty() {
+                "Designing…".to_string()
+            } else {
+                trimmed.to_string()
+            }
+        };
+        self.set_agent_activity(
+            session_id,
+            "agent:chat",
+            "Chat Designer",
+            ParticipantActivity {
+                status: ActivityStatus::Thinking,
+                label: Some(short_label),
+                target_scope,
+            },
+            Some(60_000),
+        );
+
+        let res = self.designer.turn(&input).await;
+        self.remove_presence(session_id, "agent:chat");
+
+        let output = res?;
         let (rev, snap) = self.apply_designer_patch(session_id, &output.patch)?;
         self.emit(
             session_id,
@@ -1227,6 +1410,7 @@ impl Session {
             "canUndo": !self.undo.is_empty(),
             "canRedo": !self.redo.is_empty(),
             "focus": self.focus,
+            "awareness": self.awareness.active_list(now_epoch_ms()),
             "staging": self.staging,
             "designs": designs,
             "activeDesign": active,

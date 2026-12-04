@@ -13,7 +13,7 @@ use base64::Engine as _;
 use serde_json::{json, Value};
 
 use crate::designer::DesignerPatch;
-use crate::observe::CapturePlan;
+use crate::observe::{ActivityStatus, CapturePlan, ParticipantActivity};
 use crate::sessions::SessionStore;
 use crate::vision::VisionOp;
 
@@ -369,6 +369,7 @@ fn read_resource(store: &SessionStore, uri: &str) -> Result<Value, String> {
                     "sessionId": sid,
                     "liveStudioAttached": obs.live_studio_attached,
                     "focus": obs.focus,
+                    "awareness": obs.awareness,
                     "staging": obs.staging,
                     "snapshot": obs.snapshot,
                 })).unwrap_or_default()
@@ -523,6 +524,22 @@ async fn call_tool(store: Arc<SessionStore>, name: &str, args: Value) -> Result<
             .ok_or_else(|| format!("Missing required argument \"{k}\""))
     };
 
+    let mcp_client_name = args
+        .get("clientName")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("MCP Agent")
+        .to_string();
+    let mcp_agent_id = format!(
+        "mcp:{}",
+        mcp_client_name
+            .to_ascii_lowercase()
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect::<String>()
+            .trim_matches('-')
+    );
+
     match name {
         "dotwork_capabilities" => {
             let val = serde_json::to_value(store.capabilities()).unwrap_or(Value::Null);
@@ -533,6 +550,22 @@ async fn call_tool(store: Arc<SessionStore>, name: &str, args: Value) -> Result<
             let sid = str_arg("sessionId")?;
             let include_image = args.get("includeImage").and_then(Value::as_bool).unwrap_or(true);
             let mut obs = store.observe(&sid)?;
+            let target_scope = obs
+                .focus
+                .selected_layer_name
+                .clone()
+                .or_else(|| obs.focus.active_state_label.clone());
+            store.set_agent_activity(
+                &sid,
+                &mcp_agent_id,
+                &mcp_client_name,
+                ParticipantActivity {
+                    status: ActivityStatus::Observing,
+                    label: Some("Observing canvas & selection".to_string()),
+                    target_scope,
+                },
+                Some(20_000),
+            );
             let mut image_source = if obs.preview_png.is_some() { "cached-preview" } else { "none" };
             if include_image && obs.live_studio_attached {
                 let plan = CapturePlan::Single {
@@ -546,11 +579,13 @@ async fn call_tool(store: Arc<SessionStore>, name: &str, args: Value) -> Result<
                     }
                 }
             }
+            let awareness = store.awareness(&sid).unwrap_or(obs.awareness);
             let payload = json!({
                 "sessionId": sid,
                 "liveStudioAttached": obs.live_studio_attached,
                 "imageSource": image_source,
                 "focus": obs.focus,
+                "awareness": awareness,
                 "staging": obs.staging,
                 "activeDesign": obs.snapshot.get("activeDesign").cloned().unwrap_or(Value::Null),
                 "rev": obs.snapshot.get("rev").cloned().unwrap_or(Value::Null),
@@ -567,6 +602,21 @@ async fn call_tool(store: Arc<SessionStore>, name: &str, args: Value) -> Result<
         }
         "session_watch_motion" => {
             let sid = str_arg("sessionId")?;
+            store.set_agent_activity(
+                &sid,
+                &mcp_agent_id,
+                &mcp_client_name,
+                ParticipantActivity {
+                    status: ActivityStatus::Observing,
+                    label: Some("Watching motion filmstrip".to_string()),
+                    target_scope: args
+                        .get("toState")
+                        .or_else(|| args.get("cue"))
+                        .and_then(Value::as_str)
+                        .map(str::to_string),
+                },
+                Some(25_000),
+            );
             let times: Vec<f32> = args
                 .get("times")
                 .and_then(Value::as_array)
@@ -640,6 +690,17 @@ async fn call_tool(store: Arc<SessionStore>, name: &str, args: Value) -> Result<
         }
         "session_propose_variations" => {
             let sid = str_arg("sessionId")?;
+            store.set_agent_activity(
+                &sid,
+                &mcp_agent_id,
+                &mcp_client_name,
+                ParticipantActivity {
+                    status: ActivityStatus::Proposing,
+                    label: Some("Staging variations for review".to_string()),
+                    target_scope: None,
+                },
+                Some(45_000),
+            );
             let variations = args
                 .get("variations")
                 .cloned()

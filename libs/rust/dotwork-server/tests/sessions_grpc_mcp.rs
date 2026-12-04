@@ -453,3 +453,75 @@ async fn mcp_live_eyes_motion_filmstrip_locks_and_staged_variations() {
     .await;
     assert_eq!(glyph_exp["result"]["isError"], false, "{glyph_exp}");
 }
+
+#[tokio::test]
+async fn collaborator_awareness_tracks_humans_and_mcp_agents_silently() {
+    let store = SessionStore::new(
+        LlmDesignerProvider::from_env(),
+        AutoVisionProvider::from_env(),
+        false,
+    );
+    let (sid, rev0, _) = store
+        .open_session(OpenSessionInput {
+            source_path: Some(currents_dir()),
+            ..Default::default()
+        })
+        .expect("open session");
+
+    // 1. Human publishes presence via silent `presence.update` (must NOT bump rev).
+    let (rev1, snap1) = store
+        .dispatch_command(
+            &sid,
+            "presence.update",
+            &json!({
+                "id": "ws:human-1",
+                "kind": "human",
+                "name": "Craig",
+                "focus": {
+                    "selectedLayerId": "layer-lines",
+                    "selectedLayerName": "Currents Lines",
+                    "activeStateLabel": "Midnight",
+                    "playback": { "playing": false, "timeSecs": 1.25 },
+                    "lockedParams": ["lines"]
+                }
+            }),
+            "designer",
+            None,
+        )
+        .expect("presence.update");
+    assert_eq!(rev1, rev0, "ephemeral presence must never bump document rev");
+    assert_eq!(snap1["focus"]["selectedLayerName"], "Currents Lines");
+    assert_eq!(snap1["focus"]["activeStateLabel"], "Midnight");
+    assert_eq!(snap1["focus"]["playback"]["playing"], false);
+    assert_eq!(snap1["awareness"].as_array().unwrap().len(), 1);
+
+    // 2. External MCP agent observes -> publishes its own `mcp:claude` presence alongside human!
+    let obs_rpc = mcp::handle_rpc(
+        store.clone(),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 101,
+            "method": "tools/call",
+            "params": {
+                "name": "session_observe",
+                "arguments": { "sessionId": sid, "includeImage": false, "clientName": "Claude" }
+            }
+        }),
+    )
+    .await;
+    assert_eq!(obs_rpc["result"]["isError"], false, "{obs_rpc}");
+    let obs_json: Value =
+        serde_json::from_str(obs_rpc["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let participants = obs_json["awareness"].as_array().unwrap();
+    assert_eq!(participants.len(), 2, "human + Claude MCP agent both present: {obs_json}");
+    assert!(participants.iter().any(|p| p["id"] == "ws:human-1" && p["kind"] == "human"));
+    assert!(participants
+        .iter()
+        .any(|p| p["id"] == "mcp:claude" && p["activity"]["status"] == "observing"));
+
+    // 3. Removing participant clears it without touching rev.
+    store.remove_presence(&sid, "mcp:claude");
+    let remaining = store.awareness(&sid).unwrap();
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].id, "ws:human-1");
+}

@@ -76,6 +76,8 @@ export interface StudioSessionSnapshot {
   activeDesignId: string;
   canUndo: boolean;
   canRedo: boolean;
+  focus?: StudioFocus;
+  awareness?: ParticipantPresence[];
   designs: StudioDesignSummary[];
   activeDesign: StudioActiveDesign | null;
 }
@@ -138,6 +140,11 @@ export interface DesignerPatch {
   fireCue?: string | null;
 }
 
+export interface PlaybackFocus {
+  playing: boolean;
+  timeSecs?: number | null;
+}
+
 export interface StudioFocus {
   activeCanvasId?: string | null;
   activeCanvasTitle?: string | null;
@@ -147,11 +154,32 @@ export interface StudioFocus {
   focusedEntityId?: string | null;
   activeTab?: 'design' | 'chat';
   activeStateLabel?: string | null;
+  playback?: PlaybackFocus | null;
   pin?: { x: number; y: number; note?: string } | null;
   lockedParams: string[];
   layers: Array<Record<string, unknown>>;
   controls: Array<Record<string, unknown>>;
   viewport?: { width: number; height: number; zoom: number } | null;
+}
+
+export type ParticipantKind = 'human' | 'agent' | 'tool';
+
+export type ActivityStatus = 'idle' | 'observing' | 'thinking' | 'proposing' | 'previewing';
+
+export interface ParticipantActivity {
+  status: ActivityStatus;
+  label?: string | null;
+  targetScope?: string | null;
+}
+
+export interface ParticipantPresence {
+  id: string;
+  kind: ParticipantKind;
+  name: string;
+  focus?: StudioFocus | null;
+  activity?: ParticipantActivity | null;
+  updatedAtMs?: number;
+  ttlMs?: number | null;
 }
 
 export interface VariationProposal {
