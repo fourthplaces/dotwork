@@ -1,0 +1,1283 @@
+//! Session-centric runtime for `dotwork-server`.
+//!
+//! `SessionStore` knows nothing about user galleries, authentication, or host databases.
+//! A host application (Tauri desktop app, remote web host, or MCP client) opens a session
+//! with a `.dotproj` archive, `.dotwork` bundle, or local `skin.json`/`module.json` folder,
+//! receives a `session_id`, and hands `{ sessionId, endpoint }` to the portable `@dotwork/studio`.
+
+use std::collections::{BTreeMap, HashMap};
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, RwLock};
+
+use base64::engine::general_purpose::STANDARD as B64;
+use base64::Engine as _;
+use dotwork_export::{
+    bundle_from_module_dir, bundle_from_skin_source_with_remix, compile, parse_platforms, BuildOptions, Container,
+    ExportError, PackedBundle, ReadLimits, Remix, Runners, SlotFill,
+};
+use dotwork_schema::module::{ParamSpec, PressKind};
+use dotwork_schema::skin::{Skin, RECIPE_KEY, SKIN_FILE};
+use dotwork_schema::Platform;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
+use tokio::sync::broadcast;
+
+use crate::designer::{DesignerCapabilities, DesignerPatch, DesignerProvider, DesignerTurnInput, DesignerTurnOutput};
+use crate::dotproj::{sha256_hex, DotprojArchive};
+use crate::observe::{
+    enforce_locks, shared_live_bridge, CaptureOutput, CapturePlan, FrameRenderer, LiveStudioBridge,
+    SessionObservation, StagingSet, StudioFocus, VariationProposal,
+};
+use crate::vision::{VisionCapabilities, VisionOp, VisionProvider, VisionResult};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TriggerInfo {
+    pub id: String,
+    pub label: String,
+    pub kind: String, // "scene" | "cue"
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionEvent {
+    pub seq: u64,
+    pub session_id: String,
+    pub event_type: String,
+    pub rev: u64,
+    pub payload: Value,
+}
+
+#[derive(Debug, Clone)]
+pub struct SessionDesign {
+    pub id: String,
+    pub name: String,
+    pub skin_hash: Option<String>,
+    pub packed: PackedBundle,
+    /// Inline JSON representation of the `.dotwork` bundle for instant `@dotwork/player` playback.
+    pub bundle_json: String,
+    pub interface: Value,
+    pub default_roles: BTreeMap<String, String>,
+    pub params: Map<String, Value>,
+    pub roles: BTreeMap<String, String>,
+    pub scene: Option<String>,
+    pub drivers: BTreeMap<String, f64>,
+    pub slot_assets: BTreeMap<String, (String, Vec<u8>)>,
+    pub triggers: Vec<TriggerInfo>,
+    pub active_trigger: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+struct UndoEntry {
+    active_design_id: String,
+    params: Map<String, Value>,
+    roles: BTreeMap<String, String>,
+    scene: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Session {
+    pub id: String,
+    pub title: String,
+    pub engine: Option<String>,
+    pub render_module_id: Option<String>,
+    pub rev: u64,
+    pub active_design_id: String,
+    pub designs: Vec<SessionDesign>,
+    pub assets: BTreeMap<String, Vec<u8>>,
+    pub preview_png: Option<Vec<u8>>,
+    pub focus: StudioFocus,
+    pub staging: StagingSet,
+    undo: Vec<UndoEntry>,
+    redo: Vec<UndoEntry>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionSummaryInfo {
+    pub session_id: String,
+    pub title: String,
+    pub rev: u64,
+    pub active_design_id: String,
+    pub design_count: usize,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct OpenSessionInput {
+    pub title: Option<String>,
+    pub engine: Option<String>,
+    pub render_module_id: Option<String>,
+    pub dotwork_bytes: Option<Vec<u8>>,
+    pub filename: Option<String>,
+    pub dotproj_bytes: Option<Vec<u8>>,
+    pub source_path: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ExportedDotwork {
+    pub filename: String,
+    pub skin_hash: String,
+    pub bytes: Vec<u8>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerCapabilities {
+    pub server: String,
+    pub version: String,
+    pub grpc: bool,
+    pub mcp: bool,
+    pub designer: DesignerCapabilities,
+    pub vision: VisionCapabilities,
+}
+
+pub struct SessionStore {
+    sessions: RwLock<HashMap<String, Session>>,
+    next_id: AtomicU64,
+    next_seq: AtomicU64,
+    events: broadcast::Sender<SessionEvent>,
+    designer: Arc<dyn DesignerProvider>,
+    vision: Arc<dyn VisionProvider>,
+    live_bridge: Arc<LiveStudioBridge>,
+    fallback_renderer: Option<Arc<dyn FrameRenderer>>,
+    grpc_enabled: bool,
+}
+
+impl SessionStore {
+    pub fn new(
+        designer: Arc<dyn DesignerProvider>,
+        vision: Arc<dyn VisionProvider>,
+        grpc_enabled: bool,
+    ) -> Arc<Self> {
+        Self::with_renderer(designer, vision, None, grpc_enabled)
+    }
+
+    /// Creates a [`SessionStore`] with an optional pluggable fallback [`FrameRenderer`]
+    /// (for headless/remote server environments when no browser Studio WebSocket is attached).
+    pub fn with_renderer(
+        designer: Arc<dyn DesignerProvider>,
+        vision: Arc<dyn VisionProvider>,
+        fallback_renderer: Option<Arc<dyn FrameRenderer>>,
+        grpc_enabled: bool,
+    ) -> Arc<Self> {
+        let (events, _) = broadcast::channel(256);
+        Arc::new(Self {
+            sessions: RwLock::new(HashMap::new()),
+            next_id: AtomicU64::new(1),
+            next_seq: AtomicU64::new(1),
+            events,
+            designer,
+            vision,
+            live_bridge: shared_live_bridge(),
+            fallback_renderer,
+            grpc_enabled,
+        })
+    }
+
+    pub fn live_bridge(&self) -> &Arc<LiveStudioBridge> {
+        &self.live_bridge
+    }
+
+    /// Observe live Studio focus/selection, staged variations, and latest canvas preview PNG.
+    pub fn observe(&self, session_id: &str) -> Result<SessionObservation, String> {
+        let guard = self.sessions.read().expect("session lock");
+        let s = guard
+            .get(session_id)
+            .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+        Ok(SessionObservation {
+            snapshot: s.snapshot_json(),
+            focus: s.focus.clone(),
+            staging: s.staging.clone(),
+            preview_png: s.preview_png.clone(),
+            live_studio_attached: self.live_bridge.has_live_client(session_id),
+        })
+    }
+
+    /// Capture live single frame, animation filmstrip, or driver sweep via attached Studio (with
+    /// graceful single-frame fallback to cached `preview_png` when no live Studio is connected).
+    pub async fn capture_visual(
+        &self,
+        session_id: &str,
+        plan: &CapturePlan,
+    ) -> Result<CaptureOutput, String> {
+        if self.live_bridge.has_live_client(session_id) {
+            if let Ok(out) = self.live_bridge.capture(session_id, plan).await {
+                if let Some(first) = out.frames.first() {
+                    if matches!(plan, CapturePlan::Single { preview_patch: None, .. }) {
+                        if let Ok(mut guard) = self.sessions.write() {
+                            if let Some(s) = guard.get_mut(session_id) {
+                                s.preview_png = Some(first.png_bytes.clone());
+                            }
+                        }
+                    }
+                }
+                return Ok(out);
+            }
+        }
+        // Pluggable remote/headless renderer fallback (e.g. offscreen wgpu or remote render worker).
+        if let Some(ref renderer) = self.fallback_renderer {
+            if let Ok(out) = renderer.capture(session_id, plan).await {
+                return Ok(out);
+            }
+        }
+        // Final fallback: return cached preview_png when available so offline/headless MCP calls still have eyes.
+        let cached = {
+            let guard = self.sessions.read().expect("session lock");
+            let s = guard
+                .get(session_id)
+                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            s.preview_png.clone()
+        };
+        if let Some(png) = cached {
+            Ok(CaptureOutput {
+                frames: vec![crate::filmstrip::CapturedFrame {
+                    label: "cached".to_string(),
+                    png_bytes: png.clone(),
+                }],
+                contact_sheet_png: Some(png),
+                metrics: None,
+                source: "cached-preview".to_string(),
+            })
+        } else {
+            Err("No live Studio canvas attached and no cached preview available yet. Open this project in Dotwork Studio first.".to_string())
+        }
+    }
+
+    pub fn subscribe(&self) -> broadcast::Receiver<SessionEvent> {
+        self.events.subscribe()
+    }
+
+    pub fn capabilities(&self) -> ServerCapabilities {
+        ServerCapabilities {
+            server: "dotwork-server".to_string(),
+            version: env!("CARGO_PKG_VERSION").to_string(),
+            grpc: self.grpc_enabled,
+            mcp: true,
+            designer: self.designer.capabilities(),
+            vision: self.vision.capabilities(),
+        }
+    }
+
+    fn emit(&self, session_id: &str, event_type: &str, rev: u64, payload: Value) {
+        let seq = self.next_seq.fetch_add(1, Ordering::Relaxed);
+        let _ = self.events.send(SessionEvent {
+            seq,
+            session_id: session_id.to_string(),
+            event_type: event_type.to_string(),
+            rev,
+            payload,
+        });
+    }
+
+    pub fn list_sessions(&self) -> Vec<SessionSummaryInfo> {
+        let guard = self.sessions.read().expect("session lock");
+        let mut out: Vec<_> = guard
+            .values()
+            .map(|s| SessionSummaryInfo {
+                session_id: s.id.clone(),
+                title: s.title.clone(),
+                rev: s.rev,
+                active_design_id: s.active_design_id.clone(),
+                design_count: s.designs.len(),
+            })
+            .collect();
+        out.sort_by(|a, b| a.session_id.cmp(&b.session_id));
+        out
+    }
+
+    pub fn open_session(&self, input: OpenSessionInput) -> Result<(String, u64, Value), String> {
+        let num = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let id = format!("sess-{num}");
+
+        let mut designs = Vec::new();
+        let mut title = input.title.clone().unwrap_or_else(|| "Untitled Project".to_string());
+        let mut engine = input.engine.clone();
+        let mut render_module_id = input.render_module_id.clone();
+        let mut active_design_id = String::new();
+        let mut assets = BTreeMap::new();
+        let mut preview_png = None;
+
+        if let Some(proj_bytes) = input.dotproj_bytes.filter(|b| !b.is_empty()) {
+            let proj = DotprojArchive::from_bytes(&proj_bytes)?;
+            if input.title.is_none() {
+                title = proj.manifest.title.clone();
+            }
+            if engine.is_none() {
+                engine = proj.manifest.engine.clone();
+            }
+            if render_module_id.is_none() {
+                render_module_id = proj.manifest.render_module_id.clone();
+            }
+            preview_png = proj.preview_png;
+            assets = proj.assets;
+            for entry in &proj.manifest.designs {
+                if let Some(raw) = proj.design_bundles.get(&entry.id) {
+                    let design = design_from_dotwork_bytes(raw, Some(&entry.id), Some(&entry.name))?;
+                    designs.push(design);
+                }
+            }
+            if let Some(active) = proj.manifest.active_design_id {
+                if designs.iter().any(|d| d.id == active) {
+                    active_design_id = active;
+                }
+            }
+        } else if let Some(dw_bytes) = input.dotwork_bytes.filter(|b| !b.is_empty()) {
+            let stem = input
+                .filename
+                .as_deref()
+                .and_then(|f| Path::new(f).file_stem().and_then(OsStr::to_str))
+                .map(str::to_string);
+            let design = design_from_dotwork_bytes(&dw_bytes, stem.as_deref(), stem.as_deref())?;
+            if input.title.is_none() {
+                title = design.name.clone();
+            }
+            active_design_id = design.id.clone();
+            designs.push(design);
+        } else if let Some(ref src_path) = input.source_path {
+            if src_path.is_file() && src_path.extension().and_then(OsStr::to_str) == Some("dotproj") {
+                let bytes = std::fs::read(src_path).map_err(|e| format!("read {}: {e}", src_path.display()))?;
+                return self.open_session(OpenSessionInput {
+                    title: input.title,
+                    dotproj_bytes: Some(bytes),
+                    ..Default::default()
+                });
+            }
+            let packed = load_or_compile_source(src_path)?;
+            let stem = src_path
+                .file_stem()
+                .and_then(OsStr::to_str)
+                .unwrap_or("design");
+            let design = design_from_packed(packed, Some(stem), None)?;
+            if input.title.is_none() {
+                title = design.name.clone();
+            }
+            active_design_id = design.id.clone();
+            designs.push(design);
+        }
+
+        if active_design_id.is_empty() {
+            if let Some(first) = designs.first() {
+                active_design_id = first.id.clone();
+            }
+        }
+
+        let session = Session {
+            id: id.clone(),
+            title,
+            engine,
+            render_module_id,
+            rev: 1,
+            active_design_id,
+            designs,
+            assets,
+            preview_png,
+            focus: StudioFocus::default(),
+            staging: StagingSet::default(),
+            undo: Vec::new(),
+            redo: Vec::new(),
+        };
+        let snap = session.snapshot_json();
+        self.sessions.write().expect("session lock").insert(id.clone(), session);
+        self.emit(&id, "session_opened", 1, json!({ "sessionId": id }));
+        Ok((id, 1, snap))
+    }
+
+    pub fn close_session(&self, session_id: &str) -> Result<(), String> {
+        let removed = self.sessions.write().expect("session lock").remove(session_id);
+        if removed.is_none() {
+            return Err(format!("Session \"{session_id}\" not found."));
+        }
+        self.emit(session_id, "session_closed", 0, json!({ "sessionId": session_id }));
+        Ok(())
+    }
+
+    pub fn snapshot(&self, session_id: &str) -> Result<(u64, Value), String> {
+        let guard = self.sessions.read().expect("session lock");
+        let s = guard
+            .get(session_id)
+            .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+        Ok((s.rev, s.snapshot_json()))
+    }
+
+    pub fn import_dotwork(
+        &self,
+        session_id: &str,
+        bytes: &[u8],
+        filename: Option<&str>,
+        activate: bool,
+    ) -> Result<(u64, Value), String> {
+        let stem = filename
+            .and_then(|f| Path::new(f).file_stem().and_then(OsStr::to_str))
+            .unwrap_or("imported");
+        let mut design = design_from_dotwork_bytes(bytes, Some(stem), None)?;
+
+        let (rev, snap, design_id) = {
+            let mut guard = self.sessions.write().expect("session lock");
+            let s = guard
+                .get_mut(session_id)
+                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            // Ensure unique id inside this session if importing another copy.
+            if s.designs.iter().any(|d| d.id == design.id) {
+                let mut idx = 2usize;
+                let base = design.id.clone();
+                while s.designs.iter().any(|d| d.id == format!("{base}-{idx}")) {
+                    idx += 1;
+                }
+                design.id = format!("{base}-{idx}");
+            }
+            let design_id = design.id.clone();
+            s.designs.push(design);
+            if activate || s.active_design_id.is_empty() {
+                s.active_design_id = design_id.clone();
+            }
+            s.rev += 1;
+            (s.rev, s.snapshot_json(), design_id)
+        };
+
+        self.emit(
+            session_id,
+            "dotwork_imported",
+            rev,
+            json!({ "designId": design_id, "rev": rev }),
+        );
+        Ok((rev, snap))
+    }
+
+    pub fn export_dotwork(
+        &self,
+        session_id: &str,
+        design_id: Option<&str>,
+        targets: Option<Vec<String>>,
+    ) -> Result<ExportedDotwork, String> {
+        let design = {
+            let guard = self.sessions.read().expect("session lock");
+            let s = guard
+                .get(session_id)
+                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let target_id = design_id
+                .filter(|id| !id.is_empty())
+                .unwrap_or(s.active_design_id.as_str());
+            s.designs
+                .iter()
+                .find(|d| d.id == target_id)
+                .cloned()
+                .ok_or_else(|| format!("Design \"{target_id}\" not found in session \"{session_id}\"."))?
+        };
+
+        let platforms = match targets {
+            Some(list) if !list.is_empty() => Some(parse_platforms(&list.join(",")).map_err(|e| e.to_string())?),
+            _ => None,
+        };
+        let mut remix = Remix {
+            platforms,
+            scene: design.scene.clone(),
+            ..Remix::default()
+        };
+        for (k, v) in &design.params {
+            remix.params.insert(k.clone(), v.clone());
+        }
+        for (k, hex) in &design.roles {
+            remix.roles.insert(k.clone(), hex.clone());
+        }
+        for (slot_id, (mime, bytes)) in &design.slot_assets {
+            remix.slots.insert(
+                slot_id.clone(),
+                SlotFill::Asset { mime_type: mime.clone(), bytes: bytes.clone() },
+            );
+        }
+
+        let needs_remix = !remix.params.is_empty()
+            || !remix.roles.is_empty()
+            || !remix.slots.is_empty()
+            || remix.scene.is_some()
+            || remix.platforms.is_some();
+
+        let final_packed = if needs_remix {
+            match compile(&design.packed, &remix, &Runners::new()) {
+                Ok((remixed, _)) => remixed,
+                // If shader stage requires an external runner not attached, fall back to updating config directly.
+                Err(_) => {
+                    let mut fallback = design.packed.clone();
+                    let targets: HashMap<String, (String, String)> = fallback
+                        .bundle
+                        .skin
+                        .document
+                        .interface
+                        .params
+                        .iter()
+                        .map(|p| (p.id.clone(), (p.target.node.clone(), p.target.param.clone())))
+                        .collect();
+                    for (k, v) in &design.params {
+                        if let Some((node_id, param_id)) = targets.get(k) {
+                            fallback
+                                .bundle
+                                .config
+                                .params
+                                .entry(node_id.clone())
+                                .or_default()
+                                .insert(param_id.clone(), v.clone());
+                        }
+                    }
+                    for (k, hex) in &design.roles {
+                        fallback.bundle.config.roles.insert(k.clone(), hex.clone());
+                    }
+                    if let Some(ref sc) = design.scene {
+                        fallback.bundle.config.scene = Some(sc.clone());
+                    }
+                    fallback
+                }
+            }
+        } else {
+            design.packed.clone()
+        };
+
+        let bytes = final_packed
+            .to_bytes(Container::Auto)
+            .map_err(|e| format!("pack .dotwork: {e}"))?;
+        let filename = format!("{}.dotwork", design.id);
+        let skin_hash = final_packed.bundle.skin_hash.clone();
+        Ok(ExportedDotwork { filename, skin_hash, bytes })
+    }
+
+    /// Pack the entire session into a `.dotproj` ZIP archive (ready to write to disk by Desktop host).
+    pub fn export_dotproj(&self, session_id: &str, preview_png: Option<Vec<u8>>) -> Result<Vec<u8>, String> {
+        let session = {
+            let guard = self.sessions.read().expect("session lock");
+            guard
+                .get(session_id)
+                .cloned()
+                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?
+        };
+        let mut archive = DotprojArchive::new(&session.id, &session.title);
+        archive.manifest.engine = session.engine.clone();
+        archive.manifest.render_module_id = session.render_module_id.clone();
+        archive.preview_png = preview_png.or(session.preview_png);
+        archive.assets = session.assets.clone();
+        archive.manifest.active_design_id = if session.active_design_id.is_empty() {
+            None
+        } else {
+            Some(session.active_design_id.clone())
+        };
+        for design in &session.designs {
+            let exported = self.export_dotwork(session_id, Some(&design.id), None)?;
+            archive.add_design(
+                &design.id,
+                &design.name,
+                exported.bytes,
+                Some(exported.skin_hash),
+            );
+        }
+        archive.to_bytes()
+    }
+
+    pub fn dispatch_command(
+        &self,
+        session_id: &str,
+        command: &str,
+        params: &Value,
+        origin: &str,
+        expected_rev: Option<u64>,
+    ) -> Result<(u64, Value), String> {
+        let (rev, snap) = {
+            let mut guard = self.sessions.write().expect("session lock");
+            let s = guard
+                .get_mut(session_id)
+                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            if let Some(exp) = expected_rev.filter(|&r| r > 0) {
+                if s.rev != exp {
+                    return Err(format!("Revision conflict: expected {exp}, session is at {}.", s.rev));
+                }
+            }
+
+            match command {
+                "title.set" => {
+                    if let Some(t) = params.get("title").and_then(Value::as_str) {
+                        s.title = t.to_string();
+                    }
+                }
+                "design.select" => {
+                    let id = params
+                        .get("designId")
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| "design.select requires designId".to_string())?;
+                    if !s.designs.iter().any(|d| d.id == id) {
+                        return Err(format!("Unknown designId \"{id}\""));
+                    }
+                    s.active_design_id = id.to_string();
+                }
+                "design.remove" => {
+                    let id = params
+                        .get("designId")
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| "design.remove requires designId".to_string())?;
+                    s.designs.retain(|d| d.id != id);
+                    if s.active_design_id == id {
+                        s.active_design_id = s.designs.first().map(|d| d.id.clone()).unwrap_or_default();
+                    }
+                }
+                "params.set" => {
+                    let locked = if origin != "designer" {
+                        s.focus.locked_params.clone()
+                    } else {
+                        Vec::new()
+                    };
+                    let values = params
+                        .get("values")
+                        .and_then(Value::as_object)
+                        .or_else(|| params.as_object())
+                        .ok_or_else(|| "params.set requires an object of values".to_string())?;
+                    s.push_undo();
+                    let d = s.active_design_mut()?;
+                    for (k, v) in values {
+                        if k == "values" {
+                            continue;
+                        }
+                        let bare = k.strip_prefix("param.").unwrap_or(k);
+                        if locked.iter().any(|l| l == k || l.strip_prefix("param.").unwrap_or(l) == bare) {
+                            continue;
+                        }
+                        d.params.insert(k.clone(), v.clone());
+                    }
+                }
+                "roles.set" => {
+                    s.push_undo();
+                    let d = s.active_design_mut()?;
+                    let values = params
+                        .get("roles")
+                        .and_then(Value::as_object)
+                        .or_else(|| params.as_object())
+                        .ok_or_else(|| "roles.set requires role hex colors".to_string())?;
+                    for (k, v) in values {
+                        if let Some(hex) = v.as_str() {
+                            d.roles.insert(k.clone(), hex.to_string());
+                        }
+                    }
+                }
+                "scene.set" | "trigger.select" => {
+                    s.push_undo();
+                    let d = s.active_design_mut()?;
+                    if let Some(id) = params
+                        .get("scene")
+                        .or_else(|| params.get("trigger"))
+                        .or_else(|| params.get("id"))
+                        .and_then(Value::as_str)
+                    {
+                        d.active_trigger = Some(id.to_string());
+                        if d.triggers.iter().any(|t| t.id == id && t.kind == "scene") {
+                            d.scene = Some(id.to_string());
+                        }
+                    }
+                }
+                "driver.set" => {
+                    let d = s.active_design_mut()?;
+                    if let (Some(id), Some(val)) = (
+                        params.get("id").and_then(Value::as_str),
+                        params.get("value").and_then(Value::as_f64),
+                    ) {
+                        d.drivers.insert(id.to_string(), val);
+                    }
+                }
+                "cue.fire" => {
+                    let d = s.active_design_mut()?;
+                    if let Some(id) = params.get("id").and_then(Value::as_str) {
+                        d.active_trigger = Some(id.to_string());
+                    }
+                }
+                "params.reset" => {
+                    s.push_undo();
+                    let d = s.active_design_mut()?;
+                    d.params.clear();
+                    d.roles.clear();
+                    d.scene = None;
+                }
+                "undo" => {
+                    s.apply_undo();
+                }
+                "redo" => {
+                    s.apply_redo();
+                }
+                "preview.set" => {
+                    if let Some(b64) = params.get("pngBase64").and_then(Value::as_str) {
+                        let clean = b64.split(',').next_back().unwrap_or(b64);
+                        if let Ok(bytes) = B64.decode(clean) {
+                            s.preview_png = Some(bytes);
+                        }
+                    }
+                }
+                "context.sync" => {
+                    if let Some(focus_val) = params.get("focus") {
+                        if let Ok(focus) = serde_json::from_value::<StudioFocus>(focus_val.clone()) {
+                            s.focus = focus;
+                        }
+                    }
+                    if let Some(b64) = params.get("previewPngBase64").and_then(Value::as_str) {
+                        let clean = b64.split(',').next_back().unwrap_or(b64);
+                        if let Ok(bytes) = B64.decode(clean) {
+                            s.preview_png = Some(bytes);
+                        }
+                    }
+                    // Context heartbeats stay silent on rev/broadcast to avoid feedback loops.
+                    return Ok((s.rev, s.snapshot_json()));
+                }
+                "variations.propose" => {
+                    let raw = params
+                        .get("variations")
+                        .and_then(Value::as_array)
+                        .ok_or_else(|| "variations.propose requires a \"variations\" array".to_string())?;
+                    let locked = s.focus.locked_params.clone();
+                    let mut proposals = Vec::with_capacity(raw.len());
+                    for (idx, item) in raw.iter().enumerate() {
+                        let mut p: VariationProposal = serde_json::from_value(item.clone())
+                            .map_err(|e| format!("invalid variation[{idx}]: {e}"))?;
+                        if p.id.trim().is_empty() {
+                            p.id = format!("var-{}", idx + 1);
+                        }
+                        p.origin = origin.to_string();
+                        p.status = "pending".to_string();
+                        let (filtered, _) = enforce_locks(&p.patch, &locked);
+                        p.patch = filtered;
+                        proposals.push(p);
+                    }
+                    s.staging = StagingSet {
+                        proposals,
+                        previewing_id: None,
+                    };
+                }
+                "variations.preview" => {
+                    let vid = params
+                        .get("variationId")
+                        .and_then(Value::as_str)
+                        .filter(|id| !id.is_empty())
+                        .map(str::to_string);
+                    if let Some(ref id) = vid {
+                        if s.staging.find(id).is_none() {
+                            return Err(format!("Unknown staged variation \"{id}\"."));
+                        }
+                    }
+                    s.staging.previewing_id = vid;
+                }
+                "variations.apply" => {
+                    let vid = params
+                        .get("variationId")
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| "variations.apply requires \"variationId\"".to_string())?;
+                    let proposal = s
+                        .staging
+                        .find(vid)
+                        .cloned()
+                        .ok_or_else(|| format!("Unknown staged variation \"{vid}\"."))?;
+                    let (patch, _) = enforce_locks(&proposal.patch, &s.focus.locked_params);
+                    s.push_undo();
+                    if let Ok(d) = s.active_design_mut() {
+                        for (k, v) in &patch.set_params {
+                            d.params.insert(k.clone(), v.clone());
+                        }
+                        for (k, hex) in &patch.set_roles {
+                            d.roles.insert(k.clone(), hex.clone());
+                        }
+                        if let Some(ref sc) = patch.set_scene {
+                            d.scene = Some(sc.clone());
+                            d.active_trigger = Some(sc.clone());
+                        }
+                        if let Some(ref cue) = patch.fire_cue {
+                            d.active_trigger = Some(cue.clone());
+                        }
+                    }
+                    s.staging.proposals.clear();
+                    s.staging.previewing_id = None;
+                }
+                "variations.discard" => {
+                    s.staging.proposals.clear();
+                    s.staging.previewing_id = None;
+                }
+                other => {
+                    return Err(format!("Unknown session command \"{other}\"."));
+                }
+            }
+            s.rev += 1;
+            (s.rev, s.snapshot_json())
+        };
+
+        self.emit(
+            session_id,
+            "command_applied",
+            rev,
+            json!({ "command": command, "origin": origin, "rev": rev, "params": params }),
+        );
+        Ok((rev, snap))
+    }
+
+    pub async fn designer_turn(
+        &self,
+        session_id: &str,
+        prompt: String,
+        frames_base64: Vec<String>,
+    ) -> Result<(DesignerTurnOutput, Value), String> {
+        let input = {
+            let guard = self.sessions.read().expect("session lock");
+            let s = guard
+                .get(session_id)
+                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let d = s
+                .active_design()
+                .ok_or_else(|| "No active design in session. Drop or load a .dotwork file first.".to_string())?;
+            DesignerTurnInput {
+                prompt,
+                frames_base64,
+                design_name: d.name.clone(),
+                interface: d.interface.clone(),
+                current_params: d.params.clone(),
+                current_roles: d.roles.clone(),
+                current_scene: d.scene.clone(),
+                studio_focus: serde_json::to_value(&s.focus).ok(),
+            }
+        };
+
+        let output = self.designer.turn(&input).await?;
+        let (rev, snap) = self.apply_designer_patch(session_id, &output.patch)?;
+        self.emit(
+            session_id,
+            "designer_turn",
+            rev,
+            json!({ "provider": output.provider, "model": output.model, "reply": output.reply, "patch": output.patch }),
+        );
+        Ok((output, snap))
+    }
+
+    fn apply_designer_patch(&self, session_id: &str, patch: &DesignerPatch) -> Result<(u64, Value), String> {
+        let mut guard = self.sessions.write().expect("session lock");
+        let s = guard
+            .get_mut(session_id)
+            .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+        let mutated = !patch.set_params.is_empty()
+            || !patch.set_roles.is_empty()
+            || patch.set_scene.is_some()
+            || patch.fire_cue.is_some();
+        if mutated {
+            s.push_undo();
+            if let Ok(d) = s.active_design_mut() {
+                for (k, v) in &patch.set_params {
+                    d.params.insert(k.clone(), v.clone());
+                }
+                for (k, hex) in &patch.set_roles {
+                    d.roles.insert(k.clone(), hex.clone());
+                }
+                if let Some(ref sc) = patch.set_scene {
+                    d.scene = Some(sc.clone());
+                    d.active_trigger = Some(sc.clone());
+                }
+                if let Some(ref cue) = patch.fire_cue {
+                    d.active_trigger = Some(cue.clone());
+                }
+            }
+            s.rev += 1;
+        }
+        Ok((s.rev, s.snapshot_json()))
+    }
+
+    pub async fn run_vision(
+        &self,
+        session_id: &str,
+        op: VisionOp,
+        image_bytes: &[u8],
+        slot_id: Option<&str>,
+    ) -> Result<VisionResult, String> {
+        let result = self.vision.run(op, image_bytes).await?;
+
+        let rev = {
+            let mut guard = self.sessions.write().expect("session lock");
+            if let Some(s) = guard.get_mut(session_id) {
+                if let Some(ref cutout) = result.cutout_png {
+                    let hash = sha256_hex(cutout);
+                    s.assets.insert(format!("cutout-{}.png", &hash[..12]), cutout.clone());
+                    if let Ok(d) = s.active_design_mut() {
+                        let target_slot = slot_id.filter(|id| !id.is_empty()).unwrap_or("source");
+                        d.slot_assets
+                            .insert(target_slot.to_string(), ("image/png".to_string(), cutout.clone()));
+                    }
+                }
+                if let Some(ref mask) = result.mask_png {
+                    let hash = sha256_hex(mask);
+                    s.assets.insert(format!("mask-{}.png", &hash[..12]), mask.clone());
+                    if let Ok(d) = s.active_design_mut() {
+                        d.slot_assets
+                            .insert("mask".to_string(), ("image/png".to_string(), mask.clone()));
+                    }
+                }
+                s.rev += 1;
+                Some(s.rev)
+            } else {
+                None
+            }
+        };
+
+        if let Some(rev) = rev {
+            self.emit(
+                session_id,
+                "vision_completed",
+                rev,
+                json!({ "provider": result.provider, "slotId": slot_id, "layers": result.layers.len() }),
+            );
+        }
+        Ok(result)
+    }
+}
+
+impl Session {
+    fn active_design(&self) -> Option<&SessionDesign> {
+        self.designs
+            .iter()
+            .find(|d| d.id == self.active_design_id)
+            .or_else(|| self.designs.first())
+    }
+
+    fn active_design_mut(&mut self) -> Result<&mut SessionDesign, String> {
+        let active = self.active_design_id.clone();
+        if let Some(idx) = self.designs.iter().position(|d| d.id == active) {
+            return Ok(&mut self.designs[idx]);
+        }
+        self.designs
+            .first_mut()
+            .ok_or_else(|| "No design loaded in this session.".to_string())
+    }
+
+    fn push_undo(&mut self) {
+        if let Some(d) = self.active_design() {
+            self.undo.push(UndoEntry {
+                active_design_id: d.id.clone(),
+                params: d.params.clone(),
+                roles: d.roles.clone(),
+                scene: d.scene.clone(),
+            });
+            if self.undo.len() > 100 {
+                self.undo.remove(0);
+            }
+            self.redo.clear();
+        }
+    }
+
+    fn apply_undo(&mut self) {
+        if let Some(prev) = self.undo.pop() {
+            if let Some(d) = self.designs.iter_mut().find(|d| d.id == prev.active_design_id) {
+                self.redo.push(UndoEntry {
+                    active_design_id: d.id.clone(),
+                    params: d.params.clone(),
+                    roles: d.roles.clone(),
+                    scene: d.scene.clone(),
+                });
+                d.params = prev.params;
+                d.roles = prev.roles;
+                d.scene = prev.scene;
+                self.active_design_id = prev.active_design_id;
+            }
+        }
+    }
+
+    fn apply_redo(&mut self) {
+        if let Some(next) = self.redo.pop() {
+            if let Some(d) = self.designs.iter_mut().find(|d| d.id == next.active_design_id) {
+                self.undo.push(UndoEntry {
+                    active_design_id: d.id.clone(),
+                    params: d.params.clone(),
+                    roles: d.roles.clone(),
+                    scene: d.scene.clone(),
+                });
+                d.params = next.params;
+                d.roles = next.roles;
+                d.scene = next.scene;
+                self.active_design_id = next.active_design_id;
+            }
+        }
+    }
+
+    pub fn snapshot_json(&self) -> Value {
+        let designs: Vec<Value> = self
+            .designs
+            .iter()
+            .map(|d| {
+                json!({
+                    "id": d.id,
+                    "name": d.name,
+                    "skinHash": d.skin_hash,
+                    "triggers": d.triggers,
+                })
+            })
+            .collect();
+
+        let active = self.active_design().map(|d| {
+            let slot_data_urls: Map<String, Value> = d
+                .slot_assets
+                .iter()
+                .map(|(k, (mime, bytes))| {
+                    (k.clone(), Value::String(format!("data:{mime};base64,{}", B64.encode(bytes))))
+                })
+                .collect();
+            json!({
+                "id": d.id,
+                "name": d.name,
+                "skinHash": d.skin_hash,
+                "interface": d.interface,
+                "defaultRoles": d.default_roles,
+                "params": d.params,
+                "roles": d.roles,
+                "scene": d.scene,
+                "drivers": d.drivers,
+                "triggers": d.triggers,
+                "activeTrigger": d.active_trigger,
+                "slotDataUrls": slot_data_urls,
+                "bundleJson": d.bundle_json,
+            })
+        });
+
+        json!({
+            "sessionId": self.id,
+            "title": self.title,
+            "engine": self.engine,
+            "renderModuleId": self.render_module_id,
+            "rev": self.rev,
+            "activeDesignId": self.active_design_id,
+            "canUndo": !self.undo.is_empty(),
+            "canRedo": !self.redo.is_empty(),
+            "focus": self.focus,
+            "staging": self.staging,
+            "designs": designs,
+            "activeDesign": active,
+        })
+    }
+}
+
+fn load_or_compile_source(path: &Path) -> Result<PackedBundle, String> {
+    if path.is_file() && path.extension().and_then(OsStr::to_str) == Some("dotwork") {
+        return PackedBundle::read_file(path).map_err(|e| e.to_string());
+    }
+    let dir = if path.is_dir() {
+        path.to_path_buf()
+    } else {
+        path.parent().unwrap_or(Path::new(".")).to_path_buf()
+    };
+    let spices = discover_spices(&dir);
+    let options = BuildOptions {
+        platforms: vec![Platform::Web, Platform::Ios],
+        ..BuildOptions::default()
+    };
+    if dir.join(SKIN_FILE).is_file() {
+        let read = |p: &Path| {
+            std::fs::read(p).map_err(|e| ExportError::Io { path: p.to_path_buf(), message: e.to_string() })
+        };
+        let (packed, _) = bundle_from_skin_source_with_remix(
+            &dir,
+            &read,
+            spices.as_deref(),
+            &options,
+            &Remix::default(),
+            Runners::new(),
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(packed)
+    } else {
+        let (packed, _) = bundle_from_module_dir(&dir, spices.as_deref(), &options, Runners::new())
+            .map_err(|e| e.to_string())?;
+        Ok(packed)
+    }
+}
+
+fn discover_spices(start: &Path) -> Option<PathBuf> {
+    let mut cur = Some(start);
+    while let Some(dir) = cur {
+        let candidate = dir.join("libs/spices");
+        if candidate.is_dir() {
+            return Some(candidate);
+        }
+        let sibling = dir.join("spices");
+        if sibling.is_dir() {
+            return Some(sibling);
+        }
+        cur = dir.parent();
+    }
+    None
+}
+
+fn design_from_dotwork_bytes(
+    bytes: &[u8],
+    fallback_id: Option<&str>,
+    fallback_name: Option<&str>,
+) -> Result<SessionDesign, String> {
+    let packed = PackedBundle::from_bytes(bytes, None, ReadLimits::default())
+        .map_err(|e| format!("invalid .dotwork bundle: {e}"))?;
+    design_from_packed(packed, fallback_id, fallback_name)
+}
+
+fn sweet_from_param(spec: &ParamSpec) -> Option<Vec<Value>> {
+    let press = spec.press.as_ref()?;
+    match press.policy {
+        PressKind::SweetRange => match (press.min, press.max) {
+            (Some(lo), Some(hi)) => Some(vec![json!(lo), json!(hi)]),
+            _ => None,
+        },
+        PressKind::SweetPalette => press
+            .colors
+            .as_ref()
+            .map(|c| c.iter().cloned().map(Value::String).collect()),
+        PressKind::SweetOptions => press
+            .options
+            .as_ref()
+            .map(|o| o.iter().cloned().map(Value::String).collect()),
+        _ => None,
+    }
+}
+
+fn design_from_packed(
+    packed: PackedBundle,
+    fallback_id: Option<&str>,
+    fallback_name: Option<&str>,
+) -> Result<SessionDesign, String> {
+    let bundle = &packed.bundle;
+    let recipe = bundle
+        .skin
+        .unknown
+        .get(RECIPE_KEY)
+        .and_then(|v| Skin::from_value(v.clone()).ok());
+    let name = fallback_name
+        .map(str::to_string)
+        .or_else(|| recipe.as_ref().map(|s| s.name.clone()))
+        .or_else(|| bundle.skin.modules.values().next().map(|m| m.name.clone()))
+        .unwrap_or_else(|| "Dotwork Design".to_string());
+    let id = fallback_id
+        .map(str::to_string)
+        .or_else(|| recipe.as_ref().map(|s| s.id.clone()))
+        .or_else(|| bundle.skin.modules.keys().next().cloned())
+        .unwrap_or_else(|| "design".to_string());
+
+    let doc = &bundle.skin.document;
+    let public = &doc.interface;
+    let find_param = |node_id: &str, param_id: &str| -> Option<&ParamSpec> {
+        let node = doc.nodes.iter().find(|n| n.id == node_id)?;
+        let module = bundle.skin.modules.get(&node.module)?;
+        module.params.iter().find(|p| p.id == param_id)
+    };
+
+    let params_meta: Vec<Value> = public
+        .params
+        .iter()
+        .filter_map(|p| {
+            let spec = find_param(&p.target.node, &p.target.param)?;
+            Some(json!({
+                "id": p.id,
+                "label": p.label.as_deref().or(spec.label.as_deref()),
+                "group": spec.group,
+                "kind": spec.kind.as_str(),
+                "default": spec.default,
+                "min": spec.min,
+                "max": spec.max,
+                "step": spec.step,
+                "sweet": sweet_from_param(spec),
+                "options": spec.options,
+                "hidden": spec.hidden,
+            }))
+        })
+        .collect();
+
+    let mut default_roles = BTreeMap::new();
+    let roles_meta: Vec<Value> = public
+        .roles
+        .iter()
+        .map(|r| {
+            if let Some(hex) = bundle.config.roles.get(&r.role) {
+                default_roles.insert(r.role.clone(), hex.clone());
+            } else if let Some(first) = r.targets.first() {
+                if let Some(hex) = find_param(&first.node, &first.param).and_then(|s| s.default.as_str()) {
+                    default_roles.insert(r.role.clone(), hex.to_string());
+                }
+            }
+            json!({ "role": r.role })
+        })
+        .collect();
+
+    let slots_meta: Vec<Value> = public
+        .slots
+        .iter()
+        .map(|s| json!({ "id": s.id, "label": s.label, "kind": s.kind.as_str() }))
+        .collect();
+    let cues_meta: Vec<Value> = public
+        .cues
+        .iter()
+        .map(|c| json!({ "id": c.id, "label": c.label }))
+        .collect();
+    let drivers_meta: Vec<Value> = public
+        .drivers
+        .iter()
+        .map(|d| json!({ "id": d.id, "label": d.label, "kind": d.kind }))
+        .collect();
+    let scenes_meta: Vec<Value> = doc
+        .scenes
+        .iter()
+        .map(|s| json!({ "id": s.id, "label": s.label }))
+        .collect();
+
+    let mut triggers = Vec::new();
+    for s in &doc.scenes {
+        triggers.push(TriggerInfo {
+            id: s.id.clone(),
+            label: s.label.clone().unwrap_or_else(|| s.id.clone()),
+            kind: "scene".to_string(),
+        });
+    }
+    for c in &public.cues {
+        triggers.push(TriggerInfo {
+            id: c.id.clone(),
+            label: c.label.clone().unwrap_or_else(|| c.id.clone()),
+            kind: "cue".to_string(),
+        });
+    }
+
+    let interface = json!({
+        "runtimeClass": bundle.runtime_class.as_str(),
+        "skinHash": bundle.skin_hash,
+        "params": params_meta,
+        "roles": roles_meta,
+        "slots": slots_meta,
+        "scenes": scenes_meta,
+        "drivers": drivers_meta,
+        "cues": cues_meta,
+    });
+
+    let bundle_json = packed
+        .to_json()
+        .map_err(|e| format!("serialize playable bundle JSON: {e}"))?;
+    let active_trigger = bundle
+        .config
+        .scene
+        .clone()
+        .or_else(|| doc.scenes.first().map(|s| s.id.clone()));
+
+    let mut initial_params = Map::new();
+    for p in &public.params {
+        if let Some(val) = bundle
+            .config
+            .params
+            .get(&p.target.node)
+            .and_then(|m| m.get(&p.target.param))
+        {
+            initial_params.insert(p.id.clone(), val.clone());
+        }
+    }
+
+    Ok(SessionDesign {
+        id,
+        name,
+        skin_hash: Some(bundle.skin_hash.clone()),
+        params: initial_params,
+        roles: bundle.config.roles.clone(),
+        scene: bundle.config.scene.clone(),
+        drivers: BTreeMap::new(),
+        slot_assets: BTreeMap::new(),
+        triggers,
+        active_trigger,
+        packed,
+        bundle_json,
+        interface,
+        default_roles,
+    })
+}

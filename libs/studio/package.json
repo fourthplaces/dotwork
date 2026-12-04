@@ -1,0 +1,31 @@
+{
+  "name": "@dotwork/studio",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Portable Dotwork Studio SDK: gallery-free <DotworkStudio /> canvas component, DotworkSessionClient, and clean project factories.",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./host": "./src/host.ts"
+  },
+  "scripts": {
+    "test": "tsx --test test/*.test.ts"
+  },
+  "peerDependencies": {
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  },
+  "dependencies": {
+    "@dotwork/ui": "workspace:*",
+    "@dotwork/machine": "workspace:*",
+    "@dotwork/stage-protocol": "workspace:*",
+    "@dotwork/particle-host": "workspace:*",
+    "@dotwork/render-host": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  }
+}

@@ -1,0 +1,539 @@
+/* Dotwork Desktop host shell — built strictly on @dotwork/ui Monochrome Translucent Geist tokens. */
+
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  background: var(--dw-bg);
+  color: var(--dw-ink);
+  font-family: var(--dw-font-sans);
+  overflow: hidden;
+}
+
+.desk-root {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+}
+
+/* Unified macOS Overlay titlebar + flush Figma-style tab strip (zero floating pills) */
+.desk-tabbar {
+  display: flex;
+  align-items: stretch;
+  height: 38px;
+  padding: 0 10px 0 78px;
+  background: #08090c;
+  border-bottom: 1px solid rgba(236, 235, 230, 0.08);
+  flex-shrink: 0;
+  user-select: none;
+  -webkit-user-select: none;
+  position: relative;
+  z-index: 20;
+}
+
+.desk-tabs-scroll {
+  display: flex;
+  align-items: stretch;
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.desk-tabs-scroll::-webkit-scrollbar {
+  display: none;
+}
+
+.desk-drag-spacer {
+  flex: 1;
+  min-width: 32px;
+  height: 100%;
+}
+
+.desk-tab {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 38px;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  color: var(--dw-muted);
+  font-family: var(--dw-font-sans);
+  font-size: 12px;
+  font-weight: 450;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 100ms ease, color 100ms ease;
+}
+
+.desk-tab::after {
+  content: '';
+  position: absolute;
+  right: 0;
+  top: 12px;
+  bottom: 12px;
+  width: 1px;
+  background: rgba(236, 235, 230, 0.08);
+  pointer-events: none;
+}
+
+.desk-tab-home {
+  width: 40px;
+  padding: 0;
+  flex-shrink: 0;
+}
+
+.desk-tab-doc {
+  min-width: 118px;
+  max-width: 210px;
+  padding: 0 9px 0 14px;
+  justify-content: space-between;
+}
+
+.desk-tab:hover {
+  background: rgba(236, 235, 230, 0.03);
+  color: var(--dw-ink);
+}
+
+/* Active tab merges flush into the #0b0c0f workspace below with crisp side hairlines */
+.desk-tab.active {
+  background: var(--dw-bg);
+  color: var(--dw-ink);
+  font-weight: 500;
+  height: 39px;
+  margin-bottom: -1px;
+  box-shadow:
+    inset 1px 0 0 rgba(236, 235, 230, 0.07),
+    inset -1px 0 0 rgba(236, 235, 230, 0.07);
+}
+
+.desk-tab.active::after {
+  display: none;
+}
+
+.desk-tab-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  letter-spacing: -0.01em;
+}
+
+.desk-tab-close {
+  position: relative;
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--dw-faint);
+  width: 18px;
+  height: 18px;
+  border-radius: 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 100ms ease, background 100ms ease, color 100ms ease;
+}
+
+.desk-tab:hover .desk-tab-close,
+.desk-tab.active .desk-tab-close,
+.desk-tab.dirty .desk-tab-close {
+  opacity: 1;
+}
+
+.desk-tab-dirty-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--dw-ivory);
+  opacity: 0.78;
+}
+
+.desk-tab.dirty .desk-tab-close-x {
+  display: none;
+}
+
+.desk-tab.dirty:hover .desk-tab-dirty-dot {
+  display: none;
+}
+
+.desk-tab.dirty:hover .desk-tab-close-x {
+  display: block;
+}
+
+.desk-tab-close:hover {
+  background: rgba(236, 235, 230, 0.1);
+  color: var(--dw-ink);
+}
+
+.desk-tab-add {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--dw-muted);
+  width: 30px;
+  height: 26px;
+  margin: auto 0 auto 6px;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 100ms ease, color 100ms ease;
+}
+
+.desk-tab-add:hover {
+  background: rgba(236, 235, 230, 0.06);
+  color: var(--dw-ink);
+}
+
+.desk-tabbar-right {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.desk-chrome-action {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--dw-muted);
+  border-radius: 6px;
+  height: 26px;
+  padding: 0 9px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--dw-font-sans);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 100ms ease, color 100ms ease;
+}
+
+.desk-chrome-action:hover {
+  background: rgba(236, 235, 230, 0.06);
+  color: var(--dw-ink);
+}
+
+.desk-chrome-sep {
+  width: 1px;
+  height: 14px;
+  margin: 0 4px;
+  background: rgba(236, 235, 230, 0.09);
+}
+
+.desk-chrome-icon {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--dw-muted);
+  width: 28px;
+  height: 26px;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 100ms ease, color 100ms ease;
+}
+
+.desk-chrome-icon:hover {
+  background: rgba(236, 235, 230, 0.06);
+  color: var(--dw-ink);
+}
+
+.desk-chrome-icon.active {
+  background: rgba(236, 235, 230, 0.11);
+  color: var(--dw-ink);
+}
+
+/* Workspace */
+.desk-workspace {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  position: relative;
+}
+
+/* Home Gallery */
+.desk-home {
+  display: flex;
+  width: 100%;
+  height: 100%;
+  background: var(--dw-bg);
+}
+
+.desk-home.dragging {
+  outline: 2px dashed var(--dw-ivory);
+  outline-offset: -10px;
+}
+
+.desk-sidebar {
+  width: 216px;
+  flex-shrink: 0;
+  background: var(--dw-bg);
+  border-right: 1px solid rgba(236, 235, 230, 0.06);
+  display: flex;
+  flex-direction: column;
+  padding: 18px 12px 14px;
+  box-sizing: border-box;
+}
+
+.desk-brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 9px 18px;
+  color: var(--dw-ink);
+}
+
+.desk-brand-mark {
+  flex-shrink: 0;
+  color: var(--dw-ivory);
+}
+
+.desk-brand-name {
+  font-family: var(--dw-font-display);
+  font-weight: 600;
+  font-size: 13.5px;
+  letter-spacing: -0.02em;
+}
+
+.desk-nav-group {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.desk-nav-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--dw-muted);
+  padding: 6px 9px;
+  border-radius: 7px;
+  font-size: 12.5px;
+  font-weight: 450;
+  cursor: pointer;
+  text-align: left;
+  transition: background 100ms ease, color 100ms ease;
+}
+
+.desk-nav-item:hover {
+  background: var(--dw-panel-hover);
+  color: var(--dw-ink);
+}
+
+.desk-nav-item.active {
+  background: rgba(236, 235, 230, 0.07);
+  color: var(--dw-ink);
+  font-weight: 500;
+}
+
+.desk-nav-count,
+.desk-kbd {
+  font-family: var(--dw-font-mono);
+  font-size: 10.5px;
+  color: var(--dw-faint);
+}
+
+.desk-nav-divider {
+  height: 1px;
+  background: rgba(236, 235, 230, 0.06);
+  margin: 12px 9px;
+}
+
+.desk-engine-foot {
+  margin-top: auto;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 8px 9px 2px;
+  font-size: 11px;
+  color: var(--dw-faint);
+  cursor: default;
+}
+
+.desk-engine-meta {
+  margin-left: auto;
+  font-family: var(--dw-font-mono);
+  font-size: 10px;
+  color: var(--dw-faint);
+}
+
+.desk-live-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #5bd6a2;
+  flex-shrink: 0;
+}
+
+.desk-gallery-main {
+  flex: 1;
+  min-width: 0;
+  padding: 28px 36px 48px;
+  overflow-y: auto;
+}
+
+.desk-gallery-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 24px;
+}
+
+.desk-gallery-title {
+  margin: 0;
+  font-family: var(--dw-font-display);
+  font-size: 19px;
+  font-weight: 600;
+  letter-spacing: -0.025em;
+  color: var(--dw-ink);
+}
+
+.desk-gallery-controls {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.desk-search-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.desk-search-icon {
+  position: absolute;
+  left: 10px;
+  color: var(--dw-faint);
+  pointer-events: none;
+}
+
+.desk-search {
+  width: 210px;
+  height: 31px;
+  background: rgba(236, 235, 230, 0.035);
+  color: var(--dw-ink);
+  border: 1px solid rgba(236, 235, 230, 0.08);
+  border-radius: 7px;
+  padding: 0 10px 0 30px;
+  font-family: var(--dw-font-sans);
+  font-size: 12px;
+  outline: none;
+  transition: border-color 120ms ease, background 120ms ease;
+}
+
+.desk-search::placeholder {
+  color: var(--dw-faint);
+}
+
+.desk-search:focus {
+  background: rgba(236, 235, 230, 0.055);
+  border-color: var(--dw-border-strong);
+}
+
+.desk-btn-primary {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 31px;
+  padding: 0 12px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: var(--dw-ivory);
+  color: var(--dw-ivory-ink);
+  font-family: var(--dw-font-sans);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  cursor: pointer;
+  transition: opacity 110ms ease, transform 110ms ease;
+}
+
+.desk-btn-primary:hover {
+  opacity: 0.9;
+}
+
+.desk-btn-primary:active {
+  transform: scale(0.985);
+}
+
+.desk-card-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.desk-open-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #5bd6a2;
+  flex-shrink: 0;
+}
+
+/* Open project tab pane */
+.desk-tab-pane {
+  width: 100%;
+  height: 100%;
+}
+
+.desk-studio-frame {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+}
+
+.desk-toast {
+  position: fixed;
+  bottom: 16px;
+  right: 18px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 13px;
+  border-radius: 9px;
+  background: var(--dw-panel-strong);
+  border: 1px solid var(--dw-border-strong);
+  color: var(--dw-ink);
+  font-size: 12px;
+  z-index: 80;
+}
+
+.desk-toast.err {
+  border-color: var(--dw-danger);
+  color: var(--dw-danger);
+}
+
+.desk-toast button {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font-size: 15px;
+  cursor: pointer;
+}
+
+.desk-browser-fallback {
+  padding: 40px;
+  max-width: 600px;
+}

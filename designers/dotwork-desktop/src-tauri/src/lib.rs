@@ -1,0 +1,660 @@
+//! Tauri v2 Desktop Host backend.
+//!
+//! Embeds [`dotwork_server::EmbeddedSessionServer`] directly in-process (zero Axum/Tonic/Tokio
+//! boilerplate in the desktop shell) and owns the Figma-style Gallery, persistent Recents
+//! (`recents.json`), native macOS File menu, and native Open/Save dialogs for `.dotproj` ZIP
+//! projects and `.dotwork` bundles.
+
+use std::collections::HashSet;
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use base64::engine::general_purpose::STANDARD as B64;
+use base64::Engine as _;
+use dotwork_server::{
+    DotprojArchive, EmbeddedSessionServer, OpenSessionInput, ServerCapabilities, SessionStore,
+    DOTPROJ_EXTENSION,
+};
+use serde::{Deserialize, Serialize};
+use tauri::menu::{MenuBuilder, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder};
+use tauri::{Emitter, State};
+
+struct DesktopState {
+    server: EmbeddedSessionServer,
+    projects_dir: PathBuf,
+    recents_file: PathBuf,
+    recents: Mutex<Vec<String>>,
+    starter_modules_dir: Option<PathBuf>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DesktopInfo {
+    http_base: String,
+    grpc_addr: String,
+    mcp_url: String,
+    projects_dir: String,
+    capabilities: ServerCapabilities,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct GalleryProjectCard {
+    id: String,
+    title: String,
+    path: String,
+    display_dir: String,
+    design_count: usize,
+    is_recent: bool,
+    is_local: bool,
+    engine_badge: String,
+    render_module_id: Option<String>,
+    preview_data_url: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct OpenedSession {
+    path: String,
+    title: String,
+    session_id: String,
+    endpoint: String,
+    render_module_id: Option<String>,
+    engine: String,
+}
+
+#[derive(Serialize, Deserialize, Default)]
+struct RecentsFile {
+    paths: Vec<String>,
+}
+
+fn default_projects_dir() -> PathBuf {
+    if let Ok(custom) = std::env::var("DOTWORK_PROJECTS_DIR") {
+        if !custom.trim().is_empty() {
+            return PathBuf::from(custom);
+        }
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        return PathBuf::from(home).join("Documents/Dotwork Projects");
+    }
+    std::env::temp_dir().join("dotwork-projects")
+}
+
+fn default_recents_file() -> PathBuf {
+    if let Ok(home) = std::env::var("HOME") {
+        return PathBuf::from(home).join("Library/Application Support/Dotwork Desktop/recents.json");
+    }
+    std::env::temp_dir().join("dotwork-desktop-recents.json")
+}
+
+fn find_starter_modules_dir() -> Option<PathBuf> {
+    let candidate = PathBuf::from(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../libs/render-host/assets/modules"
+    ));
+    candidate.is_dir().then_some(candidate)
+}
+
+fn find_starter_thumbnails_dir() -> Option<PathBuf> {
+    let candidate = PathBuf::from(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../libs/render-host/assets/thumbnails"
+    ));
+    candidate.is_dir().then_some(candidate)
+}
+
+fn fallback_thumbnail_data_url(render_module_id: Option<&str>) -> Option<String> {
+    let mod_id = render_module_id?;
+    let dir = find_starter_thumbnails_dir()?;
+    let jpg = dir.join(format!("{mod_id}.jpg"));
+    if let Ok(bytes) = std::fs::read(&jpg) {
+        return Some(format!("data:image/jpeg;base64,{}", B64.encode(bytes)));
+    }
+    let png = dir.join(format!("{mod_id}.png"));
+    if let Ok(bytes) = std::fs::read(&png) {
+        return Some(format!("data:image/png;base64,{}", B64.encode(bytes)));
+    }
+    None
+}
+
+fn load_recents(path: &Path) -> Vec<String> {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<RecentsFile>(&s).ok())
+        .map(|r| r.paths)
+        .unwrap_or_default()
+}
+
+fn save_recents(path: &Path, list: &[String]) {
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(text) = serde_json::to_string_pretty(&RecentsFile { paths: list.to_vec() }) {
+        let _ = std::fs::write(path, text);
+    }
+}
+
+fn record_recent(state: &DesktopState, file_path: &str) {
+    let mut guard = state.recents.lock().expect("recents lock");
+    guard.retain(|p| p != file_path);
+    guard.insert(0, file_path.to_string());
+    guard.truncate(30);
+    save_recents(&state.recents_file, &guard);
+}
+
+fn display_dir_for(path: &Path) -> String {
+    let parent = path.parent().unwrap_or(path);
+    let raw = parent.display().to_string();
+    if let Ok(home) = std::env::var("HOME") {
+        if let Some(rest) = raw.strip_prefix(&home) {
+            return format!("~{rest}");
+        }
+    }
+    raw
+}
+
+fn slugify(title: &str) -> String {
+    let s: String = title
+        .to_ascii_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    let trimmed = s.trim_matches('-');
+    if trimmed.is_empty() {
+        "project".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn unique_dotproj_path(dir: &Path, title: &str) -> PathBuf {
+    let base = slugify(title);
+    let mut candidate = dir.join(format!("{base}.{DOTPROJ_EXTENSION}"));
+    let mut i = 2usize;
+    while candidate.exists() {
+        candidate = dir.join(format!("{base}-{i}.{DOTPROJ_EXTENSION}"));
+        i += 1;
+    }
+    candidate
+}
+
+fn seed_starter(
+    dir: &Path,
+    store: &SessionStore,
+    module_dir: &Path,
+    module_id: &str,
+    filename: &str,
+    title: &str,
+) {
+    let dst = dir.join(format!("{filename}.{DOTPROJ_EXTENSION}"));
+    if dst.exists() || !module_dir.is_dir() {
+        return;
+    }
+    if let Ok((sid, _, _)) = store.open_session(OpenSessionInput {
+        title: Some(title.to_string()),
+        engine: Some("render-module".to_string()),
+        render_module_id: Some(module_id.to_string()),
+        source_path: Some(module_dir.to_path_buf()),
+        ..Default::default()
+    }) {
+        if let Ok(bytes) = store.export_dotproj(&sid, None) {
+            let _ = std::fs::write(dst, bytes);
+        }
+        let _ = store.close_session(&sid);
+    }
+}
+
+fn infer_render_module_id(id: &str, title: &str) -> Option<String> {
+    let hay = format!("{} {}", id.to_ascii_lowercase(), title.to_ascii_lowercase());
+    if hay.contains("currents") {
+        Some("currents-wgsl".to_string())
+    } else if hay.contains("tide") {
+        Some("tide-wgsl".to_string())
+    } else if hay.contains("specks") {
+        Some("specks-wgsl".to_string())
+    } else if hay.contains("screen") {
+        Some("screen-wgsl".to_string())
+    } else if hay.contains("omono") {
+        Some("omono-icon-wgsl".to_string())
+    } else if hay.contains("riso") {
+        Some("riso-print".to_string())
+    } else if hay.contains("poster") {
+        Some("poster".to_string())
+    } else if hay.contains("pop") {
+        Some("pop".to_string())
+    } else {
+        None
+    }
+}
+
+fn ensure_starter_projects(dir: &Path, store: &SessionStore, modules_dir: Option<&Path>) {
+    let _ = std::fs::create_dir_all(dir);
+    let has_any = std::fs::read_dir(dir)
+        .ok()
+        .into_iter()
+        .flatten()
+        .flatten()
+        .any(|e| e.path().extension().and_then(OsStr::to_str) == Some(DOTPROJ_EXTENSION));
+    if has_any {
+        return;
+    }
+    if let Some(root) = modules_dir {
+        seed_starter(dir, store, &root.join("currents-wgsl"), "currents-wgsl", "currents-starter", "Currents");
+        seed_starter(dir, store, &root.join("tide-wgsl"), "tide-wgsl", "tide-study", "Tide");
+        seed_starter(dir, store, &root.join("specks-wgsl"), "specks-wgsl", "specks-field", "Specks");
+        seed_starter(dir, store, &root.join("omono-icon-wgsl"), "omono-icon-wgsl", "omono-icon", "Omono Icon");
+    }
+}
+
+#[tauri::command]
+fn desktop_info(state: State<'_, DesktopState>) -> DesktopInfo {
+    DesktopInfo {
+        http_base: state.server.http_base(),
+        grpc_addr: state.server.grpc_addr().to_string(),
+        mcp_url: state.server.mcp_url(),
+        projects_dir: display_dir_for(&state.projects_dir.join("x")),
+        capabilities: state.server.capabilities(),
+    }
+}
+
+#[tauri::command]
+fn gallery_list(state: State<'_, DesktopState>) -> Result<Vec<GalleryProjectCard>, String> {
+    let _ = std::fs::create_dir_all(&state.projects_dir);
+    let recents = state.recents.lock().expect("recents lock").clone();
+    let recent_set: HashSet<String> = recents.iter().cloned().collect();
+
+    let mut ordered_paths: Vec<PathBuf> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+
+    // 1. Recents first (preserving MRU order, from anywhere on disk)
+    for r in &recents {
+        let p = PathBuf::from(r);
+        if p.is_file() && seen.insert(r.clone()) {
+            ordered_paths.push(p);
+        }
+    }
+
+    // 2. Local Projects folder (.dotproj files)
+    let mut local_paths = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(&state.projects_dir) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.extension().and_then(OsStr::to_str) == Some(DOTPROJ_EXTENSION) {
+                local_paths.push(p);
+            }
+        }
+    }
+    local_paths.sort();
+    for p in local_paths {
+        let key = p.display().to_string();
+        if seen.insert(key) {
+            ordered_paths.push(p);
+        }
+    }
+
+    let mut cards = Vec::new();
+    for path in ordered_paths {
+        if let Ok(summary) = DotprojArchive::read_summary(&path) {
+            let path_str = path.display().to_string();
+            let is_local = path.starts_with(&state.projects_dir);
+            let first_design_id = summary
+                .manifest
+                .designs
+                .first()
+                .map(|d| d.id.as_str())
+                .unwrap_or(&summary.manifest.id);
+            let render_module_id = summary
+                .manifest
+                .render_module_id
+                .clone()
+                .or_else(|| infer_render_module_id(first_design_id, &summary.manifest.title));
+            let preview_data_url = summary
+                .preview_png
+                .as_ref()
+                .map(|png| format!("data:image/png;base64,{}", B64.encode(png)))
+                .or_else(|| fallback_thumbnail_data_url(render_module_id.as_deref()));
+            let engine_badge = if render_module_id.is_some() {
+                "WGSL".to_string()
+            } else {
+                "Dotwork".to_string()
+            };
+            cards.push(GalleryProjectCard {
+                id: summary.manifest.id,
+                title: summary.manifest.title,
+                path: path_str.clone(),
+                display_dir: display_dir_for(&path),
+                design_count: summary.manifest.designs.len(),
+                is_recent: recent_set.contains(&path_str),
+                is_local,
+                engine_badge,
+                render_module_id,
+                preview_data_url,
+            });
+        }
+    }
+    Ok(cards)
+}
+
+#[tauri::command]
+fn gallery_open(state: State<'_, DesktopState>, path: String) -> Result<OpenedSession, String> {
+    let file = PathBuf::from(&path);
+    let bytes = std::fs::read(&file).map_err(|e| format!("read {path}: {e}"))?;
+    let (session_id, _, snap) = state.server.store().open_session(OpenSessionInput {
+        dotproj_bytes: Some(bytes),
+        ..Default::default()
+    })?;
+    record_recent(&state, &path);
+    let title = snap
+        .get("title")
+        .and_then(|v| v.as_str())
+        .unwrap_or("Dotwork Project")
+        .to_string();
+    let active_id = snap
+        .get("activeDesignId")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let render_module_id = snap
+        .get("renderModuleId")
+        .and_then(|v| v.as_str())
+        .map(str::to_string)
+        .or_else(|| infer_render_module_id(active_id, &title));
+    let engine = snap
+        .get("engine")
+        .and_then(|v| v.as_str())
+        .map(str::to_string)
+        .unwrap_or_else(|| {
+            if render_module_id.is_some() {
+                "render-module".to_string()
+            } else {
+                "particle".to_string()
+            }
+        });
+    let endpoint = state.server.session_endpoint(&session_id);
+    Ok(OpenedSession {
+        path,
+        title,
+        session_id,
+        endpoint,
+        render_module_id,
+        engine,
+    })
+}
+
+#[tauri::command]
+fn pick_open_dotproj(state: State<'_, DesktopState>) -> Result<Option<OpenedSession>, String> {
+    let picked = rfd::FileDialog::new()
+        .set_title("Open Dotwork Project")
+        .set_directory(&state.projects_dir)
+        .add_filter("Dotwork Project", &[DOTPROJ_EXTENSION])
+        .pick_file();
+    let Some(file) = picked else {
+        return Ok(None);
+    };
+    let path = file.display().to_string();
+    gallery_open(state, path).map(Some)
+}
+
+#[tauri::command]
+fn pick_import_dotwork(state: State<'_, DesktopState>) -> Result<Option<OpenedSession>, String> {
+    let picked = rfd::FileDialog::new()
+        .set_title("Import .dotwork as New Project")
+        .set_directory(&state.projects_dir)
+        .add_filter("Dotwork Bundle", &["dotwork"])
+        .pick_file();
+    let Some(file) = picked else {
+        return Ok(None);
+    };
+    let raw = std::fs::read(&file).map_err(|e| format!("read {}: {e}", file.display()))?;
+    let filename = file
+        .file_name()
+        .and_then(OsStr::to_str)
+        .unwrap_or("imported.dotwork")
+        .to_string();
+    gallery_create_from_dotwork(state, filename, B64.encode(raw)).map(Some)
+}
+
+#[tauri::command]
+fn gallery_create(
+    state: State<'_, DesktopState>,
+    title: String,
+    starter: Option<String>,
+) -> Result<OpenedSession, String> {
+    let _ = std::fs::create_dir_all(&state.projects_dir);
+    let (source_path, render_module_id) = match (starter.as_deref(), &state.starter_modules_dir) {
+        (Some("currents"), Some(root)) => (Some(root.join("currents-wgsl")), Some("currents-wgsl".to_string())),
+        (Some("tide"), Some(root)) => (Some(root.join("tide-wgsl")), Some("tide-wgsl".to_string())),
+        (Some("specks"), Some(root)) => (Some(root.join("specks-wgsl")), Some("specks-wgsl".to_string())),
+        (Some("omono"), Some(root)) => (Some(root.join("omono-icon-wgsl")), Some("omono-icon-wgsl".to_string())),
+        _ => (None, None),
+    };
+    let engine = if render_module_id.is_some() {
+        "render-module".to_string()
+    } else {
+        "particle".to_string()
+    };
+    let (session_id, _, _) = state.server.store().open_session(OpenSessionInput {
+        title: Some(title.clone()),
+        engine: Some(engine.clone()),
+        render_module_id: render_module_id.clone(),
+        source_path,
+        ..Default::default()
+    })?;
+    let proj_path = unique_dotproj_path(&state.projects_dir, &title);
+    let bytes = state.server.store().export_dotproj(&session_id, None)?;
+    std::fs::write(&proj_path, bytes).map_err(|e| format!("write {}: {e}", proj_path.display()))?;
+    let path_str = proj_path.display().to_string();
+    record_recent(&state, &path_str);
+    let endpoint = state.server.session_endpoint(&session_id);
+    Ok(OpenedSession {
+        path: path_str,
+        title,
+        session_id,
+        endpoint,
+        render_module_id,
+        engine,
+    })
+}
+
+#[tauri::command]
+fn gallery_create_from_dotwork(
+    state: State<'_, DesktopState>,
+    filename: String,
+    dotwork_base64: String,
+) -> Result<OpenedSession, String> {
+    let _ = std::fs::create_dir_all(&state.projects_dir);
+    let clean = dotwork_base64.split(',').next_back().unwrap_or(&dotwork_base64);
+    let raw = B64.decode(clean).map_err(|e| format!("invalid base64: {e}"))?;
+    let title = Path::new(&filename)
+        .file_stem()
+        .and_then(OsStr::to_str)
+        .unwrap_or("Imported Design")
+        .to_string();
+    let (session_id, _, snap) = state.server.store().open_session(OpenSessionInput {
+        title: Some(title.clone()),
+        dotwork_bytes: Some(raw),
+        filename: Some(filename),
+        ..Default::default()
+    })?;
+    let proj_path = unique_dotproj_path(&state.projects_dir, &title);
+    let bytes = state.server.store().export_dotproj(&session_id, None)?;
+    std::fs::write(&proj_path, bytes).map_err(|e| format!("write {}: {e}", proj_path.display()))?;
+    let path_str = proj_path.display().to_string();
+    record_recent(&state, &path_str);
+    let endpoint = state.server.session_endpoint(&session_id);
+    let active_id = snap.get("activeDesignId").and_then(|v| v.as_str()).unwrap_or("");
+    let render_module_id = infer_render_module_id(active_id, &title);
+    let engine = if render_module_id.is_some() {
+        "render-module".to_string()
+    } else {
+        "particle".to_string()
+    };
+    Ok(OpenedSession {
+        path: path_str,
+        title,
+        session_id,
+        endpoint,
+        render_module_id,
+        engine,
+    })
+}
+
+#[tauri::command]
+fn gallery_save(
+    state: State<'_, DesktopState>,
+    session_id: String,
+    path: String,
+    preview_png_base64: Option<String>,
+) -> Result<(), String> {
+    let preview = preview_png_base64.and_then(|b64| {
+        let clean = b64.split(',').next_back().unwrap_or(&b64);
+        B64.decode(clean).ok()
+    });
+    let bytes = state.server.store().export_dotproj(&session_id, preview)?;
+    let dst = PathBuf::from(&path);
+    if let Some(parent) = dst.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let tmp = dst.with_extension("dotproj.tmp");
+    std::fs::write(&tmp, bytes).map_err(|e| format!("write {}: {e}", tmp.display()))?;
+    std::fs::rename(&tmp, &dst).map_err(|e| format!("rename to {path}: {e}"))?;
+    record_recent(&state, &path);
+    Ok(())
+}
+
+#[tauri::command]
+fn gallery_close(state: State<'_, DesktopState>, session_id: String) -> Result<(), String> {
+    state.server.store().close_session(&session_id)
+}
+
+#[tauri::command]
+fn save_exported_dotwork(
+    state: State<'_, DesktopState>,
+    filename: String,
+    dotwork_base64: String,
+) -> Result<Option<String>, String> {
+    let clean = dotwork_base64.split(',').next_back().unwrap_or(&dotwork_base64);
+    let bytes = B64.decode(clean).map_err(|e| format!("invalid base64: {e}"))?;
+    let safe_name = Path::new(&filename)
+        .file_name()
+        .and_then(OsStr::to_str)
+        .unwrap_or("artwork.dotwork");
+
+    let picked = rfd::FileDialog::new()
+        .set_title("Export .dotwork Bundle")
+        .set_directory(&state.projects_dir)
+        .set_file_name(safe_name)
+        .add_filter("Dotwork Bundle", &["dotwork"])
+        .save_file();
+
+    let Some(dst) = picked else {
+        return Ok(None);
+    };
+    std::fs::write(&dst, bytes).map_err(|e| format!("write {}: {e}", dst.display()))?;
+    Ok(Some(dst.display().to_string()))
+}
+
+pub fn run() {
+    let server = EmbeddedSessionServer::from_env().expect("embedded dotwork-server started");
+    let projects_dir = default_projects_dir();
+    let recents_file = default_recents_file();
+    let recents = load_recents(&recents_file);
+    let starter_modules_dir = find_starter_modules_dir();
+    ensure_starter_projects(&projects_dir, server.store(), starter_modules_dir.as_deref());
+
+    let state = DesktopState {
+        server,
+        projects_dir,
+        recents_file,
+        recents: Mutex::new(recents),
+        starter_modules_dir,
+    };
+
+    tauri::Builder::default()
+        .manage(state)
+        .setup(|app| {
+            let app_menu = SubmenuBuilder::new(app, "Dotwork Desktop")
+                .item(&PredefinedMenuItem::about(app, None, None)?)
+                .separator()
+                .item(&PredefinedMenuItem::services(app, None)?)
+                .separator()
+                .item(&PredefinedMenuItem::hide(app, None)?)
+                .item(&PredefinedMenuItem::hide_others(app, None)?)
+                .item(&PredefinedMenuItem::show_all(app, None)?)
+                .separator()
+                .item(&PredefinedMenuItem::quit(app, None)?)
+                .build()?;
+
+            let new_proj = MenuItemBuilder::with_id("file.new", "New Project")
+                .accelerator("CmdOrCtrl+N")
+                .build(app)?;
+            let open_proj = MenuItemBuilder::with_id("file.open", "Open Project…")
+                .accelerator("CmdOrCtrl+O")
+                .build(app)?;
+            let import_dw = MenuItemBuilder::with_id("file.import_dotwork", "Import .dotwork…")
+                .accelerator("CmdOrCtrl+I")
+                .build(app)?;
+            let save_proj = MenuItemBuilder::with_id("file.save", "Save Project")
+                .accelerator("CmdOrCtrl+S")
+                .build(app)?;
+            let go_home = MenuItemBuilder::with_id("view.home", "Home")
+                .accelerator("CmdOrCtrl+1")
+                .build(app)?;
+            let close_tab = MenuItemBuilder::with_id("file.close_tab", "Close Tab")
+                .accelerator("CmdOrCtrl+W")
+                .build(app)?;
+
+            let file_menu = SubmenuBuilder::new(app, "File")
+                .item(&new_proj)
+                .separator()
+                .item(&open_proj)
+                .item(&import_dw)
+                .separator()
+                .item(&save_proj)
+                .separator()
+                .item(&go_home)
+                .item(&close_tab)
+                .build()?;
+
+            let edit_menu = SubmenuBuilder::new(app, "Edit")
+                .item(&PredefinedMenuItem::undo(app, None)?)
+                .item(&PredefinedMenuItem::redo(app, None)?)
+                .separator()
+                .item(&PredefinedMenuItem::cut(app, None)?)
+                .item(&PredefinedMenuItem::copy(app, None)?)
+                .item(&PredefinedMenuItem::paste(app, None)?)
+                .item(&PredefinedMenuItem::select_all(app, None)?)
+                .build()?;
+
+            let window_menu = SubmenuBuilder::new(app, "Window")
+                .item(&PredefinedMenuItem::minimize(app, None)?)
+                .item(&PredefinedMenuItem::maximize(app, None)?)
+                .build()?;
+
+            let menu = MenuBuilder::new(app)
+                .items(&[&app_menu, &file_menu, &edit_menu, &window_menu])
+                .build()?;
+            app.set_menu(menu)?;
+
+            app.on_menu_event(|app_handle, event| {
+                let id = event.id().as_ref();
+                let _ = app_handle.emit("menu-action", id);
+            });
+
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            desktop_info,
+            gallery_list,
+            gallery_open,
+            pick_open_dotproj,
+            pick_import_dotwork,
+            gallery_create,
+            gallery_create_from_dotwork,
+            gallery_save,
+            gallery_close,
+            save_exported_dotwork,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error running Dotwork Desktop");
+}

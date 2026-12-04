@@ -1,3 +1,4 @@
 packages:
   - "libs/*"
   - "designers/dotwork-web/*"
+  - "designers/dotwork-desktop"

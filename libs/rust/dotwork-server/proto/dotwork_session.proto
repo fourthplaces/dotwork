@@ -1,0 +1,144 @@
+syntax = "proto3";
+
+package dotwork.session.v1;
+
+service DotworkSessionService {
+  rpc OpenSession(OpenSessionRequest) returns (SessionReply);
+  rpc CloseSession(SessionIdRequest) returns (StatusReply);
+  rpc ListSessions(Empty) returns (SessionListReply);
+  rpc GetSnapshot(SessionIdRequest) returns (SessionReply);
+  rpc DispatchCommand(CommandRequest) returns (SessionReply);
+  rpc ImportDotwork(ImportDotworkRequest) returns (SessionReply);
+  rpc ExportDotwork(ExportDotworkRequest) returns (ExportDotworkReply);
+  rpc DesignerTurn(DesignerTurnRequest) returns (DesignerTurnReply);
+  rpc RunVision(VisionRequest) returns (VisionReply);
+  rpc GetCapabilities(Empty) returns (CapabilitiesReply);
+  rpc SubscribeEvents(SessionIdRequest) returns (stream SessionEventMessage);
+}
+
+message Empty {}
+
+message OpenSessionRequest {
+  string title = 1;
+  // Optional initial .dotwork bundle bytes (JSON or ZIP).
+  bytes dotwork_bytes = 2;
+  // Optional initial filename for dotwork_bytes.
+  string filename = 3;
+  // Optional .dotproj ZIP archive bytes (loads all embedded designs & assets).
+  bytes dotproj_bytes = 4;
+  // Optional source path to a local skin.json / module.json folder or .dotwork file.
+  string source_path = 5;
+}
+
+message SessionIdRequest {
+  string session_id = 1;
+}
+
+message StatusReply {
+  bool ok = 1;
+  string error = 2;
+}
+
+message SessionSummary {
+  string session_id = 1;
+  string title = 2;
+  uint64 rev = 3;
+  string active_design_id = 4;
+  uint32 design_count = 5;
+}
+
+message SessionListReply {
+  repeated SessionSummary sessions = 1;
+}
+
+message SessionReply {
+  bool ok = 1;
+  string error = 2;
+  string session_id = 3;
+  uint64 rev = 4;
+  // Full session snapshot encoded as JSON (designs, activeDesignId, interface, params, roles, scenes, triggers, bundleJson).
+  string snapshot_json = 5;
+}
+
+message CommandRequest {
+  string session_id = 1;
+  string command = 2;
+  string params_json = 3;
+  string origin = 4;
+  uint64 expected_rev = 5;
+}
+
+message ImportDotworkRequest {
+  string session_id = 1;
+  bytes dotwork_bytes = 2;
+  string filename = 3;
+  bool activate = 4;
+}
+
+message ExportDotworkRequest {
+  string session_id = 1;
+  string design_id = 2;
+  repeated string targets = 3;
+}
+
+message ExportDotworkReply {
+  bool ok = 1;
+  string error = 2;
+  string filename = 3;
+  string skin_hash = 4;
+  bytes dotwork_bytes = 5;
+}
+
+message DesignerTurnRequest {
+  string session_id = 1;
+  string prompt = 2;
+  // Optional base64-encoded PNG frames from the live canvas for visual self-check.
+  repeated string frames_base64 = 3;
+  string context_json = 4;
+}
+
+message DesignerTurnReply {
+  bool ok = 1;
+  string error = 2;
+  string provider = 3;
+  string model = 4;
+  string reply = 5;
+  string applied_patch_json = 6;
+  string snapshot_json = 7;
+}
+
+message VisionRequest {
+  string session_id = 1;
+  // "cutout" | "decompose"
+  string op = 2;
+  bytes image_bytes = 3;
+  string slot_id = 4;
+}
+
+message VisionLayer {
+  string id = 1;
+  string label = 2;
+  string mime_type = 3;
+  bytes bytes = 4;
+}
+
+message VisionReply {
+  bool ok = 1;
+  string error = 2;
+  string provider = 3;
+  bytes mask_png = 4;
+  bytes cutout_png = 5;
+  repeated VisionLayer layers = 6;
+}
+
+message CapabilitiesReply {
+  string capabilities_json = 1;
+}
+
+message SessionEventMessage {
+  uint64 seq = 1;
+  string session_id = 2;
+  string event_type = 3;
+  uint64 rev = 4;
+  string payload_json = 5;
+}

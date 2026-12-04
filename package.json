@@ -3,14 +3,15 @@
   "private": true,
   "packageManager": "pnpm@10.28.0",
   "scripts": {
-    "dev": "pnpm --filter @dotwork/studio dev",
+    "dev": "pnpm --filter @dotwork/web-designer dev",
+    "dev:desktop": "pnpm --filter @dotwork/desktop build && RUSTC_WRAPPER='' cargo run --manifest-path designers/dotwork-desktop/src-tauri/Cargo.toml",
     "server": "python3 server/serve.py 8650",
-    "build": "pnpm --filter @dotwork/render-host build:embed && pnpm --filter @dotwork/studio build",
+    "build": "pnpm --filter @dotwork/render-host build:embed && pnpm --filter @dotwork/web-designer build && pnpm --filter @dotwork/desktop build",
     "typecheck": "tsc -p tsconfig.dotwork.json",
     "typecheck:dotwork": "tsc -p tsconfig.dotwork.json",
     "walls": "node scripts/check-walls.mjs",
     "test": "pnpm --filter @dotwork/stage-protocol test && pnpm --filter @dotwork/machine test && pnpm --filter @dotwork/particle-host test && pnpm --filter @dotwork/render-host test && pnpm --filter @dotwork/studio test && node --test libs/particle-shapes/test/wiring.test.mjs libs/particle-shapes/test/described.test.mjs libs/particle-shapes/test/painterly.test.mjs libs/particle-shapes/test/thread.test.mjs",
-    "check:dotwork": "node scripts/check-walls.mjs && pnpm test:walls && pnpm test:rust && pnpm typecheck:dotwork && pnpm --filter @dotwork/render-host build:embed && pnpm test && pnpm --filter @dotwork/studio build",
+    "check:dotwork": "node scripts/check-walls.mjs && pnpm test:walls && pnpm test:rust && pnpm typecheck:dotwork && pnpm --filter @dotwork/render-host build:embed && pnpm test && pnpm --filter @dotwork/web-designer build && pnpm --filter @dotwork/desktop build",
     "test:walls": "node --test scripts/check-walls.test.mjs",
     "test:rust": "RUSTC_WRAPPER= cargo test --manifest-path libs/rust/Cargo.toml -p dotwork-core"
   },

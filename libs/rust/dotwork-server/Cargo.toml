@@ -1,16 +1,14 @@
 [package]
 name = "dotwork-server"
-description = "The Dotwork Studio over local HTTP, Server-Sent Events and WebSocket (axum): one dotwork_studio::Studio over a WorkspaceHost with a FileSystemStore (roots only), the shared command catalog at POST /api/dotwork/call, board snapshots, activity revert, authorized file reads, compare-and-swap saves and live reload from a polling watcher. A library for `dotwork serve` (Phase 3) and the `dotwork-serve` dev companion the Web Designer's dev server starts."
+description = "Embeddable Dotwork Session Server (in-process Rust, gRPC via tonic, HTTP/SSE/WS bridge, MCP server, LLM Designer, CoreML/Qwen Vision, and .dotproj archives)."
 version.workspace = true
 edition.workspace = true
-# dotwork-studio's floor (its file store locks with `std::fs::File::lock`).
 rust-version = "1.89"
 publish.workspace = true
 
 [lib]
 path = "src/lib.rs"
 
-# The dev companion: `cargo run -p dotwork-server --bin dotwork-serve -- --help`.
 [[bin]]
 name = "dotwork-serve"
 path = "src/bin/dotwork-serve.rs"
@@ -18,18 +16,28 @@ path = "src/bin/dotwork-serve.rs"
 [dependencies]
 dotwork-studio.workspace = true
 dotwork-schema.workspace = true
+dotwork-export.workspace = true
+dotwork-player-ffi.workspace = true
+serde.workspace = true
 serde_json.workspace = true
-# HTTP/1.1, SSE and WebSocket (`ws`) on hyper; the default features bring json, query and tokio.
 axum = { version = "0.8", features = ["ws"] }
-tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync", "macros", "signal"] }
-# `stream::unfold` / `once` for the SSE event stream.
+tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync", "macros", "signal", "process", "fs"] }
+tokio-stream = { version = "0.1", features = ["sync"] }
 futures-util = "0.3"
+tonic = "0.12"
+prost = "0.13"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+base64 = "0.22"
+sha2 = "0.10"
+zip = { version = "2.6", default-features = false, features = ["deflate"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[build-dependencies]
+tonic-build = "0.12"
 
 [dev-dependencies]
-# ZIP `.dotwork-board` fixtures for the route tests (`BoardArchive`).
-dotwork-export.workspace = true
-# A WebSocket client for the route tests.
 tokio-tungstenite = "0.26"
+tempfile = "3"
 
 [lints.rust]
 unsafe_code = "forbid"

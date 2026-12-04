@@ -1,0 +1,406 @@
+use std::path::PathBuf;
+
+use dotwork_server::grpc::pb::dotwork_session_service_client::DotworkSessionServiceClient;
+use dotwork_server::grpc::pb::{
+    CommandRequest, Empty, ExportDotworkRequest, ImportDotworkRequest, OpenSessionRequest, SessionIdRequest,
+};
+use dotwork_server::mcp;
+use dotwork_server::{
+    AutoVisionProvider, GrpcSessionServer, LlmDesignerProvider, OpenSessionInput, SessionStore,
+};
+use serde_json::{json, Value};
+use tokio::net::TcpListener;
+use tokio_stream::wrappers::TcpListenerStream;
+use tokio_stream::StreamExt;
+
+fn currents_dir() -> PathBuf {
+    PathBuf::from(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../libs/render-host/assets/modules/currents-wgsl"
+    ))
+}
+
+#[tokio::test]
+async fn grpc_session_lifecycle_export_import_dotwork_and_dotproj_roundtrip() {
+    let store = SessionStore::new(LlmDesignerProvider::from_env(), AutoVisionProvider::from_env(), true);
+
+    // Start real gRPC server on an ephemeral loopback port.
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let incoming = TcpListenerStream::new(listener);
+    let svc = GrpcSessionServer::new(store.clone()).into_service();
+    let server_task = tokio::spawn(async move {
+        let _ = tonic::transport::Server::builder()
+            .add_service(svc)
+            .serve_with_incoming(incoming)
+            .await;
+    });
+
+    let mut client = DotworkSessionServiceClient::connect(format!("http://{addr}"))
+        .await
+        .expect("grpc connect");
+
+    // 1. Capabilities check
+    let caps_reply = client.get_capabilities(Empty {}).await.expect("caps").into_inner();
+    let caps: Value = serde_json::from_str(&caps_reply.capabilities_json).expect("caps json");
+    assert_eq!(caps["grpc"], true);
+    assert_eq!(caps["mcp"], true);
+    if cfg!(target_os = "macos") {
+        assert_eq!(caps["vision"]["coremlAvailable"], true);
+    }
+
+    // 2. Open Session from currents-wgsl
+    let opened = client
+        .open_session(OpenSessionRequest {
+            title: "Currents Studio".to_string(),
+            source_path: currents_dir().display().to_string(),
+            ..Default::default()
+        })
+        .await
+        .expect("open")
+        .into_inner();
+    assert!(opened.ok, "{}", opened.error);
+    let sid = opened.session_id.clone();
+    assert!(!sid.is_empty());
+
+    // 3. Subscribe to live gRPC event stream
+    let mut events = client
+        .subscribe_events(SessionIdRequest { session_id: sid.clone() })
+        .await
+        .expect("subscribe")
+        .into_inner();
+
+    // 4. Mutate a dial via DispatchCommand
+    let updated = client
+        .dispatch_command(CommandRequest {
+            session_id: sid.clone(),
+            command: "params.set".to_string(),
+            params_json: json!({ "values": { "wake": 0.21 } }).to_string(),
+            origin: "designer".to_string(),
+            expected_rev: opened.rev,
+        })
+        .await
+        .expect("dispatch")
+        .into_inner();
+    assert!(updated.ok, "{}", updated.error);
+    assert_eq!(updated.rev, opened.rev + 1);
+
+    let ev = tokio::time::timeout(std::time::Duration::from_secs(2), events.next())
+        .await
+        .expect("event timeout")
+        .expect("event stream item")
+        .expect("event ok");
+    assert_eq!(ev.event_type, "command_applied");
+    assert_eq!(ev.rev, updated.rev);
+
+    // 5. Export portable .dotwork bundle with tuned param baked in
+    let exported = client
+        .export_dotwork(ExportDotworkRequest {
+            session_id: sid.clone(),
+            design_id: String::new(),
+            targets: vec!["web".to_string(), "ios".to_string()],
+        })
+        .await
+        .expect("export")
+        .into_inner();
+    assert!(exported.ok, "{}", exported.error);
+    assert!(exported.filename.ends_with(".dotwork"));
+    assert!(exported.dotwork_bytes.len() > 1_000);
+
+    // 6. Drag-and-drop that exported .dotwork into a fresh session via ImportDotwork!
+    let fresh = client
+        .open_session(OpenSessionRequest {
+            title: "Fresh Project".to_string(),
+            ..Default::default()
+        })
+        .await
+        .expect("open fresh")
+        .into_inner();
+    assert!(fresh.ok);
+
+    let imported = client
+        .import_dotwork(ImportDotworkRequest {
+            session_id: fresh.session_id.clone(),
+            dotwork_bytes: exported.dotwork_bytes.clone(),
+            filename: exported.filename.clone(),
+            activate: true,
+        })
+        .await
+        .expect("import")
+        .into_inner();
+    assert!(imported.ok, "{}", imported.error);
+    let snap: Value = serde_json::from_str(&imported.snapshot_json).expect("snap json");
+    assert_eq!(snap["designs"].as_array().unwrap().len(), 1);
+    assert_eq!(snap["activeDesign"]["params"]["wake"], json!(0.21));
+
+    // 7. Save entire session as .dotproj ZIP and re-open into a brand-new session!
+    let dotproj_bytes = store
+        .export_dotproj(&fresh.session_id, Some(vec![0x89, b'P', b'N', b'G']))
+        .expect("export dotproj");
+    let (_, _, reopened_snap) = store
+        .open_session(OpenSessionInput {
+            dotproj_bytes: Some(dotproj_bytes),
+            ..Default::default()
+        })
+        .expect("reopen dotproj");
+    assert_eq!(reopened_snap["title"], "Fresh Project");
+    assert_eq!(reopened_snap["designs"].as_array().unwrap().len(), 1);
+    assert_eq!(reopened_snap["activeDesign"]["params"]["wake"], json!(0.21));
+
+    // 8. MCP JSON-RPC 2.0 end-to-end check on live session
+    let init = mcp::handle_rpc(store.clone(), json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize" })).await;
+    assert_eq!(init["result"]["serverInfo"]["name"], "dotwork-server");
+
+    let list = mcp::handle_rpc(store.clone(), json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" })).await;
+    assert!(list["result"]["tools"].as_array().unwrap().len() >= 8);
+
+    let call = mcp::handle_rpc(
+        store.clone(),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+                "name": "session_set_params",
+                "arguments": { "sessionId": sid, "values": { "lines": 136 } }
+            }
+        }),
+    )
+    .await;
+    assert_eq!(call["result"]["isError"], false, "{call}");
+    let (_, after_mcp) = store.snapshot(&sid).expect("snap after mcp");
+    assert_eq!(after_mcp["activeDesign"]["params"]["lines"], json!(136));
+
+    server_task.abort();
+}
+
+#[test]
+fn embedded_session_server_spawns_and_stops_cleanly() {
+    let mut server = dotwork_server::EmbeddedSessionServer::from_env().expect("spawn embedded");
+    assert!(server.http_base().starts_with("http://127.0.0.1:"));
+    assert!(server.mcp_url().ends_with("/mcp"));
+    assert_eq!(server.grpc_addr().ip(), std::net::Ipv4Addr::LOCALHOST);
+
+    let (sid, rev, snap) = server
+        .store()
+        .open_session(dotwork_server::OpenSessionInput {
+            title: Some("Embedded Smoke".to_string()),
+            engine: Some("render-module".to_string()),
+            render_module_id: Some("currents-wgsl".to_string()),
+            ..Default::default()
+        })
+        .expect("open session");
+    assert_eq!(rev, 1);
+    assert_eq!(snap["engine"].as_str(), Some("render-module"));
+    assert_eq!(snap["renderModuleId"].as_str(), Some("currents-wgsl"));
+    assert!(server.session_endpoint(&sid).ends_with(&format!("/api/dotwork/sessions/{sid}")));
+
+    // Round-trip .dotproj preserves explicit engine & renderModuleId
+    let bytes = server.store().export_dotproj(&sid, None).expect("export dotproj");
+    let archive = dotwork_server::DotprojArchive::from_bytes(&bytes).expect("read dotproj");
+    assert_eq!(archive.manifest.engine.as_deref(), Some("render-module"));
+    assert_eq!(archive.manifest.render_module_id.as_deref(), Some("currents-wgsl"));
+
+    server.stop();
+}
+
+#[tokio::test]
+async fn mcp_live_eyes_motion_filmstrip_locks_and_staged_variations() {
+    use base64::Engine as _;
+    use dotwork_server::{
+        CapturedFrame, CaptureOutput, CapturePlan, FrameRenderer, OpenSessionInput,
+        SessionStore,
+    };
+    use image::{DynamicImage, ImageFormat, Rgba, RgbaImage};
+    use std::io::Cursor;
+
+    fn solid_png(rgb: [u8; 3]) -> Vec<u8> {
+        let img = RgbaImage::from_pixel(64, 48, Rgba([rgb[0], rgb[1], rgb[2], 255]));
+        let mut out = Vec::new();
+        DynamicImage::ImageRgba8(img)
+            .write_to(&mut Cursor::new(&mut out), ImageFormat::Png)
+            .unwrap();
+        out
+    }
+
+    // Pluggable remote/headless renderer proves the generalized FrameRenderer seam works with zero browser attached!
+    struct FakeHeadlessRenderer;
+    impl FrameRenderer for FakeHeadlessRenderer {
+        fn capture<'a>(
+            &'a self,
+            _session_id: &'a str,
+            plan: &'a CapturePlan,
+        ) -> dotwork_server::observe::CaptureFuture<'a> {
+            Box::pin(async move {
+                let frames = match plan {
+                    CapturePlan::Filmstrip { times, .. } => times
+                        .iter()
+                        .enumerate()
+                        .map(|(i, t)| CapturedFrame {
+                            label: format!("t={t:.2}s"),
+                            png_bytes: solid_png([(i as u8) * 60 + 20, 40, 120]),
+                        })
+                        .collect(),
+                    _ => vec![CapturedFrame {
+                        label: "single".into(),
+                        png_bytes: solid_png([90, 60, 180]),
+                    }],
+                };
+                let (sheet, metrics) = dotwork_server::stitch_contact_sheet(&frames, 240)?;
+                Ok(CaptureOutput {
+                    frames,
+                    contact_sheet_png: Some(sheet),
+                    metrics: Some(metrics),
+                    source: "headless-test".into(),
+                })
+            })
+        }
+    }
+
+    let store = SessionStore::with_renderer(
+        LlmDesignerProvider::from_env(),
+        AutoVisionProvider::from_env(),
+        Some(std::sync::Arc::new(FakeHeadlessRenderer)),
+        false,
+    );
+    let (sid, _, _) = store
+        .open_session(OpenSessionInput {
+            title: Some("Currents Remote".into()),
+            source_path: Some(currents_dir()),
+            ..Default::default()
+        })
+        .expect("open session");
+
+    // 1. Studio syncs live selection + locked param (`lines`) + preview PNG
+    let preview_b64 = base64::engine::general_purpose::STANDARD.encode(solid_png([30, 20, 50]));
+    store
+        .dispatch_command(
+            &sid,
+            "context.sync",
+            &json!({
+                "focus": {
+                    "activeCanvasId": "c1",
+                    "activeCanvasTitle": "Currents Classic",
+                    "selectedLayerId": "ball",
+                    "selectedLayerName": "Chrome Sphere",
+                    "activeTab": "design",
+                    "lockedParams": ["lines"]
+                },
+                "previewPngBase64": preview_b64
+            }),
+            "designer",
+            None,
+        )
+        .expect("context.sync");
+
+    // 2. MCP `session_observe` returns live focus AND native multimodal `image` block!
+    let obs = mcp::handle_rpc(
+        store.clone(),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 10,
+            "method": "tools/call",
+            "params": { "name": "session_observe", "arguments": { "sessionId": sid } }
+        }),
+    )
+    .await;
+    assert_eq!(obs["result"]["isError"], false, "{obs}");
+    let blocks = obs["result"]["content"].as_array().unwrap();
+    assert_eq!(blocks.len(), 2, "expected text + image blocks");
+    assert_eq!(blocks[1]["type"], "image");
+    assert_eq!(blocks[1]["mimeType"], "image/png");
+    let obs_json: serde_json::Value = serde_json::from_str(blocks[0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(obs_json["focus"]["selectedLayerName"], "Chrome Sphere");
+    assert_eq!(obs_json["focus"]["lockedParams"][0], "lines");
+
+    // 3. MCP `session_watch_motion` uses pluggable FrameRenderer -> returns filmstrip PNG + MotionMetrics!
+    let watch = mcp::handle_rpc(
+        store.clone(),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 11,
+            "method": "tools/call",
+            "params": {
+                "name": "session_watch_motion",
+                "arguments": { "sessionId": sid, "times": [0.0, 0.5, 1.0] }
+            }
+        }),
+    )
+    .await;
+    assert_eq!(watch["result"]["isError"], false, "{watch}");
+    let w_blocks = watch["result"]["content"].as_array().unwrap();
+    assert_eq!(w_blocks[1]["type"], "image");
+    let w_meta: serde_json::Value = serde_json::from_str(w_blocks[0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(w_meta["source"], "headless-test");
+    assert_eq!(w_meta["metrics"]["frameCount"], 3);
+    assert!(w_meta["metrics"]["maxDelta"].as_f64().unwrap() > 0.05);
+
+    // 4. MCP `session_propose_variations` stages non-destructively AND mechanically strips locked `lines`!
+    let prop = mcp::handle_rpc(
+        store.clone(),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 12,
+            "method": "tools/call",
+            "params": {
+                "name": "session_propose_variations",
+                "arguments": {
+                    "sessionId": sid,
+                    "variations": [
+                        {
+                            "id": "v-warm",
+                            "label": "Warm Amber",
+                            "rationale": "Richer sunset wake",
+                            "patch": { "setParams": { "lines": 999, "wake": 0.42 } }
+                        },
+                        {
+                            "id": "v-calm",
+                            "label": "Calm Glass",
+                            "rationale": "Softer swirl",
+                            "patch": { "setParams": { "wake": 0.08 } }
+                        }
+                    ]
+                }
+            }
+        }),
+    )
+    .await;
+    assert_eq!(prop["result"]["isError"], false, "{prop}");
+    let (_, before_apply) = store.snapshot(&sid).unwrap();
+    assert!(before_apply["activeDesign"]["params"].get("wake").is_none(), "propose must not mutate live params");
+    assert_eq!(before_apply["staging"]["proposals"].as_array().unwrap().len(), 2);
+
+    // 5. User approves `v-warm` -> `wake` applies, locked `lines` stays untouched!
+    let apply = mcp::handle_rpc(
+        store.clone(),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 13,
+            "method": "tools/call",
+            "params": {
+                "name": "session_apply_variation",
+                "arguments": { "sessionId": sid, "variationId": "v-warm" }
+            }
+        }),
+    )
+    .await;
+    assert_eq!(apply["result"]["isError"], false, "{apply}");
+    let (_, after_apply) = store.snapshot(&sid).unwrap();
+    assert_eq!(after_apply["activeDesign"]["params"]["wake"], json!(0.42));
+    assert!(after_apply["activeDesign"]["params"].get("lines").is_none(), "locked param must not be mutated by AI");
+    assert!(after_apply["staging"]["proposals"].as_array().unwrap().is_empty());
+
+    // 6. MCP `resources/list`, `resources/read`, and `prompts/list` work cleanly!
+    let res_list = mcp::handle_rpc(
+        store.clone(),
+        json!({ "jsonrpc": "2.0", "id": 14, "method": "resources/list", "params": {} }),
+    )
+    .await;
+    assert!(res_list["result"]["resources"].as_array().unwrap().len() >= 2);
+    let prompts = mcp::handle_rpc(
+        store.clone(),
+        json!({ "jsonrpc": "2.0", "id": 15, "method": "prompts/list", "params": {} }),
+    )
+    .await;
+    assert!(prompts["result"]["prompts"].as_array().unwrap().len() >= 3);
+}

@@ -13,7 +13,8 @@ const TARGET_ROOTS = [
   'libs/particle-shapes',
   'libs/particle-host',
   'libs/render-host',
-  'designers/dotwork-web/ui',
+  'libs/ui',
+  'libs/studio',
   'designers/dotwork-web/app',
 ];
 
@@ -115,8 +116,12 @@ for (const docPath of walkDocs(join(root, 'docs'))) {
 }
 
 for (const f of all) {
-  // Wall 16: zero external host product leakage inside libs/ or designers/dotwork-web/.
-  if (f.rel.startsWith('libs/') || f.rel.startsWith('designers/dotwork-web/')) {
+  // Wall 16: zero external host product leakage inside libs/, designers/dotwork-web/, or designers/dotwork-desktop/.
+  if (
+    f.rel.startsWith('libs/') ||
+    f.rel.startsWith('designers/dotwork-web/') ||
+    f.rel.startsWith('designers/dotwork-desktop/')
+  ) {
     const hit = f.text.match(EXTERNAL_HOST_RE);
     if (hit) fail(16, f, `contains disallowed external host reference "${hit[0]}"`);
   }
@@ -129,6 +134,15 @@ for (const f of all) {
     if (!targetDesigner) continue;
     if (f.rel.startsWith('libs/')) fail(13, f, `shared library imports designer ${imp.spec}`);
     else if (designer && designer !== targetDesigner) fail(14, f, `designer '${designer}' imports '${targetDesigner}' (${imp.spec})`);
+  }
+  // Wall 5 (front-door encapsulation): no external file may deep-import into another package's internal src/ or wasm/ directory.
+  if (/\.(ts|tsx|js|mjs|cjs)$/.test(f.rel) && !f.rel.includes('/test/')) {
+    for (const imp of f.imports) {
+      const deepMatch = imp.target.match(/^(libs\/[^/]+)\/(src|wasm)\//);
+      if (deepMatch && !f.rel.startsWith(deepMatch[1] + '/')) {
+        fail(5, f, `deep import into ${deepMatch[1]}/${deepMatch[2]}/ (${imp.spec}); import from its public package entry point`);
+      }
+    }
   }
   if (f.rel.startsWith('libs/rust/dotwork-core/')) {
     if (f.rel.endsWith('Cargo.toml')) {
@@ -148,6 +162,17 @@ for (const f of all) {
       ]) {
         if (re.test(f.code)) fail(15, f, `dotwork-core uses ${label} (must stay pure zero-I/O)`);
       }
+    }
+  }
+  // Wall 17: portable studio entry, containers, app core, and session client stay portable
+  // (no hardcoded /api/ paths, localStorage, or window.history; legacy web-host engines live under domains/*/engine.ts).
+  if (f.rel.startsWith('libs/studio/src/') && !f.rel.startsWith('libs/studio/src/domains/')) {
+    for (const [label, re] of [
+      ['hardcoded /api/ route', /['"`]\/api\//],
+      ['localStorage', /\blocalStorage\b/],
+      ['window.history', /\bwindow\.history\b/],
+    ]) {
+      if (re.test(f.code)) fail(17, f, `portable studio uses ${label} (must receive host endpoint/persistence via props)`);
     }
   }
   if (!isSrc(f)) continue;
@@ -225,10 +250,15 @@ for (const f of all) {
     }
   }
 
-  // Wall 4 & 5: designers/dotwork-web/ui is pure, dumb, and primitives never import views
-  if (f.pkgRoot === 'designers/dotwork-web/ui' && !f.rel.endsWith('.css')) {
+  // Wall 4 & 5: libs/ui is pure, dumb, and primitives never import views
+  if (f.pkgRoot === 'libs/ui' && !f.rel.endsWith('.css')) {
     for (const imp of f.imports) {
-      if (imp.spec.startsWith('@dotwork/machine') || imp.target.startsWith('designers/dotwork-web/app')) {
+      if (
+        imp.spec.startsWith('@dotwork/machine') ||
+        imp.spec.startsWith('@dotwork/studio') ||
+        imp.target.startsWith('libs/studio') ||
+        imp.target.startsWith('designers/')
+      ) {
         fail(4, f, `dotwork-ui imports ${imp.spec}`);
       }
       if (
@@ -248,35 +278,38 @@ for (const f of all) {
     ]) {
       if (re.test(f.code)) fail(4, f, `dotwork-ui uses ${label}`);
     }
-    if (f.rel.startsWith('designers/dotwork-web/ui/src/primitives/')) {
+    if (f.rel.startsWith('libs/ui/src/primitives/')) {
       for (const imp of f.imports) {
-        if (imp.target.startsWith('designers/dotwork-web/ui/src/views/')) {
+        if (imp.target.startsWith('libs/ui/src/views/')) {
           fail(5, f, `primitive imports view ${imp.target}`);
         }
       }
     }
   }
 
-  // Walls 5–10 inside designers/dotwork-web/app/src/
-  if (f.pkgRoot === 'designers/dotwork-web/app') {
+  // Walls 5–10 & 12 inside libs/studio/src/ and designers/dotwork-web/app/src/
+  if (f.pkgRoot === 'libs/studio' || f.pkgRoot === 'designers/dotwork-web/app') {
     if (f.rel.endsWith('.css')) {
-      fail(5, f, 'designers/dotwork-web/app has CSS of its own; all styling belongs in designers/dotwork-web/ui');
+      fail(5, f, `${f.pkgRoot} has CSS of its own; all styling belongs in libs/ui`);
       continue;
     }
 
-    const isContainer = f.rel.startsWith('designers/dotwork-web/app/src/containers/');
-    const isHooks = f.rel === 'designers/dotwork-web/app/src/app/hooks.ts';
-    const isMain = f.rel === 'designers/dotwork-web/app/src/main.tsx';
-    const isEngine = /^designers\/dotwork-web\/app\/src\/domains\/[^/]+\/(engine|loader)\.ts$/.test(f.rel);
-    const domainMatch = f.rel.match(/^designers\/dotwork-web\/app\/src\/domains\/([^/]+)\//);
+    const prefix = f.pkgRoot + '/src/';
+    const isContainer = f.rel.startsWith(prefix + 'containers/');
+    const isHooks = f.rel === prefix + 'app/hooks.ts';
+    const isMain =
+      f.rel === 'libs/studio/src/DotworkStudio.tsx' ||
+      f.rel === 'designers/dotwork-web/app/src/main.tsx';
+    const isEngine = /^(libs\/studio|designers\/dotwork-web\/app)\/src\/domains\/[^/]+\/(engine|loader)\.ts$/.test(f.rel);
+    const domainMatch = f.rel.match(/^(?:libs\/studio|designers\/dotwork-web\/app)\/src\/domains\/([^/]+)\//);
     const domainName = domainMatch ? domainMatch[1] : null;
     const isPureDomainFile =
       Boolean(domainName && !isEngine) ||
-      (f.rel.startsWith('designers/dotwork-web/app/src/app/') && !isHooks);
+      (f.rel.startsWith(prefix + 'app/') && !isHooks);
 
     // Wall 5: single UI front door
     for (const imp of f.imports) {
-      if (imp.target.startsWith('designers/dotwork-web/ui/src/')) {
+      if (imp.target.startsWith('libs/ui/src/')) {
         fail(5, f, `deep import into dotwork-ui (${imp.spec}); use @dotwork/ui`);
       }
     }
@@ -284,7 +317,7 @@ for (const f of all) {
     // Wall 6: no cross-domain sideways imports
     if (domainName) {
       for (const imp of f.imports) {
-        const m = imp.target.match(/^designers\/dotwork-web\/app\/src\/domains\/([^/]+)\//);
+        const m = imp.target.match(/^(?:libs\/studio|designers\/dotwork-web\/app)\/src\/domains\/([^/]+)\//);
         if (m && m[1] !== domainName) {
           fail(6, f, `domain '${domainName}' imports sibling domain '${m[1]}' (${imp.spec})`);
         }
@@ -312,7 +345,7 @@ for (const f of all) {
     }
 
     // Wall 8: one writer per top-level state key in domain reducers (assignments, deletes, array mutators, Object.assign)
-    if (domainName && f.rel === `designers/dotwork-web/app/src/domains/${domainName}/reducer.ts`) {
+    if (domainName && f.rel === `${prefix}domains/${domainName}/reducer.ts`) {
       for (const line of f.code.split('\n')) {
         for (const m of line.matchAll(/\bdraft\.([a-zA-Z]+)\b/g)) {
           const target = m[1];
@@ -331,7 +364,7 @@ for (const f of all) {
 
     // Wall 9: stateless containers ONLY use machine hooks; no effects, no fetch, no engines
     if (!isContainer && !isHooks && /\b(useSelector|useDispatch|useDotwork|useSend)\b/.test(f.code)) {
-      fail(9, f, 'uses machine React hooks outside designers/dotwork-web/app/src/containers/');
+      fail(9, f, 'uses machine React hooks outside containers/');
     }
     if (isContainer) {
       for (const m of f.code.matchAll(/\buse(Effect|LayoutEffect|Reducer)\b/g)) {
@@ -345,9 +378,9 @@ for (const f of all) {
       }
     }
 
-    // Wall 10: engines own effects & truth of origin; one createMachine in main.tsx
+    // Wall 10: engines own effects & truth of origin; createMachine only in composition roots
     if (!isMain && /\bcreateMachine\(/.test(f.code)) {
-      fail(10, f, 'calls createMachine() outside designers/dotwork-web/app/src/main.tsx');
+      fail(10, f, 'calls createMachine() outside composition roots (DotworkStudio.tsx / main.tsx)');
     }
     if (isEngine) {
       if (domainName !== 'window' && /dispatch\(\s*\{\s*type:\s*['"]ui\//.test(f.code)) {
@@ -372,10 +405,14 @@ for (const f of all) {
 }
 
 // Wall 11 (Unplug loop.md Rule 3): every event declared in domains/*/events.ts has a dispatcher AND a reader
-const dotworkSrc = all.filter((f) => f.pkgRoot === 'designers/dotwork-web/app' && isSrc(f));
+const dotworkSrc = all.filter(
+  (f) => (f.pkgRoot === 'libs/studio' || f.pkgRoot === 'designers/dotwork-web/app') && isSrc(f),
+);
 const eventFiles = dotworkSrc.filter((f) => /domains\/[^/]+\/events\.ts$/.test(f.rel));
 const dispatchSources = dotworkSrc.filter(
-  (f) => !/domains\/[^/]+\/(events|reducer)\.ts$/.test(f.rel) && f.rel !== 'designers/dotwork-web/app/src/app/events.ts',
+  (f) =>
+    !/domains\/[^/]+\/(events|reducer)\.ts$/.test(f.rel) &&
+    !f.rel.endsWith('/src/app/events.ts'),
 );
 const eventReaders = dotworkSrc.filter((f) => /domains\/[^/]+\/(reducer|engine)\.ts$/.test(f.rel));
 
@@ -402,4 +439,4 @@ if (broken.length > 0) {
   process.exit(1);
 }
 
-console.log(`The walls hold: ${all.length} files checked across ${TARGET_ROOTS.length} web packages (walls 1–16).`);
+console.log(`The walls hold: ${all.length} files checked across ${TARGET_ROOTS.length} web packages (walls 1–17).`);

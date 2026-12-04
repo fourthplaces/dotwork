@@ -23,5 +23,7 @@ export {
   createRenderBoardHost,
   createRenderStageHost,
   ensureStudioWasmReady,
+  upgradeLegacyModuleJson,
+  upgradeProjectJson,
   type RenderBoardHostOptions,
 } from './renderBoardHost.ts';

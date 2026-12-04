@@ -1,0 +1,77 @@
+import { HomeLibrary, StatusToast } from '@dotwork/ui';
+import { useDotwork, useSend } from '../app/hooks.ts';
+import { workspaceCards } from '../domains/board/view.ts';
+import { LeftPanel } from './LeftPanel.tsx';
+import { RightPanel } from './RightPanel.tsx';
+import { Stage } from './Stage.tsx';
+import { Modals } from './Modals.tsx';
+import { BoardScreen } from './Board.tsx';
+
+export function App(props: {
+  onCanvasMount: (canvas: HTMLCanvasElement | null) => void;
+  onBoardCanvasElement: (canvasId: string, el: HTMLCanvasElement | null) => void;
+  onBoardStageElement: (el: HTMLDivElement | null) => void;
+  onArtworkElement: (canvasId: string, el: HTMLCanvasElement | null) => void;
+  onBackHome?: () => void;
+  hideHome?: boolean;
+}) {
+  const send = useSend();
+  const screen = useDotwork((s) => s.workspace.screen);
+  const projects = useDotwork((s) => s.workspace.projects);
+  const thumbnails = useDotwork((s) => s.workspace.thumbnails);
+  const gallery = useDotwork((s) => s.board.gallery);
+  const opening = useDotwork((s) => s.board.opening?.path ?? null);
+  const storeNotice = useDotwork((s) => s.store.notice);
+  const boardNotice = useDotwork((s) => s.board.notice);
+  const notice = boardNotice ?? storeNotice;
+
+  return (
+    <>
+      {screen === 'home' && !props.hideHome ? (
+        <HomeLibrary
+          projects={projects.map((p) => {
+            const thumb = thumbnails[p.id] ?? null;
+            const ill = p.pipeline?.illustration ?? null;
+            const sketch = p.pipeline?.sketch ?? null;
+            const previewUrl = thumb ?? ill ?? sketch;
+            const isSketchPreview = !thumb && !ill && Boolean(sketch);
+            return {
+              id: p.id,
+              title: p.title,
+              collectionTitle: p.collectionTitle,
+              previewUrl,
+              isSketchPreview,
+              engineBadge: p.engineBadge,
+            };
+          })}
+          workspace={workspaceCards(gallery)}
+          workspaceOpening={opening}
+          onOpenProject={(projectId) => send({ type: 'ui/projectOpened', projectId })}
+          onOpenWorkspaceCard={(card) => send({ type: 'ui/galleryCardOpened', path: card.path, kind: card.kind, title: card.title })}
+          onNewProject={() => send({ type: 'ui/modalOpened', modal: 'newProject' })}
+        />
+      ) : screen === 'board' ? (
+        <BoardScreen onStageElement={props.onBoardStageElement} onArtworkElement={props.onArtworkElement} />
+      ) : (
+        <>
+          <Stage
+            onCanvasMount={props.onCanvasMount}
+            onBoardCanvasElement={props.onBoardCanvasElement}
+          />
+          <LeftPanel onBackHome={props.onBackHome} hideHome={props.hideHome} />
+          <RightPanel />
+        </>
+      )}
+
+      <Modals />
+
+      {notice ? (
+        <StatusToast
+          kind={notice.kind}
+          text={notice.text}
+          onDismiss={() => send({ type: 'ui/noticeDismissed' })}
+        />
+      ) : null}
+    </>
+  );
+}

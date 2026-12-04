@@ -1,0 +1,43 @@
+// Public front door for `@dotwork/studio` — the portable Dotwork Studio SDK.
+//
+// Exposes ONLY the clean, host-agnostic surface:
+// - `<DotworkStudio />` (`DotworkStudioProps`, `DotworkStudioHandle`)
+// - `DotworkSessionClient` (HTTP/SSE session client for `dotwork-server`)
+// - `createRenderProject`, `createBrushworkProject` (clean project factories)
+// - Public session & trigger DTO types
+//
+// Internal state-machine & domain-engine composition lives under `@dotwork/studio/host`.
+
+export {
+  DotworkStudio,
+  createBrushworkProject,
+  createRenderProject,
+  type DotworkStudioHandle,
+  type DotworkStudioProps,
+  type StudioProject,
+} from './DotworkStudio.tsx';
+
+export { DotworkSessionClient } from './session/client.ts';
+
+export type {
+  CapturePlan,
+  CapturedFramePayload,
+  DesignerPatch,
+  DesignerTurnResult,
+  ExportDotworkResult,
+  StagingSet,
+  StudioActiveDesign,
+  StudioCapabilities,
+  StudioDesignSummary,
+  StudioDriverSpec,
+  StudioEvent,
+  StudioFocus,
+  StudioInterface,
+  StudioParamSpec,
+  StudioRoleSpec,
+  StudioSessionSnapshot,
+  StudioSlotSpec,
+  StudioTrigger,
+  VariationProposal,
+  VisionRunResult,
+} from './session/types.ts';

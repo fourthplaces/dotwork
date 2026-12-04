@@ -1,6 +1,6 @@
-// Single composition root for Dotwork Studio.
-// Creates the ONE machine, attaches all single-responsibility domain engines and the encapsulated StageHost
-// (MainStageHost by default, or OffscreenCanvas WorkerStageHost with ?worker=1).
+// Thin browser host for Dotwork Studio.
+// Mounts the shared @dotwork/studio core and @dotwork/ui views with browser persistence,
+// URL routing, localStorage board preferences, and local /api/* server discovery.
 
 import { createRoot } from 'react-dom/client';
 import '@dotwork/ui/styles.css';
@@ -17,31 +17,40 @@ import {
   loadStarterRenderModule,
   buildDefaultRenderDocument,
   STARTER_RENDER_PROJECTS,
-} from '@dotwork/render-host';
-import {
   upgradeProjectJson,
   upgradeLegacyModuleJson,
-} from '../../../../libs/render-host/wasm/pkg-studio/runtime_wasm.js';
-import { initialState, type DotworkState } from './app/state.ts';
-import type { DotworkEvent } from './app/events.ts';
-import { rootReducer } from './app/reducer.ts';
-import { selectActiveProject } from './app/selectors.ts';
-import { loadStudioCatalog } from './domains/catalog/loader.ts';
-import { catalogEngine, type CatalogEngineDeps } from './domains/catalog/engine.ts';
-import { stageEngine, type StageEngineDeps } from './domains/stage/engine.ts';
-import { storeEngine, type StoreEngineDeps } from './domains/store/engine.ts';
-import { designerEngine, type DesignerEngineDeps } from './domains/designer/engine.ts';
+} from '@dotwork/render-host';
 import {
+  App,
+  artworkEngine,
+  boardEngine,
+  catalogEngine,
   createBrowserWindowDeps,
+  designerEngine,
+  initialState,
+  loadStudioCatalog,
+  logEngine,
+  pipelineEngine,
+  rootReducer,
+  selectActiveProject,
+  stageEngine,
+  storeEngine,
   windowEngine,
+  type ArtworkEngineDeps,
+  type ArtworkModule,
+  type BoardEngineDeps,
+  type BoardEventSource,
+  type BoardPrefs,
+  type CatalogEngineDeps,
+  type DesignerEngineDeps,
+  type DotworkEvent,
+  type DotworkState,
+  type LogEngineDeps,
+  type PipelineEngineDeps,
+  type StageEngineDeps,
+  type StoreEngineDeps,
   type WindowEngineDeps,
-} from './domains/window/engine.ts';
-import { logEngine, type LogEngineDeps } from './domains/log/engine.ts';
-import { pipelineEngine, type PipelineEngineDeps } from './domains/pipeline/engine.ts';
-import { boardEngine, type BoardEngineDeps, type BoardEventSource } from './domains/board/engine.ts';
-import { artworkEngine, type ArtworkEngineDeps, type ArtworkModule } from './domains/artwork/engine.ts';
-import type { BoardPrefs } from './domains/board/state.ts';
-import { App } from './containers/App.tsx';
+} from '@dotwork/studio/host';
 
 type AllEngineDeps = CatalogEngineDeps &
   StageEngineDeps &
@@ -59,8 +68,6 @@ async function start() {
   const { projects, loader, getPaintingResolver, requestThumbnails, pauseThumbnails } =
     await loadStudioCatalog();
 
-  // Initialize the Rust WASM so upgradeProjectJson and module loading are ready before the first
-  // board opens. Silently falls back: boards still work but legacy format upgrades are skipped.
   let wasmReady = false;
   try {
     await ensureStudioWasmReady();
@@ -74,10 +81,7 @@ async function start() {
   let resizeObserver: ResizeObserver | null = null;
   const hostWaiters = new Set<(host: StageHost) => void>();
 
-  // ── Board stage element (resize observer for board fit) ──
-
   let boardStageObserver: ResizeObserver | null = null;
-  // Assigned lazily after the machine is created (see below).
   let dispatchBoardResize: ((size: { width: number; height: number }) => void) | null = null;
 
   const onBoardStageElement = (el: HTMLDivElement | null) => {
@@ -93,8 +97,6 @@ async function start() {
     measure();
   };
 
-  // ── Artwork element registry ──
-
   const artworkElements = new Map<string, HTMLCanvasElement>();
   const artworkWatchers = new Set<(canvasId: string, el: HTMLCanvasElement | null) => void>();
 
@@ -103,8 +105,6 @@ async function start() {
     else artworkElements.delete(canvasId);
     for (const cb of artworkWatchers) cb(canvasId, el);
   };
-
-  // ── Board prefs (localStorage) ──
 
   const readBoardPrefs = (path: string): BoardPrefs | null => {
     try {
@@ -118,11 +118,9 @@ async function start() {
     try {
       localStorage.setItem(`dotwork:board:${path}`, JSON.stringify(prefs));
     } catch {
-      /* storage quota exceeded – silently ignore */
+      /* storage quota exceeded */
     }
   };
-
-  // ── Artwork module loader ──
 
   const loadArtworkModule = async (moduleId: string): Promise<ArtworkModule> => {
     if (!wasmReady) await ensureStudioWasmReady();
@@ -146,8 +144,6 @@ async function start() {
       },
     };
   };
-
-  // ── Machine ──
 
   const kept: Stamped<DotworkEvent>[] = [];
   const machine = createMachine<DotworkState, DotworkEvent, AllEngineDeps>({
@@ -177,7 +173,6 @@ async function start() {
       ...createBrowserWindowDeps(),
       log: { kept, limit: 2000, print: params.has('log') ? (l) => console.debug(l) : undefined },
       ids: () => crypto.randomUUID(),
-      // Board engine deps
       upgradeProjectJson: wasmReady ? upgradeProjectJson : undefined,
       readBoardPrefs,
       writeBoardPrefs,
@@ -196,7 +191,6 @@ async function start() {
           return null;
         }
       },
-      // Artwork engine deps
       loadArtworkModule,
       createArtworkHost: (moduleId: string, snapshot: PersistedBoardSnapshot) =>
         createRenderBoardHost({ moduleId, initialSnapshot: snapshot }),
@@ -217,7 +211,6 @@ async function start() {
     },
   });
 
-  // Wire up the board stage resize dispatch now that the machine exists.
   dispatchBoardResize = (size) => {
     machine.dispatch({ type: 'ui/canvasResized', size });
   };

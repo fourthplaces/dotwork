@@ -51,19 +51,41 @@
 #![forbid(unsafe_code)]
 
 pub mod config;
+pub mod designer;
+pub mod dotproj;
+mod embedded;
 pub mod events;
+pub mod filmstrip;
+pub mod grpc;
 pub mod host;
+pub mod mcp;
+pub mod observe;
 mod routes;
 mod server;
+pub mod session_routes;
+pub mod sessions;
+pub mod vision;
 mod watch;
 
 pub use config::{ServerConfig, DEFAULT_PORT, PROJECTS_ENV, ROOTS_ENV, USAGE};
+pub use designer::{DesignerCapabilities, DesignerPatch, DesignerProvider, LlmDesignerProvider};
+pub use dotproj::{DotprojArchive, DotprojDesignEntry, DotprojManifest, DotprojSummary, DOTPROJ_EXTENSION};
+pub use embedded::EmbeddedSessionServer;
 pub use events::{Hub, Subscription};
-pub use host::{BoardState, CallError, CallReply, CallRequest, StudioHost, ADAPTER_COMMANDS};
+pub use filmstrip::{stitch_contact_sheet, CapturedFrame, MotionMetrics};
+pub use grpc::GrpcSessionServer;
+pub use host::{BoardState, CallError, CallRequest, CallReply, StudioHost, ADAPTER_COMMANDS};
+pub use observe::{
+    CaptureOutput, CapturePlan, FrameRenderer, LiveStudioBridge, SessionObservation, StagingSet,
+    StudioFocus, VariationProposal,
+};
 pub use routes::{router, App};
 pub use server::{RunningServer, Server, StartError};
+pub use session_routes::{session_router_with_config, standalone_session_router, SessionRouterConfig};
+pub use sessions::{ExportedDotwork, OpenSessionInput, ServerCapabilities, SessionEvent, SessionStore, TriggerInfo};
+pub use vision::{AutoVisionProvider, VisionCapabilities, VisionOp, VisionProvider, VisionResult};
 
-/// The routes, in the order the contract lists them.
+/// Workspace board companion routes.
 pub const ROUTES: [&str; 8] = [
     "/api/dotwork/call",
     "/api/dotwork/events",
@@ -73,4 +95,20 @@ pub const ROUTES: [&str; 8] = [
     "/api/dotwork/file",
     "/api/dotwork/commands",
     "/api/dotwork/health",
+];
+
+/// Portable Studio session + MCP routes served by [`standalone_session_router`] and [`EmbeddedSessionServer`].
+pub const SESSION_ROUTES: [&str; 12] = [
+    "/api/dotwork/sessions",
+    "/api/dotwork/sessions/capabilities",
+    "/api/dotwork/sessions/{id}",
+    "/api/dotwork/sessions/{id}/command",
+    "/api/dotwork/sessions/{id}/import-dotwork",
+    "/api/dotwork/sessions/{id}/export-dotwork",
+    "/api/dotwork/sessions/{id}/export-dotproj",
+    "/api/dotwork/sessions/{id}/designer/turn",
+    "/api/dotwork/sessions/{id}/vision",
+    "/api/dotwork/sessions/{id}/events",
+    "/api/dotwork/sessions/{id}/ws",
+    "/mcp",
 ];

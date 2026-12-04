@@ -13,3 +13,4 @@ target/
 libs/swift/Artifacts/
 *.xcodeproj/
 *.xcworkspace/
+designers/dotwork-desktop/src-tauri/gen/

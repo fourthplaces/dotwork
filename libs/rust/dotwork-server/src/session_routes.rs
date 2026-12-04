@@ -1,0 +1,584 @@
+//! Reusable HTTP + SSE + WebSocket + MCP session router over [`SessionStore`].
+//!
+//! Can be mounted inside `dotwork-server`'s main router OR embedded directly inside a host
+//! application (such as Tauri's Rust backend) so `<DotworkStudio sessionId endpoint />` talks
+//! to a clean per-session route with CORS/loopback safety.
+
+use std::convert::Infallible;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use axum::body::Bytes;
+use axum::extract::ws::{Message, WebSocket};
+use axum::extract::{DefaultBodyLimit, Path, State, WebSocketUpgrade};
+use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
+use axum::response::sse::{Event, KeepAlive, Sse};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use base64::engine::general_purpose::STANDARD as B64;
+use base64::Engine as _;
+use futures_util::stream::{self, Stream, StreamExt};
+use serde_json::{json, Value};
+use tokio::sync::broadcast::error::RecvError;
+
+use crate::mcp;
+use crate::sessions::{OpenSessionInput, SessionStore};
+use crate::vision::VisionOp;
+
+pub const MAX_SESSION_BODY: usize = 64 * 1024 * 1024;
+
+/// Configuration for mounting [`session_router_with_config`] in local or remote environments.
+#[derive(Debug, Clone, Default)]
+pub struct SessionRouterConfig {
+    /// Additional remote CORS origins to admit alongside loopback (`http://localhost`, `tauri://localhost`).
+    /// Also populated automatically from `DOTWORK_ALLOW_ORIGINS` (comma-separated) via [`Self::from_env`].
+    pub allowed_origins: Vec<String>,
+    /// Maximum HTTP request body size in bytes (defaults to [`MAX_SESSION_BODY`]).
+    pub max_body_bytes: Option<usize>,
+}
+
+impl SessionRouterConfig {
+    pub fn from_env() -> Self {
+        let allowed_origins = std::env::var("DOTWORK_ALLOW_ORIGINS")
+            .ok()
+            .map(|raw| {
+                raw.split(',')
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
+        Self {
+            allowed_origins,
+            max_body_bytes: None,
+        }
+    }
+}
+
+/// Standalone router for session, drag-drop `.dotwork`, LLM Designer, Vision, and MCP endpoints.
+/// Suitable for embedding directly in Tauri or any local/remote Axum host server.
+pub fn standalone_session_router(store: Arc<SessionStore>) -> Router {
+    session_router_with_config(store, SessionRouterConfig::from_env())
+}
+
+/// Generalized session router supporting explicit remote CORS allowlists and body limits.
+pub fn session_router_with_config(store: Arc<SessionStore>, config: SessionRouterConfig) -> Router {
+    let limit = config.max_body_bytes.unwrap_or(MAX_SESSION_BODY);
+    let extra_origins = Arc::new(config.allowed_origins);
+    session_routes_inner(store)
+        .layer(DefaultBodyLimit::max(limit))
+        .layer(axum::middleware::from_fn(move |req, next| {
+            let extra = extra_origins.clone();
+            cors_middleware(req, next, extra)
+        }))
+}
+
+/// Session routes without outer guard middleware (for merging into [`crate::routes::router`]).
+pub fn session_routes_inner(store: Arc<SessionStore>) -> Router {
+    Router::new()
+        .route("/api/dotwork/sessions", get(list_sessions).post(open_session))
+        .route("/api/dotwork/sessions/capabilities", get(capabilities))
+        .route(
+            "/api/dotwork/sessions/{id}",
+            get(get_snapshot).delete(close_session),
+        )
+        .route("/api/dotwork/sessions/{id}/command", post(dispatch_command))
+        .route("/api/dotwork/sessions/{id}/import-dotwork", post(import_dotwork))
+        .route("/api/dotwork/sessions/{id}/export-dotwork", post(export_dotwork))
+        .route("/api/dotwork/sessions/{id}/export-dotproj", post(export_dotproj))
+        .route("/api/dotwork/sessions/{id}/designer/turn", post(designer_turn))
+        .route("/api/dotwork/sessions/{id}/vision", post(run_vision))
+        .route("/api/dotwork/sessions/{id}/events", get(session_events))
+        .route("/api/dotwork/sessions/{id}/ws", get(session_ws))
+        .route("/api/dotwork/mcp", post(mcp_rpc))
+        .route("/mcp", post(mcp_rpc))
+        .with_state(store)
+}
+
+async fn cors_middleware(
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+    extra_origins: Arc<Vec<String>>,
+) -> Response {
+    let origin = request
+        .headers()
+        .get(header::ORIGIN)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+
+    let allowed_origin = origin.as_deref().filter(|o| {
+        is_loopback_origin(o)
+            || extra_origins
+                .iter()
+                .any(|allowed| allowed == "*" || allowed.eq_ignore_ascii_case(o))
+    });
+
+    if request.method() == Method::OPTIONS {
+        let mut resp = StatusCode::NO_CONTENT.into_response();
+        attach_cors(resp.headers_mut(), allowed_origin);
+        return resp;
+    }
+
+    let mut resp = next.run(request).await;
+    attach_cors(resp.headers_mut(), allowed_origin);
+    resp.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    resp
+}
+
+pub fn is_loopback_origin(origin: &str) -> bool {
+    let Some((scheme, rest)) = origin.trim().split_once("://") else {
+        return false;
+    };
+    if !matches!(scheme.to_ascii_lowercase().as_str(), "http" | "https" | "tauri") {
+        return false;
+    }
+    let host = rest
+        .split('/')
+        .next()
+        .unwrap_or_default()
+        .split(':')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    host == "localhost" || host == "127.0.0.1" || host == "tauri.localhost" || host.ends_with(".localhost")
+}
+
+pub fn attach_cors(headers: &mut HeaderMap, origin: Option<&str>) {
+    if let Some(o) = origin {
+        if let Ok(val) = HeaderValue::from_str(o) {
+            headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, val);
+            headers.insert(
+                header::ACCESS_CONTROL_ALLOW_METHODS,
+                HeaderValue::from_static("GET, POST, DELETE, OPTIONS"),
+            );
+            headers.insert(
+                header::ACCESS_CONTROL_ALLOW_HEADERS,
+                HeaderValue::from_static("Content-Type, Authorization, X-Dotwork-Filename"),
+            );
+        }
+    }
+}
+
+fn ok_json(val: Value) -> Response {
+    (StatusCode::OK, Json(val)).into_response()
+}
+
+fn err_json(status: StatusCode, msg: impl Into<String>) -> Response {
+    (status, Json(json!({ "ok": false, "error": msg.into() }))).into_response()
+}
+
+async fn capabilities(State(store): State<Arc<SessionStore>>) -> Response {
+    ok_json(json!({ "ok": true, "capabilities": store.capabilities() }))
+}
+
+async fn list_sessions(State(store): State<Arc<SessionStore>>) -> Response {
+    ok_json(json!({ "ok": true, "sessions": store.list_sessions() }))
+}
+
+async fn open_session(State(store): State<Arc<SessionStore>>, body: Bytes) -> Response {
+    let val: Value = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(e) => return err_json(StatusCode::BAD_REQUEST, format!("Invalid JSON: {e}")),
+    };
+    let decode_opt_b64 = |key: &str| -> Result<Option<Vec<u8>>, String> {
+        let Some(raw) = val.get(key).and_then(Value::as_str) else {
+            return Ok(None);
+        };
+        if raw.is_empty() {
+            return Ok(None);
+        }
+        let clean = raw.split(',').next_back().unwrap_or(raw);
+        B64.decode(clean).map(Some).map_err(|e| format!("invalid base64 in {key}: {e}"))
+    };
+    let dotwork_bytes = match decode_opt_b64("dotworkBase64") {
+        Ok(b) => b,
+        Err(e) => return err_json(StatusCode::BAD_REQUEST, e),
+    };
+    let dotproj_bytes = match decode_opt_b64("dotprojBase64") {
+        Ok(b) => b,
+        Err(e) => return err_json(StatusCode::BAD_REQUEST, e),
+    };
+    let input = OpenSessionInput {
+        title: val.get("title").and_then(Value::as_str).map(str::to_string),
+        engine: val.get("engine").and_then(Value::as_str).map(str::to_string),
+        render_module_id: val
+            .get("renderModuleId")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        dotwork_bytes,
+        filename: val.get("filename").and_then(Value::as_str).map(str::to_string),
+        dotproj_bytes,
+        source_path: val.get("sourcePath").and_then(Value::as_str).map(PathBuf::from),
+    };
+    let res = tokio::task::spawn_blocking(move || store.open_session(input)).await;
+    match res {
+        Ok(Ok((session_id, rev, snapshot))) => ok_json(json!({
+            "ok": true,
+            "sessionId": session_id,
+            "rev": rev,
+            "snapshot": snapshot,
+        })),
+        Ok(Err(e)) => err_json(StatusCode::BAD_REQUEST, e),
+        Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn get_snapshot(State(store): State<Arc<SessionStore>>, Path(id): Path<String>) -> Response {
+    match store.snapshot(&id) {
+        Ok((rev, snapshot)) => ok_json(json!({ "ok": true, "sessionId": id, "rev": rev, "snapshot": snapshot })),
+        Err(e) => err_json(StatusCode::NOT_FOUND, e),
+    }
+}
+
+async fn close_session(State(store): State<Arc<SessionStore>>, Path(id): Path<String>) -> Response {
+    match store.close_session(&id) {
+        Ok(()) => ok_json(json!({ "ok": true })),
+        Err(e) => err_json(StatusCode::NOT_FOUND, e),
+    }
+}
+
+async fn dispatch_command(
+    State(store): State<Arc<SessionStore>>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Response {
+    let val: Value = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(e) => return err_json(StatusCode::BAD_REQUEST, format!("Invalid JSON: {e}")),
+    };
+    let Some(command) = val.get("command").and_then(Value::as_str) else {
+        return err_json(StatusCode::BAD_REQUEST, "Missing \"command\" field.");
+    };
+    let params = val.get("params").cloned().unwrap_or_else(|| json!({}));
+    let origin = val.get("origin").and_then(Value::as_str).unwrap_or("designer");
+    let expected = val.get("expectedRev").and_then(Value::as_u64);
+
+    match store.dispatch_command(&id, command, &params, origin, expected) {
+        Ok((rev, snapshot)) => ok_json(json!({ "ok": true, "sessionId": id, "rev": rev, "snapshot": snapshot })),
+        Err(e) => err_json(StatusCode::OK, e),
+    }
+}
+
+async fn import_dotwork(
+    State(store): State<Arc<SessionStore>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let is_json = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|ct| ct.to_ascii_lowercase().contains("application/json"));
+
+    let (raw_bytes, filename, activate) = if is_json {
+        let val: Value = match serde_json::from_slice(&body) {
+            Ok(v) => v,
+            Err(e) => return err_json(StatusCode::BAD_REQUEST, format!("Invalid JSON: {e}")),
+        };
+        let filename = val
+            .get("filename")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        let activate = val.get("activate").and_then(Value::as_bool).unwrap_or(true);
+        let bytes = if let Some(b64) = val.get("dotworkBase64").and_then(Value::as_str) {
+            let clean = b64.split(',').next_back().unwrap_or(b64);
+            match B64.decode(clean) {
+                Ok(b) => b,
+                Err(e) => return err_json(StatusCode::BAD_REQUEST, format!("Invalid dotworkBase64: {e}")),
+            }
+        } else if let Some(json_str) = val.get("dotworkJson").and_then(Value::as_str) {
+            json_str.as_bytes().to_vec()
+        } else {
+            // Allow dropping a raw JSON .dotwork bundle directly as the POST body!
+            body.to_vec()
+        };
+        (bytes, filename, activate)
+    } else {
+        let filename = headers
+            .get("x-dotwork-filename")
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string);
+        (body.to_vec(), filename, true)
+    };
+
+    let sid = id.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        store.import_dotwork(&sid, &raw_bytes, filename.as_deref(), activate)
+    })
+    .await;
+    match res {
+        Ok(Ok((rev, snapshot))) => ok_json(json!({ "ok": true, "sessionId": id, "rev": rev, "snapshot": snapshot })),
+        Ok(Err(e)) => err_json(StatusCode::BAD_REQUEST, e),
+        Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn export_dotwork(
+    State(store): State<Arc<SessionStore>>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Response {
+    let val: Value = serde_json::from_slice(&body).unwrap_or_else(|_| json!({}));
+    let design_id = val.get("designId").and_then(Value::as_str).map(str::to_string);
+    let targets = val.get("targets").and_then(Value::as_array).map(|arr| {
+        arr.iter()
+            .filter_map(Value::as_str)
+            .map(str::to_string)
+            .collect()
+    });
+    let res = tokio::task::spawn_blocking(move || store.export_dotwork(&id, design_id.as_deref(), targets)).await;
+    match res {
+        Ok(Ok(exp)) => ok_json(json!({
+            "ok": true,
+            "filename": exp.filename,
+            "skinHash": exp.skin_hash,
+            "bytes": exp.bytes.len(),
+            "dotworkBase64": B64.encode(&exp.bytes),
+        })),
+        Ok(Err(e)) => err_json(StatusCode::BAD_REQUEST, e),
+        Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn export_dotproj(
+    State(store): State<Arc<SessionStore>>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Response {
+    let val: Value = serde_json::from_slice(&body).unwrap_or_else(|_| json!({}));
+    let preview_png = val
+        .get("previewPngBase64")
+        .and_then(Value::as_str)
+        .map(|s| s.split(',').next_back().unwrap_or(s))
+        .and_then(|s| B64.decode(s).ok());
+    let res = tokio::task::spawn_blocking(move || store.export_dotproj(&id, preview_png)).await;
+    match res {
+        Ok(Ok(bytes)) => ok_json(json!({
+            "ok": true,
+            "bytes": bytes.len(),
+            "dotprojBase64": B64.encode(&bytes),
+        })),
+        Ok(Err(e)) => err_json(StatusCode::BAD_REQUEST, e),
+        Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn designer_turn(
+    State(store): State<Arc<SessionStore>>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Response {
+    let val: Value = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(e) => return err_json(StatusCode::BAD_REQUEST, format!("Invalid JSON: {e}")),
+    };
+    let Some(prompt) = val.get("prompt").and_then(Value::as_str) else {
+        return err_json(StatusCode::BAD_REQUEST, "Missing \"prompt\" field.");
+    };
+    let frames: Vec<String> = val
+        .get("framesBase64")
+        .and_then(Value::as_array)
+        .map(|arr| arr.iter().filter_map(Value::as_str).map(str::to_string).collect())
+        .unwrap_or_default();
+
+    match store.designer_turn(&id, prompt.to_string(), frames).await {
+        Ok((out, snapshot)) => ok_json(json!({
+            "ok": true,
+            "provider": out.provider,
+            "model": out.model,
+            "reply": out.reply,
+            "patch": out.patch,
+            "snapshot": snapshot,
+        })),
+        Err(e) => err_json(StatusCode::OK, e),
+    }
+}
+
+async fn run_vision(
+    State(store): State<Arc<SessionStore>>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Response {
+    let val: Value = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(e) => return err_json(StatusCode::BAD_REQUEST, format!("Invalid JSON: {e}")),
+    };
+    let Some(raw_b64) = val.get("imageBase64").and_then(Value::as_str) else {
+        return err_json(StatusCode::BAD_REQUEST, "Missing \"imageBase64\" field.");
+    };
+    let clean = raw_b64.split(',').next_back().unwrap_or(raw_b64);
+    let bytes = match B64.decode(clean) {
+        Ok(b) => b,
+        Err(e) => return err_json(StatusCode::BAD_REQUEST, format!("Invalid imageBase64: {e}")),
+    };
+    let op = VisionOp::parse(val.get("op").and_then(Value::as_str).unwrap_or("cutout"));
+    let slot_id = val.get("slotId").and_then(Value::as_str);
+
+    match store.run_vision(&id, op, &bytes, slot_id).await {
+        Ok(res) => {
+            let layers: Vec<Value> = res
+                .layers
+                .iter()
+                .map(|l| {
+                    json!({
+                        "id": l.id,
+                        "label": l.label,
+                        "mimeType": l.mime_type,
+                        "dataUrl": format!("data:{};base64,{}", l.mime_type, B64.encode(&l.bytes)),
+                    })
+                })
+                .collect();
+            ok_json(json!({
+                "ok": true,
+                "provider": res.provider,
+                "maskDataUrl": res.mask_png.as_ref().map(|b| format!("data:image/png;base64,{}", B64.encode(b))),
+                "cutoutDataUrl": res.cutout_png.as_ref().map(|b| format!("data:image/png;base64,{}", B64.encode(b))),
+                "layers": layers,
+            }))
+        }
+        Err(e) => err_json(StatusCode::OK, e),
+    }
+}
+
+async fn session_events(
+    State(store): State<Arc<SessionStore>>,
+    Path(id): Path<String>,
+) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
+    let rx = store.subscribe();
+    let ready_id = id.clone();
+    let ready = stream::once(async move {
+        Ok(Event::default().data(json!({ "type": "ready", "sessionId": ready_id }).to_string()))
+    });
+    let filter_id = id;
+    let updates = stream::unfold(rx, move |mut rx| {
+        let filter_id = filter_id.clone();
+        async move {
+            loop {
+                match rx.recv().await {
+                    Ok(ev) if ev.session_id == filter_id => {
+                        let data = serde_json::to_string(&ev).unwrap_or_default();
+                        return Some((Ok(Event::default().data(data)), rx));
+                    }
+                    Ok(_) => continue,
+                    Err(RecvError::Lagged(_)) => continue,
+                    Err(RecvError::Closed) => return None,
+                }
+            }
+        }
+    });
+    Sse::new(ready.chain(updates)).keep_alive(KeepAlive::default())
+}
+
+async fn session_ws(
+    State(store): State<Arc<SessionStore>>,
+    Path(id): Path<String>,
+    ws: WebSocketUpgrade,
+) -> Response {
+    ws.on_upgrade(move |socket| drive_session_ws(socket, store, id))
+}
+
+async fn drive_session_ws(mut socket: WebSocket, store: Arc<SessionStore>, session_id: String) {
+    let mut rx = store.subscribe();
+    let mut cap_rx = store.live_bridge().attach(&session_id);
+    let _ = socket
+        .send(Message::Text(
+            json!({ "type": "ready", "sessionId": session_id }).to_string().into(),
+        ))
+        .await;
+
+    loop {
+        tokio::select! {
+            Some(cap_req) = cap_rx.recv() => {
+                if socket.send(Message::Text(cap_req.payload_json.into())).await.is_err() {
+                    break;
+                }
+            }
+            ev = rx.recv() => {
+                match ev {
+                    Ok(ev) if ev.session_id == session_id => {
+                        let text = serde_json::to_string(&ev).unwrap_or_default();
+                        if socket.send(Message::Text(text.into())).await.is_err() {
+                            break;
+                        }
+                    }
+                    Ok(_) | Err(RecvError::Lagged(_)) => continue,
+                    Err(RecvError::Closed) => break,
+                }
+            }
+            msg = socket.recv() => {
+                match msg {
+                    Some(Ok(Message::Text(text))) => {
+                        if let Ok(req) = serde_json::from_str::<Value>(&text) {
+                            let msg_type = req.get("type").and_then(Value::as_str).unwrap_or("");
+                            if msg_type == "capture_response" {
+                                if let Some(req_id) = req.get("requestId").and_then(Value::as_str) {
+                                    if let Some(err) = req.get("error").and_then(Value::as_str) {
+                                        store.live_bridge().resolve(req_id, Err(err.to_string()));
+                                    } else {
+                                        let frames: Vec<crate::filmstrip::CapturedFrame> = req
+                                            .get("frames")
+                                            .and_then(Value::as_array)
+                                            .map(|arr| {
+                                                arr.iter()
+                                                    .filter_map(|item| {
+                                                        let label = item
+                                                            .get("label")
+                                                            .and_then(Value::as_str)
+                                                            .unwrap_or("frame")
+                                                            .to_string();
+                                                        let raw = item.get("pngBase64").and_then(Value::as_str)?;
+                                                        let clean = raw.split(',').next_back().unwrap_or(raw);
+                                                        let bytes = B64.decode(clean).ok()?;
+                                                        Some(crate::filmstrip::CapturedFrame {
+                                                            label,
+                                                            png_bytes: bytes,
+                                                        })
+                                                    })
+                                                    .collect()
+                                            })
+                                            .unwrap_or_default();
+                                        store.live_bridge().resolve(req_id, Ok(frames));
+                                    }
+                                }
+                                continue;
+                            }
+                            let req_id = req.get("id").cloned().unwrap_or(Value::Null);
+                            let cmd = req.get("command").and_then(Value::as_str).unwrap_or("");
+                            let params = req.get("params").cloned().unwrap_or_else(|| json!({}));
+                            let origin = req.get("origin").and_then(Value::as_str).unwrap_or("designer");
+                            let expected = req.get("expectedRev").and_then(Value::as_u64);
+                            let reply = match store.dispatch_command(&session_id, cmd, &params, origin, expected) {
+                                Ok((rev, snapshot)) => json!({ "type": "reply", "id": req_id, "ok": true, "rev": rev, "snapshot": snapshot }),
+                                Err(error) => json!({ "type": "reply", "id": req_id, "ok": false, "error": error }),
+                            };
+                            if socket.send(Message::Text(reply.to_string().into())).await.is_err() {
+                                break;
+                            }
+                        }
+                    }
+                    Some(Ok(Message::Close(_))) | None => break,
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    store.live_bridge().detach(&session_id);
+}
+
+async fn mcp_rpc(State(store): State<Arc<SessionStore>>, body: Bytes) -> Response {
+    let val: Value = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(e) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "jsonrpc": "2.0", "id": null, "error": { "code": -32700, "message": format!("Parse error: {e}") } })),
+            )
+                .into_response()
+        }
+    };
+    let reply = mcp::handle_rpc(store, val).await;
+    ok_json(reply)
+}

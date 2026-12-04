@@ -18,6 +18,40 @@ importers:
         specifier: ^5.6.0
         version: 5.9.3
 
+  designers/dotwork-desktop:
+    dependencies:
+      '@dotwork/studio':
+        specifier: workspace:*
+        version: link:../../libs/studio
+      '@dotwork/ui':
+        specifier: workspace:*
+        version: link:../../libs/ui
+      '@tauri-apps/api':
+        specifier: ^2.2.0
+        version: 2.13.0
+      react:
+        specifier: ^19.0.0
+        version: 19.3.1
+      react-dom:
+        specifier: ^19.0.0
+        version: 19.3.1(react@19.3.1)
+    devDependencies:
+      '@types/react':
+        specifier: ^19.0.0
+        version: 19.3.3
+      '@types/react-dom':
+        specifier: ^19.0.0
+        version: 19.3.0(@types/react@19.3.3)
+      '@vitejs/plugin-react':
+        specifier: ^5.0.0
+        version: 5.2.0(vite@7.3.8(@types/node@22.20.7)(tsx@4.23.15))
+      typescript:
+        specifier: ^5.8.0
+        version: 5.9.3
+      vite:
+        specifier: ^7.0.0
+        version: 7.3.8(@types/node@22.20.7)(tsx@4.23.15)
+
   designers/dotwork-web/app:
     dependencies:
       '@dotwork/machine':
@@ -32,9 +66,12 @@ importers:
       '@dotwork/stage-protocol':
         specifier: workspace:*
         version: link:../../../libs/stage-protocol
+      '@dotwork/studio':
+        specifier: workspace:*
+        version: link:../../../libs/studio
       '@dotwork/ui':
         specifier: workspace:*
-        version: link:../ui
+        version: link:../../../libs/ui
       react:
         specifier: ^19.0.0
         version: 19.3.1
@@ -54,19 +91,6 @@ importers:
       vite:
         specifier: ^7.0.0
         version: 7.3.8(@types/node@22.20.7)(tsx@4.23.15)
-
-  designers/dotwork-web/ui:
-    dependencies:
-      '@dotwork/stage-protocol':
-        specifier: workspace:*
-        version: link:../../../libs/stage-protocol
-      react:
-        specifier: ^19.0.0
-        version: 19.3.1
-    devDependencies:
-      '@types/react':
-        specifier: ^19.0.0
-        version: 19.3.3
 
   libs/machine:
     dependencies:
@@ -134,6 +158,50 @@ importers:
         version: 0.28.2
 
   libs/stage-protocol: {}
+
+  libs/studio:
+    dependencies:
+      '@dotwork/machine':
+        specifier: workspace:*
+        version: link:../machine
+      '@dotwork/particle-host':
+        specifier: workspace:*
+        version: link:../particle-host
+      '@dotwork/render-host':
+        specifier: workspace:*
+        version: link:../render-host
+      '@dotwork/stage-protocol':
+        specifier: workspace:*
+        version: link:../stage-protocol
+      '@dotwork/ui':
+        specifier: workspace:*
+        version: link:../ui
+    devDependencies:
+      '@types/react':
+        specifier: ^19.0.0
+        version: 19.3.3
+      '@types/react-dom':
+        specifier: ^19.0.0
+        version: 19.3.0(@types/react@19.3.3)
+      react:
+        specifier: ^19.0.0
+        version: 19.3.1
+      react-dom:
+        specifier: ^19.0.0
+        version: 19.3.1(react@19.3.1)
+
+  libs/ui:
+    dependencies:
+      '@dotwork/stage-protocol':
+        specifier: workspace:*
+        version: link:../stage-protocol
+      react:
+        specifier: ^19.0.0
+        version: 19.3.1
+    devDependencies:
+      '@types/react':
+        specifier: ^19.0.0
+        version: 19.3.3
 
 packages:
 
@@ -528,6 +596,9 @@ packages:
     resolution: {integrity: sha512-dyv+ETPjCDTn03T5ZAnk+OvB+4+yg1onKgTb7jjv9LQ8KEwcvUkZmIPtNTdreULsKX0Amaod6C2W1iSFseTiwQ==}
     cpu: [x64]
     os: [win32]
+
+  '@tauri-apps/api@2.13.0':
+    resolution: {integrity: sha512-O0uLpOZcFxbHMtkSv8sE6WNTuoUu4pOHtKQn0R6GPAFNJaOgaFa+LrR3emw1jRWA9ebVC8PZUS3Q2p881yFNrA==}
 
   '@types/babel__core@7.20.5':
     resolution: {integrity: sha512-qoQprZvz5wQFJwMDqeseRXWv3rqMvhgpbXFfVyWhbx9X47POIA6i/+dXefEmZKoAgOaTdaIgNSMqMIU61yRyzA==}
@@ -1051,6 +1122,8 @@ snapshots:
 
   '@rollup/rollup-win32-x64-msvc@4.69.3':
     optional: true
+
+  '@tauri-apps/api@2.13.0': {}
 
   '@types/babel__core@7.20.5':
     dependencies:

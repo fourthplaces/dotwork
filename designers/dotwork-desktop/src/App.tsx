@@ -1,0 +1,614 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
+import {
+  DotworkStudio,
+  createBrushworkProject,
+  createRenderProject,
+  type DotworkStudioHandle,
+  type ExportDotworkResult,
+  type StudioCapabilities,
+  type StudioProject,
+} from '@dotwork/studio';
+
+interface GalleryProjectCard {
+  id: string;
+  title: string;
+  path: string;
+  displayDir: string;
+  designCount: number;
+  isRecent: boolean;
+  isLocal: boolean;
+  engineBadge: string;
+  renderModuleId: string | null;
+  previewDataUrl: string | null;
+}
+
+interface DesktopInfo {
+  httpBase: string;
+  grpcAddr: string;
+  mcpUrl: string;
+  projectsDir: string;
+  capabilities: StudioCapabilities;
+}
+
+interface OpenedTab {
+  path: string;
+  title: string;
+  sessionId: string;
+  endpoint: string;
+  renderModuleId: string | null;
+  engine: string;
+}
+
+function uint8ToBase64(bytes: Uint8Array): string {
+  let binary = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(binary);
+}
+
+const isTauri = (): boolean => typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+
+function toStudioProject(tab: OpenedTab): StudioProject {
+  const collectionTitle = tab.path.split('/').pop() ?? 'Project';
+  if (tab.renderModuleId) {
+    return createRenderProject({
+      id: `desktop-${tab.sessionId}`,
+      title: tab.title,
+      renderModuleId: tab.renderModuleId,
+      collectionTitle,
+    });
+  }
+  return createBrushworkProject({
+    id: `desktop-${tab.sessionId}`,
+    title: tab.title,
+    collectionTitle,
+  });
+}
+
+export function App(): React.ReactElement {
+  const [info, setInfo] = useState<DesktopInfo | null>(null);
+  const [projects, setProjects] = useState<GalleryProjectCard[]>([]);
+  const [tabs, setTabs] = useState<OpenedTab[]>([]);
+  const [activeTabId, setActiveTabId] = useState<string>('home');
+  const [navFilter, setNavFilter] = useState<'all' | 'recents' | 'local'>('all');
+  const [search, setSearch] = useState('');
+  const [dirtyByTab, setDirtyByTab] = useState<Record<string, boolean>>({});
+  const [notice, setNotice] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [draggingOverGallery, setDraggingOverGallery] = useState(false);
+
+  const studioRefs = useRef<Record<string, DotworkStudioHandle | null>>({});
+
+  const flashNotice = useCallback((msg: string) => {
+    setNotice(msg);
+    setTimeout(() => setNotice((cur) => (cur === msg ? null : cur)), 2800);
+  }, []);
+
+  const refreshGallery = useCallback(async () => {
+    if (!isTauri()) return;
+    try {
+      const [meta, list] = await Promise.all([
+        invoke<DesktopInfo>('desktop_info'),
+        invoke<GalleryProjectCard[]>('gallery_list'),
+      ]);
+      setInfo(meta);
+      setProjects(list);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshGallery();
+  }, [refreshGallery]);
+
+  const activateOrAddTab = useCallback((opened: OpenedTab) => {
+    setTabs((prev) => {
+      const existing = prev.find((t) => t.path === opened.path);
+      if (existing) return prev;
+      return [...prev, opened];
+    });
+    setActiveTabId(opened.sessionId);
+  }, []);
+
+  const openProjectPath = useCallback(
+    async (path: string) => {
+      const already = tabs.find((t) => t.path === path);
+      if (already) {
+        setActiveTabId(already.sessionId);
+        return;
+      }
+      try {
+        setError(null);
+        const opened = await invoke<OpenedTab>('gallery_open', { path });
+        activateOrAddTab(opened);
+        void refreshGallery();
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [tabs, activateOrAddTab, refreshGallery],
+  );
+
+  const openFromDiskDialog = useCallback(async () => {
+    try {
+      setError(null);
+      const picked = await invoke<OpenedTab | null>('pick_open_dotproj');
+      if (picked) {
+        const already = tabs.find((t) => t.path === picked.path);
+        if (already) {
+          await invoke('gallery_close', { sessionId: picked.sessionId }).catch(() => {});
+          setActiveTabId(already.sessionId);
+        } else {
+          activateOrAddTab(picked);
+        }
+        void refreshGallery();
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  }, [tabs, activateOrAddTab, refreshGallery]);
+
+  const importDotworkDialog = useCallback(async () => {
+    try {
+      setError(null);
+      const picked = await invoke<OpenedTab | null>('pick_import_dotwork');
+      if (picked) {
+        activateOrAddTab(picked);
+        void refreshGallery();
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  }, [activateOrAddTab, refreshGallery]);
+
+  const createProject = useCallback(
+    async (title: string, starter: 'blank' | 'currents' | 'tide' | 'specks' | 'omono' | 'brushwork') => {
+      try {
+        setError(null);
+        const opened = await invoke<OpenedTab>('gallery_create', { title, starter });
+        activateOrAddTab(opened);
+        void refreshGallery();
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [activateOrAddTab, refreshGallery],
+  );
+
+  const createFromDroppedDotwork = useCallback(
+    async (file: File) => {
+      try {
+        setError(null);
+        const buf = await file.arrayBuffer();
+        const b64 = uint8ToBase64(new Uint8Array(buf));
+        const opened = await invoke<OpenedTab>('gallery_create_from_dotwork', {
+          filename: file.name,
+          dotworkBase64: b64,
+        });
+        activateOrAddTab(opened);
+        void refreshGallery();
+        flashNotice(`Created project from ${file.name}`);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [activateOrAddTab, refreshGallery, flashNotice],
+  );
+
+  const closeTab = useCallback(
+    async (sessionId: string) => {
+      await invoke('gallery_close', { sessionId }).catch(() => {});
+      delete studioRefs.current[sessionId];
+      setTabs((prev) => {
+        const next = prev.filter((t) => t.sessionId !== sessionId);
+        setActiveTabId((cur) => {
+          if (cur !== sessionId) return cur;
+          return next.length > 0 ? next[next.length - 1].sessionId : 'home';
+        });
+        return next;
+      });
+      void refreshGallery();
+    },
+    [refreshGallery],
+  );
+
+  const activeTab = useMemo(
+    () => tabs.find((t) => t.sessionId === activeTabId) ?? null,
+    [tabs, activeTabId],
+  );
+
+  const handleSaveTab = useCallback(
+    async (tab: OpenedTab) => {
+      try {
+        const preview = studioRefs.current[tab.sessionId]?.capturePreviewPng() ?? null;
+        await invoke('gallery_save', {
+          sessionId: tab.sessionId,
+          path: tab.path,
+          previewPngBase64: preview,
+        });
+        setDirtyByTab((prev) => ({ ...prev, [tab.sessionId]: false }));
+        flashNotice(`Saved ${tab.path.split('/').pop()}`);
+        void refreshGallery();
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [flashNotice, refreshGallery],
+  );
+
+  const handleExportDotwork = useCallback(
+    async (result: ExportDotworkResult) => {
+      try {
+        const savedPath = await invoke<string | null>('save_exported_dotwork', {
+          filename: result.filename,
+          dotworkBase64: uint8ToBase64(result.bytes),
+        });
+        if (savedPath) {
+          flashNotice(`Exported ${savedPath.split('/').pop()}`);
+        }
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [flashNotice],
+  );
+
+  // Wire native macOS File menu actions (`⌘N`, `⌘O`, `⌘I`, `⌘S`, `⌘1`, `⌘W`).
+  useEffect(() => {
+    if (!isTauri()) return;
+    let unlisten: (() => void) | null = null;
+    void listen<string>('menu-action', (event) => {
+      const action = event.payload;
+      if (action === 'file.new') {
+        void createProject(`Untitled ${projects.length + 1}`, 'currents');
+      } else if (action === 'file.open') {
+        void openFromDiskDialog();
+      } else if (action === 'file.import_dotwork') {
+        void importDotworkDialog();
+      } else if (action === 'file.save' && activeTab) {
+        void handleSaveTab(activeTab);
+      } else if (action === 'view.home') {
+        setActiveTabId('home');
+      } else if (action === 'file.close_tab' && activeTab) {
+        void closeTab(activeTab.sessionId);
+      }
+    }).then((fn) => {
+      unlisten = fn;
+    });
+    return () => {
+      unlisten?.();
+    };
+  }, [
+    projects.length,
+    activeTab,
+    createProject,
+    openFromDiskDialog,
+    importDotworkDialog,
+    handleSaveTab,
+    closeTab,
+  ]);
+
+  const filteredProjects = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return projects.filter((p) => {
+      if (navFilter === 'recents' && !p.isRecent) return false;
+      if (navFilter === 'local' && !p.isLocal) return false;
+      if (!q) return true;
+      return p.title.toLowerCase().includes(q) || p.path.toLowerCase().includes(q);
+    });
+  }, [projects, navFilter, search]);
+
+  if (!isTauri()) {
+    return (
+      <div className="desk-browser-fallback">
+        <h1>Dotwork Desktop</h1>
+        <p>
+          Launch with <code>pnpm dev:desktop</code> to open the native macOS Tauri app with embedded{' '}
+          <code>dotwork-server</code> and the real <code>@dotwork/studio</code> + <code>@dotwork/ui</code>.
+        </p>
+      </div>
+    );
+  }
+
+  return (
+    <div className="desk-root">
+      {/* Unified macOS Overlay Titlebar + Flush Figma-Style Tab Strip */}
+      <header className="desk-tabbar" data-tauri-drag-region>
+        <button
+          type="button"
+          className={`desk-tab desk-tab-home ${activeTabId === 'home' ? 'active' : ''}`}
+          title="Home (⌘1)"
+          aria-label="Home"
+          onClick={() => setActiveTabId('home')}
+        >
+          <svg
+            width="14"
+            height="14"
+            viewBox="0 0 16 16"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.5"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M2.5 7.2 8 2.5l5.5 4.7" />
+            <path d="M4 6.2v6.8h8V6.2" />
+          </svg>
+        </button>
+
+        <div className="desk-tabs-scroll" data-tauri-drag-region>
+          {tabs.map((tab) => {
+            const isDirty = Boolean(dirtyByTab[tab.sessionId]);
+            return (
+              <div
+                key={tab.sessionId}
+                role="tab"
+                aria-selected={activeTabId === tab.sessionId}
+                className={`desk-tab desk-tab-doc ${activeTabId === tab.sessionId ? 'active' : ''} ${isDirty ? 'dirty' : ''}`}
+                onClick={() => setActiveTabId(tab.sessionId)}
+              >
+                <span className="desk-tab-label">{tab.title}</span>
+                <button
+                  type="button"
+                  className="desk-tab-close"
+                  title={isDirty ? 'Unsaved changes (⌘S to save) · Click to close (⌘W)' : 'Close Tab (⌘W)'}
+                  aria-label={`Close ${tab.title}`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void closeTab(tab.sessionId);
+                  }}
+                >
+                  {isDirty ? <span className="desk-tab-dirty-dot" aria-hidden="true" /> : null}
+                  <svg className="desk-tab-close-x" width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round">
+                    <path d="M2 2l6 6M8 2 2 8" />
+                  </svg>
+                </button>
+              </div>
+            );
+          })}
+
+          <button
+            type="button"
+            className="desk-tab-add"
+            title="New Project (⌘N)"
+            aria-label="New Project"
+            onClick={() => void createProject(`Untitled ${projects.length + 1}`, 'currents')}
+          >
+            <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
+              <path d="M6 2v8M2 6h8" />
+            </svg>
+          </button>
+
+          <div className="desk-drag-spacer" data-tauri-drag-region />
+        </div>
+
+        {activeTab ? (
+          <div className="desk-tabbar-right">
+            <button
+              type="button"
+              className="desk-chrome-action"
+              onClick={async () => {
+                const res = await studioRefs.current[activeTab.sessionId]?.exportDotwork();
+                if (res) await handleExportDotwork(res);
+              }}
+              title="Export portable .dotwork bundle"
+            >
+              <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M8 10V2.5M5 5.2 8 2.2l3 3" />
+                <path d="M3 10.5v2.2a.8.8 0 0 0 .8.8h8.4a.8.8 0 0 0 .8-.8v-2.2" />
+              </svg>
+              <span>Export</span>
+            </button>
+          </div>
+        ) : null}
+      </header>
+
+      {/* Main Content: Figma-Style Home Gallery OR Real Tabbed @dotwork/studio */}
+      <div className="desk-workspace">
+        {activeTabId === 'home' ? (
+          <div
+            className={`desk-home ${draggingOverGallery ? 'dragging' : ''}`}
+            onDragOver={(e) => {
+              e.preventDefault();
+              setDraggingOverGallery(true);
+            }}
+            onDragLeave={(e) => {
+              if (e.currentTarget === e.target) setDraggingOverGallery(false);
+            }}
+            onDrop={(e) => {
+              e.preventDefault();
+              setDraggingOverGallery(false);
+              const file = Array.from(e.dataTransfer.files).find((f) =>
+                f.name.toLowerCase().endsWith('.dotwork'),
+              );
+              if (file) void createFromDroppedDotwork(file);
+            }}
+          >
+            <aside className="desk-sidebar">
+              <div className="desk-brand">
+                <svg className="desk-brand-mark" width="18" height="18" viewBox="0 0 18 18" fill="none" aria-hidden="true">
+                  <circle cx="9" cy="9" r="7.2" stroke="currentColor" strokeOpacity="0.22" strokeWidth="1.2" />
+                  <circle cx="9" cy="9" r="3.4" fill="currentColor" />
+                </svg>
+                <span className="desk-brand-name">Dotwork</span>
+              </div>
+
+              <div className="desk-nav-group">
+                <button
+                  type="button"
+                  className={`desk-nav-item ${navFilter === 'all' ? 'active' : ''}`}
+                  onClick={() => setNavFilter('all')}
+                >
+                  <span>All Projects</span>
+                  <span className="desk-nav-count">{projects.length}</span>
+                </button>
+                <button
+                  type="button"
+                  className={`desk-nav-item ${navFilter === 'recents' ? 'active' : ''}`}
+                  onClick={() => setNavFilter('recents')}
+                >
+                  <span>Recents</span>
+                  <span className="desk-nav-count">{projects.filter((p) => p.isRecent).length}</span>
+                </button>
+                <button
+                  type="button"
+                  className={`desk-nav-item ${navFilter === 'local' ? 'active' : ''}`}
+                  onClick={() => setNavFilter('local')}
+                >
+                  <span>Local Folder</span>
+                  <span className="desk-nav-count">{projects.filter((p) => p.isLocal).length}</span>
+                </button>
+              </div>
+
+              <div className="desk-nav-divider" />
+
+              <div className="desk-nav-group">
+                <button type="button" className="desk-nav-item" onClick={() => void openFromDiskDialog()}>
+                  <span>Open…</span>
+                  <span className="desk-kbd">⌘O</span>
+                </button>
+                <button type="button" className="desk-nav-item" onClick={() => void importDotworkDialog()}>
+                  <span>Import .dotwork…</span>
+                  <span className="desk-kbd">⌘I</span>
+                </button>
+              </div>
+
+              {info ? (
+                <div
+                  className="desk-engine-foot"
+                  title={`gRPC: ${info.grpcAddr}\nMCP: ${info.mcpUrl}\nVision: ${info.capabilities.vision.coremlAvailable ? 'CoreML' : info.capabilities.vision.provider}\nLLM: ${info.capabilities.designer.ready ? info.capabilities.designer.provider : 'Not configured'}`}
+                >
+                  <span className="desk-live-dot" />
+                  <span>Local Engine</span>
+                  <span className="desk-engine-meta">
+                    {info.capabilities.vision.coremlAvailable ? 'CoreML' : 'Ready'}
+                  </span>
+                </div>
+              ) : null}
+            </aside>
+
+            <main className="desk-gallery-main">
+              <div className="desk-gallery-top">
+                <h1 className="desk-gallery-title">
+                  {navFilter === 'recents'
+                    ? 'Recents'
+                    : navFilter === 'local'
+                      ? 'Local Folder'
+                      : 'Projects'}
+                </h1>
+
+                <div className="desk-gallery-controls">
+                  <div className="desk-search-wrap">
+                    <svg className="desk-search-icon" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
+                      <circle cx="7" cy="7" r="4.5" />
+                      <path d="m10.5 10.5 3 3" />
+                    </svg>
+                    <input
+                      type="search"
+                      className="desk-search"
+                      placeholder="Search"
+                      value={search}
+                      onChange={(e) => setSearch(e.target.value)}
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    className="desk-btn-primary"
+                    onClick={() => void createProject(`Untitled ${projects.length + 1}`, 'currents')}
+                  >
+                    <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" aria-hidden="true">
+                      <path d="M6 2v8M2 6h8" />
+                    </svg>
+                    <span>New Project</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="dw-home-grid">
+                {filteredProjects.map((proj) => {
+                  const isOpen = tabs.some((t) => t.path === proj.path);
+                  return (
+                    <button
+                      key={proj.path}
+                      type="button"
+                      className="dw-project-card"
+                      onClick={() => void openProjectPath(proj.path)}
+                    >
+                      <div className="dw-project-card-media">
+                        {proj.previewDataUrl ? (
+                          <img src={proj.previewDataUrl} alt={proj.title} />
+                        ) : (
+                          <div className="dw-project-card-placeholder" />
+                        )}
+                      </div>
+                      <div className="dw-project-card-body">
+                        <div className="desk-card-title-row">
+                          <span className="dw-project-card-title">{proj.title}</span>
+                          {isOpen ? <span className="desk-open-dot" title="Open in tab" /> : null}
+                        </div>
+                        <div className="dw-project-card-sub">{proj.displayDir}</div>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </main>
+          </div>
+        ) : null}
+
+        {/* Real full-featured @dotwork/studio mounted inside each open project tab */}
+        {tabs.map((tab) => {
+          const isVisible = activeTabId === tab.sessionId;
+          const projectEntry = toStudioProject(tab);
+          return (
+            <div
+              key={tab.sessionId}
+              className="desk-tab-pane"
+              style={{ display: isVisible ? 'flex' : 'none' }}
+            >
+              <div className="desk-studio-frame">
+                <DotworkStudio
+                  ref={(handle) => {
+                    studioRefs.current[tab.sessionId] = handle;
+                  }}
+                  project={projectEntry}
+                  sessionId={tab.sessionId}
+                  endpoint={tab.endpoint}
+                  layout="full"
+                  onDirty={() =>
+                    setDirtyByTab((prev) =>
+                      prev[tab.sessionId] ? prev : { ...prev, [tab.sessionId]: true },
+                    )
+                  }
+                  onExportDotwork={handleExportDotwork}
+                  onImportDotworkFile={createFromDroppedDotwork}
+                />
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      {notice || error ? (
+        <div className={`desk-toast ${error ? 'err' : ''}`}>
+          <span>{error ?? notice}</span>
+          <button
+            type="button"
+            onClick={() => {
+              setNotice(null);
+              setError(null);
+            }}
+          >
+            ×
+          </button>
+        </div>
+      ) : null}
+    </div>
+  );
+}

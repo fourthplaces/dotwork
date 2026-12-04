@@ -228,7 +228,7 @@ impl ServerConfig {
     /// `null` (a sandboxed or file page) never is.
     pub fn admits_origin(&self, origin: &str) -> bool {
         let Some((scheme, rest)) = origin.trim().split_once("://") else { return false };
-        if !matches!(scheme.to_ascii_lowercase().as_str(), "http" | "https") {
+        if !matches!(scheme.to_ascii_lowercase().as_str(), "http" | "https" | "tauri") {
             return false;
         }
         let authority = rest.split('/').next().unwrap_or_default();

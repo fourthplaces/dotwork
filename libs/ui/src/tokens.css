@@ -1,0 +1,39 @@
+/* Dotwork Monochrome Translucent Design Tokens */
+@import url('https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&display=swap');
+
+:root {
+  --dw-bg: #0b0c0f;
+  --dw-panel: rgba(15, 17, 22, 0.84);
+  --dw-panel-strong: rgba(20, 22, 29, 0.94);
+  --dw-panel-hover: rgba(236, 235, 230, 0.055);
+  --dw-border: rgba(236, 235, 230, 0.09);
+  --dw-border-strong: rgba(236, 235, 230, 0.19);
+  --dw-ink: #ecebe6;
+  --dw-ink-dim: rgba(236, 235, 230, 0.52);
+  --dw-prose: rgba(236, 235, 230, 0.82);
+  --dw-muted: rgba(236, 235, 230, 0.52);
+  --dw-faint: rgba(236, 235, 230, 0.34);
+  --dw-ivory: #ecebe6;
+  --dw-ivory-ink: #111318;
+  --dw-danger: #eb6f7c;
+
+  --dw-font-display: 'Geist', -apple-system, BlinkMacSystemFont, 'Inter', sans-serif;
+  --dw-font-sans: 'Geist', -apple-system, BlinkMacSystemFont, 'Inter', sans-serif;
+  --dw-font-mono: 'Geist Mono', ui-monospace, SFMono-Regular, monospace;
+
+  --dw-radius-panel: 11px;
+  --dw-radius-row: 7px;
+  --dw-radius-pill: 999px;
+
+  --dw-left-width: 224px;
+  --dw-right-width: 268px;
+  --dw-inset: 14px;
+
+  --z-canvas: 0;
+  --z-tools: 10;
+  --z-pins: 20;
+  --z-chrome: 30;
+  --z-panels: 40;
+  --z-modals: 50;
+  --z-toast: 60;
+}

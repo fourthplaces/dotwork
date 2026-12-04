@@ -22,8 +22,12 @@ use serde_json::{json, Value};
 use tokio::sync::broadcast::error::RecvError;
 
 use crate::config::ServerConfig;
+use crate::designer::LlmDesignerProvider;
 use crate::events::Hub;
 use crate::host::{CallError, CallRequest, StudioHost, ADAPTER_COMMANDS};
+use crate::session_routes::{attach_cors, is_loopback_origin, session_routes_inner};
+use crate::sessions::SessionStore;
+use crate::vision::AutoVisionProvider;
 
 /// The largest request body: a call can carry a board's worth of mutations.
 pub const MAX_BODY: usize = 32 * 1024 * 1024;
@@ -36,12 +40,23 @@ pub struct App {
     hub: Hub,
     /// Polls the watcher finished (0 and staying 0 when it is off).
     ticks: Arc<AtomicU64>,
+    sessions: Arc<SessionStore>,
 }
 
 impl App {
     pub fn new(config: Arc<ServerConfig>, host: StudioHost, ticks: Arc<AtomicU64>) -> App {
+        let sessions = SessionStore::new(LlmDesignerProvider::from_env(), AutoVisionProvider::from_env(), false);
+        App::with_sessions(config, host, ticks, sessions)
+    }
+
+    pub fn with_sessions(
+        config: Arc<ServerConfig>,
+        host: StudioHost,
+        ticks: Arc<AtomicU64>,
+        sessions: Arc<SessionStore>,
+    ) -> App {
         let hub = host.hub().clone();
-        App { config, host, hub, ticks }
+        App { config, host, hub, ticks, sessions }
     }
 
     pub fn config(&self) -> &ServerConfig {
@@ -51,12 +66,17 @@ impl App {
     pub fn host(&self) -> &StudioHost {
         &self.host
     }
+
+    pub fn sessions(&self) -> &Arc<SessionStore> {
+        &self.sessions
+    }
 }
 
 /// The `/api/dotwork/...` routes over `app`, with the request guard (loopback `Host` and
 /// `Origin`, no cross-site requests, JSON POST bodies) and `Cache-Control: no-store` on every
 /// answer. Mount it in a larger router with `Router::merge`.
 pub fn router(app: App) -> Router {
+    let sessions = app.sessions.clone();
     Router::new()
         .route("/api/dotwork/call", post(call))
         .route("/api/dotwork/events", get(events))
@@ -66,10 +86,11 @@ pub fn router(app: App) -> Router {
         .route("/api/dotwork/file", get(file))
         .route("/api/dotwork/commands", get(commands))
         .route("/api/dotwork/health", get(health))
+        .with_state(app.clone())
+        .merge(session_routes_inner(sessions))
         .fallback(not_found)
         .layer(DefaultBodyLimit::max(MAX_BODY))
-        .layer(middleware::from_fn_with_state(app.clone(), guard))
-        .with_state(app)
+        .layer(middleware::from_fn_with_state(app, guard))
 }
 
 // MARK: - Answers
@@ -143,10 +164,12 @@ fn refuse(config: &ServerConfig, method: &Method, uri: &Uri, headers: &HeaderMap
         return Some(refusal(StatusCode::FORBIDDEN, CallError::denied("This server answers no cross-site requests.")));
     }
     if method == Method::POST {
-        let json = header_text(headers, header::CONTENT_TYPE).is_some_and(|kind| {
-            kind.split(';').next().is_some_and(|essence| essence.trim().eq_ignore_ascii_case("application/json"))
-        });
-        if !json {
+        let is_binary_import = uri.path().ends_with("/import-dotwork");
+        let ct = header_text(headers, header::CONTENT_TYPE).unwrap_or("");
+        let essence = ct.split(';').next().unwrap_or("").trim();
+        let ok_type = essence.eq_ignore_ascii_case("application/json")
+            || (is_binary_import && essence.eq_ignore_ascii_case("application/octet-stream"));
+        if !ok_type {
             return Some(refusal(
                 StatusCode::UNSUPPORTED_MEDIA_TYPE,
                 CallError::bad_request("Send the body as Content-Type: application/json."),
@@ -157,11 +180,25 @@ fn refuse(config: &ServerConfig, method: &Method, uri: &Uri, headers: &HeaderMap
 }
 
 async fn guard(State(app): State<App>, request: Request, next: Next) -> Response {
+    let origin = request
+        .headers()
+        .get(header::ORIGIN)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+    let allowed_origin = origin.as_deref().filter(|o| is_loopback_origin(o));
+
+    if request.method() == Method::OPTIONS {
+        let mut resp = StatusCode::NO_CONTENT.into_response();
+        attach_cors(resp.headers_mut(), allowed_origin);
+        return resp;
+    }
+
     let mut response = match refuse(&app.config, request.method(), request.uri(), request.headers()) {
         Some(refused) => refused,
         None => next.run(request).await,
     };
     let headers = response.headers_mut();
+    attach_cors(headers, allowed_origin);
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     headers.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
     headers.insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));

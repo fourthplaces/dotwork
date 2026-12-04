@@ -1,0 +1,579 @@
+import { useEffect, useRef, useState } from 'react';
+import type { ChangeEvent, DragEvent, ReactNode } from 'react';
+import type {
+  InspectorControlValue,
+  InspectorSection,
+} from '@dotwork/stage-protocol';
+import { FloatingPanel } from '../../primitives/FloatingPanel.tsx';
+import { IconButton } from '../../primitives/IconButton.tsx';
+import { MotesSpinner } from '../../primitives/MotesSpinner.tsx';
+import {
+  IconArrowLeft,
+  IconArrowRight,
+  IconArrowUp,
+  IconCheck,
+  IconClose,
+  IconExpand,
+  IconPanelRight,
+  IconPlus,
+} from '../../primitives/Icons.tsx';
+import { InspectorView } from './InspectorView.tsx';
+
+export type ChatAttachmentItem = {
+  id: string;
+  name: string;
+  url: string;
+  kind?: string;
+};
+
+export type ChatChoiceItem = {
+  id: string;
+  label: string;
+  url: string;
+};
+
+export type ThreadMessage = {
+  id: string;
+  text: string;
+  attachments?: ChatAttachmentItem[];
+  replies: Array<{
+    id: string;
+    author: 'user' | 'designer';
+    text: string;
+    images?: Array<{ label: string; url: string }>;
+    choices?: ChatChoiceItem[];
+    selectedChoiceId?: string | null;
+  }>;
+};
+
+export type RightDesignerPanelProps = {
+  open: boolean;
+  activeTab: 'chat' | 'design';
+  scopeTitle: string;
+  canStepBack: boolean;
+  messages: ThreadMessage[];
+  pendingAttachments: ChatAttachmentItem[];
+  workingPhase: 'drafting' | 'watching' | 'refining' | null;
+  inspectorSections: InspectorSection[];
+  statesSection?: ReactNode;
+  designPopover?: ReactNode;
+  dialsFooter?: ReactNode;
+  onSelectTab: (tab: 'chat' | 'design') => void;
+  onInspectorChange: (
+    targetId: string | null,
+    controlId: string,
+    value: InspectorControlValue,
+    coalesceKey?: string,
+  ) => void;
+  onInspectorLockToggle?: (targetId: string | null, controlId: string, locked: boolean) => void;
+  onToggleOpen: () => void;
+  onStepBack: () => void;
+  onSendMessage: (text: string) => void;
+  onAddAttachment: (file: { name: string; url: string; kind: string }) => void;
+  onRemoveAttachment: (id: string) => void;
+  onPickChoice: (messageId: string, replyId: string, choiceId: string) => void;
+  onFlagRefinement: (text: string) => void;
+};
+
+type LightboxItem = {
+  url: string;
+  label: string;
+  choiceId?: string;
+  isSketch?: boolean;
+};
+
+type LightboxState = {
+  items: LightboxItem[];
+  index: number;
+  choiceContext?: { messageId: string; replyId: string };
+};
+
+const PHASE_COPY: Record<'drafting' | 'watching' | 'refining', string> = {
+  drafting: 'Drafting…',
+  watching: 'Watching…',
+  refining: 'Refining…',
+};
+
+const CHOICE_LETTERS = ['A', 'B', 'C', 'D', 'E', 'F'];
+
+export function RightDesignerPanel(props: RightDesignerPanelProps) {
+  const [draft, setDraft] = useState('');
+  const [dragOver, setDragOver] = useState(false);
+  const [lightbox, setLightbox] = useState<LightboxState | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (!lightbox) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        setLightbox(null);
+      } else if (e.key === 'ArrowRight' && lightbox.items.length > 1) {
+        e.preventDefault();
+        setLightbox((cur) =>
+          cur ? { ...cur, index: (cur.index + 1) % cur.items.length } : null,
+        );
+      } else if (e.key === 'ArrowLeft' && lightbox.items.length > 1) {
+        e.preventDefault();
+        setLightbox((cur) =>
+          cur ? { ...cur, index: (cur.index - 1 + cur.items.length) % cur.items.length } : null,
+        );
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [lightbox]);
+
+  const activeChoiceSelectedId = (() => {
+    if (!lightbox?.choiceContext) return null;
+    const msg = props.messages.find((m) => m.id === lightbox.choiceContext?.messageId);
+    const rep = msg?.replies.find((r) => r.id === lightbox.choiceContext?.replyId);
+    return rep?.selectedChoiceId ?? null;
+  })();
+
+  const lightboxModal = lightbox
+    ? (() => {
+        const current = lightbox.items[lightbox.index] ?? lightbox.items[0];
+        if (!current) return null;
+        const hasMany = lightbox.items.length > 1;
+        const isPicked = Boolean(
+          current.choiceId && activeChoiceSelectedId === current.choiceId,
+        );
+        const letter = current.choiceId ? CHOICE_LETTERS[lightbox.index] ?? '' : '';
+        return (
+          <div
+            className="dw-lightbox-backdrop"
+            role="dialog"
+            aria-modal="true"
+            aria-label={current.label}
+            data-testid="image-lightbox"
+            onClick={() => setLightbox(null)}
+          >
+            <div className="dw-lightbox-card" onClick={(e) => e.stopPropagation()}>
+              <div className="dw-lightbox-head">
+                <span className="dw-lightbox-title">
+                  {letter ? <span className="dw-choice-badge">{letter}</span> : null}
+                  <span>{current.label}</span>
+                  {hasMany ? (
+                    <span className="dw-lightbox-counter">
+                      {lightbox.index + 1} / {lightbox.items.length}
+                    </span>
+                  ) : null}
+                </span>
+                <button
+                  type="button"
+                  className="dw-panel-collapse"
+                  title="Close (Esc)"
+                  aria-label="Close preview"
+                  onClick={() => setLightbox(null)}
+                >
+                  <IconClose />
+                </button>
+              </div>
+
+              <div
+                className={`dw-lightbox-stage${current.isSketch ? ' dw-lightbox-stage--sketch' : ''}`}
+              >
+                {hasMany ? (
+                  <button
+                    type="button"
+                    className="dw-lightbox-nav dw-lightbox-nav--prev"
+                    title="Previous (←)"
+                    aria-label="Previous"
+                    onClick={() =>
+                      setLightbox((cur) =>
+                        cur
+                          ? {
+                              ...cur,
+                              index: (cur.index - 1 + cur.items.length) % cur.items.length,
+                            }
+                          : null,
+                      )
+                    }
+                  >
+                    <IconArrowLeft />
+                  </button>
+                ) : null}
+
+                <img src={current.url} alt={current.label} className="dw-lightbox-img" />
+
+                {hasMany ? (
+                  <button
+                    type="button"
+                    className="dw-lightbox-nav dw-lightbox-nav--next"
+                    title="Next (→)"
+                    aria-label="Next"
+                    onClick={() =>
+                      setLightbox((cur) =>
+                        cur ? { ...cur, index: (cur.index + 1) % cur.items.length } : null,
+                      )
+                    }
+                  >
+                    <IconArrowRight />
+                  </button>
+                ) : null}
+              </div>
+
+              {lightbox.choiceContext && current.choiceId ? (
+                <div className="dw-lightbox-foot">
+                  <button
+                    type="button"
+                    className={`dw-pill-btn${isPicked ? ' dw-pill-btn--primary' : ''}`}
+                    onClick={() => {
+                      props.onPickChoice(
+                        lightbox.choiceContext!.messageId,
+                        lightbox.choiceContext!.replyId,
+                        current.choiceId!,
+                      );
+                    }}
+                  >
+                    {isPicked ? 'Selected' : 'Pick this direction'}
+                  </button>
+                </div>
+              ) : null}
+            </div>
+          </div>
+        );
+      })()
+    : null;
+
+  if (!props.open) {
+    return (
+      <>
+        <div className="dw-panel-reveal dw-panel-reveal--right">
+          <IconButton title="Show chat (⌘])" onClick={props.onToggleOpen}>
+            <IconPanelRight />
+          </IconButton>
+        </div>
+        {lightboxModal}
+      </>
+    );
+  }
+
+  const readFiles = (files: FileList | null) => {
+    if (!files || files.length === 0) return;
+    Array.from(files).forEach((file) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        if (typeof reader.result === 'string') {
+          props.onAddAttachment({
+            name: file.name,
+            url: reader.result,
+            kind: file.type.includes('pdf') ? 'pdf' : 'image',
+          });
+        }
+      };
+      reader.readAsDataURL(file);
+    });
+  };
+
+  const onFileChange = (e: ChangeEvent<HTMLInputElement>) => {
+    readFiles(e.target.files);
+    e.target.value = '';
+  };
+
+  const onDrop = (e: DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setDragOver(false);
+    readFiles(e.dataTransfer.files);
+  };
+
+  const canSend = (draft.trim().length > 0 || props.pendingAttachments.length > 0) && !props.workingPhase;
+
+  const submit = () => {
+    if (!canSend) return;
+    const clean = draft.trim() || props.pendingAttachments.map((a) => a.name).join(', ');
+    props.onSendMessage(clean);
+    setDraft('');
+  };
+
+  return (
+    <>
+      <FloatingPanel side="right" ariaLabel={props.activeTab === 'design' ? 'Design' : 'Chat'}>
+        <div className="dw-panel-tabs-head">
+          <div className="dw-panel-tabs" role="tablist" aria-label="Right sidebar mode">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={props.activeTab === 'design'}
+              data-testid="tab-design"
+              className={`dw-panel-tab${props.activeTab === 'design' ? ' dw-panel-tab--active' : ''}`}
+              onClick={() => props.onSelectTab('design')}
+            >
+              Design
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={props.activeTab === 'chat'}
+              data-testid="tab-chat"
+              className={`dw-panel-tab${props.activeTab === 'chat' ? ' dw-panel-tab--active' : ''}`}
+              onClick={() => props.onSelectTab('chat')}
+            >
+              Chat
+            </button>
+          </div>
+          <button
+            type="button"
+            className="dw-panel-collapse"
+            title="Hide panel (⌘])"
+            data-testid="toggle-right-panel"
+            onClick={props.onToggleOpen}
+          >
+            <IconPanelRight />
+          </button>
+        </div>
+
+        {props.canStepBack ? (
+          <div className="dw-scope-subhead">
+            <IconButton title="Back to scene" size="sm" onClick={props.onStepBack}>
+              <IconArrowLeft />
+            </IconButton>
+            <span className="dw-scope-title" data-testid="scope-title">
+              {props.scopeTitle}
+            </span>
+          </div>
+        ) : null}
+
+        {props.activeTab === 'design' ? (
+          <div className="dw-design-body">
+            <div className="dw-design-scroll">
+              {props.statesSection}
+              <InspectorView
+                sections={props.inspectorSections}
+                onChange={props.onInspectorChange}
+                onToggleLock={props.onInspectorLockToggle}
+              />
+              {props.dialsFooter}
+            </div>
+          </div>
+        ) : (
+          <>
+            <div className="dw-thread" data-testid="chat-thread">
+          {props.messages.map((m) => (
+            <div key={m.id} className="dw-turn">
+              <div className="dw-msg-user">
+                {m.attachments && m.attachments.length > 0 ? (
+                  <div className="dw-msg-attachments">
+                    {m.attachments.map((att) =>
+                      att.kind === 'pdf' ? (
+                        <div key={att.id} className="dw-msg-file">
+                          {att.name}
+                        </div>
+                      ) : (
+                        <div key={att.id} className="dw-media-wrap">
+                          <img
+                            src={att.url}
+                            alt={att.name}
+                            title="Expand"
+                            className="dw-msg-img dw-media-clickable"
+                            onClick={() =>
+                              setLightbox({
+                                items: [{ url: att.url, label: att.name, isSketch: true }],
+                                index: 0,
+                              })
+                            }
+                          />
+                          <button
+                            type="button"
+                            className="dw-expand-btn"
+                            title="Expand"
+                            aria-label={`Expand ${att.name}`}
+                            onClick={() =>
+                              setLightbox({
+                                items: [{ url: att.url, label: att.name, isSketch: true }],
+                                index: 0,
+                              })
+                            }
+                          >
+                            <IconExpand />
+                          </button>
+                        </div>
+                      ),
+                    )}
+                  </div>
+                ) : null}
+                {m.text ? <div>{m.text}</div> : null}
+                <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                  <button
+                    type="button"
+                    className="dw-msg-flag"
+                    title="Log for engine refinement"
+                    onClick={() => props.onFlagRefinement(m.text)}
+                  >
+                    Flag
+                  </button>
+                </div>
+              </div>
+
+              {m.replies.map((r) => (
+                <div key={r.id} className="dw-msg-ai">
+                  {r.text ? <div>{r.text}</div> : null}
+
+                  {r.choices && r.choices.length > 0 ? (
+                    <div className="dw-choice-list" role="radiogroup" aria-label="Variations">
+                      {r.choices.map((ch, idx) => {
+                        const picked = r.selectedChoiceId === ch.id;
+                        const letter = CHOICE_LETTERS[idx] ?? String(idx + 1);
+                        const openChoiceLightbox = () =>
+                          setLightbox({
+                            items: r.choices!.map((c) => ({
+                              url: c.url,
+                              label: c.label,
+                              choiceId: c.id,
+                            })),
+                            index: idx,
+                            choiceContext: { messageId: m.id, replyId: r.id },
+                          });
+                        return (
+                          <div
+                            key={ch.id}
+                            role="radio"
+                            tabIndex={0}
+                            aria-checked={picked}
+                            data-testid={`choice-${ch.id}`}
+                            className={`dw-choice-card${picked ? ' dw-choice-card--selected' : ''}`}
+                            onClick={() => props.onPickChoice(m.id, r.id, ch.id)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault();
+                                props.onPickChoice(m.id, r.id, ch.id);
+                              }
+                            }}
+                          >
+                            <div className="dw-media-wrap">
+                              <img src={ch.url} alt={ch.label} className="dw-choice-thumb" />
+                              <button
+                                type="button"
+                                className="dw-expand-btn"
+                                title="Expand preview"
+                                aria-label={`Expand ${ch.label}`}
+                                data-testid={`expand-choice-${ch.id}`}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  openChoiceLightbox();
+                                }}
+                              >
+                                <IconExpand />
+                              </button>
+                            </div>
+                            <div className="dw-choice-foot">
+                              <span className="dw-choice-badge">{letter}</span>
+                              <span className="dw-choice-label">{ch.label}</span>
+                              <span className="dw-choice-check" aria-hidden="true">
+                                {picked ? <IconCheck /> : null}
+                              </span>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ) : null}
+
+                  {r.images && r.images.length > 0 ? (
+                    <div className="dw-filmstrip">
+                      {r.images.map((img, idx) => (
+                        <button
+                          key={img.label}
+                          type="button"
+                          className="dw-filmstrip-btn"
+                          title={`Expand ${img.label}`}
+                          onClick={() =>
+                            setLightbox({
+                              items: r.images!.map((f) => ({ url: f.url, label: f.label })),
+                              index: idx,
+                            })
+                          }
+                        >
+                          <img src={img.url} alt={img.label} />
+                        </button>
+                      ))}
+                    </div>
+                  ) : null}
+                </div>
+              ))}
+            </div>
+          ))}
+
+          {props.workingPhase ? <MotesSpinner label={PHASE_COPY[props.workingPhase]} /> : null}
+        </div>
+
+        <div
+          className={`dw-composer${dragOver ? ' dw-composer--drag' : ''}`}
+          onDragOver={(e) => {
+            e.preventDefault();
+            setDragOver(true);
+          }}
+          onDragLeave={() => setDragOver(false)}
+          onDrop={onDrop}
+        >
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept="image/*,.pdf"
+            multiple
+            hidden
+            onChange={onFileChange}
+          />
+
+          {props.pendingAttachments.length > 0 ? (
+            <div className="dw-attach-chips">
+              {props.pendingAttachments.map((att) => (
+                <span key={att.id} className="dw-attach-chip">
+                  {att.kind !== 'pdf' ? (
+                    <img src={att.url} alt={att.name} className="dw-attach-chip-thumb" />
+                  ) : null}
+                  <span className="dw-attach-chip-name">{att.name}</span>
+                  <button
+                    type="button"
+                    className="dw-attach-chip-x"
+                    title="Remove"
+                    onClick={() => props.onRemoveAttachment(att.id)}
+                  >
+                    <IconClose />
+                  </button>
+                </span>
+              ))}
+            </div>
+          ) : null}
+
+          <textarea
+            value={draft}
+            placeholder="Say what you want"
+            onChange={(e) => setDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault();
+                submit();
+              }
+            }}
+          />
+          <div className="dw-composer-foot">
+            <button
+              type="button"
+              className="dw-attach-btn"
+              title="Attach file"
+              data-testid="chat-attach-btn"
+              onClick={() => fileInputRef.current?.click()}
+            >
+              <IconPlus />
+            </button>
+            <IconButton
+              title="Send"
+              variant="ivory"
+              size="sm"
+              disabled={!canSend}
+              onClick={submit}
+            >
+              <IconArrowUp />
+            </IconButton>
+          </div>
+        </div>
+          </>
+        )}
+      </FloatingPanel>
+      {props.activeTab === 'design' ? props.designPopover : null}
+      {lightboxModal}
+    </>
+  );
+}

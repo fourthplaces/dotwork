@@ -11,10 +11,14 @@
     "libs/render-host/test/**/*.ts",
     "libs/player/src/**/*.ts",
     "libs/player/test/**/*.ts",
-    "designers/dotwork-web/ui/src/**/*.ts",
-    "designers/dotwork-web/ui/src/**/*.tsx",
+    "libs/ui/src/**/*.ts",
+    "libs/ui/src/**/*.tsx",
+    "libs/studio/src/**/*.ts",
+    "libs/studio/src/**/*.tsx",
+    "libs/studio/test/**/*.ts",
     "designers/dotwork-web/app/src/**/*.ts",
     "designers/dotwork-web/app/src/**/*.tsx",
-    "designers/dotwork-web/app/test/**/*.ts"
+    "designers/dotwork-desktop/src/**/*.ts",
+    "designers/dotwork-desktop/src/**/*.tsx"
   ]
 }

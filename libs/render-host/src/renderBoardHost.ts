@@ -21,7 +21,10 @@ import type {
 import initStudio, {
   seedToVec4,
   upgradeLegacyModuleJson,
+  upgradeProjectJson,
 } from '../wasm/pkg-studio/runtime_wasm.js';
+
+export { upgradeLegacyModuleJson, upgradeProjectJson };
 import type { CanvasEngine, CompiledShaderBundle, ModuleManifest, RenderPlan } from './runtime/types.js';
 import { resolveBlendedPass } from './runtime/utils.js';
 import { createWgslCanvasEngine } from './runtime/wgsl-engine.js';

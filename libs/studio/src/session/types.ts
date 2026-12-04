@@ -1,0 +1,193 @@
+export interface StudioTrigger {
+  id: string;
+  label: string;
+  kind: 'scene' | 'cue' | string;
+}
+
+export interface StudioParamSpec {
+  id: string;
+  label?: string | null;
+  group?: string | null;
+  kind: string;
+  default?: unknown;
+  min?: number | null;
+  max?: number | null;
+  step?: number | null;
+  sweet?: unknown[] | null;
+  options?: string[] | null;
+  hidden?: boolean | null;
+}
+
+export interface StudioRoleSpec {
+  role: string;
+  label?: string | null;
+}
+
+export interface StudioSlotSpec {
+  id: string;
+  label?: string | null;
+  kind?: string | null;
+}
+
+export interface StudioDriverSpec {
+  id: string;
+  label?: string | null;
+  kind?: string | null;
+}
+
+export interface StudioInterface {
+  runtimeClass?: string | null;
+  skinHash?: string | null;
+  params: StudioParamSpec[];
+  roles: StudioRoleSpec[];
+  slots: StudioSlotSpec[];
+  scenes: Array<{ id: string; label?: string | null }>;
+  drivers: StudioDriverSpec[];
+  cues: Array<{ id: string; label?: string | null }>;
+}
+
+export interface StudioDesignSummary {
+  id: string;
+  name: string;
+  skinHash?: string | null;
+  triggers: StudioTrigger[];
+}
+
+export interface StudioActiveDesign {
+  id: string;
+  name: string;
+  skinHash?: string | null;
+  interface: StudioInterface;
+  defaultRoles: Record<string, string>;
+  params: Record<string, unknown>;
+  roles: Record<string, string>;
+  scene?: string | null;
+  drivers: Record<string, number>;
+  triggers: StudioTrigger[];
+  activeTrigger?: string | null;
+  slotDataUrls: Record<string, string>;
+  bundleJson: string;
+}
+
+export interface StudioSessionSnapshot {
+  sessionId: string;
+  title: string;
+  rev: number;
+  activeDesignId: string;
+  canUndo: boolean;
+  canRedo: boolean;
+  designs: StudioDesignSummary[];
+  activeDesign: StudioActiveDesign | null;
+}
+
+export interface StudioCapabilities {
+  server: string;
+  version: string;
+  grpc: boolean;
+  mcp: boolean;
+  designer: {
+    ready: boolean;
+    provider: string;
+    model: string;
+    hasGemini: boolean;
+    hasAnthropic: boolean;
+  };
+  vision: {
+    ready: boolean;
+    provider: string;
+    coremlAvailable: boolean;
+    qwenAvailable: boolean;
+    ops: string[];
+  };
+}
+
+export interface StudioEvent {
+  seq?: number;
+  sessionId?: string;
+  eventType?: string;
+  type?: string;
+  rev?: number;
+  payload?: Record<string, unknown>;
+}
+
+export interface ExportDotworkResult {
+  filename: string;
+  skinHash: string;
+  bytes: Uint8Array;
+}
+
+export interface DesignerTurnResult {
+  provider: string;
+  model: string;
+  reply: string;
+  patch: Record<string, unknown>;
+  snapshot: StudioSessionSnapshot;
+}
+
+export interface VisionRunResult {
+  provider: string;
+  maskDataUrl?: string | null;
+  cutoutDataUrl?: string | null;
+  layers: Array<{ id: string; label: string; mimeType: string; dataUrl: string }>;
+}
+
+export interface DesignerPatch {
+  setParams?: Record<string, unknown>;
+  setRoles?: Record<string, string>;
+  setScene?: string | null;
+  fireCue?: string | null;
+}
+
+export interface StudioFocus {
+  activeCanvasId?: string | null;
+  activeCanvasTitle?: string | null;
+  selectedLayerId?: string | null;
+  selectedLayerName?: string | null;
+  selectedEntityId?: string | null;
+  focusedEntityId?: string | null;
+  activeTab?: 'design' | 'chat';
+  activeStateLabel?: string | null;
+  pin?: { x: number; y: number; note?: string } | null;
+  lockedParams: string[];
+  layers: Array<Record<string, unknown>>;
+  controls: Array<Record<string, unknown>>;
+  viewport?: { width: number; height: number; zoom: number } | null;
+}
+
+export interface VariationProposal {
+  id: string;
+  label: string;
+  rationale?: string;
+  targetScope?: string | null;
+  patch: DesignerPatch;
+  status?: string;
+  origin?: string;
+  previewDataUrl?: string | null;
+}
+
+export interface StagingSet {
+  proposals: VariationProposal[];
+  previewingId?: string | null;
+}
+
+export type CapturePlan =
+  | { kind: 'single'; atSecs?: number | null; previewPatch?: DesignerPatch | null }
+  | {
+      kind: 'filmstrip';
+      times: number[];
+      cue?: string | null;
+      fromState?: string | null;
+      toState?: string | null;
+      previewPatch?: DesignerPatch | null;
+    }
+  | {
+      kind: 'driverSweep';
+      driver: string;
+      samples: number[];
+      previewPatch?: DesignerPatch | null;
+    };
+
+export interface CapturedFramePayload {
+  label: string;
+  pngBase64: string;
+}

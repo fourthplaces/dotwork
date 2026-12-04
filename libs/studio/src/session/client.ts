@@ -1,0 +1,340 @@
+import type {
+  CapturePlan,
+  CapturedFramePayload,
+  DesignerTurnResult,
+  ExportDotworkResult,
+  StudioCapabilities,
+  StudioEvent,
+  StudioFocus,
+  StudioSessionSnapshot,
+  VariationProposal,
+  VisionRunResult,
+} from './types.ts';
+
+function trimTrailingSlash(url: string): string {
+  return url.replace(/\/+$/, '');
+}
+
+function uint8ToBase64(bytes: Uint8Array): string {
+  let binary = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(binary);
+}
+
+function base64ToUint8(b64: string): Uint8Array {
+  const binary = atob(b64);
+  const out = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    out[i] = binary.charCodeAt(i);
+  }
+  return out;
+}
+
+/**
+ * Host-agnostic, framework-agnostic client for a single Dotwork Studio session.
+ * Contains zero hardcoded backend paths, zero persistence, and zero gallery logic.
+ */
+export class DotworkSessionClient {
+  readonly endpoint: string;
+  readonly capabilitiesEndpoint: string;
+  readonly wsEndpoint: string;
+  private readonly http: typeof globalThis.fetch;
+  private readonly defaultHeaders: Record<string, string>;
+
+  constructor(options: {
+    endpoint: string;
+    capabilitiesEndpoint?: string;
+    /** Optional explicit WebSocket URL for reverse-proxied remote deployments (defaults to `<endpoint>/ws`). */
+    wsEndpoint?: string;
+    /** Optional default HTTP headers (e.g. `Authorization: Bearer ...` for remote multi-tenant hosts). */
+    headers?: Record<string, string>;
+    fetchImpl?: typeof globalThis.fetch;
+  }) {
+    this.endpoint = trimTrailingSlash(options.endpoint);
+    if (options.capabilitiesEndpoint) {
+      this.capabilitiesEndpoint = trimTrailingSlash(options.capabilitiesEndpoint);
+    } else {
+      const parent = this.endpoint.replace(/\/[^/]+$/, '');
+      this.capabilitiesEndpoint = `${parent}/capabilities`;
+    }
+    this.wsEndpoint = options.wsEndpoint
+      ? trimTrailingSlash(options.wsEndpoint)
+      : `${this.endpoint.replace(/^http/i, 'ws')}/ws`;
+    this.defaultHeaders = options.headers ?? {};
+    const baseFetch = options.fetchImpl ?? ((...args) => globalThis.fetch(...args));
+    this.http = (input, init) => {
+      if (Object.keys(this.defaultHeaders).length === 0) return baseFetch(input, init);
+      const merged = new Headers(this.defaultHeaders);
+      if (init?.headers) {
+        new Headers(init.headers).forEach((v, k) => merged.set(k, v));
+      }
+      return baseFetch(input, { ...init, headers: merged });
+    };
+  }
+
+  async getSnapshot(): Promise<StudioSessionSnapshot> {
+    const res = await this.http(this.endpoint, { method: 'GET' });
+    const body = (await res.json()) as { ok?: boolean; error?: string; snapshot?: StudioSessionSnapshot };
+    if (!body.ok || !body.snapshot) {
+      throw new Error(body.error ?? `Failed to load session snapshot (HTTP ${res.status})`);
+    }
+    return body.snapshot;
+  }
+
+  async getCapabilities(): Promise<StudioCapabilities | null> {
+    try {
+      const res = await this.http(this.capabilitiesEndpoint, { method: 'GET' });
+      const body = (await res.json()) as { ok?: boolean; capabilities?: StudioCapabilities };
+      return body.ok && body.capabilities ? body.capabilities : null;
+    } catch {
+      return null;
+    }
+  }
+
+  async dispatch(
+    command: string,
+    params: Record<string, unknown> = {},
+    origin: 'designer' | 'host' = 'designer',
+    expectedRev?: number,
+  ): Promise<StudioSessionSnapshot> {
+    const res = await this.http(`${this.endpoint}/command`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ command, params, origin, expectedRev }),
+    });
+    const body = (await res.json()) as { ok?: boolean; error?: string; snapshot?: StudioSessionSnapshot };
+    if (!body.ok || !body.snapshot) {
+      throw new Error(body.error ?? `Command "${command}" failed`);
+    }
+    return body.snapshot;
+  }
+
+  async importDotwork(bytes: Uint8Array, filename: string, activate = true): Promise<StudioSessionSnapshot> {
+    const res = await this.http(`${this.endpoint}/import-dotwork`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        filename,
+        activate,
+        dotworkBase64: uint8ToBase64(bytes),
+      }),
+    });
+    const body = (await res.json()) as { ok?: boolean; error?: string; snapshot?: StudioSessionSnapshot };
+    if (!body.ok || !body.snapshot) {
+      throw new Error(body.error ?? `Failed to import "${filename}"`);
+    }
+    return body.snapshot;
+  }
+
+  async exportDotwork(designId?: string, targets?: string[]): Promise<ExportDotworkResult> {
+    const res = await this.http(`${this.endpoint}/export-dotwork`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ designId, targets }),
+    });
+    const body = (await res.json()) as {
+      ok?: boolean;
+      error?: string;
+      filename?: string;
+      skinHash?: string;
+      dotworkBase64?: string;
+    };
+    if (!body.ok || !body.dotworkBase64 || !body.filename) {
+      throw new Error(body.error ?? 'Failed to export .dotwork bundle');
+    }
+    return {
+      filename: body.filename,
+      skinHash: body.skinHash ?? '',
+      bytes: base64ToUint8(body.dotworkBase64),
+    };
+  }
+
+  async designerTurn(prompt: string, framesBase64: string[] = []): Promise<DesignerTurnResult> {
+    const res = await this.http(`${this.endpoint}/designer/turn`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ prompt, framesBase64 }),
+    });
+    const body = (await res.json()) as {
+      ok?: boolean;
+      error?: string;
+      provider?: string;
+      model?: string;
+      reply?: string;
+      patch?: Record<string, unknown>;
+      snapshot?: StudioSessionSnapshot;
+    };
+    if (!body.ok || !body.snapshot) {
+      throw new Error(body.error ?? 'AI Designer turn failed');
+    }
+    return {
+      provider: body.provider ?? 'unknown',
+      model: body.model ?? '',
+      reply: body.reply ?? '',
+      patch: body.patch ?? {},
+      snapshot: body.snapshot,
+    };
+  }
+
+  async runVision(
+    imageBase64: string,
+    op: 'cutout' | 'decompose' = 'cutout',
+    slotId?: string,
+  ): Promise<VisionRunResult> {
+    const res = await this.http(`${this.endpoint}/vision`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ imageBase64, op, slotId }),
+    });
+    const body = (await res.json()) as {
+      ok?: boolean;
+      error?: string;
+      provider?: string;
+      maskDataUrl?: string | null;
+      cutoutDataUrl?: string | null;
+      layers?: Array<{ id: string; label: string; mimeType: string; dataUrl: string }>;
+    };
+    if (!body.ok) {
+      throw new Error(body.error ?? 'Vision operation failed');
+    }
+    return {
+      provider: body.provider ?? 'unknown',
+      maskDataUrl: body.maskDataUrl ?? null,
+      cutoutDataUrl: body.cutoutDataUrl ?? null,
+      layers: body.layers ?? [],
+    };
+  }
+
+  /** Push live Studio selection, locked dials, inspector controls, and optional preview frame to server. */
+  async syncContext(focus: StudioFocus, previewPngBase64?: string | null): Promise<void> {
+    await this.dispatch(
+      'context.sync',
+      {
+        focus,
+        ...(previewPngBase64 ? { previewPngBase64 } : {}),
+      },
+      'designer',
+    );
+  }
+
+  /** Stage non-destructive variations on the session for user preview and approval. */
+  async proposeVariations(variations: VariationProposal[]): Promise<StudioSessionSnapshot> {
+    return this.dispatch('variations.propose', { variations }, 'designer');
+  }
+
+  async previewVariation(variationId: string | null): Promise<StudioSessionSnapshot> {
+    return this.dispatch('variations.preview', { variationId }, 'designer');
+  }
+
+  async applyVariation(variationId: string): Promise<StudioSessionSnapshot> {
+    return this.dispatch('variations.apply', { variationId }, 'designer');
+  }
+
+  async discardVariations(): Promise<StudioSessionSnapshot> {
+    return this.dispatch('variations.discard', {}, 'designer');
+  }
+
+  /**
+   * Open a bidirectional live WebSocket to `dotwork-server` for:
+   * - Receiving external AI/MCP edits, previews, and variation proposals in real time
+   * - Answering live `capture_request` calls (single frames, animation filmstrips, driver sweeps)
+   */
+  connectLiveSocket(handlers: {
+    onEvent?: (event: StudioEvent) => void;
+    onCaptureRequest?: (req: {
+      requestId: string;
+      plan: CapturePlan;
+    }) => Promise<CapturedFramePayload[]>;
+  }): () => void {
+    if (typeof WebSocket === 'undefined') {
+      return () => {};
+    }
+    const wsUrl = this.wsEndpoint;
+    let closed = false;
+    let ws: WebSocket | null = null;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const connect = () => {
+      if (closed) return;
+      try {
+        ws = new WebSocket(wsUrl);
+      } catch {
+        return;
+      }
+      ws.onmessage = (msg) => {
+        if (typeof msg.data !== 'string') return;
+        let parsed: Record<string, unknown>;
+        try {
+          parsed = JSON.parse(msg.data) as Record<string, unknown>;
+        } catch {
+          return;
+        }
+        if (parsed.type === 'capture_request' && typeof parsed.requestId === 'string') {
+          const reqId = parsed.requestId;
+          const plan = parsed.plan as CapturePlan;
+          if (!handlers.onCaptureRequest) {
+            ws?.send(
+              JSON.stringify({
+                type: 'capture_response',
+                requestId: reqId,
+                error: 'Studio client has no capture handler attached.',
+              }),
+            );
+            return;
+          }
+          void handlers
+            .onCaptureRequest({ requestId: reqId, plan })
+            .then((frames) => {
+              ws?.send(JSON.stringify({ type: 'capture_response', requestId: reqId, frames }));
+            })
+            .catch((err) => {
+              ws?.send(
+                JSON.stringify({
+                  type: 'capture_response',
+                  requestId: reqId,
+                  error: err instanceof Error ? err.message : String(err),
+                }),
+              );
+            });
+          return;
+        }
+        handlers.onEvent?.(parsed as unknown as StudioEvent);
+      };
+      ws.onclose = () => {
+        if (closed) return;
+        retryTimer = setTimeout(connect, 1500);
+      };
+    };
+
+    connect();
+    return () => {
+      closed = true;
+      if (retryTimer) clearTimeout(retryTimer);
+      try {
+        ws?.close();
+      } catch {
+        /* ignore close errors */
+      }
+    };
+  }
+
+  /** Subscribe to live session events over SSE (auto-cleans up on returned unsubscribe). */
+  subscribe(onEvent: (event: StudioEvent) => void): () => void {
+    if (typeof EventSource === 'undefined') {
+      return () => {};
+    }
+    const es = new EventSource(`${this.endpoint}/events`);
+    es.onmessage = (msg) => {
+      try {
+        const parsed = JSON.parse(msg.data) as StudioEvent;
+        onEvent(parsed);
+      } catch {
+        /* ignore malformed event frames */
+      }
+    };
+    return () => es.close();
+  }
+}

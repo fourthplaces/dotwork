@@ -12,6 +12,12 @@ export type StarterRenderModuleId =
   | 'riso-print'
   | 'pop';
 
+export interface CompiledShaderUrls {
+  glsl?: string;
+  wgsl?: string;
+  metal?: string;
+}
+
 export interface StarterRenderProjectSpec {
   id: string;
   moduleId: StarterRenderModuleId;
@@ -20,8 +26,12 @@ export interface StarterRenderProjectSpec {
   badge: string;
   supportsCutout: boolean;
   manifestPath: string;
+  /** Statically resolvable URL so Vite/bundlers always emit module.json into dist/. */
+  manifestUrl: string;
   thumbnailUrl: string;
   compiledDir?: string;
+  /** Statically resolvable URLs for compiled GLSL/WGSL/Metal shaders. */
+  compiledUrls?: CompiledShaderUrls;
 }
 
 export const STARTER_RENDER_PROJECTS: StarterRenderProjectSpec[] = [
@@ -33,8 +43,14 @@ export const STARTER_RENDER_PROJECTS: StarterRenderProjectSpec[] = [
     badge: 'WGSL Style',
     supportsCutout: false,
     manifestPath: '../assets/modules/currents-wgsl/module.json',
+    manifestUrl: new URL('../assets/modules/currents-wgsl/module.json', import.meta.url).href,
     thumbnailUrl: new URL('../assets/thumbnails/currents-wgsl.jpg', import.meta.url).href,
     compiledDir: '../assets/compiled/currents-wgsl',
+    compiledUrls: {
+      glsl: new URL('../assets/compiled/currents-wgsl/shader.glsl', import.meta.url).href,
+      wgsl: new URL('../assets/compiled/currents-wgsl/shader.wgsl', import.meta.url).href,
+      metal: new URL('../assets/compiled/currents-wgsl/shader.metal', import.meta.url).href,
+    },
   },
   {
     id: 'render:tide-wgsl',
@@ -44,8 +60,14 @@ export const STARTER_RENDER_PROJECTS: StarterRenderProjectSpec[] = [
     badge: 'WGSL Style',
     supportsCutout: false,
     manifestPath: '../assets/modules/tide-wgsl/module.json',
+    manifestUrl: new URL('../assets/modules/tide-wgsl/module.json', import.meta.url).href,
     thumbnailUrl: new URL('../assets/thumbnails/tide-wgsl.jpg', import.meta.url).href,
     compiledDir: '../assets/compiled/tide-wgsl',
+    compiledUrls: {
+      glsl: new URL('../assets/compiled/tide-wgsl/shader.glsl', import.meta.url).href,
+      wgsl: new URL('../assets/compiled/tide-wgsl/shader.wgsl', import.meta.url).href,
+      metal: new URL('../assets/compiled/tide-wgsl/shader.metal', import.meta.url).href,
+    },
   },
   {
     id: 'render:screen-wgsl',
@@ -55,8 +77,14 @@ export const STARTER_RENDER_PROJECTS: StarterRenderProjectSpec[] = [
     badge: 'WGSL Style',
     supportsCutout: false,
     manifestPath: '../assets/modules/screen-wgsl/module.json',
+    manifestUrl: new URL('../assets/modules/screen-wgsl/module.json', import.meta.url).href,
     thumbnailUrl: new URL('../assets/thumbnails/screen-wgsl.jpg', import.meta.url).href,
     compiledDir: '../assets/compiled/screen-wgsl',
+    compiledUrls: {
+      glsl: new URL('../assets/compiled/screen-wgsl/shader.glsl', import.meta.url).href,
+      wgsl: new URL('../assets/compiled/screen-wgsl/shader.wgsl', import.meta.url).href,
+      metal: new URL('../assets/compiled/screen-wgsl/shader.metal', import.meta.url).href,
+    },
   },
   {
     id: 'render:poster',
@@ -66,6 +94,7 @@ export const STARTER_RENDER_PROJECTS: StarterRenderProjectSpec[] = [
     badge: 'Canvas 2D',
     supportsCutout: false,
     manifestPath: '../assets/modules/poster/module.json',
+    manifestUrl: new URL('../assets/modules/poster/module.json', import.meta.url).href,
     thumbnailUrl: new URL('../assets/thumbnails/poster.jpg', import.meta.url).href,
   },
   {
@@ -76,8 +105,14 @@ export const STARTER_RENDER_PROJECTS: StarterRenderProjectSpec[] = [
     badge: 'Static Filter',
     supportsCutout: true,
     manifestPath: '../assets/modules/omono-icon-wgsl/module.json',
+    manifestUrl: new URL('../assets/modules/omono-icon-wgsl/module.json', import.meta.url).href,
     thumbnailUrl: new URL('../assets/thumbnails/omono-icon-wgsl.jpg', import.meta.url).href,
     compiledDir: '../assets/compiled/omono-icon-wgsl',
+    compiledUrls: {
+      glsl: new URL('../assets/compiled/omono-icon-wgsl/shader.glsl', import.meta.url).href,
+      wgsl: new URL('../assets/compiled/omono-icon-wgsl/shader.wgsl', import.meta.url).href,
+      metal: new URL('../assets/compiled/omono-icon-wgsl/shader.metal', import.meta.url).href,
+    },
   },
   {
     id: 'render:specks-wgsl',
@@ -87,8 +122,14 @@ export const STARTER_RENDER_PROJECTS: StarterRenderProjectSpec[] = [
     badge: 'WGSL Style',
     supportsCutout: false,
     manifestPath: '../assets/modules/specks-wgsl/module.json',
+    manifestUrl: new URL('../assets/modules/specks-wgsl/module.json', import.meta.url).href,
     thumbnailUrl: new URL('../assets/thumbnails/specks-wgsl.jpg', import.meta.url).href,
     compiledDir: '../assets/compiled/specks-wgsl',
+    compiledUrls: {
+      glsl: new URL('../assets/compiled/specks-wgsl/shader.glsl', import.meta.url).href,
+      wgsl: new URL('../assets/compiled/specks-wgsl/shader.wgsl', import.meta.url).href,
+      metal: new URL('../assets/compiled/specks-wgsl/shader.metal', import.meta.url).href,
+    },
   },
   {
     id: 'render:riso-print',
@@ -98,6 +139,7 @@ export const STARTER_RENDER_PROJECTS: StarterRenderProjectSpec[] = [
     badge: 'Riso Print',
     supportsCutout: true,
     manifestPath: '../assets/modules/riso-print/module.json',
+    manifestUrl: new URL('../assets/modules/riso-print/module.json', import.meta.url).href,
     thumbnailUrl: new URL('../assets/thumbnails/riso-print.jpg', import.meta.url).href,
   },
   {
@@ -108,6 +150,7 @@ export const STARTER_RENDER_PROJECTS: StarterRenderProjectSpec[] = [
     badge: 'State Machine',
     supportsCutout: false,
     manifestPath: '../assets/modules/pop/module.json',
+    manifestUrl: new URL('../assets/modules/pop/module.json', import.meta.url).href,
     thumbnailUrl: new URL('../assets/thumbnails/pop.jpg', import.meta.url).href,
   },
 ];
@@ -121,13 +164,9 @@ export interface LoadedRenderModule {
 
 const moduleCache = new Map<string, Promise<LoadedRenderModule>>();
 
-function assetUrl(rel: string): string {
-  return new URL(rel, import.meta.url).href;
-}
-
 export async function loadStarterRenderModule(
   moduleId: string,
-  upgradeLegacyModuleJson: (raw: string) => string,
+  upgradeLegacyModuleJson: (raw: string) => string = (raw) => raw,
 ): Promise<LoadedRenderModule> {
   const existing = moduleCache.get(moduleId);
   if (existing) return existing;
@@ -136,7 +175,7 @@ export async function loadStarterRenderModule(
     STARTER_RENDER_PROJECTS.find((p) => p.moduleId === moduleId) ?? STARTER_RENDER_PROJECTS[0];
 
   const promise = (async (): Promise<LoadedRenderModule> => {
-    const rawResp = await fetch(assetUrl(spec.manifestPath));
+    const rawResp = await fetch(spec.manifestUrl);
     if (!rawResp.ok) {
       throw new Error(`Failed to load render module manifest '${spec.moduleId}' (${rawResp.status})`);
     }
@@ -145,15 +184,16 @@ export async function loadStarterRenderModule(
     const manifest = JSON.parse(upgradeLegacyModuleJson(rawText)) as ModuleManifest;
 
     let compiledShader: CompiledShaderBundle | null = null;
-    if (spec.compiledDir) {
-      const fetchOpt = async (file: string) => {
-        const r = await fetch(assetUrl(`${spec.compiledDir}/${file}`));
+    if (spec.compiledUrls) {
+      const fetchOpt = async (url?: string) => {
+        if (!url) return '';
+        const r = await fetch(url);
         return r.ok ? r.text() : '';
       };
       const [glsl, wgsl, metal] = await Promise.all([
-        fetchOpt('shader.glsl'),
-        fetchOpt('shader.wgsl'),
-        fetchOpt('shader.metal'),
+        fetchOpt(spec.compiledUrls.glsl),
+        fetchOpt(spec.compiledUrls.wgsl),
+        fetchOpt(spec.compiledUrls.metal),
       ]);
       const targets: CompiledShaderBundle['targets'] = {};
       if (glsl) targets.glsl_es300 = glsl;
