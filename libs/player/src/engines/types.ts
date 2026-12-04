@@ -39,6 +39,8 @@ export interface EngineSession {
   apply(control: Control, clock: ReaderClock): void;
   frame(size: FrameSize, clock: ReaderClock): FrameResult | Promise<FrameResult>;
   setMedia?(slot: string, media: LiveMedia | null): void;
+  /** Optional debug/inspector hook: stop after rendering the named pass and show its output. */
+  setStopAtPass?(passId: string | null): void;
   /** The frame as a PNG/WebP blob, drawn at `size`. */
   capture?(size: FrameSize, clock: ReaderClock, type?: string, quality?: number): Promise<Blob>;
   /** The part under a point in CSS pixels of the element, if the engine has parts. */

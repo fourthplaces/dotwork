@@ -105,7 +105,7 @@ export function buildGraph(b: DotworkBundleJson): PassGraph | null {
   return { nodes, output: doc.output.node, stateful: nodes.some((n) => n.feedback) };
 }
 
-const VERT = `#version 300 es
+export const VERT = `#version 300 es
 precision highp float;
 smooth out vec2 _vs2fs_location0;
 void main() {
@@ -288,7 +288,13 @@ export class GraphRenderer {
     return false;
   }
 
-  render(plan: RenderPlan, size: FrameSize, frameIndex: number, out: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D): void {
+  render(
+    plan: RenderPlan,
+    size: FrameSize,
+    frameIndex: number,
+    out: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D,
+    stopAtPass?: string | null,
+  ): void {
     const p = sharedPool();
     const gl = p.gl;
     if (this.generation !== p.generation) {
@@ -308,12 +314,14 @@ export class GraphRenderer {
     const fu = plan.frame_uniforms;
     const f32 = new Float32Array(this.frame);
     const u32 = new Uint32Array(this.frame);
+    const effectiveOutput =
+      stopAtPass && this.graph.nodes.some((n) => n.id === stopAtPass) ? stopAtPass : this.graph.output;
 
     for (const node of this.graph.nodes) {
       const pass = passes.get(node.id);
       if (!pass) continue;
       const prog = p.program(node.glsl);
-      const isOut = node.id === this.graph.output;
+      const isOut = node.id === effectiveOutput;
       const w = Math.max(1, Math.round(W * node.scale));
       const h = Math.max(1, Math.round(H * node.scale));
       const target = isOut && !node.feedback ? null : this.target(p, node, w, h, isOut);
@@ -354,6 +362,7 @@ export class GraphRenderer {
           gl.bindFramebuffer(gl.FRAMEBUFFER, null);
         }
       }
+      if (isOut) break;
     }
 
     const canvas = out.canvas;

@@ -95,6 +95,7 @@ export const createEngine: CreateEngine = async (ctx: EngineContext) => {
     for (const [slot, m] of images) renderer?.setMedia(slot, m);
     const drivers = new Map<string, number>();
     let lastPlan: RenderPlan | null = null;
+    let stopAtPass: string | null = null;
     let frameIndex = 0;
     let lastSize: FrameSize = { width: 64, height: 64, dpr: 1, mmPerPx: null };
     const viewport = (s: FrameSize) => ({ width: s.width, height: s.height, backing_scale: s.dpr, mm_per_px: s.mmPerPx });
@@ -161,7 +162,7 @@ export const createEngine: CreateEngine = async (ctx: EngineContext) => {
         lastSize = size;
         const plan = reader.tick(viewport(size), clock);
         lastPlan = plan;
-        if (renderer) renderer.render(plan, size, frameIndex++, out);
+        if (renderer) renderer.render(plan, size, frameIndex++, out, stopAtPass);
         else if (legacy && legacyCanvas) {
           const pass = resolveBlendedPass(plan);
           if (pass) {
@@ -182,6 +183,9 @@ export const createEngine: CreateEngine = async (ctx: EngineContext) => {
       setMedia(slot: string, m: LiveMedia | null) {
         media.set(slot, m);
         renderer?.setMedia(slot, m);
+      },
+      setStopAtPass(passId: string | null) {
+        stopAtPass = passId;
       },
       async capture(size, clock, type = 'image/png', quality) {
         session.frame(size, clock);

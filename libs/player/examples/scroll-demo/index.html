@@ -1,0 +1,277 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Currents — Dotwork Scroll-Bound Web Player</title>
+  <style>
+    :root,
+    :root[data-theme="dark"] {
+      --art-ink: #1d1638;
+      --art-accent: #ff48b0;
+      --bg: #0b0914;
+      --fg: #f4f1fb;
+      --muted: rgba(244, 241, 251, 0.72);
+      --glass: rgba(16, 13, 30, 0.58);
+      --border: rgba(255, 255, 255, 0.14);
+    }
+
+    :root[data-theme="light"] {
+      --art-ink: #27325c;
+      --art-accent: #00b8d9;
+      --bg: #eef2f8;
+      --fg: #131726;
+      --muted: rgba(19, 23, 38, 0.72);
+      --glass: rgba(255, 255, 255, 0.72);
+      --border: rgba(19, 23, 38, 0.14);
+    }
+
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: var(--bg);
+      color: var(--fg);
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter", system-ui, sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .stage {
+      position: fixed;
+      inset: 0;
+      z-index: 0;
+    }
+
+    dotwork-canvas {
+      width: 100%;
+      height: 100%;
+    }
+
+    .hud {
+      position: fixed;
+      top: 16px;
+      left: 16px;
+      right: 16px;
+      z-index: 10;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 10px 14px;
+      border-radius: 14px;
+      background: var(--glass);
+      border: 1px solid var(--border);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+    }
+
+    .hud-title {
+      display: flex;
+      align-items: baseline;
+      gap: 10px;
+      font-size: 14px;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+    }
+
+    .hud-meta {
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--muted);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .hud-controls {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+    }
+
+    button {
+      appearance: none;
+      border: 1px solid var(--border);
+      background: rgba(255, 255, 255, 0.08);
+      color: var(--fg);
+      border-radius: 8px;
+      padding: 5px 10px;
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: background 140ms ease, border-color 140ms ease;
+    }
+
+    button:hover {
+      background: rgba(255, 255, 255, 0.16);
+    }
+
+    button.active {
+      background: var(--art-accent);
+      border-color: transparent;
+      color: #fff;
+    }
+
+    .story {
+      position: relative;
+      z-index: 2;
+      height: 400vh;
+      pointer-events: none;
+    }
+
+    .chapter {
+      height: 100vh;
+      display: flex;
+      align-items: flex-end;
+      padding: 0 32px 64px;
+    }
+
+    .card {
+      max-width: 440px;
+      padding: 22px 26px;
+      border-radius: 18px;
+      background: var(--glass);
+      border: 1px solid var(--border);
+      backdrop-filter: blur(20px);
+      -webkit-backdrop-filter: blur(20px);
+      pointer-events: auto;
+    }
+
+    .eyebrow {
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.12em;
+      color: var(--muted);
+      margin-bottom: 6px;
+    }
+
+    h1, h2 {
+      margin: 0 0 8px;
+      font-size: 26px;
+      line-height: 1.15;
+      letter-spacing: -0.02em;
+    }
+
+    p {
+      margin: 0;
+      font-size: 14px;
+      line-height: 1.5;
+      color: var(--muted);
+    }
+  </style>
+</head>
+<body>
+  <div class="stage">
+    <dotwork-canvas
+      id="art"
+      src="./currents.dotwork"
+      fit="cover"
+      scroll-bind="viewport"
+      scroll-smooth="0.14"
+      roles="ink:var(--art-ink);accent:var(--art-accent)"
+      interactive
+    ></dotwork-canvas>
+  </div>
+
+  <header class="hud">
+    <div class="hud-title">
+      <span>Currents</span>
+      <span class="hud-meta" id="scroll-readout">scroll 0.00</span>
+      <span class="hud-meta" id="status-readout">booting…</span>
+    </div>
+    <div class="hud-controls">
+      <button type="button" data-scene="currents-classic" class="active">Classic</button>
+      <button type="button" data-scene="cyan-wake">Cyan Wake</button>
+      <button type="button" data-scene="amber-dusk">Amber Dusk</button>
+      <button type="button" id="btn-tap">Tap Cue</button>
+      <button type="button" id="btn-theme">Theme: Dark</button>
+      <button type="button" id="btn-calm">Calm: Off</button>
+    </div>
+  </header>
+
+  <main class="story">
+    <section class="chapter">
+      <div class="card">
+        <div class="eyebrow">01 · Still Water</div>
+        <h1>One compiled <code>.dotwork</code> bundle.</h1>
+        <p>The exact same file running native Metal 2.4 on iOS &amp; macOS renders live here via WebGL2 and Rust WASM — zero bundler required.</p>
+      </div>
+    </section>
+
+    <section class="chapter">
+      <div class="card">
+        <div class="eyebrow">02 · Midstream Wake</div>
+        <h2>Critically damped scroll scrubbing.</h2>
+        <p>Scrolling drives the <code>scroll</code> driver through a frame-rate-independent spring with zero DOM or React re-renders, sweeping camera tilt, flow angle, and wake turbulence.</p>
+      </div>
+    </section>
+
+    <section class="chapter">
+      <div class="card">
+        <div class="eyebrow">03 · Living Theme</div>
+        <h2>Reactive CSS variables.</h2>
+        <p>Color roles bind directly to <code>var(--art-ink)</code> and <code>var(--art-accent)</code>. Flip the page theme above to re-tint the shader in real time.</p>
+      </div>
+    </section>
+
+    <section class="chapter">
+      <div class="card">
+        <div class="eyebrow">04 · Open Horizon</div>
+        <h2>Tap anywhere for a spring cue.</h2>
+        <p>Click the canvas or press <strong>Tap Cue</strong> to fire the artwork's analytic spring impulse, or toggle <strong>Calm</strong> to honor reduced motion.</p>
+      </div>
+    </section>
+  </main>
+
+  <script type="module" src="../../dist/dotwork-player.js"></script>
+  <script type="module">
+    const art = document.getElementById('art');
+    const scrollReadout = document.getElementById('scroll-readout');
+    const statusReadout = document.getElementById('status-readout');
+    const sceneButtons = Array.from(document.querySelectorAll('button[data-scene]'));
+    const btnTap = document.getElementById('btn-tap');
+    const btnTheme = document.getElementById('btn-theme');
+    const btnCalm = document.getElementById('btn-calm');
+
+    art.addEventListener('dotwork-ready', (ev) => {
+      const iface = ev.detail;
+      statusReadout.textContent = `ready · ${iface.params.length} params · ${iface.scenes.length} scenes`;
+    });
+
+    art.addEventListener('dotwork-error', (ev) => {
+      statusReadout.textContent = `error: ${ev.detail?.message ?? ev.detail}`;
+    });
+
+    art.addEventListener('dotwork-scroll', (ev) => {
+      scrollReadout.textContent = `scroll ${ev.detail.value.toFixed(2)}`;
+    });
+
+    for (const btn of sceneButtons) {
+      btn.addEventListener('click', () => {
+        const scene = btn.dataset.scene;
+        art.goToScene(scene);
+        for (const b of sceneButtons) b.classList.toggle('active', b === btn);
+      });
+    }
+
+    btnTap.addEventListener('click', () => {
+      art.fireCue('tap');
+    });
+
+    btnTheme.addEventListener('click', () => {
+      const root = document.documentElement;
+      const next = root.getAttribute('data-theme') === 'light' ? 'dark' : 'light';
+      root.setAttribute('data-theme', next);
+      btnTheme.textContent = `Theme: ${next === 'light' ? 'Light' : 'Dark'}`;
+    });
+
+    let calm = false;
+    btnCalm.addEventListener('click', () => {
+      calm = !calm;
+      art.setAttribute('calm', calm ? 'true' : 'false');
+      btnCalm.textContent = `Calm: ${calm ? 'On' : 'Off'}`;
+      btnCalm.classList.toggle('active', calm);
+    });
+  </script>
+</body>
+</html>

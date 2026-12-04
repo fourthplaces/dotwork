@@ -5,6 +5,7 @@ import { createElement, useEffect, useRef, useState, useMemo, type ReactElement 
 import { createPlayer, type DotworkPlayer, type PlayerOptions } from './player.ts';
 import { containerStyle, posterStyle, parseAspect } from './layout.ts';
 import { posterOf } from './container.ts';
+import { bindScrollDriver } from './scroll.ts';
 import type {
   CalmSetting, CueEvent, DotworkSource, Fit, ParamInput, PlayerInterface,
   PlayerStateEvent, SlotInput, TransitionInput, DriverInput,
@@ -18,6 +19,13 @@ export interface DotworkCanvasProps {
   playing?: boolean;
   maxDpr?: number;
   physicalScale?: number | 'auto';
+  pauseWhenOffscreen?: boolean;
+  stopAtPass?: string | null;
+  interactive?: boolean;
+  /** Bind scroll progress (`0..1`) directly to the player's driver with zero React re-renders. */
+  scrollTarget?: { current: Element | null } | Element | string | 'viewport' | null;
+  /** Critically damped spring smoothing for `scrollTarget` (default `{ smooth: 0.14, driver: 'scroll' }`). */
+  scrollSpring?: { smooth?: number; driver?: string };
   params?: Record<string, ParamInput>;
   roles?: Record<string, string>;
   slots?: Record<string, SlotInput>;
@@ -55,6 +63,8 @@ export function DotworkCanvas(props: DotworkCanvasProps): ReactElement {
       playing: props.playing ?? true,
       maxDpr: props.maxDpr,
       physicalScale: props.physicalScale,
+      pauseWhenOffscreen: props.pauseWhenOffscreen,
+      stopAtPass: props.stopAtPass,
       readerWasm: props.readerWasm,
     });
     playerRef.current = player;
@@ -85,10 +95,41 @@ export function DotworkCanvas(props: DotworkCanvasProps): ReactElement {
     if (props.scene) p.goToScene(props.scene, props.transition);
   }, [props.params, props.roles, props.slots, props.drivers, props.scene, props.transition]);
 
-  // Apply playing / calm / fit
+  // Apply playing / calm / fit / stopAtPass
   useEffect(() => { playerRef.current?.setPlaying(props.playing ?? true); }, [props.playing]);
   useEffect(() => { playerRef.current?.setCalm(props.calm ?? 'auto'); }, [props.calm]);
   useEffect(() => { playerRef.current?.setFit(props.fit ?? 'cover'); }, [props.fit]);
+  useEffect(() => { playerRef.current?.setStopAtPass(props.stopAtPass ?? null); }, [props.stopAtPass]);
+
+  // Zero-re-render scroll driver binding
+  useEffect(() => {
+    const p = playerRef.current;
+    if (!p || !props.scrollTarget) return;
+    const rawTarget = props.scrollTarget;
+    const isViewport = rawTarget === 'viewport';
+    const targetEl = isViewport
+      ? null
+      : typeof rawTarget === 'string'
+        ? rawTarget
+        : 'current' in rawTarget
+          ? rawTarget.current
+          : rawTarget;
+    return bindScrollDriver(p, {
+      mode: isViewport ? 'viewport' : 'element',
+      target: targetEl,
+      smooth: props.scrollSpring?.smooth ?? 0.14,
+      driver: props.scrollSpring?.driver ?? 'scroll',
+    });
+  }, [props.src, props.scrollTarget, props.scrollSpring?.smooth, props.scrollSpring?.driver]);
+
+  // Optional tap cue on click
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el || !props.interactive) return;
+    const onClick = () => playerRef.current?.fireCue('tap');
+    el.addEventListener('click', onClick);
+    return () => el.removeEventListener('click', onClick);
+  }, [props.interactive]);
 
   // SSR poster
   const poster = useMemo(() => {

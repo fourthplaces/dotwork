@@ -2,10 +2,11 @@
 // control the host API promises. One player = one bundle = one engine session. The engine is loaded
 // lazily through a standard dynamic `import()` the first time a bundle of that kind plays.
 
-import { engineKind, guardValue, normalizeColor, resolveInterface } from './bundle.ts';
+import { engineKind, guardValue, resolveInterface } from './bundle.ts';
 import { Timeline, type Control } from './clock.ts';
 import { LoadedDotwork, openDotwork, type OpenOptions, type PosterInfo } from './container.ts';
 import { backingSize, fitBox, mmPerPx, parseAspect } from './layout.ts';
+import { isCssVarColor, resolveCssColor } from './scroll.ts';
 import type {
   CalmSetting, CaptureOptions, CueEvent, DotworkConfigShape, DotworkSource,
   DriverInput, DriverSubscribable, Fit, ParamInput, PlayerInterface, PlayerSnapshot,
@@ -30,6 +31,10 @@ export interface PlayerOptions {
   fetch?: typeof globalThis.fetch;
   /** Seconds of timeline to keep for `renderFrameAt`; `null` keeps all. */
   history?: number | null;
+  /** Pause rendering automatically when the element scrolls offscreen (default `true`). */
+  pauseWhenOffscreen?: boolean;
+  /** Optional debug/inspector hook: stop after rendering the named pass. */
+  stopAtPass?: string | null;
 }
 
 export interface DotworkPlayer<T extends DotworkConfigShape = DotworkConfigShape> {
@@ -57,6 +62,7 @@ export interface DotworkPlayer<T extends DotworkConfigShape = DotworkConfigShape
   setPlaying(playing: boolean): void;
   setCalm(calm: CalmSetting): void;
   setFit(fit: Fit): void;
+  setStopAtPass(passId: string | null): void;
   resize(): void;
   getSnapshot(): PlayerSnapshot;
   renderFrameAt(time: number, width: number, height: number, dpr?: number): Promise<RenderedFrame>;
@@ -114,7 +120,15 @@ class PlayerImpl {
   private playing: boolean;
   private maxDpr: number;
   private physicalScale: number | 'auto' | undefined;
+  private pauseWhenOffscreen: boolean;
+  private stopAtPass: string | null;
+  private visible = true;
   private ro: ResizeObserver | null = null;
+  private io: IntersectionObserver | null = null;
+  private themeMo: MutationObserver | null = null;
+  private colorSchemeMq: MediaQueryList | null = null;
+  private onThemeChange = () => this.refreshCssVarRoles();
+  private cssVarRoles = new Map<string, string>();
   private cssWidth = 0;
   private cssHeight = 0;
   private driverSubs: Array<() => void> = [];
@@ -135,6 +149,8 @@ class PlayerImpl {
     this.playing = opts.playing ?? true;
     this.maxDpr = opts.maxDpr ?? 2;
     this.physicalScale = opts.physicalScale;
+    this.pauseWhenOffscreen = opts.pauseWhenOffscreen ?? true;
+    this.stopAtPass = opts.stopAtPass ?? null;
     this.ac = new AbortController();
     if (opts.signal) opts.signal.addEventListener('abort', () => this.dispose(), { once: true });
 
@@ -144,7 +160,9 @@ class PlayerImpl {
     );
 
     this.element = document.createElement('div');
-    this.element.style.cssText = 'position:relative;display:block;overflow:hidden;width:100%';
+    this.element.style.cssText = this.aspect
+      ? 'position:relative;display:block;overflow:hidden;width:100%'
+      : 'position:relative;display:block;overflow:hidden;width:100%;height:100%';
     if (this.aspect) this.element.style.aspectRatio = String(Math.round(this.aspect * 1e6) / 1e6);
 
     this.ready = new Promise<PlayerInterface>((resolve, reject) => {
@@ -183,7 +201,10 @@ class PlayerImpl {
       const pa = this.poster.width && this.poster.height ? this.poster.width / this.poster.height : null;
       if (pa) {
         this.aspect = pa;
-        this.element.style.aspectRatio = String(Math.round(pa * 1e6) / 1e6);
+        const rect = this.element.getBoundingClientRect();
+        if (rect.height <= 0) {
+          this.element.style.aspectRatio = String(Math.round(pa * 1e6) / 1e6);
+        }
       }
     }
 
@@ -224,12 +245,31 @@ class PlayerImpl {
     const session = await engine.createSession({ offscreen: false });
     if (this.disposed) { session.dispose(); engine.dispose(); return; }
     this.session = session;
+    session.setStopAtPass?.(this.stopAtPass);
+
+    // Replay any controls pushed before async engine boot completed (e.g. initial roles/scene/scroll).
+    for (const tc of this.timeline.between(null, this.time)) {
+      session.apply(tc.control, this.timeline.clockAt(tc.at));
+    }
 
     session.element.style.cssText = 'position:absolute;inset:0;width:100%;height:100%';
     this.element.appendChild(session.element);
 
     this.ro = new ResizeObserver(() => this.onResize());
     this.ro.observe(this.element);
+    if (this.pauseWhenOffscreen && typeof IntersectionObserver !== 'undefined') {
+      this.io = new IntersectionObserver((entries) => {
+        const entry = entries[entries.length - 1];
+        if (!entry) return;
+        const wasVisible = this.visible;
+        this.visible = entry.isIntersecting;
+        if (this.visible && !wasVisible) {
+          this.lastFrameMs = null;
+          this.scheduleFrame();
+        }
+      });
+      this.io.observe(this.element);
+    }
     this.onResize();
     this.scheduleFrame();
     this.resolveMounted();
@@ -279,7 +319,39 @@ class PlayerImpl {
   }
 
   setRole(role: string, color: string) {
-    this.pushControl({ kind: 'role', role, color: normalizeColor(color) });
+    if (isCssVarColor(color)) {
+      this.cssVarRoles.set(role, color);
+      this.ensureThemeObserver();
+    } else {
+      this.cssVarRoles.delete(role);
+    }
+    this.pushControl({ kind: 'role', role, color: resolveCssColor(color, this.element) });
+  }
+
+  private ensureThemeObserver() {
+    if (this.themeMo || typeof document === 'undefined' || !document.documentElement) return;
+    if (typeof MutationObserver !== 'undefined') {
+      this.themeMo = new MutationObserver(this.onThemeChange);
+      this.themeMo.observe(document.documentElement, {
+        attributes: true,
+        attributeFilter: ['class', 'style', 'data-theme', 'data-color-scheme'],
+      });
+    }
+    if (typeof matchMedia === 'function') {
+      this.colorSchemeMq = matchMedia('(prefers-color-scheme: dark)');
+      this.colorSchemeMq.addEventListener?.('change', this.onThemeChange);
+    }
+  }
+
+  private refreshCssVarRoles() {
+    if (this.disposed || this.cssVarRoles.size === 0) return;
+    for (const [role, expr] of this.cssVarRoles) {
+      try {
+        this.pushControl({ kind: 'role', role, color: resolveCssColor(expr, this.element) });
+      } catch {
+        // Ignore transient unresolved custom properties during theme switches.
+      }
+    }
   }
 
   setSlot(id: string, value: SlotInput) {
@@ -370,6 +442,12 @@ class PlayerImpl {
     this.scheduleFrame();
   }
 
+  setStopAtPass(passId: string | null) {
+    this.stopAtPass = passId;
+    this.session?.setStopAtPass?.(passId);
+    this.scheduleFrame();
+  }
+
   private effectiveCalm(): boolean {
     if (this.calm === 'auto') {
       return typeof matchMedia !== 'undefined' && matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -399,7 +477,7 @@ class PlayerImpl {
   // -- frame loop -----------------------------------------------------------
 
   private scheduleFrame() {
-    if (this.disposed || this.rafId) return;
+    if (this.disposed || this.rafId || (this.pauseWhenOffscreen && !this.visible)) return;
     this.rafId = requestAnimationFrame((ts) => this.tick(ts));
   }
 
@@ -516,6 +594,9 @@ class PlayerImpl {
     this.ac.abort();
     if (this.rafId) cancelAnimationFrame(this.rafId);
     this.ro?.disconnect();
+    this.io?.disconnect();
+    this.themeMo?.disconnect();
+    this.colorSchemeMq?.removeEventListener?.('change', this.onThemeChange);
     for (const off of this.driverSubs) off();
     this.session?.dispose();
     this.engine?.dispose();

@@ -31,3 +31,8 @@ export {
 export { parseAspect, containerStyle, posterStyle, fitBox, backingSize, mmPerPx, applyStyle } from './layout.ts';
 
 export { Timeline, crossedCues, MAX_STEP_SECS } from './clock.ts';
+
+export {
+  ScrollSpring, resolveCssColor, isCssVarColor, measureScrollProgress, bindScrollDriver,
+  type ScrollBindOptions, type ScrollDriverSink,
+} from './scroll.ts';
