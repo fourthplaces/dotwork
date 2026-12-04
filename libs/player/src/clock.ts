@@ -37,10 +37,21 @@ export class Timeline {
   /** Controls before this time were dropped (`historySecs`); frames earlier than it can't be made. */
   floor = 0;
 
+  // O(1) running clock head so live playback never scans the full control log per frame.
+  private headAt = 0;
+  private headPlaying: boolean;
+  private headCalm: boolean;
+  private headCue = 0;
+  private headAmbient = 0;
+  private headLastInput: number | null = null;
+
   constructor(
     readonly initial: { playing: boolean; calm: boolean },
     readonly historySecs: number | null = null,
-  ) {}
+  ) {
+    this.headPlaying = initial.playing;
+    this.headCalm = initial.calm;
+  }
 
   get controls(): readonly TimedControl[] {
     return this.list;
@@ -59,6 +70,14 @@ export class Timeline {
         }
       }
     }
+    const dt = at - this.headAt;
+    if (this.headPlaying) this.headCue += dt;
+    if (this.headPlaying && !this.headCalm) this.headAmbient += dt;
+    this.headAt = at;
+    if (control.kind === 'playing') this.headPlaying = control.value;
+    else if (control.kind === 'calm') this.headCalm = control.value;
+    if (INPUT.has(control.kind)) this.headLastInput = at;
+
     const timed = { at, seq: this.seq++, control };
     this.list.push(timed);
     if (this.historySecs !== null) this.trim(at - this.historySecs);
@@ -80,8 +99,20 @@ export class Timeline {
     return this.historySecs === null || t >= this.floor;
   }
 
-  /** The clocks at player time `t`. */
+  /** The clocks at player time `t` (O(1) at the live head, exact replay for past timestamps). */
   clockAt(t: number): ReaderClock {
+    if (t >= this.headAt) {
+      const dt = t - this.headAt;
+      const cue = this.headPlaying ? this.headCue + dt : this.headCue;
+      const ambient = this.headPlaying && !this.headCalm ? this.headAmbient + dt : this.headAmbient;
+      return {
+        transition_secs: t,
+        cue_clock: { mode: this.headPlaying ? 'free_running' : 'paused', secs: cue },
+        ambient_secs: ambient,
+        since_last_input_secs: this.headLastInput === null ? t : t - this.headLastInput,
+        calm: this.headCalm,
+      };
+    }
     let playing = this.initial.playing;
     let calm = this.initial.calm;
     let cue = 0;

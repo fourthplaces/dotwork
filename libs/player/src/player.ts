@@ -63,6 +63,7 @@ export interface DotworkPlayer<T extends DotworkConfigShape = DotworkConfigShape
   setCalm(calm: CalmSetting): void;
   setFit(fit: Fit): void;
   setStopAtPass(passId: string | null): void;
+  requestFrame(): void;
   resize(): void;
   getSnapshot(): PlayerSnapshot;
   renderFrameAt(time: number, width: number, height: number, dpr?: number): Promise<RenderedFrame>;
@@ -133,6 +134,7 @@ class PlayerImpl {
   private cssHeight = 0;
   private driverSubs: Array<() => void> = [];
   private driverPolls = new Map<string, () => number>();
+  private lastPolledDrivers = new Map<string, number>();
   private listeners = new Map<string, Set<Listener<unknown>>>();
   private resolveReady!: (iface: PlayerInterface) => void;
   private rejectReady!: (err: unknown) => void;
@@ -476,6 +478,10 @@ class PlayerImpl {
 
   // -- frame loop -----------------------------------------------------------
 
+  requestFrame() {
+    this.scheduleFrame();
+  }
+
   private scheduleFrame() {
     if (this.disposed || this.rafId || (this.pauseWhenOffscreen && !this.visible)) return;
     this.rafId = requestAnimationFrame((ts) => this.tick(ts));
@@ -490,11 +496,17 @@ class PlayerImpl {
     this.lastFrameMs = timestamp;
     if (this.playing) this.time += dt;
 
-    // Poll drivers
+    // Poll drivers in-phase right before rendering (keep loop running if any driver moved).
+    let driverMoved = false;
     for (const [id, poll] of this.driverPolls) {
       const v = poll();
-      this.timeline.push(this.time, { kind: 'driver', id, value: v });
-      this.session.apply({ kind: 'driver', id, value: v }, this.timeline.clockAt(this.time));
+      const prev = this.lastPolledDrivers.get(id);
+      if (prev === undefined || Math.abs(v - prev) > 1e-6) {
+        this.lastPolledDrivers.set(id, v);
+        driverMoved = true;
+        const clock = this.timeline.clockAt(this.time);
+        this.session.apply({ kind: 'driver', id, value: v }, clock);
+      }
     }
 
     const size = this.frameSize();
@@ -509,7 +521,7 @@ class PlayerImpl {
     this.animating = resolved?.animate ?? false;
     this.emit('frame', undefined);
 
-    if (this.animating && this.playing) this.scheduleFrame();
+    if ((this.animating && this.playing) || driverMoved) this.scheduleFrame();
   }
 
   // -- queries --------------------------------------------------------------

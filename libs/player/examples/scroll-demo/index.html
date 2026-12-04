@@ -1,45 +1,79 @@
 <!doctype html>
-<html lang="en" data-theme="dark">
+<html lang="en" data-theme="midnight">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Currents — Dotwork Scroll-Bound Web Player</title>
+  <title>The Surface That Remembers — Dotwork Editorial Scroll Demo</title>
   <style>
     :root,
-    :root[data-theme="dark"] {
+    :root[data-theme="midnight"] {
       --art-ink: #1d1638;
       --art-accent: #ff48b0;
-      --bg: #0b0914;
+      --bg: #08060f;
       --fg: #f4f1fb;
-      --muted: rgba(244, 241, 251, 0.72);
-      --glass: rgba(16, 13, 30, 0.58);
-      --border: rgba(255, 255, 255, 0.14);
+      --fg-soft: rgba(244, 241, 251, 0.80);
+      --muted: rgba(244, 241, 251, 0.56);
+      --panel: rgba(12, 10, 24, 0.62);
+      --panel-strong: rgba(12, 10, 24, 0.78);
+      --border: rgba(255, 255, 255, 0.12);
+      --pill-bg: rgba(255, 255, 255, 0.08);
+      --pill-hover: rgba(255, 255, 255, 0.16);
+      --accent-text: #ff7cc7;
     }
 
-    :root[data-theme="light"] {
-      --art-ink: #27325c;
-      --art-accent: #00b8d9;
-      --bg: #eef2f8;
-      --fg: #131726;
-      --muted: rgba(19, 23, 38, 0.72);
-      --glass: rgba(255, 255, 255, 0.72);
-      --border: rgba(19, 23, 38, 0.14);
+    :root[data-theme="paper"] {
+      --art-ink: #27335c;
+      --art-accent: #00a8c8;
+      --bg: #eef2f7;
+      --fg: #121624;
+      --fg-soft: rgba(18, 22, 36, 0.84);
+      --muted: rgba(18, 22, 36, 0.56);
+      --panel: rgba(250, 251, 255, 0.74);
+      --panel-strong: rgba(250, 251, 255, 0.86);
+      --border: rgba(18, 22, 36, 0.12);
+      --pill-bg: rgba(18, 22, 36, 0.06);
+      --pill-hover: rgba(18, 22, 36, 0.12);
+      --accent-text: #007b94;
+    }
+
+    :root[data-theme="copper"] {
+      --art-ink: #29150e;
+      --art-accent: #ff8c3a;
+      --bg: #110906;
+      --fg: #fbf3ec;
+      --fg-soft: rgba(251, 243, 236, 0.82);
+      --muted: rgba(251, 243, 236, 0.56);
+      --panel: rgba(24, 13, 9, 0.64);
+      --panel-strong: rgba(24, 13, 9, 0.80);
+      --border: rgba(255, 210, 175, 0.15);
+      --pill-bg: rgba(255, 210, 175, 0.09);
+      --pill-hover: rgba(255, 210, 175, 0.18);
+      --accent-text: #ffad6b;
     }
 
     * { box-sizing: border-box; }
+
+    html {
+      scroll-behavior: smooth;
+    }
+
     html, body {
       margin: 0;
       padding: 0;
       background: var(--bg);
       color: var(--fg);
-      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter", system-ui, sans-serif;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif;
       -webkit-font-smoothing: antialiased;
+      text-rendering: optimizeLegibility;
+      transition: background 320ms ease, color 320ms ease;
     }
 
+    /* Full-bleed sticky generative backdrop */
     .stage {
       position: fixed;
       inset: 0;
       z-index: 0;
+      will-change: transform;
     }
 
     dotwork-canvas {
@@ -47,191 +81,510 @@
       height: 100%;
     }
 
-    .hud {
+    /* Subtle edge gradient so editorial copy stays effortless to read while keeping the right side wide open */
+    .scrim {
       position: fixed;
-      top: 16px;
-      left: 16px;
-      right: 16px;
-      z-index: 10;
+      inset: 0;
+      z-index: 1;
+      pointer-events: none;
+      background: linear-gradient(
+        90deg,
+        var(--bg) 0%,
+        color-mix(in srgb, var(--bg) 42%, transparent) 44%,
+        transparent 74%
+      );
+      opacity: 0.72;
+      transition: opacity 320ms ease;
+    }
+
+    /* Reading progress hairline */
+    .progress-track {
+      position: fixed;
+      top: 0;
+      left: 0;
+      right: 0;
+      height: 2.5px;
+      z-index: 30;
+      background: rgba(255, 255, 255, 0.08);
+      pointer-events: none;
+    }
+
+    .progress-fill {
+      height: 100%;
+      width: 100%;
+      transform-origin: left center;
+      transform: scaleX(0);
+      background: var(--art-accent);
+      will-change: transform;
+    }
+
+    /* Top masthead */
+    .masthead {
+      position: fixed;
+      top: 14px;
+      left: 20px;
+      right: 20px;
+      z-index: 20;
       display: flex;
       flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
       gap: 10px;
-      padding: 10px 14px;
+      padding: 9px 14px;
       border-radius: 14px;
-      background: var(--glass);
+      background: var(--panel);
       border: 1px solid var(--border);
-      backdrop-filter: blur(18px);
-      -webkit-backdrop-filter: blur(18px);
+      backdrop-filter: blur(20px);
+      -webkit-backdrop-filter: blur(20px);
     }
 
-    .hud-title {
+    .brand {
       display: flex;
-      align-items: baseline;
+      align-items: center;
       gap: 10px;
-      font-size: 14px;
+      font-size: 13px;
       font-weight: 600;
       letter-spacing: -0.01em;
     }
 
-    .hud-meta {
+    .brand-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 999px;
+      background: var(--art-accent);
+      box-shadow: 0 0 12px var(--art-accent);
+    }
+
+    .telemetry {
       font-size: 12px;
       font-weight: 500;
       color: var(--muted);
       font-variant-numeric: tabular-nums;
     }
 
-    .hud-controls {
+    .controls {
       display: flex;
       flex-wrap: wrap;
       align-items: center;
       gap: 6px;
     }
 
+    .group {
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      padding: 2px;
+      border-radius: 9px;
+      background: var(--pill-bg);
+      border: 1px solid var(--border);
+    }
+
     button {
       appearance: none;
-      border: 1px solid var(--border);
-      background: rgba(255, 255, 255, 0.08);
-      color: var(--fg);
-      border-radius: 8px;
-      padding: 5px 10px;
-      font-size: 12px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--fg-soft);
+      border-radius: 7px;
+      padding: 4px 9px;
+      font-size: 11.5px;
       font-weight: 500;
       cursor: pointer;
-      transition: background 140ms ease, border-color 140ms ease;
+      transition: background 150ms ease, color 150ms ease, border-color 150ms ease;
     }
 
     button:hover {
-      background: rgba(255, 255, 255, 0.16);
+      background: var(--pill-hover);
+      color: var(--fg);
     }
 
     button.active {
       background: var(--art-accent);
-      border-color: transparent;
       color: #fff;
     }
 
-    .story {
+    button.standalone {
+      border-color: var(--border);
+      background: var(--pill-bg);
+    }
+
+    /* Editorial article container */
+    .article {
       position: relative;
-      z-index: 2;
-      height: 400vh;
+      z-index: 5;
+      max-width: 1280px;
+      margin: 0 auto;
+      padding: 0 28px 18vh;
       pointer-events: none;
     }
 
-    .chapter {
-      height: 100vh;
+    .hero {
+      min-height: 96vh;
       display: flex;
-      align-items: flex-end;
-      padding: 0 32px 64px;
+      flex-direction: column;
+      justify-content: flex-end;
+      padding: 110px 0 84px;
+      max-width: 600px;
     }
 
-    .card {
-      max-width: 440px;
-      padding: 22px 26px;
-      border-radius: 18px;
-      background: var(--glass);
-      border: 1px solid var(--border);
-      backdrop-filter: blur(20px);
-      -webkit-backdrop-filter: blur(20px);
-      pointer-events: auto;
-    }
-
-    .eyebrow {
-      font-size: 11px;
+    .kicker {
+      font-size: 11.5px;
+      font-weight: 600;
+      letter-spacing: 0.14em;
       text-transform: uppercase;
-      letter-spacing: 0.12em;
-      color: var(--muted);
-      margin-bottom: 6px;
+      color: var(--accent-text);
+      margin-bottom: 14px;
     }
 
-    h1, h2 {
-      margin: 0 0 8px;
-      font-size: 26px;
-      line-height: 1.15;
-      letter-spacing: -0.02em;
+    .hero h1 {
+      margin: 0 0 18px;
+      font-family: Georgia, "Iowan Old Style", "New York", "Times New Roman", serif;
+      font-size: clamp(40px, 6vw, 66px);
+      font-weight: 500;
+      line-height: 1.04;
+      letter-spacing: -0.025em;
     }
 
-    p {
-      margin: 0;
-      font-size: 14px;
+    .dek {
+      margin: 0 0 26px;
+      font-size: 19px;
       line-height: 1.5;
+      color: var(--fg-soft);
+      font-weight: 400;
+    }
+
+    .byline {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 12px;
+      font-size: 12.5px;
       color: var(--muted);
+    }
+
+    .byline strong {
+      color: var(--fg);
+      font-weight: 600;
+    }
+
+    .scroll-hint {
+      margin-top: 34px;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 12px;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--muted);
+    }
+
+    /* Article sections */
+    .section {
+      padding: 18vh 0;
+      max-width: 540px;
+    }
+
+    .prose-card {
+      pointer-events: auto;
+      padding: 30px 32px;
+      border-radius: 22px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      backdrop-filter: blur(22px);
+      -webkit-backdrop-filter: blur(22px);
+      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.24);
+      transition: background 320ms ease, border-color 320ms ease;
+    }
+
+    .chapter-num {
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: 0.14em;
+      text-transform: uppercase;
+      color: var(--accent-text);
+      margin-bottom: 10px;
+    }
+
+    .prose-card h2 {
+      margin: 0 0 14px;
+      font-family: Georgia, "Iowan Old Style", "New York", serif;
+      font-size: 28px;
+      font-weight: 500;
+      line-height: 1.18;
+      letter-spacing: -0.015em;
+    }
+
+    .prose-card p {
+      margin: 0 0 16px;
+      font-size: 16px;
+      line-height: 1.68;
+      color: var(--fg-soft);
+    }
+
+    .prose-card p:last-child {
+      margin-bottom: 0;
+    }
+
+    code {
+      font-family: ui-monospace, "SF Mono", Menlo, monospace;
+      font-size: 0.86em;
+      padding: 1.5px 6px;
+      border-radius: 6px;
+      background: var(--pill-bg);
+      border: 1px solid var(--border);
+      color: var(--fg);
+    }
+
+    .inline-trigger {
+      display: inline;
+      padding: 1px 7px;
+      margin: 0 1px;
+      font-size: 0.94em;
+      font-weight: 600;
+      border-radius: 7px;
+      border: 1px solid color-mix(in srgb, var(--art-accent) 45%, transparent);
+      background: color-mix(in srgb, var(--art-accent) 16%, transparent);
+      color: var(--fg);
+      cursor: pointer;
+    }
+
+    .inline-trigger:hover {
+      background: color-mix(in srgb, var(--art-accent) 30%, transparent);
+    }
+
+    blockquote {
+      pointer-events: auto;
+      margin: 10vh 0;
+      padding: 22px 26px;
+      border-left: 3px solid var(--art-accent);
+      background: var(--panel-strong);
+      border-radius: 0 16px 16px 0;
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+      font-family: Georgia, "Iowan Old Style", "New York", serif;
+      font-size: 22px;
+      line-height: 1.42;
+      font-style: italic;
+      color: var(--fg);
+    }
+
+    .widget-row {
+      margin-top: 18px;
+      padding-top: 16px;
+      border-top: 1px solid var(--border);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .widget-label {
+      font-size: 11.5px;
+      font-weight: 600;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: var(--muted);
+      margin-right: 4px;
+    }
+
+    pre {
+      margin: 14px 0 0;
+      padding: 14px 16px;
+      border-radius: 12px;
+      background: rgba(0, 0, 0, 0.34);
+      border: 1px solid var(--border);
+      overflow-x: auto;
+      font-family: ui-monospace, "SF Mono", Menlo, monospace;
+      font-size: 12px;
+      line-height: 1.55;
+      color: #f3effc;
+    }
+
+    :root[data-theme="paper"] pre {
+      background: rgba(18, 22, 36, 0.90);
+    }
+
+    @media (max-width: 720px) {
+      .article { padding: 0 16px 14vh; }
+      .prose-card { padding: 22px 20px; }
+      .masthead { left: 12px; right: 12px; top: 10px; }
+      .scrim {
+        background: linear-gradient(
+          180deg,
+          transparent 0%,
+          color-mix(in srgb, var(--bg) 52%, transparent) 100%
+        );
+      }
     }
   </style>
 </head>
 <body>
+  <div class="progress-track" aria-hidden="true">
+    <div class="progress-fill" id="progress-fill"></div>
+  </div>
+
+  <!-- Live full-bleed Currents shader driven directly in-phase with scroll -->
   <div class="stage">
     <dotwork-canvas
       id="art"
       src="./currents.dotwork"
       fit="cover"
+      max-dpr="1.5"
       scroll-bind="viewport"
-      scroll-smooth="0.14"
+      scroll-smooth="0.32"
       roles="ink:var(--art-ink);accent:var(--art-accent)"
       interactive
     ></dotwork-canvas>
   </div>
+  <div class="scrim" aria-hidden="true"></div>
 
-  <header class="hud">
-    <div class="hud-title">
-      <span>Currents</span>
-      <span class="hud-meta" id="scroll-readout">scroll 0.00</span>
-      <span class="hud-meta" id="status-readout">booting…</span>
+  <header class="masthead">
+    <div class="brand">
+      <span class="brand-dot" aria-hidden="true"></span>
+      <span>Dotwork Journal</span>
+      <span class="telemetry" id="scroll-readout">scroll 0.00</span>
+      <span class="telemetry" id="status-readout">booting…</span>
     </div>
-    <div class="hud-controls">
-      <button type="button" data-scene="currents-classic" class="active">Classic</button>
-      <button type="button" data-scene="cyan-wake">Cyan Wake</button>
-      <button type="button" data-scene="amber-dusk">Amber Dusk</button>
-      <button type="button" id="btn-tap">Tap Cue</button>
-      <button type="button" id="btn-theme">Theme: Dark</button>
-      <button type="button" id="btn-calm">Calm: Off</button>
+    <div class="controls">
+      <div class="group" role="group" aria-label="Scroll smoothness">
+        <button type="button" data-smooth="0.14">Snappy</button>
+        <button type="button" data-smooth="0.32" class="active">Silky</button>
+        <button type="button" data-smooth="0.55">Drift</button>
+      </div>
+      <div class="group" role="group" aria-label="Theme">
+        <button type="button" data-theme-btn="midnight" class="active">Midnight</button>
+        <button type="button" data-theme-btn="paper">Paper</button>
+        <button type="button" data-theme-btn="copper">Copper</button>
+      </div>
+      <button type="button" class="standalone" id="btn-tap">Stir</button>
+      <button type="button" class="standalone" id="btn-calm">Calm: Off</button>
     </div>
   </header>
 
-  <main class="story">
-    <section class="chapter">
-      <div class="card">
-        <div class="eyebrow">01 · Still Water</div>
-        <h1>One compiled <code>.dotwork</code> bundle.</h1>
-        <p>The exact same file running native Metal 2.4 on iOS &amp; macOS renders live here via WebGL2 and Rust WASM — zero bundler required.</p>
+  <article class="article">
+    <header class="hero" data-chapter-scene="currents-classic">
+      <div class="kicker">Issue 04 · Interactive Essay</div>
+      <h1>The Surface That Remembers</h1>
+      <p class="dek">
+        What happens when an editorial illustration isn’t a compressed video loop,
+        but a live 184 KB shader that listens to your thumb, your color palette, and the cadence of the page.
+      </p>
+      <div class="byline">
+        <span>By <strong>Dotwork Studio</strong></span>
+        <span>·</span>
+        <span>3 min read</span>
+        <span>·</span>
+        <span>184 KB <code>currents.dotwork</code></span>
+      </div>
+      <div class="scroll-hint">Scroll to move through the field ↓</div>
+    </header>
+
+    <section class="section" data-chapter-scene="currents-classic">
+      <div class="prose-card">
+        <div class="chapter-num">I · The Field</div>
+        <h2>Beyond the hero MP4</h2>
+        <p>
+          Most animated web essays pay a steep tax: ten megabytes of pre-rendered video that blurs on Retina
+          displays, freezes awkwardly at breakpoints, and ignores dark mode.
+        </p>
+        <p>
+          What you’re looking at right now is different. Behind this column sits a single pure-data
+          <code>.dotwork</code> archive compiled once from WGSL into Metal 2.4, GLSL ES 300, and SPIR-V.
+          Every line, caustic, and metallic highlight is evaluated live on your GPU.
+        </p>
+        <p>
+          Because it’s live, the surface can respond to the story itself — you can
+          <button type="button" class="inline-trigger" data-fire-cue="tap">stir the water</button>
+          mid-sentence, or simply keep scrolling and watch the camera bank over the wake.
+        </p>
       </div>
     </section>
 
-    <section class="chapter">
-      <div class="card">
-        <div class="eyebrow">02 · Midstream Wake</div>
-        <h2>Critically damped scroll scrubbing.</h2>
-        <p>Scrolling drives the <code>scroll</code> driver through a frame-rate-independent spring with zero DOM or React re-renders, sweeping camera tilt, flow angle, and wake turbulence.</p>
+    <blockquote>
+      “Motion in an article shouldn’t fight the reader’s thumb — it should breathe with it.”
+    </blockquote>
+
+    <section class="section" data-chapter-scene="cyan-wake">
+      <div class="prose-card">
+        <div class="chapter-num">II · Wake &amp; Cadence</div>
+        <h2>In-phase scroll springs, zero re-renders</h2>
+        <p>
+          Scroll events arrive in bursts — especially from trackpads and notched wheels. Feeding raw pixel
+          offsets straight into a shader creates visible stepping, while wiring scroll into React state causes
+          layout churn on every frame.
+        </p>
+        <p>
+          Instead, <code>&lt;dotwork-canvas&gt;</code> pipes normalized viewport progress through an analytic
+          critically damped spring stepped inside the exact same <code>requestAnimationFrame</code> tick as
+          WebGL2 — rendering directly to the canvas swapchain with zero 2D blit copies and zero DOM re-renders.
+        </p>
+        <div class="widget-row">
+          <span class="widget-label">Wake</span>
+          <button type="button" class="standalone" data-wake="0.11">Calm (0.11)</button>
+          <button type="button" class="standalone active" data-wake="0.18">Balanced (0.18)</button>
+          <button type="button" class="standalone" data-wake="0.25">Surging (0.25)</button>
+        </div>
       </div>
     </section>
 
-    <section class="chapter">
-      <div class="card">
-        <div class="eyebrow">03 · Living Theme</div>
-        <h2>Reactive CSS variables.</h2>
-        <p>Color roles bind directly to <code>var(--art-ink)</code> and <code>var(--art-accent)</code>. Flip the page theme above to re-tint the shader in real time.</p>
+    <section class="section" data-chapter-scene="amber-dusk">
+      <div class="prose-card">
+        <div class="chapter-num">III · Living Palette</div>
+        <h2>Inheriting the page’s own ink</h2>
+        <p>
+          Generative art often feels pasted onto a webpage because its colors are hardcoded. Dotwork’s
+          <code>roles</code> contract lets an artwork bind directly to CSS custom properties like
+          <code>var(--art-ink)</code> and <code>var(--art-accent)</code>.
+        </p>
+        <p>
+          Switch the essay’s theme below — the browser mutates a single <code>data-theme</code> attribute,
+          and the shader’s uniforms re-tint live on the very next frame with no reload.
+        </p>
+        <div class="widget-row">
+          <span class="widget-label">Essay Theme</span>
+          <button type="button" class="standalone" data-theme-btn="midnight">Midnight</button>
+          <button type="button" class="standalone" data-theme-btn="paper">Paper</button>
+          <button type="button" class="standalone" data-theme-btn="copper">Copper</button>
+        </div>
       </div>
     </section>
 
-    <section class="chapter">
-      <div class="card">
-        <div class="eyebrow">04 · Open Horizon</div>
-        <h2>Tap anywhere for a spring cue.</h2>
-        <p>Click the canvas or press <strong>Tap Cue</strong> to fire the artwork's analytic spring impulse, or toggle <strong>Calm</strong> to honor reduced motion.</p>
+    <section class="section" data-chapter-scene="currents-classic">
+      <div class="prose-card">
+        <div class="chapter-num">IV · Colophon</div>
+        <h2>One compiled file, every surface</h2>
+        <p>
+          The exact <code>currents.dotwork</code> bundle behind this essay is the same file rendered by
+          <code>DotworkPlayer</code> in native Metal on iOS and macOS. Dropping it into any static HTML page
+          takes two lines:
+        </p>
+        <pre>&lt;script type="module" src="dotwork-player.js"&gt;&lt;/script&gt;
+&lt;dotwork-canvas src="./currents.dotwork"
+  scroll-bind="viewport" scroll-smooth="0.32"
+  roles="ink:var(--art-ink);accent:var(--art-accent)"
+  interactive&gt;&lt;/dotwork-canvas&gt;</pre>
+        <div class="widget-row">
+          <span class="widget-label">Try it</span>
+          <button type="button" class="standalone" data-fire-cue="tap">Fire Tap Cue</button>
+          <button type="button" class="standalone" id="btn-top">Back to Top ↑</button>
+        </div>
       </div>
     </section>
-  </main>
+  </article>
 
   <script type="module" src="../../dist/dotwork-player.js"></script>
   <script type="module">
     const art = document.getElementById('art');
     const scrollReadout = document.getElementById('scroll-readout');
     const statusReadout = document.getElementById('status-readout');
-    const sceneButtons = Array.from(document.querySelectorAll('button[data-scene]'));
+    const progressFill = document.getElementById('progress-fill');
     const btnTap = document.getElementById('btn-tap');
-    const btnTheme = document.getElementById('btn-theme');
     const btnCalm = document.getElementById('btn-calm');
+    const btnTop = document.getElementById('btn-top');
+
+    const smoothButtons = Array.from(document.querySelectorAll('button[data-smooth]'));
+    const themeButtons = Array.from(document.querySelectorAll('button[data-theme-btn]'));
+    const wakeButtons = Array.from(document.querySelectorAll('button[data-wake]'));
+    const cueButtons = Array.from(document.querySelectorAll('[data-fire-cue]'));
 
     art.addEventListener('dotwork-ready', (ev) => {
       const iface = ev.detail;
@@ -243,28 +596,43 @@
     });
 
     art.addEventListener('dotwork-scroll', (ev) => {
-      scrollReadout.textContent = `scroll ${ev.detail.value.toFixed(2)}`;
+      const v = ev.detail.value;
+      scrollReadout.textContent = `scroll ${v.toFixed(2)}`;
+      progressFill.style.transform = `scaleX(${v.toFixed(4)})`;
     });
 
-    for (const btn of sceneButtons) {
+    // Smoothness selector
+    for (const btn of smoothButtons) {
       btn.addEventListener('click', () => {
-        const scene = btn.dataset.scene;
-        art.goToScene(scene);
-        for (const b of sceneButtons) b.classList.toggle('active', b === btn);
+        art.setAttribute('scroll-smooth', btn.dataset.smooth);
+        for (const b of smoothButtons) b.classList.toggle('active', b === btn);
       });
     }
 
-    btnTap.addEventListener('click', () => {
-      art.fireCue('tap');
-    });
+    // Theme switcher (mutates data-theme; Dotwork's MutationObserver re-resolves CSS var roles automatically)
+    const setTheme = (theme) => {
+      document.documentElement.setAttribute('data-theme', theme);
+      for (const b of themeButtons) b.classList.toggle('active', b.dataset.themeBtn === theme);
+    };
+    for (const btn of themeButtons) {
+      btn.addEventListener('click', () => setTheme(btn.dataset.themeBtn));
+    }
 
-    btnTheme.addEventListener('click', () => {
-      const root = document.documentElement;
-      const next = root.getAttribute('data-theme') === 'light' ? 'dark' : 'light';
-      root.setAttribute('data-theme', next);
-      btnTheme.textContent = `Theme: ${next === 'light' ? 'Light' : 'Dark'}`;
-    });
+    // Inline wake preset buttons
+    for (const btn of wakeButtons) {
+      btn.addEventListener('click', () => {
+        art.setParam('wake', Number(btn.dataset.wake));
+        for (const b of wakeButtons) b.classList.toggle('active', b === btn);
+      });
+    }
 
+    // Cue triggers
+    btnTap.addEventListener('click', () => art.fireCue('tap'));
+    for (const btn of cueButtons) {
+      btn.addEventListener('click', () => art.fireCue(btn.dataset.fireCue));
+    }
+
+    // Calm toggle
     let calm = false;
     btnCalm.addEventListener('click', () => {
       calm = !calm;
@@ -272,6 +640,30 @@
       btnCalm.textContent = `Calm: ${calm ? 'On' : 'Off'}`;
       btnCalm.classList.toggle('active', calm);
     });
+
+    btnTop.addEventListener('click', () => {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    });
+
+    // Gentle scene transitions as the reader enters each chapter of the essay
+    let activeChapterScene = 'currents-classic';
+    const chapterObserver = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (!entry.isIntersecting) continue;
+          const next = entry.target.getAttribute('data-chapter-scene');
+          if (next && next !== activeChapterScene) {
+            activeChapterScene = next;
+            art.goToScene(next, { duration: 1.4, curve: 'spring(0)' });
+          }
+        }
+      },
+      { rootMargin: '-38% 0px -38% 0px', threshold: 0.01 },
+    );
+
+    for (const el of document.querySelectorAll('[data-chapter-scene]')) {
+      chapterObserver.observe(el);
+    }
   </script>
 </body>
 </html>

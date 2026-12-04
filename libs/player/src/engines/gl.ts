@@ -132,9 +132,16 @@ class GlPool {
   readonly floatTargets: boolean;
   generation = 0;
 
-  constructor() {
-    this.canvas = typeof OffscreenCanvas !== 'undefined' ? new OffscreenCanvas(256, 256) : document.createElement('canvas');
-    const gl = this.canvas.getContext('webgl2', { preserveDrawingBuffer: true, antialias: false }) as WebGL2RenderingContext | null;
+  constructor(targetCanvas?: HTMLCanvasElement) {
+    this.canvas = targetCanvas ?? (typeof OffscreenCanvas !== 'undefined' ? new OffscreenCanvas(256, 256) : document.createElement('canvas'));
+    const gl = this.canvas.getContext('webgl2', {
+      preserveDrawingBuffer: false,
+      antialias: false,
+      depth: false,
+      stencil: false,
+      alpha: !targetCanvas,
+      powerPreference: 'high-performance',
+    }) as WebGL2RenderingContext | null;
     if (!gl) throw new DotworkError('webgl-unavailable', 'WebGL2 is unavailable, so this shader skin shows its poster.');
     this.gl = gl;
     this.frameUbo = gl.createBuffer()!;
@@ -205,6 +212,8 @@ class GlPool {
 }
 
 let pool: GlPool | null = null;
+let directContexts = 0;
+const MAX_DIRECT_CONTEXTS = 4;
 
 function sharedPool(): GlPool {
   if (pool && pool.gl.isContextLost()) {
@@ -263,15 +272,35 @@ export function passesOf(plan: RenderPlan): Map<string, EvaluatedPass> {
   return out;
 }
 
-/** One session's resources in the shared context. */
+/** One session's resources: renders directly into its own WebGL2 canvas (zero blit copy) for up to 4
+ *  live players on a page, falling back seamlessly to the shared WebGL2 pool beyond that. */
 export class GraphRenderer {
   private targets = new Map<string, Target>();
   private media = new Map<string, Media>();
   private generation = -1;
   private readonly frame = new ArrayBuffer(48);
+  private directPool: GlPool | null = null;
 
-  constructor(private readonly graph: PassGraph) {
+  constructor(private readonly graph: PassGraph, directCanvas?: HTMLCanvasElement | null) {
+    if (directCanvas && directContexts < MAX_DIRECT_CONTEXTS) {
+      try {
+        this.directPool = new GlPool(directCanvas);
+        directContexts++;
+        return;
+      } catch {
+        // Fall through to shared pool if direct context fails.
+      }
+    }
     sharedPool(); // throws webgl-unavailable now rather than at the first frame
+  }
+
+  /** True when rendering directly into the target canvas with zero 2D blit overhead. */
+  get isDirect(): boolean {
+    return this.directPool !== null;
+  }
+
+  private activePool(): GlPool {
+    return this.directPool ?? sharedPool();
   }
 
   setMedia(slot: string, source: LiveMedia | null): void {
@@ -292,10 +321,10 @@ export class GraphRenderer {
     plan: RenderPlan,
     size: FrameSize,
     frameIndex: number,
-    out: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D,
+    out: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null,
     stopAtPass?: string | null,
   ): void {
-    const p = sharedPool();
+    const p = this.activePool();
     const gl = p.gl;
     if (this.generation !== p.generation) {
       this.targets.clear();
@@ -307,8 +336,15 @@ export class GraphRenderer {
     }
     const W = Math.max(1, Math.round(size.width));
     const H = Math.max(1, Math.round(size.height));
-    if (p.canvas.width < W) p.canvas.width = W;
-    if (p.canvas.height < H) p.canvas.height = H;
+    if (this.directPool) {
+      if (p.canvas.width !== W || p.canvas.height !== H) {
+        p.canvas.width = W;
+        p.canvas.height = H;
+      }
+    } else {
+      if (p.canvas.width < W) p.canvas.width = W;
+      if (p.canvas.height < H) p.canvas.height = H;
+    }
     const poolH = p.canvas.height;
     const passes = passesOf(plan);
     const fu = plan.frame_uniforms;
@@ -365,13 +401,15 @@ export class GraphRenderer {
       if (isOut) break;
     }
 
-    const canvas = out.canvas;
-    if (canvas.width !== W || canvas.height !== H) {
-      canvas.width = W;
-      canvas.height = H;
+    if (out) {
+      const canvas = out.canvas;
+      if (canvas.width !== W || canvas.height !== H) {
+        canvas.width = W;
+        canvas.height = H;
+      }
+      out.clearRect(0, 0, W, H);
+      out.drawImage(p.canvas, 0, 0, W, H, 0, 0, W, H);
     }
-    out.clearRect(0, 0, W, H);
-    out.drawImage(p.canvas, 0, 0, W, H, 0, 0, W, H);
   }
 
   private target(p: GlPool, node: PassNode, w: number, h: number, isOut: boolean): Target {
@@ -429,10 +467,16 @@ export class GraphRenderer {
   }
 
   dispose(): void {
-    if (!pool || this.generation !== pool.generation) return;
-    for (const t of this.targets.values()) this.freeTarget(pool, t);
-    for (const m of this.media.values()) if (m.tex) pool.gl.deleteTexture(m.tex);
+    const p = this.directPool ?? pool;
+    if (p && this.generation === p.generation) {
+      for (const t of this.targets.values()) this.freeTarget(p, t);
+      for (const m of this.media.values()) if (m.tex) p.gl.deleteTexture(m.tex);
+    }
     this.targets.clear();
     this.media.clear();
+    if (this.directPool) {
+      this.directPool = null;
+      directContexts = Math.max(0, directContexts - 1);
+    }
   }
 }

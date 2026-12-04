@@ -121,18 +121,21 @@ export interface ScrollBindOptions {
 }
 
 export interface ScrollDriverSink {
-  setDriver(id: string, value: number): void;
+  setDriver(id: string, value: number | (() => number)): void;
+  /** Optional wake hook so a single player rAF renders in-phase with the spring. */
+  requestFrame?(): void;
 }
 
 /**
  * Bind page or element scroll progress (`0..1`) through a critically damped spring into a player's
- * driver (default `'scroll'`) using passive listeners + `rAF` with zero DOM/React re-renders.
+ * driver (default `'scroll'`) using passive listeners and in-phase vsync stepping (zero extra rAF
+ * latency and zero DOM/React re-renders).
  */
 export function bindScrollDriver(player: ScrollDriverSink, opts: ScrollBindOptions = {}): () => void {
   if (typeof window === 'undefined' || typeof document === 'undefined') return () => {};
 
   const driver = opts.driver ?? 'scroll';
-  const smooth = opts.smooth ?? 0.14;
+  const smooth = opts.smooth ?? 0.24;
   const resolveTarget = (): Element | null => {
     if (!opts.target) return null;
     if (typeof opts.target === 'string') return document.querySelector(opts.target);
@@ -145,26 +148,56 @@ export function bindScrollDriver(player: ScrollDriverSink, opts: ScrollBindOptio
 
   const initial = measureScrollProgress(mode, resolveTarget());
   const spring = new ScrollSpring(initial, smooth);
-  player.setDriver(driver, spring.value);
-  opts.onProgress?.(spring.value);
-
-  let rafId = 0;
-  let lastTs: number | null = null;
+  let lastNow: number | null = null;
+  let lastReported = -1;
   let stopped = false;
 
-  const tick = (ts: number) => {
-    rafId = 0;
+  const report = (value: number) => {
+    if (Math.abs(value - lastReported) > 1e-5) {
+      lastReported = value;
+      opts.onProgress?.(value);
+    }
+  };
+
+  // In-phase poller: called by PlayerImpl.tick right before session.frame() on the exact same vsync.
+  const poll = (): number => {
+    if (stopped) return spring.value;
+    const now = performance.now();
+    const dt = lastNow === null ? 1 / 60 : Math.min((now - lastNow) / 1000, 0.1);
+    lastNow = now;
+    const snap = reducedMotion() || smooth <= 0;
+    const moving = spring.step(dt, snap);
+    report(spring.value);
+    if (moving) {
+      player.requestFrame?.();
+    } else {
+      lastNow = null;
+    }
+    return spring.value;
+  };
+
+  // Seed the initial value and register the in-phase poller.
+  player.setDriver(driver, spring.value);
+  report(spring.value);
+  if (typeof player.requestFrame === 'function') {
+    player.setDriver(driver, poll);
+  }
+
+  let fallbackRafId = 0;
+  const fallbackTick = () => {
+    fallbackRafId = 0;
     if (stopped) return;
-    const dt = lastTs === null ? 1 / 60 : Math.min((ts - lastTs) / 1000, 0.1);
-    lastTs = ts;
-    const snap = reducedMotion();
+    const now = performance.now();
+    const dt = lastNow === null ? 1 / 60 : Math.min((now - lastNow) / 1000, 0.1);
+    lastNow = now;
+    const snap = reducedMotion() || smooth <= 0;
     const moving = spring.step(dt, snap);
     player.setDriver(driver, spring.value);
-    opts.onProgress?.(spring.value);
+    report(spring.value);
     if (moving) {
-      rafId = requestAnimationFrame(tick);
+      fallbackRafId = requestAnimationFrame(fallbackTick);
     } else {
-      lastTs = null;
+      lastNow = null;
     }
   };
 
@@ -174,13 +207,19 @@ export function bindScrollDriver(player: ScrollDriverSink, opts: ScrollBindOptio
     const snap = reducedMotion() || smooth <= 0;
     spring.setTarget(target, snap);
     if (snap) {
-      player.setDriver(driver, spring.value);
-      opts.onProgress?.(spring.value);
+      if (typeof player.requestFrame === 'function') {
+        player.requestFrame();
+      } else {
+        player.setDriver(driver, spring.value);
+      }
+      report(spring.value);
       return;
     }
-    if (!rafId) {
-      lastTs = null;
-      rafId = requestAnimationFrame(tick);
+    if (typeof player.requestFrame === 'function') {
+      player.requestFrame();
+    } else if (!fallbackRafId) {
+      lastNow = null;
+      fallbackRafId = requestAnimationFrame(fallbackTick);
     }
   };
 
@@ -189,7 +228,7 @@ export function bindScrollDriver(player: ScrollDriverSink, opts: ScrollBindOptio
 
   return () => {
     stopped = true;
-    if (rafId) cancelAnimationFrame(rafId);
+    if (fallbackRafId) cancelAnimationFrame(fallbackRafId);
     window.removeEventListener('scroll', onScrollOrResize);
     window.removeEventListener('resize', onScrollOrResize);
   };

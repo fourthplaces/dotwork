@@ -81,7 +81,7 @@ export const createEngine: CreateEngine = async (ctx: EngineContext) => {
     let legacy: CanvasEngine | null = null;
     let legacyCanvas: HTMLCanvasElement | null = null;
     try {
-      if (graph) renderer = new GraphRenderer(graph);
+      if (graph) renderer = new GraphRenderer(graph, offscreen ? null : canvas);
       else {
         legacyCanvas = document.createElement('canvas');
         legacy = await legacyEngine(b, legacyCanvas);
@@ -90,7 +90,7 @@ export const createEngine: CreateEngine = async (ctx: EngineContext) => {
       reader.free();
       throw err;
     }
-    const out = canvas.getContext('2d') as Ctx2D;
+    const out = renderer?.isDirect ? null : (canvas.getContext('2d') as Ctx2D);
     const media = new Map<string, LiveMedia | null>(images);
     for (const [slot, m] of images) renderer?.setMedia(slot, m);
     const drivers = new Map<string, number>();
@@ -173,8 +173,10 @@ export const createEngine: CreateEngine = async (ctx: EngineContext) => {
               canvas.width = size.width;
               canvas.height = size.height;
             }
-            out.clearRect(0, 0, size.width, size.height);
-            out.drawImage(legacyCanvas, 0, 0, size.width, size.height);
+            if (out) {
+              out.clearRect(0, 0, size.width, size.height);
+              out.drawImage(legacyCanvas, 0, 0, size.width, size.height);
+            }
           }
         }
         if (!offscreen && plan.active_scene) ctx.emit({ type: 'scene', id: plan.active_scene });
