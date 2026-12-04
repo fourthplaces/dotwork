@@ -2,7 +2,10 @@
 
 > **Audience:** Astra (implementing engineer) and the Dotwork / LayerThing design team.  
 > **Goal:** Fold Tim's native macOS **LayerThing** (`git@github.com:fourthplaces/layerthing.git`) into the **Dotwork** monorepo, build **one shared Rust Editor Core (`libs/rust/`)** owned natively inside `dotwork`, hollow out LayerThing's duplicated Swift engine guts so both **LayerThing macOS** and **Dotwork Web Designer** run on the exact same Rust core, and support **Brushwork** (Dotwork's painterly/living-canvas engine) as a first-class capability across both designers.  
-> **Companion Spec:** Read [export-and-player-api.md](export-and-player-api.md) alongside this blueprint — it defines the closed-algebra `.dotwork` bundle format (`skin` + `config` + `baked`), the 4-stage dependency-hashed compile pipeline (`Medium → Prepare → Bake → Live`), `dotwork compile` remixing, `.d.ts` codegen, and the typed `@dotwork/player` React / Web Component / Swift consumer API.
+> **Companion Specs:**
+> - [export-and-player-api.md](export-and-player-api.md) — Closed-algebra `.dotwork` bundle format (`skin` + `config` + `baked`), 4-stage dependency-hashed compile pipeline (`Medium → Prepare → Bake → Live`), `dotwork compile` remixing, `.d.ts` codegen, and the typed `@dotwork/player` React / Web Component / Swift consumer API.
+> - [studio-host-and-swift-ffi.md](studio-host-and-swift-ffi.md) — Portable Rust `DotworkStudio` host (`dotwork serve` + in-process macOS FFI) and verified Swift 6.2 + Metal pressure-test results.
+> - [skin-dsl-and-springs.md](skin-dsl-and-springs.md) — Canonical 6-primitive `dotwork.skin/v1` IR, compiler-generated `FrameUniforms` (`y_sign`) + `Params` + Naga binding map, executable multi-pass/feedback DAG, and analytic O(1) velocity-preserving springs.
 
 ---
 
