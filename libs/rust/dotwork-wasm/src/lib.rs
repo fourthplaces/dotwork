@@ -18,11 +18,10 @@ mod artwork;
 mod reader;
 
 // wasm-bindgen's generated glue is unsafe code (see Cargo.toml's lints).
+// Each module carries its own `#![allow(unsafe_code)]` for the bindgen expansion.
 #[cfg(feature = "studio")]
-#[allow(unsafe_code)]
 mod project;
 #[cfg(feature = "studio")]
-#[allow(unsafe_code)]
 mod studio;
 
 pub use exports::{

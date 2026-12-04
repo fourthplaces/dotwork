@@ -46,6 +46,7 @@ export type {
   SlotKind,
 } from './runtime/types.ts';
 export { resolveBlendedPass } from './runtime/utils.ts';
+export { ArtworkPlayer, ARTWORK_STATUS, type ArtworkFramePlan, type ArtworkPassPlan, type ArtworkPreflight, type ArtworkEvent, type ArtworkNodeRoll, type ArtworkPlayerOptions } from './artworkReader.ts';
 
 /** Where the reader WASM comes from when it isn't beside the glue. */
 export type ReaderWasmSource =

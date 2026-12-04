@@ -9,6 +9,8 @@
     "libs/particle-host/test/**/*.ts",
     "libs/render-host/src/**/*.ts",
     "libs/render-host/test/**/*.ts",
+    "libs/player/src/**/*.ts",
+    "libs/player/test/**/*.ts",
     "designers/dotwork-web/ui/src/**/*.ts",
     "designers/dotwork-web/ui/src/**/*.tsx",
     "designers/dotwork-web/app/src/**/*.ts",

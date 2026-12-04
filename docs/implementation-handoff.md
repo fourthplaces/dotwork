@@ -1,6 +1,6 @@
 # Dotwork implementation handoff
 
-Phase 1 passed its verification gates at `87e4545`. The latest verified `dev` commit, `9ebd9cc`, adds the regression contract for the eight shipped starter modules. The branch containing this document, `codex/phase-2-progress`, holds the subsequent Phase 2 implementation. The initial handoff was `ff87589`. Its full Rust and web gates fail. Phases 3–5 and both issue sign-offs are open.
+Phase 1 passed its verification gates at `87e4545`. The latest verified `dev` commit, `9ebd9cc`, adds the regression contract for the eight shipped starter modules. The branch containing this document, `codex/phase-2-progress`, holds the subsequent Phase 2 implementation. The initial handoff was `ff87589`, followed by the verified release reader at `ce8643c`. Both release WASM packages now build. The Phase 2 web gate is open. Phases 3–5 and both issue sign-offs are open.
 
 ## What has been verified
 
@@ -8,20 +8,24 @@ Phase 1 passed its verification gates at `87e4545`. The latest verified `dev` co
 | --- | --- |
 | Phase 1 shared core | 505 Rust tests passed, as did strict workspace Clippy and `pnpm check:dotwork`. Coverage includes schema upgrades, shader compilation, evaluation, studio commands and undo, the filesystem workspace store, and skin compilation. |
 | Phase 1 macOS baseline | Isolated `agent-verify` passed 205 app tests and 127 engine tests. A headless run on a temporary board opened two pages and 11 canvases and produced a 1080 × 1350 PNG. These counts predate native migration. |
-| Shipped WebAssembly | All nine render-host tests passed again at this checkpoint against the vendored binaries. The golden fixture exercises studio and reader behavior across Currents, Tide, Screen, Poster, Omono, Specks, Riso Print and LayerThing Pop. Browser smoke coverage of those originals and Twin Orbs predates the new UI. |
+| Shipped WebAssembly | All nine render-host tests passed against the original vendored binaries. The golden fixture exercises studio and reader behavior across Currents, Tide, Screen, Poster, Omono, Specks, Riso Print and LayerThing Pop. Browser smoke coverage of those originals and Twin Orbs predates the new UI. |
 | Rust project session | 94 targeted Rust tests passed across the evaluator, timeline and studio. A separate replay compared the native project session to the shipped WASM and matched all 27 snapshots or timeline samples, including removal selection, transition defaults, the exact hold boundary, undo and redo. |
 | Replacement reader | The optimized Rust reader is installed in `libs/render-host/wasm/pkg-reader`. All nine render-host tests passed with this reader and the shipped studio, including the eight-starter golden fixture. The reader build passed 23 native tests and strict Clippy. In a separate WASM run, the host opened the same Currents artwork from ZIP and JSON, matched the 512-byte uniform arenas across 600 frames, retained a stable arena pointer and reproduced a sampled frame after seeking. |
 | Web architecture and state parity | All 15 architecture walls passed. The shared state suite passed all 8,926 checks. The full web gate then stopped during TypeScript compilation. |
 | Native player experiments | Packaged Currents scenes produced frames on Apple Metal and Android GLES/Vulkan. A Rust arena benchmark measured 10,000 frames with zero allocations at 0.661 μs/frame. A temporary Android build produced an API 29 AAR for arm64-v8a and x86_64. The shipping Swift and Android bindings still need integration and their own acceptance runs. |
 
-## Phase 2 work to resume
+## Phase 2 build checkpoint
 
-1. **Rebuild the two WASM packages.** The reader now passes the golden checks for first-frame revision, per-layer carry, preparation flags and driver crossing cues. Finish the studio exports, run `scripts/build-rust-wasm.sh`, and run the existing golden tests against both rebuilt packages together. Keep the fixture from `9ebd9cc` as the reference.
-2. **Finish the workspace server.** Configuration, host, events and routes are in `libs/rust/dotwork-server/src/`. The crate declares missing `server` and `watch` modules and a missing `dotwork-serve` binary entry point. Exercise HTTP commands, snapshots, SSE/WebSocket changes, save conflicts and external reloads through a roots-only server. Separately exercise arbitrary path opening through the native document host.
-3. **Connect the Web Designer.** The board container, pages, graph, dial controls, artwork and activity drawer are present. `designers/dotwork-web/app/src/main.tsx` still needs to provide `onBoardStageElement` and `onArtworkElement` to the app. Verify open/edit/save/reopen against the running server, including undo, attributed activity and revert. Run browser QA on the rebuilt WASM, the example board, and Twin Orbs.
-4. **Finish the consumer player.** `libs/player/src/` contains bundle/container reading, ZIP handling, clock, layout and engine code. The package declares core, React, custom-element and embed entry points whose files are missing. Finish those APIs and test imports in a consumer app, SSR poster layout, deterministic frame rendering, progressive assets and runtime trust enforcement.
+The Rust workspace, both WASM packages, web production bundle, consumer player bundle, and isolated LayerThing macOS build compiled. The overall TypeScript check still fails. The last build-only pass used `AGENT_NAME=dotwork make -C designers/layerthing-macos build`. Earlier verification on this worktree passed 568 Rust tests and strict workspace Clippy.
 
-Reproduce the Phase 2 checks from the repository root. The full Rust tests and Clippy currently stop at the missing modules. The full web check stops at the two missing callbacks.
+| Area | Verified | Remaining |
+| --- | --- | --- |
+| Studio WASM | Both packages build through `scripts/build-rust-wasm.sh`. Live plans for all eight starters and the project snapshot replay match the reference. | Seven of nine render-host tests pass with both replacements installed. Studio document and bundle defaults and the render command catalog differ. A spring interpolation also reaches its endpoint too early. Preserve the golden fixture from `9ebd9cc`. |
+| Workspace server | All 21 server tests passed, including HTTP, WebSocket, SSE, external edits and revision conflicts. Live checks confirmed undo, redo and refusal of a stale save on a disposable board. | When Vite starts alongside a delayed companion, the first gallery request can receive HTTP 500. Verify readiness before first use. |
+| Web Designer | A clean browser tab opened the example board, displayed both pages and 11 canvases, selected Tide, opened its graph and activity drawer, rolled a dial, saved and reloaded the revision. | The board test calls `dialSections` with the wrong arguments and reads `label` from a section whose field is `title`. Both are TypeScript errors. |
+| Consumer player | The public package builds and all 67 package tests passed. React SSR emitted a WebP poster and reserved its measured aspect ratio. | TypeScript rejects the buffer supplied to `Blob` in `libs/player/src/player.ts` and the `InterfaceParam` import in `libs/player/test/bundle.test.ts`. The public Currents browser player also reports a shader link mismatch for the fragment input `_vs2fs_location0`. |
+
+The following commands reproduce the Phase 2 checks from the repository root.
 
 ```sh
 RUSTC_WRAPPER='' cargo test --manifest-path libs/rust/Cargo.toml --workspace
@@ -29,6 +33,10 @@ RUSTC_WRAPPER='' cargo clippy --manifest-path libs/rust/Cargo.toml --workspace -
 RUSTC_WRAPPER='' cargo check --manifest-path libs/rust/Cargo.toml -p dotwork-wasm --no-default-features --target wasm32-unknown-unknown
 RUSTC_WRAPPER='' cargo test --manifest-path libs/rust/Cargo.toml -p dotwork-eval --test timeline -p dotwork-studio --lib
 node libs/bridge/states.test.js
+scripts/build-rust-wasm.sh
+pnpm build
+pnpm --filter @dotwork/player build
+pnpm typecheck:dotwork
 pnpm --filter @dotwork/render-host test
 pnpm check:dotwork
 ```

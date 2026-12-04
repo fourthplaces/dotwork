@@ -29,6 +29,7 @@ from urllib.parse import unquote
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import designer_backend as designer
+import dotwork_companion as companion
 import layer_pipeline as layers
 import layer_playbook as playbook
 import projects_store as store
@@ -283,6 +284,8 @@ class NothingKept(SimpleHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
+        if companion.proxy(self):
+            return
         asked = unquote(self.path.split('?', 1)[0].split('#', 1)[0])
         if asked == '/api/projects':
             self._send_json(200, {
@@ -339,6 +342,8 @@ class NothingKept(SimpleHTTPRequestHandler):
         super().do_GET()
 
     def do_POST(self):
+        if companion.proxy(self):
+            return
         asked = unquote(self.path.split('?', 1)[0].split('#', 1)[0])
         if asked == '/api/notes':
             length = int(self.headers.get('Content-Length', '0'))
@@ -671,6 +676,7 @@ if __name__ == '__main__':
     port = int(sys.argv[1]) if len(sys.argv) > 1 else 8650
     bind = sys.argv[2] if len(sys.argv) > 2 else '127.0.0.1'
     here = str(Path(__file__).resolve().parent)
+    companion.start()
     with ThreadingHTTPServer((bind, port), partial(NothingKept, directory=here)) as server:
         print(
             f'Dotwork server listening at http://{bind}:{port}/ '

@@ -24,7 +24,9 @@
   },
   "dependencies": {
     "@dotwork/particle-host": "workspace:*",
-    "@dotwork/render-host": "workspace:*"
+    "@dotwork/render-host": "workspace:*",
+    "@noble/hashes": "^2.4.0",
+    "fflate": "^0.8.3"
   },
   "peerDependencies": {
     "react": "^19.0.0"

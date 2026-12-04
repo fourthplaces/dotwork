@@ -26,11 +26,13 @@ import {
   normalizeGallery,
 } from './wire.ts';
 
-/** The part of EventSource the engine uses, so tests can drive it. */
+/** Minimal SSE contract the engine writes and reads. Production code wraps the
+ *  native EventSource through an adapter (see main.tsx) that forwards only
+ *  `{ data: string }` payloads, so tests can implement these plain callbacks. */
 export type BoardEventSource = {
   onmessage: ((e: { data: string }) => void) | null;
   onerror: ((e: unknown) => void) | null;
-  close: () => void;
+  close(): void;
 };
 
 export type BoardEngineDeps = {

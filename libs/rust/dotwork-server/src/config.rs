@@ -245,7 +245,7 @@ impl ServerConfig {
                 return true;
             }
         }
-        self.allowed_hosts.iter().any(|allowed| *allowed == name)
+        self.allowed_hosts.contains(&name)
     }
 }
 

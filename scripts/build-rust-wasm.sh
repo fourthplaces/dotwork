@@ -116,6 +116,28 @@ READER_API=(
   'export function initSync(module: { module: SyncInitInput } | SyncInitInput): InitOutput;'
   'export default function __wbg_init'
 )
+ARTWORK_API=(
+  'export class WasmDotworkPlayer {'
+  'constructor(bundle_json: string, options_json?: string | null)'
+  'static preflightJson(bundle_json: string, capabilities_json?: string | null): string;'
+  'static memory(): any;'
+  'static fromBytes(bytes: Uint8Array | number[], options_json?: string | null): WasmDotworkPlayer;'
+  'openFramePlan(y_sign: number, offset_alignment: number): number;'
+  'framePlanJson(): string;'
+  'evalFrame(): number;'
+  'arenaPtr(): number;'
+  'arenaLen(): number;'
+  'statusPtr(): number;'
+  'statusLen(): number;'
+  'advance(dt_secs: number): void;'
+  'setSurface(width_pts: number, height_pts: number, scale: number, mm_per_point?: number | null): void;'
+  'interfaceJson(): string;'
+  'drawableSize(): Uint32Array;'
+  'frameJson(): string;'
+  'renderFrameAtJson(secs: number): string;'
+  'rollJson(seed: string | null | undefined, mode: string): string;'
+  'takeEventsJson(): string;'
+)
 STUDIO_API=(
   'export class WasmRenderStudio {'
   'constructor(studio_doc_json: string, modules_array_json: string);'
@@ -143,6 +165,9 @@ check() {
   for line in "${READER_API[@]}"; do
     grep -qF -- "$line" "$dts" || die "$package: $OUT_NAME.d.ts lost \`$line\`."
   done
+  for line in "${ARTWORK_API[@]}"; do
+    grep -qF -- "$line" "$dts" || die "$package: $OUT_NAME.d.ts lost \`$line\`."
+  done
   for line in "${STUDIO_API[@]}"; do
     if [ "$studio" = yes ]; then
       grep -qF -- "$line" "$dts" || die "$package: $OUT_NAME.d.ts lost \`$line\`."
@@ -152,7 +177,11 @@ check() {
     die "$package: the reader exports studio classes; it must be built with --no-default-features."
   fi
   # A web-target module: it fetches or is handed its .wasm, never inlines it.
-  grep -qF "export function initSync" "$js" || die "$package: $OUT_NAME.js is not a --target web module."
+  # wasm-bindgen ≤0.2.99 writes `export function initSync(…)`;
+  # 0.2.130 writes `export { initSync, __wbg_init as default };`.
+  grep -qF "export function initSync" "$js" \
+    || grep -qF "export { initSync" "$js" \
+    || die "$package: $OUT_NAME.js is not a --target web module."
   grep -qF "${OUT_NAME}_bg.wasm" "$js" || die "$package: $OUT_NAME.js doesn't load ${OUT_NAME}_bg.wasm."
 }
 

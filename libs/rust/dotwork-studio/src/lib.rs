@@ -51,6 +51,7 @@ pub mod error;
 pub mod native;
 pub mod origin;
 pub mod project;
+pub mod render_document;
 pub mod render_project;
 pub mod store;
 pub mod workspace;
@@ -79,4 +80,5 @@ pub use store::{
     normalize, write_with_retry, AccessPolicy, BlobId, ExpectedRev, MemoryStore, ProjectStore, Rev, Roots, StoreEntry,
     StoreError, Stored,
 };
+pub use render_document::RenderDocumentSession;
 pub use workspace::{ProjectCard, ProjectKind, WorkspaceConfig, WorkspaceHost, CARD_KEYS};

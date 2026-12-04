@@ -1,0 +1,534 @@
+// The DotworkPlayer core: loads a `.dotwork`, picks its engine, runs the frame loop, and exposes every
+// control the host API promises. One player = one bundle = one engine session. The engine is loaded
+// lazily through a standard dynamic `import()` the first time a bundle of that kind plays.
+
+import { engineKind, guardValue, normalizeColor, resolveInterface } from './bundle.ts';
+import { Timeline, type Control } from './clock.ts';
+import { LoadedDotwork, openDotwork, type OpenOptions, type PosterInfo } from './container.ts';
+import { backingSize, fitBox, mmPerPx, parseAspect } from './layout.ts';
+import type {
+  CalmSetting, CaptureOptions, CueEvent, DotworkConfigShape, DotworkSource,
+  DriverInput, DriverSubscribable, Fit, ParamInput, PlayerInterface, PlayerSnapshot,
+  PlayerStateEvent, PreloadPolicy, RenderedFrame, RollMode, SlotInput, TransitionInput,
+} from './types.ts';
+import { DotworkError } from './types.ts';
+import type { CreateEngine, Engine, EngineEvent, EngineSession, FrameSize } from './engines/types.ts';
+
+type Listener<T> = (event: T) => void;
+
+export interface PlayerOptions {
+  fit?: Fit;
+  aspect?: number | string | null;
+  calm?: CalmSetting;
+  playing?: boolean;
+  preload?: PreloadPolicy;
+  maxDpr?: number;
+  physicalScale?: number | 'auto';
+  readerWasm?: unknown;
+  signal?: AbortSignal;
+  /** Custom `fetch` for loading bundles and chunks (e.g. in tests or SSR). */
+  fetch?: typeof globalThis.fetch;
+  /** Seconds of timeline to keep for `renderFrameAt`; `null` keeps all. */
+  history?: number | null;
+}
+
+export interface DotworkPlayer<T extends DotworkConfigShape = DotworkConfigShape> {
+  /** Resolves when the bundle's manifest is read and checked; rejects on a bad bundle. */
+  readonly ready: Promise<PlayerInterface>;
+  /** Resolves when the first frame is drawn (the engine is loaded and running). */
+  readonly mounted: Promise<void>;
+  readonly interface: PlayerInterface | null;
+  readonly loaded: LoadedDotwork | null;
+  readonly poster: PosterInfo | null;
+  readonly disposed: boolean;
+
+  // Controls
+  setParam(id: string, value: ParamInput): void;
+  setRole(role: string, color: string): void;
+  setSlot(id: string, value: SlotInput): void;
+  goToScene(id: string, transition?: TransitionInput | null): void;
+  setState(node: string, layer: string, state: string): void;
+  fireCue(id: string): void;
+  setDriver(id: string, value: DriverInput): void;
+  roll(seed: string, mode?: RollMode): void;
+  highlight(ids: string[] | null): void;
+
+  // Lifecycle
+  setPlaying(playing: boolean): void;
+  setCalm(calm: CalmSetting): void;
+  setFit(fit: Fit): void;
+  resize(): void;
+  getSnapshot(): PlayerSnapshot;
+  renderFrameAt(time: number, width: number, height: number, dpr?: number): Promise<RenderedFrame>;
+  capture(opts?: CaptureOptions): Promise<Blob>;
+  dispose(): void;
+
+  // Events
+  on(event: 'cue', listener: Listener<CueEvent>): () => void;
+  on(event: 'scene', listener: Listener<PlayerStateEvent>): () => void;
+  on(event: 'error', listener: Listener<DotworkError>): () => void;
+  on(event: 'ready', listener: Listener<PlayerInterface>): () => void;
+  on(event: 'frame', listener: Listener<void>): () => void;
+  on(event: string, listener: Listener<unknown>): () => void;
+}
+
+/** Create a player for a `.dotwork` source. Attach `player.element` to the DOM. */
+export function createPlayer(source: DotworkSource, opts: PlayerOptions = {}): DotworkPlayer & { element: HTMLElement } {
+  return new PlayerImpl(source, opts) as unknown as DotworkPlayer & { element: HTMLElement };
+}
+
+// ---------------------------------------------------------------------------
+
+type EngineLoader = () => Promise<CreateEngine>;
+
+const ENGINE_LOADERS: Record<string, EngineLoader> = {
+  wgsl: () => import('./engines/wgsl.ts').then((m) => m.createEngine),
+  brushwork: () => import('./engines/brushwork.ts').then((m) => m.createEngine),
+  'web-frame': () => import('./engines/web-frame.ts').then((m) => m.createEngine),
+};
+
+const SUPPORTED = ['wgsl', 'brushwork-gpu', 'web-frame'];
+
+class PlayerImpl {
+  // Public state
+  readonly element: HTMLDivElement;
+  readonly ready: Promise<PlayerInterface>;
+  readonly mounted: Promise<void>;
+  interface: PlayerInterface | null = null;
+  loaded: LoadedDotwork | null = null;
+  poster: PosterInfo | null = null;
+  disposed = false;
+
+  // Internal
+  private engine: Engine | null = null;
+  private session: EngineSession | null = null;
+  private timeline: Timeline;
+  private time = 0;
+  private frameCount = 0;
+  private lastFrameMs: number | null = null;
+  private animating = false;
+  private rafId = 0;
+  private fit: Fit;
+  private aspect: number | null;
+  private calm: CalmSetting;
+  private playing: boolean;
+  private maxDpr: number;
+  private physicalScale: number | 'auto' | undefined;
+  private ro: ResizeObserver | null = null;
+  private cssWidth = 0;
+  private cssHeight = 0;
+  private driverSubs: Array<() => void> = [];
+  private driverPolls = new Map<string, () => number>();
+  private listeners = new Map<string, Set<Listener<unknown>>>();
+  private resolveReady!: (iface: PlayerInterface) => void;
+  private rejectReady!: (err: unknown) => void;
+  private resolveMounted!: () => void;
+  private rejectMounted!: (err: unknown) => void;
+  private ac: AbortController;
+  private lastScene: string | null = null;
+  private lastPlan: import('@dotwork/render-host/reader').RenderPlan | null = null;
+
+  constructor(source: DotworkSource, private opts: PlayerOptions) {
+    this.fit = opts.fit ?? 'cover';
+    this.aspect = parseAspect(opts.aspect);
+    this.calm = opts.calm ?? 'auto';
+    this.playing = opts.playing ?? true;
+    this.maxDpr = opts.maxDpr ?? 2;
+    this.physicalScale = opts.physicalScale;
+    this.ac = new AbortController();
+    if (opts.signal) opts.signal.addEventListener('abort', () => this.dispose(), { once: true });
+
+    this.timeline = new Timeline(
+      { playing: this.playing, calm: this.effectiveCalm() },
+      opts.history ?? null,
+    );
+
+    this.element = document.createElement('div');
+    this.element.style.cssText = 'position:relative;display:block;overflow:hidden;width:100%';
+    if (this.aspect) this.element.style.aspectRatio = String(Math.round(this.aspect * 1e6) / 1e6);
+
+    this.ready = new Promise<PlayerInterface>((resolve, reject) => {
+      this.resolveReady = resolve;
+      this.rejectReady = reject;
+    });
+    this.mounted = new Promise<void>((resolve, reject) => {
+      this.resolveMounted = resolve;
+      this.rejectMounted = reject;
+    });
+
+    this.boot(source).catch((err) => {
+      this.rejectReady(err);
+      this.rejectMounted(err);
+      this.emit('error', err instanceof DotworkError ? err : new DotworkError('invalid-bundle', String(err)));
+    });
+  }
+
+  // -- boot -----------------------------------------------------------------
+
+  private async boot(source: DotworkSource) {
+    const loaded = source instanceof LoadedDotwork ? source : await openDotwork(source, {
+      signal: this.ac.signal,
+      fetch: this.opts.fetch,
+    });
+    if (this.disposed) return;
+    this.loaded = loaded;
+    this.poster = loaded.poster();
+
+    const iface = resolveInterface(loaded.bundle, SUPPORTED);
+    this.interface = iface;
+    this.resolveReady(iface);
+    this.emit('ready', iface);
+
+    if (!this.aspect && this.poster) {
+      const pa = this.poster.width && this.poster.height ? this.poster.width / this.poster.height : null;
+      if (pa) {
+        this.aspect = pa;
+        this.element.style.aspectRatio = String(Math.round(pa * 1e6) / 1e6);
+      }
+    }
+
+    // Load the engine
+    const kind = engineKind(loaded.bundle);
+    const loader = ENGINE_LOADERS[kind];
+    if (!loader) throw new DotworkError('unsupported-runtime', `No engine for "${kind}".`);
+
+    const urls = new Map<string, string>();
+    const assetUrl = async (key: string) => {
+      let url = urls.get(key);
+      if (!url) {
+        const bytes = await loaded.load(key, this.ac.signal);
+        const blob = new Blob([bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)], { type: loaded.assets[key]?.mimeType ?? 'application/octet-stream' });
+        url = URL.createObjectURL(blob);
+        urls.set(key, url);
+      }
+      return url;
+    };
+
+    const createEngine = await loader();
+    if (this.disposed) return;
+
+    const engine = await createEngine({
+      bundle: loaded.bundle,
+      loaded,
+      iface,
+      readerWasm: this.opts.readerWasm as never,
+      signal: this.ac.signal,
+      emit: (ev) => this.onEngineEvent(ev),
+      assetUrl,
+    });
+    if (this.disposed) { engine.dispose(); return; }
+    this.engine = engine;
+
+    const session = await engine.createSession({ offscreen: false });
+    if (this.disposed) { session.dispose(); engine.dispose(); return; }
+    this.session = session;
+
+    session.element.style.cssText = 'position:absolute;inset:0;width:100%;height:100%';
+    this.element.appendChild(session.element);
+
+    this.ro = new ResizeObserver(() => this.onResize());
+    this.ro.observe(this.element);
+    this.onResize();
+    this.scheduleFrame();
+    this.resolveMounted();
+  }
+
+  // -- events ---------------------------------------------------------------
+
+  on(event: string, listener: Listener<unknown>): () => void {
+    let set = this.listeners.get(event);
+    if (!set) { set = new Set(); this.listeners.set(event, set); }
+    set.add(listener);
+    return () => set!.delete(listener);
+  }
+
+  private emit(event: string, data?: unknown) {
+    const set = this.listeners.get(event);
+    if (set) for (const fn of set) fn(data);
+  }
+
+  private onEngineEvent(ev: EngineEvent) {
+    if (ev.type === 'cue') {
+      this.emit('cue', { id: ev.id, source: ev.source, time: this.time } satisfies CueEvent);
+    } else if (ev.type === 'scene') {
+      this.lastScene = ev.id;
+      this.emit('scene', { scene: ev.id, layers: {}, transitioning: false } satisfies PlayerStateEvent);
+    } else if (ev.type === 'error') {
+      this.emit('error', ev.error);
+    }
+  }
+
+  // -- controls -------------------------------------------------------------
+
+  private pushControl(control: Control) {
+    if (this.disposed) return;
+    this.timeline.push(this.time, control);
+    const clock = this.timeline.clockAt(this.time);
+    this.session?.apply(control, clock);
+    this.scheduleFrame();
+  }
+
+  setParam(id: string, value: ParamInput) {
+    if (this.interface) {
+      const p = this.interface.params.find((pp) => pp.id === id);
+      if (p) value = guardValue(p, value, false) as ParamInput;
+    }
+    this.pushControl({ kind: 'param', id, value });
+  }
+
+  setRole(role: string, color: string) {
+    this.pushControl({ kind: 'role', role, color: normalizeColor(color) });
+  }
+
+  setSlot(id: string, value: SlotInput) {
+    if (value === null) {
+      this.pushControl({ kind: 'slot', id, value: { kind: 'clear' } });
+    } else if (typeof value === 'string') {
+      this.pushControl({ kind: 'slot', id, value: { kind: 'text', text: value } });
+    } else if (typeof value === 'object' && 'text' in value) {
+      this.pushControl({ kind: 'slot', id, value: { kind: 'text', text: value.text } });
+    } else if (typeof value === 'object' && 'json' in value) {
+      this.pushControl({ kind: 'slot', id, value: { kind: 'json', data: value.json } });
+    } else if (typeof value === 'object' && 'asset' in value) {
+      this.pushControl({ kind: 'slot', id, value: { kind: 'asset', hash: value.asset } });
+    } else if (isLiveMedia(value)) {
+      this.session?.setMedia?.(id, value as TexImageSource);
+      this.scheduleFrame();
+    }
+  }
+
+  goToScene(id: string, transition?: TransitionInput | null) {
+    const t = transition ? {
+      duration_secs: transition.duration,
+      curve: transition.curve,
+      mode: transition.mode as 'auto' | undefined,
+    } : null;
+    this.pushControl({ kind: 'scene', id, transition: t, brushwork: transition ?? null });
+  }
+
+  setState(node: string, layer: string, state: string) {
+    this.pushControl({ kind: 'state', node, layer, state });
+  }
+
+  fireCue(id: string) {
+    this.pushControl({ kind: 'cue', id, source: 'host' });
+  }
+
+  setDriver(id: string, value: DriverInput) {
+    // Clean up previous subscription for this driver
+    if (typeof value === 'function') {
+      this.driverPolls.set(id, value);
+      return;
+    }
+    if (typeof value === 'object' && value !== null && 'get' in value) {
+      this.subscribeDriver(id, value as DriverSubscribable);
+      return;
+    }
+    this.driverPolls.delete(id);
+    const num = typeof value === 'boolean' ? (value ? 1 : 0) : value;
+    this.pushControl({ kind: 'driver', id, value: num });
+  }
+
+  private subscribeDriver(id: string, sub: DriverSubscribable) {
+    const push = (v: number) => this.pushControl({ kind: 'driver', id, value: v });
+    push(sub.get());
+    if (sub.on) {
+      const off = sub.on('change', push);
+      if (typeof off === 'function') this.driverSubs.push(off);
+    } else if (sub.subscribe) {
+      const result = sub.subscribe(push);
+      if (typeof result === 'function') this.driverSubs.push(result);
+      else if (result && typeof result.unsubscribe === 'function') this.driverSubs.push(() => result.unsubscribe());
+    } else {
+      this.driverPolls.set(id, () => sub.get());
+    }
+  }
+
+  roll(seed: string, mode: RollMode = 'sweet_only') {
+    this.pushControl({ kind: 'roll', seed, mode });
+  }
+
+  highlight(ids: string[] | null) {
+    this.pushControl({ kind: 'highlight', ids });
+  }
+
+  setPlaying(playing: boolean) {
+    this.playing = playing;
+    this.pushControl({ kind: 'playing', value: playing });
+    if (playing) this.scheduleFrame();
+  }
+
+  setCalm(calm: CalmSetting) {
+    this.calm = calm;
+    this.pushControl({ kind: 'calm', value: this.effectiveCalm() });
+  }
+
+  setFit(fit: Fit) {
+    this.fit = fit;
+    this.scheduleFrame();
+  }
+
+  private effectiveCalm(): boolean {
+    if (this.calm === 'auto') {
+      return typeof matchMedia !== 'undefined' && matchMedia('(prefers-reduced-motion: reduce)').matches;
+    }
+    return this.calm;
+  }
+
+  // -- sizing ---------------------------------------------------------------
+
+  private onResize() {
+    const rect = this.element.getBoundingClientRect();
+    if (rect.width > 0 && rect.height > 0) {
+      this.cssWidth = rect.width;
+      this.cssHeight = rect.height;
+      this.scheduleFrame();
+    }
+  }
+
+  resize() { this.onResize(); }
+
+  private frameSize(): FrameSize {
+    const box = fitBox(this.cssWidth, this.cssHeight, this.aspect, this.fit);
+    const backing = backingSize(box.width, box.height, devicePixelRatio, this.maxDpr);
+    return { width: backing.width, height: backing.height, dpr: backing.dpr, mmPerPx: mmPerPx(this.physicalScale, backing.dpr) };
+  }
+
+  // -- frame loop -----------------------------------------------------------
+
+  private scheduleFrame() {
+    if (this.disposed || this.rafId) return;
+    this.rafId = requestAnimationFrame((ts) => this.tick(ts));
+  }
+
+  private tick(timestamp: number) {
+    this.rafId = 0;
+    if (this.disposed || !this.session) return;
+
+    // Advance time
+    const dt = this.lastFrameMs !== null ? Math.min((timestamp - this.lastFrameMs) / 1000, 0.25) : 0;
+    this.lastFrameMs = timestamp;
+    if (this.playing) this.time += dt;
+
+    // Poll drivers
+    for (const [id, poll] of this.driverPolls) {
+      const v = poll();
+      this.timeline.push(this.time, { kind: 'driver', id, value: v });
+      this.session.apply({ kind: 'driver', id, value: v }, this.timeline.clockAt(this.time));
+    }
+
+    const size = this.frameSize();
+    if (size.width <= 0 || size.height <= 0) return;
+
+    const clock = this.timeline.clockAt(this.time);
+    const result = this.session.frame(size, clock);
+    const resolved = result instanceof Promise ? null : result;
+    this.frameCount++;
+
+    if (resolved?.plan) this.lastPlan = resolved.plan;
+    this.animating = resolved?.animate ?? false;
+    this.emit('frame', undefined);
+
+    if (this.animating && this.playing) this.scheduleFrame();
+  }
+
+  // -- queries --------------------------------------------------------------
+
+  getSnapshot(): PlayerSnapshot {
+    const plan = this.lastPlan;
+    return {
+      time: this.time,
+      scene: this.lastScene,
+      layers: {},
+      transitioning: false,
+      params: {},
+      roles: {},
+      drivers: {},
+      diceLedger: plan?.dice_ledger ?? null,
+      receipt: {
+        seed: null,
+        skinHash: this.interface?.skinHash ?? null,
+        diceLedger: plan?.dice_ledger ?? null,
+        inputHashes: {},
+        gpuMs: null,
+      },
+      frame: {
+        width: this.cssWidth,
+        height: this.cssHeight,
+        dpr: devicePixelRatio,
+        fps: 0,
+        lastFrameMs: this.lastFrameMs,
+        frames: this.frameCount,
+      },
+    };
+  }
+
+  async renderFrameAt(time: number, width: number, height: number, dpr = 1): Promise<RenderedFrame> {
+    if (this.disposed) throw new DotworkError('disposed', 'The player is disposed.');
+    if (!this.engine || !this.loaded) {
+      await this.mounted;
+      if (this.disposed) throw new DotworkError('disposed', 'The player is disposed.');
+    }
+    const session = await this.engine!.createSession({ offscreen: true });
+    try {
+      const events: CueEvent[] = [];
+      const controls = this.timeline.between(null, time);
+      const size: FrameSize = { width: Math.round(width * dpr), height: Math.round(height * dpr), dpr, mmPerPx: null };
+      for (const tc of controls) {
+        const clock = this.timeline.clockAt(tc.at);
+        session.apply(tc.control, clock);
+      }
+      const clock = this.timeline.clockAt(time);
+      const result = await session.frame(size, clock);
+      const plan = (result && 'plan' in result ? result.plan : null) ?? null;
+      const canvas = session.element instanceof HTMLCanvasElement ? session.element : null;
+      return {
+        time, width, height, plan, canvas, events,
+        async toBlob(type = 'image/png', quality?: number) {
+          if (session.capture) return session.capture(size, clock, type, quality);
+          if (!canvas) throw new DotworkError('engine', 'This engine cannot capture frames.');
+          return new Promise<Blob>((resolve, reject) =>
+            canvas.toBlob((b) => (b ? resolve(b) : reject(new DotworkError('engine', 'Encode failed.'))), type, quality));
+        },
+      };
+    } finally {
+      session.dispose();
+    }
+  }
+
+  async capture(opts: CaptureOptions = {}): Promise<Blob> {
+    if (!this.session?.capture) throw new DotworkError('engine', 'This engine cannot capture.');
+    const size = this.frameSize();
+    const w = opts.width ?? size.width;
+    const h = opts.height ?? size.height;
+    const dpr = opts.scale ?? size.dpr;
+    const clock = this.timeline.clockAt(opts.time ?? this.time);
+    return this.session.capture({ width: Math.round(w * dpr), height: Math.round(h * dpr), dpr, mmPerPx: size.mmPerPx }, clock);
+  }
+
+  // -- dispose --------------------------------------------------------------
+
+  dispose() {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.ac.abort();
+    if (this.rafId) cancelAnimationFrame(this.rafId);
+    this.ro?.disconnect();
+    for (const off of this.driverSubs) off();
+    this.session?.dispose();
+    this.engine?.dispose();
+    this.session = null;
+    this.engine = null;
+  }
+}
+
+function isLiveMedia(v: unknown): boolean {
+  return (
+    (typeof HTMLImageElement !== 'undefined' && v instanceof HTMLImageElement) ||
+    (typeof HTMLCanvasElement !== 'undefined' && v instanceof HTMLCanvasElement) ||
+    (typeof HTMLVideoElement !== 'undefined' && v instanceof HTMLVideoElement) ||
+    (typeof ImageBitmap !== 'undefined' && v instanceof ImageBitmap) ||
+    (typeof OffscreenCanvas !== 'undefined' && v instanceof OffscreenCanvas) ||
+    (typeof MediaStream !== 'undefined' && v instanceof MediaStream)
+  );
+}

@@ -114,7 +114,7 @@ where
 
 // MARK: - The guard
 
-fn header_text<'a>(headers: &'a HeaderMap, name: header::HeaderName) -> Option<&'a str> {
+fn header_text(headers: &HeaderMap, name: header::HeaderName) -> Option<&str> {
     headers.get(name).and_then(|value| value.to_str().ok())
 }
 
@@ -443,7 +443,7 @@ async fn websocket(app: App, mut socket: WebSocket) {
             }
             incoming = socket.recv() => match incoming {
                 Some(Ok(Message::Text(text))) => {
-                    let answer = answer_frame(&app, text.as_str()).await;
+                    let answer = answer_frame(&app, &text).await;
                     if socket.send(Message::Text(answer.to_string().into())).await.is_err() {
                         break;
                     }
