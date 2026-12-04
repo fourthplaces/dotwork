@@ -1,6 +1,11 @@
 # LayerThing for macOS
 
-LayerThing opens a board of live Metal and web canvases. Use the native Dials pane to edit a look while another client works on the same board through the CLI or MCP. The [designer help](docs/HELP.md) lists gestures, menus and shortcuts. The [rebuild blueprint](../../blueprint/layerthing/) contains the pinned contracts and compatibility fixtures. Of the original 43 Swift presentation files, 41 match their pinned checksums. Two patches resolve a Swift 6.2.4 compilation error and forward trigger events to web canvases. [Verify both patches](../../blueprint/layerthing/README.md#documented-patches-to-preserved-files).
+LayerThing opens a board of live Metal and web canvases. Use the native Dials pane to edit a look while another client works on the same board through the CLI or MCP. The [designer help](docs/HELP.md) lists gestures, menus and shortcuts. The [rebuild blueprint](../../blueprint/layerthing/) contains the pinned contracts and compatibility fixtures. The canvas list and Dials inspector share section typography, inset separators, and rounded surfaces. The blueprint records the four files used for this visual update and the two earlier compatibility patches. [UI changes and original checksums](../../blueprint/layerthing/README.md#documented-patches-to-preserved-files).
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/designer-dark.webp">
+  <img src="docs/images/designer-light.webp" alt="Currents open in LayerThing, with canvas navigation on the left and the Dials inspector on the right.">
+</picture>
 
 ## Build and test
 

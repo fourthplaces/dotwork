@@ -13,7 +13,9 @@ struct CanvasSidebar: View {
         VStack(spacing: 0) {
             PageList(board: board)
                 .frame(height: PageList.height(rows: board.pages.count))
+            // Held in from the sides as the dial panel's rules are.
             Divider()
+                .padding(.horizontal, PanelStyle.inset)
             canvases
         }
     }
@@ -29,11 +31,13 @@ struct CanvasSidebar: View {
                     board.selectedID = id
                     if let id { board.reveal(id) }
                 }) {
-                    Section("Canvases") {
+                    Section {
                         ForEach(shown) { canvas in
-                            CanvasSidebarRow(canvas: canvas).tag(canvas.id)
+                            CanvasSidebarRow(canvas: canvas, isSelected: board.selectedID == canvas.id).tag(canvas.id)
                         }
                         .onMove { board.moveCanvases(from: $0, to: $1) }
+                    } header: {
+                        Text("Canvases").sectionHeading()
                     }
                 }
                 .listStyle(.sidebar)
@@ -89,7 +93,7 @@ private struct PageList: View {
                 .onMove { board.movePages(from: $0, to: $1) }
             } header: {
                 HStack {
-                    Text("Pages")
+                    Text("Pages").sectionHeading()
                     Spacer()
                     Button { board.addPage() } label: { Image(systemName: "plus") }
                         .buttonStyle(.borderless)
@@ -122,6 +126,7 @@ private struct PageList: View {
                 .onChange(of: nameFocused) { _, focused in if !focused { commitRename() } }
         } else {
             let count = board.canvases(onPage: page.id).count
+            let canvases = count == 1 ? "1 canvas" : "\(count) canvases"
             HStack {
                 Text(page.name)
                     .lineLimit(1)
@@ -133,9 +138,10 @@ private struct PageList: View {
                     .foregroundStyle(.secondary)
                     .accessibilityHidden(true)
             }
+            .help("\(page.name) · \(canvases)")
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(page.name)
-            .accessibilityValue(count == 1 ? "1 canvas" : "\(count) canvases")
+            .accessibilityValue(canvases)
         }
     }
 
@@ -155,12 +161,16 @@ private struct PageList: View {
 /// One canvas: thumbnail, title and id, kind and size, and how it's doing.
 private struct CanvasSidebarRow: View {
     let canvas: CanvasModel
+    /// The selected canvas's name reads a step heavier, so it leads its row as the panel's header leads
+    /// the dials.
+    let isSelected: Bool
 
     var body: some View {
         HStack(spacing: 8) {
             thumbnail
             VStack(alignment: .leading, spacing: 1) {
                 Text(canvas.panelTitle)
+                    .fontWeight(isSelected ? .semibold : .regular)
                     .lineLimit(1)
                     .truncationMode(.tail)
                     .help(canvas.panelTitleHelp)
@@ -171,10 +181,11 @@ private struct CanvasSidebarRow: View {
             statusMark
         }
         .padding(.vertical, 2)
-        // The title, then the status only when there's something to hear.
+        // The title, then the status when there's something to hear, then kind, size and id, which may
+        // not all fit on screen.
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(canvas.panelTitle)
-        .accessibilityValue(accessibilityStatus ?? "")
+        .accessibilityValue([accessibilityStatus, metadataSpoken].compactMap { $0 }.joined(separator: ", "))
     }
 
     /// The canvas's own pixels, small and whole, in the canvas's shape. A symbol stands in until the
@@ -215,12 +226,25 @@ private struct CanvasSidebarRow: View {
                 .lineLimit(1)
                 .help(message)
         } else {
-            // "Metal · 4:5 · dots": the id is what Claude calls the canvas.
-            Text("\(canvas.kindName) · \(shortSize) · \(Text(canvas.id).monospaced())")
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .truncationMode(.middle)
+            // "Metal · 4:5 · dots": the id is what Claude calls the canvas. When the column is narrow the
+            // line drops whole parts from the end rather than cutting them into each other; the help tag
+            // and VoiceOver always have all three.
+            let kind = canvas.kindName, size = shortSize
+            ViewThatFits(in: .horizontal) {
+                Text("\(kind) · \(size) · \(Text(canvas.id).monospaced())")
+                Text("\(kind) · \(size)")
+                Text(size).truncationMode(.tail)
+            }
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+            .help("\(kind) · \(canvas.sizeText) · \(canvas.id)")
         }
+    }
+
+    /// Kind, size and id, spoken.
+    private var metadataSpoken: String? {
+        if case .failed = canvas.status { return "ID \(canvas.id)" }
+        return "\(canvas.kindName), \(shortSize), ID \(canvas.id)"
     }
 
     /// "4:5" or "iPhone SE" when the size is a preset, else "1080 × 1350".
@@ -257,6 +281,12 @@ private struct CanvasSidebarRow: View {
 
     static func firstLine(_ text: String) -> String {
         text.split(whereSeparator: \.isNewline).first.map(String.init) ?? text
+    }
+}
+
+private extension View {
+    func sectionHeading() -> some View {
+        font(Font(PanelStyle.sectionHeading)).foregroundStyle(.secondary)
     }
 }
 

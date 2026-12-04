@@ -7,16 +7,36 @@ import LayerThingEngine
 /// Fonts and spacing the pane shares.
 enum PanelStyle {
     static var subheadline: NSFont { .preferredFont(forTextStyle: .subheadline) }
-    static var subheadlineBold: NSFont { NSFontManager.shared.convert(subheadline, toHaveTrait: .boldFontMask) }
     static var caption: NSFont { .preferredFont(forTextStyle: .caption1) }
     static var headline: NSFont { .preferredFont(forTextStyle: .headline) }
     static var monoSubheadline: NSFont { .monospacedSystemFont(ofSize: subheadline.pointSize, weight: .regular) }
     static var digits: NSFont { .monospacedDigitSystemFont(ofSize: subheadline.pointSize, weight: .regular) }
+    /// A section's heading on both sides of the window, in the secondary label colour; the sidebar's
+    /// SwiftUI headings use this font too.
+    static var sectionHeading: NSFont {
+        .systemFont(ofSize: NSFont.preferredFont(forTextStyle: .callout).pointSize, weight: .semibold)
+    }
 
-    /// A section's inset from the pane's edges.
-    static let inset: CGFloat = 16
+    /// The pane's surface: its gutter from the column's edges and its corner radius, as the inset sidebar has.
+    static let gutter: CGFloat = 8
+    static let surfaceRadius: CGFloat = 16
+    /// A section's inset from the surface's sides.
+    static let inset: CGFloat = 12
+    /// Above and below a section's content.
+    static let sectionPadding: CGFloat = 12
+    /// Between the toolbar's safe area and the header's first line, so the canvas name sits level with
+    /// the sidebar's first heading.
+    static let headerTop: CGFloat = 6
     /// Between rows in a section.
     static let rowSpacing: CGFloat = 12
+
+    /// A section's heading label.
+    static func heading(_ text: String) -> NSTextField {
+        let field = label(text, font: sectionHeading, color: .secondaryLabelColor)
+        field.setAccessibilityRole(.staticText)
+        field.setAccessibilitySubrole(nil)
+        return field
+    }
 
     static var reduceMotion: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
 
@@ -473,6 +493,26 @@ final class QuietEmptyView: NSView {
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
 }
 
+/// The pane's one surface: system glass inset from the column by a gutter, with continuous corners, as
+/// the sidebar floats on the other side. The system adapts it for light and dark, Reduce Transparency
+/// and Increase Contrast. Content goes in `content`, which clips to the same corners so scrolled rows
+/// never paint past them.
+final class PanelSurfaceView: NSGlassEffectView {
+    let content = NSView()
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        cornerRadius = PanelStyle.surfaceRadius
+        content.wantsLayer = true
+        content.layer?.cornerRadius = PanelStyle.surfaceRadius
+        content.layer?.cornerCurve = .continuous
+        content.layer?.masksToBounds = true
+        contentView = content
+    }
+
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
+}
+
 /// A one-point separator line with a fixed height. NSBox's separator wants five points and takes more
 /// when a layout leaves its height open.
 final class RuleView: NSView {
@@ -484,6 +524,20 @@ final class RuleView: NSView {
     }
 
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
+
+    /// A rule held in from the surface's sides by the section inset, as the sidebar's separators are.
+    static func inset() -> NSView {
+        let rule = RuleView()
+        let holder = NSView()
+        rule.translatesAutoresizingMaskIntoConstraints = false
+        holder.addSubview(rule)
+        NSLayoutConstraint.activate([
+            rule.leadingAnchor.constraint(equalTo: holder.leadingAnchor, constant: PanelStyle.inset),
+            rule.trailingAnchor.constraint(equalTo: holder.trailingAnchor, constant: -PanelStyle.inset),
+            rule.topAnchor.constraint(equalTo: holder.topAnchor), rule.bottomAnchor.constraint(equalTo: holder.bottomAnchor),
+        ])
+        return holder
+    }
 
     override var wantsUpdateLayer: Bool { true }
 

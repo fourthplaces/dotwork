@@ -58,7 +58,8 @@ final class PanelHeaderView: NSView {
         let inset = PanelStyle.inset
         NSLayoutConstraint.activate([
             stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: inset), stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -inset),
-            stack.topAnchor.constraint(equalTo: topAnchor, constant: inset), stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -inset),
+            stack.topAnchor.constraint(equalTo: topAnchor, constant: PanelStyle.headerTop),
+            stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -PanelStyle.sectionPadding),
             names.widthAnchor.constraint(equalTo: stack.widthAnchor), title.widthAnchor.constraint(lessThanOrEqualTo: names.widthAnchor),
             kindLine.widthAnchor.constraint(equalTo: names.widthAnchor),
         ])
@@ -127,7 +128,7 @@ final class PanelHeaderView: NSView {
 /// pushes them out of view.
 final class PanelNotesView: NSView {
     private let canvas: CanvasModel
-    private let stack = PanelStyle.column([], spacing: 10)
+    private let stack = PanelStyle.column([], spacing: 8)
     private var showsAbout = false
 
     private struct Shown: Equatable {
@@ -147,6 +148,9 @@ final class PanelNotesView: NSView {
         return true
     }
 
+    private lazy var top = stack.topAnchor.constraint(equalTo: topAnchor, constant: PanelStyle.sectionPadding)
+    private lazy var bottom = stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -PanelStyle.sectionPadding)
+
     init(canvas: CanvasModel) {
         self.canvas = canvas
         super.init(frame: .zero)
@@ -155,7 +159,7 @@ final class PanelNotesView: NSView {
         let inset = PanelStyle.inset
         NSLayoutConstraint.activate([
             stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: inset), stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -inset),
-            stack.topAnchor.constraint(equalTo: topAnchor, constant: inset), stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -inset),
+            top, bottom,
         ])
         track({ [weak self] in self?.read() }, { [weak self] in self?.show($0) })
     }
@@ -188,9 +192,13 @@ final class PanelNotesView: NSView {
             disclosure.controlSize = .small
             disclosure.state = showsAbout ? .on : .off
             disclosure.setAccessibilityLabel("About")
+            // Styled as the section headings are, since it heads the About text.
             let name = NSButton(title: "About", target: self, action: #selector(toggleAbout(_:)))
             name.isBordered = false
-            name.font = PanelStyle.subheadline
+            name.controlSize = .small
+            name.attributedTitle = NSAttributedString(string: "About", attributes: [
+                .font: PanelStyle.sectionHeading, .foregroundColor: NSColor.secondaryLabelColor,
+            ])
             name.setAccessibilityElement(false)
             add(PanelStyle.row([disclosure, name, PanelStyle.spacer(minimum: 0)], spacing: 2))
             if showsAbout {
@@ -234,6 +242,11 @@ final class PanelNotesView: NSView {
             foot.append(PanelStyle.spacer(minimum: 0))
             add(problem(.error, label: "Page error", content: PanelStyle.column([text, PanelStyle.row(foot)], spacing: 4)))
         }
+        // A collapsed About alone is one short line, so it takes half a section's padding.
+        let aboutOnly = !shown.about.isEmpty && stack.arrangedSubviews.count == 1
+        let padding = aboutOnly ? PanelStyle.sectionPadding / 2 : PanelStyle.sectionPadding
+        top.constant = padding
+        bottom.constant = -padding
     }
 
     private func problem(_ kind: ProblemSymbol.Kind, label: String? = nil, content: NSView) -> NSView {
@@ -328,10 +341,10 @@ final class PanelStatesView: NSView {
         super.init(frame: .zero)
         stack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(stack)
-        let inset = PanelStyle.inset
+        let inset = PanelStyle.inset, padding = PanelStyle.sectionPadding
         NSLayoutConstraint.activate([
             stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: inset), stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -inset),
-            stack.topAnchor.constraint(equalTo: topAnchor, constant: inset), stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -inset),
+            stack.topAnchor.constraint(equalTo: topAnchor, constant: padding), stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -padding),
         ])
         track({ [weak self] in self?.read() }, { [weak self] in self?.show($0) })
     }
@@ -383,8 +396,8 @@ final class PanelStatesView: NSView {
     }
 
     private func heading(_ text: String, caption: Bool) -> NSTextField {
-        let label = PanelStyle.label(text, font: caption ? PanelStyle.caption : PanelStyle.subheadlineBold,
-                                     color: caption ? .secondaryLabelColor : .labelColor)
+        guard caption else { return PanelStyle.heading(text) }
+        let label = PanelStyle.label(text, font: PanelStyle.caption, color: .secondaryLabelColor)
         label.setAccessibilityRole(.staticText)
         label.setAccessibilitySubrole(nil)
         return label

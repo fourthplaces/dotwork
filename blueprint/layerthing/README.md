@@ -22,7 +22,7 @@ The reference directory keeps the original tests, fixtures, documentation and vi
 
 ### Documented patches to preserved files
 
-Run the checksum check from the rebuilt app directory. It reports 41 of the 43 files as `OK` and flags the two files below as `FAILED`. [Rebuilt app directory](../../designers/layerthing-macos/)
+Run the checksum check from the rebuilt app directory. It reports 37 of the 43 files as `OK`. Six files differ from upstream. Two contain the compatibility patches below, and four implement the sidebar and inspector redesign. [Rebuilt app directory](../../designers/layerthing-macos/)
 
 ```sh
 shasum -a 256 -c ../../blueprint/layerthing/preserved-ui.sha256
@@ -38,6 +38,16 @@ sed '334s/Double(boardView\.zoom)/boardView.zoom/' App/Sources/Board/BoardViewCo
 
 ```sh
 sed -e '18,20d' -e '60,61d' App/Sources/Canvas/CanvasHosting.swift | shasum -a 256
+```
+
+### Sidebar and inspector
+
+The original rebuild retained the upstream presentation. A subsequent design change updated four files to align the two sidebars. `Sidebar/CanvasSidebar.swift` controls the list headings, selected canvas name, and metadata at narrow widths. In `Panel/`, `DialsViewController.swift` lays out the inspector, `PanelControls.swift` defines the surface and section styles, and `PanelSections.swift` lays out the title, disclosure, and state controls.
+
+Run this command from the rebuilt app directory to review the visual changes against the merged rebuild. All four files at `35c7365` match their original pinned digests.
+
+```sh
+git diff 35c7365 HEAD -- App/Sources/Sidebar/CanvasSidebar.swift App/Sources/Panel/DialsViewController.swift App/Sources/Panel/PanelControls.swift App/Sources/Panel/PanelSections.swift
 ```
 
 ## Acceptance checks
@@ -59,4 +69,4 @@ For an end-to-end check, build with `AGENT_NAME=dotwork`, open a temporary copy 
 
 The [native project](../../designers/layerthing-macos/) builds the macOS app and release CLI. On December 3, 2026, its 205 AppKit tests and 128 engine tests passed. The engine suite includes a [native comparison](../../designers/layerthing-macos/Engine/Tests/LayerThingEngineTests/NativeVectorParityTests.swift) against the reference state vectors. JavaScriptCore passed all 8,926 bridge checks.
 
-The live app passed all 24 end-to-end sections on three consecutive independent runs. Each run used a new board copy and a private socket. The Specks, Tide and Screen offline renders matched the reference PNGs byte for byte at 160 × 120 pixels and 0.5 seconds. In a browser, the exported Poster displayed its Dials panel, honored the three-column URL override, and changed its first word from LOOK to TURN on a tap. Those runs predate both patches, when all 43 preserved Swift presentation files matched their original digests; now two match only after their [documented patches](#documented-patches-to-preserved-files) are undone.
+The live app passed all 24 end-to-end sections on three consecutive independent runs. Each run used a new board copy and a private socket. The Specks, Tide and Screen offline renders matched the reference PNGs byte for byte at 160 × 120 pixels and 0.5 seconds. In a browser, the exported Poster displayed its Dials panel, honored the three-column URL override, and changed its first word from LOOK to TURN on a tap. At the time of those runs, all 43 Swift presentation files matched their original digests. Subsequent changes are documented above.
