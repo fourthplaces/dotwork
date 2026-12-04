@@ -1,7 +1,13 @@
 import type { DesignPopoverId, ProjectSummary } from './state.ts';
 
 export type WorkspaceEvent =
-  | { type: 'ui/appOpened'; projectId?: string | null; projects: ProjectSummary[] }
+  | {
+      type: 'ui/appOpened';
+      projectId?: string | null;
+      projects: ProjectSummary[];
+      /** `?board=<abs path>`: reopen a workspace board, look or bundle after a reload. */
+      boardPath?: string | null;
+    }
   | { type: 'ui/projectOpened'; projectId: string }
   | { type: 'ui/homePressed' }
   | { type: 'ui/panelToggled'; side: 'left' | 'right' }

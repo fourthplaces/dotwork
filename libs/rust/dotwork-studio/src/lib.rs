@@ -51,6 +51,7 @@ pub mod error;
 pub mod native;
 pub mod origin;
 pub mod project;
+pub mod render_project;
 pub mod store;
 pub mod workspace;
 

@@ -5,7 +5,9 @@
   "description": "Encapsulated Rust Render Core (WASM) + WGSL/WebGL2 style-function rendering host implementing the Dotwork StageHost and InspectorAdapter contracts.",
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./reader": "./src/reader.ts",
+    "./engines/*": "./src/runtime/*-engine.ts"
   },
   "scripts": {
     "test": "tsx --test test/*.test.ts",

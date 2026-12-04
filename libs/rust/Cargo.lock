@@ -513,6 +513,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "dotwork-server"
+version = "0.1.0"
+dependencies = [
+ "dotwork-export",
+ "dotwork-schema",
+ "dotwork-studio",
+ "serde_json",
+]
+
+[[package]]
 name = "dotwork-shader"
 version = "0.1.0"
 dependencies = [
@@ -542,7 +552,9 @@ dependencies = [
  "dotwork-schema",
  "dotwork-shader",
  "dotwork-studio",
+ "serde",
  "serde_json",
+ "wasm-bindgen",
 ]
 
 [[package]]

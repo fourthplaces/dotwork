@@ -94,6 +94,30 @@ fn holds_transitions_cuts_and_the_end() {
 }
 
 #[test]
+fn the_exact_hold_end_belongs_to_the_hold_before_a_played_transition() {
+    // A: hold 4, then 2 s into B; B: hold 1, then a cut (its 3 s never play) into C; C: hold 1.
+    let items = vec![
+        item("a", 4.0, 2.0, TransitionMode::Auto, None),
+        item("b", 1.0, 3.0, TransitionMode::Cut, None),
+        item("c", 1.0, 0.0, TransitionMode::Auto, None),
+    ];
+    // As the original runtime reports it: A fully held at exactly 4, the transition just after.
+    assert_eq!(hold(&evaluate_project_timeline(&items, 4.0).active), (0, "a", 4.0, 0.0, 1.0, None));
+    assert!(matches!(
+        evaluate_project_timeline(&items, 4.000_000_000_01).active,
+        SequenceActive::Transition { from_index: 0, to_index: 1, .. }
+    ));
+    // The exact end of the transition is the next canvas.
+    assert_eq!(hold(&evaluate_project_timeline(&items, 6.0).active), (1, "b", 0.0, 1.0, 0.0, None));
+    // A cut hands over at its exact hold end.
+    assert_eq!(hold(&evaluate_project_timeline(&items, 7.0).active), (2, "c", 0.0, 1.0, 0.0, None));
+
+    // So does a zero-length transition.
+    let zero = vec![item("a", 4.0, 0.0, TransitionMode::Auto, None), item("b", 1.0, 0.0, TransitionMode::Auto, None)];
+    assert_eq!(hold(&evaluate_project_timeline(&zero, 4.0).active), (1, "b", 0.0, 1.0, 0.0, None));
+}
+
+#[test]
 fn transitions_ease_with_their_curve() {
     // No curve is the natural default, Smooth (spring 0); designers' preset names read as springs.
     let items = vec![item("a", 1.0, 2.0, TransitionMode::NativeEngine, None), item("b", 1.0, 0.0, TransitionMode::Auto, None)];

@@ -29,7 +29,8 @@ export type ProjectSummary = {
 export type DesignPopoverId = 'explore' | 'transition';
 
 export type WorkspaceState = {
-  screen: 'home' | 'workspace';
+  /** `board`: a LayerThing board, look, `.dotwork` or other workspace project from the gallery. */
+  screen: 'home' | 'workspace' | 'board';
   projects: ProjectSummary[];
   thumbnails: Record<string, string>;
   openProjectId: string | null;

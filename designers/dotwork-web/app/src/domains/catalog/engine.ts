@@ -119,7 +119,7 @@ export const catalogEngine: EngineCreator<DotworkState, DotworkEvent, CatalogEng
         if (before.workspace.screen !== 'home' || before.workspace.projects.length === 0) {
           ensureHomeThumbnails(state);
         }
-      } else if (state.workspace.screen === 'workspace' && before.workspace.screen !== 'workspace') {
+      } else if (state.workspace.screen !== 'home' && before.workspace.screen !== state.workspace.screen) {
         deps.pauseThumbnails?.(true);
       }
 

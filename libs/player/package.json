@@ -1,0 +1,44 @@
+{
+  "name": "@dotwork/player",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Lean consumer player for pure-data .dotwork bundles: core player, <dotwork-canvas> custom element and @dotwork/player/react. Engines load on demand through standard dynamic import().",
+  "type": "module",
+  "sideEffects": [
+    "./src/element.ts",
+    "./src/embed.ts"
+  ],
+  "exports": {
+    ".": "./src/index.ts",
+    "./react": "./src/react.ts",
+    "./element": "./src/element.ts",
+    "./embed": "./src/embed.ts",
+    "./engines/wgsl": "./src/engines/wgsl.ts",
+    "./engines/brushwork": "./src/engines/brushwork.ts",
+    "./engines/web-frame": "./src/engines/web-frame.ts",
+    "./package.json": "./package.json"
+  },
+  "scripts": {
+    "test": "tsx --test test/*.test.ts",
+    "build": "node scripts/build.mjs"
+  },
+  "dependencies": {
+    "@dotwork/particle-host": "workspace:*",
+    "@dotwork/render-host": "workspace:*"
+  },
+  "peerDependencies": {
+    "react": "^19.0.0"
+  },
+  "peerDependenciesMeta": {
+    "react": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "esbuild": "0.28.2",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  }
+}

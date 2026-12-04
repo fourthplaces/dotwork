@@ -6,6 +6,11 @@
 //! its `transition_out.duration_secs` (the last canvas's transition is never played, and a `cut`
 //! has no transition time). `t_secs` is clamped to the sequence; the end shows the last canvas
 //! fully held.
+//!
+//! At a boundary, as the original runtime reported it: the exact end of a hold followed by a played
+//! transition is still that hold, fully progressed (the transition starts just after); the exact
+//! end of a transition, and the exact end of a hold followed by a cut or a zero-length transition,
+//! is the next canvas.
 
 use serde_json::{json, Value};
 
@@ -255,7 +260,9 @@ pub fn evaluate_project_timeline(items: &[SequenceItem], t_secs: f64) -> Sequenc
     let mut active = SequenceActive::Empty;
     for (index, segment) in segments.iter().enumerate() {
         let last = index + 1 == segments.len();
-        if t < segment.hold_end_secs || last {
+        // The exact hold end stays in the hold only when a transition is played after it.
+        let holding_at_end = t == segment.hold_end_secs && segment.transition_end_secs > segment.hold_end_secs;
+        if t < segment.hold_end_secs || holding_at_end || last {
             let hold = segment.hold_end_secs - segment.start_secs;
             let local = swift_min(hold, swift_max(0.0, t - segment.start_secs));
             let progress = if hold > 0.0 { clamp01(local / hold) } else { 1.0 };

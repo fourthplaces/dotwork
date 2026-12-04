@@ -18,6 +18,9 @@ members = [
     "dotwork-player-ffi",
     "dotwork-cli",
     "dotwork-brushwork",
+    # The Studio over local HTTP/SSE/WebSocket for the Web Designer (`dotwork-serve`; `dotwork serve`
+    # in Phase 3). See libs/rust/dotwork-server/README.md.
+    "dotwork-server",
 ]
 
 [workspace.package]

@@ -92,6 +92,31 @@ importers:
 
   libs/particle-shapes: {}
 
+  libs/player:
+    dependencies:
+      '@dotwork/particle-host':
+        specifier: workspace:*
+        version: link:../particle-host
+      '@dotwork/render-host':
+        specifier: workspace:*
+        version: link:../render-host
+    devDependencies:
+      '@types/react':
+        specifier: ^19.0.0
+        version: 19.3.3
+      '@types/react-dom':
+        specifier: ^19.0.0
+        version: 19.3.0(@types/react@19.3.3)
+      esbuild:
+        specifier: 0.28.2
+        version: 0.28.2
+      react:
+        specifier: ^19.0.0
+        version: 19.3.1
+      react-dom:
+        specifier: ^19.0.0
+        version: 19.3.1(react@19.3.1)
+
   libs/render-host:
     dependencies:
       '@dotwork/stage-protocol':

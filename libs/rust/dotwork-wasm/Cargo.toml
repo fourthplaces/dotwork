@@ -1,6 +1,6 @@
 [package]
 name = "dotwork-wasm"
-description = "The Dotwork Web Designer's binding to the Rust editor core. Phase 1 is only workspace membership and the plain-Rust surface the wasm-bindgen layer will wrap in Phase 2 (WasmRenderStudio, WasmRenderPlayer, WasmStudioProject, upgradeLegacyModuleJson, ...)."
+description = "The Dotwork Web Designer's wasm-bindgen binding to the Rust editor core: the `runtime_wasm` package libs/render-host loads. The default `studio` build (pkg-studio) exports WasmRenderStudio, WasmStudioProject and WasmRenderPlayer; `--no-default-features` builds the lean reader (pkg-reader): WasmRenderPlayer, seedToVec4, upgradeLegacyModuleJson, upgradeProjectJson and evaluateProjectTimelineJson over dotwork-schema and dotwork-eval alone."
 version.workspace = true
 edition.workspace = true
 rust-version = "1.89"
@@ -10,12 +10,26 @@ publish.workspace = true
 # cdylib is what wasm-pack builds; rlib lets the workspace's tests link it.
 crate-type = ["cdylib", "rlib"]
 
+[features]
+# pkg-studio. scripts/build-rust-wasm.sh builds pkg-reader with `--no-default-features`, which links
+# no shader compiler and no studio code.
+default = ["studio"]
+studio = ["dep:dotwork-shader", "dep:dotwork-studio"]
+
 [dependencies]
 dotwork-schema.workspace = true
 dotwork-eval.workspace = true
-dotwork-shader.workspace = true
-dotwork-studio.workspace = true
+serde.workspace = true
 serde_json.workspace = true
+# Exact: wasm-pack runs the wasm-bindgen CLI of this version, and the generated runtime_wasm.js must
+# match the schema the macro wrote into the .wasm.
+wasm-bindgen = "=0.2.130"
+
+# Studio only (pkg-studio).
+dotwork-shader = { workspace = true, optional = true }
+dotwork-studio = { workspace = true, optional = true }
 
 [lints.rust]
-unsafe_code = "forbid"
+# Not `forbid`: wasm-bindgen's generated glue (`export_name` shims, unsafe ABI conversions) is unsafe
+# code, so the modules holding `#[wasm_bindgen]` items allow it. Everything else stays safe.
+unsafe_code = "deny"
