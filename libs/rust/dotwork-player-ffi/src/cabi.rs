@@ -6,6 +6,8 @@
 //! [`dotwork_player_last_error`]. On the hot path ([`dotwork_player_eval_frame_into`]), a valid
 //! call writes directly into the caller-owned uniform arena with zero heap allocations.
 
+#![allow(clippy::missing_safety_doc)]
+
 use std::cell::RefCell;
 use std::ffi::{c_char, CStr, CString};
 use std::panic::{catch_unwind, AssertUnwindSafe};

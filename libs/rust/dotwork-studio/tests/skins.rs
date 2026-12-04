@@ -158,7 +158,7 @@ fn a_skin_opens_by_its_folder_or_its_skin_json() {
     assert_eq!((project["id"].clone(), project["runtimeClass"].clone()), (json!("currents"), json!("sandboxed-gpu")));
     assert_eq!(project["passes"], json!([{ "id": "main", "kind": "wgsl", "stage": "live", "ref": null }]));
     assert_eq!(project["passKinds"], json!(["wgsl"]));
-    assert_eq!(project["signals"], json!(["tap"]));
+    assert_eq!(project["signals"], json!(["tap", "scroll"]));
     assert_eq!(project["scenes"], json!(["currents-classic", "cyan-wake", "amber-dusk"]));
     assert_eq!(project["output"], json!("main.out"));
     assert!(project["params"].as_array().unwrap().contains(&json!("ink")));

@@ -1,5 +1,7 @@
 //! Stateless C ABI entry points for `DotworkCompiler` (macOS only).
 
+#![allow(clippy::missing_safety_doc)]
+
 use std::ffi::{c_char, CStr, CString};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
