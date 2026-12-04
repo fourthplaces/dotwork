@@ -19,6 +19,7 @@ studio = ["dep:dotwork-shader", "dep:dotwork-studio"]
 [dependencies]
 dotwork-schema.workspace = true
 dotwork-eval.workspace = true
+dotwork-player-ffi.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 # Exact: wasm-pack runs the wasm-bindgen CLI of this version, and the generated runtime_wasm.js must

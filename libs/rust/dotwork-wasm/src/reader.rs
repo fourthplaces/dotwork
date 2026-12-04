@@ -1152,7 +1152,7 @@ mod tests {
     fn next_carry_is_where_each_layer_stands_on_the_cue_clock() {
         let idle = json!({"state": null, "progress": 1, "moving": false, "start_secs": 0, "duration_secs": 0});
         let rest = |state: &str| json!({"state": state, "progress": 1, "moving": false, "start_secs": 0, "duration_secs": 0});
-        let drift = |progress: f64| json!({"state": "end", "progress": progress, "moving": true, "start_secs": 0, "duration_secs": 12});
+        let drift = |progress: f64| json!({"state": "end", "progress": from_f64(progress), "moving": true, "start_secs": 0, "duration_secs": 12});
 
         let mut p = player();
         let first = tick(&mut p, 0.0);
@@ -1241,8 +1241,9 @@ mod tests {
         let surface = parse_viewport(VIEWPORT).unwrap();
         let at = parse_clock(&running(0.5)).unwrap();
         let mut fresh = player();
+        let mut drawn = Drawn::default();
         assert_eq!(
-            evaluate_wire(&mut runtime, &doc, &modules, &at, &surface, None).to_string(),
+            evaluate_wire(&mut runtime, &doc, &modules, &at, &surface, None, &mut drawn).to_string(),
             fresh.tick_json(VIEWPORT, &running(0.5)).unwrap()
         );
     }
@@ -1260,20 +1261,19 @@ mod tests {
     }
 
     #[test]
-    fn the_unnamed_layer_is_called_default() {
+    fn the_unnamed_layer_is_always_present() {
         let status = |state: &str| LayerStatus { state: Some(state.to_owned()), progress: 1.0 };
         let mut layers = BTreeMap::new();
         layers.insert(String::new(), status("open"));
         layers.insert("motion".to_owned(), status("calm"));
         let wire = layers_wire(&layers);
-        assert_eq!(wire["default"], json!({"state": "open", "progress": 1}));
+        assert_eq!(wire[""], json!({"state": "open", "progress": 1}), "the unnamed layer keeps its key");
         assert_eq!(wire["motion"]["state"], json!("calm"));
-        assert!(wire.get("").is_none());
-        // A layer that is really called `default` keeps its name; the unnamed one keeps its own.
-        layers.insert(DEFAULT_LAYER.to_owned(), status("named"));
-        let wire = layers_wire(&layers);
-        assert_eq!(wire["default"]["state"], json!("named"));
-        assert_eq!(wire[""]["state"], json!("open"));
+
+        // When the unnamed layer has no states, it appears idle.
+        let empty: BTreeMap<String, LayerStatus> = BTreeMap::new();
+        let wire = layers_wire(&empty);
+        assert_eq!(wire[""], json!({"state": null, "progress": 1}), "idle unnamed layer is always present");
     }
 
     #[test]
@@ -1408,8 +1408,8 @@ mod tests {
     }
 
     #[test]
-    fn the_schedule_idles_when_nothing_moves() {
-        // Pop: no states moving once its spring lands, not continuous.
+    fn the_schedule_follows_transitions_and_continuous_modules() {
+        // Pop: continuous (its spring transition takes time), motion layer starts shut→open.
         let upgraded = crate::upgrade_legacy_module_json(&manifest("pop").to_string()).expect("upgrade pop");
         let pop: Value = serde_json::from_str(&upgraded).unwrap();
         let id = pop["id"].as_str().expect("id").to_owned();
@@ -1423,6 +1423,23 @@ mod tests {
         });
         let mut p = Player::from_bundle_json(&bundle.to_string()).expect("pop plays");
         assert_eq!(tick(&mut p, 0.0)["active_scene"], Value::Null, "no scenes, none active");
-        assert_eq!(tick(&mut p, 30.0)["schedule"], json!({"schedule": "idle"}));
+        // t=0: the spring from shut→open is in flight.
+        assert_eq!(
+            tick(&mut p, 0.0)["schedule"],
+            json!({"schedule": "animate", "reason": "layer_state_transition"})
+        );
+        // t=30: spring landed, Pop is continuous and the clock isn't calm.
+        assert_eq!(
+            tick(&mut p, 30.0)["schedule"],
+            json!({"schedule": "animate", "reason": "continuous_module"})
+        );
+        // A calm clock idles even a continuous module once its layers rest.
+        let calm = json!({
+            "transition_secs": 30, "cue_clock": {"mode": "free_running", "secs": 30},
+            "ambient_secs": 30, "since_last_input_secs": 30, "calm": true
+        })
+        .to_string();
+        let plan: Value = serde_json::from_str(&p.tick_json(VIEWPORT, &calm).unwrap()).unwrap();
+        assert_eq!(plan["schedule"], json!({"schedule": "idle"}));
     }
 }

@@ -614,6 +614,7 @@ name = "dotwork-wasm"
 version = "0.1.0"
 dependencies = [
  "dotwork-eval",
+ "dotwork-player-ffi",
  "dotwork-schema",
  "dotwork-shader",
  "dotwork-studio",

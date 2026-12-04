@@ -14,6 +14,7 @@
 //! plain-Rust twin (`Result<String, String>`) that native tests call: wasm-bindgen's `JsError` can
 //! only be made inside a wasm runtime.
 
+mod artwork;
 mod reader;
 
 // wasm-bindgen's generated glue is unsafe code (see Cargo.toml's lints).
@@ -29,6 +30,7 @@ pub use exports::{
 };
 #[cfg(feature = "studio")]
 pub use project::WasmStudioProject;
+pub use artwork::WasmDotworkPlayer;
 pub use reader::WasmRenderPlayer;
 #[cfg(feature = "studio")]
 pub use studio::WasmRenderStudio;
