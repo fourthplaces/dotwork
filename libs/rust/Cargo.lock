@@ -461,6 +461,7 @@ name = "dotwork-eval"
 version = "0.1.0"
 dependencies = [
  "allocation-counter",
+ "dotwork-core",
  "dotwork-schema",
  "serde_json",
 ]
@@ -506,6 +507,7 @@ dependencies = [
 name = "dotwork-schema"
 version = "0.1.0"
 dependencies = [
+ "dotwork-core",
  "serde",
  "serde_json",
 ]

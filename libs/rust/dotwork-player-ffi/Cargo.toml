@@ -1,6 +1,6 @@
 [package]
 name = "dotwork-player-ffi"
-description = "The lean native Dotwork player core: plays a precompiled, pure-data .dotwork bundle (or render-bundle/v2) with dotwork-schema and dotwork-eval alone. No shader compiler, GPU, studio, export or Brushwork code is linked in. The C ABI that the Swift and JNI SDKs call is Phase 3; this crate is the safe Rust core it will wrap."
+description = "The lean native Dotwork player core: plays a precompiled, pure-data .dotwork bundle (or render-bundle/v2) with dotwork-schema and dotwork-eval (over the pure dotwork-core) alone. No shader compiler, GPU, studio, export or Brushwork code is linked in. The C ABI that the Swift and JNI SDKs call is Phase 3; this crate is the safe Rust core it will wrap."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -11,9 +11,10 @@ publish.workspace = true
 # packaging in Phase 3 links this exact crate.
 crate-type = ["rlib", "staticlib", "cdylib"]
 
-# Internal dependencies: dotwork-schema and dotwork-eval only. Both depend only on serde and
-# serde_json, so no naga, wgpu, studio, export or Brushwork code reaches a player build, even through
-# feature unification.
+# Internal dependencies: dotwork-schema and dotwork-eval directly. dotwork-eval moves springs with
+# the pure, zero-I/O dotwork-core; dotwork-schema and dotwork-core depend only on serde and
+# serde_json. So no naga, wgpu, renderer, studio, export or Brushwork code reaches a player build,
+# even through feature unification (tests/player.rs checks each of these manifests).
 [dependencies]
 dotwork-schema.workspace = true
 dotwork-eval.workspace = true

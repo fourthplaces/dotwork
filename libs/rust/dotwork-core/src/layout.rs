@@ -342,6 +342,7 @@ mod tests {
                 cost: ParamCost::Live,
                 hidden: false,
                 public: true,
+                extra: Default::default(),
             },
             Param {
                 id: "ink".into(),
@@ -360,6 +361,7 @@ mod tests {
                 cost: ParamCost::Live,
                 hidden: false,
                 public: true,
+                extra: Default::default(),
             },
         ];
         let layout = ParamsLayout::from_params(&params);
@@ -402,6 +404,7 @@ mod tests {
             cost: ParamCost::Live,
             hidden: false,
             public: true,
+            extra: Default::default(),
         }
     }
 

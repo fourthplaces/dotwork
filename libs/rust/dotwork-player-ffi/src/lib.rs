@@ -3,7 +3,9 @@
 //! A [`Player`] plays one precompiled, pure-data bundle: a `.dotwork` ([`DotworkBundle`]: skin,
 //! config and baked outputs) or a `render-bundle/v2` ([`PublishedBundle`]). It links dotwork-schema
 //! (the typed bundle) and dotwork-eval (states, springs, scenes, cues, drivers, seeded rolls and
-//! uniform packing) and nothing else: no shader compiler, GPU API, studio, export or Brushwork code.
+//! uniform packing, its spring kernel from the pure, zero-I/O dotwork-core), over serde and
+//! serde_json, and nothing else: no shader compiler, GPU API, renderer, studio, export or Brushwork
+//! code.
 //! Shaders arrive compiled inside the bundle ([`Player::shader`]: MSL, GLSL ES 3.0, WGSL); the host
 //! draws them.
 //!
@@ -45,6 +47,15 @@
 //! fill, a shader binary), its size and when to load it (`initial`, `lazy`, `all`), so a host can
 //! fetch what the first frame needs before it draws and the rest as scenes approach.
 //!
+//! **Capabilities.** A `.dotwork` says what a player must run: `wgsl`, `brushwork-gpu`,
+//! `brushwork-js`, `web-frame` (docs/skin-dsl-and-springs.md, section 7, crack 1). For a bundle from
+//! before that declaration, its recipe and runtime class say instead
+//! ([`DotworkBundle::required_capabilities`]). [`Player::from_dotwork`], [`Player::from_json`] and
+//! [`Player::from_bytes`] load for a native host ([`NATIVE_CAPABILITIES`]) and refuse a bundle that
+//! needs `brushwork-js` or `web-frame`. A host that runs more, such as the web through WASM, lists
+//! what it runs in the `_supporting` entries. [`Player::preflight`] says before loading what's
+//! missing and which poster to show instead.
+//!
 //! Platform duties stay with the host SDKs, which Phase 3 builds on a C ABI over this crate: pausing
 //! the display link and draining GPU work when the app leaves the foreground ([`Player::pause`]),
 //! reduced motion, low power and battery saver ([`Player::set_calm`]), the poster on frame 0
@@ -82,23 +93,37 @@ pub use dotwork_eval::{
 /// The key of a package skin's `unknown` that holds its whole `dotwork.skin/v1` recipe (passes,
 /// edges, slots, params), where the schema and export workers persist it.
 pub const RECIPE_KEY: &str = "recipe";
-/// The key of a compiled shader's `unknown` that describes the recipe pass it runs (its id, stage,
-/// output, feedback and inputs), as the export's shader stage writes it.
+/// The key of a compiled shader's `unknown` that describes the recipe pass it runs, as the export's
+/// shader stage writes it: `{id, output: {id, format, scale, color_space}, feedback}`. The pass's
+/// stage, `onResize` and `warmupFrames` are host policy, read from the recipe.
 pub const PASS_KEY: &str = "pass";
+pub use dotwork_schema::bundle::{RequiredCapabilities, CAPABILITIES_KEY};
+pub use dotwork_schema::skin::Capability;
 pub use dotwork_schema::{
     BundleAsset, CompiledShaderBundle, DotworkBundle, Preload, PublishedBundle, SlotInputValue,
 };
+
+/// The capabilities the native Apple and Android players have: compiled WGSL and the GPU
+/// Brushwork engine. A bundle that needs `brushwork-js` or `web-frame`, or a capability this build
+/// doesn't know, shows its poster plus a capability error instead (section 7, crack 1).
+/// [`Player::from_dotwork`], [`Player::from_json`] and [`Player::from_bytes`] load for exactly these.
+/// The native frame plan still draws only `wgsl` and `metal` passes
+/// ([`Player::open_frame_plan`]).
+pub const NATIVE_CAPABILITIES: &[Capability] = &[Capability::Wgsl, Capability::BrushworkGpu];
 
 // MARK: - Errors
 
 /// What kind of refusal a [`PlayerError`] is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ErrorKind {
-    /// Not a bundle, or a bundle that isn't closed and playable.
+    /// Not a bundle, or a bundle that isn't closed and playable. This includes a malformed
+    /// capability declaration.
     InvalidBundle,
-    /// A bundle this player never runs: `web-frame` bundles carry scripts and belong in a sandboxed
-    /// web view. Also a live pass the native frame plan can't draw (only `wgsl` and `metal` passes
-    /// have uniforms it writes).
+    /// A bundle that needs a capability the host doesn't have ([`Player::preflight`] says which
+    /// ones, and gives the poster to show instead). For a native host ([`NATIVE_CAPABILITIES`])
+    /// that means a bundle needing `brushwork-js` or `web-frame`: `web-frame` bundles carry
+    /// scripts and belong in a sandboxed web view. Also a live pass the native frame plan can't
+    /// draw (only `wgsl` and `metal` passes have uniforms it writes).
     UnsupportedRuntime,
     /// A ZIP `.dotwork` container: the host SDK unpacks it and passes the bundle's JSON.
     UnsupportedContainer,
@@ -157,6 +182,39 @@ fn invalid_value(message: impl Into<String>) -> PlayerError {
 
 fn spec_error(e: SpecError) -> PlayerError {
     invalid_bundle(e.message)
+}
+
+// MARK: - Capabilities
+
+/// What a host makes of a `.dotwork` before loading it ([`Player::preflight`], section 7, crack 1):
+/// what the bundle needs, what of that the host lacks, and the poster to show in its place.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Preflight<'a> {
+    /// What the bundle needs, and whether it declares it
+    /// ([`DotworkBundle::required_capabilities`]).
+    pub required: RequiredCapabilities,
+    /// What of that the host lacks, in the same order. Empty when the host can play the bundle.
+    pub missing: Vec<Capability>,
+    /// The bundle's poster, as its key and asset, when it names one it carries. A host that can't
+    /// play the bundle shows this instead, along with what's missing.
+    pub poster: Option<(&'a str, &'a BundleAsset)>,
+}
+
+impl Preflight<'_> {
+    /// Whether the host has every capability the bundle needs.
+    pub fn playable(&self) -> bool {
+        self.missing.is_empty()
+    }
+}
+
+/// The refusal of a bundle that needs capabilities the host lacks.
+fn unsupported_capabilities(missing: &[Capability]) -> PlayerError {
+    let words: Vec<&str> = missing.iter().map(Capability::as_str).collect();
+    let mut message = format!("This bundle needs {}, which this host doesn't run: show its poster instead.", words.join(", "));
+    if missing.contains(&Capability::WebFrame) {
+        message.push_str(" A web-frame bundle runs scripts, so only a sandboxed web view shows it.");
+    }
+    PlayerError::new(ErrorKind::UnsupportedRuntime, message)
 }
 
 // MARK: - Public interface
@@ -1253,9 +1311,38 @@ pub struct Player {
 impl Player {
     // MARK: Loading
 
+    /// Checks, before loading, whether a host with the capabilities in `supported` can play a
+    /// `.dotwork` (section 7, crack 1). It reads only the bundle.
+    ///
+    /// A native Apple or Android host passes [`NATIVE_CAPABILITIES`]. A web host passes what it
+    /// runs, or routes on [`Preflight::required`] itself. When [`Preflight::missing`] is not empty,
+    /// the host shows [`Preflight::poster`] and names what's missing. Otherwise it loads the bundle
+    /// with [`Player::from_dotwork_supporting`] and the same capabilities.
+    ///
+    /// A malformed capability declaration, or a recipe that doesn't read, is
+    /// [`ErrorKind::InvalidBundle`].
+    pub fn preflight<'a>(bundle: &'a DotworkBundle, supported: &[Capability]) -> Result<Preflight<'a>, PlayerError> {
+        let required = bundle.required_capabilities().map_err(|e| invalid_bundle(e.to_string()))?;
+        let missing = required.missing(supported);
+        let poster = bundle
+            .baked
+            .poster
+            .as_deref()
+            .and_then(|key| bundle.baked.assets.get_key_value(key))
+            .map(|(key, asset)| (key.as_str(), asset));
+        Ok(Preflight { required, missing, poster })
+    }
+
     /// A bundle as bytes: a JSON `.dotwork` or `render-bundle/v2`. ZIP containers are refused
-    /// ([`ErrorKind::UnsupportedContainer`]): the host unpacks them.
+    /// ([`ErrorKind::UnsupportedContainer`]): the host unpacks them. Loads for a native host
+    /// ([`NATIVE_CAPABILITIES`]); see [`Player::from_bytes_supporting`].
     pub fn from_bytes(bytes: &[u8], options: PlayerOptions) -> Result<Self, PlayerError> {
+        Self::from_bytes_supporting(bytes, options, NATIVE_CAPABILITIES)
+    }
+
+    /// [`Player::from_bytes`] for a host with the capabilities in `supported`
+    /// ([`Player::from_dotwork_supporting`]).
+    pub fn from_bytes_supporting(bytes: &[u8], options: PlayerOptions, supported: &[Capability]) -> Result<Self, PlayerError> {
         if bytes.starts_with(b"PK\x03\x04") {
             return Err(PlayerError::new(
                 ErrorKind::UnsupportedContainer,
@@ -1263,18 +1350,26 @@ impl Player {
             ));
         }
         let text = std::str::from_utf8(bytes).map_err(|_| invalid_bundle("The bundle isn't UTF-8 JSON."))?;
-        Self::from_json(text, options)
+        Self::from_json_supporting(text, options, supported)
     }
 
-    /// A bundle's JSON: a `.dotwork` (`format: dotwork.bundle`) or a `render-bundle/v2`.
+    /// A bundle's JSON: a `.dotwork` (`format: dotwork.bundle`) or a `render-bundle/v2`. Loads for a
+    /// native host ([`NATIVE_CAPABILITIES`]); see [`Player::from_json_supporting`].
     pub fn from_json(text: &str, options: PlayerOptions) -> Result<Self, PlayerError> {
+        Self::from_json_supporting(text, options, NATIVE_CAPABILITIES)
+    }
+
+    /// [`Player::from_json`] for a host with the capabilities in `supported`
+    /// ([`Player::from_dotwork_supporting`]). A `render-bundle/v2` declares no capabilities and
+    /// loads as before.
+    pub fn from_json_supporting(text: &str, options: PlayerOptions, supported: &[Capability]) -> Result<Self, PlayerError> {
         let value: Value =
             serde_json::from_str(text).map_err(|e| invalid_bundle(format!("The bundle isn't JSON: {e}.")))?;
         let is_dotwork = value.get("format").and_then(Value::as_str) == Some(DOTWORK_FORMAT) || value.get("skin").is_some();
         if is_dotwork {
             let bundle: DotworkBundle =
                 serde_json::from_value(value).map_err(|e| invalid_bundle(format!("The .dotwork bundle can't be read: {e}.")))?;
-            return Self::from_dotwork(bundle, options);
+            return Self::from_dotwork_supporting(bundle, options, supported);
         }
         if value.get("document").is_some() {
             let bundle: PublishedBundle =
@@ -1284,14 +1379,28 @@ impl Player {
         Err(invalid_bundle("This is neither a .dotwork bundle nor a render-bundle/v2."))
     }
 
-    /// A typed `.dotwork`: checked to be closed and playable, then started with its saved config
-    /// (tuned params, colour roles, locks, seed, transition, slots, scene and layer states).
+    /// A typed `.dotwork`, loaded for a native host ([`NATIVE_CAPABILITIES`]): a bundle that needs
+    /// `brushwork-js` or `web-frame` is refused ([`ErrorKind::UnsupportedRuntime`]; its poster and
+    /// what's missing are in [`Player::preflight`]). Otherwise it is checked to be closed and
+    /// playable, then started with its saved config (tuned params, colour roles, locks, seed,
+    /// transition, slots, scene and layer states).
     pub fn from_dotwork(bundle: DotworkBundle, options: PlayerOptions) -> Result<Self, PlayerError> {
-        if bundle.runtime_class == dotwork_schema::RuntimeClass::WebFrame {
-            return Err(PlayerError::new(
-                ErrorKind::UnsupportedRuntime,
-                "This is a web-frame bundle: it runs scripts, so the host shows it in a sandboxed web view.",
-            ));
+        Self::from_dotwork_supporting(bundle, options, NATIVE_CAPABILITIES)
+    }
+
+    /// [`Player::from_dotwork`] for a host with the capabilities in `supported`. Use this on the
+    /// web, through WASM: the host lists `brushwork-js` when it mounts the JS Brushwork engine, and
+    /// `web-frame` when it mounts a sandboxed frame. The player itself never runs a script; it
+    /// evaluates the document while the host draws. A bundle that needs anything else is refused
+    /// with [`ErrorKind::UnsupportedRuntime`] before anything else is checked.
+    pub fn from_dotwork_supporting(
+        bundle: DotworkBundle,
+        options: PlayerOptions,
+        supported: &[Capability],
+    ) -> Result<Self, PlayerError> {
+        let missing = Self::preflight(&bundle, supported)?.missing;
+        if !missing.is_empty() {
+            return Err(unsupported_capabilities(&missing));
         }
         let problems = bundle.problems();
         if !problems.is_empty() {
@@ -1450,8 +1559,8 @@ impl Player {
 
     // MARK: The bundle
 
-    /// `sandboxed-gpu` or `brushwork` (a `render-bundle/v2` is `sandboxed-gpu`): which renderer the
-    /// host mounts.
+    /// Which renderer the host mounts: `sandboxed-gpu` or `brushwork`, or `web-frame` when the host
+    /// loaded the bundle with that capability. A `render-bundle/v2` is `sandboxed-gpu`.
     pub fn runtime_class(&self) -> &str {
         match &self.source {
             Source::Dotwork(b) => b.runtime_class.as_str(),

@@ -17,7 +17,9 @@
 //!   methods, with [`MemoryStore`] everywhere and `FileSystemStore` (OS file locks, atomic renames,
 //!   content-addressed blobs) on native targets only, so the wasm build has no filesystem code.
 //!   `workspace.open` decodes what it opens into a typed [`OpenedProject`] (a board, a look, a
-//!   Brushwork book, a `.dotwork`), which [`Studio`] keeps.
+//!   Brushwork book, an authored skin folder, a `.dotwork`), which [`Studio`] keeps.
+//!   `workspace.compile` remixes a `.dotwork`, or builds a skin folder through the compiler's skin
+//!   route with every file read through the store.
 //! - [`project`]: the typed projects and the two services a host injects for `.dotwork` files, a
 //!   [`DotworkLoader`] and a [`CompileService`]. The portable [`JsonDotworkLoader`] is the default;
 //!   native builds get dotwork-export's (`native::ExportLoader`, `native::ExportCompiler`, ZIP
@@ -69,7 +71,7 @@ pub use origin::EditOrigin;
 pub use project::{
     is_zip, manifest_chunks, BrushworkProject, BundleContainer, CompileOutput, CompileProgress, CompileService,
     DotworkLoader, DotworkProject, EmbeddedBoardPackage, JsonDotworkLoader, LookProject, ManifestChunk, OpenedProject,
-    ProjectData, ReadFile, StoreChunks, BOOK_FILE, CHUNK_FOLDER_SUFFIX,
+    ProjectData, ReadFile, SkinProject, StoreChunks, BOOK_FILE, CHUNK_FOLDER_SUFFIX,
 };
 pub use sha256::{content_hash, sha256_hex, HASH_PREFIX};
 pub use store::{

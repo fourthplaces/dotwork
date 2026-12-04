@@ -1,6 +1,8 @@
 //! A canonical skin lowered to the `.dotwork` package skin (`bundle_skin_from_json`, `Skin::lower`),
 //! `skin_warnings_json`, and the edge decoders (`decode_skin`) over every example look, every module,
-//! every example board and a brushwork book.
+//! every example board and a brushwork book; and the same skins read by the pure core IR
+//! (`dotwork_core::Skin`): `Skin::to_core` equals what the core reads from the file, and what a host
+//! saves from its core skin reads back strictly.
 
 mod common;
 
@@ -118,7 +120,13 @@ const BOOK: &str = r##"{
     "boat": { "name": "Boat" }
   },
   "scenes": [
-    { "name": "Dawn", "holds": { "sky": { "at": [0.5, 0.2] }, "gull": { "at": [0.3, 0.4], "size": 0.2 } } },
+    {
+      "name": "Dawn",
+      "holds": {
+        "sky": { "at": [0.5, 0.2] },
+        "gull": { "at": [0.3, 0.4], "size": 0.2, "children": { "wing-r": { "at": [0.1, 0.0] }, "wing-l": { "at": [-0.1, 0.0] } } }
+      }
+    },
     { "name": "Night", "holds": { "boat": { "at": [0.6, 0.3] } } }
   ],
   "cover": "kept"
@@ -425,6 +433,17 @@ fn every_module_reads_as_a_one_pass_skin_and_lowers_back() {
             assert_eq!(back.default, original.default, "{name}/{}: default", original.id);
         }
         assert_eq!(back.presets.keys().collect::<Vec<_>>(), module.presets.keys().collect::<Vec<_>>(), "{name}");
+        for ((id, preset), (_, original)) in back.presets.iter().zip(module.presets.iter()) {
+            assert_eq!(preset.unknown, original.unknown, "{name}/{id}: preset keys");
+        }
+        assert_eq!(back.extra.clone().unwrap_or_default(), module.extra.clone().unwrap_or_default(), "{name}: extra");
+        assert_eq!(back.unknown, module.unknown, "{name}: unknown keys");
+        assert_eq!(back.stages, module.stages, "{name}: stages");
+        assert_eq!(back.sizing, module.sizing, "{name}: sizing");
+        assert_eq!(back.pipeline, module.pipeline, "{name}: pipeline");
+        if module.temporal != Temporal::Clockless {
+            assert_eq!(back.temporal, module.temporal, "{name}: temporal");
+        }
         assert_eq!(package.unknown[RECIPE_KEY], skin.to_value(), "{name}");
     }
     assert!(failures.is_empty(), "{failures:#?}");
@@ -531,7 +550,11 @@ fn a_book_reads_as_a_brushwork_skin_in_cast_order() {
     let scenes: Vec<(&str, Option<&str>)> =
         skin.scenes.iter().map(|scene| (scene.id.as_str(), scene.label.as_deref())).collect();
     assert_eq!(scenes, [("scene-1", Some("Dawn")), ("scene-2", Some("Night"))]);
-    assert_eq!(skin.scenes[0].extra["holds"]["gull"]["size"], json!(0.2));
+    // Holds keep book order (an object would sort gull before sky), children too.
+    let holds = &skin.scenes[0].extra["holds"];
+    assert_eq!((&holds[0][0], &holds[1][0]), (&json!("sky"), &json!("gull")));
+    assert_eq!(holds[1][1]["size"], json!(0.2));
+    assert_eq!(holds[1][1]["children"], json!([["wing-r", { "at": [0.1, 0.0] }], ["wing-l", { "at": [-0.1, 0.0] }]]));
     assert_eq!(skin.extra.get("palette"), Some(&json!({ "sea": "#1d3fbb" })));
     assert_eq!(skin.extra.get("cover"), Some(&json!("kept")));
     let check = skin.validate();
@@ -544,7 +567,309 @@ fn a_book_reads_as_a_brushwork_skin_in_cast_order() {
     let layers: Vec<&str> = module.layers.iter().flatten().map(|layer| layer.id.as_str()).collect();
     assert_eq!(layers, ["sky", "gull", "boat"]);
     assert_eq!(package.document.scenes.len(), 2);
+    assert_eq!(package.document.scenes[0].unknown["holds"], *holds, "the lowered scene keeps them in order");
     assert_eq!(package.unknown[RECIPE_KEY], skin.to_value());
+    let recipe = skin::Skin::from_value(package.unknown[RECIPE_KEY].clone()).unwrap();
+    assert_eq!(recipe.scenes[0].extra["holds"], *holds, "and so does the recipe, read back");
     let problems = closure_problems(package, RuntimeClass::Brushwork);
     assert!(problems.is_empty(), "{problems:#?}");
+
+    // In the core IR it is what the core reads from the skin's file; saved by a host, it reads back as
+    // it was.
+    let core = skin.to_core().unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(core, dotwork_core::Skin::from_json_str(&skin.to_json()).unwrap());
+    assert_eq!(core.layers.iter().map(|layer| layer.id.as_str()).collect::<Vec<_>>(), cast);
+    assert_eq!(core.scenes[0].extra["extra"]["holds"], *holds);
+    assert_eq!(saved_by_host(&core), skin);
+}
+
+#[test]
+fn a_modules_metadata_and_unknown_keys_come_back_when_it_lowers() {
+    let raw = r##"{
+      "schema": "render-module/v2",
+      "id": "tiles",
+      "name": "Tiles",
+      "temporal": "stepped",
+      "targets": [{ "backend": "wgsl", "entry": "tiles.wgsl", "libs": ["lt::hash"] }],
+      "params": [{ "id": "count", "type": "number", "min": 1, "max": 12, "step": 1, "default": 4 }],
+      "presets": { "dense": { "label": "Dense", "values": { "count": 9 }, "swatch": "#222222" } },
+      "stages": ["rebake", "live"],
+      "sizing": { "native_width": 1080, "native_height": 1350, "bleed": 12 },
+      "pipeline": { "resources": [{ "id": "grid", "format": "rgba8_unorm" }], "passes": [{ "id": "draw", "reads": ["grid"] }] },
+      "extra": { "sizes": ["1:1", "4:5"], "thumbnail": "tiles.png" },
+      "studio": { "pinned": true }
+    }"##;
+    let module = upgrade_legacy_module(raw).unwrap();
+    assert!(module.stages.is_some() && module.sizing.is_some() && module.pipeline.is_some(), "the fixture says them");
+    assert_eq!(module.unknown.get("studio"), Some(&json!({ "pinned": true })), "the fixture has an unknown key");
+    let skin = decode_skin(raw).unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(skin.extra.get("temporal"), Some(&json!("stepped")));
+    assert_eq!(skin.sizes, Some(vec!["1:1".to_string(), "4:5".to_string()]));
+    assert_eq!(skin.extra.get("extra"), Some(&json!({ "thumbnail": "tiles.png" })), "the manifest's extra, but sizes");
+    assert_eq!(skin.extra.get("studio"), Some(&json!({ "pinned": true })));
+    assert_eq!(skin.scenes[0].extra.get("swatch"), Some(&json!("#222222")));
+    let package = lowered(raw);
+    let back = &package.modules["tiles"];
+    assert_eq!(back.temporal, Temporal::Stepped);
+    assert_eq!(back.stages, module.stages);
+    assert_eq!(back.sizing, module.sizing);
+    assert_eq!(back.pipeline, module.pipeline);
+    assert_eq!(back.extra, module.extra);
+    assert_eq!(back.unknown, module.unknown);
+    assert_eq!(back.presets, module.presets);
+
+    // In a skin of more than one pass, the skin's extra keys stay in the recipe, off the modules.
+    let mut two: Value = serde_json::from_str(&skin.to_json()).unwrap();
+    two["passes"].as_array_mut().unwrap().push(json!({ "id": "glow", "kind": "wgsl", "entry": "glow.wgsl" }));
+    two["edges"] = json!([{ "from": "main.out", "to": "glow.source" }]);
+    two["output"] = json!("glow.out");
+    let package = lowered(&two.to_string());
+    for module in package.modules.values() {
+        assert!(module.unknown.is_empty() && module.stages.is_none(), "{}", module.id);
+        assert_eq!(module.extra.as_ref().and_then(|extra| extra.get("thumbnail")), None, "{}", module.id);
+    }
+    assert_eq!(package.unknown[RECIPE_KEY]["extra"]["studio"], json!({ "pinned": true }));
+}
+
+/// A host's core skin saved as a host saves it, as `skin.json`, and read back strictly.
+#[track_caller]
+fn saved_by_host(core: &dotwork_core::Skin) -> skin::Skin {
+    let text = serde_json::to_string(core).unwrap_or_else(|error| panic!("{error}"));
+    skin::Skin::from_json(&text).unwrap_or_else(|error| panic!("{error}"))
+}
+
+/// The strict skin in the core IR is what the core reads from the file; what a host saves from that
+/// reads back strictly as the same core skin; and the skin read back lowers to the same document,
+/// slots and stages. Returns the strict skin, the core skin, and the packages lowered from the saved
+/// and the strict skin.
+#[track_caller]
+fn read_by_both(raw: &str) -> (skin::Skin, dotwork_core::Skin, Skin, Skin) {
+    let strict = skin::Skin::from_json(raw).unwrap_or_else(|error| panic!("{error}"));
+    let core = dotwork_core::Skin::from_json_str(raw).unwrap_or_else(|error| panic!("{error}"));
+    let strict_in_core = strict.to_core().unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(strict_in_core, core, "the strict skin in the core IR is what the core reads from the file");
+    let back = saved_by_host(&core);
+    assert_eq!(back.to_core().unwrap(), core, "a host's save reads back as the same core skin");
+    assert_eq!(back.validate(), strict.validate());
+    let (crossed, direct) = (back.lower().unwrap(), strict.lower().unwrap());
+    assert_eq!(crossed.document, direct.document);
+    assert_eq!(crossed.slots, direct.slots);
+    assert_eq!(crossed.stages, direct.stages);
+    assert_eq!(crossed.modules.keys().collect::<Vec<_>>(), direct.modules.keys().collect::<Vec<_>>());
+    (strict, core, crossed, direct)
+}
+
+#[test]
+fn the_core_and_the_strict_reader_read_currents_the_same() {
+    let (strict, core, crossed, direct) = read_by_both(&currents_raw());
+    assert_eq!(core.params.len(), 31);
+    let public: Vec<&str> = core.params.iter().filter(|param| param.public).map(|param| param.id.as_str()).collect();
+    let interface: Vec<&str> = direct.document.interface.params.iter().map(|param| param.id.as_str()).collect();
+    assert_eq!(public, interface, "public as the lowered interface has it");
+    let stir = core.params.iter().find(|param| param.id == "stir").unwrap();
+    assert!(stir.hidden && !stir.public);
+    assert_eq!(core.runtime_class, dotwork_core::RuntimeClass::SandboxedGpu);
+    assert_eq!(core.temporal, dotwork_core::TemporalMode::Continuous);
+    assert_eq!(Some(core.sizes.clone()), strict.sizes);
+    assert_eq!(core.transitions[0].motion, dotwork_core::MotionSpec::Spring { duration: 2.4, bounce: 0.0, delay: 0.0 });
+    assert_eq!(core.passes[0].uses, ["lt::hash", "lt::noise"]);
+    assert!(core.extra.is_empty() && core.passes[0].extra.is_empty());
+    // The output's written defaults (`"scale": 1.0`) cross as defaults, so only the module targets'
+    // `scale` differs; params and transitions don't.
+    assert_eq!(crossed.modules["currents"].params, direct.modules["currents"].params);
+    assert_eq!(crossed.modules["currents"].transitions, direct.modules["currents"].transitions);
+}
+
+#[test]
+fn the_core_and_the_strict_reader_read_a_sub_skin_composition_the_same() {
+    let (_, core, crossed, direct) = read_by_both(&riso().to_string());
+    assert_eq!(core.runtime_class, dotwork_core::RuntimeClass::Brushwork);
+    assert_eq!(core.edges.len(), 5);
+    assert_eq!((core.edges[2].from.as_str(), core.edges[2].to.as_str()), ("cutout.out", "paint-bake.mask"));
+    assert_eq!(core.passes[0].stage, dotwork_core::PassStage::Prepare);
+    assert_eq!(core.passes[0].op.as_deref(), Some("foreground-cutout"));
+    let finish = &core.passes[4];
+    assert_eq!(finish.kind, dotwork_core::PassKind::Skin);
+    assert_eq!(finish.reference.as_deref(), Some("skins/riso-print"));
+    assert_eq!(finish.slots.get("source").map(String::as_str), Some("paint.out"));
+    assert_eq!(finish.roles.get("paper").map(String::as_str), Some("$root.paper"));
+    let promoted = dotwork_core::ExposeAs { name: "printShift".to_string(), sweet: Some(vec![json!(0), json!(2.5)]), extra: Map::new() };
+    assert_eq!(finish.expose.get("misregister"), Some(&dotwork_core::Expose::As(promoted)));
+    assert_eq!(finish.expose.get("grain").map(dotwork_core::Expose::id), Some("finish.grain"));
+    assert_eq!(finish.pin.get("halftoneMode"), Some(&json!("round")));
+    assert_eq!(core.slots[1].max_chars, Some(48));
+    assert!(core.slots[0].required && core.slots[1].live);
+    assert_eq!(core.params[2].cost, dotwork_core::ParamCost::Bake);
+    assert_eq!(crossed.modules, direct.modules);
+}
+
+#[test]
+fn the_core_and_the_strict_reader_read_a_feedback_pipeline_the_same() {
+    let (_, core, crossed, direct) = read_by_both(&trails().to_string());
+    let sim = &core.passes[0];
+    assert!(sim.feedback);
+    assert_eq!((sim.on_resize, sim.warmup_frames), (dotwork_core::FeedbackResize::Resample, 120));
+    let output = sim.output.as_ref().map(|output| (output.id.as_str(), output.format.as_str(), output.scale));
+    assert_eq!(output, Some(("state", "rgba16_float", 0.5)));
+    assert_eq!(core.passes[1].color_space, Some(dotwork_core::ColorSpace::Linear));
+    assert_eq!((core.edges[0].from.as_str(), core.edges[0].to.as_str()), ("sim.state", "show.field"));
+    assert_eq!(core.mix_space, dotwork_core::ColorMixSpace::Srgb);
+    assert_eq!(crossed.modules, direct.modules);
+}
+
+#[test]
+fn what_a_host_saves_beyond_the_skin_format_is_refused_strictly() {
+    let mut core = dotwork_core::Skin::from_json_str(&trails().to_string()).unwrap();
+    core.extra.insert("colour".to_string(), json!("red"));
+    let text = serde_json::to_string(&core).unwrap();
+    assert!(skin::Skin::from_json(&text).is_err(), "a key dotwork.skin/v1 doesn't declare");
+    core.extra.remove("colour");
+    core.extra.insert("extra".to_string(), json!({ "colour": "red" }));
+    let back = saved_by_host(&core);
+    assert_eq!(back.extra.get("colour"), Some(&json!("red")), "an extra object is the skin's extra");
+    assert_eq!(back.to_core().unwrap(), core);
+}
+
+#[test]
+fn a_look_or_module_the_core_decodes_saves_as_a_skin_that_validates_and_lowers() {
+    let look = r#"{
+      "format": "layerthing.look",
+      "version": 1,
+      "name": "Specks",
+      "outputs": [{ "kind": "metal", "entry": "outputs/metal/look.metal", "continuous": true }],
+      "dials": [
+        { "id": "count", "type": "number", "min": 1, "max": 100, "step": 1, "default": 42, "help": "How many specks." },
+        { "id": "drift", "type": "number", "min": 0, "max": 1, "step": 0.1, "default": 0.5, "hidden": true }
+      ]
+    }"#;
+    let core = dotwork_core::Skin::from_json_str(look).unwrap_or_else(|error| panic!("{error}"));
+    assert!(core.capabilities.is_empty(), "the metal pass says metal; no capability token for it");
+    assert_eq!(core.passes[0].color_space, Some(dotwork_core::ColorSpace::Srgb));
+    let back = saved_by_host(&core);
+    let check = back.validate();
+    assert!(check.is_ok(), "{:#?}", check.problems);
+    let pass = &back.passes[0];
+    assert_eq!(pass.kind, PassKind::Metal);
+    assert_eq!(pass.entry.as_deref(), Some("outputs/metal/look.metal"));
+    assert_eq!(pass.color_space, Some(skin::ColorSpace::Srgb), "on the pass, where the format has it");
+    assert_eq!(back.mix_space, Some(MixSpace::Srgb));
+    assert_eq!(back.params[0].help.as_deref(), Some("How many specks."));
+    assert_eq!((back.params[0].public, back.params[1].public), (Some(true), Some(false)), "public unless hidden");
+    assert_eq!(back.to_core().unwrap(), core, "and it is the same core skin");
+    let package = back.lower().unwrap_or_else(|error| panic!("{error}"));
+    let target = &package.modules["specks"].targets[0];
+    assert_eq!(target.backend, Backend::Metal);
+    assert_eq!(target.entry.as_deref(), Some("outputs/metal/look.metal"));
+    let interface: Vec<&str> = package.document.interface.params.iter().map(|param| param.id.as_str()).collect();
+    assert_eq!(interface, ["count"]);
+
+    // A module param's keys a skin's param doesn't declare (its press policy) go under its extra object.
+    let module = r#"{
+      "schema": "render-module/v2",
+      "id": "glints",
+      "name": "Glints",
+      "temporal": "continuous",
+      "targets": [{ "backend": "wgsl", "entry": "glints.wgsl", "libs": ["lt::hash"] }],
+      "params": [
+        {
+          "id": "spread", "type": "number", "min": 0, "max": 1, "step": 0.05, "default": 0.5,
+          "press": { "policy": "sweet_range", "min": 0.2, "max": 0.8 }
+        }
+      ],
+      "presets": { "calm": { "label": "Calm", "values": { "spread": 0.3 } } }
+    }"#;
+    let core = dotwork_core::Skin::from_json_str(module).unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(core.params[0].extra["extra"]["press"]["policy"], json!("sweet_range"));
+    let back = saved_by_host(&core);
+    let check = back.validate();
+    assert!(check.is_ok(), "{:#?}", check.problems);
+    assert_eq!(back.params[0].extra.get("press"), Some(&json!({ "policy": "sweet_range", "min": 0.2, "max": 0.8 })));
+    assert_eq!(back.params[0].sweet, Some(vec![json!(0.2), json!(0.8)]));
+    assert_eq!(back.to_core().unwrap(), core);
+    let package = back.lower().unwrap_or_else(|error| panic!("{error}"));
+    let spread = package.modules["glints"].param("spread").unwrap();
+    assert_eq!(spread.press.as_ref().map(|press| (press.min, press.max)), Some((Some(0.2), Some(0.8))));
+    assert_eq!(package.document.scenes[0].id, "calm");
+}
+
+/// Motions as authored skins write them: a curve and a fluid motion that take their parent's duration,
+/// a cut after a delay; and params with `help` and an `extra` object (where the module upgrade keeps a
+/// press policy).
+fn tidal() -> Value {
+    json!({
+        "format": "dotwork.skin",
+        "version": 1,
+        "id": "tidal",
+        "name": "Tidal",
+        "temporal": "continuous",
+        "capabilities": ["wgsl"],
+        "params": [
+            {
+                "id": "level", "type": "number", "min": 0, "max": 1, "step": 0.05, "default": 0.5,
+                "help": "How high the water stands.",
+                "extra": { "press": { "policy": "sweet_range", "min": 0.2, "max": 0.8 } }
+            },
+            { "id": "ink", "type": "color", "role": "ink", "default": "#1d3fbb", "help": "The water's colour." }
+        ],
+        "layers": [{ "id": "water", "owns": ["level"], "initial": "calm" }],
+        "states": [
+            { "id": "calm", "layer": "water", "values": { "level": 0.3 } },
+            { "id": "storm", "layer": "water", "values": { "level": 0.9 } }
+        ],
+        "transitions": [
+            { "from": "calm", "to": "storm", "layer": "water", "motion": { "kind": "curve", "curve": "easeOut", "delay": 0.1 } },
+            { "from": "storm", "to": "calm", "layer": "water", "motion": { "kind": "cut", "delay": 0.4 } }
+        ],
+        "defaultTransitions": {
+            "enter": { "kind": "fluid", "field": "tide" },
+            "change": { "kind": "spring", "duration": 1.2, "bounce": 0.1 }
+        },
+        "scenes": [
+            {
+                "id": "dawn", "label": "Dawn", "params": { "level": 0.4 }, "states": { "water": "calm" },
+                "transition": { "change": { "kind": "curve", "curve": "easeInOut", "duration": 0.8 } }
+            }
+        ],
+        "passes": [{ "id": "main", "kind": "wgsl", "entry": "tidal.wgsl" }]
+    })
+}
+
+#[test]
+fn inherited_durations_a_delayed_cut_and_param_extras_cross_to_the_core_and_back() {
+    use dotwork_core::MotionSpec as Motion;
+
+    let (strict, core, saved, direct) = read_by_both(&tidal().to_string());
+    assert_eq!(core.transitions[0].motion, Motion::CurveInheritingDuration { curve: "easeOut".to_string(), delay: 0.1 });
+    assert_eq!(core.transitions[1].motion, Motion::DelayedCut { delay: 0.4 });
+    let defaults = core.default_transitions.as_ref().unwrap();
+    assert_eq!(defaults.enter, Motion::FluidInheritingDuration { field: "tide".to_string(), delay: 0.0 });
+    assert_eq!(defaults.change, Motion::Spring { duration: 1.2, bounce: 0.1, delay: 0.0 });
+    let dawn = core.scenes[0].transition.as_ref().map(|slots| &slots.change);
+    assert_eq!(dawn, Some(&Motion::Curve { curve: "easeInOut".to_string(), duration: 0.8, delay: 0.0 }));
+    assert_eq!(core.params[0].extra["help"], json!("How high the water stands."));
+    assert_eq!(core.params[0].extra["extra"]["press"]["policy"], json!("sweet_range"));
+    assert_eq!(core.params[1].extra.keys().collect::<Vec<_>>(), ["help"]);
+
+    // A host's save writes each as the format says it, and both readers read it back as it was.
+    let written = serde_json::to_value(&core).unwrap();
+    assert_eq!(written["transitions"][0]["motion"], json!({ "kind": "curve", "curve": "easeOut", "delay": 0.1 }));
+    assert_eq!(written["transitions"][1]["motion"], json!({ "kind": "cut", "delay": 0.4 }));
+    assert_eq!(written["defaultTransitions"]["enter"], json!({ "kind": "fluid", "field": "tide" }));
+    assert_eq!(written["params"][0]["extra"], tidal()["params"][0]["extra"]);
+    assert_eq!(written["params"][1]["help"], json!("The water's colour."));
+    assert_eq!(dotwork_core::Skin::from_value(written.clone()).unwrap(), core, "the core reads its own save back");
+    let back = skin::Skin::from_value(written).unwrap();
+    assert_eq!(back.transitions, strict.transitions, "the strict reader reads the motions as authored");
+    assert_eq!(back.default_transitions, strict.default_transitions);
+    assert_eq!((&back.params[0].help, &back.params[0].extra), (&strict.params[0].help, &strict.params[0].extra));
+    assert_eq!(back.params[1].help, strict.params[1].help);
+
+    // Lowered, a transition keeps its motion as written: the curve with no duration of its own, the cut
+    // its delay.
+    let transitions = direct.modules["tidal"].transitions.as_deref().unwrap_or_default();
+    assert_eq!((transitions[0].duration, transitions[0].curve.as_deref()), (None, Some("easeOut")));
+    assert_eq!(transitions[0].unknown["motion"], json!({ "kind": "curve", "curve": "easeOut", "delay": 0.1 }));
+    assert_eq!(transitions[1].duration, Some(0.0));
+    assert_eq!(transitions[1].unknown["motion"], json!({ "kind": "cut", "delay": 0.4 }));
+    assert_eq!(saved.modules, direct.modules);
 }

@@ -33,6 +33,12 @@
 //! compiles each `wgsl` pass from the entry it declares inside the folder, with its `uses` linked
 //! from the folder's `spices/wgsl/` or the drawer. [`BuildOptions::compiled_wgsl`] stays a legacy
 //! module's (riso-print's) option.
+//!
+//! Every bundle built here says at its top level what a player must run ([`CAPABILITIES_KEY`], as
+//! `DotworkBundle::required_capabilities` reads it): a module's is `["wgsl"]`; a skin's is what its
+//! runtime class needs, what it (and each sub-skin) declares, and what its passes need (`wgsl`,
+//! `web-frame`; a brushwork runtime, `brushwork-gpu` or `brushwork-js`, only as declared). A bundle
+//! read from a file keeps what it has: nothing here adds it to one.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -44,17 +50,31 @@ use dotwork_schema::{
     SkinConfig, SlotKind, SlotSpec, StageSpec, DOTWORK_FORMAT, DOTWORK_VERSION, POSTER_RUNNER,
     RENDER_DOCUMENT_SCHEMA, SHADERS_RUNNER,
 };
+pub use dotwork_schema::bundle::CAPABILITIES_KEY;
 use dotwork_schema::skin::{Skin as CanonicalSkin, SKIN_FILE};
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 
-use crate::compile::{compile, runner_name, skin_shader_keys, CompileReport, Remix, Runners, ShaderSource, ShaderStage};
+use crate::compile::{
+    compile, runner_name, skin_shader_keys, CompileReport, ReadShaders, Remix, Runners, ShaderSource, ShaderStage,
+};
+use crate::compose::{compose, has_sub_skins, read_text};
 use crate::container::{is_safe_entry_path, skin_hash, PackedBundle};
 use crate::error::{ExportError, Result};
 use crate::files::file_inside;
 
 /// The node every single-module skin uses.
 pub const MAIN_NODE: &str = "main";
+
+/// Declares at a freshly built bundle's top level what a player must run ([`CAPABILITIES_KEY`]):
+/// what [`DotworkBundle::required_capabilities`] reads from its runtime class and its recipe (the
+/// skin's declared capabilities, its sub-skins' carried in, and what its passes need), each once, in
+/// the order the player writes them.
+fn declare_capabilities(bundle: &mut DotworkBundle) -> Result<()> {
+    let required = bundle.required_capabilities()?;
+    bundle.set_capabilities(&required.capabilities);
+    Ok(())
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct BuildOptions {
@@ -354,15 +374,21 @@ pub fn read_skin(dir: &Path) -> Result<Option<String>> {
 /// (`bundle_skin_from_json`, the full canonical skin at `unknown.recipe`), with a `shaders` stage
 /// (and a `poster` stage after it, when asked) unless the skin has one; the runtime class the skin
 /// needs; an empty config; the platforms to compile for. A skin with problems is refused; a
-/// `sandboxed-gpu` bundle keeps no module target that runs code.
+/// `sandboxed-gpu` bundle keeps no module target that runs code. Its sub-skins aren't read here:
+/// [`bundle_from_skin_source`] flattens them in.
 pub fn bundle_for_skin(raw: &str, options: &BuildOptions) -> Result<DotworkBundle> {
     let recipe = CanonicalSkin::from_json(raw)?;
     let validation = recipe.validate();
     if !validation.is_ok() {
         return Err(ExportError::Bundle(validation.problems));
     }
-    let mut skin = dotwork_schema::bundle_skin_from_json(raw)?;
-    let runtime_class = recipe.effective_runtime_class();
+    let skin = dotwork_schema::bundle_skin_from_json(raw)?;
+    package_bundle(skin, recipe.effective_runtime_class(), options)
+}
+
+/// [`bundle_for_skin`] of a lowered package skin: the stages it lacks, the runtime class, the
+/// capabilities ([`declare_capabilities`]), the platforms, the `skinHash`.
+fn package_bundle(mut skin: Skin, runtime_class: RuntimeClass, options: &BuildOptions) -> Result<DotworkBundle> {
     if runtime_class == RuntimeClass::SandboxedGpu {
         for module in skin.modules.values_mut() {
             module.targets.retain(|target| !runs_code(target));
@@ -390,34 +416,78 @@ pub fn bundle_for_skin(raw: &str, options: &BuildOptions) -> Result<DotworkBundl
         receipt: None,
         unknown: Map::new(),
     };
+    declare_capabilities(&mut bundle)?;
     bundle.skin_hash = skin_hash(&bundle);
     Ok(bundle)
 }
 
-/// Builds and compiles a skin folder ([`bundle_for_skin`]): each `wgsl` pass from the entry it
-/// declares inside the folder, with its `uses`, and any other `wgsl` module the package carries from
-/// the folder too. [`BuildOptions::compiled_wgsl`] is a legacy module's and isn't read here.
-fn bundle_from_skin_dir(
-    skin_dir: &Path,
-    raw: &str,
-    spices_dir: Option<&Path>,
+/// Builds and compiles the skin in the folder `root`, reading every file through `read`: its
+/// `skin.json`, each sub-skin's, every pass's entry and every spice its `uses` link (the skin's or
+/// sub-skin's own `spices/wgsl/<name>.wgsl`, else `<spices>/wgsl/<name>.wgsl`), each asked for by
+/// its absolute path under `root` or `spices`. Nothing else is read, from the filesystem or
+/// anywhere. `read` keeps its own grants and answers an error for a file it doesn't give; a spice it
+/// doesn't give is taken as absent, so the drawer is tried after the skin's own folder.
+///
+/// A skin without sub-skins builds as [`bundle_for_skin`]. One with `kind: "skin"` passes has them
+/// flattened in first (the `compose` notes): the package and its recipe carry no `skin` pass, and
+/// each sub-skin pass compiles against its own skin's params from its own folder. What is built
+/// records no folder, so the same files under another root, through another reader, build the same
+/// bundle byte for byte. [`BuildOptions::compiled_wgsl`] is a legacy module's and isn't read here.
+pub fn bundle_from_skin_source(
+    root: &Path,
+    read: &dyn Fn(&Path) -> Result<Vec<u8>>,
+    spices: Option<&Path>,
     options: &BuildOptions,
     runners: Runners<'_>,
 ) -> Result<(PackedBundle, CompileReport)> {
-    let bundle = bundle_for_skin(raw, options)?;
-    let folder = || ShaderSource::Folder(skin_dir.to_path_buf());
+    bundle_from_skin_source_with_remix(root, read, spices, options, &Remix::default(), runners)
+}
+
+/// [`bundle_from_skin_source`] with `remix` applied to the fresh bundle before any stage runs (as
+/// [`compile`] applies one): its slot fills, params, roles, scene, states and seed are what the
+/// stages that read them (a bake that reads a slot, a runner the caller gives) run on, and
+/// `remix.platforms` replaces [`BuildOptions::platforms`].
+pub fn bundle_from_skin_source_with_remix(
+    root: &Path,
+    read: &dyn Fn(&Path) -> Result<Vec<u8>>,
+    spices: Option<&Path>,
+    options: &BuildOptions,
+    remix: &Remix,
+    runners: Runners<'_>,
+) -> Result<(PackedBundle, CompileReport)> {
+    let raw = read_text(read, &root.join(SKIN_FILE))?;
+    let recipe = CanonicalSkin::from_json(&raw)?;
+    let (bundle, folders) = if has_sub_skins(&recipe) {
+        let composed = compose(root, recipe, read)?;
+        (package_bundle(composed.package, composed.runtime_class, options)?, composed.folders)
+    } else {
+        (bundle_for_skin(&raw, options)?, BTreeMap::new())
+    };
+    let folder = |key: &str| ShaderSource::Folder(folders.get(key).cloned().unwrap_or_else(|| root.to_path_buf()));
     let mut sources: BTreeMap<String, ShaderSource> = BTreeMap::new();
     for (id, module) in &bundle.skin.modules {
         if module.target(&Backend::Wgsl).is_some() {
-            sources.insert(id.clone(), folder());
+            sources.insert(id.clone(), folder(id));
         }
     }
     for key in skin_shader_keys(&bundle)? {
-        sources.insert(key, folder());
+        let source = folder(&key);
+        sources.insert(key, source);
     }
-    let shaders = ShaderStage { spices_dir: spices_dir.map(Path::to_path_buf), sources };
+    let shaders = ReadShaders { stage: ShaderStage { spices_dir: spices.map(Path::to_path_buf), sources }, read };
     let runners = runners.with(SHADERS_RUNNER, &shaders);
-    compile(&PackedBundle::new(bundle), &Remix::default(), &runners)
+    compile(&PackedBundle::new(bundle), remix, &runners)
+}
+
+/// A file from disk for [`bundle_from_skin_source`], only from inside one of `folders` (the skin's
+/// folder, the spice drawer): a path outside them, or a symbolic link that leads out, is refused
+/// before anything is read.
+fn read_inside(folders: &[&Path], path: &Path) -> Result<Vec<u8>> {
+    let Some(folder) = folders.iter().find(|folder| path.starts_with(folder)) else {
+        return Err(ExportError::Refused(format!("{} isn't inside a folder this build may read.", path.display())));
+    };
+    let real = file_inside(folder, path)?;
+    std::fs::read(&real).map_err(|error| ExportError::io(&real, error))
 }
 
 /// The unbaked bundle: skin ([`sandboxed_module`], [`skin_for_module`]), empty config, the platforms
@@ -438,6 +508,8 @@ pub fn bundle_for_module(module: &ModuleManifest, options: &BuildOptions) -> Res
         receipt: None,
         unknown: Map::new(),
     };
+    // A sandboxed module runs its wgsl target: `["wgsl"]`.
+    declare_capabilities(&mut bundle)?;
     bundle.skin_hash = skin_hash(&bundle);
     Ok(bundle)
 }
@@ -445,10 +517,11 @@ pub fn bundle_for_module(module: &ModuleManifest, options: &BuildOptions) -> Res
 /// Builds and compiles a module or skin folder into a playable `.dotwork`. `runners` may add a
 /// `dotwork/poster` runner.
 ///
-/// A folder with an authored `skin.json` always builds the skin ([`bundle_for_skin`]): its passes'
-/// declared WGSL and `uses`, whatever manifest sits beside it and whether or not
-/// [`BuildOptions::compiled_wgsl`] is given (as [`render_host_module`] callers give it), so a
-/// migrated module never falls back to its old compiled shader. A skin that doesn't read or has
+/// A folder with an authored `skin.json` always builds the skin ([`bundle_from_skin_source`], from
+/// disk): its passes' declared WGSL and `uses` and its sub-skins, whatever manifest sits beside it
+/// and whether or not [`BuildOptions::compiled_wgsl`] is given (as [`render_host_module`] callers
+/// give it), so a migrated module never falls back to its old compiled shader. Every file is read
+/// only from inside the folder or `spices_dir` ([`file_inside`]). A skin that doesn't read or has
 /// problems is refused, never passed over. A folder without one builds its module: the shader stage
 /// compiles [`BuildOptions::compiled_wgsl`] when it is given, else the folder's own entry with its
 /// libs from the folder or `spices_dir`.
@@ -458,8 +531,10 @@ pub fn bundle_from_module_dir(
     options: &BuildOptions,
     runners: Runners<'_>,
 ) -> Result<(PackedBundle, CompileReport)> {
-    if let Some(raw) = read_skin(module_dir)? {
-        return bundle_from_skin_dir(module_dir, &raw, spices_dir, options, runners);
+    if module_dir.join(SKIN_FILE).is_file() {
+        let folders: Vec<&Path> = std::iter::once(module_dir).chain(spices_dir).collect();
+        let read = |path: &Path| read_inside(&folders, path);
+        return bundle_from_skin_source(module_dir, &read, spices_dir, options, runners);
     }
     let module = read_module(module_dir)?;
     let bundle = bundle_for_module(&module, options)?;

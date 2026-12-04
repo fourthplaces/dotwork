@@ -7,6 +7,9 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+# The pure domain core: the analytic spring kernel (section 5.2) that motion.rs and
+# dotwork_core::PhysicalSpring share, so every frontend moves a spring the same way.
+dotwork-core.workspace = true
 # The typed file model (Crate 1). dotwork-eval sits directly above it in the crate DAG and reads its
 # documents, manifests, bundles and sequences through `typed` (schema -> Value -> runtime structs).
 dotwork-schema.workspace = true

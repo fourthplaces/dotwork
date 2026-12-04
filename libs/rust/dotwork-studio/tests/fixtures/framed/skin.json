@@ -1,0 +1,30 @@
+{
+  "format": "dotwork.skin",
+  "version": 1,
+  "id": "framed",
+  "name": "Framed",
+  "about": "A studio test skin: a wgsl pass draws an ink ramp, and the sub-skin in skins/tint finishes it.",
+  "runtimeClass": "sandboxed-gpu",
+  "temporal": "continuous",
+
+  "params": [
+    { "id": "ink", "label": "Ink", "type": "color", "role": "ink", "default": "#e3202b", "sweet": ["#e3202b", "#2bd6c4"] },
+    { "id": "spread", "label": "Spread", "type": "number", "min": 0, "max": 1, "step": 0.01, "default": 0.5, "sweet": [0.3, 0.7] }
+  ],
+
+  "passes": [
+    {
+      "id": "base",
+      "kind": "wgsl",
+      "entry": "shaders/base.wgsl",
+      "uses": ["lt::hash"]
+    },
+    {
+      "id": "finish",
+      "kind": "skin",
+      "ref": "skins/tint",
+      "slots": { "source": "base.out" }
+    }
+  ],
+  "output": "finish.out"
+}

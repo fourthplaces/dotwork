@@ -59,6 +59,18 @@ pub fn check_name(name: &str, listed: &str) -> Result<(), ShaderError> {
     }
 }
 
+/// Reads source files for the compiler instead of the filesystem: a host that holds a skin's files
+/// itself (in memory, or behind its own grants) answers with a file's text, or `Ok(None)` when it
+/// has no such file. The compiler only asks for the paths it would otherwise look at.
+#[derive(Clone, Copy)]
+pub struct SourceFiles<'a>(pub &'a dyn Fn(&Path) -> Result<Option<String>, String>);
+
+impl std::fmt::Debug for SourceFiles<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SourceFiles(..)")
+    }
+}
+
 /// Finds and reads the spice `name`. It looks in `<owner_dir>/spices/<lang>/` before
 /// `<spices_dir>/<lang>/`. `owner_dir` is the look or module folder.
 pub fn resolve(
@@ -68,23 +80,47 @@ pub fn resolve(
     owner_dir: Option<&Path>,
     spices_dir: Option<&Path>,
 ) -> Result<ResolvedSpice, ShaderError> {
+    resolve_with(lang, listed, name, owner_dir, spices_dir, None)
+}
+
+/// [`resolve`], reading each place through `files` when given (nothing is then read from the
+/// filesystem) and from the filesystem otherwise.
+pub fn resolve_with(
+    lang: SpiceLang,
+    listed: &str,
+    name: &str,
+    owner_dir: Option<&Path>,
+    spices_dir: Option<&Path>,
+    files: Option<SourceFiles<'_>>,
+) -> Result<ResolvedSpice, ShaderError> {
     check_name(name, listed)?;
     let folder = lang.folder();
     let local_name = format!("spices/{folder}/{name}.{folder}");
     let local = owner_dir.map(|dir| dir.join(&local_name));
     let shared = spices_dir.map(|dir| dir.join(format!("{folder}/{name}.{folder}")));
 
-    let (path, is_local) = if let Some(path) = local.as_ref().filter(|path| path.is_file()) {
-        (path.clone(), true)
-    } else if let Some(path) = shared.as_ref().filter(|path| path.is_file()) {
-        (path.clone(), false)
-    } else {
-        return Err(ShaderError::SpiceMissing { name: listed.to_string(), local, shared });
-    };
-    let text = std::fs::read_to_string(&path)
-        .map_err(|error| ShaderError::Io { path: path.clone(), message: error.to_string() })?;
-    let label = if is_local { local_name } else { path.display().to_string() };
-    Ok(ResolvedSpice { listed: listed.to_string(), name: name.to_string(), path, label, local: is_local, text })
+    for (place, is_local) in [(&local, true), (&shared, false)] {
+        let Some(path) = place else { continue };
+        let io = |message: String| ShaderError::Io { path: path.clone(), message };
+        let text = match files {
+            Some(SourceFiles(read)) => match read(path).map_err(io)? {
+                Some(text) => text,
+                None => continue,
+            },
+            None if path.is_file() => std::fs::read_to_string(path).map_err(|error| io(error.to_string()))?,
+            None => continue,
+        };
+        let label = if is_local { local_name } else { path.display().to_string() };
+        return Ok(ResolvedSpice {
+            listed: listed.to_string(),
+            name: name.to_string(),
+            path: path.clone(),
+            label,
+            local: is_local,
+            text,
+        });
+    }
+    Err(ShaderError::SpiceMissing { name: listed.to_string(), local, shared })
 }
 
 /// The spice a WGSL lib names: `lt::hash` and a bare `hash` are the drawer's `wgsl/hash.wgsl`.

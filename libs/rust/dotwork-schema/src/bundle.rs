@@ -13,6 +13,11 @@
 //! every reference resolves inside it, the node graph and the stages are acyclic, stages only depend on
 //! earlier tiers, and a `sandboxed-gpu` or `brushwork` bundle carries no scripts or pages.
 //!
+//! A bundle declares what a player must be able to run in its top-level `capabilities`
+//! ([`CAPABILITIES_KEY`]; docs/skin-dsl-and-springs.md, section 7, crack 1).
+//! [`DotworkBundle::required_capabilities`] reads that list together with what the recipe and the
+//! runtime class need, so a bundle from before the declaration still says what it needs.
+//!
 //! Top-level keys are camelCase (`runtimeClass`, `skinHash`); the embedded document, modules and
 //! shaders keep their own snake_case wire keys.
 
@@ -27,6 +32,7 @@ use crate::document::{
     SPIRV_MIME_TYPE,
 };
 use crate::module::{Backend, CostTier, ModuleManifest};
+use crate::skin::{Capability, Skin as Recipe, RECIPE_KEY};
 
 pub const DOTWORK_FORMAT: &str = "dotwork.bundle";
 pub const DOTWORK_EXTENSION: &str = "dotwork";
@@ -105,6 +111,36 @@ open_enum! {
         Initial => "initial",
         Lazy => "lazy",
         All => "all",
+    }
+}
+
+/// The top-level key under which a `.dotwork` lists the capabilities a player must have (section 7,
+/// crack 1): `wgsl`, `brushwork-gpu`, `brushwork-js`, `web-frame`. The list lives in
+/// [`DotworkBundle::unknown`], so bundles and builders from before it are unchanged.
+/// [`DotworkBundle::set_capabilities`] writes it and [`DotworkBundle::required_capabilities`] reads it.
+pub const CAPABILITIES_KEY: &str = "capabilities";
+
+/// The capabilities a player must have to play a bundle ([`DotworkBundle::required_capabilities`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RequiredCapabilities {
+    /// Each capability once: the known ones in [`Capability::KNOWN`]'s order, then any word this
+    /// build doesn't know, in the order written.
+    pub capabilities: Vec<Capability>,
+    /// Whether the bundle declares its capabilities in a well-formed top-level list. A bundle from
+    /// before the declaration has them worked out from its recipe and runtime class.
+    pub declared: bool,
+}
+
+impl RequiredCapabilities {
+    /// The capabilities here that a host with only `supported` lacks, in the same order. The list is
+    /// empty when the host can play the bundle. A word this build doesn't know counts as missing
+    /// unless `supported` names it.
+    pub fn missing(&self, supported: &[Capability]) -> Vec<Capability> {
+        self.capabilities
+            .iter()
+            .filter(|needed| !supported.iter().any(|host| host.as_str() == needed.as_str()))
+            .cloned()
+            .collect()
     }
 }
 
@@ -382,6 +418,67 @@ impl DotworkBundle {
         serde_json::to_string_pretty(self).unwrap_or_default()
     }
 
+    /// The capabilities the bundle declares at its top level ([`CAPABILITIES_KEY`]), each once, in
+    /// the order [`RequiredCapabilities::capabilities`] uses. Returns `None` when the bundle declares
+    /// none: the key is absent or `null`, as in bundles from before the declaration. A word this
+    /// build doesn't know is kept as [`Capability::Other`]. A declaration that isn't a list of
+    /// non-empty words is refused.
+    pub fn declared_capabilities(&self) -> Result<Option<Vec<Capability>>, SchemaError> {
+        let items = match self.unknown.get(CAPABILITIES_KEY) {
+            None | Some(Value::Null) => return Ok(None),
+            Some(Value::Array(items)) => items,
+            Some(other) => return Err(malformed_capabilities(&format!("are {}, not a list", json_kind(other)))),
+        };
+        let mut words = Vec::with_capacity(items.len());
+        for item in items {
+            match item.as_str() {
+                Some(word) if !word.is_empty() => words.push(Capability::from(word)),
+                _ => return Err(malformed_capabilities(&format!("include {}, which isn't a capability", json_kind(item)))),
+            }
+        }
+        Ok(Some(canonical_capabilities(words)))
+    }
+
+    /// The capabilities a player must have to play the bundle (section 7, crack 1). This is the
+    /// union of three sources, so a declaration that leaves something out never lets a player run a
+    /// bundle it can't:
+    /// - the bundle's own declaration ([`DotworkBundle::declared_capabilities`]);
+    /// - the recipe ([`RECIPE_KEY`]): the capabilities its skin lists, plus what its passes need for
+    ///   certain ([`Recipe::needed_capabilities`]: `wgsl` for a wgsl pass, `web-frame` for a
+    ///   web-frame pass);
+    /// - the runtime class: `sandboxed-gpu` needs `wgsl` and `web-frame` needs `web-frame`.
+    ///
+    /// A brushwork pass or a `brushwork` bundle needs `brushwork-gpu` or `brushwork-js`. Only a
+    /// declaration, the bundle's or its skin's, says which, so neither one adds anything here.
+    ///
+    /// A bundle from before the declaration gets its capabilities from the recipe and runtime class
+    /// alone. A malformed declaration is refused, and so is a recipe that doesn't read.
+    pub fn required_capabilities(&self) -> Result<RequiredCapabilities, SchemaError> {
+        let declared = self.declared_capabilities()?;
+        let mut words = declared.clone().unwrap_or_default();
+        match &self.runtime_class {
+            RuntimeClass::SandboxedGpu => words.push(Capability::Wgsl),
+            RuntimeClass::WebFrame => words.push(Capability::WebFrame),
+            RuntimeClass::Brushwork | RuntimeClass::Other(_) => {}
+        }
+        if let Some(recipe) = self.skin.unknown.get(RECIPE_KEY) {
+            let recipe = Recipe::from_value(recipe.clone())
+                .map_err(|e| SchemaError::Invalid(format!("The skin's recipe doesn't read: {e}")))?;
+            words.extend(recipe.capabilities.iter().flatten().cloned());
+            words.extend(recipe.needed_capabilities());
+        }
+        Ok(RequiredCapabilities { capabilities: canonical_capabilities(words), declared: declared.is_some() })
+    }
+
+    /// Declares the capabilities a player must have ([`CAPABILITIES_KEY`]), each once and in
+    /// canonical order. This replaces any earlier declaration. An exporter declares what the bundle
+    /// needs once its skin and runtime class are set: pass this the `capabilities` from
+    /// [`DotworkBundle::required_capabilities`].
+    pub fn set_capabilities(&mut self, capabilities: &[Capability]) {
+        let words = canonical_capabilities(capabilities.iter().cloned()).iter().map(|c| Value::from(c.as_str())).collect();
+        self.unknown.insert(CAPABILITIES_KEY.to_string(), Value::Array(words));
+    }
+
     /// Everything that keeps the bundle from being closed and playable, one sentence each; empty when
     /// it is.
     pub fn problems(&self) -> Vec<String> {
@@ -400,6 +497,9 @@ impl DotworkBundle {
                 "Runtime class \"{class}\" isn't one this build can run; use {}.",
                 RuntimeClass::KNOWN.join(", ")
             ));
+        }
+        if let Err(problem) = self.declared_capabilities() {
+            out.push(problem.to_string());
         }
         if self.skin_hash.trim().is_empty() {
             out.push("The bundle has no skinHash.".to_string());
@@ -766,6 +866,44 @@ fn is_code(mime_type: &str) -> bool {
             | "image/svg+xml"
             | "application/wasm"
     )
+}
+
+/// Each capability once, the known ones in [`Capability::KNOWN`]'s order and then the rest as first
+/// written. Each word is read again, so `Other("wgsl")` counts as `wgsl`, and empty words are
+/// dropped.
+fn canonical_capabilities(words: impl IntoIterator<Item = Capability>) -> Vec<Capability> {
+    let mut out: Vec<Capability> = Vec::new();
+    for word in words {
+        let word = Capability::from(word.as_str());
+        if !word.as_str().is_empty() && !out.contains(&word) {
+            out.push(word);
+        }
+    }
+    // A stable sort, so words this build doesn't know keep the order they were written in.
+    out.sort_by_key(|word| {
+        Capability::KNOWN.iter().position(|known| *known == word.as_str()).unwrap_or(Capability::KNOWN.len())
+    });
+    out
+}
+
+fn malformed_capabilities(what: &str) -> SchemaError {
+    SchemaError::Invalid(format!(
+        "The bundle's capabilities {what}: list the words a player must run ({}).",
+        Capability::KNOWN.join(", ")
+    ))
+}
+
+/// What a JSON value is, for a sentence.
+fn json_kind(value: &Value) -> &'static str {
+    match value {
+        Value::Null => "null",
+        Value::Bool(_) => "true or false",
+        Value::Number(_) => "a number",
+        Value::String(text) if text.is_empty() => "an empty word",
+        Value::String(_) => "a word",
+        Value::Array(_) => "a list",
+        Value::Object(_) => "an object",
+    }
 }
 
 /// A path that stays inside the bundle: relative, no `..`, no backslashes or drive letters.

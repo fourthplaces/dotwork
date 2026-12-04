@@ -13,7 +13,7 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use dotwork_schema::skin::SKIN_FILE;
+use dotwork_schema::skin::{Skin, Validation, SKIN_FILE};
 use dotwork_studio::catalog;
 use serde_json::{Map, Value};
 
@@ -136,10 +136,10 @@ fn skin_file(path: &Path) -> Option<PathBuf> {
     file.is_file().then_some(file)
 }
 
-/// `check` of a `dotwork.skin/v1` folder: `{ folder, name?, ok, problems, warnings }`. Problems are
-/// what keeps the skin from reading strictly, from running as written, or from lowering to the
-/// package a `.dotwork` carries; warnings come from dotwork-schema's `skin_warnings_json` and don't
-/// fail the check.
+/// `check` of a `dotwork.skin/v1` folder: `{ folder, name?, ok, problems, warnings }`. The file is
+/// read strictly and validated once: the validation's problems keep the skin from running as written
+/// and its warnings don't fail the check. Only a skin without problems is lowered to the package a
+/// `.dotwork` carries, so each problem is reported once.
 fn skin_check(file: &Path) -> Value {
     let folder = file.parent().unwrap_or(Path::new("."));
     let mut fields = Map::new();
@@ -157,21 +157,14 @@ fn skin_check(file: &Path) -> Value {
             Err(_) => return finish(fields, vec![format!("{SKIN_FILE}: The file isn't UTF-8 text.")], Vec::new()),
         },
     };
-    let skin = match dotwork_schema::skin::Skin::from_json(&raw) {
+    let skin = match Skin::from_json(&raw) {
         Ok(skin) => skin,
         Err(error) => return finish(fields, vec![format!("{SKIN_FILE}: {error}")], Vec::new()),
     };
     fields.insert("name".to_string(), Value::from(skin.name.clone()));
-    let mut problems = skin.validate().problems;
-    let warnings = match dotwork_schema::skin_warnings_json(&raw) {
-        Ok(warnings) => warnings,
-        Err(error) => {
-            problems.push(format!("{SKIN_FILE}: {error}"));
-            Vec::new()
-        }
-    };
+    let Validation { mut problems, warnings } = skin.validate();
     if problems.is_empty() {
-        if let Err(error) = dotwork_schema::bundle_skin_from_json(&raw) {
+        if let Err(error) = skin.lower() {
             problems.push(format!("{SKIN_FILE}: {error}"));
         }
     }

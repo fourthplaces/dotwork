@@ -15,7 +15,7 @@ use dotwork_export::{
     PackedBundle, PosterRenderer, PosterStage, ReadLimits, Reference, RenderedFrame, Remix, Runners, ShaderSource,
     ShaderStage, SlotFill, Staging, StageOutput, StageRunner, POSTER_ENTRY, POSTER_MIME_TYPE,
 };
-use dotwork_export::{skin_shader_keys, RECIPE_KEY};
+use dotwork_export::{skin_shader_keys, CAPABILITIES_KEY, RECIPE_KEY};
 use dotwork_schema::{
     Backend, Platform, PublishedBundle, RuntimeClass, SlotKind, SpirvTarget, StageSpec, ANDROID_GLSL_PRECISION,
     CostTier, POSTER_RUNNER, PUBLISHED_BUNDLE_SCHEMA, SHADERS_RUNNER, SPIRV_MAGIC, SPIRV_MIME_TYPE,
@@ -48,6 +48,8 @@ fn every_platform_gets_its_shader_targets() {
     let packed = build("web,ios,android");
     let bundle = &packed.bundle;
     assert_eq!(bundle.baked.platforms, [Platform::Web, Platform::Ios, Platform::Android]);
+    // A module's bundle runs its wgsl target, and says so.
+    assert_eq!(bundle.unknown[CAPABILITIES_KEY], json!(["wgsl"]));
     // In memory an asset's bytes sit beside the bundle; sealed for a container it is closed.
     assert_eq!(packed.sealed(Container::Zip).unwrap().problems(), Vec::<String>::new());
     let targets = &bundle.baked.shaders["glow"].targets;

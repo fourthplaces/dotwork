@@ -326,6 +326,7 @@ mod tests {
                 cost: ParamCost::Live,
                 hidden: false,
                 public: true,
+                extra: Default::default(),
             },
             Param {
                 id: "stir".into(),
@@ -344,6 +345,7 @@ mod tests {
                 cost: ParamCost::Live,
                 hidden: true,
                 public: false,
+                extra: Default::default(),
             },
         ];
         let mut scene = BTreeMap::new();
@@ -378,6 +380,7 @@ mod tests {
             cost: ParamCost::Live,
             hidden: false,
             public: true,
+            extra: Default::default(),
         }];
         let r1 = roll_dials(&params, "story-42", &[]);
         let r2 = roll_dials(&params, "story-42", &[]);

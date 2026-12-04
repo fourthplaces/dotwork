@@ -17,11 +17,12 @@ use std::path::{Path, PathBuf};
 use dotwork_export::{
     bundle_from_module_dir, compile, content_hash, parse_platforms, render_host_module, runner_name, skin_recipe,
     skin_shader_keys, stage_input_hash, BuildOptions, Container, ExportError, PackedBundle, ReadLimits, Remix, Runners,
-    ShaderSource, ShaderStage, PASS_KEY, RECIPE_KEY,
+    ShaderSource, ShaderStage, CAPABILITIES_KEY, PASS_KEY, RECIPE_KEY,
 };
 use dotwork_schema::skin::Skin as CanonicalSkin;
 use dotwork_schema::{
-    CompiledShaderBundle, DotworkBundle, RuntimeClass, SpirvTarget, ANDROID_GLSL_PRECISION, SHADERS_RUNNER,
+    CompiledShaderBundle, DotworkBundle, ModuleManifest, ParamType, RuntimeClass, SpirvTarget, ANDROID_GLSL_PRECISION,
+    SHADERS_RUNNER,
 };
 use serde_json::{json, Value};
 
@@ -158,6 +159,7 @@ fn currents_compiles_writes_reads_and_remixes_as_a_package() {
     let packed = build(&currents_dir(), "web,ios,android");
     let bundle = &packed.bundle;
     assert_eq!(bundle.runtime_class, RuntimeClass::SandboxedGpu);
+    assert_eq!(bundle.unknown[CAPABILITIES_KEY], json!(["wgsl"]), "what its one wgsl pass needs");
     assert_sound(&packed);
 
     // The recipe's own id and scene ids, literally, in the recipe and in the package's document.
@@ -367,18 +369,26 @@ fn the_shader_stage_input_follows_only_what_the_passes_compile_from() {
     assert_eq!(with(|recipe| recipe["params"][0]["label"] = json!("Fade")), base);
     assert_eq!(with(|recipe| recipe["params"][0]["sweet"] = json!([0.8, 0.9])), base);
     assert_eq!(with(|recipe| recipe["scenes"][0]["label"] = json!("Embers")), base);
-    // Feedback, libs, entries, edges, outputs and the params' layout are.
-    let edits: [fn(&mut Value); 7] = [
+    // Feedback, libs, entries, edges and outputs are.
+    let edits: [fn(&mut Value); 5] = [
         |recipe| recipe["passes"][0]["feedback"] = json!(false),
         |recipe| recipe["passes"][0]["uses"] = json!([]),
         |recipe| recipe["passes"][1]["entry"] = json!("shaders/other.wgsl"),
         |recipe| recipe["edges"][0]["to"] = json!("finish.glow"),
         |recipe| recipe["passes"][0]["output"]["format"] = json!("rgba8_unorm"),
-        |recipe| recipe["params"][2]["hidden"] = json!(false),
-        |recipe| recipe["params"][1]["type"] = json!("number"),
     ];
     for (index, edit) in edits.into_iter().enumerate() {
         assert_ne!(with(edit), base, "edit {index}");
+    }
+    // So is the params' layout, which a pass compiles from the module it runs as.
+    let module_edits: [fn(&mut ModuleManifest); 2] = [
+        |module| module.params[2].hidden = Some(false),
+        |module| module.params[1].kind = ParamType::Number,
+    ];
+    for (index, edit) in module_edits.into_iter().enumerate() {
+        let mut edited = bundle.clone();
+        edit(edited.skin.modules.get_mut("sim").unwrap());
+        assert_ne!(stage_input_hash(&edited, stage, &none), base, "module edit {index}");
     }
 }
 

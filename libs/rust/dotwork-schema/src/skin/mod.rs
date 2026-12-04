@@ -20,11 +20,15 @@
 //!
 //! [`decode_skin`] reads a skin from any file it arrives as (`skin.json`, `look.json`, a module, a
 //! board, a book); [`Skin::lower`] turns one into the `.dotwork` package skin, the canonical skin kept
-//! under its `unknown.recipe` ([`RECIPE_KEY`]).
+//! under its `unknown.recipe` ([`RECIPE_KEY`]). [`Skin::to_core`] gives the pure core IR the hosts
+//! share ([`dotwork_core::Skin`]), field by field; a motion is the core's [`MotionWire`] here too. A
+//! host's core skin comes back the way it is saved: written as `skin.json` and read by
+//! [`Skin::from_json`].
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+use dotwork_core::MotionWire;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -33,6 +37,7 @@ use crate::decode::{self, SchemaError};
 use crate::json::{format_number, stable_number};
 use crate::parse;
 
+mod core_ir;
 mod edge;
 mod lower;
 
@@ -897,91 +902,27 @@ impl MotionSpec {
     }
 }
 
-/// [`MotionSpec`] as written: one object whose `kind` says which fields it may have.
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct MotionWire {
-    kind: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    curve: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    field: Option<FluidField>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    path_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    duration: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    bounce: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    spread: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    stagger: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    delay: Option<f64>,
-}
-
-impl MotionWire {
-    fn new(kind: &str) -> MotionWire {
-        MotionWire {
-            kind: kind.to_string(),
-            curve: None,
-            field: None,
-            path_id: None,
-            duration: None,
-            bounce: None,
-            spread: None,
-            stagger: None,
-            delay: None,
-        }
-    }
-}
-
+/// [`MotionSpec`] as written is the core's [`MotionWire`], checked by [`MotionWire::check`] for this
+/// reader and the core's alike: a kind it knows, only that kind's fields, and the ones the kind needs.
 impl TryFrom<MotionWire> for MotionSpec {
     type Error = String;
 
     fn try_from(wire: MotionWire) -> Result<MotionSpec, String> {
-        let allowed: &[&str] = match wire.kind.as_str() {
-            "inherit" => &[],
-            "cut" => &["delay"],
-            "spring" => &["duration", "bounce", "delay"],
-            "curve" => &["curve", "duration", "delay"],
-            "fluid" => &["field", "duration", "delay"],
-            "path" => &["pathId", "spread", "stagger", "duration", "delay"],
-            other => {
-                return Err(format!(
-                    "motion kind \"{other}\" isn't one this build knows; use inherit, cut, spring, curve, fluid or path"
-                ))
-            }
-        };
-        let present = [
-            ("curve", wire.curve.is_some()),
-            ("field", wire.field.is_some()),
-            ("pathId", wire.path_id.is_some()),
-            ("duration", wire.duration.is_some()),
-            ("bounce", wire.bounce.is_some()),
-            ("spread", wire.spread.is_some()),
-            ("stagger", wire.stagger.is_some()),
-            ("delay", wire.delay.is_some()),
-        ];
-        if let Some((key, _)) = present.iter().find(|(key, set)| *set && !allowed.contains(key)) {
-            return Err(format!("a {} motion has no \"{key}\"", wire.kind));
-        }
+        wire.check()?;
         Ok(match wire.kind.as_str() {
             "inherit" => MotionSpec::Inherit,
             "cut" => MotionSpec::Cut { delay: wire.delay },
-            "spring" => MotionSpec::Spring {
-                duration: wire.duration.ok_or("a spring motion needs \"duration\"")?,
-                bounce: wire.bounce,
-                delay: wire.delay,
-            },
+            "spring" => {
+                MotionSpec::Spring { duration: wire.duration.unwrap_or_default(), bounce: wire.bounce, delay: wire.delay }
+            }
             "curve" => MotionSpec::Curve { curve: wire.curve, duration: wire.duration, delay: wire.delay },
             "fluid" => MotionSpec::Fluid {
-                field: wire.field.ok_or("a fluid motion needs \"field\"")?,
+                field: FluidField::from(wire.field.unwrap_or_default().as_str()),
                 duration: wire.duration,
                 delay: wire.delay,
             },
             _ => MotionSpec::Path {
-                path_id: wire.path_id.ok_or("a path motion needs \"pathId\"")?,
+                path_id: wire.path_id.unwrap_or_default(),
                 spread: wire.spread,
                 stagger: wire.stagger,
                 duration: wire.duration,
@@ -1004,7 +945,7 @@ impl From<MotionSpec> for MotionWire {
                 (wire.curve, wire.duration, wire.delay) = (curve, duration, delay);
             }
             MotionSpec::Fluid { field, duration, delay } => {
-                (wire.field, wire.duration, wire.delay) = (Some(field), duration, delay);
+                (wire.field, wire.duration, wire.delay) = (Some(field.as_str().to_string()), duration, delay);
             }
             MotionSpec::Path { path_id, spread, stagger, duration, delay } => {
                 (wire.path_id, wire.spread, wire.stagger, wire.duration, wire.delay) =

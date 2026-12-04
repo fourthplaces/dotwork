@@ -1,0 +1,43 @@
+{
+  "format": "dotwork.skin",
+  "version": 1,
+  "id": "print",
+  "name": "Print",
+  "about": "The poster's sub-skin: a grain pass at half scale in rgba16_float, and a press that inks the source where the grain is dark.",
+  "temporal": "continuous",
+
+  "slots": [
+    { "id": "source", "label": "Source", "kind": "image" }
+  ],
+
+  "params": [
+    { "id": "grain", "label": "Grain", "type": "number", "min": 0, "max": 1, "step": 0.01, "default": 0.25 },
+    { "id": "shift", "label": "Shift", "type": "number", "min": 0, "max": 0.02, "step": 0.001, "default": 0.006 },
+    { "id": "ink", "label": "Ink", "type": "color", "role": "ink", "default": "#000000" }
+  ],
+
+  "scenes": [
+    { "id": "clean", "label": "Clean", "params": { "grain": 0.1 } }
+  ],
+
+  "passes": [
+    {
+      "id": "noise",
+      "kind": "wgsl",
+      "entry": "shaders/noise.wgsl",
+      "uses": ["lt::hash", "speckle"],
+      "output": { "format": "rgba16_float", "scale": 0.5 }
+    },
+    {
+      "id": "press",
+      "kind": "wgsl",
+      "entry": "shaders/press.wgsl"
+    }
+  ],
+  "edges": [
+    { "from": "source", "to": "noise.source" },
+    { "from": "noise.out", "to": "press.grain" },
+    { "from": "source", "to": "press.source" }
+  ],
+  "output": "press.out"
+}

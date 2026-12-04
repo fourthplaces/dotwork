@@ -200,10 +200,10 @@ fn summary(name: &str) -> &'static str {
         "generate_candidate_sweep" => "Make count candidates, each a roll of the canvas's dials from the seed <seed_prefix>-<n>. Changes no dial: preview one with begin_hold and preview_candidate, apply one with apply_mutations.",
         "preview_candidate" => "Show a candidate, or a blend of two, on the canvas under a candidate hold, without changing any dial.",
         "workspace.roots" => "List the workspace's project folders, adding or removing one first.",
-        "workspace.list" => "List the projects in the workspace's folders as gallery cards: boards, looks, Brushwork books and .dotwork files, with id, title, kind, path, updatedAt, thumbnailPath and tags.",
-        "workspace.open" => "Open a board, a look, a Brushwork book or a .dotwork by path, and return what it holds. Anything that isn't one is refused with the reason. On the desktop a document outside the workspace's folders opens too, and only it (with the looks a board names) becomes reachable.",
+        "workspace.list" => "List the projects in the workspace's folders as gallery cards: boards, skins, looks, Brushwork books and .dotwork files, with id, title, kind, path, updatedAt, thumbnailPath and tags.",
+        "workspace.open" => "Open a board, a skin, a look, a Brushwork book or a .dotwork by path, and return what it holds. Anything that isn't one is refused with the reason. On the desktop a document outside the workspace's folders opens too, and only it (with the looks a board names; a skin's folder, with the sub-skins inside it) becomes reachable.",
         "workspace.create" => "Make a new board, look or Brushwork book in a workspace folder: an empty board; a look copied from a template or started from a small Metal scaffold; a book copied from a template or started from a two-orb starter.",
-        "workspace.compile" => "Remix a .dotwork with overrides (params, slots, roles, scene, states, seed, targets), re-running only the stages they change, and write the new bundle to out. Returns what ran and was kept, the skin hash, the receipt and each step.",
+        "workspace.compile" => "Build a skin folder (its sub-skins inlined, its passes compiled) or remix a .dotwork, with overrides (params, slots, roles, scene, states, seed, targets), re-running only the stages they change, and write the new bundle to out. Returns what ran and was kept, the skin hash, the receipt and each step.",
         _ => "",
     }
 }
@@ -488,7 +488,7 @@ fn params(name: &str) -> Value {
         ),
         "workspace.list" => object(
             vec![
-                ("kind", json!({ "type": "string", "enum": ["board", "look", "dotwork", "brushwork"] })),
+                ("kind", json!({ "type": "string", "enum": ["board", "look", "dotwork", "brushwork", "skin"] })),
                 ("query", string("Only projects whose title or file name holds this text, ignoring case.")),
             ],
             &[],
@@ -496,7 +496,7 @@ fn params(name: &str) -> Value {
         "workspace.open" => object(
             vec![(
                 "path",
-                string("A .layerthing board, a look folder or its look.json, a Brushwork folder or its book.json, or a .dotwork file (JSON, ZIP, or a progressive manifest with its chunks in the <name>.assets folder beside it)."),
+                string("A .layerthing board, a skin folder or its skin.json, a look folder or its look.json, a Brushwork folder or its book.json, or a .dotwork file (JSON, ZIP, or a progressive manifest with its chunks in the <name>.assets folder beside it)."),
             )],
             &["path"],
         ),
@@ -511,7 +511,8 @@ fn params(name: &str) -> Value {
         ),
         "workspace.compile" => object(
             vec![
-                ("input", string("The .dotwork to remix.")),
+                ("input", string("The .dotwork to remix, or a skin folder (or its skin.json) to build.")),
+                ("inputRev", string("Build only if the input (the .dotwork, or the skin's skin.json) is still at this revision (sha256:...). Missing builds whatever is there.")),
                 (
                     "overrides",
                     json!({

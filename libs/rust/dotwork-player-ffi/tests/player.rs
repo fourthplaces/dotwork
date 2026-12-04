@@ -4,7 +4,8 @@
 //! rates, the surface and the built-in aspect driver it sets, packed uniform reads, frames at
 //! controlled times (any seek order, through interrupted springs and cues, against a host drawing
 //! live), a bounded control history, media and preload metadata, refusals, the render-bundle/v2
-//! form, and the crate's dependency boundary.
+//! form, and the crate's dependency boundary (dotwork-schema, dotwork-eval and the pure
+//! dotwork-core under it, over serde).
 
 use std::fs;
 
@@ -882,15 +883,21 @@ fn normal_dependencies(manifest: &str) -> Vec<String> {
 }
 
 #[test]
-fn the_player_links_only_schema_and_eval() {
+fn the_player_links_only_pure_crates() {
     let root = env!("CARGO_MANIFEST_DIR");
     let player = normal_dependencies(&read(&format!("{root}/Cargo.toml")));
     assert_eq!(player, ["dotwork-schema", "dotwork-eval", "serde_json"]);
-    // Neither internal dependency reaches a shader compiler, GPU API, studio, export or Brushwork.
-    let allowed = ["dotwork-schema", "serde", "serde_json"];
-    for crate_dir in ["dotwork-eval", "dotwork-schema"] {
+    // Below it, only pure crates: dotwork-eval over dotwork-core (its spring kernel) and
+    // dotwork-schema, and dotwork-core over serde alone. No shader compiler, GPU API, renderer,
+    // studio, export or Brushwork code.
+    let allowed: [(&str, &[&str]); 3] = [
+        ("dotwork-eval", &["dotwork-core", "dotwork-schema", "serde", "serde_json"]),
+        ("dotwork-schema", &["dotwork-core", "serde", "serde_json"]),
+        ("dotwork-core", &["serde", "serde_json"]),
+    ];
+    for (crate_dir, may) in allowed {
         for dep in normal_dependencies(&read(&format!("{root}/../{crate_dir}/Cargo.toml"))) {
-            assert!(allowed.contains(&dep.as_str()), "{crate_dir} depends on {dep}");
+            assert!(may.contains(&dep.as_str()), "{crate_dir} depends on {dep}");
         }
     }
 }

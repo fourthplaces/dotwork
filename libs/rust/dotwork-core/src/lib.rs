@@ -15,9 +15,9 @@ pub use layout::{
     FrameUniforms, PackedField, PackedFieldKind, ParamsLayout, FRAME_UNIFORMS_BYTES,
 };
 pub use skin::{
-    Capability, ColorMixSpace, ColorSpace, FeedbackResize, Layer, MotionSpec, Param, ParamCost,
-    ParamType, Pass, PassKind, PassOutput, PassStage, RuntimeClass, RuntimePassKind, Scene,
-    Signal, SignalKind, Skin, Slot, SlotKind, State, TemporalMode, Transition, TransitionSlots,
-    ValidationIssue,
+    Blend, BlendStop, Capability, ColorMixSpace, ColorSpace, Edge, Expose, ExposeAs,
+    FeedbackResize, Layer, MotionSpec, MotionWire, Param, ParamCost, ParamType, Pass, PassKind, PassOutput,
+    PassStage, RuntimeClass, RuntimePassKind, Scene, Signal, SignalKind, Skin, Slot, SlotKind,
+    State, TemporalMode, Transition, TransitionSlots, ValidationIssue,
 };
 pub use spring::{PhysicalSpring, SpringSample, SpringState};

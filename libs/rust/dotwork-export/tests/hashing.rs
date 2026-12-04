@@ -2,7 +2,8 @@
 //! fingerprints, `skinHash` and the receipt hash quantized StableJSON, so a float a few ULPs off on
 //! another machine changes nothing, while a change a person could see, a slot payload, a big integer
 //! and every byte stay exact. A bundle written before stable hashing (exact, unversioned hashes)
-//! still writes, reads and remixes, and comes out restamped.
+//! still writes, reads and remixes, and comes out restamped. A stage after one that ran again and
+//! made other bytes runs again too, though its declared inputs hash the same.
 
 use std::cell::Cell;
 use std::collections::BTreeMap;
@@ -10,8 +11,8 @@ use std::path::PathBuf;
 
 use dotwork_export::{
     bundle_from_module_dir, compile, content_hash, legacy_skin_hash, legacy_stage_input_hash, parse_platforms,
-    skin_hash, stable_value_hash, stage_input_hash, value_hash, BuildOptions, Container, ExportError, PackedBundle,
-    ReadLimits, Remix, Runners, ShaderStage, SlotFill, StageOutput, StageRunner, MAIN_NODE,
+    skin_hash, stable_value_hash, stage_input_hash, value_hash, BuildOptions, Container, ExportError, NewAsset,
+    PackedBundle, ReadLimits, Remix, Runners, ShaderStage, SlotFill, StageOutput, StageRunner, MAIN_NODE,
 };
 use dotwork_schema::{CostTier, DotworkBundle, ParamTarget, SlotInputValue, SlotKind, SlotSpec, StageSpec};
 use serde_json::{json, Map, Value};
@@ -385,4 +386,185 @@ fn the_exact_hashes_are_the_ones_older_builds_wrote() {
     // The stable skinHash hashes that same document, in its own scheme.
     assert_eq!(skin_hash(bundle), stable_value_hash(&skin));
     assert_eq!(bundle.skin_hash, skin_hash(bundle));
+}
+
+/// A stand-in for a model stage that makes one asset: its model's `makes`, then the content hash of
+/// each asset the stages it runs after made. New bytes upstream are new bytes here; a new model that
+/// makes what the old one made leaves the output as it was.
+struct Making {
+    model: &'static str,
+    makes: &'static [u8],
+    runs: Cell<u32>,
+}
+
+impl Making {
+    fn new(model: &'static str, makes: &'static [u8]) -> Making {
+        Making { model, makes, runs: Cell::new(0) }
+    }
+}
+
+impl StageRunner for Making {
+    fn fingerprint(&self, _: &StageSpec, _: &PackedBundle) -> dotwork_export::Result<Value> {
+        Ok(json!({ "model": self.model }))
+    }
+
+    fn run(&self, stage: &StageSpec, packed: &PackedBundle) -> dotwork_export::Result<StageOutput> {
+        self.runs.set(self.runs.get() + 1);
+        let baked = &packed.bundle.baked;
+        let mut bytes = self.makes.to_vec();
+        for output in baked.outputs.iter().filter(|output| stage.after.contains(&output.stage)) {
+            for key in &output.assets {
+                bytes.extend_from_slice(baked.assets[key].hash.as_bytes());
+            }
+        }
+        let asset = NewAsset { mime_type: "application/octet-stream".into(), bytes, preload: None, scene: None };
+        Ok(StageOutput { assets: vec![asset], ..StageOutput::default() })
+    }
+}
+
+/// The glow web bundle plus three model stages in a chain: `mask`, `matte` after it, `plate` after
+/// that. None reads a slot or a param, so a remix never changes their declared inputs.
+fn chained() -> PackedBundle {
+    let options = BuildOptions { platforms: parse_platforms("web").unwrap(), ..BuildOptions::default() };
+    let mut base = bundle_from_module_dir(&glow_dir(), Some(&spices()), &options, Runners::new()).unwrap().0;
+    let mut after: Vec<String> = Vec::new();
+    for id in ["mask", "matte", "plate"] {
+        base.bundle.skin.stages.push(StageSpec {
+            id: id.into(),
+            tier: CostTier::Rebake,
+            node: None,
+            after: after.clone(),
+            slots: Vec::new(),
+            params: Vec::new(),
+            run: Some(format!("ml/{id}")),
+            unknown: Map::new(),
+        });
+        after = vec![id.to_string()];
+    }
+    base.rehash_skin();
+    base
+}
+
+/// The first models of [`chained`]'s stages.
+struct Chain {
+    mask: Making,
+    matte: Making,
+    plate: Making,
+}
+
+impl Chain {
+    fn new() -> Chain {
+        Chain {
+            mask: Making::new("mask-1", b"mask-1"),
+            matte: Making::new("matte-1", b"matte-1"),
+            plate: Making::new("plate-1", b"plate-1"),
+        }
+    }
+
+    fn runners(&self) -> Runners<'_> {
+        self.with_mask(&self.mask)
+    }
+
+    /// These runners, with another model for the mask.
+    fn with_mask<'r>(&'r self, mask: &'r Making) -> Runners<'r> {
+        Runners::new().with("ml/mask", mask).with("ml/matte", &self.matte).with("ml/plate", &self.plate)
+    }
+}
+
+/// [`chained`] compiled with the chain's first models, written to a ZIP and read back.
+fn chain_compiled(chain: &Chain) -> PackedBundle {
+    let (packed, report) = compile(&chained(), &Remix::default(), &chain.runners()).unwrap();
+    assert_eq!(report.ran, ["mask", "matte", "plate"]);
+    assert_eq!(report.kept, ["shaders"]);
+    persisted(&packed, Container::Zip)
+}
+
+fn persisted(packed: &PackedBundle, container: Container) -> PackedBundle {
+    PackedBundle::from_bytes(&packed.to_bytes(container).unwrap(), None, ReadLimits::default()).unwrap()
+}
+
+/// The content hash of the one asset a stage of [`chained`] made.
+fn made(packed: &PackedBundle, stage: &str) -> String {
+    let key = &output(&packed.bundle, stage).assets[0];
+    packed.bundle.baked.assets[key].hash.clone()
+}
+
+#[test]
+fn a_new_upstream_model_that_makes_new_bytes_reruns_every_stage_after_it_in_order() {
+    let chain = Chain::new();
+    let first = chain_compiled(&chain);
+
+    // Only the mask's model is new. Every stage's declared inputs are what they were, so each input
+    // hash matches its output's; what the matte and the plate read is new all the same.
+    let mask = Making::new("mask-2", b"mask-2");
+    let runners = chain.with_mask(&mask);
+    let (next, report) = compile(&first, &Remix::default(), &runners).unwrap();
+    assert_eq!(report.ran, ["mask", "matte", "plate"], "each after the one it reads");
+    assert_eq!(report.kept, ["shaders"]);
+    assert_eq!((mask.runs.get(), chain.matte.runs.get(), chain.plate.runs.get()), (1, 2, 2));
+    for stage in ["mask", "matte", "plate"] {
+        assert_eq!(input_hashes(&next)[stage], input_hashes(&first)[stage], "{stage}: the same declared inputs");
+        assert_eq!(output(&next.bundle, stage).input_hash, output(&first.bundle, stage).input_hash, "{stage}");
+        assert_ne!(made(&next, stage), made(&first, stage), "{stage}: made from the new mask");
+    }
+    assert_ne!(input_hashes(&next)["runner:mask"], input_hashes(&first)["runner:mask"]);
+    for stage in ["runner:matte", "runner:plate"] {
+        assert_eq!(input_hashes(&next)[stage], input_hashes(&first)[stage], "{stage}");
+    }
+
+    // Written and read back, the result is current: nothing runs, with these runners or with none.
+    let runs = (mask.runs.get(), chain.matte.runs.get(), chain.plate.runs.get());
+    for container in [Container::Json, Container::Zip] {
+        let read = persisted(&next, container);
+        for runners in [chain.with_mask(&mask), Runners::new()] {
+            let (again, report) = compile(&read, &Remix::default(), &runners).unwrap();
+            assert!(report.ran.is_empty(), "{container:?}: {report:?}");
+            assert_eq!(report.kept, ["shaders", "mask", "matte", "plate"], "{container:?}");
+            assert_eq!(again.bundle.baked.outputs, next.bundle.baked.outputs, "{container:?}");
+            assert_eq!(input_hashes(&again), input_hashes(&next), "{container:?}");
+        }
+    }
+    assert_eq!((mask.runs.get(), chain.matte.runs.get(), chain.plate.runs.get()), runs);
+
+    // A stage after new bytes is stale: without its runner the compile says so rather than keep it.
+    assert_eq!(
+        compile(&first, &Remix::default(), &Runners::new().with("ml/mask", &mask)).unwrap_err(),
+        ExportError::NoRunner { stage: "matte".into() }
+    );
+}
+
+#[test]
+fn an_upstream_model_that_makes_the_same_bytes_keeps_the_stages_after_it() {
+    let chain = Chain::new();
+    let first = chain_compiled(&chain);
+
+    // A new mask model that agrees with the old one: it runs, and makes what was there.
+    let mask = Making::new("mask-2", b"mask-1");
+    let (next, report) = compile(&first, &Remix::default(), &chain.with_mask(&mask)).unwrap();
+    assert_eq!(report.ran, ["mask"]);
+    assert_eq!(report.kept, ["shaders", "matte", "plate"]);
+    assert_eq!((mask.runs.get(), chain.matte.runs.get(), chain.plate.runs.get()), (1, 1, 1));
+    assert_eq!(made(&next, "mask"), made(&first, "mask"));
+    assert_ne!(input_hashes(&next)["runner:mask"], input_hashes(&first)["runner:mask"]);
+    for stage in ["matte", "plate"] {
+        assert_eq!(output(&next.bundle, stage), output(&first.bundle, stage), "{stage}");
+    }
+    // So the stages after it need no runner.
+    let (_, report) = compile(&first, &Remix::default(), &Runners::new().with("ml/mask", &mask)).unwrap();
+    assert_eq!(report.ran, ["mask"]);
+
+    // Down the chain the same holds: a new matte model that agrees re-runs the matte alone, one that
+    // doesn't re-runs the plate after it too, and the mask, current, never.
+    let next = persisted(&next, Container::Json);
+    let agrees = Making::new("matte-2", b"matte-1");
+    let runners = Runners::new().with("ml/mask", &mask).with("ml/matte", &agrees).with("ml/plate", &chain.plate);
+    let (_, report) = compile(&next, &Remix::default(), &runners).unwrap();
+    assert_eq!(report.ran, ["matte"]);
+    assert_eq!(report.kept, ["shaders", "mask", "plate"]);
+    let differs = Making::new("matte-2", b"matte-2");
+    let runners = Runners::new().with("ml/mask", &mask).with("ml/matte", &differs).with("ml/plate", &chain.plate);
+    let (_, report) = compile(&next, &Remix::default(), &runners).unwrap();
+    assert_eq!(report.ran, ["matte", "plate"]);
+    assert_eq!(report.kept, ["shaders", "mask"]);
+    assert_eq!((mask.runs.get(), chain.plate.runs.get()), (2, 2));
 }

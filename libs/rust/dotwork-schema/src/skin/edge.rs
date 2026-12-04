@@ -9,14 +9,17 @@
 //!   `extra.press`, a custom cost under `extra.cost`); slot, surface and data inputs are slots, trigger
 //!   inputs cues and scalar, toggle, choice and vec2 inputs drivers; presets are scenes; states, timed
 //!   transitions (a curve motion, a cut when it takes no time) and layers as written. A look mixes in
-//!   `srgb`. What a skin has no field for (a stepped clock, `stages`, `sizing`, `pipeline`, extra and
-//!   unknown keys) is kept under the skin's `extra`.
+//!   `srgb`. What a skin has no field for is kept in the skin's `extra`: a stepped clock as `temporal`,
+//!   `stages`, `sizing` and `pipeline`, the manifest's `extra` object (but `sizes`) as `extra`, and its
+//!   unknown keys as they are. Lowering gives them all back to the module.
 //! - A board is a `skin` pass per look canvas (`ref` the look, `pin` its dials) and a `web-frame` pass
 //!   per URL canvas, each canvas's size, place, page and other keys under the pass's `extra`; the
 //!   output is the first canvas on the page that shows. Its title, viewport and pages stay under
 //!   `extra`.
 //! - A book is a `brushwork` skin with one pass `main`: a layer per entity, in cast order (the entity
-//!   under the layer's `extra`), and a scene `scene-<n>` per book scene (its holds under `extra.holds`).
+//!   under the layer's `extra`), and a scene `scene-<n>` per book scene. Its holds are under
+//!   `extra.holds` in book order, as `[entity, hold]` pairs (a JSON object would sort them), a hold's
+//!   `children` the same way.
 
 use std::collections::BTreeMap;
 
@@ -29,7 +32,8 @@ use super::{
     TARGET_KEY,
 };
 use crate::board::{Board, CanvasSpec, PageSpec, BOARD_FORMAT};
-use crate::book::BookDocument;
+use crate::book::{BookDocument, BookHold};
+use crate::keyed::KeyedList;
 use crate::bundle::RuntimeClass;
 use crate::decode::{self, SchemaError};
 use crate::graph::slug;
@@ -107,7 +111,11 @@ impl Skin {
                 }
             }
         }
-        skin.extra.extend(extra);
+        // The manifest's own `extra` object stays one object, so lowering gives it back as written; its
+        // unknown keys (none of them a manifest key) sit beside it.
+        if !extra.is_empty() {
+            skin.extra.insert("extra".to_string(), Value::Object(extra));
+        }
         skin.extra.extend(module.unknown.clone());
         if let Some(stages) = &module.stages {
             skin.extra.insert("stages".to_string(), Value::from(stages.clone()));
@@ -209,7 +217,7 @@ impl Skin {
             .map(|(index, scene)| {
                 let mut extra = scene.unknown.clone();
                 if let Some(holds) = &scene.holds {
-                    extra.insert("holds".to_string(), serde_json::to_value(holds).unwrap_or(Value::Null));
+                    extra.insert("holds".to_string(), ordered_holds(holds));
                 }
                 Scene {
                     id: format!("scene-{}", index + 1),
@@ -231,6 +239,18 @@ impl Skin {
         skin.extra = extra;
         skin
     }
+}
+
+/// Holds in book order as `[entity, hold]` pairs, each hold's `children` the same way.
+fn ordered_holds(holds: &KeyedList<BookHold>) -> Value {
+    let pairs = holds.iter().map(|(entity, hold)| {
+        let mut written = serde_json::to_value(hold).unwrap_or(Value::Null);
+        if let (Some(children), Value::Object(fields)) = (&hold.children, &mut written) {
+            fields.insert("children".to_string(), ordered_holds(children));
+        }
+        Value::Array(vec![Value::from(entity), written])
+    });
+    Value::Array(pairs.collect())
 }
 
 /// A canvas id as a pass id: a word without dots.
@@ -305,7 +325,7 @@ fn pass_from_module(module: &ModuleManifest) -> Result<Pass, SchemaError> {
         _ => target.spices.clone(),
     };
     let own = EngineTarget { entry: None, libs: None, spices: None, ..target.clone() };
-    let own = object(serde_json::to_value(&own));
+    let own = object(serde_json::to_value(own));
     let own: Map<String, Value> = own.into_iter().filter(|(key, _)| key != "backend").collect();
     if !own.is_empty() {
         pass.extra.insert(TARGET_KEY.to_string(), Value::Object(own));

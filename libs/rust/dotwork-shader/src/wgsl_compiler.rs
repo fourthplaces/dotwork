@@ -51,7 +51,7 @@ use crate::ident::normalized_member;
 use crate::manifest::ModuleView;
 use crate::reflect::{check_host_contract, Reflection};
 use crate::source_text::{has_binding_attribute, has_entry_point_attribute, line_count, wgsl_function_names};
-use crate::spices::{self, SpiceLang};
+use crate::spices::{self, SourceFiles, SpiceLang};
 use crate::spirv::{read_spirv, spirv_bytes, SPIRV_VERSION};
 use crate::wgsl_layout::{FrameLayout, HostBinding, HostLayout, HostResource, PackedLayout, ENTRY_POINTS_WGSL, HOST_GROUP};
 
@@ -282,6 +282,9 @@ pub struct WgslInput<'a> {
     pub module_dir: Option<&'a Path>,
     /// The spice drawer (`libs/spices`).
     pub spices_dir: Option<&'a Path>,
+    /// Reads the libs' files (at the same paths under `module_dir` and `spices_dir`) instead of the
+    /// filesystem. `None`: the filesystem.
+    pub files: Option<SourceFiles<'a>>,
     pub mode: WgslMode,
     /// What to write. The source is parsed and validated whatever this says.
     pub targets: TargetSet,
@@ -296,6 +299,7 @@ impl<'a> WgslInput<'a> {
             host: None,
             module_dir: None,
             spices_dir: None,
+            files: None,
             mode: WgslMode::Auto,
             targets: TargetSet::ALL,
         }
@@ -473,7 +477,7 @@ pub fn assemble_wgsl(input: &WgslInput<'_>) -> Result<(WgslMode, AssembledWgsl, 
             }
             Err(error) => return Err(error),
         };
-        let spice = spices::resolve(SpiceLang::Wgsl, listed, name, input.module_dir, input.spices_dir)?;
+        let spice = spices::resolve_with(SpiceLang::Wgsl, listed, name, input.module_dir, input.spices_dir, input.files)?;
         let lib_functions = wgsl_function_names(&spice.text);
         let present = !lib_functions.is_empty()
             && lib_functions.iter().all(|function| defined.contains(normalized_member(function)));
@@ -1019,6 +1023,8 @@ pub struct ShaderPass<'a> {
     pub module_dir: Option<&'a Path>,
     /// The spice drawer (`libs/spices`).
     pub spices_dir: Option<&'a Path>,
+    /// Reads the libs' files instead of the filesystem ([`WgslInput::files`]).
+    pub files: Option<SourceFiles<'a>>,
     pub targets: TargetSet,
 }
 
@@ -1033,6 +1039,7 @@ impl<'a> ShaderPass<'a> {
             feedback: false,
             module_dir: None,
             spices_dir: None,
+            files: None,
             targets: TargetSet::ALL,
         }
     }
@@ -1057,6 +1064,7 @@ pub fn compile_pass(pass: &ShaderPass<'_>) -> Result<CompiledShader, ShaderError
         host: Some(&host),
         module_dir: pass.module_dir,
         spices_dir: pass.spices_dir,
+        files: pass.files,
         mode: WgslMode::Auto,
         targets: pass.targets,
     })

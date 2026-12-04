@@ -48,7 +48,7 @@ pub use look::{DialView, LookView, OutputView};
 pub use manifest::{InputView, ModuleView, ParamView, TargetView};
 pub use metal_source::{LtDialSlot, MetalBuild, MetalSource};
 pub use reflect::{reflect_wgsl, ReflectedEntryPoint, ReflectedLocation, ReflectedMember, ReflectedResource, Reflection};
-pub use spices::{ResolvedSpice, SpiceLang};
+pub use spices::{ResolvedSpice, SourceFiles, SpiceLang};
 pub use spirv::{
     read_spirv, spirv_bytes, SpirvBinding, SpirvEntryPoint, SpirvInfo, SPIRV_MAGIC, SPIRV_VERSION,
     VULKAN_BASELINE_CAPABILITIES,

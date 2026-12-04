@@ -48,8 +48,8 @@ use dotwork_schema::{
 };
 use dotwork_schema::skin::{split_port, Pass as SkinPass, PassKind, Skin as SkinRecipe};
 use dotwork_shader::{
-    assemble_wgsl, compile_pass, InputView, ModuleView, ParamView, ShaderPass, TargetSet, WgslInput, WgslMode,
-    GLSL_PRECISION, MSL_VERSION, SPIRV_VERSION,
+    assemble_wgsl, compile_pass, InputView, ModuleView, ParamView, ShaderPass, SourceFiles, TargetSet, WgslInput,
+    WgslMode, GLSL_PRECISION, MSL_VERSION, SPIRV_VERSION,
 };
 use image::{ExtendedColorType, ImageEncoder};
 use serde_json::{json, Map, Value};
@@ -186,6 +186,14 @@ pub fn runner_name(stage: &StageSpec) -> &str {
 }
 
 /// Applies `remix`, re-runs the stages it invalidated, and returns the derived bundle.
+///
+/// A stage is also invalid when a stage it runs `after` ran in this compile and came out different
+/// from what the bundle held: other asset bytes, or other compiled shaders. Its declared inputs, and
+/// so its input hash, can be the same (a new model or shader compiler behind the same inputs); what it
+/// read is not, so it runs again, and needs its runner. That carries on down the stage order: a
+/// dependent that runs again and comes out different invalidates its own dependents. An upstream stage
+/// that runs again and makes the same bytes leaves its dependents kept. No hash changes: once the
+/// dependents ran, every output is current and the next compile keeps them all.
 pub fn compile(base: &PackedBundle, remix: &Remix, runners: &Runners<'_>) -> Result<(PackedBundle, CompileReport)> {
     let mut packed = base.clone();
     apply_remix(&mut packed, remix)?;
@@ -201,6 +209,16 @@ pub fn compile(base: &PackedBundle, remix: &Remix, runners: &Runners<'_>) -> Res
     let mut legacy_hashes: BTreeMap<String, String> = BTreeMap::new();
     let mut gpu_ms: Option<f64> = None;
     let mut runner_hashes: BTreeMap<String, String> = BTreeMap::new();
+    // What each stage's output held before this compile, and the stages that ran and came out
+    // different from it.
+    let before: BTreeMap<String, String> = packed
+        .bundle
+        .baked
+        .outputs
+        .iter()
+        .map(|output| (output.stage.clone(), output_content(&packed.bundle, output)))
+        .collect();
+    let mut changed: BTreeSet<String> = BTreeSet::new();
     for stage in order {
         let input_hash = stage_input_hash(&packed.bundle, &stage, &hashes);
         let legacy_hash = legacy_stage_input_hash(&packed.bundle, &stage, &legacy_hashes);
@@ -225,9 +243,12 @@ pub fn compile(base: &PackedBundle, remix: &Remix, runners: &Runners<'_>) -> Res
         // carries: an exact match is the same inputs) and, if this compile has its runner, so does
         // what the runner reads. Without the runner a matching output is the only one there can be.
         // A kept output is restamped with the stable hashes; without its runner its runnerHash stays.
+        // Never kept when a stage it runs after came out different in this compile.
+        let upstream_changed = stage.after.iter().any(|id| changed.contains(id));
         let current = packed.bundle.baked.outputs.iter_mut().find(|output| output.stage == stage.id);
         if let Some(output) = current.filter(|output| {
-            (output.input_hash == input_hash || output.input_hash == legacy_hash)
+            !upstream_changed
+                && (output.input_hash == input_hash || output.input_hash == legacy_hash)
                 && (runner_hash.is_none()
                     || output.runner_hash == runner_hash
                     || output.runner_hash == legacy_runner_hash)
@@ -251,6 +272,10 @@ pub fn compile(base: &PackedBundle, remix: &Remix, runners: &Runners<'_>) -> Res
         }
         runner_hashes.insert(stage.id.clone(), runner_hash.clone());
         replace_output(&mut packed, &stage, input_hash, runner_hash, output)?;
+        let made = packed.bundle.baked.outputs.iter().find(|output| output.stage == stage.id);
+        if made.map(|output| output_content(&packed.bundle, output)).as_ref() != before.get(&stage.id) {
+            changed.insert(stage.id.clone());
+        }
         report.ran.push(stage.id.clone());
     }
     packed.rehash_skin();
@@ -428,6 +453,30 @@ fn stage_modules<'b>(bundle: &'b DotworkBundle, stage: &StageSpec) -> Vec<(&'b s
         .filter(|(id, _)| wanted.map_or(true, |module| module == id.as_str()))
         .map(|(id, module)| (id.as_str(), module))
         .collect()
+}
+
+/// What a baked output holds, as one exact hash (artifacts are exact): the content hash and type of
+/// each asset it lists, and each compiled shader it names. Asset keys and their order don't enter it.
+/// [`compile`] compares it before and after a stage runs again, to tell whether the stages after it
+/// read something new.
+fn output_content(bundle: &DotworkBundle, output: &BakedOutput) -> String {
+    let assets: BTreeSet<(&str, &str)> = output
+        .assets
+        .iter()
+        .map(|key| match bundle.baked.assets.get(key) {
+            Some(asset) => (asset.hash.as_str(), asset.mime_type.as_str()),
+            None => (key.as_str(), ""),
+        })
+        .collect();
+    let shaders: Map<String, Value> = output
+        .shaders
+        .iter()
+        .map(|id| {
+            let shader = bundle.baked.shaders.get(id).and_then(|shader| serde_json::to_value(shader).ok());
+            (id.clone(), shader.unwrap_or(Value::Null))
+        })
+        .collect();
+    value_hash(&json!({ "assets": assets, "shaders": shaders }))
 }
 
 fn remix_error(message: String) -> ExportError {
@@ -873,11 +922,13 @@ pub fn skin_shader_keys(bundle: &DotworkBundle) -> Result<Vec<String>> {
     Ok(pass_plans(bundle).map_err(ExportError::Refused)?.into_iter().map(|plan| plan.key).collect())
 }
 
+/// Each `wgsl` pass compiles against the params of the package module it runs as (a composed
+/// sub-skin's pass against its own skin's params, as its WGSL names them), else the recipe's.
 fn pass_plans(bundle: &DotworkBundle) -> Result<Vec<PassPlan>, String> {
     let Some(recipe) = skin_recipe(bundle).map_err(|error| format!("The skin's recipe doesn't read: {error}"))? else {
         return Ok(Vec::new());
     };
-    let params: Vec<ParamView> = recipe
+    let recipe_params: Vec<ParamView> = recipe
         .params
         .iter()
         .map(|param| ParamView {
@@ -906,7 +957,11 @@ fn pass_plans(bundle: &DotworkBundle) -> Result<Vec<PassPlan>, String> {
             .iter()
             .map(|(input, from)| InputView { id: input.clone(), kind: Some(input_kind(&recipe, from)), port: None })
             .collect();
-        let view = ModuleView { id: Some(pass.id.clone()), schema: None, params: params.clone(), inputs, targets: Vec::new() };
+        let params = match module.as_ref().and_then(|id| bundle.skin.modules.get(id)) {
+            Some(manifest) => ModuleView::from_manifest(manifest).params,
+            None => recipe_params.clone(),
+        };
+        let view = ModuleView { id: Some(pass.id.clone()), schema: None, params, inputs, targets: Vec::new() };
         let key = module.unwrap_or_else(|| pass.id.clone());
         if let Some(other) = plans.iter().find(|plan| plan.key == key) {
             return Err(format!("Passes \"{}\" and \"{}\" would both be shader \"{key}\".", other.pass.id, pass.id));
@@ -924,16 +979,22 @@ fn input_kind(recipe: &SkinRecipe, from: &str) -> String {
     recipe.slot(from).map_or_else(|| "surface".to_string(), |slot| slot.kind.as_str().to_string())
 }
 
-/// The package module each `wgsl` pass runs as, in pass order: the `wgsl` module named after the
-/// pass, else the one whose `wgsl` entry is the pass's. Then, when exactly one `wgsl` module is left
-/// unclaimed, it is the pass the skin outputs (a one-module package of a one-pass skin, or of a
-/// multi-pass one whose legacy player shows the output), so every `wgsl` module gets its shader.
+/// The package module each `wgsl` pass runs as, in pass order: the `wgsl` module of the document
+/// node named after the pass (the lowering draws each pass as that node), else the `wgsl` module
+/// named after the pass, else the one whose `wgsl` entry is the pass's. Then, when exactly one
+/// `wgsl` module is left unclaimed, it is the pass the skin outputs (a one-module package of a
+/// one-pass skin, or of a multi-pass one whose legacy player shows the output), so every `wgsl`
+/// module gets its shader.
 fn pass_modules(bundle: &DotworkBundle, recipe: &SkinRecipe, passes: &[&SkinPass]) -> Vec<Option<String>> {
     let modules: Vec<(&String, &ModuleManifest)> = ShaderStage::modules(bundle).collect();
     let entry = |module: &ModuleManifest| module.target(&Backend::Wgsl).and_then(|target| target.entry.clone());
     let mut keys: Vec<Option<String>> = passes
         .iter()
         .map(|pass| {
+            let drawn_by = bundle.skin.document.node(&pass.id).map(|node| node.module.as_str());
+            if let Some(module) = drawn_by.filter(|module| modules.iter().any(|(id, _)| id.as_str() == *module)) {
+                return Some(module.to_string());
+            }
             if modules.iter().any(|(id, _)| **id == pass.id) {
                 return Some(pass.id.clone());
             }
@@ -987,7 +1048,12 @@ struct ModuleSource {
 }
 
 impl ModuleSource {
-    fn pass<'s>(&'s self, spices_dir: Option<&'s Path>, targets: TargetSet) -> ShaderPass<'s> {
+    fn pass<'s>(
+        &'s self,
+        spices_dir: Option<&'s Path>,
+        files: Option<SourceFiles<'s>>,
+        targets: TargetSet,
+    ) -> ShaderPass<'s> {
         ShaderPass {
             view: &self.view,
             source: &self.text,
@@ -996,8 +1062,61 @@ impl ModuleSource {
             feedback: self.feedback,
             module_dir: self.dir.as_deref(),
             spices_dir,
+            files,
             targets,
         }
+    }
+}
+
+/// A caller's reader: a file's bytes by absolute path ([`crate::bundle_from_skin_source`]).
+pub(crate) type ReadFile<'r> = &'r dyn Fn(&Path) -> Result<Vec<u8>>;
+
+/// Where the shader stage reads the files its [`ShaderSource`]s name, and the spices they link: the
+/// filesystem, or a caller's reader (then nothing is read from the filesystem).
+#[derive(Clone, Copy)]
+enum Files<'r> {
+    Disk,
+    Read(ReadFile<'r>),
+}
+
+impl Files<'_> {
+    /// A source file's text.
+    fn text(self, path: &Path) -> Result<String, String> {
+        let bytes = match self {
+            Files::Disk => std::fs::read(path).map_err(|error| format!("{}: {error}", path.display()))?,
+            Files::Read(read) => read(path).map_err(|error| error.to_string())?,
+        };
+        String::from_utf8(bytes).map_err(|_| format!("{}: The file isn't UTF-8 text.", path.display()))
+    }
+
+    /// A spice's text for dotwork-shader ([`SourceFiles`]). The reader can't tell a missing file from
+    /// one it won't read, so a spice it doesn't give is taken as absent: the skin's own
+    /// `spices/wgsl/` is looked in first, then the drawer, as on disk.
+    fn spice(self, path: &Path) -> Result<Option<String>, String> {
+        match self {
+            Files::Disk => Ok(None),
+            Files::Read(read) => match read(path) {
+                Ok(bytes) => String::from_utf8(bytes).map(Some).map_err(|_| "The file isn't UTF-8 text.".to_string()),
+                Err(_) => Ok(None),
+            },
+        }
+    }
+}
+
+/// The shader stage reading through a caller's reader: [`ShaderStage`]'s sources and spices, every
+/// file asked of `read` by its absolute path.
+pub(crate) struct ReadShaders<'r> {
+    pub(crate) stage: ShaderStage,
+    pub(crate) read: ReadFile<'r>,
+}
+
+impl StageRunner for ReadShaders<'_> {
+    fn fingerprint(&self, stage: &StageSpec, packed: &PackedBundle) -> Result<Value> {
+        self.stage.fingerprint_from(stage, packed, Files::Read(self.read))
+    }
+
+    fn run(&self, stage: &StageSpec, packed: &PackedBundle) -> Result<StageOutput> {
+        self.stage.run_from(stage, packed, Files::Read(self.read))
     }
 }
 
@@ -1013,10 +1132,10 @@ impl ShaderStage {
         units
     }
 
-    /// The unit's source: from its [`ShaderSource`] when one was given (read once; a folder's entry
-    /// only from inside the folder), else the WGSL the bundle carries (already complete, its libs
-    /// linked in).
-    fn source(&self, unit: &ShaderUnit<'_>, bundle: &DotworkBundle) -> Result<ModuleSource, String> {
+    /// The unit's source: from its [`ShaderSource`] when one was given (read once through `files`; a
+    /// folder's entry only from inside the folder), else the WGSL the bundle carries (already
+    /// complete, its libs linked in).
+    fn source(&self, unit: &ShaderUnit<'_>, bundle: &DotworkBundle, files: Files<'_>) -> Result<ModuleSource, String> {
         let key = unit.key();
         let name = unit.name();
         let (view, feedback, entry, libs) = match unit {
@@ -1042,15 +1161,19 @@ impl ShaderStage {
                 if !crate::container::is_safe_entry_path(&entry) {
                     return Err(format!("{name}'s wgsl entry \"{entry}\" isn't a path inside its folder."));
                 }
-                let path = crate::files::file_inside(dir, &dir.join(&entry)).map_err(|error| error.to_string())?;
-                let text = std::fs::read_to_string(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+                let path = match files {
+                    Files::Disk => crate::files::file_inside(dir, &dir.join(&entry)).map_err(|error| error.to_string())?,
+                    // The reader keeps its own grants; it is only asked for a path inside the folder.
+                    Files::Read(_) => dir.join(&entry),
+                };
+                let text = files.text(&path)?;
                 Ok(ModuleSource { text, label: entry, dir: Some(dir.clone()), libs, view, feedback })
             }
             Some(ShaderSource::Compiled(path)) => {
-                if !path.is_file() {
+                if matches!(files, Files::Disk) && !path.is_file() {
                     return Err(format!("{name}'s compiled WGSL {} isn't a file.", path.display()));
                 }
-                let text = std::fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))?;
+                let text = files.text(path)?;
                 let label = path.file_name().and_then(|name| name.to_str()).unwrap_or("shader.wgsl").to_string();
                 Ok(ModuleSource { text, label, dir: None, libs: Vec::new(), view, feedback })
             }
@@ -1070,23 +1193,20 @@ impl ShaderStage {
     fn modules(bundle: &DotworkBundle) -> impl Iterator<Item = (&String, &ModuleManifest)> {
         bundle.skin.modules.iter().filter(|(_, module)| module.target(&Backend::Wgsl).is_some())
     }
-}
 
-impl StageRunner for ShaderStage {
-    /// The tool, the targets and their conventions, and for each module the hash of the WGSL that
-    /// would be compiled: the entry file with the host prelude and every lib it links (from the
-    /// module's `spices/wgsl/` or the drawer) assembled in, so an edit to the source or to a spice
-    /// compiles again.
-    fn fingerprint(&self, stage: &StageSpec, packed: &PackedBundle) -> Result<Value> {
+    /// [`StageRunner::fingerprint`], reading through `files`.
+    fn fingerprint_from(&self, stage: &StageSpec, packed: &PackedBundle, files: Files<'_>) -> Result<Value> {
         let bundle = &packed.bundle;
         let failed = |message: String| ExportError::Stage { stage: stage.id.clone(), message };
         let targets = target_set(&bundle.baked.platforms);
+        let spice = |path: &Path| files.spice(path);
+        let spices = matches!(files, Files::Read(_)).then_some(SourceFiles(&spice));
         let mut sources = Map::new();
         let plans = pass_plans(bundle).map_err(failed)?;
         for unit in ShaderStage::units(bundle, &plans) {
             let name = unit.name();
-            let source = self.source(&unit, bundle).map_err(failed)?;
-            let pass = source.pass(self.spices_dir.as_deref(), targets);
+            let source = self.source(&unit, bundle, files).map_err(failed)?;
+            let pass = source.pass(self.spices_dir.as_deref(), spices, targets);
             let host = pass.layout().map_err(|error| failed(format!("{name}: {error}")))?;
             let input = WgslInput {
                 source: pass.source,
@@ -1095,6 +1215,7 @@ impl StageRunner for ShaderStage {
                 host: Some(&host),
                 module_dir: pass.module_dir,
                 spices_dir: pass.spices_dir,
+                files: pass.files,
                 mode: WgslMode::Auto,
                 targets,
             };
@@ -1115,18 +1236,21 @@ impl StageRunner for ShaderStage {
         }))
     }
 
-    fn run(&self, stage: &StageSpec, packed: &PackedBundle) -> Result<StageOutput> {
+    /// [`StageRunner::run`], reading through `files`.
+    fn run_from(&self, stage: &StageSpec, packed: &PackedBundle, files: Files<'_>) -> Result<StageOutput> {
         let bundle = &packed.bundle;
         let platforms = &bundle.baked.platforms;
         let targets = target_set(platforms);
         let failed = |message: String| ExportError::Stage { stage: stage.id.clone(), message };
+        let spice = |path: &Path| files.spice(path);
+        let spices = matches!(files, Files::Read(_)).then_some(SourceFiles(&spice));
         let mut out = StageOutput::default();
         let plans = pass_plans(bundle).map_err(failed)?;
         for unit in ShaderStage::units(bundle, &plans) {
             let id = unit.key().to_string();
             let name = unit.name();
-            let source = self.source(&unit, bundle).map_err(failed)?;
-            let compiled = compile_pass(&source.pass(self.spices_dir.as_deref(), targets))
+            let source = self.source(&unit, bundle, files).map_err(failed)?;
+            let compiled = compile_pass(&source.pass(self.spices_dir.as_deref(), spices, targets))
                 .map_err(|error| failed(format!("{name}: {error}")))?;
             // The targets, with the frame layout, packed layout and binding map of this same compile.
             let mut shader: CompiledShaderBundle = serde_json::from_value(compiled.to_shader_bundle_json())
@@ -1163,6 +1287,20 @@ impl StageRunner for ShaderStage {
             out.shaders.insert(id.clone(), shader);
         }
         Ok(out)
+    }
+}
+
+impl StageRunner for ShaderStage {
+    /// The tool, the targets and their conventions, and for each module the hash of the WGSL that
+    /// would be compiled: the entry file with the host prelude and every lib it links (from the
+    /// module's `spices/wgsl/` or the drawer) assembled in, so an edit to the source or to a spice
+    /// compiles again.
+    fn fingerprint(&self, stage: &StageSpec, packed: &PackedBundle) -> Result<Value> {
+        self.fingerprint_from(stage, packed, Files::Disk)
+    }
+
+    fn run(&self, stage: &StageSpec, packed: &PackedBundle) -> Result<StageOutput> {
+        self.run_from(stage, packed, Files::Disk)
     }
 }
 

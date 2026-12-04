@@ -357,6 +357,60 @@ pub struct BrushworkProject {
     pub book: BookDocument,
 }
 
+/// A skin folder as opened: its authored `skin.json` (`dotwork.skin/v1`), read strictly, and what
+/// [`Skin::validate`](dotwork_schema::skin::Skin::validate) says of it. Problems don't stop an open,
+/// as they don't stop a look opening; the compiler refuses a skin that has them. Sub-skins (`skin`
+/// passes) are resolved and inlined only by the exporter when the skin is compiled, read through the
+/// workspace's store; opening a skin grants nothing for them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SkinProject {
+    pub skin: dotwork_schema::skin::Skin,
+    pub problems: Vec<String>,
+    pub warnings: Vec<String>,
+}
+
+impl SkinProject {
+    /// The skin and its validation.
+    pub fn new(skin: dotwork_schema::skin::Skin) -> SkinProject {
+        let validation = skin.validate();
+        SkinProject { skin, problems: validation.problems, warnings: validation.warnings }
+    }
+
+    pub fn to_json(&self) -> Value {
+        let skin = &self.skin;
+        let mut kinds: Vec<&str> = Vec::new();
+        for pass in &skin.passes {
+            if !kinds.contains(&pass.kind.as_str()) {
+                kinds.push(pass.kind.as_str());
+            }
+        }
+        json!({
+            "id": skin.id,
+            "name": skin.name,
+            "about": skin.about,
+            "runtimeClass": skin.effective_runtime_class().as_str(),
+            "passes": skin
+                .passes
+                .iter()
+                .map(|pass| json!({ "id": pass.id, "kind": pass.kind.as_str(), "stage": pass.effective_stage().to_string(), "ref": pass.reference }))
+                .collect::<Vec<_>>(),
+            "passKinds": kinds,
+            "params": skin.params.iter().map(|param| param.id.as_str()).collect::<Vec<_>>(),
+            "slots": skin
+                .slots
+                .iter()
+                .map(|slot| json!({ "id": slot.id, "kind": slot.kind.as_str(), "label": slot.label }))
+                .collect::<Vec<_>>(),
+            "signals": skin.signals.iter().map(|signal| signal.id.as_str()).collect::<Vec<_>>(),
+            "scenes": skin.scenes.iter().map(|scene| scene.id.as_str()).collect::<Vec<_>>(),
+            "output": skin.output_port().map(|(pass, port)| format!("{pass}.{port}")),
+            "ok": self.problems.is_empty(),
+            "problems": self.problems,
+            "warnings": self.warnings,
+        })
+    }
+}
+
 /// The typed content of an opened project. Each kind is boxed: a look or a bundle is large, and a
 /// project moves between the workspace, the studio and the bridges.
 #[derive(Clone, Debug)]
@@ -365,6 +419,7 @@ pub enum ProjectData {
     Look(Box<LookProject>),
     Dotwork(Box<DotworkProject>),
     Brushwork(Box<BrushworkProject>),
+    Skin(Box<SkinProject>),
 }
 
 impl ProjectData {
@@ -374,6 +429,7 @@ impl ProjectData {
             ProjectData::Look(_) => ProjectKind::Look,
             ProjectData::Dotwork(_) => ProjectKind::Dotwork,
             ProjectData::Brushwork(_) => ProjectKind::Brushwork,
+            ProjectData::Skin(_) => ProjectKind::Skin,
         }
     }
 
@@ -384,6 +440,7 @@ impl ProjectData {
             ProjectData::Look(look) => Some(look.loaded.look.name.clone()),
             ProjectData::Dotwork(dotwork) => Some(dotwork.bundle.skin.document.id.clone()).filter(|id| !id.is_empty()),
             ProjectData::Brushwork(brushwork) => brushwork.book.name.clone(),
+            ProjectData::Skin(skin) => Some(skin.skin.name.clone()).filter(|name| !name.trim().is_empty()),
         }
     }
 
@@ -426,6 +483,7 @@ impl ProjectData {
                     "backplates": book.backplates.as_ref().map_or(0, Vec::len),
                 })
             }
+            ProjectData::Skin(skin) => skin.to_json(),
         }
     }
 }
@@ -442,9 +500,9 @@ pub struct EmbeddedBoardPackage {
 #[derive(Clone, Debug)]
 pub struct OpenedProject {
     pub kind: ProjectKind,
-    /// The board file, the look or Brushwork folder, or the `.dotwork` file.
+    /// The board file, the look, Brushwork or skin folder, or the `.dotwork` file.
     pub path: PathBuf,
-    /// The file that was read: the board, `look.json`, `book.json` or the `.dotwork`.
+    /// The file that was read: the board, `look.json`, `book.json`, `skin.json` or the `.dotwork`.
     pub file: PathBuf,
     /// That file's revision when it was read.
     pub rev: Rev,
@@ -520,6 +578,27 @@ pub trait CompileService: Send + Sync {
         read: ReadFile<'_>,
         progress: &mut dyn FnMut(CompileProgress),
     ) -> Result<CompileOutput, String>;
+
+    /// Builds the authored skin folder `root` (absolute, holding `skin.json`) into a bundle, then
+    /// applies `overrides` as a remix. Every file it needs (skin.json, sub-skins, shaders, the
+    /// folder's own spices, a slot's picture) comes through `read`, which reads through the
+    /// workspace's stores; `spices` is the shared spice drawer the host configured, when there is
+    /// one, and is reached through `read` too. A compiler that can't build skins says so.
+    fn compile_skin(
+        &self,
+        root: &Path,
+        spices: Option<&Path>,
+        overrides: &Value,
+        read: ReadFile<'_>,
+        progress: &mut dyn FnMut(CompileProgress),
+    ) -> Result<CompileOutput, String> {
+        let _ = (spices, overrides, read, progress);
+        Err(format!(
+            "{} remixes .dotwork files and can't build the skin folder {}; the Mac app and the CLI build skins with dotwork-export.",
+            self.name(),
+            root.display()
+        ))
+    }
 }
 
 #[cfg(test)]

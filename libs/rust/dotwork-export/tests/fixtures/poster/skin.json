@@ -1,0 +1,38 @@
+{
+  "format": "dotwork.skin",
+  "version": 1,
+  "id": "poster",
+  "name": "Poster",
+  "about": "A composed skin for the export tests: its own paint pass, finished by the two-pass print sub-skin in skins/print.",
+  "runtimeClass": "sandboxed-gpu",
+  "temporal": "continuous",
+
+  "params": [
+    { "id": "ink", "label": "Ink", "type": "color", "role": "ink", "default": "#1d2b53" },
+    { "id": "swirl", "label": "Swirl", "type": "number", "min": 0, "max": 1, "step": 0.01, "default": 0.4 }
+  ],
+
+  "scenes": [
+    { "id": "dusk", "label": "Dusk", "params": { "ink": "#1d2b53" } },
+    { "id": "ember", "label": "Ember", "params": { "ink": "#ff004d", "swirl": 0.8 } }
+  ],
+
+  "passes": [
+    {
+      "id": "paint",
+      "kind": "wgsl",
+      "entry": "shaders/paint.wgsl",
+      "uses": ["lt::hash"]
+    },
+    {
+      "id": "finish",
+      "kind": "skin",
+      "ref": "skins/print",
+      "slots": { "source": "paint.out" },
+      "roles": { "ink": "$root.ink" },
+      "expose": { "shift": { "as": "printShift", "sweet": [0, 0.01] } },
+      "pin": { "grain": 0.3 }
+    }
+  ],
+  "output": "finish.out"
+}

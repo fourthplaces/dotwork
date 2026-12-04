@@ -3,21 +3,27 @@
 //! `#![forbid(unsafe_code)]`):
 //! - the per-draw uniform reads after [`Player::frame`]: `packed_rows`, `packed_floats`, `lt_dials`
 //!   and `write_packed` into a host buffer;
-//! - [`FrameAt::write_packed`] from a frame rendered for a controlled time, repeated per upload.
+//! - [`FrameAt::write_packed`] from a frame rendered for a controlled time, repeated per upload;
+//! - the native hot path, [`Player::eval_frame_into`], on a package skin with a half-scale feedback
+//!   pass and a full-size pass (tests/recipe/mod.rs): the first frame, springs in flight, a spring
+//!   interrupted mid-flight, state motion under drivers the host sets every frame, a scene
+//!   transition, and settled frames, each checked bit for bit against the canonical frame.
 //!
-//! Making a frame (`frame`, `render_frame_at`) builds a plan and allocates; it is not measured.
-//! Everything is measured inside one test, one section after another, so no other test allocates
-//! while a count runs.
+//! Making a frame (`frame`, `render_frame_at`) builds a plan and allocates, and so does a control
+//! (it prepares the hot path again); neither is measured. Everything is measured inside one test,
+//! one section after another, so no other test allocates while a count runs.
 //!
 //! [`FrameAt::write_packed`]: dotwork_player_ffi::FrameAt::write_packed
 
 #![forbid(unsafe_code)]
 
+mod recipe;
+
 use std::fs;
 use std::hint::black_box;
 
 use allocation_counter::measure;
-use dotwork_player_ffi::{Player, PlayerOptions};
+use dotwork_player_ffi::{Player, PlayerOptions, DEFAULT_OFFSET_ALIGNMENT};
 use serde_json::{json, Value};
 
 const ASSETS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../render-host/assets");
@@ -53,6 +59,7 @@ fn per_draw_work_allocates_nothing() {
     the_counter_sees_allocations();
     uniform_reads_after_a_frame_allocate_nothing();
     uploads_from_a_controlled_frame_allocate_nothing();
+    hot_path_frames_allocate_nothing();
 }
 
 fn the_counter_sees_allocations() {
@@ -116,4 +123,80 @@ fn uploads_from_a_controlled_frame_allocate_nothing() {
     let floats = frame.plan.packed_floats("bg").expect("bg");
     assert_eq!(written, floats.len());
     assert_eq!(&buffer[..written], floats);
+}
+
+/// One hot-path frame with [`Player::eval_frame_into`] counted, then the canonical frame at the
+/// same clock: every pass's params in the arena equal its node's packed params, bit for bit.
+fn hot_frame(p: &mut Player, arena: &mut [u8], what: &str) {
+    let mut passes = 0;
+    let n = measure(|| {
+        let write = p.eval_frame_into(black_box(&mut *arena)).expect("frame");
+        passes = write.passes.len();
+    })
+    .count_total;
+    assert_eq!(n, 0, "{what}: eval_frame_into allocated {n} times");
+    assert_eq!(passes, 2, "{what}");
+    p.frame();
+    let plan = p.frame_plan().expect("open");
+    for layout in plan.layouts() {
+        let node = layout.spec.node.as_str();
+        let got = recipe::floats(&arena[layout.params.clone()]);
+        let want = p.packed_floats(node).expect(node);
+        assert_eq!(got.len(), want.len(), "{what}: pass {}", layout.spec.id);
+        for (i, (g, w)) in got.iter().zip(want).enumerate() {
+            assert_eq!(g.to_bits(), w.to_bits(), "{what}: pass {} float {i}: hot {g}, canonical {w}", layout.spec.id);
+        }
+    }
+}
+
+fn hot_path_frames_allocate_nothing() {
+    let mut p = Player::from_json(&recipe::harbor_bundle().to_string(), PlayerOptions::default()).expect("player");
+    p.set_surface(390.0, 844.0, 2.0, Some(0.2));
+    let len = p.open_frame_plan(-1.0, DEFAULT_OFFSET_ALIGNMENT).expect("open");
+    let mut arena = vec![0u8; len];
+
+    hot_frame(&mut p, &mut arena, "the first frame");
+    p.advance(1.0 / 60.0);
+    hot_frame(&mut p, &mut arena, "the second frame");
+
+    // Taps start motion on both passes' nodes; a second tap interrupts paint's mid-flight.
+    assert!(p.fire_cue("lift").expect("lift"));
+    assert!(p.fire_cue("stir").expect("stir"));
+    for i in 0..6 {
+        p.advance(0.05);
+        hot_frame(&mut p, &mut arena, &format!("in flight, frame {i}"));
+    }
+    assert!(p.fire_cue("lift").expect("interrupt"));
+    for i in 0..6 {
+        p.advance(0.05);
+        hot_frame(&mut p, &mut arena, &format!("interrupted, frame {i}"));
+    }
+
+    // Drivers the host sets every frame while that motion runs: progress through its lag filter
+    // onto paint's wobble, and scroll blending paint's page layer between its states.
+    for i in 0..30 {
+        let x = f64::from(i) / 29.0;
+        p.set_driver("progress", x).expect("progress");
+        p.set_driver("scroll", 1.0 - x).expect("scroll");
+        p.advance(1.0 / 30.0);
+        hot_frame(&mut p, &mut arena, &format!("driven, frame {i}"));
+    }
+
+    // A scene transition in flight (the default Smooth takes 0.55 s).
+    p.go_to_scene("dusk", None).expect("dusk");
+    for i in 0..4 {
+        p.advance(0.05);
+        hot_frame(&mut p, &mut arena, &format!("to dusk, frame {i}"));
+    }
+    assert!(p.frame().transition.is_some(), "the scene is still moving");
+
+    // Settled: every tap's motion, the lag filter and the scene transition at rest.
+    for _ in 0..40 {
+        p.advance(0.25);
+    }
+    for i in 0..3 {
+        p.advance(1.0 / 60.0);
+        hot_frame(&mut p, &mut arena, &format!("settled, frame {i}"));
+    }
+    assert!(p.frame().transition.is_none(), "the scene landed");
 }

@@ -12,14 +12,18 @@
 //!   built-in shader runner; any other stage that has to run fails with "nothing that can run it",
 //!   never faked), and the result carries a `RenderReceipt`. It takes the bundle the workspace
 //!   loaded (chunks already read through the store) and checks it again with
-//!   `PackedBundle::check`; it returns bytes, which the workspace writes through its store.
+//!   `PackedBundle::check`; it returns bytes, which the workspace writes through its store. For a
+//!   skin folder it builds once with `dotwork_export::bundle_from_skin_source_with_remix`, which
+//!   resolves and inlines the sub-skins, applies the overrides before any stage is hashed or run,
+//!   and compiles the passes, reading every file through the workspace's reader (its stores), never
+//!   the disk.
 
 use std::collections::BTreeMap;
 use std::path::Path;
 
 use dotwork_export::{
-    compile, parse_platforms, ChunkSource, Container, ExportError, PackedBundle, ProgressiveBundle, ReadLimits, Remix,
-    Runners, SlotFill,
+    bundle_from_skin_source_with_remix, compile, parse_platforms, BuildOptions, ChunkSource, CompileReport, Container,
+    ExportError, PackedBundle, ProgressiveBundle, ReadLimits, Remix, Runners, SlotFill,
 };
 use serde_json::{Map, Value};
 
@@ -90,22 +94,58 @@ impl CompileService for ExportCompiler {
         let remix = remix_from_json(overrides, read)?;
         progress(CompileProgress::new("compile", "Applying the overrides and running the stages they changed", 0.3));
         let (packed, report) = compile(&base, &remix, &Runners::new()).map_err(|error| error.to_string())?;
-        let container = match Container::Auto.resolve(&packed) {
-            Container::Zip => BundleContainer::Zip,
-            _ => BundleContainer::Json,
-        };
-        progress(CompileProgress::new("pack", format!("Packing the {} container", container.as_str()), 0.8));
-        let bytes = packed.to_bytes(Container::Auto).map_err(|error| error.to_string())?;
-        let receipt = packed.bundle.receipt.as_ref().and_then(|receipt| serde_json::to_value(receipt).ok());
-        Ok(CompileOutput {
-            bytes,
-            container,
-            ran: report.ran,
-            kept: report.kept,
-            skin_hash: packed.bundle.skin_hash.clone(),
-            receipt,
-        })
+        packed_output(packed, report, progress)
     }
+
+    /// `dotwork_export::bundle_from_skin_source_with_remix` on the skin folder `root`, every file
+    /// read through `read` (the workspace's stores), in one build: the overrides go into the built
+    /// bundle's `config` before its stages are hashed and run, so the report is that build's own.
+    /// `targets` chooses the platforms the build compiles for.
+    fn compile_skin(
+        &self,
+        root: &Path,
+        spices: Option<&Path>,
+        overrides: &Value,
+        read: ReadFile<'_>,
+        progress: &mut dyn FnMut(CompileProgress),
+    ) -> Result<CompileOutput, String> {
+        let mut remix = remix_from_json(overrides, read)?;
+        let mut options = BuildOptions::default();
+        if let Some(platforms) = remix.platforms.take() {
+            options.platforms = platforms;
+        }
+        progress(CompileProgress::new("compile", "Building the skin with the overrides: sub-skins inlined, wgsl passes compiled", 0.3));
+        let reader = |path: &Path| -> dotwork_export::Result<Vec<u8>> {
+            read(path).map_err(|message| ExportError::Io { path: path.to_path_buf(), message })
+        };
+        let (packed, report) = bundle_from_skin_source_with_remix(root, &reader, spices, &options, &remix, Runners::new())
+            .map_err(|error| error.to_string())?;
+        packed_output(packed, report, progress)
+    }
+}
+
+/// What a compile hands the workspace: the bundle packed (`Container::Auto`), what ran and was
+/// kept, its skin hash and receipt.
+fn packed_output(
+    packed: PackedBundle,
+    report: CompileReport,
+    progress: &mut dyn FnMut(CompileProgress),
+) -> Result<CompileOutput, String> {
+    let container = match Container::Auto.resolve(&packed) {
+        Container::Zip => BundleContainer::Zip,
+        _ => BundleContainer::Json,
+    };
+    progress(CompileProgress::new("pack", format!("Packing the {} container", container.as_str()), 0.8));
+    let bytes = packed.to_bytes(Container::Auto).map_err(|error| error.to_string())?;
+    let receipt = packed.bundle.receipt.as_ref().and_then(|receipt| serde_json::to_value(receipt).ok());
+    Ok(CompileOutput {
+        bytes,
+        container,
+        ran: report.ran,
+        kept: report.kept,
+        skin_hash: packed.bundle.skin_hash.clone(),
+        receipt,
+    })
 }
 
 /// `workspace.compile`'s `overrides` as a [`Remix`]:

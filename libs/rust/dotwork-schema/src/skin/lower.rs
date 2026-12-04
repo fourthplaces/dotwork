@@ -5,6 +5,9 @@
 //!   the pass's id, using a generated `render-module/v2` manifest: the skin's params, its scenes as
 //!   presets, its states, transitions and layers, an input for each slot or pass that feeds it, and one
 //!   for every signal. The module's id is the skin's id when one pass draws, otherwise the pass's id.
+//!   A skin of one pass, which draws, is one module: it takes back what a module read as a skin keeps
+//!   in the skin's `extra` (its `stages`, `sizing`, `pipeline`, a clock other than continuous, its
+//!   `extra` object and its unknown keys), and each preset its scene's `extra`.
 //! - A `skin` pass is a node of the module its `ref` names, its `pin` as the node's params.
 //!   [`Skin::lower_with`] resolves the `ref` to a manifest the package then carries; without one the
 //!   node names the `ref` and the package doesn't carry it.
@@ -50,6 +53,12 @@ pub const SHADERS_STAGE: &str = "shaders";
 pub const TARGET_KEY: &str = "target";
 /// A drawing pass's `extra` key for a module's other targets, kept when it was read as a skin.
 pub const TARGETS_KEY: &str = "targets";
+/// A manifest's own keys: a key of the skin's `extra` among them never lands in a module's `unknown`
+/// (`stages`, `sizing`, `pipeline`, `temporal` and `extra` come back as those fields).
+const MANIFEST_KEYS: [&str; 17] = [
+    "schema", "id", "name", "description", "temporal", "targets", "inputs", "outputs", "params", "presets", "states",
+    "transitions", "layers", "stages", "sizing", "pipeline", "extra",
+];
 
 impl Skin {
     /// The package skin a bundle carries (see the module notes). A skin with problems is refused, the
@@ -220,22 +229,42 @@ impl<'a> Lowering<'a> {
         let skin = self.skin;
         let name = if self.drawn.len() == 1 { skin.name.clone() } else { format!("{} ({})", skin.name, pass.id) };
         let transitions: Vec<TransitionSpec> = skin.transitions.iter().map(|transition| self.transition(transition)).collect();
-        let temporal = match &skin.temporal {
-            Some(Temporal::Continuous) => ModuleTemporal::Continuous,
+        // A skin of one drawing pass is one module: what a module read as a skin keeps in the skin's
+        // `extra` (see `edge`) comes back on it, and each scene's `extra` on its preset.
+        let whole = self.drawn.len() == 1 && skin.passes.len() == 1;
+        let kept = |key: &str| skin.extra.get(key).filter(|_| whole);
+        let temporal = match (&skin.temporal, kept("temporal").and_then(Value::as_str)) {
+            (Some(Temporal::Continuous), _) => ModuleTemporal::Continuous,
+            (_, Some(word)) => ModuleTemporal::from(word),
             _ => temporal_of(Some(transitions.as_slice())),
         };
-        let mut extra = Map::new();
+        let mut extra = match kept("extra") {
+            Some(Value::Object(written)) => written.clone(),
+            _ => Map::new(),
+        };
         if let Some(sizes) = &skin.sizes {
             extra.insert("sizes".to_string(), Value::from(sizes.clone()));
         }
         if let Some(space) = &skin.mix_space {
             extra.insert("mixSpace".to_string(), Value::from(space.as_str()));
         }
+        let unknown: Map<String, Value> = if whole {
+            let own = skin.extra.iter().filter(|(key, _)| !MANIFEST_KEYS.contains(&key.as_str()));
+            own.map(|(key, value)| (key.clone(), value.clone())).collect()
+        } else {
+            Map::new()
+        };
         let presets = skin
             .scenes
             .iter()
             .map(|scene| {
-                let preset = PresetSpec { label: scene.label.clone(), values: scene.params.clone(), unknown: Map::new() };
+                let unknown = if whole {
+                    let own = scene.extra.iter().filter(|(key, _)| !matches!(key.as_str(), "label" | "values"));
+                    own.map(|(key, value)| (key.clone(), value.clone())).collect()
+                } else {
+                    Map::new()
+                };
+                let preset = PresetSpec { label: scene.label.clone(), values: scene.params.clone(), unknown };
                 (scene.id.clone(), preset)
             })
             .collect();
@@ -260,11 +289,11 @@ impl<'a> Lowering<'a> {
             states: listed(skin.states.iter().map(state_spec).collect()),
             transitions: listed(transitions),
             layers: listed(skin.layers.iter().map(module_layer).collect()),
-            stages: None,
-            sizing: None,
-            pipeline: None,
+            stages: kept("stages").and_then(|stages| serde_json::from_value(stages.clone()).ok()),
+            sizing: kept("sizing").and_then(|sizing| serde_json::from_value(sizing.clone()).ok()),
+            pipeline: kept("pipeline").cloned(),
             extra: Some(extra).filter(|extra| !extra.is_empty()),
-            unknown: Map::new(),
+            unknown,
         }
     }
 
