@@ -9,6 +9,8 @@ import LayerThingEngine
 final class DialsViewController: NSViewController {
     private let board: BoardModel
     private var content: NSView?
+    /// The one surface behind the header, the dials and the empty states.
+    private let surface = PanelSurfaceView()
 
     private enum Showing: Equatable {
         case canvas(String)
@@ -26,6 +28,17 @@ final class DialsViewController: NSViewController {
 
     override func loadView() {
         view = NSView()
+        // Full height with a gutter all round, like the inset sidebar: it runs under the toolbar while
+        // what's on it starts below the toolbar's safe area.
+        surface.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(surface)
+        let gutter = PanelStyle.gutter
+        NSLayoutConstraint.activate([
+            surface.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: gutter),
+            surface.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -gutter),
+            surface.topAnchor.constraint(equalTo: view.topAnchor, constant: gutter),
+            surface.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -gutter),
+        ])
         track({ [weak self] in self?.read() }, { [weak self] in self?.show($0) })
     }
 
@@ -56,10 +69,15 @@ final class DialsViewController: NSViewController {
             next = QuietEmptyView(title: "No Selection")
         }
         next.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(next)
+        let host = surface.content
+        host.addSubview(next)
+        // Below the toolbar; never above the surface's own top when there's no toolbar to clear.
+        let belowToolbar = next.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor)
+        belowToolbar.priority = .defaultHigh
         NSLayoutConstraint.activate([
-            next.leadingAnchor.constraint(equalTo: view.leadingAnchor), next.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            next.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor), next.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            next.leadingAnchor.constraint(equalTo: host.leadingAnchor), next.trailingAnchor.constraint(equalTo: host.trailingAnchor),
+            belowToolbar, next.topAnchor.constraint(greaterThanOrEqualTo: host.topAnchor, constant: PanelStyle.headerTop),
+            next.bottomAnchor.constraint(equalTo: host.bottomAnchor),
         ])
         content = next
     }
@@ -88,7 +106,7 @@ final class CanvasDialsView: NSView {
         let header = PanelHeaderView(canvas: canvas)
         // A fixed height: without one the rule and the scroll view share the space any way they like,
         // and the rule can take all of it.
-        let rule = RuleView()
+        let rule = RuleView.inset()
         let document = FlippedView()
         document.translatesAutoresizingMaskIntoConstraints = false
         sections.translatesAutoresizingMaskIntoConstraints = false
@@ -140,18 +158,7 @@ final class CanvasDialsView: NSView {
         view.widthAnchor.constraint(equalTo: sections.widthAnchor).isActive = true
     }
 
-    private func addRule() {
-        let rule = RuleView()
-        let holder = NSView()
-        rule.translatesAutoresizingMaskIntoConstraints = false
-        holder.addSubview(rule)
-        NSLayoutConstraint.activate([
-            rule.leadingAnchor.constraint(equalTo: holder.leadingAnchor, constant: PanelStyle.inset),
-            rule.trailingAnchor.constraint(equalTo: holder.trailingAnchor, constant: -PanelStyle.inset),
-            rule.topAnchor.constraint(equalTo: holder.topAnchor), rule.bottomAnchor.constraint(equalTo: holder.bottomAnchor),
-        ])
-        add(holder)
-    }
+    private func addRule() { add(RuleView.inset()) }
 
     private func rebuild(_ shape: Shape) {
         sections.arrangedSubviews.forEach { sections.removeArrangedSubview($0); $0.removeFromSuperview() }
@@ -196,17 +203,17 @@ final class CanvasDialsView: NSView {
 
     /// A titled group of dial rows.
     private func section(_ name: String, _ dials: [DialSpec]) -> NSView {
-        let title = PanelStyle.label(name, font: PanelStyle.subheadlineBold)
+        let title = PanelStyle.heading(name)
         let rows: [NSView] = dials.map { DialRowView(spec: $0, canvas: canvas) }
         let stack = PanelStyle.column([title] + rows, spacing: PanelStyle.rowSpacing)
         for row in rows { row.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true }
         let holder = NSView()
         stack.translatesAutoresizingMaskIntoConstraints = false
         holder.addSubview(stack)
-        let inset = PanelStyle.inset
+        let inset = PanelStyle.inset, padding = PanelStyle.sectionPadding
         NSLayoutConstraint.activate([
             stack.leadingAnchor.constraint(equalTo: holder.leadingAnchor, constant: inset), stack.trailingAnchor.constraint(equalTo: holder.trailingAnchor, constant: -inset),
-            stack.topAnchor.constraint(equalTo: holder.topAnchor, constant: inset), stack.bottomAnchor.constraint(equalTo: holder.bottomAnchor, constant: -inset),
+            stack.topAnchor.constraint(equalTo: holder.topAnchor, constant: padding), stack.bottomAnchor.constraint(equalTo: holder.bottomAnchor, constant: -padding),
         ])
         return holder
     }
