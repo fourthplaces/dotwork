@@ -2,13 +2,13 @@
 
 **Status:** Draft for review & stress-testing (before implementation)  
 **Scope:** Unified transition model across Craig's Particle Books / 3D / Doodled Flows (`@dotwork/particle-host`, `@dotwork/particle-shapes`) and Tim's Render Modules (`@dotwork/render-host`, Rust `render-core`), registered declaratively via `@dotwork/stage-protocol`.  
-**Related history:** `docs/particle-transition.md` (*"A page is a thing; a turn is a thing's transition"*), `docs/particle-coming-and-going.md`, `packages/particle-shapes/src/ease.js`, `packages/particle-shapes/src/change.js`.
+**Related history:** `docs/particle-transition.md` (*"A page is a thing; a turn is a thing's transition"*), `docs/particle-coming-and-going.md`, `libs/particle-shapes/src/ease.js`, `libs/particle-shapes/src/change.js`.
 
 ---
 
 ## 1. Why Cubic Bézier `ease-in-out` Feels Dated (Motion Literature + Our Own Engine)
 
-Your instinct that `ease-in-out` curves feel dated is strongly backed by both modern interactive-motion literature and the physics already inside `packages/particle-shapes/src/ease.js`.
+Your instinct that `ease-in-out` curves feel dated is strongly backed by both modern interactive-motion literature and the physics already inside `libs/particle-shapes/src/ease.js`.
 
 ### What modern motion engineering converged on
 1. **Apple WWDC 2018 (*Designing Fluid Interfaces*) & WWDC 2023 (*Animate with Springs*):**
@@ -27,11 +27,11 @@ Your instinct that `ease-in-out` curves feel dated is strongly backed by both mo
    - Modern design engineering largely retires `ease-in-out` for interactive transitions in favor of **critically-damped springs** (default) and fast **`ease-out`** (for short opacity/color fades where physics bounce makes no sense).
 3. **Disney's *The Illusion of Life* (Thomas & Johnston):**
    - Organic movement comes from **Overlapping Action & Follow-Through** (not everything arriving on the exact same beat), **Arcs** (curved paths instead of straight lines), and **Secondary Action** (stagger, curl, settling).
-4. **What Craig already discovered in `packages/particle-shapes/src/ease.js` (lines 52–103):**
+4. **What Craig already discovered in `libs/particle-shapes/src/ease.js` (lines 52–103):**
    - `ease.js` already contains **`carried({ lifts, settles })`** — *an ease from forces*:
      - **Picked up:** an object at rest in a moving stream is dragged exponentially up to stream velocity (`1 - e^(-u/slow)`).
      - **Set down:** the stream releases it and a **critically damped spring** draws it smoothly to rest with zero jolt at the handoff!
-   - Meanwhile, Tim's Rust `render-core` already supports `spring(...)` curves (`packages/render-host/src/inspector.ts`), yet `RenderBoardHost` was defaulting to `easeInOut`!
+   - Meanwhile, Tim's Rust `render-core` already supports `spring(...)` curves (`libs/render-host/src/inspector.ts`), yet `RenderBoardHost` was defaulting to `easeInOut`!
 
 ### Proposed Motion Vocabulary for Dotwork
 
@@ -97,7 +97,7 @@ Before writing code, we tested this model against 7 very different use cases acr
 - **Verdict:** **Holds cleanly.** Node specificity beats ancestor State specificity (`Boat`'s explicit override still wins when entering Scene 8 unless `Boat` itself is overridden on Scene 8).
 
 ### Case 2: **CRACK #1** — Canvas in `River` / `Whirl` / `Burst` Mode + Entity `Fade in Place`
-- **The tension:** In `Wind` (`apart`) mode, `packages/particle-shapes/src/change.js` already iterates entity-by-entity (`goesBy` / `comesBy`), so per-entity overrides compose effortlessly. In `River` / `Whirl` / `Burst` mode, however, departing particles from *all* entities are pooled together to flow down shared streams into arriving entities.
+- **The tension:** In `Wind` (`apart`) mode, `libs/particle-shapes/src/change.js` already iterates entity-by-entity (`goesBy` / `comesBy`), so per-entity overrides compose effortlessly. In `River` / `Whirl` / `Burst` mode, however, departing particles from *all* entities are pooled together to flow down shared streams into arriving entities.
 - **What breaks if naive:** If `byEntity` overrides are only evaluated inside `apart` mode, setting `Boat → Enter: Fade in Place` would silently stop working the moment the user switches Canvas from `Wind` to `River`!
 - **Clean fix in `change.js`:** Before pooling `free`/`places` for `River`/`Whirl`/`Burst`, partition out any entity whose resolved `Enter` or `Exit` is `fade` (`CARRY.place`), `cut`, or a custom `wind` mode. Those entities run their own independent track (`placeInSpot` / `placeGroup`), while all remaining `Inherit` entities still pool and flow down the River seamlessly!
 

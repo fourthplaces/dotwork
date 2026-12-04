@@ -1,0 +1,150 @@
+{
+  "fill-specializations": [
+    {
+      "value": {
+        "linear-gradient": [
+          "srgb:0.29020,0.39216,0.94118,1.00000",
+          "srgb:0.10196,0.16471,0.60392,1.00000"
+        ],
+        "orientation": {
+          "start": {
+            "x": 0.5,
+            "y": 0
+          },
+          "stop": {
+            "x": 0.5,
+            "y": 1
+          }
+        }
+      }
+    },
+    {
+      "appearance": "dark",
+      "value": {
+        "linear-gradient": [
+          "srgb:0.14118,0.18824,0.47843,1.00000",
+          "srgb:0.05490,0.07451,0.21961,1.00000"
+        ],
+        "orientation": {
+          "start": {
+            "x": 0.5,
+            "y": 0
+          },
+          "stop": {
+            "x": 0.5,
+            "y": 1
+          }
+        }
+      }
+    }
+  ],
+  "groups": [
+    {
+      "name": "Knob",
+      "layers": [
+        {
+          "name": "5-pointer",
+          "image-name": "5-pointer.svg",
+          "glass": false
+        },
+        {
+          "name": "4-knob",
+          "image-name": "4-knob.svg",
+          "glass": true
+        }
+      ],
+      "lighting": "individual",
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.5
+      },
+      "specular": true,
+      "translucency": {
+        "enabled": false,
+        "value": 0
+      }
+    },
+    {
+      "name": "Scale",
+      "layers": [
+        {
+          "name": "3-scale-on",
+          "image-name": "3-scale-on.svg",
+          "glass": false
+        },
+        {
+          "name": "2-scale-off",
+          "image-name": "2-scale-off.svg",
+          "glass": false,
+          "opacity-specializations": [
+            {
+              "value": 0.55
+            },
+            {
+              "appearance": "dark",
+              "value": 0.22
+            }
+          ],
+          "fill-specializations": [
+            {
+              "appearance": "dark",
+              "value": {
+                "solid": "srgb:1.00000,1.00000,1.00000,1.00000"
+              }
+            }
+          ]
+        }
+      ],
+      "shadow": {
+        "kind": "none",
+        "opacity": 0.5
+      },
+      "specular": false,
+      "translucency": {
+        "enabled": false,
+        "value": 0
+      }
+    },
+    {
+      "name": "Halftone",
+      "layers": [
+        {
+          "name": "1-halftone",
+          "image-name": "1-halftone.svg",
+          "glass": false,
+          "fill-specializations": [
+            {
+              "appearance": "dark",
+              "value": {
+                "solid": "srgb:0.17255,0.27451,0.83922,1.00000"
+              }
+            }
+          ],
+          "opacity-specializations": [
+            {
+              "value": 1
+            },
+            {
+              "appearance": "dark",
+              "value": 0.7
+            }
+          ]
+        }
+      ],
+      "shadow": {
+        "kind": "none",
+        "opacity": 0.5
+      },
+      "specular": false,
+      "translucency": {
+        "enabled": false,
+        "value": 0
+      }
+    }
+  ],
+  "supported-platforms": {
+    "squares": [
+      "macOS"
+    ]
+  }
+}

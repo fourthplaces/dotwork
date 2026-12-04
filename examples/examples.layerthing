@@ -1,0 +1,228 @@
+{
+  "format": "layerthing.board",
+  "version": 1,
+  "pages": [
+    {
+      "id": "p1",
+      "name": "Looks"
+    },
+    {
+      "id": "p2",
+      "name": "One look, six rolls"
+    }
+  ],
+  "page": "p1",
+  "canvases": [
+    {
+      "id": "pop",
+      "look": "pop",
+      "output": "web",
+      "page": "p1",
+      "size": [
+        1080,
+        1080
+      ],
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "id": "specks",
+      "look": "specks",
+      "output": "metal",
+      "page": "p1",
+      "size": [
+        1080,
+        1080
+      ],
+      "position": [
+        1180,
+        0
+      ]
+    },
+    {
+      "id": "tide",
+      "look": "tide",
+      "output": "metal",
+      "page": "p1",
+      "size": [
+        1080,
+        1350
+      ],
+      "position": [
+        2360,
+        0
+      ]
+    },
+    {
+      "id": "screen",
+      "look": "screen",
+      "output": "metal",
+      "page": "p1",
+      "size": [
+        1080,
+        1080
+      ],
+      "position": [
+        0,
+        1450
+      ]
+    },
+    {
+      "id": "poster",
+      "look": "poster",
+      "output": "web",
+      "page": "p1",
+      "size": [
+        1080,
+        1350
+      ],
+      "position": [
+        1180,
+        1450
+      ]
+    },
+    {
+      "id": "roll1",
+      "look": "screen",
+      "output": "metal",
+      "page": "p2",
+      "size": [
+        1080,
+        1080
+      ],
+      "position": [
+        0,
+        0
+      ],
+      "dials": {
+        "seed": "b7",
+        "ink1": "#f2b632",
+        "ink2": "#1b1a1f",
+        "screen": "round",
+        "cell": 16
+      }
+    },
+    {
+      "id": "roll2",
+      "look": "screen",
+      "output": "metal",
+      "page": "p2",
+      "size": [
+        1080,
+        1080
+      ],
+      "position": [
+        1180,
+        0
+      ],
+      "dials": {
+        "seed": "k2",
+        "ink1": "#ff6fa8",
+        "ink2": "#0f7f86",
+        "screen": "line",
+        "cell": 10,
+        "angle1": 45,
+        "angle2": 0
+      }
+    },
+    {
+      "id": "roll3",
+      "look": "screen",
+      "output": "metal",
+      "page": "p2",
+      "size": [
+        1080,
+        1080
+      ],
+      "position": [
+        2360,
+        0
+      ],
+      "dials": {
+        "seed": "m9",
+        "ink1": "#2fb56a",
+        "ink2": "#6a4bb5",
+        "screen": "cosine",
+        "cell": 9,
+        "tooth": 0.8
+      }
+    },
+    {
+      "id": "roll4",
+      "look": "screen",
+      "output": "metal",
+      "page": "p2",
+      "size": [
+        1080,
+        1350
+      ],
+      "position": [
+        0,
+        1180
+      ],
+      "dials": {
+        "seed": "q4",
+        "field": "ramp",
+        "ink1": "#e8452c",
+        "ink2": "#2a5cd8",
+        "cell": 18
+      }
+    },
+    {
+      "id": "roll5",
+      "look": "screen",
+      "output": "metal",
+      "page": "p2",
+      "size": [
+        1920,
+        1080
+      ],
+      "position": [
+        1180,
+        1180
+      ],
+      "dials": {
+        "seed": "t3",
+        "ink1": "#f2b632",
+        "ink2": "#2a5cd8",
+        "paper": "#efe7d8",
+        "cell": 14,
+        "gain": 0.35
+      }
+    },
+    {
+      "id": "roll6",
+      "look": "screen",
+      "output": "metal",
+      "page": "p2",
+      "size": [
+        1080,
+        1080
+      ],
+      "position": [
+        3200,
+        1180
+      ],
+      "dials": {
+        "seed": "z8",
+        "ink1": "#1b1a1f",
+        "ink2": "#e8452c",
+        "screen": "round",
+        "cell": 24
+      },
+      "locked": [
+        "ink1",
+        "ink2"
+      ]
+    }
+  ],
+  "viewport": {
+    "center": [
+      1720,
+      1400
+    ],
+    "zoom": 0.25
+  }
+}

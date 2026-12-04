@@ -1,0 +1,48 @@
+{
+  "schema": "render-module/v1",
+  "id": "riso-print",
+  "name": "Roots-Art / LayerThing: Riso Print (WebGL2)",
+  "description": "Two-drum risograph halftone & paper-tooth print pass using LayerThing's GLSL shader libs. Accepts image + Core ML cutout mask + headline text, or live canvas output from another module.",
+  "shaderLibs": ["hash.glsl", "noise.glsl", "color.glsl", "halftone.glsl", "paper.glsl"],
+  "stages": ["source", "separation", "halftone", "paper", "final"],
+  "inputs": [
+    { "id": "source", "type": "image", "label": "Source Image / Upstream Surface" },
+    { "id": "mask", "type": "mask", "label": "Foreground Cutout Mask (Core ML / Vision)" },
+    { "id": "headline", "type": "text", "label": "Headline Slot", "default": "BRUSHWORK" }
+  ],
+  "params": [
+    { "id": "paper", "label": "Paper Stock", "type": "color", "role": "paper", "default": "#f4efe4", "validRange": ["#f4efe4", "#ede6d6", "#f7f5f0", "#e9ece7"], "group": "Inks" },
+    { "id": "inkPrimary", "label": "Ink Drum 1", "type": "color", "role": "ink", "default": "#1d3fbb", "validRange": ["#1d3fbb", "#182848", "#007a5e", "#2b213a", "#141418"], "group": "Inks" },
+    { "id": "inkSecondary", "label": "Ink Drum 2", "type": "color", "role": "ink", "default": "#e8452c", "validRange": ["#e8452c", "#ff48b0", "#e68a1e", "#2fb56a", "#3d7eff"], "group": "Inks" },
+    { "id": "screenCell", "label": "Halftone Cell (px)", "type": "number", "min": 2.5, "max": 18, "step": 0.5, "default": 5.5, "validRange": [3.5, 9], "group": "Screen" },
+    { "id": "dotGain", "label": "Dot Gain", "type": "number", "min": 0, "max": 0.7, "step": 0.02, "default": 0.22, "validRange": [0.1, 0.45], "group": "Screen" },
+    { "id": "misregister", "label": "Plate Offset (px)", "type": "number", "min": 0, "max": 18, "step": 0.5, "default": 4.5, "validRange": [1.5, 9], "group": "Press" },
+    { "id": "tooth", "label": "Paper Tooth", "type": "number", "min": 0, "max": 1, "step": 0.05, "default": 0.7, "validRange": [0.35, 0.95], "group": "Press" },
+    { "id": "contrast", "label": "Ink Contrast", "type": "number", "min": 0.5, "max": 2.4, "step": 0.05, "default": 1.25, "validRange": [0.95, 1.7], "group": "Press" },
+    { "id": "invertSource", "label": "Invert Light-on-Dark", "type": "bool", "default": false, "group": "Source" },
+    { "id": "useMask", "label": "Isolate Cutout Mask", "type": "bool", "default": true, "group": "Source" },
+    { "id": "seed", "label": "Seed", "type": "seed", "default": "press1", "group": "Press" }
+  ],
+  "presets": {
+    "editorial": {
+      "label": "Cobalt + Vermilion",
+      "values": { "paper": "#f4efe4", "inkPrimary": "#1d3fbb", "inkSecondary": "#e8452c", "screenCell": 5.5, "misregister": 4.5, "tooth": 0.7, "contrast": 1.25, "invertSource": false }
+    },
+    "particle-press": {
+      "label": "Particle Press (Light-on-Dark)",
+      "values": { "paper": "#f5f0e6", "inkPrimary": "#1b3388", "inkSecondary": "#d94f30", "screenCell": 4.5, "misregister": 3.5, "tooth": 0.75, "contrast": 1.45, "invertSource": true }
+    },
+    "punk-zine": {
+      "label": "Zine (Fluorescent Pink)",
+      "values": { "paper": "#ede6d6", "inkPrimary": "#141418", "inkSecondary": "#ff48b0", "screenCell": 7.5, "misregister": 8.0, "tooth": 0.9, "contrast": 1.65, "invertSource": false }
+    },
+    "quiet-book": {
+      "label": "Quiet Bookplate",
+      "values": { "paper": "#f7f5f0", "inkPrimary": "#182848", "inkSecondary": "#007a5e", "screenCell": 3.5, "misregister": 1.5, "tooth": 0.45, "contrast": 1.1, "invertSource": false }
+    }
+  },
+  "targets": [
+    { "backend": "webgl2", "entry": "renderer.js" },
+    { "backend": "metal", "entry": "shader.metal" }
+  ]
+}

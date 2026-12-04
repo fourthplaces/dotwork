@@ -18,23 +18,23 @@ importers:
         specifier: ^5.6.0
         version: 5.9.3
 
-  apps/dotwork:
+  designers/dotwork-web/app:
     dependencies:
       '@dotwork/machine':
         specifier: workspace:*
-        version: link:../../packages/machine
+        version: link:../../../libs/machine
       '@dotwork/particle-host':
         specifier: workspace:*
-        version: link:../../packages/particle-host
+        version: link:../../../libs/particle-host
       '@dotwork/render-host':
         specifier: workspace:*
-        version: link:../../packages/render-host
+        version: link:../../../libs/render-host
       '@dotwork/stage-protocol':
         specifier: workspace:*
-        version: link:../../packages/stage-protocol
+        version: link:../../../libs/stage-protocol
       '@dotwork/ui':
         specifier: workspace:*
-        version: link:../../packages/dotwork-ui
+        version: link:../ui
       react:
         specifier: ^19.0.0
         version: 19.3.1
@@ -55,11 +55,11 @@ importers:
         specifier: ^7.0.0
         version: 7.3.8(@types/node@22.20.7)(tsx@4.23.15)
 
-  packages/dotwork-ui:
+  designers/dotwork-web/ui:
     dependencies:
       '@dotwork/stage-protocol':
         specifier: workspace:*
-        version: link:../stage-protocol
+        version: link:../../../libs/stage-protocol
       react:
         specifier: ^19.0.0
         version: 19.3.1
@@ -68,7 +68,7 @@ importers:
         specifier: ^19.0.0
         version: 19.3.3
 
-  packages/machine:
+  libs/machine:
     dependencies:
       immer:
         specifier: ^10.1.1
@@ -81,7 +81,7 @@ importers:
         specifier: ^19.0.0
         version: 19.3.3
 
-  packages/particle-host:
+  libs/particle-host:
     dependencies:
       '@dotwork/particle-shapes':
         specifier: workspace:*
@@ -90,15 +90,19 @@ importers:
         specifier: workspace:*
         version: link:../stage-protocol
 
-  packages/particle-shapes: {}
+  libs/particle-shapes: {}
 
-  packages/render-host:
+  libs/render-host:
     dependencies:
       '@dotwork/stage-protocol':
         specifier: workspace:*
         version: link:../stage-protocol
+    devDependencies:
+      esbuild:
+        specifier: 0.28.2
+        version: 0.28.2
 
-  packages/stage-protocol: {}
+  libs/stage-protocol: {}
 
 packages:
 

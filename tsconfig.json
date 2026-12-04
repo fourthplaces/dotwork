@@ -20,10 +20,10 @@
     "jsx": "react-jsx"
   },
   "include": [
-    "packages/*/src/**/*.ts",
-    "apps/*/src/**/*.ts",
-    "apps/*/src/**/*.tsx",
-    "apps/*/test/**/*.ts",
-    "packages/*/test/**/*.ts"
+    "libs/*/src/**/*.ts",
+    "designers/dotwork-web/*/src/**/*.ts",
+    "designers/dotwork-web/*/src/**/*.tsx",
+    "designers/dotwork-web/*/test/**/*.ts",
+    "libs/*/test/**/*.ts"
   ]
 }

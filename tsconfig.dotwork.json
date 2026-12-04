@@ -1,18 +1,18 @@
 {
   "extends": "./tsconfig.json",
   "include": [
-    "packages/machine/src/**/*.ts",
-    "packages/machine/src/**/*.tsx",
-    "packages/machine/test/**/*.ts",
-    "packages/stage-protocol/src/**/*.ts",
-    "packages/particle-host/src/**/*.ts",
-    "packages/particle-host/test/**/*.ts",
-    "packages/render-host/src/**/*.ts",
-    "packages/render-host/test/**/*.ts",
-    "packages/dotwork-ui/src/**/*.ts",
-    "packages/dotwork-ui/src/**/*.tsx",
-    "apps/dotwork/src/**/*.ts",
-    "apps/dotwork/src/**/*.tsx",
-    "apps/dotwork/test/**/*.ts"
+    "libs/machine/src/**/*.ts",
+    "libs/machine/src/**/*.tsx",
+    "libs/machine/test/**/*.ts",
+    "libs/stage-protocol/src/**/*.ts",
+    "libs/particle-host/src/**/*.ts",
+    "libs/particle-host/test/**/*.ts",
+    "libs/render-host/src/**/*.ts",
+    "libs/render-host/test/**/*.ts",
+    "designers/dotwork-web/ui/src/**/*.ts",
+    "designers/dotwork-web/ui/src/**/*.tsx",
+    "designers/dotwork-web/app/src/**/*.ts",
+    "designers/dotwork-web/app/src/**/*.tsx",
+    "designers/dotwork-web/app/test/**/*.ts"
   ]
 }

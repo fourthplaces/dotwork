@@ -1,0 +1,21 @@
+# Build output
+build/
+.build/
+DerivedData/
+*.xcodeproj/
+*.xcuserstate
+xcuserdata/
+
+.DS_Store
+node_modules/
+
+# Written by the Makefile scripts when AGENT_NAME is unset
+agents/
+
+# Local working notes and files set aside
+/plans/
+/checkpoints/
+/quarantine/
+
+# Mock-and-pick comps, while a decision is open
+/mocks/

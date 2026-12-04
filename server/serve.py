@@ -35,16 +35,16 @@ import projects_store as store
 
 
 REPO_ROOT = store.REPO_ROOT
-PACKAGES = REPO_ROOT / 'packages'
+LIBS = REPO_ROOT / 'libs'
 LENT = {
-    '/shapes/': PACKAGES / 'particle-shapes' / 'src',
+    '/shapes/': LIBS / 'particle-shapes' / 'src',
     '/projects/': store.PROJECTS_DIR,
     '/references/': store.REFS_DIR,
     '/sources/': store.SOURCES_DIR,
     '/layered/': store.LAYERED_DIR,
-    '/render-embed/': PACKAGES / 'render-host' / 'assets' / 'embed',
-    '/render-reader/': PACKAGES / 'render-host' / 'wasm' / 'pkg-reader',
-    '/shader-lib/': PACKAGES / 'render-host' / 'assets' / 'shader-lib',
+    '/render-embed/': LIBS / 'render-host' / 'assets' / 'embed',
+    '/render-reader/': LIBS / 'render-host' / 'wasm' / 'pkg-reader',
+    '/shader-lib/': LIBS / 'render-host' / 'assets' / 'shader-lib',
 }
 NOTES_FILE = store.NOTES_FILE
 NOTES_LOCK = threading.Lock()
