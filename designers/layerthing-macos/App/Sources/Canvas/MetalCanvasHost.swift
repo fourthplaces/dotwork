@@ -19,10 +19,12 @@ final class MetalContext {
 }
 
 /// A Metal look on the board. The app builds the look's source (engine prelude, dials struct, spices, the
-/// look's own file), compiles it at runtime, and draws `look_main` on demand: after a dial change, a resize,
-/// a reload, or each display frame while a transition runs. The look draws into a full-size mipmapped
-/// texture, which is shrunk to as many pixels as show on screen (`MetalResampler`). Freezing lets go of
-/// that texture and leaves the last frame showing.
+/// look's own file) and hands it to `MetalLookPipeline`, which compiles it and encodes `look_main`. By
+/// default the canvas draws on demand: after a dial change, a resize, a reload, or each display frame while
+/// a transition runs. A Metal output with `continuous: true` also draws on every tick of its display while
+/// it is live (active, not frozen, built), so `LTFrame.time` animates it. The look draws into a full-size
+/// mipmapped texture, which is shrunk to as many pixels as show on screen (`MetalResampler`). Freezing lets
+/// go of that texture, stops the ticks and leaves the last frame showing.
 final class MetalCanvasHost: CanvasHosting {
     let canvas: CanvasModel
     private(set) var gpuFrameTime: Double?
@@ -34,6 +36,7 @@ final class MetalCanvasHost: CanvasHosting {
     var isActive = true {
         didSet {
             guard isActive != oldValue else { return }
+            updateTicking()
             if isActive && needsDraw { scheduleDraw() }
         }
     }
@@ -51,6 +54,17 @@ final class MetalCanvasHost: CanvasHosting {
     /// Counts builds, so a slow compile that finishes after a newer one started is dropped.
     private var buildGeneration = 0
     private var tornDown = false
+
+    /// Display ticks for a continuous output. The link holds `tickTarget`, whose action holds this host and
+    /// the link only weakly, so nothing here keeps the other alive; `tearDown` invalidates the link.
+    private var ticker: CADisplayLink?
+    private let tickTarget = DisplayLinkTarget()
+    /// Frames committed and not yet finished on the GPU. A tick skips while the GPU is behind, rather than
+    /// blocking the main thread in `nextDrawable`.
+    private var framesInFlight = 0
+    private static let maxFramesInFlight = 2
+    /// The pipeline couldn't encode a frame. Ticks stop until a build succeeds, so the error logs once.
+    private var drawFailed = false
 
     init(canvas: CanvasModel) {
         self.canvas = canvas
@@ -78,6 +92,8 @@ final class MetalCanvasHost: CanvasHosting {
         buildGeneration += 1
         let generation = buildGeneration
         build?.cancel()
+        // look.json may have turned `continuous` on or off; the last good pipeline follows it meanwhile.
+        updateTicking()
 
         guard let context else {
             canvas.status = .failed("This Mac has no Metal device, so Metal canvases can't draw.")
@@ -104,7 +120,10 @@ final class MetalCanvasHost: CanvasHosting {
         build = Task { [weak self] in
             // Compiling can take a moment for a large look, so it happens off the main thread.
             let compiled = await Task.detached(priority: .userInitiated) {
-                UncheckedSendable(value: Result { try MetalCanvasHost.compile(job.value.source, device: job.value.device) })
+                UncheckedSendable(value: Result {
+                    try MetalLookPipeline.compile(source: job.value.source, device: job.value.device,
+                                                  pixelFormat: MetalCanvasView.pixelFormat)
+                })
             }.value
             let made = compiled.value
             guard let self, !Task.isCancelled, generation == buildGeneration, !tornDown else { return }
@@ -112,34 +131,17 @@ final class MetalCanvasHost: CanvasHosting {
             switch made {
             case .success(let state):
                 pipeline = state
+                drawFailed = false
                 canvas.status = .ready
                 if !canvas.clockRunning { canvas.startClock() }
                 needsDraw = true
                 scheduleDraw()
+                updateTicking()
             case .failure(let error):
                 // The last good pipeline keeps drawing; the failure shows on the canvas.
                 fail(Self.readable(error, source: source))
             }
         }
-    }
-
-    /// The look's source compiled into a pipeline: the engine's `lt_vertex` and the look's `look_main`.
-    private nonisolated static func compile(_ source: String, device: any MTLDevice) throws -> any MTLRenderPipelineState {
-        let options = MTLCompileOptions()
-        options.mathMode = .fast
-        let library = try device.makeLibrary(source: source, options: options)
-        guard let vertex = library.makeFunction(name: "lt_vertex") else {
-            throw CommandError("The engine prelude has no lt_vertex function.")
-        }
-        guard let fragment = library.makeFunction(name: "look_main") else {
-            throw CommandError("The look has no look_main fragment function: fragment float4 look_main(...).")
-        }
-        let describe = MTLRenderPipelineDescriptor()
-        describe.label = "LayerThing look"
-        describe.vertexFunction = vertex
-        describe.fragmentFunction = fragment
-        describe.colorAttachments[0].pixelFormat = MetalCanvasView.pixelFormat
-        return try device.makeRenderPipelineState(descriptor: describe)
     }
 
     private func fail(_ message: String) {
@@ -148,10 +150,17 @@ final class MetalCanvasHost: CanvasHosting {
     }
 
     /// A compile error as the designer reads it: the error lines Metal wrote, which `#line` marks point at
-    /// the spice or look file, without the compiler's boilerplate.
+    /// the spice or look file, without the compiler's boilerplate. `MetalLookPipeline` hands the compiler's
+    /// text over as a `CommandError`; one without compiler error lines (a missing `look_main`, a bad spice
+    /// name) reads as it is.
     static func readable(_ error: any Error, source: String) -> String {
-        if let command = error as? CommandError { return command.message }
-        let text = (error as NSError).localizedDescription
+        let text: String
+        if let command = error as? CommandError {
+            guard command.message.contains("error:") else { return command.message }
+            text = command.message
+        } else {
+            text = (error as NSError).localizedDescription
+        }
         let lines = text.split(separator: "\n", omittingEmptySubsequences: true).map {
             $0.replacingOccurrences(of: "program_source:", with: "")
         }
@@ -194,7 +203,64 @@ final class MetalCanvasHost: CanvasHosting {
             onStale?()
             return
         }
+        // A ticking canvas draws on its next display frame anyway.
+        if isTicking { return }
         scheduleDraw()
+    }
+
+    // MARK: - Continuous
+
+    /// The output asks for a frame every display tick.
+    private var isContinuous: Bool { canvas.output?.drawsContinuously == true }
+
+    /// Ticks run only while a continuous canvas is live and has something to draw with.
+    private var wantsTicks: Bool {
+        isContinuous && isActive && !isFrozen && !tornDown && !drawFailed && pipeline != nil && context != nil
+    }
+
+    /// When the latest tick arrived. An unpaused link on a window with no display never fires.
+    private var lastTick: CFTimeInterval?
+
+    /// Ticks are actually arriving, so the next one will draw whatever changed.
+    private var isTicking: Bool {
+        guard let ticker, !ticker.isPaused, let lastTick else { return false }
+        return CACurrentMediaTime() - lastTick < 0.1
+    }
+
+    /// Starts, resumes or pauses the display link to match `wantsTicks`. The link follows the display the
+    /// canvas's window is on; a window on no display (a headless run parks its windows off every screen)
+    /// gets no ticks, and the canvas there draws on demand only. Snapshots render the current clock either way.
+    private func updateTicking() {
+        guard wantsTicks else {
+            ticker?.isPaused = true
+            lastTick = nil
+            return
+        }
+        if ticker == nil {
+            let link = canvasView.displayLink(target: tickTarget, selector: #selector(DisplayLinkTarget.fire))
+            tickTarget.action = { [weak self, weak link] in
+                // A host dropped without tearDown lets its link go too.
+                guard let self else { link?.invalidate(); return }
+                self.tick()
+            }
+            link.add(to: .main, forMode: .common)
+            ticker = link
+        }
+        ticker?.isPaused = false
+    }
+
+    /// Draw for the moment this frame will show, so motion lands on the display's beat.
+    private func tick() {
+        guard let ticker else { return }
+        guard wantsTicks else {
+            ticker.isPaused = true
+            lastTick = nil
+            return
+        }
+        lastTick = CACurrentMediaTime()
+        needsDraw = true
+        guard framesInFlight < Self.maxFramesInFlight else { return }
+        drawNow(at: ticker.targetTimestamp)
     }
 
     // MARK: - Drawing
@@ -209,7 +275,7 @@ final class MetalCanvasHost: CanvasHosting {
         }
     }
 
-    private func drawNow() {
+    private func drawNow(at hostTime: CFTimeInterval = CACurrentMediaTime()) {
         guard needsDraw, isActive, !isFrozen, !tornDown, let context, let pipeline else { return }
         let size = canvas.pixelSize
         if fullTexture == nil || fullTexture?.width != Int(size.width) || fullTexture?.height != Int(size.height) {
@@ -224,49 +290,44 @@ final class MetalCanvasHost: CanvasHosting {
         buffer.label = "LayerThing frame \(canvas.id)"
         needsDraw = false
 
-        encodeLook(pipeline, into: full, buffer: buffer)
+        do {
+            try encodeLook(pipeline, into: full, buffer: buffer, at: hostTime)
+        } catch {
+            // The buffer is dropped uncommitted; the last frame stays on screen.
+            drawFailed = true
+            ticker?.isPaused = true
+            fail("Metal couldn't draw \(canvas.id): \(Self.readable(error, source: ""))")
+            return
+        }
         if drawable.texture.width < full.width || drawable.texture.height < full.height {
             MetalResampler.encodeMipmaps(full, into: buffer)
         }
         resampler.encode(from: full, into: drawable.texture, buffer: buffer)
         buffer.present(drawable)
         watchTime(buffer)
+        framesInFlight += 1
         buffer.commit()
         onFrame?()
     }
 
-    /// The look's fragment function over a full-screen triangle into level 0 of `target`.
-    private func encodeLook(_ pipeline: any MTLRenderPipelineState, into target: any MTLTexture, buffer: any MTLCommandBuffer) {
-        let pass = MTLRenderPassDescriptor()
-        pass.colorAttachments[0].texture = target
-        pass.colorAttachments[0].level = 0
-        pass.colorAttachments[0].loadAction = .clear
-        pass.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
-        pass.colorAttachments[0].storeAction = .store
-        guard let encoder = buffer.makeRenderCommandEncoder(descriptor: pass) else { return }
-        encoder.label = "LayerThing look_main"
-        encoder.setRenderPipelineState(pipeline)
-        let now = CACurrentMediaTime()
-        var frame = SIMD4<Float>(Float(target.width), Float(target.height),
-                                 Float(canvas.canvasTime(at: now)), Float(canvas.secondsSinceInput(at: now)))
-        encoder.setFragmentBytes(&frame, length: MemoryLayout<SIMD4<Float>>.stride, index: 0)
-        var dials = MetalSource.pack(values: canvas.renderedValues, specs: canvas.dialSpecs)
-        if dials.isEmpty { dials = [.zero] }
-        let length = dials.count * MemoryLayout<SIMD4<Float>>.stride
-        if length <= 4096 {
-            dials.withUnsafeBytes { encoder.setFragmentBytes($0.baseAddress!, length: length, index: 1) }
-        } else if let block = buffer.device.makeBuffer(bytes: dials, length: length, options: .storageModeShared) {
-            encoder.setFragmentBuffer(block, offset: 0, index: 1)
-        }
-        encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
-        encoder.endEncoding()
+    /// The look's fragment function into level 0 of `target`, with the canvas clock and rendered dials
+    /// at `hostTime`.
+    private func encodeLook(_ pipeline: any MTLRenderPipelineState, into target: any MTLTexture,
+                            buffer: any MTLCommandBuffer, at hostTime: CFTimeInterval) throws {
+        let dials = MetalSource.pack(values: canvas.renderedValues, specs: canvas.dialSpecs)
+        try MetalLookPipeline.encode(pipeline: pipeline, target: target, commands: buffer,
+                                     time: canvas.canvasTime(at: hostTime),
+                                     seconds: canvas.secondsSinceInput(at: hostTime), dials: dials)
     }
 
     private func watchTime(_ buffer: any MTLCommandBuffer) {
         buffer.addCompletedHandler { [weak self] done in
             let seconds = done.gpuEndTime - done.gpuStartTime
-            guard seconds > 0 else { return }
-            Task { @MainActor [weak self] in self?.gpuFrameTime = seconds }
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                framesInFlight = max(0, framesInFlight - 1)
+                if seconds > 0 { gpuFrameTime = seconds }
+            }
         }
     }
 
@@ -276,6 +337,7 @@ final class MetalCanvasHost: CanvasHosting {
         guard !isFrozen else { return }
         // What shows stays in the layer's last drawable; only the full-size texture goes.
         isFrozen = true
+        updateTicking()
         fullTexture = nil
     }
 
@@ -283,6 +345,7 @@ final class MetalCanvasHost: CanvasHosting {
         guard isFrozen else { return }
         isFrozen = false
         needsDraw = true
+        updateTicking()
         scheduleDraw()
     }
 
@@ -307,7 +370,11 @@ final class MetalCanvasHost: CanvasHosting {
             throw CommandError("Metal couldn't make a \(width) × \(height) picture.")
         }
         buffer.label = "LayerThing snapshot \(canvas.id)"
-        encodeLook(pipeline, into: target, buffer: buffer)
+        do {
+            try encodeLook(pipeline, into: target, buffer: buffer, at: CACurrentMediaTime())
+        } catch {
+            throw CommandError("Metal couldn't draw \(canvas.id): \(Self.readable(error, source: ""))")
+        }
         if !unified, let blit = buffer.makeBlitCommandEncoder() {
             blit.synchronize(resource: target)
             blit.endEncoding()
@@ -334,6 +401,9 @@ final class MetalCanvasHost: CanvasHosting {
 
     func tearDown() {
         tornDown = true
+        ticker?.invalidate()
+        ticker = nil
+        tickTarget.action = nil
         build?.cancel()
         build = nil
         pipeline = nil

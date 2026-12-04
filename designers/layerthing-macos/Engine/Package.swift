@@ -3,7 +3,8 @@ import PackageDescription
 
 let package = Package(
     name: "LayerThingEngine",
-    platforms: [.macOS(.v26)],
+    // iOS is for the LayerThingEngine library only (the player); the layerthing CLI stays macOS.
+    platforms: [.macOS(.v26), .iOS(.v26)],
     products: [
         .library(name: "LayerThingEngine", targets: ["LayerThingEngine"]),
         .executable(name: "layerthing", targets: ["layerthing"]),

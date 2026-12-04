@@ -2,8 +2,9 @@
   "format": "layerthing.look",
   "version": 1,
   "name": "Currents (Tame Impala)",
-  "about": "Flow lines on a tilted plane, parted by a chrome ball and stirred into a wake behind it, with one hot stream through the middle. Study after the Tame Impala Currents cover (art by Robert Beatty). Ported from Dotwork's currents-wgsl module: the web output runs its compiled GLSL unchanged. Tap stirs or calms the water.",
+  "about": "Flow lines on a tilted plane, parted by a chrome ball and stirred into a wake behind it, with one hot stream through the middle. Study after the Tame Impala Currents cover (art by Robert Beatty). Ported from Dotwork's currents-wgsl module: the Metal output (the default) runs its compiled Metal, adapted only to LayerThing's dials and frame, and draws continuously; the web output runs its compiled GLSL unchanged, for older boards and browser export. Tap stirs or calms the water.",
   "outputs": [
+    { "kind": "metal", "entry": "outputs/metal/look.metal", "spices": ["currents"], "continuous": true },
     { "kind": "web", "entry": "outputs/web/index.html", "spices": ["js/rng.js"] }
   ],
   "dials": [

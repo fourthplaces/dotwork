@@ -62,6 +62,8 @@ A board file may also point at looks in other folders (`"look": "../riso-dots"`)
 - `outputs`: one per way to draw the look. `kind` is `web`, `metal`, `webgl2`, `webgpu` or
   `react`; in the app every kind but `metal` shows in a web view. `entry` is relative to the
   look folder. `spices` is read for Metal outputs only (see "Metal calling convention").
+  `continuous` (Metal outputs only, optional): `true` redraws every display frame while the
+  canvas is live; missing or `false` draws on demand. Other kinds ignore it.
 - `sizes`: size preset ids the look prefers, best first. A new canvas with no size given
   takes the first. `presets` is the old name and still reads; when both are there, `sizes` wins.
 - `inputs`, `states`, `transitions` and `layers`: see "States" below.
@@ -455,15 +457,21 @@ It holds at 0 while loading and starts with the first frame: on the page's first
 good build (Metal). Reload Canvas (the menu or `canvas.reload`) starts it over;
 a live reload after a file edit keeps it running, so states stay where they are.
 `LTFrame.seconds` is seconds since the latest input change or tap on the canvas,
-or since the clock started. A canvas only redraws on dial changes and while a
-transition runs, so neither field animates a look by itself.
+or since the clock started. By default a canvas only redraws on dial changes and
+while a transition runs, so neither field animates a look by itself. A Metal
+output with `"continuous": true` also redraws on every tick of its display while
+the canvas is live (on screen, not frozen, built), with `time` and `seconds` taken
+at the moment the frame will show; ticks stop while it is off screen or frozen.
+A window on no display (a headless run) gets no ticks: there the canvas draws on
+demand, and a snapshot draws the clock as it stands when taken.
 
 `look_main` returns display-ready sRGB values; the target is `.bgra8Unorm`
 (not an sRGB format), so the hardware does no conversion.
 
 A compile error fails the canvas: it shows on the canvas and in the Dials pane,
 and reaches `app.status`. The canvas keeps its last good frame. A Metal canvas
-draws on demand: after a dial change, a resize, a reload, or while a transition runs.
+draws on demand: after a dial change, a resize, a reload, or while a transition runs;
+a `continuous` one also draws every display frame while live.
 
 ## Spice drawer
 

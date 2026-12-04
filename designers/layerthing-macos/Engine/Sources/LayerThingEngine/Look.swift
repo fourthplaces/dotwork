@@ -83,12 +83,19 @@ public struct LookOutput: Codable, Hashable, Sendable {
     public var entry: String
     /// Spice names. A Metal output's spices are pasted in, in order, before its code.
     public var spices: [String]?
+    /// Metal outputs only: `true` redraws on every display frame while the canvas is live, so `LTFrame.time`
+    /// animates the look by itself. Missing (or `false`) draws on demand. Other kinds ignore it.
+    public var continuous: Bool?
 
-    public init(kind: OutputKind, entry: String, spices: [String]? = nil) {
+    public init(kind: OutputKind, entry: String, spices: [String]? = nil, continuous: Bool? = nil) {
         self.kind = kind
         self.entry = entry
         self.spices = spices
+        self.continuous = continuous
     }
+
+    /// Redraws every display frame while live: a Metal output with `continuous: true`.
+    public var drawsContinuously: Bool { kind == .metal && continuous == true }
 }
 
 public enum DialType: String, Codable, Hashable, Sendable {

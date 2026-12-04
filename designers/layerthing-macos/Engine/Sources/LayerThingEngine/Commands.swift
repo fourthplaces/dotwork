@@ -113,8 +113,17 @@ public enum ControlPaths {
     /// `~/Library/Application Support/LayerThing`.
     public static var supportDirectory: URL {
         let library = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support")
+            ?? homeDirectory.appendingPathComponent("Library/Application Support")
         return library.appendingPathComponent("LayerThing", isDirectory: true)
+    }
+
+    /// The user's home; `homeDirectoryForCurrentUser` is macOS-only.
+    private static var homeDirectory: URL {
+        #if os(macOS)
+        FileManager.default.homeDirectoryForCurrentUser
+        #else
+        URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
+        #endif
     }
 
     /// The control socket Claude and the CLI talk to.

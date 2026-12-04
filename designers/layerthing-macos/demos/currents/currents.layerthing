@@ -2,12 +2,12 @@
   "format": "layerthing.board",
   "version": 1,
   "canvases": [
-    { "id": "classic", "name": "Currents Classic", "look": ".", "output": "web", "size": [1080, 1080], "position": [0, 0] },
+    { "id": "classic", "name": "Currents Classic", "look": ".", "output": "metal", "size": [1080, 1080], "position": [0, 0] },
     {
       "id": "cyan-wake",
       "name": "Cyan Wake",
       "look": ".",
-      "output": "web",
+      "output": "metal",
       "size": [1080, 1080],
       "position": [1180, 0],
       "dials": { "ink": "#a3d5ea", "deep": "#1f5d8c", "far": "#2f7fd0", "gap": "#041010", "hot1": "#2bd6c4", "hot2": "#6ee7ff", "hot3": "#b7ff5a", "chrome": "#9fb6c9", "wake": 0.21, "lines": 132 }
@@ -16,7 +16,7 @@
       "id": "amber-dusk",
       "name": "Amber Dusk",
       "look": ".",
-      "output": "web",
+      "output": "metal",
       "size": [1080, 1080],
       "position": [2360, 0],
       "dials": { "ink": "#eac7a3", "deep": "#8c4a1f", "far": "#d03f6b", "gap": "#100804", "hot1": "#ffe14a", "hot2": "#ff9a3c", "hot3": "#ff5a5a", "chrome": "#d8c9a8", "wake": 0.16, "lines": 96 }

@@ -97,6 +97,88 @@ targets:
         CODE_SIGN_IDENTITY: "-"
         CODE_SIGN_STYLE: Manual
         GENERATE_INFOPLIST_FILE: YES
+  # A small native player for iPhone and iPad: the Currents demo drawn with Metal, no WebKit. The demo is
+  # bundled as a folder straight from where it lives in the repo, not a copy; its Metal output's one spice
+  # is the look's own (demos/currents/spices), so the shared spice drawer isn't bundled.
+  LayerThingPlayer:
+    type: application
+    platform: iOS
+    deploymentTarget: "26.0"
+    sources:
+      - path: Mobile/App
+      - path: Mobile/Sources
+      - path: Mobile/CurrentsControls.swift
+      - path: Mobile/CurrentsBenchmark.swift
+      - path: demos/currents
+        type: folder
+        buildPhase: resources
+    dependencies:
+      - package: LayerThingEngine
+        product: LayerThingEngine
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: cool.wizard.LayerThingPlayer
+        PRODUCT_NAME: LayerThingPlayer
+        MARKETING_VERSION: "0.1"
+        CURRENT_PROJECT_VERSION: "1"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        SWIFT_VERSION: "6.0"
+        SWIFT_DEFAULT_ACTOR_ISOLATION: MainActor
+        SWIFT_APPROACHABLE_CONCURRENCY: YES
+        CODE_SIGN_STYLE: Automatic
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: LayerThing
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+        INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents: YES
+        INFOPLIST_KEY_UIStatusBarHidden: YES
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
+  # The player's code compiled straight into a test bundle with the demo beside it, no host app, as the
+  # macOS tests do. Runs on an iOS simulator.
+  LayerThingPlayerTests:
+    type: bundle.unit-test
+    platform: iOS
+    deploymentTarget: "26.0"
+    sources:
+      - path: Mobile/Sources
+      - path: Mobile/CurrentsControls.swift
+      - path: Mobile/CurrentsBenchmark.swift
+      - path: Mobile/Tests
+      - path: demos/currents
+        type: folder
+        buildPhase: resources
+    dependencies:
+      - package: LayerThingEngine
+        product: LayerThingEngine
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: cool.wizard.LayerThingPlayerTests
+        TARGETED_DEVICE_FAMILY: "1,2"
+        SWIFT_VERSION: "6.0"
+        SWIFT_DEFAULT_ACTOR_ISOLATION: MainActor
+        SWIFT_APPROACHABLE_CONCURRENCY: YES
+        CODE_SIGN_STYLE: Automatic
+        GENERATE_INFOPLIST_FILE: YES
+  # The real player app driven on a simulator: canvas, knob, tap and the benchmark.
+  LayerThingPlayerUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    deploymentTarget: "26.0"
+    sources:
+      - path: Mobile/UITests
+    dependencies:
+      - target: LayerThingPlayer
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: cool.wizard.LayerThingPlayerUITests
+        TEST_TARGET_NAME: LayerThingPlayer
+        TARGETED_DEVICE_FAMILY: "1,2"
+        SWIFT_VERSION: "6.0"
+        SWIFT_DEFAULT_ACTOR_ISOLATION: MainActor
+        SWIFT_APPROACHABLE_CONCURRENCY: YES
+        CODE_SIGN_STYLE: Automatic
+        GENERATE_INFOPLIST_FILE: YES
 schemes:
   LayerThing:
     build:
@@ -108,3 +190,14 @@ schemes:
     test:
       config: Debug
       targets: [LayerThingTests]
+  LayerThingPlayer:
+    build:
+      targets:
+        LayerThingPlayer: all
+        LayerThingPlayerTests: [test]
+        LayerThingPlayerUITests: [test]
+    run:
+      config: Debug
+    test:
+      config: Debug
+      targets: [LayerThingPlayerTests, LayerThingPlayerUITests]

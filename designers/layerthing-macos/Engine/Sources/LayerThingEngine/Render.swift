@@ -133,13 +133,9 @@ public enum Render {
     }
 
     /// `LTFrame` as Metal lays it out: 16 bytes.
-    struct Frame {
-        var size: SIMD2<Float>
-        var time: Float
-        var seconds: Float
-    }
+    typealias Frame = MetalLookPipeline.Frame
 
-    /// Compiles `source` and draws its `look_main` once.
+    /// Compiles `source` and draws its `look_main` once, through the same `MetalLookPipeline` a live canvas uses.
     public static func draw(source: String, specs: [DialSpec], values: [String: JSONValue], width: Int, height: Int,
                             time: Double, seconds: Double) throws -> Picture {
         guard (1...maxSide).contains(width), (1...maxSide).contains(height) else {
@@ -148,62 +144,26 @@ public enum Render {
         guard let device = MTLCreateSystemDefaultDevice() else {
             throw CommandError("This Mac has no Metal device, so it can't draw a Metal look.")
         }
-        let library = try compile(source, on: device)
-        guard let vertex = library.makeFunction(name: "lt_vertex") else {
-            throw CommandError("The source has no lt_vertex function; it should come from the prelude.")
-        }
-        guard let fragment = library.makeFunction(name: "look_main") else {
-            throw CommandError("The look has no fragment function named look_main.")
-        }
-        let pipelineDescriptor = MTLRenderPipelineDescriptor()
-        pipelineDescriptor.vertexFunction = vertex
-        pipelineDescriptor.fragmentFunction = fragment
-        pipelineDescriptor.colorAttachments[0].pixelFormat = .bgra8Unorm
-        let pipeline: any MTLRenderPipelineState
-        do {
-            pipeline = try device.makeRenderPipelineState(descriptor: pipelineDescriptor)
-        } catch {
-            throw CommandError("Metal couldn't build the pipeline: \(error.localizedDescription)")
-        }
+        let pipeline = try MetalLookPipeline.compile(source: source, device: device, pixelFormat: .bgra8Unorm)
 
         let targetDescriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: width, height: height,
                                                                         mipmapped: false)
         targetDescriptor.usage = [.renderTarget]
-        targetDescriptor.storageMode = device.hasUnifiedMemory ? .shared : .managed
+        targetDescriptor.storageMode = readableStorage(on: device)
         guard let target = device.makeTexture(descriptor: targetDescriptor),
               let queue = device.makeCommandQueue(),
               let commands = queue.makeCommandBuffer() else {
             throw CommandError("Metal couldn't make a \(width)x\(height) target to draw into.")
         }
 
-        let pass = MTLRenderPassDescriptor()
-        pass.colorAttachments[0].texture = target
-        pass.colorAttachments[0].loadAction = .clear
-        pass.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
-        pass.colorAttachments[0].storeAction = .store
-        guard let encoder = commands.makeRenderCommandEncoder(descriptor: pass) else {
-            throw CommandError("Metal couldn't start drawing.")
-        }
-        var frame = Frame(size: SIMD2(Float(width), Float(height)), time: Float(time), seconds: Float(seconds))
-        let packed = MetalSource.pack(values: values, specs: specs)
-        let dialBytes = packed.count * MemoryLayout<SIMD4<Float>>.stride
-        encoder.setRenderPipelineState(pipeline)
-        encoder.setFragmentBytes(&frame, length: MemoryLayout<Frame>.stride, index: 0)
-        if dialBytes <= 4096 {
-            packed.withUnsafeBytes { encoder.setFragmentBytes($0.baseAddress!, length: $0.count, index: 1) }
-        } else {
-            guard let buffer = packed.withUnsafeBytes({ device.makeBuffer(bytes: $0.baseAddress!, length: $0.count) }) else {
-                encoder.endEncoding()
-                throw CommandError("Metal couldn't hold \(packed.count) dials.")
-            }
-            encoder.setFragmentBuffer(buffer, offset: 0, index: 1)
-        }
-        encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
-        encoder.endEncoding()
+        try MetalLookPipeline.encode(pipeline: pipeline, target: target, commands: commands, time: time, seconds: seconds,
+                                     dials: MetalSource.pack(values: values, specs: specs))
+        #if os(macOS)
         if target.storageMode == .managed, let blit = commands.makeBlitCommandEncoder() {
             blit.synchronize(resource: target)
             blit.endEncoding()
         }
+        #endif
         commands.commit()
         commands.waitUntilCompleted()
         if let error = commands.error {
@@ -219,14 +179,17 @@ public enum Render {
 
     /// The library, or the compiler's messages as a plain error.
     static func compile(_ source: String, on device: any MTLDevice) throws -> any MTLLibrary {
-        do {
-            return try device.makeLibrary(source: source, options: nil)
-        } catch {
-            var message = error.localizedDescription
-            let prefix = "Compilation failed:"
-            if message.hasPrefix(prefix) { message = String(message.dropFirst(prefix.count)) }
-            throw CommandError(message.trimmingCharacters(in: .whitespacesAndNewlines))
-        }
+        try MetalLookPipeline.library(source: source, device: device)
+    }
+
+    /// Storage the CPU can read back after drawing: shared on unified memory (and always on iOS),
+    /// managed on a Mac with its own video memory.
+    static func readableStorage(on device: any MTLDevice) -> MTLStorageMode {
+        #if os(macOS)
+        return device.hasUnifiedMemory ? .shared : .managed
+        #else
+        return .shared
+        #endif
     }
 
     // MARK: - PNG
