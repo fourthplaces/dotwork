@@ -1,0 +1,52 @@
+# The Dotwork Rust Editor Core: one Cargo workspace shared by the LayerThing macOS app (through
+# dotwork-ffi), the Dotwork Web Designer (through dotwork-wasm) and the `dotwork` CLI.
+# See docs/unified-engine-and-designers-plan.md, section 4.
+
+[workspace]
+resolver = "2"
+members = [
+    "dotwork-schema",
+    "dotwork-eval",
+    "dotwork-shader",
+    "dotwork-studio",
+    "dotwork-export",
+    "dotwork-wasm",
+    "dotwork-ffi",
+    # The lean mobile player: dotwork-schema + dotwork-eval only (no naga, wgpu or studio). See
+    # docs/export-and-player-api.md, section 8, and fourthplaces/dotwork#1.
+    "dotwork-player-ffi",
+    "dotwork-cli",
+    "dotwork-brushwork",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+# What the inheriting crates' own code uses (for example `<[[T; N]]>::as_flattened`, stable since
+# 1.80). Cargo.lock may hold newer dependency releases that need a newer toolchain; building at 1.80
+# takes a lock resolved for it (Cargo 1.84+: `CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS=fallback
+# cargo update`). Crates needing more state their own floor: dotwork-studio, dotwork-ffi,
+# dotwork-wasm and dotwork-cli (1.89); dotwork-brushwork leaves it to wgpu 24.
+rust-version = "1.80"
+publish = false
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+# float_roundtrip parses every decimal to the nearest f64, so golden values written by Swift and
+# JavaScript (0.35, 0.333333333333, ...) read back bit-for-bit. arbitrary_precision is deliberately
+# off: serde_json::Number already keeps u64/i64 exactly, and every crate shares one Value shape.
+serde_json = { version = "1", features = ["float_roundtrip"] }
+# naga 24 is the one wgpu 24 (dotwork-brushwork) already pins, so the workspace builds one naga.
+# spv-out: Vulkan SPIR-V for the Android target (dotwork-shader).
+naga = { version = "24", features = ["wgsl-in", "msl-out", "glsl-out", "spv-out"] }
+bytemuck = { version = "1.21", features = ["derive"] }
+
+dotwork-schema = { path = "dotwork-schema" }
+dotwork-eval = { path = "dotwork-eval" }
+dotwork-shader = { path = "dotwork-shader" }
+dotwork-studio = { path = "dotwork-studio" }
+dotwork-export = { path = "dotwork-export" }
+dotwork-player-ffi = { path = "dotwork-player-ffi" }
+# Library consumers (FFI, CLI) get no default features, so the sandbox binary's optional winit
+# window isn't compiled into them; the crate's own binary keeps its default `window` feature.
+dotwork-brushwork = { path = "dotwork-brushwork", default-features = false }

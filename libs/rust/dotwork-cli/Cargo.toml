@@ -1,0 +1,19 @@
+[package]
+name = "dotwork-cli"
+description = "The `layerthing` command line (alias `dotwork`). Phase 1 answers `commands` from the unified catalog and `check` from dotwork-schema; `call`, `render`, `export` and `mcp` (socket client, wgpu render, dotwork-export, stdio MCP) are Phase 3."
+version.workspace = true
+edition.workspace = true
+rust-version = "1.89"
+publish.workspace = true
+
+[[bin]]
+name = "layerthing"
+path = "src/main.rs"
+
+[dependencies]
+dotwork-schema.workspace = true
+dotwork-studio.workspace = true
+serde_json.workspace = true
+
+[lints.rust]
+unsafe_code = "forbid"

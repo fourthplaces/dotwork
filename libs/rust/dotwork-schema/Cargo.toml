@@ -1,0 +1,11 @@
+[package]
+name = "dotwork-schema"
+description = "Dotwork and LayerThing file formats: look.json, *.layerthing, graph.json, render-module/v2, render-document/v2, published bundles and .dotwork bundle manifests, with the look validator and legacy upgrades. Unknown keys survive every round trip as serde_json::Value."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true

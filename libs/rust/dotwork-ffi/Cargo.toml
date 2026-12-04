@@ -1,0 +1,23 @@
+[package]
+name = "dotwork-ffi"
+description = "LayerThing macOS's binding to the Rust editor core. Phase 1 is only workspace membership and the safe JSON-in/JSON-out functions the C ABI (dotwork_ffi.h, DotworkFFI.xcframework) will wrap in Phase 3."
+version.workspace = true
+edition.workspace = true
+rust-version = "1.89"
+publish.workspace = true
+
+[lib]
+# staticlib is what the XCFramework links; rlib lets the workspace's tests link it.
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+dotwork-schema.workspace = true
+dotwork-eval.workspace = true
+dotwork-shader.workspace = true
+dotwork-studio.workspace = true
+serde_json.workspace = true
+
+# Phase 1 exports no C symbols, so there is no unsafe code yet. Phase 3 confines `extern "C"` and
+# its pointer checks to this crate's lib.rs and relaxes this to `deny` there only.
+[lints.rust]
+unsafe_code = "forbid"

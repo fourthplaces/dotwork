@@ -1,0 +1,58 @@
+//! `dotwork-eval`: Dotwork's pure evaluator, shared by the LayerThing macOS app (through
+//! dotwork-ffi), the Dotwork Web Designer (through dotwork-wasm) and the `dotwork` CLI.
+//! See docs/unified-engine-and-designers-plan.md, section 4.3 (Crate 2).
+//!
+//! - [`dials`]: clamp, check, resolved, overrides, seeded rolls (`sweet_only`, `explore15`,
+//!   `full_range`), roll/reset plans, and the FNV-1a seed hash.
+//! - [`curves`]: the engine's curves bit for bit, and natural springs that carry velocity into an
+//!   interruption.
+//! - [`state_machine`]: LayerThing's states, transitions, blends and layers as a pure function.
+//! - [`state_run`]: the O(1) epoch + carry runtime around it.
+//! - [`pack`]: LTDials (`float4` per dial) and WGSL `Params` uniform packing.
+//! - [`plan`]: a render document's RenderPlan per frame (scenes, transitions with velocity carry and
+//!   shortest-arc cameras, cues, drivers and the built-in `aspect` driver, dice ledger, schedule).
+//! - [`timeline`]: a project sequence at a time.
+//! - [`typed`]: dotwork-schema's typed documents, studio documents, manifests, bundles, skins and
+//!   sequences read into the runtime structs.
+//!
+//! LayerThingEngine (Swift) and libs/bridge/layerthing.js are the reference: every case, curve and
+//! clamp in libs/bridge/states.vectors.json is checked by tests/states_vectors.rs. The one raw wire
+//! format is `serde_json::Value`; looks and documents are read once into typed runtime structs
+//! ([`spec::Look`], [`plan::RenderDocument`]), from a `Value` or from dotwork-schema's types.
+
+#![forbid(unsafe_code)]
+
+pub mod color;
+pub mod curves;
+pub mod dials;
+pub mod num;
+pub mod pack;
+pub mod plan;
+pub mod rng;
+pub mod spec;
+pub mod state_machine;
+pub mod state_run;
+pub mod timeline;
+pub mod typed;
+pub mod value;
+
+pub use color::{HexColor, Rgba};
+pub use curves::{Curve, NaturalSpring, Progress, SpringPreset};
+pub use dials::{
+    check, clamp, overrides, reset_plan, resolved, roll, roll_one, roll_plan, seed_to_vec4, RollMode, RollPlan,
+    RollResult, RolledDial,
+};
+pub use pack::{
+    pack_lt_dials, pack_lt_dials_into, pack_wgsl_params, pack_wgsl_params_into, pack_wgsl_params_rows_into,
+    wgsl_params_layout, PackedDials, PackedField, WgslLayout,
+};
+pub use plan::{
+    evaluate_render_plan, look_fingerprint, CueClock, CueClockMode, DriverOutcome, EvaluatedPass, FrameClock,
+    LiveRuntime, Module, ModuleSet, NodeRoll, PlanError, RenderDocument, RenderPlan, SceneTransitionRequest, Schedule,
+    Surface, ASPECT_DRIVER,
+};
+pub use rng::Rng;
+pub use spec::{DialSpec, DialType, InputKind, InputSpec, Look, SpecError};
+pub use state_machine::{evaluate, Carries, Carry, Evaluation, InputEvent, LayerStatus, Machine, Motion};
+pub use state_run::{DialDriver, Refresh, StateRun};
+pub use timeline::{evaluate_project_timeline, SequenceFrame, SequenceItem};

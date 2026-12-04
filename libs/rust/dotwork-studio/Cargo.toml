@@ -1,0 +1,31 @@
+[package]
+name = "dotwork-studio"
+description = "Dotwork's stateful editor core: BoardSession and CanvasSession with EditOrigin, held-dial deferral, undo/redo named \"<Action> by Claude\", the activity log with an inverse bound to the canvas instance, takes and candidate sweeps, the unified command catalog, and the WorkspaceHost over a five-method ProjectStore (FileSystemStore with content-addressed blobs and expected-revision writes), typed project opening and an injected .dotwork loader and compiler."
+version.workspace = true
+edition.workspace = true
+# `std::fs::File::lock` (the file store's cross-process write lock) is stable from Rust 1.89.
+rust-version = "1.89"
+publish.workspace = true
+
+[dependencies]
+dotwork-schema.workspace = true
+dotwork-eval.workspace = true
+serde_json.workspace = true
+# SHA-256 for revisions and blob ids, in the `sha256:<hex>` form dotwork-export's content hashes use.
+# (A `[workspace.dependencies]` entry would let both crates share one line; the root manifest isn't
+# this crate's to edit.)
+sha2 = "0.10"
+# Inline `dataBase64` assets in the portable JSON `.dotwork` loader (the one wasm builds use). The
+# same version dotwork-export already locks.
+base64 = "0.22"
+
+# Native hosts (the Mac app through dotwork-ffi, the CLI, a server) read ZIP `.dotwork` files and
+# compile remixes with dotwork-export, injected into the WorkspaceHost as its loader and compiler.
+# wasm builds leave it out: they keep the portable JSON loader and no compiler, so the browser build
+# links no ZIP, image or shader-compiler code through this crate. dotwork-export never depends on
+# dotwork-studio, so there is no cycle.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+dotwork-export.workspace = true
+
+[lints.rust]
+unsafe_code = "forbid"

@@ -1,0 +1,27 @@
+{
+  "schema": "render-module/v2",
+  "id": "glow",
+  "name": "Glow",
+  "description": "A one-param WGSL kernel for the export tests.",
+  "temporal": "continuous",
+  "targets": [{ "backend": "wgsl", "entry": "shader.wgsl" }],
+  "outputs": [{ "id": "out", "label": "Output", "port": "surface", "format": "rgba8_unorm", "role": "color" }],
+  "inputs": [
+    { "id": "tap", "label": "Tap", "port": "signal", "kind": "trigger" },
+    { "id": "headline", "label": "Headline", "port": "data", "kind": "text", "slot": { "kind": "text", "placeholder": "Say it" } }
+  ],
+  "params": [
+    { "id": "gain", "label": "Gain", "type": "number", "min": 0, "max": 2, "step": 0.1, "default": 1, "press": { "policy": "sweet_range", "min": 0.5, "max": 1.5 } },
+    { "id": "ink", "label": "Ink", "type": "color", "role": "ink", "default": "#1d3fbb" },
+    { "id": "mode", "label": "Mode", "type": "choice", "options": ["soft", "hard edge"], "default": "soft" }
+  ],
+  "presets": {
+    "soft": { "label": "Soft", "values": { "gain": 0.8 } },
+    "hot": { "label": "Hot", "values": { "gain": 1.6 } }
+  },
+  "states": [
+    { "id": "calm", "layer": "water", "values": { "gain": 0.6 } },
+    { "id": "stirred", "layer": "water", "values": { "gain": 1.4 } }
+  ],
+  "layers": [{ "id": "water", "dials": ["gain"], "initial": "calm" }]
+}
