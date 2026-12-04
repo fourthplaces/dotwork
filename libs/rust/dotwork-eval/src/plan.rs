@@ -26,7 +26,8 @@ use crate::num::{clamp01, swift_max};
 use crate::pack::{lt_dial, pack_wgsl_params_into, wgsl_params_layout, PackedDials, WgslLayout};
 use crate::rng::Rng;
 use crate::spec::{DialSpec, DialType, InputKind, Look, SpecError};
-use crate::state_machine::{mix, mix_camera, wrap_degrees, LayerStatus};
+use crate::color::{MixSpace, Rgba};
+use crate::state_machine::{mix, mix_camera, mix_in, wrap_degrees, LayerStatus};
 use crate::state_run::StateRun;
 use crate::value::{from_f64, get_array, get_bool, get_f64, get_object, get_str, number};
 
@@ -834,11 +835,11 @@ pub struct NodeRoll {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct LagState {
-    from: f64,
-    target: f64,
-    since: f64,
-    tau: f64,
+pub(crate) struct LagState {
+    pub(crate) from: f64,
+    pub(crate) target: f64,
+    pub(crate) since: f64,
+    pub(crate) tau: f64,
 }
 
 impl LagState {
@@ -846,7 +847,12 @@ impl LagState {
         Self { from: value, target: value, since: 0.0, tau: 0.0 }
     }
 
-    fn value_at(&self, t: f64) -> f64 {
+    /// Whether the filter still moves (its value is not its target at every later time).
+    pub(crate) fn moving(&self) -> bool {
+        self.tau > 0.0 && self.tau.is_finite() && self.from != self.target
+    }
+
+    pub(crate) fn value_at(&self, t: f64) -> f64 {
         if self.tau <= 0.0 || !self.tau.is_finite() {
             return self.target;
         }
@@ -1001,6 +1007,24 @@ impl LiveRuntime {
         self.transition.take().is_some()
     }
 
+    /// The scene transition in flight: its start on the transition clock, its duration, its
+    /// progress curve and the frozen passes it leaves. For [`crate::frame`].
+    pub(crate) fn scene_motion(&self) -> Option<(f64, f64, Progress, &[EvaluatedPass])> {
+        self.transition.as_ref().map(|t| (t.start_secs, t.duration_secs, t.progress, t.from_passes.as_slice()))
+    }
+
+    /// A driver binding's lag filter. For [`crate::frame`].
+    pub(crate) fn lag(&self, binding: &str) -> Option<LagState> {
+        self.lags.get(binding).copied()
+    }
+
+    /// A node's base values (defaults, preset, params, active scene, overlay, drivers) at
+    /// `transition_secs`. For [`crate::frame`].
+    pub(crate) fn base_at(&self, doc: &RenderDocument, look: &Look, node: &GraphNode, transition_secs: f64) -> Map<String, Value> {
+        let scene = self.active_scene.as_deref().and_then(|id| doc.scene(id));
+        self.node_base(doc, look, node, scene, transition_secs)
+    }
+
     /// The last value each driver was set to.
     pub fn driver_value(&self, driver: &str) -> Option<f64> {
         self.driver_inputs.get(driver).copied()
@@ -1092,7 +1116,9 @@ impl LiveRuntime {
         let live = self.live_passes(doc, modules, scene.as_deref(), clock);
         let transition = self.current_transition(&live, clock);
         let passes = match &transition {
-            Some(t) => blend_passes(&t.from_passes, &t.to_passes, t.progress),
+            Some(t) => blend_passes_in(&t.from_passes, &t.to_passes, t.progress, |pass| {
+                modules.get(&pass.module_id).map_or(MixSpace::Srgb, |m| m.look.mix_space)
+            }),
             None => live,
         };
         self.cache_packed(&passes, modules);
@@ -1595,9 +1621,20 @@ pub fn unwrap_arcs(from: &[EvaluatedPass], to: &[EvaluatedPass]) -> Vec<Evaluate
 /// along the shorter arc, the rest switching at 0.5. Layer states and slots are always `to`'s, at
 /// progress 0 too, where the values and floats are still `from`'s.
 pub fn blend_passes(from: &[EvaluatedPass], to: &[EvaluatedPass], p: f64) -> Vec<EvaluatedPass> {
+    blend_passes_in(from, to, p, |_| MixSpace::Srgb)
+}
+
+/// [`blend_passes`] with each pass's colours mixed in its module's [`MixSpace`] (OKLab for a
+/// `dotwork.skin/v1` module, sRGB for legacy ones).
+pub fn blend_passes_in(
+    from: &[EvaluatedPass],
+    to: &[EvaluatedPass],
+    p: f64,
+    space: impl Fn(&EvaluatedPass) -> MixSpace,
+) -> Vec<EvaluatedPass> {
     to.iter()
         .map(|t| match find(from, &t.node_id) {
-            Some(f) => blend_pass(f, t, p),
+            Some(f) => blend_pass(f, t, p, space(t)),
             None => t.clone(),
         })
         .collect()
@@ -1612,7 +1649,7 @@ fn blend_scalar(a: f64, b: f64, p: f64) -> f64 {
     }
 }
 
-fn blend_pass(f: &EvaluatedPass, t: &EvaluatedPass, p: f64) -> EvaluatedPass {
+fn blend_pass(f: &EvaluatedPass, t: &EvaluatedPass, p: f64, space: MixSpace) -> EvaluatedPass {
     if p == 0.0 {
         // Nothing has moved yet: the frozen values and uniforms show. Layer states, slots and the
         // rest are facts about now, not blended, so they are live, as at every other progress (a
@@ -1635,6 +1672,13 @@ fn blend_pass(f: &EvaluatedPass, t: &EvaluatedPass, p: f64) -> EvaluatedPass {
                 continue;
             }
             let ty = t.values.iter().find(|v| v.id == field.param).map(|v| v.ty);
+            if ty == Some(DialType::Color) && space != MixSpace::Srgb && field.width == 4 {
+                let rgba = |s: &[f32]| Rgba { r: f64::from(s[0]), g: f64::from(s[1]), b: f64::from(s[2]), a: f64::from(s[3]) };
+                let o = field.offset;
+                let c = space.mix(rgba(&ff[o..o + 4]), rgba(&tf[o..o + 4]), pc);
+                out.packed.floats[o..o + 4].copy_from_slice(&[c.r as f32, c.g as f32, c.b as f32, c.a as f32]);
+                continue;
+            }
             let lanes = field.offset..field.offset + field.width;
             let pairs = ff[lanes.clone()].iter().zip(&tf[lanes.clone()]);
             for (slot, (&a, &b)) in out.packed.floats[lanes].iter_mut().zip(pairs) {
@@ -1666,7 +1710,7 @@ fn blend_pass(f: &EvaluatedPass, t: &EvaluatedPass, p: f64) -> EvaluatedPass {
                     (Some(a), Some(b)) => from_f64(blend_scalar(a, b, p)),
                     _ => snap(),
                 },
-                DialType::Color => mix(&fv.value, &tv.value, pc, Some(DialType::Color), false),
+                DialType::Color => mix_in(&fv.value, &tv.value, pc, Some(DialType::Color), false, space),
                 DialType::Vec2 | DialType::Vec3 => mix(&fv.value, &tv.value, p, Some(tv.ty), false),
                 DialType::Camera3d => mix_camera(&fv.value, &tv.value, p).unwrap_or_else(snap),
                 DialType::Bool | DialType::Choice | DialType::Seed => snap(),

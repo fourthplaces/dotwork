@@ -24,10 +24,11 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde_json::{json, Map, Value};
 
-use crate::color::HexColor;
-use crate::curves::Curve;
+use crate::color::{HexColor, MixSpace};
+use crate::curves::{Curve, Progress};
 use crate::dials::{clamp, resolved, CAMERA_FIELDS};
-use crate::num::{swift_double, swift_max, swift_min, trim_whitespaces};
+use crate::motion::{rest_span, shortest_delta, MotionSpec, MotionTree, Phase, PhysicalSpring};
+use crate::num::{clamp01, swift_double, swift_max, swift_min, trim_whitespaces};
 use crate::spec::{BlendSpec, DialSpec, DialType, InputKind, Look, StateSpec};
 use crate::value::{from_f64, number, same, NULL};
 
@@ -87,6 +88,7 @@ impl LayerStatus {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Motion {
     Rest(Option<String>),
+    /// A legacy LayerThing transition: every dial along one curve (the engine's, bit for bit).
     Moving {
         from: Map<String, Value>,
         to: String,
@@ -95,6 +97,57 @@ pub enum Motion {
         curve: Curve,
         interruptible: bool,
     },
+    /// A `dotwork.skin/v1` transition: each dial on its own motion (by phase), springs carrying
+    /// position and velocity per lane.
+    Lanes(LaneTransition),
+}
+
+/// The most lanes one dial moves on: a camera's yaw, pitch, distance, lens and target.
+pub const MAX_LANES: usize = 7;
+
+/// A dial's continuous lanes: a number; a colour's four channels in the look's [`MixSpace`]; a
+/// vector's components; a camera's `yaw_deg, pitch_deg, distance, fov_deg, target.xyz`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Lanes {
+    pub len: usize,
+    pub x: [f64; MAX_LANES],
+}
+
+impl Lanes {
+    pub fn zero(len: usize) -> Self {
+        Self { len: len.min(MAX_LANES), x: [0.0; MAX_LANES] }
+    }
+
+    pub fn as_slice(&self) -> &[f64] {
+        &self.x[..self.len]
+    }
+}
+
+/// How one dial moves in a [`LaneTransition`]. Lanes are absolute values at the start; the target is
+/// read live, so a spring re-aims when the base under it moves.
+#[derive(Clone, Debug, PartialEq)]
+pub enum DialMotion {
+    /// At the target from the start: a cut, a discrete dial, or a Brushwork-only fluid or path
+    /// motion (a scalar has no dots to carry).
+    Cut,
+    Curve { from: Lanes, curve: Curve, duration: f64, delay: f64 },
+    /// Holds at `from` for `delay`, then springs from `(from, v0)` to the target.
+    Spring { from: Lanes, v0: Lanes, spring: PhysicalSpring, delay: f64 },
+}
+
+/// A layer heading to `to`, each moving dial on its own motion since `start`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LaneTransition {
+    pub to: String,
+    pub start: f64,
+    pub interruptible: bool,
+    pub dials: Vec<(String, DialMotion)>,
+}
+
+impl LaneTransition {
+    pub fn dial(&self, id: &str) -> Option<&DialMotion> {
+        self.dials.iter().find(|(d, _)| d == id).map(|(_, m)| m)
+    }
 }
 
 /// One layer's run at a moment: its motion (times counted from that moment) and its inputs.
@@ -151,6 +204,17 @@ impl Carry {
                     "interruptible": interruptible,
                 }
             }),
+            Motion::Lanes(lt) => {
+                let dials: Map<String, Value> = lt.dials.iter().map(|(d, m)| (d.clone(), dial_motion_value(m))).collect();
+                json!({
+                    "lanes": {
+                        "to": lt.to,
+                        "start": from_f64(lt.start),
+                        "interruptible": lt.interruptible,
+                        "dials": dials,
+                    }
+                })
+            }
         };
         json!({ "motion": motion, "inputs": self.inputs })
     }
@@ -166,6 +230,23 @@ impl Carry {
                 _ => return None,
             };
             return Some(Self { motion: Motion::Rest(state), inputs });
+        }
+        if let Some(l) = motion.get("lanes").and_then(Value::as_object) {
+            let dials = l
+                .get("dials")?
+                .as_object()?
+                .iter()
+                .map(|(d, m)| Some((d.clone(), dial_motion_from(m)?)))
+                .collect::<Option<Vec<_>>>()?;
+            return Some(Self {
+                motion: Motion::Lanes(LaneTransition {
+                    to: l.get("to")?.as_str()?.to_owned(),
+                    start: l.get("start").and_then(number)?,
+                    interruptible: l.get("interruptible").and_then(Value::as_bool).unwrap_or(true),
+                    dials,
+                }),
+                inputs,
+            });
         }
         let m = motion.get("moving")?.as_object()?;
         Some(Self {
@@ -252,6 +333,8 @@ pub struct Machine {
     triggers: HashSet<String>,
     /// Choice inputs and their first option: an unset choice input reads as it.
     choice_defaults: Vec<(String, String)>,
+    space: MixSpace,
+    tree: MotionTree,
 }
 
 impl Machine {
@@ -272,7 +355,20 @@ impl Machine {
             .filter(|i| i.kind == InputKind::Choice)
             .filter_map(|i| Some((i.id.clone(), i.options.as_ref()?.first()?.clone())))
             .collect();
-        Self { dials: look.dials.clone(), specs, layers: Layer::all(look), triggers, choice_defaults }
+        Self {
+            dials: look.dials.clone(),
+            specs,
+            layers: Layer::all(look),
+            triggers,
+            choice_defaults,
+            space: look.mix_space,
+            tree: look.motion.clone(),
+        }
+    }
+
+    /// Where the look's colours interpolate.
+    pub fn mix_space(&self) -> MixSpace {
+        self.space
     }
 
     /// Layer ids in evaluation order (the default layer `""` first when it exists).
@@ -292,6 +388,111 @@ impl Machine {
     /// The dials layer `layer` owns, in dial order.
     pub fn layer_dials(&self, layer: &str) -> Option<&[String]> {
         self.layers.iter().find(|l| l.id == layer).map(|l| l.dials.as_slice())
+    }
+
+    /// Each layer's motion at `time`, its times counted as `time` is (from the same origin, not
+    /// shifted as a carry is), with the base [`Machine::evaluate`] resolves. For compiling closed-form
+    /// frame programs ([`crate::frame`]); the same walk as `evaluate`.
+    pub(crate) fn motions(
+        &self,
+        inputs: &Map<String, Value>,
+        events: &[InputEvent],
+        time: f64,
+        base: Option<&Map<String, Value>>,
+        carry: &Carries,
+    ) -> (Map<String, Value>, Vec<(String, Motion)>) {
+        let base = resolved(&self.dials, base);
+        let time = swift_max(0.0, time);
+        let mut order: Vec<usize> = (0..events.len()).collect();
+        order.sort_by(|&a, &b| events[a].time.partial_cmp(&events[b].time).unwrap_or(Ordering::Equal).then(a.cmp(&b)));
+        let events: Vec<&InputEvent> = order.into_iter().map(|i| &events[i]).filter(|e| e.time <= time).collect();
+        let mut inputs = inputs.clone();
+        for (id, first) in &self.choice_defaults {
+            if !inputs.contains_key(id) {
+                inputs.insert(id.clone(), Value::String(first.clone()));
+            }
+        }
+        let mut out = Vec::with_capacity(self.layers.len());
+        for layer in &self.layers {
+            if layer.blend.is_some() {
+                continue;
+            }
+            let mut run = LayerRun::new(layer, &base, &self.specs, inputs.clone(), &self.triggers);
+            run.space = self.space;
+            run.tree = Some(&self.tree);
+            let resumed = carry.get(&layer.id).is_some_and(|c| run.resume(c));
+            run.evaluate(&events, time, resumed);
+            out.push((layer.id.clone(), run.motion));
+        }
+        (base, out)
+    }
+
+    /// The layers, in evaluation order. For [`crate::frame`].
+    pub(crate) fn layers(&self) -> &[Layer] {
+        &self.layers
+    }
+
+    pub(crate) fn tree(&self) -> &MotionTree {
+        &self.tree
+    }
+
+    /// Layer `index` as an evaluation resumes it before any event or arrival: from its carry, else
+    /// at its initial state after the first check. The motion (times in the evaluation's own),
+    /// the steps taken, and the layer's inputs (the carry's, else `inputs` with choice defaults).
+    pub(crate) fn start(&self, index: usize, inputs: &Map<String, Value>, base: &Map<String, Value>, carry: &Carries) -> (Motion, u32, Map<String, Value>) {
+        let layer = &self.layers[index];
+        let mut inputs = inputs.clone();
+        for (id, first) in &self.choice_defaults {
+            if !inputs.contains_key(id) {
+                inputs.insert(id.clone(), Value::String(first.clone()));
+            }
+        }
+        let mut run = LayerRun::new(layer, base, &self.specs, inputs, &self.triggers);
+        run.space = self.space;
+        run.tree = Some(&self.tree);
+        let resumed = carry.get(&layer.id).is_some_and(|c| run.resume(c));
+        if !resumed && layer.blend.is_none() {
+            run.check(0.0, None);
+        }
+        (run.motion, run.steps, run.inputs)
+    }
+
+    /// The transition an arrival at rest in `state` fires with these inputs (no trigger).
+    pub(crate) fn rest_candidate(&self, index: usize, state: &str, inputs: &Map<String, Value>, base: &Map<String, Value>) -> Option<usize> {
+        let mut run = LayerRun::new(&self.layers[index], base, &self.specs, inputs.clone(), &self.triggers);
+        run.motion = Motion::Rest(Some(state.to_owned()));
+        run.candidate(None)
+    }
+
+    /// The motion a skin transition gives `dial` leaving `from_state`: its own, or by phase from the
+    /// tree when it inherits ([`LayerRun::lane_transition`]'s choice).
+    pub(crate) fn dial_motion_spec(&self, index: usize, transition: usize, from_state: Option<&str>, dial: &str) -> MotionSpec {
+        let layer = &self.layers[index];
+        let t = &layer.transitions[transition];
+        let named = |s: Option<&str>| s.and_then(|s| layer.states.get(s)).is_some_and(|s| s.values.contains_key(dial));
+        match &t.motion {
+            Some(MotionSpec::Inherit) => {
+                self.tree.resolve(self.tree.index(&layer.id), &t.to, Phase::of(named(from_state), named(Some(&t.to))))
+            }
+            Some(m) => m.clone(),
+            None => MotionSpec::Cut,
+        }
+    }
+
+    /// The value layer `layer` heads for in `state` for `dial`: the state's own, else the base's.
+    pub(crate) fn goal<'b>(&'b self, layer: &str, state: &str, dial: &str, base: &'b Map<String, Value>) -> Option<&'b Value> {
+        let l = self.layers.iter().find(|l| l.id == layer)?;
+        l.states.get(state).and_then(|s| s.values.get(dial)).or_else(|| base.get(dial))
+    }
+
+    /// Whether `state` of layer `layer` names `dial`.
+    pub(crate) fn names(&self, layer: &str, state: &str, dial: &str) -> bool {
+        self.layers.iter().any(|l| l.id == layer && l.states.get(state).is_some_and(|s| s.values.contains_key(dial)))
+    }
+
+    /// The spec of a dial (the first with its id).
+    pub(crate) fn spec(&self, dial: &str) -> Option<&DialSpec> {
+        self.specs.get(dial)
     }
 
     /// See [`evaluate`].
@@ -325,6 +526,8 @@ impl Machine {
         let mut carried = Carries::new();
         for layer in &self.layers {
             let mut run = LayerRun::new(layer, &base, &self.specs, inputs.clone(), &self.triggers);
+            run.space = self.space;
+            run.tree = Some(&self.tree);
             let resumed = carry.get(&layer.id).is_some_and(|c| run.resume(c));
             let (layer_values, status) = run.evaluate(&events, time, resumed);
             for (id, value) in layer_values {
@@ -350,23 +553,25 @@ enum When {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-struct LayerTransition {
+pub(crate) struct LayerTransition {
     from: String,
-    to: String,
-    duration: f64,
-    curve: Curve,
+    pub(crate) to: String,
+    pub(crate) duration: f64,
+    pub(crate) curve: Curve,
     when: When,
     interruptible: bool,
+    /// A skin motion; `None` is the legacy `duration` + `curve`.
+    pub(crate) motion: Option<MotionSpec>,
 }
 
 #[derive(Clone, Debug)]
-struct Layer {
-    id: String,
-    dials: Vec<String>,
-    states: HashMap<String, StateSpec>,
+pub(crate) struct Layer {
+    pub(crate) id: String,
+    pub(crate) dials: Vec<String>,
+    pub(crate) states: HashMap<String, StateSpec>,
     initial: Option<String>,
-    blend: Option<BlendSpec>,
-    transitions: Vec<LayerTransition>,
+    pub(crate) blend: Option<BlendSpec>,
+    pub(crate) transitions: Vec<LayerTransition>,
 }
 
 impl Layer {
@@ -421,6 +626,7 @@ impl Layer {
                         Some(text) => Condition::parse(text).map_or(When::Never, When::Condition),
                     },
                     interruptible: t.interruptible.unwrap_or(true),
+                    motion: t.motion.clone(),
                 })
                 .collect();
             let initial = initial
@@ -464,6 +670,8 @@ struct LayerRun<'a> {
     inputs: Map<String, Value>,
     motion: Motion,
     steps: u32,
+    space: MixSpace,
+    tree: Option<&'a MotionTree>,
 }
 
 impl<'a> LayerRun<'a> {
@@ -474,7 +682,17 @@ impl<'a> LayerRun<'a> {
         inputs: Map<String, Value>,
         triggers: &'a HashSet<String>,
     ) -> Self {
-        Self { layer, base, specs, triggers, inputs, motion: Motion::Rest(layer.initial.clone()), steps: 0 }
+        Self {
+            layer,
+            base,
+            specs,
+            triggers,
+            inputs,
+            motion: Motion::Rest(layer.initial.clone()),
+            steps: 0,
+            space: MixSpace::Srgb,
+            tree: None,
+        }
     }
 
     /// Start from where an earlier evaluation left this layer. False, and nothing changes, when the
@@ -514,6 +732,12 @@ impl<'a> LayerRun<'a> {
                     interruptible: *interruptible,
                 };
             }
+            Motion::Lanes(lt) => {
+                if !layer.states.contains_key(&lt.to) {
+                    return false;
+                }
+                self.motion = carry.motion.clone();
+            }
         }
         self.inputs = carry.inputs.clone();
         true
@@ -541,6 +765,11 @@ impl<'a> LayerRun<'a> {
                     inputs: self.inputs.clone(),
                 }
             }
+            // O(1): the lanes' starting positions and velocities stay; only the clock moves.
+            Motion::Lanes(lt) => Carry {
+                motion: Motion::Lanes(LaneTransition { start: lt.start - time, ..lt.clone() }),
+                inputs: self.inputs.clone(),
+            },
         }
     }
 
@@ -575,6 +804,16 @@ impl<'a> LayerRun<'a> {
         match &self.motion {
             Motion::Rest(state) => state.as_deref(),
             Motion::Moving { to, .. } => Some(to.as_str()),
+            Motion::Lanes(lt) => Some(lt.to.as_str()),
+        }
+    }
+
+    /// When the motion in flight arrives: `None` at rest.
+    fn arrival(&self) -> Option<(&str, f64)> {
+        match &self.motion {
+            Motion::Rest(_) => None,
+            Motion::Moving { to, start, duration, .. } => Some((to.as_str(), start + duration)),
+            Motion::Lanes(lt) => Some((lt.to.as_str(), lt.start + self.lanes_end(lt))),
         }
     }
 
@@ -590,10 +829,8 @@ impl<'a> LayerRun<'a> {
     fn advance(&mut self, time: f64) {
         let mut arrivals: HashMap<String, f64> = HashMap::new();
         loop {
-            let (to, end) = match &self.motion {
-                Motion::Moving { to, start, duration, .. } if start + duration <= time && self.steps < MAX_STEPS => {
-                    (to.clone(), start + duration)
-                }
+            let (to, end) = match self.arrival() {
+                Some((to, end)) if end <= time && self.steps < MAX_STEPS => (to.to_owned(), end),
                 _ => break,
             };
             let mut arrived = end;
@@ -622,7 +859,12 @@ impl<'a> LayerRun<'a> {
         let layer = self.layer;
         let mut trigger = trigger;
         while self.steps < MAX_STEPS {
-            if let Motion::Moving { interruptible: false, .. } = self.motion {
+            let locked = match &self.motion {
+                Motion::Moving { interruptible, .. } => !interruptible,
+                Motion::Lanes(lt) => !lt.interruptible,
+                Motion::Rest(_) => false,
+            };
+            if locked {
                 return;
             }
             let Some(index) = self.candidate(trigger) else {
@@ -631,6 +873,16 @@ impl<'a> LayerRun<'a> {
             let transition = &layer.transitions[index];
             self.steps += 1;
             trigger = None;
+            if let Some(motion) = &transition.motion {
+                let lanes = self.lane_transition(transition, motion, time);
+                if lanes.dials.iter().all(|(_, m)| *m == DialMotion::Cut) {
+                    // Nothing moves: arrive at once, as a zero-length transition does.
+                    self.motion = Motion::Rest(Some(transition.to.clone()));
+                    continue;
+                }
+                self.motion = Motion::Lanes(lanes);
+                return;
+            }
             if transition.duration == 0.0 {
                 self.motion = Motion::Rest(Some(transition.to.clone()));
             } else {
@@ -688,7 +940,22 @@ impl<'a> LayerRun<'a> {
                 for dial in &self.layer.dials {
                     let b = goal.get(dial).unwrap_or(&NULL);
                     let a = from.get(dial).or_else(|| goal.get(dial)).unwrap_or(&NULL);
-                    out.insert(dial.clone(), mix(a, b, p, self.specs.get(dial).map(|s| s.ty), true));
+                    out.insert(dial.clone(), mix_in(a, b, p, self.specs.get(dial).map(|s| s.ty), true, self.space));
+                }
+                self.clamped(out)
+            }
+            Motion::Lanes(lt) => {
+                let goal = self.target(Some(lt.to.as_str()));
+                let mut out = Map::new();
+                for dial in &self.layer.dials {
+                    let g = goal.get(dial).unwrap_or(&NULL);
+                    let value = match (lt.dial(dial), self.specs.get(dial)) {
+                        (Some(m), Some(spec)) => {
+                            lane_value(spec, m, g, time - lt.start, self.space).unwrap_or_else(|| g.clone())
+                        }
+                        _ => g.clone(),
+                    };
+                    out.insert(dial.clone(), value);
                 }
                 self.clamped(out)
             }
@@ -702,6 +969,103 @@ impl<'a> LayerRun<'a> {
                 state: Some(to.clone()),
                 progress: swift_min(1.0, swift_max(0.0, (time - start) / duration)),
             },
+            Motion::Lanes(lt) => {
+                let end = self.lanes_end(lt);
+                let progress = if end > 0.0 { clamp01((time - lt.start) / end) } else { 1.0 };
+                LayerStatus { state: Some(lt.to.clone()), progress }
+            }
+        }
+    }
+
+    /// Seconds from a lane transition's start until its last dial is at rest for good.
+    fn lanes_end(&self, lt: &LaneTransition) -> f64 {
+        let goal = self.target(Some(lt.to.as_str()));
+        let mut end = 0.0f64;
+        for (dial, motion) in &lt.dials {
+            let (Some(spec), Some(g)) = (self.specs.get(dial), goal.get(dial)) else {
+                continue;
+            };
+            end = end.max(dial_motion_end(spec, motion, g, self.space));
+        }
+        end
+    }
+
+    /// Each dial's motion for a skin transition fired at `time`: its phase (named by the state
+    /// left, the state entered, or both) picks its motion from the look's tree when the transition
+    /// inherits; it starts where the dial shows now, with the velocity it has now.
+    fn lane_transition(&self, transition: &LayerTransition, motion: &MotionSpec, time: f64) -> LaneTransition {
+        let now = self.values(time);
+        let from_state = self.heading().and_then(|s| self.layer.states.get(s));
+        let to_state = self.layer.states.get(&transition.to);
+        let node = self.tree.and_then(|t| t.index(&self.layer.id));
+        let mut dials = Vec::with_capacity(self.layer.dials.len());
+        for dial in &self.layer.dials {
+            let Some(spec) = self.specs.get(dial) else {
+                continue;
+            };
+            let named = |s: Option<&StateSpec>| s.is_some_and(|s| s.values.contains_key(dial));
+            let resolved = match (motion, self.tree) {
+                (MotionSpec::Inherit, Some(tree)) => {
+                    tree.resolve(node, &transition.to, Phase::of(named(from_state), named(to_state)))
+                }
+                (MotionSpec::Inherit, None) => MotionSpec::Cut,
+                (m, _) => m.clone(),
+            };
+            let x = now.get(dial).and_then(|v| lanes_of(spec, v, self.space));
+            let dial_motion = match (resolved, x) {
+                (MotionSpec::Spring { duration, bounce, delay }, Some(from)) => match PhysicalSpring::new(duration, bounce) {
+                    Some(spring) => {
+                        let v0 = self.dial_velocity(dial, spec, time).unwrap_or(Lanes::zero(from.len));
+                        DialMotion::Spring { from, v0, spring, delay: delay.max(0.0) }
+                    }
+                    None => DialMotion::Cut,
+                },
+                (MotionSpec::Curve { curve, duration, delay }, Some(from)) if duration > 0.0 => {
+                    DialMotion::Curve { from, curve, duration, delay: delay.max(0.0) }
+                }
+                _ => DialMotion::Cut,
+            };
+            dials.push((dial.clone(), dial_motion));
+        }
+        LaneTransition { to: transition.to.clone(), start: time, interruptible: transition.interruptible, dials }
+    }
+
+    /// A dial's velocity per second at `time`, lane by lane, in the look's mix space.
+    #[allow(clippy::needless_range_loop)]
+    fn dial_velocity(&self, dial: &str, spec: &DialSpec, time: f64) -> Option<Lanes> {
+        match &self.motion {
+            Motion::Rest(_) => None,
+            Motion::Moving { from, to, start, duration, curve, .. } => {
+                let goal = self.target(Some(to.as_str()));
+                let b = goal.get(dial)?;
+                let a = from.get(dial).unwrap_or(b);
+                let rate = Progress::at_rest(*curve).velocity(clamp01((time - start) / duration)) / duration;
+                curve_velocity(spec, &lanes_of(spec, a, self.space)?, b, rate, self.space)
+            }
+            Motion::Lanes(lt) => {
+                let goal = self.target(Some(lt.to.as_str()));
+                let g = goal.get(dial)?;
+                match lt.dial(dial)? {
+                    DialMotion::Cut => None,
+                    DialMotion::Curve { from, curve, duration, delay } => {
+                        let t = time - lt.start - delay;
+                        let rate = if t < 0.0 { 0.0 } else { Progress::at_rest(*curve).velocity(t / duration) / duration };
+                        curve_velocity(spec, from, g, rate, self.space)
+                    }
+                    DialMotion::Spring { from, v0, spring, delay } => {
+                        let t = time - lt.start - delay;
+                        let goal = lanes_of(spec, g, self.space)?;
+                        let mut v = Lanes::zero(from.len);
+                        if t >= 0.0 {
+                            for i in 0..from.len.min(goal.len) {
+                                let lane = spring.lane(shortest_delta(from.x[i] - goal.x[i], lane_period(spec, i)), v0.x[i], lane_span(spec, i));
+                                v.x[i] = spring.lane_at(&lane, t).1;
+                            }
+                        }
+                        Some(v)
+                    }
+                }
+            }
         }
     }
 
@@ -737,7 +1101,7 @@ impl<'a> LayerRun<'a> {
         for dial in &self.layer.dials {
             let u = from.get(dial).unwrap_or(&NULL);
             let v = to.get(dial).unwrap_or(&NULL);
-            out.insert(dial.clone(), mix(u, v, p, self.specs.get(dial).map(|s| s.ty), false));
+            out.insert(dial.clone(), mix_in(u, v, p, self.specs.get(dial).map(|s| s.ty), false, self.space));
         }
         let state = if p < 0.5 { a.1 } else { b.1 };
         (self.clamped(out), LayerStatus { state: Some(state.to_owned()), progress: 1.0 })
@@ -755,6 +1119,207 @@ impl<'a> LayerRun<'a> {
             })
             .collect()
     }
+}
+
+/// [`mix`] with colours interpolated in `space` (sRGB is [`mix`] itself, bit for bit).
+pub fn mix_in(a: &Value, b: &Value, p: f64, ty: Option<DialType>, discrete_takes_target: bool, space: MixSpace) -> Value {
+    if space == MixSpace::Srgb || ty != Some(DialType::Color) {
+        return mix(a, b, p, ty, discrete_takes_target);
+    }
+    match (a.as_str().and_then(HexColor::parse), b.as_str().and_then(HexColor::parse)) {
+        (Some(x), Some(y)) => {
+            let c = space.mix(x, y, p);
+            Value::String(HexColor::to_hex_rgba(c.r, c.g, c.b, c.a))
+        }
+        _ => mix(a, b, p, ty, discrete_takes_target),
+    }
+}
+
+// MARK: - Lanes
+
+/// A dial value's continuous lanes in `space`, or `None` for a discrete type or an unusable value.
+pub fn lanes_of(spec: &DialSpec, value: &Value, space: MixSpace) -> Option<Lanes> {
+    let mut out = Lanes::zero(0);
+    let mut push = |x: f64| {
+        if out.len < MAX_LANES {
+            out.x[out.len] = x;
+            out.len += 1;
+        }
+    };
+    match spec.ty {
+        DialType::Number => push(number(value)?),
+        DialType::Color => space.lanes(value.as_str().and_then(HexColor::parse)?).into_iter().for_each(&mut push),
+        DialType::Vec2 | DialType::Vec3 => {
+            let items = value.as_array()?;
+            if items.len() != if spec.ty == DialType::Vec2 { 2 } else { 3 } {
+                return None;
+            }
+            for item in items {
+                push(number(item)?);
+            }
+        }
+        DialType::Camera3d => {
+            let o = value.as_object()?;
+            for field in CAMERA_FIELDS {
+                push(o.get(field).and_then(number)?);
+            }
+            let target = o.get("target")?.as_array()?;
+            if target.len() != 3 {
+                return None;
+            }
+            for item in target {
+                push(number(item)?);
+            }
+        }
+        DialType::Bool | DialType::Choice | DialType::Seed => return None,
+    }
+    Some(out)
+}
+
+/// Lanes back to a dial value (before the dial's clamp).
+pub fn compose(spec: &DialSpec, lanes: &Lanes, space: MixSpace) -> Value {
+    let x = |i: usize| lanes.x.get(i).copied().unwrap_or(0.0);
+    match spec.ty {
+        DialType::Color => {
+            let c = space.color([x(0), x(1), x(2), x(3)]);
+            Value::String(HexColor::to_hex_rgba(c.r, c.g, c.b, c.a))
+        }
+        DialType::Vec2 | DialType::Vec3 => Value::Array(lanes.as_slice().iter().map(|v| from_f64(*v)).collect()),
+        DialType::Camera3d => {
+            let mut o = Map::new();
+            for (i, field) in CAMERA_FIELDS.into_iter().enumerate() {
+                o.insert(field.to_owned(), from_f64(x(i)));
+            }
+            o.insert("target".to_owned(), json!([from_f64(x(4)), from_f64(x(5)), from_f64(x(6))]));
+            Value::Object(o)
+        }
+        _ => from_f64(x(0)),
+    }
+}
+
+/// The period lane `i` wraps by (a wrapping number; a camera's yaw and pitch), or 0.
+pub fn lane_period(spec: &DialSpec, i: usize) -> f64 {
+    match spec.ty {
+        DialType::Number => spec.wrap_period().unwrap_or(0.0),
+        DialType::Camera3d if i < 2 => 360.0,
+        _ => 0.0,
+    }
+}
+
+/// The span lane `i`'s rest predicate measures against (section 5.2: `max(1e-6, max - min)`, or 1
+/// for colour channels, cameras and unbounded numbers).
+pub fn lane_span(spec: &DialSpec, _i: usize) -> f64 {
+    match spec.ty {
+        DialType::Number | DialType::Vec2 | DialType::Vec3 => rest_span(spec.min, spec.max),
+        _ => 1.0,
+    }
+}
+
+/// A dial's value `t` seconds into its lane motion toward `goal`.
+#[allow(clippy::needless_range_loop)] // lane i also picks its period and span
+pub fn lane_value(spec: &DialSpec, motion: &DialMotion, goal: &Value, t: f64, space: MixSpace) -> Option<Value> {
+    let g = lanes_of(spec, goal, space)?;
+    let mut x = g;
+    match motion {
+        DialMotion::Cut => return Some(goal.clone()),
+        DialMotion::Curve { from, curve, duration, delay } => {
+            let p = curve.eval(clamp01((t - delay) / duration));
+            for i in 0..g.len.min(from.len) {
+                x.x[i] = from.x[i] + shortest_delta(g.x[i] - from.x[i], lane_period(spec, i)) * p;
+            }
+        }
+        DialMotion::Spring { from, v0, spring, delay } => {
+            let te = t - delay;
+            for i in 0..g.len.min(from.len) {
+                if te <= 0.0 {
+                    x.x[i] = from.x[i];
+                    continue;
+                }
+                let lane = spring.lane(shortest_delta(from.x[i] - g.x[i], lane_period(spec, i)), v0.x[i], lane_span(spec, i));
+                x.x[i] = g.x[i] + spring.lane_at(&lane, te).0;
+            }
+        }
+    }
+    Some(compose(spec, &x, space))
+}
+
+/// Seconds after the transition's start until this dial is at rest for good.
+#[allow(clippy::needless_range_loop)]
+pub fn dial_motion_end(spec: &DialSpec, motion: &DialMotion, goal: &Value, space: MixSpace) -> f64 {
+    match motion {
+        DialMotion::Cut => 0.0,
+        DialMotion::Curve { duration, delay, .. } => delay + duration,
+        DialMotion::Spring { from, v0, spring, delay } => {
+            let Some(g) = lanes_of(spec, goal, space) else {
+                return 0.0;
+            };
+            let mut settle = 0.0f64;
+            for i in 0..g.len.min(from.len) {
+                let d0 = shortest_delta(from.x[i] - g.x[i], lane_period(spec, i));
+                settle = settle.max(spring.lane(d0, v0.x[i], lane_span(spec, i)).settle);
+            }
+            delay + settle
+        }
+    }
+}
+
+/// Lane velocities of a curve from `from` to `goal` moving at `rate` (progress per second).
+#[allow(clippy::needless_range_loop)]
+fn curve_velocity(spec: &DialSpec, from: &Lanes, goal: &Value, rate: f64, space: MixSpace) -> Option<Lanes> {
+    let g = lanes_of(spec, goal, space)?;
+    let mut v = Lanes::zero(from.len);
+    for i in 0..g.len.min(from.len) {
+        v.x[i] = shortest_delta(g.x[i] - from.x[i], lane_period(spec, i)) * rate;
+    }
+    Some(v)
+}
+
+fn lanes_value(lanes: &Lanes) -> Value {
+    Value::Array(lanes.as_slice().iter().map(|x| from_f64(*x)).collect())
+}
+
+fn lanes_from(value: Option<&Value>) -> Option<Lanes> {
+    let items = value?.as_array()?;
+    let mut out = Lanes::zero(0);
+    for item in items.iter().take(MAX_LANES) {
+        out.x[out.len] = number(item)?;
+        out.len += 1;
+    }
+    Some(out)
+}
+
+fn dial_motion_value(m: &DialMotion) -> Value {
+    match m {
+        DialMotion::Cut => json!({ "cut": true }),
+        DialMotion::Curve { from, curve, duration, delay } => json!({
+            "curve": curve.to_text(), "from": lanes_value(from), "duration": from_f64(*duration), "delay": from_f64(*delay)
+        }),
+        DialMotion::Spring { from, v0, spring, delay } => json!({
+            "spring": { "duration": from_f64(spring.duration), "bounce": from_f64(spring.bounce) },
+            "from": lanes_value(from), "v0": lanes_value(v0), "delay": from_f64(*delay)
+        }),
+    }
+}
+
+fn dial_motion_from(value: &Value) -> Option<DialMotion> {
+    let o = value.as_object()?;
+    if let Some(s) = o.get("spring").and_then(Value::as_object) {
+        return Some(DialMotion::Spring {
+            from: lanes_from(o.get("from"))?,
+            v0: lanes_from(o.get("v0"))?,
+            spring: PhysicalSpring::new(s.get("duration").and_then(number)?, s.get("bounce").and_then(number)?)?,
+            delay: o.get("delay").and_then(number).unwrap_or(0.0),
+        });
+    }
+    if let Some(curve) = o.get("curve").and_then(Value::as_str) {
+        return Some(DialMotion::Curve {
+            from: lanes_from(o.get("from"))?,
+            curve: Curve::parse(curve)?,
+            duration: o.get("duration").and_then(number)?,
+            delay: o.get("delay").and_then(number).unwrap_or(0.0),
+        });
+    }
+    o.get("cut").map(|_| DialMotion::Cut)
 }
 
 /// Between two dial values at `p` (0 = a, 1 = b; curves may overshoot). Discrete types take `b`

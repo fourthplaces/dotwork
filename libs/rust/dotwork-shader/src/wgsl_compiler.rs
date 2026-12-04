@@ -19,6 +19,19 @@
 //! [`WgslMode::Auto`] picks complete when the source has an `@vertex`, `@fragment` or `@compute`
 //! attribute, kernel otherwise.
 //!
+//! Every target is bound by one explicit map per pass (`docs/skin-dsl-and-springs.md` §3.3): the
+//! [`HostBinding`]s of the pass's [`HostLayout`], made from its input list (frame, params, then a
+//! texture at 2 + 2k and a sampler at 3 + 2k for each texture input and for a feedback pass's `prev`).
+//! naga gets it as the MSL `per_entry_point_map` ([`msl_binding_map`], with no invented
+//! `[[user(fake0)]]` bindings: a resource outside it fails) and as the GLSL `binding_map`
+//! ([`glsl_binding_map`]), and SPIR-V keeps the WGSL group and binding. What naga wrote is checked
+//! against it: the GLSL names from naga's own reflection, and the SPIR-V decorations read back.
+//! [`CompiledShader`] carries, from the same compile, the [`FrameLayout`] the module declares, its
+//! [`PackedLayout`] and the binding map ([`CompiledShader::to_shader_bundle_json`]).
+//!
+//! [`compile_pass`] is the route for one pass of a skin or module ([`ShaderPass`]);
+//! [`compile_module_source`] and [`compile_module_dir`] compile a module manifest's `wgsl` target.
+//!
 //! Libs are `lt::<name>` (or a bare `<name>`): `<module_dir>/spices/wgsl/<name>.wgsl`, else
 //! `<spices_dir>/wgsl/<name>.wgsl`. A lib whose every function the source already defines is not
 //! linked again: naga, writing WGSL, adds a `_` after names ending in a digit, so `hash_11_` counts
@@ -40,7 +53,7 @@ use crate::reflect::{check_host_contract, Reflection};
 use crate::source_text::{has_binding_attribute, has_entry_point_attribute, line_count, wgsl_function_names};
 use crate::spices::{self, SpiceLang};
 use crate::spirv::{read_spirv, spirv_bytes, SPIRV_VERSION};
-use crate::wgsl_layout::{HostLayout, HostResource, ENTRY_POINTS_WGSL, HOST_GROUP, HOST_SLOTS};
+use crate::wgsl_layout::{FrameLayout, HostBinding, HostLayout, HostResource, PackedLayout, ENTRY_POINTS_WGSL, HOST_GROUP};
 
 /// The MSL version naga writes: 2.4, the floor of the iOS player (iOS 15) and of macOS 12.
 pub const MSL_VERSION: (u8, u8) = (2, 4);
@@ -316,12 +329,63 @@ pub struct CompiledShader {
     pub metal_entry_points: Vec<(String, String)>,
     pub reflection: Reflection,
     pub layout: Option<HostLayout>,
+    /// The `FrameUniforms` the module declares (a kernel's is always canonical), so the host fills
+    /// that many bytes; `None` when it declares no frame.
+    pub frame: Option<FrameLayout>,
+    /// The binding map, in binding order: with a layout, every binding its pass's host fills (from the
+    /// pass's input list, whether or not the shader declares it); without one, §3.3's binding for
+    /// each group-0 resource the module declares. Each gives its WGSL group, binding and name, MSL
+    /// index, GLSL name and unit, and SPIR-V descriptor set and binding. naga wrote every target to it
+    /// (checked; see the module docs).
+    pub bindings: Vec<HostBinding>,
     pub libs: Vec<LibLink>,
     pub segments: Vec<SourceSegment>,
     pub notes: Vec<String>,
 }
 
 impl CompiledShader {
+    /// The `PackedLayout` of the module's `Params` (from its manifest's layout, which the shader's
+    /// `Params` matches), when it was compiled against one.
+    pub fn packed_layout(&self) -> Option<PackedLayout> {
+        self.layout.as_ref().map(|layout| layout.params.packed())
+    }
+
+    /// The `ShaderBundle` of `docs/skin-dsl-and-springs.md` §3: [`CompiledShader::to_bundle_json`] (the
+    /// targets and entry points) with what a runtime needs to fill and bind them, from this same
+    /// compile:
+    /// - `frame_layout`: [`FrameLayout::to_json`], with `y_sign` for each target, or `null`.
+    /// - `packed_layout`: [`PackedLayout::to_json`] (std140 byte offsets and kinds), or `null`.
+    /// - `binding_map`: [`CompiledShader::binding_map_json`].
+    ///
+    /// dotwork-schema's `CompiledShaderBundle` reads it, keeping the three as its unknown keys.
+    pub fn to_shader_bundle_json(&self) -> Value {
+        let mut value = self.to_bundle_json();
+        value["frame_layout"] = self.frame.map_or(Value::Null, FrameLayout::to_json);
+        value["packed_layout"] = self.packed_layout().map_or(Value::Null, |packed| packed.to_json());
+        value["binding_map"] = self.binding_map_json();
+        value
+    }
+
+    /// Whether the shader declares the resource at `@group(0) @binding(binding)`.
+    pub fn declares(&self, binding: u32) -> bool {
+        self.reflection.resource(HOST_GROUP, binding).is_some()
+    }
+
+    /// [`HostBinding::to_json`] for each of [`CompiledShader::bindings`], with `declared`: whether the
+    /// shader declares it (a binding it doesn't is still filled by the host, and is in no target).
+    pub fn binding_map_json(&self) -> Value {
+        let bindings: Vec<Value> = self
+            .bindings
+            .iter()
+            .map(|binding| {
+                let mut value = binding.to_json();
+                value["declared"] = Value::from(self.declares(binding.binding));
+                value
+            })
+            .collect();
+        Value::from(bindings)
+    }
+
     /// The render host's `CompiledShaderBundle` (`libs/render-host/src/runtime/types.ts`): the selected
     /// targets (text, and SPIR-V as a list of words) and the entry points.
     pub fn to_bundle_json(&self) -> Value {
@@ -349,15 +413,15 @@ impl CompiledShader {
         self.spirv.as_deref().map(spirv_bytes)
     }
 
-    /// The bundle plus everything the compiler worked out: mode, entries, layout, reflection, libs,
-    /// segments and notes.
+    /// The shader bundle ([`CompiledShader::to_shader_bundle_json`]) plus everything the compiler
+    /// worked out: mode, entries, layout, reflection, libs, segments and notes.
     pub fn to_json(&self) -> Value {
         let metal_entry_points: Vec<Value> = self
             .metal_entry_points
             .iter()
             .map(|(wgsl, metal)| json!({ "wgsl": wgsl, "metal": metal }))
             .collect();
-        let mut value = self.to_bundle_json();
+        let mut value = self.to_shader_bundle_json();
         value["written"] = Value::from(self.targets.names());
         if self.metal_msl.is_some() {
             value["msl_version"] = Value::from(format!("{}.{}", MSL_VERSION.0, MSL_VERSION.1));
@@ -508,13 +572,18 @@ pub fn compile_wgsl(input: &WgslInput<'_>) -> Result<CompiledShader, ShaderError
     let vertex_entry = pick_entry(&module, ShaderStage::Vertex, "vs_main")?;
 
     let mut notes = Vec::new();
-    if let Some(host) = input.host {
-        let report = check_host_contract(&reflection, host, &fragment_entry);
-        if !report.problems.is_empty() {
-            return Err(ShaderError::HostContract(report.problems));
+    let frame = match input.host {
+        Some(host) => {
+            let report = check_host_contract(&reflection, host, &fragment_entry);
+            if !report.problems.is_empty() {
+                return Err(ShaderError::HostContract(report.problems));
+            }
+            notes.extend(report.notes);
+            report.frame
         }
-        notes.extend(report.notes);
-    }
+        None => reflection.frame_layout(),
+    };
+    let bindings = pass_bindings(input.host, &reflection);
     for link in &libs {
         match link.status {
             LibStatus::AlreadyInSource => {
@@ -534,15 +603,16 @@ pub fn compile_wgsl(input: &WgslInput<'_>) -> Result<CompiledShader, ShaderError
         return Err(ShaderError::Input("No targets to write.".to_string()));
     }
     let (metal_msl, metal_entry_points) = if targets.metal_msl {
-        let (text, names) = write_msl(&module, &info)?;
+        let (text, names) = write_msl(&module, &info, &bindings)?;
         (Some(text), names)
     } else {
         (None, Vec::new())
     };
     let glsl_es300 = if targets.glsl_es300 {
-        let text = enforce_highp(write_glsl_fragment(&module, &info, &fragment_entry)?)?;
+        let (text, glsl_names) = write_glsl_fragment(&module, &info, &fragment_entry, &bindings)?;
+        let text = enforce_highp(text)?;
         if input.host.is_some() {
-            let problems = check_glsl_names(&text, &reflection, &fragment_entry);
+            let problems = check_glsl_names(&text, &glsl_names, &bindings, &reflection, &fragment_entry);
             if !problems.is_empty() {
                 return Err(ShaderError::HostContract(problems));
             }
@@ -575,6 +645,8 @@ pub fn compile_wgsl(input: &WgslInput<'_>) -> Result<CompiledShader, ShaderError
         metal_entry_points,
         reflection,
         layout: input.host.cloned(),
+        frame,
+        bindings,
         libs,
         segments: assembled.segments,
         notes,
@@ -598,24 +670,65 @@ fn pick_entry(module: &Module, stage: ShaderStage, preferred: &str) -> Result<Op
     }
 }
 
-/// MSL with every host binding at the slot the host's Metal pipeline uses: buffers 0 and 1, textures
-/// and samplers 0 (image) and 1 (mask). A resource outside the host's table makes naga fail rather
-/// than invent a binding.
-fn write_msl(module: &Module, info: &ModuleInfo) -> Result<(String, Vec<(String, String)>), ShaderError> {
+/// The bindings the host fills: the pass's ([`HostLayout::bindings`], from its input list) when the
+/// module is compiled against a layout, else §3.3's binding for each group-0 resource it declares
+/// ([`HostBinding::by_rule`]).
+fn pass_bindings(host: Option<&HostLayout>, reflection: &Reflection) -> Vec<HostBinding> {
+    if let Some(host) = host {
+        return host.bindings();
+    }
+    let mut bindings: Vec<HostBinding> = reflection
+        .resources
+        .iter()
+        .filter(|resource| resource.group == HOST_GROUP)
+        .filter_map(|resource| HostBinding::by_rule(resource.binding, resource.name.as_deref().unwrap_or_default()))
+        .collect();
+    bindings.sort_by_key(|binding| binding.binding);
+    bindings.dedup_by_key(|binding| binding.binding);
+    bindings
+}
+
+/// The MSL binding map naga is given for every entry point: `FrameUniforms` at `[[buffer(0)]]`,
+/// `Params` at `[[buffer(1)]]`, slot k's texture (binding 2 + 2k) at `[[texture(k)]]` and its sampler
+/// (binding 3 + 2k) at `[[sampler(k)]]`, for each binding of the pass.
+pub fn msl_binding_map(bindings: &[HostBinding]) -> BTreeMap<ResourceBinding, msl::BindTarget> {
     let mut resources: BTreeMap<ResourceBinding, msl::BindTarget> = BTreeMap::new();
-    for slot in HOST_SLOTS {
-        let target = match slot.resource {
+    for binding in bindings {
+        let index = binding.msl_index();
+        let target = match binding.resource {
             HostResource::FrameUniforms | HostResource::Params => {
-                msl::BindTarget { buffer: Some(slot.msl_index), ..Default::default() }
+                msl::BindTarget { buffer: Some(index), ..Default::default() }
             }
-            HostResource::Texture(_) => msl::BindTarget { texture: Some(slot.msl_index), ..Default::default() },
-            HostResource::Sampler(_) => msl::BindTarget {
-                sampler: Some(msl::BindSamplerTarget::Resource(slot.msl_index)),
+            HostResource::Texture => msl::BindTarget { texture: Some(index), ..Default::default() },
+            HostResource::Sampler => msl::BindTarget {
+                sampler: Some(msl::BindSamplerTarget::Resource(index)),
                 ..Default::default()
             },
         };
-        resources.insert(ResourceBinding { group: HOST_GROUP, binding: slot.binding }, target);
+        resources.insert(ResourceBinding { group: HOST_GROUP, binding: binding.binding }, target);
     }
+    resources
+}
+
+/// The GLSL binding map naga is given: each uniform block's binding point (frame 0, params 1) and
+/// slot k's texture unit k, for each binding of the pass. A sampler has no entry: GLSL folds it into
+/// its texture.
+pub fn glsl_binding_map(bindings: &[HostBinding]) -> BTreeMap<ResourceBinding, u8> {
+    bindings
+        .iter()
+        .filter(|binding| binding.resource != HostResource::Sampler)
+        .map(|binding| (ResourceBinding { group: HOST_GROUP, binding: binding.binding }, binding.glsl_unit()))
+        .collect()
+}
+
+/// MSL with every host binding at the slot the host's Metal pipeline uses ([`msl_binding_map`]). A
+/// resource outside the pass's bindings makes naga fail rather than invent a binding.
+fn write_msl(
+    module: &Module,
+    info: &ModuleInfo,
+    bindings: &[HostBinding],
+) -> Result<(String, Vec<(String, String)>), ShaderError> {
+    let resources = msl_binding_map(bindings);
     let per_entry_point_map: BTreeMap<String, msl::EntryPointResources> = module
         .entry_points
         .iter()
@@ -649,19 +762,23 @@ fn write_msl(module: &Module, info: &ModuleInfo) -> Result<(String, Vec<(String,
     Ok((text, names))
 }
 
-/// GLSL ES 3.00 (WebGL 2) for the fragment entry. Unused uniforms stay in, so the block and sampler
-/// names the WebGL host looks up always exist.
-fn write_glsl_fragment(module: &Module, info: &ModuleInfo, entry: &str) -> Result<String, ShaderError> {
-    let mut binding_map: BTreeMap<ResourceBinding, u8> = BTreeMap::new();
-    for slot in HOST_SLOTS {
-        if slot.glsl_name.is_some() {
-            binding_map.insert(ResourceBinding { group: HOST_GROUP, binding: slot.binding }, slot.glsl_unit);
-        }
-    }
+/// The name naga's GLSL gives a resource: `(group, binding, name)`.
+type GlslName = (u32, u32, String);
+
+/// GLSL ES 3.00 (WebGL 2) for the fragment entry, bound by [`glsl_binding_map`], with the names
+/// naga's reflection gives the resources the entry uses: each uniform block's name, and each
+/// texture's sampler uniform (for its texture and its sampler). Unused uniforms stay in, so the block
+/// and sampler names the WebGL host looks up always exist.
+fn write_glsl_fragment(
+    module: &Module,
+    info: &ModuleInfo,
+    entry: &str,
+    bindings: &[HostBinding],
+) -> Result<(String, Vec<GlslName>), ShaderError> {
     let options = glsl::Options {
         version: glsl::Version::Embedded { version: 300, is_webgl: true },
         writer_flags: glsl::WriterFlags::INCLUDE_UNUSED_ITEMS,
-        binding_map,
+        binding_map: glsl_binding_map(bindings),
         ..Default::default()
     };
     let pipeline =
@@ -672,7 +789,7 @@ fn write_glsl_fragment(module: &Module, info: &ModuleInfo, entry: &str) -> Resul
         message: error_chain(&error),
     };
     let mut text = String::new();
-    {
+    let reflection = {
         let mut writer = glsl::Writer::new(
             &mut text,
             module,
@@ -682,9 +799,27 @@ fn write_glsl_fragment(module: &Module, info: &ModuleInfo, entry: &str) -> Resul
             naga::proc::BoundsCheckPolicies::default(),
         )
         .map_err(backend_error)?;
-        writer.write().map_err(backend_error)?;
+        writer.write().map_err(backend_error)?
+    };
+    let binding_of = |handle: naga::Handle<naga::GlobalVariable>| {
+        module.global_variables[handle].binding.as_ref().map(|binding| (binding.group, binding.binding))
+    };
+    let mut names: Vec<GlslName> = Vec::new();
+    for (handle, name) in &reflection.uniforms {
+        if let Some((group, binding)) = binding_of(*handle) {
+            names.push((group, binding, name.clone()));
+        }
     }
-    Ok(text)
+    for (name, mapping) in &reflection.texture_mapping {
+        for handle in std::iter::once(mapping.texture).chain(mapping.sampler) {
+            if let Some((group, binding)) = binding_of(handle) {
+                names.push((group, binding, name.clone()));
+            }
+        }
+    }
+    names.sort();
+    names.dedup();
+    Ok((text, names))
 }
 
 /// Makes sure a GLSL ES fragment declares [`GLSL_PRECISION`] in its header: after `#version` and any
@@ -753,8 +888,9 @@ fn write_spirv(module: &Module, info: &ModuleInfo) -> Result<Vec<u32>, ShaderErr
 }
 
 /// The SPIR-V reads back as a Vulkan module: SPIR-V [`SPIRV_VERSION`], the `Logical GLSL450` memory
-/// model, an `OpEntryPoint` for every WGSL entry point with its stage, and `OriginUpperLeft` on each
-/// fragment entry point.
+/// model, an `OpEntryPoint` for every WGSL entry point with its stage, `OriginUpperLeft` on each
+/// fragment entry point, and every descriptor set and binding one the WGSL declares (group and
+/// binding), each on one variable.
 fn check_spirv(words: &[u32], module: &Module) -> Result<(), ShaderError> {
     let refuse = |entry_point: &str, message: String| ShaderError::Backend {
         target: "spirv".into(),
@@ -779,21 +915,71 @@ fn check_spirv(words: &[u32], module: &Module) -> Result<(), ShaderError> {
             return Err(refuse(&entry.name, "the fragment entry point lacks OriginUpperLeft.".to_string()));
         }
     }
+    let declared: Vec<(u32, u32)> = module
+        .global_variables
+        .iter()
+        .filter_map(|(_, global)| global.binding.as_ref().map(|binding| (binding.group, binding.binding)))
+        .collect();
+    let written = info.binding_pairs();
+    if let Some(pair) = written.windows(2).find(|pair| pair[0] == pair[1]).map(|pair| pair[0]) {
+        return Err(refuse("*", format!("descriptor set {} binding {} is on more than one variable.", pair.0, pair.1)));
+    }
+    if let Some((set, binding)) = written.iter().find(|&pair| !declared.contains(pair)) {
+        return Err(refuse(
+            "*",
+            format!("the SPIR-V binds descriptor set {set} binding {binding}, which the WGSL doesn't declare."),
+        ));
+    }
     Ok(())
 }
 
-/// The names `wgsl-engine.ts` looks up must be in the GLSL. naga numbers uniform blocks in
-/// declaration order, so `Params_block_1Fragment` also needs `FrameUniforms` declared first.
-fn check_glsl_names(glsl: &str, reflection: &Reflection, fragment_entry: &str) -> Vec<String> {
+/// The names the WebGL host looks up ([`HostBinding::glsl_name`] for each binding of the pass the
+/// shader declares) must be in the GLSL, and every name naga's reflection gives a resource must be
+/// the one the host looks up for it: a sampler is folded into its own slot's texture. naga numbers
+/// uniform blocks in declaration order, so `Params_block_1Fragment` also needs `FrameUniforms`
+/// declared first.
+fn check_glsl_names(
+    glsl: &str,
+    names: &[GlslName],
+    bindings: &[HostBinding],
+    reflection: &Reflection,
+    fragment_entry: &str,
+) -> Vec<String> {
     let mut problems = Vec::new();
-    for slot in HOST_SLOTS {
-        let Some(name) = slot.glsl_name else { continue };
-        if reflection.resource(HOST_GROUP, slot.binding).is_some() && !glsl.contains(name) {
+    for binding in bindings {
+        if binding.resource == HostResource::Sampler || reflection.resource(HOST_GROUP, binding.binding).is_none() {
+            continue;
+        }
+        let name = binding.glsl_name();
+        if !glsl_declares(glsl, &name) {
+            let hint = match binding.resource {
+                HostResource::FrameUniforms | HostResource::Params => {
+                    " Declare `frame` (binding 0) before `params` (binding 1)."
+                }
+                _ => "",
+            };
             problems.push(format!(
-                "The GLSL ES 3.00 output has no `{name}`, which the WebGL host looks up for @binding({}). Declare \
-                 `frame` (binding 0) before `params` (binding 1).",
-                slot.binding
+                "The GLSL ES 3.00 output has no `{name}`, which the WebGL host looks up for @binding({}) (`{}`).{hint}",
+                binding.binding, binding.var_name
             ));
+        }
+    }
+    for (group, binding, name) in names {
+        let expected = if *group == HOST_GROUP {
+            bindings.iter().find(|host| host.binding == *binding).map(HostBinding::glsl_name)
+        } else {
+            None
+        };
+        match expected {
+            Some(expected) if expected == *name => {}
+            Some(expected) => problems.push(format!(
+                "naga's GLSL ES 3.00 names @group({group}) @binding({binding}) `{name}`; the WebGL host looks it up \
+                 as `{expected}`."
+            )),
+            None => problems.push(format!(
+                "naga's GLSL ES 3.00 binds @group({group}) @binding({binding}) as `{name}`, which the WebGL host \
+                 doesn't look up."
+            )),
         }
     }
     let reads_uv =
@@ -807,6 +993,75 @@ fn check_glsl_names(glsl: &str, reflection: &Reflection, fragment_entry: &str) -
     problems
 }
 
+/// Whether `name` is a whole identifier in the GLSL.
+fn glsl_declares(glsl: &str, name: &str) -> bool {
+    glsl.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).any(|word| word == name)
+}
+
+/// One shader pass to compile: the route an exporter (or any host) takes for a `wgsl` pass of a skin
+/// or a module manifest's `wgsl` target.
+#[derive(Debug, Clone, Copy)]
+pub struct ShaderPass<'a> {
+    /// The pass's params and inputs, in the module manifest's representation (params in order with
+    /// their types, hidden ones included; inputs with their kinds and ports). Its `targets` aren't
+    /// read: `libs` say what to link.
+    pub view: &'a ModuleView,
+    /// The pass's WGSL: a kernel (`fn shade`) or a complete module.
+    pub source: &'a str,
+    /// What diagnostics call the source (`shaders/currents.wgsl`).
+    pub label: &'a str,
+    /// Libs by name (`lt::hash`: a `wgsl` target's `libs`, a skin pass's `uses`).
+    pub libs: &'a [String],
+    /// `feedback: true` (§4.3): the pass also reads its own last frame, bound as `prev` in the slot
+    /// after its texture inputs.
+    pub feedback: bool,
+    /// Searched for `spices/wgsl/<name>.wgsl` before the drawer.
+    pub module_dir: Option<&'a Path>,
+    /// The spice drawer (`libs/spices`).
+    pub spices_dir: Option<&'a Path>,
+    pub targets: TargetSet,
+}
+
+impl<'a> ShaderPass<'a> {
+    /// A pass with no libs, no feedback and no folders, written to every target.
+    pub fn new(view: &'a ModuleView, source: &'a str, label: &'a str) -> ShaderPass<'a> {
+        ShaderPass {
+            view,
+            source,
+            label,
+            libs: &[],
+            feedback: false,
+            module_dir: None,
+            spices_dir: None,
+            targets: TargetSet::ALL,
+        }
+    }
+
+    /// What the host binds for the pass ([`HostLayout::for_pass`]).
+    pub fn layout(&self) -> Result<HostLayout, ShaderError> {
+        HostLayout::for_pass(self.view, self.feedback)
+    }
+}
+
+/// Compiles one pass against the layout its params and inputs make ([`ShaderPass::layout`]). A
+/// kernel gets the generated prelude (canonical frame, `Params`, a texture and sampler per texture
+/// input and for feedback, `lt_dpdy` / `lt_grad`) and entry points; a complete module is checked
+/// against the same layout. [`CompiledShader::to_shader_bundle_json`] is the artifact: the targets
+/// with the frame layout, `PackedLayout` and binding map of this compile.
+pub fn compile_pass(pass: &ShaderPass<'_>) -> Result<CompiledShader, ShaderError> {
+    let host = pass.layout()?;
+    compile_wgsl(&WgslInput {
+        source: pass.source,
+        label: pass.label,
+        libs: pass.libs,
+        host: Some(&host),
+        module_dir: pass.module_dir,
+        spices_dir: pass.spices_dir,
+        mode: WgslMode::Auto,
+        targets: pass.targets,
+    })
+}
+
 /// Compiles a module's WGSL source against its manifest (a `serde_json::Value` of `module.json`):
 /// the host layout comes from the params and inputs, the libs from the `wgsl` target.
 pub fn compile_module_source(
@@ -818,18 +1073,8 @@ pub fn compile_module_source(
     targets: TargetSet,
 ) -> Result<CompiledShader, ShaderError> {
     let module = ModuleView::from_json(manifest)?;
-    let host = module.host_layout()?;
     let libs = module.wgsl_target().map(|target| target.libs.clone()).unwrap_or_default();
-    compile_wgsl(&WgslInput {
-        source,
-        label,
-        libs: &libs,
-        host: Some(&host),
-        module_dir,
-        spices_dir,
-        mode: WgslMode::Auto,
-        targets,
-    })
+    compile_pass(&ShaderPass { libs: &libs, module_dir, spices_dir, targets, ..ShaderPass::new(&module, source, label) })
 }
 
 /// Reads the `wgsl` target's entry (default `shader.wgsl`) from `module_dir` and compiles it with
@@ -935,6 +1180,223 @@ mod tests {
         assert_eq!(json["written"], json!(["wgsl", "metal_msl", "glsl_es300", "spirv"]));
         assert_eq!(json["msl_version"], "2.4");
         assert_eq!(json["spirv_version"], "1.0");
+    }
+
+    #[test]
+    fn a_kernel_ships_its_frame_packed_layout_and_binding_map() {
+        let host = host();
+        let compiled = compile_wgsl(&WgslInput { host: Some(&host), ..WgslInput::new(KERNEL, "k.wgsl") }).unwrap();
+        assert_eq!(compiled.frame, Some(FrameLayout::Canonical));
+        assert_eq!(compiled.reflection.frame_layout(), Some(FrameLayout::Canonical));
+        let bound: Vec<u32> = compiled.bindings.iter().map(|slot| slot.binding).collect();
+        assert_eq!(bound, [0, 1]);
+        assert_eq!(read_spirv(compiled.spirv.as_deref().unwrap()).unwrap().binding_pairs(), [(0, 0), (0, 1)]);
+
+        let bundle = compiled.to_shader_bundle_json();
+        assert_eq!(bundle["targets"], compiled.to_bundle_json()["targets"]);
+        assert_eq!(bundle["frame_layout"]["layout"], "canonical");
+        assert_eq!(bundle["frame_layout"]["size"], 48);
+        assert_eq!(bundle["frame_layout"]["y_sign"]["glsl_es300"], 1.0);
+        assert_eq!(bundle["frame_layout"]["y_sign"]["metal_msl"], -1.0);
+        assert_eq!(
+            bundle["packed_layout"],
+            json!({ "packing": "std140", "size": 16, "params": [{ "param": "gain", "kind": "number", "type": "f32", "offset": 0, "size": 4 }] })
+        );
+        assert_eq!(bundle["binding_map"][0]["msl"], "buffer(0)");
+        assert_eq!(bundle["binding_map"][1]["glsl"], "Params_block_1Fragment");
+        assert_eq!(bundle["binding_map"][1]["spirv"], json!({ "descriptor_set": 0, "binding": 1 }));
+        assert_eq!(bundle["binding_map"][1]["declared"], true);
+        // The schema's CompiledShaderBundle reads it and keeps the three as unknown keys.
+        let typed: dotwork_schema::CompiledShaderBundle = serde_json::from_value(bundle.clone()).unwrap();
+        assert_eq!(typed.unknown.get("packed_layout"), Some(&bundle["packed_layout"]));
+        assert_eq!(compiled.to_json()["binding_map"], bundle["binding_map"]);
+    }
+
+    /// Source image, mask, an overlay pass's surface and a video; a trigger takes no slot.
+    fn five_slot_view() -> ModuleView {
+        ModuleView::from_json(&json!({
+            "inputs": [
+                { "id": "source", "kind": "image", "port": "surface" },
+                { "id": "mask", "kind": "mask", "port": "surface" },
+                { "id": "overlay", "kind": "surface", "port": "surface" },
+                { "id": "clip", "kind": "video" },
+                { "id": "tap", "kind": "trigger" }
+            ],
+            "params": [{ "id": "gain", "type": "number" }]
+        }))
+        .unwrap()
+    }
+
+    /// Samples every slot of [`five_slot_view`] with feedback, each texture with its own sampler.
+    const FIVE_SLOT_KERNEL: &str = "\
+fn shade(uv: vec2<f32>) -> vec4<f32> {
+    let base = textureSample(source_tex, source_samp, uv);
+    let matte = textureSample(mask_tex, mask_samp, uv).r;
+    let title = textureSample(overlay_tex, overlay_samp, uv);
+    let film = textureSample(clip_tex, clip_samp, uv);
+    let last = textureSample(prev_tex, prev_samp, uv);
+    let fresh = mix(base, film, params.gain * matte);
+    return mix(mix(fresh, last, 0.9 * frame.calm), title, title.a);
+}
+";
+
+    /// `name -> attribute` for the arguments of an MSL function: the identifier before each `[[...]]`
+    /// in its signature.
+    fn msl_arguments(msl: &str, function: &str) -> BTreeMap<String, String> {
+        let start = msl.find(&format!(" {function}(")).expect("the MSL defines the function");
+        let end = start + msl[start..].find(") {").expect("the signature ends");
+        let mut rest = &msl[start..end];
+        let mut arguments = BTreeMap::new();
+        while let Some(open) = rest.find("[[") {
+            let close = open + rest[open..].find("]]").expect("the attribute closes");
+            let before = rest[..open].trim_end();
+            let name_at = before.rfind(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).map_or(0, |at| at + 1);
+            arguments.insert(before[name_at..].to_string(), rest[open + 2..close].to_string());
+            rest = &rest[close + 2..];
+        }
+        arguments
+    }
+
+    #[test]
+    fn the_naga_binding_maps_follow_the_pass_bindings() {
+        let view = five_slot_view();
+        let bindings = HostLayout::for_pass(&view, true).unwrap().bindings();
+        let msl = msl_binding_map(&bindings);
+        let at = |binding: u32| &msl[&ResourceBinding { group: 0, binding }];
+        assert_eq!((at(0).buffer, at(1).buffer), (Some(0), Some(1)));
+        assert_eq!(
+            [2, 4, 6, 8, 10].map(|binding| at(binding).texture),
+            [Some(0), Some(1), Some(2), Some(3), Some(4)]
+        );
+        for k in 0..5u8 {
+            let sampler = &at(3 + 2 * u32::from(k)).sampler;
+            assert!(matches!(sampler, Some(msl::BindSamplerTarget::Resource(index)) if *index == k), "{sampler:?}");
+        }
+        assert_eq!(msl.len(), 12);
+        let glsl: Vec<(u32, u8)> =
+            glsl_binding_map(&bindings).into_iter().map(|(binding, unit)| (binding.binding, unit)).collect();
+        assert_eq!(glsl, [(0, 0), (1, 1), (2, 0), (4, 1), (6, 2), (8, 3), (10, 4)]);
+    }
+
+    #[test]
+    fn a_pass_binds_every_texture_input_and_its_feedback_on_every_target() {
+        let view = five_slot_view();
+        let pass = ShaderPass { feedback: true, ..ShaderPass::new(&view, FIVE_SLOT_KERNEL, "five.wgsl") };
+        let compiled = compile_pass(&pass).unwrap();
+        assert_eq!(compiled.frame, Some(FrameLayout::Canonical));
+        let table: Vec<(u32, &str, String)> = compiled
+            .bindings
+            .iter()
+            .map(|binding| (binding.binding, binding.var_name.as_str(), binding.msl_attribute()))
+            .collect();
+        let expected = [
+            (0, "frame", "buffer(0)"),
+            (1, "params", "buffer(1)"),
+            (2, "source_tex", "texture(0)"),
+            (3, "source_samp", "sampler(0)"),
+            (4, "mask_tex", "texture(1)"),
+            (5, "mask_samp", "sampler(1)"),
+            (6, "overlay_tex", "texture(2)"),
+            (7, "overlay_samp", "sampler(2)"),
+            (8, "clip_tex", "texture(3)"),
+            (9, "clip_samp", "sampler(3)"),
+            (10, "prev_tex", "texture(4)"),
+            (11, "prev_samp", "sampler(4)"),
+        ];
+        assert_eq!(table, expected.map(|(binding, name, msl)| (binding, name, msl.to_string())));
+
+        // Metal: naga put each resource at the table's index in fs_main's signature.
+        let msl = compiled.metal_msl.as_deref().unwrap();
+        let fs = &compiled.metal_entry_points.iter().find(|(wgsl, _)| wgsl == "fs_main").unwrap().1;
+        let arguments = msl_arguments(msl, fs);
+        for binding in &compiled.bindings {
+            assert_eq!(arguments.get(&binding.var_name), Some(&binding.msl_attribute()), "{msl}");
+        }
+        assert!(!msl.contains("[[user(fake"), "{msl}");
+
+        // GLSL: naga's own reflection names each resource the way the host looks it up, and the text
+        // declares every name.
+        let (module, info) = parse_and_validate(&compiled.wgsl, &compiled.segments).unwrap();
+        let (_, names) = write_glsl_fragment(&module, &info, "fs_main", &compiled.bindings).unwrap();
+        let looked_up: Vec<GlslName> =
+            compiled.bindings.iter().map(|binding| (0, binding.binding, binding.glsl_name())).collect();
+        assert_eq!(names, looked_up);
+        let glsl = compiled.glsl_es300.as_deref().unwrap();
+        for name in ["_group_0_binding_6_fs", "_group_0_binding_8_fs", "_group_0_binding_10_fs"] {
+            assert!(glsl_declares(glsl, name), "{name}");
+        }
+
+        // SPIR-V: one variable at each (set 0, binding) of the table.
+        let pairs = read_spirv(compiled.spirv.as_deref().unwrap()).unwrap().binding_pairs();
+        assert_eq!(pairs, compiled.bindings.iter().map(HostBinding::spirv_binding).collect::<Vec<_>>());
+
+        // The emitted table is the pass's, from its input list.
+        let map = compiled.to_shader_bundle_json()["binding_map"].clone();
+        assert_eq!(map.as_array().unwrap().len(), 12);
+        assert_eq!(
+            map[10],
+            json!({
+                "group": 0, "binding": 10, "name": "prev_tex", "resource": "texture", "slot": 4, "role": "feedback",
+                "input": "prev", "wgsl_type": "texture_2d<f32>", "msl": "texture(4)", "glsl": "_group_0_binding_10_fs",
+                "glsl_unit": 4, "spirv": { "descriptor_set": 0, "binding": 10 }, "declared": true
+            })
+        );
+        assert_eq!(map[6]["input"], "overlay");
+        assert_eq!(map[8]["role"], "video");
+    }
+
+    #[test]
+    fn a_complete_module_reads_the_inputs_the_host_binds() {
+        let view = five_slot_view();
+        let layout = HostLayout::for_pass(&view, false).unwrap();
+        let complete = format!("{}\n{KERNEL}\n{ENTRY_POINTS_WGSL}", layout.prelude_wgsl());
+        let compiled = compile_wgsl(&WgslInput { host: Some(&layout), ..WgslInput::new(&complete, "c.wgsl") }).unwrap();
+        assert_eq!(compiled.mode, WgslMode::Complete);
+        assert_eq!(compiled.bindings.len(), 10);
+
+        let problems = |source: &str| match compile_wgsl(&WgslInput { host: Some(&layout), ..WgslInput::new(source, "c.wgsl") })
+        {
+            Err(ShaderError::HostContract(problems)) => problems,
+            other => panic!("expected a host contract error, got {other:?}"),
+        };
+        assert_eq!(
+            problems(&complete.replace("var clip_tex", "var film_tex")),
+            ["`film_tex` at @group(0) @binding(8): the host binds `clip_tex` there, filled from input \"clip\"."]
+        );
+        let extra = complete.replace("\n\nfn lt_dpdy", "\n@group(0) @binding(12) var extra_tex: texture_2d<f32>;\n\nfn lt_dpdy");
+        assert_eq!(
+            problems(&extra),
+            [
+                "`extra_tex` at @group(0) @binding(12) is texture slot 5's texture, but no input fills slot 5: the inputs \
+                 fill slot 0 (source), slot 1 (mask), slot 2 (overlay), slot 3 (clip)."
+            ]
+        );
+    }
+
+    #[test]
+    fn a_saved_legacy_frame_is_read_from_its_reflection() {
+        let host = host();
+        let legacy = format!(
+            "{}\n{}\n@group(0) @binding(0) var<uniform> frame: FrameUniforms;\n@group(0) @binding(1) var<uniform> params: Params;\n\
+             struct VsOut {{ @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32>, }}\n{KERNEL}\n{ENTRY_POINTS_WGSL}",
+            FrameLayout::Legacy.wgsl_struct(),
+            host.params.wgsl_struct()
+        );
+        let compiled = compile_wgsl(&WgslInput { host: Some(&host), ..WgslInput::new(&legacy, "saved.wgsl") }).unwrap();
+        assert_eq!(compiled.mode, WgslMode::Complete);
+        assert_eq!(compiled.frame, Some(FrameLayout::Legacy));
+        assert_eq!(compiled.to_shader_bundle_json()["frame_layout"]["size"], 32);
+        assert_eq!(compiled.to_shader_bundle_json()["frame_layout"]["y_sign"], Value::Null);
+        assert!(compiled.notes.iter().any(|note| note.starts_with("FrameUniforms is the legacy 32-byte frame")));
+
+        // A frame that is neither is refused, and the difference is named against the canonical one.
+        let odd = legacy.replace("    calm: f32,\n", "    calm: f32,\n    aspect: f32,\n");
+        match compile_wgsl(&WgslInput { host: Some(&host), ..WgslInput::new(&odd, "odd.wgsl") }).unwrap_err() {
+            ShaderError::HostContract(problems) => {
+                assert!(problems.iter().any(|problem| problem.starts_with("FrameUniforms: field 8")), "{problems:?}")
+            }
+            other => panic!("expected a host contract error, got {other}"),
+        }
     }
 
     #[test]

@@ -59,6 +59,29 @@ pub fn folders_with(dir: &Path, file: &str) -> Vec<(String, PathBuf)> {
     found
 }
 
+/// `(name, attribute)` for each argument of an MSL function naga wrote, in order: the identifier
+/// before each `[[...]]` in the function's signature (`constant Params& params [[buffer(1)]]` is
+/// `("params", "buffer(1)")`). Panics when the MSL has no such function.
+pub fn msl_arguments(msl: &str, function: &str) -> Vec<(String, String)> {
+    let start = msl.find(&format!(" {function}(")).unwrap_or_else(|| panic!("the MSL has no function {function}"));
+    let end = start + msl[start..].find(") {").unwrap_or_else(|| panic!("{function}'s signature doesn't end"));
+    let mut rest = &msl[start..end];
+    let mut arguments = Vec::new();
+    while let Some(open) = rest.find("[[") {
+        let close = open + rest[open..].find("]]").unwrap_or_else(|| panic!("an attribute of {function} doesn't close"));
+        let before = rest[..open].trim_end();
+        let name_at = before.rfind(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).map_or(0, |at| at + 1);
+        arguments.push((before[name_at..].to_string(), rest[open + 2..close].to_string()));
+        rest = &rest[close + 2..];
+    }
+    arguments
+}
+
+/// Whether `name` is a whole identifier in shader text.
+pub fn has_identifier(text: &str, name: &str) -> bool {
+    text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).any(|word| word == name)
+}
+
 /// What checks Metal source on this machine.
 #[derive(Debug, Clone)]
 pub enum MetalVerifier {

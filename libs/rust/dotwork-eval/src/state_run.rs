@@ -196,6 +196,22 @@ impl StateRun {
         self.machine.evaluate(&self.epoch_inputs, &events, time - self.epoch, Some(base), &self.carry)
     }
 
+    /// What an evaluation resumes from: the inputs at the epoch, the carry, and the events since.
+    pub(crate) fn epoch_parts(&self) -> (&Map<String, Value>, &Carries, &[InputEvent]) {
+        (&self.epoch_inputs, &self.carry, &self.events)
+    }
+
+    /// Each non-blend layer's motion at canvas time `time`, in the epoch's time (canvas time minus
+    /// [`StateRun::epoch`]), and the base the machine resolved. Empty when the look has no states.
+    pub(crate) fn motions_at(&self, base: &Map<String, Value>, time: f64) -> (Map<String, Value>, Vec<(String, crate::state_machine::Motion)>) {
+        if self.look.states.is_empty() {
+            return (base.clone(), Vec::new());
+        }
+        let events: Vec<InputEvent> =
+            self.events.iter().map(|e| InputEvent { time: e.time - self.epoch, ..e.clone() }).collect();
+        self.machine.motions(&self.epoch_inputs, &events, time - self.epoch, Some(base), &self.carry)
+    }
+
     /// `values` with the states applied, each layer's status, whether any layer is mid-transition,
     /// and where each layer stands. The default layer `""` is left out of the status unless it has
     /// states.

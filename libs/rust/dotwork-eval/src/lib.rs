@@ -25,6 +25,8 @@
 pub mod color;
 pub mod curves;
 pub mod dials;
+pub mod frame;
+pub mod motion;
 pub mod num;
 pub mod pack;
 pub mod plan;
@@ -36,8 +38,16 @@ pub mod timeline;
 pub mod typed;
 pub mod value;
 
-pub use color::{HexColor, Rgba};
+pub use color::{HexColor, MixSpace, Rgba};
 pub use curves::{Curve, NaturalSpring, Progress, SpringPreset};
+pub use frame::{
+    ArenaError, ClockState, FeedbackSpec, FramePlan, FrameRecord, FrameWrite, OnResize, PassColorSpace, PassFormat, PassSpec,
+    PassWrite, ParamPacking, FRAME_RECORD_BYTES,
+};
+pub use motion::{
+    rest_span, shortest_delta, Damping, FluidField, MotionNode, MotionSpec, MotionTree, Phase, PhysicalSpring, SpringLane,
+    TransitionSlots,
+};
 pub use dials::{
     check, clamp, overrides, reset_plan, resolved, roll, roll_one, roll_plan, seed_to_vec4, RollMode, RollPlan,
     RollResult, RolledDial,
@@ -53,6 +63,8 @@ pub use plan::{
 };
 pub use rng::Rng;
 pub use spec::{DialSpec, DialType, InputKind, InputSpec, Look, SpecError};
-pub use state_machine::{evaluate, Carries, Carry, Evaluation, InputEvent, LayerStatus, Machine, Motion};
+pub use state_machine::{
+    evaluate, Carries, Carry, DialMotion, Evaluation, InputEvent, LaneTransition, Lanes, LayerStatus, Machine, Motion,
+};
 pub use state_run::{DialDriver, Refresh, StateRun};
 pub use timeline::{evaluate_project_timeline, SequenceFrame, SequenceItem};

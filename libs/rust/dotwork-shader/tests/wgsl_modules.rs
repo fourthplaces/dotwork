@@ -23,11 +23,13 @@ mod common;
 use std::path::PathBuf;
 
 use common::{
-    folders_with, metal_available, metal_compile_msl24, read_json, read_text, repo, spices_dir, validate_spirv,
+    folders_with, has_identifier, metal_available, metal_compile_msl24, msl_arguments, read_json, read_text, repo,
+    spices_dir, validate_spirv,
 };
 use dotwork_shader::{
-    compile_module_dir, compile_wgsl, read_spirv, CompiledShader, FieldType, HostLayout, LibStatus, ModuleView,
-    ShaderError, SlotRole, TargetSet, WgslInput, WgslMode, FRAME_FIELDS, GLSL_PRECISION, SPIRV_VERSION,
+    compile_module_dir, compile_wgsl, read_spirv, CompiledShader, FieldType, FrameLayout, HostBinding, HostLayout,
+    HostResource, LibStatus, ModuleView, ShaderError, TargetSet, WgslInput, WgslMode, FRAME_FIELDS, GLSL_PRECISION,
+    SPIRV_VERSION,
 };
 use naga::ShaderStage;
 use serde_json::Value;
@@ -177,21 +179,79 @@ fn check_targets(id: &str, compiled: &CompiledShader) {
     }
 }
 
-/// The GLSL names `wgsl-engine.ts` looks up, for each resource the module declares.
+/// The GLSL names `wgsl-engine.ts` looks up, for each resource the module declares: the binding
+/// map's, which for the frame, the params and the first image and mask are the names the host has
+/// always looked up.
 fn check_host_glsl(id: &str, compiled: &CompiledShader) {
     let glsl = glsl(id, compiled);
-    let names = [
-        (0, "FrameUniforms_block_0Fragment"),
-        (1, "Params_block_1Fragment"),
-        (2, "_group_0_binding_2_fs"),
-        (4, "_group_0_binding_4_fs"),
-    ];
-    for (binding, name) in names {
-        if compiled.reflection.resource(0, binding).is_some() {
-            assert!(glsl.contains(name), "{id}: GLSL has no {name}");
+    // What the WebGL host has always looked up for bindings 0 to 5 (a sampler by its texture's name).
+    let legacy = |binding: u32| match binding {
+        0 => Some("FrameUniforms_block_0Fragment"),
+        1 => Some("Params_block_1Fragment"),
+        2 | 3 => Some("_group_0_binding_2_fs"),
+        4 | 5 => Some("_group_0_binding_4_fs"),
+        _ => None,
+    };
+    for binding in compiled.bindings.iter().filter(|binding| compiled.declares(binding.binding)) {
+        let name = binding.glsl_name();
+        if binding.resource != HostResource::Sampler {
+            assert!(has_identifier(&glsl, &name), "{id}: GLSL has no {name} for `{}`", binding.var_name);
+        }
+        if let Some(legacy) = legacy(binding.binding) {
+            assert_eq!(name, legacy, "{id}: `{}` moved", binding.var_name);
         }
     }
     assert!(glsl.contains("_vs2fs_location0"), "{id}: GLSL doesn't read the host's uv");
+}
+
+/// Every resource naga put in the MSL fragment function's signature is in the binding map, at the
+/// map's `[[buffer(i)]]`, `[[texture(k)]]` or `[[sampler(k)]]`; every binding the module declares
+/// and the fragment stage reads is there.
+fn check_msl_bindings(id: &str, compiled: &CompiledShader) {
+    let msl = msl(id, compiled);
+    let fragment = compiled
+        .metal_entry_points
+        .iter()
+        .find(|(wgsl, _)| *wgsl == compiled.fragment_entry)
+        .map(|(_, metal)| metal.as_str())
+        .unwrap_or_else(|| panic!("{id}: no MSL fragment function"));
+    let arguments = msl_arguments(&msl, fragment);
+    let mut bound = Vec::new();
+    for (name, attribute) in &arguments {
+        if !["buffer(", "texture(", "sampler("].iter().any(|space| attribute.starts_with(space)) {
+            continue;
+        }
+        let binding = compiled
+            .bindings
+            .iter()
+            .find(|binding| binding.var_name == *name)
+            .unwrap_or_else(|| panic!("{id}: MSL binds `{name}` [[{attribute}]], which isn't in the binding map"));
+        assert_eq!(*attribute, binding.msl_attribute(), "{id}: `{name}`");
+        assert!(compiled.declares(binding.binding), "{id}: `{name}`");
+        bound.push(binding.binding);
+    }
+    assert!(!bound.is_empty(), "{id}: the fragment stage binds nothing: {arguments:?}");
+}
+
+/// The emitted `PackedLayout` is the `Params` naga laid out: each param at its member's offset, and
+/// the same size.
+fn check_packed_layout(id: &str, compiled: &CompiledShader) {
+    let packed = compiled.packed_layout().unwrap_or_else(|| panic!("{id}: no packed layout"));
+    let layout = compiled.layout.as_ref().unwrap();
+    let params = compiled.reflection.resource(0, 1).unwrap_or_else(|| panic!("{id}: no Params"));
+    assert_eq!(params.size, Some(packed.size), "{id}: Params size");
+    assert_eq!(params.members.len(), layout.params.fields.len(), "{id}");
+    for (member, field) in params.members.iter().zip(&layout.params.fields) {
+        let Some(param) = &field.param else { continue };
+        let entry = packed.param(param).unwrap_or_else(|| panic!("{id}: {param} isn't in the packed layout"));
+        assert_eq!(entry.offset, member.offset, "{id}: {param}");
+        assert_eq!(entry.ty.wgsl(), member.ty, "{id}: {param}");
+    }
+    let listed = packed.params.len();
+    assert_eq!(listed, layout.params.fields.iter().filter(|field| field.param.is_some()).count(), "{id}");
+    let json = compiled.to_shader_bundle_json();
+    assert_eq!(json["packed_layout"], packed.to_json(), "{id}");
+    assert_eq!(json["packed_layout"]["packing"], "std140", "{id}");
 }
 
 #[test]
@@ -233,7 +293,17 @@ fn every_starter_module_compiles_from_the_wgsl_it_ships() {
         // The manifest's Params layout is the one the shipped WGSL declares (checked inside compile_wgsl).
         let params = compiled.reflection.resource(0, 1).unwrap_or_else(|| panic!("{id}: no Params binding"));
         assert_eq!(params.size, Some(host.params.size), "{id}");
+        // Every shipped module was saved with the legacy 32-byte frame, and says so.
+        assert_eq!(compiled.frame, Some(FrameLayout::Legacy), "{id}");
+        let bundle = compiled.to_shader_bundle_json();
+        assert_eq!(bundle["frame_layout"]["size"], 32, "{id}");
+        assert_eq!(bundle["frame_layout"]["y_sign"], Value::Null, "{id}");
+        // The binding map is the manifest's: frame, params, then source and mask where they always were.
+        assert_eq!(compiled.bindings, host.bindings(), "{id}");
+        assert_eq!(bundle["binding_map"].as_array().map(Vec::len), Some(compiled.bindings.len()), "{id}");
+        check_packed_layout(&id, &compiled);
         check_targets(&id, &compiled);
+        check_msl_bindings(&id, &compiled);
         check_host_glsl(&id, &compiled);
         compiled_ids.push(id);
     }
@@ -242,11 +312,52 @@ fn every_starter_module_compiles_from_the_wgsl_it_ships() {
     assert_eq!(compiled_ids, WGSL_MODULES);
 }
 
+#[test]
+fn the_image_and_mask_modules_keep_their_bindings() {
+    // The general binding map leaves the first image at 2/3 and the first mask at 4/5, under the
+    // names, Metal indices and GLSL names the hosts have always used.
+    let expected = [
+        (0, "frame", "buffer(0)", "FrameUniforms_block_0Fragment"),
+        (1, "params", "buffer(1)", "Params_block_1Fragment"),
+        (2, "source_tex", "texture(0)", "_group_0_binding_2_fs"),
+        (3, "source_samp", "sampler(0)", "_group_0_binding_2_fs"),
+        (4, "mask_tex", "texture(1)", "_group_0_binding_4_fs"),
+        (5, "mask_samp", "sampler(1)", "_group_0_binding_4_fs"),
+    ]
+    .map(|(binding, name, msl, glsl)| (binding, name.to_string(), msl.to_string(), glsl.to_string()));
+    for id in ["omono-icon-wgsl", "riso-print"] {
+        let manifest = read_json(&repo().join("libs/render-host/assets/modules").join(id).join("module.json"));
+        let view = ModuleView::from_json(&manifest).unwrap();
+        let host = view.host_layout().unwrap();
+        let dir = compiled_dir(id);
+        let spices = spices_dir();
+        let source = read_text(&dir.join("shader.wgsl"));
+        let input = WgslInput {
+            host: Some(&host),
+            module_dir: Some(&dir),
+            spices_dir: Some(&spices),
+            ..WgslInput::new(&source, "shader.wgsl")
+        };
+        let compiled = compile_wgsl(&input).unwrap_or_else(|error| panic!("{id}: {error}"));
+        let rows: Vec<(u32, String, String, String)> = compiled
+            .bindings
+            .iter()
+            .map(|binding| (binding.binding, binding.var_name.clone(), binding.msl_attribute(), binding.glsl_name()))
+            .collect();
+        assert_eq!(rows, expected, "{id}");
+        let map = compiled.to_shader_bundle_json()["binding_map"].clone();
+        assert_eq!(map[2]["input"], "source", "{id}");
+        assert_eq!(map[4]["role"], "mask", "{id}");
+        assert_eq!(map[0]["declared"], true, "{id}");
+    }
+}
+
 /// A kernel that reads every frame field, every param and every texture slot of a layout.
 fn probe_kernel(host: &HostLayout) -> String {
     fn widen(expr: &str, ty: FieldType) -> String {
         match ty {
             FieldType::F32 => format!("vec4<f32>({expr})"),
+            FieldType::U32 => format!("vec4<f32>(f32({expr}))"),
             FieldType::Vec2 => format!("vec4<f32>({expr}, 0.0, 0.0)"),
             FieldType::Vec3 => format!("vec4<f32>({expr}, 0.0)"),
             FieldType::Vec4 => expr.to_string(),
@@ -260,11 +371,7 @@ fn probe_kernel(host: &HostLayout) -> String {
         text.push_str(&format!("    acc += {};\n", widen(&format!("params.{}", field.name), field.ty)));
     }
     for slot in &host.slots {
-        let (texture, sampler) = match slot.role {
-            SlotRole::Image => ("source_tex", "source_samp"),
-            SlotRole::Mask => ("mask_tex", "mask_samp"),
-        };
-        text.push_str(&format!("    acc += textureSample({texture}, {sampler}, uv);\n"));
+        text.push_str(&format!("    acc += textureSample({}, {}, uv);\n", slot.texture, slot.sampler));
     }
     text.push_str("    return acc;\n}\n");
     text
@@ -304,21 +411,33 @@ fn every_wgsl_manifest_compiles_as_a_kernel_with_its_libs() {
             let label = spices.join(format!("wgsl/{name}.wgsl")).display().to_string();
             assert!(compiled.segments.iter().any(|segment| segment.label == label), "{id}: {listed} not linked");
         }
+        // The probe reads every frame field, param and slot, so the fragment function takes every
+        // binding, each at the binding map's Metal index.
+        assert_eq!(compiled.frame, Some(FrameLayout::Canonical), "{id}");
         let msl = msl(&id, &compiled);
-        assert!(msl.contains("[[buffer(0)]]"), "{id}: frame isn't at buffer 0");
-        assert!(msl.contains("[[buffer(1)]]"), "{id}: params aren't at buffer 1");
+        let fragment = &compiled.metal_entry_points.iter().find(|(wgsl, _)| wgsl == "fs_main").unwrap().1;
+        let arguments = msl_arguments(&msl, fragment);
+        let bound: Vec<(String, String)> = arguments
+            .into_iter()
+            .filter(|(_, attribute)| ["buffer(", "texture(", "sampler("].iter().any(|space| attribute.starts_with(space)))
+            .collect();
+        let expected: Vec<(String, String)> =
+            host.bindings().iter().map(|binding| (binding.var_name.clone(), binding.msl_attribute())).collect();
+        assert_eq!(bound, expected, "{id}");
         for slot in &host.slots {
-            let index = match slot.role {
-                SlotRole::Image => 0,
-                SlotRole::Mask => 1,
-            };
-            assert!(msl.contains(&format!("[[texture({index})]]")), "{id}: {:?} texture", slot.role);
-            assert!(msl.contains(&format!("[[sampler({index})]]")), "{id}: {:?} sampler", slot.role);
+            let k = slot.index;
+            assert_eq!((slot.texture_binding(), slot.sampler_binding()), (2 + 2 * k, 3 + 2 * k), "{id}");
+            assert!(msl.contains(&format!("{} [[texture({k})]]", slot.texture)), "{id}: {}", slot.texture);
+            assert!(msl.contains(&format!("{} [[sampler({k})]]", slot.sampler)), "{id}: {}", slot.sampler);
         }
+        let pairs = read_spirv(compiled.spirv.as_deref().unwrap()).unwrap().binding_pairs();
+        assert_eq!(pairs, host.bindings().iter().map(HostBinding::spirv_binding).collect::<Vec<_>>(), "{id}");
         let params = compiled.reflection.resource(0, 1).unwrap();
         assert_eq!(params.size, Some(host.params.size), "{id}");
         assert_eq!(params.members.len(), host.params.fields.len(), "{id}");
+        check_packed_layout(&id, &compiled);
         check_targets(&id, &compiled);
+        check_msl_bindings(&id, &compiled);
         check_host_glsl(&id, &compiled);
     }
 }

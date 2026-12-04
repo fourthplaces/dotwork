@@ -39,6 +39,9 @@ pub fn clamped(spec: &DialSpec, value: &Value) -> Option<Value> {
                 return None;
             }
             let step = spec.step.filter(|s| *s > 0.0 && s.is_finite());
+            if let Some(period) = spec.wrap_period() {
+                return wrapped_number(spec, n, period, step);
+            }
             // Snap to the step first, then clamp, so the bounds always win.
             if let Some(step) = step {
                 let base = spec.min.filter(|m| m.is_finite()).unwrap_or(0.0);
@@ -90,6 +93,24 @@ pub fn clamped(spec: &DialSpec, value: &Value) -> Option<Value> {
         DialType::Vec3 => clamped_vector(spec, value, 3),
         DialType::Camera3d => clamped_camera(spec, value),
     }
+}
+
+/// A wrapping number (`"wrap": 360`): moved by whole periods into `[min, min + period)` (`min`
+/// defaults to 0) instead of held at the ends, then snapped to the step from `min` with the same
+/// decimal cleanup as any number; a snap that lands on `min + period` wraps back to `min`.
+fn wrapped_number(spec: &DialSpec, n: f64, period: f64, step: Option<f64>) -> Option<Value> {
+    let lo = spec.min.filter(|m| m.is_finite()).unwrap_or(0.0);
+    let wrap = |x: f64| lo + (x - lo).rem_euclid(period);
+    let mut n = wrap(n);
+    if let Some(step) = step {
+        n = lo + ((n - lo) / step).round() * step;
+        let places = decimals(step).max(decimals(lo)).max(decimals(period));
+        n = rounded(n, places);
+        if n >= lo + period {
+            n = rounded(wrap(n), places);
+        }
+    }
+    n.is_finite().then(|| from_f64(n))
 }
 
 /// `[x, y]` / `[x, y, z]` of finite numbers, each held to the dial's `min`/`max` when it has them.

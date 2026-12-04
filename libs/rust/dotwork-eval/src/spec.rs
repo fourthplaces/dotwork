@@ -15,6 +15,8 @@ use std::fmt;
 
 use serde_json::{Map, Value};
 
+use crate::color::MixSpace;
+use crate::motion::{MotionSpec, MotionTree};
 use crate::value::{get_array, get_bool, get_f64, get_object, get_str, get_strings, number};
 
 /// Why a look couldn't be read.
@@ -111,6 +113,10 @@ pub struct DialSpec {
     pub hidden: Option<bool>,
     /// `press: { policy: "fixed" }`: a roll with no dials named leaves it alone.
     pub roll_fixed: bool,
+    /// `"wrap": 360` on a number (docs/skin-dsl-and-springs.md, section 2.3): the period it wraps
+    /// by. Clamping wraps it modulo the period from `min` instead of holding it at the ends, and
+    /// motions take the shorter way round.
+    pub wrap: Option<f64>,
 }
 
 impl DialSpec {
@@ -132,7 +138,13 @@ impl DialSpec {
             cost: None,
             hidden: None,
             roll_fixed: false,
+            wrap: None,
         }
+    }
+
+    /// The wrap period, when the dial is a number with a finite positive `wrap`.
+    pub fn wrap_period(&self) -> Option<f64> {
+        self.wrap.filter(|w| self.ty == DialType::Number && w.is_finite() && *w > 0.0)
     }
 
     pub fn with_range(mut self, min: Option<f64>, max: Option<f64>, step: Option<f64>) -> Self {
@@ -199,6 +211,7 @@ impl DialSpec {
             role: get_str(o, "role").map(str::to_owned),
             unit: get_str(o, "unit").map(str::to_owned),
             hidden: get_bool(o, "hidden"),
+            wrap: get_f64(o, "wrap"),
             id,
             ty,
             default,
@@ -317,6 +330,10 @@ pub struct TransitionSpec {
     pub curve: Option<String>,
     pub when: Option<String>,
     pub interruptible: Option<bool>,
+    /// A `dotwork.skin/v1` motion. When set it replaces `duration` and `curve`;
+    /// [`MotionSpec::Inherit`] takes each dial's motion from the look's [`MotionTree`] by phase.
+    /// `None` is the legacy LayerThing transition (`duration` + `curve`, the engine's exact curves).
+    pub motion: Option<MotionSpec>,
 }
 
 impl TransitionSpec {
@@ -324,6 +341,10 @@ impl TransitionSpec {
         let o = value.as_object().ok_or_else(|| SpecError::new("a transition must be an object"))?;
         let from = get_str(o, "from").ok_or_else(|| SpecError::new("a transition has no from"))?;
         let to = get_str(o, "to").ok_or_else(|| SpecError::new("a transition has no to"))?;
+        let motion = match get_object(o, "motion") {
+            Some(m) => Some(read_motion(m)?),
+            None => None,
+        };
         Ok(Self {
             from: from.to_owned(),
             to: to.to_owned(),
@@ -332,7 +353,28 @@ impl TransitionSpec {
             curve: get_str(o, "curve").map(str::to_owned),
             when: get_str(o, "when").map(str::to_owned),
             interruptible: get_bool(o, "interruptible"),
+            motion,
         })
+    }
+}
+
+/// A transition's `motion` as section 2.2 of docs/skin-dsl-and-springs.md writes it:
+/// `{ "kind": "spring", "duration": 2.4, "bounce": 0.0 }`, with an optional `delay` (section 5.3).
+fn read_motion(o: &Map<String, Value>) -> Result<MotionSpec, SpecError> {
+    match get_str(o, "kind") {
+        Some("spring") => {
+            let duration = get_f64(o, "duration").ok_or_else(|| SpecError::new("a spring motion has no duration"))?;
+            let bounce = get_f64(o, "bounce").unwrap_or(0.0);
+            let delay = get_f64(o, "delay").unwrap_or(0.0);
+            MotionSpec::spring(duration, bounce, delay).ok_or_else(|| {
+                SpecError::new(format!(
+                    "a spring motion needs a positive duration, a bounce in (-1, 0.95] and no negative delay \
+                     (duration {duration}, bounce {bounce}, delay {delay})"
+                ))
+            })
+        }
+        Some(other) => Err(SpecError::new(format!("a motion of kind {other} isn't one this evaluator runs"))),
+        None => Err(SpecError::new("a motion has no kind")),
     }
 }
 
@@ -425,7 +467,17 @@ pub struct Look {
     pub transitions: Vec<TransitionSpec>,
     pub layers: Vec<LayerSpec>,
     pub presets: Vec<Preset>,
+    /// Where colours interpolate: `mixSpace` when written, else `oklab` for a `dotwork.skin`
+    /// manifest and `srgb` (the engine's mix) for everything else.
+    pub mix_space: MixSpace,
+    /// The `Enter / Change / Exit` slots transitions with [`MotionSpec::Inherit`] resolve against:
+    /// a node per layer (by layer id, `""` for the default layer), their parents, and the look's
+    /// defaults. Set in code by whoever lowers a skin; looks and modules read from JSON have none.
+    pub motion: MotionTree,
 }
+
+/// The `format` a `dotwork.skin/v1` manifest declares.
+pub const SKIN_FORMAT: &str = "dotwork.skin";
 
 impl Look {
     /// Read a look.json or a render-module/v2 manifest.
@@ -445,10 +497,19 @@ impl Look {
                     .collect()
             })
             .unwrap_or_default();
+        let schema = get_str(o, "schema").or_else(|| get_str(o, "format"));
+        let mix_space = match get_str(o, "mixSpace") {
+            Some(text) => MixSpace::parse(text)
+                .ok_or_else(|| SpecError::new(format!("mixSpace {text} is neither srgb nor oklab")))?,
+            None if schema == Some(SKIN_FORMAT) => MixSpace::Oklab,
+            None => MixSpace::Srgb,
+        };
         Ok(Self {
+            mix_space,
+            motion: MotionTree::default(),
             id: get_str(o, "id").map(str::to_owned),
             name: get_str(o, "name").map(str::to_owned),
-            schema: get_str(o, "schema").or_else(|| get_str(o, "format")).map(str::to_owned),
+            schema: schema.map(str::to_owned),
             temporal: get_str(o, "temporal").map(str::to_owned),
             dials,
             inputs: read_list(get_array(o, "inputs"), "inputs", InputSpec::from_value)?,

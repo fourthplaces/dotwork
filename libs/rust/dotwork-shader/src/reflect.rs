@@ -6,7 +6,7 @@ use serde_json::{json, Value};
 
 use crate::error::ShaderError;
 use crate::ident::normalized_member;
-use crate::wgsl_layout::{host_slot, HostLayout, HostResource, FRAME_FIELDS, FRAME_SIZE, HOST_GROUP};
+use crate::wgsl_layout::{FrameLayout, HostLayout, HostResource, FRAME_BINDING, HOST_GROUP};
 
 /// One member of a struct, as naga laid it out.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -136,6 +136,12 @@ impl Reflection {
         self.entry_points.iter().find(|entry| entry.name == name)
     }
 
+    /// Which [`FrameLayout`] the module's `FrameUniforms` has, matched member by member (names, types
+    /// and offsets) and by size. `None` when the module declares no frame, or one that is neither.
+    pub fn frame_layout(&self) -> Option<FrameLayout> {
+        frame_layout_of(self.resource(HOST_GROUP, FRAME_BINDING)?)
+    }
+
     pub fn to_json(&self) -> Value {
         json!({
             "resources": self.resources.iter().map(ReflectedResource::to_json).collect::<Vec<_>>(),
@@ -255,18 +261,38 @@ pub(crate) fn type_text(module: &Module, ty: Handle<Type>) -> String {
     }
 }
 
+/// The frame layout a `FrameUniforms` resource has exactly, if any.
+fn frame_layout_of(resource: &ReflectedResource) -> Option<FrameLayout> {
+    if resource.space != "uniform" || resource.ty != "FrameUniforms" {
+        return None;
+    }
+    FrameLayout::ALL.into_iter().find(|layout| {
+        resource.size == Some(layout.size())
+            && resource.members.len() == layout.fields().len()
+            && resource.members.iter().zip(layout.fields()).all(|(member, field)| {
+                normalized_member(&member.name) == normalized_member(field.name)
+                    && member.ty == field.ty.wgsl()
+                    && member.offset == field.offset
+            })
+    })
+}
+
 /// What [`check_host_contract`] found. Problems make the shader unusable by the host; notes are
 /// things it tolerates (an input the shader never reads).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct ContractReport {
     pub problems: Vec<String>,
     pub notes: Vec<String>,
+    /// The frame layout the shader declares, when it declares one the host fills.
+    pub frame: Option<FrameLayout>,
 }
 
 /// Checks a module's resources and its fragment entry against the host contract and the module's
-/// own layout.
+/// own layout. `FrameUniforms` may be the canonical 48-byte frame or, for a module saved before it,
+/// the legacy 32-byte one; the report says which.
 pub(crate) fn check_host_contract(reflection: &Reflection, host: &HostLayout, fragment_entry: &str) -> ContractReport {
     let mut report = ContractReport::default();
+    let mut frame = None;
     let problems = &mut report.problems;
 
     let mut seen: Vec<(u32, u32)> = Vec::new();
@@ -282,23 +308,31 @@ pub(crate) fn check_host_contract(reflection: &Reflection, host: &HostLayout, fr
             problems.push(format!("{place}: the host binds only @group({HOST_GROUP})."));
             continue;
         }
-        let Some(slot) = host_slot(resource.binding) else {
-            problems.push(format!("{place}: the host fills bindings 0 to 5 only."));
-            continue;
-        };
-        match slot.resource {
+        match HostResource::at_binding(resource.binding) {
             HostResource::FrameUniforms => {
                 if resource.space != "uniform" || resource.ty != "FrameUniforms" {
                     problems.push(format!(
                         "{place} is `{}` in {} space; the host binds `var<uniform> frame: FrameUniforms` there.",
                         resource.ty, resource.space
                     ));
+                } else if let Some(layout) = frame_layout_of(resource) {
+                    frame = Some(layout);
                 } else {
-                    let expected: Vec<(String, String, u32)> = FRAME_FIELDS
+                    // Neither layout: the differences are reported against the canonical frame.
+                    let canonical = FrameLayout::Canonical;
+                    let expected: Vec<(String, String, u32)> = canonical
+                        .fields()
                         .iter()
                         .map(|field| (field.name.to_string(), field.ty.wgsl().to_string(), field.offset))
                         .collect();
-                    compare_struct(problems, "FrameUniforms", resource, &expected, FRAME_SIZE, "the host's FrameUniforms");
+                    compare_struct(
+                        problems,
+                        "FrameUniforms",
+                        resource,
+                        &expected,
+                        canonical.size(),
+                        "the canonical FrameUniforms (a saved module may instead declare its first 32 bytes, the legacy frame)",
+                    );
                 }
             }
             HostResource::Params => {
@@ -317,31 +351,50 @@ pub(crate) fn check_host_contract(reflection: &Reflection, host: &HostLayout, fr
                     compare_struct(problems, "Params", resource, &expected, host.params.size, "the manifest's layout");
                 }
             }
-            HostResource::Texture(role) | HostResource::Sampler(role) => {
-                if resource.ty != slot.wgsl_type {
+            kind @ (HostResource::Texture | HostResource::Sampler) => {
+                // Slot k's texture is at 2 + 2k and its sampler at 3 + 2k.
+                let index = (resource.binding - 2) / 2;
+                let Some(bound) = host.binding(resource.binding) else {
+                    problems.push(format!(
+                        "{place} is texture slot {index}'s {}, but no input fills slot {index}: {}.",
+                        kind.word(),
+                        filled_slots(host)
+                    ));
+                    continue;
+                };
+                if resource.ty != bound.wgsl_type() {
                     problems.push(format!(
                         "{place} is `{}`; the host binds `{}` there ({}).",
                         resource.ty,
-                        slot.wgsl_type,
-                        slot.var_name
+                        bound.wgsl_type(),
+                        bound.var_name
                     ));
-                }
-                if host.slot(role).is_none() {
+                } else if normalized_member(&name) != normalized_member(&bound.var_name) {
+                    // The host binds by slot; a different name means the shader reads another input than
+                    // the one the host puts there.
                     problems.push(format!(
-                        "{place} is the host's {} slot, but the manifest has no {} input to fill it.",
-                        role.word(),
-                        role.word()
+                        "{place}: the host binds `{}` there, filled from input \"{}\".",
+                        bound.var_name,
+                        bound.input.as_deref().unwrap_or_default()
                     ));
                 }
             }
         }
     }
 
-    for slot in host.bindings() {
-        if reflection.resource(HOST_GROUP, slot.binding).is_none() {
+    report.frame = frame;
+    if frame == Some(FrameLayout::Legacy) {
+        report.notes.push(format!(
+            "FrameUniforms is the legacy {}-byte frame (no aspect, y_sign or frame_index); the host fills those {} bytes.",
+            FrameLayout::Legacy.size(),
+            FrameLayout::Legacy.size()
+        ));
+    }
+    for binding in host.bindings() {
+        if reflection.resource(HOST_GROUP, binding.binding).is_none() {
             report.notes.push(format!(
                 "The shader doesn't declare `{}` (@binding({})); the host binds it anyway.",
-                slot.var_name, slot.binding
+                binding.var_name, binding.binding
             ));
         }
     }
@@ -370,6 +423,15 @@ pub(crate) fn check_host_contract(reflection: &Reflection, host: &HostLayout, fr
         }
     }
     report
+}
+
+/// The slots a layout's inputs fill, for a problem: `the inputs fill slot 0 (source), slot 2 (clip)`.
+fn filled_slots(host: &HostLayout) -> String {
+    if host.slots.is_empty() {
+        return "the module has no texture inputs".to_string();
+    }
+    let slots: Vec<String> = host.slots.iter().map(|slot| format!("slot {} ({})", slot.index, slot.input)).collect();
+    format!("the inputs fill {}", slots.join(", "))
 }
 
 /// Compares a struct naga laid out with the layout the host expects. Names compare with naga's

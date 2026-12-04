@@ -1,10 +1,12 @@
 //! What a Vulkan host needs to know about a SPIR-V binary, read from the words naga wrote: the header,
-//! the capabilities it declares, its memory model and its entry points.
+//! the capabilities it declares, its memory model, its entry points and the descriptor set and
+//! binding of each resource.
 //!
 //! [`compile_wgsl`](crate::compile_wgsl) checks every SPIR-V module it writes with [`read_spirv`]:
 //! SPIR-V 1.0 (what Vulkan 1.0 and 1.1 accept, so Android API 29 and up), the `Logical` / `GLSL450`
-//! memory model Vulkan requires, one `OpEntryPoint` for each WGSL entry point with its stage, and
-//! `OriginUpperLeft` on every fragment entry point.
+//! memory model Vulkan requires, one `OpEntryPoint` for each WGSL entry point with its stage,
+//! `OriginUpperLeft` on every fragment entry point, and resources bound only where the WGSL binds
+//! them (descriptor set = group, binding = binding).
 //!
 //! The binary is a little-endian list of 32-bit words. [`spirv_bytes`] gives the bytes of a `.spv`
 //! file.
@@ -26,10 +28,21 @@ const OP_CAPABILITY: u32 = 17;
 const OP_MEMORY_MODEL: u32 = 14;
 const OP_ENTRY_POINT: u32 = 15;
 const OP_EXECUTION_MODE: u32 = 16;
+const OP_DECORATE: u32 = 71;
 
 const EXECUTION_MODE_ORIGIN_UPPER_LEFT: u32 = 7;
 const ADDRESSING_LOGICAL: u32 = 0;
 const MEMORY_MODEL_GLSL450: u32 = 1;
+const DECORATION_BINDING: u32 = 33;
+const DECORATION_DESCRIPTOR_SET: u32 = 34;
+
+/// The `DescriptorSet` and `Binding` decorations of one id (a resource variable).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SpirvBinding {
+    pub id: u32,
+    pub descriptor_set: Option<u32>,
+    pub binding: Option<u32>,
+}
 
 /// One `OpEntryPoint`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -66,11 +79,21 @@ pub struct SpirvInfo {
     /// `(addressing model, memory model)` from `OpMemoryModel`.
     pub memory_model: Option<(u32, u32)>,
     pub entry_points: Vec<SpirvEntryPoint>,
+    /// Every id with a `DescriptorSet` or `Binding` decoration, in the order first decorated.
+    pub bindings: Vec<SpirvBinding>,
     /// How many instructions follow the header.
     pub instruction_count: usize,
 }
 
 impl SpirvInfo {
+    /// `(descriptor set, binding)` of every id decorated with both, sorted.
+    pub fn binding_pairs(&self) -> Vec<(u32, u32)> {
+        let mut pairs: Vec<(u32, u32)> =
+            self.bindings.iter().filter_map(|binding| Some((binding.descriptor_set?, binding.binding?))).collect();
+        pairs.sort_unstable();
+        pairs
+    }
+
     /// The capabilities a Vulkan 1.0 device may not have.
     pub fn capabilities_beyond_vulkan_baseline(&self) -> Vec<u32> {
         self.capabilities.iter().copied().filter(|capability| !VULKAN_BASELINE_CAPABILITIES.contains(capability)).collect()
@@ -135,6 +158,7 @@ pub fn read_spirv(words: &[u32]) -> Result<SpirvInfo, String> {
         capabilities: Vec::new(),
         memory_model: None,
         entry_points: Vec::new(),
+        bindings: Vec::new(),
         instruction_count: 0,
     };
     let mut modes: Vec<(u32, u32)> = Vec::new();
@@ -181,6 +205,27 @@ pub fn read_spirv(words: &[u32]) -> Result<SpirvInfo, String> {
                     modes.push((*id, *mode));
                 } else {
                     return Err(format!("OpExecutionMode at word {at} needs two operands"));
+                }
+            }
+            OP_DECORATE => {
+                let [target, decoration, rest @ ..] = operands else {
+                    return Err(format!("OpDecorate at word {at} is too short"));
+                };
+                if matches!(*decoration, DECORATION_BINDING | DECORATION_DESCRIPTOR_SET) {
+                    let value = *rest.first().ok_or_else(|| format!("OpDecorate at word {at} has no value"))?;
+                    let index = match info.bindings.iter().position(|binding| binding.id == *target) {
+                        Some(index) => index,
+                        None => {
+                            info.bindings.push(SpirvBinding { id: *target, descriptor_set: None, binding: None });
+                            info.bindings.len() - 1
+                        }
+                    };
+                    let entry = &mut info.bindings[index];
+                    if *decoration == DECORATION_BINDING {
+                        entry.binding = Some(value);
+                    } else {
+                        entry.descriptor_set = Some(value);
+                    }
                 }
             }
             _ => {}
@@ -253,7 +298,31 @@ mod tests {
         assert_eq!(entry.stage, Some(ShaderStage::Fragment));
         assert!(entry.origin_upper_left());
         assert_eq!(info.instruction_count, 4);
+        assert!(info.bindings.is_empty());
         assert_eq!(&spirv_bytes(&tiny_module())[..4], &[0x03, 0x02, 0x23, 0x07]);
+    }
+
+    #[test]
+    fn reads_descriptor_sets_and_bindings() {
+        let mut words = tiny_module();
+        words.extend(instruction(OP_DECORATE, &[5, DECORATION_DESCRIPTOR_SET, 0]));
+        words.extend(instruction(OP_DECORATE, &[5, DECORATION_BINDING, 1]));
+        words.extend(instruction(OP_DECORATE, &[6, DECORATION_BINDING, 0]));
+        words.extend(instruction(OP_DECORATE, &[6, DECORATION_DESCRIPTOR_SET, 0]));
+        // Block (2) on a type isn't a binding.
+        words.extend(instruction(OP_DECORATE, &[7, 2]));
+        let info = read_spirv(&words).unwrap();
+        assert_eq!(
+            info.bindings,
+            [
+                SpirvBinding { id: 5, descriptor_set: Some(0), binding: Some(1) },
+                SpirvBinding { id: 6, descriptor_set: Some(0), binding: Some(0) },
+            ]
+        );
+        assert_eq!(info.binding_pairs(), [(0, 0), (0, 1)]);
+        let mut short = tiny_module();
+        short.extend(instruction(OP_DECORATE, &[5, DECORATION_BINDING]));
+        assert!(read_spirv(&short).unwrap_err().contains("no value"));
     }
 
     #[test]
