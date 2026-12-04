@@ -1,7 +1,8 @@
 # Dotwork Unified Engine & Designers — Architecture & Implementation Blueprint (Astra Handoff)
 
 > **Audience:** Astra (implementing engineer) and the Dotwork / LayerThing design team.  
-> **Goal:** Fold Tim's native macOS **LayerThing** (`git@github.com:fourthplaces/layerthing.git`) into the **Dotwork** monorepo, build **one shared Rust Editor Core (`libs/rust/`)** owned natively inside `dotwork`, hollow out LayerThing's duplicated Swift engine guts so both **LayerThing macOS** and **Dotwork Web Designer** run on the exact same Rust core, and support **Brushwork** (Dotwork's painterly/living-canvas engine) as a first-class capability across both designers.
+> **Goal:** Fold Tim's native macOS **LayerThing** (`git@github.com:fourthplaces/layerthing.git`) into the **Dotwork** monorepo, build **one shared Rust Editor Core (`libs/rust/`)** owned natively inside `dotwork`, hollow out LayerThing's duplicated Swift engine guts so both **LayerThing macOS** and **Dotwork Web Designer** run on the exact same Rust core, and support **Brushwork** (Dotwork's painterly/living-canvas engine) as a first-class capability across both designers.  
+> **Companion Spec:** Read [export-and-player-api.md](export-and-player-api.md) alongside this blueprint — it defines the closed-algebra `.dotwork` bundle format (`skin` + `config` + `baked`), the 4-stage dependency-hashed compile pipeline (`Medium → Prepare → Bake → Live`), `dotwork compile` remixing, `.d.ts` codegen, and the typed `@dotwork/player` React / Web Component / Swift consumer API.
 
 ---
 
@@ -17,11 +18,11 @@ Both designer apps follow the **exact same architectural strategy**:
 2. **Thin, Platform-Native Designer Shells (`designers/`):**
    - **`designers/layerthing-macos/`**: Stays a **100% native macOS AppKit / Core Animation / Metal / `WKWebView` app** — honoring Tim's core principle that native GPU, Core ML / Vision on-device models, and local files remain first class. Keeps Tim's UI shell and 36 `App/Tests` suites intact; replaces `LayerThingEngine`'s Swift guts with a thin `BridgeKit/` Swift FFI adapter over `DotworkFFI`.
    - **`designers/dotwork-web/`**: Stays a **thin React + `@dotwork/ui` web shell** organized by pure domains, stateless containers, and single-responsibility engines over `@dotwork/render-host` (`dotwork-wasm`) and `@dotwork/particle-host` (**Brushwork** WebGL2).
-3. **Brushwork (Painterly & Living-Canvas Engine):** Renamed cleanly from all legacy `findinglight` / `Finding Light` references. Lives as a shared engine capability across `libs/particle-shapes`, `libs/particle-host`, and `libs/rust/dotwork-brushwork` (Kubelka-Munk pigment mixing, impasto relief, painted backplates, 3D `Thread`, Fluid Wind / River transitions, recursive node Enter/Change/Exit cascade).
+3. **Brushwork (Painterly & Living-Canvas Engine):** Renamed cleanly from all legacy product-name references. Lives as a shared engine capability across `libs/particle-shapes`, `libs/particle-host`, and `libs/rust/dotwork-brushwork` (Kubelka-Munk pigment mixing, impasto relief, painted backplates, 3D `Thread`, Fluid Wind / River transitions, recursive node Enter/Change/Exit cascade).
 
 ### 1.2 Hard Invariants (NEVER Violate)
-- **Active repo:** `/Users/crcn/Developer/fourthplaces/dotwork` (branch `main`; `dev` exists at `128a9e9`; `archive/legacy-dotwork` preserves legacy history at `730155e`).
-- **Zero external repo coupling:** NEVER read, write, or reference `/Users/crcn/Developer/crcn/findinglight`. Strip all 5 tracked `findinglight` / `Finding Light` references in Phase 0.
+- **Active repo:** `/Users/crcn/Developer/fourthplaces/dotwork` (implementation branch `codex/unified-engine`, cut from `main` at user request; `dev` exists at `128a9e9`; `archive/legacy-dotwork` preserves legacy history at `730155e`).
+- **Zero external repo coupling:** Build all Rust code natively in this repository. Never access another local source repository. Strip all legacy branding in Phase 0.
 - **Personal files boundary:** NEVER stage or commit anything from `projects/`, `data/`, `.env`, or `__pycache__/`. Existing gitignored local packs under `projects/` stay untouched on disk and load dynamically.
 - **Never touch the designer's running LayerThing app:**
   - Always set `AGENT_NAME=dotwork` for every macOS build/test (builds `cool.wizard.LayerThing.agent` with `LT_HANDLER_RANK=None`, claiming no documents and never replacing the designer's `CODEX` build).
@@ -146,7 +147,7 @@ dotwork/
 ```
 
 ### 2.3 Mechanical Boundary Walls (`scripts/check-walls.mjs`)
-Keep all 12 existing architectural walls (remapped to `libs/*` and `designers/dotwork-web/{app,ui}`, removing legacy `@findinglight/` strings) and enforce two new monorepo walls:
+Keep all 12 existing architectural walls (remapped to `libs/*` and `designers/dotwork-web/{app,ui}`, removing legacy package-scope strings) and enforce two new monorepo walls:
 - **Wall 1–3:** `libs/particle-shapes` standalone; `immer` ONLY in `libs/machine`; `libs/stage-protocol` zero-dep; `libs/particle-host` and `libs/render-host` production-pure (no React/UI/machine), `render-host` independent of `particle-host`.
 - **Wall 4–5:** `designers/dotwork-web/ui` pure & dumb (no `fetch`, storage, clock, `Math.random`, or `@dotwork/machine`); all CSS lives in `designers/dotwork-web/ui`; `designers/dotwork-web/app` imports UI only through `@dotwork/ui`.
 - **Wall 6–12:** No cross-domain sideways imports in `designers/dotwork-web/app/src/domains/*`; pure domain/app core files; one writer per top-level state key in reducers; stateless containers (`useEffect`/`fetch`/engine imports forbidden); one `createMachine` in `main.tsx`; every declared event has both a dispatcher and a reader; engines dispatch only their own domain namespace (`window` may also dispatch `ui/*`).
@@ -322,9 +323,10 @@ dotwork-schema   (zero internal deps; serde, serde_json, thiserror)
   - Returns structured `CommandEffect`s for platform-only operations (e.g., `OpenDocumentFile`, `CaptureCanvasScreenshot`, `ReloadCanvasHost`) so the Rust core never needs AppKit or DOM imports!
 
 #### Crate 5: `libs/rust/dotwork-export`
+- Implements the closed-algebra `.dotwork` bundle format (`skin` + `config` + `baked`, JSON/ZIP container) and 4-stage dependency-hashed pipeline (`Medium → Prepare → Bake → Live`) specified in [export-and-player-api.md](export-and-player-api.md), plus `.d.ts` TypeScript codegen from `PublicInterface`.
 - `export_metal(look_dir, out_dir, spices_dir, opts)` → writes `look.metal` (spices inlined, `#line` marks stripped for clean standalone line numbers), `dials.json`, `states.json`, `README.md` (with `LTDials` slot table + packed defaults), plus `reference.png` (if rendered). Refuses non-empty `--to` folder.
 - `export_web(look_dir, out_dir, spices_dir, bridge_path)` → copies web entry folder (excluding `*.layerthing`), `look.json`, referenced `spices/`, `bridge/layerthing.js` (injecting `<script src>` before first script), `assets/`, `bakes/`, `README.md`.
-- `export_bundle(&CanvasSession) -> PublishedBundle` (`render-bundle/v2` JSON consumed by `WasmRenderPlayer` and standalone `<render-canvas>` embed).
+- `export_bundle(&CanvasSession) -> PublishedBundle` (`.dotwork` / `render-bundle/v2` consumed by `WasmRenderPlayer`, `@dotwork/player`, and `DotworkPlayer`).
 
 #### Crate 6: `libs/rust/dotwork-wasm`
 Exposes the **exact** `wasm-bindgen` TypeScript ABI already expected by `libs/render-host`:
@@ -430,11 +432,11 @@ size_t dotwork_canvas_pack_dials_f32x4(const DotworkBoardHandle* board, const ch
 
 ### Phase 0 — Monorepo Restructure, Brushwork Rename & LayerThing Fold-In
 1. **Prerequisite:** Install `xcodegen` (`brew install xcodegen`).
-2. **Strip all 5 tracked `findinglight` / `Finding Light` references** & rename to **Brushwork**:
+2. **Strip all 5 tracked legacy product-name references** & rename to **Brushwork**:
    - `packages/particle-shapes/README.md` → `# @dotwork/particle-shapes`
    - `packages/render-host/assets/embed/embed.html` → neutral Dotwork title
    - `packages/render-host/assets/modules/riso-print/module.json` → headline default `"BRUSHWORK"`
-   - `scripts/check-walls.mjs` → remove `@findinglight/` checks
+   - `scripts/check-walls.mjs` → remove legacy package-scope checks
    - `server/designer_backend.py` → neutral Dotwork / Brushwork `SYSTEM_PROMPT`
 3. **Reorganize Dotwork into `libs/` + `designers/dotwork-web/`:**
    - Move `packages/{stage-protocol,machine,particle-shapes,particle-host,render-host}` → `libs/`.
@@ -446,7 +448,7 @@ size_t dotwork_canvas_pack_dials_f32x4(const DotworkBoardHandle* board, const ch
    - Update `designers/layerthing-macos/project.yml` & `Makefile` to point resources at `../../libs/spices` and `../../libs/bridge`.
 5. **Update workspace configs:** `pnpm-workspace.yaml`, `package.json`, `tsconfig.dotwork.json`, `server/serve.py` (`LENT`), and `scripts/check-walls.mjs` (Walls 1–14).
 6. **Phase 0 Verification Gate:**
-   - `git grep -i "finding[-_ ]*light"` → **0 matches**.
+   - Tracked-source legacy-branding scan → **0 matches**.
    - `pnpm install && pnpm check:dotwork` → **PASS** (Walls 1–14, `tsc`, embed, all TS/JS tests, web build).
    - `node libs/bridge/states.test.js` → **PASS**.
    - `AGENT_NAME=dotwork make -C designers/layerthing-macos agent-verify` → **PASS** (unmodified macOS LayerThing baseline: 36 App test suites + Engine tests green!).
