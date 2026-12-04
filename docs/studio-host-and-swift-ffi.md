@@ -83,12 +83,20 @@ char* dotwork_studio_dispatch_json(DotworkStudioHandle* studio,
                                    const char* params_json);
 char* dotwork_studio_snapshot_json(const DotworkStudioHandle* studio, const char* board_id);
 
-// 120fps Hot Path (Zero JSON, Zero Heap Allocation per Frame)
-bool dotwork_canvas_tick(DotworkStudioHandle* studio,
-                         const char* board_id,
-                         const char* canvas_id,
-                         double host_time_secs,
-                         uint8_t* out_dials_changed);
+// 120fps Hot Path (Zero JSON, Zero Heap Allocation per Frame — Single-Pass & Multi-Pass DAGs)
+// Evaluates clocks, velocity-preserving springs, and state layers, writing packed FrameUniforms
+// and Params bytes for every live pass directly into a caller-owned arena (e.g. MTLBuffer.contents()).
+bool dotwork_canvas_eval_frame(DotworkStudioHandle* studio,
+                               const char* board_id,
+                               const char* canvas_id,
+                               const DotworkFrameInput* input,
+                               DotworkPassUniformSlice* out_passes,
+                               size_t max_passes,
+                               uint8_t* out_uniform_arena,
+                               size_t arena_capacity,
+                               size_t* out_pass_count);
+
+// Convenience single-pass helper for legacy LayerThing float4-per-dial Metal looks:
 size_t dotwork_canvas_pack_dials_f32x4(const DotworkStudioHandle* studio,
                                        const char* board_id,
                                        const char* canvas_id,

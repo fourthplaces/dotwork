@@ -203,10 +203,10 @@ struct FrameUniforms {
   backing_scale: f32,         // device pixel ratio (1.0, 2.0, 3.0)
   mm_per_px: f32,             // physical scale (default 0.25)
 
-  ambient_secs: f32,          // continuous clock (0 when paused or calm == 1)
+  ambient_secs: f32,          // continuous clock (rate eases/holds at current value when paused or calm == 1 — NEVER snaps to 0)
   cue_secs: f32,              // seconds since last cue/input
   transition_secs: f32,       // active transition elapsed seconds
-  calm: f32,                  // 0.0 normal, 1.0 reduced-motion calm
+  calm: f32,                  // 0.0 normal, 1.0 reduced-motion calm (eased rate cue; host holds ambient_secs)
 
   aspect: f32,                // resolution.x / resolution.y
   y_sign: f32,                // +1.0 on WebGL2/GLES3, -1.0 on Metal/WebGPU/Vulkan
@@ -417,7 +417,24 @@ resolve_motion(node, target_scene_or_state, phase):
 
 ---
 
-## 7. Concrete Implementation Order in `libs/rust/`
+## 7. Adversarial Pressure Test — 8 Real Cracks Found & Resolved
+
+Before freezing `dotwork.skin/v1`, we stress-tested the unified 5-document architecture against actual repo code (`libs/particle-shapes`, `libs/render-host`, PR #3 macOS/iOS LayerThing) and mobile/multi-pass targets. Eight real cracks surfaced — each now has an explicit contract rule:
+
+| # | Pressure-Test Failure Mode | Crack Caught | Resolution (Locked Into Spec) |
+|---|---|---|---|
+| **1** | **Brushwork on iOS / Android vs. Web** | `libs/particle-shapes` is 52 JS files (WebGL2 only), while `libs/rust/dotwork-brushwork` is an early `wgpu` prototype. Claiming Brushwork `.dotwork` bundles run natively everywhere today would silently fail on mobile or fork two engines. | Every `.dotwork` declares explicit `capabilities: ["wgsl" \| "brushwork-gpu" \| "brushwork-js" \| "web-frame"]`. Native Apple/Android players show clean `poster` + capability error if a bundle needs `brushwork-js` or `web-frame`. Long-term convergence: move Brushwork Stage 2 dot-sampling + Stage 3 GPU rendering into one shared Rust + WGSL `dotwork-brushwork` engine (zero JS/Rust engine fork). |
+| **2** | **`Scene` vs. `Layer` States vs. Consumer `params` Overrides** | Switching `cyan-wake` → `classic` could leak prior scene dials, wipe consumer React `params` props, or snap colors abruptly instead of springing. | **4-layer value precedence stack (bottom → top):** (0) Skin defaults → (1) Active `Scene.params` *(sprung via Scene `MotionSpec` on switch, resetting unmentioned scene dials to default)* → (2) Active `StateMachine` layers *(only their `owns[]` dials; switching scenes preserves layers not explicitly named in `Scene.states`)* → (3) Live overrides *(Designer manual edits or React/Swift/Kotlin `params`/`roles` props, yielding to Layer 2 while a state drives that dial)*. |
+| **3** | **Color Space & HDR Gamma Mismatches** | LayerThing mixes in sRGB (`states.vectors.json`) and draws `.bgra8Unorm` display-sRGB; modern transitions want OKLab; multi-pass `rgba16_float` bloom breaks if fed gamma-encoded sRGB. | Add `mixSpace?: "srgb" \| "oklab"` on `Skin` (default `"srgb"` for legacy `look.json`, `"oklab"` for `dotwork.skin/v1`) and explicit `colorSpace: "srgb" \| "linear"` per pass (`rgba8_unorm` defaults `"srgb"`, `rgba16_float` defaults `"linear"`). |
+| **4** | **Ping-Pong `feedback: true` Under Resize, Freeze & Offline Render** | Resizing changes `prev` texture dimensions; freezing drops VRAM; offline `dotwork render --time 5` can't jump straight to `t = 5` on a stateful feedback sim. | Feedback passes declare `onResize: "clear" \| "resample"` (default `"clear"`) and `warmupFrames?: u32` (stepped deterministically at fixed `dt = 1/60` for `dotwork render` and `poster.png`). Metal `FreezePolicy` pauses ticking while retaining the frozen snapshot cover (and optionally retaining the single `.private` ping-pong texture when small). |
+| **5** | **Toggling `calm` (Reduced Motion) Snapping `ambient_secs` to `0`** | Setting `ambient_secs = 0` (or multiplying total `ambient_secs * (1 - calm)` in a shader) violently jumps running wave/flow animations backward to `t = 0`. | Host/evaluator **integrates `ambient_secs` continuously** (`dt * (calm ? 0 : 1)`), holding `ambient_secs` seamlessly at its current value when `calm` activates — zero jump! Also scale `mm_per_px` by `1 / pass.scale` per pass so half-res passes preserve physical scale. |
+| **6** | **Single-Pass FFI (`pack_dials_f32x4`) Breaks on Multi-Pass & Std140 `Params`** | `studio-host-and-swift-ffi.md`'s initial `dotwork_canvas_pack_dials_f32x4` assumed one flat `float4` array per canvas. | Replace hot-path packer with **`dotwork_canvas_eval_frame(...)`**: evaluates clocks, springs, and all live passes in one zero-alloc call, writing packed `FrameUniforms` + `Params` bytes straight into a caller-owned arena (e.g. `MTLBuffer.contents()`), returning per-pass byte slices + dirty flags. |
+| **7** | **Cross-Architecture Float Drift in Receipts & Hashing** | `exp`/`sin`/`cos` can vary by 1 ULP across arm64, x64, WASM, and Android bionic. | All `seed` hashes and `Roll` PRNG use pure `u64` integer math (FNV-1a + deterministic PRNG); content hashes and `RenderReceipt` hash canonical `StableJSON` quantized values (never raw `f64` bit patterns); springs snap cleanly to exact targets on settle. |
+| **8** | **Cross-Platform Mobile Parity (iOS + Android + Web)** | Android (`Kotlin / Jetpack Compose`) wasn't explicitly bound to the same minimal player contract as Web and Apple. | All 3 consumer players share `dotwork-player-core` (WASM on Web, XCFramework on Apple, JNI/UniFFI `.aar` on Android). Each thin native shell implements only 4 pieces: (1) lifecycle pause (`willDeactivate`+`didEnterBackground` on Apple, `ON_PAUSE` on Android, `IntersectionObserver`+`visibilitychange` on Web) + `calm`, (2) GPU pass/feedback executor (Metal / WebGL2+WebGPU / GLES3+Vulkan), (3) `overlay` text rasterizer (CoreText / Canvas2D / Android Canvas), (4) gestures + typed codegen (`dotwork compile --types ts\|swift\|kotlin`). |
+
+---
+
+## 8. Concrete Implementation Order in `libs/rust/`
 
 1. **`dotwork-schema`:** Define `Skin` (`dotwork.skin/v1`), `Slot`, `Param`, `Signal`, `Scene`, `Pass`, `TransitionSlots`, plus edge decoders for `look.json`, `module.json`, `*.layerthing`, and `BookDocument` + step-alignment validator warning.
 2. **`dotwork-eval`:** Implement closed-form `PhysicalSpring` `(x, v)` in `StateMachine.Carry`, shortest-arc `wrap`, recursive `resolve_motion`, and `PackedLayout` byte-buffer packer; keep `LegacyCurveSpring` passing all 8,926 `states.vectors.json` checks.
