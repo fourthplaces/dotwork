@@ -48,12 +48,20 @@ export IPHONEOS_DEPLOYMENT_TARGET="${IPHONEOS_DEPLOYMENT_TARGET:-15.0}"
 
 mkdir -p "$OUT_DIR"
 
+# Stage headers under module-named subdirectories so Xcode's ProcessXCFramework never
+# collides on `include/module.modulemap` when a target links both static XCFrameworks.
+STAGE_DIR="$(mktemp -d)"
+trap 'rm -rf "$STAGE_DIR"' EXIT
+mkdir -p "$STAGE_DIR/player/CDotworkPlayerFFI" "$STAGE_DIR/compiler/CDotworkCompilerFFI"
+cp "$PLAYER_HEADERS/dotwork_player_ffi.h" "$PLAYER_HEADERS/module.modulemap" "$STAGE_DIR/player/CDotworkPlayerFFI/"
+cp "$COMPILER_HEADERS/dotwork_compiler_ffi.h" "$COMPILER_HEADERS/module.modulemap" "$STAGE_DIR/compiler/CDotworkCompilerFFI/"
+
 echo "build-swift-xcframeworks: building dotwork-player-ffi (aarch64-apple-darwin, $PROFILE)"
 cargo build --manifest-path "$MANIFEST" -p dotwork-player-ffi --target aarch64-apple-darwin "${CARGO_FLAGS[@]}"
 
 PLAYER_ARGS=(
   -library "$ROOT/libs/rust/target/aarch64-apple-darwin/$PROFILE/libdotwork_player_ffi.a"
-  -headers "$PLAYER_HEADERS"
+  -headers "$STAGE_DIR/player"
 )
 
 if [ "$MACOS_ONLY" -eq 0 ]; then
@@ -65,9 +73,9 @@ if [ "$MACOS_ONLY" -eq 0 ]; then
 
   PLAYER_ARGS+=(
     -library "$ROOT/libs/rust/target/aarch64-apple-ios/$PROFILE/libdotwork_player_ffi.a"
-    -headers "$PLAYER_HEADERS"
+    -headers "$STAGE_DIR/player"
     -library "$ROOT/libs/rust/target/aarch64-apple-ios-sim/$PROFILE/libdotwork_player_ffi.a"
-    -headers "$PLAYER_HEADERS"
+    -headers "$STAGE_DIR/player"
   )
 fi
 
@@ -84,7 +92,7 @@ DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}" \
 DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}" \
   xcodebuild -create-xcframework \
     -library "$ROOT/libs/rust/target/aarch64-apple-darwin/$PROFILE/libdotwork_compiler_ffi.a" \
-    -headers "$COMPILER_HEADERS" \
+    -headers "$STAGE_DIR/compiler" \
     -output "$OUT_DIR/DotworkCompilerFFI.xcframework"
 
 echo "build-swift-xcframeworks: wrote $OUT_DIR/DotworkPlayerFFI.xcframework and $OUT_DIR/DotworkCompilerFFI.xcframework"
