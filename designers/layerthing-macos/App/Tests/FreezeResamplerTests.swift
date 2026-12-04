@@ -67,7 +67,12 @@ struct FreezeResamplerTests {
     }
 
     private static func rms(_ a: [Double], _ b: [Double]) -> Double {
-        (zip(a, b).map { ($0 - $1) * ($0 - $1) }.reduce(0, +) / Double(a.count)).squareRoot()
+        var sum: Double = 0
+        for (lhs, rhs) in zip(a, b) {
+            let diff = lhs - rhs
+            sum += diff * diff
+        }
+        return (sum / Double(a.count)).squareRoot()
     }
 
     private static func mean(_ a: [Double]) -> Double { a.reduce(0, +) / Double(a.count) }

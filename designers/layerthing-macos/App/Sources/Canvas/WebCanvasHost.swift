@@ -222,6 +222,12 @@ final class WebCanvasHost: NSObject, CanvasHosting, WKNavigationDelegate, WKScri
         ]))
     }
 
+    /// The page hears each trigger the canvas took, wherever it came from, as the bridge's `trigger` event.
+    /// A frozen page misses it, as it misses dials; it reloads with the clock and states where they are.
+    func triggerDidFire(_ input: String) {
+        send(.object(["type": "trigger", "input": .string(input)]))
+    }
+
     func lookDidReload(changed: [String]) {
         reload(restartClock: false)
     }

@@ -162,7 +162,7 @@ public enum Export {
     static func packing(_ dial: DialSpec) -> String {
         switch dial.type {
         case .number: return "(value, 0, 0, 0)"
-        case .bool: return "(1 on, 0 off, 0, 0, 0)"
+        case .bool: return "(1 on or 0 off, 0, 0, 0)"
         case .color: return "(r, g, b, a), each 0 to 1"
         case .choice:
             let options = (dial.options ?? []).enumerated().map { "\($0.offset) \($0.element)" }

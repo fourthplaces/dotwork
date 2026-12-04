@@ -192,17 +192,34 @@ let changed = true; // dials or size changed since the last frame the app heard 
 let drawn = false;
 let startedAt = null;
 let lastCueAt = null;
+let cues = 0;
 let lastTold = 0;
+
+// cue_secs is seconds since the latest tap, as LTFrame.seconds is on Metal. (This shader declares it
+// but doesn't read it; it is filled so the block matches Dotwork's engine.) A bridge with the
+// "trigger" feature fires `trigger` once for every tap the canvas takes, from a click here, the Dials
+// pane, `inputs.trigger` or the browser panel, whether or not the states answer it.
+const triggerEvents = Array.isArray(lt.features) && lt.features.includes("trigger");
+const cue = () => {
+  lastCueAt = performance.now();
+  cues += 1;
+};
 
 lt.on("dials", () => {
   paramsDirty = true;
   changed = true;
 });
 lt.on("size", () => void (changed = true));
+lt.on("trigger", cue);
 
+// Inside LayerThing the app answers a click's tap with `trigger` once it takes it. In a browser the
+// bridge answers at once, before lt.input returns, or not at all when it runs no states (a file opened
+// directly, ?states=0); an older bridge never answers. Without an answer the click cues by itself.
 canvas.addEventListener("click", () => {
-  lastCueAt = performance.now();
+  const before = cues;
   lt.input("tap");
+  const answered = triggerEvents && (lt.bridge === "app" || cues !== before);
+  if (!answered) cue();
 });
 
 const tick = (now) => {

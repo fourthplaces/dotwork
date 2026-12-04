@@ -220,7 +220,8 @@ extension CanvasModel {
         if refreshRendered(at: now) { onNeedsTicks?() }
     }
 
-    /// Fires a trigger input. True when some layer answered it.
+    /// Fires a trigger input. True when some layer answered it. The host hears of every trigger taken,
+    /// once, whether or not a layer answered it.
     func trigger(_ input: String) -> Bool {
         guard inputSpec(input)?.kind == .trigger else { return false }
         let now = CACurrentMediaTime()
@@ -230,6 +231,7 @@ extension CanvasModel {
         run.events.append(StateMachine.InputEvent(time: time, input: input))
         run.lastInput = time
         if refreshRendered(at: now) { onNeedsTicks?() }
+        host?.triggerDidFire(input)
         return layerStatus != before
     }
 

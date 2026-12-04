@@ -570,9 +570,10 @@ final class CanvasModel: Identifiable {
     }
 
     /// Reads look.json again. Values keep to the dials as they are now; values of dials the look dropped are
-    /// kept for when they come back. Returns the dial ids whose values moved.
+    /// kept for when they come back. Returns the dial ids whose values moved. With `notifyHost` false the
+    /// host doesn't hear `lookDidReload`: the caller reloads it itself (Canvas ▸ Reload), so it loads once.
     @discardableResult
-    func reloadLook() throws -> [String] {
+    func reloadLook(notifyHost: Bool = true) throws -> [String] {
         guard let folder = lookFolder else { throw CommandError("\(title) has no look folder.") }
         let new = try LookFile.loadLook(folder: folder)
         let hadLook = look != nil
@@ -591,7 +592,7 @@ final class CanvasModel: Identifiable {
             // The host is made now that there's a look; it says when the canvas is ready.
             status = .loading
         }
-        host?.lookDidReload(changed: changed)
+        if notifyHost { host?.lookDidReload(changed: changed) }
         return changed
     }
 

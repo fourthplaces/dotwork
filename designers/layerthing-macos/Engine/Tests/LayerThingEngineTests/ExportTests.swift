@@ -61,6 +61,16 @@ func metalExportCompilesByItself() throws {
     #expect(readme.contains("6x4, dials { \"ink\": \"#00ff00\" }, at 1 s"))
 }
 
+/// Every packing note describes exactly the four floats of a float4.
+@Test func bothNumberAndBoolDialsPackIntoFourFloats() {
+    #expect(Export.packing(DialSpec(id: "b", type: .bool, default: true)) == "(1 on or 0 off, 0, 0, 0)")
+    for dial in [DialSpec(id: "n", type: .number, default: 1), DialSpec(id: "b", type: .bool, default: true)] {
+        let tuple = Export.packing(dial)
+        #expect(tuple.hasPrefix("(") && tuple.hasSuffix(")"), "\(dial.type)")
+        #expect(tuple.split(separator: ",").count == 4, "\(dial.type): \(tuple)")
+    }
+}
+
 @Test func exportNeverWritesIntoAFolderWithFiles() throws {
     let fixture = try metalExportFixture()
     defer { fixture.cleanUp() }

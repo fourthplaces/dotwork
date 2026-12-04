@@ -36,6 +36,7 @@ final class MetalCanvasHost: CanvasHosting {
     var isActive = true {
         didSet {
             guard isActive != oldValue else { return }
+            if !isActive { cancelRetry() }
             updateTicking()
             if isActive && needsDraw { scheduleDraw() }
         }
@@ -43,9 +44,17 @@ final class MetalCanvasHost: CanvasHosting {
 
     private(set) var isFrozen = false
 
+    /// A compiled pipeline and the dials its `LTDials` struct was built from. Dial values are always packed
+    /// with these specs, never with the look as it is now: after look.json changes the dials and the new
+    /// source fails to compile, the last good pipeline still reads the layout it was compiled for.
+    private struct Compiled {
+        let state: any MTLRenderPipelineState
+        let specs: [DialSpec]
+    }
+
     private let canvasView = MetalCanvasView(frame: .zero)
     private let context = MetalContext.shared
-    private var pipeline: (any MTLRenderPipelineState)?
+    private var compiled: Compiled?
     private var fullTexture: (any MTLTexture)?
     private var displayScale: CGFloat = 1
     private var needsDraw = true
@@ -65,6 +74,33 @@ final class MetalCanvasHost: CanvasHosting {
     private static let maxFramesInFlight = 2
     /// The pipeline couldn't encode a frame. Ticks stop until a build succeeds, so the error logs once.
     private var drawFailed = false
+    /// A draw found no drawable (the layer's pool was empty or it had none to give). The picture is still
+    /// owed, so a retry comes later, backing off (`drawRetryDelay`) and stopping after a bounded number of
+    /// tries; any later reason to draw (a frame finishing, a dial, a resize, attaching to a window, the
+    /// window coming into view, thawing) tries again and starts the count afresh. A window on screen but
+    /// covered isn't drawn into at all, so it neither spends its tries nor blocks in `nextDrawable`; the
+    /// owed picture draws when the window shows again.
+    private var drawRetry: Task<Void, Never>?
+    private var drawRetryAttempt = 0
+    static let maxDrawRetries = 12
+
+    /// Seconds before retry `attempt` (0-based) of a draw that found no drawable: one display frame, doubling
+    /// to at most a quarter second; nil once `maxDrawRetries` have been tried.
+    static func drawRetryDelay(attempt: Int) -> TimeInterval? {
+        guard attempt >= 0, attempt < maxDrawRetries else { return nil }
+        return min(0.25, (1.0 / 60.0) * pow(2, Double(min(attempt, 8))))
+    }
+
+    // MARK: Test hooks
+
+    /// The dial ids the current pipeline's `LTDials` was compiled with, nil before a build succeeds.
+    var compiledDialIDs: [String]? { compiled?.specs.map(\.id) }
+    /// A display link exists and isn't paused.
+    var isDisplayLinkRunning: Bool { ticker.map { !$0.isPaused } ?? false }
+    /// A display link exists, paused or not.
+    var hasDisplayLink: Bool { ticker != nil }
+    /// A draw that found no drawable is waiting to try again.
+    var isDrawRetryPending: Bool { drawRetry != nil }
 
     init(canvas: CanvasModel) {
         self.canvas = canvas
@@ -73,6 +109,8 @@ final class MetalCanvasHost: CanvasHosting {
         if let context {
             canvasView.metalLayer.device = context.device
         }
+        canvasView.onWindowChange = { [weak self] in self?.windowChanged() }
+        canvasView.onOcclusionChange = { [weak self] in self?.occlusionChanged() }
         Task { await MetalResampler.load() }
         startBuild(restartClock: false, announce: true)
     }
@@ -116,22 +154,24 @@ final class MetalCanvasHost: CanvasHosting {
             fail(Self.readable(error, source: ""))
             return
         }
+        // `MetalSource.build` lays `LTDials` out from these; the pipeline keeps them for packing values.
+        let specs = look.dials
         let job = UncheckedSendable(value: (device: context.device, source: source))
         build = Task { [weak self] in
             // Compiling can take a moment for a large look, so it happens off the main thread.
-            let compiled = await Task.detached(priority: .userInitiated) {
+            let made = await Task.detached(priority: .userInitiated) {
                 UncheckedSendable(value: Result {
                     try MetalLookPipeline.compile(source: job.value.source, device: job.value.device,
                                                   pixelFormat: MetalCanvasView.pixelFormat)
                 })
-            }.value
-            let made = compiled.value
+            }.value.value
             guard let self, !Task.isCancelled, generation == buildGeneration, !tornDown else { return }
             build = nil
             switch made {
             case .success(let state):
-                pipeline = state
+                compiled = Compiled(state: state, specs: specs)
                 drawFailed = false
+                drawRetryAttempt = 0
                 canvas.status = .ready
                 if !canvas.clockRunning { canvas.startClock() }
                 needsDraw = true
@@ -213,9 +253,11 @@ final class MetalCanvasHost: CanvasHosting {
     /// The output asks for a frame every display tick.
     private var isContinuous: Bool { canvas.output?.drawsContinuously == true }
 
-    /// Ticks run only while a continuous canvas is live and has something to draw with.
+    /// Ticks run only while a continuous canvas is live, in a window, and has something to draw with. The
+    /// link belongs to the window it was made in, so it's let go when the view leaves that window.
     private var wantsTicks: Bool {
-        isContinuous && isActive && !isFrozen && !tornDown && !drawFailed && pipeline != nil && context != nil
+        isContinuous && isActive && !isFrozen && !tornDown && !drawFailed && compiled != nil && context != nil
+            && canvasView.window != nil
     }
 
     /// When the latest tick arrived. An unpaused link on a window with no display never fires.
@@ -249,6 +291,36 @@ final class MetalCanvasHost: CanvasHosting {
         ticker?.isPaused = false
     }
 
+    /// The view joined a window, left one, or moved to another. A display link follows the display of the
+    /// window the view was in when it was made, so the old one goes and `updateTicking` makes one for the
+    /// new window. Joining a window draws what's owed: a static look that missed a frame while detached, or
+    /// a continuous one before its first tick.
+    private func windowChanged() {
+        guard !tornDown else { return }
+        ticker?.invalidate()
+        ticker = nil
+        lastTick = nil
+        if canvasView.window == nil {
+            cancelRetry()
+            return
+        }
+        drawRetryAttempt = 0
+        updateTicking()
+        if needsDraw { scheduleDraw() }
+    }
+
+    /// The window was covered or uncovered. Covered, nothing draws (see `drawNow`), so a pending retry goes;
+    /// uncovered, a picture owed since (however long it was hidden, retries spent or not) draws now.
+    private func occlusionChanged() {
+        guard !tornDown, canvasView.window != nil else { return }
+        if canvasView.isOccluded {
+            cancelRetry()
+            return
+        }
+        drawRetryAttempt = 0
+        if needsDraw { scheduleDraw() }
+    }
+
     /// Draw for the moment this frame will show, so motion lands on the display's beat.
     private func tick() {
         guard let ticker else { return }
@@ -276,22 +348,36 @@ final class MetalCanvasHost: CanvasHosting {
     }
 
     private func drawNow(at hostTime: CFTimeInterval = CACurrentMediaTime()) {
-        guard needsDraw, isActive, !isFrozen, !tornDown, let context, let pipeline else { return }
+        guard needsDraw, isActive, !isFrozen, !tornDown, let context, let compiled else { return }
+        // A covered window may hand out no drawables until it shows (blocking a second each time it's asked);
+        // the picture stays owed and `occlusionChanged` draws it then.
+        guard !canvasView.isOccluded else { return }
         let size = canvas.pixelSize
         if fullTexture == nil || fullTexture?.width != Int(size.width) || fullTexture?.height != Int(size.height) {
             fullTexture = MetalResampler.fullTexture(size, device: context.device)
         }
-        guard let full = fullTexture, let resampler = MetalResampler.resampler(for: context.device) else { return }
+        // The resampler loads in the background; the frame is still owed once it's there.
+        guard let full = fullTexture, let resampler = MetalResampler.resampler(for: context.device) else {
+            retryDraw()
+            return
+        }
 
         let layer = canvasView.metalLayer
         let drawableSize = MetalResampler.drawableSize(canvas: size, scale: displayScale)
         if layer.drawableSize != drawableSize { layer.drawableSize = drawableSize }
-        guard let drawable = layer.nextDrawable(), let buffer = context.queue.makeCommandBuffer() else { return }
+        guard let drawable = layer.nextDrawable(), let buffer = context.queue.makeCommandBuffer() else {
+            // No drawable to hand out right now. A ticking canvas gets another go on its next tick; any other
+            // would keep its stale picture until something else changed, so it tries again shortly.
+            retryDraw()
+            return
+        }
         buffer.label = "LayerThing frame \(canvas.id)"
         needsDraw = false
+        drawRetryAttempt = 0
+        cancelRetry()
 
         do {
-            try encodeLook(pipeline, into: full, buffer: buffer, at: hostTime)
+            try encodeLook(compiled, into: full, buffer: buffer, at: hostTime)
         } catch {
             // The buffer is dropped uncommitted; the last frame stays on screen.
             drawFailed = true
@@ -310,12 +396,32 @@ final class MetalCanvasHost: CanvasHosting {
         onFrame?()
     }
 
+    /// Try a draw that found nothing to draw into again after `drawRetryDelay`, once at a time. Only while
+    /// the view is in a window (joining one draws anyway) and the canvas is live; a ticking canvas needs no
+    /// timer. After `maxDrawRetries` it waits for the next reason to draw.
+    private func retryDraw() {
+        guard drawRetry == nil, !tornDown, isActive, !isFrozen, canvasView.window != nil, !isTicking,
+              let delay = Self.drawRetryDelay(attempt: drawRetryAttempt) else { return }
+        drawRetryAttempt += 1
+        drawRetry = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(delay))
+            guard let self, !Task.isCancelled else { return }
+            drawRetry = nil
+            drawNow()
+        }
+    }
+
+    private func cancelRetry() {
+        drawRetry?.cancel()
+        drawRetry = nil
+    }
+
     /// The look's fragment function into level 0 of `target`, with the canvas clock and rendered dials
-    /// at `hostTime`.
-    private func encodeLook(_ pipeline: any MTLRenderPipelineState, into target: any MTLTexture,
+    /// at `hostTime`, packed in the layout `compiled` was built with.
+    private func encodeLook(_ compiled: Compiled, into target: any MTLTexture,
                             buffer: any MTLCommandBuffer, at hostTime: CFTimeInterval) throws {
-        let dials = MetalSource.pack(values: canvas.renderedValues, specs: canvas.dialSpecs)
-        try MetalLookPipeline.encode(pipeline: pipeline, target: target, commands: buffer,
+        let dials = MetalSource.pack(values: canvas.renderedValues, specs: compiled.specs)
+        try MetalLookPipeline.encode(pipeline: compiled.state, target: target, commands: buffer,
                                      time: canvas.canvasTime(at: hostTime),
                                      seconds: canvas.secondsSinceInput(at: hostTime), dials: dials)
     }
@@ -327,6 +433,11 @@ final class MetalCanvasHost: CanvasHosting {
                 guard let self else { return }
                 framesInFlight = max(0, framesInFlight - 1)
                 if seconds > 0 { gpuFrameTime = seconds }
+                // A drawable just came back to the pool: a picture still owed (one that found none) draws now.
+                if needsDraw, !isTicking, !tornDown {
+                    drawRetryAttempt = 0
+                    scheduleDraw()
+                }
             }
         }
     }
@@ -337,6 +448,7 @@ final class MetalCanvasHost: CanvasHosting {
         guard !isFrozen else { return }
         // What shows stays in the layer's last drawable; only the full-size texture goes.
         isFrozen = true
+        cancelRetry()
         updateTicking()
         fullTexture = nil
     }
@@ -345,6 +457,7 @@ final class MetalCanvasHost: CanvasHosting {
         guard isFrozen else { return }
         isFrozen = false
         needsDraw = true
+        drawRetryAttempt = 0
         updateTicking()
         scheduleDraw()
     }
@@ -354,7 +467,7 @@ final class MetalCanvasHost: CanvasHosting {
     func snapshot() async throws -> CGImage {
         if let build { await build.value }
         guard let context else { throw CommandError("This Mac has no Metal device.") }
-        guard let pipeline else {
+        guard let compiled else {
             if case .failed(let message) = canvas.status { throw CommandError("Canvas \(canvas.id) can't draw: \(message)") }
             throw CommandError("Canvas \(canvas.id) hasn't drawn yet.")
         }
@@ -371,7 +484,7 @@ final class MetalCanvasHost: CanvasHosting {
         }
         buffer.label = "LayerThing snapshot \(canvas.id)"
         do {
-            try encodeLook(pipeline, into: target, buffer: buffer, at: CACurrentMediaTime())
+            try encodeLook(compiled, into: target, buffer: buffer, at: CACurrentMediaTime())
         } catch {
             throw CommandError("Metal couldn't draw \(canvas.id): \(Self.readable(error, source: ""))")
         }
@@ -404,12 +517,15 @@ final class MetalCanvasHost: CanvasHosting {
         ticker?.invalidate()
         ticker = nil
         tickTarget.action = nil
+        cancelRetry()
         build?.cancel()
         build = nil
-        pipeline = nil
+        compiled = nil
         fullTexture = nil
         onStale = nil
         onFrame = nil
+        canvasView.onWindowChange = nil
+        canvasView.onOcclusionChange = nil
         canvasView.removeFromSuperview()
     }
 }
@@ -441,6 +557,38 @@ final class MetalCanvasView: NSView {
     }
 
     required init?(coder: NSCoder) { nil }
+
+    /// Called after the view joins a window, leaves one, or moves to another.
+    var onWindowChange: (() -> Void)?
+
+    /// Called when the window the view is in is covered or uncovered.
+    var onOcclusionChange: (() -> Void)?
+
+    /// The window is on screen but none of it shows. A window that isn't on screen at all (never ordered in,
+    /// or parked by a headless run) doesn't count: nothing will uncover it, and it can still be drawn into.
+    var isOccluded: Bool {
+        guard let window else { return false }
+        return window.isVisible && !window.occlusionState.contains(.visible)
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        let center = NotificationCenter.default
+        let name = NSWindow.didChangeOcclusionStateNotification
+        if let window { center.removeObserver(self, name: name, object: window) }
+        if let newWindow {
+            center.addObserver(self, selector: #selector(windowOcclusionChanged(_:)), name: name, object: newWindow)
+        }
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        onWindowChange?()
+    }
+
+    @objc private func windowOcclusionChanged(_ notification: Notification) {
+        onOcclusionChange?()
+    }
 
     var metalLayer: CAMetalLayer {
         // makeBackingLayer always makes a CAMetalLayer.

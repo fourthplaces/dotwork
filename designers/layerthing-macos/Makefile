@@ -86,7 +86,7 @@ $(TARGET_PREFIX)help:
 		"  make $(TARGET_PREFIX)build-and-run            Build then run" \
 		"  make $(TARGET_PREFIX)build-and-run-background Build then run in background" \
 		"  make $(TARGET_PREFIX)clean                    Clean derived data + logs" \
-		"  make $(TARGET_PREFIX)agent-verify             Build and test" \
+		"  make $(TARGET_PREFIX)agent-verify             Build, test, and check Currents against Dotwork (when present)" \
 		"  make cli                      Build only the release layerthing CLI (.mcp.json runs it)" \
 		"  make engine-test              Run only the engine suite"
 
@@ -187,9 +187,17 @@ endif
 $(TARGET_PREFIX)clean:
 	@$(SCRIPTS_DIR)/clean.sh
 
+# Dotwork's pinned Currents sources, present only when this tree sits inside the Dotwork repo.
+DOTWORK_ASSETS := ../../packages/render-host/assets
+
 $(TARGET_PREFIX)agent-verify:
 	@$(MAKE) --no-print-directory $(TARGET_PREFIX)build
 	@$(MAKE) --no-print-directory $(TARGET_PREFIX)test
+	@if [ -d "$(DOTWORK_ASSETS)/compiled/currents-wgsl" ] && [ -f "$(DOTWORK_ASSETS)/modules/currents-wgsl/module.json" ]; then \
+		python3 $(SCRIPTS_DIR)/sync_currents_shader.py --check; \
+	else \
+		echo "skipping Currents contract check: no Dotwork packages at $(DOTWORK_ASSETS)"; \
+	fi
 
 # The Xcode project is generated from project.yml and not kept in git.
 project:

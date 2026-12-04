@@ -4,8 +4,8 @@
 //    outputs/metal/look.metal maps LTFrame and LTDials into local FrameUniforms and Params values;
 //  - the generated entry points at the end (vs_main, and fs_main with its invalid [[user(fake0)]]
 //    buffers) are left out: LayerThing supplies lt_vertex, and look_main calls shade();
-//  - in shade(), metal::dfdy(_e44.x) is negated for the bevel gradient because Metal's screen Y
-//    grows downward and WebGL's grows upward (a parity correction, not a naga output).
+//  - in shade(), the stream value's metal::dfdy is negated for the bevel gradient because Metal's
+//    screen Y grows downward and WebGL's grows upward (a parity correction, not a naga output).
 // Every other line is the generated code unchanged. Its names are metal::-qualified, so the prelude's
 // `using namespace metal;` doesn't change what they mean. Functions: hash_*, noise_*, curr_*, shade.
 // Safe for: the Currents look only (FrameUniforms and Params are its own structs).

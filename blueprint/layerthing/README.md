@@ -18,7 +18,19 @@ The compatibility target is the native macOS LayerThing application at [fourthpl
 | App icon, document badge, document type and bundle identity | [App resources](reference/App/Resources/) and [Info.plist](reference/App/Info.plist) |
 | Product decisions, terminology, design requests and proposed features | [Scope](reference/docs/SCOPE.md), [terminology](reference/docs/NOUNS.md), [look development](reference/docs/LOOKDEV.md), [system](reference/docs/SYSTEM.md) and [roadmap](reference/ROADMAP.md) |
 
-The reference directory keeps the original tests, fixtures, documentation and visual resources together. [SHA-256 digests](upstream-files.sha256) identify all 238 tracked upstream files. Paths in both digest files are relative to the LayerThing project root. In a preserved upstream checkout, run `shasum -a 256 -c /absolute/path/to/blueprint/layerthing/upstream-files.sha256`. In the rebuilt app directory, use `preserved-ui.sha256` to check the original Swift presentation files.
+The reference directory keeps the original tests, fixtures, documentation and visual resources together. [SHA-256 digests](upstream-files.sha256) identify all 238 tracked upstream files. Paths in both digest files are relative to the LayerThing project root. In a preserved upstream checkout, run `shasum -a 256 -c /absolute/path/to/blueprint/layerthing/upstream-files.sha256`. In the rebuilt app directory, use `preserved-ui.sha256` to check the original Swift presentation files. The digests in both files are the originals and are never updated for rebuild patches.
+
+### Documented patch to a preserved file
+
+Swift 6.2.4 rejects line 334 of `App/Sources/Board/BoardViewController.swift` as ambiguous between `CGFloat` and `Double` arithmetic. The rebuild wraps one operand: `boardView.zoom` becomes `Double(boardView.zoom)`. `CGFloat` is a 64-bit `Double` on every supported platform, so the stored zoom is unchanged.
+
+`preserved-ui.sha256` keeps the original digest, so `shasum -a 256 -c` reports this file as `FAILED` and the other 42 as `OK`. To prove the wrap is the only change, undo just that substitution and hash the result in the rebuilt app directory:
+
+```sh
+sed '334s/Double(boardView\.zoom)/boardView.zoom/' App/Sources/Board/BoardViewController.swift | shasum -a 256
+```
+
+The output must be `9cb7a649dc274a17e0ef804e4799012756673c4bfa9d3b8e456f1fa588caaaae`, the pinned digest.
 
 ## Acceptance checks
 
@@ -39,4 +51,4 @@ For an end-to-end check, build with `AGENT_NAME=dotwork`, open a temporary copy 
 
 The [native project](../../designers/layerthing-macos/) builds the macOS app and release CLI. On December 3, 2026, its 205 AppKit tests and 128 engine tests passed. The engine suite includes a [native comparison](../../designers/layerthing-macos/Engine/Tests/LayerThingEngineTests/NativeVectorParityTests.swift) against the reference state vectors. JavaScriptCore passed all 8,926 bridge checks.
 
-The live app passed all 24 end-to-end sections on three consecutive independent runs. Each run used a new board copy and a private socket. The Specks, Tide and Screen offline renders matched the reference PNGs byte for byte at 160 × 120 pixels and 0.5 seconds. In a browser, the exported Poster displayed its Dials panel, honored the three-column URL override, and changed its first word from LOOK to TURN on a tap. All 43 preserved Swift presentation files matched their original digests.
+The live app passed all 24 end-to-end sections on three consecutive independent runs. Each run used a new board copy and a private socket. The Specks, Tide and Screen offline renders matched the reference PNGs byte for byte at 160 × 120 pixels and 0.5 seconds. In a browser, the exported Poster displayed its Dials panel, honored the three-column URL override, and changed its first word from LOOK to TURN on a tap. Those runs were made before the Swift 6.2.4 patch, and all 43 preserved Swift presentation files matched their original digests at that time. Now 42 files match unchanged. `BoardViewController.swift` matches only after its [one documented line](#documented-patch-to-a-preserved-file) is restored.

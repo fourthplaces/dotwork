@@ -15,6 +15,9 @@ protocol CanvasHosting: AnyObject {
     /// Some rendered values changed (`CanvasModel.renderedValues`: the dials with states applied).
     /// Push them to the renderer. While a state transition runs this comes once per display frame.
     func dialsDidChange(_ ids: [String])
+    /// The canvas took a trigger input (from the page, the Dials pane or `inputs.trigger`), after its
+    /// values were pushed. Comes once per trigger, whether or not a state answered it.
+    func triggerDidFire(_ input: String)
     /// look.json was read again. `changed` are dial ids whose values moved.
     func lookDidReload(changed: [String])
     /// Files in the look folder changed, as paths relative to it.
@@ -54,6 +57,8 @@ protocol CanvasHosting: AnyObject {
 extension CanvasHosting {
     /// Canvas ▸ Reload: from disk, with the clock restarted.
     func reload() { reload(restartClock: true) }
+    /// Metal reads the time since the last input from the model; only web pages need telling.
+    func triggerDidFire(_ input: String) {}
     func setDisplayScale(_ scale: CGFloat) {}
     var gpuFrameTime: Double? { nil }
 }

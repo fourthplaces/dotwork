@@ -61,7 +61,7 @@ public enum CommandCatalog {
         case .pageAdd:
             return ("Add a page to a board.", schema([
                 "name": text("The page's name. Default: the next \"Page N\"."),
-                "show": flag("Show the new page. Default true."),
+                "show": flag("Switch the designer's view to the new page. Defaults to false."),
                 "board": board,
             ]))
         case .pageShow:
@@ -82,7 +82,7 @@ public enum CommandCatalog {
                 "position": pair("[x, y] of the top-left corner in board units. Default: beside the other canvases."),
                 "dials": object("Starting dial values by id. A value of the wrong type is refused and nothing is added."),
                 "page": page("The page to put it on. Default: the page showing."),
-                "select": flag("Select the new canvas. Default true."),
+                "select": flag("Select the new canvas and bring it into view. Defaults to false while the designer has another canvas selected, so their fiddling isn't interrupted; the canvas is marked as new from Claude instead."),
                 "wait": flag("Answer once the canvas is ready or failed, or after 10 s."),
                 "board": board,
             ]))

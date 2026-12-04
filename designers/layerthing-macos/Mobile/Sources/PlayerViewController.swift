@@ -9,8 +9,11 @@ import UIKit
 ///
 /// The pipeline compiles once off the main thread; each frame reuses it and the one command queue, and
 /// repacks the dials only when their values change. A knob sets the dial's base value under the states
-/// (fitted by the engine's `Dials.clamp`) and the next frame draws with it. Drawing stops, and the clock
-/// holds, in the background or off screen. A tap on the artwork, or Stir / Calm, fires the look's trigger.
+/// (fitted by the engine's `Dials.clamp`) and the next frame draws with it. Drawing stops, the clock holds
+/// and any benchmark ends whenever this controller's own scene isn't foreground active (Control Center,
+/// Notification Center, the App Switcher, a call or other interruption, the background) or the player is
+/// off screen. Coming back to the foreground isn't enough: drawing resumes only once the scene activates.
+/// A tap on the artwork, or Stir / Calm, fires the look's trigger.
 final class PlayerViewController: UIViewController {
     nonisolated static let pixelFormat: MTLPixelFormat = .bgra8Unorm
     /// Side by side, the controls column is never narrower than this.
@@ -27,7 +30,7 @@ final class PlayerViewController: UIViewController {
     private let panelStack = UIStackView()
     private let presetRow = UIView()
     private let presetButton = UIButton(type: .system)
-    private var controls: CurrentsControlsView?
+    private(set) var controls: CurrentsControlsView?
     private let spinner = UIActivityIndicatorView(style: .large)
     private let errorStack = UIStackView()
     private let errorLabel = UILabel()
@@ -36,9 +39,11 @@ final class PlayerViewController: UIViewController {
     private var queue: (any MTLCommandQueue)?
     private var pipeline: (any MTLRenderPipelineState)?
     private var demo: PlayerDemo?
-    private var playback: LookPlayback?
-    private var presetID: String?
+    private(set) var playback: LookPlayback?
+    private(set) var presetID: String?
     private var clock = PlayerClock()
+    /// Where the demo is read from: the app's bundle, or a test bundle.
+    private let demoBundle: Bundle
     /// The dials as the shader reads them, and the values they were packed from.
     private var packed: [SIMD4<Float>] = [.zero]
     private var packedValues: [String: JSONValue]?
@@ -46,10 +51,12 @@ final class PlayerViewController: UIViewController {
     private var shownStirred: Bool?
     /// Counts loads, so a compile that finishes after a newer load started is dropped.
     private var generation = 0
-    private var inBackground = false
-    private var offScreen = false
+    /// This controller's scene is in the foreground (active or not), so the player can be seen.
+    private var sceneVisible = true
+    /// Between `viewWillAppear` and `viewDidDisappear`.
+    private var onScreen = false
 
-    private let benchmark = CurrentsBenchmark()
+    let benchmark = CurrentsBenchmark()
     private var shownProgress: String?
 
     /// Where the artwork and the panel go for one window shape. Kept until the shape changes, so the
@@ -67,6 +74,14 @@ final class PlayerViewController: UIViewController {
     }
     private var arrangement: Arrangement?
 
+    init(bundle: Bundle = .main) {
+        demoBundle = bundle
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
     override func viewDidLoad() {
         super.viewDidLoad()
         overrideUserInterfaceStyle = .dark
@@ -74,12 +89,20 @@ final class PlayerViewController: UIViewController {
         setUpArtwork()
         setUpPanel()
         setUpStatus()
-        benchmark.onCancel = { [weak self] text in self?.controls?.showBenchmark(text) }
+        benchmark.onEnd = { [weak self] text in
+            self?.shownProgress = nil
+            self?.controls?.showBenchmark(text)
+        }
+        // Every scene posts these; each handler checks the scene is this controller's own.
         let center = NotificationCenter.default
         center.addObserver(self, selector: #selector(sceneDidEnterBackground(_:)),
                            name: UIScene.didEnterBackgroundNotification, object: nil)
         center.addObserver(self, selector: #selector(sceneWillEnterForeground(_:)),
                            name: UIScene.willEnterForegroundNotification, object: nil)
+        center.addObserver(self, selector: #selector(sceneWillDeactivate(_:)),
+                           name: UIScene.willDeactivateNotification, object: nil)
+        center.addObserver(self, selector: #selector(sceneDidActivate(_:)),
+                           name: UIScene.didActivateNotification, object: nil)
         registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (self: Self, _: UITraitCollection) in
             self.view.setNeedsLayout()
         }
@@ -291,7 +314,7 @@ final class PlayerViewController: UIViewController {
         let current = generation
         stopBenchmark(because: String(localized: "the look reloaded"))
         pipeline = nil
-        metalView.isPaused = true
+        updateDrawing()
         errorStack.isHidden = true
         spinner.startAnimating()
 
@@ -307,7 +330,7 @@ final class PlayerViewController: UIViewController {
         }
         let demo: PlayerDemo
         do {
-            demo = try PlayerDemo.load()
+            demo = try PlayerDemo.load(bundle: demoBundle)
         } catch {
             fail(error.localizedDescription)
             return
@@ -338,7 +361,7 @@ final class PlayerViewController: UIViewController {
             case .success(let made):
                 pipeline = made
                 spinner.stopAnimating()
-                resume()
+                updateDrawing()
             case .failure(let error):
                 fail(String(localized: "The look didn't compile:") + "\n" + error.localizedDescription)
             }
@@ -348,7 +371,7 @@ final class PlayerViewController: UIViewController {
     private func fail(_ message: String) {
         stopBenchmark(because: String(localized: "the look stopped drawing"))
         pipeline = nil
-        metalView.isPaused = true
+        updateDrawing()
         spinner.stopAnimating()
         errorLabel.text = message
         errorStack.isHidden = false
@@ -370,7 +393,7 @@ final class PlayerViewController: UIViewController {
         })
     }
 
-    private func choose(_ id: String) {
+    func choose(_ id: String) {
         guard let demo, id != presetID else { return }
         let preset = demo.preset(id)
         presetID = preset.id
@@ -405,22 +428,24 @@ final class PlayerViewController: UIViewController {
         fireTrigger()
     }
 
+    /// The trigger changes what every frame draws (a stir runs for seconds), so it ends a benchmark.
     private func fireTrigger() {
-        guard pipeline != nil else { return }
-        playback?.tap(at: clock.time(now: CACurrentMediaTime()))
+        guard pipeline != nil, playback?.tap(at: clock.time(now: CACurrentMediaTime())) == true else { return }
+        stopBenchmark(because: String(localized: "the trigger fired"))
     }
 
     // MARK: - Benchmark
 
     private func startBenchmark() {
         guard let controls else { return }
-        guard pipeline != nil, canDraw else {
+        guard canDraw else {
             controls.showBenchmark(String(localized: "The look isn't drawing yet, so there's nothing to measure. Try again once it shows."))
             return
         }
         let maxFPS = view.window?.windowScene?.screen.maximumFramesPerSecond
         shownProgress = nil
-        controls.showBenchmark(benchmark.start(displayMaxFPS: maxFPS), running: true)
+        controls.showBenchmark(benchmark.start(displayMaxFPS: maxFPS, preferredFPS: metalView.preferredFramesPerSecond),
+                               running: true)
     }
 
     private func stopBenchmark(because reason: String) {
@@ -432,51 +457,89 @@ final class PlayerViewController: UIViewController {
 
     // MARK: - Lifecycle
 
+    /// This controller's scene is foreground active: the only time the player draws, its clock runs or a
+    /// benchmark runs.
+    private var sceneActive = true
+
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
-        offScreen = false
-        resume()
+        onScreen = true
+        updateDrawing()
+    }
+
+    /// The window, and so the scene, is known from here: take the scene's state as it is now.
+    override func viewIsAppearing(_ animated: Bool) {
+        super.viewIsAppearing(animated)
+        if let scene = view.window?.windowScene {
+            sceneVisible = scene.activationState == .foregroundActive || scene.activationState == .foregroundInactive
+            sceneActive = scene.activationState == .foregroundActive
+        }
+        updateDrawing()
     }
 
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
-        offScreen = true
+        onScreen = false
         stopBenchmark(because: String(localized: "the player left the screen"))
-        halt()
+        updateDrawing()
     }
 
+    /// Only this controller's own scene counts; with no window yet, `viewIsAppearing` catches up.
     private func ownScene(_ note: Notification) -> Bool {
-        guard let scene = note.object as? UIScene, let own = view.window?.windowScene else { return true }
+        guard let scene = note.object as? UIScene, let own = view.window?.windowScene else { return false }
         return scene === own
     }
 
     @objc private func sceneDidEnterBackground(_ note: Notification) {
-        guard ownScene(note) else { return }
-        inBackground = true
-        stopBenchmark(because: String(localized: "the app went to the background"))
-        halt()
+        if ownScene(note) { sceneChanged(visible: false) }
     }
 
     @objc private func sceneWillEnterForeground(_ note: Notification) {
-        guard ownScene(note) else { return }
-        inBackground = false
-        resume()
+        if ownScene(note) { sceneChanged(visible: true) }
     }
 
-    private var canDraw: Bool { pipeline != nil && !inBackground && !offScreen }
-
-    /// Draws and runs the clock when there's a pipeline and the player shows. The clock starts with the
-    /// first good build.
-    private func resume() {
-        guard canDraw else { return }
-        clock.start(now: CACurrentMediaTime())
-        metalView.isPaused = false
+    @objc private func sceneWillDeactivate(_ note: Notification) {
+        if ownScene(note) { sceneChanged(active: false) }
     }
 
-    private func halt() {
-        metalView.isPaused = true
-        clock.stop(now: CACurrentMediaTime())
+    @objc private func sceneDidActivate(_ note: Notification) {
+        if ownScene(note) { sceneChanged(active: true) }
     }
+
+    /// The scene came into or left the foreground. Leaving it also makes the scene inactive; coming back
+    /// doesn't make it active, so the player stays paused until `sceneChanged(active: true)`.
+    func sceneChanged(visible: Bool) {
+        sceneVisible = visible
+        if !visible { sceneChanged(active: false) }
+        updateDrawing()
+    }
+
+    /// The scene gained or lost focus (Control Center, Notification Center, the App Switcher, a call or
+    /// other interruption): drawing stops and the clock holds at once while it's inactive, a benchmark
+    /// ends, and both resume as soon as it's active again.
+    func sceneChanged(active: Bool) {
+        sceneActive = active
+        if !active { stopBenchmark(because: String(localized: "the player stopped being active")) }
+        updateDrawing()
+    }
+
+    private var canDraw: Bool { pipeline != nil && sceneVisible && sceneActive && onScreen }
+
+    /// The view draws, and the clock runs, exactly while there's a pipeline, the player is on screen and
+    /// its scene is foreground active. The clock starts with the first good build and holds at every stop.
+    private func updateDrawing() {
+        let draw = canDraw
+        let now = CACurrentMediaTime()
+        if draw { clock.start(now: now) } else { clock.stop(now: now) }
+        if metalView.isPaused == draw { metalView.isPaused = !draw }
+    }
+
+    /// For tests: whether the view is drawing, and whether the canvas clock runs.
+    var isDrawing: Bool { !metalView.isPaused }
+    var clockIsRunning: Bool { clock.isRunning }
+    /// The canvas clock's reading now.
+    var clockTime: Double { clock.time(now: CACurrentMediaTime()) }
+    var isReady: Bool { pipeline != nil }
 }
 
 extension PlayerViewController: MTKViewDelegate {
@@ -487,7 +550,9 @@ extension PlayerViewController: MTKViewDelegate {
     }
 
     func draw(in view: MTKView) {
-        guard let pipeline, let queue, var playback else { return }
+        // A callback already queued, or one asked for from outside, can still arrive after a pause,
+        // deactivation or disappearance: it advances nothing, takes no drawable and encodes nothing.
+        guard canDraw, let pipeline, let queue, var playback else { return }
         let time = clock.time(now: CACurrentMediaTime())
         let frame = playback.frame(at: time)
         self.playback = playback

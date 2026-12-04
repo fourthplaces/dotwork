@@ -1,6 +1,6 @@
 # LayerThing for macOS
 
-LayerThing opens a board of live Metal and web canvases. Use the native Dials pane to edit a look while another client works on the same board through the CLI or MCP. The [designer help](docs/HELP.md) lists gestures, menus and shortcuts. The [rebuild blueprint](../../blueprint/layerthing/) contains the pinned contracts and compatibility fixtures.
+LayerThing opens a board of live Metal and web canvases. Use the native Dials pane to edit a look while another client works on the same board through the CLI or MCP. The [designer help](docs/HELP.md) lists gestures, menus and shortcuts. The [rebuild blueprint](../../blueprint/layerthing/) contains the pinned contracts and compatibility fixtures. The Swift presentation files are kept from the original app. The one exception is a single line in `App/Sources/Board/BoardViewController.swift`, which was changed so it compiles with Swift 6.2.4. The blueprint [documents that patch and explains how to verify it](../../blueprint/layerthing/README.md#documented-patch-to-a-preserved-file).
 
 ## Build and test
 
@@ -11,6 +11,7 @@ export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 export AGENT_NAME=dotwork
 make agent-verify
 /System/Library/Frameworks/JavaScriptCore.framework/Versions/Current/Helpers/jsc -m Bridge/states.test.js
+/System/Library/Frameworks/JavaScriptCore.framework/Versions/Current/Helpers/jsc -m Bridge/trigger.test.js
 python3 scripts/check_end_to_end.py --agent-name dotwork
 ```
 

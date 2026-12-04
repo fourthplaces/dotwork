@@ -8,10 +8,10 @@ import Testing
 struct JoinSliderTickTests {
     /// What the canvas list reads from a canvas.
     private func readSidebar(_ canvas: CanvasModel) {
-        _ = canvas.spec.url
-        _ = canvas.spec.width
-        _ = canvas.spec.height
-        _ = canvas.title
+        // One tracked read of `spec` (as the list does), then its fields; bound and kept alive
+        // rather than discarded, which crashes the Swift 6.2.4 assertion-enabled compiler.
+        let spec = canvas.spec
+        withExtendedLifetime((spec.url, spec.width, spec.height, canvas.title)) {}
     }
 
     @Test func aTickInsideAHoldLeavesSpecReadersAlone() {

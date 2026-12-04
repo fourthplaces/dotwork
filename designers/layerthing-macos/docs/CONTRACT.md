@@ -346,12 +346,14 @@ lt.canvas      // { id, width, height, output }: output is the look output's kin
 lt.dials       // current values { stripes: 24, ink1: "#1d3fbb", ... }
 lt.on("dials", (dials, changed) => draw());   // changed: array of ids
 lt.on("size", ({ width, height }) => resize());
+lt.on("trigger", (inputID) => handleTrigger(inputID)); // once per accepted trigger
 const off = lt.on("dials", fn); off();   // on() returns a function that stops listening
 lt.declare([{ id: "blur", type: "number", min: 0, max: 100, default: 24 }]);
 lt.ready();    // call after the first frame is drawn
 lt.frame();    // optional: call after each later frame, so snapshots are fresh
 lt.log(text, level);   // level "info" (the default), "warn" or "error"
 lt.bridge      // "app" inside LayerThing, "browser" when opened directly
+lt.features    // includes "trigger" on bridges that deliver trigger events
 await lt.look                       // the page's look.json, parsed, or null
 await lt.spice("glsl/hash.glsl")    // a spice's source text
 await lt.spiceURL("js/rng.js")      // a spice's address, for import()
@@ -397,8 +399,9 @@ Outside LayerThing (opened in a browser) the bridge works when loaded with a
 - `?w=` and `?h=` fix the canvas size; otherwise it follows the window.
 - `<html data-layerthing="ready">` marks the first frame, for tests.
 
-Native to page: the app calls `window.__layerthing.receive(message)` with
-`{ type: "init", canvas, dials }`, `{ type: "dials", dials, changed }` or `{ type: "size", width, height }`.
+The app calls `window.__layerthing.receive(message)` with
+`{ type: "init", canvas, dials }`, `{ type: "dials", dials, changed }`, `{ type: "size", width, height }` or
+`{ type: "trigger", input }`. The trigger message carries the accepted input ID, including when the current state has no matching transition.
 
 Page to native: `window.webkit.messageHandlers.layerthing.postMessage(message)` with
 `{ type: "declare", dials }`, `{ type: "ready" }`, `{ type: "frame" }`, `{ type: "log", level, text }`.
@@ -485,6 +488,62 @@ need `precision highp float;` (see the bridge).
 Development builds read `Spices/` and `Bridge/` from the source tree they were
 built from (`LTSourceRoot` in Info.plist) while it exists, and reload look
 canvases when a file there changes. Other builds use the copies inside the app.
+
+## The Currents port (`demos/currents`)
+
+Currents is Dotwork's `currents-wgsl` module run unchanged in LayerThing. Its sources of truth live in the
+Dotwork checkout and are only ever read: the naga outputs in
+`packages/render-host/assets/compiled/currents-wgsl/` and the manifest
+`packages/render-host/assets/modules/currents-wgsl/module.json`.
+
+- **Shaders.** `spices/metal/currents.metal` is `shader.metal` with three mechanical edits: helper
+  parameters read `thread const` instead of `constant`, the generated entry points are left out, and the
+  stream value's `metal::dfdy` in `shade()` is negated (Metal's screen y grows downward, WebGL's
+  upward). The script finds that derivative by its shape (one stream sample, its `dfdx` and `dfdy`, then
+  `grad`), not by naga's `_eNN` temporary numbers, and writes nothing if that shape isn't there exactly
+  once. `outputs/web/currents.glsl` is `shader.glsl` unchanged.
+- **Params.** `outputs/metal/look.metal` fills every named Params field from the dial of the same id
+  (naga's `hot1_` is `hot1`): numbers from `.x`, colours and the seed as the whole `float4`. Padding
+  (`_padN_`) stays 0. Every dial reaches the shader. FrameUniforms is filled the same way on both outputs:
+  `resolution` the canvas size, `ambient_secs` the clock (`LTFrame.time`; the web page's animation frames),
+  `cue_secs` seconds since the latest tap (`LTFrame.seconds`), and `backing_scale` 1, `mm_per_px` 0.25,
+  `transition_secs` 0, `calm` 0.
+- **look.json against module.json.** Dial ids, order, labels, groups, types, ranges, defaults and `hidden`
+  match the params; `sweet` is `press` (`sweet_range` → `[min, max]`, `sweet_palette` → its colours,
+  `rollable` → none). The input (`required: false` and `port` dropped), `states`, `transitions` and `layers`
+  match exactly. `temporal: "continuous"` is the Metal output's `continuous: true`; Metal is the first
+  output, so the default. The web output is chosen explicitly and animates itself.
+- **Step exceptions.** Steps match, except three finer legacy steps LayerThing keeps:
+
+  | Dial | look.json step | module.json step | Why |
+  |---|---|---|---|
+  | `ballY` | 0.001 | 0.005 | The default 0.672 is off the 0.005 grid from 0.1 |
+  | `stream` | 0.0005 | 0.001 | The default 0.0125 is off the 0.001 grid |
+  | `dusk` | 0.01 | 0.02 | The default 0.85 is off the 0.02 grid |
+
+  A dial snaps to its step, so the manifest's own step would move these defaults. Each exception stays
+  only while that holds and the finer step divides the manifest's. Any other difference is drift.
+- **Presets.** `currents.layerthing` has one Metal canvas per module.json preset, named by the preset's
+  label, with exactly the preset's values over the defaults.
+- **Cue time on the web.** The bridge emits a `trigger` event when the canvas accepts a trigger from
+  the artwork, inspector, MCP or standalone controls. Currents resets its cue clock on each tap.
+  A direct click also works with older bridges. The current shader declares `cue_secs` for compatibility.
+
+Run `python3 scripts/sync_currents_shader.py` to compare the compiled artifacts, uniform mappings,
+look manifest and board presets with their Dotwork sources. The `--write` option regenerates the
+two shader copies. The engine tests render the presets, advance the clock and exercise the calm state.
+
+**Web and Metal pixel comparison.** The Currents shader multiplies elapsed time by the speed dial.
+The end-to-end test sets speed to zero so both outputs draw the same moment. Each output gets its own
+disposable one-canvas board with the same geometry: a 512 × 512 canvas at [0, 0], the view centred on
+it at zoom 1, defaults, stirred state. The web board is opened first. The test waits until its canvas
+shows real art and captures it while that board is in front, then does the same for Metal. A
+screenshot counts as ready when it is the right size, opaque, and has more than 16 distinct colours. A
+just-opened web canvas can briefly snapshot as its flat background, and the test treats that as
+transient. The two ready captures are compared once, sample for sample, with no retry on a mismatch.
+The tolerance is a mean absolute RGB difference of 2.5 levels on the 0–255 scale. Separate boards
+measured under 0.03 levels on one Mac. The original flipped bevel derivative produced a difference
+of about 10 levels.
 
 ## Commands
 

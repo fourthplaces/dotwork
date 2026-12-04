@@ -103,7 +103,7 @@ let printGraph = """
     let column = metrics.nodeWidth + metrics.columnGap
     #expect(laid.node("path")?.position == [0, 0])
     // inks stacks under path: path has a note and five dials.
-    #expect(laid.node("inks")?.position == [0, 40 + 36 + 5 * 28 + 40])
+    #expect(laid.node("inks")?.position == [0, Double(40 + 36 + 5 * 28 + 40)])
     #expect(laid.node("moves")?.position == [column, 0])
     #expect(laid.node("print")?.position == [2 * column, 0])
     #expect(laid.node("canvas")?.position == [3 * column, 0])

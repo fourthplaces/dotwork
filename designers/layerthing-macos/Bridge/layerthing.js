@@ -1,7 +1,7 @@
 // LayerThing's web bridge. See "Web bridge" in docs/CONTRACT.md.
 //
 // Inside LayerThing the app injects this file at document start into every web canvas: the app
-// sends `init`, `dials` and `size` through `window.__layerthing.receive`, and the page answers through
+// sends `init`, `dials`, `size` and `trigger` through `window.__layerthing.receive`, and the page answers through
 // `window.webkit.messageHandlers.layerthing` with `declare`, `ready`, `frame`, `log` and `input`.
 //
 // Opened in a plain browser (loaded with `<script src>`), it stands in for the app: dial defaults,
@@ -828,6 +828,9 @@
     get bridge() {
       return inApp ? "app" : "browser";
     },
+    // What this bridge does beyond the first one, so a page can tell. "trigger": a `trigger` event, with
+    // the input's id, once for each trigger the canvas takes (bridges before it never fire one).
+    features: Object.freeze(["trigger"]),
     on,
     log,
   };
@@ -851,6 +854,9 @@
         case "size":
           canvas = { ...canvas, width: message.width, height: message.height };
           emit("size", { width: canvas.width, height: canvas.height });
+          break;
+        case "trigger":
+          if (typeof message.input === "string") emit("trigger", message.input);
           break;
       }
     },
@@ -1395,6 +1401,8 @@
       }
       machine.events.push(event);
       render();
+      // As the app does: once per trigger taken, after its values are out. Synchronous here.
+      if (spec.kind === "trigger") emit("trigger", String(id));
     },
     spice: async (name) => (await findSpice(name)).text,
     spiceURL: async (name) => (await findSpice(name)).url,

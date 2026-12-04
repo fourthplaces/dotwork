@@ -80,6 +80,12 @@ T_MCP = 150.0
 T_LAUNCH = 45.0
 T_READY = 90.0
 
+# Currents web against Metal at speed 0 (docs/CONTRACT.md, "The Currents port"). Measured mean |RGB|
+# difference on one Mac: under 0.03 levels. The old un-negated Metal dfdy moved the relief light by about
+# 10 levels on average, so 2.5 leaves room for another GPU or driver and still catches a flipped derivative.
+PARITY_SIZE = 512
+PARITY_MEAN_LEVELS = 2.5
+
 _STATS = {"checks": 0}
 _VERBOSE = [False]
 
@@ -239,6 +245,8 @@ class PngImage:
         self.colours = colours  # Counter of sampled (r, g, b, a)
         self.samples = sum(colours.values())
         self.digest = digest  # sha256 of the decoded rows: same pixels, same digest
+        self.grid = None  # only when asked for: the sampled RGB, 3 bytes a sample, in grid order
+        self.grid_step = None
 
     @property
     def size(self):
@@ -285,9 +293,11 @@ def _rgba(colour_type, px, palette, transparency):
     return (palette[3 * k], palette[3 * k + 1], palette[3 * k + 2], alpha)
 
 
-def read_png(path, max_samples=250000):
+def read_png(path, max_samples=250000, keep_grid=False):
     """Checks a PNG end to end (signature, chunk CRCs, IHDR first, IEND last, inflated size, filters)
-    and samples its pixels on a grid. Raises PngError for anything that isn't a whole, valid PNG."""
+    and samples its pixels on a grid. Raises PngError for anything that isn't a whole, valid PNG.
+    With keep_grid it also keeps each sample's RGB in grid order (`grid`, `grid_step`), so two images of
+    one size can be compared sample for sample; at most 3 * max_samples bytes, and only when asked."""
     data = Path(path).read_bytes()
     if not data.startswith(_PNG_SIGNATURE):
         raise PngError("%s doesn't start with the PNG signature (%d bytes)" % (path, len(data)))
@@ -355,6 +365,7 @@ def read_png(path, max_samples=250000):
     sample_stride = depth // 8  # 16-bit samples: keep the high byte
     colours = collections.Counter()
     digest = hashlib.sha256()
+    grid = bytearray() if keep_grid else None
     prev = bytearray(stride)
     for y in range(height):
         start = y * (stride + 1)
@@ -363,9 +374,33 @@ def read_png(path, max_samples=250000):
         if y % step == 0:
             for x in range(0, width, step):
                 i = x * bpp
-                colours[_rgba(ctype, row[i:i + bpp:sample_stride], palette, transparency)] += 1
+                colour = _rgba(ctype, row[i:i + bpp:sample_stride], palette, transparency)
+                colours[colour] += 1
+                if grid is not None:
+                    grid.extend(colour[:3])
         prev = row
-    return PngImage(str(path), len(data), width, height, depth, ctype, chunks, colours, digest.hexdigest())
+    image = PngImage(str(path), len(data), width, height, depth, ctype, chunks, colours, digest.hexdigest())
+    if grid is not None:
+        image.grid, image.grid_step = bytes(grid), step
+    return image
+
+
+def grid_difference(a, b):
+    """Mean absolute per-channel RGB difference, in 8-bit levels, between two images read with keep_grid,
+    sample for sample; and the fraction of samples with any channel more than 16 levels apart."""
+    if a.grid is None or b.grid is None:
+        raise PngError("both images must be read with keep_grid")
+    if a.size != b.size or a.grid_step != b.grid_step or len(a.grid) != len(b.grid):
+        raise PngError("%s and %s don't share a sample grid" % (a.describe(), b.describe()))
+    total = far = 0
+    ga, gb = a.grid, b.grid
+    for i in range(0, len(ga), 3):
+        dr, dg, db = abs(ga[i] - gb[i]), abs(ga[i + 1] - gb[i + 1]), abs(ga[i + 2] - gb[i + 2])
+        total += dr + dg + db
+        if dr > 16 or dg > 16 or db > 16:
+            far += 1
+    samples = len(ga) // 3
+    return total / float(len(ga)), far / float(samples)
 
 
 def png_header_size(data):
@@ -785,7 +820,7 @@ class Suite:
 
         return self.poll("%s's %s layer to rest in %s" % (canvas, layer, state), at_rest, timeout)
 
-    def screenshot(self, canvas, name, size, board=None, warning=False):
+    def screenshot(self, canvas, name, size, board=None, warning=False, keep_grid=False):
         path = self.out / name
         expect(not path.exists(), "the screenshot path %s is new" % name)
         params = {"canvas": canvas, "path": str(path)}
@@ -795,7 +830,7 @@ class Suite:
         expect(realpath(result.get("path", "")) == str(path), "canvas.screenshot wrote where it was told", result)
         expect(path.is_file() and path.stat().st_size > 0, "the screenshot %s is a non-empty file" % name)
         try:
-            image = read_png(path)
+            image = read_png(path, keep_grid=keep_grid)
         except PngError as error:
             raise CheckFailed("the screenshot of %s isn't a valid PNG: %s" % (canvas, error))
         expect(image.size == tuple(size), "the screenshot of %s is %dx%d, the canvas's own pixel size" % ((canvas,) + tuple(size)),
@@ -870,6 +905,7 @@ class Suite:
             ("Reopen the saved board", self.sec_reopen, False),
             ("MCP", self.sec_mcp, False),
             ("Zoomed web screenshot", self.sec_zoomed_web, False),
+            ("Currents demo", self.sec_currents, False),
             ("Quit instance B", self.sec_stop_b, False),
         ]
         aborted = None
@@ -2005,6 +2041,204 @@ class Suite:
         result = self.call("canvas.resize", {"canvas": "bands", "board": board, "size": [480, 720]})
         expect(same(result.get("size"), [480, 720]), "the zoomed web canvas takes a portrait size", result)
         whole((480, 720), "zoomed-tall")
+
+    def sec_currents(self):
+        """The Currents demo (demos/currents, a port of Dotwork's currents-wgsl module), copied into the
+        workspace. Offline, `layerthing render` draws the same pixels for the same clock and moves with it.
+        In the app its board opens with one Metal canvas per module.json preset, at the preset's values; the
+        Metal output is the default and draws continuously (a headless snapshot draws the clock as it stands,
+        so a later shot differs with no dial change); the web output, asked for explicitly, animates too; and
+        a tap moves the water layer on both. Last, two disposable one-canvas boards, web then Metal, each
+        draw the look at 512x512, defaults and speed 0 (the shader's only clock is ambient_secs * speed, so
+        the live clocks don't matter); each is captured once it shows real art while it is in front, and the
+        two captures must agree sample for sample (docs/CONTRACT.md, "The Currents port"). Runs after the zoomed board and names its board on every call, so the boards before it are
+        unaffected."""
+        if self.app is None:
+            raise Skip("instance B isn't running")
+        source = self.build.root / "demos" / "currents"
+        if not (source / "look.json").is_file():
+            raise Skip("this tree has no demos/currents")
+        folder = self.fixtures / "currents"
+        shutil.copytree(str(source), str(folder), ignore=shutil.ignore_patterns(".DS_Store"))
+        look = json.loads((folder / "look.json").read_text(encoding="utf-8"))
+        board_json = json.loads((folder / "currents.layerthing").read_text(encoding="utf-8"))
+
+        def lower(values):
+            return {k: (v.lower() if isinstance(v, str) and v.startswith("#") else v) for k, v in values.items()}
+
+        defaults = lower({d["id"]: d["default"] for d in look["dials"]})
+        manifest = self.build.root.parent.parent / "packages/render-host/assets/modules/currents-wgsl/module.json"
+        presets = json.loads(manifest.read_text(encoding="utf-8")).get("presets") if manifest.is_file() else None
+        water = next(l for l in look["layers"] if l.get("initial"))
+        tapped = transition_to(look, water["id"], water["initial"], "tap")
+        expect(tapped, "a tap moves Currents' %s layer out of %s" % (water["id"], water["initial"]), look.get("transitions"))
+        expect(look["outputs"][0].get("kind") == "metal" and look["outputs"][0].get("continuous") is True,
+               "Currents' first (default) output is Metal and continuous", look["outputs"])
+
+        # Offline: deterministic for a clock, moving with it.
+        renders = {}
+        for name, at in (("a", "3"), ("b", "3"), ("c", "5")):
+            out = self.out / ("render-currents-%s.png" % name)
+            run = self.run_cli(["render", folder, "--out", out, "--size", "96x96", "--time", at], timeout=T_OFFLINE)
+            expect(run.status == 0, "layerthing render draws Currents at --time %s" % at, run.brief())
+            renders[name] = read_png(out)
+        expect(renders["a"].distinct > 16, "the Currents render is a real picture", renders["a"].describe())
+        expect(renders["a"].digest == renders["b"].digest, "two renders at the same clock have the same pixels")
+        expect(renders["a"].digest != renders["c"].digest, "a later clock moves the water")
+
+        opened = self.call("board.open", {"path": str(folder / "currents.layerthing")}, timeout=T_SLOW_CALL)
+        board = opened.get("board")
+        expect(board == "currents", "the Currents board opens beside the others", opened)
+        ids = [c["id"] for c in board_json["canvases"]]
+        self.wait_ready(ids, board=board)
+        listing = self.call("board.list", {"board": board})
+        for c in board_json["canvases"]:
+            got = self.board_canvas(listing, c["id"])
+            expect(got.get("output") == "metal", "Currents canvas %s draws Metal" % c["id"], got)
+
+        # Presets: each canvas is a module.json preset, and the app holds exactly its values.
+        for c in board_json["canvases"]:
+            want = dict(defaults)
+            want.update(lower(c.get("dials") or {}))
+            if presets is not None:
+                preset = next((p for p in presets.values() if p.get("label") == c.get("name")), None)
+                expect(preset is not None, "Currents canvas %s is module.json's preset %r" % (c["id"], c.get("name")),
+                       sorted(p.get("label") for p in presets.values()))
+                from_preset = dict(defaults)
+                from_preset.update(lower(preset.get("values") or {}))
+                expect(same(want, from_preset), "canvas %s's values are its preset's" % c["id"], [want, from_preset])
+            got = self.call("dials.get", {"canvas": c["id"], "board": board})
+            expect(same(got.get("values"), want), "the app holds preset %s's values" % c["id"], got.get("values"))
+
+        def later_shot(canvas, base, stem, size):
+            shots = []
+
+            def attempt():
+                _, image = self.screenshot(canvas, "%s-%d.png" % (stem, len(shots)), size, board=board)
+                shots.append(image)
+                self.poll_note = image.describe()
+                return image if image.digest != base.digest else None
+
+            return self.poll("%s to draw a later moment with no dial change" % canvas, attempt, 20.0, interval=0.5)
+
+        def rest_in(canvas, state, on=None):
+            def at_rest():
+                found = layer_of(self.call("states.get", {"canvas": canvas, "board": on or board}), water["id"]) or {}
+                self.poll_note = "%s is %r at %r" % (water["id"], found.get("state"), found.get("progress"))
+                progress = found.get("progress")
+                return found.get("state") == state and is_number(progress) and progress >= 0.999
+
+            self.poll("%s's %s layer to rest in %s" % (canvas, water["id"], state), at_rest, 20.0)
+
+        def tap_and_settle(canvas):
+            rest_in(canvas, water["initial"])
+            result = self.call("inputs.trigger", {"canvas": canvas, "input": "tap", "board": board})
+            expect(result.get("fired") is True, "a tap on %s fires" % canvas, result)
+            rest_in(canvas, tapped)
+            got = self.call("dials.get", {"canvas": canvas, "board": board})
+            for dial, value in state_values(look, tapped).items():
+                expect(same((got.get("rendered") or {}).get(dial), value),
+                       "at rest in %s, %s renders %s = %s" % (tapped, canvas, dial, value), got.get("rendered"))
+
+        # Metal, the default output, continuous: a later snapshot differs with no dial change.
+        result = self.call("canvas.resize", {"canvas": "classic", "board": board, "size": [360, 360]})
+        expect(same(result.get("size"), [360, 360]), "the classic canvas takes 360x360", result)
+        _, first = self.screenshot("classic", "currents-metal-0.png", (360, 360), board=board)
+        later_shot("classic", first, "currents-metal-later", (360, 360))
+        tap_and_settle("classic")
+
+        # A canvas added with no output or size takes the look's first output and first size.
+        spawned = self.call("canvas.spawn", {"look": ".", "position": [0, 2400], "board": board})
+        plain = spawned.get("canvas")
+        got = self.board_canvas(self.call("board.list", {"board": board}), plain)
+        expect(got.get("output") == "metal" and same(got.get("size"), [1080, 1080]),
+               "a Currents canvas added with no output draws Metal at 1:1", got)
+        self.call("canvas.close", {"canvas": plain, "board": board})
+
+        # Web, asked for explicitly: draws its own animation frames.
+        spawned = self.call("canvas.spawn", {"look": ".", "output": "web", "size": [360, 360], "position": [0, 1200],
+                                             "wait": True, "board": board}, timeout=T_SLOW_CALL)
+        web = spawned.get("canvas")
+        expect(spawned.get("status") == "ready", "the explicit web Currents canvas loads", spawned)
+        got = self.board_canvas(self.call("board.list", {"board": board}), web)
+        expect(got.get("output") == "web", "and draws the web output", got)
+        got = self.call("dials.get", {"canvas": web, "board": board})
+        expect(same(got.get("values"), defaults), "the web canvas starts at the look's defaults", got.get("values"))
+        _, first = self.screenshot(web, "currents-web-0.png", (360, 360), board=board)
+        later_shot(web, first, "currents-web-later", (360, 360))
+        tap_and_settle(web)
+        logs = self.call("canvas.logs", {"canvas": web, "board": board, "level": "error"})
+        expect(not logs.get("lines"), "the web Currents page logs no errors", logs.get("lines"))
+
+        # Web against Metal pixels. The shader reads its clock only as ambient_secs * speed, so at speed 0
+        # every frame is the same picture whatever either clock says. Each output gets its own disposable
+        # one-canvas board beside currents.layerthing (so "." is the same look), with the same geometry:
+        # the canvas at [0, 0], the view centred on it at zoom 1, defaults and speed 0. Each board is opened,
+        # waited on until its canvas shows real art, and captured while it is the board in front; only then
+        # is the next one opened. Web goes first, since its snapshot needs its page in view; the Metal
+        # snapshot draws offscreen either way. The two ready captures are compared once.
+        side = PARITY_SIZE
+        want = dict(defaults)
+        want["speed"] = 0
+
+        def capture(output):
+            cid = "parity-%s" % output
+            parity_file = folder / ("%s.layerthing" % cid)
+            parity_file.write_text(json.dumps({
+                "format": "layerthing.board", "version": 1,
+                "canvases": [{"id": cid, "look": ".", "output": output, "size": [side, side],
+                              "position": [0, 0], "dials": {"speed": 0}}],
+                "viewport": {"center": [side // 2, side // 2], "zoom": 1},
+            }, indent=2), encoding="utf-8")
+            opened = self.call("board.open", {"path": str(parity_file)}, timeout=T_SLOW_CALL)
+            on = opened.get("board")
+            expect(isinstance(on, str) and on and on != board, "the %s parity board opens on its own" % output, opened)
+            self.wait_ready([cid], board=on)
+            got = self.board_canvas(self.call("board.list", {"board": on}), cid)
+            expect(got.get("output") == output and same(got.get("size"), [side, side]),
+                   "parity canvas %s draws %s at %dx%d" % (cid, output, side, side), got)
+            rest_in(cid, water["initial"], on=on)
+            got = self.call("dials.get", {"canvas": cid, "board": on})
+            expect(same(got.get("values"), want), "parity canvas %s holds the defaults at speed 0" % cid, got.get("values"))
+            # `rendered` carries only state overrides; the effective values are the base dials updated with them.
+            effective = dict(got.get("values") or {})
+            effective.update(got.get("rendered") or {})
+            expect(same(effective.get("speed"), 0) and same(effective.get("stir"), 1),
+                   "parity canvas %s renders speed 0, stirred" % cid,
+                   {"values": got.get("values"), "rendered": got.get("rendered")})
+
+            # A just-opened web canvas can snapshot as its flat background for a moment; that is transient.
+            # Poll on readiness only: the PNG's size, opaque samples and more than 16 distinct colours.
+            shots = [0]
+
+            def drawn():
+                path = self.out / ("currents-parity-%s-%d.png" % (output, shots[0]))
+                shots[0] += 1
+                result = self.call("canvas.screenshot", {"canvas": cid, "path": str(path), "board": on}, timeout=T_SLOW_CALL)
+                expect(realpath(result.get("path", "")) == str(path) and path.is_file(),
+                       "canvas.screenshot wrote %s's parity shot where it was told" % output, result)
+                expect("warning" not in result, "the %s parity shot carries no warning" % output, result)
+                try:
+                    image = read_png(path, keep_grid=True)
+                except PngError as error:
+                    raise CheckFailed("the %s parity shot isn't a valid PNG: %s" % (output, error))
+                self.poll_note = image.describe()
+                ok = image.size == (side, side) and image.opaque_fraction() > 0.99 and image.distinct > 16
+                return image if ok else None
+
+            image = self.poll("the %s parity canvas to show the Currents art (%dx%d, opaque, over 16 colours)"
+                              % (output, side, side), drawn, 30.0, interval=0.5)
+            self.log("   %s parity shot after %d tries: %s" % (output, shots[0], image.describe()))
+            return image
+
+        page = capture("web")
+        metal = capture("metal")
+        mean, far = grid_difference(metal, page)
+        note = "%.2f%% of samples over 16 apart; metal %s; web %s" % (100.0 * far, metal.describe(), page.describe())
+        expect(mean <= PARITY_MEAN_LEVELS,
+               "web and Metal Currents agree pixel for pixel: mean |RGB| difference %.3f <= %.1f levels" % (mean, PARITY_MEAN_LEVELS),
+               note)
+        self.log("   Currents parity: mean |RGB| difference %.3f levels, %s" % (mean, note))
 
     def sec_stop_b(self):
         proc = self.app

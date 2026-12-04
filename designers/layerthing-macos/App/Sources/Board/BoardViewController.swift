@@ -331,7 +331,7 @@ final class BoardViewController: NSViewController, BoardViewDelegate, NSMenuItem
             try? await Task.sleep(for: .milliseconds(400))
             guard let self, !Task.isCancelled else { return }
             let c = boardView.center
-            model.setViewport(Viewport(center: [c.x.rounded(), c.y.rounded()], zoom: (boardView.zoom * 10000).rounded() / 10000))
+            model.setViewport(Viewport(center: [c.x.rounded(), c.y.rounded()], zoom: (Double(boardView.zoom) * 10000).rounded() / 10000))
         }
     }
 

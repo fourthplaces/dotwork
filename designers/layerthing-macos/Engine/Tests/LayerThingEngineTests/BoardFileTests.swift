@@ -56,8 +56,9 @@ let handWrittenBoard = """
 }
 
 @Test func boardsWriteKeysInAFixedOrderWithoutFloatNoise() throws {
-    var canvas = CanvasSpec(id: "c1", look: ".", size: [1080, 1350], position: [0.1 + 0.2, 1 / 3])
-    canvas.dials = ["zeta": 1, "alpha": .number(0.1 + 0.2), "mid": "#00ff00"]
+    var canvas = CanvasSpec(id: "c1", look: ".", size: [1080, 1350], position: [Double(0.1) + Double(0.2), Double(1) / Double(3)])
+    let dials: [String: JSONValue] = ["zeta": 1, "alpha": JSONValue.number(Double(0.1) + Double(0.2)), "mid": "#00ff00"]
+    canvas.dials = dials
     let board = Board(canvases: [canvas], viewport: Viewport(center: [540, 675], zoom: 0.5))
     let text = String(decoding: try LookFile.encodeBoard(board), as: UTF8.self)
     #expect(text == """

@@ -64,6 +64,24 @@ import Testing
     }
 }
 
+/// `page.add` doesn't switch pages and `canvas.spawn` doesn't take the selection by default; the catalog
+/// tells agents so in the same words as blueprint/layerthing/commands.json.
+@Test func catalogStatesTheRealShowAndSelectDefaults() throws {
+    let blueprint = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        .appendingPathComponent("blueprint/layerthing/commands.json")
+    let commands = try JSONDecoder().decode([CommandSpec].self, from: Data(contentsOf: blueprint))
+    for (command, param) in [("page.add", "show"), ("canvas.spawn", "select")] {
+        let expected = try #require(commands.first { $0.name == command }?.params["properties"]?[param]?["description"]?.string,
+                                    "\(command).\(param) is missing from the blueprint")
+        let actual = CommandCatalog.named(command)?.params["properties"]?[param]?["description"]?.string
+        #expect(actual == expected, "\(command).\(param)")
+        #expect(actual?.contains("Defaults to false") == true, "\(command).\(param)")
+        #expect(actual?.contains("Default true") == false, "\(command).\(param)")
+    }
+}
+
 @Test func toolNamesRoundTrip() {
     #expect(CommandCatalog.toolName(.dialsSet) == "dials_set")
     for name in CommandName.allCases {
