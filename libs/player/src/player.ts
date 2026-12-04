@@ -5,7 +5,7 @@
 import { engineKind, guardValue, resolveInterface } from './bundle.ts';
 import { Timeline, type Control } from './clock.ts';
 import { LoadedDotwork, openDotwork, type OpenOptions, type PosterInfo } from './container.ts';
-import { backingSize, fitBox, mmPerPx, parseAspect } from './layout.ts';
+import { applyStyle, backingSize, fitBox, mmPerPx, parseAspect, posterStyle } from './layout.ts';
 import { isCssVarColor, resolveCssColor } from './scroll.ts';
 import type {
   CalmSetting, CaptureOptions, CueEvent, DotworkConfigShape, DotworkSource,
@@ -35,6 +35,8 @@ export interface PlayerOptions {
   pauseWhenOffscreen?: boolean;
   /** Optional debug/inspector hook: stop after rendering the named pass. */
   stopAtPass?: string | null;
+  /** Temporarily reduce DPR toward 1.0 during active high-velocity scroll to lock 60/120fps. */
+  adaptiveDpr?: boolean;
 }
 
 export interface DotworkPlayer<T extends DotworkConfigShape = DotworkConfigShape> {
@@ -45,6 +47,8 @@ export interface DotworkPlayer<T extends DotworkConfigShape = DotworkConfigShape
   readonly interface: PlayerInterface | null;
   readonly loaded: LoadedDotwork | null;
   readonly poster: PosterInfo | null;
+  /** Active rendering backend (`'webgpu' | 'webgl2' | 'canvas2d' | 'web-frame'`). */
+  readonly backend: string | null;
   readonly disposed: boolean;
 
   // Controls
@@ -63,6 +67,8 @@ export interface DotworkPlayer<T extends DotworkConfigShape = DotworkConfigShape
   setCalm(calm: CalmSetting): void;
   setFit(fit: Fit): void;
   setStopAtPass(passId: string | null): void;
+  /** Hint current scroll speed (`0..n`) so adaptive DPR can keep frame pacing locked. */
+  setScrollActivity(active: boolean): void;
   requestFrame(): void;
   resize(): void;
   getSnapshot(): PlayerSnapshot;
@@ -104,11 +110,16 @@ class PlayerImpl {
   interface: PlayerInterface | null = null;
   loaded: LoadedDotwork | null = null;
   poster: PosterInfo | null = null;
+  backend: string | null = null;
   disposed = false;
 
   // Internal
   private engine: Engine | null = null;
   private session: EngineSession | null = null;
+  private posterImg: HTMLImageElement | null = null;
+  private adaptiveDpr: boolean;
+  private scrollActive = false;
+  private scrollSettleTimer: ReturnType<typeof setTimeout> | null = null;
   private timeline: Timeline;
   private time = 0;
   private frameCount = 0;
@@ -153,6 +164,7 @@ class PlayerImpl {
     this.physicalScale = opts.physicalScale;
     this.pauseWhenOffscreen = opts.pauseWhenOffscreen ?? true;
     this.stopAtPass = opts.stopAtPass ?? null;
+    this.adaptiveDpr = opts.adaptiveDpr ?? false;
     this.ac = new AbortController();
     if (opts.signal) opts.signal.addEventListener('abort', () => this.dispose(), { once: true });
 
@@ -193,6 +205,17 @@ class PlayerImpl {
     if (this.disposed) return;
     this.loaded = loaded;
     this.poster = loaded.poster();
+
+    // Instant first paint: show the bundle's poster immediately while WASM + WebGPU/WebGL2 boot.
+    if (this.poster?.src && typeof document !== 'undefined') {
+      const img = document.createElement('img');
+      img.src = this.poster.src;
+      img.alt = '';
+      applyStyle(img, posterStyle(this.fit));
+      img.style.zIndex = '2';
+      this.element.appendChild(img);
+      this.posterImg = img;
+    }
 
     const iface = resolveInterface(loaded.bundle, SUPPORTED);
     this.interface = iface;
@@ -247,6 +270,7 @@ class PlayerImpl {
     const session = await engine.createSession({ offscreen: false });
     if (this.disposed) { session.dispose(); engine.dispose(); return; }
     this.session = session;
+    this.backend = session.backend ?? kind;
     session.setStopAtPass?.(this.stopAtPass);
 
     // Replay any controls pushed before async engine boot completed (e.g. initial roles/scene/scroll).
@@ -450,6 +474,23 @@ class PlayerImpl {
     this.scheduleFrame();
   }
 
+  setScrollActivity(active: boolean) {
+    if (!this.adaptiveDpr) return;
+    if (active) {
+      if (this.scrollSettleTimer) {
+        clearTimeout(this.scrollSettleTimer);
+        this.scrollSettleTimer = null;
+      }
+      this.scrollActive = true;
+    } else if (this.scrollActive && !this.scrollSettleTimer) {
+      this.scrollSettleTimer = setTimeout(() => {
+        this.scrollSettleTimer = null;
+        this.scrollActive = false;
+        this.scheduleFrame();
+      }, 180);
+    }
+  }
+
   private effectiveCalm(): boolean {
     if (this.calm === 'auto') {
       return typeof matchMedia !== 'undefined' && matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -472,7 +513,8 @@ class PlayerImpl {
 
   private frameSize(): FrameSize {
     const box = fitBox(this.cssWidth, this.cssHeight, this.aspect, this.fit);
-    const backing = backingSize(box.width, box.height, devicePixelRatio, this.maxDpr);
+    const effectiveMaxDpr = this.adaptiveDpr && this.scrollActive ? Math.min(this.maxDpr, 1.0) : this.maxDpr;
+    const backing = backingSize(box.width, box.height, devicePixelRatio, effectiveMaxDpr);
     return { width: backing.width, height: backing.height, dpr: backing.dpr, mmPerPx: mmPerPx(this.physicalScale, backing.dpr) };
   }
 
@@ -516,6 +558,14 @@ class PlayerImpl {
     const result = this.session.frame(size, clock);
     const resolved = result instanceof Promise ? null : result;
     this.frameCount++;
+
+    // Cross-fade out the instant poster once the first live GPU frame is on screen.
+    if (this.posterImg) {
+      const img = this.posterImg;
+      this.posterImg = null;
+      img.style.opacity = '0';
+      setTimeout(() => img.remove(), 260);
+    }
 
     if (resolved?.plan) this.lastPlan = resolved.plan;
     this.animating = resolved?.animate ?? false;
@@ -605,6 +655,9 @@ class PlayerImpl {
     this.disposed = true;
     this.ac.abort();
     if (this.rafId) cancelAnimationFrame(this.rafId);
+    if (this.scrollSettleTimer) clearTimeout(this.scrollSettleTimer);
+    this.posterImg?.remove();
+    this.posterImg = null;
     this.ro?.disconnect();
     this.io?.disconnect();
     this.themeMo?.disconnect();

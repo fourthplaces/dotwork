@@ -8,7 +8,7 @@
 // point 0 (the canonical 48-byte frame; a legacy 32-byte block reads its prefix), `Params_block_1Fragment`
 // at point 1 (the pass's packed floats), texture slot k at unit k as `_group_0_binding_<2+2k>_fs`.
 
-import type { EvaluatedPass, ModuleManifest, RenderPlan } from '@dotwork/render-host/reader';
+import { ARTWORK_STATUS, type ArtworkFramePlan, type EvaluatedPass, type ModuleManifest, type RenderPlan } from '@dotwork/render-host/reader';
 import type { DotworkBundleJson } from '../bundle.ts';
 import { DotworkError } from '../types.ts';
 import type { FrameSize, LiveMedia } from './types.ts';
@@ -280,6 +280,8 @@ export class GraphRenderer {
   private generation = -1;
   private readonly frame = new ArrayBuffer(48);
   private directPool: GlPool | null = null;
+  private frameUboAllocated = false;
+  private paramsUboSize = 0;
 
   constructor(private readonly graph: PassGraph, directCanvas?: HTMLCanvasElement | null) {
     if (directCanvas && directContexts < MAX_DIRECT_CONTEXTS) {
@@ -386,6 +388,112 @@ export class GraphRenderer {
         buf.set(raw);
         gl.bindBufferBase(gl.UNIFORM_BUFFER, 1, p.paramsUbo);
         gl.bufferData(gl.UNIFORM_BUFFER, buf, gl.DYNAMIC_DRAW);
+      }
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+      if (target) {
+        target.read = (1 - target.read) as 0 | 1;
+        if (isOut) {
+          gl.bindFramebuffer(gl.READ_FRAMEBUFFER, target.fbo[target.read]);
+          gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
+          gl.blitFramebuffer(0, 0, w, h, 0, poolH - H, W, poolH, gl.COLOR_BUFFER_BIT, gl.LINEAR);
+          gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        }
+      }
+      if (isOut) break;
+    }
+
+    if (out) {
+      const canvas = out.canvas;
+      if (canvas.width !== W || canvas.height !== H) {
+        canvas.width = W;
+        canvas.height = H;
+      }
+      out.clearRect(0, 0, W, H);
+      out.drawImage(p.canvas, 0, 0, W, H, 0, 0, W, H);
+    }
+  }
+
+  /**
+   * Zero-JSON, zero-allocation hot-path render reading packed uniforms directly from the WASM
+   * binary `FrameArena` (`ArtworkPlayer.arenaView()`) and uploading via `gl.bufferSubData`.
+   */
+  renderArena(
+    arena: Uint8Array,
+    status: Uint32Array,
+    plan: ArtworkFramePlan,
+    size: FrameSize,
+    out: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null,
+    stopAtPass?: string | null,
+  ): void {
+    const p = this.activePool();
+    const gl = p.gl;
+    if (this.generation !== p.generation) {
+      this.targets.clear();
+      for (const m of this.media.values()) {
+        m.tex = null;
+        m.uploaded = false;
+      }
+      this.frameUboAllocated = false;
+      this.paramsUboSize = 0;
+      this.generation = p.generation;
+    }
+
+    const W = Math.max(1, Math.round(size.width));
+    const H = Math.max(1, Math.round(size.height));
+    if (this.directPool) {
+      if (p.canvas.width !== W || p.canvas.height !== H) {
+        p.canvas.width = W;
+        p.canvas.height = H;
+      }
+    } else {
+      if (p.canvas.width < W) p.canvas.width = W;
+      if (p.canvas.height < H) p.canvas.height = H;
+    }
+    const poolH = p.canvas.height;
+    const effectiveOutput =
+      stopAtPass && this.graph.nodes.some((n) => n.id === stopAtPass) ? stopAtPass : this.graph.output;
+
+    for (let idx = 0; idx < plan.passes.length; idx++) {
+      const pass = plan.passes[idx]!;
+      const node = this.graph.nodes.find((n) => n.id === pass.id || n.id === pass.node);
+      if (!node) continue;
+      const prog = p.program(node.glsl);
+      const isOut = node.id === effectiveOutput;
+      const statusBase = idx * ARTWORK_STATUS.stride;
+      const w = status[statusBase] || Math.max(1, Math.round(W * node.scale));
+      const h = status[statusBase + 1] || Math.max(1, Math.round(H * node.scale));
+      const target = isOut && !node.feedback ? null : this.target(p, node, w, h, isOut);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, target ? target.fbo[1 - target.read] : null);
+      gl.viewport(0, target ? 0 : poolH - h, w, h);
+      gl.useProgram(prog.program);
+
+      for (const [unit, loc] of prog.textures) {
+        const source = node.inputs.find((i) => i.unit === unit)?.source ?? { blank: 'clear' as const };
+        gl.activeTexture(gl.TEXTURE0 + unit);
+        gl.bindTexture(gl.TEXTURE_2D, this.textureFor(p, source, node.id));
+        gl.uniform1i(loc, unit);
+      }
+
+      if (prog.frame !== gl.INVALID_INDEX) {
+        const frameSlice = arena.subarray(pass.frame.offset, pass.frame.offset + pass.frame.size);
+        gl.bindBufferBase(gl.UNIFORM_BUFFER, 0, p.frameUbo);
+        if (!this.frameUboAllocated) {
+          gl.bufferData(gl.UNIFORM_BUFFER, frameSlice, gl.DYNAMIC_DRAW);
+          this.frameUboAllocated = true;
+        } else {
+          gl.bufferSubData(gl.UNIFORM_BUFFER, 0, frameSlice);
+        }
+      }
+      if (prog.params !== gl.INVALID_INDEX && pass.params.size > 0) {
+        const paramSlice = arena.subarray(pass.params.offset, pass.params.offset + pass.params.size);
+        gl.bindBufferBase(gl.UNIFORM_BUFFER, 1, p.paramsUbo);
+        if (this.paramsUboSize < paramSlice.byteLength) {
+          gl.bufferData(gl.UNIFORM_BUFFER, paramSlice, gl.DYNAMIC_DRAW);
+          this.paramsUboSize = paramSlice.byteLength;
+        } else {
+          gl.bufferSubData(gl.UNIFORM_BUFFER, 0, paramSlice);
+        }
       }
       gl.drawArrays(gl.TRIANGLES, 0, 3);
 

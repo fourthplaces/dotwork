@@ -13,9 +13,9 @@
       --fg: #f4f1fb;
       --fg-soft: rgba(244, 241, 251, 0.80);
       --muted: rgba(244, 241, 251, 0.56);
-      --panel: rgba(12, 10, 24, 0.62);
-      --panel-strong: rgba(12, 10, 24, 0.78);
-      --border: rgba(255, 255, 255, 0.12);
+      --panel: rgba(11, 9, 22, 0.86);
+      --panel-strong: rgba(11, 9, 22, 0.92);
+      --border: rgba(255, 255, 255, 0.13);
       --pill-bg: rgba(255, 255, 255, 0.08);
       --pill-hover: rgba(255, 255, 255, 0.16);
       --accent-text: #ff7cc7;
@@ -28,8 +28,8 @@
       --fg: #121624;
       --fg-soft: rgba(18, 22, 36, 0.84);
       --muted: rgba(18, 22, 36, 0.56);
-      --panel: rgba(250, 251, 255, 0.74);
-      --panel-strong: rgba(250, 251, 255, 0.86);
+      --panel: rgba(250, 251, 255, 0.90);
+      --panel-strong: rgba(250, 251, 255, 0.95);
       --border: rgba(18, 22, 36, 0.12);
       --pill-bg: rgba(18, 22, 36, 0.06);
       --pill-hover: rgba(18, 22, 36, 0.12);
@@ -43,8 +43,8 @@
       --fg: #fbf3ec;
       --fg-soft: rgba(251, 243, 236, 0.82);
       --muted: rgba(251, 243, 236, 0.56);
-      --panel: rgba(24, 13, 9, 0.64);
-      --panel-strong: rgba(24, 13, 9, 0.80);
+      --panel: rgba(22, 12, 8, 0.88);
+      --panel-strong: rgba(22, 12, 8, 0.94);
       --border: rgba(255, 210, 175, 0.15);
       --pill-bg: rgba(255, 210, 175, 0.09);
       --pill-hover: rgba(255, 210, 175, 0.18);
@@ -118,7 +118,7 @@
       will-change: transform;
     }
 
-    /* Top masthead */
+    /* Top masthead (no backdrop-filter blur over 60fps canvas to avoid compositor re-blur tax) */
     .masthead {
       position: fixed;
       top: 14px;
@@ -134,8 +134,7 @@
       border-radius: 14px;
       background: var(--panel);
       border: 1px solid var(--border);
-      backdrop-filter: blur(20px);
-      -webkit-backdrop-filter: blur(20px);
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.28);
     }
 
     .brand {
@@ -289,9 +288,7 @@
       border-radius: 22px;
       background: var(--panel);
       border: 1px solid var(--border);
-      backdrop-filter: blur(22px);
-      -webkit-backdrop-filter: blur(22px);
-      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.24);
+      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.32);
       transition: background 320ms ease, border-color 320ms ease;
     }
 
@@ -358,8 +355,7 @@
       border-left: 3px solid var(--art-accent);
       background: var(--panel-strong);
       border-radius: 0 16px 16px 0;
-      backdrop-filter: blur(18px);
-      -webkit-backdrop-filter: blur(18px);
+      box-shadow: 0 16px 40px rgba(0, 0, 0, 0.28);
       font-family: Georgia, "Iowan Old Style", "New York", serif;
       font-size: 22px;
       line-height: 1.42;
@@ -429,6 +425,7 @@
       src="./currents.dotwork"
       fit="cover"
       max-dpr="1.5"
+      adaptive-dpr
       scroll-bind="viewport"
       scroll-smooth="0.32"
       roles="ink:var(--art-ink);accent:var(--art-accent)"
@@ -586,9 +583,38 @@
     const wakeButtons = Array.from(document.querySelectorAll('button[data-wake]'));
     const cueButtons = Array.from(document.querySelectorAll('[data-fire-cue]'));
 
+    let backendLabel = 'booting';
+    let readySummary = '';
+    let fpsFrames = 0;
+    let fpsLast = performance.now();
+    let currentFps = 0;
+
+    const updateStatus = () => {
+      const fpsText = currentFps > 0 ? ` · ${currentFps} fps` : '';
+      statusReadout.textContent = `${backendLabel} · ${readySummary}${fpsText}`;
+    };
+
     art.addEventListener('dotwork-ready', (ev) => {
       const iface = ev.detail;
-      statusReadout.textContent = `ready · ${iface.params.length} params · ${iface.scenes.length} scenes`;
+      readySummary = `${iface.params.length} params · ${iface.scenes.length} scenes`;
+      updateStatus();
+    });
+
+    art.addEventListener('dotwork-mounted', (ev) => {
+      const b = ev.detail?.backend ?? 'gpu';
+      backendLabel = b === 'webgpu' ? 'WebGPU · Binary Arena' : b === 'webgl2' ? 'WebGL2 · Binary Arena' : b;
+      updateStatus();
+      const player = art.getPlayer();
+      player?.on('frame', () => {
+        fpsFrames++;
+        const now = performance.now();
+        if (now - fpsLast >= 500) {
+          currentFps = Math.round((fpsFrames * 1000) / (now - fpsLast));
+          fpsFrames = 0;
+          fpsLast = now;
+          updateStatus();
+        }
+      });
     });
 
     art.addEventListener('dotwork-error', (ev) => {

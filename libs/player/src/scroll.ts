@@ -114,10 +114,10 @@ export interface ScrollBindOptions {
   target?: Element | string | null;
   /** Driver id to feed (default `'scroll'`). */
   driver?: string;
-  /** Critically damped spring smoothing time constant in seconds (default `0.14`, `0` snaps). */
+  /** Critically damped spring smoothing time constant in seconds (default `0.24`, `0` snaps). */
   smooth?: number;
-  /** Optional callback whenever the smoothed value changes. */
-  onProgress?: (value: number) => void;
+  /** Optional callback whenever the smoothed value changes (with instantaneous spring velocity). */
+  onProgress?: (value: number, velocity: number) => void;
 }
 
 export interface ScrollDriverSink {
@@ -152,10 +152,10 @@ export function bindScrollDriver(player: ScrollDriverSink, opts: ScrollBindOptio
   let lastReported = -1;
   let stopped = false;
 
-  const report = (value: number) => {
-    if (Math.abs(value - lastReported) > 1e-5) {
+  const report = (value: number, velocity: number) => {
+    if (Math.abs(value - lastReported) > 1e-5 || Math.abs(velocity) > 1e-4) {
       lastReported = value;
-      opts.onProgress?.(value);
+      opts.onProgress?.(value, velocity);
     }
   };
 
@@ -167,7 +167,7 @@ export function bindScrollDriver(player: ScrollDriverSink, opts: ScrollBindOptio
     lastNow = now;
     const snap = reducedMotion() || smooth <= 0;
     const moving = spring.step(dt, snap);
-    report(spring.value);
+    report(spring.value, spring.velocity);
     if (moving) {
       player.requestFrame?.();
     } else {
@@ -178,7 +178,7 @@ export function bindScrollDriver(player: ScrollDriverSink, opts: ScrollBindOptio
 
   // Seed the initial value and register the in-phase poller.
   player.setDriver(driver, spring.value);
-  report(spring.value);
+  report(spring.value, 0);
   if (typeof player.requestFrame === 'function') {
     player.setDriver(driver, poll);
   }
@@ -193,7 +193,7 @@ export function bindScrollDriver(player: ScrollDriverSink, opts: ScrollBindOptio
     const snap = reducedMotion() || smooth <= 0;
     const moving = spring.step(dt, snap);
     player.setDriver(driver, spring.value);
-    report(spring.value);
+    report(spring.value, spring.velocity);
     if (moving) {
       fallbackRafId = requestAnimationFrame(fallbackTick);
     } else {
@@ -212,7 +212,7 @@ export function bindScrollDriver(player: ScrollDriverSink, opts: ScrollBindOptio
       } else {
         player.setDriver(driver, spring.value);
       }
-      report(spring.value);
+      report(spring.value, 0);
       return;
     }
     if (typeof player.requestFrame === 'function') {

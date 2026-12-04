@@ -35,6 +35,8 @@ export interface FrameResult {
 export interface EngineSession {
   /** The element showing the frames (a canvas, or the web-frame's iframe). */
   readonly element: HTMLElement;
+  /** Active GPU/rendering backend name for telemetry and diagnostics. */
+  readonly backend?: 'webgpu' | 'webgl2' | 'canvas2d' | 'web-frame';
   /** Apply a control at a clock; returns cues it fired (crossings), if any. */
   apply(control: Control, clock: ReaderClock): void;
   frame(size: FrameSize, clock: ReaderClock): FrameResult | Promise<FrameResult>;
