@@ -17,42 +17,53 @@ struct Run {
 }
 
 /// Runs the CLI with LAYERTHING_SOCKET aimed at `socket`, feeding `input` on stdin.
-func runCLI(_ arguments: [String], socket: URL, input: String = "", directory: URL? = nil) throws -> Run {
-    let process = Process()
-    process.executableURL = try layerthingBinary()
-    process.arguments = arguments
-    var environment = ProcessInfo.processInfo.environment
-    environment["LAYERTHING_SOCKET"] = socket.path
-    process.environment = environment
-    if let directory { process.currentDirectoryURL = directory }
-    let stdin = Pipe(), stdout = Pipe(), stderr = Pipe()
-    process.standardInput = stdin
-    process.standardOutput = stdout
-    process.standardError = stderr
-    let start = Date()
-    try process.run()
-    let writer = Thread {
-        stdin.fileHandleForWriting.write(Data(input.utf8))
-        try? stdin.fileHandleForWriting.close()
-    }
-    writer.start()
-    let errors = ResultBox()
-    let errorsRead = DispatchSemaphore(value: 0)
-    DispatchQueue.global().async {
-        errors.value = .success(.string(String(decoding: stderr.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)))
-        errorsRead.signal()
-    }
-    let out = String(decoding: stdout.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-    process.waitUntilExit()
-    errorsRead.wait()
-    let err = (try? errors.value?.get().string) ?? nil
-    return Run(status: process.terminationStatus, out: out, err: err ?? "", seconds: Date().timeIntervalSince(start))
-}
+///
+/// The child runs against regular files in a scratch folder of its own, not pipes: stdin is a file
+/// holding `input` (so EOF is always there, even when it's empty), stdout and stderr go to files
+/// read back after the child exits. Nothing has to drain while the child runs, so nothing can
+/// deadlock on a full pipe. The wait for the child happens on a thread of its own (`offPool`):
+/// tests that run the CLI against an in-process `ControlServer` need the cooperative pool free for
+/// the server's tasks.
+func runCLI(_ arguments: [String], socket: URL, input: String = "", directory: URL? = nil) async throws -> Run {
+    let binary = try layerthingBinary()
+    return try await offPool {
+        let files = FileManager.default
+        let scratch = files.temporaryDirectory.appendingPathComponent("lt-cli-\(UUID().uuidString)", isDirectory: true)
+        try files.createDirectory(at: scratch, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: scratch) }
+        let inURL = scratch.appendingPathComponent("stdin")
+        let outURL = scratch.appendingPathComponent("stdout")
+        let errURL = scratch.appendingPathComponent("stderr")
+        try Data(input.utf8).write(to: inURL)
+        try Data().write(to: outURL)
+        try Data().write(to: errURL)
 
-/// `runCLI` for a CLI that talks to an in-process `ControlServer`. The server answers from a task,
-/// so the wait for the child happens on its own thread, leaving the cooperative pool free.
-func runCLIAgainstServer(_ arguments: [String], socket: URL, input: String = "") async throws -> Run {
-    try await offPool { try runCLI(arguments, socket: socket, input: input) }
+        let stdin = try FileHandle(forReadingFrom: inURL)
+        defer { try? stdin.close() }
+        let stdout = try FileHandle(forWritingTo: outURL)
+        defer { try? stdout.close() }
+        let stderr = try FileHandle(forWritingTo: errURL)
+        defer { try? stderr.close() }
+
+        let process = Process()
+        process.executableURL = binary
+        process.arguments = arguments
+        var environment = ProcessInfo.processInfo.environment
+        environment["LAYERTHING_SOCKET"] = socket.path
+        process.environment = environment
+        if let directory { process.currentDirectoryURL = directory }
+        process.standardInput = stdin
+        process.standardOutput = stdout
+        process.standardError = stderr
+        let start = Date()
+        try process.run()
+        process.waitUntilExit()
+        let seconds = Date().timeIntervalSince(start)
+
+        let out = String(decoding: try Data(contentsOf: outURL), as: UTF8.self)
+        let err = String(decoding: try Data(contentsOf: errURL), as: UTF8.self)
+        return Run(status: process.terminationStatus, out: out, err: err, seconds: seconds)
+    }
 }
 
 @Test func cliCallPrintsResultsAndErrors() async throws {
@@ -61,49 +72,49 @@ func runCLIAgainstServer(_ arguments: [String], socket: URL, input: String = "")
     try server.start()
     defer { server.stop() }
 
-    let status = try await runCLIAgainstServer(["call", "app.status"], socket: path)
+    let status = try await runCLI(["call", "app.status"], socket: path)
     #expect(status.status == 0)
     #expect(status.out == "{\n  \"boards\" : [\n    \"b1\"\n  ],\n  \"errors\" : [\n\n  ]\n}\n")
     #expect(status.err == "")
 
-    let set = try await runCLIAgainstServer(["call", "dials.set", ##"{"canvas": "c1", "values": {"ink1": "#ff48b0"}}"##], socket: path)
+    let set = try await runCLI(["call", "dials.set", ##"{"canvas": "c1", "values": {"ink1": "#ff48b0"}}"##], socket: path)
     #expect(set.status == 0)
     #expect(try JSONDecoder().decode(JSONValue.self, from: Data(set.out.utf8)) == ["values": ["ink1": "#ff48b0"]])
 
-    let failed = try await runCLIAgainstServer(["call", "canvas.close", #"{"canvas": "c9"}"#], socket: path)
+    let failed = try await runCLI(["call", "canvas.close", #"{"canvas": "c9"}"#], socket: path)
     #expect(failed.status == 1)
     #expect(failed.out == "")
     #expect(failed.err == "No canvas c9. Canvases: c1, c2\n")
 
-    let unknown = try await runCLIAgainstServer(["call", "canvas.explode"], socket: path)
+    let unknown = try await runCLI(["call", "canvas.explode"], socket: path)
     #expect(unknown.status == 2)
     #expect(unknown.err.hasPrefix("Unknown command \"canvas.explode\""))
 
-    let badParams = try await runCLIAgainstServer(["call", "dials.get", "[1]"], socket: path)
+    let badParams = try await runCLI(["call", "dials.get", "[1]"], socket: path)
     #expect(badParams.status == 2)
     #expect(badParams.err.hasPrefix("Params must be a JSON object"))
 
-    let commands = try await runCLIAgainstServer(["commands"], socket: path)
+    let commands = try await runCLI(["commands"], socket: path)
     #expect(commands.status == 0)
     #expect(commands.out.split(separator: "\n").map { String($0.split(separator: " ").first ?? "") }
         == CommandName.allCases.map(\.rawValue))
 
-    let json = try await runCLIAgainstServer(["commands", "--json"], socket: path)
+    let json = try await runCLI(["commands", "--json"], socket: path)
     #expect(json.status == 0)
     #expect(try JSONDecoder().decode([CommandSpec].self, from: Data(json.out.utf8)) == CommandCatalog.all)
-    #expect(try await runCLIAgainstServer(["commands", "--yaml"], socket: path).status == 2)
+    #expect(try await runCLI(["commands", "--yaml"], socket: path).status == 2)
 }
 
-@Test func cliWithOverrideNeverLaunchesTheApp() throws {
+@Test func cliWithOverrideNeverLaunchesTheApp() async throws {
     let path = tempSocketPath()
-    let call = try runCLI(["call", "app.status"], socket: path)
+    let call = try await runCLI(["call", "app.status"], socket: path)
     #expect(call.status == 3)
     #expect(call.err.contains("there's no control socket at \(path.path)"))
     #expect(call.err.contains("LAYERTHING_SOCKET is set, so LayerThing wasn't started."))
     #expect(!call.err.contains("starting LayerThing"))
     #expect(call.seconds < 5)
 
-    let mcp = try runCLI(["mcp"], socket: path, input: """
+    let mcp = try await runCLI(["mcp"], socket: path, input: """
     {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "app_status", "arguments": {}}}
 
     """)
@@ -124,7 +135,7 @@ func runCLIAgainstServer(_ arguments: [String], socket: URL, input: String = "")
     try server.start()
     defer { server.stop() }
 
-    let run = try await runCLIAgainstServer(["mcp"], socket: path, input: """
+    let run = try await runCLI(["mcp"], socket: path, input: """
     {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}
     {"jsonrpc":"2.0","method":"notifications/initialized"}
     {"jsonrpc":"2.0","id":2,"method":"tools/list"}
@@ -202,20 +213,20 @@ func writeLook(in folder: URL, dialExtra: String = "", graph: String? = nil) thr
 }
 
 /// `layerthing check` and the look_check tool work with no app running.
-@Test func cliChecksALookWithoutTheApp() throws {
+@Test func cliChecksALookWithoutTheApp() async throws {
     let root = URL(fileURLWithPath: "/tmp/lt-test-check-\(UUID().uuidString.prefix(8))")
     defer { try? FileManager.default.removeItem(at: root) }
     try writeLook(in: root.appendingPathComponent("good"))
     try writeLook(in: root.appendingPathComponent("typo"), dialExtra: #", "lable": "Size""#)
     let socket = tempSocketPath()
 
-    let good = try runCLI(["check", "good"], socket: socket, directory: root)
+    let good = try await runCLI(["check", "good"], socket: socket, directory: root)
     #expect(good.status == 0)
     #expect(try JSONDecoder().decode(JSONValue.self, from: Data(good.out.utf8))["ok"] == true)
-    #expect(try runCLI(["check", "typo"], socket: socket, directory: root).status == 1)
-    #expect(try runCLI(["check"], socket: socket).status == 2)
+    #expect(try await runCLI(["check", "typo"], socket: socket, directory: root).status == 1)
+    #expect(try await runCLI(["check"], socket: socket).status == 2)
 
-    let mcp = try runCLI(["mcp"], socket: socket, input: """
+    let mcp = try await runCLI(["mcp"], socket: socket, input: """
     {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"look_check","arguments":{"path":"\(root.path)/typo"}}}
 
     """)

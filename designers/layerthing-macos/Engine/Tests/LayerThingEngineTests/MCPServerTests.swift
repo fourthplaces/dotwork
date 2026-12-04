@@ -43,10 +43,6 @@ func fakeMCP(screenshot: URL? = nil, catalog: @escaping MCPServer.Catalog = { ni
     }
 }
 
-final class ResultBox: @unchecked Sendable {
-    var value: Result<JSONValue, Error>?
-}
-
 func rpc(_ server: MCPServer, _ message: JSONValue) throws -> JSONValue? {
     try server.reply(to: MCPServer.encode(message)).map { try JSONDecoder().decode(JSONValue.self, from: Data($0.utf8)) }
 }

@@ -214,27 +214,27 @@ func exampleExports(_ name: String) throws {
 }
 
 @Test(.enabled(if: hasGPU, "needs a Metal device"))
-func exportCommandWritesBothOutputs() throws {
+func exportCommandWritesBothOutputs() async throws {
     let fixture = LookFixture()
     defer { fixture.cleanUp() }
     let metal = fixture.root.appendingPathComponent("rd")
-    let run = try runOffline(["export", examplesFolder.appendingPathComponent("specks").path, "--output", "metal",
+    let run = try await runOffline(["export", examplesFolder.appendingPathComponent("specks").path, "--output", "metal",
                               "--to", metal.path, "--size", "16x16"])
     #expect(run.status == 0, "\(run.err)")
     #expect(try JSONDecoder().decode(JSONValue.self, from: Data(run.out.utf8))["files"]?.array?.count == 5)
     #expect(try Render.readPNG(metal.appendingPathComponent("reference.png")).width == 16)
 
     let web = fixture.root.appendingPathComponent("flux")
-    #expect(try runOffline(["export", examplesFolder.appendingPathComponent("pop").path, "--output", "web", "--to", web.path]).status == 0)
+    #expect(try await runOffline(["export", examplesFolder.appendingPathComponent("pop").path, "--output", "web", "--to", web.path]).status == 0)
     #expect(FileManager.default.fileExists(atPath: web.appendingPathComponent(Export.bridgePath).path))
 
-    #expect(try runOffline(["export", examplesFolder.appendingPathComponent("pop").path, "--output", "wgsl", "--to", web.path]).status == 2)
-    #expect(try runOffline(["export", examplesFolder.appendingPathComponent("pop").path, "--output", "web"]).status == 2)
-    #expect(try runOffline(["export", examplesFolder.appendingPathComponent("pop").path, "--output", "web", "--to",
+    #expect(try await runOffline(["export", examplesFolder.appendingPathComponent("pop").path, "--output", "wgsl", "--to", web.path]).status == 2)
+    #expect(try await runOffline(["export", examplesFolder.appendingPathComponent("pop").path, "--output", "web"]).status == 2)
+    #expect(try await runOffline(["export", examplesFolder.appendingPathComponent("pop").path, "--output", "web", "--to",
                             fixture.root.appendingPathComponent("f2").path, "--time", "1"]).status == 2)
     // Into a folder that now has files: refused, nothing changed.
-    #expect(try runOffline(["export", examplesFolder.appendingPathComponent("pop").path, "--output", "web", "--to", web.path]).status == 1)
+    #expect(try await runOffline(["export", examplesFolder.appendingPathComponent("pop").path, "--output", "web", "--to", web.path]).status == 1)
     // A look with no Metal output.
-    #expect(try runOffline(["export", examplesFolder.appendingPathComponent("pop").path, "--output", "metal",
+    #expect(try await runOffline(["export", examplesFolder.appendingPathComponent("pop").path, "--output", "metal",
                             "--to", fixture.root.appendingPathComponent("none").path]).status == 1)
 }

@@ -187,16 +187,16 @@ func renderPNGReadsBackTheSamePixels() throws {
 // MARK: - The CLI
 
 /// Runs `layerthing` with no socket and no app: render and export never talk to one.
-func runOffline(_ arguments: [String]) throws -> Run {
-    try runCLI(arguments, socket: URL(fileURLWithPath: "/tmp/lt-no-app-\(UUID().uuidString.prefix(6)).sock"))
+func runOffline(_ arguments: [String]) async throws -> Run {
+    try await runCLI(arguments, socket: URL(fileURLWithPath: "/tmp/lt-no-app-\(UUID().uuidString.prefix(6)).sock"))
 }
 
 @Test(.enabled(if: hasGPU, "needs a Metal device"))
-func renderCommandWritesThePNG() throws {
+func renderCommandWritesThePNG() async throws {
     let fixture = try renderFixture(fragment: packingFragment)
     defer { fixture.cleanUp() }
     let out = fixture.root.appendingPathComponent("shots/probe.png")
-    let run = try runOffline(["render", fixture.folder.path, "--size", "8x4", "--dials", "{\"amount\": 0.6}", "--out", out.path])
+    let run = try await runOffline(["render", fixture.folder.path, "--size", "8x4", "--dials", "{\"amount\": 0.6}", "--out", out.path])
     #expect(run.status == 0, "\(run.err)")
     #expect(run.out.trimmingCharacters(in: .whitespacesAndNewlines) == out.path)
     let picture = try Render.readPNG(out)
@@ -204,24 +204,24 @@ func renderCommandWritesThePNG() throws {
     #expect(picture.pixel(7, 0).r == 153)
     // The look's first preset when there is no --size.
     let preset = fixture.root.appendingPathComponent("preset.png")
-    #expect(try runOffline(["render", fixture.folder.path, "--out", preset.path]).status == 0)
+    #expect(try await runOffline(["render", fixture.folder.path, "--out", preset.path]).status == 0)
     #expect(try Render.readPNG(preset).width == 1200)
 }
 
-@Test func renderCommandRefusesBadArguments() throws {
+@Test func renderCommandRefusesBadArguments() async throws {
     let fixture = try renderFixture(fragment: packingFragment)
     defer { fixture.cleanUp() }
     let png = fixture.root.appendingPathComponent("x.png").path
-    #expect(try runOffline(["render", fixture.folder.path]).status == 2)                       // no --out
-    #expect(try runOffline(["render", fixture.folder.path, "--out", fixture.root.appendingPathComponent("x.txt").path]).status == 2)
-    #expect(try runOffline(["render", fixture.folder.path, "--out", png, "--size", "huge"]).status == 2)
-    #expect(try runOffline(["render", fixture.folder.path, "--out", png, "--dials", "[1]"]).status == 2)
-    #expect(try runOffline(["render", fixture.folder.path, "--out", png, "--time", "-1"]).status == 2)
-    #expect(try runOffline(["render", fixture.folder.path, "--out", png, "--colour", "red"]).status == 2)
-    let wrong = try runOffline(["render", fixture.folder.path, "--out", png, "--dials", "{\"nope\": 1}"])
+    #expect(try await runOffline(["render", fixture.folder.path]).status == 2)                       // no --out
+    #expect(try await runOffline(["render", fixture.folder.path, "--out", fixture.root.appendingPathComponent("x.txt").path]).status == 2)
+    #expect(try await runOffline(["render", fixture.folder.path, "--out", png, "--size", "huge"]).status == 2)
+    #expect(try await runOffline(["render", fixture.folder.path, "--out", png, "--dials", "[1]"]).status == 2)
+    #expect(try await runOffline(["render", fixture.folder.path, "--out", png, "--time", "-1"]).status == 2)
+    #expect(try await runOffline(["render", fixture.folder.path, "--out", png, "--colour", "red"]).status == 2)
+    let wrong = try await runOffline(["render", fixture.folder.path, "--out", png, "--dials", "{\"nope\": 1}"])
     #expect(wrong.status == 1 && wrong.err.contains("no dial \"nope\""))
     // Never over a file that isn't a PNG.
     try fixture.write("notes", to: "notes.png", in: fixture.root)
-    #expect(try runOffline(["render", fixture.folder.path, "--out", fixture.root.appendingPathComponent("notes.png").path]).status == 2)
+    #expect(try await runOffline(["render", fixture.folder.path, "--out", fixture.root.appendingPathComponent("notes.png").path]).status == 2)
     #expect(try String(contentsOf: fixture.root.appendingPathComponent("notes.png"), encoding: .utf8) == "notes")
 }
