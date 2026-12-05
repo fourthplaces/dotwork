@@ -1,8 +1,13 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { BoardCanvasItem, LayerNode } from '@dotwork/stage-protocol';
 import { FloatingPanel } from '../../primitives/FloatingPanel.tsx';
 import { IconButton } from '../../primitives/IconButton.tsx';
-import { IconChevron, IconEye, IconHome, IconPanelLeft, IconPlus, IconTrash } from '../../primitives/Icons.tsx';
+import { IconCheck, IconChevron, IconEye, IconHome, IconPanelLeft, IconPlus, IconTrash } from '../../primitives/Icons.tsx';
+
+export type LeftEngineOption = {
+  id: string;
+  label: string;
+};
 
 export type LeftEntityItem = {
   id: string;
@@ -24,6 +29,9 @@ export type LeftEntitiesPanelProps = {
   projectTitle: string;
   focusedEntityName: string | null;
   entities: LeftEntityItem[];
+  engines?: LeftEngineOption[];
+  activeEngineId?: string | null;
+  onSelectEngine?: (engineId: string) => void;
   canvases?: BoardCanvasItem[];
   activeCanvasId?: string | null;
   onAddCanvas?: () => void;
@@ -63,6 +71,28 @@ function entitiesToLayerNodes(entities: LeftEntityItem[]): LayerNode[] {
 
 export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
+  const [engineMenuOpen, setEngineMenuOpen] = useState(false);
+  const engineMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!engineMenuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (engineMenuRef.current && !engineMenuRef.current.contains(e.target as Node)) {
+        setEngineMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setEngineMenuOpen(false);
+      }
+    };
+    window.addEventListener('mousedown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [engineMenuOpen]);
 
   if (!props.open) {
     return (
@@ -158,6 +188,97 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
           <IconPanelLeft />
         </button>
       </div>
+
+      {props.engines && props.engines.length > 0 ? (
+        <section className="dw-left-section dw-engine-section" data-testid="left-engine-section">
+          <div className="dw-section-label">
+            <span>Engine</span>
+          </div>
+          <div className="dw-states-dropdown" ref={engineMenuRef}>
+            {(() => {
+              const activeEngine =
+                props.engines.find((e) => e.id === props.activeEngineId) ?? props.engines[0];
+              return (
+                <>
+                  <button
+                    type="button"
+                    className={`dw-states-trigger${engineMenuOpen ? ' dw-states-trigger--open' : ''}`}
+                    aria-haspopup="listbox"
+                    aria-expanded={engineMenuOpen}
+                    aria-label="Rendering engine"
+                    data-testid="left-engine-trigger"
+                    onClick={() => setEngineMenuOpen((v) => !v)}
+                  >
+                    <span className="dw-states-trigger-left">
+                      <span className="dw-variant-dot" />
+                      <span className="dw-states-trigger-label">
+                        {activeEngine?.label ?? 'Engine'}
+                      </span>
+                    </span>
+                    <svg
+                      width="11"
+                      height="11"
+                      viewBox="0 0 16 16"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="1.6"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      aria-hidden="true"
+                      style={{
+                        transform: engineMenuOpen ? 'rotate(180deg)' : 'rotate(0deg)',
+                        transition: 'transform 120ms ease',
+                        flexShrink: 0,
+                      }}
+                    >
+                      <path d="M4 6.2L8 10.2L12 6.2" />
+                    </svg>
+                  </button>
+
+                  {engineMenuOpen ? (
+                    <div
+                      className="dw-states-menu"
+                      role="listbox"
+                      aria-label="Rendering engines"
+                      data-testid="left-engine-menu"
+                    >
+                      <div className="dw-states-menu-list">
+                        {props.engines.map((eng) => {
+                          const isActive = eng.id === activeEngine?.id;
+                          return (
+                            <button
+                              key={eng.id}
+                              type="button"
+                              role="option"
+                              aria-selected={isActive}
+                              className={`dw-states-menu-item${isActive ? ' dw-states-menu-item--active' : ''}`}
+                              data-testid={`left-engine-option-${eng.id}`}
+                              onClick={() => {
+                                setEngineMenuOpen(false);
+                                if (!isActive) props.onSelectEngine?.(eng.id);
+                              }}
+                            >
+                              <span className="dw-states-menu-item-main">
+                                <span className="dw-variant-dot" />
+                                <span className="dw-variant-label">{eng.label}</span>
+                              </span>
+                              {isActive ? (
+                                <span className="dw-states-menu-check">
+                                  <IconCheck />
+                                </span>
+                              ) : null}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ) : null}
+                </>
+              );
+            })()}
+          </div>
+        </section>
+      ) : null}
 
       {props.focusedEntityName ? (
         <div className="dw-focus-banner">

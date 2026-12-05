@@ -1790,26 +1790,6 @@ export function App(): React.ReactElement {
                   </div>
                 ) : (
                   <>
-                    <div className="desk-target-switcher" role="tablist" aria-label="Target Engine">
-                      {registeredEngines.map((eng) => {
-                        const isActive = eng.targetId === currentTargetId;
-                        return (
-                          <button
-                            key={eng.targetId}
-                            type="button"
-                            role="tab"
-                            aria-selected={isActive}
-                            className={`desk-target-pill${isActive ? ' active' : ''}`}
-                            onClick={() => {
-                              if (!isActive) void switchTabTarget(tab, eng.targetId);
-                            }}
-                          >
-                            {eng.capabilities.label}
-                          </button>
-                        );
-                      })}
-                    </div>
-
                     <DotworkStudio
                       key={`${tab.sessionId}:${tab.reloadNonce ?? 0}`}
                       ref={(handle) => {
@@ -1820,6 +1800,14 @@ export function App(): React.ReactElement {
                       endpoint={tab.endpoint}
                       layout="full"
                       enginePlugins={customPluginsBySession[tab.sessionId]}
+                      engines={registeredEngines.map((eng) => ({
+                        id: eng.targetId,
+                        label: eng.capabilities.label,
+                      }))}
+                      activeEngineId={currentTargetId}
+                      onSelectEngine={(targetId) => {
+                        if (targetId !== currentTargetId) void switchTabTarget(tab, targetId);
+                      }}
                       onDirty={() =>
                         setDirtyByTab((prev) =>
                           prev[tab.sessionId] ? prev : { ...prev, [tab.sessionId]: true },

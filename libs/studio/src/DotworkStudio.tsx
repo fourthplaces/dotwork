@@ -338,6 +338,12 @@ export interface DotworkStudioProps {
   fetchImpl?: typeof globalThis.fetch;
   /** Optional additional target engine plugins (e.g. custom WebGL/Canvas/Game engines). */
   enginePlugins?: RenderEnginePlugin[];
+  /** Optional list of target rendering engines to show in the left sidebar Engine dropdown. */
+  engines?: Array<{ id: string; label: string }>;
+  /** Currently active target engine ID for the left sidebar Engine dropdown. */
+  activeEngineId?: string | null;
+  /** Called when the user switches rendering engines from the left sidebar Engine dropdown. */
+  onSelectEngine?: (engineId: string) => void;
 }
 
 /**
@@ -366,6 +372,9 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
       onSessionMutated,
       fetchImpl,
       enginePlugins,
+      engines,
+      activeEngineId,
+      onSelectEngine,
     } = props;
 
     const [isDragging, setIsDragging] = useState(false);
@@ -1327,6 +1336,9 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
             onArtworkElement={onArtworkElement}
             onBackHome={onBackHome}
             hideHome
+            engines={engines}
+            activeEngineId={activeEngineId}
+            onSelectEngine={onSelectEngine}
           />
         </MachineProvider>
 

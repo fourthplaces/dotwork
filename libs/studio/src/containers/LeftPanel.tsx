@@ -1,4 +1,4 @@
-import { LeftEntitiesPanel } from '@dotwork/ui';
+import { LeftEntitiesPanel, type LeftEngineOption } from '@dotwork/ui';
 import { useDotwork, useSend } from '../app/hooks.ts';
 import {
   selectActiveProject,
@@ -6,7 +6,15 @@ import {
   selectFocusedEntity,
 } from '../app/selectors.ts';
 
-export function LeftPanel(props: { onBackHome?: () => void; hideHome?: boolean } = {}) {
+export function LeftPanel(
+  props: {
+    onBackHome?: () => void;
+    hideHome?: boolean;
+    engines?: LeftEngineOption[];
+    activeEngineId?: string | null;
+    onSelectEngine?: (engineId: string) => void;
+  } = {},
+) {
   const send = useSend();
   const project = useDotwork(selectActiveProject);
   const open = useDotwork((s) => s.workspace.leftPanelOpen);
@@ -25,6 +33,9 @@ export function LeftPanel(props: { onBackHome?: () => void; hideHome?: boolean }
       projectTitle={project.title}
       focusedEntityName={focused?.name ?? null}
       entities={entities}
+      engines={props.engines}
+      activeEngineId={props.activeEngineId}
+      onSelectEngine={props.onSelectEngine}
       canvases={canvases}
       activeCanvasId={activeCanvasId}
       onAddCanvas={() => send({ type: 'ui/canvasAdded' })}

@@ -24,7 +24,12 @@ export {
   type PipelineLayerCardItem,
 } from './views/stage/LayersDrawer.tsx';
 
-export { LeftEntitiesPanel, type LeftEntitiesPanelProps, type LeftEntityItem } from './views/panels/LeftEntitiesPanel.tsx';
+export {
+  LeftEntitiesPanel,
+  type LeftEntitiesPanelProps,
+  type LeftEntityItem,
+  type LeftEngineOption,
+} from './views/panels/LeftEntitiesPanel.tsx';
 export {
   RightDesignerPanel,
   type RightDesignerPanelProps,

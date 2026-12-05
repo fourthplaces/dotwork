@@ -1,4 +1,4 @@
-import { HomeLibrary, StatusToast } from '@dotwork/ui';
+import { HomeLibrary, StatusToast, type LeftEngineOption } from '@dotwork/ui';
 import { useDotwork, useSend } from '../app/hooks.ts';
 import { workspaceCards } from '../domains/board/view.ts';
 import { LeftPanel } from './LeftPanel.tsx';
@@ -15,6 +15,9 @@ export function App(props: {
   onArtworkElement: (canvasId: string, el: HTMLCanvasElement | null) => void;
   onBackHome?: () => void;
   hideHome?: boolean;
+  engines?: LeftEngineOption[];
+  activeEngineId?: string | null;
+  onSelectEngine?: (engineId: string) => void;
 }) {
   const send = useSend();
   const screen = useDotwork((s) => s.workspace.screen);
@@ -60,7 +63,13 @@ export function App(props: {
             onSurfaceMount={props.onSurfaceMount}
             onBoardCanvasElement={props.onBoardCanvasElement}
           />
-          <LeftPanel onBackHome={props.onBackHome} hideHome={props.hideHome} />
+          <LeftPanel
+            onBackHome={props.onBackHome}
+            hideHome={props.hideHome}
+            engines={props.engines}
+            activeEngineId={props.activeEngineId}
+            onSelectEngine={props.onSelectEngine}
+          />
           <RightPanel />
         </>
       )}
