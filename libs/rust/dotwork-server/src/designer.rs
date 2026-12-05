@@ -100,9 +100,79 @@ struct ResolvedLlmConfig {
     model: String,
     api_key: String,
     gemini_key: Option<String>,
+    anthropic_key: Option<String>,
+    claude_bin: Option<PathBuf>,
+    codex_bin: Option<PathBuf>,
+    apple_foundation_available: bool,
     image_model: String,
     has_gemini: bool,
     has_anthropic: bool,
+}
+
+fn local_agent_bridges_enabled() -> bool {
+    if read_env_or_dotenv("DOTWORK_DISABLE_LOCAL_CLI")
+        .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+    {
+        return false;
+    }
+    if read_env_or_dotenv("DOTWORK_ENABLE_LOCAL_CLI")
+        .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        || std::env::var("DOTWORK_MAGIC_DROP_INPUT")
+            .ok()
+            .is_some_and(|v| !v.trim().is_empty())
+    {
+        return true;
+    }
+    // Keep fast deterministic `cargo test` binaries from spawning external agent CLIs by default.
+    if let Ok(exe) = std::env::current_exe() {
+        let s = exe.to_string_lossy();
+        if s.contains("/target/debug/deps/") || s.contains("/target/release/deps/") {
+            return false;
+        }
+    }
+    true
+}
+
+fn find_local_cli_binary(name: &str) -> Option<PathBuf> {
+    if let Some(path_env) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path_env) {
+            let cand = dir.join(name);
+            if cand.is_file() {
+                return Some(cand);
+            }
+        }
+    }
+    let mut extras = vec![
+        PathBuf::from("/opt/homebrew/bin").join(name),
+        PathBuf::from("/usr/local/bin").join(name),
+    ];
+    if let Ok(home) = std::env::var("HOME") {
+        let h = PathBuf::from(home);
+        extras.insert(0, h.join(".local/bin").join(name));
+        extras.push(h.join(".npm-global/bin").join(name));
+        extras.push(h.join(".volta/bin").join(name));
+    }
+    extras.into_iter().find(|p| p.is_file())
+}
+
+fn detect_apple_foundation_available() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        if !local_agent_bridges_enabled() {
+            return false;
+        }
+        if let Ok(home) = std::env::var("HOME") {
+            let cached = PathBuf::from(home).join("Library/Caches/Dotwork/apple-foundation-v1");
+            if cached.is_file() {
+                return true;
+            }
+        }
+        std::path::Path::new("/usr/bin/swiftc").is_file()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        false
+    }
 }
 
 fn dotenv_candidate_paths() -> Vec<PathBuf> {
@@ -176,25 +246,59 @@ impl ResolvedLlmConfig {
         let gemini_key =
             read_env_or_dotenv("GEMINI_API_KEY").or_else(|| read_env_or_dotenv("GOOGLE_API_KEY"));
         let anthropic_key = read_env_or_dotenv("ANTHROPIC_API_KEY");
+        let allow_local = local_agent_bridges_enabled();
+        let claude_bin = if allow_local {
+            find_local_cli_binary("claude")
+        } else {
+            None
+        };
+        let codex_bin = if allow_local {
+            find_local_cli_binary("codex")
+        } else {
+            None
+        };
+        let apple_foundation_available = detect_apple_foundation_available();
         let has_gemini = gemini_key.is_some();
-        let has_anthropic = anthropic_key.is_some();
+        let has_anthropic = anthropic_key.is_some() || claude_bin.is_some();
 
-        let (provider, api_key) = match (pref.as_str(), gemini_key.clone(), anthropic_key) {
-            ("gemini", Some(k), _) => ("gemini".to_string(), k),
-            ("anthropic", _, Some(k)) => ("anthropic".to_string(), k),
-            (_, Some(k), _) => ("gemini".to_string(), k),
-            (_, None, Some(k)) => ("anthropic".to_string(), k),
-            (_, None, None) => ("none".to_string(), String::new()),
+        let (provider, api_key) = match pref.as_str() {
+            "gemini" if gemini_key.is_some() => ("gemini".to_string(), gemini_key.clone().unwrap()),
+            "anthropic" if anthropic_key.is_some() => {
+                ("anthropic".to_string(), anthropic_key.clone().unwrap())
+            }
+            "claude-cli" | "claude" if claude_bin.is_some() => {
+                ("claude-cli".to_string(), String::new())
+            }
+            "codex-cli" | "codex" if codex_bin.is_some() => {
+                ("codex-cli".to_string(), String::new())
+            }
+            "apple" | "apple-foundation" if apple_foundation_available => {
+                ("apple-foundation".to_string(), String::new())
+            }
+            _ => {
+                if let Some(k) = gemini_key.clone() {
+                    ("gemini".to_string(), k)
+                } else if let Some(k) = anthropic_key.clone() {
+                    ("anthropic".to_string(), k)
+                } else if claude_bin.is_some() {
+                    ("claude-cli".to_string(), String::new())
+                } else if codex_bin.is_some() {
+                    ("codex-cli".to_string(), String::new())
+                } else if apple_foundation_available {
+                    ("apple-foundation".to_string(), String::new())
+                } else {
+                    ("none".to_string(), String::new())
+                }
+            }
         };
 
-        let model = read_env_or_dotenv("DESIGNER_MODEL").unwrap_or_else(|| {
-            if provider == "gemini" {
-                "gemini-2.5-flash".to_string()
-            } else if provider == "anthropic" {
-                "claude-sonnet-4-20250514".to_string()
-            } else {
-                String::new()
-            }
+        let model = read_env_or_dotenv("DESIGNER_MODEL").unwrap_or_else(|| match provider.as_str() {
+            "gemini" => "gemini-2.5-flash".to_string(),
+            "anthropic" => "claude-sonnet-4-20250514".to_string(),
+            "claude-cli" => "haiku".to_string(),
+            "codex-cli" => "default".to_string(),
+            "apple-foundation" => "apple-on-device".to_string(),
+            _ => String::new(),
         });
         let image_model = read_env_or_dotenv("DOTWORK_IMAGE_MODEL")
             .unwrap_or_else(|| "gemini-2.5-flash-image".to_string());
@@ -204,9 +308,23 @@ impl ResolvedLlmConfig {
             model,
             api_key,
             gemini_key,
+            anthropic_key,
+            claude_bin,
+            codex_bin,
+            apple_foundation_available,
             image_model,
             has_gemini,
             has_anthropic,
+        }
+    }
+
+    fn is_ready(&self) -> bool {
+        match self.provider.as_str() {
+            "gemini" | "anthropic" => !self.api_key.is_empty(),
+            "claude-cli" => self.claude_bin.is_some(),
+            "codex-cli" => self.codex_bin.is_some(),
+            "apple-foundation" => self.apple_foundation_available,
+            _ => false,
         }
     }
 }
@@ -231,7 +349,7 @@ impl DesignerProvider for LlmDesignerProvider {
     fn capabilities(&self) -> DesignerCapabilities {
         let cfg = self.resolve();
         DesignerCapabilities {
-            ready: cfg.provider != "none" && !cfg.api_key.is_empty(),
+            ready: cfg.is_ready(),
             provider: cfg.provider,
             model: cfg.model,
             has_gemini: cfg.has_gemini,
@@ -242,15 +360,22 @@ impl DesignerProvider for LlmDesignerProvider {
     fn turn<'a>(&'a self, input: &'a DesignerTurnInput) -> DesignerFuture<'a> {
         Box::pin(async move {
             let cfg = self.resolve();
-            if cfg.provider == "none" || cfg.api_key.is_empty() {
-                return Err("No LLM provider key configured on dotwork-server (add GEMINI_API_KEY or ANTHROPIC_API_KEY to ~/.dotwork/.env).".to_string());
+            if !cfg.is_ready() {
+                return Err("No AI agent or API key available (sign in to Claude/Codex CLI, enable Apple Intelligence on macOS 26+, or add a key to ~/.dotwork/.env).".to_string());
             }
             let system = build_system_prompt(input);
-            let raw_text = match cfg.provider.as_str() {
-                "gemini" => self.call_gemini(&cfg, &system, input).await?,
-                "anthropic" => self.call_anthropic(&cfg, &system, input).await?,
-                other => return Err(format!("Unsupported LLM provider \"{other}\".")),
-            };
+            let images: Vec<VisionImageInput> = input
+                .frames_base64
+                .iter()
+                .take(3)
+                .map(|f| VisionImageInput {
+                    mime_type: "image/png".to_string(),
+                    data_base64: f.clone(),
+                })
+                .collect();
+            let raw_text = self
+                .call_text_provider(&cfg, &system, &input.prompt, &images)
+                .await?;
             let (reply, patch) = parse_designer_response(&raw_text);
             Ok(DesignerTurnOutput {
                 provider: cfg.provider,
@@ -269,20 +394,12 @@ impl DesignerProvider for LlmDesignerProvider {
     ) -> VisionJsonFuture<'a> {
         Box::pin(async move {
             let cfg = self.resolve();
-            if cfg.provider == "none" || cfg.api_key.is_empty() {
-                return Err("No LLM provider key configured on dotwork-server (add GEMINI_API_KEY or ANTHROPIC_API_KEY to ~/.dotwork/.env).".to_string());
+            if !cfg.is_ready() {
+                return Err("No AI agent or API key available.".to_string());
             }
-            let raw_text = match cfg.provider.as_str() {
-                "gemini" => {
-                    self.call_gemini_raw(&cfg, system_prompt, user_prompt, images)
-                        .await?
-                }
-                "anthropic" => {
-                    self.call_anthropic_raw(&cfg, system_prompt, user_prompt, images)
-                        .await?
-                }
-                other => return Err(format!("Unsupported LLM provider \"{other}\".")),
-            };
+            let raw_text = self
+                .call_text_provider(&cfg, system_prompt, user_prompt, images)
+                .await?;
             extract_json_value(&raw_text)
         })
     }
@@ -294,19 +411,109 @@ impl DesignerProvider for LlmDesignerProvider {
     ) -> GenerateImageFuture<'a> {
         Box::pin(async move {
             let cfg = self.resolve();
-            let Some(ref key) = cfg.gemini_key else {
-                return Err(
-                    "Image generation requires GEMINI_API_KEY or GOOGLE_API_KEY (set in env or ~/.dotwork/.env)."
-                        .to_string(),
-                );
-            };
-            self.call_gemini_image(&cfg, key, prompt, reference_images)
-                .await
+            // 1. Native image-to-image raster painting when GEMINI_API_KEY is explicitly configured.
+            if let Some(ref key) = cfg.gemini_key {
+                if let Ok(bytes) = self
+                    .call_gemini_image(&cfg, key, prompt, reference_images)
+                    .await
+                {
+                    return Ok(bytes);
+                }
+            }
+            // 2. User's already-authenticated local agent CLI (Claude Code or Codex) or Anthropic API:
+            //    inspects the sketch and authors a rich full-color storybook SVG, rasterized to
+            //    a crisp transparent PNG on-device with zero extra API keys!
+            if let Some(ref claude_bin) = cfg.claude_bin {
+                if let Ok(bytes) =
+                    call_claude_svg_illustration(claude_bin, prompt, reference_images).await
+                {
+                    return Ok(bytes);
+                }
+            }
+            if let Some(ref key) = cfg.anthropic_key {
+                let mut anthropic_cfg = cfg.clone();
+                anthropic_cfg.api_key = key.clone();
+                anthropic_cfg.model = read_env_or_dotenv("DESIGNER_MODEL")
+                    .unwrap_or_else(|| "claude-sonnet-4-20250514".to_string());
+                if let Ok(bytes) = self
+                    .call_anthropic_svg_illustration(&anthropic_cfg, prompt, reference_images)
+                    .await
+                {
+                    return Ok(bytes);
+                }
+            }
+            if let Some(ref codex_bin) = cfg.codex_bin {
+                if let Ok(bytes) =
+                    call_codex_svg_illustration(codex_bin, prompt, reference_images).await
+                {
+                    return Ok(bytes);
+                }
+            }
+            Err("No image-capable agent or API key available for sketch illustration.".to_string())
         })
     }
 }
 
 impl LlmDesignerProvider {
+    async fn call_text_provider(
+        &self,
+        cfg: &ResolvedLlmConfig,
+        system: &str,
+        prompt: &str,
+        images: &[VisionImageInput],
+    ) -> Result<String, String> {
+        match cfg.provider.as_str() {
+            "gemini" => self.call_gemini_raw(cfg, system, prompt, images).await,
+            "anthropic" => self.call_anthropic_raw(cfg, system, prompt, images).await,
+            "claude-cli" => {
+                let bin = cfg
+                    .claude_bin
+                    .as_ref()
+                    .ok_or_else(|| "Claude CLI binary not found.".to_string())?;
+                match call_claude_cli_raw(bin, &cfg.model, system, prompt, images).await {
+                    Ok(txt) => Ok(txt),
+                    Err(e) if cfg.apple_foundation_available => {
+                        call_apple_foundation_raw(system, prompt).await.map_err(|_| e)
+                    }
+                    Err(e) => Err(e),
+                }
+            }
+            "codex-cli" => {
+                let bin = cfg
+                    .codex_bin
+                    .as_ref()
+                    .ok_or_else(|| "Codex CLI binary not found.".to_string())?;
+                match call_codex_cli_raw(bin, system, prompt, images).await {
+                    Ok(txt) => Ok(txt),
+                    Err(e) if cfg.apple_foundation_available => {
+                        call_apple_foundation_raw(system, prompt).await.map_err(|_| e)
+                    }
+                    Err(e) => Err(e),
+                }
+            }
+            "apple-foundation" => call_apple_foundation_raw(system, prompt).await,
+            other => Err(format!("Unsupported LLM provider \"{other}\".")),
+        }
+    }
+
+    async fn call_anthropic_svg_illustration(
+        &self,
+        cfg: &ResolvedLlmConfig,
+        prompt: &str,
+        reference_images: &[VisionImageInput],
+    ) -> Result<Vec<u8>, String> {
+        let svg_prompt = build_svg_illustration_prompt(prompt);
+        let raw = self
+            .call_anthropic_raw(
+                cfg,
+                "You are a master storybook illustrator. Output ONLY a clean self-contained SVG.",
+                &svg_prompt,
+                reference_images,
+            )
+            .await?;
+        let svg = extract_svg_markup(&raw)?;
+        rasterize_svg_to_transparent_png(&svg).await
+    }
     async fn call_gemini_image(
         &self,
         cfg: &ResolvedLlmConfig,
@@ -472,43 +679,526 @@ impl LlmDesignerProvider {
             .map(str::to_string)
             .ok_or_else(|| "Anthropic returned no text content.".to_string())
     }
+}
 
-    async fn call_gemini(
-        &self,
-        cfg: &ResolvedLlmConfig,
-        system: &str,
-        input: &DesignerTurnInput,
-    ) -> Result<String, String> {
-        let images: Vec<VisionImageInput> = input
-            .frames_base64
-            .iter()
-            .take(3)
-            .map(|f| VisionImageInput {
-                mime_type: "image/png".to_string(),
-                data_base64: f.clone(),
-            })
-            .collect();
-        self.call_gemini_raw(cfg, system, &input.prompt, &images)
-            .await
+// =============================================================================
+// Zero-Key Local Agent CLI Bridge (Claude Code / Codex) + Apple FoundationModels
+// =============================================================================
+
+fn build_svg_illustration_prompt(direction_prompt: &str) -> String {
+    format!(
+        "{direction_prompt}\n\n\
+         Output ONLY a single self-contained SVG (`xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 512 512\" width=\"512\" height=\"512\"`), \
+         starting directly with `<svg` and ending with `</svg>` (NO markdown fences, NO commentary).\n\
+         CRITICAL VISUAL RULES:\n\
+         - Draw on a TRANSPARENT background (do NOT add a full-canvas background `<rect>`).\n\
+         - Faithfully preserve the artist's exact silhouette, pose, proportions, expression, and quirky details.\n\
+         - Turn rough stick elements (stick trees, stick figures, simple shapes) into lush, expressive, full-color storybook gouache/watercolor shapes.\n\
+         - Omit any stray handwritten title text or margin notes from the illustration itself.\n\
+         - Use rich warm `<linearGradient>` / `<radialGradient>` fills, soft shading, sunlit highlights, blush/texture accents, and expressive dark warm-brown/espresso hand-drawn ink outlines (`stroke-linecap=\"round\" stroke-linejoin=\"round\"`)."
+    )
+}
+
+fn extract_svg_markup(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if let Some(start) = trimmed.find("<svg") {
+        if let Some(end) = trimmed.rfind("</svg>") {
+            if end > start {
+                return Ok(trimmed[start..end + 6].to_string());
+            }
+        }
+    }
+    Err("Agent did not return valid SVG markup.".to_string())
+}
+
+fn shrink_image_for_cli(img: &VisionImageInput) -> Option<(String, String)> {
+    use base64::engine::general_purpose::STANDARD as B64;
+    use base64::Engine as _;
+    use image::imageops::FilterType;
+
+    let clean = img.data_base64.split(',').next_back().unwrap_or(&img.data_base64);
+    if clean.is_empty() {
+        return None;
+    }
+    if let Ok(raw) = B64.decode(clean) {
+        if let Ok(decoded) = image::load_from_memory(&raw) {
+            let resized = if decoded.width() > 512 || decoded.height() > 512 {
+                decoded.resize(512, 512, FilterType::Triangle)
+            } else {
+                decoded
+            };
+            let mut out = std::io::Cursor::new(Vec::new());
+            if resized.write_to(&mut out, image::ImageFormat::Png).is_ok() {
+                return Some(("image/png".to_string(), B64.encode(out.into_inner())));
+            }
+        }
+    }
+    Some((img.mime_type.clone(), clean.to_string()))
+}
+
+async fn call_claude_cli_raw(
+    bin: &PathBuf,
+    model: &str,
+    system: &str,
+    prompt: &str,
+    images: &[VisionImageInput],
+) -> Result<String, String> {
+    use std::process::Stdio;
+    use tokio::io::AsyncWriteExt as _;
+
+    let mut content = Vec::new();
+    for img in images.iter().take(3) {
+        if let Some((mime, b64)) = shrink_image_for_cli(img) {
+            content.push(json!({
+                "type": "image",
+                "source": { "type": "base64", "media_type": mime, "data": b64 }
+            }));
+        }
+    }
+    let full_text = if system.trim().is_empty() {
+        prompt.to_string()
+    } else {
+        format!("SYSTEM INSTRUCTIONS:\n{system}\n\nUSER REQUEST:\n{prompt}")
+    };
+    content.push(json!({ "type": "text", "text": full_text }));
+
+    let payload = json!({
+        "type": "user",
+        "message": {
+            "role": "user",
+            "content": content
+        }
+    });
+    let mut stdin_bytes = serde_json::to_vec(&payload).map_err(|e| e.to_string())?;
+    stdin_bytes.push(b'\n');
+
+    let mut cmd = tokio::process::Command::new(bin);
+    cmd.arg("-p")
+        .arg("--tools")
+        .arg("")
+        .arg("--input-format")
+        .arg("stream-json")
+        .arg("--output-format")
+        .arg("stream-json")
+        .arg("--verbose")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if !model.trim().is_empty() && model != "default" {
+        cmd.arg("--model").arg(model);
     }
 
-    async fn call_anthropic(
-        &self,
-        cfg: &ResolvedLlmConfig,
-        system: &str,
-        input: &DesignerTurnInput,
-    ) -> Result<String, String> {
-        let images: Vec<VisionImageInput> = input
-            .frames_base64
-            .iter()
-            .take(3)
-            .map(|f| VisionImageInput {
-                mime_type: "image/png".to_string(),
-                data_base64: f.clone(),
-            })
-            .collect();
-        self.call_anthropic_raw(cfg, system, &input.prompt, &images)
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("Failed to launch local claude CLI: {e}"))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin
+            .write_all(&stdin_bytes)
             .await
+            .map_err(|e| format!("Write stdin to claude CLI: {e}"))?;
+        drop(stdin);
+    }
+
+    let output = tokio::time::timeout(
+        std::time::Duration::from_secs(60),
+        child.wait_with_output(),
+    )
+    .await
+    .map_err(|_| "Local claude CLI timed out.".to_string())?
+    .map_err(|e| format!("Wait for claude CLI: {e}"))?;
+
+    let stdout_str = String::from_utf8_lossy(&output.stdout);
+    let mut result_text: Option<String> = None;
+    let mut assistant_chunks = Vec::new();
+    for line in stdout_str.lines() {
+        let Ok(ev) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        if ev.get("type").and_then(Value::as_str) == Some("result") {
+            if let Some(r) = ev.get("result").and_then(Value::as_str) {
+                if !r.trim().is_empty() {
+                    result_text = Some(r.to_string());
+                }
+            }
+        } else if ev.get("type").and_then(Value::as_str) == Some("assistant") {
+            if let Some(arr) = ev.pointer("/message/content").and_then(Value::as_array) {
+                for item in arr {
+                    if let Some(t) = item.get("text").and_then(Value::as_str) {
+                        assistant_chunks.push(t.to_string());
+                    }
+                }
+            }
+        }
+    }
+
+    if let Some(txt) = result_text {
+        return Ok(txt);
+    }
+    if !assistant_chunks.is_empty() {
+        return Ok(assistant_chunks.join("\n"));
+    }
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!("Local claude CLI failed: {}", stderr.trim()));
+    }
+    Err("Local claude CLI returned no text output.".to_string())
+}
+
+async fn call_claude_svg_illustration(
+    bin: &PathBuf,
+    prompt: &str,
+    reference_images: &[VisionImageInput],
+) -> Result<Vec<u8>, String> {
+    let svg_prompt = build_svg_illustration_prompt(prompt);
+    let model = read_env_or_dotenv("DOTWORK_CLAUDE_ILLUSTRATOR_MODEL")
+        .unwrap_or_else(|| "sonnet".to_string());
+    let raw = call_claude_cli_raw(bin, &model, "", &svg_prompt, reference_images).await?;
+    let svg = extract_svg_markup(&raw)?;
+    rasterize_svg_to_transparent_png(&svg).await
+}
+
+async fn call_codex_cli_raw(
+    bin: &PathBuf,
+    system: &str,
+    prompt: &str,
+    images: &[VisionImageInput],
+) -> Result<String, String> {
+    use base64::engine::general_purpose::STANDARD as B64;
+    use base64::Engine as _;
+
+    let tmp = tempfile::tempdir().map_err(|e| format!("tempdir for codex CLI: {e}"))?;
+    let out_file = tmp.path().join("codex-reply.txt");
+    let mut cmd = tokio::process::Command::new(bin);
+    cmd.arg("exec")
+        .arg("--skip-git-repo-check")
+        .arg("-o")
+        .arg(&out_file);
+
+    for (idx, img) in images.iter().take(3).enumerate() {
+        if let Some((_, b64)) = shrink_image_for_cli(img) {
+            if let Ok(bytes) = B64.decode(&b64) {
+                let p = tmp.path().join(format!("ref-{idx}.png"));
+                if tokio::fs::write(&p, bytes).await.is_ok() {
+                    cmd.arg("-i").arg(p);
+                }
+            }
+        }
+    }
+
+    let full_prompt = if system.trim().is_empty() {
+        prompt.to_string()
+    } else {
+        format!("SYSTEM INSTRUCTIONS:\n{system}\n\nUSER REQUEST:\n{prompt}")
+    };
+    cmd.arg(full_prompt);
+
+    let output = tokio::time::timeout(std::time::Duration::from_secs(60), cmd.output())
+        .await
+        .map_err(|_| "Local codex CLI timed out.".to_string())?
+        .map_err(|e| format!("Launch codex CLI: {e}"))?;
+
+    if let Ok(txt) = tokio::fs::read_to_string(&out_file).await {
+        if !txt.trim().is_empty() {
+            return Ok(txt);
+        }
+    }
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!("Local codex CLI failed: {}", stderr.trim()));
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if stdout.is_empty() {
+        Err("Local codex CLI returned empty output.".to_string())
+    } else {
+        Ok(stdout)
+    }
+}
+
+async fn call_codex_svg_illustration(
+    bin: &PathBuf,
+    prompt: &str,
+    reference_images: &[VisionImageInput],
+) -> Result<Vec<u8>, String> {
+    let svg_prompt = build_svg_illustration_prompt(prompt);
+    let raw = call_codex_cli_raw(bin, "", &svg_prompt, reference_images).await?;
+    let svg = extract_svg_markup(&raw)?;
+    rasterize_svg_to_transparent_png(&svg).await
+}
+
+async fn rasterize_svg_to_transparent_png(svg: &str) -> Result<Vec<u8>, String> {
+    let tmp = tempfile::tempdir().map_err(|e| format!("tempdir for SVG rasterize: {e}"))?;
+    let svg_path = tmp.path().join("illustration.svg");
+    tokio::fs::write(&svg_path, svg.as_bytes())
+        .await
+        .map_err(|e| format!("write SVG: {e}"))?;
+
+    // 1. Prefer `rsvg-convert` if available (native transparent alpha)
+    if let Some(rsvg) = find_local_cli_binary("rsvg-convert") {
+        let png_path = tmp.path().join("out.png");
+        if let Ok(out) = tokio::process::Command::new(rsvg)
+            .args(["-w", "512", "-h", "512", "-o"])
+            .arg(&png_path)
+            .arg(&svg_path)
+            .output()
+            .await
+        {
+            if out.status.success() {
+                if let Ok(bytes) = tokio::fs::read(&png_path).await {
+                    if !bytes.is_empty() {
+                        return Ok(lift_pure_white_exterior_to_alpha(&bytes).unwrap_or(bytes));
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Built-in macOS Quick Look rasterizer (`qlmanage -t -s 512`) — zero extra dependencies!
+    #[cfg(target_os = "macos")]
+    {
+        let out = tokio::process::Command::new("/usr/bin/qlmanage")
+            .args(["-t", "-s", "512", "-o"])
+            .arg(tmp.path())
+            .arg(&svg_path)
+            .output()
+            .await
+            .map_err(|e| format!("qlmanage SVG rasterize failed: {e}"))?;
+        let rendered_path = tmp.path().join("illustration.svg.png");
+        if out.status.success() && rendered_path.is_file() {
+            let bytes = tokio::fs::read(&rendered_path)
+                .await
+                .map_err(|e| format!("read rasterized SVG PNG: {e}"))?;
+            return Ok(lift_pure_white_exterior_to_alpha(&bytes).unwrap_or(bytes));
+        }
+    }
+
+    Err("No SVG rasterizer available on this platform.".to_string())
+}
+
+/// Lifts pure-white exterior background pixels (e.g. from macOS `qlmanage` SVG rasterization)
+/// to clean transparent alpha via border flood-fill while preserving all enclosed highlights.
+fn lift_pure_white_exterior_to_alpha(png_bytes: &[u8]) -> Option<Vec<u8>> {
+    let mut rgba = image::load_from_memory(png_bytes).ok()?.to_rgba8();
+    let (w, h) = (rgba.width() as usize, rgba.height() as usize);
+    if w < 4 || h < 4 {
+        return None;
+    }
+
+    // If corners are already transparent, keep original alpha untouched.
+    let corners = [
+        rgba.get_pixel(0, 0).0,
+        rgba.get_pixel((w - 1) as u32, 0).0,
+        rgba.get_pixel(0, (h - 1) as u32).0,
+        rgba.get_pixel((w - 1) as u32, (h - 1) as u32).0,
+    ];
+    let already_clear = corners.iter().filter(|c| c[3] < 24).count() >= 2;
+    if already_clear {
+        return None;
+    }
+    let white_bg = corners
+        .iter()
+        .filter(|c| c[0] >= 248 && c[1] >= 248 && c[2] >= 248)
+        .count()
+        >= 2;
+    if !white_bg {
+        return None;
+    }
+
+    let n = w * h;
+    let is_bg_white = |x: usize, y: usize, img: &image::RgbaImage| -> bool {
+        let [r, g, b, a] = img.get_pixel(x as u32, y as u32).0;
+        a < 24 || (r >= 248 && g >= 248 && b >= 248)
+    };
+
+    let mut exterior = vec![false; n];
+    let mut queue = std::collections::VecDeque::new();
+    for x in 0..w {
+        for &y in &[0usize, h - 1] {
+            let idx = y * w + x;
+            if !exterior[idx] && is_bg_white(x, y, &rgba) {
+                exterior[idx] = true;
+                queue.push_back((x, y));
+            }
+        }
+    }
+    for y in 0..h {
+        for &x in &[0usize, w - 1] {
+            let idx = y * w + x;
+            if !exterior[idx] && is_bg_white(x, y, &rgba) {
+                exterior[idx] = true;
+                queue.push_back((x, y));
+            }
+        }
+    }
+    while let Some((cx, cy)) = queue.pop_front() {
+        for (nx, ny) in [
+            (cx.wrapping_sub(1), cy),
+            (cx + 1, cy),
+            (cx, cy.wrapping_sub(1)),
+            (cx, cy + 1),
+        ] {
+            if nx < w && ny < h {
+                let nidx = ny * w + nx;
+                if !exterior[nidx] && is_bg_white(nx, ny, &rgba) {
+                    exterior[nidx] = true;
+                    queue.push_back((nx, ny));
+                }
+            }
+        }
+    }
+
+    for y in 0..h {
+        for x in 0..w {
+            let idx = y * w + x;
+            if exterior[idx] {
+                rgba.put_pixel(x as u32, y as u32, image::Rgba([0, 0, 0, 0]));
+            } else {
+                // Soften 1px white anti-aliased fringe immediately bordering exterior transparency
+                let touches_ext = (x > 0 && exterior[idx - 1])
+                    || (x + 1 < w && exterior[idx + 1])
+                    || (y > 0 && exterior[idx - w])
+                    || (y + 1 < h && exterior[idx + w]);
+                if touches_ext {
+                    let [r, g, b, _] = rgba.get_pixel(x as u32, y as u32).0;
+                    let min_c = r.min(g).min(b);
+                    if min_c > 215 {
+                        let a = ((255 - min_c) as f32 / 40.0 * 255.0).clamp(0.0, 255.0) as u8;
+                        rgba.put_pixel(x as u32, y as u32, image::Rgba([r, g, b, a]));
+                    }
+                }
+            }
+        }
+    }
+
+    let mut out = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgba8(rgba)
+        .write_to(&mut out, image::ImageFormat::Png)
+        .ok()?;
+    Some(out.into_inner())
+}
+
+#[cfg(target_os = "macos")]
+async fn ensure_compiled_apple_foundation_helper() -> Result<PathBuf, String> {
+    let home = std::env::var("HOME").map_err(|_| "HOME env not set".to_string())?;
+    let cache_dir = PathBuf::from(home).join("Library/Caches/Dotwork");
+    tokio::fs::create_dir_all(&cache_dir)
+        .await
+        .map_err(|e| format!("create cache dir: {e}"))?;
+    let bin_path = cache_dir.join("apple-foundation-v1");
+    if bin_path.is_file() {
+        return Ok(bin_path);
+    }
+
+    let swift_src = cache_dir.join("apple-foundation-v1.swift");
+    let code = r#"
+import Foundation
+#if canImport(FoundationModels)
+import FoundationModels
+#endif
+
+@main
+struct DotworkAppleFoundation {
+    static func main() async {
+        let inputData = FileHandle.standardInput.readDataToEndOfFile()
+        let prompt = String(data: inputData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !prompt.isEmpty else {
+            fputs("Empty prompt\n", stderr)
+            exit(2)
+        }
+        #if canImport(FoundationModels)
+        if #available(macOS 26.0, *) {
+            let model = SystemLanguageModel.default
+            guard case .available = model.availability else {
+                fputs("Apple FoundationModels unavailable on this Mac\n", stderr)
+                exit(3)
+            }
+            do {
+                let session = LanguageModelSession()
+                let resp = try await session.respond(to: prompt)
+                print(resp.content)
+                exit(0)
+            } catch {
+                fputs("Apple FoundationModels error: \(error)\n", stderr)
+                exit(1)
+            }
+        }
+        #endif
+        fputs("Apple FoundationModels requires macOS 26+\n", stderr)
+        exit(3)
+    }
+}
+"#;
+    tokio::fs::write(&swift_src, code)
+        .await
+        .map_err(|e| format!("write Apple Foundation helper: {e}"))?;
+    let mut cmd = tokio::process::Command::new("/usr/bin/swiftc");
+    if std::env::var_os("DEVELOPER_DIR").is_none()
+        && std::path::Path::new("/Applications/Xcode.app/Contents/Developer").is_dir()
+    {
+        cmd.env("DEVELOPER_DIR", "/Applications/Xcode.app/Contents/Developer");
+    }
+    let output = cmd
+        .args(["-O", "-parse-as-library"])
+        .arg(&swift_src)
+        .arg("-o")
+        .arg(&bin_path)
+        .output()
+        .await
+        .map_err(|e| format!("compile Apple Foundation helper: {e}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "swiftc failed compiling Apple Foundation helper: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    Ok(bin_path)
+}
+
+async fn call_apple_foundation_raw(system: &str, prompt: &str) -> Result<String, String> {
+    #[cfg(target_os = "macos")]
+    {
+        use std::process::Stdio;
+        use tokio::io::AsyncWriteExt as _;
+
+        let bin = ensure_compiled_apple_foundation_helper().await?;
+        let combined = if system.trim().is_empty() {
+            prompt.to_string()
+        } else {
+            format!("SYSTEM:\n{system}\n\nUSER:\n{prompt}")
+        };
+        let mut child = tokio::process::Command::new(bin)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("Launch Apple Foundation helper: {e}"))?;
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin
+                .write_all(combined.as_bytes())
+                .await
+                .map_err(|e| format!("Write Apple Foundation prompt: {e}"))?;
+            drop(stdin);
+        }
+        let out = tokio::time::timeout(std::time::Duration::from_secs(25), child.wait_with_output())
+            .await
+            .map_err(|_| "Apple FoundationModels timed out.".to_string())?
+            .map_err(|e| format!("Wait for Apple Foundation helper: {e}"))?;
+        if !out.status.success() {
+            return Err(format!(
+                "Apple FoundationModels unavailable: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            ));
+        }
+        let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if text.is_empty() {
+            Err("Apple FoundationModels returned empty text.".to_string())
+        } else {
+            Ok(text)
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (system, prompt);
+        Err("Apple FoundationModels is only available on macOS 26+.".to_string())
     }
 }
 

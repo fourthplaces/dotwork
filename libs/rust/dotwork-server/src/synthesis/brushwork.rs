@@ -362,8 +362,10 @@ impl EngineSynthesizer for BrushworkSynthesizer {
                                 refined_palette: if ill_pal.is_empty() { None } else { Some(ill_pal) },
                             });
                             illustrated_by_source.insert(src.id.clone(), ill_png.clone());
-                            if !used_ai_image {
-                                // Offline ink-and-wash already has clean transparent alpha cutout!
+                            if !used_ai_image || image_has_transparent_exterior(&ill_png) {
+                                // Already has a clean transparent alpha cutout (from offline ink-and-wash
+                                // or local agent SVG rasterization) — skip redundant CoreML cutout so
+                                // delicate sparkles, beads, and thin lines stay 100% intact.
                                 cutout_by_source.insert(src.id.clone(), ill_png);
                             }
                         } else {
@@ -947,9 +949,9 @@ impl EngineSynthesizer for BrushworkSynthesizer {
                         "Turned your rough sketch into a full-color {feeling} illustration on textured paper with gentle motion."
                     )
                 } else if sketch_is_dark {
-                    "Lifted your rough sketch as luminous chalk strokes on indigo paper with gentle motion. Add a GEMINI_API_KEY to ~/.dotwork/.env anytime to have AI automatically dress rough sketches up into full-color illustrations.".to_string()
+                    "Lifted your rough sketch as luminous chalk strokes on indigo paper with gentle motion. Sign in to Claude/Codex CLI or add an API key in ~/.dotwork/.env anytime to have AI automatically dress rough sketches up into full-color illustrations.".to_string()
                 } else {
-                    "Lifted your rough sketch onto warm textured paper with crisp ink strokes, soft watercolor washes, and gentle motion. Add a GEMINI_API_KEY to ~/.dotwork/.env anytime to have AI automatically dress rough sketches up into full-color illustrations.".to_string()
+                    "Lifted your rough sketch onto warm textured paper with crisp ink strokes, soft watercolor washes, and gentle motion. Sign in to Claude/Codex CLI or add an API key in ~/.dotwork/.env anytime to have AI automatically dress rough sketches up into full-color illustrations.".to_string()
                 }
             } else {
                 match (any_coreml_cutout, any_wing_rig) {
@@ -2559,6 +2561,24 @@ fn encode_rgba_png(rgba: &RgbaImage) -> Option<Vec<u8>> {
         .write_to(&mut out, image::ImageFormat::Png)
         .ok()?;
     Some(out.into_inner())
+}
+
+fn image_has_transparent_exterior(png_bytes: &[u8]) -> bool {
+    let Ok(img) = image::load_from_memory(png_bytes) else {
+        return false;
+    };
+    let rgba = img.to_rgba8();
+    let (w, h) = rgba.dimensions();
+    if w < 4 || h < 4 {
+        return false;
+    }
+    let corners = [
+        rgba.get_pixel(0, 0).0[3],
+        rgba.get_pixel(w - 1, 0).0[3],
+        rgba.get_pixel(0, h - 1).0[3],
+        rgba.get_pixel(w - 1, h - 1).0[3],
+    ];
+    corners.iter().filter(|&&a| a < 24).count() >= 3
 }
 
 /// Offline / zero-key editorial ink-and-wash renderer for rough monochrome sketches:
