@@ -445,6 +445,27 @@ fn verify_book_roundtrip(
                 ls.unknown.get("change")
             ));
         }
+        if let (Some(ohs), Some(lhs)) = (os.holds.as_ref(), ls.holds.as_ref()) {
+            for (hid, ohval) in &ohs.0 {
+                let oe = ohval
+                    .unknown
+                    .get("effects")
+                    .and_then(Value::as_array)
+                    .map(|a| a.len())
+                    .unwrap_or(0);
+                let le = lhs
+                    .get(hid)
+                    .and_then(|h| h.unknown.get("effects"))
+                    .and_then(Value::as_array)
+                    .map(|a| a.len())
+                    .unwrap_or(0);
+                if oe != le {
+                    return Err(format!(
+                        "{fname} scene {si} hold `{hid}`: effects count mismatch ({oe} vs {le})"
+                    ));
+                }
+            }
+        }
     }
 
     // Verify every entity present in scenes round-trips its form count, flows, arrows, and swings

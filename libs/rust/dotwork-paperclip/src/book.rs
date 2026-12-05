@@ -372,14 +372,37 @@ fn lower_scene_instance(
         hold.transition = Some(build_node_transition_config(&transition_props));
     }
 
-    // Nested held children (e.g. `Her` riding on `Boat` or `Moon` orbiting `Planet`)
+    // Nested `Effect(...)` behavior children AND nested held child actors (e.g. `Her` riding on `Boat`)
     let mut child_holds = Vec::new();
+    let mut effects = Vec::new();
     for ch in &inst.children {
         if let ChildNode::Element(ch_el) = ch {
-            let (ch_id, ch_hold) =
-                lower_scene_instance(graph, file, ch_el, entities, entity_index)?;
-            child_holds.push((ch_id, ch_hold));
+            if ch_el.tag == "Effect" {
+                let mut eobj = Map::new();
+                for (ek, ev) in &ch_el.args {
+                    eobj.insert(
+                        ek.clone(),
+                        expr_to_json_value(&graph.resolve_expr(file, ev)),
+                    );
+                }
+                for s in &ch_el.styles {
+                    if s.variant_combos.is_empty() {
+                        for (ek, ev) in graph.flatten_style_block(file, s) {
+                            eobj.insert(ek, expr_to_json_value(&ev));
+                        }
+                    }
+                }
+                effects.push(Value::Object(eobj));
+            } else {
+                let (ch_id, ch_hold) =
+                    lower_scene_instance(graph, file, ch_el, entities, entity_index)?;
+                child_holds.push((ch_id, ch_hold));
+            }
         }
+    }
+    if !effects.is_empty() {
+        hold.unknown
+            .insert("effects".to_string(), Value::Array(effects));
     }
     if !child_holds.is_empty() {
         hold.children = Some(KeyedList(child_holds));
@@ -404,6 +427,23 @@ fn is_brushwork_form_key(k: &str) -> bool {
     )
 }
 
+fn is_thread_prop_key(k: &str) -> bool {
+    matches!(
+        k,
+        "palette"
+            | "width"
+            | "speed"
+            | "shimmer"
+            | "loop"
+            | "sparks"
+            | "sparkCount"
+            | "dotMin"
+            | "dotMax"
+            | "alphaMin"
+            | "alphaMax"
+    )
+}
+
 fn lower_entity_component(graph: &PcGraph, file: &str, comp: &ComponentDecl) -> BookEntity {
     let mut ent = BookEntity::default();
     let mut transition_props: Vec<(String, Value)> = Vec::new();
@@ -411,6 +451,7 @@ fn lower_entity_component(graph: &PcGraph, file: &str, comp: &ComponentDecl) -> 
         .render
         .as_ref()
         .is_some_and(|r| r.args.iter().any(|(k, _)| k == "kind"));
+    let is_thread_elem = comp.render.as_ref().is_some_and(|r| r.tag == "Thread");
 
     // Base properties from component props (including namespaced props)
     for (_ns, prop) in comp.all_props() {
@@ -423,8 +464,9 @@ fn lower_entity_component(graph: &PcGraph, file: &str, comp: &ComponentDecl) -> 
 
     if let Some(ref render) = comp.render {
         let mut base_form = Map::new();
+        let mut base_thread = Map::new();
 
-        // Root element args (`label`, or legacy `kind`, `dots`, `painting`, `source`)
+        // Root element args (`label`, `dots`, or legacy `kind`, `painting`, `source`)
         for (k, v) in &render.args {
             let resolved = graph.resolve_expr(file, v);
             if k == "painting" {
@@ -439,12 +481,14 @@ fn lower_entity_component(graph: &PcGraph, file: &str, comp: &ComponentDecl) -> 
             }
         }
 
-        // Base style -> entity properties + base form properties
+        // Base style -> entity properties + base form (or Thread) properties
         for style in &render.styles {
             if style.variant_combos.is_empty() {
                 for (k, v) in graph.flatten_style_block(file, style) {
                     if matches!(k.as_str(), "enter" | "exit" | "change") {
                         transition_props.push((k, expr_to_json_value(&v)));
+                    } else if is_thread_elem && is_thread_prop_key(&k) {
+                        base_thread.insert(k, expr_to_json_value(&v));
                     } else if k == "painting" {
                         let pval = resolve_painting_expr(&v);
                         if is_legacy_kind {
@@ -460,8 +504,11 @@ fn lower_entity_component(graph: &PcGraph, file: &str, comp: &ComponentDecl) -> 
                 }
             }
         }
+        if is_thread_elem && !base_thread.is_empty() {
+            base_form.insert("thread".to_string(), Value::Object(base_thread.clone()));
+        }
 
-        // Collect variant poses (`variant gliding`, `variant form = a | b`) -> `forms`
+        // Collect variant poses (`variant gliding`, `variant surge`, `variant form = a | b`) -> `forms`
         let mut variant_order: Vec<String> = Vec::new();
         let mut variant_forms: BTreeMap<String, Map<String, Value>> = BTreeMap::new();
         for variant in &comp.variants {
@@ -482,6 +529,12 @@ fn lower_entity_component(graph: &PcGraph, file: &str, comp: &ComponentDecl) -> 
                             variant_forms.insert(st.clone(), Map::new());
                         }
                         let form_obj = variant_forms.get_mut(st).unwrap();
+                        let mut v_thread = if is_thread_elem {
+                            base_thread.clone()
+                        } else {
+                            Map::new()
+                        };
+                        let mut touched_thread = false;
                         for style in &render.styles {
                             if style
                                 .variant_combos
@@ -489,6 +542,48 @@ fn lower_entity_component(graph: &PcGraph, file: &str, comp: &ComponentDecl) -> 
                                 .any(|c| c.len() == 1 && c[0] == *st)
                             {
                                 for (k, v) in graph.flatten_style_block(file, style) {
+                                    if is_thread_elem && is_thread_prop_key(&k) {
+                                        v_thread.insert(k, expr_to_json_value(&v));
+                                        touched_thread = true;
+                                    } else {
+                                        let val = if k == "painting" {
+                                            resolve_painting_expr(&v)
+                                        } else {
+                                            expr_to_json_value(&v)
+                                        };
+                                        form_obj.insert(k, val);
+                                    }
+                                }
+                            }
+                        }
+                        if is_thread_elem && (touched_thread || !v_thread.is_empty()) {
+                            form_obj.insert("thread".to_string(), Value::Object(v_thread));
+                        }
+                    }
+                }
+                VariantKind::Boolean { name, .. } => {
+                    if !variant_forms.contains_key(name) {
+                        variant_order.push(name.clone());
+                        variant_forms.insert(name.clone(), Map::new());
+                    }
+                    let form_obj = variant_forms.get_mut(name).unwrap();
+                    let mut v_thread = if is_thread_elem {
+                        base_thread.clone()
+                    } else {
+                        Map::new()
+                    };
+                    let mut touched_thread = false;
+                    for style in &render.styles {
+                        if style
+                            .variant_combos
+                            .iter()
+                            .any(|c| c.len() == 1 && c[0] == *name)
+                        {
+                            for (k, v) in graph.flatten_style_block(file, style) {
+                                if is_thread_elem && is_thread_prop_key(&k) {
+                                    v_thread.insert(k, expr_to_json_value(&v));
+                                    touched_thread = true;
+                                } else {
                                     let val = if k == "painting" {
                                         resolve_painting_expr(&v)
                                     } else {
@@ -499,28 +594,8 @@ fn lower_entity_component(graph: &PcGraph, file: &str, comp: &ComponentDecl) -> 
                             }
                         }
                     }
-                }
-                VariantKind::Boolean { name, .. } => {
-                    if !variant_forms.contains_key(name) {
-                        variant_order.push(name.clone());
-                        variant_forms.insert(name.clone(), Map::new());
-                    }
-                    let form_obj = variant_forms.get_mut(name).unwrap();
-                    for style in &render.styles {
-                        if style
-                            .variant_combos
-                            .iter()
-                            .any(|c| c.len() == 1 && c[0] == *name)
-                        {
-                            for (k, v) in graph.flatten_style_block(file, style) {
-                                let val = if k == "painting" {
-                                    resolve_painting_expr(&v)
-                                } else {
-                                    expr_to_json_value(&v)
-                                };
-                                form_obj.insert(k, val);
-                            }
-                        }
+                    if is_thread_elem && (touched_thread || !v_thread.is_empty()) {
+                        form_obj.insert("thread".to_string(), Value::Object(v_thread));
                     }
                 }
             }
@@ -1469,6 +1544,9 @@ pub fn book_to_pc(book: &BookDocument) -> Document {
         if let Some(lbl) = ent.unknown.get("label").and_then(Value::as_str) {
             render_args.push(("label".to_string(), Expr::Str(lbl.to_string())));
         }
+        if let Some(dots_val) = ent.unknown.get("dots") {
+            render_args.push(("dots".to_string(), crate::skin::json_value_to_expr(dots_val)));
+        }
 
         let mut base_style_decls: Vec<Decl> = Vec::new();
         let mut variant_decls: Vec<VariantDecl> = Vec::new();
@@ -1508,9 +1586,24 @@ pub fn book_to_pc(book: &BookDocument) -> Document {
         let mut used_variants: std::collections::BTreeSet<String> =
             std::collections::BTreeSet::new();
 
-        // Entity-level properties (e.g. `density`, `dots`, `brush`, `paint`, `arc`, `varies`, `loose`)
+        let is_thread_entity = forms_entries
+            .first()
+            .and_then(|(_, f)| f.get("thread"))
+            .is_some_and(Value::is_object);
+        let base_thread_map: Map<String, Value> = if is_thread_entity {
+            forms_entries
+                .first()
+                .and_then(|(_, f)| f.get("thread"))
+                .and_then(Value::as_object)
+                .cloned()
+                .unwrap_or_default()
+        } else {
+            Map::new()
+        };
+
+        // Entity-level properties (e.g. `density`, `brush`, `paint`, `arc`, `varies`, `loose`)
         for (ek, ev) in &ent.unknown {
-            if matches!(ek.as_str(), "label" | "forms") {
+            if matches!(ek.as_str(), "label" | "dots" | "forms") {
                 continue;
             }
             let adjusted = if ek == "paint" {
@@ -1567,6 +1660,19 @@ pub fn book_to_pc(book: &BookDocument) -> Document {
                             None,
                             &mut seq,
                         );
+                    }
+                    "thread" if is_thread_entity => {
+                        if let Some(tobj) = fv.as_object() {
+                            for (tk, tv) in tobj {
+                                seq += 1;
+                                base_style_decls.push(Decl {
+                                    id: format!("td-{seq}"),
+                                    name: tk.clone(),
+                                    value: crate::skin::json_value_to_expr(tv),
+                                    span: Span::default(),
+                                });
+                            }
+                        }
                     }
                     "painting" => {
                         seq += 1;
@@ -1659,6 +1765,21 @@ pub fn book_to_pc(book: &BookDocument) -> Document {
                             &mut seq,
                         );
                     }
+                    "thread" if is_thread_entity => {
+                        if let Some(tobj) = v.as_object() {
+                            for (tk, tv) in tobj {
+                                if base_thread_map.get(tk) != Some(tv) {
+                                    seq += 1;
+                                    v_decls.push(Decl {
+                                        id: format!("vtd-{seq}"),
+                                        name: tk.clone(),
+                                        value: crate::skin::json_value_to_expr(tv),
+                                        span: Span::default(),
+                                    });
+                                }
+                            }
+                        }
+                    }
                     "painting" => {
                         seq += 1;
                         v_decls.push(Decl {
@@ -1721,7 +1842,7 @@ pub fn book_to_pc(book: &BookDocument) -> Document {
             render: Some(ElementNode {
                 id: format!("ent-{seq}"),
                 namespace: None,
-                tag: "Entity".to_string(),
+                tag: if is_thread_entity { "Thread" } else { "Entity" }.to_string(),
                 name: None,
                 extends: None,
                 args: render_args,
@@ -1799,14 +1920,76 @@ pub fn book_to_pc(book: &BookDocument) -> Document {
         if let Some(ref pal) = hold.palette {
             args.push(("palette".to_string(), crate::skin::json_value_to_expr(pal)));
         }
+        let mut child_nodes: Vec<ChildNode> = Vec::new();
         for (hk, hv) in &hold.unknown {
             if matches!(hk.as_str(), "of" | "as") {
                 continue;
             }
+            if hk == "effects" {
+                for eff in value_as_list(hv) {
+                    if let Some(eobj) = eff.as_object() {
+                        *seq += 1;
+                        let eargs = eobj
+                            .iter()
+                            .map(|(ek, ev)| (ek.clone(), crate::skin::json_value_to_expr(ev)))
+                            .collect();
+                        child_nodes.push(ChildNode::Element(ElementNode {
+                            id: format!("eff-{seq}"),
+                            namespace: None,
+                            tag: "Effect".to_string(),
+                            name: None,
+                            extends: None,
+                            args: eargs,
+                            styles: Vec::new(),
+                            overrides: Vec::new(),
+                            children: Vec::new(),
+                            doc: None,
+                            span: Span::default(),
+                        }));
+                    }
+                }
+                continue;
+            }
+            if hk == "follows" {
+                if let Some(arr) = hv.as_array() {
+                    let items: Vec<Expr> = arr
+                        .iter()
+                        .map(|item| {
+                            if let Some(s) = item.as_str() {
+                                if is_valid_pc_ident(s) {
+                                    Expr::Keyword(s.to_string())
+                                } else {
+                                    Expr::Str(s.to_string())
+                                }
+                            } else if let Some(obj) = item.as_object() {
+                                let entries = obj
+                                    .iter()
+                                    .map(|(ok, ov)| {
+                                        let val = if ok == "of" {
+                                            if let Some(s) = ov.as_str().filter(|s| is_valid_pc_ident(s)) {
+                                                Expr::Keyword(s.to_string())
+                                            } else {
+                                                crate::skin::json_value_to_expr(ov)
+                                            }
+                                        } else {
+                                            crate::skin::json_value_to_expr(ov)
+                                        };
+                                        (ok.clone(), val)
+                                    })
+                                    .collect();
+                                Expr::Map(entries)
+                            } else {
+                                crate::skin::json_value_to_expr(item)
+                            }
+                        })
+                        .collect();
+                    args.push(("follows".to_string(), Expr::List(items)));
+                    continue;
+                }
+            }
             args.push((hk.clone(), crate::skin::json_value_to_expr(hv)));
         }
 
-        let mut child_nodes: Vec<ChildNode> = Vec::new();
         if let Some(ref children) = hold.children {
             for (cid, chold) in &children.0 {
                 child_nodes.push(ChildNode::Element(build_hold_element(

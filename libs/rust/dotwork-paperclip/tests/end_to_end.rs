@@ -841,3 +841,141 @@ fn skin_starters_canonical_roundtrip_one_to_one() {
         assert_eq!(lowered.passes[0].entry, orig_skin.passes[0].entry, "{mod_id} shader entry");
     }
 }
+
+#[test]
+fn brushwork_live_thread_and_effect_children_roundtrip_one_to_one() {
+    let orig_json = serde_json::json!({
+        "title": "Floating Orbs & Golden Thread",
+        "entities": {
+            "orb": {
+                "label": "Floating Orb",
+                "dots": 1800,
+                "forms": {
+                    "main": {
+                        "painting": { "shape": "sphere", "dots": 1800, "colours": ["#6b4f1d", "#f2ca4e", "#fff7d6"] },
+                        "flows": [{ "kind": "orbit", "duration": 24, "far": 0.08 }]
+                    }
+                }
+            },
+            "golden_thread": {
+                "label": "Golden Thread",
+                "dots": 900,
+                "brush": 0.15,
+                "forms": {
+                    "main": {
+                        "thread": {
+                            "palette": ["#c47e16", "#f9d656", "#ffffff"],
+                            "width": 0.0025,
+                            "speed": 0.04,
+                            "shimmer": 0.55,
+                            "loop": true,
+                            "sparks": true
+                        }
+                    },
+                    "surge": {
+                        "thread": {
+                            "palette": ["#c47e16", "#f9d656", "#ffffff"],
+                            "width": 0.0025,
+                            "speed": 0.12,
+                            "shimmer": 0.95,
+                            "loop": true,
+                            "sparks": true
+                        }
+                    }
+                }
+            }
+        },
+        "scenes": [
+            {
+                "name": "Weaving",
+                "holds": {
+                    "orb_a": {
+                        "of": "orb",
+                        "at": [-0.26, -0.14],
+                        "size": 0.16,
+                        "depth": -0.05,
+                        "effects": [{ "move": [0.12, 0.08, 0.06], "duration": 4, "returns": true }]
+                    },
+                    "orb_b": {
+                        "of": "orb",
+                        "at": [0.22, -0.10],
+                        "size": 0.18,
+                        "depth": 0.04,
+                        "effects": [{ "move": [-0.08, 0.14, -0.05], "duration": 3.2, "returns": true }]
+                    },
+                    "orb_c": {
+                        "of": "orb",
+                        "at": [0.04, 0.22],
+                        "size": 0.15,
+                        "depth": 0.02,
+                        "effects": [{ "move": [0.10, -0.09, 0.08], "duration": 5, "returns": true }]
+                    },
+                    "golden_thread": {
+                        "as": "main",
+                        "follows": ["orb_a", "orb_b", "orb_c"],
+                        "curve": { "kind": "cubic", "loops": 1, "loopSize": 0.045, "loopGap": 0.1, "seed": 7 },
+                        "depth": 0
+                    }
+                }
+            },
+            {
+                "name": "Surge",
+                "holds": {
+                    "orb_a": { "of": "orb", "at": [-0.28, -0.12], "size": 0.17 },
+                    "orb_b": { "of": "orb", "at": [0.24, -0.08], "size": 0.19 },
+                    "orb_c": { "of": "orb", "at": [0.02, 0.24], "size": 0.16 },
+                    "golden_thread": {
+                        "as": "surge",
+                        "follows": ["orb_a", "orb_b", "orb_c"],
+                        "curve": { "kind": "steer", "loops": 0, "seed": 7 },
+                        "depth": 0
+                    }
+                }
+            }
+        ]
+    });
+
+    let orig_book = dotwork_schema::book::BookDocument::from_json(&orig_json.to_string())
+        .expect("parse thread book");
+    let theme_pc = serialize_document(&book_theme_to_pc(&orig_book));
+    let bw_pc = serialize_document(&book_to_pc(&orig_book));
+
+    // Must use first-class `Thread`, `Effect(...)` children, bare `follows: [orb_a, orb_b, orb_c]`,
+    // and sparse `style variant surge` overriding only speed + shimmer!
+    assert!(bw_pc.contains("render Thread("), "first-class Thread element:\n{bw_pc}");
+    assert!(bw_pc.contains("Effect("), "first-class Effect child element:\n{bw_pc}");
+    assert!(!bw_pc.contains("effects:"), "must not emit opaque effects array arg:\n{bw_pc}");
+    assert!(bw_pc.contains("follows: [orb_a, orb_b, orb_c]"), "bare sibling refs in follows:\n{bw_pc}");
+
+    let loader = MemoryFileLoader::default()
+        .with_file("theme.pc", &theme_pc)
+        .with_file("brushwork.pc", &bw_pc);
+    let graph = PcGraph::load("brushwork.pc", &loader).expect("reparse thread brushwork.pc");
+    let diags = validate_graph(&graph, &dotwork_schema_registry());
+    assert!(
+        diags.iter().all(|d| d.severity != DiagnosticSeverity::Error),
+        "thread brushwork.pc schema errors: {diags:?}\n{bw_pc}"
+    );
+
+    let lowered = lower_book(&graph, None).expect("lower thread book");
+    let th = lowered.entity("golden_thread").expect("golden_thread entity");
+    assert_eq!(th.unknown["dots"], serde_json::json!(900));
+    assert_eq!(th.unknown["brush"], serde_json::json!(0.15));
+    assert_eq!(th.unknown["forms"]["main"]["thread"]["speed"], serde_json::json!(0.04));
+    assert_eq!(th.unknown["forms"]["main"]["thread"]["shimmer"], serde_json::json!(0.55));
+    assert_eq!(th.unknown["forms"]["surge"]["thread"]["speed"], serde_json::json!(0.12));
+    assert_eq!(th.unknown["forms"]["surge"]["thread"]["shimmer"], serde_json::json!(0.95));
+    // Inherited base thread properties preserved in `surge` variant!
+    assert_eq!(th.unknown["forms"]["surge"]["thread"]["width"], serde_json::json!(0.0025));
+    assert_eq!(th.unknown["forms"]["surge"]["thread"]["sparks"], serde_json::json!(true));
+
+    let orb_a = lowered.scenes[0].hold("orb_a").expect("orb_a hold");
+    assert_eq!(orb_a.unknown["of"], serde_json::json!("orb"));
+    assert_eq!(orb_a.unknown["effects"].as_array().unwrap().len(), 1);
+    assert_eq!(orb_a.unknown["effects"][0]["duration"], serde_json::json!(4));
+    let gt0 = lowered.scenes[0].hold("golden_thread").expect("gt hold");
+    assert_eq!(gt0.unknown["follows"], serde_json::json!(["orb_a", "orb_b", "orb_c"]));
+    assert_eq!(gt0.unknown["curve"]["kind"], serde_json::json!("cubic"));
+    let gt1 = lowered.scenes[1].hold("golden_thread").expect("gt surge hold");
+    assert_eq!(gt1.unknown["as"], serde_json::json!("surge"));
+}

@@ -83,6 +83,18 @@ pub fn brushwork_target_schema() -> TargetSchema {
                 false,
             ),
             ElementSchema::new(
+                "Thread",
+                "First-class live 3D particle ribbon tracking sibling scene actors via `follows` and `curve`",
+                &["label", "dots"],
+                true,
+            ),
+            ElementSchema::new(
+                "Effect",
+                "Per-hold continuous 3D motion effect (`move`, `duration`, `returns`) on a placed actor",
+                &["move", "duration", "returns"],
+                true,
+            ),
+            ElementSchema::new(
                 "Flow",
                 "Continuous particle motion flow on an entity",
                 &[
