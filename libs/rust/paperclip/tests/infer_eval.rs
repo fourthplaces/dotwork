@@ -1,8 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use paperclip::{
-    evaluate_component, infer_graph_interface, EvalContext, Expr, InferredType, MemoryFileLoader,
-    PcGraph, PropertyOrigin, TypeOrigin,
+    apply_mutation_with_inverse, evaluate_component, infer_graph_interface, outline_graph,
+    parse_document, serialize_document, ElementNode, EvalContext, Expr, InferredType,
+    MemoryFileLoader, MutationOp, OutlineOptions, PcGraph, PropertyOrigin, Span, TypeOrigin,
 };
 
 #[test]
@@ -210,3 +211,100 @@ public component Orb {
         other => panic!("expected VariantStyle origin, got {other:?}"),
     }
 }
+
+#[test]
+fn outline_compresses_ast_zooms_on_focus_and_supports_invertible_structural_mutations() {
+    let pc_src = r#"
+target dotwork/brushwork
+
+public component Stillness {
+  render Entity(label: "stillness", dots: 4000) {
+    style { brush: 0.2 }
+  }
+}
+
+public component Butterfly {
+  render Entity(label: "butterfly", dots: 5400) {
+    style { brush: 0.22 }
+    Bone(part: "left_wing", angle: 0.26, duration: 2.6)
+    Bone(part: "right_wing", angle: -0.26, duration: 2.6)
+  }
+}
+
+public component Book {
+  render Book(title: "Finding Light") {
+    Scene act1(name: "Zero") {
+      Stillness bg(at: [0, 0], size: 1)
+    }
+    Scene act2(name: "Butterfly") {
+      Butterfly hero(at: [0, 0], size: 0.54)
+      text caption "A ripple across space"
+    }
+  }
+}
+"#;
+
+    let loader = MemoryFileLoader::default().with_file("book.pc", pc_src);
+    let graph = PcGraph::load("book.pc", &loader).expect("loads");
+
+    // 1. Progressive zoom onto "butterfly" collapses unrelated `Stillness` & `act1`
+    let focused = outline_graph(
+        &graph,
+        &OutlineOptions {
+            focus: Some("butterfly".to_string()),
+            ..OutlineOptions::default()
+        },
+    )
+    .expect("outline succeeds");
+    assert!(focused.text.contains("Stillness ->"), "collapsed 1-liner for unrelated component");
+    assert!(focused.text.contains("[collapsed]"));
+    assert!(focused.text.contains("Bone#"), "expanded Butterfly bones with #source_id handles");
+    assert!(focused.text.contains("act1#"), "collapsed non-matching sibling scene");
+
+    // 2. Direct invertible structural AST mutations: InsertChildElement + SetTextValue -> exact undo!
+    let mut doc = parse_document(pc_src, "book.pc").expect("parse");
+    let before = serialize_document(&doc);
+
+    let new_flow = ElementNode {
+        id: String::new(),
+        namespace: None,
+        tag: "Flow".to_string(),
+        name: None,
+        extends: None,
+        args: vec![
+            ("kind".to_string(), Expr::Str("pulse".to_string())),
+            ("far".to_string(), Expr::Number(0.05)),
+        ],
+        styles: Vec::new(),
+        overrides: Vec::new(),
+        children: Vec::new(),
+        doc: None,
+        span: Span::default(),
+    };
+    let inv_insert = apply_mutation_with_inverse(
+        &mut doc,
+        &MutationOp::InsertChildElement {
+            parent_id: "Butterfly/Entity".to_string(),
+            index: None,
+            element: Box::new(new_flow),
+        },
+    )
+    .expect("insert child");
+    assert!(serialize_document(&doc).contains("Flow(kind: \"pulse\", far: 0.05)"));
+
+    let inv_text = apply_mutation_with_inverse(
+        &mut doc,
+        &MutationOp::SetTextValue {
+            text_id: "caption".to_string(),
+            value: Expr::Str("One small step".to_string()),
+        },
+    )
+    .expect("set text");
+    assert!(serialize_document(&doc).contains("One small step"));
+
+    // Undo in reverse order -> exact original serialized `.pc` restored!
+    apply_mutation_with_inverse(&mut doc, &inv_text).expect("undo text");
+    apply_mutation_with_inverse(&mut doc, &inv_insert).expect("undo insert");
+    assert_eq!(serialize_document(&doc), before);
+}
+

@@ -340,6 +340,7 @@ pub struct OverrideNode {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ElementNode {
+    #[serde(default)]
     pub id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub namespace: Option<String>,
@@ -358,6 +359,7 @@ pub struct ElementNode {
     pub children: Vec<ChildNode>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub doc: Option<DocComment>,
+    #[serde(default)]
     pub span: Span,
 }
 

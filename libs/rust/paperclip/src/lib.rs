@@ -13,6 +13,7 @@ pub mod ast;
 pub mod eval;
 pub mod infer;
 pub mod mutate;
+pub mod outline;
 pub mod parser;
 pub mod schema;
 pub mod semantic;
@@ -36,6 +37,7 @@ pub use infer::{
     TypeOrigin,
 };
 pub use mutate::{apply_mutation, apply_mutation_with_inverse, MutationOp};
+pub use outline::{outline_graph, AstOutline, OutlineOptions};
 pub use parser::{parse_document, ParseError};
 pub use schema::{
     validate_graph, Diagnostic, DiagnosticSeverity, ElementSchema, TargetSchema,

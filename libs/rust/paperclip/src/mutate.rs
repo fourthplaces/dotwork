@@ -80,6 +80,19 @@ pub enum MutationOp {
     },
     /// Remove `@frame(...)` docco metadata (exact inverse of inserting frame bounds).
     RemoveFrameBounds { target_id: String },
+    /// Update a `ChildNode::Text` node's value (by `text_id` or `name`).
+    SetTextValue { text_id: String, value: Expr },
+    /// Insert a child `ElementNode` into `parent_id` (optionally at `index`, else appended).
+    /// Returns exact inverse `RemoveChildElement`.
+    InsertChildElement {
+        parent_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        index: Option<usize>,
+        element: Box<ElementNode>,
+    },
+    /// Remove a direct child `ElementNode` (by `child_id` or alias) from `parent_id`.
+    /// Returns exact inverse `InsertChildElement` with its original index.
+    RemoveChildElement { parent_id: String, child_id: String },
 }
 
 impl MutationOp {
@@ -168,6 +181,34 @@ impl MutationOp {
             | MutationOp::RemoveFrameBounds { target_id } => {
                 let mut segs = vec!["frame".to_string()];
                 segs.extend(target_id.split('/').map(str::to_string));
+                segs
+            }
+            MutationOp::SetTextValue { text_id, .. } => {
+                let mut segs = vec!["text".to_string()];
+                segs.extend(text_id.split('/').map(str::to_string));
+                segs
+            }
+            MutationOp::InsertChildElement {
+                parent_id, element, ..
+            } => {
+                let mut segs = vec!["el".to_string()];
+                segs.extend(parent_id.split('/').map(str::to_string));
+                segs.push("children".to_string());
+                if !element.id.is_empty() {
+                    segs.push(element.id.clone());
+                } else if let Some(ref name) = element.name {
+                    segs.push(name.clone());
+                }
+                segs
+            }
+            MutationOp::RemoveChildElement {
+                parent_id,
+                child_id,
+            } => {
+                let mut segs = vec!["el".to_string()];
+                segs.extend(parent_id.split('/').map(str::to_string));
+                segs.push("children".to_string());
+                segs.push(child_id.clone());
                 segs
             }
         }
@@ -513,7 +554,134 @@ pub fn apply_mutation_with_inverse(doc: &mut Document, op: &MutationOp) -> Optio
                 height: oh,
             })
         }
+        MutationOp::SetTextValue { text_id, value } => {
+            let slot = find_text_value_mut(doc, text_id)?;
+            let old = std::mem::replace(slot, value.clone());
+            Some(MutationOp::SetTextValue {
+                text_id: text_id.clone(),
+                value: old,
+            })
+        }
+        MutationOp::InsertChildElement {
+            parent_id,
+            index,
+            element,
+        } => {
+            let mut new_el = (**element).clone();
+            if new_el.id.trim().is_empty() {
+                let base_tag = new_el
+                    .name
+                    .as_deref()
+                    .unwrap_or(new_el.tag.as_str())
+                    .to_ascii_lowercase();
+                new_el.id = format!("ins-{base_tag}-{}", count_doc_elements(doc) + 1);
+            }
+            let child_id = new_el.id.clone();
+            let parent = find_element_mut(doc, parent_id)?;
+            let pos = index.unwrap_or(parent.children.len()).min(parent.children.len());
+            parent.children.insert(pos, ChildNode::Element(new_el));
+            Some(MutationOp::RemoveChildElement {
+                parent_id: parent_id.clone(),
+                child_id,
+            })
+        }
+        MutationOp::RemoveChildElement {
+            parent_id,
+            child_id,
+        } => {
+            let parent = find_element_mut(doc, parent_id)?;
+            let idx = parent.children.iter().position(|c| match c {
+                ChildNode::Element(ce) => element_matches_segment(ce, child_id),
+                _ => false,
+            })?;
+            let removed = parent.children.remove(idx);
+            let ChildNode::Element(removed_el) = removed else {
+                return None;
+            };
+            Some(MutationOp::InsertChildElement {
+                parent_id: parent_id.clone(),
+                index: Some(idx),
+                element: Box::new(removed_el),
+            })
+        }
     }
+}
+
+fn find_text_value_mut<'a>(doc: &'a mut Document, text_id: &str) -> Option<&'a mut Expr> {
+    for comp in &mut doc.components {
+        if let Some(ref mut root) = comp.render {
+            if let Some(found) = find_text_in_element_mut(root, text_id) {
+                return Some(found);
+            }
+        }
+    }
+    for frame in &mut doc.frames {
+        if let Some(found) = find_text_in_element_mut(frame, text_id) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn find_text_in_element_mut<'a>(el: &'a mut ElementNode, text_id: &str) -> Option<&'a mut Expr> {
+    for child in &mut el.children {
+        match child {
+            ChildNode::Text { id, name, value, .. } => {
+                if id == text_id || name.as_deref() == Some(text_id) {
+                    return Some(value);
+                }
+            }
+            ChildNode::Element(ce) => {
+                if let Some(found) = find_text_in_element_mut(ce, text_id) {
+                    return Some(found);
+                }
+            }
+            ChildNode::Slot { children, .. } | ChildNode::Insert { children, .. } => {
+                for nested in children {
+                    match nested {
+                        ChildNode::Text { id, name, value, .. }
+                            if id == text_id || name.as_deref() == Some(text_id) =>
+                        {
+                            return Some(value);
+                        }
+                        ChildNode::Element(ce) => {
+                            if let Some(found) = find_text_in_element_mut(ce, text_id) {
+                                return Some(found);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn count_doc_elements(doc: &Document) -> usize {
+    fn count_el(el: &ElementNode) -> usize {
+        1 + el
+            .children
+            .iter()
+            .map(|c| match c {
+                ChildNode::Element(ce) => count_el(ce),
+                ChildNode::Slot { children, .. } | ChildNode::Insert { children, .. } => children
+                    .iter()
+                    .map(|nc| match nc {
+                        ChildNode::Element(ce) => count_el(ce),
+                        _ => 0,
+                    })
+                    .sum(),
+                ChildNode::Text { .. } => 0,
+            })
+            .sum::<usize>()
+    }
+    doc.components
+        .iter()
+        .filter_map(|c| c.render.as_ref())
+        .map(count_el)
+        .sum::<usize>()
+        + doc.frames.iter().map(count_el).sum::<usize>()
 }
 
 fn combos_for(variant_combo: &[String]) -> Vec<Vec<String>> {

@@ -2933,6 +2933,25 @@ public component {comp_name} {{\n\
         Ok((s.pc_entries.clone(), s.workspace.text_map_under("pc/")))
     }
 
+    /// Produce a compressed, addressable Paperclip AST outline (with `#source_id` handles and
+    /// optional progressive zoom via `focus`) for ultra-fast, low-token LLM AST inspection and
+    /// direct `session_mutate` editing without touching raw `.pc` text.
+    pub fn pc_outline(
+        &self,
+        session_id: &str,
+        entry_path: Option<&str>,
+        opts: &paperclip::OutlineOptions,
+    ) -> Result<paperclip::AstOutline, String> {
+        let (entries, files) = self.list_pc_files(session_id)?;
+        let entry = resolve_pc_entry_path(&entries, &files, entry_path)?;
+        let mut loader = paperclip::MemoryFileLoader::default();
+        for (k, v) in files {
+            loader = loader.with_file(k, v);
+        }
+        let graph = paperclip::PcGraph::load(&entry, &loader)?;
+        paperclip::outline_graph(&graph, opts)
+    }
+
     /// Infer the complete target-agnostic [`paperclip::GraphInterface`] (components, usage-inferred
     /// prop types & constraints, variants, slots, named nodes, drivers, visible tokens, and
     /// reverse token dependents) for the session's active (or specified) `.pc` entrypoint.

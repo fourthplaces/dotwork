@@ -182,6 +182,23 @@ pub fn tools_list() -> Value {
             "annotations": { "readOnlyHint": true }
         }),
         json!({
+            "name": "session_pc_outline",
+            "description": "Return a highly compressed, directly addressable Paperclip AST outline (5-15% the size of raw .pc source) where every element carries its exact `#source_id` handle for direct `session_mutate` AST edits (`setElementArg`, `setElementStyleDecl`, `setElementStyleSubKey`, `setPropDefault`, `setToken`, `setTextValue`, `insertChildElement`, `removeChildElement`). Pass `focus` (component name, `#source_id`, alias, or keyword like \"butterfly\") to zoom into matching subtrees in full detail while collapsing everything else.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "sessionId": { "type": "string" },
+                    "entry": { "type": "string", "description": "Optional relative .pc entrypoint path (defaults to active entry)." },
+                    "focus": { "type": "string", "description": "Optional component name, #source_id, alias, or keyword to zoom into." },
+                    "maxDepth": { "type": "integer", "description": "Max element nesting depth when unfocused (default: 2)." },
+                    "includeStyles": { "type": "boolean" },
+                    "includeArgs": { "type": "boolean" }
+                },
+                "required": ["sessionId"]
+            },
+            "annotations": { "readOnlyHint": true }
+        }),
+        json!({
             "name": "session_pc_interface",
             "description": "Infer the complete target-agnostic Paperclip GraphInterface for a session: every local & imported component's props (with usage-inferred types, constraints, TS types, default tokens), variants, slots, named override nodes, drivers, visible tokens, and token dependents.",
             "inputSchema": {
@@ -1028,6 +1045,25 @@ async fn call_tool(store: Arc<SessionStore>, name: &str, args: Value) -> Result<
             let sid = str_arg("sessionId")?;
             let (_, snap) = store.snapshot(&sid)?;
             Ok(ToolReply::json(&snap))
+        }
+        "session_pc_outline" => {
+            let sid = str_arg("sessionId")?;
+            let entry = args.get("entry").and_then(Value::as_str);
+            let mut opts = paperclip::OutlineOptions {
+                focus: args.get("focus").and_then(Value::as_str).map(str::to_string),
+                ..Default::default()
+            };
+            if let Some(d) = args.get("maxDepth").and_then(Value::as_u64) {
+                opts.max_depth = d as usize;
+            }
+            if let Some(s) = args.get("includeStyles").and_then(Value::as_bool) {
+                opts.include_styles = s;
+            }
+            if let Some(a) = args.get("includeArgs").and_then(Value::as_bool) {
+                opts.include_args = a;
+            }
+            let outline = store.pc_outline(&sid, entry, &opts)?;
+            Ok(ToolReply::json(&json!(outline)))
         }
         "session_pc_interface" => {
             let sid = str_arg("sessionId")?;

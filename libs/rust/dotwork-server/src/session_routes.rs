@@ -120,6 +120,7 @@ pub fn session_routes_inner(store: Arc<SessionStore>) -> Router {
         )
         .route("/api/dotwork/sessions/{id}/synthesize", post(synthesize_style))
         .route("/api/dotwork/sessions/{id}/pc", get(list_pc_files))
+        .route("/api/dotwork/sessions/{id}/pc/outline", get(get_pc_outline))
         .route(
             "/api/dotwork/sessions/{id}/pc/interface",
             get(get_pc_interface),
@@ -1125,6 +1126,44 @@ async fn list_pc_files(State(store): State<Arc<SessionStore>>, Path(id): Path<St
             }))
         }
         Err(e) => err_json(StatusCode::NOT_FOUND, e),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PcOutlineQuery {
+    entry: Option<String>,
+    focus: Option<String>,
+    max_depth: Option<usize>,
+    include_styles: Option<bool>,
+    include_args: Option<bool>,
+}
+
+async fn get_pc_outline(
+    State(store): State<Arc<SessionStore>>,
+    Path(id): Path<String>,
+    Query(q): Query<PcOutlineQuery>,
+) -> Response {
+    let mut opts = paperclip::OutlineOptions {
+        focus: q.focus,
+        ..Default::default()
+    };
+    if let Some(d) = q.max_depth {
+        opts.max_depth = d;
+    }
+    if let Some(s) = q.include_styles {
+        opts.include_styles = s;
+    }
+    if let Some(a) = q.include_args {
+        opts.include_args = a;
+    }
+    match store.pc_outline(&id, q.entry.as_deref(), &opts) {
+        Ok(outline) => ok_json(json!({
+            "ok": true,
+            "sessionId": id,
+            "outline": outline,
+        })),
+        Err(e) => err_json(StatusCode::BAD_REQUEST, e),
     }
 }
 
