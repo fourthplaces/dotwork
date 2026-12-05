@@ -285,7 +285,38 @@ public component VoyageBook {
 
 ---
 
-## 5. Phased Implementation Roadmap (Lean & Honest Scope)
+## 5. Extensibility: Dual-Projection Patching, Custom Renderers, Cross-Target Imports & Multiplayer / MCP
+
+### 5.1 Backend Dual-Projection Patching
+Every mutation — Studio slider drag, Inspector edit, Claude/Codex MCP tool call, built-in Chat, or external `.pc` file save — enters **one authoritative loop** in `dotwork-server`:
+1. Apply localized CST edit → incremental HIR invalidation.
+2. Emit **one target-typed delta** simultaneously to:
+   - **The Rendering Engine** (60 fps hot uniform write, live DOM patch, or Brushwork hold update — zero full reload).
+   - **The Studio Editor** (updated layer tree, Inspector values, bounding rects, Collaborator Awareness).
+
+### 5.2 Vibe-Coded Custom Renderers (`RendererPlugin` Contract)
+Any custom rendering engine (Three.js, WebGL, Canvas2D, audio-reactive sketches, Brushwork) plugs directly into Dotwork Studio and Paperclip with just two small pieces:
+1. **`RendererSchema` (declarative):** Supported element tags, `prop` / `style` knob specs (types, defaults, bounds, choices), and supported triggers/drivers.
+2. **Thin Runtime Adapter:** `mount(container, state)`, `patch(delta)`, optional `measureBounds()`, and optional `captureFrame()` (defaulting to `<canvas>.toBlob`).
+
+Once registered, a vibe-coded renderer inherits `.pc` composability (`theme.pc`, `style extends`, `variant`, `override`), the full Studio Inspector + States + Transition UI, Collaborator Awareness, Chat/MCP visual eyes, and the unified non-blocking Export pipeline (MOV, looping GIF, PNG, Portable HTML, SVG Glyph) automatically.
+
+### 5.3 Cross-Target Component Imports (Black-Box Surface Boundary)
+Targets never mix raw internal primitives in one tree, **but any `public component` from Target B (`dotwork/skin`, `dotwork/brushwork`, or a custom renderer) can be imported and mounted as a typed rectangular surface inside Target A (`target html` / React)**:
+- Across the boundary, the host target only sees the imported component's public `prop`s, public `variant`s/scenes, and an outer layout box — preserving honest, independent target lowerers with zero leakage.
+- Shared untargeted `tokens.pc` themes flow seamlessly across HTML, Shaders, and Brushwork on the exact same canvas and in generated React/Vite output.
+
+### 5.4 Collaborative Editing & MCP Co-Working (Figma-Style Authoritative Ops vs. CRDTs)
+Diff/patch does **not** automatically equal a peer-to-peer offline CRDT — and for `dotwork-server`, **Figma-style server-authoritative property ops** are actually cleaner, simpler, and a direct match for the architecture we already have:
+- **3 lightweight invariants for "flip-of-a-switch" multiplayer + MCP co-editing:**
+  1. **Granular property-level ops** keyed by `(node_id, property_key)` (never whole-file overwrites) — concurrent edits on different knobs commute cleanly without conflicts.
+  2. **Stable node IDs + fractional/keyed child ordering** (no fragile numeric array indices) — keeps future local-first CRDT backing (Loro / Yjs / Automerge) straightforward if ever needed.
+  3. **Per-participant undo stacks** + **server-enforced `lockedParams`** — `⌘Z` undoes only *your* edits, and MCP agents can never mutate user-locked knobs.
+- **Total Human ↔ MCP symmetry:** Humans, remote collaborators, built-in Chat, and external MCP servers are all first-class `Participant`s on the same `AwarenessState` + `ast_mutate` op stream — discovering knobs straight from `RendererSchema` + `.pc` `prop`s and staging non-destructive variations through `StagingSet`.
+
+---
+
+## 6. Phased Implementation Roadmap (Lean & Honest Scope)
 
 1. **Phase 1 — Minimal Shared Frontend + First Honest Lowerings:**
    - Build `dotwork-pc-syntax` (lossless CST, `_` in keywords, `target` pragma, typed `prop`, exclusive `variant group = a | b`, preserved CSS declaration AST) + `dotwork-pc-semantic` (imports, symbols, tokens, `style extends`, source maps).
@@ -304,6 +335,6 @@ public component VoyageBook {
 
 ---
 
-## 6. Open Decision Before Phase 1 Coding
+## 7. Open Decision Before Phase 1 Coding
 
 1. **Crate home:** Start fresh with lean, dependency-light `libs/rust/dotwork-pc-*` crates inside Dotwork (no Protobuf/Lerna overhead, tailored to share `dotwork-server` + WASM cleanly), **or** fork/evolve `paperclip-ui/paperclip` as an external Cargo dependency?
