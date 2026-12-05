@@ -472,6 +472,40 @@
   color: var(--dw-ink);
 }
 
+/* Clickable LLM style/direction suggestions inside chat */
+.dw-quick-replies {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.dw-quick-reply-chip {
+  appearance: none;
+  border: 1px solid var(--dw-border-strong);
+  background: rgba(255, 255, 255, 0.045);
+  color: var(--dw-ink);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.2;
+  padding: 5px 10px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: background 130ms ease, border-color 130ms ease, transform 120ms ease;
+}
+
+.dw-quick-reply-chip:hover:not(:disabled) {
+  background: rgba(236, 235, 230, 0.14);
+  border-color: var(--dw-ivory);
+  transform: translateY(-0.5px);
+}
+
+.dw-quick-reply-chip:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
 /* Multiple-choice illustration variations inside chat */
 .dw-choice-list {
   display: flex;

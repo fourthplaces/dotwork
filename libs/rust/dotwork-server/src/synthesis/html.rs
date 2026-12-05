@@ -258,6 +258,7 @@ public component InspirationCard {{\n\
                     preview_png: None,
                     summary: "Created an interactive card layout styled with the colors pulled from your media."
                         .to_string(),
+                    quick_replies: vec![],
                 },
                 derived_updates: vec![],
             })

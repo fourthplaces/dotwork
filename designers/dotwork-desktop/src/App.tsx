@@ -502,6 +502,7 @@ export function App(): React.ReactElement {
               ? 'skin.pc'
               : 'brushwork.pc';
 
+        setRightTabByTab((prev) => ({ ...prev, [updated.sessionId]: 'chat' }));
         activateOrAddTab({
           ...updated,
           isBlank: false,
@@ -548,6 +549,7 @@ export function App(): React.ReactElement {
 
   const handleTabStyleApplied = useCallback(
     (updated: OpenedTab) => {
+      setRightTabByTab((prev) => ({ ...prev, [updated.sessionId]: 'chat' }));
       setTabs((prev) =>
         prev.map((t) =>
           t.sessionId === updated.sessionId

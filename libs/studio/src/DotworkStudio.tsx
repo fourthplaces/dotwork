@@ -691,6 +691,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
                 setScene?: string | null;
                 fireCue?: string | null;
               },
+              quickReplies: res.quickReplies,
             };
           },
           // Artwork engine deps
@@ -796,6 +797,9 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
                   author: 'designer',
                   text: m.text,
                   at: new Date(m.atMs || Date.now()).toISOString(),
+                  ...(m.quickReplies && m.quickReplies.length > 0
+                    ? { quickReplies: m.quickReplies }
+                    : {}),
                 });
               } else {
                 items.push({
@@ -812,6 +816,9 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
                       author: 'designer',
                       text: m.text,
                       at: new Date(m.atMs || Date.now()).toISOString(),
+                      ...(m.quickReplies && m.quickReplies.length > 0
+                        ? { quickReplies: m.quickReplies }
+                        : {}),
                     },
                   ],
                 });

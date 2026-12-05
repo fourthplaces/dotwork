@@ -25,7 +25,7 @@ use image::{DynamicImage, GenericImageView, RgbaImage};
 use serde_json::{json, Map, Value};
 
 use crate::designer::VisionImageInput;
-use crate::dotproj::{DerivedArtifact, PcEntrypoint, ProjectSourceItem};
+use crate::dotproj::{DerivedArtifact, PcEntrypoint, ProjectSourceItem, QuickReplyOption};
 use crate::ingest::{
     encode_framed_thumbnail, encode_framed_thumbnail_on_bg, extract_foreground_palette_from_bytes,
     extract_palette_from_image, image_to_brushwork_layers_with_cutout, merged_project_palette,
@@ -244,45 +244,59 @@ impl EngineSynthesizer for BrushworkSynthesizer {
             let mut cutout_by_source: BTreeMap<String, Vec<u8>> = BTreeMap::new();
             let mut refined_sources = req.sources.clone();
             let mut sketch_feeling_note: Option<String> = None;
+            let mut sketch_plan_opt: Option<SketchArtPlan> = None;
             let mut is_rough_sketch = false;
             let mut sketch_used_ai_image = false;
+            let mut sketch_minimal_ink_requested = false;
 
             if !multi {
                 if let Some((src, bytes)) = visuals.first() {
                     if let Ok(img) = image::load_from_memory(bytes) {
                         // Rough doodle / sketch path: detect monochrome linework on light paper,
-                        // infer subject + feeling up front via LLM, and dress it up into a clean
-                        // painted illustration (or crisp warm-paper ink & wash offline) before
-                        // feeding into Living Brushwork!
+                        // let the LLM judge the best interpretation (reimagine stick-figure staging
+                        // vs dress up a character drawing), paint it, and offer style follow-up options!
                         if detect_rough_sketch(&img) {
                             is_rough_sketch = true;
                             let hints = ArtDirectionHints::parse(req.art_direction.as_deref());
-                            emit(
-                                0,
-                                0.16,
-                                Some("Detected rough sketch — inferring subject & feeling up front".to_string()),
-                                None,
-                            );
-                            let sketch_plan = try_infer_sketch_art_plan(
-                                host,
-                                src,
-                                bytes,
-                                req.art_direction.as_deref(),
-                            )
-                            .await;
+                            let minimal_ink = req
+                                .art_direction
+                                .as_deref()
+                                .is_some_and(direction_requests_minimal_ink);
+                            sketch_minimal_ink_requested = minimal_ink;
+
+                            let sketch_plan = if minimal_ink {
+                                None
+                            } else {
+                                emit(
+                                    0,
+                                    0.16,
+                                    Some("Reading your sketch & deciding how best to illustrate it".to_string()),
+                                    None,
+                                );
+                                try_infer_sketch_art_plan(
+                                    host,
+                                    src,
+                                    bytes,
+                                    req.art_direction.as_deref(),
+                                )
+                                .await
+                            };
                             let feeling_label = sketch_plan
                                 .as_ref()
                                 .map(|p| p.feeling.clone())
                                 .or_else(|| req.art_direction.clone())
                                 .unwrap_or_else(|| "warm whimsical storybook gouache".to_string());
                             sketch_feeling_note = Some(feeling_label.clone());
+                            sketch_plan_opt = sketch_plan.clone();
 
                             emit(
                                 1,
                                 0.30,
-                                Some(format!(
-                                    "Illustrating sketch ({feeling_label}) before rigging Brushwork"
-                                )),
+                                Some(if minimal_ink {
+                                    "Preserving your original ink lines on warm textured paper".to_string()
+                                } else {
+                                    format!("Illustrating sketch ({feeling_label}) before painting Brushwork")
+                                }),
                                 None,
                             );
 
@@ -302,21 +316,21 @@ impl EngineSynthesizer for BrushworkSynthesizer {
                                 data_base64: sketch_b64,
                             };
 
-                            let (ill_png, used_ai_image) = match host
-                                .ai_generate_image(&prompt, &[ref_img])
-                                .await
-                            {
-                                Ok(raw_img) => {
-                                    // Normalize to clean PNG bytes
-                                    let normalized = image::load_from_memory(&raw_img)
-                                        .ok()
-                                        .and_then(|decoded| encode_rgba_png(&decoded.to_rgba8()))
-                                        .unwrap_or(raw_img);
-                                    (normalized, true)
-                                }
-                                Err(_) => {
-                                    // Offline fallback: calligraphic ink + gentle cohesive watercolor wash
-                                    (render_clean_ink_sketch_locally(&img, &hints), false)
+                            let (ill_png, used_ai_image) = if minimal_ink {
+                                (render_clean_ink_sketch_locally(&img, &hints), false)
+                            } else {
+                                match host.ai_generate_image(&prompt, &[ref_img]).await {
+                                    Ok(raw_img) => {
+                                        let normalized = image::load_from_memory(&raw_img)
+                                            .ok()
+                                            .and_then(|decoded| encode_rgba_png(&decoded.to_rgba8()))
+                                            .unwrap_or(raw_img);
+                                        (normalized, true)
+                                    }
+                                    Err(_) => {
+                                        // Offline fallback: calligraphic ink + gentle cohesive watercolor wash
+                                        (render_clean_ink_sketch_locally(&img, &hints), false)
+                                    }
                                 }
                             };
                             sketch_used_ai_image = used_ai_image;
@@ -940,21 +954,64 @@ impl EngineSynthesizer for BrushworkSynthesizer {
                 .as_deref()
                 .map(|m| format!(" with a {m} feel"))
                 .unwrap_or_default();
-            let summary = if is_rough_sketch {
-                if sketch_used_ai_image {
+            let (summary, quick_replies) = if is_rough_sketch {
+                let default_replies = default_sketch_quick_replies(
+                    sketch_plan_opt
+                        .as_ref()
+                        .map(|p| p.interpretation.as_str())
+                        .unwrap_or("dress_up"),
+                );
+                let replies = sketch_plan_opt
+                    .as_ref()
+                    .filter(|p| !p.quick_replies.is_empty())
+                    .map(|p| p.quick_replies.clone())
+                    .unwrap_or(default_replies);
+
+                if sketch_minimal_ink_requested {
+                    (
+                        "Kept your original ink lines minimal and crisp on warm textured paper with gentle motion. Want to try another direction?".to_string(),
+                        replies,
+                    )
+                } else if sketch_used_ai_image {
                     let feeling = sketch_feeling_note
                         .as_deref()
                         .unwrap_or("warm whimsical storybook gouache");
-                    format!(
-                        "Turned your rough sketch into a full-color {feeling} illustration on textured paper with gentle motion."
-                    )
+                    let lead = sketch_plan_opt
+                        .as_ref()
+                        .and_then(|p| p.chat_note.clone())
+                        .unwrap_or_else(|| {
+                            format!(
+                                "Turned your rough sketch into a full-color {feeling} illustration on textured paper with gentle motion."
+                            )
+                        });
+                    let question = sketch_plan_opt
+                        .as_ref()
+                        .and_then(|p| p.follow_up_question.clone())
+                        .or_else(|| {
+                            if req.art_direction.as_deref().map(str::trim).unwrap_or("").is_empty() {
+                                Some("What style are you looking for? Pick a direction below or tell me what you're imagining.".to_string())
+                            } else {
+                                None
+                            }
+                        });
+                    let text = match question {
+                        Some(q) => format!("{lead}\n\n{q}"),
+                        None => lead,
+                    };
+                    (text, replies)
                 } else if sketch_is_dark {
-                    "Lifted your rough sketch as luminous chalk strokes on indigo paper with gentle motion. Sign in to Claude/Codex CLI or add an API key in ~/.dotwork/.env anytime to have AI automatically dress rough sketches up into full-color illustrations.".to_string()
+                    (
+                        "Lifted your rough sketch as luminous chalk strokes on indigo paper with gentle motion. Sign in to Claude/Codex CLI or add an API key in ~/.dotwork/.env anytime to have AI automatically dress rough sketches up into full-color illustrations.".to_string(),
+                        replies,
+                    )
                 } else {
-                    "Lifted your rough sketch onto warm textured paper with crisp ink strokes, soft watercolor washes, and gentle motion. Sign in to Claude/Codex CLI or add an API key in ~/.dotwork/.env anytime to have AI automatically dress rough sketches up into full-color illustrations.".to_string()
+                    (
+                        "Lifted your rough sketch onto warm textured paper with crisp ink strokes, soft watercolor washes, and gentle motion. What style are you looking for?".to_string(),
+                        replies,
+                    )
                 }
             } else {
-                match (any_coreml_cutout, any_wing_rig) {
+                let s = match (any_coreml_cutout, any_wing_rig) {
                     (true, true) => format!(
                         "Lifted your subject off the background, added gentle wing motion, and set up {} live views (Hover, Soar, and Perched){mood_suffix}.",
                         scenes.len()
@@ -965,7 +1022,8 @@ impl EngineSynthesizer for BrushworkSynthesizer {
                     _ => format!(
                         "Painted your image onto the canvas with gentle atmospheric motion{mood_suffix}."
                     ),
-                }
+                };
+                (s, Vec::new())
             };
 
             emit(3, 1.0, Some("Brushwork stage ready".to_string()), None);
@@ -980,6 +1038,7 @@ impl EngineSynthesizer for BrushworkSynthesizer {
                     book_json: Some(book_bytes),
                     preview_png,
                     summary,
+                    quick_replies,
                 },
                 derived_updates,
             })
@@ -1626,6 +1685,7 @@ where
                 "Built a 3D painterly skyline with {} layered buildings, a drifting watercolor sky, and softly swaying foreground foliage.",
                 buildings.len()
             ),
+            quick_replies: vec![],
         },
         derived_updates: vec![],
     })
@@ -2357,6 +2417,7 @@ fn synthesize_abstract(
             book_json: Some(book_bytes),
             preview_png: None,
             summary: "Created a 2-scene 3D painterly sculpture using the colors from your media.".to_string(),
+            quick_replies: vec![],
         },
         derived_updates: vec![],
     })
@@ -2431,8 +2492,65 @@ fn round4(v: f64) -> f64 {
 
 #[derive(Debug, Clone)]
 struct SketchArtPlan {
+    interpretation: String,
     feeling: String,
     illustration_prompt: String,
+    chat_note: Option<String>,
+    follow_up_question: Option<String>,
+    quick_replies: Vec<QuickReplyOption>,
+}
+
+fn direction_requests_minimal_ink(direction: &str) -> bool {
+    let lower = direction.to_ascii_lowercase();
+    lower.contains("minimal ink")
+        || lower.contains("minimal dotwork")
+        || lower.contains("keep my ink")
+        || lower.contains("keep my lines")
+        || lower.contains("raw sketch")
+        || lower.contains("just my lines")
+        || lower.contains("minimalist ink")
+}
+
+fn default_sketch_quick_replies(interpretation: &str) -> Vec<QuickReplyOption> {
+    if interpretation == "reimagine" {
+        vec![
+            QuickReplyOption {
+                label: "Dreamscape".to_string(),
+                prompt: "Reimagine this as a lush, glowing painterly dreamscape with soft atmospheric light and rich depth".to_string(),
+            },
+            QuickReplyOption {
+                label: "Oil painting".to_string(),
+                prompt: "Paint this as a rich, tactile oil painting with warm brushwork and natural proportions".to_string(),
+            },
+            QuickReplyOption {
+                label: "Storybook gouache".to_string(),
+                prompt: "Illustrate this as a warm whimsical storybook gouache scene with real expressive characters and lush foliage".to_string(),
+            },
+            QuickReplyOption {
+                label: "Minimal dotwork".to_string(),
+                prompt: "Keep my ink lines minimal and clean on warm textured paper with delicate watercolor washes".to_string(),
+            },
+        ]
+    } else {
+        vec![
+            QuickReplyOption {
+                label: "Dress up (keep my shapes)".to_string(),
+                prompt: "Dress up and shade my exact drawing cleanly in warm gouache without adding any extra outlines or face shapes".to_string(),
+            },
+            QuickReplyOption {
+                label: "Dreamscape".to_string(),
+                prompt: "Place this drawing in a lush, atmospheric storybook dreamscape with glowing warm light".to_string(),
+            },
+            QuickReplyOption {
+                label: "Oil painting".to_string(),
+                prompt: "Paint this as a rich textured oil painting with expressive brushwork and warm studio lighting".to_string(),
+            },
+            QuickReplyOption {
+                label: "Minimal dotwork".to_string(),
+                prompt: "Keep my ink lines minimal and clean on warm textured paper with delicate watercolor washes".to_string(),
+            },
+        ]
+    }
 }
 
 /// Fast (<2ms) pixel heuristic to distinguish rough monochrome ink/pencil doodles
@@ -2493,24 +2611,40 @@ async fn try_infer_sketch_art_plan(
     if !host.ai_capabilities().ready {
         return None;
     }
-    let system_prompt = r#"You are a warm, imaginative art director for Dotwork.
-The user just dropped a rough hand-drawn doodle or sketch (which could be stick figures, a stick tree, a quirky character, or a quick idea).
-Your job is to infer what is drawn and choose a natural, evocative 2-5 word feeling (unless the user already specified one), then write a single crisp prompt to re-illustrate the sketch into a lush, cleaned-up full-color painted illustration that faithfully honors the artist's pose, silhouette, layout, and charm (turning stick trees into real painted trees, stick figures into expressive illustrated characters, etc.).
-Always exclude stray handwritten labels/notes from the painted image itself.
+    let system_prompt = r#"You are a thoughtful, imaginative art director for Dotwork.
+The user just dropped a rough hand-drawn doodle or sketch. Use your best artistic judgment to decide HOW to interpret it:
+1. "reimagine": Use when the sketch is SHORTHAND / SCENE BLOCKING (stick figures, stick trees, stick rivers, stick mountains, stick suns, simple diagrammed landscapes). In this case, write an illustrationPrompt that BREAKS FREE of literal stick outlines — turn stick figures into real proportional illustrated people (with hair, clothes, expressive pose), stick trees into real organic branching trees with layered foliage, squiggly lines into shimmering rivers, and zigzag peaks into layered atmospheric mountains arranged in the artist's layout!
+2. "dress_up": Use when the sketch is a SPECIFIC CHARACTER, CREATURE, OR OBJECT DESIGN (non-stick shapes, deliberate quirky proportions or negative space). In this case, write an illustrationPrompt that cleans up, colors, shades, and adds painterly texture to ONLY what the artist actually drew — NEVER invent extra outlines or anatomy that aren't in the drawing (for example, do NOT draw a round head circle around floating eyes/mouth if the artist left the face open!).
+
+Always omit stray handwritten margin notes or titles from the illustration itself.
+Also write:
+- "chatNote": 1 short, warm plain-English sentence telling the artist what you made (never mention SVG, JSON, shaders, or filenames).
+- "followUpQuestion": 1 short natural conversational question asking what style or direction they're imagining (e.g. "What style are you looking for?" or a tailored question based on their sketch). Set to null ONLY if the artist already gave a very specific direction.
+- "quickReplies": 4 short, distinct clickable style options tailored to this sketch (each with a 1-3 word "label" like "Dreamscape", "Oil painting", "Storybook gouache", "Minimal dotwork", and a vivid "prompt").
+
 Return ONLY valid JSON:
 {
+  "interpretation": "reimagine" | "dress_up",
   "subject": "concise description of what is drawn",
   "handwrittenTitle": "optional title if handwritten notes exist, else null",
-  "feeling": "2-5 evocative feeling words, e.g. warm whimsical storybook gouache",
-  "illustrationPrompt": "clear image-generation prompt conditioning on the sketch"
+  "feeling": "2-5 evocative feeling words",
+  "illustrationPrompt": "clear, decisive illustration prompt reflecting your chosen interpretation",
+  "chatNote": "1 warm plain-English sentence describing what you painted",
+  "followUpQuestion": "What style are you looking for? ...",
+  "quickReplies": [
+    { "label": "Dreamscape", "prompt": "..." },
+    { "label": "Oil painting", "prompt": "..." },
+    { "label": "Dress up", "prompt": "..." },
+    { "label": "Minimal dotwork", "prompt": "..." }
+  ]
 }"#;
 
     let direction_note = art_direction
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(|d| format!("User's requested feeling / art direction: \"{d}\". Honor this feeling closely."))
+        .map(|d| format!("User's requested style / direction: \"{d}\". Honor this closely."))
         .unwrap_or_else(|| {
-            "No explicit feeling was given — infer the single most charming, fitting feeling up front from the sketch itself.".to_string()
+            "No explicit style was given — use your best judgment for the first take, and ask what style they're looking for in followUpQuestion with 4 helpful quickReplies.".to_string()
         });
     let user_prompt = format!(
         "Inspect this rough sketch ({filename}) and return the JSON art plan.\n{direction_note}",
@@ -2534,6 +2668,13 @@ Return ONLY valid JSON:
         .ai_vision_json(system_prompt, &user_prompt, &[img_in])
         .await
         .ok()?;
+    let interpretation = val
+        .get("interpretation")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| *s == "reimagine" || *s == "dress_up")
+        .unwrap_or("dress_up")
+        .to_string();
     let feeling = val
         .get("feeling")
         .and_then(Value::as_str)
@@ -2548,10 +2689,47 @@ Return ONLY valid JSON:
         .filter(|s| !s.is_empty())
         .map(str::to_string)
         .unwrap_or_else(|| default_sketch_illustration_prompt(&feeling));
+    let chat_note = val
+        .get("chatNote")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let follow_up_question = val
+        .get("followUpQuestion")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let quick_replies: Vec<QuickReplyOption> = val
+        .get("quickReplies")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .take(4)
+                .filter_map(|item| {
+                    let label = item.get("label").and_then(Value::as_str)?.trim();
+                    let prompt = item.get("prompt").and_then(Value::as_str)?.trim();
+                    if label.is_empty() || prompt.is_empty() {
+                        None
+                    } else {
+                        Some(QuickReplyOption {
+                            label: label.to_string(),
+                            prompt: prompt.to_string(),
+                        })
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default();
 
     Some(SketchArtPlan {
+        interpretation,
         feeling,
         illustration_prompt,
+        chat_note,
+        follow_up_question,
+        quick_replies,
     })
 }
 

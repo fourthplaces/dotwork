@@ -1389,6 +1389,7 @@ async fn call_tool(store: Arc<SessionStore>, name: &str, args: Value) -> Result<
                     .unwrap_or_default(),
                 rev: None,
                 style_id: None,
+                quick_replies: Vec::new(),
             };
             let saved = store.append_conversation(&sid, thread, msg)?;
             Ok(ToolReply::json(&json!({

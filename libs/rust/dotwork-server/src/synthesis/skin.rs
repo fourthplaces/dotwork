@@ -140,6 +140,7 @@ public component InspiredCurrents {{\n\
                     preview_png: None,
                     summary: "Styled the canvas as a flowing atmospheric background using the colors pulled from your media."
                         .to_string(),
+                    quick_replies: vec![],
                 },
                 derived_updates: vec![],
             })

@@ -72,6 +72,7 @@ pub struct SynthesizedOutput {
     pub book_json: Option<Vec<u8>>,
     pub preview_png: Option<Vec<u8>>,
     pub summary: String,
+    pub quick_replies: Vec<crate::dotproj::QuickReplyOption>,
 }
 
 pub fn infer_media_type(filename: &str, explicit: Option<&str>) -> String {
@@ -2031,6 +2032,7 @@ pub fn synthesize_project_style(
                 book_json: Some(book_bytes),
                 preview_png,
                 summary,
+                quick_replies: vec![],
             })
         }
         "brushwork-abstract" => {
@@ -2126,6 +2128,7 @@ public component ProjectBook {{\n\
                 book_json: Some(book_bytes),
                 preview_png: None,
                 summary: "Synthesized a 2-scene 3D Brushwork sculpture themed from your sources into `pc/brushwork.pc`.".to_string(),
+                quick_replies: vec![],
             })
         }
         "skin-currents" => {
@@ -2190,6 +2193,7 @@ public component InspiredCurrents {{\n\
                 book_json: None,
                 preview_png: None,
                 summary: "Generated `pc/skin.pc` + `pc/theme.pc` and bound extracted palette tokens to the Currents WGSL shader.".to_string(),
+                quick_replies: vec![],
             })
         }
         "html-card" => {
@@ -2242,6 +2246,7 @@ public component InspirationCard {{\n\
                 book_json: None,
                 preview_png: None,
                 summary: "Generated `pc/card.pc` + `pc/theme.pc` for explicit zero-cascade HTML/React output.".to_string(),
+                quick_replies: vec![],
             })
         }
         other => Err(format!("Unknown synthesis style \"{other}\"")),

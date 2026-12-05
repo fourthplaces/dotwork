@@ -11,6 +11,11 @@ export type VariationChoice = {
   url: string;
 };
 
+export type QuickReplyChoice = {
+  label: string;
+  prompt: string;
+};
+
 export type NoteReply = {
   id: string;
   author: 'user' | 'designer';
@@ -19,6 +24,7 @@ export type NoteReply = {
   images?: Array<{ label: string; url: string }>;
   choices?: VariationChoice[];
   selectedChoiceId?: string | null;
+  quickReplies?: QuickReplyChoice[];
   patchSummary?: string | null;
 };
 

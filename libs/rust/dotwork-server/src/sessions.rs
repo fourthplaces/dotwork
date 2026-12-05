@@ -97,6 +97,7 @@ pub struct ChatTurnOutcome {
     pub engine: Option<String>,
     pub render_module_id: Option<String>,
     pub checkpoint_id: Option<String>,
+    pub quick_replies: Vec<crate::dotproj::QuickReplyOption>,
 }
 
 #[derive(Debug, Clone)]
@@ -1454,6 +1455,7 @@ impl SessionStore {
                     pc_files_touched: vec!["theme.pc".to_string()],
                     rev: Some(s.rev),
                     style_id: None,
+                    quick_replies: Vec::new(),
                 };
                 s.conversations
                     .entry("main".to_string())
@@ -1611,6 +1613,7 @@ impl SessionStore {
                         pc_files_touched: pc_touched,
                         rev: Some(s.rev),
                         style_id: None,
+                        quick_replies: Vec::new(),
                     });
             }
             (commit, report, s.snapshot_json())
@@ -1914,6 +1917,7 @@ impl SessionStore {
                 pc_files_touched: touched,
                 rev: Some(s.rev),
                 style_id: Some(synth.style_id.clone()),
+                quick_replies: synth.quick_replies.clone(),
             };
             s.conversations
                 .entry("main".to_string())
@@ -2021,6 +2025,7 @@ impl SessionStore {
                     pc_files_touched: vec![clean.to_string()],
                     rev: Some(s.rev),
                     style_id: None,
+                    quick_replies: Vec::new(),
                 });
             (s.rev, s.snapshot_json(), report)
         };
@@ -3284,7 +3289,15 @@ public component {comp_name} {{\n\
         explicit_style_id: Option<&str>,
     ) -> Result<(ChatTurnOutcome, Value), String> {
         let now = now_epoch_ms();
-        let (has_design, has_sources, current_engine, last_style, source_names, target_scope) = {
+        let (
+            has_design,
+            has_sources,
+            has_illustrated_sketch,
+            last_assistant_invited_style,
+            current_engine,
+            last_style,
+            target_scope,
+        ) = {
             let guard = self.sessions.read().expect("session lock");
             let s = guard
                 .get(session_id)
@@ -3296,20 +3309,33 @@ public component {comp_name} {{\n\
                 .or_else(|| s.focus.active_state_label.clone())
                 .or_else(|| s.active_design().map(|d| d.name.clone()))
                 .or_else(|| Some(s.title.clone()));
-            let names: Vec<String> = s.sources.iter().map(|src| src.filename.clone()).collect();
+            let has_ill = s
+                .sources
+                .iter()
+                .any(|src| src.derived.iter().any(|d| d.kind == "illustration"));
+            let invited = s
+                .conversations
+                .get("main")
+                .and_then(|log| log.iter().rev().find(|m| m.role == "assistant"))
+                .is_some_and(|m| !m.quick_replies.is_empty() || m.text.trim_end().ends_with('?'));
             (
                 s.active_design().is_some(),
                 !s.sources.is_empty(),
+                has_ill,
+                invited,
                 s.engine.clone(),
                 s.last_style_id.clone(),
-                names,
                 scope,
             )
         };
 
         let explicit_resynth = mode == Some("resynthesize") || explicit_style_id.is_some();
+        let sketch_style_reply = has_illustrated_sketch
+            && !prompt_is_pure_dial_tweak(&prompt)
+            && (last_assistant_invited_style || prompt_requests_illustration_refinement(&prompt));
         let wants_resynth = explicit_resynth
             || (has_sources && prompt_requests_resynthesis(&prompt))
+            || sketch_style_reply
             || (!has_design && (has_sources || prompt_mentions_target_style(&prompt).is_some()));
 
         let short_label = truncate_label(&prompt, 42);
@@ -3357,6 +3383,7 @@ public component {comp_name} {{\n\
                     pc_files_touched: Vec::new(),
                     rev: user_msg_rev,
                     style_id: Some(resolved_style.clone()),
+                    quick_replies: Vec::new(),
                 },
             );
 
@@ -3377,11 +3404,7 @@ public component {comp_name} {{\n\
             self.remove_presence(session_id, "agent:chat");
 
             let (synth, snap, cp_id) = res?;
-            let reply = if source_names.is_empty() {
-                synth.summary.clone()
-            } else {
-                format!("{} Rebuilt fresh from {}.", synth.summary, source_names.join(", "))
-            };
+            let reply = synth.summary.clone();
             let rev = snap.get("rev").and_then(Value::as_u64).unwrap_or(0);
             self.emit(
                 session_id,
@@ -3397,6 +3420,7 @@ public component {comp_name} {{\n\
                     "engine": synth.engine,
                     "renderModuleId": synth.render_module_id,
                     "checkpointId": cp_id,
+                    "quickReplies": synth.quick_replies,
                 }),
             );
             return Ok((
@@ -3410,6 +3434,7 @@ public component {comp_name} {{\n\
                     engine: Some(synth.engine),
                     render_module_id: synth.render_module_id,
                     checkpoint_id: Some(cp_id),
+                    quick_replies: synth.quick_replies,
                 },
                 snap,
             ));
@@ -3475,6 +3500,7 @@ public component {comp_name} {{\n\
                 pc_files_touched: Vec::new(),
                 rev: Some(rev),
                 style_id: None,
+                quick_replies: Vec::new(),
             },
         );
         let _ = self.append_conversation(
@@ -3490,6 +3516,7 @@ public component {comp_name} {{\n\
                 pc_files_touched: Vec::new(),
                 rev: Some(rev),
                 style_id: None,
+                quick_replies: Vec::new(),
             },
         );
         self.emit(
@@ -3519,6 +3546,7 @@ public component {comp_name} {{\n\
                     .and_then(Value::as_str)
                     .map(str::to_string),
                 checkpoint_id: cp_id,
+                quick_replies: Vec::new(),
             },
             snap,
         ))
@@ -3929,6 +3957,67 @@ fn prompt_requests_resynthesis(prompt: &str) -> bool {
         "convert this",
     ];
     explicit.iter().any(|kw| lower.contains(kw)) || prompt_mentions_target_style(&lower).is_some()
+}
+
+fn prompt_is_pure_dial_tweak(prompt: &str) -> bool {
+    let lower = prompt.to_ascii_lowercase();
+    let dial_words = [
+        "slower",
+        "faster",
+        "speed",
+        "bigger dots",
+        "smaller dots",
+        "dot size",
+        "stroke width",
+        "pause",
+        "freeze",
+        "brighter",
+        "darker",
+        "more glow",
+        "less glow",
+    ];
+    dial_words.iter().any(|w| lower.contains(w)) && !prompt_requests_illustration_refinement(prompt)
+}
+
+fn prompt_requests_illustration_refinement(prompt: &str) -> bool {
+    let lower = prompt.to_ascii_lowercase();
+    let cues = [
+        "dreamscape",
+        "oil painting",
+        "storybook",
+        "gouache",
+        "minimal",
+        "dotwork",
+        "dress up",
+        "keep my",
+        "no face",
+        "without a face",
+        "ghibli",
+        "anime",
+        "cartoon",
+        "realistic",
+        "ink",
+        "sketch",
+        "doodle",
+        "stick",
+        "style",
+        "vibe",
+        "mood",
+        "paint",
+        "draw",
+        "illustrat",
+        "reimagine",
+        "tree",
+        "river",
+        "mountain",
+        "background",
+        "world",
+        "character",
+        "night",
+        "sunset",
+        "rain",
+    ];
+    cues.iter().any(|kw| lower.contains(kw))
 }
 
 fn normalize_engine_path(raw: &str) -> Result<String, String> {

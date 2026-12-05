@@ -90,6 +90,11 @@ export interface SessionSourceSummary {
   derived?: Array<{ kind: string; path: string }>;
 }
 
+export interface SessionQuickReplyOption {
+  label: string;
+  prompt: string;
+}
+
 export interface SessionConversationMessage {
   id: string;
   atMs: number;
@@ -100,6 +105,7 @@ export interface SessionConversationMessage {
   pcFilesTouched?: string[];
   rev?: number | null;
   styleId?: string | null;
+  quickReplies?: SessionQuickReplyOption[];
 }
 
 export interface StudioSessionSnapshot {
@@ -166,6 +172,7 @@ export interface DesignerTurnResult {
   engine?: string | null;
   renderModuleId?: string | null;
   checkpointId?: string | null;
+  quickReplies?: SessionQuickReplyOption[];
   snapshot: StudioSessionSnapshot;
 }
 

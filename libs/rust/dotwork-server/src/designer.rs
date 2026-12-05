@@ -691,11 +691,12 @@ fn build_svg_illustration_prompt(direction_prompt: &str) -> String {
          Output ONLY a single self-contained SVG (`xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 512 512\" width=\"512\" height=\"512\"`), \
          starting directly with `<svg` and ending with `</svg>` (NO markdown fences, NO commentary).\n\
          CRITICAL VISUAL RULES:\n\
-         - Draw on a TRANSPARENT background (do NOT add a full-canvas background `<rect>`).\n\
-         - Faithfully preserve the artist's exact silhouette, pose, proportions, expression, and quirky details.\n\
-         - Turn rough stick elements (stick trees, stick figures, simple shapes) into lush, expressive, full-color storybook gouache/watercolor shapes.\n\
+         - Draw on a TRANSPARENT background (do NOT add a full-canvas background `<rect>`), unless the art direction explicitly asks for a sky/backdrop scene.\n\
+         - Follow the art direction above closely:\n\
+           * If the art direction treats the sketch as SHORTHAND STAGING (stick figures, stick trees, stick rivers, stick mountains), BREAK FREE of the stick lines and draw real proportional illustrated characters (hair, clothing, natural limbs/hands), real organic branching trees with layered leaves, shimmering flowing rivers, and atmospheric layered mountains arranged in the sketch's layout.\n\
+           * If the art direction treats the sketch as a SPECIFIC CHARACTER/OBJECT DESIGN, dress up and color only what the artist drew — preserve quirky proportions and intentional open negative space without inventing extra outlines (e.g. do NOT draw a round head circle around floating eyes/mouth if none was drawn).\n\
          - Omit any stray handwritten title text or margin notes from the illustration itself.\n\
-         - Use rich warm `<linearGradient>` / `<radialGradient>` fills, soft shading, sunlit highlights, blush/texture accents, and expressive dark warm-brown/espresso hand-drawn ink outlines (`stroke-linecap=\"round\" stroke-linejoin=\"round\"`)."
+         - Use rich warm `<linearGradient>` / `<radialGradient>` fills, soft painterly shading, sunlit highlights, texture accents, and expressive organic ink outlines (`stroke-linecap=\"round\" stroke-linejoin=\"round\"`)."
     )
 }
 

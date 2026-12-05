@@ -531,6 +531,7 @@ async fn designer_turn(
             "engine": out.engine,
             "renderModuleId": out.render_module_id,
             "checkpointId": out.checkpoint_id,
+            "quickReplies": out.quick_replies,
             "snapshot": snapshot,
         })),
         Err(e) => err_json(StatusCode::OK, e),
@@ -1443,6 +1444,10 @@ async fn append_conversation(
             .unwrap_or_default(),
         rev: val.get("rev").and_then(Value::as_u64),
         style_id: val.get("styleId").and_then(Value::as_str).map(str::to_string),
+        quick_replies: val
+            .get("quickReplies")
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .unwrap_or_default(),
     };
     match store.append_conversation(&id, &thread, msg) {
         Ok(saved) => ok_json(json!({

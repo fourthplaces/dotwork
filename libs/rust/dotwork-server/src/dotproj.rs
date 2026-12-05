@@ -107,6 +107,13 @@ pub struct PcEntrypoint {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
+pub struct QuickReplyOption {
+    pub label: String,
+    pub prompt: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
 pub struct ConversationMessage {
     pub id: String,
     pub at_ms: u64,
@@ -122,6 +129,8 @@ pub struct ConversationMessage {
     pub rev: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub style_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub quick_replies: Vec<QuickReplyOption>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -835,6 +844,7 @@ mod tests {
                 pc_files_touched: vec!["pc/theme.pc".to_string()],
                 rev: Some(1),
                 style_id: Some("brushwork-painting".to_string()),
+                quick_replies: vec![],
             }],
         );
 

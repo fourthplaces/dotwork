@@ -184,6 +184,7 @@ export class DotworkSessionClient {
       engine?: string | null;
       renderModuleId?: string | null;
       checkpointId?: string | null;
+      quickReplies?: Array<{ label: string; prompt: string }>;
       snapshot?: StudioSessionSnapshot;
     };
     if (!body.ok || !body.snapshot) {
@@ -199,6 +200,7 @@ export class DotworkSessionClient {
       engine: body.engine ?? null,
       renderModuleId: body.renderModuleId ?? null,
       checkpointId: body.checkpointId ?? null,
+      quickReplies: Array.isArray(body.quickReplies) ? body.quickReplies : undefined,
       snapshot: body.snapshot,
     };
   }

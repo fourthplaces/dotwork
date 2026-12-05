@@ -32,6 +32,11 @@ export type ChatChoiceItem = {
   url: string;
 };
 
+export type ChatQuickReplyItem = {
+  label: string;
+  prompt: string;
+};
+
 export type ThreadMessage = {
   id: string;
   text: string;
@@ -43,6 +48,7 @@ export type ThreadMessage = {
     images?: Array<{ label: string; url: string }>;
     choices?: ChatChoiceItem[];
     selectedChoiceId?: string | null;
+    quickReplies?: ChatQuickReplyItem[];
   }>;
 };
 
@@ -515,6 +521,23 @@ export function RightDesignerPanel(props: RightDesignerPanelProps) {
                     <span className="dw-msg-ai-name">Dotwork</span>
                   </div>
                   {r.text ? <div className="dw-msg-ai-text">{r.text}</div> : null}
+
+                  {r.quickReplies && r.quickReplies.length > 0 ? (
+                    <div className="dw-quick-replies" role="group" aria-label="Suggested styles">
+                      {r.quickReplies.map((opt) => (
+                        <button
+                          key={opt.label}
+                          type="button"
+                          className="dw-quick-reply-chip"
+                          disabled={Boolean(props.workingPhase)}
+                          title={opt.prompt}
+                          onClick={() => props.onSendMessage(opt.prompt)}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  ) : null}
 
                   {r.choices && r.choices.length > 0 ? (
                     <div className="dw-choice-list" role="radiogroup" aria-label="Variations">
