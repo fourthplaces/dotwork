@@ -1,4 +1,4 @@
-// Shared untargeted theme library (`effective_target() == "any"`).
+// Pure Token File (untargeted — shared across EVERY rendering engine).
 // Imported simultaneously by HTML/CSS (`card.pc`), Dotwork GPU Skin (`currents.pc`),
 // and Brushwork Painterly Book (`voyage.pc`).
 
@@ -19,13 +19,6 @@ public namespace cyan {
   token deep = #1f5d8c
   token far  = #2f7fd0
   token gap  = #041010
-
-  style palette {
-    ink: var(cyan.ink)
-    deep: var(cyan.deep)
-    far: var(cyan.far)
-    gap: var(cyan.gap)
-  }
 }
 
 public namespace amber {
@@ -33,38 +26,4 @@ public namespace amber {
   token deep = #8c4a1f
   token far  = #d03f6b
   token gap  = #100804
-
-  style palette {
-    ink: var(amber.ink)
-    deep: var(amber.deep)
-    far: var(amber.far)
-    gap: var(amber.gap)
-  }
-}
-
-public style panelSurface {
-  background: var(surface)
-  color: var(ink)
-  border: 1px solid var(border)
-  border-radius: var(radius)
-}
-
-public style monoCaption {
-  font-family: "Geist Mono", monospace
-  font-size: 12px
-  letter-spacing: 0.04em
-  text-transform: uppercase
-}
-
-public trigger hovered {
-  ":hover"
-}
-
-public trigger interactive {
-  ":hover"
-  ":focus-visible"
-}
-
-public trigger narrow {
-  "@media (max-width: 640px)"
 }

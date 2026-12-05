@@ -1,0 +1,32 @@
+// Engine-specific HTML/CSS style & trigger library (`target html`).
+// Imports universal tokens from `./midnight.pc`.
+target html
+
+import "./midnight.pc" as midnight
+
+public style panelSurface {
+  background: var(midnight.surface)
+  color: var(midnight.ink)
+  border: 1px solid var(midnight.border)
+  border-radius: var(midnight.radius)
+}
+
+public style monoCaption {
+  font-family: "Geist Mono", monospace
+  font-size: 12px
+  letter-spacing: 0.04em
+  text-transform: uppercase
+}
+
+public trigger hovered {
+  ":hover"
+}
+
+public trigger interactive {
+  ":hover"
+  ":focus-visible"
+}
+
+public trigger narrow {
+  "@media (max-width: 640px)"
+}

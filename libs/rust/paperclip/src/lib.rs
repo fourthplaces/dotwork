@@ -19,8 +19,9 @@ pub mod serialize;
 pub use ast::{
     expr_to_json_value, expr_to_seconds, BlendDecl, BlendStopDecl, CallArg, ChildNode,
     ComponentDecl, Decl, DocAnnotation, DocComment, Document, ElementNode, Expr, ImportDecl,
-    NamespaceDecl, OverrideNode, PropDecl, PropNamespaceDecl, RefPath, ScriptDecl, Span,
-    StyleBlock, TokenDecl, TransitionDecl, TriggerAtom, TriggerDecl, VariantDecl, VariantKind,
+    NamespaceDecl, OverrideNode, PcFileKind, PropDecl, PropNamespaceDecl, RefPath, ScriptDecl,
+    Span, StyleBlock, TokenDecl, TransitionDecl, TriggerAtom, TriggerDecl, VariantDecl,
+    VariantKind,
 };
 pub use mutate::{apply_mutation, MutationOp};
 pub use parser::{parse_document, ParseError};

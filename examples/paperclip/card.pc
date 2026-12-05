@@ -1,6 +1,7 @@
 target html
 
 import "./themes/midnight.pc" as midnight
+import "./themes/web-styles.pc" as web
 import "./currents.pc" as currents
 
 /**
@@ -16,8 +17,8 @@ public component HeroCard {
   prop subtitle = "Explicit zero-cascade styling"
 
   variant primary
-  variant hovered trigger { midnight.interactive }
-  variant narrow  trigger { midnight.narrow }
+  variant hovered trigger { web.interactive }
+  variant narrow  trigger { web.narrow }
   variant stirred
 
   transition * <-> stirred {
@@ -30,7 +31,7 @@ public component HeroCard {
   }
 
   render article root {
-    style extends midnight.panelSurface {
+    style extends web.panelSurface {
       display: grid
       grid-template-columns: [sidebar] 140px [main] 1fr
       gap: 16px
@@ -52,7 +53,7 @@ public component HeroCard {
       }
       currents.Currents preview(flow.lines: 148, ink.lines: var(midnight.hot2), cyanWake: true)
       text subtitle as kicker {
-        style extends midnight.monoCaption {
+        style extends web.monoCaption {
           color: var(midnight.hot3)
         }
       }

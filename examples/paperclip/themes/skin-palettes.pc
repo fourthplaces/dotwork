@@ -1,0 +1,23 @@
+// Engine-specific Dotwork GPU Skin palette mixins (`target dotwork/skin`).
+// Imports universal color tokens from `./midnight.pc`.
+target dotwork/skin
+
+import "./midnight.pc" as midnight
+
+public namespace cyan {
+  style palette {
+    ink: var(midnight.cyan.ink)
+    deep: var(midnight.cyan.deep)
+    far: var(midnight.cyan.far)
+    gap: var(midnight.cyan.gap)
+  }
+}
+
+public namespace amber {
+  style palette {
+    ink: var(midnight.amber.ink)
+    deep: var(midnight.amber.deep)
+    far: var(midnight.amber.far)
+    gap: var(midnight.amber.gap)
+  }
+}

@@ -1,6 +1,7 @@
 target dotwork/skin
 
 import "./themes/midnight.pc" as midnight
+import "./themes/skin-palettes.pc" as palettes
 
 /**
  * Flow lines on a tilted plane, parted by a chrome ball and stirred into a wake
@@ -71,14 +72,14 @@ public component Currents {
     style variant calm {
       flow.stir: 0
     }
-    style variant cyanWake extends midnight.cyan.palette {
+    style variant cyanWake extends palettes.cyan.palette {
       stream.far: #2bd6c4
       stream.ball: #6ee7ff
       stream.near: #b7ff5a
       flow.wake: 0.21
       flow.lines: 132
     }
-    style variant amberDusk extends midnight.amber.palette {
+    style variant amberDusk extends palettes.amber.palette {
       stream.far: #ffe14a
       stream.ball: #ff9a3c
       stream.near: #ff5a5a

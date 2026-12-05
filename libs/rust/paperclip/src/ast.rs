@@ -458,6 +458,17 @@ pub struct Document {
     pub frames: Vec<ElementNode>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum PcFileKind {
+    /// Untargeted pure token file (`token` and token `namespace` declarations only — shared across ALL engines).
+    TokenFile,
+    /// Engine-scoped library declaring reusable `style` mixins and `trigger`s (no renderable components/frames).
+    StyleLibrary { target: String },
+    /// Engine-scoped canvas declaring renderable `component`s and/or top-level artboard frames.
+    Canvas { target: String },
+}
+
 impl Document {
     pub fn effective_target(&self) -> &str {
         if let Some(ref t) = self.target {
@@ -466,6 +477,22 @@ impl Document {
             "any"
         } else {
             "html"
+        }
+    }
+
+    /// Classify this document into one of Paperclip's 3 clean file roles.
+    pub fn classify_kind(&self) -> PcFileKind {
+        let target = self.effective_target();
+        if target == "any" {
+            PcFileKind::TokenFile
+        } else if self.components.is_empty() && self.frames.is_empty() {
+            PcFileKind::StyleLibrary {
+                target: target.to_string(),
+            }
+        } else {
+            PcFileKind::Canvas {
+                target: target.to_string(),
+            }
         }
     }
 }

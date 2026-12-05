@@ -33,8 +33,8 @@ fn html_css_benchmark_and_react_codegen_end_to_end() {
     let graph = PcGraph::load_fs(&card_path).expect("load card.pc + midnight.pc + currents.pc");
     assert_eq!(
         graph.documents.len(),
-        3,
-        "should load card.pc + shared midnight.pc + cross-target currents.pc"
+        5,
+        "should load card.pc + midnight.pc + web-styles.pc + currents.pc + skin-palettes.pc"
     );
 
     // Zero schema errors on our v2 showcase files!

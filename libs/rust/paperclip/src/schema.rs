@@ -131,6 +131,9 @@ pub fn validate_graph(graph: &PcGraph, registry: &TargetSchemaRegistry) -> Vec<D
     for (file, doc) in &graph.documents {
         let target = doc.effective_target();
         if target == "any" {
+            // Pure Token File rule: untargeted files are shared across ALL engines, so they may
+            // ONLY declare `token`s and token `namespace`s (never engine-specific `style` or `trigger`).
+            validate_token_file_purity(file, &doc.styles, &doc.triggers, &doc.namespaces, &mut diags);
             continue;
         }
         let Some(schema) = registry.get(target) else {
@@ -146,7 +149,14 @@ pub fn validate_graph(graph: &PcGraph, registry: &TargetSchemaRegistry) -> Vec<D
             continue;
         };
 
+        // Validate top-level style mixins & triggers inside StyleLibrary / Canvas files too
+        for st in &doc.styles {
+            validate_style_block(graph, file, target, st, &BTreeSet::new(), &mut diags);
+        }
+        validate_namespace_styles(graph, file, target, &doc.namespaces, &mut diags);
+
         for comp in &doc.components {
+            validate_component_triggers(graph, file, target, comp, &mut diags);
             let declared_variants = collect_declared_variants(comp);
             if let Some(ref render) = comp.render {
                 validate_element(
@@ -204,8 +214,9 @@ fn validate_element(
     diags: &mut Vec<Diagnostic>,
 ) {
     // Validate styles attached to this element
+    let target = doc.effective_target();
     for st in &el.styles {
-        validate_style_block(graph, file, st, declared_variants, diags);
+        validate_style_block(graph, file, target, st, declared_variants, diags);
     }
 
     // Check if this element instantiates a local or imported component (including cross-target mounts!)
@@ -290,7 +301,7 @@ fn validate_element(
             }
             ChildNode::Text { styles, .. } => {
                 for st in styles {
-                    validate_style_block(graph, file, st, declared_variants, diags);
+                    validate_style_block(graph, file, target, st, declared_variants, diags);
                 }
             }
             ChildNode::Slot { children, .. } | ChildNode::Insert { children, .. } => {
@@ -312,9 +323,114 @@ fn validate_element(
     }
 }
 
+fn validate_token_file_purity(
+    file: &str,
+    styles: &[StyleBlock],
+    triggers: &[TriggerDecl],
+    namespaces: &[NamespaceDecl],
+    diags: &mut Vec<Diagnostic>,
+) {
+    for st in styles {
+        let name = st.name.as_deref().unwrap_or("<style>");
+        diags.push(Diagnostic {
+            severity: DiagnosticSeverity::Error,
+            file: file.to_string(),
+            line: st.span.line,
+            col: st.span.col,
+            code: "pc.token_file_forbids_engine_decl".to_string(),
+            message: format!(
+                "Untargeted token file cannot declare `style {name}` (styles are engine-specific)."
+            ),
+            hint: Some(
+                "Keep token files pure `token`s so every engine can share them, or add `target <engine>` to declare styles."
+                    .to_string(),
+            ),
+        });
+    }
+    for tr in triggers {
+        diags.push(Diagnostic {
+            severity: DiagnosticSeverity::Error,
+            file: file.to_string(),
+            line: tr.span.line,
+            col: tr.span.col,
+            code: "pc.token_file_forbids_engine_decl".to_string(),
+            message: format!(
+                "Untargeted token file cannot declare `trigger {}` (triggers are engine-specific).",
+                tr.name
+            ),
+            hint: Some(
+                "Move triggers into a targeted style library (e.g. `target html`) so token files remain universal."
+                    .to_string(),
+            ),
+        });
+    }
+    for ns in namespaces {
+        validate_token_file_purity(file, &ns.styles, &ns.triggers, &ns.namespaces, diags);
+    }
+}
+
+fn validate_namespace_styles(
+    graph: &PcGraph,
+    file: &str,
+    target: &str,
+    namespaces: &[NamespaceDecl],
+    diags: &mut Vec<Diagnostic>,
+) {
+    for ns in namespaces {
+        for st in &ns.styles {
+            validate_style_block(graph, file, target, st, &BTreeSet::new(), diags);
+        }
+        validate_namespace_styles(graph, file, target, &ns.namespaces, diags);
+    }
+}
+
+fn validate_component_triggers(
+    graph: &PcGraph,
+    file: &str,
+    current_target: &str,
+    comp: &ComponentDecl,
+    diags: &mut Vec<Diagnostic>,
+) {
+    for v in &comp.variants {
+        let combos = match &v.kind {
+            VariantKind::Boolean { triggers, .. } | VariantKind::Exclusive { triggers, .. } => {
+                triggers
+            }
+        };
+        for combo in combos {
+            for atom in combo {
+                if let TriggerAtom::Reference(path) = atom {
+                    if let Some((owner_file, _)) = graph.resolve_trigger(file, path) {
+                        if let Some(owner_doc) = graph.documents.get(&owner_file) {
+                            let owner_target = owner_doc.effective_target();
+                            if owner_target != "any" && owner_target != current_target {
+                                diags.push(Diagnostic {
+                                    severity: DiagnosticSeverity::Error,
+                                    file: file.to_string(),
+                                    line: v.span.line,
+                                    col: v.span.col,
+                                    code: "pc.cross_target_trigger".to_string(),
+                                    message: format!(
+                                        "Cannot use trigger `{}` from target `{owner_target}` inside target `{current_target}`.",
+                                        path.display()
+                                    ),
+                                    hint: Some(format!(
+                                        "Triggers must come from a `{current_target}` file."
+                                    )),
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn validate_style_block(
     graph: &PcGraph,
     file: &str,
+    current_target: &str,
     style: &StyleBlock,
     declared_variants: &BTreeSet<String>,
     diags: &mut Vec<Diagnostic>,
@@ -337,16 +453,39 @@ fn validate_style_block(
         }
     }
     for ext in &style.extends {
-        if graph.resolve_style_mixin(file, ext).is_none() {
-            diags.push(Diagnostic {
-                severity: DiagnosticSeverity::Error,
-                file: file.to_string(),
-                line: style.span.line,
-                col: style.span.col,
-                code: "pc.unknown_style_mixin".to_string(),
-                message: format!("Cannot resolve `style extends {}`.", ext.display()),
-                hint: Some("Make sure the mixin exists and is marked `public` if imported.".to_string()),
-            });
+        match graph.resolve_style_mixin(file, ext) {
+            None => {
+                diags.push(Diagnostic {
+                    severity: DiagnosticSeverity::Error,
+                    file: file.to_string(),
+                    line: style.span.line,
+                    col: style.span.col,
+                    code: "pc.unknown_style_mixin".to_string(),
+                    message: format!("Cannot resolve `style extends {}`.", ext.display()),
+                    hint: Some("Make sure the mixin exists and is marked `public` if imported.".to_string()),
+                });
+            }
+            Some((owner_file, _)) => {
+                if let Some(owner_doc) = graph.documents.get(&owner_file) {
+                    let owner_target = owner_doc.effective_target();
+                    if owner_target != "any" && owner_target != current_target {
+                        diags.push(Diagnostic {
+                            severity: DiagnosticSeverity::Error,
+                            file: file.to_string(),
+                            line: style.span.line,
+                            col: style.span.col,
+                            code: "pc.cross_target_style".to_string(),
+                            message: format!(
+                                "Cannot extend style `{}` from target `{owner_target}` inside target `{current_target}`.",
+                                ext.display()
+                            ),
+                            hint: Some(format!(
+                                "Style mixins are engine-specific and must come from a `{current_target}` file."
+                            )),
+                        });
+                    }
+                }
+            }
         }
     }
     for decl in &style.declarations {

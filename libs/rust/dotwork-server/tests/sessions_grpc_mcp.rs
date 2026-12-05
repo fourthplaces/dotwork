@@ -908,3 +908,63 @@ public component Badge {
     assert!(arr.iter().any(|p| p["op"] == "setText" && p["value"] == "Live"));
     assert!(!arr.iter().any(|p| p["op"] == "replaceNode"));
 }
+
+#[tokio::test]
+async fn project_pc_index_classifies_files_and_fans_out_token_edits() {
+    let store = SessionStore::new(
+        LlmDesignerProvider::from_env(),
+        AutoVisionProvider::from_env(),
+        false,
+    );
+    let (sid, _, _) = store
+        .open_session(OpenSessionInput {
+            source_path: Some(currents_dir()),
+            ..Default::default()
+        })
+        .expect("open session");
+
+    // Create two canvases (`html` + `dotwork/skin`) sharing pure `theme.pc`
+    let (html_path, html_out) = store
+        .create_canvas_pc(&sid, "html", Some("hero"), "designer")
+        .expect("create html canvas");
+    assert_eq!(html_path, "hero.pc");
+    assert!(
+        html_out.diagnostics.is_empty(),
+        "expected clean html canvas diagnostics, got: {:?}",
+        html_out.diagnostics
+    );
+
+    let (skin_path, _) = store
+        .create_canvas_pc(&sid, "dotwork/skin", Some("shader"), "designer")
+        .expect("create skin canvas");
+    assert_eq!(skin_path, "shader.pc");
+
+    // Project Graph Index classifies tokenFiles, canvases, embeddableWidgets, allTokens
+    let idx = store.project_pc_index(&sid).expect("project_pc_index");
+    assert_eq!(idx["tokenFiles"].as_array().unwrap().len(), 1);
+    assert_eq!(idx["tokenFiles"][0]["path"], "theme.pc");
+    assert!(idx["allTokens"]["ink"].is_string());
+    assert_eq!(idx["canvases"].as_array().unwrap().len(), 2);
+    assert!(idx["embeddableWidgets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|w| w["target"] == "dotwork/skin" && w["component"] == "Shader"));
+
+    // Seed HTML cache, then edit pure `theme.pc` -> reactive fan-out patches `hero.pc`!
+    let _ = store.compile_pc_engine(&sid, "hero.pc").unwrap();
+    let updated_theme = store
+        .read_pc_file(&sid, "theme.pc")
+        .unwrap()
+        .unwrap()
+        .replace("#c9a3ea", "#00ffaa");
+    let fanout = store
+        .write_pc_file(&sid, "theme.pc", &updated_theme, "designer")
+        .expect("update theme.pc");
+    assert!(fanout.hot_reloaded);
+    assert!(fanout.diagnostics.is_empty(), "{:?}", fanout.diagnostics);
+    assert!(
+        fanout.html_patches_by_canvas.contains_key("hero.pc"),
+        "expected theme.pc edit to fan out patches to hero.pc"
+    );
+}

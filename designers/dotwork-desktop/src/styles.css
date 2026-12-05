@@ -1394,3 +1394,70 @@ body,
   border-radius: 8px;
   background: rgba(255, 255, 255, 0.02);
 }
+
+.desk-pc-target-tag {
+  margin-left: 5px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-size: 9.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  background: rgba(236, 235, 230, 0.1);
+  color: var(--dw-muted);
+}
+
+.desk-blank-canvas {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 32px;
+  background: radial-gradient(circle at 50% 42%, rgba(90, 62, 148, 0.16), rgba(10, 10, 12, 0.96) 65%);
+}
+
+.desk-blank-card {
+  width: min(460px, 92vw);
+  padding: 30px 28px;
+  border-radius: 16px;
+  border: 1px dashed rgba(236, 235, 230, 0.22);
+  background: rgba(18, 17, 22, 0.82);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55);
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+}
+
+.desk-blank-title {
+  font-family: var(--dw-font-display);
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--dw-ink);
+}
+
+.desk-blank-sub {
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--dw-muted);
+}
+
+.desk-blank-actions {
+  margin-top: 4px;
+}
+
+.desk-blank-or {
+  margin-top: 8px;
+  font-size: 11px;
+  color: var(--dw-muted);
+  opacity: 0.8;
+}
+
+.desk-blank-engines {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}

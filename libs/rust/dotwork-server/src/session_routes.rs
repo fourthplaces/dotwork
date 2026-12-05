@@ -113,6 +113,10 @@ pub fn session_routes_inner(store: Arc<SessionStore>) -> Router {
         .route("/api/dotwork/sessions/{id}/synthesize", post(synthesize_style))
         .route("/api/dotwork/sessions/{id}/pc", get(list_pc_files))
         .route(
+            "/api/dotwork/sessions/{id}/pc/canvas",
+            post(create_canvas_pc),
+        )
+        .route(
             "/api/dotwork/sessions/{id}/pc/{*path}",
             get(read_pc_file).put(write_pc_file),
         )
@@ -910,13 +914,51 @@ async fn synthesize_style(
 
 async fn list_pc_files(State(store): State<Arc<SessionStore>>, Path(id): Path<String>) -> Response {
     match store.list_pc_files(&id) {
-        Ok((entries, files)) => ok_json(json!({
+        Ok((entries, files)) => {
+            let index = store.project_pc_index(&id).unwrap_or_else(|_| json!({}));
+            ok_json(json!({
+                "ok": true,
+                "sessionId": id,
+                "entries": entries,
+                "files": files,
+                "index": index,
+            }))
+        }
+        Err(e) => err_json(StatusCode::NOT_FOUND, e),
+    }
+}
+
+async fn create_canvas_pc(
+    State(store): State<Arc<SessionStore>>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Response {
+    let val: Value = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(e) => return err_json(StatusCode::BAD_REQUEST, format!("Invalid JSON: {e}")),
+    };
+    let Some(target) = val.get("target").and_then(Value::as_str) else {
+        return err_json(StatusCode::BAD_REQUEST, "Missing \"target\" field.");
+    };
+    let name = val.get("name").and_then(Value::as_str);
+    let author = val
+        .get("author")
+        .and_then(Value::as_str)
+        .unwrap_or("designer");
+    match store.create_canvas_pc(&id, target, name, author) {
+        Ok((path, outcome)) => ok_json(json!({
             "ok": true,
             "sessionId": id,
-            "entries": entries,
-            "files": files,
+            "path": path,
+            "hotReloaded": outcome.hot_reloaded,
+            "diagnostics": outcome.diagnostics,
+            "htmlOutput": outcome.html_output,
+            "htmlPatches": outcome.html_patches,
+            "htmlPatchesByCanvas": outcome.html_patches_by_canvas,
+            "nodes": outcome.nodes,
+            "snapshot": outcome.snapshot,
         })),
-        Err(e) => err_json(StatusCode::NOT_FOUND, e),
+        Err(e) => err_json(StatusCode::BAD_REQUEST, e),
     }
 }
 
@@ -962,6 +1004,7 @@ async fn write_pc_file(
             "diagnostics": outcome.diagnostics,
             "htmlOutput": outcome.html_output,
             "htmlPatches": outcome.html_patches,
+            "htmlPatchesByCanvas": outcome.html_patches_by_canvas,
             "nodes": outcome.nodes,
             "snapshot": outcome.snapshot,
         })),

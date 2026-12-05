@@ -485,8 +485,8 @@ pub fn build_theme_pc(title: &str, sources: &[ProjectSourceItem]) -> String {
     let hot3 = pal.last().cloned().unwrap_or_else(|| "#ffab1f".to_string());
 
     format!(
-        "// Shared theme extracted from \"{title}\" ({count} source attachment(s)).\n\
-// Imported by brushwork.pc, skin.pc, and card.pc inside this .dotproj.\n\n\
+        "// Pure Token File extracted from \"{title}\" ({count} source attachment(s)).\n\
+// Universal across EVERY rendering engine (Brushwork, GPU Skin, HTML/CSS, custom).\n\n\
 public token gap     = {gap}\n\
 public token deep    = {deep}\n\
 public token far     = {far}\n\
@@ -497,22 +497,7 @@ public token hot3    = {hot3}\n\
 public token chrome  = #d4d4d8\n\
 public token surface = #121216\n\
 public token border  = #27272e\n\
-public token radius  = 14px\n\n\
-public style panelSurface {{\n\
-  background: var(surface)\n\
-  color: var(ink)\n\
-  border: 1px solid var(border)\n\
-  border-radius: var(radius)\n\
-}}\n\n\
-public style projectPalette {{\n\
-  ink: var(ink)\n\
-  deep: var(deep)\n\
-  far: var(far)\n\
-  gap: var(gap)\n\
-  hot1: var(hot1)\n\
-  hot2: var(hot2)\n\
-  hot3: var(hot3)\n\
-}}\n",
+public token radius  = 14px\n",
         count = sources.len()
     )
 }
@@ -1284,12 +1269,18 @@ public component InspiredCurrents {{\n\
             let card_pc = format!(
                 "target html\n\n\
 import \"./theme.pc\" as theme\n\n\
+public style panelSurface {{\n\
+  background: var(theme.surface)\n\
+  color: var(theme.ink)\n\
+  border: 1px solid var(theme.border)\n\
+  border-radius: var(theme.radius)\n\
+}}\n\n\
 /** @frame(x: 40, y: 40, width: 480, height: 260) */\n\
 public component InspirationCard {{\n\
   prop title = \"{}\"\n\
   variant hovered trigger {{ \":hover\", \":focus-visible\" }}\n\
   render article root {{\n\
-    style extends theme.panelSurface {{\n\
+    style extends panelSurface {{\n\
       padding: 24px\n\
       display: flex\n\
       flex-direction: column\n\

@@ -91,6 +91,15 @@ export interface OpenedTabInfo {
   renderModuleId: string | null;
   engine: string;
   reloadNonce?: number;
+  isBlank?: boolean;
+}
+
+export interface PcIndexSummary {
+  tokenFiles: Array<{ path: string; tokens: Record<string, unknown> }>;
+  styleLibraries: Array<{ path: string; target: string; styles: string[]; triggers: string[] }>;
+  canvases: Array<{ path: string; target: string; label: string; components: string[] }>;
+  embeddableWidgets: Array<{ path: string; target: string; component: string }>;
+  allTokens: Record<string, unknown>;
 }
 
 export interface CreatedFromMediaReply {
@@ -291,6 +300,7 @@ export const ProjectContextDrawer: React.FC<{
   const [suggestions, setSuggestions] = useState<StyleSuggestionSet | null>(null);
   const [pcEntries, setPcEntries] = useState<PcEntrypoint[]>([]);
   const [pcFiles, setPcFiles] = useState<Record<string, string>>({});
+  const [pcIndex, setPcIndex] = useState<PcIndexSummary | null>(null);
   const [activePcPath, setActivePcPath] = useState<string>('');
   const [pcDraft, setPcDraft] = useState<string>('');
   const [pcDirty, setPcDirty] = useState(false);
@@ -377,6 +387,7 @@ export const ProjectContextDrawer: React.FC<{
         const files: Record<string, string> = pcRes.files ?? {};
         setPcEntries(entries);
         setPcFiles(files);
+        setPcIndex(pcRes.index ?? null);
         const keys = Object.keys(files);
         if (keys.length > 0 && (!activePcPath || !(activePcPath in files))) {
           const preferred = entries.find((e) => e.active)?.path ?? keys[0];
@@ -448,6 +459,15 @@ export const ProjectContextDrawer: React.FC<{
           patches: res.htmlPatches as HtmlPatch[],
         });
         setHtmlPatchCount((c) => c + (res.htmlPatches as HtmlPatch[]).length);
+      } else if (
+        htmlHostRef.current &&
+        res.htmlPatchesByCanvas &&
+        activePcPath &&
+        Array.isArray(res.htmlPatchesByCanvas[activePcPath])
+      ) {
+        const canvasPatches = res.htmlPatchesByCanvas[activePcPath] as HtmlPatch[];
+        htmlHostRef.current.send({ kind: 'applyPatches', patches: canvasPatches });
+        setHtmlPatchCount((c) => c + canvasPatches.length);
       } else if (htmlHostRef.current && res.htmlOutput) {
         htmlHostRef.current.send({
           kind: 'applyPayload',
@@ -499,6 +519,41 @@ export const ProjectContextDrawer: React.FC<{
       }
     } catch (err) {
       onError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleCreateCanvas = async (target: 'html' | 'dotwork/skin' | 'dotwork/brushwork') => {
+    try {
+      setBusy(true);
+      const res = await fetch(`${tab.endpoint}/pc/canvas`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ target, author: 'designer' }),
+      }).then((r) => r.json());
+      if (!res.ok) {
+        onError(res.error ?? 'Failed to create canvas');
+        return;
+      }
+      if (tab.path.endsWith('.dotproj')) {
+        await invoke('gallery_save', {
+          sessionId: tab.sessionId,
+          path: tab.path,
+          previewPngBase64: null,
+        });
+      }
+      await loadAll();
+      if (typeof res.path === 'string') {
+        const readRes = await fetch(`${tab.endpoint}/pc/${res.path}`).then((r) => r.json());
+        setActivePcPath(res.path);
+        setPcDraft(readRes.ok ? readRes.content : '');
+        setPcDirty(false);
+        setPcDiagnostics(Array.isArray(res.diagnostics) ? res.diagnostics : []);
+      }
+      onNotify(`Created ${res.path} (${target})`);
+    } catch (err) {
+      onError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -651,16 +706,57 @@ export const ProjectContextDrawer: React.FC<{
 
         {section === 'pc' ? (
           <div className="desk-drawer-body">
+            <div className="desk-drawer-bar">
+              <span className="desk-export-group-label">
+                {pcIndex
+                  ? `${pcIndex.tokenFiles.length} Token · ${pcIndex.canvases.length} Canvas${pcIndex.canvases.length === 1 ? '' : 'es'}`
+                  : 'Paperclip Files'}
+              </span>
+              <div className="desk-pc-variant-pills">
+                <button
+                  type="button"
+                  className="desk-mini-pill"
+                  disabled={busy}
+                  onClick={() => void handleCreateCanvas('dotwork/brushwork')}
+                >
+                  + Brushwork
+                </button>
+                <button
+                  type="button"
+                  className="desk-mini-pill"
+                  disabled={busy}
+                  onClick={() => void handleCreateCanvas('dotwork/skin')}
+                >
+                  + GPU Skin
+                </button>
+                <button
+                  type="button"
+                  className="desk-mini-pill"
+                  disabled={busy}
+                  onClick={() => void handleCreateCanvas('html')}
+                >
+                  + HTML
+                </button>
+              </div>
+            </div>
             {Object.keys(pcFiles).length === 0 ? (
               <div className="desk-drawer-empty">
-                No Paperclip <code>.pc</code> files in this project yet. Attach media or pick a style to
-                synthesize <code>pc/theme.pc</code> and output targets.
+                No Paperclip <code>.pc</code> files yet. Drop media onto the canvas or click{' '}
+                <strong>+ Brushwork / + GPU Skin / + HTML</strong> above.
               </div>
             ) : (
               <>
                 <div className="desk-pc-pills">
                   {Object.keys(pcFiles).map((p) => {
                     const entry = pcEntries.find((e) => e.path === p);
+                    const isToken = pcIndex?.tokenFiles.some((tf) => tf.path === p);
+                    const badge = isToken
+                      ? 'tokens'
+                      : entry?.target === 'dotwork/brushwork'
+                        ? 'brushwork'
+                        : entry?.target === 'dotwork/skin'
+                          ? 'skin'
+                          : entry?.target ?? '';
                     return (
                       <button
                         key={p}
@@ -673,7 +769,7 @@ export const ProjectContextDrawer: React.FC<{
                         }}
                       >
                         {p}
-                        {entry?.active ? ' ●' : ''}
+                        {badge ? <span className="desk-pc-target-tag">{badge}</span> : null}
                       </button>
                     );
                   })}

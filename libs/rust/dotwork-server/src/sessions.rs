@@ -145,6 +145,7 @@ pub struct WritePcOutcome {
     pub hot_reloaded: bool,
     pub html_output: Option<paperclip_html::HtmlCssOutput>,
     pub html_patches: Option<Vec<paperclip_html::HtmlPatch>>,
+    pub html_patches_by_canvas: BTreeMap<String, Vec<paperclip_html::HtmlPatch>>,
     pub nodes: Option<Vec<paperclip_engine::RenderedNode>>,
 }
 
@@ -1604,18 +1605,19 @@ impl SessionStore {
                 diagnostics = paperclip::validate_graph(&graph, &registry);
             }
 
-            // Live hot-reload Brushwork (`book.json`) when editing brushwork.pc or theme.pc
-            let brushwork_entry = if target == "dotwork/brushwork" {
-                Some(clean.to_string())
-            } else if clean == "theme.pc" {
+            // Live hot-reload Brushwork (`book.json`) when editing brushwork.pc or ANY Token File
+            let brushwork_entries: Vec<String> = if target == "dotwork/brushwork" {
+                vec![clean.to_string()]
+            } else if target == "any" {
                 s.pc_entries
                     .iter()
-                    .find(|e| e.target == "dotwork/brushwork")
+                    .filter(|e| e.target == "dotwork/brushwork")
                     .map(|e| e.path.clone())
+                    .collect()
             } else {
-                None
+                Vec::new()
             };
-            if let Some(bw_path) = brushwork_entry {
+            for bw_path in brushwork_entries {
                 if let Ok(graph) = paperclip::PcGraph::load(&bw_path, &mem) {
                     // Extract any previously sampled/decomposed paintings so live .pc edits NEVER clobber them!
                     let existing_paintings = s
@@ -1639,10 +1641,10 @@ impl SessionStore {
                 }
             }
 
-            // Live hot-reload Skin palette params when editing theme.pc on a WGSL skin session
-            if clean == "theme.pc" && s.engine.as_deref() == Some("render-module") {
-                if let Ok(graph) = paperclip::PcGraph::load("theme.pc", &mem) {
-                    let tokens = graph.collect_visible_tokens("theme.pc");
+            // Live hot-reload Skin palette params when editing ANY Token File on a WGSL skin session
+            if target == "any" && s.engine.as_deref() == Some("render-module") {
+                if let Ok(graph) = paperclip::PcGraph::load(clean, &mem) {
+                    let tokens = graph.collect_visible_tokens(clean);
                     if let Ok(d) = s.active_design_mut() {
                         for (k, expr) in tokens {
                             if matches!(
@@ -1659,29 +1661,40 @@ impl SessionStore {
                 }
             }
 
-            // Live hot-reload & incremental VDOM/CSSOM diffing for `target html` `.pc` entries
-            let html_entry = if target == "html" {
-                Some(clean.to_string())
-            } else if clean == "theme.pc" {
+            // Live hot-reload & incremental VDOM/CSSOM diffing across ALL dependent `target html` canvases
+            let html_entries: Vec<String> = if target == "html" {
+                vec![clean.to_string()]
+            } else if target == "any" {
                 s.pc_entries
                     .iter()
-                    .find(|e| e.target == "html")
+                    .filter(|e| e.target == "html")
                     .map(|e| e.path.clone())
+                    .collect()
             } else {
-                None
+                Vec::new()
             };
             let mut html_output: Option<paperclip_html::HtmlCssOutput> = None;
             let mut html_patches: Option<Vec<paperclip_html::HtmlPatch>> = None;
+            let mut html_patches_by_canvas: BTreeMap<String, Vec<paperclip_html::HtmlPatch>> =
+                BTreeMap::new();
             let mut nodes: Option<Vec<paperclip_engine::RenderedNode>> = None;
-            if let Some(html_path) = html_entry {
+            for html_path in html_entries {
                 if let Ok(graph) = paperclip::PcGraph::load(&html_path, &mem) {
                     if let Ok(next_out) = paperclip_html::lower_html_css(&graph) {
                         if let Some(prev_out) = s.html_cache.get(&html_path) {
-                            html_patches = Some(paperclip_html::diff_html(prev_out, &next_out));
+                            let patches = paperclip_html::diff_html(prev_out, &next_out);
+                            if html_patches.is_none() {
+                                html_patches = Some(patches.clone());
+                            }
+                            html_patches_by_canvas.insert(html_path.clone(), patches);
                         }
-                        nodes = Some(paperclip_html::build_html_rendered_tree(&next_out));
+                        if nodes.is_none() {
+                            nodes = Some(paperclip_html::build_html_rendered_tree(&next_out));
+                        }
                         s.html_cache.insert(html_path, next_out.clone());
-                        html_output = Some(next_out);
+                        if html_output.is_none() {
+                            html_output = Some(next_out);
+                        }
                         hot_reloaded = true;
                     }
                 }
@@ -1712,11 +1725,21 @@ impl SessionStore {
                 hot_reloaded,
                 html_output,
                 html_patches,
+                html_patches_by_canvas,
                 nodes,
             )
         };
 
-        let (rev, snap, diagnostics, hot_reloaded, html_output, html_patches, nodes) = outcome_tuple;
+        let (
+            rev,
+            snap,
+            diagnostics,
+            hot_reloaded,
+            html_output,
+            html_patches,
+            html_patches_by_canvas,
+            nodes,
+        ) = outcome_tuple;
 
         self.emit(
             session_id,
@@ -1728,6 +1751,7 @@ impl SessionStore {
                 "hotReloaded": hot_reloaded,
                 "diagnostics": diagnostics,
                 "htmlPatches": html_patches,
+                "htmlPatchesByCanvas": html_patches_by_canvas,
                 "rev": rev
             }),
         );
@@ -1737,8 +1761,268 @@ impl SessionStore {
             hot_reloaded,
             html_output,
             html_patches,
+            html_patches_by_canvas,
             nodes,
         })
+    }
+
+    /// Build the Project Graph Index classifying every `pc/*.pc` file cleanly into:
+    /// - `tokenFiles` (pure untargeted tokens shared across EVERY engine)
+    /// - `styleLibraries` (engine-scoped reusable styles & triggers)
+    /// - `canvases` (engine-scoped renderable canvases with declarative `EngineCapabilities`)
+    /// - `embeddableWidgets` (public components mountable inside engines with `supportsChildMounts`)
+    /// - `allTokens` (merged map of universal token values across all Token Files)
+    pub fn project_pc_index(&self, session_id: &str) -> Result<Value, String> {
+        let sessions = self.sessions.read().expect("session lock");
+        let s = sessions
+            .get(session_id)
+            .ok_or_else(|| format!("Unknown session \"{session_id}\"."))?;
+
+        let reg = dotwork_paperclip::dotwork_engine_registry();
+        let caps_by_target: BTreeMap<String, paperclip_engine::EngineCapabilities> = reg
+            .capabilities_list()
+            .into_iter()
+            .map(|c| (c.target_id.clone(), c))
+            .collect();
+
+        let mut token_files = Vec::new();
+        let mut style_libraries = Vec::new();
+        let mut canvases = Vec::new();
+        let mut embeddable_widgets = Vec::new();
+        let mut all_tokens = Map::new();
+
+        for (path, src) in &s.pc_files {
+            let Ok(doc) = paperclip::parse_document(src, path) else {
+                continue;
+            };
+            match doc.classify_kind() {
+                paperclip::PcFileKind::TokenFile => {
+                    let mut file_tokens = Map::new();
+                    for tok in &doc.tokens {
+                        if tok.is_public {
+                            let val = paperclip::expr_to_json_value(&tok.value);
+                            file_tokens.insert(tok.name.clone(), val.clone());
+                            all_tokens.insert(tok.name.clone(), val);
+                        }
+                    }
+                    collect_ns_tokens("", &doc.namespaces, &mut file_tokens, &mut all_tokens);
+                    token_files.push(json!({
+                        "path": path,
+                        "tokens": file_tokens,
+                    }));
+                }
+                paperclip::PcFileKind::StyleLibrary { target } => {
+                    let styles: Vec<String> = doc
+                        .styles
+                        .iter()
+                        .filter(|st| st.is_public)
+                        .filter_map(|st| st.name.clone())
+                        .collect();
+                    let triggers: Vec<String> = doc
+                        .triggers
+                        .iter()
+                        .filter(|tr| tr.is_public)
+                        .map(|tr| tr.name.clone())
+                        .collect();
+                    style_libraries.push(json!({
+                        "path": path,
+                        "target": target,
+                        "styles": styles,
+                        "triggers": triggers,
+                    }));
+                }
+                paperclip::PcFileKind::Canvas { target } => {
+                    let components: Vec<String> =
+                        doc.components.iter().map(|c| c.name.clone()).collect();
+                    for comp in &doc.components {
+                        if comp.is_public {
+                            embeddable_widgets.push(json!({
+                                "path": path,
+                                "target": target,
+                                "component": comp.name,
+                            }));
+                        }
+                    }
+                    let label = s
+                        .pc_entries
+                        .iter()
+                        .find(|e| e.path == *path)
+                        .map(|e| e.label.clone())
+                        .unwrap_or_else(|| path.trim_end_matches(".pc").to_string());
+                    let capabilities = caps_by_target.get(&target).cloned();
+                    canvases.push(json!({
+                        "path": path,
+                        "target": target,
+                        "label": label,
+                        "components": components,
+                        "capabilities": capabilities,
+                    }));
+                }
+            }
+        }
+
+        Ok(json!({
+            "tokenFiles": token_files,
+            "styleLibraries": style_libraries,
+            "canvases": canvases,
+            "embeddableWidgets": embeddable_widgets,
+            "allTokens": all_tokens,
+        }))
+    }
+
+    /// Create a new sibling `.pc` Canvas targeting a specific rendering engine (`html`,
+    /// `dotwork/skin`, or `dotwork/brushwork`), automatically ensuring a pure `pc/theme.pc`
+    /// Token File exists in the project.
+    pub fn create_canvas_pc(
+        &self,
+        session_id: &str,
+        target: &str,
+        name: Option<&str>,
+        author: &str,
+    ) -> Result<(String, WritePcOutcome), String> {
+        let (title, sources, existing_files) = {
+            let guard = self.sessions.read().expect("session lock");
+            let s = guard
+                .get(session_id)
+                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            (
+                s.title.clone(),
+                s.sources.clone(),
+                s.pc_files.keys().cloned().collect::<Vec<_>>(),
+            )
+        };
+
+        // Ensure pure `theme.pc` Token File exists first
+        if !existing_files.iter().any(|k| k == "theme.pc") {
+            let theme_pc = crate::ingest::build_theme_pc(&title, &sources);
+            let _ = self.write_pc_file(session_id, "theme.pc", &theme_pc, author)?;
+        }
+
+        let base_stem = name
+            .map(|n| {
+                n.trim()
+                    .trim_end_matches(".pc")
+                    .chars()
+                    .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '-' })
+                    .collect::<String>()
+            })
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| match target {
+                "html" => "card".to_string(),
+                "dotwork/skin" => "skin".to_string(),
+                "dotwork/brushwork" => "brushwork".to_string(),
+                other => other.replace('/', "-"),
+            });
+
+        let mut candidate = format!("{base_stem}.pc");
+        let mut idx = 2usize;
+        while existing_files.contains(&candidate) {
+            candidate = format!("{base_stem}-{idx}.pc");
+            idx += 1;
+        }
+
+        let comp_name = base_stem
+            .split(['-', '_'])
+            .filter(|s| !s.is_empty())
+            .map(|part| {
+                let mut chars = part.chars();
+                match chars.next() {
+                    Some(c) => format!("{}{}", c.to_ascii_uppercase(), chars.as_str()),
+                    None => String::new(),
+                }
+            })
+            .collect::<String>();
+        let comp_name = if comp_name.is_empty() {
+            "Canvas".to_string()
+        } else {
+            comp_name
+        };
+
+        let content = match target {
+            "html" => format!(
+                "target html\n\n\
+import \"./theme.pc\" as theme\n\n\
+public style cardSurface {{\n\
+  background: var(theme.surface)\n\
+  color: var(theme.ink)\n\
+  border: 1px solid var(theme.border)\n\
+  border-radius: var(theme.radius)\n\
+}}\n\n\
+/** @frame(x: 40, y: 40, width: 480, height: 260) */\n\
+public component {comp_name} {{\n\
+  prop title = \"{}\"\n\
+  variant hovered trigger {{ \":hover\", \":focus-visible\" }}\n\
+  render article root {{\n\
+    style extends cardSurface {{\n\
+      padding: 24px\n\
+      display: flex\n\
+      flex-direction: column\n\
+      gap: 12px\n\
+    }}\n\
+    style variant hovered {{\n\
+      border-color: var(theme.hot2)\n\
+    }}\n\
+    h2 heading {{\n\
+      style {{ margin: 0; color: var(theme.ink) }}\n\
+      text title\n\
+    }}\n\
+    slot children\n\
+  }}\n\
+}}\n",
+                title.replace('"', "'")
+            ),
+            "dotwork/skin" => format!(
+                "target dotwork/skin\n\n\
+import \"./theme.pc\" as theme\n\n\
+public component {comp_name} {{\n\
+  namespace ink {{\n\
+    prop lines = var(theme.ink) {{ bind: \"ink\", label: \"Lines\", role: ink }}\n\
+    prop deep  = var(theme.deep) {{ label: \"Deep\" }}\n\
+    prop far   = var(theme.far) {{ label: \"Far\" }}\n\
+    prop gap   = var(theme.gap) {{ label: \"Gap\", role: paper }}\n\
+  }}\n\
+  namespace stream {{\n\
+    prop hot1 = var(theme.hot1) {{ label: \"Accent 1\", role: accent }}\n\
+    prop hot2 = var(theme.hot2) {{ label: \"Accent 2\" }}\n\
+    prop hot3 = var(theme.hot3) {{ label: \"Accent 3\" }}\n\
+  }}\n\
+  variant calm trigger {{ tap }}\n\
+  render Skin(temporal: continuous, mixSpace: oklab) {{\n\
+    Pass main(kind: wgsl, entry: \"shaders/main.wgsl\")\n\
+  }}\n\
+}}\n"
+            ),
+            "dotwork/brushwork" => format!(
+                "target dotwork/brushwork\n\n\
+import \"./theme.pc\" as theme\n\n\
+public component {comp_name} {{\n\
+  render Book(title: \"{}\") {{\n\
+    Scene opening(bg: var(theme.gap)) {{\n\
+      Entity subject(dots: 6000) {{\n\
+        style {{\n\
+          color: var(theme.ink)\n\
+        }}\n\
+        Flow drift(kind: \"wander\", far: 0.03, duration: 9s)\n\
+      }}\n\
+    }}\n\
+  }}\n\
+}}\n",
+                title.replace('"', "'")
+            ),
+            other => format!(
+                "target {other}\n\n\
+import \"./theme.pc\" as theme\n\n\
+public component {comp_name} {{\n\
+  prop accent = var(theme.ink)\n\
+  render Stage root {{\n\
+    style {{ color: var(theme.ink) }}\n\
+  }}\n\
+}}\n"
+            ),
+        };
+
+        let outcome = self.write_pc_file(session_id, &candidate, &content, author)?;
+        Ok((candidate, outcome))
     }
 
     /// Compile any `.pc` file in the session through [`dotwork_paperclip::dotwork_engine_registry`]
@@ -2737,4 +3021,26 @@ fn design_from_packed(
         interface,
         default_roles,
     })
+}
+
+fn collect_ns_tokens(
+    prefix: &str,
+    namespaces: &[paperclip::NamespaceDecl],
+    file_tokens: &mut Map<String, Value>,
+    all_tokens: &mut Map<String, Value>,
+) {
+    for ns in namespaces {
+        let next_prefix = if prefix.is_empty() {
+            ns.name.clone()
+        } else {
+            format!("{prefix}.{}", ns.name)
+        };
+        for tok in &ns.tokens {
+            let key = format!("{next_prefix}.{}", tok.name);
+            let val = paperclip::expr_to_json_value(&tok.value);
+            file_tokens.insert(key.clone(), val.clone());
+            all_tokens.insert(key, val);
+        }
+        collect_ns_tokens(&next_prefix, &ns.namespaces, file_tokens, all_tokens);
+    }
 }

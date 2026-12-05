@@ -63,3 +63,78 @@ public component Bad {
             && d.message.contains("bogus")
     }));
 }
+
+#[test]
+fn enforces_pure_token_files_and_forbids_cross_target_style_or_trigger_imports() {
+    let mut reg = TargetSchemaRegistry::new();
+    reg.register_json(
+        r#"{ "id": "engine/a", "label": "A", "description": "", "allowUnknownElements": true, "elements": [], "triggers": [] }"#,
+    )
+    .unwrap();
+    reg.register_json(
+        r#"{ "id": "engine/b", "label": "B", "description": "", "allowUnknownElements": true, "elements": [], "triggers": [] }"#,
+    )
+    .unwrap();
+
+    // 1. Untargeted token file declaring a `style` or `trigger` must error
+    let impure_tokens = MemoryFileLoader::default()
+        .with_file(
+            "tokens.pc",
+            r##"
+public token accent = #52ffd8
+public style badMixin { color: var(accent) }
+public trigger badTrig { ":hover" }
+"##,
+        )
+        .with_file(
+            "app.pc",
+            r#"
+target engine/a
+import "./tokens.pc" as t
+public component App { render Box root {} }
+"#,
+        );
+    let g1 = PcGraph::load("app.pc", &impure_tokens).unwrap();
+    let d1 = validate_graph(&g1, &reg);
+    assert_eq!(
+        d1.iter()
+            .filter(|d| d.code == "pc.token_file_forbids_engine_decl")
+            .count(),
+        2,
+        "expected 2 token-file purity errors, got: {d1:?}"
+    );
+
+    // 2. Cross-target style & trigger imports must error
+    let cross_target = MemoryFileLoader::default()
+        .with_file(
+            "a_styles.pc",
+            r##"
+target engine/a
+public style aBox { color: #fff }
+public trigger aHover { ":hover" }
+"##,
+        )
+        .with_file(
+            "b_canvas.pc",
+            r#"
+target engine/b
+import "./a_styles.pc" as a
+public component View {
+  variant hi trigger { a.aHover }
+  render Frame root {
+    style extends a.aBox {}
+  }
+}
+"#,
+        );
+    let g2 = PcGraph::load("b_canvas.pc", &cross_target).unwrap();
+    let d2 = validate_graph(&g2, &reg);
+    assert!(
+        d2.iter().any(|d| d.code == "pc.cross_target_style"),
+        "expected pc.cross_target_style, got: {d2:?}"
+    );
+    assert!(
+        d2.iter().any(|d| d.code == "pc.cross_target_trigger"),
+        "expected pc.cross_target_trigger, got: {d2:?}"
+    );
+}

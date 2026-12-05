@@ -246,7 +246,7 @@ export function App(): React.ReactElement {
       try {
         setError(null);
         const opened = await invoke<OpenedTab>('gallery_create', { title, starter });
-        activateOrAddTab(opened);
+        activateOrAddTab(starter === 'blank' ? { ...opened, isBlank: true } : opened);
         void refreshGallery();
       } catch (err) {
         setError(err instanceof Error ? err.message : String(err));
@@ -393,6 +393,7 @@ export function App(): React.ReactElement {
           t.sessionId === updated.sessionId
             ? {
                 ...updated,
+                isBlank: false,
                 reloadNonce: (t.reloadNonce ?? 0) + 1,
               }
             : t,
@@ -433,7 +434,15 @@ export function App(): React.ReactElement {
           }).catch(() => {});
         }
         setDrawerRefreshToken((n) => n + 1);
-        setProjectDrawerOpen(true);
+        if (tab.isBlank && res.snapshot?.styleSuggestions) {
+          setPendingMedia({
+            opened: { ...tab, isBlank: false },
+            sources: res.snapshot.sources ?? [],
+            styleSuggestions: res.snapshot.styleSuggestions,
+          });
+        } else {
+          setProjectDrawerOpen(true);
+        }
         flashNotice(`Attached ${nonDotwork.length} source${nonDotwork.length === 1 ? '' : 's'} to ${tab.title}`);
         void refreshGallery();
       } catch (err) {
@@ -603,7 +612,15 @@ export function App(): React.ReactElement {
                   }).catch(() => {});
                 }
                 setDrawerRefreshToken((n) => n + 1);
-                setProjectDrawerOpen(true);
+                if (activeTab.isBlank && res.snapshot?.styleSuggestions) {
+                  setPendingMedia({
+                    opened: { ...activeTab, isBlank: false },
+                    sources: res.snapshot.sources ?? [],
+                    styleSuggestions: res.snapshot.styleSuggestions,
+                  });
+                } else {
+                  setProjectDrawerOpen(true);
+                }
                 flashNotice(`Attached ${paths.length} source${paths.length === 1 ? '' : 's'} to ${activeTab.title}`);
                 void refreshGallery();
               })
@@ -644,7 +661,7 @@ export function App(): React.ReactElement {
     void listen<string>('menu-action', (event) => {
       const action = event.payload;
       if (action === 'file.new') {
-        void createProject(`Untitled ${projects.length + 1}`, 'currents');
+        void createProject(`Untitled ${projects.length + 1}`, 'blank');
       } else if (action === 'file.new_from_media') {
         void createFromMediaDialog();
       } else if (action === 'file.open') {
@@ -760,7 +777,7 @@ export function App(): React.ReactElement {
             className="desk-tab-add"
             title="New Project (⌘N)"
             aria-label="New Project"
-            onClick={() => void createProject(`Untitled ${projects.length + 1}`, 'currents')}
+            onClick={() => void createProject(`Untitled ${projects.length + 1}`, 'blank')}
           >
             <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
               <path d="M6 2v8M2 6h8" />
@@ -1077,16 +1094,8 @@ export function App(): React.ReactElement {
                   </div>
                   <button
                     type="button"
-                    className="desk-btn-ghost"
-                    onClick={() => void createFromMediaDialog()}
-                    title="Drop or pick any image, sketch, video, SVG, audio, note, or .pc file"
-                  >
-                    <span>From Media…</span>
-                  </button>
-                  <button
-                    type="button"
                     className="desk-btn-primary"
-                    onClick={() => void createProject(`Untitled ${projects.length + 1}`, 'currents')}
+                    onClick={() => void createProject(`Untitled ${projects.length + 1}`, 'blank')}
                   >
                     <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" aria-hidden="true">
                       <path d="M6 2v8M2 6h8" />
@@ -1152,24 +1161,120 @@ export function App(): React.ReactElement {
               }}
             >
               <div className="desk-studio-frame">
-                <DotworkStudio
-                  key={`${tab.sessionId}:${tab.reloadNonce ?? 0}`}
-                  ref={(handle) => {
-                    studioRefs.current[tab.sessionId] = handle;
-                  }}
-                  project={projectEntry}
-                  sessionId={tab.sessionId}
-                  endpoint={tab.endpoint}
-                  layout="full"
-                  onDirty={() =>
-                    setDirtyByTab((prev) =>
-                      prev[tab.sessionId] ? prev : { ...prev, [tab.sessionId]: true },
-                    )
-                  }
-                  onExportDotwork={handleExportDotwork}
-                  onExportProgress={handleExportProgress}
-                  onImportDotworkFile={createFromDroppedDotwork}
-                />
+                {tab.isBlank ? (
+                  <div className="desk-blank-canvas">
+                    <div className="desk-blank-card">
+                      <div className="desk-blank-title">Drop media onto the canvas</div>
+                      <div className="desk-blank-sub">
+                        Drop any image, sketch, video, SVG, audio, or <code>.pc</code> file — Dotwork
+                        extracts shared tokens into <code>theme.pc</code> and lets you pick a target
+                        rendering engine.
+                      </div>
+                      <div className="desk-blank-actions">
+                        <button
+                          type="button"
+                          className="desk-btn-primary"
+                          onClick={async () => {
+                            try {
+                              const res = await invoke<Record<string, unknown> | null>(
+                                'pick_add_media_to_session',
+                                { sessionId: tab.sessionId, path: tab.path },
+                              );
+                              if (!res) return;
+                              const srcRes = await fetch(`${tab.endpoint}/sources`).then((r) => r.json());
+                              if (srcRes.ok && srcRes.styleSuggestions) {
+                                setPendingMedia({
+                                  opened: { ...tab, isBlank: false },
+                                  sources: srcRes.sources ?? [],
+                                  styleSuggestions: srcRes.styleSuggestions,
+                                });
+                              }
+                            } catch (err) {
+                              setError(err instanceof Error ? err.message : String(err));
+                            }
+                          }}
+                        >
+                          + Choose Media…
+                        </button>
+                      </div>
+                      <div className="desk-blank-or">or start a blank canvas directly</div>
+                      <div className="desk-blank-engines">
+                        {(
+                          [
+                            ['dotwork/brushwork', 'Brushwork'],
+                            ['dotwork/skin', 'GPU Skin'],
+                            ['html', 'HTML / CSS'],
+                          ] as const
+                        ).map(([target, label]) => (
+                          <button
+                            key={target}
+                            type="button"
+                            className="desk-mini-pill"
+                            onClick={async () => {
+                              try {
+                                const res = await fetch(`${tab.endpoint}/pc/canvas`, {
+                                  method: 'POST',
+                                  headers: { 'Content-Type': 'application/json' },
+                                  body: JSON.stringify({ target, author: 'designer' }),
+                                }).then((r) => r.json());
+                                if (!res.ok) {
+                                  setError(res.error ?? 'Failed to create canvas');
+                                  return;
+                                }
+                                if (tab.path.endsWith('.dotproj')) {
+                                  await invoke('gallery_save', {
+                                    sessionId: tab.sessionId,
+                                    path: tab.path,
+                                    previewPngBase64: null,
+                                  }).catch(() => {});
+                                }
+                                setTabs((prev) =>
+                                  prev.map((t) =>
+                                    t.sessionId === tab.sessionId
+                                      ? {
+                                          ...t,
+                                          isBlank: false,
+                                          engine: target === 'dotwork/skin' ? 'render-module' : 'particle',
+                                          renderModuleId: target === 'dotwork/skin' ? 'currents-wgsl' : null,
+                                          reloadNonce: (t.reloadNonce ?? 0) + 1,
+                                        }
+                                      : t,
+                                  ),
+                                );
+                                setDrawerRefreshToken((n) => n + 1);
+                                if (target === 'html') setProjectDrawerOpen(true);
+                                flashNotice(`Created ${res.path} (${label})`);
+                              } catch (err) {
+                                setError(err instanceof Error ? err.message : String(err));
+                              }
+                            }}
+                          >
+                            + {label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                ) : (
+                  <DotworkStudio
+                    key={`${tab.sessionId}:${tab.reloadNonce ?? 0}`}
+                    ref={(handle) => {
+                      studioRefs.current[tab.sessionId] = handle;
+                    }}
+                    project={projectEntry}
+                    sessionId={tab.sessionId}
+                    endpoint={tab.endpoint}
+                    layout="full"
+                    onDirty={() =>
+                      setDirtyByTab((prev) =>
+                        prev[tab.sessionId] ? prev : { ...prev, [tab.sessionId]: true },
+                      )
+                    }
+                    onExportDotwork={handleExportDotwork}
+                    onExportProgress={handleExportProgress}
+                    onImportDotworkFile={createFromDroppedDotwork}
+                  />
+                )}
               </div>
             </div>
           );
