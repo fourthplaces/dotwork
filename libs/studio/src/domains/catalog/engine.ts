@@ -126,7 +126,12 @@ export const catalogEngine: EngineCreator<DotworkState, DotworkEvent, CatalogEng
       if (state.workspace.openProjectId && state.workspace.screen === 'workspace') {
         const proj = selectActiveProject(state);
         const branch = selectActiveBranch(state);
-        if (proj) {
+        if (
+          proj &&
+          proj.engine !== 'html' &&
+          proj.engine !== 'render-module' &&
+          !proj.renderModuleId
+        ) {
           const modeMap = state.pipeline.layerModesByKey[`${proj.id}::${branch.id}`];
           const modeSig = modeMap
             ? Object.keys(modeMap).sort().map((k) => `${k}:${modeMap[k]}`).join(',')

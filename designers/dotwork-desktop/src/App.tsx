@@ -450,6 +450,7 @@ export function App(): React.ReactElement {
           try {
             const msg = JSON.parse(ev.data) as {
               type?: string;
+              eventType?: string;
               payload?: {
                 styleId?: string;
                 styleLabel?: string;
@@ -460,7 +461,8 @@ export function App(): React.ReactElement {
                 previewDataUrl?: string | null;
               };
             };
-            if (msg.type === 'synthesis_progress' && msg.payload) {
+            const evType = msg.eventType ?? msg.type;
+            if (evType === 'synthesis_progress' && msg.payload) {
               const p = msg.payload;
               setSynthesisProgress({
                 styleId: p.styleId ?? styleId,
@@ -608,12 +610,21 @@ export function App(): React.ReactElement {
       }
 
       if (tab.path.endsWith('.dotproj')) {
-        const preview = studioRefs.current[tab.sessionId]?.capturePreviewPng() ?? null;
+        // On resynthesis/restore, keep the server's freshly generated preview.png instead of
+        // capturing the pre-remount canvas (which still shows the previous artwork).
+        const preview =
+          reason === 'resynthesized' || reason === 'restored'
+            ? null
+            : (studioRefs.current[tab.sessionId]?.capturePreviewPng() ?? null);
         await invoke('gallery_save', {
           sessionId: tab.sessionId,
           path: tab.path,
           previewPngBase64: preview,
-        }).catch(() => {});
+        })
+          .then(() => {
+            setDirtyByTab((prev) => ({ ...prev, [tab.sessionId]: false }));
+          })
+          .catch(() => {});
       }
       setDrawerRefreshToken((n) => n + 1);
       void refreshGallery();
@@ -794,7 +805,11 @@ export function App(): React.ReactElement {
         const res = await fetch(`${tab.endpoint}/sources`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ attachments, replace: true, author: 'designer' }),
+          body: JSON.stringify({
+            attachments,
+            replace: Boolean(tab.isBlank),
+            author: 'designer',
+          }),
         }).then((r) => r.json());
         if (!res.ok) {
           setError(res.error ?? 'Failed to attach media');
@@ -960,9 +975,11 @@ export function App(): React.ReactElement {
   // Native Tauri v2 Finder drag-and-drop (zero-copy disk paths for huge .mov/.mp4 videos & multi-image drops)
   useEffect(() => {
     if (!isTauri()) return;
+    let disposed = false;
     let unlisten: (() => void) | null = null;
     void getCurrentWebview()
       .onDragDropEvent((event) => {
+        if (disposed || pendingMedia || mediaBusy) return;
         const payload = event.payload;
         if (payload.type === 'enter' || payload.type === 'over') {
           if (activeTabId === 'home') {
@@ -1004,7 +1021,11 @@ export function App(): React.ReactElement {
             void fetch(`${activeTab.endpoint}/sources`, {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ attachments, replace: true, author: 'designer' }),
+              body: JSON.stringify({
+                attachments,
+                replace: Boolean(activeTab.isBlank),
+                author: 'designer',
+              }),
             })
               .then((r) => r.json())
               .then(async (res) => {
@@ -1052,13 +1073,18 @@ export function App(): React.ReactElement {
         }
       })
       .then((fn) => {
-        unlisten = fn;
+        if (disposed) {
+          fn();
+        } else {
+          unlisten = fn;
+        }
       })
       .catch(() => {});
     return () => {
+      disposed = true;
       unlisten?.();
     };
-  }, [activeTabId, activeTab, openProjectPath, flashNotice, refreshGallery, routePostDropForTab]);
+  }, [activeTabId, activeTab, pendingMedia, mediaBusy, openProjectPath, flashNotice, refreshGallery, routePostDropForTab]);
 
   // Dynamically discover & load any custom vibe-coded engines stored under `.dotproj/engines/*`
   useEffect(() => {
@@ -1099,8 +1125,10 @@ export function App(): React.ReactElement {
   // Wire native macOS File menu actions (`⌘N`, `⌘O`, `⌘I`, `⌘S`, `⌘1`, `⌘W`).
   useEffect(() => {
     if (!isTauri()) return;
+    let disposed = false;
     let unlisten: (() => void) | null = null;
     void listen<string>('menu-action', (event) => {
+      if (disposed) return;
       const action = event.payload;
       if (action === 'file.new') {
         void createProject(`Untitled ${projects.length + 1}`, 'blank');
@@ -1118,9 +1146,14 @@ export function App(): React.ReactElement {
         void closeTab(activeTab.sessionId);
       }
     }).then((fn) => {
-      unlisten = fn;
+      if (disposed) {
+        fn();
+      } else {
+        unlisten = fn;
+      }
     });
     return () => {
+      disposed = true;
       unlisten?.();
     };
   }, [

@@ -75,18 +75,20 @@ export function resolveRenderStyle(style: RenderStyle, bookLook?: unknown): Reco
   const k = style.knobs;
   const bookDefaults = extractBookLookDefaults(bookLook);
   const rawLook = style.look || 'brushed';
-  const look = rawLook === 'brushed' && bookDefaults.preset ? bookDefaults.preset : rawLook;
+  const knownStyles = STYLES as Record<string, Record<string, unknown>>;
+  const isDefaultLook = rawLook === 'brushed' || !knownStyles[rawLook];
+  const look = isDefaultLook && bookDefaults.preset ? bookDefaults.preset : rawLook;
   const base: Record<string, unknown> =
     look === 'brushed'
       ? { ...(STYLES.painted ?? {}), ...(STYLES.brushed ?? {}) }
-      : (STYLES as Record<string, Record<string, unknown>>)[look]
-        ? { ...(STYLES as Record<string, Record<string, unknown>>)[look] }
+      : knownStyles[look]
+        ? { ...knownStyles[look] }
         : { ...(STYLES.painted ?? {}), ...(STYLES.brushed ?? {}) };
 
   const out: Record<string, unknown> = { ...base };
   // Apply book-authored look defaults (such as warm cotton paper ground & tooth)
   // when rendering with the default look so explicit user look presets still win cleanly.
-  if (rawLook === 'brushed' && Object.keys(bookDefaults.overrides).length > 0) {
+  if (isDefaultLook && Object.keys(bookDefaults.overrides).length > 0) {
     Object.assign(out, bookDefaults.overrides);
   }
   if (typeof k.fat === 'number' && Number.isFinite(k.fat)) {

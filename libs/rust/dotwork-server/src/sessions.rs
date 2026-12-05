@@ -992,8 +992,9 @@ impl SessionStore {
             message: format!("Preparing {} export…", ext.to_uppercase()),
         });
 
-        let result: Result<ExportArtifact, String> = match req.format {
-            ExportFormat::Dotwork => {
+        let result: Result<ExportArtifact, String> = async {
+            match req.format {
+                ExportFormat::Dotwork => {
                 let exp = self.export_dotwork(session_id, req.design_id.as_deref(), None)?;
                 Ok(ExportArtifact {
                     filename: exp.filename,
@@ -1259,7 +1260,9 @@ impl SessionStore {
                     loop_mode,
                 })
             }
-        };
+            }
+        }
+        .await;
 
         {
             self.active_exports
@@ -1939,6 +1942,7 @@ impl SessionStore {
                 "engine": synth.engine,
                 "renderModuleId": synth.render_module_id,
                 "summary": synth.summary,
+                "quickReplies": synth.quick_replies,
                 "checkpointId": checkpoint_id,
                 "rev": rev,
             }),
@@ -3330,13 +3334,17 @@ public component {comp_name} {{\n\
         };
 
         let explicit_resynth = mode == Some("resynthesize") || explicit_style_id.is_some();
+        let is_pure_dial = prompt_is_pure_dial_tweak(&prompt);
         let sketch_style_reply = has_illustrated_sketch
-            && !prompt_is_pure_dial_tweak(&prompt)
+            && !is_pure_dial
             && (last_assistant_invited_style || prompt_requests_illustration_refinement(&prompt));
         let wants_resynth = explicit_resynth
-            || (has_sources && prompt_requests_resynthesis(&prompt))
+            || (has_sources && !is_pure_dial && prompt_requests_resynthesis(&prompt))
             || sketch_style_reply
-            || (!has_design && (has_sources || prompt_mentions_target_style(&prompt).is_some()));
+            || (!has_design
+                && last_style.is_none()
+                && !is_pure_dial
+                && (has_sources || prompt_mentions_target_style(&prompt).is_some()));
 
         let short_label = truncate_label(&prompt, 42);
 
@@ -3563,14 +3571,21 @@ public component {comp_name} {{\n\
         let s = guard
             .get_mut(session_id)
             .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
-        let mutated = !patch.set_params.is_empty()
+        let locked_params = s.focus.locked_params.clone();
+        let filtered_params: Map<String, Value> = patch
+            .set_params
+            .iter()
+            .filter(|(k, _)| !is_param_locked(k, &locked_params))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        let mutated = !filtered_params.is_empty()
             || !patch.set_roles.is_empty()
             || patch.set_scene.is_some()
             || patch.fire_cue.is_some();
         let mut cp_id = None;
         if mutated {
             if let Ok(d) = s.active_design_mut() {
-                for (k, v) in &patch.set_params {
+                for (k, v) in &filtered_params {
                     d.params.insert(k.clone(), v.clone());
                 }
                 for (k, hex) in &patch.set_roles {
@@ -3959,6 +3974,33 @@ fn prompt_requests_resynthesis(prompt: &str) -> bool {
     explicit.iter().any(|kw| lower.contains(kw)) || prompt_mentions_target_style(&lower).is_some()
 }
 
+fn is_param_locked(param_key: &str, locked: &[String]) -> bool {
+    let bare = param_key.rsplit('.').next().unwrap_or(param_key);
+    locked.iter().any(|l| {
+        l == param_key || l == bare || l.rsplit('.').next().unwrap_or(l) == bare
+    })
+}
+
+fn contains_word_or_phrase(lower: &str, needle: &str) -> bool {
+    let bytes = lower.as_bytes();
+    let nbytes = needle.as_bytes();
+    if nbytes.is_empty() || nbytes.len() > bytes.len() {
+        return false;
+    }
+    let mut start = 0;
+    while let Some(pos) = lower[start..].find(needle) {
+        let abs = start + pos;
+        let left_ok = abs == 0 || !bytes[abs - 1].is_ascii_alphanumeric();
+        let end = abs + nbytes.len();
+        let right_ok = end == bytes.len() || !bytes[end].is_ascii_alphanumeric();
+        if left_ok && right_ok {
+            return true;
+        }
+        start = abs + 1;
+    }
+    false
+}
+
 fn prompt_is_pure_dial_tweak(prompt: &str) -> bool {
     let lower = prompt.to_ascii_lowercase();
     let dial_words = [
@@ -3976,12 +4018,13 @@ fn prompt_is_pure_dial_tweak(prompt: &str) -> bool {
         "more glow",
         "less glow",
     ];
-    dial_words.iter().any(|w| lower.contains(w)) && !prompt_requests_illustration_refinement(prompt)
+    dial_words.iter().any(|w| contains_word_or_phrase(&lower, w))
+        && !prompt_requests_illustration_refinement(prompt)
 }
 
 fn prompt_requests_illustration_refinement(prompt: &str) -> bool {
     let lower = prompt.to_ascii_lowercase();
-    let cues = [
+    let exact_words = [
         "dreamscape",
         "oil painting",
         "storybook",
@@ -4005,7 +4048,6 @@ fn prompt_requests_illustration_refinement(prompt: &str) -> bool {
         "mood",
         "paint",
         "draw",
-        "illustrat",
         "reimagine",
         "tree",
         "river",
@@ -4017,7 +4059,8 @@ fn prompt_requests_illustration_refinement(prompt: &str) -> bool {
         "sunset",
         "rain",
     ];
-    cues.iter().any(|kw| lower.contains(kw))
+    exact_words.iter().any(|kw| contains_word_or_phrase(&lower, kw))
+        || lower.contains("illustrat")
 }
 
 fn normalize_engine_path(raw: &str) -> Result<String, String> {

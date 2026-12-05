@@ -213,6 +213,32 @@ fn fixed_time() -> DateTime {
     DateTime::from_date_and_time(1980, 1, 1, 0, 0, 0).expect("valid ZIP epoch")
 }
 
+fn sanitize_rel_subpath(raw: &str, expected_prefix: &str) -> Result<String, String> {
+    let mut cur = raw.trim();
+    loop {
+        let next = cur.trim_start_matches('/').trim_start_matches("./");
+        let next = if !expected_prefix.is_empty() {
+            next.strip_prefix(expected_prefix).unwrap_or(next)
+        } else {
+            next
+        };
+        if next == cur {
+            break;
+        }
+        cur = next;
+    }
+    if cur.is_empty()
+        || cur.starts_with('/')
+        || cur.contains('\\')
+        || Path::new(cur)
+            .components()
+            .any(|c| !matches!(c, std::path::Component::Normal(_)))
+    {
+        return Err(format!("unsafe archive path \"{raw}\""));
+    }
+    Ok(cur.to_string())
+}
+
 fn sanitize_entry_name(name: &str) -> String {
     let clean: String = name
         .chars()
@@ -487,17 +513,17 @@ impl DotprojArchive {
                 .find(|d| &d.id == id)
                 .map(|d| d.file.clone())
                 .unwrap_or_else(|| format!("designs/{id}.dotwork"));
-            let dst = dir.join(entry_path);
+            let safe = sanitize_rel_subpath(&entry_path, "")?;
+            let dst = dir.join(safe);
             if let Some(p) = dst.parent() {
                 std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
             }
             std::fs::write(dst, bytes).map_err(|e| e.to_string())?;
         }
         for (rel, text) in &self.pc_files {
-            let clean = rel.trim_start_matches('/').trim_start_matches("pc/");
-            if clean.is_empty() || clean.contains("..") {
+            let Ok(clean) = sanitize_rel_subpath(rel, "pc/") else {
                 continue;
-            }
+            };
             let dst = dir.join("pc").join(clean);
             if let Some(p) = dst.parent() {
                 std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
@@ -505,10 +531,9 @@ impl DotprojArchive {
             std::fs::write(dst, text.as_bytes()).map_err(|e| e.to_string())?;
         }
         for (rel, text) in &self.code_files {
-            let clean = rel.trim_start_matches('/').trim_start_matches("code/");
-            if clean.is_empty() || clean.contains("..") {
+            let Ok(clean) = sanitize_rel_subpath(rel, "code/") else {
                 continue;
-            }
+            };
             let dst = dir.join("code").join(clean);
             if let Some(p) = dst.parent() {
                 std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
@@ -516,10 +541,9 @@ impl DotprojArchive {
             std::fs::write(dst, text.as_bytes()).map_err(|e| e.to_string())?;
         }
         for (rel, text) in &self.engine_files {
-            let clean = rel.trim_start_matches('/').trim_start_matches("engines/");
-            if clean.is_empty() || clean.contains("..") {
+            let Ok(clean) = sanitize_rel_subpath(rel, "engines/") else {
                 continue;
-            }
+            };
             let dst = dir.join("engines").join(clean);
             if let Some(p) = dst.parent() {
                 std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
@@ -536,10 +560,9 @@ impl DotprojArchive {
             std::fs::write(dst, encode_jsonl(msgs)?).map_err(|e| e.to_string())?;
         }
         for (rel, bytes) in &self.sources_files {
-            let clean = rel.trim_start_matches('/').trim_start_matches("sources/");
-            if clean.is_empty() || clean.contains("..") {
+            let Ok(clean) = sanitize_rel_subpath(rel, "sources/") else {
                 continue;
-            }
+            };
             let dst = dir.join("sources").join(clean);
             if let Some(p) = dst.parent() {
                 std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
@@ -547,10 +570,9 @@ impl DotprojArchive {
             std::fs::write(dst, bytes).map_err(|e| e.to_string())?;
         }
         for (rel, bytes) in &self.assets {
-            let clean = rel.trim_start_matches('/').trim_start_matches("assets/");
-            if clean.is_empty() || clean.contains("..") {
+            let Ok(clean) = sanitize_rel_subpath(rel, "assets/") else {
                 continue;
-            }
+            };
             let dst = dir.join("assets").join(clean);
             if let Some(p) = dst.parent() {
                 std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
@@ -580,10 +602,9 @@ impl DotprojArchive {
         let preview_png = std::fs::read(dir.join("preview.png")).ok();
         let mut design_bundles = BTreeMap::new();
         for entry in &manifest.designs {
-            if entry.file.contains("..") {
-                return Err(format!("invalid design path \"{}\"", entry.file));
-            }
-            let bytes = std::fs::read(dir.join(&entry.file))
+            let safe = sanitize_rel_subpath(&entry.file, "")
+                .map_err(|_| format!("invalid design path \"{}\"", entry.file))?;
+            let bytes = std::fs::read(dir.join(&safe))
                 .map_err(|e| format!("read {}: {e}", entry.file))?;
             design_bundles.insert(entry.id.clone(), bytes);
         }
@@ -686,21 +707,41 @@ impl DotprojArchive {
             return Err(format!("unexpected project format \"{}\"", manifest.format));
         }
 
-        let preview_png = archive.by_name("preview.png").ok().and_then(|mut f| {
+        const MAX_ZIP_ENTRY_BYTES: u64 = 64 * 1024 * 1024;
+        const MAX_ZIP_TOTAL_BYTES: u64 = 256 * 1024 * 1024;
+        let mut total_extracted: u64 = 0;
+
+        let read_bounded = |f: &mut zip::read::ZipFile<'_, Cursor<&[u8]>>,
+                            total: &mut u64|
+         -> Result<Vec<u8>, String> {
             let mut buf = Vec::new();
-            f.read_to_end(&mut buf).ok().map(|_| buf)
-        });
+            let n = f
+                .take(MAX_ZIP_ENTRY_BYTES + 1)
+                .read_to_end(&mut buf)
+                .map_err(|e| e.to_string())? as u64;
+            if n > MAX_ZIP_ENTRY_BYTES {
+                return Err("archive entry exceeds 64 MiB limit".to_string());
+            }
+            *total = total.saturating_add(n);
+            if *total > MAX_ZIP_TOTAL_BYTES {
+                return Err("archive exceeds 256 MiB extracted limit".to_string());
+            }
+            Ok(buf)
+        };
+
+        let preview_png = archive
+            .by_name("preview.png")
+            .ok()
+            .and_then(|mut f| read_bounded(&mut f, &mut total_extracted).ok());
 
         let mut design_bundles = BTreeMap::new();
         for entry in &manifest.designs {
-            if entry.file.contains("..") {
-                return Err(format!("invalid design path \"{}\"", entry.file));
-            }
+            let _ = sanitize_rel_subpath(&entry.file, "")
+                .map_err(|_| format!("invalid design path \"{}\"", entry.file))?;
             let mut file = archive
                 .by_name(&entry.file)
                 .map_err(|_| format!("missing design bundle \"{}\" in .dotproj", entry.file))?;
-            let mut buf = Vec::new();
-            file.read_to_end(&mut buf).map_err(|e| e.to_string())?;
+            let buf = read_bounded(&mut file, &mut total_extracted)?;
             design_bundles.insert(entry.id.clone(), buf);
         }
 
@@ -717,45 +758,47 @@ impl DotprojArchive {
                 continue;
             }
             let name = file.name().to_string();
-            if name.contains("..") {
+            if sanitize_rel_subpath(&name, "").is_err() {
                 continue;
             }
             if let Some(rel) = name.strip_prefix("assets/") {
                 if !rel.is_empty() {
-                    let mut buf = Vec::new();
-                    file.read_to_end(&mut buf).map_err(|e| e.to_string())?;
+                    let buf = read_bounded(&mut file, &mut total_extracted)?;
                     assets.insert(rel.to_string(), buf);
                 }
             } else if let Some(rel) = name.strip_prefix("sources/") {
                 if !rel.is_empty() {
-                    let mut buf = Vec::new();
-                    file.read_to_end(&mut buf).map_err(|e| e.to_string())?;
+                    let buf = read_bounded(&mut file, &mut total_extracted)?;
                     sources_files.insert(rel.to_string(), buf);
                 }
             } else if let Some(rel) = name.strip_prefix("pc/") {
                 if !rel.is_empty() {
-                    let mut text = String::new();
-                    file.read_to_string(&mut text).map_err(|e| e.to_string())?;
-                    pc_files.insert(rel.to_string(), text);
+                    let buf = read_bounded(&mut file, &mut total_extracted)?;
+                    if let Ok(text) = String::from_utf8(buf) {
+                        pc_files.insert(rel.to_string(), text);
+                    }
                 }
             } else if let Some(rel) = name.strip_prefix("code/") {
                 if !rel.is_empty() {
-                    let mut text = String::new();
-                    file.read_to_string(&mut text).map_err(|e| e.to_string())?;
-                    code_files.insert(rel.to_string(), text);
+                    let buf = read_bounded(&mut file, &mut total_extracted)?;
+                    if let Ok(text) = String::from_utf8(buf) {
+                        code_files.insert(rel.to_string(), text);
+                    }
                 }
             } else if let Some(rel) = name.strip_prefix("engines/") {
                 if !rel.is_empty() {
-                    let mut text = String::new();
-                    file.read_to_string(&mut text).map_err(|e| e.to_string())?;
-                    engine_files.insert(rel.to_string(), text);
+                    let buf = read_bounded(&mut file, &mut total_extracted)?;
+                    if let Ok(text) = String::from_utf8(buf) {
+                        engine_files.insert(rel.to_string(), text);
+                    }
                 }
             } else if let Some(rel) = name.strip_prefix("conversations/") {
                 if let Some(stem) = rel.strip_suffix(".jsonl") {
                     if !stem.is_empty() {
-                        let mut text = String::new();
-                        file.read_to_string(&mut text).map_err(|e| e.to_string())?;
-                        conversation_logs.insert(stem.to_string(), decode_jsonl(&text));
+                        let buf = read_bounded(&mut file, &mut total_extracted)?;
+                        if let Ok(text) = String::from_utf8(buf) {
+                            conversation_logs.insert(stem.to_string(), decode_jsonl(&text));
+                        }
                     }
                 }
             }

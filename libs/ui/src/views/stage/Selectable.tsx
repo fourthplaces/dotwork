@@ -37,6 +37,14 @@ export function Selectable({
   const [gestureLabel, setGestureLabel] = useState<string | null>(null);
   const [isDragging, setIsDragging] = useState(false);
   const seqRef = useRef(0);
+  const cleanupGestureRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    return () => {
+      cleanupGestureRef.current?.();
+      cleanupGestureRef.current = null;
+    };
+  }, []);
 
   useEffect(() => {
     if (variant !== 'selected' || !interactive || !onNudge) return;
@@ -107,9 +115,7 @@ export function Selectable({
     };
 
     const onUp = (ev: PointerEvent) => {
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
-      window.removeEventListener('pointercancel', onUp);
+      cleanup();
       setIsDragging(false);
       setGestureLabel(null);
       if (moved) {
@@ -117,6 +123,17 @@ export function Selectable({
       }
     };
 
+    const cleanup = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      if (cleanupGestureRef.current === cleanup) {
+        cleanupGestureRef.current = null;
+      }
+    };
+
+    cleanupGestureRef.current?.();
+    cleanupGestureRef.current = cleanup;
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
     window.addEventListener('pointercancel', onUp);
@@ -129,14 +146,12 @@ export function Selectable({
     if (!canInteract || !onResize || e.button !== 0) return;
     e.stopPropagation();
     e.preventDefault();
-    const centerX = screenLeft + screenWidth / 2;
-    const centerY = screenTop + screenHeight / 2;
-    const parentRect = e.currentTarget.offsetParent?.getBoundingClientRect();
-    const offsetX = parentRect ? parentRect.left : 0;
-    const offsetY = parentRect ? parentRect.top : 0;
+    const boxRect = e.currentTarget.offsetParent?.getBoundingClientRect();
+    const centerViewportX = boxRect ? boxRect.left + boxRect.width / 2 : screenLeft + screenWidth / 2;
+    const centerViewportY = boxRect ? boxRect.top + boxRect.height / 2 : screenTop + screenHeight / 2;
     const startDist = Math.max(
       14,
-      Math.hypot(e.clientX - offsetX - centerX, e.clientY - offsetY - centerY),
+      Math.hypot(e.clientX - centerViewportX, e.clientY - centerViewportY),
     );
     seqRef.current += 1;
     const key = `layer-resize:${corner}:${seqRef.current}`;
@@ -147,7 +162,7 @@ export function Selectable({
     const onMove = (ev: PointerEvent) => {
       const curDist = Math.max(
         8,
-        Math.hypot(ev.clientX - offsetX - centerX, ev.clientY - offsetY - centerY),
+        Math.hypot(ev.clientX - centerViewportX, ev.clientY - centerViewportY),
       );
       const ratio = Math.max(0.15, Math.min(4.0, curDist / startDist));
       if (Math.abs(ratio - 1) > 0.005) moved = true;
@@ -157,20 +172,29 @@ export function Selectable({
     };
 
     const onUp = (ev: PointerEvent) => {
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
-      window.removeEventListener('pointercancel', onUp);
+      cleanup();
       setIsDragging(false);
       setGestureLabel(null);
       if (moved) {
         const curDist = Math.max(
           8,
-          Math.hypot(ev.clientX - offsetX - centerX, ev.clientY - offsetY - centerY),
+          Math.hypot(ev.clientX - centerViewportX, ev.clientY - centerViewportY),
         );
         onResize(Math.max(0.15, Math.min(4.0, curDist / startDist)), 'end', key);
       }
     };
 
+    const cleanup = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      if (cleanupGestureRef.current === cleanup) {
+        cleanupGestureRef.current = null;
+      }
+    };
+
+    cleanupGestureRef.current?.();
+    cleanupGestureRef.current = cleanup;
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
     window.addEventListener('pointercancel', onUp);

@@ -38,7 +38,7 @@ export interface ProjectSourceItem {
   storage: 'embedded' | 'linked';
   embeddedPath?: string | null;
   externalPath?: string | null;
-  bytes: number;
+  bytesLen: number;
   sha256: string;
   width?: number | null;
   height?: number | null;
@@ -130,10 +130,11 @@ function previewUrlForSource(endpoint: string, src: ProjectSourceItem): string |
   return null;
 }
 
-function formatBytes(n: number): string {
+function formatBytes(n: number | undefined | null): string {
+  if (typeof n !== 'number' || !Number.isFinite(n) || n < 0) return '0 B';
   if (n >= 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
   if (n >= 1024) return `${Math.max(1, Math.round(n / 1024))} KB`;
-  return `${n} B`;
+  return `${Math.round(n)} B`;
 }
 
 export interface SynthesisProgressState {
@@ -966,7 +967,7 @@ export const ProjectContextDrawer: React.FC<{
                         <div className="desk-source-info">
                           <span>
                             {src.storage === 'linked' ? 'Linked · ' : ''}
-                            {formatBytes(src.bytes)}
+                            {formatBytes(src.bytesLen)}
                           </span>
                           <select
                             className="desk-role-select"

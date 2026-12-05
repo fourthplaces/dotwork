@@ -302,10 +302,15 @@ pub fn lower_skin(graph: &PcGraph, component_name: Option<&str>) -> Result<Skin,
                             layer_vals.insert(k.clone(), v.clone());
                         }
                     }
-                    state_to_layer.insert("base".to_string(), layer_id.clone());
+                    let base_state_id = if state_to_layer.contains_key("base") {
+                        format!("{name}_base")
+                    } else {
+                        "base".to_string()
+                    };
+                    state_to_layer.insert(base_state_id.clone(), layer_id.clone());
                     state_to_layer.insert(name.clone(), layer_id.clone());
                     skin.states.push(State {
-                        id: "base".to_string(),
+                        id: base_state_id.clone(),
                         label: Some("Default".to_string()),
                         layer: Some(layer_id.clone()),
                         values: base_vals,
@@ -322,7 +327,7 @@ pub fn lower_skin(graph: &PcGraph, component_name: Option<&str>) -> Result<Skin,
                         id: layer_id.clone(),
                         label: Some(humanize_id(name)),
                         owns: unclaimed_owns,
-                        initial: Some("base".to_string()),
+                        initial: Some(base_state_id),
                         blend: None,
                         extra: Map::new(),
                     });

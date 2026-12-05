@@ -161,6 +161,21 @@ fn detect_apple_foundation_available() -> bool {
         if !local_agent_bridges_enabled() {
             return false;
         }
+        // Apple FoundationModels requires macOS 26+ (Tahoe). Check once via sw_vers.
+        static IS_MACOS_26_PLUS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let supported_os = *IS_MACOS_26_PLUS.get_or_init(|| {
+            std::process::Command::new("/usr/bin/sw_vers")
+                .arg("-productVersion")
+                .output()
+                .ok()
+                .filter(|o| o.status.success())
+                .and_then(|o| String::from_utf8(o.stdout).ok())
+                .and_then(|v| v.trim().split('.').next()?.parse::<u32>().ok())
+                .is_some_and(|major| major >= 26)
+        });
+        if !supported_os {
+            return false;
+        }
         if let Ok(home) = std::env::var("HOME") {
             let cached = PathBuf::from(home).join("Library/Caches/Dotwork/apple-foundation-v1");
             if cached.is_file() {
@@ -542,11 +557,12 @@ impl LlmDesignerProvider {
         let mut last_err = String::new();
         for model in candidates {
             let url = format!(
-                "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={key}"
+                "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
             );
             let resp = match self
                 .http
                 .post(&url)
+                .header("x-goog-api-key", key)
                 .json(&json!({
                     "contents": [{ "role": "user", "parts": parts }],
                     "generationConfig": {
@@ -609,12 +625,13 @@ impl LlmDesignerProvider {
             }
         }
         let url = format!(
-            "https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent?key={}",
-            cfg.model, cfg.api_key
+            "https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent",
+            cfg.model
         );
         let resp = self
             .http
             .post(&url)
+            .header("x-goog-api-key", &cfg.api_key)
             .json(&json!({
                 "system_instruction": { "parts": [{ "text": system }] },
                 "contents": [{ "role": "user", "parts": parts }],
@@ -774,7 +791,8 @@ async fn call_claude_cli_raw(
     stdin_bytes.push(b'\n');
 
     let mut cmd = tokio::process::Command::new(bin);
-    cmd.arg("-p")
+    cmd.kill_on_drop(true)
+        .arg("-p")
         .arg("--tools")
         .arg("")
         .arg("--input-format")
@@ -866,11 +884,14 @@ async fn call_codex_cli_raw(
 ) -> Result<String, String> {
     use base64::engine::general_purpose::STANDARD as B64;
     use base64::Engine as _;
+    use std::process::Stdio;
+    use tokio::io::AsyncWriteExt as _;
 
     let tmp = tempfile::tempdir().map_err(|e| format!("tempdir for codex CLI: {e}"))?;
     let out_file = tmp.path().join("codex-reply.txt");
     let mut cmd = tokio::process::Command::new(bin);
-    cmd.arg("exec")
+    cmd.kill_on_drop(true)
+        .arg("exec")
         .arg("--skip-git-repo-check")
         .arg("-o")
         .arg(&out_file);
@@ -891,12 +912,27 @@ async fn call_codex_cli_raw(
     } else {
         format!("SYSTEM INSTRUCTIONS:\n{system}\n\nUSER REQUEST:\n{prompt}")
     };
-    cmd.arg(full_prompt);
+    // Pipe prompt via stdin (`-`) so prompts never hit ARG_MAX, flag parsing, or `ps` exposure.
+    cmd.arg("-")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
 
-    let output = tokio::time::timeout(std::time::Duration::from_secs(60), cmd.output())
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("Launch codex CLI: {e}"))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin
+            .write_all(full_prompt.as_bytes())
+            .await
+            .map_err(|e| format!("Write stdin to codex CLI: {e}"))?;
+        drop(stdin);
+    }
+
+    let output = tokio::time::timeout(std::time::Duration::from_secs(60), child.wait_with_output())
         .await
         .map_err(|_| "Local codex CLI timed out.".to_string())?
-        .map_err(|e| format!("Launch codex CLI: {e}"))?;
+        .map_err(|e| format!("Wait for codex CLI: {e}"))?;
 
     if let Ok(txt) = tokio::fs::read_to_string(&out_file).await {
         if !txt.trim().is_empty() {
@@ -927,6 +963,16 @@ async fn call_codex_svg_illustration(
 }
 
 async fn rasterize_svg_to_transparent_png(svg: &str) -> Result<Vec<u8>, String> {
+    let lower = svg.to_ascii_lowercase();
+    if lower.contains("<!entity")
+        || lower.contains("<script")
+        || lower.contains("javascript:")
+        || lower.contains("file://")
+        || lower.contains("<foreignobject")
+    {
+        return Err("Refusing unsafe SVG markup before rasterization.".to_string());
+    }
+
     let tmp = tempfile::tempdir().map_err(|e| format!("tempdir for SVG rasterize: {e}"))?;
     let svg_path = tmp.path().join("illustration.svg");
     tokio::fs::write(&svg_path, svg.as_bytes())
@@ -936,17 +982,18 @@ async fn rasterize_svg_to_transparent_png(svg: &str) -> Result<Vec<u8>, String> 
     // 1. Prefer `rsvg-convert` if available (native transparent alpha)
     if let Some(rsvg) = find_local_cli_binary("rsvg-convert") {
         let png_path = tmp.path().join("out.png");
-        if let Ok(out) = tokio::process::Command::new(rsvg)
+        let mut cmd = tokio::process::Command::new(rsvg);
+        cmd.kill_on_drop(true)
             .args(["-w", "512", "-h", "512", "-o"])
             .arg(&png_path)
-            .arg(&svg_path)
-            .output()
-            .await
+            .arg(&svg_path);
+        if let Ok(Ok(out)) =
+            tokio::time::timeout(std::time::Duration::from_secs(15), cmd.output()).await
         {
             if out.status.success() {
                 if let Ok(bytes) = tokio::fs::read(&png_path).await {
                     if !bytes.is_empty() {
-                        return Ok(lift_pure_white_exterior_to_alpha(&bytes).unwrap_or(bytes));
+                        return Ok(bytes);
                     }
                 }
             }
@@ -956,12 +1003,14 @@ async fn rasterize_svg_to_transparent_png(svg: &str) -> Result<Vec<u8>, String> 
     // 2. Built-in macOS Quick Look rasterizer (`qlmanage -t -s 512`) — zero extra dependencies!
     #[cfg(target_os = "macos")]
     {
-        let out = tokio::process::Command::new("/usr/bin/qlmanage")
+        let mut cmd = tokio::process::Command::new("/usr/bin/qlmanage");
+        cmd.kill_on_drop(true)
             .args(["-t", "-s", "512", "-o"])
             .arg(tmp.path())
-            .arg(&svg_path)
-            .output()
+            .arg(&svg_path);
+        let out = tokio::time::timeout(std::time::Duration::from_secs(15), cmd.output())
             .await
+            .map_err(|_| "qlmanage SVG rasterize timed out.".to_string())?
             .map_err(|e| format!("qlmanage SVG rasterize failed: {e}"))?;
         let rendered_path = tmp.path().join("illustration.svg.png");
         if out.status.success() && rendered_path.is_file() {
@@ -1167,6 +1216,7 @@ async fn call_apple_foundation_raw(system: &str, prompt: &str) -> Result<String,
             format!("SYSTEM:\n{system}\n\nUSER:\n{prompt}")
         };
         let mut child = tokio::process::Command::new(bin)
+            .kill_on_drop(true)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -1276,7 +1326,7 @@ pub fn parse_designer_response(raw: &str) -> (String, DesignerPatch) {
         .map(str::trim)
         .unwrap_or(trimmed);
 
-    if let Ok(val) = serde_json::from_str::<Value>(candidate) {
+    if let Ok(val) = serde_json::from_str::<Value>(candidate).or_else(|_| extract_json_value(candidate)) {
         let reply = val
             .get("reply")
             .and_then(Value::as_str)

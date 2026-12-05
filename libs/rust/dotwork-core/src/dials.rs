@@ -86,7 +86,7 @@ pub fn clamp_number(
 /// Parses `#rrggbb` or `#rrggbbaa` into normalized `[r, g, b, a]` in `0.0..=1.0`.
 pub fn hex_to_rgba(hex: &str) -> Option<[f32; 4]> {
     let body = hex.strip_prefix('#')?;
-    if body.len() != 6 && body.len() != 8 {
+    if !body.is_ascii() || (body.len() != 6 && body.len() != 8) {
         return None;
     }
     let byte = |i: usize| u8::from_str_radix(&body[i..i + 2], 16).ok();

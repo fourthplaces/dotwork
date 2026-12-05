@@ -198,6 +198,18 @@ interface PatchPoliteness {
   heldParams?: Map<string, unknown>;
 }
 
+function setContainsControl(set: ReadonlySet<string> | undefined, key: string): boolean {
+  if (!set || set.size === 0) return false;
+  if (set.has(key)) return true;
+  const bare = key.includes('.') ? (key.split('.').pop() ?? key) : key;
+  if (set.has(bare)) return true;
+  for (const entry of set) {
+    const entryBare = entry.includes('.') ? (entry.split('.').pop() ?? entry) : entry;
+    if (entryBare === bare) return true;
+  }
+  return false;
+}
+
 function applyPatchToHost(
   host: StageHost | null,
   patch: DesignerPatch | null | undefined,
@@ -210,18 +222,17 @@ function applyPatchToHost(
   if (patch.setRoles && host.authoring?.setControl) {
     for (const [role, hex] of Object.entries(patch.setRoles)) {
       const cid = `role.${role}`;
-      if (politeness?.lockedParams?.has(cid)) continue;
+      if (setContainsControl(politeness?.lockedParams, cid)) continue;
       host.authoring.setControl(cid, hex);
     }
   }
   if (patch.setParams && host.authoring) {
     for (const [k, v] of Object.entries(patch.setParams)) {
-      const bare = k.includes('.') ? k.split('.').pop() ?? k : k;
-      if (politeness?.lockedParams?.has(k) || politeness?.lockedParams?.has(bare)) {
+      if (setContainsControl(politeness?.lockedParams, k)) {
         continue;
       }
-      if (politeness?.draggingControls?.has(k) || politeness?.draggingControls?.has(bare)) {
-        politeness.heldParams?.set(k, v);
+      if (setContainsControl(politeness?.draggingControls, k)) {
+        politeness?.heldParams?.set(k, v);
         continue;
       }
       if (k.includes('.') && host.authoring.setControl) {
@@ -262,7 +273,7 @@ export function createRenderProject(options: {
     collectionTitle: options.collectionTitle ?? starter?.collectionTitle ?? 'Project',
     bookId: null,
     sceneIndex: 0,
-    defaultLook: 'painterly',
+    defaultLook: 'brushed',
     engine: 'render-module',
     renderModuleId: options.renderModuleId,
     engineBadge: options.badge ?? starter?.badge ?? 'WGSL',
@@ -283,7 +294,7 @@ export function createBrushworkProject(options: {
     collectionTitle: options.collectionTitle ?? 'Project',
     bookId: null,
     sceneIndex: 0,
-    defaultLook: 'painterly',
+    defaultLook: 'brushed',
     engine: 'particle',
     targetId: 'dotwork/brushwork',
     engineBadge: options.badge ?? 'Brushwork',
@@ -305,7 +316,7 @@ export function createHtmlProject(options: {
     collectionTitle: options.collectionTitle ?? 'Project',
     bookId: null,
     sceneIndex: 0,
-    defaultLook: 'painterly',
+    defaultLook: 'brushed',
     engine: 'html',
     targetId: 'html',
     pcPath: options.pcPath ?? 'card.pc',
@@ -436,9 +447,10 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
       draggingControlsRef.current.delete(controlId);
       const host = hostRef.current;
       if (!host?.authoring) return;
+      const ctrlBare = controlId.includes('.') ? (controlId.split('.').pop() ?? controlId) : controlId;
       for (const [k, v] of Array.from(heldAiParamsRef.current.entries())) {
-        const bare = k.includes('.') ? k.split('.').pop() ?? k : k;
-        if (k === controlId || bare === controlId) {
+        const bare = k.includes('.') ? (k.split('.').pop() ?? k) : k;
+        if (k === controlId || bare === controlId || bare === ctrlBare) {
           heldAiParamsRef.current.delete(k);
           if (k.includes('.') && host.authoring.setControl) {
             host.authoring.setControl(k, v as number | string | boolean);
@@ -855,6 +867,13 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
       };
     }, [machine]);
 
+    // Sync `initialRightTab` if host requests a tab switch after mount (e.g. post-drop chat focus).
+    useEffect(() => {
+      if (initialRightTab && machine.getState().workspace.rightPanelTab !== initialRightTab) {
+        machine.dispatch({ type: 'ui/rightTabSelected', tab: initialRightTab });
+      }
+    }, [initialRightTab, machine]);
+
     // Respond to layout changes (`full` vs `slim`) cleanly.
     useEffect(() => {
       const wantLeft = layout === 'full';
@@ -1140,6 +1159,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
               .getSnapshot()
               .then((snap) => {
                 syncSnapshotIntoMachine(snap);
+                notifySessionMutated(snap, 'resynthesized');
               })
               .catch(() => {});
             return;

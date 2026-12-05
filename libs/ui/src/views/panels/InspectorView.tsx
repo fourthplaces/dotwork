@@ -86,6 +86,24 @@ function SliderControlRow(props: {
   const activeKeyRef = useRef<string | undefined>(undefined);
   const pendingValueRef = useRef<number>(control.value);
   const initialValueRef = useRef<number>(control.defaultValue ?? control.value);
+  const isDraggingRef = useRef(false);
+  const cleanupScrubRef = useRef<(() => void) | null>(null);
+  const dragCbRef = useRef(onControlDragStateChange);
+  dragCbRef.current = onControlDragStateChange;
+  const controlIdRef = useRef(control.id);
+  controlIdRef.current = control.id;
+  const livePreview = Boolean(control.livePreview);
+
+  useEffect(() => {
+    return () => {
+      cleanupScrubRef.current?.();
+      cleanupScrubRef.current = null;
+      if (isDraggingRef.current) {
+        isDraggingRef.current = false;
+        dragCbRef.current?.(controlIdRef.current, false);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (!dragging) {
@@ -132,6 +150,7 @@ function SliderControlRow(props: {
     let moved = false;
     dragSeqRef.current += 1;
     activeKeyRef.current = `${targetId ?? 'scene'}:${control.id}:${dragSeqRef.current}`;
+    isDraggingRef.current = true;
     setDragging(true);
     onControlDragStateChange?.(control.id, true);
 
@@ -143,23 +162,33 @@ function SliderControlRow(props: {
       const next = quantize(startVal + (dx / sensitivity) * span);
       setLocalValue(next);
       pendingValueRef.current = next;
-      if (control.livePreview !== false) {
+      if (livePreview) {
         onChange(targetId, control.id, next, activeKeyRef.current);
       }
     };
 
-    const onUp = () => {
+    const cleanup = () => {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
+      if (cleanupScrubRef.current === cleanup) {
+        cleanupScrubRef.current = null;
+      }
+    };
+
+    const onUp = () => {
+      cleanup();
+      isDraggingRef.current = false;
       setDragging(false);
       onControlDragStateChange?.(control.id, false);
-      if (moved && control.livePreview === false && pendingValueRef.current !== control.value) {
+      if (moved && !livePreview && pendingValueRef.current !== control.value) {
         onChange(targetId, control.id, pendingValueRef.current, activeKeyRef.current);
       }
       activeKeyRef.current = undefined;
     };
 
+    cleanupScrubRef.current?.();
+    cleanupScrubRef.current = cleanup;
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
     window.addEventListener('pointercancel', onUp);
@@ -225,6 +254,7 @@ function SliderControlRow(props: {
           onPointerDown={() => {
             dragSeqRef.current += 1;
             activeKeyRef.current = `${targetId ?? 'scene'}:${control.id}:${dragSeqRef.current}`;
+            isDraggingRef.current = true;
             setDragging(true);
             onControlDragStateChange?.(control.id, true);
           }}
@@ -233,19 +263,21 @@ function SliderControlRow(props: {
             if (!Number.isFinite(next)) return;
             setLocalValue(next);
             pendingValueRef.current = next;
-            if (control.livePreview) {
+            if (livePreview) {
               onChange(targetId, control.id, next, activeKeyRef.current);
             }
           }}
           onPointerUp={() => {
+            isDraggingRef.current = false;
             setDragging(false);
             onControlDragStateChange?.(control.id, false);
-            if (!control.livePreview && pendingValueRef.current !== control.value) {
+            if (!livePreview && pendingValueRef.current !== control.value) {
               onChange(targetId, control.id, pendingValueRef.current, activeKeyRef.current);
             }
             activeKeyRef.current = undefined;
           }}
           onPointerCancel={() => {
+            isDraggingRef.current = false;
             setDragging(false);
             onControlDragStateChange?.(control.id, false);
             setLocalValue(control.value);
@@ -257,9 +289,13 @@ function SliderControlRow(props: {
               e.key === 'ArrowRight' ||
               e.key === 'ArrowUp' ||
               e.key === 'ArrowDown' ||
+              e.key === 'Home' ||
+              e.key === 'End' ||
+              e.key === 'PageUp' ||
+              e.key === 'PageDown' ||
               e.key === 'Enter'
             ) {
-              if (!control.livePreview && pendingValueRef.current !== control.value) {
+              if (!livePreview && pendingValueRef.current !== control.value) {
                 dragSeqRef.current += 1;
                 onChange(
                   targetId,
@@ -653,11 +689,12 @@ export function InspectorView(props: InspectorViewProps) {
           <div className="dw-insp-controls">
             {section.controls.map((control) => {
               const targetId = section.targetId ?? null;
+              const rowKey = `${targetId ?? 'scene'}:${control.id}`;
               switch (control.kind) {
                 case 'slider':
                   return (
                     <SliderControlRow
-                      key={control.id}
+                      key={rowKey}
                       targetId={targetId}
                       control={control}
                       onChange={props.onChange}
@@ -668,7 +705,7 @@ export function InspectorView(props: InspectorViewProps) {
                 case 'select':
                   return (
                     <SelectControlRow
-                      key={control.id}
+                      key={rowKey}
                       targetId={targetId}
                       control={control}
                       onChange={props.onChange}
@@ -678,7 +715,7 @@ export function InspectorView(props: InspectorViewProps) {
                 case 'color':
                   return (
                     <ColorControlRow
-                      key={control.id}
+                      key={rowKey}
                       targetId={targetId}
                       control={control}
                       onChange={props.onChange}
@@ -688,7 +725,7 @@ export function InspectorView(props: InspectorViewProps) {
                 case 'toggle':
                   return (
                     <ToggleControlRow
-                      key={control.id}
+                      key={rowKey}
                       targetId={targetId}
                       control={control}
                       onChange={props.onChange}
@@ -698,7 +735,7 @@ export function InspectorView(props: InspectorViewProps) {
                 case 'seed':
                   return (
                     <SeedControlRow
-                      key={control.id}
+                      key={rowKey}
                       targetId={targetId}
                       control={control}
                       onChange={props.onChange}
@@ -708,7 +745,7 @@ export function InspectorView(props: InspectorViewProps) {
                 case 'text':
                   return (
                     <TextControlRow
-                      key={control.id}
+                      key={rowKey}
                       targetId={targetId}
                       control={control}
                       onChange={props.onChange}

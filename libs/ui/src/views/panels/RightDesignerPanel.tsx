@@ -84,6 +84,7 @@ export type RightDesignerPanelProps = {
   onToggleOpen: () => void;
   onStepBack: () => void;
   onSendMessage: (text: string) => void;
+  onSendQuickReply?: (prompt: string) => void;
   onResynthesizeFromSources?: (prompt: string) => void;
   onAddAttachment: (file: { name: string; url: string; kind: string }) => void;
   onRemoveAttachment: (id: string) => void;
@@ -381,53 +382,52 @@ export function RightDesignerPanel(props: RightDesignerPanelProps) {
                 <div
                   className={`dw-chat-source-grid${props.projectSources.length > 1 ? ' dw-chat-source-grid--multi' : ''}`}
                 >
-                  {props.projectSources.map((src, idx) =>
-                    src.thumbUrl ? (
-                      <div key={src.id} className="dw-media-wrap dw-chat-source-media">
-                        <img
-                          src={src.thumbUrl}
-                          alt={src.filename}
-                          className="dw-chat-source-img dw-media-clickable"
-                          onClick={() =>
-                            setLightbox({
-                              items: props.projectSources!
-                                .filter((s) => Boolean(s.thumbUrl))
-                                .map((s) => ({
-                                  url: s.thumbUrl!,
-                                  label: s.filename,
-                                  isSketch: true,
-                                })),
-                              index: idx,
-                            })
-                          }
-                        />
-                        <button
-                          type="button"
-                          className="dw-expand-btn"
-                          title="Expand"
-                          aria-label={`Expand ${src.filename}`}
-                          onClick={() =>
-                            setLightbox({
-                              items: props.projectSources!
-                                .filter((s) => Boolean(s.thumbUrl))
-                                .map((s) => ({
-                                  url: s.thumbUrl!,
-                                  label: s.filename,
-                                  isSketch: true,
-                                })),
-                              index: idx,
-                            })
-                          }
-                        >
-                          <IconExpand />
-                        </button>
-                      </div>
-                    ) : (
-                      <div key={src.id} className="dw-msg-file">
-                        {src.filename}
-                      </div>
-                    ),
-                  )}
+                  {(() => {
+                    const thumbSources = props.projectSources!.filter((s) => Boolean(s.thumbUrl));
+                    const thumbLightboxItems = thumbSources.map((s) => ({
+                      url: s.thumbUrl!,
+                      label: s.filename,
+                      isSketch: true,
+                    }));
+                    return props.projectSources!.map((src) => {
+                      const thumbIdx = src.thumbUrl
+                        ? Math.max(0, thumbSources.findIndex((s) => s.id === src.id))
+                        : 0;
+                      return src.thumbUrl ? (
+                        <div key={src.id} className="dw-media-wrap dw-chat-source-media">
+                          <img
+                            src={src.thumbUrl}
+                            alt={src.filename}
+                            className="dw-chat-source-img dw-media-clickable"
+                            onClick={() =>
+                              setLightbox({
+                                items: thumbLightboxItems,
+                                index: thumbIdx,
+                              })
+                            }
+                          />
+                          <button
+                            type="button"
+                            className="dw-expand-btn"
+                            title="Expand"
+                            aria-label={`Expand ${src.filename}`}
+                            onClick={() =>
+                              setLightbox({
+                                items: thumbLightboxItems,
+                                index: thumbIdx,
+                              })
+                            }
+                          >
+                            <IconExpand />
+                          </button>
+                        </div>
+                      ) : (
+                        <div key={src.id} className="dw-msg-file">
+                          {src.filename}
+                        </div>
+                      );
+                    });
+                  })()}
                 </div>
                 <div className="dw-chat-source-foot">
                   <span className="dw-chat-source-caption">
@@ -458,7 +458,7 @@ export function RightDesignerPanel(props: RightDesignerPanelProps) {
             </div>
           ) : null}
 
-          {props.messages.map((m) => (
+          {props.messages.map((m, msgIdx) => (
             <div key={m.id} className="dw-turn">
               <div className="dw-msg-user">
                 {m.attachments && m.attachments.length > 0 ? (
@@ -514,7 +514,10 @@ export function RightDesignerPanel(props: RightDesignerPanelProps) {
                 </div>
               </div>
 
-              {m.replies.map((r) => (
+              {m.replies.map((r, replyIdx) => {
+                const isLatestReply =
+                  msgIdx === props.messages.length - 1 && replyIdx === m.replies.length - 1;
+                return (
                 <div key={r.id} className="dw-msg-ai">
                   <div className="dw-msg-ai-head">
                     <span className="dw-msg-ai-dot" aria-hidden="true" />
@@ -522,16 +525,16 @@ export function RightDesignerPanel(props: RightDesignerPanelProps) {
                   </div>
                   {r.text ? <div className="dw-msg-ai-text">{r.text}</div> : null}
 
-                  {r.quickReplies && r.quickReplies.length > 0 ? (
+                  {isLatestReply && r.quickReplies && r.quickReplies.length > 0 ? (
                     <div className="dw-quick-replies" role="group" aria-label="Suggested styles">
-                      {r.quickReplies.map((opt) => (
+                      {r.quickReplies.map((opt, optIdx) => (
                         <button
-                          key={opt.label}
+                          key={`${opt.label}:${optIdx}`}
                           type="button"
                           className="dw-quick-reply-chip"
                           disabled={Boolean(props.workingPhase)}
                           title={opt.prompt}
-                          onClick={() => props.onSendMessage(opt.prompt)}
+                          onClick={() => (props.onSendQuickReply ?? props.onSendMessage)(opt.prompt)}
                         >
                           {opt.label}
                         </button>
@@ -620,7 +623,8 @@ export function RightDesignerPanel(props: RightDesignerPanelProps) {
                     </div>
                   ) : null}
                 </div>
-              ))}
+                );
+              })}
             </div>
           ))}
 

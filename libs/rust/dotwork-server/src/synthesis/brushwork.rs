@@ -629,7 +629,8 @@ impl EngineSynthesizer for BrushworkSynthesizer {
                     raw_stem,
                     dot_budget,
                 )?;
-                let use_wing_rig = decomp.has_wing_rig && !(is_rough_sketch && !sketch_used_ai_image);
+                let use_wing_rig =
+                    decomp.has_wing_rig && (!is_rough_sketch || sketch_used_ai_image);
                 if decomp.used_coreml_cutout {
                     any_coreml_cutout = true;
                 }
@@ -1379,7 +1380,7 @@ where
 
     let hints = ArtDirectionHints::parse(req.art_direction.as_deref());
     for b in &mut buildings {
-        b.extrusion_ratio = (b.extrusion_ratio * hints.extrusion_scale).clamp(0.06, 0.36);
+        b.extrusion_ratio = (b.extrusion_ratio * hints.extrusion_scale).clamp(0.35, 1.15);
     }
 
     emit(
@@ -2456,7 +2457,7 @@ fn to_pascal_ident(raw: &str, fallback: &str) -> String {
 
 fn parse_hex(hex: &str) -> Option<[u8; 3]> {
     let clean = hex.trim().strip_prefix('#')?;
-    if clean.len() < 6 {
+    if !clean.is_ascii() || clean.len() < 6 {
         return None;
     }
     Some([

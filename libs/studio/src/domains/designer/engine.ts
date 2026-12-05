@@ -329,16 +329,30 @@ export const designerEngine: EngineCreator<DotworkState, DotworkEvent, DesignerE
         const res = await deps.sessionTurn(event.text, preFrames);
         const host = deps.getStageHost();
         if (host && res.patch) {
+          const lockedBare = new Set<string>();
+          for (const sec of state.stage.renderInspectorSections) {
+            for (const c of sec.controls) {
+              if ('locked' in c && c.locked) {
+                lockedBare.add(c.id);
+                const bare = c.id.includes('.') ? (c.id.split('.').pop() ?? c.id) : c.id;
+                lockedBare.add(bare);
+              }
+            }
+          }
           if (res.patch.setScene && host.authoring?.setControl) {
             host.authoring.setControl('render.scene', res.patch.setScene);
           }
           if (res.patch.setRoles && host.authoring?.setControl) {
             for (const [role, hex] of Object.entries(res.patch.setRoles)) {
-              host.authoring.setControl(`role.${role}`, hex);
+              const cid = `role.${role}`;
+              if (lockedBare.has(cid) || lockedBare.has(role)) continue;
+              host.authoring.setControl(cid, hex);
             }
           }
           if (res.patch.setParams && host.authoring) {
             for (const [k, v] of Object.entries(res.patch.setParams)) {
+              const bare = k.includes('.') ? (k.split('.').pop() ?? k) : k;
+              if (lockedBare.has(k) || lockedBare.has(bare)) continue;
               if (k.includes('.') && host.authoring.setControl) {
                 host.authoring.setControl(k, v as number | string | boolean);
               } else {

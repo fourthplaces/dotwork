@@ -100,13 +100,28 @@ pub fn format_css_rule(rule: &CssRule) -> String {
         .join(" ");
     let mut inner = format!("{} {{ {decls} }}", rule.selector);
     if let Some(ref supports) = rule.supports {
-        inner = format!("{supports} {{ {inner} }}");
+        let s = supports.trim();
+        inner = if s.starts_with("@supports") {
+            format!("{s} {{ {inner} }}")
+        } else {
+            format!("@supports {s} {{ {inner} }}")
+        };
     }
     if let Some(ref container) = rule.container {
-        inner = format!("{container} {{ {inner} }}");
+        let c = container.trim();
+        inner = if c.starts_with("@container") {
+            format!("{c} {{ {inner} }}")
+        } else {
+            format!("@container {c} {{ {inner} }}")
+        };
     }
     if let Some(ref media) = rule.media {
-        inner = format!("{media} {{ {inner} }}");
+        let m = media.trim();
+        inner = if m.starts_with("@media") {
+            format!("{m} {{ {inner} }}")
+        } else {
+            format!("@media {m} {{ {inner} }}")
+        };
     }
     inner
 }

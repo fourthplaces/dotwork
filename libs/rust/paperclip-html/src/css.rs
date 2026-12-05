@@ -158,6 +158,7 @@ pub fn lower_html_css(graph: &PcGraph) -> Result<HtmlCssOutput, String> {
         rules: Vec::new(),
         keyframes: Vec::new(),
         current_dynamic_vars: BTreeMap::new(),
+        active_components: BTreeSet::new(),
     };
 
     // Emit `:root` CSS custom properties for all visible tokens so runtime theming works seamlessly
@@ -350,6 +351,7 @@ struct CssLowerCtx<'a> {
     rules: Vec<CssRule>,
     keyframes: Vec<String>,
     current_dynamic_vars: BTreeMap<String, String>,
+    active_components: BTreeSet<(String, String)>,
 }
 
 fn extract_lowered_script(graph: &PcGraph, file: &str, decl: &ScriptDecl) -> Option<LoweredScript> {
@@ -474,6 +476,22 @@ impl<'a> CssLowerCtx<'a> {
             }
 
             if let Some(ref target_render) = target_comp.render {
+                let comp_key = (target_file.clone(), target_comp.name.clone());
+                if !self.active_components.insert(comp_key.clone()) {
+                    return HtmlNode::Element {
+                        source_id: el.id.clone(),
+                        tag: "div".to_string(),
+                        class_name: scoped_class(&owner_comp.name, &target_comp.name, &el.id),
+                        name: None,
+                        attrs: BTreeMap::from([(
+                            "data-pc-cycle".to_string(),
+                            target_comp.name.clone(),
+                        )]),
+                        attr_props: BTreeMap::new(),
+                        react_instance: None,
+                        children: Vec::new(),
+                    };
+                }
                 let mut child_props = BTreeMap::new();
                 for (ns, p) in target_comp.all_props() {
                     if let Some(ref def) = p.default {
@@ -568,6 +586,7 @@ impl<'a> CssLowerCtx<'a> {
                     &child_slots,
                     &child_overrides,
                 );
+                self.active_components.remove(&comp_key);
                 // Attach instance scope class + any explicit boolean variant classes to the mounted root,
                 // and preserve same-file React component call metadata for TSX codegen.
                 if let HtmlNode::Element {

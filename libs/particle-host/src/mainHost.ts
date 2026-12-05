@@ -707,7 +707,7 @@ export function createMainStageHost(
   }
 
   function buildAllSectionsForActive(slot: ParticleSurfaceSlot): InspectorSection[] {
-    const sections = inspectSceneSections(slot.style, lockedControls);
+    const sections = inspectSceneSections(slot.style, lockedControls, (book as { look?: unknown } | null)?.look);
     if (compiled && compiled.count > 1) {
       const key = sceneKeyFor(slot.sceneIndex);
       const hasOverride = transitionBySceneKey.has(key);
@@ -864,7 +864,7 @@ export function createMainStageHost(
   }
 
   function collectRollableControls(slot: ParticleSurfaceSlot, groupId?: string | null) {
-    const sections = inspectSceneSections(slot.style, lockedControls).filter((s) =>
+    const sections = inspectSceneSections(slot.style, lockedControls, (book as { look?: unknown } | null)?.look).filter((s) =>
       groupId ? s.id === groupId : s.role === 'dials',
     );
     const controls = sections.flatMap((s) => s.controls);
@@ -982,6 +982,7 @@ export function createMainStageHost(
     const rawBackplates = Array.isArray(nextBook.backplates) ? nextBook.backplates : [];
     const nextCompileSig = JSON.stringify({
       compileBook,
+      look: (nextBook as { look?: unknown }).look ?? null,
       backplates: rawBackplates.map(({ pixels: _p, ...rest }) => rest),
     });
     const activeBefore = getActiveSurface();
@@ -1488,7 +1489,7 @@ export function createMainStageHost(
       if (!slot || !book) return;
       clearPreview(false);
       if (mode) rollMode = mode;
-      const sections = inspectSceneSections(slot.style, lockedControls);
+      const sections = inspectSceneSections(slot.style, lockedControls, (book as { look?: unknown } | null)?.look);
       const sample = exploreControls(sections, lockedControls, {
         count: 1,
         mode: rollMode,
@@ -1522,7 +1523,7 @@ export function createMainStageHost(
       clearPreview(true);
       const resolvedMode: RollMode = mode ?? (explore ? rollMode : 'sweet_only');
       if (mode) rollMode = mode;
-      const sections = inspectSceneSections(slot.style, lockedControls);
+      const sections = inspectSceneSections(slot.style, lockedControls, (book as { look?: unknown } | null)?.look);
       const sampled = exploreControls(sections, lockedControls, {
         count,
         mode: resolvedMode,

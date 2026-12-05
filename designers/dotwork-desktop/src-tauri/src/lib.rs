@@ -347,11 +347,21 @@ fn gallery_list(state: State<'_, DesktopState>) -> Result<Vec<GalleryProjectCard
                 .first()
                 .map(|d| d.id.as_str())
                 .unwrap_or(&summary.manifest.id);
+            let is_non_wgsl_engine = matches!(
+                summary.manifest.engine.as_deref(),
+                Some("particle") | Some("html")
+            );
             let render_module_id = summary
                 .manifest
                 .render_module_id
                 .clone()
-                .or_else(|| infer_render_module_id(first_design_id, &summary.manifest.title));
+                .or_else(|| {
+                    if is_non_wgsl_engine {
+                        None
+                    } else {
+                        infer_render_module_id(first_design_id, &summary.manifest.title)
+                    }
+                });
             let preview_data_url = summary
                 .preview_png
                 .as_ref()
@@ -430,7 +440,7 @@ fn gallery_delete_permanent(state: State<'_, DesktopState>, path: String) -> Res
 fn gallery_open(state: State<'_, DesktopState>, path: String) -> Result<OpenedSession, String> {
     let file = PathBuf::from(&path);
     let is_pc = file.extension().and_then(OsStr::to_str) == Some("pc");
-    let (session_id, _, snap) = if is_pc {
+    let (session_id, _, snap) = if is_pc || file.is_dir() {
         state.server.store().open_session(OpenSessionInput {
             source_path: Some(file),
             ..Default::default()
@@ -454,14 +464,20 @@ fn gallery_open(state: State<'_, DesktopState>, path: String) -> Result<OpenedSe
         .get("activeDesignId")
         .and_then(|v| v.as_str())
         .unwrap_or("");
+    let raw_engine = snap.get("engine").and_then(|v| v.as_str());
+    let is_non_wgsl_engine = matches!(raw_engine, Some("particle") | Some("html"));
     let render_module_id = snap
         .get("renderModuleId")
         .and_then(|v| v.as_str())
         .map(str::to_string)
-        .or_else(|| infer_render_module_id(active_id, &title));
-    let engine = snap
-        .get("engine")
-        .and_then(|v| v.as_str())
+        .or_else(|| {
+            if is_non_wgsl_engine {
+                None
+            } else {
+                infer_render_module_id(active_id, &title)
+            }
+        });
+    let engine = raw_engine
         .map(str::to_string)
         .unwrap_or_else(|| {
             if render_module_id.is_some() {
@@ -847,12 +863,23 @@ fn gallery_save(
     });
     let bytes = state.server.store().export_dotproj(&session_id, preview)?;
     let dst = PathBuf::from(&path);
-    if let Some(parent) = dst.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    if dst.extension().and_then(OsStr::to_str) != Some(DOTPROJ_EXTENSION) {
+        return Err(format!("Refusing to save non-.dotproj path: {path}"));
     }
-    let tmp = dst.with_extension("dotproj.tmp");
-    std::fs::write(&tmp, bytes).map_err(|e| format!("write {}: {e}", tmp.display()))?;
-    std::fs::rename(&tmp, &dst).map_err(|e| format!("rename to {path}: {e}"))?;
+    if dst.is_dir() {
+        let archive = DotprojArchive::from_bytes(&bytes)?;
+        archive.write_dir(&dst)?;
+    } else {
+        if let Some(parent) = dst.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        let tmp = dst.with_extension(format!(
+            "dotproj.{}.tmp",
+            std::process::id()
+        ));
+        std::fs::write(&tmp, bytes).map_err(|e| format!("write {}: {e}", tmp.display()))?;
+        std::fs::rename(&tmp, &dst).map_err(|e| format!("rename to {path}: {e}"))?;
+    }
     record_recent(&state, &path);
     Ok(())
 }
@@ -1008,6 +1035,7 @@ fn reveal_in_finder(path: String) -> Result<(), String> {
     {
         std::process::Command::new("open")
             .arg("-R")
+            .arg("--")
             .arg(&path)
             .spawn()
             .map_err(|e| format!("reveal {path}: {e}"))?;

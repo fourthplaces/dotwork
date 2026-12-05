@@ -325,12 +325,22 @@ async fn get_session_asset(
             } else {
                 "application/octet-stream"
             };
-            (
+            let mut resp = (
                 StatusCode::OK,
-                [(header::CONTENT_TYPE, content_type)],
+                [
+                    (header::CONTENT_TYPE, content_type),
+                    (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+                ],
                 bytes,
             )
-                .into_response()
+                .into_response();
+            if content_type == "image/svg+xml" {
+                resp.headers_mut().insert(
+                    header::CONTENT_SECURITY_POLICY,
+                    HeaderValue::from_static("default-src 'none'; sandbox"),
+                );
+            }
+            resp
         }
         Ok(None) => err_json(StatusCode::NOT_FOUND, format!("Asset \"{key}\" not found.")),
         Err(e) => err_json(StatusCode::NOT_FOUND, e),
@@ -1032,12 +1042,22 @@ async fn get_source_file(
     match store.get_source_file(&id, &path) {
         Ok(Some(bytes)) => {
             let content_type = crate::ingest::infer_media_type(&path, None);
-            (
+            let mut resp = (
                 StatusCode::OK,
-                [(header::CONTENT_TYPE, content_type)],
+                [
+                    (header::CONTENT_TYPE, content_type.as_str()),
+                    (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+                ],
                 bytes,
             )
-                .into_response()
+                .into_response();
+            if content_type == "image/svg+xml" {
+                resp.headers_mut().insert(
+                    header::CONTENT_SECURITY_POLICY,
+                    HeaderValue::from_static("default-src 'none'; sandbox"),
+                );
+            }
+            resp
         }
         Ok(None) => err_json(StatusCode::NOT_FOUND, format!("Source file \"{path}\" not found.")),
         Err(e) => err_json(StatusCode::NOT_FOUND, e),
@@ -1078,6 +1098,7 @@ async fn synthesize_style(
             "engine": synth.engine,
             "renderModuleId": synth.render_module_id,
             "summary": synth.summary,
+            "quickReplies": synth.quick_replies,
             "pcEntries": synth.pc_entries,
             "snapshot": snapshot,
         })),

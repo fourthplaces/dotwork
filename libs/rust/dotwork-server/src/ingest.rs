@@ -571,7 +571,13 @@ pub fn encode_framed_thumbnail_on_bg(
     bg: [u8; 4],
 ) -> Result<Vec<u8>, String> {
     let mut canvas = RgbaImage::from_pixel(width, height, Rgba(bg));
-    let resized = img.resize(width - 24, height - 24, FilterType::Lanczos3).to_rgba8();
+    let resized = img
+        .resize(
+            width.saturating_sub(24).max(1),
+            height.saturating_sub(24).max(1),
+            FilterType::Lanczos3,
+        )
+        .to_rgba8();
     let ox = (width - resized.width()) / 2;
     let oy = (height - resized.height()) / 2;
     image::imageops::overlay(&mut canvas, &resized, ox as i64, oy as i64);
@@ -1499,7 +1505,7 @@ fn decompose_heuristic(
 
 fn parse_hex_rgb(hex: &str) -> Option<[u8; 3]> {
     let clean = hex.trim().strip_prefix('#')?;
-    if clean.len() < 6 {
+    if !clean.is_ascii() || clean.len() < 6 {
         return None;
     }
     let r = u8::from_str_radix(&clean[0..2], 16).ok()?;

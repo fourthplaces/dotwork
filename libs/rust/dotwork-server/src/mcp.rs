@@ -1162,20 +1162,14 @@ async fn call_tool(store: Arc<SessionStore>, name: &str, args: Value) -> Result<
 
             let store_clone = store.clone();
             let author = mcp_client_name.clone();
-            let (sid, added, suggestions, synth_summary, snap, derived_pngs) =
+            let (sid, added, suggestions, mut snap, derived_pngs) =
                 tokio::task::spawn_blocking(move || -> Result<_, String> {
                     let (sid, _, _) = store_clone.open_session(OpenSessionInput {
                         title: Some(title),
                         ..Default::default()
                     })?;
-                    let (added, suggestions, mut snap) =
+                    let (added, suggestions, snap) =
                         store_clone.ingest_attachments(&sid, inputs, &author)?;
-                    let mut synth_summary = None;
-                    if let Some(ref style) = style_id {
-                        let (synth, new_snap) = store_clone.synthesize_style(&sid, style, &author)?;
-                        synth_summary = Some(synth.summary);
-                        snap = new_snap;
-                    }
                     let listing = store_clone.list_sources(&sid)?;
                     let mut pngs = Vec::new();
                     for item in &added {
@@ -1189,10 +1183,18 @@ async fn call_tool(store: Arc<SessionStore>, name: &str, args: Value) -> Result<
                             }
                         }
                     }
-                    Ok((sid, added, suggestions, synth_summary, snap, pngs))
+                    Ok((sid, added, suggestions, snap, pngs))
                 })
                 .await
                 .map_err(|e| e.to_string())??;
+            let mut synth_summary = None;
+            if let Some(ref style) = style_id {
+                let (synth, new_snap) = store
+                    .synthesize_style_with_options(&sid, style, &mcp_client_name, None)
+                    .await?;
+                synth_summary = Some(synth.summary);
+                snap = new_snap;
+            }
 
             let mut reply = ToolReply::json(&json!({
                 "ok": true,
@@ -1304,14 +1306,15 @@ async fn call_tool(store: Arc<SessionStore>, name: &str, args: Value) -> Result<
         "project_apply_style" => {
             let sid = str_arg("sessionId")?;
             let style_id = str_arg("styleId")?;
-            let store_clone = store.clone();
-            let sid_clone = sid.clone();
-            let author = mcp_client_name.clone();
-            let (synth, snap) = tokio::task::spawn_blocking(move || {
-                store_clone.synthesize_style(&sid_clone, &style_id, &author)
-            })
-            .await
-            .map_err(|e| e.to_string())??;
+            let art_direction = args
+                .get("artDirection")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            let (synth, snap) = store
+                .synthesize_style_with_options(&sid, &style_id, &mcp_client_name, art_direction)
+                .await?;
             let mut reply = ToolReply::json(&json!({
                 "ok": true,
                 "sessionId": sid,
@@ -1319,6 +1322,7 @@ async fn call_tool(store: Arc<SessionStore>, name: &str, args: Value) -> Result<
                 "engine": synth.engine,
                 "renderModuleId": synth.render_module_id,
                 "summary": synth.summary,
+                "quickReplies": synth.quick_replies,
                 "pcEntries": synth.pc_entries,
                 "snapshot": snap,
             }));

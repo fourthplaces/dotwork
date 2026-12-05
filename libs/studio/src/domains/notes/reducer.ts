@@ -71,8 +71,12 @@ export const notesReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) =
       return;
     }
     case 'store/notesLoaded': {
-      const existingSeeds = ns.items.filter((n) => n.isSeed);
-      ns.items = [...existingSeeds, ...event.items.filter((n) => !n.isSeed)];
+      const incoming = event.items.filter((n) => !n.isSeed);
+      const incomingIds = new Set(incoming.map((n) => n.id));
+      const preserved = ns.items.filter((n) => n.isSeed || !incomingIds.has(n.id));
+      const existingSeeds = preserved.filter((n) => n.isSeed);
+      const inFlightOptimistic = preserved.filter((n) => !n.isSeed);
+      ns.items = [...existingSeeds, ...incoming, ...inFlightOptimistic];
       ensureProjectSeed(draft, draft.workspace.openProjectId, event.at);
       return;
     }

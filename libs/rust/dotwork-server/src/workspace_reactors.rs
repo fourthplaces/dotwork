@@ -350,10 +350,12 @@ impl WorkspaceReactor for BrushworkReactor {
 
         for bw_path in brushwork_entries {
             if let Ok(graph) = paperclip::PcGraph::load(&bw_path, &mem) {
-                let existing_paintings = ctx
+                let existing_book_val = ctx
                     .workspace
                     .read_bytes("assets/book.json")
-                    .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+                    .and_then(|b| serde_json::from_slice::<Value>(&b).ok());
+                let existing_paintings = existing_book_val
+                    .as_ref()
                     .and_then(|v| v.get("paintings").and_then(Value::as_object).cloned())
                     .unwrap_or_default();
                 if let Ok(book) = dotwork_paperclip::lower_book_with_paintings(
@@ -362,10 +364,28 @@ impl WorkspaceReactor for BrushworkReactor {
                     &existing_paintings,
                 ) {
                     if !book.scenes.is_empty() {
+                        // Preserve authored `look` (warm paper, tooth, nib settings) and `changes`
+                        // across `.pc` hot-reloads so live token/layout edits don't reset the canvas ground.
+                        let mut merged_json = serde_json::from_str::<Value>(&book.to_json())
+                            .unwrap_or_else(|_| Value::Object(serde_json::Map::new()));
+                        if let (Some(dst), Some(prev)) = (
+                            merged_json.as_object_mut(),
+                            existing_book_val.as_ref().and_then(Value::as_object),
+                        ) {
+                            for key in ["look", "changes"] {
+                                if !dst.contains_key(key) {
+                                    if let Some(val) = prev.get(key) {
+                                        dst.insert(key.to_string(), val.clone());
+                                    }
+                                }
+                            }
+                        }
+                        let serialized = serde_json::to_vec(&merged_json)
+                            .unwrap_or_else(|_| book.to_json().into_bytes());
                         let attach = ctx.reason == WorkspaceChangeReason::Commit;
                         let _ = ctx.workspace.put_derived_blob(
                             "assets/book.json",
-                            book.to_json().as_bytes(),
+                            &serialized,
                             Some("application/json"),
                             attach,
                         );

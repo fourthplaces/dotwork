@@ -41,12 +41,24 @@ pub struct BundleOutput {
 
 /// Sanitize a relative path under `code/` against path traversal.
 pub fn normalize_code_path(raw: &str) -> Result<String, String> {
-    let trimmed = raw
-        .trim()
-        .trim_start_matches('/')
-        .trim_start_matches("./")
-        .trim_start_matches("code/");
-    if trimmed.is_empty() || trimmed.contains("..") || trimmed.contains('\\') {
+    let mut trimmed = raw.trim();
+    loop {
+        let next = trimmed
+            .trim_start_matches('/')
+            .trim_start_matches("./");
+        let next = next.strip_prefix("code/").unwrap_or(next);
+        if next == trimmed {
+            break;
+        }
+        trimmed = next;
+    }
+    if trimmed.is_empty()
+        || trimmed.starts_with('/')
+        || trimmed.contains('\\')
+        || Path::new(trimmed)
+            .components()
+            .any(|c| !matches!(c, std::path::Component::Normal(_)))
+    {
         return Err(format!("invalid code path \"{raw}\""));
     }
     Ok(trimmed.to_string())

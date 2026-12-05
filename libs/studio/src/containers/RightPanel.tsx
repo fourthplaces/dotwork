@@ -366,6 +366,17 @@ export function RightPanel(props: {
           attachments,
         })
       }
+      onSendQuickReply={(text) =>
+        send({
+          type: 'ui/messageSubmitted',
+          projectId: project.id,
+          text,
+          isRule: false,
+          entityId: null,
+          pinId: null,
+          attachments,
+        })
+      }
       onResynthesizeFromSources={(text) =>
         send({
           type: 'ui/messageSubmitted',

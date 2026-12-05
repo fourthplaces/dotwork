@@ -240,11 +240,12 @@ function listOf<T>(v: T | T[] | undefined | null): T[] {
 export function inspectSceneSections(
   style: RenderStyle,
   lockedControls?: ReadonlySet<string>,
+  bookLook?: unknown,
 ): InspectorSection[] {
   const locked = lockedControls ?? new Set<string>();
   let resolved: Record<string, unknown>;
   try {
-    resolved = styleOf(resolveRenderStyle(style)) as Record<string, unknown>;
+    resolved = styleOf(resolveRenderStyle(style, bookLook)) as Record<string, unknown>;
   } catch {
     resolved = styleOf(STYLES.brushed ?? {}) as Record<string, unknown>;
   }
@@ -1632,7 +1633,7 @@ export const particleInspectorAdapter: InspectorAdapter<BookDocument> = {
         return inspectEntitySections(book, sceneIndex, target, context);
       }
     }
-    return inspectSceneSections(style);
+    return inspectSceneSections(style, undefined, (book as { look?: unknown } | undefined)?.look);
   },
 
   translateChange(book, sceneIndex, _style, targetId, controlId, value) {
