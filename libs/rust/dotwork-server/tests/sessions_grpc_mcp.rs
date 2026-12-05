@@ -525,3 +525,79 @@ async fn collaborator_awareness_tracks_humans_and_mcp_agents_silently() {
     assert_eq!(remaining.len(), 1);
     assert_eq!(remaining[0].id, "ws:human-1");
 }
+
+#[tokio::test]
+async fn paperclip_pc_file_opens_edits_and_exports_end_to_end() {
+    let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    let pc_path = repo_root.join("examples/paperclip/currents.pc");
+
+    let store = SessionStore::new(
+        LlmDesignerProvider::from_env(),
+        AutoVisionProvider::from_env(),
+        false,
+    );
+    let (sid, _, snap) = store
+        .open_session(OpenSessionInput {
+            source_path: Some(pc_path),
+            ..Default::default()
+        })
+        .expect("open examples/paperclip/currents.pc directly in SessionStore");
+
+    assert_eq!(snap["title"], "Currents (Paperclip)");
+    assert_eq!(snap["designs"].as_array().unwrap().len(), 1);
+
+    // Tune live params in the session (as Designer UI or MCP agent would)
+    let (_, _) = store
+        .dispatch_command(
+            &sid,
+            "params.set",
+            &json!({ "values": { "lines": 188, "ink": "#ff00aa" } }),
+            "designer",
+            None,
+        )
+        .expect("params.set on .pc-backed session");
+
+    // Export as Paperclip `.pc` via unified export pipeline (and verify via MCP too!)
+    let pc_artifact = store
+        .export_media(
+            &sid,
+            dotwork_server::ExportRequest {
+                format: dotwork_server::ExportFormat::Paperclip,
+                design_id: None,
+                timeline: Default::default(),
+                max_width: None,
+                include_controls: true,
+                glyph_threshold: None,
+            },
+        )
+        .await
+        .expect("export Paperclip .pc source");
+    assert!(pc_artifact.filename.ends_with(".pc"));
+    let pc_text = String::from_utf8(pc_artifact.bytes).expect("valid UTF-8 .pc");
+    assert!(pc_text.contains("target dotwork/skin"), "{pc_text}");
+    assert!(pc_text.contains("prop lines: number = 188"), "{pc_text}");
+    assert!(pc_text.contains("prop ink: color = #ff00aa"), "{pc_text}");
+
+    // Export as `.dotwork` bundle via MCP tool call
+    let mcp_export = mcp::handle_rpc(
+        store.clone(),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 202,
+            "method": "tools/call",
+            "params": {
+                "name": "session_export",
+                "arguments": { "sessionId": sid, "format": "pc" }
+            }
+        }),
+    )
+    .await;
+    assert_eq!(mcp_export["result"]["isError"], false, "{mcp_export}");
+}

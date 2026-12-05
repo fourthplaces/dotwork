@@ -19,6 +19,8 @@ members = [
     "dotwork-compiler-ffi",
     "dotwork-cli",
     "dotwork-brushwork",
+    # Multi-target Paperclip (.pc) authoring frontend & lowerers (HTML/CSS, Skin, Brushwork).
+    "dotwork-pc",
     # The Studio over local HTTP/SSE/WebSocket for the Web Designer (`dotwork-serve`).
     "dotwork-server",
 ]
@@ -61,3 +63,4 @@ dotwork-player-ffi = { path = "dotwork-player-ffi" }
 # Library consumers (FFI, CLI) get no default features, so the sandbox binary's optional winit
 # window isn't compiled into them; the crate's own binary keeps its default `window` feature.
 dotwork-brushwork = { path = "dotwork-brushwork", default-features = false }
+dotwork-pc = { path = "dotwork-pc" }

@@ -45,6 +45,7 @@ interface OpenedTab {
 type ExportFormatId =
   | 'dotwork'
   | 'portable-html'
+  | 'pc'
   | 'mov'
   | 'mp4'
   | 'gif'
@@ -68,6 +69,7 @@ const EXPORT_FORMATS: Array<{
 }> = [
   { id: 'dotwork', label: '.dotwork', group: 'Portable', hint: 'Pure-data bundle for Studio & players' },
   { id: 'portable-html', label: 'HTML Page', group: 'Portable', hint: 'Offline single-file WebGL2 page' },
+  { id: 'pc', label: '.pc Source', group: 'Portable', hint: 'Paperclip multi-target source file' },
   { id: 'mov', label: 'MOV Video', group: 'Motion', hint: 'QuickTime H.264 fixed-duration clip' },
   { id: 'mp4', label: 'MP4 Video', group: 'Motion', hint: 'Universal web & social video' },
   { id: 'gif', label: 'GIF', group: 'Motion', hint: 'Pure-Rust animated loop' },

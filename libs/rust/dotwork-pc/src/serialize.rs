@@ -1,0 +1,475 @@
+//! Deterministic `.pc` serializer (`Document` -> clean formatted Paperclip source).
+//!
+//! Used for AST mutation write-back, round-trip testing, and `.pc` export from Dotwork sessions.
+
+use crate::ast::*;
+
+pub fn serialize_document(doc: &Document) -> String {
+    let mut out = String::new();
+
+    if let Some(ref target) = doc.target {
+        out.push_str(&format!("target {target}\n"));
+        if !doc.imports.is_empty()
+            || !doc.tokens.is_empty()
+            || !doc.styles.is_empty()
+            || !doc.triggers.is_empty()
+            || !doc.components.is_empty()
+            || !doc.frames.is_empty()
+        {
+            out.push('\n');
+        }
+    }
+
+    for imp in &doc.imports {
+        out.push_str(&format!(
+            "import {} as {}\n",
+            quote_str(&imp.path),
+            imp.namespace
+        ));
+    }
+    if !doc.imports.is_empty() {
+        out.push('\n');
+    }
+
+    for tok in &doc.tokens {
+        write_doc(&mut out, tok.doc.as_ref(), 0);
+        if tok.is_public {
+            out.push_str("public ");
+        }
+        out.push_str(&format!("token {} {}\n", tok.name, format_expr(&tok.value)));
+    }
+    if !doc.tokens.is_empty() {
+        out.push('\n');
+    }
+
+    for style in &doc.styles {
+        write_style(&mut out, style, 0);
+        out.push('\n');
+    }
+
+    for trig in &doc.triggers {
+        if trig.is_public {
+            out.push_str("public ");
+        }
+        out.push_str(&format!("trigger {} {{\n", trig.name));
+        for combo in &trig.combos {
+            out.push_str("  ");
+            out.push_str(
+                &combo
+                    .iter()
+                    .map(format_trigger_atom)
+                    .collect::<Vec<_>>()
+                    .join(" + "),
+            );
+            out.push('\n');
+        }
+        out.push_str("}\n\n");
+    }
+
+    for comp in &doc.components {
+        write_doc(&mut out, comp.doc.as_ref(), 0);
+        if comp.is_public {
+            out.push_str("public ");
+        }
+        out.push_str(&format!("component {} {{\n", comp.name));
+
+        for prop in &comp.props {
+            write_doc(&mut out, prop.doc.as_ref(), 1);
+            indent(&mut out, 1);
+            out.push_str(&format!(
+                "prop {}: {} = {}",
+                prop.name,
+                prop.prop_type,
+                format_expr(&prop.default)
+            ));
+            if !prop.constraints.is_empty() {
+                out.push_str(" { ");
+                out.push_str(
+                    &prop
+                        .constraints
+                        .iter()
+                        .map(|d| format!("{}: {}", d.name, format_expr(&d.value)))
+                        .collect::<Vec<_>>()
+                        .join("; "),
+                );
+                out.push_str(" }");
+            }
+            out.push('\n');
+        }
+
+        if !comp.props.is_empty()
+            && (!comp.variants.is_empty()
+                || !comp.transitions.is_empty()
+                || !comp.blends.is_empty()
+                || comp.render.is_some())
+        {
+            out.push('\n');
+        }
+
+        for variant in &comp.variants {
+            indent(&mut out, 1);
+            match &variant.kind {
+                VariantKind::Boolean { name, triggers } => {
+                    out.push_str(&format!("variant {name}"));
+                    write_inline_triggers(&mut out, triggers);
+                }
+                VariantKind::Exclusive {
+                    group,
+                    states,
+                    initial,
+                    triggers,
+                } => {
+                    out.push_str(&format!(
+                        "variant {group} = {} default {initial}",
+                        states.join(" | ")
+                    ));
+                    write_inline_triggers(&mut out, triggers);
+                }
+            }
+            out.push('\n');
+        }
+
+        for tr in &comp.transitions {
+            indent(&mut out, 1);
+            let arrow = if tr.bidirectional { "<->" } else { "->" };
+            out.push_str(&format!("transition {} {arrow} {}", tr.from, tr.to));
+            if let Some(ref on) = tr.on_trigger {
+                out.push_str(&format!(" on {on}"));
+            }
+            if !tr.props.is_empty() {
+                out.push_str(" { ");
+                out.push_str(
+                    &tr.props
+                        .iter()
+                        .map(|d| format!("{}: {}", d.name, format_expr(&d.value)))
+                        .collect::<Vec<_>>()
+                        .join("; "),
+                );
+                out.push_str(" }");
+            }
+            out.push('\n');
+        }
+
+        for blend in &comp.blends {
+            indent(&mut out, 1);
+            out.push_str(&format!("blend {} {{\n", blend.driver));
+            for stop in &blend.stops {
+                indent(&mut out, 2);
+                out.push_str(&format!("{} -> {}\n", format_expr(&stop.at), stop.state));
+            }
+            indent(&mut out, 1);
+            out.push_str("}\n");
+        }
+
+        if let Some(ref render) = comp.render {
+            if !comp.variants.is_empty() || !comp.transitions.is_empty() || !comp.blends.is_empty()
+            {
+                out.push('\n');
+            }
+            write_doc(&mut out, render.doc.as_ref(), 1);
+            indent(&mut out, 1);
+            out.push_str("render ");
+            write_element_inline(&mut out, render, 1);
+            out.push('\n');
+        }
+
+        out.push_str("}\n\n");
+    }
+
+    for frame in &doc.frames {
+        write_doc(&mut out, frame.doc.as_ref(), 0);
+        write_element_inline(&mut out, frame, 0);
+        out.push_str("\n\n");
+    }
+
+    while out.ends_with("\n\n") {
+        out.pop();
+    }
+    if !out.is_empty() && !out.ends_with('\n') {
+        out.push('\n');
+    }
+    out
+}
+
+fn indent(out: &mut String, level: usize) {
+    for _ in 0..level {
+        out.push_str("  ");
+    }
+}
+
+fn write_doc(out: &mut String, doc: Option<&DocComment>, level: usize) {
+    let Some(doc) = doc else {
+        return;
+    };
+    if doc.text.is_empty() && doc.annotations.is_empty() {
+        return;
+    }
+    indent(out, level);
+    out.push_str("/**\n");
+    for line in doc.text.lines() {
+        indent(out, level);
+        out.push_str(" * ");
+        out.push_str(line);
+        out.push('\n');
+    }
+    for ann in &doc.annotations {
+        indent(out, level);
+        out.push_str(" * @");
+        out.push_str(&ann.name);
+        if !ann.args.is_empty() {
+            out.push('(');
+            out.push_str(
+                &ann.args
+                    .iter()
+                    .map(format_call_arg)
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            );
+            out.push(')');
+        }
+        out.push('\n');
+    }
+    indent(out, level);
+    out.push_str(" */\n");
+}
+
+fn write_inline_triggers(out: &mut String, triggers: &[Vec<TriggerAtom>]) {
+    if triggers.is_empty() {
+        return;
+    }
+    out.push_str(" trigger { ");
+    out.push_str(
+        &triggers
+            .iter()
+            .map(|c| {
+                c.iter()
+                    .map(format_trigger_atom)
+                    .collect::<Vec<_>>()
+                    .join(" + ")
+            })
+            .collect::<Vec<_>>()
+            .join(", "),
+    );
+    out.push_str(" }");
+}
+
+fn format_trigger_atom(atom: &TriggerAtom) -> String {
+    match atom {
+        TriggerAtom::Str(s) => quote_str(s),
+        TriggerAtom::Reference(r) => r.display(),
+        TriggerAtom::Bool(b) => b.to_string(),
+    }
+}
+
+fn write_style(out: &mut String, style: &StyleBlock, level: usize) {
+    indent(out, level);
+    if style.is_public {
+        out.push_str("public ");
+    }
+    out.push_str("style");
+    if let Some(ref name) = style.name {
+        out.push(' ');
+        out.push_str(name);
+    }
+    if !style.variant_combo.is_empty() {
+        out.push_str(" variant ");
+        out.push_str(&style.variant_combo.join(" + "));
+    }
+    if !style.extends.is_empty() {
+        out.push_str(" extends ");
+        out.push_str(
+            &style
+                .extends
+                .iter()
+                .map(RefPath::display)
+                .collect::<Vec<_>>()
+                .join(", "),
+        );
+    }
+    if style.declarations.is_empty() {
+        out.push('\n');
+        return;
+    }
+    out.push_str(" {\n");
+    for decl in &style.declarations {
+        indent(out, level + 1);
+        out.push_str(&format!("{}: {}\n", decl.name, format_expr(&decl.value)));
+    }
+    indent(out, level);
+    out.push_str("}\n");
+}
+
+fn write_element_inline(out: &mut String, el: &ElementNode, level: usize) {
+    if let Some(ref ns) = el.namespace {
+        out.push_str(ns);
+        out.push('.');
+    }
+    out.push_str(&el.tag);
+    if let Some(ref ext) = el.extends {
+        out.push_str(" extends ");
+        out.push_str(ext);
+    }
+    if !el.args.is_empty() {
+        out.push('(');
+        out.push_str(
+            &el.args
+                .iter()
+                .map(|(k, v)| format!("{k}: {}", format_expr(v)))
+                .collect::<Vec<_>>()
+                .join(", "),
+        );
+        out.push(')');
+    }
+    if let Some(ref name) = el.name {
+        out.push_str(" as ");
+        out.push_str(name);
+    }
+    if el.styles.is_empty() && el.overrides.is_empty() && el.children.is_empty() {
+        return;
+    }
+    out.push_str(" {\n");
+    for style in &el.styles {
+        write_style(out, style, level + 1);
+    }
+    for ov in &el.overrides {
+        indent(out, level + 1);
+        out.push_str(&format!("override {} {{\n", ov.path.join(".")));
+        for style in &ov.styles {
+            write_style(out, style, level + 2);
+        }
+        indent(out, level + 1);
+        out.push_str("}\n");
+    }
+    for child in &el.children {
+        write_child(out, child, level + 1);
+    }
+    indent(out, level);
+    out.push('}');
+}
+
+fn write_child(out: &mut String, child: &ChildNode, level: usize) {
+    match child {
+        ChildNode::Element(el) => {
+            write_doc(out, el.doc.as_ref(), level);
+            indent(out, level);
+            write_element_inline(out, el, level);
+            out.push('\n');
+        }
+        ChildNode::Text {
+            name,
+            value,
+            styles,
+            ..
+        } => {
+            indent(out, level);
+            out.push_str(&format!("text {}", format_expr(value)));
+            if let Some(ref n) = name {
+                out.push_str(" as ");
+                out.push_str(n);
+            }
+            if !styles.is_empty() {
+                out.push_str(" {\n");
+                for style in styles {
+                    write_style(out, style, level + 1);
+                }
+                indent(out, level);
+                out.push('}');
+            }
+            out.push('\n');
+        }
+        ChildNode::Slot { name, children, .. } => {
+            indent(out, level);
+            out.push_str(&format!("slot {name}"));
+            if !children.is_empty() {
+                out.push_str(" {\n");
+                for c in children {
+                    write_child(out, c, level + 1);
+                }
+                indent(out, level);
+                out.push('}');
+            }
+            out.push('\n');
+        }
+        ChildNode::Insert { name, children, .. } => {
+            indent(out, level);
+            out.push_str(&format!("insert {name} {{\n"));
+            for c in children {
+                write_child(out, c, level + 1);
+            }
+            indent(out, level);
+            out.push_str("}\n");
+        }
+    }
+}
+
+pub fn format_call_arg(arg: &CallArg) -> String {
+    match &arg.name {
+        Some(n) => format!("{n}: {}", format_expr(&arg.value)),
+        None => format_expr(&arg.value),
+    }
+}
+
+pub fn format_expr(expr: &Expr) -> String {
+    match expr {
+        Expr::Number(n) => format_number(*n),
+        Expr::Measurement { value, unit } => format!("{}{unit}", format_number(*value)),
+        Expr::HexColor(h) => h.clone(),
+        Expr::Bool(b) => b.to_string(),
+        Expr::Str(s) => quote_str(s),
+        Expr::Keyword(k) => k.clone(),
+        Expr::Reference(r) => r.display(),
+        Expr::Var(r) => format!("var({})", r.display()),
+        Expr::FunctionCall { name, args } => format!(
+            "{name}({})",
+            args.iter()
+                .map(format_call_arg)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        Expr::List(items) => format!(
+            "[{}]",
+            items.iter().map(format_expr).collect::<Vec<_>>().join(", ")
+        ),
+        Expr::Map(entries) => format!(
+            "{{ {} }}",
+            entries
+                .iter()
+                .map(|(k, v)| format!("{k}: {}", format_expr(v)))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        Expr::Spaced(items) => items.iter().map(format_expr).collect::<Vec<_>>().join(" "),
+        Expr::Comma(items) => items
+            .iter()
+            .map(format_expr)
+            .collect::<Vec<_>>()
+            .join(", "),
+        Expr::RawCss(s) => s.clone(),
+    }
+}
+
+pub fn format_number(n: f64) -> String {
+    if n.fract() == 0.0 && n.abs() < 1e12 {
+        format!("{}", n as i64)
+    } else {
+        let s = format!("{n:.6}");
+        s.trim_end_matches('0').trim_end_matches('.').to_string()
+    }
+}
+
+pub fn quote_str(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            other => out.push(other),
+        }
+    }
+    out.push('"');
+    out
+}

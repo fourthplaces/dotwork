@@ -1,0 +1,145 @@
+target dotwork/brushwork
+
+import "./themes/midnight.pc" as midnight
+
+// Reusable Brushwork style mixins (explicit zero-cascade)
+style painterlyDoodle {
+  density: 1.25
+  scatter: 0.18
+  ink: var(midnight.ink)
+}
+
+/**
+ * 3D rotating sphere with earth continents and atmospheric rim.
+ */
+public component PlanetSphere {
+  prop radius: number = 0.28
+  prop tilt: number = 23.5
+
+  transition * -> enter {
+    kind: wind
+    windMode: starry
+    duration: 1.8s
+  }
+  transition * -> exit {
+    kind: fade
+    duration: 1.1s
+  }
+
+  render Entity(kind: "ball") {
+    style extends painterlyDoodle {
+      shape: "earth"
+      spin: { axis: [0.15, 1, 0.05], speed: 0.22 }
+      solid: { depth: 0.85, rim: var(midnight.cyanInk) }
+      color: var(midnight.deep)
+    }
+  }
+}
+
+/**
+ * 3D spiral galaxy swirling in the distant sky.
+ */
+public component SpiralGalaxy {
+  render Entity(kind: "galaxy") {
+    style {
+      arms: 3
+      spin: { axis: [0.2, 0.9, 0.3], speed: 0.08 }
+      ink: var(midnight.hot2)
+      core: var(midnight.hot3)
+    }
+  }
+}
+
+/**
+ * Painterly landscape sea with continuous swell flows and drawn particle arrow path.
+ */
+public component DeepSea {
+  render Entity(kind: "landscape") {
+    style extends painterlyDoodle {
+      horizon: 0.68
+      color: var(midnight.cyanDeep)
+      accent: var(midnight.cyanInk)
+    }
+    Flow(kind: "swell", amplitude: 0.06, speed: 0.45)
+    Arrow(
+      id: "current-path",
+      points: [[0.1, 0.78], [0.42, 0.72], [0.76, 0.76], [0.94, 0.68]],
+      flowSpeed: 0.65,
+      spread: 0.04
+    )
+  }
+}
+
+/**
+ * Multi-form character (`variant form = sitting | standing | walking`) with
+ * River change transitions between scenes.
+ */
+public component Her {
+  variant form = sitting | standing | walking default sitting
+
+  transition * -> enter {
+    kind: wind
+    windMode: gather
+    duration: 1.4s
+  }
+  transition sitting -> standing {
+    family: "River"
+    spread: 0.22
+    stagger: 0.35
+  }
+
+  render Entity(kind: "character") {
+    style extends painterlyDoodle {
+      say: "a quiet traveler looking out across the water"
+    }
+    style variant sitting {
+      posture: "seated"
+      swing: { speed: 0.6, angle: 0.04 }
+    }
+    style variant standing {
+      posture: "upright"
+      swing: { speed: 0.9, angle: 0.06 }
+    }
+    style variant walking {
+      posture: "striding"
+      swing: { speed: 1.8, angle: 0.14 }
+    }
+  }
+}
+
+public component VoyageBook {
+  render Book(name: "Night Voyage") {
+    Backplate(
+      id: "night-sky",
+      label: "Midnight Sky",
+      color: var(midnight.gap),
+      depth: 0.05,
+      size: 1.2,
+      parallax: [0.08, 0.04],
+      opacity: 1
+    )
+
+    Scene(name: "Shoreline") as act1 {
+      style {
+        wind: "tide"
+      }
+      SpiralGalaxy(id: "galaxy", at: [0.78, 0.22], size: 0.28)
+      PlanetSphere(id: "moon", at: [0.24, 0.26], size: 0.22)
+      DeepSea(id: "sea", at: [0.5, 0.78], size: 1.0)
+      Her(id: "her", form: sitting, at: [0.38, 0.71], size: 0.26, on: "sea")
+    }
+
+    Scene extends act1 (name: "Setting Sail") as act2 {
+      // Inherits galaxy, moon, sea — updates Her's form & position and overrides enter/change
+      Her(
+        id: "her",
+        form: standing,
+        at: [0.62, 0.69],
+        size: 0.28,
+        on: "sea",
+        change: { kind: "Whirl", turns: 1.2 }
+      )
+      PlanetSphere(id: "moon", at: [0.32, 0.2], size: 0.26)
+    }
+  }
+}

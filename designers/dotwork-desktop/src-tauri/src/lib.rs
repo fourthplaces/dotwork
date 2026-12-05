@@ -340,12 +340,23 @@ fn gallery_list(state: State<'_, DesktopState>) -> Result<Vec<GalleryProjectCard
 #[tauri::command]
 fn gallery_open(state: State<'_, DesktopState>, path: String) -> Result<OpenedSession, String> {
     let file = PathBuf::from(&path);
-    let bytes = std::fs::read(&file).map_err(|e| format!("read {path}: {e}"))?;
-    let (session_id, _, snap) = state.server.store().open_session(OpenSessionInput {
-        dotproj_bytes: Some(bytes),
-        ..Default::default()
-    })?;
-    record_recent(&state, &path);
+    let is_pc = file.extension().and_then(OsStr::to_str) == Some("pc");
+    let (session_id, _, snap) = if is_pc {
+        state.server.store().open_session(OpenSessionInput {
+            source_path: Some(file),
+            engine: Some("render-module".to_string()),
+            ..Default::default()
+        })?
+    } else {
+        let bytes = std::fs::read(&file).map_err(|e| format!("read {path}: {e}"))?;
+        state.server.store().open_session(OpenSessionInput {
+            dotproj_bytes: Some(bytes),
+            ..Default::default()
+        })?
+    };
+    if !is_pc {
+        record_recent(&state, &path);
+    }
     let title = snap
         .get("title")
         .and_then(|v| v.as_str())
@@ -385,9 +396,9 @@ fn gallery_open(state: State<'_, DesktopState>, path: String) -> Result<OpenedSe
 #[tauri::command]
 fn pick_open_dotproj(state: State<'_, DesktopState>) -> Result<Option<OpenedSession>, String> {
     let picked = rfd::FileDialog::new()
-        .set_title("Open Dotwork Project")
+        .set_title("Open Dotwork Project or Paperclip (.pc)")
         .set_directory(&state.projects_dir)
-        .add_filter("Dotwork Project", &[DOTPROJ_EXTENSION])
+        .add_filter("Dotwork / Paperclip", &[DOTPROJ_EXTENSION, "pc"])
         .pick_file();
     let Some(file) = picked else {
         return Ok(None);
@@ -550,6 +561,7 @@ async fn export_session_artifact(
     let label = match request.format {
         dotwork_server::ExportFormat::Dotwork => "Dotwork Bundle",
         dotwork_server::ExportFormat::PortableHtml => "Portable HTML",
+        dotwork_server::ExportFormat::Paperclip => "Paperclip Source",
         dotwork_server::ExportFormat::Png => "PNG Image",
         dotwork_server::ExportFormat::SvgGlyph => "SVG Glyph",
         dotwork_server::ExportFormat::Gif => "Animated GIF",

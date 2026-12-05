@@ -1,0 +1,102 @@
+target html
+
+import "./themes/midnight.pc" as midnight
+
+/**
+ * Hero card component demonstrating Paperclip's explicit zero-cascade CSS,
+ * Grid line names, calc(), physical spring transitions, scroll blends,
+ * slots, and ancestor overrides.
+ * @frame(x: 40, y: 40, width: 480, height: 240)
+ */
+public component HeroCard {
+  prop title: string = "Currents"
+  prop subtitle: string = "Explicit zero-cascade styling"
+
+  variant hovered trigger { midnight.hovered }
+  variant narrow trigger { midnight.narrow }
+  variant mood = calm | stirred default calm
+
+  transition calm <-> stirred {
+    motion: spring(duration: 0.42s, bounce: 0.15)
+  }
+
+  blend scroll {
+    0 -> calm
+    1 -> stirred
+  }
+
+  render article as root {
+    style extends midnight.panelSurface {
+      display: grid
+      grid-template-columns: [sidebar] 140px [main] 1fr
+      gap: 16px
+      padding: 20px 24px
+      width: calc(100% - 32px)
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.08)
+    }
+    style variant hovered {
+      border-color: var(midnight.hot2)
+      transform: translateY(-2px)
+    }
+    style variant narrow {
+      grid-template-columns: 1fr
+    }
+    style variant calm {
+      opacity: 0.92
+    }
+    style variant stirred {
+      opacity: 1
+      border-color: var(midnight.ink)
+    }
+
+    div as sidebar {
+      style {
+        grid-column: sidebar
+      }
+      text subtitle as kicker {
+        style extends midnight.monoCaption {
+          color: var(midnight.hot3)
+        }
+      }
+    }
+
+    div as body {
+      style {
+        grid-column: main
+        display: flex
+        flex-direction: column
+        gap: 8px
+      }
+      h2 as heading {
+        style {
+          margin: 0
+          font-size: 22px
+          color: var(midnight.ink)
+        }
+        text title
+      }
+      slot children {
+        p {
+          text "Default card content"
+        }
+      }
+    }
+  }
+}
+
+/**
+ * Preview artboard frame instantiating HeroCard with an explicit nested override.
+ * @frame(x: 560, y: 40, width: 480, height: 240)
+ */
+HeroCard(title: "Currents — Paperclip", subtitle: "Multi-Target") {
+  override body.heading {
+    style {
+      color: var(midnight.hot2)
+    }
+  }
+  insert children {
+    p {
+      text "Shared theme tokens power HTML, WGSL shaders, and Brushwork books."
+    }
+  }
+}

@@ -1,0 +1,375 @@
+//! Target-agnostic Paperclip (`.pc`) AST with deterministic `source_id`s, byte/line-col spans,
+//! and structured `docco` comments cleanly separated from runtime semantics.
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Span {
+    pub start: usize,
+    pub end: usize,
+    pub line: usize,
+    pub col: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RefPath {
+    pub segments: Vec<String>,
+}
+
+impl RefPath {
+    pub fn single(name: impl Into<String>) -> Self {
+        Self { segments: vec![name.into()] }
+    }
+
+    pub fn display(&self) -> String {
+        self.segments.join(".")
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CallArg {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    pub value: Expr,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "value", rename_all = "camelCase")]
+pub enum Expr {
+    Number(f64),
+    Measurement { value: f64, unit: String },
+    HexColor(String),
+    Bool(bool),
+    Str(String),
+    Keyword(String),
+    Reference(RefPath),
+    Var(RefPath),
+    FunctionCall { name: String, args: Vec<CallArg> },
+    List(Vec<Expr>),
+    Map(Vec<(String, Expr)>),
+    Spaced(Vec<Expr>),
+    Comma(Vec<Expr>),
+    /// Preserved raw CSS expression (e.g. Grid `[sidebar] 240px [main] 1fr` or `calc(...)`).
+    RawCss(String),
+}
+
+impl Expr {
+    pub fn as_f64(&self) -> Option<f64> {
+        match self {
+            Expr::Number(n) => Some(*n),
+            Expr::Measurement { value, .. } => Some(*value),
+            _ => None,
+        }
+    }
+
+    pub fn unit(&self) -> Option<&str> {
+        match self {
+            Expr::Measurement { unit, .. } => Some(unit.as_str()),
+            _ => None,
+        }
+    }
+
+    pub fn as_str_like(&self) -> Option<&str> {
+        match self {
+            Expr::Str(s) | Expr::Keyword(s) | Expr::HexColor(s) | Expr::RawCss(s) => Some(s.as_str()),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DocAnnotation {
+    pub name: String,
+    pub args: Vec<CallArg>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DocComment {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub annotations: Vec<DocAnnotation>,
+}
+
+impl DocComment {
+    pub fn annotation(&self, name: &str) -> Option<&DocAnnotation> {
+        self.annotations.iter().find(|a| a.name == name)
+    }
+
+    pub fn string_annotation(&self, name: &str) -> Option<String> {
+        self.annotation(name)
+            .and_then(|a| a.args.first())
+            .and_then(|arg| arg.value.as_str_like())
+            .map(str::to_string)
+    }
+
+    pub fn bool_annotation(&self, name: &str) -> Option<bool> {
+        self.annotation(name).map(|a| {
+            a.args
+                .first()
+                .map(|arg| match arg.value {
+                    Expr::Bool(b) => b,
+                    _ => true,
+                })
+                .unwrap_or(true)
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Decl {
+    pub id: String,
+    pub name: String,
+    pub value: Expr,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportDecl {
+    pub id: String,
+    pub path: String,
+    pub namespace: String,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TokenDecl {
+    pub id: String,
+    pub is_public: bool,
+    pub name: String,
+    pub value: Expr,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub doc: Option<DocComment>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PropDecl {
+    pub id: String,
+    pub name: String,
+    pub prop_type: String,
+    pub default: Expr,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub constraints: Vec<Decl>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub doc: Option<DocComment>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StyleBlock {
+    pub id: String,
+    pub is_public: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub variant_combo: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extends: Vec<RefPath>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub declarations: Vec<Decl>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "value", rename_all = "camelCase")]
+pub enum TriggerAtom {
+    Str(String),
+    Reference(RefPath),
+    Bool(bool),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TriggerDecl {
+    pub id: String,
+    pub is_public: bool,
+    pub name: String,
+    pub combos: Vec<Vec<TriggerAtom>>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum VariantKind {
+    Boolean {
+        name: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        triggers: Vec<Vec<TriggerAtom>>,
+    },
+    Exclusive {
+        group: String,
+        states: Vec<String>,
+        initial: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        triggers: Vec<Vec<TriggerAtom>>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VariantDecl {
+    pub id: String,
+    pub kind: VariantKind,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TransitionDecl {
+    pub id: String,
+    pub from: String,
+    pub to: String,
+    pub bidirectional: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_trigger: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub props: Vec<Decl>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BlendStopDecl {
+    pub at: Expr,
+    pub state: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BlendDecl {
+    pub id: String,
+    pub driver: String,
+    pub stops: Vec<BlendStopDecl>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OverrideNode {
+    pub id: String,
+    pub path: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub styles: Vec<StyleBlock>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ElementNode {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub namespace: Option<String>,
+    pub tag: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extends: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub args: Vec<(String, Expr)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub styles: Vec<StyleBlock>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub overrides: Vec<OverrideNode>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub children: Vec<ChildNode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub doc: Option<DocComment>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum ChildNode {
+    Element(ElementNode),
+    Text {
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        value: Expr,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        styles: Vec<StyleBlock>,
+        span: Span,
+    },
+    Slot {
+        id: String,
+        name: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        children: Vec<ChildNode>,
+        span: Span,
+    },
+    Insert {
+        id: String,
+        name: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        children: Vec<ChildNode>,
+        span: Span,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ComponentDecl {
+    pub id: String,
+    pub is_public: bool,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub doc: Option<DocComment>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub props: Vec<PropDecl>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub variants: Vec<VariantDecl>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub transitions: Vec<TransitionDecl>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blends: Vec<BlendDecl>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub render: Option<ElementNode>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Document {
+    pub id: String,
+    /// Optional explicit target pragma (`html`, `dotwork/skin`, `dotwork/brushwork`).
+    /// `None` on pure token/style/trigger files means `any` (importable by all targets);
+    /// `None` on files containing components defaults to `html`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub imports: Vec<ImportDecl>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tokens: Vec<TokenDecl>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub styles: Vec<StyleBlock>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub triggers: Vec<TriggerDecl>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub components: Vec<ComponentDecl>,
+    /// Top-level standalone frames/instances rendered directly on the canvas.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub frames: Vec<ElementNode>,
+}
+
+impl Document {
+    pub fn effective_target(&self) -> &str {
+        if let Some(ref t) = self.target {
+            t.as_str()
+        } else if self.components.is_empty() && self.frames.is_empty() {
+            "any"
+        } else {
+            "html"
+        }
+    }
+}

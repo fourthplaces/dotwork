@@ -1,0 +1,62 @@
+// Shared untargeted theme library (`effective_target() == "any"`).
+// Imported simultaneously by HTML/CSS (`card.pc`), Dotwork GPU Skin (`currents.pc`),
+// and Brushwork Painterly Book (`voyage.pc`).
+
+public token ink #c9a3ea
+public token deep #5a2c96
+public token far #7b3fd0
+public token gap #0a0410
+public token hot1 #e3202b
+public token hot2 #ff5a93
+public token hot3 #ffab1f
+public token chrome #b9b9bd
+
+public token surface #120d1a
+public token border #2c2140
+public token radius 14px
+
+public token cyanInk #a3d5ea
+public token cyanDeep #1f5d8c
+public token cyanFar #2f7fd0
+public token cyanGap #041010
+
+public token amberInk #eac7a3
+public token amberDeep #8c4a1f
+public token amberFar #d03f6b
+public token amberGap #100804
+
+public style panelSurface {
+  background: var(surface)
+  color: var(ink)
+  border: 1px solid var(border)
+  border-radius: var(radius)
+}
+
+public style monoCaption {
+  font-family: "Geist Mono", monospace
+  font-size: 12px
+  letter-spacing: 0.04em
+  text-transform: uppercase
+}
+
+public style cyanPalette {
+  ink: var(cyanInk)
+  deep: var(cyanDeep)
+  far: var(cyanFar)
+  gap: var(cyanGap)
+}
+
+public style amberPalette {
+  ink: var(amberInk)
+  deep: var(amberDeep)
+  far: var(amberFar)
+  gap: var(amberGap)
+}
+
+public trigger hovered {
+  ":hover"
+}
+
+public trigger narrow {
+  "@media (max-width: 640px)"
+}

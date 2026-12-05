@@ -259,12 +259,12 @@ pub fn tools_list() -> Value {
             },
             {
                 "name": "session_export",
-                "description": "Unified export for any session: export as .dotwork bundle, offline single-file portable-html, high-DPI png, monochrome svg-glyph, looping animated gif, mov/mp4 video (fixed duration + seamless/ping-pong/native loop), or sprite-sheet.",
+                "description": "Unified export for any session: export as .dotwork bundle, offline single-file portable-html, Paperclip .pc source, high-DPI png, monochrome svg-glyph, looping animated gif, mov/mp4 video (fixed duration + seamless/ping-pong/native loop), or sprite-sheet.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
                         "sessionId": { "type": "string" },
-                        "format": { "type": "string", "enum": ["dotwork", "portable-html", "png", "svg-glyph", "gif", "mov", "mp4", "sprite-sheet"] },
+                        "format": { "type": "string", "enum": ["dotwork", "portable-html", "pc", "png", "svg-glyph", "gif", "mov", "mp4", "sprite-sheet"] },
                         "durationSecs": { "type": "number" },
                         "fps": { "type": "integer" },
                         "loopMode": { "type": "string", "enum": ["none", "native", "crossfade", "ping-pong"] },

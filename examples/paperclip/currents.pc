@@ -1,0 +1,123 @@
+target dotwork/skin
+
+import "./themes/midnight.pc" as midnight
+
+/**
+ * Flow lines on a tilted plane, parted by a chrome ball and stirred into a wake
+ * behind it, with one hot stream through the middle. Authored in Paperclip `.pc`
+ * and compiled directly into a portable `.dotwork` bundle (Metal + WebGL2 + SPIR-V).
+ * @id("currents-pc")
+ * @label("Currents (Paperclip)")
+ */
+public component Currents {
+  /** @group("Camera") @label("Tilt") @sweet([40, 55]) */
+  prop tilt: number = 47 { min: 25; max: 80; step: 0.5 }
+  /** @group("Camera") @label("Lens") @sweet([28, 42]) */
+  prop fov: number = 34 { min: 15; max: 70; step: 0.5 }
+
+  /** @group("Flow") @label("Flow angle") @sweet([15, 40]) */
+  prop flow: number = 31 { min: -90; max: 90; step: 1 }
+  /** @group("Flow") @label("Lines") @sweet([80, 150]) */
+  prop lines: number = 118 { min: 20; max: 260; step: 1 }
+  /** @group("Flow") @label("Line weight") @sweet([0.5, 0.65]) */
+  prop duty: number = 0.56 { min: 0.2; max: 0.9; step: 0.01 }
+  /** @group("Flow") @label("Wake") @sweet([0.1, 0.22]) */
+  prop wake: number = 0.18 { min: 0; max: 0.3; step: 0.005 }
+  /** @group("Flow") @label("Swirl size") @sweet([2.2, 4.5]) */
+  prop swirl: number = 3 { min: 1; max: 14; step: 0.1 }
+  /** @group("Flow") @label("Fold") @sweet([0.5, 1.1]) */
+  prop fold: number = 0.9 { min: 0; max: 1.5; step: 0.02 }
+  /** @group("Flow") @label("Islands") @sweet([0.05, 0.25]) */
+  prop islands: number = 0.12 { min: 0; max: 1; step: 0.01 }
+  /** @group("Flow") @label("Reach") @sweet([-0.1, 0.15]) */
+  prop reach: number = 0.03 { min: -0.6; max: 0.6; step: 0.01 }
+  /** @group("Flow") @label("Bend") @sweet([0.02, 0.1]) */
+  prop bend: number = 0.05 { min: 0; max: 0.3; step: 0.005 }
+  /** @group("Flow") @label("Speed") @sweet([0, 0.35]) */
+  prop speed: number = 0.18 { min: 0; max: 1; step: 0.01 }
+  /** @group("Flow") @label("Seed") */
+  prop seed: seed = "currents"
+
+  /** @group("Ball") @label("Ball across") @sweet([0.4, 0.65]) */
+  prop ballX: number = 0.545 { min: 0.1; max: 0.9; step: 0.005 }
+  /** @group("Ball") @label("Ball down") @sweet([0.5, 0.7]) */
+  prop ballY: number = 0.67 { min: 0.1; max: 0.9; step: 0.005 }
+  /** @group("Ball") @label("Ball size") @sweet([0.08, 0.14]) */
+  prop ballSize: number = 0.086 { min: 0.02; max: 0.3; step: 0.002 }
+  /** @group("Ball") @label("Pool") @sweet([1.1, 1.5]) */
+  prop pool: number = 1.08 { min: 0.8; max: 2.5; step: 0.02 }
+  /** @group("Ball") @label("Chrome") */
+  prop chrome: color = var(midnight.chrome) { role: chrome }
+
+  /** @group("Stream") @label("Stream width") @sweet([0.008, 0.02]) */
+  prop stream: number = 0.0125 { min: 0; max: 0.06; step: 0.0005 }
+  /** @group("Stream") @label("Stream far") */
+  prop hot1: color = var(midnight.hot1) { role: accent }
+  /** @group("Stream") @label("Stream at ball") */
+  prop hot2: color = var(midnight.hot2)
+  /** @group("Stream") @label("Stream near") */
+  prop hot3: color = var(midnight.hot3)
+
+  /** @group("Ink") @label("Lines") */
+  prop ink: color = var(midnight.ink) { role: ink }
+  /** @group("Ink") @label("Line shade") */
+  prop deep: color = var(midnight.deep)
+  /** @group("Ink") @label("Far tint") */
+  prop far: color = var(midnight.far)
+  /** @group("Ink") @label("Gaps") */
+  prop gap: color = var(midnight.gap) { role: paper }
+
+  /** @group("Finish") @label("Relief") @sweet([0.6, 1]) */
+  prop relief: number = 0.9 { min: 0; max: 1; step: 0.02 }
+  /** @group("Finish") @label("Gloss") @sweet([0.4, 0.8]) */
+  prop gloss: number = 0.6 { min: 0; max: 1; step: 0.02 }
+  /** @group("Finish") @label("Grain") @sweet([0.3, 0.6]) */
+  prop grain: number = 0.5 { min: 0; max: 1; step: 0.02 }
+  /** @group("Finish") @label("Dusk") @sweet([0.6, 1]) */
+  prop dusk: number = 0.86 { min: 0; max: 1; step: 0.02 }
+  /** @group("Flow") @label("Stir") @hidden */
+  prop stir: number = 1 { min: 0; max: 1; step: 0.01 }
+
+  variant water = calm | stirred default stirred
+  variant cyanWake
+  variant amberDusk
+
+  transition calm -> stirred on tap {
+    motion: spring(duration: 2.2s, bounce: 0.12)
+  }
+  transition stirred -> calm on tap {
+    motion: curve(curve: easeInOut, duration: 1.6s)
+  }
+
+  render Skin(temporal: continuous, mixSpace: oklab) {
+    style variant calm {
+      stir: 0
+    }
+    style variant stirred {
+      stir: 1
+    }
+    style variant cyanWake extends midnight.cyanPalette {
+      hot1: #2bd6c4
+      hot2: #6ee7ff
+      hot3: #b7ff5a
+      wake: 0.21
+      lines: 132
+      water: stirred
+    }
+    style variant amberDusk extends midnight.amberPalette {
+      hot1: #ffe14a
+      hot2: #ff9a3c
+      hot3: #ff5a5a
+      wake: 0.16
+      lines: 96
+      water: calm
+    }
+
+    Pass(
+      id: "main",
+      kind: wgsl,
+      entry: "../../libs/render-host/assets/modules/currents-wgsl/shaders/currents.wgsl",
+      uses: ["lt::hash", "lt::noise"]
+    )
+  }
+}

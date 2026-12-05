@@ -1,0 +1,1453 @@
+//! Recursive-descent parser for Paperclip (`.pc`) files with CSS expression preservation,
+//! typed `[a, b]` lists and `{ k: v }` maps, `docco` comments (`/** @... */`), exclusive
+//! `variant group = a | b`, `transition`, `blend`, `override`, `slot`/`insert`, and `Scene extends`.
+
+use crate::ast::*;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParseError {
+    pub message: String,
+    pub span: Span,
+}
+
+impl std::fmt::Display for ParseError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "parse error at line {}, col {}: {}",
+            self.span.line, self.span.col, self.message
+        )
+    }
+}
+
+impl std::error::Error for ParseError {}
+
+/// Parse a `.pc` source string into a [`Document`] with deterministic node IDs.
+pub fn parse_document(source: &str, file_id: &str) -> Result<Document, ParseError> {
+    let mut parser = Parser::new(source, file_id);
+    parser.parse_document()
+}
+
+struct Parser<'a> {
+    src: &'a str,
+    bytes: &'a [u8],
+    pos: usize,
+    line: usize,
+    col: usize,
+    file_id: String,
+    next_id: usize,
+}
+
+impl<'a> Parser<'a> {
+    fn new(src: &'a str, file_id: &str) -> Self {
+        Self {
+            src,
+            bytes: src.as_bytes(),
+            pos: 0,
+            line: 1,
+            col: 1,
+            file_id: file_id.to_string(),
+            next_id: 0,
+        }
+    }
+
+    fn alloc_id(&mut self, kind: &str) -> String {
+        let id = self.next_id;
+        self.next_id += 1;
+        // Deterministic short 8-hex FNV-1a hash of (file_id, kind, index)
+        let mut h: u32 = 2166136261;
+        for b in self.file_id.as_bytes() {
+            h ^= *b as u32;
+            h = h.wrapping_mul(16777619);
+        }
+        h ^= b':' as u32;
+        h = h.wrapping_mul(16777619);
+        for b in kind.as_bytes() {
+            h ^= *b as u32;
+            h = h.wrapping_mul(16777619);
+        }
+        format!("{h:08x}-{id}")
+    }
+
+    fn span_here(&self) -> Span {
+        Span {
+            start: self.pos,
+            end: self.pos,
+            line: self.line,
+            col: self.col,
+        }
+    }
+
+    fn span_from(&self, start: Span) -> Span {
+        Span {
+            start: start.start,
+            end: self.pos,
+            line: start.line,
+            col: start.col,
+        }
+    }
+
+    fn err(&self, message: impl Into<String>) -> ParseError {
+        ParseError {
+            message: message.into(),
+            span: self.span_here(),
+        }
+    }
+
+    fn is_eof(&self) -> bool {
+        self.pos >= self.bytes.len()
+    }
+
+    fn peek(&self) -> Option<char> {
+        self.src[self.pos..].chars().next()
+    }
+
+    fn peek_str(&self, s: &str) -> bool {
+        self.src[self.pos..].starts_with(s)
+    }
+
+    fn advance(&mut self) -> Option<char> {
+        let ch = self.peek()?;
+        self.pos += ch.len_utf8();
+        if ch == '\n' {
+            self.line += 1;
+            self.col = 1;
+        } else {
+            self.col += 1;
+        }
+        Some(ch)
+    }
+
+    fn advance_n(&mut self, n: usize) {
+        for _ in 0..n {
+            self.advance();
+        }
+    }
+
+    /// Skip whitespace and non-doc comments (`// ...`, `/* ... */` where not `/**`).
+    fn skip_ws_and_comments(&mut self) {
+        loop {
+            while let Some(c) = self.peek() {
+                if c.is_whitespace() {
+                    self.advance();
+                } else {
+                    break;
+                }
+            }
+            if self.peek_str("//") {
+                while let Some(c) = self.advance() {
+                    if c == '\n' {
+                        break;
+                    }
+                }
+                continue;
+            }
+            if self.peek_str("/*") && !self.peek_str("/**") {
+                self.advance_n(2);
+                while !self.is_eof() && !self.peek_str("*/") {
+                    self.advance();
+                }
+                if self.peek_str("*/") {
+                    self.advance_n(2);
+                }
+                continue;
+            }
+            // Empty `/**/` comment
+            if self.peek_str("/**/") {
+                self.advance_n(4);
+                continue;
+            }
+            break;
+        }
+    }
+
+    fn skip_horizontal_ws(&mut self) {
+        while let Some(c) = self.peek() {
+            if c == ' ' || c == '\t' || c == '\r' {
+                self.advance();
+            } else {
+                break;
+            }
+        }
+    }
+
+    /// Parse optional `/** ... */` docco comment. Multiple adjacent doc comments merge.
+    fn parse_optional_doc_comment(&mut self) -> Result<Option<DocComment>, ParseError> {
+        self.skip_ws_and_comments();
+        if !self.peek_str("/**") || self.peek_str("/**/") {
+            return Ok(None);
+        }
+        let mut combined = DocComment::default();
+        while self.peek_str("/**") && !self.peek_str("/**/") {
+            self.advance_n(3);
+            let start = self.pos;
+            while !self.is_eof() && !self.peek_str("*/") {
+                self.advance();
+            }
+            if !self.peek_str("*/") {
+                return Err(self.err("unterminated doc comment `/** ... */`"));
+            }
+            let raw = &self.src[start..self.pos];
+            self.advance_n(2);
+            let parsed = parse_docco_body(raw)?;
+            if !parsed.text.is_empty() {
+                if !combined.text.is_empty() {
+                    combined.text.push('\n');
+                }
+                combined.text.push_str(&parsed.text);
+            }
+            combined.annotations.extend(parsed.annotations);
+            self.skip_ws_and_comments();
+        }
+        Ok(Some(combined))
+    }
+
+    fn peek_keyword(&self, kw: &str) -> bool {
+        if !self.src[self.pos..].starts_with(kw) {
+            return false;
+        }
+        let after = &self.src[self.pos + kw.len()..];
+        match after.chars().next() {
+            None => true,
+            Some(c) => !is_ident_continue(c),
+        }
+    }
+
+    fn eat_keyword(&mut self, kw: &str) -> bool {
+        self.skip_ws_and_comments();
+        if self.peek_keyword(kw) {
+            self.advance_n(kw.chars().count());
+            true
+        } else {
+            false
+        }
+    }
+
+    fn expect_char(&mut self, expected: char) -> Result<(), ParseError> {
+        self.skip_ws_and_comments();
+        match self.peek() {
+            Some(c) if c == expected => {
+                self.advance();
+                Ok(())
+            }
+            Some(c) => Err(self.err(format!("expected `{expected}`, found `{c}`"))),
+            None => Err(self.err(format!("expected `{expected}`, found end of file"))),
+        }
+    }
+
+    fn parse_ident(&mut self) -> Result<String, ParseError> {
+        self.skip_ws_and_comments();
+        let start = self.pos;
+        match self.peek() {
+            Some(c) if is_ident_start(c) => {
+                self.advance();
+            }
+            Some(c) => return Err(self.err(format!("expected identifier, found `{c}`"))),
+            None => return Err(self.err("expected identifier, found end of file")),
+        }
+        while let Some(c) = self.peek() {
+            if is_ident_continue(c) {
+                self.advance();
+            } else {
+                break;
+            }
+        }
+        Ok(self.src[start..self.pos].to_string())
+    }
+
+    /// Parse a CSS property name (supports `--custom-prop`, `grid-template-columns`, `font_size`, etc.).
+    fn parse_decl_key(&mut self) -> Result<String, ParseError> {
+        self.skip_ws_and_comments();
+        let start = self.pos;
+        match self.peek() {
+            Some(c) if is_decl_key_start(c) => {
+                self.advance();
+            }
+            Some(c) => return Err(self.err(format!("expected declaration name, found `{c}`"))),
+            None => return Err(self.err("expected declaration name, found end of file")),
+        }
+        while let Some(c) = self.peek() {
+            if is_decl_key_continue(c) {
+                self.advance();
+            } else {
+                break;
+            }
+        }
+        Ok(self.src[start..self.pos].to_string())
+    }
+
+    fn parse_ref_path(&mut self) -> Result<RefPath, ParseError> {
+        let mut segments = vec![self.parse_decl_key()?];
+        while self.peek() == Some('.') {
+            self.advance();
+            segments.push(self.parse_decl_key()?);
+        }
+        Ok(RefPath { segments })
+    }
+
+    fn parse_string(&mut self) -> Result<String, ParseError> {
+        self.skip_ws_and_comments();
+        let quote = match self.peek() {
+            Some(q @ ('"' | '\'')) => {
+                self.advance();
+                q
+            }
+            _ => return Err(self.err("expected string literal")),
+        };
+        let mut out = String::new();
+        while let Some(c) = self.advance() {
+            if c == quote {
+                return Ok(out);
+            }
+            if c == '\\' {
+                match self.advance() {
+                    Some('n') => out.push('\n'),
+                    Some('r') => out.push('\r'),
+                    Some('t') => out.push('\t'),
+                    Some('\\') => out.push('\\'),
+                    Some('"') => out.push('"'),
+                    Some('\'') => out.push('\''),
+                    Some(other) => {
+                        out.push('\\');
+                        out.push(other);
+                    }
+                    None => return Err(self.err("unterminated escape in string literal")),
+                }
+            } else {
+                out.push(c);
+            }
+        }
+        Err(self.err("unterminated string literal"))
+    }
+
+    fn parse_document(&mut self) -> Result<Document, ParseError> {
+        let mut doc = Document {
+            id: self.alloc_id("doc"),
+            ..Document::default()
+        };
+
+        loop {
+            let doc_comment = self.parse_optional_doc_comment()?;
+            self.skip_ws_and_comments();
+            if self.is_eof() {
+                break;
+            }
+
+            if self.eat_keyword("target") {
+                let target = self.parse_target_path()?;
+                doc.target = Some(target);
+                if self.peek() == Some(';') {
+                    self.advance();
+                }
+                continue;
+            }
+
+            if self.eat_keyword("import") {
+                let imp = self.parse_import()?;
+                doc.imports.push(imp);
+                continue;
+            }
+
+            let start = self.span_here();
+            let is_public = self.eat_keyword("public");
+            self.skip_ws_and_comments();
+
+            if self.eat_keyword("token") {
+                doc.tokens.push(self.parse_token(is_public, doc_comment, start)?);
+            } else if self.eat_keyword("style") {
+                doc.styles.push(self.parse_style_block(is_public, start)?);
+            } else if self.eat_keyword("trigger") {
+                doc.triggers.push(self.parse_trigger(is_public, start)?);
+            } else if self.eat_keyword("component") {
+                doc.components
+                    .push(self.parse_component(is_public, doc_comment, start)?);
+            } else if !is_public {
+                // Top-level standalone frame / element
+                let el = self.parse_element(doc_comment)?;
+                doc.frames.push(el);
+            } else {
+                return Err(self.err(
+                    "expected `token`, `style`, `trigger`, or `component` after `public`",
+                ));
+            }
+        }
+
+        Ok(doc)
+    }
+
+    fn parse_target_path(&mut self) -> Result<String, ParseError> {
+        self.skip_ws_and_comments();
+        let start = self.pos;
+        while let Some(c) = self.peek() {
+            if c.is_ascii_alphanumeric() || matches!(c, '/' | '-' | '_' | '.') {
+                self.advance();
+            } else {
+                break;
+            }
+        }
+        if self.pos == start {
+            return Err(self.err("expected target name after `target` (e.g. `html`, `dotwork/skin`, `dotwork/brushwork`)"));
+        }
+        Ok(self.src[start..self.pos].to_string())
+    }
+
+    fn parse_import(&mut self) -> Result<ImportDecl, ParseError> {
+        let start = self.span_here();
+        let path = self.parse_string()?;
+        if !self.eat_keyword("as") {
+            return Err(self.err("expected `as <namespace>` in import declaration"));
+        }
+        let namespace = self.parse_ident()?;
+        if self.peek() == Some(';') {
+            self.advance();
+        }
+        Ok(ImportDecl {
+            id: self.alloc_id("import"),
+            path,
+            namespace,
+            span: self.span_from(start),
+        })
+    }
+
+    fn parse_token(
+        &mut self,
+        is_public: bool,
+        doc: Option<DocComment>,
+        start: Span,
+    ) -> Result<TokenDecl, ParseError> {
+        let name = self.parse_decl_key()?;
+        self.skip_horizontal_ws();
+        // Allow optional `:` or `=` between token name and value for ergonomics
+        if matches!(self.peek(), Some(':' | '=')) {
+            self.advance();
+        }
+        let value = self.parse_decl_value_until_line_or_semi(false)?;
+        Ok(TokenDecl {
+            id: self.alloc_id("token"),
+            is_public,
+            name,
+            value,
+            doc,
+            span: self.span_from(start),
+        })
+    }
+
+    fn parse_trigger(&mut self, is_public: bool, start: Span) -> Result<TriggerDecl, ParseError> {
+        let name = self.parse_ident()?;
+        let combos = self.parse_trigger_body()?;
+        Ok(TriggerDecl {
+            id: self.alloc_id("trigger"),
+            is_public,
+            name,
+            combos,
+            span: self.span_from(start),
+        })
+    }
+
+    fn parse_trigger_body(&mut self) -> Result<Vec<Vec<TriggerAtom>>, ParseError> {
+        self.expect_char('{')?;
+        let mut combos = Vec::new();
+        loop {
+            self.skip_ws_and_comments();
+            if self.peek() == Some('}') {
+                self.advance();
+                break;
+            }
+            let mut combo = Vec::new();
+            loop {
+                self.skip_horizontal_ws();
+                let atom = match self.peek() {
+                    Some('"' | '\'') => TriggerAtom::Str(self.parse_string()?),
+                    Some(_) if self.peek_keyword("true") => {
+                        self.eat_keyword("true");
+                        TriggerAtom::Bool(true)
+                    }
+                    Some(_) if self.peek_keyword("false") => {
+                        self.eat_keyword("false");
+                        TriggerAtom::Bool(false)
+                    }
+                    Some(_) => TriggerAtom::Reference(self.parse_ref_path()?),
+                    None => return Err(self.err("unterminated trigger block")),
+                };
+                combo.push(atom);
+                self.skip_horizontal_ws();
+                if self.peek() == Some('+') {
+                    self.advance();
+                    continue;
+                }
+                break;
+            }
+            combos.push(combo);
+            self.skip_horizontal_ws();
+            if matches!(self.peek(), Some(',' | ';')) {
+                self.advance();
+            }
+        }
+        Ok(combos)
+    }
+
+    fn parse_style_block(&mut self, is_public: bool, start: Span) -> Result<StyleBlock, ParseError> {
+        self.skip_ws_and_comments();
+        let mut name = None;
+        let mut variant_combo = Vec::new();
+        let mut extends = Vec::new();
+
+        // Optional name if next token is not `variant`, `extends`, or `{`
+        if !self.peek_keyword("variant") && !self.peek_keyword("extends") && self.peek() != Some('{')
+        {
+            name = Some(self.parse_ident()?);
+            self.skip_ws_and_comments();
+        }
+
+        if self.eat_keyword("variant") {
+            loop {
+                variant_combo.push(self.parse_ident()?);
+                self.skip_ws_and_comments();
+                if self.peek() == Some('+') {
+                    self.advance();
+                    continue;
+                }
+                break;
+            }
+        }
+
+        if self.eat_keyword("extends") {
+            loop {
+                extends.push(self.parse_ref_path()?);
+                self.skip_ws_and_comments();
+                if self.peek() == Some(',') {
+                    self.advance();
+                    continue;
+                }
+                break;
+            }
+        }
+
+        let mut declarations = Vec::new();
+        self.skip_ws_and_comments();
+        if self.peek() == Some('{') {
+            self.advance();
+            loop {
+                self.skip_ws_and_comments();
+                if self.peek() == Some('}') {
+                    self.advance();
+                    break;
+                }
+                if self.is_eof() {
+                    return Err(self.err("unterminated `style` block"));
+                }
+                let d_start = self.span_here();
+                let key = self.parse_decl_key()?;
+                self.expect_char(':')?;
+                let value = self.parse_decl_value_until_line_or_semi(true)?;
+                declarations.push(Decl {
+                    id: self.alloc_id("decl"),
+                    name: key,
+                    value,
+                    span: self.span_from(d_start),
+                });
+            }
+        }
+
+        Ok(StyleBlock {
+            id: self.alloc_id("style"),
+            is_public,
+            name,
+            variant_combo,
+            extends,
+            declarations,
+            span: self.span_from(start),
+        })
+    }
+
+    fn parse_component(
+        &mut self,
+        is_public: bool,
+        doc: Option<DocComment>,
+        start: Span,
+    ) -> Result<ComponentDecl, ParseError> {
+        let name = self.parse_ident()?;
+        self.expect_char('{')?;
+        let mut comp = ComponentDecl {
+            id: self.alloc_id("component"),
+            is_public,
+            name,
+            doc,
+            props: Vec::new(),
+            variants: Vec::new(),
+            transitions: Vec::new(),
+            blends: Vec::new(),
+            render: None,
+            span: start,
+        };
+
+        loop {
+            let member_doc = self.parse_optional_doc_comment()?;
+            self.skip_ws_and_comments();
+            if self.peek() == Some('}') {
+                self.advance();
+                break;
+            }
+            if self.is_eof() {
+                return Err(self.err("unterminated `component` block"));
+            }
+            let m_start = self.span_here();
+            if self.eat_keyword("prop") {
+                comp.props.push(self.parse_prop(member_doc, m_start)?);
+            } else if self.eat_keyword("variant") {
+                comp.variants.push(self.parse_variant(m_start)?);
+            } else if self.eat_keyword("transition") {
+                comp.transitions.push(self.parse_transition(m_start)?);
+            } else if self.eat_keyword("blend") {
+                comp.blends.push(self.parse_blend(m_start)?);
+            } else if self.eat_keyword("render") {
+                comp.render = Some(self.parse_element(member_doc)?);
+            } else {
+                return Err(self.err(
+                    "expected `prop`, `variant`, `transition`, `blend`, or `render` inside component",
+                ));
+            }
+        }
+
+        comp.span = self.span_from(start);
+        Ok(comp)
+    }
+
+    fn parse_prop(&mut self, doc: Option<DocComment>, start: Span) -> Result<PropDecl, ParseError> {
+        let name = self.parse_ident()?;
+        self.expect_char(':')?;
+        let prop_type = self.parse_decl_key()?;
+        self.expect_char('=')?;
+        let default = self.parse_expr_atom_or_spaced(false)?;
+        self.skip_ws_and_comments();
+        let mut constraints = Vec::new();
+        if self.peek() == Some('{') {
+            self.advance();
+            loop {
+                self.skip_ws_and_comments();
+                if self.peek() == Some('}') {
+                    self.advance();
+                    break;
+                }
+                let c_start = self.span_here();
+                let key = self.parse_decl_key()?;
+                self.expect_char(':')?;
+                let val = self.parse_decl_value_until_line_or_semi(false)?;
+                constraints.push(Decl {
+                    id: self.alloc_id("constraint"),
+                    name: key,
+                    value: val,
+                    span: self.span_from(c_start),
+                });
+            }
+        } else if self.peek() == Some(';') {
+            self.advance();
+        }
+        Ok(PropDecl {
+            id: self.alloc_id("prop"),
+            name,
+            prop_type,
+            default,
+            constraints,
+            doc,
+            span: self.span_from(start),
+        })
+    }
+
+    fn parse_variant(&mut self, start: Span) -> Result<VariantDecl, ParseError> {
+        let name = self.parse_ident()?;
+        self.skip_ws_and_comments();
+        if self.peek() == Some('=') {
+            self.advance();
+            let mut states = Vec::new();
+            loop {
+                states.push(self.parse_ident()?);
+                self.skip_ws_and_comments();
+                if self.peek() == Some('|') {
+                    self.advance();
+                    continue;
+                }
+                break;
+            }
+            let initial = if self.eat_keyword("default") {
+                self.parse_ident()?
+            } else {
+                states.first().cloned().unwrap_or_default()
+            };
+            let triggers = if self.eat_keyword("trigger") {
+                self.parse_trigger_body()?
+            } else {
+                Vec::new()
+            };
+            Ok(VariantDecl {
+                id: self.alloc_id("variant"),
+                kind: VariantKind::Exclusive {
+                    group: name,
+                    states,
+                    initial,
+                    triggers,
+                },
+                span: self.span_from(start),
+            })
+        } else {
+            let triggers = if self.eat_keyword("trigger") {
+                self.parse_trigger_body()?
+            } else {
+                Vec::new()
+            };
+            Ok(VariantDecl {
+                id: self.alloc_id("variant"),
+                kind: VariantKind::Boolean { name, triggers },
+                span: self.span_from(start),
+            })
+        }
+    }
+
+    fn parse_transition_endpoint(&mut self) -> Result<String, ParseError> {
+        self.skip_ws_and_comments();
+        if self.peek() == Some('*') {
+            self.advance();
+            return Ok("*".to_string());
+        }
+        let mut s = self.parse_ident()?;
+        while self.peek() == Some('.') {
+            self.advance();
+            s.push('.');
+            s.push_str(&self.parse_ident()?);
+        }
+        Ok(s)
+    }
+
+    fn parse_transition(&mut self, start: Span) -> Result<TransitionDecl, ParseError> {
+        let from = self.parse_transition_endpoint()?;
+        self.skip_ws_and_comments();
+        let bidirectional = if self.peek_str("<->") {
+            self.advance_n(3);
+            true
+        } else if self.peek_str("->") {
+            self.advance_n(2);
+            false
+        } else {
+            return Err(self.err("expected `->` or `<->` in transition declaration"));
+        };
+        let to = self.parse_transition_endpoint()?;
+        let on_trigger = if self.eat_keyword("on") {
+            Some(self.parse_ident()?)
+        } else {
+            None
+        };
+        let mut props = Vec::new();
+        self.skip_ws_and_comments();
+        if self.peek() == Some('{') {
+            self.advance();
+            loop {
+                self.skip_ws_and_comments();
+                if self.peek() == Some('}') {
+                    self.advance();
+                    break;
+                }
+                let p_start = self.span_here();
+                let key = self.parse_decl_key()?;
+                self.expect_char(':')?;
+                let val = self.parse_decl_value_until_line_or_semi(false)?;
+                props.push(Decl {
+                    id: self.alloc_id("tprop"),
+                    name: key,
+                    value: val,
+                    span: self.span_from(p_start),
+                });
+            }
+        }
+        Ok(TransitionDecl {
+            id: self.alloc_id("transition"),
+            from,
+            to,
+            bidirectional,
+            on_trigger,
+            props,
+            span: self.span_from(start),
+        })
+    }
+
+    fn parse_blend(&mut self, start: Span) -> Result<BlendDecl, ParseError> {
+        let driver = self.parse_ref_path()?.display();
+        self.expect_char('{')?;
+        let mut stops = Vec::new();
+        loop {
+            self.skip_ws_and_comments();
+            if self.peek() == Some('}') {
+                self.advance();
+                break;
+            }
+            let at = self.parse_single_expr()?;
+            self.skip_ws_and_comments();
+            if !self.peek_str("->") {
+                return Err(self.err("expected `->` in blend stop"));
+            }
+            self.advance_n(2);
+            let state = self.parse_ident()?;
+            stops.push(BlendStopDecl { at, state });
+            self.skip_horizontal_ws();
+            if matches!(self.peek(), Some(',' | ';')) {
+                self.advance();
+            }
+        }
+        Ok(BlendDecl {
+            id: self.alloc_id("blend"),
+            driver,
+            stops,
+            span: self.span_from(start),
+        })
+    }
+
+    fn parse_element(&mut self, doc: Option<DocComment>) -> Result<ElementNode, ParseError> {
+        self.skip_ws_and_comments();
+        let start = self.span_here();
+        let first = self.parse_decl_key()?;
+        let (namespace, tag) = if self.peek() == Some('.') {
+            self.advance();
+            (Some(first), self.parse_decl_key()?)
+        } else {
+            (None, first)
+        };
+
+        let mut extends = None;
+        let mut args = Vec::new();
+        let mut name = None;
+
+        // Optional `extends BaseScene`
+        if self.eat_keyword("extends") {
+            extends = Some(self.parse_ident()?);
+        }
+
+        // Optional `(k: v, ...)`
+        self.skip_ws_and_comments();
+        if self.peek() == Some('(') {
+            self.advance();
+            loop {
+                self.skip_ws_and_comments();
+                if self.peek() == Some(')') {
+                    self.advance();
+                    break;
+                }
+                let k = self.parse_decl_key()?;
+                self.expect_char(':')?;
+                let v = self.parse_arg_expr()?;
+                args.push((k, v));
+                self.skip_ws_and_comments();
+                if self.peek() == Some(',') {
+                    self.advance();
+                    continue;
+                }
+                if self.peek() == Some(')') {
+                    self.advance();
+                    break;
+                }
+                return Err(self.err("expected `,` or `)` in element arguments"));
+            }
+        }
+
+        // Optional `extends BaseScene` after args too (in case `Scene(name: "...") extends Base`)
+        if extends.is_none() && self.eat_keyword("extends") {
+            extends = Some(self.parse_ident()?);
+        }
+
+        // Optional `as elemName`
+        if self.eat_keyword("as") {
+            name = Some(self.parse_ident()?);
+        }
+
+        let mut styles = Vec::new();
+        let mut overrides = Vec::new();
+        let mut children = Vec::new();
+
+        self.skip_ws_and_comments();
+        if self.peek() == Some('{') {
+            self.advance();
+            loop {
+                let child_doc = self.parse_optional_doc_comment()?;
+                self.skip_ws_and_comments();
+                if self.peek() == Some('}') {
+                    self.advance();
+                    break;
+                }
+                if self.is_eof() {
+                    return Err(self.err(format!("unterminated element `{tag}`")));
+                }
+                let c_start = self.span_here();
+                if self.eat_keyword("style") {
+                    styles.push(self.parse_style_block(false, c_start)?);
+                } else if self.eat_keyword("override") {
+                    overrides.push(self.parse_override(c_start)?);
+                } else if self.eat_keyword("slot") {
+                    children.push(self.parse_slot(c_start)?);
+                } else if self.eat_keyword("insert") {
+                    children.push(self.parse_insert(c_start)?);
+                } else if self.eat_keyword("text") {
+                    children.push(self.parse_text(c_start)?);
+                } else {
+                    children.push(ChildNode::Element(self.parse_element(child_doc)?));
+                }
+            }
+        }
+
+        Ok(ElementNode {
+            id: self.alloc_id("el"),
+            namespace,
+            tag,
+            name,
+            extends,
+            args,
+            styles,
+            overrides,
+            children,
+            doc,
+            span: self.span_from(start),
+        })
+    }
+
+    fn parse_override(&mut self, start: Span) -> Result<OverrideNode, ParseError> {
+        let mut path = vec![self.parse_ident()?];
+        while self.peek() == Some('.') {
+            self.advance();
+            path.push(self.parse_ident()?);
+        }
+        self.expect_char('{')?;
+        let mut styles = Vec::new();
+        loop {
+            self.skip_ws_and_comments();
+            if self.peek() == Some('}') {
+                self.advance();
+                break;
+            }
+            let s_start = self.span_here();
+            if self.eat_keyword("style") {
+                styles.push(self.parse_style_block(false, s_start)?);
+            } else {
+                return Err(self.err("expected `style` inside `override` block"));
+            }
+        }
+        Ok(OverrideNode {
+            id: self.alloc_id("override"),
+            path,
+            styles,
+            span: self.span_from(start),
+        })
+    }
+
+    fn parse_slot(&mut self, start: Span) -> Result<ChildNode, ParseError> {
+        let name = self.parse_ident()?;
+        let mut children = Vec::new();
+        self.skip_ws_and_comments();
+        if self.peek() == Some('{') {
+            self.advance();
+            children = self.parse_child_list()?;
+        }
+        Ok(ChildNode::Slot {
+            id: self.alloc_id("slot"),
+            name,
+            children,
+            span: self.span_from(start),
+        })
+    }
+
+    fn parse_insert(&mut self, start: Span) -> Result<ChildNode, ParseError> {
+        let name = self.parse_ident()?;
+        self.expect_char('{')?;
+        let children = self.parse_child_list()?;
+        Ok(ChildNode::Insert {
+            id: self.alloc_id("insert"),
+            name,
+            children,
+            span: self.span_from(start),
+        })
+    }
+
+    fn parse_child_list(&mut self) -> Result<Vec<ChildNode>, ParseError> {
+        let mut children = Vec::new();
+        loop {
+            let child_doc = self.parse_optional_doc_comment()?;
+            self.skip_ws_and_comments();
+            if self.peek() == Some('}') {
+                self.advance();
+                break;
+            }
+            let c_start = self.span_here();
+            if self.eat_keyword("slot") {
+                children.push(self.parse_slot(c_start)?);
+            } else if self.eat_keyword("insert") {
+                children.push(self.parse_insert(c_start)?);
+            } else if self.eat_keyword("text") {
+                children.push(self.parse_text(c_start)?);
+            } else {
+                children.push(ChildNode::Element(self.parse_element(child_doc)?));
+            }
+        }
+        Ok(children)
+    }
+
+    fn parse_text(&mut self, start: Span) -> Result<ChildNode, ParseError> {
+        let value = self.parse_single_expr()?;
+        let name = if self.eat_keyword("as") {
+            Some(self.parse_ident()?)
+        } else {
+            None
+        };
+        let mut styles = Vec::new();
+        self.skip_ws_and_comments();
+        if self.peek() == Some('{') {
+            self.advance();
+            loop {
+                self.skip_ws_and_comments();
+                if self.peek() == Some('}') {
+                    self.advance();
+                    break;
+                }
+                let s_start = self.span_here();
+                if self.eat_keyword("style") {
+                    styles.push(self.parse_style_block(false, s_start)?);
+                } else {
+                    return Err(self.err("expected `style` inside `text` block"));
+                }
+            }
+        }
+        Ok(ChildNode::Text {
+            id: self.alloc_id("text"),
+            name,
+            value,
+            styles,
+            span: self.span_from(start),
+        })
+    }
+
+    /// Parse a declaration value until `;`, newline (unless inside brackets/parens/braces), or `}`.
+    /// When `css_mode` is true, CSS Grid `[line-name] 240px [main] 1fr` and `calc(...)`
+    /// are preserved faithfully as [`Expr::RawCss`] while ordinary typed values (`[a, b]`,
+    /// `{ k: v }`, `var(...)`, measurements, hex colors, spaced/comma lists) parse into structured AST.
+    fn parse_decl_value_until_line_or_semi(&mut self, css_mode: bool) -> Result<Expr, ParseError> {
+        self.skip_horizontal_ws();
+        if css_mode && self.looks_like_raw_css_value() {
+            let raw = self.capture_raw_css_value();
+            return Ok(Expr::RawCss(raw));
+        }
+
+        let mut comma_parts: Vec<Expr> = Vec::new();
+        let mut current_spaced: Vec<Expr> = Vec::new();
+
+        loop {
+            self.skip_horizontal_ws();
+            match self.peek() {
+                None | Some('\n') | Some('}') => break,
+                Some(';') => {
+                    self.advance();
+                    break;
+                }
+                Some('/') if self.peek_str("//") => {
+                    while let Some(c) = self.advance() {
+                        if c == '\n' {
+                            break;
+                        }
+                    }
+                    break;
+                }
+                Some(',') => {
+                    self.advance();
+                    if !current_spaced.is_empty() {
+                        comma_parts.push(collapse_spaced(std::mem::take(&mut current_spaced)));
+                    }
+                    // Comma may continue onto next line
+                    self.skip_ws_and_comments();
+                }
+                Some(_) => {
+                    current_spaced.push(self.parse_single_expr()?);
+                }
+            }
+        }
+
+        if !current_spaced.is_empty() {
+            comma_parts.push(collapse_spaced(current_spaced));
+        }
+        if comma_parts.is_empty() {
+            return Err(self.err("expected declaration value"));
+        }
+        if comma_parts.len() == 1 {
+            Ok(comma_parts.into_iter().next().unwrap())
+        } else {
+            Ok(Expr::Comma(comma_parts))
+        }
+    }
+
+    /// Detect CSS expressions whose syntax conflicts with typed lists or arithmetic:
+    /// - CSS Grid line names: `[sidebar] 240px [main] 1fr`
+    /// - `calc(...)`, `min(...)`, `max(...)`, `clamp(...)` with inline arithmetic operators
+    fn looks_like_raw_css_value(&self) -> bool {
+        let line_slice = self.peek_rest_of_decl_line();
+        let trimmed = line_slice.trim();
+        if trimmed.contains("calc(") {
+            return true;
+        }
+        // CSS Grid line-name pattern: `[ident]` followed by whitespace and another track token
+        if let Some(open) = trimmed.find('[') {
+            if let Some(close_rel) = trimmed[open + 1..].find(']') {
+                let inside = trimmed[open + 1..open + 1 + close_rel].trim();
+                let after = trimmed[open + 1 + close_rel + 1..].trim();
+                // Single or space-separated CSS ident(s) with no commas/quotes/numbers-only,
+                // followed by more track tokens on the same declaration line
+                if !after.is_empty()
+                    && !inside.contains(',')
+                    && !inside.contains('"')
+                    && !inside.contains('\'')
+                    && !inside.is_empty()
+                    && inside
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ' '))
+                    && inside
+                        .chars()
+                        .next()
+                        .is_some_and(|c| c.is_ascii_alphabetic() || c == '-')
+                {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    fn peek_rest_of_decl_line(&self) -> &'a str {
+        let rest = &self.src[self.pos..];
+        let mut depth_paren = 0usize;
+        let mut depth_bracket = 0usize;
+        let mut depth_brace = 0usize;
+        for (idx, ch) in rest.char_indices() {
+            match ch {
+                '(' => depth_paren += 1,
+                ')' => depth_paren = depth_paren.saturating_sub(1),
+                '[' => depth_bracket += 1,
+                ']' => depth_bracket = depth_bracket.saturating_sub(1),
+                '{' => depth_brace += 1,
+                '}' if depth_brace == 0 => return &rest[..idx],
+                '}' => depth_brace = depth_brace.saturating_sub(1),
+                ';' | '\n' if depth_paren == 0 && depth_bracket == 0 && depth_brace == 0 => {
+                    return &rest[..idx];
+                }
+                '/' if rest[idx..].starts_with("//")
+                    && depth_paren == 0
+                    && depth_bracket == 0
+                    && depth_brace == 0 =>
+                {
+                    return &rest[..idx];
+                }
+                _ => {}
+            }
+        }
+        rest
+    }
+
+    fn capture_raw_css_value(&mut self) -> String {
+        let slice = self.peek_rest_of_decl_line();
+        let raw = slice.trim().to_string();
+        self.advance_n(slice.chars().count());
+        if self.peek() == Some(';') {
+            self.advance();
+        }
+        raw
+    }
+
+    fn parse_expr_atom_or_spaced(&mut self, _allow_comma: bool) -> Result<Expr, ParseError> {
+        self.skip_ws_and_comments();
+        self.parse_single_expr()
+    }
+
+    fn parse_arg_expr(&mut self) -> Result<Expr, ParseError> {
+        self.skip_ws_and_comments();
+        let mut parts = Vec::new();
+        loop {
+            self.skip_horizontal_ws();
+            match self.peek() {
+                None | Some(',') | Some(')') | Some('\n') | Some('}') => break,
+                Some(_) => parts.push(self.parse_single_expr()?),
+            }
+        }
+        if parts.is_empty() {
+            return Err(self.err("expected expression"));
+        }
+        Ok(collapse_spaced(parts))
+    }
+
+    fn parse_single_expr(&mut self) -> Result<Expr, ParseError> {
+        self.skip_ws_and_comments();
+        match self.peek() {
+            Some('"' | '\'') => Ok(Expr::Str(self.parse_string()?)),
+            Some('#') => self.parse_hex_color(),
+            Some('[') => self.parse_list(),
+            Some('{') => self.parse_map(),
+            Some(c) if c.is_ascii_digit() || (c == '-' && self.peek_digit_after_minus()) => {
+                self.parse_number_or_measurement()
+            }
+            Some(c) if is_decl_key_start(c) => self.parse_word_or_call_or_ref(),
+            Some(c) => Err(self.err(format!("unexpected character `{c}` in expression"))),
+            None => Err(self.err("unexpected end of file in expression")),
+        }
+    }
+
+    fn peek_digit_after_minus(&self) -> bool {
+        let mut chars = self.src[self.pos..].chars();
+        chars.next(); // '-'
+        matches!(chars.next(), Some(c) if c.is_ascii_digit() || c == '.')
+    }
+
+    fn parse_hex_color(&mut self) -> Result<Expr, ParseError> {
+        let start = self.pos;
+        self.advance(); // '#'
+        while let Some(c) = self.peek() {
+            if c.is_ascii_hexdigit() {
+                self.advance();
+            } else {
+                break;
+            }
+        }
+        Ok(Expr::HexColor(self.src[start..self.pos].to_string()))
+    }
+
+    fn parse_number_or_measurement(&mut self) -> Result<Expr, ParseError> {
+        let start = self.pos;
+        if self.peek() == Some('-') {
+            self.advance();
+        }
+        while let Some(c) = self.peek() {
+            if c.is_ascii_digit() {
+                self.advance();
+            } else {
+                break;
+            }
+        }
+        if self.peek() == Some('.') {
+            let mut chars = self.src[self.pos + 1..].chars();
+            if matches!(chars.next(), Some(c) if c.is_ascii_digit()) {
+                self.advance();
+                while let Some(c) = self.peek() {
+                    if c.is_ascii_digit() {
+                        self.advance();
+                    } else {
+                        break;
+                    }
+                }
+            }
+        }
+        let num_str = &self.src[start..self.pos];
+        let value: f64 = num_str
+            .parse()
+            .map_err(|_| self.err(format!("invalid number `{num_str}`")))?;
+
+        // Optional unit (`px`, `%`, `s`, `ms`, `deg`, `rem`, `em`, `vh`, `vw`, `fr`, etc.)
+        let unit_start = self.pos;
+        if self.peek() == Some('%') {
+            self.advance();
+        } else {
+            while let Some(c) = self.peek() {
+                if c.is_ascii_alphabetic() {
+                    self.advance();
+                } else {
+                    break;
+                }
+            }
+        }
+        if self.pos > unit_start {
+            Ok(Expr::Measurement {
+                value,
+                unit: self.src[unit_start..self.pos].to_string(),
+            })
+        } else {
+            Ok(Expr::Number(value))
+        }
+    }
+
+    fn parse_list(&mut self) -> Result<Expr, ParseError> {
+        self.expect_char('[')?;
+        let mut items = Vec::new();
+        loop {
+            self.skip_ws_and_comments();
+            if self.peek() == Some(']') {
+                self.advance();
+                break;
+            }
+            items.push(self.parse_single_expr()?);
+            self.skip_ws_and_comments();
+            if self.peek() == Some(',') {
+                self.advance();
+                continue;
+            }
+            if self.peek() == Some(']') {
+                self.advance();
+                break;
+            }
+            return Err(self.err("expected `,` or `]` in list"));
+        }
+        Ok(Expr::List(items))
+    }
+
+    fn parse_map(&mut self) -> Result<Expr, ParseError> {
+        self.expect_char('{')?;
+        let mut entries = Vec::new();
+        loop {
+            self.skip_ws_and_comments();
+            if self.peek() == Some('}') {
+                self.advance();
+                break;
+            }
+            let key = match self.peek() {
+                Some('"' | '\'') => self.parse_string()?,
+                _ => self.parse_decl_key()?,
+            };
+            self.expect_char(':')?;
+            let val = self.parse_single_expr()?;
+            entries.push((key, val));
+            self.skip_ws_and_comments();
+            if matches!(self.peek(), Some(',' | ';')) {
+                self.advance();
+            }
+        }
+        Ok(Expr::Map(entries))
+    }
+
+    fn parse_word_or_call_or_ref(&mut self) -> Result<Expr, ParseError> {
+        let word = self.parse_decl_key()?;
+
+        // Check for function call `word(...)`
+        if self.peek() == Some('(') {
+            self.advance();
+            if word == "var" {
+                let path = self.parse_ref_path()?;
+                self.expect_char(')')?;
+                return Ok(Expr::Var(path));
+            }
+            let args = self.parse_call_args()?;
+            return Ok(Expr::FunctionCall { name: word, args });
+        }
+
+        // Check for dotted reference `ns.name` or `pass.out`
+        if self.peek() == Some('.') {
+            let mut segments = vec![word];
+            while self.peek() == Some('.') {
+                self.advance();
+                segments.push(self.parse_decl_key()?);
+            }
+            return Ok(Expr::Reference(RefPath { segments }));
+        }
+
+        match word.as_str() {
+            "true" => Ok(Expr::Bool(true)),
+            "false" => Ok(Expr::Bool(false)),
+            _ => Ok(Expr::Keyword(word)),
+        }
+    }
+
+    fn parse_call_args(&mut self) -> Result<Vec<CallArg>, ParseError> {
+        let mut args = Vec::new();
+        loop {
+            self.skip_ws_and_comments();
+            if self.peek() == Some(')') {
+                self.advance();
+                break;
+            }
+            // Check for named arg `ident:`
+            let checkpoint = (self.pos, self.line, self.col);
+            let mut named: Option<String> = None;
+            if let Some(c) = self.peek() {
+                if is_ident_start(c) {
+                    if let Ok(candidate) = self.parse_ident() {
+                        self.skip_ws_and_comments();
+                        if self.peek() == Some(':') {
+                            self.advance();
+                            named = Some(candidate);
+                        } else {
+                            self.pos = checkpoint.0;
+                            self.line = checkpoint.1;
+                            self.col = checkpoint.2;
+                        }
+                    }
+                }
+            }
+            let value = self.parse_arg_expr()?;
+            args.push(CallArg { name: named, value });
+            self.skip_ws_and_comments();
+            if self.peek() == Some(',') {
+                self.advance();
+                continue;
+            }
+            if self.peek() == Some(')') {
+                self.advance();
+                break;
+            }
+            return Err(self.err("expected `,` or `)` in function arguments"));
+        }
+        Ok(args)
+    }
+}
+
+fn collapse_spaced(mut items: Vec<Expr>) -> Expr {
+    if items.len() == 1 {
+        items.pop().unwrap()
+    } else {
+        Expr::Spaced(items)
+    }
+}
+
+fn is_ident_start(c: char) -> bool {
+    c.is_ascii_alphabetic() || c == '_' || c == '$'
+}
+
+fn is_ident_continue(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '_' | '-')
+}
+
+fn is_decl_key_start(c: char) -> bool {
+    c.is_ascii_alphabetic() || matches!(c, '_' | '-' | '$')
+}
+
+fn is_decl_key_continue(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '_' | '-')
+}
+
+/// Parse the body of a `/** ... */` doc comment into prose text + structured `@annotations`.
+fn parse_docco_body(raw: &str) -> Result<DocComment, ParseError> {
+    let mut text_lines = Vec::new();
+    let mut annotations = Vec::new();
+
+    for line in raw.lines() {
+        let mut trimmed = line.trim();
+        if let Some(stripped) = trimmed.strip_prefix('*') {
+            trimmed = stripped.trim();
+        }
+        if trimmed.is_empty() {
+            continue;
+        }
+        if trimmed.starts_with('@') {
+            // Support one or more `@name(...)` annotations on the same line
+            let mut p = Parser::new(trimmed, "<docco>");
+            while !p.is_eof() {
+                p.skip_ws_and_comments();
+                if p.peek() != Some('@') {
+                    break;
+                }
+                p.advance();
+                let name = p.parse_ident()?;
+                p.skip_horizontal_ws();
+                let args = if p.peek() == Some('(') {
+                    p.advance();
+                    p.parse_call_args()?
+                } else {
+                    Vec::new()
+                };
+                annotations.push(DocAnnotation { name, args });
+            }
+        } else {
+            text_lines.push(trimmed.to_string());
+        }
+    }
+
+    Ok(DocComment {
+        text: text_lines.join("\n"),
+        annotations,
+    })
+}

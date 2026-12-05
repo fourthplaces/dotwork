@@ -650,6 +650,52 @@ impl SessionStore {
         Ok(ExportedDotwork { filename, skin_hash, bytes })
     }
 
+    /// Export the active design's canonical `dotwork.skin/v1` recipe (with live session param
+    /// overrides baked in as defaults) into clean formatted Paperclip `.pc` source.
+    pub fn export_paperclip_source(
+        &self,
+        session_id: &str,
+        design_id: Option<&str>,
+    ) -> Result<String, String> {
+        let guard = self.sessions.read().expect("session lock");
+        let s = guard
+            .get(session_id)
+            .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+        let d = match design_id.filter(|id| !id.is_empty()) {
+            Some(id) => s
+                .designs
+                .iter()
+                .find(|d| d.id == id)
+                .ok_or_else(|| format!("Design \"{id}\" not found."))?,
+            None => s
+                .active_design()
+                .ok_or_else(|| "No design loaded in this session.".to_string())?,
+        };
+        let schema_skin = d
+            .packed
+            .bundle
+            .skin
+            .unknown
+            .get(RECIPE_KEY)
+            .and_then(|v| Skin::from_value(v.clone()).ok())
+            .ok_or_else(|| "Active design does not contain a canonical dotwork.skin/v1 recipe.".to_string())?;
+        let mut skin = schema_skin
+            .to_core()
+            .map_err(|e| format!("convert skin to core IR: {e}"))?;
+        // Apply live session param overrides onto param defaults so exported `.pc` matches current Studio state
+        for param in &mut skin.params {
+            if let Some(val) = d.params.get(&param.id) {
+                param.default = val.clone();
+            } else if let Some(ref role) = param.role {
+                if let Some(hex) = d.roles.get(role) {
+                    param.default = Value::String(hex.clone());
+                }
+            }
+        }
+        let pc_doc = dotwork_pc::skin_to_pc(&skin);
+        Ok(dotwork_pc::serialize_document(&pc_doc))
+    }
+
     /// Compute the default export filename for a session + format without rendering anything yet.
     pub fn suggested_export_filename(
         &self,
@@ -792,6 +838,19 @@ impl SessionStore {
                     mime_type: req.format.mime_type().to_string(),
                     format: req.format,
                     bytes: exp.bytes,
+                    frame_count: 1,
+                    width: None,
+                    height: None,
+                    loop_mode: LoopMode::None,
+                })
+            }
+            ExportFormat::Paperclip => {
+                let pc_source = self.export_paperclip_source(session_id, req.design_id.as_deref())?;
+                Ok(ExportArtifact {
+                    filename: filename.clone(),
+                    mime_type: req.format.mime_type().to_string(),
+                    format: req.format,
+                    bytes: pc_source.into_bytes(),
                     frame_count: 1,
                     width: None,
                     height: None,
@@ -1671,6 +1730,41 @@ fn slug_stem(title: &str) -> String {
 fn load_or_compile_source(path: &Path) -> Result<PackedBundle, String> {
     if path.is_file() && path.extension().and_then(OsStr::to_str) == Some("dotwork") {
         return PackedBundle::read_file(path).map_err(|e| e.to_string());
+    }
+    if path.is_file() && path.extension().and_then(OsStr::to_str) == Some("pc") {
+        let graph = dotwork_pc::PcGraph::load_fs(path)?;
+        let skin = dotwork_pc::lower_skin(&graph, None)?;
+        let dir = path.parent().unwrap_or(Path::new(".")).to_path_buf();
+        let (virtual_skin, remapped) = dotwork_pc::prepare_virtual_skin_entries(&dir, &skin);
+        let skin_json = serde_json::to_vec_pretty(&virtual_skin)
+            .map_err(|e| format!("serialize lowered .pc skin: {e}"))?;
+        let virtual_skin_path = dir.join(SKIN_FILE);
+        let spices = discover_spices(&dir);
+        let options = BuildOptions {
+            platforms: vec![Platform::Web, Platform::Ios],
+            ..BuildOptions::default()
+        };
+        let read = |p: &Path| {
+            if p == virtual_skin_path {
+                Ok(skin_json.clone())
+            } else {
+                let target = remapped.get(p).map(PathBuf::as_path).unwrap_or(p);
+                std::fs::read(target).map_err(|e| ExportError::Io {
+                    path: target.to_path_buf(),
+                    message: e.to_string(),
+                })
+            }
+        };
+        let (packed, _) = bundle_from_skin_source_with_remix(
+            &dir,
+            &read,
+            spices.as_deref(),
+            &options,
+            &Remix::default(),
+            Runners::new(),
+        )
+        .map_err(|e| e.to_string())?;
+        return Ok(packed);
     }
     let dir = if path.is_dir() {
         path.to_path_buf()

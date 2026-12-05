@@ -17,6 +17,7 @@ path = "src/bin/dotwork-serve.rs"
 dotwork-studio.workspace = true
 dotwork-schema.workspace = true
 dotwork-export.workspace = true
+dotwork-pc.workspace = true
 dotwork-player-ffi.workspace = true
 serde.workspace = true
 serde_json.workspace = true

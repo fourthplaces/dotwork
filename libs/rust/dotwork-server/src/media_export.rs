@@ -23,6 +23,8 @@ use crate::observe::CapturePlan;
 pub enum ExportFormat {
     Dotwork,
     PortableHtml,
+    #[serde(rename = "pc", alias = "paperclip")]
+    Paperclip,
     Png,
     SvgGlyph,
     Gif,
@@ -36,6 +38,7 @@ impl ExportFormat {
         match self {
             ExportFormat::Dotwork => "dotwork",
             ExportFormat::PortableHtml => "html",
+            ExportFormat::Paperclip => "pc",
             ExportFormat::Png | ExportFormat::SpriteSheet => "png",
             ExportFormat::SvgGlyph => "svg",
             ExportFormat::Gif => "gif",
@@ -48,6 +51,7 @@ impl ExportFormat {
         match self {
             ExportFormat::Dotwork => "application/octet-stream",
             ExportFormat::PortableHtml => "text/html; charset=utf-8",
+            ExportFormat::Paperclip => "text/plain; charset=utf-8",
             ExportFormat::Png | ExportFormat::SpriteSheet => "image/png",
             ExportFormat::SvgGlyph => "image/svg+xml",
             ExportFormat::Gif => "image/gif",

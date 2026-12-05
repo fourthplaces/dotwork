@@ -1130,6 +1130,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "dotwork-pc"
+version = "0.1.0"
+dependencies = [
+ "dotwork-core",
+ "dotwork-schema",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "dotwork-player-ffi"
 version = "0.1.0"
 dependencies = [
@@ -1154,6 +1164,7 @@ dependencies = [
  "axum 0.8.9",
  "base64 0.22.1",
  "dotwork-export",
+ "dotwork-pc",
  "dotwork-player-ffi",
  "dotwork-schema",
  "dotwork-studio",
