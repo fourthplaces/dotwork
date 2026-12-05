@@ -7,20 +7,20 @@
 //!   `@media`, `@container`, `@supports`, `true`).
 //! - Instance-scoped `override a.b.c` (never leaks across sibling instances).
 //! - `:root` CSS custom properties for visible tokens with safe compile-time fallbacks.
-//! - Physical spring `linear(...)` easings (via `dotwork_core::PhysicalSpring`) & scroll blends.
-//! - Cross-target mounting: `target html` components can import & mount `target dotwork/skin`
-//!   or `target dotwork/brushwork` components with typed props -> `<DotworkCanvas />` in TSX!
+//! - Physical spring `linear(...)` easings (closed-form perceptual `(duration, bounce)`
+//!   oscillator) & scroll blends.
+//! - Cross-target mounting: `target html` components can import & mount components from other
+//!   targets (e.g. `target dotwork/skin` or `target dotwork/brushwork`) with typed props.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::f64::consts::PI;
 
-use dotwork_core::{PhysicalSpring, SpringState};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::ast::*;
+use crate::ast::{expr_to_json_value, *};
 use crate::semantic::PcGraph;
 use crate::serialize::{format_expr, format_number};
-use crate::skin::expr_to_json_value;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1083,8 +1083,9 @@ impl<'a> CssLowerCtx<'a> {
     }
 }
 
-/// Convert `spring(duration: 0.4s, bounce: 0.12)` into CSS `all 0.4s linear(...)` using
-/// `dotwork_core::PhysicalSpring` (the exact same spring solver shared by Web/Swift/Android!).
+/// Convert `spring(duration: 0.4s, bounce: 0.12)` into CSS `all 0.4s linear(...)` using the
+/// closed-form perceptual `(duration, bounce)` damped harmonic oscillator (Apple WWDC 2023 /
+/// Dotwork `Oscillator::from_perceptual` math).
 pub fn motion_expr_to_css_transition(expr: &Expr) -> String {
     match expr {
         Expr::FunctionCall { name, args } if name == "spring" => {
@@ -1127,25 +1128,51 @@ pub fn motion_expr_to_css_transition(expr: &Expr) -> String {
 
 fn sample_spring_css_linear(duration: f64, bounce: f64, steps: usize) -> String {
     let dur = duration.max(0.05);
-    let spring = PhysicalSpring::new(
-        SpringState {
-            value: 0.0,
-            velocity: 0.0,
-        },
-        1.0,
-        dur,
-        bounce.clamp(-0.95, 0.95),
-        None,
-        1.0,
-    );
+    let b = bounce.clamp(-0.95, 0.95);
+    let omega0 = 2.0 * PI / dur;
+    let zeta = if b >= 0.0 { 1.0 - b } else { 1.0 / (1.0 + b) };
     let n = steps.max(4);
     let mut pts = Vec::with_capacity(n + 1);
     for i in 0..=n {
         let t = (i as f64 / n as f64) * dur;
-        let sample = spring.evaluate(t);
-        pts.push(format!("{:.4}", sample.value));
+        let value = eval_unit_spring(omega0, zeta, t);
+        pts.push(format!("{value:.4}"));
     }
     format!("linear({})", pts.join(", "))
+}
+
+/// Evaluate a unit step spring (`0 -> 1`, initial displacement `d0 = -1`, `v0 = 0`) at time `t`.
+fn eval_unit_spring(omega0: f64, zeta: f64, t: f64) -> f64 {
+    if t <= 0.0 || !t.is_finite() {
+        return 0.0;
+    }
+    let decay = (-zeta * omega0 * t).exp();
+    if decay < 1e-5 {
+        return 1.0;
+    }
+    let d0 = -1.0_f64;
+    let d = if (zeta - 1.0).abs() < 1e-12 {
+        // Critically damped
+        let a = d0;
+        let b = omega0 * d0;
+        (a + b * t) * (-omega0 * t).exp()
+    } else if zeta < 1.0 {
+        // Underdamped
+        let wd = omega0 * (1.0 - zeta * zeta).sqrt();
+        let a = d0;
+        let b = (zeta * omega0 * d0) / wd;
+        let (sin, cos) = (wd * t).sin_cos();
+        decay * (a * cos + b * sin)
+    } else {
+        // Overdamped
+        let gamma = omega0 * (zeta * zeta - 1.0).sqrt();
+        let r1 = -zeta * omega0 + gamma;
+        let r2 = -zeta * omega0 - gamma;
+        let c1 = (-r2 * d0) / (r1 - r2);
+        let c2 = d0 - c1;
+        c1 * (r1 * t).exp() + c2 * (r2 * t).exp()
+    };
+    1.0 + d
 }
 
 fn css_curve_name(name: &str) -> &str {

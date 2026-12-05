@@ -1130,11 +1130,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "dotwork-pc"
+name = "dotwork-paperclip"
 version = "0.1.0"
 dependencies = [
  "dotwork-core",
  "dotwork-schema",
+ "paperclip",
  "serde",
  "serde_json",
 ]
@@ -1164,12 +1165,13 @@ dependencies = [
  "axum 0.8.9",
  "base64 0.22.1",
  "dotwork-export",
- "dotwork-pc",
+ "dotwork-paperclip",
  "dotwork-player-ffi",
  "dotwork-schema",
  "dotwork-studio",
  "futures-util",
  "image",
+ "paperclip",
  "prost",
  "reqwest 0.12.28",
  "serde",
@@ -3009,6 +3011,14 @@ dependencies = [
  "gobject-sys",
  "libc",
  "system-deps 9.0.1",
+]
+
+[[package]]
+name = "paperclip"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

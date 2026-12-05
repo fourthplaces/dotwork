@@ -7,7 +7,7 @@ use std::path::{Component, Path, PathBuf};
 use crate::ast::*;
 use crate::parser::parse_document;
 
-/// Pluggable file loader so `dotwork-pc` works both on disk (`FsFileLoader`) and in-memory
+/// Pluggable file loader so `paperclip` works both on disk (`FsFileLoader`) and in-memory
 /// (`MemoryFileLoader` for tests, WASM, or virtual editors).
 pub trait FileLoader {
     fn load_source(&self, canonical_path: &str) -> Result<String, String>;

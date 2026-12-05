@@ -202,7 +202,7 @@ async fn capabilities(State(store): State<Arc<SessionStore>>) -> Response {
 }
 
 async fn list_target_schemas() -> Response {
-    let reg = dotwork_pc::TargetSchemaRegistry::builtin();
+    let reg = dotwork_paperclip::dotwork_schema_registry();
     ok_json(json!({ "ok": true, "schemas": reg.list() }))
 }
 

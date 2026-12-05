@@ -693,12 +693,13 @@ dependencies = [
 ]
 
 [[package]]
-name = "dotwork-pc"
+name = "dotwork-paperclip"
 version = "0.1.0"
 dependencies = [
  "dotwork-core",
  "dotwork-export",
  "dotwork-schema",
+ "paperclip",
  "serde",
  "serde_json",
 ]
@@ -729,12 +730,13 @@ dependencies = [
  "axum 0.8.9",
  "base64 0.22.1",
  "dotwork-export",
- "dotwork-pc",
+ "dotwork-paperclip",
  "dotwork-player-ffi",
  "dotwork-schema",
  "dotwork-studio",
  "futures-util",
  "image",
+ "paperclip",
  "prost",
  "reqwest",
  "serde",
@@ -2070,6 +2072,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "36820e9051aca1014ddc75770aab4d68bc1e9e632f0f5627c4086bc216fb583b"
 dependencies = [
  "ttf-parser",
+]
+
+[[package]]
+name = "paperclip"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

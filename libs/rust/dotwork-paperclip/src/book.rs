@@ -12,10 +12,9 @@ use dotwork_schema::book::{
 use dotwork_schema::keyed::KeyedList;
 use serde_json::{Map, Value};
 
-use crate::ast::*;
-use crate::css::expr_to_seconds;
-use crate::semantic::PcGraph;
-use crate::skin::expr_to_json_value;
+use paperclip::ast::*;
+use paperclip::css::expr_to_seconds;
+use paperclip::semantic::PcGraph;
 
 /// Lower a `target dotwork/brushwork` `.pc` graph into a canonical [`BookDocument`].
 pub fn lower_book(graph: &PcGraph, book_component: Option<&str>) -> Result<BookDocument, String> {

@@ -76,11 +76,13 @@ pub struct TargetSchemaRegistry {
 }
 
 impl TargetSchemaRegistry {
+    /// Registry populated with Paperclip's built-in `html` target schema.
+    ///
+    /// Target adapters (such as `dotwork-paperclip` for `dotwork/skin` and `dotwork/brushwork`)
+    /// call [`Self::register`] or [`Self::register_json`] to add their schemas.
     pub fn builtin() -> Self {
         let mut reg = Self::default();
         reg.register(html_target_schema());
-        reg.register(skin_target_schema());
-        reg.register(brushwork_target_schema());
         reg
     }
 
@@ -108,139 +110,52 @@ pub fn html_target_schema() -> TargetSchema {
     TargetSchema {
         id: "html".to_string(),
         label: "HTML / CSS / React".to_string(),
-        description: "Explicit zero-cascade DOM + CSS with DNF variant triggers, physical spring linear() easings, scroll blends, and cross-target Dotwork mounts.".to_string(),
+        description: "Explicit zero-cascade DOM + CSS with DNF variant triggers, physical spring linear() easings, scroll blends, and cross-target component mounts.".to_string(),
         allow_unknown_elements: true,
         elements: vec![
-            elem("div", "Generic layout container", &[], false),
-            elem("article", "Card / self-contained composition", &[], false),
-            elem("section", "Document section", &[], false),
-            elem("header", "Header block", &[], false),
-            elem("footer", "Footer block", &[], false),
-            elem("button", "Interactive button", &["type", "disabled", "aria-label"], false),
-            elem("a", "Hyperlink", &["href", "target", "rel"], false),
-            elem("img", "Image element", &["src", "alt", "width", "height"], false),
-            elem("span", "Inline text wrapper", &[], false),
-            elem("h1", "Heading 1", &[], false),
-            elem("h2", "Heading 2", &[], false),
-            elem("h3", "Heading 3", &[], false),
-            elem("p", "Paragraph", &[], false),
+            ElementSchema::new("div", "Generic layout container", &[], false),
+            ElementSchema::new("article", "Card / self-contained composition", &[], false),
+            ElementSchema::new("section", "Document section", &[], false),
+            ElementSchema::new("header", "Header block", &[], false),
+            ElementSchema::new("footer", "Footer block", &[], false),
+            ElementSchema::new("button", "Interactive button", &["type", "disabled", "aria-label"], false),
+            ElementSchema::new("a", "Hyperlink", &["href", "target", "rel"], false),
+            ElementSchema::new("img", "Image element", &["src", "alt", "width", "height"], false),
+            ElementSchema::new("span", "Inline text wrapper", &[], false),
+            ElementSchema::new("h1", "Heading 1", &[], false),
+            ElementSchema::new("h2", "Heading 2", &[], false),
+            ElementSchema::new("h3", "Heading 3", &[], false),
+            ElementSchema::new("p", "Paragraph", &[], false),
         ],
         triggers: vec![
-            trig("css-pseudo", "\":hover\"", "Pseudo-class or attribute selector on component root"),
-            trig("css-media", "\"@media (max-width: 640px)\"", "Responsive CSS media query"),
-            trig("css-container", "\"@container (min-width: 400px)\"", "CSS container query"),
-            trig("css-ancestor", "\".dark &\"", "Ancestor context selector"),
-            trig("default-on", "true", "Variant active by default"),
+            TriggerSchema::new("css-pseudo", "\":hover\"", "Pseudo-class or attribute selector on component root"),
+            TriggerSchema::new("css-media", "\"@media (max-width: 640px)\"", "Responsive CSS media query"),
+            TriggerSchema::new("css-container", "\"@container (min-width: 400px)\"", "CSS container query"),
+            TriggerSchema::new("css-ancestor", "\".dark &\"", "Ancestor context selector"),
+            TriggerSchema::new("default-on", "true", "Variant active by default"),
         ],
     }
 }
 
-pub fn skin_target_schema() -> TargetSchema {
-    TargetSchema {
-        id: "dotwork/skin".to_string(),
-        label: "Dotwork GPU Skin".to_string(),
-        description: "Portable GPU shader skin compiled to WGSL, Metal MSL, GLSL ES 300, and SPIR-V (.dotwork).".to_string(),
-        allow_unknown_elements: false,
-        elements: vec![
-            elem(
-                "Skin",
-                "Root skin runtime descriptor",
-                &["temporal", "mixSpace", "mix_space", "runtimeClass", "runtime_class", "sizes", "output"],
-                true,
-            ),
-            elem(
-                "Pass",
-                "Shader or compute rendering pass",
-                &["id", "kind", "entry", "uses", "stage", "inputs", "output", "feedback", "resize", "clear", "resolution"],
-                true,
-            ),
-            elem(
-                "Slot",
-                "External media/text slot fed into shader passes",
-                &["id", "kind", "label", "required", "default", "fallback"],
-                true,
-            ),
-            elem(
-                "Layer",
-                "Named compositional layer exposed in Studio",
-                &["id", "label", "kind", "params", "states"],
-                false,
-            ),
-        ],
-        triggers: vec![
-            trig("tap", "tap", "User tap / click interaction"),
-            trig("pointer", "pointer.down", "Pointer press/hover state"),
-            trig("cue", "cue(\"ripple\")", "Named one-shot interactive cue"),
-            trig("driver-threshold", "scroll > 0.5", "Continuous driver threshold"),
-            trig("default-on", "true", "Variant active by default"),
-        ],
+impl ElementSchema {
+    pub fn new(tag: &str, description: &str, allowed_args: &[&str], strict_args: bool) -> Self {
+        Self {
+            tag: tag.to_string(),
+            description: description.to_string(),
+            allowed_args: allowed_args.iter().map(|s| (*s).to_string()).collect(),
+            strict_args,
+            allowed_styles: Vec::new(),
+        }
     }
 }
 
-pub fn brushwork_target_schema() -> TargetSchema {
-    TargetSchema {
-        id: "dotwork/brushwork".to_string(),
-        label: "Dotwork Brushwork".to_string(),
-        description: "Painterly particle storybooks with 3D entities, sampled/decomposed paintings, flows, arrows, and wind transitions.".to_string(),
-        allow_unknown_elements: false,
-        elements: vec![
-            elem("Book", "Root Brushwork storybook", &["name", "title"], true),
-            elem(
-                "Backplate",
-                "Atmospheric backdrop layer behind scenes",
-                &["id", "label", "color", "depth", "size", "parallax", "opacity", "image"],
-                true,
-            ),
-            elem(
-                "Scene",
-                "Beat / scene holding entities (supports `Scene extends base`)",
-                &["name", "bg", "ambient", "wind", "look", "paper", "duration"],
-                false,
-            ),
-            elem(
-                "Entity",
-                "Cast entity with forms, procedural or sampled paintings, flows, and arrows",
-                &["kind", "dots", "painting", "source", "label"],
-                false,
-            ),
-            elem(
-                "Flow",
-                "Continuous particle motion flow on an entity",
-                &["kind", "amplitude", "speed", "far", "duration", "direction", "angle", "turns", "strength", "radius", "axis", "scale"],
-                true,
-            ),
-            elem(
-                "Arrow",
-                "Drawn particle path curve",
-                &["id", "points", "flowSpeed", "spread", "width", "color"],
-                true,
-            ),
-            elem("Remove", "Remove an inherited entity in `Scene extends`", &["id"], true),
-        ],
-        triggers: vec![
-            trig("tap", "tap", "User tap / click interaction"),
-            trig("cue", "cue(\"gust\")", "Named kinetic wind/motion cue"),
-            trig("scene", "scene(\"act2\")", "Scene activation trigger"),
-            trig("default-on", "true", "Variant active by default"),
-        ],
-    }
-}
-
-fn elem(tag: &str, description: &str, allowed_args: &[&str], strict_args: bool) -> ElementSchema {
-    ElementSchema {
-        tag: tag.to_string(),
-        description: description.to_string(),
-        allowed_args: allowed_args.iter().map(|s| (*s).to_string()).collect(),
-        strict_args,
-        allowed_styles: Vec::new(),
-    }
-}
-
-fn trig(kind: &str, example: &str, description: &str) -> TriggerSchema {
-    TriggerSchema {
-        kind: kind.to_string(),
-        example: example.to_string(),
-        description: description.to_string(),
+impl TriggerSchema {
+    pub fn new(kind: &str, example: &str, description: &str) -> Self {
+        Self {
+            kind: kind.to_string(),
+            example: example.to_string(),
+            description: description.to_string(),
+        }
     }
 }
 

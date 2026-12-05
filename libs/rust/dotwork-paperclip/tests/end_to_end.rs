@@ -6,10 +6,14 @@
 
 use std::path::{Path, PathBuf};
 
-use dotwork_pc::{
-    apply_mutation, emit_html_preview, emit_react_tsx, lower_book, lower_book_with_paintings,
-    lower_html_css, lower_skin, parse_document, serialize_document, skin_to_pc, validate_graph,
-    DiagnosticSeverity, Expr, MemoryFileLoader, MutationOp, PcGraph, TargetSchemaRegistry,
+use dotwork_paperclip::{
+    dotwork_schema_registry, lower_book, lower_book_with_paintings, lower_skin,
+    prepare_virtual_skin_entries, skin_to_pc,
+};
+use paperclip::{
+    apply_mutation, emit_html_preview, emit_react_tsx, lower_html_css, parse_document,
+    serialize_document, validate_graph, DiagnosticSeverity, Expr, MemoryFileLoader, MutationOp,
+    PcGraph,
 };
 
 fn repo_root() -> PathBuf {
@@ -34,7 +38,7 @@ fn html_css_benchmark_and_react_codegen_end_to_end() {
     );
 
     // Zero schema errors on our v2 showcase files!
-    let diags = validate_graph(&graph, &TargetSchemaRegistry::builtin());
+    let diags = validate_graph(&graph, &dotwork_schema_registry());
     let errors: Vec<_> = diags
         .iter()
         .filter(|d| d.severity == DiagnosticSeverity::Error)
@@ -135,7 +139,7 @@ fn currents_pc_compiles_to_real_dotwork_bundle_and_typed_bindings() {
     let pc_path = repo_root().join("examples/paperclip/currents.pc");
     let graph = PcGraph::load_fs(&pc_path).expect("load currents.pc + midnight.pc");
 
-    let diags = validate_graph(&graph, &TargetSchemaRegistry::builtin());
+    let diags = validate_graph(&graph, &dotwork_schema_registry());
     assert!(
         diags.iter().all(|d| d.severity != DiagnosticSeverity::Error),
         "currents.pc schema diagnostics: {diags:?}"
@@ -175,7 +179,7 @@ fn currents_pc_compiles_to_real_dotwork_bundle_and_typed_bindings() {
 
     // 2. Compile through real `dotwork-export` into a REAL `.dotwork` bundle (Metal MSL + GLSL ES 3.00 + SPIR-V)!
     let pc_dir = pc_path.parent().unwrap();
-    let (virtual_skin, remapped) = dotwork_pc::prepare_virtual_skin_entries(pc_dir, &skin);
+    let (virtual_skin, remapped) = prepare_virtual_skin_entries(pc_dir, &skin);
     let skin_json = serde_json::to_vec_pretty(&virtual_skin).expect("serialize skin.json");
     let virtual_skin_path = pc_dir.join("skin.json");
     let spices_dir = repo_root().join("libs/spices");
@@ -239,7 +243,7 @@ fn brushwork_voyage_pc_lowers_to_canonical_book_document() {
     let pc_path = repo_root().join("examples/paperclip/voyage.pc");
     let graph = PcGraph::load_fs(&pc_path).expect("load voyage.pc + midnight.pc");
 
-    let diags = validate_graph(&graph, &TargetSchemaRegistry::builtin());
+    let diags = validate_graph(&graph, &dotwork_schema_registry());
     assert!(
         diags.iter().all(|d| d.severity != DiagnosticSeverity::Error),
         "voyage.pc schema diagnostics: {diags:?}"
@@ -334,7 +338,7 @@ public component BadWave {
 "#;
     let mem_bad = MemoryFileLoader::default().with_file("bad.pc", bad_brushwork);
     let g_bad = PcGraph::load("bad.pc", &mem_bad).expect("parse bad.pc");
-    let diags = validate_graph(&g_bad, &TargetSchemaRegistry::builtin());
+    let diags = validate_graph(&g_bad, &dotwork_schema_registry());
     assert!(
         diags
             .iter()

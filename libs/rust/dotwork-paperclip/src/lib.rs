@@ -1,0 +1,20 @@
+//! `dotwork-paperclip`: Dotwork target adapter for [`paperclip`].
+//!
+//! Registers and lowers Dotwork's two first-party `.pc` targets:
+//! - `target dotwork/skin` (`skin.rs`): canonical `dotwork.skin/v1` IR (validated via
+//!   `dotwork_core` + `dotwork_schema`) + reverse `skin_to_pc` emitter.
+//! - `target dotwork/brushwork` (`book.rs`): canonical `dotwork_schema::book::BookDocument`
+//!   with normalized cast entities, multi-form variants, 3D spheres/landscapes/flows/arrows,
+//!   `Scene extends` inheritance, `omit`, backplates, and `Enter / Change / Exit` transitions.
+
+#![forbid(unsafe_code)]
+
+pub use paperclip;
+
+pub mod book;
+pub mod schema;
+pub mod skin;
+
+pub use book::{lower_book, lower_book_with_paintings};
+pub use schema::{brushwork_target_schema, dotwork_schema_registry, skin_target_schema};
+pub use skin::{lower_skin, prepare_virtual_skin_entries, skin_to_pc};

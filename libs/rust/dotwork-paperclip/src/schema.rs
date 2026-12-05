@@ -1,0 +1,104 @@
+//! Dotwork-specific Paperclip [`TargetSchema`] definitions (`dotwork/skin` and
+//! `dotwork/brushwork`) registered onto [`paperclip::TargetSchemaRegistry`].
+
+use paperclip::{ElementSchema, TargetSchema, TargetSchemaRegistry, TriggerSchema};
+
+/// Build a [`TargetSchemaRegistry`] preloaded with Paperclip's built-in `html` target plus
+/// Dotwork's `dotwork/skin` and `dotwork/brushwork` targets.
+pub fn dotwork_schema_registry() -> TargetSchemaRegistry {
+    let mut reg = TargetSchemaRegistry::builtin();
+    reg.register(skin_target_schema());
+    reg.register(brushwork_target_schema());
+    reg
+}
+
+pub fn skin_target_schema() -> TargetSchema {
+    TargetSchema {
+        id: "dotwork/skin".to_string(),
+        label: "Dotwork GPU Skin".to_string(),
+        description: "Portable GPU shader skin compiled to WGSL, Metal MSL, GLSL ES 300, and SPIR-V (.dotwork).".to_string(),
+        allow_unknown_elements: false,
+        elements: vec![
+            ElementSchema::new(
+                "Skin",
+                "Root skin runtime descriptor",
+                &["temporal", "mixSpace", "mix_space", "runtimeClass", "runtime_class", "sizes", "output"],
+                true,
+            ),
+            ElementSchema::new(
+                "Pass",
+                "Shader or compute rendering pass",
+                &["id", "kind", "entry", "uses", "stage", "inputs", "output", "feedback", "resize", "clear", "resolution"],
+                true,
+            ),
+            ElementSchema::new(
+                "Slot",
+                "External media/text slot fed into shader passes",
+                &["id", "kind", "label", "required", "default", "fallback"],
+                true,
+            ),
+            ElementSchema::new(
+                "Layer",
+                "Named compositional layer exposed in Studio",
+                &["id", "label", "kind", "params", "states"],
+                false,
+            ),
+        ],
+        triggers: vec![
+            TriggerSchema::new("tap", "tap", "User tap / click interaction"),
+            TriggerSchema::new("pointer", "pointer.down", "Pointer press/hover state"),
+            TriggerSchema::new("cue", "cue(\"ripple\")", "Named one-shot interactive cue"),
+            TriggerSchema::new("driver-threshold", "scroll > 0.5", "Continuous driver threshold"),
+            TriggerSchema::new("default-on", "true", "Variant active by default"),
+        ],
+    }
+}
+
+pub fn brushwork_target_schema() -> TargetSchema {
+    TargetSchema {
+        id: "dotwork/brushwork".to_string(),
+        label: "Dotwork Brushwork".to_string(),
+        description: "Painterly particle storybooks with 3D entities, sampled/decomposed paintings, flows, arrows, and wind transitions.".to_string(),
+        allow_unknown_elements: false,
+        elements: vec![
+            ElementSchema::new("Book", "Root Brushwork storybook", &["name", "title"], true),
+            ElementSchema::new(
+                "Backplate",
+                "Atmospheric backdrop layer behind scenes",
+                &["id", "label", "color", "depth", "size", "parallax", "opacity", "image"],
+                true,
+            ),
+            ElementSchema::new(
+                "Scene",
+                "Beat / scene holding entities (supports `Scene extends base`)",
+                &["name", "bg", "ambient", "wind", "look", "paper", "duration"],
+                false,
+            ),
+            ElementSchema::new(
+                "Entity",
+                "Cast entity with forms, procedural or sampled paintings, flows, and arrows",
+                &["kind", "dots", "painting", "source", "label"],
+                false,
+            ),
+            ElementSchema::new(
+                "Flow",
+                "Continuous particle motion flow on an entity",
+                &["kind", "amplitude", "speed", "far", "duration", "direction", "angle", "turns", "strength", "radius", "axis", "scale"],
+                true,
+            ),
+            ElementSchema::new(
+                "Arrow",
+                "Drawn particle path curve",
+                &["id", "points", "flowSpeed", "spread", "width", "color"],
+                true,
+            ),
+            ElementSchema::new("Remove", "Remove an inherited entity in `Scene extends`", &["id"], true),
+        ],
+        triggers: vec![
+            TriggerSchema::new("tap", "tap", "User tap / click interaction"),
+            TriggerSchema::new("cue", "cue(\"gust\")", "Named kinetic wind/motion cue"),
+            TriggerSchema::new("scene", "scene(\"act2\")", "Scene activation trigger"),
+            TriggerSchema::new("default-on", "true", "Variant active by default"),
+        ],
+    }
+}

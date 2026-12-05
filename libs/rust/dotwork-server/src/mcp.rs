@@ -1272,7 +1272,7 @@ async fn call_tool(store: Arc<SessionStore>, name: &str, args: Value) -> Result<
             Ok(reply)
         }
         "dotwork_target_schemas" => {
-            let reg = dotwork_pc::TargetSchemaRegistry::builtin();
+            let reg = dotwork_paperclip::dotwork_schema_registry();
             Ok(ToolReply::json(&json!({
                 "ok": true,
                 "schemas": reg.list(),

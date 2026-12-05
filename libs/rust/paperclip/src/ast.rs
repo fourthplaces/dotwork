@@ -469,3 +469,46 @@ impl Document {
         }
     }
 }
+
+/// Convert a Paperclip [`Expr`] into a plain JSON value for target lowerers and prop serialization.
+pub fn expr_to_json_value(expr: &Expr) -> serde_json::Value {
+    use serde_json::{Map, Value};
+    match expr {
+        Expr::Number(n) | Expr::Measurement { value: n, .. } => {
+            if n.fract() == 0.0 && n.abs() < 1e12 {
+                Value::from(*n as i64)
+            } else {
+                Value::from(*n)
+            }
+        }
+        Expr::Bool(b) => Value::Bool(*b),
+        Expr::HexColor(s) | Expr::Str(s) | Expr::Keyword(s) | Expr::RawCss(s) => {
+            Value::String(s.clone())
+        }
+        Expr::Reference(r) | Expr::Var(r) => Value::String(r.display()),
+        Expr::List(items) => Value::Array(items.iter().map(expr_to_json_value).collect()),
+        Expr::Map(entries) => {
+            let mut m = Map::new();
+            for (k, v) in entries {
+                m.insert(k.clone(), expr_to_json_value(v));
+            }
+            Value::Object(m)
+        }
+        Expr::FunctionCall { name, args } => {
+            let mut m = Map::new();
+            m.insert("kind".to_string(), Value::String(name.clone()));
+            for (i, a) in args.iter().enumerate() {
+                let key = a.name.clone().unwrap_or_else(|| format!("arg{i}"));
+                m.insert(key, expr_to_json_value(&a.value));
+            }
+            Value::Object(m)
+        }
+        Expr::Spaced(items) | Expr::Comma(items) => {
+            Value::Array(items.iter().map(expr_to_json_value).collect())
+        }
+        Expr::Range { min, max } => Value::Array(vec![
+            expr_to_json_value(min),
+            expr_to_json_value(max),
+        ]),
+    }
+}

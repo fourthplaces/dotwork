@@ -1,0 +1,12 @@
+[package]
+name = "paperclip"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Target-agnostic Paperclip (.pc) parser, multi-file semantic graph, collaborative AST mutations, serializer, pluggable TargetSchema validator, and HTML/CSS/React lowerer."
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true

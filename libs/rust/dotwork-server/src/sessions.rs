@@ -140,7 +140,7 @@ pub struct ProjectSourcesListing {
 /// Outcome of writing & validating a `.pc` source file inside a session.
 pub struct WritePcOutcome {
     pub snapshot: Value,
-    pub diagnostics: Vec<dotwork_pc::Diagnostic>,
+    pub diagnostics: Vec<paperclip::Diagnostic>,
     pub hot_reloaded: bool,
 }
 
@@ -498,7 +498,7 @@ impl SessionStore {
                 });
             }
             if src_path.is_file() && src_path.extension().and_then(OsStr::to_str) == Some("pc") {
-                let graph = dotwork_pc::PcGraph::load_fs(src_path)?;
+                let graph = paperclip::PcGraph::load_fs(src_path)?;
                 let target_str = graph.entry_doc()?.effective_target().to_string();
                 if let Ok(raw_pc) = std::fs::read_to_string(src_path) {
                     let fname = src_path
@@ -521,7 +521,7 @@ impl SessionStore {
                     });
                 }
                 if target_str == "dotwork/brushwork" {
-                    let book = dotwork_pc::lower_book(&graph, None)?;
+                    let book = dotwork_paperclip::lower_book(&graph, None)?;
                     if input.title.is_none() {
                         if let Some(ref bname) = book.name {
                             title = bname.clone();
@@ -801,8 +801,8 @@ impl SessionStore {
                 }
             }
         }
-        let pc_doc = dotwork_pc::skin_to_pc(&skin);
-        Ok(dotwork_pc::serialize_document(&pc_doc))
+        let pc_doc = dotwork_paperclip::skin_to_pc(&skin);
+        Ok(paperclip::serialize_document(&pc_doc))
     }
 
     /// Compute the default export filename for a session + format without rendering anything yet.
@@ -1303,7 +1303,7 @@ impl SessionStore {
                     }
                 }
                 if let Some((pc_name, pc_text)) = item.pc_file {
-                    let target = dotwork_pc::parse_document(&pc_text, &pc_name)
+                    let target = paperclip::parse_document(&pc_text, &pc_name)
                         .map(|d| d.effective_target().to_string())
                         .unwrap_or_else(|_| "any".to_string());
                     let id = Path::new(&pc_name)
@@ -1560,7 +1560,7 @@ impl SessionStore {
         if clean.is_empty() || clean.contains("..") {
             return Err(format!("Invalid .pc path \"{rel_path}\"."));
         }
-        let parsed = dotwork_pc::parse_document(content, clean).map_err(|e| e.to_string())?;
+        let parsed = paperclip::parse_document(content, clean).map_err(|e| e.to_string())?;
         let target = parsed.effective_target().to_string();
 
         let (rev, snap, diagnostics, hot_reloaded) = {
@@ -1587,16 +1587,16 @@ impl SessionStore {
             }
 
             // Load full in-memory PcGraph and run TargetSchema validation
-            let mut mem = dotwork_pc::MemoryFileLoader::default();
+            let mut mem = paperclip::MemoryFileLoader::default();
             for (k, v) in &s.pc_files {
                 mem = mem.with_file(k.clone(), v.clone());
             }
-            let registry = dotwork_pc::TargetSchemaRegistry::builtin();
+            let registry = dotwork_paperclip::dotwork_schema_registry();
             let mut diagnostics = Vec::new();
             let mut hot_reloaded = false;
 
-            if let Ok(graph) = dotwork_pc::PcGraph::load(clean, &mem) {
-                diagnostics = dotwork_pc::validate_graph(&graph, &registry);
+            if let Ok(graph) = paperclip::PcGraph::load(clean, &mem) {
+                diagnostics = paperclip::validate_graph(&graph, &registry);
             }
 
             // Live hot-reload Brushwork (`book.json`) when editing brushwork.pc or theme.pc
@@ -1611,7 +1611,7 @@ impl SessionStore {
                 None
             };
             if let Some(bw_path) = brushwork_entry {
-                if let Ok(graph) = dotwork_pc::PcGraph::load(&bw_path, &mem) {
+                if let Ok(graph) = paperclip::PcGraph::load(&bw_path, &mem) {
                     // Extract any previously sampled/decomposed paintings so live .pc edits NEVER clobber them!
                     let existing_paintings = s
                         .assets
@@ -1619,9 +1619,11 @@ impl SessionStore {
                         .and_then(|b| serde_json::from_slice::<Value>(b).ok())
                         .and_then(|v| v.get("paintings").and_then(Value::as_object).cloned())
                         .unwrap_or_default();
-                    if let Ok(book) =
-                        dotwork_pc::lower_book_with_paintings(&graph, None, &existing_paintings)
-                    {
+                    if let Ok(book) = dotwork_paperclip::lower_book_with_paintings(
+                        &graph,
+                        None,
+                        &existing_paintings,
+                    ) {
                         if !book.scenes.is_empty() {
                             s.assets
                                 .insert("book.json".to_string(), book.to_json().into_bytes());
@@ -1634,7 +1636,7 @@ impl SessionStore {
 
             // Live hot-reload Skin palette params when editing theme.pc on a WGSL skin session
             if clean == "theme.pc" && s.engine.as_deref() == Some("render-module") {
-                if let Ok(graph) = dotwork_pc::PcGraph::load("theme.pc", &mem) {
+                if let Ok(graph) = paperclip::PcGraph::load("theme.pc", &mem) {
                     let tokens = graph.collect_visible_tokens("theme.pc");
                     if let Ok(d) = s.active_design_mut() {
                         for (k, expr) in tokens {
@@ -2391,10 +2393,11 @@ fn load_or_compile_source(path: &Path) -> Result<PackedBundle, String> {
         return PackedBundle::read_file(path).map_err(|e| e.to_string());
     }
     if path.is_file() && path.extension().and_then(OsStr::to_str) == Some("pc") {
-        let graph = dotwork_pc::PcGraph::load_fs(path)?;
-        let skin = dotwork_pc::lower_skin(&graph, None)?;
+        let graph = paperclip::PcGraph::load_fs(path)?;
+        let skin = dotwork_paperclip::lower_skin(&graph, None)?;
         let dir = path.parent().unwrap_or(Path::new(".")).to_path_buf();
-        let (virtual_skin, remapped) = dotwork_pc::prepare_virtual_skin_entries(&dir, &skin);
+        let (virtual_skin, remapped) =
+            dotwork_paperclip::prepare_virtual_skin_entries(&dir, &skin);
         let skin_json = serde_json::to_vec_pretty(&virtual_skin)
             .map_err(|e| format!("serialize lowered .pc skin: {e}"))?;
         let virtual_skin_path = dir.join(SKIN_FILE);
