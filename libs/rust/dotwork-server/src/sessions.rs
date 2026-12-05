@@ -1464,6 +1464,102 @@ impl SessionStore {
         })
     }
 
+    /// Async Vision-enhanced synthesis: when targeting Brushwork (`brushwork-painting` or
+    /// `brushwork-storyboard`), runs the active Vision provider (native macOS CoreML Vision
+    /// `VNGenerateForegroundInstanceMaskRequest` on macOS, or Qwen layered decomposition in the
+    /// cloud) on visual sources that don't yet have a `cutout` derived layer, persists the
+    /// lifted cutout + alpha mask onto the project sources, and then runs `synthesize_style`.
+    pub async fn synthesize_style_with_vision(
+        &self,
+        session_id: &str,
+        style_id: &str,
+        author: &str,
+    ) -> Result<(SynthesizedOutput, Value), String> {
+        if style_id == "brushwork-painting" || style_id == "brushwork-storyboard" {
+            let candidates: Vec<(String, Vec<u8>)> = {
+                let guard = self.sessions.read().expect("session lock");
+                let s = guard
+                    .get(session_id)
+                    .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+                let limit = if style_id == "brushwork-storyboard" {
+                    s.sources.len()
+                } else {
+                    1
+                };
+                s.sources
+                    .iter()
+                    .filter_map(|src| {
+                        let already_cut = src.derived.iter().any(|d| d.kind == "cutout");
+                        if already_cut {
+                            return None;
+                        }
+                        if src.media_type.starts_with("image/") && src.media_type != "image/svg+xml" {
+                            let path = src.embedded_path.as_deref()?;
+                            let bytes = s.sources_files.get(path)?.clone();
+                            Some((src.id.clone(), bytes))
+                        } else if let Some(d) = src
+                            .derived
+                            .iter()
+                            .find(|d| d.kind == "pdf-page" || d.kind == "contact-sheet")
+                        {
+                            let bytes = s.sources_files.get(&d.path)?.clone();
+                            Some((src.id.clone(), bytes))
+                        } else {
+                            None
+                        }
+                    })
+                    .take(limit)
+                    .collect()
+            };
+
+            if !candidates.is_empty() && self.vision.capabilities().ready {
+                for (src_id, img_bytes) in candidates {
+                    if let Ok(res) = self.vision.run(VisionOp::Decompose, &img_bytes).await {
+                        let mut guard = self.sessions.write().expect("session lock");
+                        if let Some(s) = guard.get_mut(session_id) {
+                            if let Some(src) = s.sources.iter_mut().find(|item| item.id == src_id) {
+                                if let Some(cutout) = res.cutout_png {
+                                    let rel = format!("derived/{src_id}-cutout.png");
+                                    let dims = image::load_from_memory(&cutout)
+                                        .ok()
+                                        .map(|img| (img.width(), img.height()));
+                                    let fg_pal = ingest::extract_foreground_palette_from_bytes(&cutout, 7);
+                                    if !fg_pal.is_empty() {
+                                        src.palette = fg_pal;
+                                    }
+                                    s.sources_files.insert(rel.clone(), cutout);
+                                    src.derived.push(crate::dotproj::DerivedArtifact {
+                                        kind: "cutout".to_string(),
+                                        path: rel,
+                                        media_type: "image/png".to_string(),
+                                        width: dims.map(|d| d.0),
+                                        height: dims.map(|d| d.1),
+                                    });
+                                }
+                                if let Some(mask) = res.mask_png {
+                                    let rel = format!("derived/{src_id}-mask.png");
+                                    let dims = image::load_from_memory(&mask)
+                                        .ok()
+                                        .map(|img| (img.width(), img.height()));
+                                    s.sources_files.insert(rel.clone(), mask);
+                                    src.derived.push(crate::dotproj::DerivedArtifact {
+                                        kind: "mask".to_string(),
+                                        path: rel,
+                                        media_type: "image/png".to_string(),
+                                        width: dims.map(|d| d.0),
+                                        height: dims.map(|d| d.1),
+                                    });
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        self.synthesize_style(session_id, style_id, author)
+    }
+
     /// Synthesize a Paperclip `.pc` target + playable Studio output (`brushwork-storyboard`,
     /// `brushwork-painting`, `brushwork-abstract`, `skin-currents`, `html-card`) from this
     /// session's attached media sources.

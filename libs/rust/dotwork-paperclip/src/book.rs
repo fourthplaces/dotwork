@@ -415,9 +415,10 @@ fn lower_entity_component(graph: &PcGraph, file: &str, comp: &ComponentDecl) -> 
                 .insert("forms".to_string(), Value::Object(forms_map));
         }
 
-        // Child sub-parts inside an entity (`Flow`, `Arrow`, `Part`, `Solid`)
+        // Child sub-parts inside an entity (`Flow`, `Arrow`, `Bone`/`Swing` + nested `Joint`, `Part`, `Solid`)
         let mut flows = Vec::new();
         let mut arrows = Vec::new();
+        let mut swings = Vec::new();
         for ch in &render.children {
             if let ChildNode::Element(ch_el) = ch {
                 let mut obj = Map::new();
@@ -438,6 +439,35 @@ fn lower_entity_component(graph: &PcGraph, file: &str, comp: &ComponentDecl) -> 
                 match ch_el.tag.as_str() {
                     "Flow" => flows.push(Value::Object(obj)),
                     "Arrow" | "Path" => arrows.push(Value::Object(obj)),
+                    "Bone" | "Swing" => {
+                        // Collect nested `Joint` children into `joints: [...]` for Brushwork's BONES chain!
+                        let mut joints = Vec::new();
+                        for jnode in &ch_el.children {
+                            if let ChildNode::Element(j_el) = jnode {
+                                if j_el.tag == "Joint" {
+                                    let mut jobj = Map::new();
+                                    for (jk, jv) in &j_el.args {
+                                        jobj.insert(
+                                            jk.clone(),
+                                            expr_to_json_value(&graph.resolve_expr(file, jv)),
+                                        );
+                                    }
+                                    for js in &j_el.styles {
+                                        for (jk, jv) in graph.flatten_style_block(file, js) {
+                                            jobj.insert(jk, expr_to_json_value(&jv));
+                                        }
+                                    }
+                                    joints.push(Value::Object(jobj));
+                                }
+                            }
+                        }
+                        if !joints.is_empty() {
+                            obj.insert("joints".to_string(), Value::Array(joints));
+                        }
+                        // Remove internal `id` on Brushwork swing objects if redundant so `said.js` reads cleanly
+                        obj.remove("id");
+                        swings.push(Value::Object(obj));
+                    }
                     other => {
                         ent.unknown.insert(other.to_lowercase(), Value::Object(obj));
                     }
@@ -450,6 +480,10 @@ fn lower_entity_component(graph: &PcGraph, file: &str, comp: &ComponentDecl) -> 
         if !arrows.is_empty() {
             ent.unknown
                 .insert("arrows".to_string(), Value::Array(arrows));
+        }
+        if !swings.is_empty() {
+            ent.unknown
+                .insert("swing".to_string(), Value::Array(swings));
         }
     }
 

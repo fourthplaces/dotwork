@@ -916,10 +916,11 @@ async fn synthesize_style(
         .and_then(Value::as_str)
         .unwrap_or("designer")
         .to_string();
-    let sid = id.clone();
-    let res = tokio::task::spawn_blocking(move || store.synthesize_style(&sid, &style_id, &author)).await;
-    match res {
-        Ok(Ok((synth, snapshot))) => ok_json(json!({
+    match store
+        .synthesize_style_with_vision(&id, &style_id, &author)
+        .await
+    {
+        Ok((synth, snapshot)) => ok_json(json!({
             "ok": true,
             "sessionId": id,
             "styleId": synth.style_id,
@@ -929,8 +930,7 @@ async fn synthesize_style(
             "pcEntries": synth.pc_entries,
             "snapshot": snapshot,
         })),
-        Ok(Err(e)) => err_json(StatusCode::BAD_REQUEST, e),
-        Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+        Err(e) => err_json(StatusCode::BAD_REQUEST, e),
     }
 }
 

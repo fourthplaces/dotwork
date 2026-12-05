@@ -94,6 +94,24 @@ pub fn brushwork_target_schema() -> TargetSchema {
                 &["id", "points", "flowSpeed", "spread", "width", "color"],
                 true,
             ),
+            ElementSchema::new(
+                "Bone",
+                "Articulated 3D wing/limb swing hinge on an entity part (supports nested `Joint` children)",
+                &["part", "about", "hinge", "axis", "angle", "duration", "phase", "lag", "set", "power", "answers", "rides", "heavy", "sits"],
+                false,
+            ),
+            ElementSchema::new(
+                "Swing",
+                "Alias for `Bone` (articulated swing hinge on an entity or part)",
+                &["part", "about", "hinge", "axis", "angle", "duration", "phase", "lag", "set", "power", "answers", "rides", "heavy", "sits"],
+                false,
+            ),
+            ElementSchema::new(
+                "Joint",
+                "Flexing secondary bone joint along a `Bone` limb (elbow/wrist/wingtip)",
+                &["about", "angle", "set", "late", "soft"],
+                true,
+            ),
             ElementSchema::new("Remove", "Remove an inherited entity in `Scene extends`", &["id"], true),
         ],
         triggers: vec![

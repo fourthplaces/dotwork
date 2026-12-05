@@ -1098,3 +1098,152 @@ public component Lagoon {
     assert!(esm.ok);
     assert!(esm.js.contains("custom/watercolor"));
 }
+
+#[test]
+fn cutout_winged_subject_rigs_three_parts_and_valid_paperclip_bones() {
+    use dotwork_server::ingest::image_to_brushwork_layers_with_cutout;
+    use image::{ImageBuffer, ImageFormat, Rgba};
+    use std::io::Cursor;
+
+    // Synthesize a symmetric Blue Morpho butterfly on white paper + transparent CoreML cutout
+    let (w, h) = (240u32, 160u32);
+    let mut orig = ImageBuffer::from_pixel(w, h, Rgba([255u8, 255, 255, 255]));
+    let mut cutout = ImageBuffer::from_pixel(w, h, Rgba([0u8, 0, 0, 0]));
+    for y in 0..h {
+        for x in 0..w {
+            let nx = (x as f32 / w as f32) - 0.5;
+            let ny = (y as f32 / h as f32) - 0.5;
+            let in_body = nx.abs() < 0.04 && ny.abs() < 0.25;
+            let lx = (nx + 0.22) / 0.22;
+            let rx = (nx - 0.22) / 0.22;
+            let wy = ny / 0.34;
+            let in_left = lx * lx + wy * wy < 0.85;
+            let in_right = rx * rx + wy * wy < 0.85;
+            if in_body {
+                let c = Rgba([40, 42, 46, 255]);
+                orig.put_pixel(x, y, c);
+                cutout.put_pixel(x, y, c);
+            } else if in_left || in_right {
+                let c = Rgba([58, 198, 232, 255]);
+                orig.put_pixel(x, y, c);
+                cutout.put_pixel(x, y, c);
+            }
+        }
+    }
+    let mut orig_bytes = Vec::new();
+    image::DynamicImage::ImageRgba8(orig)
+        .write_to(&mut Cursor::new(&mut orig_bytes), ImageFormat::Png)
+        .unwrap();
+    let mut cut_bytes = Vec::new();
+    image::DynamicImage::ImageRgba8(cutout)
+        .write_to(&mut Cursor::new(&mut cut_bytes), ImageFormat::Png)
+        .unwrap();
+
+    let decomp = image_to_brushwork_layers_with_cutout(
+        &orig_bytes,
+        Some(&cut_bytes),
+        "morpho",
+        4000,
+    )
+    .expect("decompose butterfly cutout");
+
+    assert!(decomp.used_coreml_cutout);
+    assert!(decomp.has_wing_rig, "symmetric butterfly should auto-rig wing bones");
+    assert!(
+        decomp.env_painting.is_none(),
+        "clean white paper backdrop should omit noisy env dots"
+    );
+    assert_eq!(
+        decomp.subject_painting["parts"],
+        serde_json::json!(["body", "left_wing", "right_wing"])
+    );
+    let ps = decomp.subject_painting["p"].as_array().unwrap();
+    assert!(ps.iter().any(|v| v == 0), "body dots present");
+    assert!(ps.iter().any(|v| v == 1), "left_wing dots present");
+    assert!(ps.iter().any(|v| v == 2), "right_wing dots present");
+}
+
+#[tokio::test]
+#[ignore = "Manual macOS CoreML Vision runner invoked with DOTWORK_MAGIC_DROP_INPUT + DOTWORK_MAGIC_DROP_OUT_DIR"]
+async fn run_real_coreml_magic_drop_from_env() {
+    let input_path = PathBuf::from(
+        std::env::var("DOTWORK_MAGIC_DROP_INPUT").expect("set DOTWORK_MAGIC_DROP_INPUT"),
+    );
+    let out_dir = PathBuf::from(
+        std::env::var("DOTWORK_MAGIC_DROP_OUT_DIR").expect("set DOTWORK_MAGIC_DROP_OUT_DIR"),
+    );
+    std::fs::create_dir_all(&out_dir).expect("create out_dir");
+
+    let store = SessionStore::new(
+        LlmDesignerProvider::from_env(),
+        AutoVisionProvider::from_env(),
+        false,
+    );
+    let (sid, _, _) = store
+        .open_session(OpenSessionInput {
+            title: Some("Blue Morpho Butterfly".to_string()),
+            engine: Some("particle".to_string()),
+            ..Default::default()
+        })
+        .expect("open session");
+
+    let filename = input_path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("butterfly.jpg")
+        .to_string();
+    let bytes = std::fs::read(&input_path).expect("read input image");
+
+    store
+        .ingest_attachments(
+            &sid,
+            vec![dotwork_server::ingest::AttachmentInput {
+                filename: "blue-morpho.jpg".to_string(),
+                bytes: Some(bytes),
+                disk_path: None,
+                media_type: Some("image/jpeg".to_string()),
+                role: None,
+                note: Some(format!("Original sketch: {filename}")),
+            }],
+            "designer",
+        )
+        .expect("ingest butterfly");
+
+    let (synth, _snap) = store
+        .synthesize_style_with_vision(&sid, "brushwork-painting", "designer")
+        .await
+        .expect("synthesize brushwork with CoreML Vision");
+
+    println!("SYNTHESIS SUMMARY: {}", synth.summary);
+
+    // Save CoreML cutout + mask derived artifacts
+    let listing = store.list_sources(&sid).expect("list sources");
+    for src in &listing.sources {
+        for d in &src.derived {
+            if let Some(b) = listing.files.get(&d.path) {
+                let out_name = format!("{}.png", d.kind);
+                std::fs::write(out_dir.join(&out_name), b).expect("write derived png");
+                println!("WROTE derived/{out_name}: {} bytes ({:?}x{:?})", b.len(), d.width, d.height);
+            }
+        }
+    }
+
+    // Save Paperclip .pc files + validate via Paperclip compiler
+    for (name, content) in &synth.pc_files {
+        std::fs::write(out_dir.join(name), content).expect("write .pc file");
+        println!("WROTE {name}: {} bytes", content.len());
+    }
+    let validation = store.validate_pc_workspace(&sid, false).expect("validate .pc");
+    println!("PC VALIDATION: {}", serde_json::to_string_pretty(&validation).unwrap());
+    assert_eq!(validation["ok"], true, "generated brushwork.pc must validate cleanly!");
+
+    if let Some(book_bytes) = &synth.book_json {
+        std::fs::write(out_dir.join("book.json"), book_bytes).expect("write book.json");
+        println!("WROTE book.json: {} bytes", book_bytes.len());
+    }
+
+    let dotproj_bytes = store.export_dotproj(&sid, None).expect("export .dotproj");
+    std::fs::write(out_dir.join("blue-morpho.dotproj"), &dotproj_bytes)
+        .expect("write blue-morpho.dotproj");
+    println!("WROTE blue-morpho.dotproj: {} bytes", dotproj_bytes.len());
+}

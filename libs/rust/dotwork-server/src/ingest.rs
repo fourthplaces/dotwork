@@ -802,9 +802,59 @@ pub fn image_to_brushwork_painting(
     }))
 }
 
+/// Result of decomposing an image (optionally with a CoreML / Qwen foreground alpha cutout)
+/// into Brushwork painterly layers + optional anatomical wing bone rigging.
+#[derive(Debug, Clone)]
+pub struct BrushworkLayerDecomposition {
+    pub env_painting: Option<Value>,
+    pub subject_painting: Value,
+    pub used_coreml_cutout: bool,
+    pub has_wing_rig: bool,
+    pub subject_dots: usize,
+    pub env_dots: usize,
+}
+
 /// Decompose an image into two distinct painterly Brushwork layers (`env` background/atmosphere
-/// and `subject` foreground focal strokes) using border-color distance, local edge gradient,
-/// chroma saturation, and gentle center-focus saliency.
+/// and `subject` foreground focal strokes). When `cutout_png` is supplied (e.g. lifted via
+/// macOS CoreML `VNGenerateForegroundInstanceMaskRequest` or Qwen layered decomposition),
+/// the foreground subject is sampled cleanly from the lifted alpha cutout, tight-cropped,
+/// enhanced with per-dot Sobel brushstroke orientation (`a`), and tagged with anatomical
+/// `parts` (`["body", "left_wing", "right_wing"]`) when bilateral winged geometry is detected.
+pub fn image_to_brushwork_layers_with_cutout(
+    img_bytes: &[u8],
+    cutout_png: Option<&[u8]>,
+    stem: &str,
+    max_total_dots: usize,
+) -> Result<BrushworkLayerDecomposition, String> {
+    let img = image::load_from_memory(img_bytes)
+        .map_err(|e| format!("decode image for Brushwork layer decomposition: {e}"))?;
+
+    if let Some(cut_bytes) = cutout_png {
+        if let Ok(cut_img) = image::load_from_memory(cut_bytes) {
+            return decompose_from_coreml_cutout(&img, &cut_img, stem, max_total_dots);
+        }
+    }
+
+    let (env_val, subj_val) = decompose_heuristic(&img, stem, max_total_dots)?;
+    let subject_dots = subj_val
+        .get("x")
+        .and_then(Value::as_array)
+        .map_or(0, Vec::len);
+    let env_dots = env_val
+        .get("x")
+        .and_then(Value::as_array)
+        .map_or(0, Vec::len);
+    Ok(BrushworkLayerDecomposition {
+        env_painting: Some(env_val),
+        subject_painting: subj_val,
+        used_coreml_cutout: false,
+        has_wing_rig: false,
+        subject_dots,
+        env_dots,
+    })
+}
+
+/// Backward-compatible heuristic decomposition helper returning `(env, subject)`.
 pub fn image_to_brushwork_layers(
     img_bytes: &[u8],
     stem: &str,
@@ -812,7 +862,480 @@ pub fn image_to_brushwork_layers(
 ) -> Result<(Value, Value), String> {
     let img = image::load_from_memory(img_bytes)
         .map_err(|e| format!("decode image for Brushwork layer decomposition: {e}"))?;
-    let palette_hex = extract_palette_from_image(&img, 12);
+    decompose_heuristic(&img, stem, max_total_dots)
+}
+
+fn decompose_from_coreml_cutout(
+    orig_img: &image::DynamicImage,
+    cut_img: &image::DynamicImage,
+    stem: &str,
+    max_total_dots: usize,
+) -> Result<BrushworkLayerDecomposition, String> {
+    let rgba = cut_img.to_rgba8();
+    let (cw, ch) = rgba.dimensions();
+    if cw == 0 || ch == 0 {
+        return Err("CoreML cutout image is empty".to_string());
+    }
+
+    // 1. Find tight bounding box of CoreML-lifted foreground pixels (alpha >= 48)
+    let mut min_x = cw;
+    let mut min_y = ch;
+    let mut max_x = 0u32;
+    let mut max_y = 0u32;
+    let mut fg_count = 0u64;
+    for y in 0..ch {
+        for x in 0..cw {
+            let p = rgba.get_pixel(x, y);
+            if p[3] >= 48 {
+                min_x = min_x.min(x);
+                min_y = min_y.min(y);
+                max_x = max_x.max(x);
+                max_y = max_y.max(y);
+                fg_count += 1;
+            }
+        }
+    }
+    if fg_count < 64 || max_x <= min_x || max_y <= min_y {
+        let (env_val, subj_val) = decompose_heuristic(orig_img, stem, max_total_dots)?;
+        let subject_dots = subj_val.get("x").and_then(Value::as_array).map_or(0, Vec::len);
+        let env_dots = env_val.get("x").and_then(Value::as_array).map_or(0, Vec::len);
+        return Ok(BrushworkLayerDecomposition {
+            env_painting: Some(env_val),
+            subject_painting: subj_val,
+            used_coreml_cutout: false,
+            has_wing_rig: false,
+            subject_dots,
+            env_dots,
+        });
+    }
+
+    let fg_w = (max_x - min_x + 1) as f32;
+    let fg_h = (max_y - min_y + 1) as f32;
+    let pad_x = ((fg_w * 0.04).round() as u32).max(2);
+    let pad_y = ((fg_h * 0.04).round() as u32).max(2);
+    let crop_x = min_x.saturating_sub(pad_x);
+    let crop_y = min_y.saturating_sub(pad_y);
+    let crop_w = ((max_x + 1 + pad_x).min(cw)).saturating_sub(crop_x).max(1);
+    let crop_h = ((max_y + 1 + pad_y).min(ch)).saturating_sub(crop_y).max(1);
+
+    let cropped = cut_img.crop_imm(crop_x, crop_y, crop_w, crop_h);
+    let fg_aspect = (crop_h as f32 / crop_w.max(1) as f32).clamp(0.35, 1.8);
+    let target_w = 640u32;
+    let target_h = ((target_w as f32) * fg_aspect).round().max(180.0) as u32;
+
+    // High-resolution sampling grid strictly over the lifted foreground subject
+    let grid_w = 220u32;
+    let grid_h = ((grid_w as f32) * fg_aspect).round().max(80.0) as u32;
+    let grid = cropped
+        .resize_exact(grid_w, grid_h, FilterType::Triangle)
+        .to_rgba8();
+
+    // Extract a crisp 16-color palette strictly from high-alpha lifted foreground pixels
+    // (preserving dark outlines, vibrant cyan/violet wing hues, and crimson accent spots!)
+    let mut fg_palette_hex = extract_foreground_palette(&grid, 16);
+    if fg_palette_hex.is_empty() {
+        fg_palette_hex = extract_palette_from_image(&cropped, 12);
+    }
+    if fg_palette_hex.is_empty() {
+        return Err("lifted foreground subject contains no sampleable colors".to_string());
+    }
+    let palette_rgb: Vec<[u8; 3]> = fg_palette_hex
+        .iter()
+        .map(|h| parse_hex_rgb(h).unwrap_or([220, 220, 230]))
+        .collect();
+
+    // Check bilateral symmetry to detect winged subjects (butterflies, moths, birds)
+    let mut sym_both = 0u64;
+    let mut sym_either = 0u64;
+    let mut left_wing_px = 0u64;
+    let mut right_wing_px = 0u64;
+    let mut center_px = 0u64;
+    for gy in 0..grid_h {
+        for gx in 0..(grid_w / 2) {
+            let mx = grid_w - 1 - gx;
+            let la = grid.get_pixel(gx, gy)[3] >= 64;
+            let ra = grid.get_pixel(mx, gy)[3] >= 64;
+            if la && ra {
+                sym_both += 1;
+            }
+            if la || ra {
+                sym_either += 1;
+            }
+        }
+        for gx in 0..grid_w {
+            if grid.get_pixel(gx, gy)[3] >= 64 {
+                let nx = (gx as f32 / grid_w as f32) - 0.5;
+                if nx.abs() <= 0.068 {
+                    center_px += 1;
+                } else if nx < -0.068 {
+                    left_wing_px += 1;
+                } else {
+                    right_wing_px += 1;
+                }
+            }
+        }
+    }
+    let symmetry_ratio = sym_both as f32 / sym_either.max(1) as f32;
+    let width_over_height = fg_w / fg_h.max(1.0);
+    let has_wing_rig = width_over_height >= 0.92
+        && symmetry_ratio >= 0.52
+        && center_px >= 60
+        && left_wing_px >= 180
+        && right_wing_px >= 180;
+
+    // Collect foreground pixels with Sobel stroke orientation (`a` in 0..179, 255 = flat)
+    // and anatomical part index (`0 = body`, `1 = left_wing`, `2 = right_wing`)
+    let lum = |gx: i32, gy: i32| -> f32 {
+        let x = gx.clamp(0, grid_w as i32 - 1) as u32;
+        let y = gy.clamp(0, grid_h as i32 - 1) as u32;
+        let p = grid.get_pixel(x, y);
+        if p[3] < 40 {
+            255.0
+        } else {
+            0.299 * p[0] as f32 + 0.587 * p[1] as f32 + 0.114 * p[2] as f32
+        }
+    };
+
+    struct FgDot {
+        gx: u32,
+        gy: u32,
+        ci: usize,
+        angle: u32,
+        part: usize,
+    }
+    let mut fg_dots: Vec<FgDot> = Vec::new();
+    for gy in 0..grid_h {
+        for gx in 0..grid_w {
+            let p = grid.get_pixel(gx, gy);
+            // Skip transparent exterior and semi-transparent near-white CoreML fringe halos
+            if p[3] < 56 {
+                continue;
+            }
+            if p[3] < 190 && p[0] > 235 && p[1] > 235 && p[2] > 235 {
+                continue;
+            }
+            let ci = nearest_palette_index([p[0], p[1], p[2]], &palette_rgb);
+            // Compute local gradient; brush stroke runs perpendicular to the gradient
+            let ix = gx as i32;
+            let iy = gy as i32;
+            let gx_sobel = -lum(ix - 1, iy - 1) - 2.0 * lum(ix - 1, iy) - lum(ix - 1, iy + 1)
+                + lum(ix + 1, iy - 1)
+                + 2.0 * lum(ix + 1, iy)
+                + lum(ix + 1, iy + 1);
+            let gy_sobel = -lum(ix - 1, iy - 1) - 2.0 * lum(ix, iy - 1) - lum(ix + 1, iy - 1)
+                + lum(ix - 1, iy + 1)
+                + 2.0 * lum(ix, iy + 1)
+                + lum(ix + 1, iy + 1);
+            let mag = (gx_sobel * gx_sobel + gy_sobel * gy_sobel).sqrt();
+            let angle = if mag > 18.0 {
+                // Tangent perpendicular to gradient, mapped to [0, 180)
+                let deg = ((-gx_sobel).atan2(gy_sobel).to_degrees()).rem_euclid(180.0);
+                (deg.round() as u32).min(179)
+            } else {
+                255
+            };
+
+            let nx = (gx as f32 / grid_w as f32) - 0.5;
+            let ny = (gy as f32 / grid_h as f32) - 0.5;
+            let part = if !has_wing_rig {
+                0
+            } else if (ny < -0.28 && nx.abs() <= 0.14) || (nx.abs() <= 0.040 && ny <= 0.16) {
+                // Head, thorax, abdomen, and twin antennae stay anchored on `body`;
+                // full forewings + hindwings articulate cleanly on `left_wing` / `right_wing`.
+                0
+            } else if nx < 0.0 {
+                1
+            } else {
+                2
+            };
+
+            fg_dots.push(FgDot {
+                gx,
+                gy,
+                ci,
+                angle,
+                part,
+            });
+        }
+    }
+
+    if fg_dots.is_empty() {
+        return Err("no foreground dots remained after CoreML cutout".to_string());
+    }
+
+    // Check whether the original background outside the CoreML mask is clean white paper
+    let orig_grid = orig_img.resize_exact(160, (160.0 * (orig_img.height() as f32 / orig_img.width().max(1) as f32).clamp(0.35, 1.8)).round().max(64.0) as u32, FilterType::Triangle).to_rgba8();
+    let (ogw, ogh) = orig_grid.dimensions();
+    let mask_grid = cut_img.resize_exact(ogw, ogh, FilterType::Triangle).to_rgba8();
+    let mut bg_total = 0u64;
+    let mut bg_white = 0u64;
+    let mut bg_pts: Vec<(u32, u32, [u8; 3])> = Vec::new();
+    for gy in 0..ogh {
+        for gx in 0..ogw {
+            let ma = mask_grid.get_pixel(gx, gy)[3];
+            if ma < 36 {
+                let p = orig_grid.get_pixel(gx, gy);
+                bg_total += 1;
+                if p[3] < 40 || (p[0] > 235 && p[1] > 235 && p[2] > 235) {
+                    bg_white += 1;
+                } else {
+                    bg_pts.push((gx, gy, [p[0], p[1], p[2]]));
+                }
+            }
+        }
+    }
+    let background_is_blank_paper = bg_total == 0 || (bg_white as f32 / bg_total as f32) >= 0.78 || bg_pts.len() < 120;
+
+    // Allocate dot budget: if background is clean paper, give ALL dots to the lifted subject!
+    let subj_budget = if background_is_blank_paper {
+        max_total_dots.max(5200)
+    } else {
+        (max_total_dots * 64) / 100
+    };
+    let limit = subj_budget.min(fg_dots.len()).max(200.min(fg_dots.len()));
+    let stride = (fg_dots.len() as f64 / limit.max(1) as f64).max(1.0);
+    let sx = target_w as f32 / grid_w as f32;
+    let sy = target_h as f32 / grid_h as f32;
+
+    let mut xs = Vec::with_capacity(limit);
+    let mut ys = Vec::with_capacity(limit);
+    let mut cs = Vec::with_capacity(limit);
+    let mut as_vec = Vec::with_capacity(limit);
+    let mut ps = Vec::with_capacity(limit);
+    let mut hash_state: u32 = 0x9e37_79b9;
+    let mut next_jitter = || -> f32 {
+        hash_state = hash_state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        ((hash_state >> 16) as f32 / 65535.0) - 0.5
+    };
+    for i in 0..limit {
+        let idx = ((i as f64) * stride).floor() as usize;
+        if let Some(dot) = fg_dots.get(idx) {
+            let x = ((dot.gx as f32 + 0.5 + next_jitter() * 0.65) * sx)
+                .round()
+                .clamp(2.0, (target_w - 2) as f32) as u32;
+            let y = ((dot.gy as f32 + 0.5 + next_jitter() * 0.65) * sy)
+                .round()
+                .clamp(2.0, (target_h - 2) as f32) as u32;
+            xs.push(x);
+            ys.push(y);
+            cs.push(dot.ci);
+            as_vec.push(dot.angle);
+            ps.push(dot.part);
+        }
+    }
+
+    let subject_dots = xs.len();
+    let mut subj_obj = json!({
+        "picture": format!("{stem}.subject"),
+        "width": target_w,
+        "height": target_h,
+        "painted": 0.46,
+        "palette": fg_palette_hex,
+        "x": xs,
+        "y": ys,
+        "c": cs,
+        "a": as_vec,
+    });
+    if has_wing_rig {
+        if let Some(m) = subj_obj.as_object_mut() {
+            m.insert("parts".to_string(), json!(["body", "left_wing", "right_wing"]));
+            m.insert("p".to_string(), json!(ps));
+        }
+    }
+
+    let (env_painting, env_dots) = if background_is_blank_paper {
+        (None, 0)
+    } else {
+        let bg_pal_hex = extract_palette_from_image(orig_img, 10);
+        let bg_pal_rgb: Vec<[u8; 3]> = bg_pal_hex
+            .iter()
+            .map(|h| parse_hex_rgb(h).unwrap_or([30, 36, 52]))
+            .collect();
+        let env_budget = max_total_dots.saturating_sub(subj_budget).max(800);
+        let e_limit = env_budget.min(bg_pts.len());
+        let e_stride = (bg_pts.len() as f64 / e_limit.max(1) as f64).max(1.0);
+        let orig_aspect = (orig_img.height() as f32 / orig_img.width().max(1) as f32).clamp(0.35, 1.8);
+        let env_h = ((target_w as f32) * orig_aspect).round().max(180.0) as u32;
+        let esx = target_w as f32 / ogw as f32;
+        let esy = env_h as f32 / ogh as f32;
+        let mut exs = Vec::with_capacity(e_limit);
+        let mut eys = Vec::with_capacity(e_limit);
+        let mut ecs = Vec::with_capacity(e_limit);
+        for i in 0..e_limit {
+            let idx = ((i as f64) * e_stride).floor() as usize;
+            if let Some(&(gx, gy, rgb)) = bg_pts.get(idx) {
+                let ci = nearest_palette_index(rgb, &bg_pal_rgb);
+                let x = ((gx as f32 + 0.5 + next_jitter() * 0.9) * esx)
+                    .round()
+                    .clamp(2.0, (target_w - 2) as f32) as u32;
+                let y = ((gy as f32 + 0.5 + next_jitter() * 0.9) * esy)
+                    .round()
+                    .clamp(2.0, (env_h - 2) as f32) as u32;
+                exs.push(x);
+                eys.push(y);
+                ecs.push(ci);
+            }
+        }
+        let n = exs.len();
+        (
+            Some(json!({
+                "picture": format!("{stem}.env"),
+                "width": target_w,
+                "height": env_h,
+                "painted": 0.42,
+                "palette": bg_pal_hex,
+                "x": exs,
+                "y": eys,
+                "c": ecs,
+            })),
+            n,
+        )
+    };
+
+    Ok(BrushworkLayerDecomposition {
+        env_painting,
+        subject_painting: subj_obj,
+        used_coreml_cutout: true,
+        has_wing_rig,
+        subject_dots,
+        env_dots,
+    })
+}
+
+/// Extract a vivid, detail-preserving palette from opaque pixels of a CoreML-lifted cutout
+/// (giving extra weight to saturated accent colors like crimson wing spots and dark charcoal ink
+/// so subtle hand-drawn details aren't averaged away).
+pub fn extract_foreground_palette_from_bytes(cutout_png: &[u8], count: usize) -> Vec<String> {
+    let Ok(img) = image::load_from_memory(cutout_png) else {
+        return Vec::new();
+    };
+    let grid = img.resize(220, 220, FilterType::Triangle).to_rgba8();
+    extract_foreground_palette(&grid, count)
+}
+
+fn extract_foreground_palette(grid: &image::RgbaImage, count: usize) -> Vec<String> {
+    #[derive(Default)]
+    struct ColorBin {
+        r: u64,
+        g: u64,
+        b: u64,
+        n: u64,
+        w: f32,
+    }
+    let mut bins: BTreeMap<(u8, u8, u8), ColorBin> = BTreeMap::new();
+    for px in grid.pixels() {
+        if px[3] < 80 {
+            continue;
+        }
+        if px[3] < 200 && px[0] > 235 && px[1] > 235 && px[2] > 235 {
+            continue;
+        }
+        let r = px[0];
+        let g = px[1];
+        let b = px[2];
+        let qr = r / 20;
+        let qg = g / 20;
+        let qb = b / 20;
+        let max_c = r.max(g).max(b) as f32;
+        let min_c = r.min(g).min(b) as f32;
+        let sat = (max_c - min_c) / 255.0;
+        let weight = 1.0 + sat * 2.2;
+        let e = bins.entry((qr, qg, qb)).or_default();
+        e.r += r as u64;
+        e.g += g as u64;
+        e.b += b as u64;
+        e.n += 1;
+        e.w += weight;
+    }
+
+    let mut ranked: Vec<([u8; 3], f32, f32, u64)> = bins
+        .into_values()
+        .filter(|e| e.n > 0)
+        .map(|e| {
+            let rgb = [(e.r / e.n) as u8, (e.g / e.n) as u8, (e.b / e.n) as u8];
+            let max_c = rgb[0].max(rgb[1]).max(rgb[2]) as f32;
+            let min_c = rgb[0].min(rgb[1]).min(rgb[2]) as f32;
+            let sat = (max_c - min_c) / 255.0;
+            (rgb, e.w, sat, e.n)
+        })
+        .collect();
+    ranked.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+
+    // Reserve up to 3 slots for rare high-chroma focal accents (e.g. crimson hindwing spots,
+    // golden thorax stripes) and dark ink outlines so small hand-drawn details never wash out.
+    let accent_slots = if count >= 12 { 3 } else { 0 };
+    let base_target = count.saturating_sub(accent_slots);
+
+    let mut chosen: Vec<[u8; 3]> = Vec::new();
+    let is_far = |rgb: [u8; 3], list: &[[u8; 3]], min_dist_sq: i32| -> bool {
+        !list.iter().any(|c| {
+            let dr = rgb[0] as i32 - c[0] as i32;
+            let dg = rgb[1] as i32 - c[1] as i32;
+            let db = rgb[2] as i32 - c[2] as i32;
+            dr * dr + dg * dg + db * db < min_dist_sq
+        })
+    };
+
+    for (rgb, _, _, _) in &ranked {
+        if is_far(*rgb, &chosen, 34 * 34) {
+            chosen.push(*rgb);
+            if chosen.len() >= base_target {
+                break;
+            }
+        }
+    }
+
+    // Add high-chroma distinct accents (minimum 12 pixels so single-pixel JPEG noise is ignored)
+    let mut accents: Vec<([u8; 3], f32)> = ranked
+        .iter()
+        .filter(|(_, _, sat, n)| *sat >= 0.42 && *n >= 12)
+        .map(|(rgb, _, sat, n)| (*rgb, *sat * (*n as f32).sqrt()))
+        .collect();
+    accents.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+    for (rgb, _) in &accents {
+        if chosen.len() >= count {
+            break;
+        }
+        if is_far(*rgb, &chosen, 55 * 55) {
+            chosen.push(*rgb);
+        }
+    }
+
+    // Ensure a crisp dark ink color is present if the sketch has dark linework
+    if chosen.len() < count {
+        if let Some((dark_rgb, _, _, _)) = ranked
+            .iter()
+            .filter(|(rgb, _, _, n)| *n >= 20 && rgb[0] < 75 && rgb[1] < 75 && rgb[2] < 75)
+            .min_by_key(|(rgb, _, _, _)| rgb[0] as u32 + rgb[1] as u32 + rgb[2] as u32)
+        {
+            if is_far(*dark_rgb, &chosen, 30 * 30) {
+                chosen.push(*dark_rgb);
+            }
+        }
+    }
+
+    if chosen.len() < count {
+        for (rgb, _, _, _) in &ranked {
+            if !chosen.contains(rgb) {
+                chosen.push(*rgb);
+                if chosen.len() >= count {
+                    break;
+                }
+            }
+        }
+    }
+    chosen
+        .into_iter()
+        .map(|[r, g, b]| format!("#{r:02x}{g:02x}{b:02x}"))
+        .collect()
+}
+
+fn decompose_heuristic(
+    img: &image::DynamicImage,
+    stem: &str,
+    max_total_dots: usize,
+) -> Result<(Value, Value), String> {
+    let palette_hex = extract_palette_from_image(img, 12);
     if palette_hex.is_empty() {
         return Err("image contains no visible opaque pixels".to_string());
     }
@@ -1043,7 +1566,7 @@ pub fn synthesize_project_style(
                     "forms": {
                         "main": {
                             "painting": {
-                                "shape": "field",
+                                "shape": "flock",
                                 "dots": 1400,
                                 "colours": palette.iter().take(4).cloned().collect::<Vec<_>>(),
                             },
@@ -1065,6 +1588,8 @@ pub fn synthesize_project_style(
             }
 
             let mut pc_component_defs = String::new();
+            let mut any_coreml_cutout = false;
+            let mut any_wing_rig = false;
             for (idx, (src, bytes)) in chosen_visuals.iter().enumerate() {
                 let raw_stem = Path::new(&src.filename)
                     .file_stem()
@@ -1091,81 +1616,340 @@ pub fn synthesize_project_style(
                 };
                 let env_key = format!("src.{raw_stem}.env");
                 let subj_key = format!("src.{raw_stem}.subject");
-                let (env_painting, subj_painting) =
-                    image_to_brushwork_layers(bytes, raw_stem, 4800)?;
-                paintings.insert(env_key.clone(), env_painting);
-                paintings.insert(subj_key.clone(), subj_painting);
 
-                entities.insert(
-                    env_id.clone(),
-                    json!({
-                        "label": format!("{raw_stem} (Environment)"),
-                        "dots": 2000,
-                        "forms": {
-                            "main": {
-                                "painting": env_key,
-                                "flows": [
-                                    { "kind": "wave", "far": 0.011, "duration": 10.5 }
-                                ]
+                let cutout_bytes = src
+                    .derived
+                    .iter()
+                    .find(|d| d.kind == "cutout")
+                    .and_then(|d| sources_files.get(&d.path))
+                    .map(Vec::as_slice);
+
+                let decomp = image_to_brushwork_layers_with_cutout(
+                    bytes,
+                    cutout_bytes,
+                    raw_stem,
+                    5600,
+                )?;
+                if decomp.used_coreml_cutout {
+                    any_coreml_cutout = true;
+                }
+                if decomp.has_wing_rig {
+                    any_wing_rig = true;
+                }
+
+                let has_env = if let Some(env_painting) = decomp.env_painting {
+                    paintings.insert(env_key.clone(), env_painting);
+                    entities.insert(
+                        env_id.clone(),
+                        json!({
+                            "label": format!("{raw_stem} (Environment)"),
+                            "dots": decomp.env_dots.clamp(800, 2600),
+                            "forms": {
+                                "main": {
+                                    "painting": env_key,
+                                    "flows": [
+                                        { "kind": "wave", "far": 0.011, "duration": 10.5 }
+                                    ]
+                                }
                             }
-                        }
-                    }),
-                );
-                entities.insert(
-                    subj_id.clone(),
-                    json!({
-                        "label": format!("{raw_stem} (Subject)"),
-                        "dots": 2800,
-                        "forms": {
-                            "main": {
-                                "painting": subj_key,
-                                "flows": [
-                                    { "kind": "wander", "far": 0.004, "duration": 7.0 }
-                                ]
+                        }),
+                    );
+                    true
+                } else {
+                    false
+                };
+
+                // When a lifted sketch has a blank paper backdrop, give the atmosphere sky
+                // a rich twilight palette so bright wings and brushstrokes pop cleanly.
+                if !has_env && decomp.used_coreml_cutout {
+                    entities.insert(
+                        "sky".to_string(),
+                        json!({
+                            "label": "Atmosphere",
+                            "dots": 1200,
+                            "forms": {
+                                "main": {
+                                    "painting": {
+                                        "shape": "flock",
+                                        "dots": 1200,
+                                        "colours": ["#0c1322", "#121d33", "#182844", "#213659"]
+                                    },
+                                    "flows": [{ "kind": "wander", "far": 0.012, "duration": 11 }]
+                                }
                             }
+                        }),
+                    );
+                }
+
+                paintings.insert(subj_key.clone(), decomp.subject_painting);
+
+                if decomp.has_wing_rig {
+                    // 3D hinged wing bone rig: shoulder pivot + secondary flexing wingtip joint!
+                    let hover_swing = json!([
+                        {
+                            "part": "left_wing",
+                            "about": [-0.04, 0.0],
+                            "hinge": [0, 1],
+                            "angle": 0.68,
+                            "duration": 0.95,
+                            "power": 0.28,
+                            "answers": 0.032,
+                            "joints": [
+                                {
+                                    "about": [-0.26, -0.02],
+                                    "angle": 0.32,
+                                    "set": 0.08,
+                                    "late": 0.14,
+                                    "soft": 0.12
+                                }
+                            ]
+                        },
+                        {
+                            "part": "right_wing",
+                            "about": [0.04, 0.0],
+                            "hinge": [0, 1],
+                            "angle": -0.68,
+                            "duration": 0.95,
+                            "power": 0.28,
+                            "joints": [
+                                {
+                                    "about": [0.26, -0.02],
+                                    "angle": -0.32,
+                                    "set": -0.08,
+                                    "late": 0.14,
+                                    "soft": 0.12
+                                }
+                            ]
                         }
-                    }),
-                );
+                    ]);
+                    let soar_swing = json!([
+                        {
+                            "part": "left_wing",
+                            "about": [-0.04, 0.0],
+                            "hinge": [0, 1],
+                            "angle": 0.36,
+                            "set": 0.18,
+                            "duration": 1.65,
+                            "power": 0.18,
+                            "answers": 0.02,
+                            "joints": [
+                                {
+                                    "about": [-0.26, -0.02],
+                                    "angle": 0.18,
+                                    "set": 0.06,
+                                    "late": 0.18,
+                                    "soft": 0.14
+                                }
+                            ]
+                        },
+                        {
+                            "part": "right_wing",
+                            "about": [0.04, 0.0],
+                            "hinge": [0, 1],
+                            "angle": -0.36,
+                            "set": -0.18,
+                            "duration": 1.65,
+                            "power": 0.18,
+                            "joints": [
+                                {
+                                    "about": [0.26, -0.02],
+                                    "angle": -0.18,
+                                    "set": -0.06,
+                                    "late": 0.18,
+                                    "soft": 0.14
+                                }
+                            ]
+                        }
+                    ]);
+                    entities.insert(
+                        subj_id.clone(),
+                        json!({
+                            "label": format!("{raw_stem} (Winged Subject)"),
+                            "dots": decomp.subject_dots.clamp(2400, 5600),
+                            "forms": {
+                                "hover": {
+                                    "painting": subj_key,
+                                    "stroke": 0.34,
+                                    "swing": hover_swing,
+                                    "flows": [
+                                        { "kind": "wander", "far": 0.0025, "duration": 6.5 }
+                                    ]
+                                },
+                                "soar": {
+                                    "painting": subj_key,
+                                    "stroke": 0.28,
+                                    "swing": soar_swing,
+                                    "flows": [
+                                        { "kind": "wander", "far": 0.004, "duration": 8.0 }
+                                    ]
+                                },
+                                "perched": {
+                                    "painting": subj_key,
+                                    "stroke": 0.22,
+                                    "still": true
+                                }
+                            }
+                        }),
+                    );
+                } else {
+                    entities.insert(
+                        subj_id.clone(),
+                        json!({
+                            "label": format!("{raw_stem} (Subject)"),
+                            "dots": decomp.subject_dots.clamp(2000, 5200),
+                            "forms": {
+                                "main": {
+                                    "painting": subj_key,
+                                    "stroke": 0.28,
+                                    "flows": [
+                                        { "kind": "wander", "far": 0.004, "duration": 7.0 }
+                                    ]
+                                }
+                            }
+                        }),
+                    );
+                }
 
                 let mut holds = Map::new();
                 holds.insert(
                     "sky".to_string(),
                     json!({ "as": "main", "at": [0, 0], "size": 1.0 }),
                 );
-                holds.insert(
-                    env_id.clone(),
-                    json!({ "as": "main", "at": [0, 0], "size": 0.94 }),
-                );
-                holds.insert(
-                    subj_id.clone(),
-                    json!({ "as": "main", "at": [0, 0], "size": 0.94 }),
-                );
-                scenes.push(json!({
-                    "name": raw_stem,
-                    "holds": holds,
-                }));
+                if has_env {
+                    holds.insert(
+                        env_id.clone(),
+                        json!({ "as": "main", "at": [0, 0], "size": 0.94 }),
+                    );
+                }
+                if decomp.has_wing_rig {
+                    holds.insert(
+                        subj_id.clone(),
+                        json!({
+                            "as": "hover",
+                            "at": [0, 0],
+                            "size": 0.86,
+                            "turn": [{ "axis": [1, 0, 0], "angle": -0.24 }]
+                        }),
+                    );
+                    scenes.push(json!({
+                        "name": format!("{raw_stem} — Hover"),
+                        "holds": holds,
+                    }));
+                    if !multi {
+                        let mut soar_holds = Map::new();
+                        soar_holds.insert(
+                            "sky".to_string(),
+                            json!({ "as": "main", "at": [0, 0], "size": 1.0 }),
+                        );
+                        if has_env {
+                            soar_holds.insert(
+                                env_id.clone(),
+                                json!({ "as": "main", "at": [0, 0], "size": 0.94 }),
+                            );
+                        }
+                        soar_holds.insert(
+                            subj_id.clone(),
+                            json!({
+                                "as": "soar",
+                                "at": [0.06, -0.05],
+                                "size": 0.78,
+                                "turn": [
+                                    { "axis": [1, 0, 0], "angle": -0.34 },
+                                    { "axis": [0, 1, 0], "angle": 0.22 }
+                                ]
+                            }),
+                        );
+                        scenes.push(json!({
+                            "name": format!("{raw_stem} — Soar"),
+                            "holds": soar_holds,
+                        }));
+
+                        let mut perched_holds = Map::new();
+                        perched_holds.insert(
+                            "sky".to_string(),
+                            json!({ "as": "main", "at": [0, 0], "size": 1.0 }),
+                        );
+                        if has_env {
+                            perched_holds.insert(
+                                env_id.clone(),
+                                json!({ "as": "main", "at": [0, 0], "size": 0.94 }),
+                            );
+                        }
+                        perched_holds.insert(
+                            subj_id.clone(),
+                            json!({
+                                "as": "perched",
+                                "at": [0, 0.04],
+                                "size": 0.88
+                            }),
+                        );
+                        scenes.push(json!({
+                            "name": format!("{raw_stem} — Perched"),
+                            "holds": perched_holds,
+                        }));
+                    }
+                } else {
+                    holds.insert(
+                        subj_id.clone(),
+                        json!({ "as": "main", "at": [0, 0], "size": 0.94 }),
+                    );
+                    scenes.push(json!({
+                        "name": raw_stem,
+                        "holds": holds,
+                    }));
+                }
 
                 let comp_env = format!("EnvLayer{}", idx + 1);
                 let comp_subj = format!("SubjectLayer{}", idx + 1);
                 let safe_src = src.filename.replace('"', "'");
-                pc_component_defs.push_str(&format!(
-                    "public component {comp_env} {{\n\
-  render Entity(kind: \"painting\", painting: asset(\"sources/{safe_src}\", layer: \"env\")) {{\n\
-    Flow(kind: \"wave\", duration: 10.5, far: 0.011)\n\
-  }}\n\
-}}\n\n\
-public component {comp_subj} {{\n\
-  render Entity(kind: \"painting\", painting: asset(\"sources/{safe_src}\", layer: \"subject\")) {{\n\
-    Flow(kind: \"wander\", duration: 7, far: 0.004)\n\
-  }}\n\
-}}\n\n"
-                ));
+                if has_env {
+                    pc_component_defs.push_str(&format!(
+                        "public component {comp_env} {{\n  render Entity(kind: \"painting\", painting: asset(\"sources/{safe_src}\", layer: \"env\")) {{\n    Flow(kind: \"wave\", duration: 10.5, far: 0.011)\n  }}\n}}\n\n"
+                    ));
+                }
+                if decomp.has_wing_rig {
+                    pc_component_defs.push_str(&format!(
+                        "public component {comp_subj} {{\n  variant hover\n  variant soar\n  variant perched\n\n  render Entity(kind: \"painting\", painting: asset(\"sources/{safe_src}\", layer: \"subject\"), dots: {}) {{\n    style {{\n      stroke: 0.34\n    }}\n    Bone(part: \"left_wing\", about: [-0.04, 0], hinge: [0, 1], angle: 0.68, duration: 0.95, power: 0.28, answers: 0.032) {{\n      Joint(about: [-0.26, -0.02], angle: 0.32, set: 0.08, late: 0.14, soft: 0.12)\n    }}\n    Bone(part: \"right_wing\", about: [0.04, 0], hinge: [0, 1], angle: -0.68, duration: 0.95, power: 0.28) {{\n      Joint(about: [0.26, -0.02], angle: -0.32, set: -0.08, late: 0.14, soft: 0.12)\n    }}\n    Flow(kind: \"wander\", duration: 6.5, far: 0.0025)\n  }}\n}}\n\n",
+                        decomp.subject_dots.clamp(2400, 5600)
+                    ));
+                } else {
+                    pc_component_defs.push_str(&format!(
+                        "public component {comp_subj} {{\n  render Entity(kind: \"painting\", painting: asset(\"sources/{safe_src}\", layer: \"subject\")) {{\n    Flow(kind: \"wander\", duration: 7, far: 0.004)\n  }}\n}}\n\n"
+                    ));
+                }
 
-                pc_scene_blocks.push_str(&format!(
-                    "    Scene scene_{}(name: \"{}\") {{\n      Atmosphere sky(at: [0, 0], size: 1)\n      {comp_env} {env_id}(at: [0, 0], size: 0.94)\n      {comp_subj} {subj_id}(at: [0, 0], size: 0.94)\n    }}\n",
-                    idx + 1,
-                    raw_stem.replace('"', "'"),
-                ));
+                let env_line = if has_env {
+                    format!("      {comp_env} {env_id}(at: [0, 0], size: 0.94)\n")
+                } else {
+                    String::new()
+                };
+                if decomp.has_wing_rig {
+                    pc_scene_blocks.push_str(&format!(
+                        "    Scene scene_{}(name: \"{} — Hover\") {{\n      Atmosphere sky(at: [0, 0], size: 1)\n{env_line}      {comp_subj} {subj_id}(hover: true, at: [0, 0], size: 0.86)\n    }}\n",
+                        idx + 1,
+                        raw_stem.replace('"', "'"),
+                    ));
+                    if !multi {
+                        pc_scene_blocks.push_str(&format!(
+                            "    Scene scene_{}_soar extends scene_{}(name: \"{} — Soar\") {{\n      {comp_subj} {subj_id}(soar: true, at: [0.06, -0.05], size: 0.78)\n    }}\n",
+                            idx + 1,
+                            idx + 1,
+                            raw_stem.replace('"', "'"),
+                        ));
+                        pc_scene_blocks.push_str(&format!(
+                            "    Scene scene_{}_perched extends scene_{}(name: \"{} — Perched\") {{\n      {comp_subj} {subj_id}(perched: true, at: [0, 0.04], size: 0.88)\n    }}\n",
+                            idx + 1,
+                            idx + 1,
+                            raw_stem.replace('"', "'"),
+                        ));
+                    }
+                } else {
+                    pc_scene_blocks.push_str(&format!(
+                        "    Scene scene_{}(name: \"{}\") {{\n      Atmosphere sky(at: [0, 0], size: 1)\n{env_line}      {comp_subj} {subj_id}(at: [0, 0], size: 0.94)\n    }}\n",
+                        idx + 1,
+                        raw_stem.replace('"', "'"),
+                    ));
+                }
             }
 
             let book = json!({
@@ -1186,20 +1970,7 @@ public component {comp_subj} {{\n\
             });
 
             let brushwork_pc = format!(
-                "target dotwork/brushwork\n\n\
-import \"./theme.pc\" as theme\n\n\
-public component Atmosphere {{\n\
-  render Entity(kind: \"field\") {{\n\
-    style {{\n\
-      color: var(theme.deep)\n\
-      ink: var(theme.ink)\n\
-    }}\n\
-  }}\n\
-}}\n\n\
-{pc_component_defs}public component ProjectBook {{\n\
-  render Book(name: \"{}\") {{\n\
-{pc_scene_blocks}  }}\n\
-}}\n",
+                "target dotwork/brushwork\n\nimport \"./theme.pc\" as theme\n\npublic component Atmosphere {{\n  render Entity(kind: \"flock\") {{\n    style {{\n      color: var(theme.deep)\n      ink: var(theme.ink)\n    }}\n  }}\n}}\n\n{pc_component_defs}public component ProjectBook {{\n  render Book(name: \"{}\") {{\n{pc_scene_blocks}  }}\n}}\n",
                 title.replace('"', "'")
             );
 
@@ -1222,6 +1993,21 @@ public component Atmosphere {{\n\
                 .and_then(|(_, b)| image::load_from_memory(b).ok())
                 .and_then(|img| encode_framed_thumbnail(&img, 560, 350).ok());
 
+            let summary = match (any_coreml_cutout, any_wing_rig) {
+                (true, true) => format!(
+                    "Lifted foreground subject via macOS CoreML Vision, rigged 3D hinged wing Bone + Joint chains, and synthesized {} Brushwork scene(s) into `pc/brushwork.pc` + `pc/theme.pc`.",
+                    scenes.len()
+                ),
+                (true, false) => format!(
+                    "Lifted foreground subject via macOS CoreML Vision and synthesized {} Brushwork scene(s) into `pc/brushwork.pc` + `pc/theme.pc`.",
+                    scenes.len()
+                ),
+                _ => format!(
+                    "Synthesized {} Brushwork scene(s) into `pc/brushwork.pc` + `pc/theme.pc`.",
+                    scenes.len()
+                ),
+            };
+
             Ok(SynthesizedOutput {
                 style_id: style_id.to_string(),
                 engine: "particle".to_string(),
@@ -1230,10 +2016,7 @@ public component Atmosphere {{\n\
                 pc_entries,
                 book_json: Some(book_bytes),
                 preview_png,
-                summary: format!(
-                    "Synthesized {} Brushwork scene(s) into `pc/brushwork.pc` + `pc/theme.pc`.",
-                    chosen_visuals.len()
-                ),
+                summary,
             })
         }
         "brushwork-abstract" => {
@@ -1245,7 +2028,7 @@ public component Atmosphere {{\n\
                         "dots": 2400,
                         "forms": {
                             "main": {
-                                "painting": { "shape": "field", "dots": 2400, "colours": palette.iter().take(4).cloned().collect::<Vec<_>>() },
+                                "painting": { "shape": "flock", "dots": 2400, "colours": palette.iter().take(4).cloned().collect::<Vec<_>>() },
                                 "flows": [{ "kind": "wander", "far": 0.015, "duration": 12 }]
                             }
                         }

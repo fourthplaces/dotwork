@@ -739,17 +739,17 @@ async fn pick_add_media_to_session(
 }
 
 #[tauri::command]
-fn project_apply_style_and_save(
+async fn project_apply_style_and_save(
     state: State<'_, DesktopState>,
     session_id: String,
     path: String,
     style_id: String,
 ) -> Result<OpenedSession, String> {
-    let (synth, snap) =
-        state
-            .server
-            .store()
-            .synthesize_style(&session_id, &style_id, "designer")?;
+    let (synth, snap) = state
+        .server
+        .store()
+        .synthesize_style_with_vision(&session_id, &style_id, "designer")
+        .await?;
     if path.ends_with(".dotproj") {
         write_dotproj_atomic(state.server.store(), &session_id, &path)?;
         record_recent(&state, &path);

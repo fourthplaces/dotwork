@@ -442,3 +442,62 @@ public component Pill {
     let reparsed = parse_document(&formatted, "pill.pc").expect("re-parse mutated pill.pc");
     assert_eq!(reparsed.tokens[0].value, Expr::HexColor("#ff5a93".to_string()));
 }
+
+#[test]
+fn brushwork_bones_and_joints_lower_to_swing_chains() {
+    let src = r#"
+target dotwork/brushwork
+
+public component BlueMorpho {
+  variant hover
+  variant perched
+
+  render Entity(kind: "painting", painting: asset("sources/butterfly.png", layer: "subject"), dots: 5200) {
+    style {
+      stroke: 0.34
+    }
+    Bone(part: "left_wing", about: [-0.04, 0], hinge: [0, 1], angle: 0.68, duration: 0.95, power: 0.28, answers: 0.032) {
+      Joint(about: [-0.26, -0.02], angle: 0.32, set: 0.08, late: 0.14, soft: 0.12)
+    }
+    Bone(part: "right_wing", about: [0.04, 0], hinge: [0, 1], angle: -0.68, duration: 0.95, power: 0.28) {
+      Joint(about: [0.26, -0.02], angle: -0.32, set: -0.08, late: 0.14, soft: 0.12)
+    }
+    Flow(kind: "wander", duration: 6.5, far: 0.0025)
+  }
+}
+
+public component ButterflyBook {
+  render Book(name: "Blue Morpho") {
+    Scene act1(name: "Hover") {
+      BlueMorpho butterfly(hover: true, at: [0, 0], size: 0.86)
+    }
+  }
+}
+"#;
+    let loader = MemoryFileLoader::default().with_file("butterfly.pc", src);
+    let graph = PcGraph::load("butterfly.pc", &loader).expect("load butterfly.pc");
+    let diags = validate_graph(&graph, &dotwork_schema_registry());
+    assert!(
+        diags.iter().all(|d| d.severity != DiagnosticSeverity::Error),
+        "butterfly.pc schema diagnostics: {diags:?}"
+    );
+
+    let book = lower_book(&graph, None).expect("lower butterfly.pc to BookDocument");
+    let bf = book.entity("butterfly").expect("butterfly entity");
+    let swings = bf
+        .unknown
+        .get("swing")
+        .and_then(|v| v.as_array())
+        .expect("swing array lowered from Bone elements");
+    assert_eq!(swings.len(), 2);
+    assert_eq!(swings[0]["part"], "left_wing");
+    assert_eq!(swings[0]["hinge"], serde_json::json!([0, 1]));
+    assert_eq!(swings[0]["duration"], 0.95);
+    let joints = swings[0]["joints"]
+        .as_array()
+        .expect("nested Joint lowered into joints array");
+    assert_eq!(joints.len(), 1);
+    assert_eq!(joints[0]["late"], 0.14);
+    assert_eq!(joints[0]["soft"], 0.12);
+    assert_eq!(swings[1]["part"], "right_wing");
+}

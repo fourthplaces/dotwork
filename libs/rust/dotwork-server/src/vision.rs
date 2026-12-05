@@ -383,7 +383,7 @@ fn detect_macos_vision_helper() -> Option<PathBuf> {
         }
     }
     if let Ok(home) = std::env::var("HOME") {
-        let cached = PathBuf::from(home).join("Library/Caches/Dotwork/vision-cutout");
+        let cached = PathBuf::from(home).join("Library/Caches/Dotwork/vision-cutout-v2");
         if cached.is_file() {
             return Some(cached);
         }
@@ -405,12 +405,12 @@ async fn ensure_compiled_macos_vision_helper() -> Result<PathBuf, String> {
     tokio::fs::create_dir_all(&cache_dir)
         .await
         .map_err(|e| format!("create cache dir: {e}"))?;
-    let bin_path = cache_dir.join("vision-cutout");
+    let bin_path = cache_dir.join("vision-cutout-v2");
     if bin_path.is_file() {
         return Ok(bin_path);
     }
 
-    let swift_src = cache_dir.join("vision-cutout.swift");
+    let swift_src = cache_dir.join("vision-cutout-v2.swift");
     let code = r#"
 import Foundation
 import Vision
@@ -437,11 +437,14 @@ do {
         exit(1)
     }
     let maskBuf = try obs.generateScaledMaskForImage(forInstances: obs.allInstances, from: handler)
-    let maskImg = CIImage(cvPixelBuffer: maskBuf)
+    let maskImg = CIImage(cvPixelBuffer: maskBuf).cropped(to: orig.extent)
     let ctx = CIContext()
     let cs = CGColorSpaceCreateDeviceRGB()
     try ctx.writePNGRepresentation(of: maskImg, to: maskURL, format: .RGBA8, colorSpace: cs)
-    let cutout = orig.applyingFilter("CIBlendWithMask", parameters: [kCIInputMaskImageKey: maskImg])
+    let cutout = orig.applyingFilter("CIBlendWithMask", parameters: [
+        kCIInputBackgroundImageKey: CIImage.empty(),
+        kCIInputMaskImageKey: maskImg,
+    ]).cropped(to: orig.extent)
     try ctx.writePNGRepresentation(of: cutout, to: cutoutURL, format: .RGBA8, colorSpace: cs)
 } catch {
     fputs("Vision error: \(error)\n", stderr)
@@ -451,7 +454,13 @@ do {
     tokio::fs::write(&swift_src, code)
         .await
         .map_err(|e| format!("write Swift Vision helper: {e}"))?;
-    let output = tokio::process::Command::new("/usr/bin/swiftc")
+    let mut cmd = tokio::process::Command::new("/usr/bin/swiftc");
+    if std::env::var_os("DEVELOPER_DIR").is_none()
+        && std::path::Path::new("/Applications/Xcode.app/Contents/Developer").is_dir()
+    {
+        cmd.env("DEVELOPER_DIR", "/Applications/Xcode.app/Contents/Developer");
+    }
+    let output = cmd
         .arg("-O")
         .arg(&swift_src)
         .arg("-o")
