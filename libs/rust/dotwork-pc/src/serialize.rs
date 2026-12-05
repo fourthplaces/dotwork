@@ -36,9 +36,14 @@ pub fn serialize_document(doc: &Document) -> String {
         if tok.is_public {
             out.push_str("public ");
         }
-        out.push_str(&format!("token {} {}\n", tok.name, format_expr(&tok.value)));
+        out.push_str(&format!("token {} = {}\n", tok.name, format_expr(&tok.value)));
     }
     if !doc.tokens.is_empty() {
+        out.push('\n');
+    }
+
+    for ns in &doc.namespaces {
+        write_namespace(&mut out, ns, 0);
         out.push('\n');
     }
 
@@ -48,22 +53,8 @@ pub fn serialize_document(doc: &Document) -> String {
     }
 
     for trig in &doc.triggers {
-        if trig.is_public {
-            out.push_str("public ");
-        }
-        out.push_str(&format!("trigger {} {{\n", trig.name));
-        for combo in &trig.combos {
-            out.push_str("  ");
-            out.push_str(
-                &combo
-                    .iter()
-                    .map(format_trigger_atom)
-                    .collect::<Vec<_>>()
-                    .join(" + "),
-            );
-            out.push('\n');
-        }
-        out.push_str("}\n\n");
+        write_trigger(&mut out, trig, 0);
+        out.push('\n');
     }
 
     for comp in &doc.components {
@@ -73,31 +64,39 @@ pub fn serialize_document(doc: &Document) -> String {
         }
         out.push_str(&format!("component {} {{\n", comp.name));
 
-        for prop in &comp.props {
-            write_doc(&mut out, prop.doc.as_ref(), 1);
+        for sc in &comp.scripts {
             indent(&mut out, 1);
             out.push_str(&format!(
-                "prop {}: {} = {}",
-                prop.name,
-                prop.prop_type,
-                format_expr(&prop.default)
+                "script({})\n",
+                sc.args
+                    .iter()
+                    .map(|(k, v)| format!("{k}: {}", format_expr(v)))
+                    .collect::<Vec<_>>()
+                    .join(", ")
             ));
-            if !prop.constraints.is_empty() {
-                out.push_str(" { ");
-                out.push_str(
-                    &prop
-                        .constraints
-                        .iter()
-                        .map(|d| format!("{}: {}", d.name, format_expr(&d.value)))
-                        .collect::<Vec<_>>()
-                        .join("; "),
-                );
-                out.push_str(" }");
-            }
+        }
+        if !comp.scripts.is_empty() {
             out.push('\n');
         }
 
-        if !comp.props.is_empty()
+        for prop in &comp.props {
+            write_prop(&mut out, prop, 1);
+        }
+
+        for ns in &comp.namespaces {
+            if !comp.props.is_empty() {
+                out.push('\n');
+            }
+            indent(&mut out, 1);
+            out.push_str(&format!("namespace {} {{\n", ns.name));
+            for prop in &ns.props {
+                write_prop(&mut out, prop, 2);
+            }
+            indent(&mut out, 1);
+            out.push_str("}\n");
+        }
+
+        if (!comp.props.is_empty() || !comp.namespaces.is_empty())
             && (!comp.variants.is_empty()
                 || !comp.transitions.is_empty()
                 || !comp.blends.is_empty()
@@ -258,7 +257,87 @@ fn format_trigger_atom(atom: &TriggerAtom) -> String {
         TriggerAtom::Str(s) => quote_str(s),
         TriggerAtom::Reference(r) => r.display(),
         TriggerAtom::Bool(b) => b.to_string(),
+        TriggerAtom::Call { name, args } => format!(
+            "{name}({})",
+            args.iter()
+                .map(format_call_arg)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        TriggerAtom::Compare { left, op, right } => {
+            format!("{} {op} {}", left.display(), format_expr(right))
+        }
     }
+}
+
+fn write_trigger(out: &mut String, trig: &TriggerDecl, level: usize) {
+    indent(out, level);
+    if trig.is_public {
+        out.push_str("public ");
+    }
+    out.push_str(&format!("trigger {} {{\n", trig.name));
+    for combo in &trig.combos {
+        indent(out, level + 1);
+        out.push_str(
+            &combo
+                .iter()
+                .map(format_trigger_atom)
+                .collect::<Vec<_>>()
+                .join(" + "),
+        );
+        out.push('\n');
+    }
+    indent(out, level);
+    out.push_str("}\n");
+}
+
+fn write_namespace(out: &mut String, ns: &NamespaceDecl, level: usize) {
+    indent(out, level);
+    if ns.is_public {
+        out.push_str("public ");
+    }
+    out.push_str(&format!("namespace {} {{\n", ns.name));
+    for tok in &ns.tokens {
+        write_doc(out, tok.doc.as_ref(), level + 1);
+        indent(out, level + 1);
+        out.push_str(&format!("token {} = {}\n", tok.name, format_expr(&tok.value)));
+    }
+    for style in &ns.styles {
+        write_style(out, style, level + 1);
+    }
+    for trig in &ns.triggers {
+        write_trigger(out, trig, level + 1);
+    }
+    for child in &ns.namespaces {
+        write_namespace(out, child, level + 1);
+    }
+    indent(out, level);
+    out.push_str("}\n");
+}
+
+fn write_prop(out: &mut String, prop: &PropDecl, level: usize) {
+    write_doc(out, prop.doc.as_ref(), level);
+    indent(out, level);
+    out.push_str(&format!("prop {}", prop.name));
+    if let Some(ref ty) = prop.prop_type {
+        out.push_str(&format!(": {ty}"));
+    }
+    if let Some(ref def) = prop.default {
+        out.push_str(&format!(" = {}", format_expr(def)));
+    }
+    if !prop.constraints.is_empty() {
+        out.push_str(" { ");
+        out.push_str(
+            &prop
+                .constraints
+                .iter()
+                .map(|d| format!("{}: {}", d.name, format_expr(&d.value)))
+                .collect::<Vec<_>>()
+                .join(", "),
+        );
+        out.push_str(" }");
+    }
+    out.push('\n');
 }
 
 fn write_style(out: &mut String, style: &StyleBlock, level: usize) {
@@ -271,9 +350,16 @@ fn write_style(out: &mut String, style: &StyleBlock, level: usize) {
         out.push(' ');
         out.push_str(name);
     }
-    if !style.variant_combo.is_empty() {
+    if !style.variant_combos.is_empty() {
         out.push_str(" variant ");
-        out.push_str(&style.variant_combo.join(" + "));
+        out.push_str(
+            &style
+                .variant_combos
+                .iter()
+                .map(|and_group| and_group.join(" + "))
+                .collect::<Vec<_>>()
+                .join(", "),
+        );
     }
     if !style.extends.is_empty() {
         out.push_str(" extends ");
@@ -305,6 +391,10 @@ fn write_element_inline(out: &mut String, el: &ElementNode, level: usize) {
         out.push('.');
     }
     out.push_str(&el.tag);
+    if let Some(ref name) = el.name {
+        out.push(' ');
+        out.push_str(name);
+    }
     if let Some(ref ext) = el.extends {
         out.push_str(" extends ");
         out.push_str(ext);
@@ -320,10 +410,6 @@ fn write_element_inline(out: &mut String, el: &ElementNode, level: usize) {
         );
         out.push(')');
     }
-    if let Some(ref name) = el.name {
-        out.push_str(" as ");
-        out.push_str(name);
-    }
     if el.styles.is_empty() && el.overrides.is_empty() && el.children.is_empty() {
         return;
     }
@@ -334,6 +420,18 @@ fn write_element_inline(out: &mut String, el: &ElementNode, level: usize) {
     for ov in &el.overrides {
         indent(out, level + 1);
         out.push_str(&format!("override {} {{\n", ov.path.join(".")));
+        for v in &ov.variants {
+            indent(out, level + 2);
+            out.push_str(&format!("variant {v}\n"));
+        }
+        if let Some(ref txt) = ov.text {
+            indent(out, level + 2);
+            out.push_str(&format!("text {}\n", format_expr(txt)));
+        }
+        for (k, v) in &ov.attrs {
+            indent(out, level + 2);
+            out.push_str(&format!("{k}: {}\n", format_expr(v)));
+        }
         for style in &ov.styles {
             write_style(out, style, level + 2);
         }
@@ -445,6 +543,7 @@ pub fn format_expr(expr: &Expr) -> String {
             .collect::<Vec<_>>()
             .join(", "),
         Expr::RawCss(s) => s.clone(),
+        Expr::Range { min, max } => format!("{}..{}", format_expr(min), format_expr(max)),
     }
 }
 

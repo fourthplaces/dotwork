@@ -255,14 +255,25 @@ export const MediaStylePickerModal: React.FC<{
   );
 };
 
+export interface PcDiagnostic {
+  severity: 'error' | 'warning';
+  file: string;
+  line: number;
+  col: number;
+  code: string;
+  message: string;
+  hint?: string | null;
+}
+
 export const ProjectContextDrawer: React.FC<{
   tab: OpenedTabInfo;
   refreshToken: number;
   onStyleApplied: (updated: OpenedTabInfo) => void;
+  onPcHotReloaded: () => void;
   onNotify: (msg: string) => void;
   onError: (msg: string) => void;
   onClose: () => void;
-}> = ({ tab, refreshToken, onStyleApplied, onNotify, onError, onClose }) => {
+}> = ({ tab, refreshToken, onStyleApplied, onPcHotReloaded, onNotify, onError, onClose }) => {
   const [section, setSection] = useState<'sources' | 'pc' | 'log'>('sources');
   const [sources, setSources] = useState<ProjectSourceItem[]>([]);
   const [suggestions, setSuggestions] = useState<StyleSuggestionSet | null>(null);
@@ -271,6 +282,7 @@ export const ProjectContextDrawer: React.FC<{
   const [activePcPath, setActivePcPath] = useState<string>('');
   const [pcDraft, setPcDraft] = useState<string>('');
   const [pcDirty, setPcDirty] = useState(false);
+  const [pcDiagnostics, setPcDiagnostics] = useState<PcDiagnostic[]>([]);
   const [messages, setMessages] = useState<ConversationMessage[]>([]);
   const [noteText, setNoteText] = useState('');
   const [busy, setBusy] = useState(false);
@@ -355,6 +367,7 @@ export const ProjectContextDrawer: React.FC<{
         onError(res.error ?? 'Failed to save .pc file');
         return;
       }
+      setPcDiagnostics(Array.isArray(res.diagnostics) ? res.diagnostics : []);
       if (tab.path.endsWith('.dotproj')) {
         await invoke('gallery_save', {
           sessionId: tab.sessionId,
@@ -364,7 +377,12 @@ export const ProjectContextDrawer: React.FC<{
       }
       setPcDirty(false);
       await loadAll();
-      onNotify(`Saved pc/${activePcPath}`);
+      if (res.hotReloaded) {
+        onPcHotReloaded();
+        onNotify(`Saved & hot-reloaded pc/${activePcPath}`);
+      } else {
+        onNotify(`Saved pc/${activePcPath}`);
+      }
     } catch (err) {
       onError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -583,6 +601,19 @@ export const ProjectContextDrawer: React.FC<{
                     setPcDirty(true);
                   }}
                 />
+                {pcDiagnostics.length > 0 ? (
+                  <div className="desk-pc-diags">
+                    {pcDiagnostics.map((d, i) => (
+                      <div key={`${d.code}-${i}`} className={`desk-pc-diag ${d.severity}`}>
+                        <span className="desk-pc-diag-loc">
+                          {d.severity.toUpperCase()} L{d.line}:{d.col}
+                        </span>{' '}
+                        <span>{d.message}</span>
+                        {d.hint ? <div className="desk-pc-diag-hint">{d.hint}</div> : null}
+                      </div>
+                    ))}
+                  </div>
+                ) : null}
                 <div className="desk-drawer-bar">
                   <span className="desk-export-sub">
                     {pcEntries.find((e) => e.path === activePcPath)?.target ?? 'any'}

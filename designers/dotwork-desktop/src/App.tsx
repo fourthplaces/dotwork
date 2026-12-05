@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
+import { getCurrentWebview } from '@tauri-apps/api/webview';
 import {
   DotworkStudio,
   createBrushworkProject,
@@ -550,6 +551,91 @@ export function App(): React.ReactElement {
     exportGlyphThreshold,
     handleExportProgress,
   ]);
+
+  // Native Tauri v2 Finder drag-and-drop (zero-copy disk paths for huge .mov/.mp4 videos & multi-image drops)
+  useEffect(() => {
+    if (!isTauri()) return;
+    let unlisten: (() => void) | null = null;
+    void getCurrentWebview()
+      .onDragDropEvent((event) => {
+        const payload = event.payload;
+        if (payload.type === 'enter' || payload.type === 'over') {
+          if (activeTabId === 'home') setDraggingOverGallery(true);
+        } else if (payload.type === 'leave') {
+          setDraggingOverGallery(false);
+        } else if (payload.type === 'drop') {
+          setDraggingOverGallery(false);
+          const paths = payload.paths ?? [];
+          if (paths.length === 0) return;
+
+          // Single .dotproj or .pc dropped on Home opens it directly
+          if (
+            activeTabId === 'home' &&
+            paths.length === 1 &&
+            (paths[0].toLowerCase().endsWith('.dotproj') || paths[0].toLowerCase().endsWith('.pc'))
+          ) {
+            void openProjectPath(paths[0]);
+            return;
+          }
+
+          if (activeTab) {
+            // Append native disk paths onto the open Studio tab's sources/
+            const attachments = paths.map((p) => ({
+              filename: p.split('/').pop() ?? 'attachment.bin',
+              path: p,
+            }));
+            void fetch(`${activeTab.endpoint}/sources`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ attachments, author: 'designer' }),
+            })
+              .then((r) => r.json())
+              .then(async (res) => {
+                if (!res.ok) {
+                  setError(res.error ?? 'Failed to attach dropped files');
+                  return;
+                }
+                if (activeTab.path.endsWith('.dotproj')) {
+                  await invoke('gallery_save', {
+                    sessionId: activeTab.sessionId,
+                    path: activeTab.path,
+                    previewPngBase64: null,
+                  }).catch(() => {});
+                }
+                setDrawerRefreshToken((n) => n + 1);
+                setProjectDrawerOpen(true);
+                flashNotice(`Attached ${paths.length} source${paths.length === 1 ? '' : 's'} to ${activeTab.title}`);
+                void refreshGallery();
+              })
+              .catch((err) => setError(err instanceof Error ? err.message : String(err)));
+          } else {
+            // Dropped on Home Gallery -> zero-copy create from native disk paths!
+            const files = paths.map((p) => ({
+              filename: p.split('/').pop() ?? 'attachment.bin',
+              path: p,
+            }));
+            setMediaBusy(true);
+            void invoke<CreatedFromMediaReply>('gallery_create_from_attachments', {
+              title: null,
+              files,
+            })
+              .then((reply) => {
+                setPendingMedia(reply);
+                void refreshGallery();
+              })
+              .catch((err) => setError(err instanceof Error ? err.message : String(err)))
+              .finally(() => setMediaBusy(false));
+          }
+        }
+      })
+      .then((fn) => {
+        unlisten = fn;
+      })
+      .catch(() => {});
+    return () => {
+      unlisten?.();
+    };
+  }, [activeTabId, activeTab, openProjectPath, flashNotice, refreshGallery]);
 
   // Wire native macOS File menu actions (`⌘N`, `⌘O`, `⌘I`, `⌘S`, `⌘1`, `⌘W`).
   useEffect(() => {
@@ -1105,6 +1191,15 @@ export function App(): React.ReactElement {
           tab={activeTab}
           refreshToken={drawerRefreshToken}
           onStyleApplied={handleTabStyleApplied}
+          onPcHotReloaded={() =>
+            setTabs((prev) =>
+              prev.map((t) =>
+                t.sessionId === activeTab.sessionId
+                  ? { ...t, reloadNonce: (t.reloadNonce ?? 0) + 1 }
+                  : t,
+              ),
+            )
+          }
           onNotify={flashNotice}
           onError={setError}
           onClose={() => setProjectDrawerOpen(false)}

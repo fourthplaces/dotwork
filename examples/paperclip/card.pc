@@ -1,31 +1,35 @@
 target html
 
 import "./themes/midnight.pc" as midnight
+import "./currents.pc" as currents
 
 /**
- * Hero card component demonstrating Paperclip's explicit zero-cascade CSS,
- * Grid line names, calc(), physical spring transitions, scroll blends,
- * slots, and ancestor overrides.
- * @frame(x: 40, y: 40, width: 480, height: 240)
+ * Hero card component demonstrating Paperclip v2:
+ * - Zero-cascade styling + `:root` CSS custom properties
+ * - Full DNF variant triggers (`style variant primary + hovered, stirred`)
+ * - Grid `[line-name]`, `calc()`, physical spring `linear()` transitions, scroll blends
+ * - Cross-target mounting: embeds a live `dotwork/skin` WGSL shader (`currents.Currents`)!
+ * @frame(x: 40, y: 40, width: 520, height: 240)
  */
 public component HeroCard {
-  prop title: string = "Currents"
-  prop subtitle: string = "Explicit zero-cascade styling"
+  prop title    = "Currents"
+  prop subtitle = "Explicit zero-cascade styling"
 
-  variant hovered trigger { midnight.hovered }
-  variant narrow trigger { midnight.narrow }
-  variant mood = calm | stirred default calm
+  variant primary
+  variant hovered trigger { midnight.interactive }
+  variant narrow  trigger { midnight.narrow }
+  variant stirred
 
-  transition calm <-> stirred {
+  transition * <-> stirred {
     motion: spring(duration: 0.42s, bounce: 0.15)
   }
 
   blend scroll {
-    0 -> calm
+    0 -> *
     1 -> stirred
   }
 
-  render article as root {
+  render article root {
     style extends midnight.panelSurface {
       display: grid
       grid-template-columns: [sidebar] 140px [main] 1fr
@@ -34,25 +38,19 @@ public component HeroCard {
       width: calc(100% - 32px)
       box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.08)
     }
-    style variant hovered {
+    style variant primary + hovered, stirred {
       border-color: var(midnight.hot2)
       transform: translateY(-2px)
     }
     style variant narrow {
       grid-template-columns: 1fr
     }
-    style variant calm {
-      opacity: 0.92
-    }
-    style variant stirred {
-      opacity: 1
-      border-color: var(midnight.ink)
-    }
 
-    div as sidebar {
+    div sidebar {
       style {
         grid-column: sidebar
       }
+      currents.Currents preview(flow.lines: 148, ink.lines: var(midnight.hot2), cyanWake: true)
       text subtitle as kicker {
         style extends midnight.monoCaption {
           color: var(midnight.hot3)
@@ -60,14 +58,14 @@ public component HeroCard {
       }
     }
 
-    div as body {
+    div body {
       style {
         grid-column: main
         display: flex
         flex-direction: column
         gap: 8px
       }
-      h2 as heading {
+      h2 heading {
         style {
           margin: 0
           font-size: 22px
@@ -85,10 +83,10 @@ public component HeroCard {
 }
 
 /**
- * Preview artboard frame instantiating HeroCard with an explicit nested override.
- * @frame(x: 560, y: 40, width: 480, height: 240)
+ * Preview artboard frame instantiating HeroCard with an instance-scoped nested override.
+ * @frame(x: 600, y: 40, width: 520, height: 240)
  */
-HeroCard(title: "Currents — Paperclip", subtitle: "Multi-Target") {
+HeroCard(title: "Currents — Paperclip", subtitle: "Multi-Target", primary: true) {
   override body.heading {
     style {
       color: var(midnight.hot2)

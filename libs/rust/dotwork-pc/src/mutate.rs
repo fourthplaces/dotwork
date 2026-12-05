@@ -51,14 +51,36 @@ pub fn apply_mutation(doc: &mut Document, op: &MutationOp) -> bool {
             value,
         } => {
             if let Some(comp) = doc.components.iter_mut().find(|c| c.name == *component) {
+                if let Some((ns_name, prop_name)) = prop.split_once('.') {
+                    if let Some(ns) = comp.namespaces.iter_mut().find(|n| n.name == ns_name) {
+                        if let Some(p) = ns.props.iter_mut().find(|p| p.name == prop_name) {
+                            p.default = Some(value.clone());
+                            return true;
+                        }
+                    }
+                }
                 if let Some(p) = comp.props.iter_mut().find(|p| p.name == *prop) {
-                    p.default = value.clone();
+                    p.default = Some(value.clone());
                     return true;
+                }
+                for ns in &mut comp.namespaces {
+                    if let Some(p) = ns.props.iter_mut().find(|p| p.name == *prop) {
+                        p.default = Some(value.clone());
+                        return true;
+                    }
                 }
             }
             false
         }
         MutationOp::SetToken { name, value } => {
+            if let Some((ns_name, tok_name)) = name.split_once('.') {
+                if let Some(ns) = doc.namespaces.iter_mut().find(|n| n.name == ns_name) {
+                    if let Some(tok) = ns.tokens.iter_mut().find(|t| t.name == tok_name) {
+                        tok.value = value.clone();
+                        return true;
+                    }
+                }
+            }
             if let Some(tok) = doc.tokens.iter_mut().find(|t| t.name == *name) {
                 tok.value = value.clone();
                 return true;
@@ -71,11 +93,16 @@ pub fn apply_mutation(doc: &mut Document, op: &MutationOp) -> bool {
             property,
             value,
         } => {
+            let target_combos: Vec<Vec<String>> = if variant_combo.is_empty() {
+                Vec::new()
+            } else {
+                vec![variant_combo.clone()]
+            };
             if let Some(el) = find_element_mut(doc, element_id) {
                 if let Some(style) = el
                     .styles
                     .iter_mut()
-                    .find(|s| s.variant_combo == *variant_combo)
+                    .find(|s| s.variant_combos == target_combos)
                 {
                     if let Some(decl) = style.declarations.iter_mut().find(|d| d.name == *property)
                     {
@@ -93,7 +120,7 @@ pub fn apply_mutation(doc: &mut Document, op: &MutationOp) -> bool {
                         id: format!("{}:style:{}", el.id, el.styles.len()),
                         is_public: false,
                         name: None,
-                        variant_combo: variant_combo.clone(),
+                        variant_combos: target_combos,
                         extends: Vec::new(),
                         declarations: vec![Decl {
                             id: format!("{}:decl:{property}", el.id),
@@ -113,11 +140,16 @@ pub fn apply_mutation(doc: &mut Document, op: &MutationOp) -> bool {
             variant_combo,
             property,
         } => {
+            let target_combos: Vec<Vec<String>> = if variant_combo.is_empty() {
+                Vec::new()
+            } else {
+                vec![variant_combo.clone()]
+            };
             if let Some(el) = find_element_mut(doc, element_id) {
                 if let Some(style) = el
                     .styles
                     .iter_mut()
-                    .find(|s| s.variant_combo == *variant_combo)
+                    .find(|s| s.variant_combos == target_combos)
                 {
                     let before = style.declarations.len();
                     style.declarations.retain(|d| d.name != *property);

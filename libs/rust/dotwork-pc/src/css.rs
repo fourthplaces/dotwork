@@ -1,18 +1,26 @@
 //! `target html` lowerer (Benchmark #1): lowers `.pc` documents into explicit zero-cascade
 //! scoped DOM + CSS stylesheets, one-way React/TSX codegen, and self-contained HTML previews.
 //!
-//! Preserves CSS shorthands, `calc(...)`, Grid `[line-name]` tracks, `:hover` / `@media`
-//! triggers, `override a.b.c` scoping, physical spring `linear(...)` easings (via
-//! `dotwork_core::PhysicalSpring`), and `animation-timeline: scroll()` blends.
+//! Features:
+//! - True DNF variant/trigger compilation (`style variant a + b, c + d, e, f`) with Cartesian
+//!   product across manual + triggered variants (`:hover`, `:focus-visible`, `.dark &`,
+//!   `@media`, `@container`, `@supports`, `true`).
+//! - Instance-scoped `override a.b.c` (never leaks across sibling instances).
+//! - `:root` CSS custom properties for visible tokens with safe compile-time fallbacks.
+//! - Physical spring `linear(...)` easings (via `dotwork_core::PhysicalSpring`) & scroll blends.
+//! - Cross-target mounting: `target html` components can import & mount `target dotwork/skin`
+//!   or `target dotwork/brushwork` components with typed props -> `<DotworkCanvas />` in TSX!
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use dotwork_core::{PhysicalSpring, SpringState};
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 
 use crate::ast::*;
 use crate::semantic::PcGraph;
 use crate::serialize::{format_expr, format_number};
+use crate::skin::expr_to_json_value;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -29,6 +37,10 @@ pub struct CssRule {
     pub selector: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub media: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub container: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supports: Option<String>,
     pub declarations: Vec<(String, String)>,
 }
 
@@ -50,12 +62,27 @@ pub enum HtmlNode {
         source_id: String,
         value: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        prop_name: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         class_name: Option<String>,
     },
     SlotPlaceholder {
         name: String,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         fallback: Vec<HtmlNode>,
+    },
+    /// Cross-target mount of a `dotwork/skin`, `dotwork/brushwork`, or custom renderer component
+    /// directly inside an HTML/React layout tree.
+    MountedTarget {
+        source_id: String,
+        target: String,
+        component_name: String,
+        source_file: String,
+        class_name: String,
+        #[serde(default)]
+        params: Map<String, Value>,
+        #[serde(default)]
+        variants: BTreeMap<String, bool>,
     },
 }
 
@@ -64,7 +91,7 @@ pub enum HtmlNode {
 pub struct LoweredComponent {
     pub name: String,
     pub is_public: bool,
-    pub props: Vec<PropDecl>,
+    pub props: Vec<(Option<String>, PropDecl, String)>,
     pub variants: Vec<VariantDecl>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frame: Option<FrameBounds>,
@@ -97,6 +124,26 @@ pub fn lower_html_css(graph: &PcGraph) -> Result<HtmlCssOutput, String> {
         keyframes: Vec::new(),
     };
 
+    // Emit `:root` CSS custom properties for all visible tokens so runtime theming works seamlessly
+    let visible_tokens = graph.collect_visible_tokens(&graph.entry);
+    if !visible_tokens.is_empty() {
+        let mut decls = Vec::new();
+        let mut seen = BTreeSet::new();
+        for (k, v) in visible_tokens {
+            let var_key = format!("--{}", sanitize_css_var(&k));
+            if seen.insert(var_key.clone()) {
+                decls.push((var_key, format_css_value(&v)));
+            }
+        }
+        ctx.rules.push(CssRule {
+            selector: ":root".to_string(),
+            media: None,
+            container: None,
+            supports: None,
+            declarations: decls,
+        });
+    }
+
     let mut components = Vec::new();
     for comp in &doc.components {
         let Some(ref render) = comp.render else {
@@ -104,21 +151,43 @@ pub fn lower_html_css(graph: &PcGraph) -> Result<HtmlCssOutput, String> {
         };
         let frame = extract_frame_bounds(comp.doc.as_ref().or(render.doc.as_ref()));
         let root_class = scoped_class(&comp.name, &render.tag, &render.id);
+        let mut default_props = BTreeMap::new();
+        for (ns, p) in comp.all_props() {
+            if let Some(ref def) = p.default {
+                let resolved = graph.resolve_expr(&graph.entry, def);
+                let val_str = expr_to_plain_text(&resolved);
+                default_props.insert(p.name.clone(), val_str.clone());
+                if let Some(ns_name) = ns {
+                    default_props.insert(format!("{ns_name}.{}", p.name), val_str);
+                }
+            }
+        }
         let root = ctx.lower_element(
             &graph.entry,
             comp,
             render,
             &root_class,
-            &BTreeMap::new(),
+            None,
+            &default_props,
             &BTreeMap::new(),
             &[],
         );
         ctx.emit_component_transitions(&graph.entry, comp, &root_class);
         ctx.emit_component_blends(&graph.entry, comp, &root_class);
+
+        let typed_props: Vec<(Option<String>, PropDecl, String)> = comp
+            .all_props()
+            .into_iter()
+            .map(|(ns, p)| {
+                let inferred = graph.infer_prop_type(&graph.entry, p);
+                (ns.map(str::to_string), p.clone(), inferred)
+            })
+            .collect();
+
         components.push(LoweredComponent {
             name: comp.name.clone(),
             is_public: comp.is_public,
-            props: comp.props.clone(),
+            props: typed_props,
             variants: comp.variants.clone(),
             frame,
             root,
@@ -132,7 +201,9 @@ pub fn lower_html_css(graph: &PcGraph) -> Result<HtmlCssOutput, String> {
         is_public: false,
         name: "Frame".to_string(),
         doc: None,
+        scripts: Vec::new(),
         props: Vec::new(),
+        namespaces: Vec::new(),
         variants: Vec::new(),
         transitions: Vec::new(),
         blends: Vec::new(),
@@ -147,6 +218,7 @@ pub fn lower_html_css(graph: &PcGraph) -> Result<HtmlCssOutput, String> {
             &dummy_comp,
             frame_el,
             &cls,
+            None,
             &BTreeMap::new(),
             &BTreeMap::new(),
             &[],
@@ -164,6 +236,65 @@ pub fn lower_html_css(graph: &PcGraph) -> Result<HtmlCssOutput, String> {
     })
 }
 
+#[derive(Clone)]
+struct IncomingOverride {
+    path: Vec<String>,
+    styles: Vec<StyleBlock>,
+    attrs: Vec<(String, Expr)>,
+    text: Option<Expr>,
+    scope_class: String,
+    source_file: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct CssTriggerBranch {
+    classes: Vec<String>,
+    pseudos: Vec<String>,
+    ancestors: Vec<String>,
+    media: Vec<String>,
+    container: Vec<String>,
+    supports: Vec<String>,
+    always_on: bool,
+}
+
+impl CssTriggerBranch {
+    fn merge(&self, other: &Self) -> Self {
+        let mut out = self.clone();
+        for c in &other.classes {
+            if !out.classes.contains(c) {
+                out.classes.push(c.clone());
+            }
+        }
+        for p in &other.pseudos {
+            if !out.pseudos.contains(p) {
+                out.pseudos.push(p.clone());
+            }
+        }
+        for a in &other.ancestors {
+            if !out.ancestors.contains(a) {
+                out.ancestors.push(a.clone());
+            }
+        }
+        for m in &other.media {
+            if !out.media.contains(m) {
+                out.media.push(m.clone());
+            }
+        }
+        for c in &other.container {
+            if !out.container.contains(c) {
+                out.container.push(c.clone());
+            }
+        }
+        for s in &other.supports {
+            if !out.supports.contains(s) {
+                out.supports.push(s.clone());
+            }
+        }
+        out.always_on = out.always_on && other.always_on;
+        out
+    }
+}
+
 struct CssLowerCtx<'a> {
     graph: &'a PcGraph,
     rules: Vec<CssRule>,
@@ -178,28 +309,96 @@ impl<'a> CssLowerCtx<'a> {
         owner_comp: &ComponentDecl,
         el: &ElementNode,
         root_class: &str,
+        instance_scope_class: Option<&str>,
         prop_bindings: &BTreeMap<String, String>,
         slot_inserts: &BTreeMap<String, Vec<HtmlNode>>,
-        incoming_overrides: &[(Vec<String>, Vec<StyleBlock>)],
+        incoming_overrides: &[IncomingOverride],
     ) -> HtmlNode {
-        // Check if `el` instantiates another component in the graph
+        // Check if `el` instantiates another component in the graph (HTML OR cross-target!)
         if let Some((target_file, target_comp)) =
             self.graph
                 .resolve_component(file, el.namespace.as_deref(), &el.tag)
         {
+            let target_kind = self
+                .graph
+                .documents
+                .get(&target_file)
+                .map(|d| d.effective_target())
+                .unwrap_or("html");
+
+            // Cross-target mount (`dotwork/skin`, `dotwork/brushwork`, or custom renderer inside `html`!)
+            if target_kind != "html" && target_kind != "any" {
+                let mount_class = scoped_class(&owner_comp.name, &target_comp.name, &el.id);
+                for st in &el.styles {
+                    self.emit_style_rule(file, owner_comp, root_class, &mount_class, None, st);
+                }
+                let variant_names: BTreeSet<String> = target_comp
+                    .variants
+                    .iter()
+                    .flat_map(|v| match &v.kind {
+                        VariantKind::Boolean { name, .. } => vec![name.clone()],
+                        VariantKind::Exclusive { states, .. } => states.clone(),
+                    })
+                    .collect();
+
+                // Build bind-name map so `flow.lines` lowers to canonical `lines` if `bind` is declared
+                let mut bind_map: BTreeMap<String, String> = BTreeMap::new();
+                for (ns, p) in target_comp.all_props() {
+                    let canonical = p
+                        .constraint("bind")
+                        .and_then(Expr::as_str_like)
+                        .map(str::to_string)
+                        .unwrap_or_else(|| p.name.clone());
+                    bind_map.insert(p.name.clone(), canonical.clone());
+                    if let Some(ns_name) = ns {
+                        bind_map.insert(format!("{ns_name}.{}", p.name), canonical);
+                    }
+                }
+
+                let mut params = Map::new();
+                let mut variants = BTreeMap::new();
+                for (k, v) in &el.args {
+                    let resolved = self.graph.resolve_expr(file, v);
+                    if variant_names.contains(k) {
+                        if let Expr::Bool(b) = resolved {
+                            variants.insert(k.clone(), b);
+                        } else {
+                            variants.insert(k.clone(), true);
+                        }
+                    } else {
+                        let key = bind_map.get(k).cloned().unwrap_or_else(|| k.clone());
+                        params.insert(key, expr_to_json_value(&resolved));
+                    }
+                }
+
+                return HtmlNode::MountedTarget {
+                    source_id: el.id.clone(),
+                    target: target_kind.to_string(),
+                    component_name: target_comp.name.clone(),
+                    source_file: target_file,
+                    class_name: mount_class,
+                    params,
+                    variants,
+                };
+            }
+
             if let Some(ref target_render) = target_comp.render {
-                // Build prop bindings from call args
                 let mut child_props = BTreeMap::new();
-                for p in &target_comp.props {
-                    let resolved = self.graph.resolve_expr(&target_file, &p.default);
-                    child_props.insert(p.name.clone(), expr_to_plain_text(&resolved));
+                for (ns, p) in target_comp.all_props() {
+                    if let Some(ref def) = p.default {
+                        let resolved = self.graph.resolve_expr(&target_file, def);
+                        let val_str = expr_to_plain_text(&resolved);
+                        child_props.insert(p.name.clone(), val_str.clone());
+                        if let Some(ns_name) = ns {
+                            child_props.insert(format!("{ns_name}.{}", p.name), val_str);
+                        }
+                    }
                 }
                 for (k, v) in &el.args {
                     let resolved = self.graph.resolve_expr(file, v);
                     child_props.insert(k.clone(), expr_to_plain_text(&resolved));
                 }
 
-                // Collect `insert` blocks + implicit default children for slots
                 let mut child_slots: BTreeMap<String, Vec<HtmlNode>> = BTreeMap::new();
                 let mut default_children = Vec::new();
                 for ch in &el.children {
@@ -213,6 +412,7 @@ impl<'a> CssLowerCtx<'a> {
                                         owner_comp,
                                         c,
                                         root_class,
+                                        instance_scope_class,
                                         prop_bindings,
                                         slot_inserts,
                                         &[],
@@ -227,6 +427,7 @@ impl<'a> CssLowerCtx<'a> {
                                 owner_comp,
                                 other,
                                 root_class,
+                                instance_scope_class,
                                 prop_bindings,
                                 slot_inserts,
                                 &[],
@@ -238,32 +439,62 @@ impl<'a> CssLowerCtx<'a> {
                     child_slots.insert("children".to_string(), default_children);
                 }
 
-                // Collect explicit `override` rules from this instance
-                let mut child_overrides: Vec<(Vec<String>, Vec<StyleBlock>)> = el
+                // Instance-specific scope class guarantees `override` NEVER leaks across sibling instances!
+                let base_target_root =
+                    scoped_class(&target_comp.name, &target_render.tag, &target_render.id);
+                let inst_scope = format!("_pc_inst_{}", sanitize_ident(&el.id));
+
+                let mut child_overrides: Vec<IncomingOverride> = el
                     .overrides
                     .iter()
-                    .map(|ov| (ov.path.clone(), ov.styles.clone()))
+                    .map(|ov| IncomingOverride {
+                        path: ov.path.clone(),
+                        styles: ov.styles.clone(),
+                        attrs: ov.attrs.clone(),
+                        text: ov.text.clone(),
+                        scope_class: inst_scope.clone(),
+                        source_file: file.to_string(),
+                    })
                     .collect();
-                // Instance-level styles apply to the instantiated component root
                 if !el.styles.is_empty() {
-                    child_overrides.push((Vec::new(), el.styles.clone()));
+                    child_overrides.push(IncomingOverride {
+                        path: Vec::new(),
+                        styles: el.styles.clone(),
+                        attrs: Vec::new(),
+                        text: None,
+                        scope_class: inst_scope.clone(),
+                        source_file: file.to_string(),
+                    });
                 }
 
-                let inst_root_class = format!(
-                    "{}__{}",
-                    scoped_class(&target_comp.name, &target_render.tag, &target_render.id),
-                    sanitize_ident(&el.id)
-                );
-                let node = self.lower_element(
+                let mut node = self.lower_element(
                     &target_file,
                     target_comp,
                     target_render,
-                    &inst_root_class,
+                    &base_target_root,
+                    Some(&inst_scope),
                     &child_props,
                     &child_slots,
                     &child_overrides,
                 );
-                self.emit_component_transitions(&target_file, target_comp, &inst_root_class);
+                // Attach instance scope class + any explicit boolean variant classes to the mounted root
+                if let HtmlNode::Element {
+                    ref mut class_name, ..
+                } = node
+                {
+                    let mut extra = vec![inst_scope.clone()];
+                    for v in &target_comp.variants {
+                        if let VariantKind::Boolean { name, .. } = &v.kind {
+                            if let Some((_, val)) = el.args.iter().find(|(k, _)| k == name) {
+                                if matches!(self.graph.resolve_expr(file, val), Expr::Bool(true)) {
+                                    extra.push(format!("v-{}", sanitize_ident(name)));
+                                }
+                            }
+                        }
+                    }
+                    class_name.push(' ');
+                    class_name.push_str(&extra.join(" "));
+                }
                 return node;
             }
         }
@@ -275,49 +506,91 @@ impl<'a> CssLowerCtx<'a> {
             scoped_class(&owner_comp.name, &el.tag, &el.id)
         };
 
-        // Emit explicit styles on this element
-        for style in &el.styles {
-            self.emit_style_rule(file, owner_comp, root_class, &class_name, style);
-        }
-
-        // Apply any incoming explicit overrides targeting this element (empty path = self)
-        let mut child_overrides = Vec::new();
-        for (path, styles) in incoming_overrides {
-            if path.is_empty() {
-                for style in styles {
-                    self.emit_style_rule(file, owner_comp, root_class, &class_name, style);
-                }
-            } else if el.name.as_deref() == Some(path[0].as_str()) {
-                if path.len() == 1 {
-                    for style in styles {
-                        self.emit_style_rule(file, owner_comp, root_class, &class_name, style);
-                    }
-                } else {
-                    child_overrides.push((path[1..].to_vec(), styles.clone()));
-                }
-            } else {
-                child_overrides.push((path.clone(), styles.clone()));
+        // Emit explicit styles on this element (skip duplicating base rules when rendering a secondary instance)
+        if instance_scope_class.is_none() {
+            for style in &el.styles {
+                self.emit_style_rule(file, owner_comp, root_class, &class_name, None, style);
             }
         }
 
-        // Lower HTML attributes (excluding internal bindings)
+        // Apply any incoming instance-scoped overrides targeting this element
+        let mut child_overrides = Vec::new();
+        let mut override_attrs = Vec::new();
+        let mut override_text = None;
+        for ov in incoming_overrides {
+            if ov.path.is_empty() {
+                for style in &ov.styles {
+                    self.emit_style_rule(
+                        &ov.source_file,
+                        owner_comp,
+                        root_class,
+                        &class_name,
+                        Some(&ov.scope_class),
+                        style,
+                    );
+                }
+                override_attrs.extend(ov.attrs.clone());
+                if ov.text.is_some() {
+                    override_text = ov.text.clone();
+                }
+            } else if el.name.as_deref() == Some(ov.path[0].as_str()) {
+                if ov.path.len() == 1 {
+                    for style in &ov.styles {
+                        self.emit_style_rule(
+                            &ov.source_file,
+                            owner_comp,
+                            root_class,
+                            &class_name,
+                            Some(&ov.scope_class),
+                            style,
+                        );
+                    }
+                    override_attrs.extend(ov.attrs.clone());
+                    if ov.text.is_some() {
+                        override_text = ov.text.clone();
+                    }
+                } else {
+                    let mut next = ov.clone();
+                    next.path = ov.path[1..].to_vec();
+                    child_overrides.push(next);
+                }
+            } else {
+                child_overrides.push(ov.clone());
+            }
+        }
+
         let mut attrs = BTreeMap::new();
         for (k, v) in &el.args {
             let resolved = self.graph.resolve_expr(file, v);
             attrs.insert(k.clone(), expr_to_plain_text(&resolved));
         }
+        for (k, v) in override_attrs {
+            let resolved = self.graph.resolve_expr(file, &v);
+            attrs.insert(k, expr_to_plain_text(&resolved));
+        }
 
         let mut children = Vec::new();
-        for ch in &el.children {
-            children.push(self.lower_child(
-                file,
-                owner_comp,
-                ch,
-                root_class,
-                prop_bindings,
-                slot_inserts,
-                &child_overrides,
-            ));
+        if let Some(ref txt_expr) = override_text {
+            let resolved = self.graph.resolve_expr(file, txt_expr);
+            children.push(HtmlNode::Text {
+                source_id: format!("{}:ovtext", el.id),
+                value: expr_to_plain_text(&resolved),
+                prop_name: None,
+                class_name: None,
+            });
+        } else {
+            for ch in &el.children {
+                children.push(self.lower_child(
+                    file,
+                    owner_comp,
+                    ch,
+                    root_class,
+                    instance_scope_class,
+                    prop_bindings,
+                    slot_inserts,
+                    &child_overrides,
+                ));
+            }
         }
 
         HtmlNode::Element {
@@ -337,9 +610,10 @@ impl<'a> CssLowerCtx<'a> {
         owner_comp: &ComponentDecl,
         child: &ChildNode,
         root_class: &str,
+        instance_scope_class: Option<&str>,
         prop_bindings: &BTreeMap<String, String>,
         slot_inserts: &BTreeMap<String, Vec<HtmlNode>>,
-        incoming_overrides: &[(Vec<String>, Vec<StyleBlock>)],
+        incoming_overrides: &[IncomingOverride],
     ) -> HtmlNode {
         match child {
             ChildNode::Element(el) => self.lower_element(
@@ -347,32 +621,44 @@ impl<'a> CssLowerCtx<'a> {
                 owner_comp,
                 el,
                 root_class,
+                instance_scope_class,
                 prop_bindings,
                 slot_inserts,
                 incoming_overrides,
             ),
             ChildNode::Text {
-                id, value, styles, ..
+                id,
+                value,
+                styles,
+                ..
             } => {
                 let resolved = self.graph.resolve_expr(file, value);
-                let text_val = match &resolved {
-                    Expr::Keyword(k) if prop_bindings.contains_key(k) => {
-                        prop_bindings.get(k).cloned().unwrap_or_default()
-                    }
-                    _ => expr_to_plain_text(&resolved),
+                let (text_val, prop_name) = match &resolved {
+                    Expr::Keyword(k) if prop_bindings.contains_key(k) => (
+                        prop_bindings.get(k).cloned().unwrap_or_default(),
+                        Some(k.clone()),
+                    ),
+                    Expr::Reference(r) if prop_bindings.contains_key(&r.display()) => (
+                        prop_bindings.get(&r.display()).cloned().unwrap_or_default(),
+                        Some(r.display()),
+                    ),
+                    _ => (expr_to_plain_text(&resolved), None),
                 };
                 let class_name = if styles.is_empty() {
                     None
                 } else {
                     let cls = scoped_class(&owner_comp.name, "text", id);
-                    for s in styles {
-                        self.emit_style_rule(file, owner_comp, root_class, &cls, s);
+                    if instance_scope_class.is_none() {
+                        for s in styles {
+                            self.emit_style_rule(file, owner_comp, root_class, &cls, None, s);
+                        }
                     }
                     Some(cls)
                 };
                 HtmlNode::Text {
                     source_id: id.clone(),
                     value: text_val,
+                    prop_name,
                     class_name,
                 }
             }
@@ -394,6 +680,7 @@ impl<'a> CssLowerCtx<'a> {
                             owner_comp,
                             c,
                             root_class,
+                            instance_scope_class,
                             prop_bindings,
                             slot_inserts,
                             incoming_overrides,
@@ -414,6 +701,7 @@ impl<'a> CssLowerCtx<'a> {
                             owner_comp,
                             c,
                             root_class,
+                            instance_scope_class,
                             prop_bindings,
                             slot_inserts,
                             incoming_overrides,
@@ -434,119 +722,280 @@ impl<'a> CssLowerCtx<'a> {
         owner_comp: &ComponentDecl,
         root_class: &str,
         elem_class: &str,
+        instance_scope: Option<&str>,
         style: &StyleBlock,
     ) {
-        let flat = self.graph.flatten_style_block(file, style);
+        let flat = self.flatten_style_for_css(file, style);
         if flat.is_empty() {
             return;
         }
         let declarations: Vec<(String, String)> = flat
             .into_iter()
-            .map(|(k, v)| (k, format_css_value(&v)))
+            .map(|(k, (raw_var, resolved))| {
+                let val = if let Some(var_name) = raw_var {
+                    format!("var(--{}, {})", sanitize_css_var(&var_name), format_css_value(&resolved))
+                } else {
+                    format_css_value(&resolved)
+                };
+                (k, val)
+            })
             .collect();
 
-        if style.variant_combo.is_empty() {
+        if style.variant_combos.is_empty() {
+            let selector = match instance_scope {
+                Some(scope) if elem_class == root_class => format!(".{root_class}.{scope}"),
+                Some(scope) => format!(".{scope} .{elem_class}"),
+                None => format!(".{elem_class}"),
+            };
             self.rules.push(CssRule {
-                selector: format!(".{elem_class}"),
+                selector,
                 media: None,
+                container: None,
+                supports: None,
                 declarations,
             });
             return;
         }
 
-        // Resolve variant combo into explicit class selectors and/or trigger selectors (`:hover`, `@media`)
-        let mut class_mods = Vec::new();
-        let mut pseudo_mods = Vec::new();
-        let mut media_queries = Vec::new();
-
-        for vname in &style.variant_combo {
-            class_mods.push(format!(".v-{}", sanitize_ident(vname)));
-            // Inspect component variants for CSS triggers
-            for vdecl in &owner_comp.variants {
-                let triggers = match &vdecl.kind {
-                    VariantKind::Boolean { name, triggers } if name == vname => triggers,
-                    VariantKind::Exclusive {
-                        states, triggers, ..
-                    } if states.contains(vname) => triggers,
-                    _ => continue,
-                };
-                for combo in triggers {
-                    for atom in combo {
-                        self.collect_css_trigger(
-                            file,
-                            atom,
-                            &mut pseudo_mods,
-                            &mut media_queries,
-                        );
+        // True DNF expansion across all OR-separated `and_group`s in `style variant a + b, c + d, e, f`!
+        let mut all_branches: Vec<CssTriggerBranch> = Vec::new();
+        for and_group in &style.variant_combos {
+            let mut acc = vec![CssTriggerBranch {
+                always_on: true,
+                ..CssTriggerBranch::default()
+            }];
+            for vname in and_group {
+                let v_branches = self.expand_variant_to_css_branches(file, owner_comp, vname);
+                let mut next = Vec::new();
+                for left in &acc {
+                    for right in &v_branches {
+                        next.push(left.merge(right));
                     }
                 }
+                acc = next;
+            }
+            all_branches.extend(acc);
+        }
+
+        // Group selectors that share identical (media, container, supports) into clean comma-separated lists
+        type AtRuleKey = (Option<String>, Option<String>, Option<String>);
+        let mut grouped: BTreeMap<AtRuleKey, Vec<String>> = BTreeMap::new();
+        for branch in all_branches {
+            let media = (!branch.media.is_empty()).then(|| branch.media.join(" and "));
+            let container = (!branch.container.is_empty()).then(|| branch.container.join(" and "));
+            let supports = (!branch.supports.is_empty()).then(|| branch.supports.join(" and "));
+
+            let mods = format!("{}{}", branch.classes.join(""), branch.pseudos.join(""));
+            let root_with_scope = match instance_scope {
+                Some(scope) => format!(".{root_class}.{scope}{mods}"),
+                None => format!(".{root_class}{mods}"),
+            };
+            let base_sel = if elem_class == root_class {
+                root_with_scope
+            } else {
+                format!("{root_with_scope} .{elem_class}")
+            };
+            let full_sel = if branch.ancestors.is_empty() {
+                base_sel
+            } else {
+                // Substitute `&` in ancestor context selectors like `".dark &"`
+                let mut sel = base_sel;
+                for anc in &branch.ancestors {
+                    if anc.contains('&') {
+                        sel = anc.replace('&', &sel);
+                    } else {
+                        sel = format!("{anc} {sel}");
+                    }
+                }
+                sel
+            };
+
+            let list = grouped.entry((media, container, supports)).or_default();
+            if !list.contains(&full_sel) {
+                list.push(full_sel);
             }
         }
 
-        let mod_str = class_mods.join("");
-        let selector = if elem_class == root_class {
-            format!(".{root_class}{mod_str}")
-        } else {
-            format!(".{root_class}{mod_str} .{elem_class}")
-        };
-        self.rules.push(CssRule {
-            selector,
-            media: None,
-            declarations: declarations.clone(),
-        });
-
-        // Also emit pseudo-selector (`:hover`, `:active`, etc.) or `@media` rule when triggered
-        if !pseudo_mods.is_empty() || !media_queries.is_empty() {
-            let pseudo_str = pseudo_mods.join("");
-            let trig_selector = if elem_class == root_class {
-                format!(".{root_class}{pseudo_str}")
-            } else {
-                format!(".{root_class}{pseudo_str} .{elem_class}")
-            };
-            let media = if media_queries.is_empty() {
-                None
-            } else {
-                Some(media_queries.join(" and "))
-            };
+        for ((media, container, supports), selectors) in grouped {
             self.rules.push(CssRule {
-                selector: trig_selector,
+                selector: selectors.join(", "),
                 media,
-                declarations,
+                container,
+                supports,
+                declarations: declarations.clone(),
             });
         }
     }
 
-    fn collect_css_trigger(
+    /// Flatten a style block while remembering direct `var(token)` references so CSS emits
+    /// `var(--token, fallback)` custom properties!
+    fn flatten_style_for_css(
+        &self,
+        from_file: &str,
+        style: &StyleBlock,
+    ) -> BTreeMap<String, (Option<String>, Expr)> {
+        let mut out = BTreeMap::new();
+        let mut visited = BTreeSet::new();
+        self.flatten_style_css_inner(from_file, style, &mut out, &mut visited);
+        out
+    }
+
+    fn flatten_style_css_inner(
+        &self,
+        from_file: &str,
+        style: &StyleBlock,
+        out: &mut BTreeMap<String, (Option<String>, Expr)>,
+        visited: &mut BTreeSet<String>,
+    ) {
+        for ext in &style.extends {
+            let key = format!("{from_file}::{}", ext.display());
+            if !visited.insert(key) {
+                continue;
+            }
+            if let Some((target_file, mixin)) = self.graph.resolve_style_mixin(from_file, ext) {
+                self.flatten_style_css_inner(&target_file, mixin, out, visited);
+            }
+        }
+        for decl in &style.declarations {
+            let var_name = if let Expr::Var(ref path) = decl.value {
+                self.graph.resolve_token(from_file, path).map(|(tok_file, _)| {
+                    if tok_file == self.graph.entry {
+                        path.segments.join("-")
+                    } else if let Some(entry_doc) = self.graph.documents.get(&self.graph.entry) {
+                        // Prefix with the entry document's import alias when resolved from an imported file
+                        let alias = entry_doc.imports.iter().find_map(|imp| {
+                            let resolved_imp = crate::semantic::normalize_path(
+                                &crate::semantic::resolve_relative_path(&self.graph.entry, &imp.path),
+                            );
+                            (resolved_imp == tok_file).then(|| imp.namespace.clone())
+                        });
+                        if let Some(a) = alias {
+                            if path.segments.first().map(String::as_str) == Some(a.as_str()) {
+                                path.segments.join("-")
+                            } else {
+                                format!("{a}-{}", path.segments.join("-"))
+                            }
+                        } else {
+                            path.segments.join("-")
+                        }
+                    } else {
+                        path.segments.join("-")
+                    }
+                })
+            } else {
+                None
+            };
+            let resolved = self.graph.resolve_expr(from_file, &decl.value);
+            out.insert(decl.name.clone(), (var_name, resolved));
+        }
+    }
+
+    /// Expand one variant name into all its CSS DNF activation branches:
+    /// always includes its Designer forced-preview class branch (`.v-<name>`),
+    /// PLUS every live OR-branch from its `trigger { ... }` declaration.
+    fn expand_variant_to_css_branches(
+        &self,
+        file: &str,
+        owner_comp: &ComponentDecl,
+        vname: &str,
+    ) -> Vec<CssTriggerBranch> {
+        let manual = CssTriggerBranch {
+            classes: vec![format!(".v-{}", sanitize_ident(vname))],
+            always_on: false,
+            ..CssTriggerBranch::default()
+        };
+        let mut out = vec![manual];
+
+        for vdecl in &owner_comp.variants {
+            let triggers = match &vdecl.kind {
+                VariantKind::Boolean { name, triggers } if name == vname => triggers,
+                VariantKind::Exclusive {
+                    states, triggers, ..
+                } if states.contains(&vname.to_string()) => triggers,
+                _ => continue,
+            };
+            let mut visited = BTreeSet::new();
+            for combo in triggers {
+                let branches = self.expand_trigger_combo(file, combo, &mut visited);
+                out.extend(branches);
+            }
+        }
+        out
+    }
+
+    fn expand_trigger_combo(
+        &self,
+        file: &str,
+        combo: &[TriggerAtom],
+        visited: &mut BTreeSet<String>,
+    ) -> Vec<CssTriggerBranch> {
+        let mut acc = vec![CssTriggerBranch {
+            always_on: true,
+            ..CssTriggerBranch::default()
+        }];
+        for atom in combo {
+            let atom_branches = self.expand_trigger_atom(file, atom, visited);
+            if atom_branches.is_empty() {
+                return Vec::new();
+            }
+            let mut next = Vec::new();
+            for left in &acc {
+                for right in &atom_branches {
+                    next.push(left.merge(right));
+                }
+            }
+            acc = next;
+        }
+        acc
+    }
+
+    fn expand_trigger_atom(
         &self,
         file: &str,
         atom: &TriggerAtom,
-        pseudo_mods: &mut Vec<String>,
-        media_queries: &mut Vec<String>,
-    ) {
+        visited: &mut BTreeSet<String>,
+    ) -> Vec<CssTriggerBranch> {
         match atom {
+            TriggerAtom::Bool(true) => vec![CssTriggerBranch {
+                always_on: true,
+                ..CssTriggerBranch::default()
+            }],
+            TriggerAtom::Bool(false) => Vec::new(),
             TriggerAtom::Str(s) => {
                 let trimmed = s.trim();
+                let mut b = CssTriggerBranch::default();
                 if let Some(mq) = trimmed.strip_prefix("@media") {
-                    media_queries.push(mq.trim().to_string());
+                    b.media.push(mq.trim().to_string());
+                } else if let Some(cq) = trimmed.strip_prefix("@container") {
+                    b.container.push(cq.trim().to_string());
+                } else if let Some(sq) = trimmed.strip_prefix("@supports") {
+                    b.supports.push(sq.trim().to_string());
+                } else if trimmed.contains('&') {
+                    b.ancestors.push(trimmed.to_string());
                 } else if trimmed.starts_with(':') || trimmed.starts_with('[') {
-                    pseudo_mods.push(trimmed.to_string());
+                    b.pseudos.push(trimmed.to_string());
+                } else if trimmed.starts_with('.') {
+                    b.classes.push(trimmed.to_string());
+                } else {
+                    return Vec::new();
                 }
+                vec![b]
             }
             TriggerAtom::Reference(path) => {
+                let key = format!("{file}::{}", path.display());
+                if !visited.insert(key.clone()) {
+                    return Vec::new();
+                }
+                let mut out = Vec::new();
                 if let Some((target_file, trig)) = self.graph.resolve_trigger(file, path) {
                     for combo in &trig.combos {
-                        for inner in combo {
-                            self.collect_css_trigger(
-                                &target_file,
-                                inner,
-                                pseudo_mods,
-                                media_queries,
-                            );
-                        }
+                        out.extend(self.expand_trigger_combo(&target_file, combo, visited));
                     }
                 }
+                visited.remove(&key);
+                out
             }
-            TriggerAtom::Bool(_) => {}
+            TriggerAtom::Call { .. } | TriggerAtom::Compare { .. } => Vec::new(),
         }
     }
 
@@ -568,6 +1017,8 @@ impl<'a> CssLowerCtx<'a> {
                 self.rules.push(CssRule {
                     selector: format!(".{root_class}"),
                     media: None,
+                    container: None,
+                    supports: None,
                     declarations: vec![("transition".to_string(), t_val)],
                 });
             }
@@ -587,11 +1038,17 @@ impl<'a> CssLowerCtx<'a> {
                     Expr::Measurement { value, unit } if unit == "%" => value.clamp(0.0, 100.0),
                     _ => 0.0,
                 };
-                // Collect root declarations for `stop.state`
                 let mut decls = BTreeMap::new();
                 if let Some(ref render) = comp.render {
                     for s in &render.styles {
-                        if s.variant_combo.len() == 1 && s.variant_combo[0] == stop.state {
+                        let matches_stop = if stop.state == "*" || stop.state == "base" {
+                            s.variant_combos.is_empty()
+                        } else {
+                            s.variant_combos
+                                .iter()
+                                .any(|c| c.len() == 1 && c[0] == stop.state)
+                        };
+                        if matches_stop {
                             for (k, v) in self.graph.flatten_style_block(file, s) {
                                 decls.insert(k, format_css_value(&v));
                             }
@@ -615,6 +1072,8 @@ impl<'a> CssLowerCtx<'a> {
             self.rules.push(CssRule {
                 selector: format!(".{root_class}"),
                 media: None,
+                container: None,
+                supports: None,
                 declarations: vec![
                     ("animation".to_string(), format!("{kf_name} linear both")),
                     ("animation-timeline".to_string(), timeline.to_string()),
@@ -739,7 +1198,7 @@ fn format_css_value(expr: &Expr) -> String {
     match expr {
         Expr::RawCss(s) => s.clone(),
         Expr::Str(s) => format!("\"{s}\""),
-        Expr::Var(path) => format!("var(--{})", path.segments.join("-")),
+        Expr::Var(path) => format!("var(--{})", sanitize_css_var(&path.segments.join("-"))),
         other => format_expr(other),
     }
 }
@@ -766,23 +1225,41 @@ fn sanitize_ident(s: &str) -> String {
         .collect()
 }
 
+fn sanitize_css_var(s: &str) -> String {
+    s.chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '-' })
+        .collect()
+}
+
 fn render_css(rules: &[CssRule], keyframes: &[String]) -> String {
     let mut out = String::new();
     for rule in rules {
-        if let Some(ref media) = rule.media {
-            out.push_str(&format!("@media {media} {{\n"));
-            out.push_str(&format!("  {} {{\n", rule.selector));
-            for (k, v) in &rule.declarations {
-                out.push_str(&format!("    {k}: {v};\n"));
-            }
-            out.push_str("  }\n}\n\n");
-        } else {
-            out.push_str(&format!("{} {{\n", rule.selector));
-            for (k, v) in &rule.declarations {
-                out.push_str(&format!("  {k}: {v};\n"));
-            }
-            out.push_str("}\n\n");
+        let mut wrappers = Vec::new();
+        if let Some(ref m) = rule.media {
+            wrappers.push(format!("@media {m}"));
         }
+        if let Some(ref c) = rule.container {
+            wrappers.push(format!("@container {c}"));
+        }
+        if let Some(ref s) = rule.supports {
+            wrappers.push(format!("@supports {s}"));
+        }
+        for (i, w) in wrappers.iter().enumerate() {
+            out.push_str(&"  ".repeat(i));
+            out.push_str(w);
+            out.push_str(" {\n");
+        }
+        let pad = "  ".repeat(wrappers.len());
+        out.push_str(&format!("{pad}{} {{\n", rule.selector));
+        for (k, v) in &rule.declarations {
+            out.push_str(&format!("{pad}  {k}: {v};\n"));
+        }
+        out.push_str(&format!("{pad}}}\n"));
+        for i in (0..wrappers.len()).rev() {
+            out.push_str(&"  ".repeat(i));
+            out.push_str("}\n");
+        }
+        out.push('\n');
     }
     for kf in keyframes {
         out.push_str(kf);
@@ -791,17 +1268,30 @@ fn render_css(rules: &[CssRule], keyframes: &[String]) -> String {
     out.trim_end().to_string() + "\n"
 }
 
-/// One-way React/TSX codegen from a lowered [`HtmlCssOutput`].
+fn has_mounted_target(node: &HtmlNode) -> bool {
+    match node {
+        HtmlNode::MountedTarget { .. } => true,
+        HtmlNode::Element { children, .. } => children.iter().any(has_mounted_target),
+        HtmlNode::SlotPlaceholder { fallback, .. } => fallback.iter().any(has_mounted_target),
+        HtmlNode::Text { .. } => false,
+    }
+}
+
+/// One-way React/TSX codegen from a lowered [`HtmlCssOutput`], with dynamic prop bindings
+/// and cross-target `<DotworkCanvas />` mounting.
 pub fn emit_react_tsx(output: &HtmlCssOutput, css_import_path: &str) -> String {
     let mut out = String::new();
     out.push_str("import React from \"react\";\n");
+    if output.components.iter().any(|c| has_mounted_target(&c.root)) {
+        out.push_str("import { DotworkCanvas } from \"@dotwork/player/react\";\n");
+    }
     out.push_str(&format!("import \"{css_import_path}\";\n\n"));
 
     for comp in &output.components {
         out.push_str(&format!("export interface {}Props {{\n", comp.name));
-        for prop in &comp.props {
-            let ts_ty = match prop.prop_type.as_str() {
-                "number" => "number",
+        for (_ns, prop, inferred_ty) in &comp.props {
+            let ts_ty = match inferred_ty.as_str() {
+                "number" | "angle" => "number",
                 "bool" | "boolean" => "boolean",
                 _ => "string",
             };
@@ -831,19 +1321,17 @@ pub fn emit_react_tsx(output: &HtmlCssOutput, css_import_path: &str) -> String {
             "{export_kw}function {}(props: {}Props) {{\n",
             comp.name, comp.name
         ));
-        out.push_str(&format!(
-            "  const rootClasses = [\"{}\"",
-            comp.root_class
-        ));
+        out.push_str(&format!("  const rootClasses = [\"{}\"", comp.root_class));
         for v in &comp.variants {
             match &v.kind {
                 VariantKind::Boolean { name, .. } => {
-                    out.push_str(&format!(", props.{name} ? \"v-{}\" : \"\"", sanitize_ident(name)));
+                    out.push_str(&format!(
+                        ", props.{name} ? \"v-{}\" : \"\"",
+                        sanitize_ident(name)
+                    ));
                 }
                 VariantKind::Exclusive { group, initial, .. } => {
-                    out.push_str(&format!(
-                        ", `v-${{props.{group} ?? \"{initial}\"}}`"
-                    ));
+                    out.push_str(&format!(", `v-${{props.{group} ?? \"{initial}\"}}`"));
                 }
             }
         }
@@ -886,20 +1374,38 @@ fn write_jsx_node(out: &mut String, node: &HtmlNode, indent_lvl: usize, is_root:
             }
         }
         HtmlNode::Text {
-            value, class_name, ..
+            value,
+            prop_name,
+            class_name,
+            ..
         } => {
-            if let Some(cls) = class_name {
-                out.push_str(&format!(
-                    "{pad}<span className=\"{cls}\">{}</span>\n",
-                    escape_html(value)
-                ));
+            let content = if let Some(pname) = prop_name {
+                format!(
+                    "{{props.{pname} ?? {}}}",
+                    serde_json::to_string(value).unwrap_or_else(|_| "\"\"".to_string())
+                )
             } else {
-                out.push_str(&format!("{pad}{}\n", escape_html(value)));
+                escape_html(value)
+            };
+            if let Some(cls) = class_name {
+                out.push_str(&format!("{pad}<span className=\"{cls}\">{content}</span>\n"));
+            } else {
+                out.push_str(&format!("{pad}{content}\n"));
             }
         }
         HtmlNode::SlotPlaceholder { name, fallback } => {
             if name == "children" {
-                out.push_str(&format!("{pad}{{props.children}}\n"));
+                if fallback.is_empty() {
+                    out.push_str(&format!("{pad}{{props.children}}\n"));
+                } else {
+                    out.push_str(&format!("{pad}{{props.children ?? (\n"));
+                    out.push_str(&format!("{pad}  <>\n"));
+                    for ch in fallback {
+                        write_jsx_node(out, ch, indent_lvl + 2, false);
+                    }
+                    out.push_str(&format!("{pad}  </>\n"));
+                    out.push_str(&format!("{pad})}}\n"));
+                }
             } else if fallback.is_empty() {
                 out.push_str(&format!("{pad}{{/* slot: {name} */}}\n"));
             } else {
@@ -907,6 +1413,21 @@ fn write_jsx_node(out: &mut String, node: &HtmlNode, indent_lvl: usize, is_root:
                     write_jsx_node(out, ch, indent_lvl, false);
                 }
             }
+        }
+        HtmlNode::MountedTarget {
+            target,
+            component_name,
+            class_name,
+            params,
+            variants,
+            ..
+        } => {
+            let params_json = serde_json::to_string(params).unwrap_or_else(|_| "{}".to_string());
+            let variants_json =
+                serde_json::to_string(variants).unwrap_or_else(|_| "{}".to_string());
+            out.push_str(&format!(
+                "{pad}<DotworkCanvas className=\"{class_name}\" target=\"{target}\" design=\"{component_name}\" params={{{params_json}}} variants={{{variants_json}}} />\n"
+            ));
         }
     }
 }
@@ -974,6 +1495,19 @@ fn write_html_node(out: &mut String, node: &HtmlNode, indent_lvl: usize) {
             for ch in fallback {
                 write_html_node(out, ch, indent_lvl);
             }
+        }
+        HtmlNode::MountedTarget {
+            target,
+            component_name,
+            class_name,
+            params,
+            ..
+        } => {
+            let params_attr =
+                escape_html(&serde_json::to_string(params).unwrap_or_else(|_| "{}".to_string()));
+            out.push_str(&format!(
+                "{pad}<dotwork-canvas class=\"{class_name}\" data-target=\"{target}\" data-design=\"{component_name}\" data-params=\"{params_attr}\"></dotwork-canvas>\n"
+            ));
         }
     }
 }

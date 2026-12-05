@@ -115,77 +115,156 @@ impl PcGraph {
         self.documents.get(&resolved).map(|d| (resolved, d))
     }
 
-    /// Resolve a token `RefPath` (`ink` or `midnight.ink`) from `from_file`.
+    /// Resolve a token `RefPath` (`ink`, `cyan.ink`, `midnight.ink`, `midnight.cyan.ink`).
     pub fn resolve_token(&self, from_file: &str, path: &RefPath) -> Option<(String, &TokenDecl)> {
-        match path.segments.as_slice() {
-            [name] => {
-                let doc = self.documents.get(from_file)?;
-                doc.tokens
-                    .iter()
-                    .find(|t| t.name == *name)
-                    .map(|t| (from_file.to_string(), t))
-            }
-            [ns, name] => {
-                let (target_file, target_doc) = self.resolve_import_doc(from_file, ns)?;
-                target_doc
-                    .tokens
-                    .iter()
-                    .find(|t| t.is_public && t.name == *name)
-                    .map(|t| (target_file, t))
-            }
-            _ => None,
+        let segs = path.segments.as_slice();
+        if segs.is_empty() {
+            return None;
         }
+        // Try imported file first when len >= 2
+        if segs.len() >= 2 {
+            if let Some((target_file, target_doc)) = self.resolve_import_doc(from_file, &segs[0]) {
+                if let Some(tok) = find_token_in_doc(target_doc, &segs[1..], true) {
+                    return Some((target_file, tok));
+                }
+            }
+        }
+        // Otherwise look up in local file (top-level or local namespace)
+        let doc = self.documents.get(from_file)?;
+        find_token_in_doc(doc, segs, false).map(|t| (from_file.to_string(), t))
     }
 
-    /// Resolve a named `style` mixin (`baseCard` or `midnight.panelSurface`).
+    /// Resolve a named `style` mixin (`baseCard`, `cyan.card`, `midnight.panelSurface`, `midnight.cyan.card`).
     pub fn resolve_style_mixin(
         &self,
         from_file: &str,
         path: &RefPath,
     ) -> Option<(String, &StyleBlock)> {
-        match path.segments.as_slice() {
-            [name] => {
-                let doc = self.documents.get(from_file)?;
-                doc.styles
-                    .iter()
-                    .find(|s| s.name.as_deref() == Some(name.as_str()))
-                    .map(|s| (from_file.to_string(), s))
-            }
-            [ns, name] => {
-                let (target_file, target_doc) = self.resolve_import_doc(from_file, ns)?;
-                target_doc
-                    .styles
-                    .iter()
-                    .find(|s| s.is_public && s.name.as_deref() == Some(name.as_str()))
-                    .map(|s| (target_file, s))
-            }
-            _ => None,
+        let segs = path.segments.as_slice();
+        if segs.is_empty() {
+            return None;
         }
+        if segs.len() >= 2 {
+            if let Some((target_file, target_doc)) = self.resolve_import_doc(from_file, &segs[0]) {
+                if let Some(st) = find_style_in_doc(target_doc, &segs[1..], true) {
+                    return Some((target_file, st));
+                }
+            }
+        }
+        let doc = self.documents.get(from_file)?;
+        find_style_in_doc(doc, segs, false).map(|s| (from_file.to_string(), s))
     }
 
-    /// Resolve a named `trigger` (`hover` or `midnight.tap`).
+    /// Resolve a named `trigger` (`hover`, `midnight.hovered`, `midnight.responsive.narrow`).
     pub fn resolve_trigger(
         &self,
         from_file: &str,
         path: &RefPath,
     ) -> Option<(String, &TriggerDecl)> {
-        match path.segments.as_slice() {
-            [name] => {
-                let doc = self.documents.get(from_file)?;
-                doc.triggers
-                    .iter()
-                    .find(|t| t.name == *name)
-                    .map(|t| (from_file.to_string(), t))
+        let segs = path.segments.as_slice();
+        if segs.is_empty() {
+            return None;
+        }
+        if segs.len() >= 2 {
+            if let Some((target_file, target_doc)) = self.resolve_import_doc(from_file, &segs[0]) {
+                if let Some(tr) = find_trigger_in_doc(target_doc, &segs[1..], true) {
+                    return Some((target_file, tr));
+                }
             }
-            [ns, name] => {
-                let (target_file, target_doc) = self.resolve_import_doc(from_file, ns)?;
-                target_doc
-                    .triggers
-                    .iter()
-                    .find(|t| t.is_public && t.name == *name)
-                    .map(|t| (target_file, t))
+        }
+        let doc = self.documents.get(from_file)?;
+        find_trigger_in_doc(doc, segs, false).map(|t| (from_file.to_string(), t))
+    }
+
+    /// Deterministically infer a [`PropDecl`]'s type when `: type` is omitted.
+    pub fn infer_prop_type(&self, from_file: &str, prop: &PropDecl) -> String {
+        if let Some(ref explicit) = prop.prop_type {
+            return explicit.clone();
+        }
+        if prop.constraint("options").is_some() {
+            return "enum".to_string();
+        }
+        let Some(ref raw_default) = prop.default else {
+            return "string".to_string();
+        };
+        let resolved = self.resolve_expr(from_file, raw_default);
+        match resolved {
+            Expr::HexColor(_) => "color".to_string(),
+            Expr::Bool(_) => "bool".to_string(),
+            Expr::Number(_) => "number".to_string(),
+            Expr::Measurement { ref unit, .. } => {
+                if unit == "deg" || unit == "rad" {
+                    "angle".to_string()
+                } else {
+                    "number".to_string()
+                }
             }
-            _ => None,
+            Expr::List(ref items) if items.iter().all(|i| i.as_f64().is_some()) => {
+                match items.len() {
+                    2 => "vec2".to_string(),
+                    3 => "vec3".to_string(),
+                    _ => "list".to_string(),
+                }
+            }
+            _ => "string".to_string(),
+        }
+    }
+
+    /// Collect all tokens visible from `from_file` (local + imported public tokens, including nested namespaces)
+    /// as `(css_var_name, resolved_expr)` pairs for `:root` CSS custom property emission.
+    pub fn collect_visible_tokens(&self, from_file: &str) -> Vec<(String, Expr)> {
+        let mut out = Vec::new();
+        if let Some(doc) = self.documents.get(from_file) {
+            for tok in &doc.tokens {
+                out.push((tok.name.clone(), self.resolve_expr(from_file, &tok.value)));
+            }
+            for ns in &doc.namespaces {
+                self.collect_ns_tokens(from_file, ns, &ns.name, false, &mut out);
+            }
+            for imp in &doc.imports {
+                if let Some((imp_file, imp_doc)) = self.resolve_import_doc(from_file, &imp.namespace)
+                {
+                    for tok in &imp_doc.tokens {
+                        if tok.is_public {
+                            out.push((
+                                format!("{}-{}", imp.namespace, tok.name),
+                                self.resolve_expr(&imp_file, &tok.value),
+                            ));
+                        }
+                    }
+                    for ns in &imp_doc.namespaces {
+                        if ns.is_public {
+                            let prefix = format!("{}-{}", imp.namespace, ns.name);
+                            self.collect_ns_tokens(&imp_file, ns, &prefix, true, &mut out);
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    fn collect_ns_tokens(
+        &self,
+        from_file: &str,
+        ns: &NamespaceDecl,
+        prefix: &str,
+        require_public: bool,
+        out: &mut Vec<(String, Expr)>,
+    ) {
+        for tok in &ns.tokens {
+            if !require_public || tok.is_public {
+                out.push((
+                    format!("{prefix}-{}", tok.name),
+                    self.resolve_expr(from_file, &tok.value),
+                ));
+            }
+        }
+        for child in &ns.namespaces {
+            if !require_public || child.is_public {
+                let next = format!("{prefix}-{}", child.name);
+                self.collect_ns_tokens(from_file, child, &next, require_public, out);
+            }
         }
     }
 
@@ -270,6 +349,10 @@ impl PcGraph {
                     .map(|i| self.resolve_expr_inner(from_file, i, depth))
                     .collect(),
             ),
+            Expr::Range { min, max } => Expr::Range {
+                min: Box::new(self.resolve_expr_inner(from_file, min, depth)),
+                max: Box::new(self.resolve_expr_inner(from_file, max, depth)),
+            },
             other => other.clone(),
         }
     }
@@ -314,6 +397,114 @@ pub fn resolve_relative_path(from_file: &str, import_path: &str) -> String {
         .parent()
         .unwrap_or_else(|| Path::new(""));
     normalize_path(&base.join(import_path).to_string_lossy())
+}
+
+fn find_token_in_doc<'a>(
+    doc: &'a Document,
+    segs: &[String],
+    require_public: bool,
+) -> Option<&'a TokenDecl> {
+    if segs.len() == 1 {
+        return doc
+            .tokens
+            .iter()
+            .find(|t| (!require_public || t.is_public) && t.name == segs[0]);
+    }
+    let ns = doc
+        .namespaces
+        .iter()
+        .find(|n| (!require_public || n.is_public) && n.name == segs[0])?;
+    find_token_in_ns(ns, &segs[1..], require_public)
+}
+
+fn find_token_in_ns<'a>(
+    ns: &'a NamespaceDecl,
+    segs: &[String],
+    require_public: bool,
+) -> Option<&'a TokenDecl> {
+    if segs.len() == 1 {
+        return ns
+            .tokens
+            .iter()
+            .find(|t| (!require_public || t.is_public) && t.name == segs[0]);
+    }
+    let child = ns
+        .namespaces
+        .iter()
+        .find(|n| (!require_public || n.is_public) && n.name == segs[0])?;
+    find_token_in_ns(child, &segs[1..], require_public)
+}
+
+fn find_style_in_doc<'a>(
+    doc: &'a Document,
+    segs: &[String],
+    require_public: bool,
+) -> Option<&'a StyleBlock> {
+    if segs.len() == 1 {
+        return doc
+            .styles
+            .iter()
+            .find(|s| (!require_public || s.is_public) && s.name.as_deref() == Some(segs[0].as_str()));
+    }
+    let ns = doc
+        .namespaces
+        .iter()
+        .find(|n| (!require_public || n.is_public) && n.name == segs[0])?;
+    find_style_in_ns(ns, &segs[1..], require_public)
+}
+
+fn find_style_in_ns<'a>(
+    ns: &'a NamespaceDecl,
+    segs: &[String],
+    require_public: bool,
+) -> Option<&'a StyleBlock> {
+    if segs.len() == 1 {
+        return ns
+            .styles
+            .iter()
+            .find(|s| (!require_public || s.is_public) && s.name.as_deref() == Some(segs[0].as_str()));
+    }
+    let child = ns
+        .namespaces
+        .iter()
+        .find(|n| (!require_public || n.is_public) && n.name == segs[0])?;
+    find_style_in_ns(child, &segs[1..], require_public)
+}
+
+fn find_trigger_in_doc<'a>(
+    doc: &'a Document,
+    segs: &[String],
+    require_public: bool,
+) -> Option<&'a TriggerDecl> {
+    if segs.len() == 1 {
+        return doc
+            .triggers
+            .iter()
+            .find(|t| (!require_public || t.is_public) && t.name == segs[0]);
+    }
+    let ns = doc
+        .namespaces
+        .iter()
+        .find(|n| (!require_public || n.is_public) && n.name == segs[0])?;
+    find_trigger_in_ns(ns, &segs[1..], require_public)
+}
+
+fn find_trigger_in_ns<'a>(
+    ns: &'a NamespaceDecl,
+    segs: &[String],
+    require_public: bool,
+) -> Option<&'a TriggerDecl> {
+    if segs.len() == 1 {
+        return ns
+            .triggers
+            .iter()
+            .find(|t| (!require_public || t.is_public) && t.name == segs[0]);
+    }
+    let child = ns
+        .namespaces
+        .iter()
+        .find(|n| (!require_public || n.is_public) && n.name == segs[0])?;
+    find_trigger_in_ns(child, &segs[1..], require_public)
 }
 
 pub fn normalize_path(path: &str) -> String {

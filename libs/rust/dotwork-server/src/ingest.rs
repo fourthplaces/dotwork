@@ -487,17 +487,17 @@ pub fn build_theme_pc(title: &str, sources: &[ProjectSourceItem]) -> String {
     format!(
         "// Shared theme extracted from \"{title}\" ({count} source attachment(s)).\n\
 // Imported by brushwork.pc, skin.pc, and card.pc inside this .dotproj.\n\n\
-public token gap {gap}\n\
-public token deep {deep}\n\
-public token far {far}\n\
-public token ink {ink}\n\
-public token hot1 {hot1}\n\
-public token hot2 {hot2}\n\
-public token hot3 {hot3}\n\
-public token chrome #d4d4d8\n\
-public token surface #121216\n\
-public token border #27272e\n\
-public token radius 14px\n\n\
+public token gap     = {gap}\n\
+public token deep    = {deep}\n\
+public token far     = {far}\n\
+public token ink     = {ink}\n\
+public token hot1    = {hot1}\n\
+public token hot2    = {hot2}\n\
+public token hot3    = {hot3}\n\
+public token chrome  = #d4d4d8\n\
+public token surface = #121216\n\
+public token border  = #27272e\n\
+public token radius  = 14px\n\n\
 public style panelSurface {{\n\
   background: var(surface)\n\
   color: var(ink)\n\
@@ -691,6 +691,163 @@ pub fn image_to_brushwork_painting(
     }))
 }
 
+/// Decompose an image into two distinct painterly Brushwork layers (`env` background/atmosphere
+/// and `subject` foreground focal strokes) using border-color distance, local edge gradient,
+/// chroma saturation, and gentle center-focus saliency.
+pub fn image_to_brushwork_layers(
+    img_bytes: &[u8],
+    stem: &str,
+    max_total_dots: usize,
+) -> Result<(Value, Value), String> {
+    let img = image::load_from_memory(img_bytes)
+        .map_err(|e| format!("decode image for Brushwork layer decomposition: {e}"))?;
+    let palette_hex = extract_palette_from_image(&img, 12);
+    if palette_hex.is_empty() {
+        return Err("image contains no visible opaque pixels".to_string());
+    }
+    let palette_rgb: Vec<[u8; 3]> = palette_hex
+        .iter()
+        .map(|h| parse_hex_rgb(h).unwrap_or([220, 220, 230]))
+        .collect();
+
+    let target_w = 640u32;
+    let aspect = (img.height() as f32 / img.width().max(1) as f32).clamp(0.35, 1.8);
+    let target_h = ((target_w as f32) * aspect).round().max(180.0) as u32;
+    let grid = img
+        .resize_exact(160, (160.0 * aspect).round().max(64.0) as u32, FilterType::Triangle)
+        .to_rgba8();
+    let (gw, gh) = grid.dimensions();
+
+    // Estimate mean border color to separate backdrop/environment from salient foreground subject
+    let mut br = 0u64;
+    let mut bg = 0u64;
+    let mut bb = 0u64;
+    let mut bcount = 0u64;
+    for gx in 0..gw {
+        for gy in [0, gh.saturating_sub(1)] {
+            let p = grid.get_pixel(gx, gy);
+            if p[3] >= 40 {
+                br += p[0] as u64;
+                bg += p[1] as u64;
+                bb += p[2] as u64;
+                bcount += 1;
+            }
+        }
+    }
+    for gy in 0..gh {
+        for gx in [0, gw.saturating_sub(1)] {
+            let p = grid.get_pixel(gx, gy);
+            if p[3] >= 40 {
+                br += p[0] as u64;
+                bg += p[1] as u64;
+                bb += p[2] as u64;
+                bcount += 1;
+            }
+        }
+    }
+    let border_rgb = if bcount > 0 {
+        [(br / bcount) as i32, (bg / bcount) as i32, (bb / bcount) as i32]
+    } else {
+        [16, 16, 20]
+    };
+
+    let mut scored: Vec<(u32, u32, usize, f32)> = Vec::new();
+    for gy in 0..gh {
+        for gx in 0..gw {
+            let px = grid.get_pixel(gx, gy);
+            if px[3] < 40 {
+                continue;
+            }
+            let ci = nearest_palette_index([px[0], px[1], px[2]], &palette_rgb);
+            let dist_border = ((px[0] as i32 - border_rgb[0]).abs()
+                + (px[1] as i32 - border_rgb[1]).abs()
+                + (px[2] as i32 - border_rgb[2]).abs()) as f32
+                / 765.0;
+            let right = grid.get_pixel((gx + 1).min(gw - 1), gy);
+            let down = grid.get_pixel(gx, (gy + 1).min(gh - 1));
+            let edge = ((px[0] as i32 - right[0] as i32).abs()
+                + (px[1] as i32 - right[1] as i32).abs()
+                + (px[2] as i32 - right[2] as i32).abs()
+                + (px[0] as i32 - down[0] as i32).abs()
+                + (px[1] as i32 - down[1] as i32).abs()
+                + (px[2] as i32 - down[2] as i32).abs()) as f32
+                / 1530.0;
+            let max_c = px[0].max(px[1]).max(px[2]) as f32;
+            let min_c = px[0].min(px[1]).min(px[2]) as f32;
+            let chroma = (max_c - min_c) / 255.0;
+            let nx = (gx as f32 / gw.max(1) as f32) - 0.5;
+            let ny = (gy as f32 / gh.max(1) as f32) - 0.5;
+            let center_bias = (1.0 - (nx * nx + ny * ny).sqrt() * 1.4).clamp(0.0, 1.0);
+            let saliency = dist_border * 0.45 + edge * 0.25 + chroma * 0.15 + center_bias * 0.15;
+            scored.push((gx, gy, ci, saliency));
+        }
+    }
+
+    if scored.is_empty() {
+        return Err("no sampleable pixels found in image".to_string());
+    }
+
+    // Dynamic threshold splits top ~52% salient pixels into foreground `subject`, rest into `env`
+    let mut scores_only: Vec<f32> = scored.iter().map(|s| s.3).collect();
+    scores_only.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let median = scores_only[scores_only.len() / 2];
+
+    let mut env_pts = Vec::new();
+    let mut subj_pts = Vec::new();
+    for (gx, gy, ci, s) in scored {
+        if s >= median {
+            subj_pts.push((gx, gy, ci));
+        } else {
+            env_pts.push((gx, gy, ci));
+        }
+    }
+
+    let build_layer = |pts: &[(u32, u32, usize)], name: &str, max_d: usize, seed: u32| -> Value {
+        let limit = max_d.min(pts.len()).max(120.min(pts.len()));
+        let stride = (pts.len() as f64 / limit.max(1) as f64).max(1.0);
+        let mut xs = Vec::with_capacity(limit);
+        let mut ys = Vec::with_capacity(limit);
+        let mut cs = Vec::with_capacity(limit);
+        let mut hash_state: u32 = seed;
+        let mut next_jitter = || -> f32 {
+            hash_state = hash_state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            ((hash_state >> 16) as f32 / 65535.0) - 0.5
+        };
+        let sx = target_w as f32 / gw as f32;
+        let sy = target_h as f32 / gh as f32;
+        for i in 0..limit {
+            let idx = ((i as f64) * stride).floor() as usize;
+            if let Some(&(gx, gy, ci)) = pts.get(idx) {
+                let x = ((gx as f32 + 0.5 + next_jitter() * 0.9) * sx)
+                    .round()
+                    .clamp(2.0, (target_w - 2) as f32) as u32;
+                let y = ((gy as f32 + 0.5 + next_jitter() * 0.9) * sy)
+                    .round()
+                    .clamp(2.0, (target_h - 2) as f32) as u32;
+                xs.push(x);
+                ys.push(y);
+                cs.push(ci);
+            }
+        }
+        json!({
+            "picture": name,
+            "width": target_w,
+            "height": target_h,
+            "painted": 0.42,
+            "palette": palette_hex,
+            "x": xs,
+            "y": ys,
+            "c": cs,
+        })
+    };
+
+    let env_dots = (max_total_dots * 42) / 100;
+    let subj_dots = max_total_dots.saturating_sub(env_dots);
+    let env_val = build_layer(&env_pts, &format!("{stem}.env"), env_dots, 0x811c_9dc5);
+    let subj_val = build_layer(&subj_pts, &format!("{stem}.subject"), subj_dots, 0x9e37_79b9);
+    Ok((env_val, subj_val))
+}
+
 fn parse_hex_rgb(hex: &str) -> Option<[u8; 3]> {
     let clean = hex.trim().strip_prefix('#')?;
     if clean.len() < 6 {
@@ -792,30 +949,63 @@ pub fn synthesize_project_style(
                 return synthesize_project_style("brushwork-abstract", title, sources, sources_files);
             }
 
+            let mut pc_component_defs = String::new();
             for (idx, (src, bytes)) in chosen_visuals.iter().enumerate() {
-                let stem = Path::new(&src.filename)
+                let raw_stem = Path::new(&src.filename)
                     .file_stem()
                     .and_then(|s| s.to_str())
                     .unwrap_or("artwork");
-                let ent_id = if multi {
+                let clean_stem: String = raw_stem
+                    .chars()
+                    .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+                    .collect();
+                let clean_stem = if clean_stem.is_empty() {
                     format!("frame_{}", idx + 1)
                 } else {
-                    "subject".to_string()
+                    clean_stem
                 };
-                let paint_key = format!("src.{ent_id}");
-                let painting = image_to_brushwork_painting(bytes, &ent_id, 4600)?;
-                paintings.insert(paint_key.clone(), painting);
+                let env_id = if multi {
+                    format!("{clean_stem}_env_{}", idx + 1)
+                } else {
+                    format!("{clean_stem}_env")
+                };
+                let subj_id = if multi {
+                    format!("{clean_stem}_subject_{}", idx + 1)
+                } else {
+                    format!("{clean_stem}_subject")
+                };
+                let env_key = format!("src.{raw_stem}.env");
+                let subj_key = format!("src.{raw_stem}.subject");
+                let (env_painting, subj_painting) =
+                    image_to_brushwork_layers(bytes, raw_stem, 4800)?;
+                paintings.insert(env_key.clone(), env_painting);
+                paintings.insert(subj_key.clone(), subj_painting);
+
                 entities.insert(
-                    ent_id.clone(),
+                    env_id.clone(),
                     json!({
-                        "label": stem,
-                        "dots": 4600,
+                        "label": format!("{raw_stem} (Environment)"),
+                        "dots": 2000,
                         "forms": {
                             "main": {
-                                "painting": paint_key,
+                                "painting": env_key,
                                 "flows": [
-                                    { "kind": "wave", "far": 0.008, "duration": 8.5 },
-                                    { "kind": "wander", "far": 0.005, "duration": 6.5 }
+                                    { "kind": "wave", "far": 0.011, "duration": 10.5 }
+                                ]
+                            }
+                        }
+                    }),
+                );
+                entities.insert(
+                    subj_id.clone(),
+                    json!({
+                        "label": format!("{raw_stem} (Subject)"),
+                        "dots": 2800,
+                        "forms": {
+                            "main": {
+                                "painting": subj_key,
+                                "flows": [
+                                    { "kind": "wander", "far": 0.004, "duration": 7.0 }
                                 ]
                             }
                         }
@@ -828,18 +1018,38 @@ pub fn synthesize_project_style(
                     json!({ "as": "main", "at": [0, 0], "size": 1.0 }),
                 );
                 holds.insert(
-                    ent_id.clone(),
-                    json!({ "as": "main", "at": [0, 0], "size": 0.92 }),
+                    env_id.clone(),
+                    json!({ "as": "main", "at": [0, 0], "size": 0.94 }),
+                );
+                holds.insert(
+                    subj_id.clone(),
+                    json!({ "as": "main", "at": [0, 0], "size": 0.94 }),
                 );
                 scenes.push(json!({
-                    "name": stem,
+                    "name": raw_stem,
                     "holds": holds,
                 }));
 
+                let comp_env = format!("EnvLayer{}", idx + 1);
+                let comp_subj = format!("SubjectLayer{}", idx + 1);
+                let safe_src = src.filename.replace('"', "'");
+                pc_component_defs.push_str(&format!(
+                    "public component {comp_env} {{\n\
+  render Entity(kind: \"painting\", painting: asset(\"sources/{safe_src}\", layer: \"env\")) {{\n\
+    Flow(kind: \"wave\", duration: 10.5, far: 0.011)\n\
+  }}\n\
+}}\n\n\
+public component {comp_subj} {{\n\
+  render Entity(kind: \"painting\", painting: asset(\"sources/{safe_src}\", layer: \"subject\")) {{\n\
+    Flow(kind: \"wander\", duration: 7, far: 0.004)\n\
+  }}\n\
+}}\n\n"
+                ));
+
                 pc_scene_blocks.push_str(&format!(
-                    "    Scene(name: \"{}\") {{\n      Atmosphere(id: \"sky\", at: [0, 0], size: 1)\n      ArtworkLayer(id: \"{ent_id}\", source: \"{}\", at: [0, 0], size: 0.92)\n    }}\n",
-                    stem.replace('"', "'"),
-                    src.filename.replace('"', "'")
+                    "    Scene scene_{}(name: \"{}\") {{\n      Atmosphere sky(at: [0, 0], size: 1)\n      {comp_env} {env_id}(at: [0, 0], size: 0.94)\n      {comp_subj} {subj_id}(at: [0, 0], size: 0.94)\n    }}\n",
+                    idx + 1,
+                    raw_stem.replace('"', "'"),
                 ));
             }
 
@@ -871,17 +1081,7 @@ public component Atmosphere {{\n\
     }}\n\
   }}\n\
 }}\n\n\
-public component ArtworkLayer {{\n\
-  prop source: string = \"\"\n\
-  render Entity(kind: \"painting\") {{\n\
-    style {{\n\
-      ink: var(theme.ink)\n\
-      accent: var(theme.hot2)\n\
-    }}\n\
-    Flow(kind: \"wave\", duration: 8.5, far: 0.008)\n\
-  }}\n\
-}}\n\n\
-public component ProjectBook {{\n\
+{pc_component_defs}public component ProjectBook {{\n\
   render Book(name: \"{}\") {{\n\
 {pc_scene_blocks}  }}\n\
 }}\n",
@@ -1038,29 +1238,25 @@ import \"./theme.pc\" as theme\n\n\
  * @label(\"{}\")\n\
  */\n\
 public component InspiredCurrents {{\n\
-  /** @group(\"Ink\") @label(\"Lines\") */\n\
-  prop ink: color = var(theme.ink) {{ role: ink }}\n\
-  /** @group(\"Ink\") @label(\"Line shade\") */\n\
-  prop deep: color = var(theme.deep)\n\
-  /** @group(\"Ink\") @label(\"Far tint\") */\n\
-  prop far: color = var(theme.far)\n\
-  /** @group(\"Ink\") @label(\"Gaps\") */\n\
-  prop gap: color = var(theme.gap) {{ role: paper }}\n\
-  /** @group(\"Stream\") @label(\"Stream far\") */\n\
-  prop hot1: color = var(theme.hot1) {{ role: accent }}\n\
-  /** @group(\"Stream\") @label(\"Stream at ball\") */\n\
-  prop hot2: color = var(theme.hot2)\n\
-  /** @group(\"Stream\") @label(\"Stream near\") */\n\
-  prop hot3: color = var(theme.hot3)\n\
-  /** @group(\"Flow\") @label(\"Lines\") */\n\
-  prop lines: number = 124 {{ min: 20; max: 260; step: 1 }}\n\
-  /** @group(\"Flow\") @label(\"Wake\") */\n\
-  prop wake: number = 0.18 {{ min: 0; max: 0.3; step: 0.005 }}\n\n\
-  variant water = calm | stirred default stirred\n\n\
+  namespace ink {{\n\
+    prop lines = var(theme.ink)  {{ bind: \"ink\", label: \"Lines\", role: ink }}\n\
+    prop deep  = var(theme.deep) {{ label: \"Line shade\" }}\n\
+    prop far   = var(theme.far)  {{ label: \"Far tint\" }}\n\
+    prop gap   = var(theme.gap)  {{ label: \"Gaps\", role: paper }}\n\
+  }}\n\n\
+  namespace stream {{\n\
+    prop far  = var(theme.hot1) {{ bind: \"hot1\", label: \"Stream far\", role: accent }}\n\
+    prop ball = var(theme.hot2) {{ bind: \"hot2\", label: \"Stream at ball\" }}\n\
+    prop near = var(theme.hot3) {{ bind: \"hot3\", label: \"Stream near\" }}\n\
+  }}\n\n\
+  namespace flow {{\n\
+    prop lines = 124  {{ label: \"Lines\", range: 20..260, step: 1 }}\n\
+    prop wake  = 0.18 {{ label: \"Wake\", range: 0..0.3, step: 0.005 }}\n\
+  }}\n\n\
+  variant calm trigger {{ tap }}\n\n\
   render Skin(temporal: continuous, mixSpace: oklab) {{\n\
-    style variant calm {{ wake: 0.08 }}\n\
-    style variant stirred {{ wake: 0.18 }}\n\
-    Pass(id: \"main\", kind: wgsl, entry: \"shaders/currents.wgsl\", uses: [\"lt::hash\", \"lt::noise\"])\n\
+    style variant calm {{ flow.wake: 0.08 }}\n\
+    Pass main(kind: wgsl, entry: \"shaders/currents.wgsl\", uses: [\"lt::hash\", \"lt::noise\"])\n\
   }}\n\
 }}\n",
                 title.replace('"', "'")
@@ -1090,9 +1286,9 @@ public component InspiredCurrents {{\n\
 import \"./theme.pc\" as theme\n\n\
 /** @frame(x: 40, y: 40, width: 480, height: 260) */\n\
 public component InspirationCard {{\n\
-  prop title: string = \"{}\"\n\
-  variant hovered trigger {{ \":hover\" }}\n\
-  render article as root {{\n\
+  prop title = \"{}\"\n\
+  variant hovered trigger {{ \":hover\", \":focus-visible\" }}\n\
+  render article root {{\n\
     style extends theme.panelSurface {{\n\
       padding: 24px\n\
       display: flex\n\
@@ -1102,7 +1298,7 @@ public component InspirationCard {{\n\
     style variant hovered {{\n\
       border-color: var(theme.hot2)\n\
     }}\n\
-    h2 {{\n\
+    h2 heading {{\n\
       style {{ margin: 0; color: var(theme.ink) }}\n\
       text title\n\
     }}\n\

@@ -1268,6 +1268,41 @@ body,
   border-color: var(--dw-border-strong);
 }
 
+.desk-pc-diags {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-height: 110px;
+  overflow-y: auto;
+}
+
+.desk-pc-diag {
+  padding: 6px 8px;
+  border-radius: 6px;
+  font-size: 11px;
+  line-height: 1.4;
+  border: 1px solid rgba(236, 235, 230, 0.12);
+  background: rgba(236, 235, 230, 0.04);
+  color: var(--dw-prose);
+}
+
+.desk-pc-diag.error {
+  border-color: rgba(239, 68, 68, 0.5);
+  background: rgba(239, 68, 68, 0.1);
+}
+
+.desk-pc-diag-loc {
+  font-family: var(--dw-font-mono);
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.desk-pc-diag-hint {
+  margin-top: 2px;
+  font-size: 10.5px;
+  color: var(--dw-muted);
+}
+
 .desk-log-list {
   flex: 1;
   min-height: 0;

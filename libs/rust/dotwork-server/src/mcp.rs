@@ -388,6 +388,12 @@ pub fn tools_list() -> Value {
             "annotations": { "readOnlyHint": true }
         }),
         json!({
+            "name": "dotwork_target_schemas",
+            "description": "Inspect registered Paperclip TargetSchemas (html, dotwork/skin, dotwork/brushwork) including allowed elements, arguments, and trigger predicates.",
+            "inputSchema": { "type": "object", "properties": {} },
+            "annotations": { "readOnlyHint": true }
+        }),
+        json!({
             "name": "project_conversation_append",
             "description": "Append a message or design decision note into the project's persisted conversations/<thread>.jsonl log.",
             "inputSchema": {
@@ -1265,16 +1271,25 @@ async fn call_tool(store: Arc<SessionStore>, name: &str, args: Value) -> Result<
             }
             Ok(reply)
         }
+        "dotwork_target_schemas" => {
+            let reg = dotwork_pc::TargetSchemaRegistry::builtin();
+            Ok(ToolReply::json(&json!({
+                "ok": true,
+                "schemas": reg.list(),
+            })))
+        }
         "project_write_pc" => {
             let sid = str_arg("sessionId")?;
             let path = str_arg("path")?;
             let content = str_arg("content")?;
-            let snap = store.write_pc_file(&sid, &path, &content, &mcp_client_name)?;
+            let outcome = store.write_pc_file(&sid, &path, &content, &mcp_client_name)?;
             Ok(ToolReply::json(&json!({
                 "ok": true,
                 "sessionId": sid,
                 "path": path,
-                "snapshot": snap,
+                "hotReloaded": outcome.hot_reloaded,
+                "diagnostics": outcome.diagnostics,
+                "snapshot": outcome.snapshot,
             })))
         }
         "project_conversation_read" => {

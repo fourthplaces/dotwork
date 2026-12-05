@@ -54,6 +54,8 @@ pub enum Expr {
     Comma(Vec<Expr>),
     /// Preserved raw CSS expression (e.g. Grid `[sidebar] 240px [main] 1fr` or `calc(...)`).
     RawCss(String),
+    /// Numeric range literal (`25..80`, `-90..90`).
+    Range { min: Box<Expr>, max: Box<Expr> },
 }
 
 impl Expr {
@@ -156,12 +158,45 @@ pub struct TokenDecl {
 pub struct PropDecl {
     pub id: String,
     pub name: String,
-    pub prop_type: String,
-    pub default: Expr,
+    /// Optional explicit type annotation (`number`, `color`, `seed`, `string`, `bool`, etc.).
+    /// When `None`, the type is inferred deterministically from `default` / `constraints`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prop_type: Option<String>,
+    /// Optional default expression (may be omitted for required props with an explicit `: type`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default: Option<Expr>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub constraints: Vec<Decl>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub doc: Option<DocComment>,
+    pub span: Span,
+}
+
+impl PropDecl {
+    pub fn constraint(&self, name: &str) -> Option<&Expr> {
+        self.constraints
+            .iter()
+            .find(|c| c.name == name)
+            .map(|c| &c.value)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PropNamespaceDecl {
+    pub id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub props: Vec<PropDecl>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScriptDecl {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub args: Vec<(String, Expr)>,
     pub span: Span,
 }
 
@@ -172,13 +207,21 @@ pub struct StyleBlock {
     pub is_public: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// DNF variant activation combos: outer Vec = OR (comma-separated), inner Vec = AND (`+`).
+    /// Example: `style variant a + b, c + d, e` -> `[["a","b"], ["c","d"], ["e"]]`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub variant_combo: Vec<String>,
+    pub variant_combos: Vec<Vec<String>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub extends: Vec<RefPath>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub declarations: Vec<Decl>,
     pub span: Span,
+}
+
+impl StyleBlock {
+    pub fn is_base(&self) -> bool {
+        self.variant_combos.is_empty()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -187,6 +230,15 @@ pub enum TriggerAtom {
     Str(String),
     Reference(RefPath),
     Bool(bool),
+    Call {
+        name: String,
+        args: Vec<CallArg>,
+    },
+    Compare {
+        left: RefPath,
+        op: String,
+        right: Expr,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -261,6 +313,12 @@ pub struct OverrideNode {
     pub path: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub styles: Vec<StyleBlock>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attrs: Vec<(String, Expr)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub variants: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<Expr>,
     pub span: Span,
 }
 
@@ -326,7 +384,11 @@ pub struct ComponentDecl {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub doc: Option<DocComment>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scripts: Vec<ScriptDecl>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub props: Vec<PropDecl>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub namespaces: Vec<PropNamespaceDecl>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub variants: Vec<VariantDecl>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -335,6 +397,38 @@ pub struct ComponentDecl {
     pub blends: Vec<BlendDecl>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub render: Option<ElementNode>,
+    pub span: Span,
+}
+
+impl ComponentDecl {
+    /// Iterate every prop on this component as `(optional_namespace, &PropDecl)` in declaration order.
+    pub fn all_props(&self) -> Vec<(Option<&str>, &PropDecl)> {
+        let mut out: Vec<(Option<&str>, &PropDecl)> =
+            self.props.iter().map(|p| (None, p)).collect();
+        for ns in &self.namespaces {
+            for p in &ns.props {
+                out.push((Some(ns.name.as_str()), p));
+            }
+        }
+        out
+    }
+}
+
+/// Top-level reusable namespace inside a `.pc` document (e.g. `public namespace cyan { token ink = ... }`).
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NamespaceDecl {
+    pub id: String,
+    pub is_public: bool,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tokens: Vec<TokenDecl>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub styles: Vec<StyleBlock>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub triggers: Vec<TriggerDecl>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub namespaces: Vec<NamespaceDecl>,
     pub span: Span,
 }
 
@@ -349,6 +443,8 @@ pub struct Document {
     pub target: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub imports: Vec<ImportDecl>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub namespaces: Vec<NamespaceDecl>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tokens: Vec<TokenDecl>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

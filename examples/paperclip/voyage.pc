@@ -2,7 +2,7 @@ target dotwork/brushwork
 
 import "./themes/midnight.pc" as midnight
 
-// Reusable Brushwork style mixins (explicit zero-cascade)
+// Reusable Brushwork style mixin (explicit zero-cascade)
 style painterlyDoodle {
   density: 1.25
   scatter: 0.18
@@ -13,8 +13,8 @@ style painterlyDoodle {
  * 3D rotating sphere with earth continents and atmospheric rim.
  */
 public component PlanetSphere {
-  prop radius: number = 0.28
-  prop tilt: number = 23.5
+  prop radius = 0.28
+  prop tilt   = 23.5
 
   transition * -> enter {
     kind: wind
@@ -30,7 +30,7 @@ public component PlanetSphere {
     style extends painterlyDoodle {
       shape: "earth"
       spin: { axis: [0.15, 1, 0.05], speed: 0.22 }
-      solid: { depth: 0.85, rim: var(midnight.cyanInk) }
+      solid: { depth: 0.85, rim: var(midnight.cyan.ink) }
       color: var(midnight.deep)
     }
   }
@@ -57,12 +57,11 @@ public component DeepSea {
   render Entity(kind: "landscape") {
     style extends painterlyDoodle {
       horizon: 0.68
-      color: var(midnight.cyanDeep)
-      accent: var(midnight.cyanInk)
+      color: var(midnight.cyan.deep)
+      accent: var(midnight.cyan.ink)
     }
     Flow(kind: "swell", amplitude: 0.06, speed: 0.45)
-    Arrow(
-      id: "current-path",
+    Arrow currentPath(
       points: [[0.1, 0.78], [0.42, 0.72], [0.76, 0.76], [0.94, 0.68]],
       flowSpeed: 0.65,
       spread: 0.04
@@ -71,18 +70,19 @@ public component DeepSea {
 }
 
 /**
- * Multi-form character (`variant form = sitting | standing | walking`) with
- * River change transitions between scenes.
+ * Multi-form character using pure classic Paperclip variants:
+ * base style = sitting; `standing` and `walking` override posture & swing.
  */
 public component Her {
-  variant form = sitting | standing | walking default sitting
+  variant standing
+  variant walking
 
   transition * -> enter {
     kind: wind
     windMode: gather
     duration: 1.4s
   }
-  transition sitting -> standing {
+  transition * -> standing {
     family: "River"
     spread: 0.22
     stagger: 0.35
@@ -91,8 +91,6 @@ public component Her {
   render Entity(kind: "character") {
     style extends painterlyDoodle {
       say: "a quiet traveler looking out across the water"
-    }
-    style variant sitting {
       posture: "seated"
       swing: { speed: 0.6, angle: 0.04 }
     }
@@ -109,8 +107,7 @@ public component Her {
 
 public component VoyageBook {
   render Book(name: "Night Voyage") {
-    Backplate(
-      id: "night-sky",
+    Backplate nightSky(
       label: "Midnight Sky",
       color: var(midnight.gap),
       depth: 0.05,
@@ -119,27 +116,26 @@ public component VoyageBook {
       opacity: 1
     )
 
-    Scene(name: "Shoreline") as act1 {
+    Scene act1(name: "Shoreline") {
       style {
         wind: "tide"
       }
-      SpiralGalaxy(id: "galaxy", at: [0.78, 0.22], size: 0.28)
-      PlanetSphere(id: "moon", at: [0.24, 0.26], size: 0.22)
-      DeepSea(id: "sea", at: [0.5, 0.78], size: 1.0)
-      Her(id: "her", form: sitting, at: [0.38, 0.71], size: 0.26, on: "sea")
+      SpiralGalaxy galaxy(at: [0.78, 0.22], size: 0.28)
+      PlanetSphere moon(at: [0.24, 0.26], size: 0.22)
+      DeepSea sea(at: [0.5, 0.78], size: 1.0)
+      Her her(at: [0.38, 0.71], size: 0.26, on: "sea")
     }
 
-    Scene extends act1 (name: "Setting Sail") as act2 {
-      // Inherits galaxy, moon, sea — updates Her's form & position and overrides enter/change
-      Her(
-        id: "her",
-        form: standing,
+    Scene act2 extends act1(name: "Setting Sail") {
+      // Inherits galaxy, moon, sea — flips Her into `standing` and moves moon
+      Her her(
+        standing: true,
         at: [0.62, 0.69],
         size: 0.28,
         on: "sea",
         change: { kind: "Whirl", turns: 1.2 }
       )
-      PlanetSphere(id: "moon", at: [0.32, 0.2], size: 0.26)
+      PlanetSphere moon(at: [0.32, 0.2], size: 0.26)
     }
   }
 }

@@ -137,6 +137,13 @@ pub struct ProjectSourcesListing {
     pub files: BTreeMap<String, Vec<u8>>,
 }
 
+/// Outcome of writing & validating a `.pc` source file inside a session.
+pub struct WritePcOutcome {
+    pub snapshot: Value,
+    pub diagnostics: Vec<dotwork_pc::Diagnostic>,
+    pub hot_reloaded: bool,
+}
+
 #[derive(Debug, Clone)]
 pub struct ExportedDotwork {
     pub filename: String,
@@ -1539,15 +1546,16 @@ impl SessionStore {
         Ok((synth, snap))
     }
 
-    /// Write or update a `.pc` source file inside the session's `pc/` directory, validate its
-    /// Paperclip syntax, and re-lower Brushwork targets directly into `assets/book.json`.
+    /// Write or update a `.pc` source file inside the session's `pc/` directory, validate against
+    /// `TargetSchemaRegistry`, and hot-reload Brushwork `assets/book.json` (preserving sampled
+    /// paintings via `asset(..., layer: ...)`!) or live Skin palette tokens.
     pub fn write_pc_file(
         &self,
         session_id: &str,
         rel_path: &str,
         content: &str,
         author: &str,
-    ) -> Result<Value, String> {
+    ) -> Result<WritePcOutcome, String> {
         let clean = rel_path.trim_start_matches('/').trim_start_matches("pc/");
         if clean.is_empty() || clean.contains("..") {
             return Err(format!("Invalid .pc path \"{rel_path}\"."));
@@ -1555,7 +1563,7 @@ impl SessionStore {
         let parsed = dotwork_pc::parse_document(content, clean).map_err(|e| e.to_string())?;
         let target = parsed.effective_target().to_string();
 
-        let (rev, snap) = {
+        let (rev, snap, diagnostics, hot_reloaded) = {
             let mut guard = self.sessions.write().expect("session lock");
             let s = guard
                 .get_mut(session_id)
@@ -1578,19 +1586,67 @@ impl SessionStore {
                 });
             }
 
-            // If this file is a brushwork target, attempt in-memory graph lowering to refresh book.json
-            if target == "dotwork/brushwork" {
-                let mut mem = dotwork_pc::MemoryFileLoader::default();
-                for (k, v) in &s.pc_files {
-                    mem = mem.with_file(k.clone(), v.clone());
-                }
-                if let Ok(graph) = dotwork_pc::PcGraph::load(clean, &mem) {
-                    if let Ok(book) = dotwork_pc::lower_book(&graph, None) {
-                        // Only overwrite book.json if the lowered book has real scenes and we don't
-                        // discard sampled image paintings when the user only tweaked layout/metadata
-                        if !book.scenes.is_empty() && !s.assets.contains_key("book.json") {
-                            s.assets.insert("book.json".to_string(), book.to_json().into_bytes());
+            // Load full in-memory PcGraph and run TargetSchema validation
+            let mut mem = dotwork_pc::MemoryFileLoader::default();
+            for (k, v) in &s.pc_files {
+                mem = mem.with_file(k.clone(), v.clone());
+            }
+            let registry = dotwork_pc::TargetSchemaRegistry::builtin();
+            let mut diagnostics = Vec::new();
+            let mut hot_reloaded = false;
+
+            if let Ok(graph) = dotwork_pc::PcGraph::load(clean, &mem) {
+                diagnostics = dotwork_pc::validate_graph(&graph, &registry);
+            }
+
+            // Live hot-reload Brushwork (`book.json`) when editing brushwork.pc or theme.pc
+            let brushwork_entry = if target == "dotwork/brushwork" {
+                Some(clean.to_string())
+            } else if clean == "theme.pc" {
+                s.pc_entries
+                    .iter()
+                    .find(|e| e.target == "dotwork/brushwork")
+                    .map(|e| e.path.clone())
+            } else {
+                None
+            };
+            if let Some(bw_path) = brushwork_entry {
+                if let Ok(graph) = dotwork_pc::PcGraph::load(&bw_path, &mem) {
+                    // Extract any previously sampled/decomposed paintings so live .pc edits NEVER clobber them!
+                    let existing_paintings = s
+                        .assets
+                        .get("book.json")
+                        .and_then(|b| serde_json::from_slice::<Value>(b).ok())
+                        .and_then(|v| v.get("paintings").and_then(Value::as_object).cloned())
+                        .unwrap_or_default();
+                    if let Ok(book) =
+                        dotwork_pc::lower_book_with_paintings(&graph, None, &existing_paintings)
+                    {
+                        if !book.scenes.is_empty() {
+                            s.assets
+                                .insert("book.json".to_string(), book.to_json().into_bytes());
                             s.engine = Some("particle".to_string());
+                            hot_reloaded = true;
+                        }
+                    }
+                }
+            }
+
+            // Live hot-reload Skin palette params when editing theme.pc on a WGSL skin session
+            if clean == "theme.pc" && s.engine.as_deref() == Some("render-module") {
+                if let Ok(graph) = dotwork_pc::PcGraph::load("theme.pc", &mem) {
+                    let tokens = graph.collect_visible_tokens("theme.pc");
+                    if let Ok(d) = s.active_design_mut() {
+                        for (k, expr) in tokens {
+                            if matches!(
+                                k.as_str(),
+                                "gap" | "deep" | "far" | "ink" | "hot1" | "hot2" | "hot3"
+                            ) {
+                                if let Some(hex) = expr.as_str_like() {
+                                    d.params.insert(k, Value::String(hex.to_string()));
+                                    hot_reloaded = true;
+                                }
+                            }
                         }
                     }
                 }
@@ -1605,22 +1661,35 @@ impl SessionStore {
                     at_ms: now_epoch_ms(),
                     role: "assistant".to_string(),
                     author: author.to_string(),
-                    text: format!("Updated `pc/{clean}` (target: `{target}`)."),
+                    text: format!(
+                        "Updated `pc/{clean}` (target: `{target}`{}).",
+                        if hot_reloaded { ", hot-reloaded canvas" } else { "" }
+                    ),
                     source_ids: Vec::new(),
                     pc_files_touched: vec![clean.to_string()],
                     rev: Some(s.rev),
                     style_id: None,
                 });
-            (s.rev, s.snapshot_json())
+            (s.rev, s.snapshot_json(), diagnostics, hot_reloaded)
         };
 
         self.emit(
             session_id,
             "pc_updated",
             rev,
-            json!({ "path": clean, "target": target, "rev": rev }),
+            json!({
+                "path": clean,
+                "target": target,
+                "hotReloaded": hot_reloaded,
+                "diagnostics": diagnostics,
+                "rev": rev
+            }),
         );
-        Ok(snap)
+        Ok(WritePcOutcome {
+            snapshot: snap,
+            diagnostics,
+            hot_reloaded,
+        })
     }
 
     pub fn read_pc_file(&self, session_id: &str, rel_path: &str) -> Result<Option<String>, String> {

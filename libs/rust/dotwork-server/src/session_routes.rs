@@ -82,6 +82,7 @@ pub fn session_routes_inner(store: Arc<SessionStore>) -> Router {
     Router::new()
         .route("/api/dotwork/sessions", get(list_sessions).post(open_session))
         .route("/api/dotwork/sessions/capabilities", get(capabilities))
+        .route("/api/dotwork/schemas", get(list_target_schemas))
         .route(
             "/api/dotwork/sessions/{id}",
             get(get_snapshot).delete(close_session),
@@ -198,6 +199,11 @@ fn err_json(status: StatusCode, msg: impl Into<String>) -> Response {
 
 async fn capabilities(State(store): State<Arc<SessionStore>>) -> Response {
     ok_json(json!({ "ok": true, "capabilities": store.capabilities() }))
+}
+
+async fn list_target_schemas() -> Response {
+    let reg = dotwork_pc::TargetSchemaRegistry::builtin();
+    ok_json(json!({ "ok": true, "schemas": reg.list() }))
 }
 
 async fn list_sessions(State(store): State<Arc<SessionStore>>) -> Response {
@@ -938,11 +944,13 @@ async fn write_pc_file(
         .unwrap_or("designer")
         .to_string();
     match store.write_pc_file(&id, &path, &content, &author) {
-        Ok(snapshot) => ok_json(json!({
+        Ok(outcome) => ok_json(json!({
             "ok": true,
             "sessionId": id,
             "path": path,
-            "snapshot": snapshot,
+            "hotReloaded": outcome.hot_reloaded,
+            "diagnostics": outcome.diagnostics,
+            "snapshot": outcome.snapshot,
         })),
         Err(e) => err_json(StatusCode::BAD_REQUEST, e),
     }

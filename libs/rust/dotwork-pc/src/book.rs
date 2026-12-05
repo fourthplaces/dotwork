@@ -19,6 +19,18 @@ use crate::skin::expr_to_json_value;
 
 /// Lower a `target dotwork/brushwork` `.pc` graph into a canonical [`BookDocument`].
 pub fn lower_book(graph: &PcGraph, book_component: Option<&str>) -> Result<BookDocument, String> {
+    lower_book_with_paintings(graph, book_component, &Map::new())
+}
+
+/// Lower a `target dotwork/brushwork` `.pc` graph into a canonical [`BookDocument`],
+/// binding `painting: asset("...", layer: "...")` or `painting: "src.<id>"` references
+/// against pre-sampled / vision-decomposed `existing_paintings` so live `.pc` edits never
+/// lose sampled dot clouds.
+pub fn lower_book_with_paintings(
+    graph: &PcGraph,
+    book_component: Option<&str>,
+    existing_paintings: &Map<String, Value>,
+) -> Result<BookDocument, String> {
     let doc = graph.entry_doc()?;
     let target = doc.effective_target();
     if target != "dotwork/brushwork" {
@@ -115,7 +127,7 @@ pub fn lower_book(graph: &PcGraph, book_component: Option<&str>) -> Result<BookD
 
                 // Scene base style declarations (e.g. `wind`, `paper`, `atmosphere`)
                 for style in &el.styles {
-                    if style.variant_combo.is_empty() {
+                    if style.variant_combos.is_empty() {
                         for (k, v) in graph.flatten_style_block(&graph.entry, style) {
                             scene.unknown.insert(k, expr_to_json_value(&v));
                         }
@@ -170,6 +182,14 @@ pub fn lower_book(graph: &PcGraph, book_component: Option<&str>) -> Result<BookD
         }
     }
 
+    let mut unknown = Map::new();
+    if !existing_paintings.is_empty() {
+        unknown.insert(
+            "paintings".to_string(),
+            Value::Object(existing_paintings.clone()),
+        );
+    }
+
     Ok(BookDocument {
         name: book_name,
         palette: if palette.is_empty() {
@@ -184,7 +204,7 @@ pub fn lower_book(graph: &PcGraph, book_component: Option<&str>) -> Result<BookD
         } else {
             Some(backplates)
         },
-        unknown: Map::new(),
+        unknown,
     })
 }
 
@@ -237,6 +257,23 @@ fn lower_scene_instance(
                 transition_props.push((k.clone(), expr_to_json_value(&resolved)));
             }
             other => {
+                // Classic Paperclip boolean variant flag (`Her her(standing: true)`) -> sets `form` / `as`
+                if matches!(resolved, Expr::Bool(true)) {
+                    let is_bool_variant = graph
+                        .resolve_component(file, inst.namespace.as_deref(), &inst.tag)
+                        .is_some_and(|(_, comp)| {
+                            comp.variants.iter().any(|var| {
+                                matches!(&var.kind, VariantKind::Boolean { name, .. } if name == other)
+                            })
+                        });
+                    if is_bool_variant {
+                        hold.unknown
+                            .insert("form".to_string(), Value::String(other.to_string()));
+                        hold.unknown
+                            .insert("as".to_string(), Value::String(other.to_string()));
+                        continue;
+                    }
+                }
                 hold.unknown
                     .insert(other.to_string(), expr_to_json_value(&resolved));
             }
@@ -244,7 +281,7 @@ fn lower_scene_instance(
     }
 
     for style in &inst.styles {
-        if style.variant_combo.is_empty() {
+        if style.variant_combos.is_empty() {
             for (k, v) in graph.flatten_style_block(file, style) {
                 match k.as_str() {
                     "at" => hold.at = expr_to_pair(&v),
@@ -287,26 +324,35 @@ fn lower_entity_component(graph: &PcGraph, file: &str, comp: &ComponentDecl) -> 
     let mut ent = BookEntity::default();
     let mut transition_props: Vec<(String, Value)> = Vec::new();
 
-    // Base properties from component props
-    for prop in &comp.props {
-        let resolved = graph.resolve_expr(file, &prop.default);
-        ent.unknown
-            .insert(prop.name.clone(), expr_to_json_value(&resolved));
+    // Base properties from component props (including namespaced props)
+    for (_ns, prop) in comp.all_props() {
+        if let Some(ref def) = prop.default {
+            let resolved = graph.resolve_expr(file, def);
+            ent.unknown
+                .insert(prop.name.clone(), expr_to_json_value(&resolved));
+        }
     }
 
     if let Some(ref render) = comp.render {
         // Root element tag (e.g. `Entity`, `Sphere`, `Landscape`, `Doodle`)
         for (k, v) in &render.args {
             let resolved = graph.resolve_expr(file, v);
-            ent.unknown.insert(k.clone(), expr_to_json_value(&resolved));
+            if k == "painting" {
+                ent.unknown
+                    .insert(k.clone(), resolve_painting_expr(&resolved));
+            } else {
+                ent.unknown.insert(k.clone(), expr_to_json_value(&resolved));
+            }
         }
 
         // Base style -> entity properties (`say`, `flows`, `arrows`, `body`, `solid`, `spin`, `swing`, `painting`, etc.)
         for style in &render.styles {
-            if style.variant_combo.is_empty() {
+            if style.variant_combos.is_empty() {
                 for (k, v) in graph.flatten_style_block(file, style) {
                     if matches!(k.as_str(), "enter" | "exit" | "change") {
                         transition_props.push((k, expr_to_json_value(&v)));
+                    } else if k == "painting" {
+                        ent.unknown.insert(k, resolve_painting_expr(&v));
                     } else {
                         ent.unknown.insert(k, expr_to_json_value(&v));
                     }
@@ -314,31 +360,54 @@ fn lower_entity_component(graph: &PcGraph, file: &str, comp: &ComponentDecl) -> 
             }
         }
 
-        // Multi-form `variant form = sitting | standing | walking` -> `forms: { ... }`
+        // Both classic Paperclip boolean variants (`variant standing`, `variant walking`) AND
+        // exclusive variants (`variant form = sitting | standing | walking`) -> `forms: { ... }`
         let mut forms_map = Map::new();
         for variant in &comp.variants {
-            if let VariantKind::Exclusive {
-                group,
-                states,
-                initial,
-                ..
-            } = &variant.kind
-            {
-                if group == "form" {
-                    ent.unknown
-                        .insert("defaultForm".to_string(), Value::String(initial.clone()));
+            match &variant.kind {
+                VariantKind::Exclusive {
+                    group,
+                    states,
+                    initial,
+                    ..
+                } => {
+                    if group == "form" {
+                        ent.unknown
+                            .insert("defaultForm".to_string(), Value::String(initial.clone()));
+                    }
+                    for st in states {
+                        let mut form_obj = Map::new();
+                        for style in &render.styles {
+                            if style
+                                .variant_combos
+                                .iter()
+                                .any(|c| c.len() == 1 && c[0] == *st)
+                            {
+                                for (k, v) in graph.flatten_style_block(file, style) {
+                                    form_obj.insert(k, expr_to_json_value(&v));
+                                }
+                            }
+                        }
+                        if !form_obj.is_empty() {
+                            forms_map.insert(st.clone(), Value::Object(form_obj));
+                        }
+                    }
                 }
-                for st in states {
+                VariantKind::Boolean { name, .. } => {
                     let mut form_obj = Map::new();
                     for style in &render.styles {
-                        if style.variant_combo.len() == 1 && style.variant_combo[0] == *st {
+                        if style
+                            .variant_combos
+                            .iter()
+                            .any(|c| c.len() == 1 && c[0] == *name)
+                        {
                             for (k, v) in graph.flatten_style_block(file, style) {
                                 form_obj.insert(k, expr_to_json_value(&v));
                             }
                         }
                     }
                     if !form_obj.is_empty() {
-                        forms_map.insert(st.clone(), Value::Object(form_obj));
+                        forms_map.insert(name.clone(), Value::Object(form_obj));
                     }
                 }
             }
@@ -354,6 +423,9 @@ fn lower_entity_component(graph: &PcGraph, file: &str, comp: &ComponentDecl) -> 
         for ch in &render.children {
             if let ChildNode::Element(ch_el) = ch {
                 let mut obj = Map::new();
+                if let Some(ref el_name) = ch_el.name {
+                    obj.insert("id".to_string(), Value::String(el_name.clone()));
+                }
                 for (k, v) in &ch_el.args {
                     obj.insert(
                         k.clone(),
@@ -437,6 +509,33 @@ fn lower_entity_component(graph: &PcGraph, file: &str, comp: &ComponentDecl) -> 
     }
 
     ent
+}
+
+/// Convert `asset("sources/boat.png", layer: "subject")` or `"src.subject"` into the
+/// canonical painting key (`src.boat.subject` / `src.subject`) used inside `book.paintings`.
+fn resolve_painting_expr(expr: &Expr) -> Value {
+    if let Expr::FunctionCall { name, args } = expr {
+        if name == "asset" {
+            let src_path = args
+                .first()
+                .and_then(|a| a.value.as_str_like())
+                .unwrap_or("artwork");
+            let stem = std::path::Path::new(src_path)
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("artwork");
+            let layer = args
+                .iter()
+                .find(|a| a.name.as_deref() == Some("layer"))
+                .and_then(|a| a.value.as_str_like());
+            let key = match layer {
+                Some(l) if !l.is_empty() => format!("src.{stem}.{l}"),
+                _ => format!("src.{stem}"),
+            };
+            return Value::String(key);
+        }
+    }
+    expr_to_json_value(expr)
 }
 
 fn parse_phase_from_decls(

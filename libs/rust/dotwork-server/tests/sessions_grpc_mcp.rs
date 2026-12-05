@@ -582,8 +582,8 @@ async fn paperclip_pc_file_opens_edits_and_exports_end_to_end() {
     assert!(pc_artifact.filename.ends_with(".pc"));
     let pc_text = String::from_utf8(pc_artifact.bytes).expect("valid UTF-8 .pc");
     assert!(pc_text.contains("target dotwork/skin"), "{pc_text}");
-    assert!(pc_text.contains("prop lines: number = 188"), "{pc_text}");
-    assert!(pc_text.contains("prop ink: color = #ff00aa"), "{pc_text}");
+    assert!(pc_text.contains("prop lines = 188"), "{pc_text}");
+    assert!(pc_text.contains("prop ink = #ff00aa"), "{pc_text}");
 
     // Export as `.dotwork` bundle via MCP tool call
     let mcp_export = mcp::handle_rpc(
@@ -694,7 +694,7 @@ async fn multimedia_attachment_ingest_mcp_synthesis_and_dotproj_roundtrip() {
         serde_json::from_str(synth_rpc["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(synth_json["engine"], "particle");
 
-    // Verify playable Brushwork assets/book.json has 2 scenes and 2 sampled paintings
+    // Verify playable Brushwork assets/book.json has 2 scenes and 4 decomposed multi-layer paintings (env + subject per image)
     let book_bytes = store
         .get_asset(&sid, "book.json")
         .unwrap()
@@ -702,7 +702,55 @@ async fn multimedia_attachment_ingest_mcp_synthesis_and_dotproj_roundtrip() {
     let book_json: Value = serde_json::from_slice(&book_bytes).expect("valid book.json");
     assert_eq!(book_json["title"], "Horizon Studies");
     assert_eq!(book_json["scenes"].as_array().unwrap().len(), 2);
-    assert_eq!(book_json["paintings"].as_object().unwrap().len(), 2);
+    let paintings_obj = book_json["paintings"].as_object().unwrap();
+    assert_eq!(paintings_obj.len(), 4, "2 images x (env + subject): {paintings_obj:?}");
+    assert!(paintings_obj.contains_key("src.sunrise.subject"));
+    assert!(paintings_obj.contains_key("src.ocean.env"));
+
+    // Verify `dotwork_target_schemas` MCP tool returns all 3 built-in schemas
+    let schemas_rpc = mcp::handle_rpc(
+        store.clone(),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 3025,
+            "method": "tools/call",
+            "params": { "name": "dotwork_target_schemas", "arguments": {} }
+        }),
+    )
+    .await;
+    assert_eq!(schemas_rpc["result"]["isError"], false, "{schemas_rpc}");
+    let schemas_json: Value =
+        serde_json::from_str(schemas_rpc["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(schemas_json["schemas"].as_array().unwrap().len(), 3);
+
+    // Live .pc hot-reload: edit `pc/brushwork.pc` and confirm `hotReloaded: true` while preserving all 4 paintings!
+    let existing_bw = store.read_pc_file(&sid, "brushwork.pc").unwrap().unwrap();
+    let edited_bw = existing_bw.replace("duration: 7", "duration: 5.5");
+    let hot_rpc = mcp::handle_rpc(
+        store.clone(),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 3026,
+            "method": "tools/call",
+            "params": {
+                "name": "project_write_pc",
+                "arguments": {
+                    "sessionId": sid,
+                    "path": "brushwork.pc",
+                    "content": edited_bw,
+                    "clientName": "Claude"
+                }
+            }
+        }),
+    )
+    .await;
+    assert_eq!(hot_rpc["result"]["isError"], false, "{hot_rpc}");
+    let hot_json: Value =
+        serde_json::from_str(hot_rpc["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(hot_json["hotReloaded"], true, "{hot_json}");
+    let reloaded_book: Value =
+        serde_json::from_slice(&store.get_asset(&sid, "book.json").unwrap().unwrap()).unwrap();
+    assert_eq!(reloaded_book["paintings"].as_object().unwrap().len(), 4);
 
     // 3. Also author a second target (`pc/card.pc` targeting html) importing `./theme.pc`
     let write_pc_rpc = mcp::handle_rpc(

@@ -136,9 +136,15 @@ pub fn lower_skin(graph: &PcGraph, component_name: Option<&str>) -> Result<Skin,
         }
     }
 
-    // 2. Props -> Params
-    for prop in &comp.props {
-        skin.params.push(lower_prop_to_param(graph, &graph.entry, prop)?);
+    // 2. Props (top-level + component `namespace` blocks) -> Params, plus canonical key map
+    let mut prop_key_map: BTreeMap<String, String> = BTreeMap::new();
+    for (ns, prop) in comp.all_props() {
+        let param = lower_prop_to_param(graph, &graph.entry, ns, prop)?;
+        prop_key_map.insert(prop.name.clone(), param.id.clone());
+        if let Some(ns_name) = ns {
+            prop_key_map.insert(format!("{ns_name}.{}", prop.name), param.id.clone());
+        }
+        skin.params.push(param);
     }
 
     // 3. Slots and Passes from `render Skin { ... }` children
@@ -180,21 +186,25 @@ pub fn lower_skin(graph: &PcGraph, component_name: Option<&str>) -> Result<Skin,
         });
     }
 
-    // 4. Collect variant style declarations on root `Skin` element
+    // 4. Collect variant style declarations on root `Skin` element (resolving namespaced keys like `flow.lines` -> `lines`)
     let mut variant_values: BTreeMap<String, BTreeMap<String, Value>> = BTreeMap::new();
     for style in &render.styles {
-        if style.variant_combo.len() == 1 {
-            let vname = &style.variant_combo[0];
-            let flat = graph.flatten_style_block(&graph.entry, style);
-            let entry = variant_values.entry(vname.clone()).or_default();
-            for (k, v) in flat {
-                entry.insert(k, expr_to_json_value(&v));
+        let flat = graph.flatten_style_block(&graph.entry, style);
+        for and_group in &style.variant_combos {
+            if and_group.len() == 1 {
+                let vname = &and_group[0];
+                let entry = variant_values.entry(vname.clone()).or_default();
+                for (k, v) in &flat {
+                    let canonical = prop_key_map.get(k).cloned().unwrap_or_else(|| k.clone());
+                    entry.insert(canonical, expr_to_json_value(v));
+                }
             }
         }
     }
 
-    // 5. Exclusive variants -> Layers + States; Boolean variants -> Scenes
+    // 5. Exclusive variants -> Layers + States; Boolean variants -> States (if triggered/transitioned) or Scenes
     let mut state_to_layer: BTreeMap<String, String> = BTreeMap::new();
+    let mut signal_ids = BTreeSet::new();
     for variant in &comp.variants {
         match &variant.kind {
             VariantKind::Exclusive {
@@ -227,34 +237,104 @@ pub fn lower_skin(graph: &PcGraph, component_name: Option<&str>) -> Result<Skin,
                     extra: Map::new(),
                 });
             }
-            VariantKind::Boolean { name, .. } => {
-                let values = variant_values.get(name).cloned().unwrap_or_default();
-                let mut params = BTreeMap::new();
-                let mut scene_states = BTreeMap::new();
-                for (k, v) in values {
-                    // If key matches a layer id and value is a string naming a state in that layer, bind state
-                    if let Some(s) = v.as_str() {
-                        if state_to_layer.get(s).map(String::as_str) == Some(k.as_str()) {
-                            scene_states.insert(k, s.to_string());
-                            continue;
+            VariantKind::Boolean { name, triggers } => {
+                // Collect cue/tap triggers from `variant calm trigger { tap }`
+                let mut trigger_cue: Option<String> = None;
+                for combo in triggers {
+                    for atom in combo {
+                        match atom {
+                            TriggerAtom::Reference(r) => {
+                                trigger_cue = Some(r.display());
+                            }
+                            TriggerAtom::Call { name: fn_name, args } if fn_name == "cue" => {
+                                if let Some(s) = args.first().and_then(|a| a.value.as_str_like()) {
+                                    trigger_cue = Some(s.to_string());
+                                }
+                            }
+                            _ => {}
                         }
                     }
-                    params.insert(k, v);
                 }
-                skin.scenes.push(Scene {
-                    id: name.clone(),
-                    label: humanize_id(name),
-                    params,
-                    states: scene_states,
-                    transition: None,
-                    extra: Map::new(),
-                });
+                let has_transition = comp
+                    .transitions
+                    .iter()
+                    .any(|t| t.from == *name || t.to == *name);
+
+                let values = variant_values.get(name).cloned().unwrap_or_default();
+                if trigger_cue.is_some() || has_transition {
+                    // Interactive Paperclip variant -> State pair (`base` <-> `<name>`) on its own layer!
+                    let layer_id = format!("{name}_state");
+                    let owns: Vec<String> = values.keys().cloned().collect();
+                    let mut base_vals = BTreeMap::new();
+                    for k in &owns {
+                        if let Some(p) = skin.params.iter().find(|p| p.id == *k) {
+                            base_vals.insert(k.clone(), p.default.clone());
+                        }
+                    }
+                    state_to_layer.insert("base".to_string(), layer_id.clone());
+                    state_to_layer.insert(name.clone(), layer_id.clone());
+                    skin.states.push(State {
+                        id: "base".to_string(),
+                        label: Some("Default".to_string()),
+                        layer: Some(layer_id.clone()),
+                        values: base_vals,
+                        extra: Map::new(),
+                    });
+                    skin.states.push(State {
+                        id: name.clone(),
+                        label: Some(humanize_id(name)),
+                        layer: Some(layer_id.clone()),
+                        values,
+                        extra: Map::new(),
+                    });
+                    skin.layers.push(Layer {
+                        id: layer_id.clone(),
+                        label: Some(humanize_id(name)),
+                        owns,
+                        initial: Some("base".to_string()),
+                        blend: None,
+                        extra: Map::new(),
+                    });
+                    if let Some(cue) = trigger_cue {
+                        if signal_ids.insert(cue.clone()) {
+                            skin.signals.push(Signal {
+                                id: cue.clone(),
+                                label: Some(humanize_id(&cue)),
+                                kind: SignalKind::Cue,
+                                value_type: None,
+                                min: None,
+                                max: None,
+                                options: None,
+                                extra: Map::new(),
+                            });
+                        }
+                    }
+                } else {
+                    let mut params = BTreeMap::new();
+                    let mut scene_states = BTreeMap::new();
+                    for (k, v) in values {
+                        if let Some(s) = v.as_str() {
+                            if state_to_layer.get(s).map(String::as_str) == Some(k.as_str()) {
+                                scene_states.insert(k, s.to_string());
+                                continue;
+                            }
+                        }
+                        params.insert(k, v);
+                    }
+                    skin.scenes.push(Scene {
+                        id: name.clone(),
+                        label: humanize_id(name),
+                        params,
+                        states: scene_states,
+                        transition: None,
+                        extra: Map::new(),
+                    });
+                }
             }
         }
     }
 
     // 6. Transitions + inferred Cue signals
-    let mut signal_ids = BTreeSet::new();
     for tr in &comp.transitions {
         if let Some(ref trig) = tr.on_trigger {
             if signal_ids.insert(trig.clone()) {
@@ -271,27 +351,47 @@ pub fn lower_skin(graph: &PcGraph, component_name: Option<&str>) -> Result<Skin,
             }
         }
 
+        let from = if tr.from == "*" { "base".to_string() } else { tr.from.clone() };
+        let to = if tr.to == "*" { "base".to_string() } else { tr.to.clone() };
         let layer = state_to_layer
-            .get(&tr.from)
-            .or_else(|| state_to_layer.get(&tr.to))
+            .get(&from)
+            .or_else(|| state_to_layer.get(&to))
             .cloned();
         let motion = lower_transition_motion(graph, &graph.entry, &tr.props);
 
+        // If the target variant declared a `trigger { tap }`, attach `when: Some("tap")` automatically
+        let inferred_when = tr.on_trigger.clone().or_else(|| {
+            comp.variants.iter().find_map(|v| {
+                if let VariantKind::Boolean { name, triggers } = &v.kind {
+                    if *name == from || *name == to {
+                        for combo in triggers {
+                            for atom in combo {
+                                if let TriggerAtom::Reference(r) = atom {
+                                    return Some(r.display());
+                                }
+                            }
+                        }
+                    }
+                }
+                None
+            })
+        });
+
         skin.transitions.push(Transition {
-            from: tr.from.clone(),
-            to: tr.to.clone(),
+            from: from.clone(),
+            to: to.clone(),
             layer: layer.clone(),
-            when: tr.on_trigger.clone(),
+            when: inferred_when.clone(),
             motion: motion.clone(),
             interruptible: None,
             extra: Map::new(),
         });
         if tr.bidirectional {
             skin.transitions.push(Transition {
-                from: tr.to.clone(),
-                to: tr.from.clone(),
+                from: to,
+                to: from,
                 layer,
-                when: tr.on_trigger.clone(),
+                when: inferred_when,
                 motion,
                 interruptible: None,
                 extra: Map::new(),
@@ -371,12 +471,18 @@ pub fn lower_skin(graph: &PcGraph, component_name: Option<&str>) -> Result<Skin,
     Ok(skin)
 }
 
-fn lower_prop_to_param(graph: &PcGraph, file: &str, prop: &PropDecl) -> Result<Param, String> {
-    let param_type = match prop.prop_type.as_str() {
-        "number" => ParamType::Number,
+fn lower_prop_to_param(
+    graph: &PcGraph,
+    file: &str,
+    namespace: Option<&str>,
+    prop: &PropDecl,
+) -> Result<Param, String> {
+    let inferred_type = graph.infer_prop_type(file, prop);
+    let param_type = match inferred_type.as_str() {
+        "number" | "angle" => ParamType::Number,
         "color" => ParamType::Color,
         "bool" | "boolean" => ParamType::Bool,
-        "choice" => ParamType::Choice,
+        "choice" | "enum" => ParamType::Choice,
         "seed" => ParamType::Seed,
         "vec2" => ParamType::Vec2,
         other => {
@@ -387,9 +493,14 @@ fn lower_prop_to_param(graph: &PcGraph, file: &str, prop: &PropDecl) -> Result<P
         }
     };
 
-    let default_expr = graph.resolve_expr(file, &prop.default);
+    let raw_default = prop
+        .default
+        .as_ref()
+        .ok_or_else(|| format!("skin prop `{}` requires a default value", prop.name))?;
+    let default_expr = graph.resolve_expr(file, raw_default);
     let default = expr_to_json_value(&default_expr);
 
+    let mut id = prop.name.clone();
     let mut min = None;
     let mut max = None;
     let mut step = None;
@@ -398,10 +509,70 @@ fn lower_prop_to_param(graph: &PcGraph, file: &str, prop: &PropDecl) -> Result<P
     let mut options = None;
     let mut role = None;
     let mut cost = ParamCost::Live;
+    let mut label = prop
+        .doc
+        .as_ref()
+        .and_then(|d| d.string_annotation("label"));
+    let mut group = prop
+        .doc
+        .as_ref()
+        .and_then(|d| d.string_annotation("group"))
+        .or_else(|| namespace.map(humanize_id));
+    let mut hidden = prop
+        .doc
+        .as_ref()
+        .and_then(|d| d.bool_annotation("hidden"))
+        .unwrap_or(false);
+    let mut sweet = prop
+        .doc
+        .as_ref()
+        .and_then(|d| d.annotation("sweet"))
+        .map(|ann| {
+            if ann.args.len() == 1 {
+                let resolved = graph.resolve_expr(file, &ann.args[0].value);
+                if let Expr::List(items) = resolved {
+                    return items.iter().map(expr_to_json_value).collect::<Vec<_>>();
+                }
+            }
+            ann.args
+                .iter()
+                .map(|a| expr_to_json_value(&graph.resolve_expr(file, &a.value)))
+                .collect::<Vec<_>>()
+        });
 
     for c in &prop.constraints {
         let val = graph.resolve_expr(file, &c.value);
         match c.name.as_str() {
+            "bind" => {
+                if let Some(s) = val.as_str_like() {
+                    id = s.to_string();
+                }
+            }
+            "range" => {
+                if let Expr::Range { min: lo, max: hi } = val {
+                    min = lo.as_f64();
+                    max = hi.as_f64();
+                } else if let Expr::List(items) = val {
+                    if items.len() == 2 {
+                        min = items[0].as_f64();
+                        max = items[1].as_f64();
+                    }
+                }
+            }
+            "sweet" => {
+                if let Expr::Range { min: lo, max: hi } = val {
+                    sweet = Some(vec![expr_to_json_value(&lo), expr_to_json_value(&hi)]);
+                } else if let Expr::List(items) = val {
+                    sweet = Some(items.iter().map(expr_to_json_value).collect());
+                }
+            }
+            "label" => label = val.as_str_like().map(str::to_string),
+            "group" => group = val.as_str_like().map(str::to_string),
+            "hidden" => {
+                if let Expr::Bool(b) = val {
+                    hidden = b;
+                }
+            }
             "min" => min = val.as_f64(),
             "max" => max = val.as_f64(),
             "step" => step = val.as_f64(),
@@ -431,39 +602,8 @@ fn lower_prop_to_param(graph: &PcGraph, file: &str, prop: &PropDecl) -> Result<P
         }
     }
 
-    // Docco authoring metadata (`@group`, `@label`, `@hidden`, `@sweet`)
-    let label = prop
-        .doc
-        .as_ref()
-        .and_then(|d| d.string_annotation("label"));
-    let group = prop
-        .doc
-        .as_ref()
-        .and_then(|d| d.string_annotation("group"));
-    let hidden = prop
-        .doc
-        .as_ref()
-        .and_then(|d| d.bool_annotation("hidden"))
-        .unwrap_or(false);
-    let sweet = prop
-        .doc
-        .as_ref()
-        .and_then(|d| d.annotation("sweet"))
-        .map(|ann| {
-            if ann.args.len() == 1 {
-                let resolved = graph.resolve_expr(file, &ann.args[0].value);
-                if let Expr::List(items) = resolved {
-                    return items.iter().map(expr_to_json_value).collect::<Vec<_>>();
-                }
-            }
-            ann.args
-                .iter()
-                .map(|a| expr_to_json_value(&graph.resolve_expr(file, &a.value)))
-                .collect::<Vec<_>>()
-        });
-
     Ok(Param {
-        id: prop.name.clone(),
+        id,
         label,
         group,
         param_type,
@@ -888,7 +1028,7 @@ pub fn skin_to_pc(skin: &Skin) -> Document {
                     id: format!("st-{i}-{si}"),
                     is_public: false,
                     name: None,
-                    variant_combo: vec![st.id.clone()],
+                    variant_combos: vec![vec![st.id.clone()]],
                     extends: Vec::new(),
                     declarations: st
                         .values
@@ -938,7 +1078,7 @@ pub fn skin_to_pc(skin: &Skin) -> Document {
                 id: format!("sc-style-{i}"),
                 is_public: false,
                 name: None,
-                variant_combo: vec![scene.id.clone()],
+                variant_combos: vec![vec![scene.id.clone()]],
                 extends: Vec::new(),
                 declarations: decls,
                 span: Span::default(),
@@ -1003,13 +1143,10 @@ pub fn skin_to_pc(skin: &Skin) -> Document {
 
     let mut children = Vec::new();
     for (i, slot) in skin.slots.iter().enumerate() {
-        let mut args = vec![
-            ("id".to_string(), Expr::Str(slot.id.clone())),
-            (
-                "kind".to_string(),
-                Expr::Keyword(format!("{:?}", slot.kind).to_lowercase()),
-            ),
-        ];
+        let mut args = vec![(
+            "kind".to_string(),
+            Expr::Keyword(format!("{:?}", slot.kind).to_lowercase()),
+        )];
         if slot.required {
             args.push(("required".to_string(), Expr::Bool(true)));
         }
@@ -1017,7 +1154,7 @@ pub fn skin_to_pc(skin: &Skin) -> Document {
             id: format!("slot-{i}"),
             namespace: None,
             tag: "Slot".to_string(),
-            name: None,
+            name: Some(slot.id.clone()),
             extends: None,
             args,
             styles: Vec::new(),
@@ -1029,13 +1166,10 @@ pub fn skin_to_pc(skin: &Skin) -> Document {
     }
 
     for (i, pass) in skin.passes.iter().enumerate() {
-        let mut args = vec![
-            ("id".to_string(), Expr::Str(pass.id.clone())),
-            (
-                "kind".to_string(),
-                Expr::Keyword(pass_kind_str(pass.kind).to_string()),
-            ),
-        ];
+        let mut args = vec![(
+            "kind".to_string(),
+            Expr::Keyword(pass_kind_str(pass.kind).to_string()),
+        )];
         if let Some(ref entry) = pass.entry {
             args.push(("entry".to_string(), Expr::Str(entry.clone())));
         }
@@ -1052,7 +1186,7 @@ pub fn skin_to_pc(skin: &Skin) -> Document {
             id: format!("pass-{i}"),
             namespace: None,
             tag: "Pass".to_string(),
-            name: None,
+            name: Some(pass.id.clone()),
             extends: None,
             args,
             styles: Vec::new(),
@@ -1077,10 +1211,39 @@ pub fn skin_to_pc(skin: &Skin) -> Document {
         span: Span::default(),
     };
 
+    // Group params with a `group` into crisp v2 `namespace <group> { prop ... }` blocks!
+    let mut top_props = Vec::new();
+    let mut ns_order: Vec<String> = Vec::new();
+    let mut ns_map: BTreeMap<String, Vec<PropDecl>> = BTreeMap::new();
+    for (idx, p) in skin.params.iter().enumerate() {
+        let decl = param_to_prop(p, idx);
+        if let Some(ref g) = p.group {
+            let ns_id = to_camel_ident(g);
+            if !ns_map.contains_key(&ns_id) {
+                ns_order.push(ns_id.clone());
+            }
+            ns_map.entry(ns_id).or_default().push(decl);
+        } else {
+            top_props.push(decl);
+        }
+    }
+    let _ = props; // replaced by grouped namespaces + top_props
+    let prop_namespaces: Vec<PropNamespaceDecl> = ns_order
+        .into_iter()
+        .enumerate()
+        .map(|(i, name)| PropNamespaceDecl {
+            id: format!("ns-{i}"),
+            props: ns_map.remove(&name).unwrap_or_default(),
+            name,
+            span: Span::default(),
+        })
+        .collect();
+
     Document {
         id: format!("doc-{}", skin.id),
         target: Some("dotwork/skin".to_string()),
         imports: Vec::new(),
+        namespaces: Vec::new(),
         tokens: Vec::new(),
         styles: Vec::new(),
         triggers: Vec::new(),
@@ -1089,7 +1252,9 @@ pub fn skin_to_pc(skin: &Skin) -> Document {
             is_public: true,
             name: comp_name,
             doc: comp_doc,
-            props,
+            scripts: Vec::new(),
+            props: top_props,
+            namespaces: prop_namespaces,
             variants,
             transitions,
             blends,
@@ -1100,58 +1265,63 @@ pub fn skin_to_pc(skin: &Skin) -> Document {
     }
 }
 
-fn param_to_prop(p: &Param, idx: usize) -> PropDecl {
-    let mut annotations = Vec::new();
-    if let Some(ref g) = p.group {
-        annotations.push(DocAnnotation {
-            name: "group".to_string(),
-            args: vec![CallArg {
-                name: None,
-                value: Expr::Str(g.clone()),
-            }],
-        });
+fn to_camel_ident(s: &str) -> String {
+    let mut out = String::new();
+    let mut upper = false;
+    for ch in s.chars() {
+        if ch.is_ascii_alphanumeric() {
+            if out.is_empty() {
+                out.push(ch.to_ascii_lowercase());
+            } else if upper {
+                out.push(ch.to_ascii_uppercase());
+            } else {
+                out.push(ch.to_ascii_lowercase());
+            }
+            upper = false;
+        } else {
+            upper = true;
+        }
     }
-    if let Some(ref l) = p.label {
-        annotations.push(DocAnnotation {
-            name: "label".to_string(),
-            args: vec![CallArg {
-                name: None,
-                value: Expr::Str(l.clone()),
-            }],
-        });
+    if out.is_empty() {
+        "group".to_string()
+    } else {
+        out
     }
-    if p.hidden {
-        annotations.push(DocAnnotation {
-            name: "hidden".to_string(),
-            args: Vec::new(),
-        });
-    }
-    if let Some(ref sweet) = p.sweet {
-        annotations.push(DocAnnotation {
-            name: "sweet".to_string(),
-            args: vec![CallArg {
-                name: None,
-                value: Expr::List(sweet.iter().map(json_value_to_expr).collect()),
-            }],
-        });
-    }
+}
 
+fn param_to_prop(p: &Param, idx: usize) -> PropDecl {
     let mut constraints = Vec::new();
-    if let Some(min) = p.min {
+    if let Some(ref l) = p.label {
         constraints.push(Decl {
+            id: format!("c-{idx}-label"),
+            name: "label".to_string(),
+            value: Expr::Str(l.clone()),
+            span: Span::default(),
+        });
+    }
+    match (p.min, p.max) {
+        (Some(lo), Some(hi)) => constraints.push(Decl {
+            id: format!("c-{idx}-range"),
+            name: "range".to_string(),
+            value: Expr::Range {
+                min: Box::new(Expr::Number(lo)),
+                max: Box::new(Expr::Number(hi)),
+            },
+            span: Span::default(),
+        }),
+        (Some(lo), None) => constraints.push(Decl {
             id: format!("c-{idx}-min"),
             name: "min".to_string(),
-            value: Expr::Number(min),
+            value: Expr::Number(lo),
             span: Span::default(),
-        });
-    }
-    if let Some(max) = p.max {
-        constraints.push(Decl {
+        }),
+        (None, Some(hi)) => constraints.push(Decl {
             id: format!("c-{idx}-max"),
             name: "max".to_string(),
-            value: Expr::Number(max),
+            value: Expr::Number(hi),
             span: Span::default(),
-        });
+        }),
+        (None, None) => {}
     }
     if let Some(step) = p.step {
         constraints.push(Decl {
@@ -1160,6 +1330,26 @@ fn param_to_prop(p: &Param, idx: usize) -> PropDecl {
             value: Expr::Number(step),
             span: Span::default(),
         });
+    }
+    if let Some(ref sweet) = p.sweet {
+        if sweet.len() == 2 && sweet[0].is_number() && sweet[1].is_number() {
+            constraints.push(Decl {
+                id: format!("c-{idx}-sweet"),
+                name: "sweet".to_string(),
+                value: Expr::Range {
+                    min: Box::new(json_value_to_expr(&sweet[0])),
+                    max: Box::new(json_value_to_expr(&sweet[1])),
+                },
+                span: Span::default(),
+            });
+        } else {
+            constraints.push(Decl {
+                id: format!("c-{idx}-sweet"),
+                name: "sweet".to_string(),
+                value: Expr::List(sweet.iter().map(json_value_to_expr).collect()),
+                span: Span::default(),
+            });
+        }
     }
     if let Some(ref role) = p.role {
         constraints.push(Decl {
@@ -1177,30 +1367,29 @@ fn param_to_prop(p: &Param, idx: usize) -> PropDecl {
             span: Span::default(),
         });
     }
+    if p.hidden {
+        constraints.push(Decl {
+            id: format!("c-{idx}-hidden"),
+            name: "hidden".to_string(),
+            value: Expr::Bool(true),
+            span: Span::default(),
+        });
+    }
 
+    // Omit redundant explicit `: number` / `: color` / `: bool` — emit `: seed` / `: choice` when needed!
     let prop_type = match p.param_type {
-        ParamType::Number => "number",
-        ParamType::Color => "color",
-        ParamType::Bool => "bool",
-        ParamType::Choice => "choice",
-        ParamType::Seed => "seed",
-        ParamType::Vec2 => "vec2",
+        ParamType::Seed => Some("seed".to_string()),
+        ParamType::Choice => Some("choice".to_string()),
+        _ => None,
     };
 
     PropDecl {
         id: format!("prop-{idx}"),
         name: p.id.clone(),
-        prop_type: prop_type.to_string(),
-        default: json_value_to_expr(&p.default),
+        prop_type,
+        default: Some(json_value_to_expr(&p.default)),
         constraints,
-        doc: if annotations.is_empty() {
-            None
-        } else {
-            Some(DocComment {
-                text: String::new(),
-                annotations,
-            })
-        },
+        doc: None,
         span: Span::default(),
     }
 }
@@ -1313,6 +1502,10 @@ pub fn expr_to_json_value(expr: &Expr) -> Value {
         Expr::Spaced(items) | Expr::Comma(items) => {
             Value::Array(items.iter().map(expr_to_json_value).collect())
         }
+        Expr::Range { min, max } => Value::Array(vec![
+            expr_to_json_value(min),
+            expr_to_json_value(max),
+        ]),
     }
 }
 

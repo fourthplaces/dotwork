@@ -17,19 +17,28 @@ pub mod book;
 pub mod css;
 pub mod mutate;
 pub mod parser;
+pub mod schema;
 pub mod semantic;
 pub mod serialize;
 pub mod skin;
 
 pub use ast::{
     BlendDecl, BlendStopDecl, CallArg, ChildNode, ComponentDecl, Decl, DocAnnotation, DocComment,
-    Document, ElementNode, Expr, ImportDecl, OverrideNode, PropDecl, RefPath, Span, StyleBlock,
-    TokenDecl, TransitionDecl, TriggerAtom, TriggerDecl, VariantDecl, VariantKind,
+    Document, ElementNode, Expr, ImportDecl, NamespaceDecl, OverrideNode, PropDecl,
+    PropNamespaceDecl, RefPath, ScriptDecl, Span, StyleBlock, TokenDecl, TransitionDecl,
+    TriggerAtom, TriggerDecl, VariantDecl, VariantKind,
 };
-pub use book::lower_book;
-pub use css::{emit_html_preview, emit_react_tsx, lower_html_css, CssRule, FrameBounds, HtmlCssOutput, HtmlNode};
+pub use book::{lower_book, lower_book_with_paintings};
+pub use css::{
+    emit_html_preview, emit_react_tsx, lower_html_css, CssRule, FrameBounds, HtmlCssOutput,
+    HtmlNode,
+};
 pub use mutate::{apply_mutation, MutationOp};
 pub use parser::{parse_document, ParseError};
+pub use schema::{
+    brushwork_target_schema, html_target_schema, skin_target_schema, validate_graph, Diagnostic,
+    DiagnosticSeverity, ElementSchema, TargetSchema, TargetSchemaRegistry, TriggerSchema,
+};
 pub use semantic::{FileLoader, FsFileLoader, MemoryFileLoader, PcGraph};
 pub use serialize::serialize_document;
 pub use skin::{lower_skin, prepare_virtual_skin_entries, skin_to_pc};
