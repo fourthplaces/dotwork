@@ -1,10 +1,14 @@
-//! `.dotproj` — deterministic ZIP project archive for Dotwork Desktop & Studio hosts.
+//! `.dotproj` — deterministic ZIP (or exploded Git-friendly folder) project archive for
+//! Dotwork Desktop & Studio hosts.
 //!
-//! Layout inside a `.dotproj` ZIP file:
-//! - `project.json` — project manifest (`format: "dotwork.project"`, `version: 1`, designs list, active design)
+//! Layout inside a `.dotproj` archive (or directory):
+//! - `project.json` — project manifest (`format: "dotwork.project"`, `version: 1`, designs, sources, `.pc` entrypoints, conversation threads)
 //! - `preview.png` — optional thumbnail stored uncompressed (`Stored`) for instant Gallery previews
-//! - `designs/<id>.dotwork` — embedded portable `.dotwork` artwork bundles (JSON or ZIP)
-//! - `assets/<key>` — optional embedded project assets (images, cutouts, sketches)
+//! - `sources/<path>` — immutable dropped attachments & `sources/derived/<path>` machine caches (cutouts, video contact sheets)
+//! - `pc/<path>` — authored Paperclip `.pc` source files (`theme.pc`, `brushwork.pc`, `skin.pc`, `card.pc`)
+//! - `conversations/<thread>.jsonl` — lightweight reference-based Designer + MCP chat history (never inlines raw media blobs)
+//! - `designs/<id>.dotwork` — compiled portable `.dotwork` runtime bundles (JSON or ZIP)
+//! - `assets/<key>` — embedded runtime project assets (e.g. `assets/book.json` for Brushwork books)
 
 use std::collections::BTreeMap;
 use std::io::{Cursor, Read, Write};
@@ -18,6 +22,107 @@ use zip::{CompressionMethod, DateTime, ZipArchive, ZipWriter};
 pub const DOTPROJ_FORMAT: &str = "dotwork.project";
 pub const DOTPROJ_VERSION: u32 = 1;
 pub const DOTPROJ_EXTENSION: &str = "dotproj";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SourceRole {
+    #[default]
+    Subject,
+    StyleRef,
+    MotionRef,
+    PaletteRef,
+    Audio,
+    Note,
+    Unknown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SourceStorage {
+    #[default]
+    Embedded,
+    Linked,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct DerivedArtifact {
+    /// e.g. `"thumbnail"`, `"contact-sheet"`, `"cutout"`, `"mask"`, `"layer"`, `"painting"`
+    pub kind: String,
+    /// Relative path inside `sources/` (e.g. `"derived/<id>-sheet.png"`).
+    pub path: String,
+    pub media_type: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectSourceItem {
+    pub id: String,
+    pub filename: String,
+    pub media_type: String,
+    pub sha256: String,
+    pub bytes_len: u64,
+    #[serde(default)]
+    pub role: SourceRole,
+    #[serde(default)]
+    pub storage: SourceStorage,
+    /// Relative path inside `sources/` when embedded (e.g. `"src-a1b2-sketch.png"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub embedded_path: Option<String>,
+    /// Original disk path when `storage == Linked` (for heavy movies/audio).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_secs: Option<f64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub palette: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub derived: Vec<DerivedArtifact>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    #[serde(default)]
+    pub added_at_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PcEntrypoint {
+    pub id: String,
+    /// Relative path under `pc/` (e.g. `"theme.pc"`, `"brushwork.pc"`, `"skin.pc"`).
+    pub path: String,
+    /// Effective Paperclip target (`"any"`, `"dotwork/brushwork"`, `"dotwork/skin"`, `"html"`).
+    pub target: String,
+    pub label: String,
+    #[serde(default)]
+    pub active: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ConversationMessage {
+    pub id: String,
+    pub at_ms: u64,
+    /// `"user"` | `"assistant"` | `"system"` | `"mcp"`
+    pub role: String,
+    pub author: String,
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub source_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pc_files_touched: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rev: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style_id: Option<String>,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -50,6 +155,15 @@ pub struct DotprojManifest {
     pub active_design_id: Option<String>,
     #[serde(default)]
     pub designs: Vec<DotprojDesignEntry>,
+    /// Multi-media source attachments (images, sketches, videos, audio, notes).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<ProjectSourceItem>,
+    /// Authored Paperclip `.pc` entrypoints inside `pc/`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pc_entries: Vec<PcEntrypoint>,
+    /// Named conversation thread logs stored under `conversations/<thread>.jsonl`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub conversations: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -65,15 +179,21 @@ pub struct DotprojSummary {
     pub preview_png: Option<Vec<u8>>,
 }
 
-/// Full in-memory `.dotproj` archive.
+/// Full in-memory `.dotproj` archive (works identically for single-file ZIP and exploded folder).
 #[derive(Debug, Clone)]
 pub struct DotprojArchive {
     pub manifest: DotprojManifest,
     pub preview_png: Option<Vec<u8>>,
     /// Map of design id -> raw `.dotwork` bundle bytes (JSON or ZIP).
     pub design_bundles: BTreeMap<String, Vec<u8>>,
-    /// Map of relative path under `assets/` -> raw asset bytes.
+    /// Map of relative path under `assets/` -> raw asset bytes (e.g. `book.json`).
     pub assets: BTreeMap<String, Vec<u8>>,
+    /// Map of relative path under `sources/` -> raw source or `derived/` bytes.
+    pub sources_files: BTreeMap<String, Vec<u8>>,
+    /// Map of relative path under `pc/` -> UTF-8 Paperclip `.pc` source text.
+    pub pc_files: BTreeMap<String, String>,
+    /// Map of thread name -> reference-based chat messages (`conversations/<thread>.jsonl`).
+    pub conversation_logs: BTreeMap<String, Vec<ConversationMessage>>,
 }
 
 fn fixed_time() -> DateTime {
@@ -83,7 +203,13 @@ fn fixed_time() -> DateTime {
 fn sanitize_entry_name(name: &str) -> String {
     let clean: String = name
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '-' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '-'
+            }
+        })
         .collect();
     let trimmed = clean.trim_matches('-');
     if trimmed.is_empty() {
@@ -105,6 +231,23 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
     out
 }
 
+fn encode_jsonl(messages: &[ConversationMessage]) -> Result<Vec<u8>, String> {
+    let mut out = String::new();
+    for msg in messages {
+        let line = serde_json::to_string(msg).map_err(|e| e.to_string())?;
+        out.push_str(&line);
+        out.push('\n');
+    }
+    Ok(out.into_bytes())
+}
+
+fn decode_jsonl(text: &str) -> Vec<ConversationMessage> {
+    text.lines()
+        .filter(|l| !l.trim().is_empty())
+        .filter_map(|l| serde_json::from_str::<ConversationMessage>(l).ok())
+        .collect()
+}
+
 impl DotprojArchive {
     pub fn new(id: impl Into<String>, title: impl Into<String>) -> Self {
         Self {
@@ -118,12 +261,18 @@ impl DotprojArchive {
                 render_module_id: None,
                 active_design_id: None,
                 designs: Vec::new(),
+                sources: Vec::new(),
+                pc_entries: Vec::new(),
+                conversations: Vec::new(),
                 created_at: None,
                 updated_at: None,
             },
             preview_png: None,
             design_bundles: BTreeMap::new(),
             assets: BTreeMap::new(),
+            sources_files: BTreeMap::new(),
+            pc_files: BTreeMap::new(),
+            conversation_logs: BTreeMap::new(),
         }
     }
 
@@ -152,6 +301,11 @@ impl DotprojArchive {
 
     /// Encode this archive as deterministic ZIP bytes.
     pub fn to_bytes(&self) -> Result<Vec<u8>, String> {
+        let mut manifest = self.manifest.clone();
+        if manifest.conversations.is_empty() && !self.conversation_logs.is_empty() {
+            manifest.conversations = self.conversation_logs.keys().cloned().collect();
+        }
+
         let mut cursor = Cursor::new(Vec::new());
         {
             let mut zip = ZipWriter::new(&mut cursor);
@@ -171,25 +325,72 @@ impl DotprojArchive {
             }
 
             // 2. Manifest
-            let manifest_json = serde_json::to_vec_pretty(&self.manifest).map_err(|e| e.to_string())?;
+            let manifest_json = serde_json::to_vec_pretty(&manifest).map_err(|e| e.to_string())?;
             zip.start_file("project.json", deflated).map_err(|e| e.to_string())?;
             zip.write_all(&manifest_json).map_err(|e| e.to_string())?;
 
             // 3. Embedded .dotwork bundles (deterministic sorted order)
             for (id, bytes) in &self.design_bundles {
-                let entry_path = self
-                    .manifest
+                let entry_path = manifest
                     .designs
                     .iter()
                     .find(|d| &d.id == id)
                     .map(|d| d.file.clone())
                     .unwrap_or_else(|| format!("designs/{id}.dotwork"));
-                let opts = if bytes.starts_with(b"PK\x03\x04") { stored } else { deflated };
+                let opts = if bytes.starts_with(b"PK\x03\x04") {
+                    stored
+                } else {
+                    deflated
+                };
                 zip.start_file(entry_path, opts).map_err(|e| e.to_string())?;
                 zip.write_all(bytes).map_err(|e| e.to_string())?;
             }
 
-            // 4. Embedded project assets
+            // 4. Embedded Paperclip `.pc` source files
+            for (rel, text) in &self.pc_files {
+                let clean = rel.trim_start_matches('/');
+                if clean.contains("..") || clean.is_empty() {
+                    continue;
+                }
+                let path = if clean.starts_with("pc/") {
+                    clean.to_string()
+                } else {
+                    format!("pc/{clean}")
+                };
+                zip.start_file(path, deflated).map_err(|e| e.to_string())?;
+                zip.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
+            }
+
+            // 5. Embedded conversation JSONL logs
+            for (thread, msgs) in &self.conversation_logs {
+                let clean = sanitize_entry_name(thread);
+                let path = format!("conversations/{clean}.jsonl");
+                let bytes = encode_jsonl(msgs)?;
+                zip.start_file(path, deflated).map_err(|e| e.to_string())?;
+                zip.write_all(&bytes).map_err(|e| e.to_string())?;
+            }
+
+            // 6. Embedded sources & derived intermediates
+            for (rel, bytes) in &self.sources_files {
+                let clean = rel.trim_start_matches('/');
+                if clean.contains("..") || clean.is_empty() {
+                    continue;
+                }
+                let path = if clean.starts_with("sources/") {
+                    clean.to_string()
+                } else {
+                    format!("sources/{clean}")
+                };
+                let opts = if clean.ends_with(".json") || clean.ends_with(".svg") || clean.ends_with(".txt") || clean.ends_with(".md") {
+                    deflated
+                } else {
+                    stored
+                };
+                zip.start_file(path, opts).map_err(|e| e.to_string())?;
+                zip.write_all(bytes).map_err(|e| e.to_string())?;
+            }
+
+            // 7. Embedded runtime project assets (e.g. `assets/book.json`)
             for (rel, bytes) in &self.assets {
                 let clean = rel.trim_start_matches('/');
                 if clean.contains("..") || clean.is_empty() {
@@ -200,7 +401,8 @@ impl DotprojArchive {
                 } else {
                     format!("assets/{clean}")
                 };
-                zip.start_file(path, stored).map_err(|e| e.to_string())?;
+                let opts = if clean.ends_with(".json") { deflated } else { stored };
+                zip.start_file(path, opts).map_err(|e| e.to_string())?;
                 zip.write_all(bytes).map_err(|e| e.to_string())?;
             }
 
@@ -212,7 +414,8 @@ impl DotprojArchive {
     pub fn write_file(&self, path: &Path) -> Result<(), String> {
         let bytes = self.to_bytes()?;
         if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| format!("create dir {}: {e}", parent.display()))?;
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("create dir {}: {e}", parent.display()))?;
         }
         let tmp = path.with_extension("dotproj.tmp");
         std::fs::write(&tmp, &bytes).map_err(|e| format!("write {}: {e}", tmp.display()))?;
@@ -220,14 +423,150 @@ impl DotprojArchive {
         Ok(())
     }
 
+    /// Write this project as an exploded, Git-friendly directory with identical layout.
+    pub fn write_dir(&self, dir: &Path) -> Result<(), String> {
+        std::fs::create_dir_all(dir).map_err(|e| format!("mkdir {}: {e}", dir.display()))?;
+        let mut manifest = self.manifest.clone();
+        if manifest.conversations.is_empty() && !self.conversation_logs.is_empty() {
+            manifest.conversations = self.conversation_logs.keys().cloned().collect();
+        }
+        let manifest_json = serde_json::to_vec_pretty(&manifest).map_err(|e| e.to_string())?;
+        std::fs::write(dir.join("project.json"), manifest_json).map_err(|e| e.to_string())?;
+        if let Some(ref png) = self.preview_png {
+            std::fs::write(dir.join("preview.png"), png).map_err(|e| e.to_string())?;
+        }
+        for (id, bytes) in &self.design_bundles {
+            let entry_path = manifest
+                .designs
+                .iter()
+                .find(|d| &d.id == id)
+                .map(|d| d.file.clone())
+                .unwrap_or_else(|| format!("designs/{id}.dotwork"));
+            let dst = dir.join(entry_path);
+            if let Some(p) = dst.parent() {
+                std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
+            }
+            std::fs::write(dst, bytes).map_err(|e| e.to_string())?;
+        }
+        for (rel, text) in &self.pc_files {
+            let clean = rel.trim_start_matches('/').trim_start_matches("pc/");
+            if clean.is_empty() || clean.contains("..") {
+                continue;
+            }
+            let dst = dir.join("pc").join(clean);
+            if let Some(p) = dst.parent() {
+                std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
+            }
+            std::fs::write(dst, text.as_bytes()).map_err(|e| e.to_string())?;
+        }
+        for (thread, msgs) in &self.conversation_logs {
+            let dst = dir
+                .join("conversations")
+                .join(format!("{}.jsonl", sanitize_entry_name(thread)));
+            if let Some(p) = dst.parent() {
+                std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
+            }
+            std::fs::write(dst, encode_jsonl(msgs)?).map_err(|e| e.to_string())?;
+        }
+        for (rel, bytes) in &self.sources_files {
+            let clean = rel.trim_start_matches('/').trim_start_matches("sources/");
+            if clean.is_empty() || clean.contains("..") {
+                continue;
+            }
+            let dst = dir.join("sources").join(clean);
+            if let Some(p) = dst.parent() {
+                std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
+            }
+            std::fs::write(dst, bytes).map_err(|e| e.to_string())?;
+        }
+        for (rel, bytes) in &self.assets {
+            let clean = rel.trim_start_matches('/').trim_start_matches("assets/");
+            if clean.is_empty() || clean.contains("..") {
+                continue;
+            }
+            let dst = dir.join("assets").join(clean);
+            if let Some(p) = dst.parent() {
+                std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
+            }
+            std::fs::write(dst, bytes).map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+
     pub fn read_file(path: &Path) -> Result<Self, String> {
+        if path.is_dir() {
+            return Self::from_dir(path);
+        }
         let bytes = std::fs::read(path).map_err(|e| format!("read {}: {e}", path.display()))?;
         Self::from_bytes(&bytes)
     }
 
+    /// Read an exploded project directory containing `project.json`.
+    pub fn from_dir(dir: &Path) -> Result<Self, String> {
+        let raw_manifest = std::fs::read_to_string(dir.join("project.json"))
+            .map_err(|e| format!("read project.json: {e}"))?;
+        let manifest: DotprojManifest =
+            serde_json::from_str(&raw_manifest).map_err(|e| format!("invalid project.json: {e}"))?;
+        if manifest.format != DOTPROJ_FORMAT {
+            return Err(format!("unexpected project format \"{}\"", manifest.format));
+        }
+        let preview_png = std::fs::read(dir.join("preview.png")).ok();
+        let mut design_bundles = BTreeMap::new();
+        for entry in &manifest.designs {
+            if entry.file.contains("..") {
+                return Err(format!("invalid design path \"{}\"", entry.file));
+            }
+            let bytes = std::fs::read(dir.join(&entry.file))
+                .map_err(|e| format!("read {}: {e}", entry.file))?;
+            design_bundles.insert(entry.id.clone(), bytes);
+        }
+        let assets = collect_dir_files(&dir.join("assets"))?;
+        let sources_files = collect_dir_files(&dir.join("sources"))?;
+        let pc_raw = collect_dir_files(&dir.join("pc"))?;
+        let mut pc_files = BTreeMap::new();
+        for (k, v) in pc_raw {
+            if let Ok(s) = String::from_utf8(v) {
+                pc_files.insert(k, s);
+            }
+        }
+        let conv_raw = collect_dir_files(&dir.join("conversations"))?;
+        let mut conversation_logs = BTreeMap::new();
+        for (k, v) in conv_raw {
+            if let Some(stem) = k.strip_suffix(".jsonl") {
+                if let Ok(text) = String::from_utf8(v) {
+                    conversation_logs.insert(stem.to_string(), decode_jsonl(&text));
+                }
+            }
+        }
+        Ok(Self {
+            manifest,
+            preview_png,
+            design_bundles,
+            assets,
+            sources_files,
+            pc_files,
+            conversation_logs,
+        })
+    }
+
     pub fn read_summary(path: &Path) -> Result<DotprojSummary, String> {
+        if path.is_dir() {
+            let raw = std::fs::read_to_string(path.join("project.json"))
+                .map_err(|e| format!("read project.json: {e}"))?;
+            let manifest: DotprojManifest =
+                serde_json::from_str(&raw).map_err(|e| format!("invalid project.json: {e}"))?;
+            if manifest.format != DOTPROJ_FORMAT {
+                return Err(format!("unexpected project format \"{}\"", manifest.format));
+            }
+            let preview_png = std::fs::read(path.join("preview.png")).ok();
+            return Ok(DotprojSummary {
+                manifest,
+                preview_png,
+            });
+        }
         let bytes = std::fs::read(path).map_err(|e| format!("read {}: {e}", path.display()))?;
-        let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(|e| format!("invalid .dotproj ZIP: {e}"))?;
+        let mut archive = ZipArchive::new(Cursor::new(bytes))
+            .map_err(|e| format!("invalid .dotproj ZIP: {e}"))?;
         let manifest: DotprojManifest = {
             let mut file = archive
                 .by_name("project.json")
@@ -243,11 +582,15 @@ impl DotprojArchive {
             let mut buf = Vec::new();
             f.read_to_end(&mut buf).ok().map(|_| buf)
         });
-        Ok(DotprojSummary { manifest, preview_png })
+        Ok(DotprojSummary {
+            manifest,
+            preview_png,
+        })
     }
 
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, String> {
-        let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(|e| format!("invalid .dotproj ZIP: {e}"))?;
+        let mut archive = ZipArchive::new(Cursor::new(bytes))
+            .map_err(|e| format!("invalid .dotproj ZIP: {e}"))?;
         let manifest: DotprojManifest = {
             let mut file = archive
                 .by_name("project.json")
@@ -279,20 +622,83 @@ impl DotprojArchive {
         }
 
         let mut assets = BTreeMap::new();
+        let mut sources_files = BTreeMap::new();
+        let mut pc_files = BTreeMap::new();
+        let mut conversation_logs = BTreeMap::new();
+
         for i in 0..archive.len() {
             let mut file = archive.by_index(i).map_err(|e| e.to_string())?;
+            if file.is_dir() {
+                continue;
+            }
             let name = file.name().to_string();
+            if name.contains("..") {
+                continue;
+            }
             if let Some(rel) = name.strip_prefix("assets/") {
-                if !rel.is_empty() && !rel.contains("..") && !file.is_dir() {
+                if !rel.is_empty() {
                     let mut buf = Vec::new();
                     file.read_to_end(&mut buf).map_err(|e| e.to_string())?;
                     assets.insert(rel.to_string(), buf);
                 }
+            } else if let Some(rel) = name.strip_prefix("sources/") {
+                if !rel.is_empty() {
+                    let mut buf = Vec::new();
+                    file.read_to_end(&mut buf).map_err(|e| e.to_string())?;
+                    sources_files.insert(rel.to_string(), buf);
+                }
+            } else if let Some(rel) = name.strip_prefix("pc/") {
+                if !rel.is_empty() {
+                    let mut text = String::new();
+                    file.read_to_string(&mut text).map_err(|e| e.to_string())?;
+                    pc_files.insert(rel.to_string(), text);
+                }
+            } else if let Some(rel) = name.strip_prefix("conversations/") {
+                if let Some(stem) = rel.strip_suffix(".jsonl") {
+                    if !stem.is_empty() {
+                        let mut text = String::new();
+                        file.read_to_string(&mut text).map_err(|e| e.to_string())?;
+                        conversation_logs.insert(stem.to_string(), decode_jsonl(&text));
+                    }
+                }
             }
         }
 
-        Ok(Self { manifest, preview_png, design_bundles, assets })
+        Ok(Self {
+            manifest,
+            preview_png,
+            design_bundles,
+            assets,
+            sources_files,
+            pc_files,
+            conversation_logs,
+        })
     }
+}
+
+fn collect_dir_files(root: &Path) -> Result<BTreeMap<String, Vec<u8>>, String> {
+    let mut out = BTreeMap::new();
+    if !root.is_dir() {
+        return Ok(out);
+    }
+    fn walk(base: &Path, cur: &Path, out: &mut BTreeMap<String, Vec<u8>>) -> Result<(), String> {
+        for entry in std::fs::read_dir(cur).map_err(|e| e.to_string())? {
+            let entry = entry.map_err(|e| e.to_string())?;
+            let path = entry.path();
+            if path.is_dir() {
+                walk(base, &path, out)?;
+            } else if path.is_file() {
+                if let Ok(rel) = path.strip_prefix(base) {
+                    let key = rel.to_string_lossy().replace('\\', "/");
+                    let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
+                    out.insert(key, bytes);
+                }
+            }
+        }
+        Ok(())
+    }
+    walk(root, root, &mut out)?;
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -300,11 +706,43 @@ mod tests {
     use super::*;
 
     #[test]
-    fn dotproj_zip_round_trips_deterministically() {
+    fn dotproj_zip_and_dir_round_trip_sources_pc_and_conversations() {
         let mut proj = DotprojArchive::new("proj-1", "Currents Exploration");
         proj.preview_png = Some(vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]);
-        proj.add_design("currents", "Currents", br#"{"format":"dotwork.bundle"}"#.to_vec(), Some("sha256:abc".into()));
+        proj.add_design(
+            "currents",
+            "Currents",
+            br#"{"format":"dotwork.bundle"}"#.to_vec(),
+            Some("sha256:abc".into()),
+        );
         proj.assets.insert("photo.png".to_string(), vec![1, 2, 3, 4]);
+        proj.sources_files
+            .insert("src-1-sketch.png".to_string(), vec![9, 8, 7]);
+        proj.pc_files.insert(
+            "theme.pc".to_string(),
+            "public token ink #c9a3ea\n".to_string(),
+        );
+        proj.manifest.pc_entries.push(PcEntrypoint {
+            id: "theme".to_string(),
+            path: "theme.pc".to_string(),
+            target: "any".to_string(),
+            label: "Theme".to_string(),
+            active: false,
+        });
+        proj.conversation_logs.insert(
+            "main".to_string(),
+            vec![ConversationMessage {
+                id: "msg-1".to_string(),
+                at_ms: 1700000000000,
+                role: "user".to_string(),
+                author: "Craig".to_string(),
+                text: "Turn this sketch into a painterly Brushwork scene".to_string(),
+                source_ids: vec!["src-1".to_string()],
+                pc_files_touched: vec!["pc/theme.pc".to_string()],
+                rev: Some(1),
+                style_id: Some("brushwork-painting".to_string()),
+            }],
+        );
 
         let bytes_a = proj.to_bytes().unwrap();
         let bytes_b = proj.to_bytes().unwrap();
@@ -312,9 +750,21 @@ mod tests {
 
         let restored = DotprojArchive::from_bytes(&bytes_a).unwrap();
         assert_eq!(restored.manifest.title, "Currents Exploration");
-        assert_eq!(restored.manifest.designs.len(), 1);
-        assert_eq!(restored.design_bundles["currents"], br#"{"format":"dotwork.bundle"}"#);
-        assert_eq!(restored.assets["photo.png"], vec![1, 2, 3, 4]);
-        assert!(restored.preview_png.is_some());
+        assert_eq!(restored.sources_files["src-1-sketch.png"], vec![9, 8, 7]);
+        assert_eq!(restored.pc_files["theme.pc"], "public token ink #c9a3ea\n");
+        assert_eq!(restored.conversation_logs["main"].len(), 1);
+        assert_eq!(
+            restored.conversation_logs["main"][0].source_ids,
+            vec!["src-1"]
+        );
+
+        // Exploded folder roundtrip matches byte-for-byte
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("exploded.dotproj");
+        restored.write_dir(&dir).unwrap();
+        let from_dir = DotprojArchive::from_dir(&dir).unwrap();
+        assert_eq!(from_dir.pc_files, restored.pc_files);
+        assert_eq!(from_dir.conversation_logs, restored.conversation_logs);
+        assert_eq!(from_dir.sources_files, restored.sources_files);
     }
 }

@@ -23,6 +23,8 @@ use futures_util::stream::{self, Stream, StreamExt};
 use serde_json::{json, Value};
 use tokio::sync::broadcast::error::RecvError;
 
+use crate::dotproj::{ConversationMessage, SourceRole};
+use crate::ingest::AttachmentInput;
 use crate::mcp;
 use crate::sessions::{OpenSessionInput, SessionStore};
 use crate::vision::VisionOp;
@@ -94,6 +96,28 @@ pub fn session_routes_inner(store: Arc<SessionStore>) -> Router {
         .route("/api/dotwork/sessions/{id}/events", get(session_events))
         .route("/api/dotwork/sessions/{id}/ws", get(session_ws))
         .route("/api/dotwork/sessions/{id}/assets/{*key}", get(get_session_asset))
+        .route(
+            "/api/dotwork/sessions/{id}/sources",
+            get(list_sources).post(ingest_sources),
+        )
+        .route(
+            "/api/dotwork/sessions/{id}/sources/{source_id}/role",
+            post(set_source_role),
+        )
+        .route(
+            "/api/dotwork/sessions/{id}/source-files/{*path}",
+            get(get_source_file),
+        )
+        .route("/api/dotwork/sessions/{id}/synthesize", post(synthesize_style))
+        .route("/api/dotwork/sessions/{id}/pc", get(list_pc_files))
+        .route(
+            "/api/dotwork/sessions/{id}/pc/{*path}",
+            get(read_pc_file).put(write_pc_file),
+        )
+        .route(
+            "/api/dotwork/sessions/{id}/conversations/{thread}",
+            get(read_conversation).post(append_conversation),
+        )
         .route("/api/dotwork/mcp", post(mcp_rpc))
         .route("/mcp", post(mcp_rpc))
         .with_state(store)
@@ -154,7 +178,7 @@ pub fn attach_cors(headers: &mut HeaderMap, origin: Option<&str>) {
             headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, val);
             headers.insert(
                 header::ACCESS_CONTROL_ALLOW_METHODS,
-                HeaderValue::from_static("GET, POST, DELETE, OPTIONS"),
+                HeaderValue::from_static("GET, POST, PUT, DELETE, OPTIONS"),
             );
             headers.insert(
                 header::ACCESS_CONTROL_ALLOW_HEADERS,
@@ -697,4 +721,302 @@ async fn mcp_rpc(State(store): State<Arc<SessionStore>>, body: Bytes) -> Respons
     };
     let reply = mcp::handle_rpc(store, val).await;
     ok_json(reply)
+}
+
+async fn list_sources(State(store): State<Arc<SessionStore>>, Path(id): Path<String>) -> Response {
+    match store.list_sources(&id) {
+        Ok(listing) => ok_json(json!({
+            "ok": true,
+            "sessionId": id,
+            "sources": listing.sources,
+            "styleSuggestions": listing.suggestions,
+        })),
+        Err(e) => err_json(StatusCode::NOT_FOUND, e),
+    }
+}
+
+async fn ingest_sources(
+    State(store): State<Arc<SessionStore>>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Response {
+    let val: Value = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(e) => return err_json(StatusCode::BAD_REQUEST, format!("Invalid JSON: {e}")),
+    };
+    let author = val
+        .get("author")
+        .and_then(Value::as_str)
+        .unwrap_or("designer")
+        .to_string();
+    let arr = match val.get("attachments").and_then(Value::as_array) {
+        Some(a) if !a.is_empty() => a,
+        _ => return err_json(StatusCode::BAD_REQUEST, "Missing non-empty \"attachments\" array."),
+    };
+    let mut inputs = Vec::with_capacity(arr.len());
+    for (idx, item) in arr.iter().enumerate() {
+        let filename = item
+            .get("filename")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .or_else(|| {
+                item.get("path")
+                    .and_then(Value::as_str)
+                    .and_then(|p| std::path::Path::new(p).file_name().and_then(|n| n.to_str()))
+                    .map(str::to_string)
+            })
+            .unwrap_or_else(|| format!("attachment-{}.bin", idx + 1));
+        let bytes = if let Some(b64) = item.get("dataBase64").and_then(Value::as_str) {
+            let clean = b64.split(',').next_back().unwrap_or(b64);
+            match B64.decode(clean) {
+                Ok(b) => Some(b),
+                Err(e) => {
+                    return err_json(
+                        StatusCode::BAD_REQUEST,
+                        format!("Invalid base64 in attachments[{idx}]: {e}"),
+                    );
+                }
+            }
+        } else {
+            None
+        };
+        let disk_path = item
+            .get("path")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .map(PathBuf::from);
+        let media_type = item
+            .get("mediaType")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        let role = item
+            .get("role")
+            .and_then(|r| serde_json::from_value::<SourceRole>(r.clone()).ok());
+        let note = item.get("note").and_then(Value::as_str).map(str::to_string);
+        inputs.push(AttachmentInput {
+            filename,
+            bytes,
+            disk_path,
+            media_type,
+            role,
+            note,
+        });
+    }
+    let sid = id.clone();
+    let res = tokio::task::spawn_blocking(move || store.ingest_attachments(&sid, inputs, &author)).await;
+    match res {
+        Ok(Ok((added, suggestions, snapshot))) => ok_json(json!({
+            "ok": true,
+            "sessionId": id,
+            "added": added,
+            "styleSuggestions": suggestions,
+            "snapshot": snapshot,
+        })),
+        Ok(Err(e)) => err_json(StatusCode::BAD_REQUEST, e),
+        Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn set_source_role(
+    State(store): State<Arc<SessionStore>>,
+    Path((id, source_id)): Path<(String, String)>,
+    body: Bytes,
+) -> Response {
+    let val: Value = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(e) => return err_json(StatusCode::BAD_REQUEST, format!("Invalid JSON: {e}")),
+    };
+    let Some(role) = val
+        .get("role")
+        .and_then(|r| serde_json::from_value::<SourceRole>(r.clone()).ok())
+    else {
+        return err_json(StatusCode::BAD_REQUEST, "Missing or invalid \"role\" field.");
+    };
+    match store.set_source_role(&id, &source_id, role) {
+        Ok(snapshot) => ok_json(json!({ "ok": true, "sessionId": id, "snapshot": snapshot })),
+        Err(e) => err_json(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn get_source_file(
+    State(store): State<Arc<SessionStore>>,
+    Path((id, path)): Path<(String, String)>,
+) -> Response {
+    match store.get_source_file(&id, &path) {
+        Ok(Some(bytes)) => {
+            let content_type = crate::ingest::infer_media_type(&path, None);
+            (
+                StatusCode::OK,
+                [(header::CONTENT_TYPE, content_type)],
+                bytes,
+            )
+                .into_response()
+        }
+        Ok(None) => err_json(StatusCode::NOT_FOUND, format!("Source file \"{path}\" not found.")),
+        Err(e) => err_json(StatusCode::NOT_FOUND, e),
+    }
+}
+
+async fn synthesize_style(
+    State(store): State<Arc<SessionStore>>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Response {
+    let val: Value = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(e) => return err_json(StatusCode::BAD_REQUEST, format!("Invalid JSON: {e}")),
+    };
+    let Some(style_id) = val.get("styleId").and_then(Value::as_str).map(str::to_string) else {
+        return err_json(StatusCode::BAD_REQUEST, "Missing \"styleId\" field.");
+    };
+    let author = val
+        .get("author")
+        .and_then(Value::as_str)
+        .unwrap_or("designer")
+        .to_string();
+    let sid = id.clone();
+    let res = tokio::task::spawn_blocking(move || store.synthesize_style(&sid, &style_id, &author)).await;
+    match res {
+        Ok(Ok((synth, snapshot))) => ok_json(json!({
+            "ok": true,
+            "sessionId": id,
+            "styleId": synth.style_id,
+            "engine": synth.engine,
+            "renderModuleId": synth.render_module_id,
+            "summary": synth.summary,
+            "pcEntries": synth.pc_entries,
+            "snapshot": snapshot,
+        })),
+        Ok(Err(e)) => err_json(StatusCode::BAD_REQUEST, e),
+        Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn list_pc_files(State(store): State<Arc<SessionStore>>, Path(id): Path<String>) -> Response {
+    match store.list_pc_files(&id) {
+        Ok((entries, files)) => ok_json(json!({
+            "ok": true,
+            "sessionId": id,
+            "entries": entries,
+            "files": files,
+        })),
+        Err(e) => err_json(StatusCode::NOT_FOUND, e),
+    }
+}
+
+async fn read_pc_file(
+    State(store): State<Arc<SessionStore>>,
+    Path((id, path)): Path<(String, String)>,
+) -> Response {
+    match store.read_pc_file(&id, &path) {
+        Ok(Some(content)) => ok_json(json!({
+            "ok": true,
+            "sessionId": id,
+            "path": path,
+            "content": content,
+        })),
+        Ok(None) => err_json(StatusCode::NOT_FOUND, format!("Paperclip file \"{path}\" not found.")),
+        Err(e) => err_json(StatusCode::NOT_FOUND, e),
+    }
+}
+
+async fn write_pc_file(
+    State(store): State<Arc<SessionStore>>,
+    Path((id, path)): Path<(String, String)>,
+    body: Bytes,
+) -> Response {
+    let val: Value = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(e) => return err_json(StatusCode::BAD_REQUEST, format!("Invalid JSON: {e}")),
+    };
+    let Some(content) = val.get("content").and_then(Value::as_str).map(str::to_string) else {
+        return err_json(StatusCode::BAD_REQUEST, "Missing \"content\" field.");
+    };
+    let author = val
+        .get("author")
+        .and_then(Value::as_str)
+        .unwrap_or("designer")
+        .to_string();
+    match store.write_pc_file(&id, &path, &content, &author) {
+        Ok(snapshot) => ok_json(json!({
+            "ok": true,
+            "sessionId": id,
+            "path": path,
+            "snapshot": snapshot,
+        })),
+        Err(e) => err_json(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn read_conversation(
+    State(store): State<Arc<SessionStore>>,
+    Path((id, thread)): Path<(String, String)>,
+) -> Response {
+    match store.read_conversation(&id, &thread) {
+        Ok(messages) => ok_json(json!({
+            "ok": true,
+            "sessionId": id,
+            "thread": thread,
+            "messages": messages,
+        })),
+        Err(e) => err_json(StatusCode::NOT_FOUND, e),
+    }
+}
+
+async fn append_conversation(
+    State(store): State<Arc<SessionStore>>,
+    Path((id, thread)): Path<(String, String)>,
+    body: Bytes,
+) -> Response {
+    let val: Value = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(e) => return err_json(StatusCode::BAD_REQUEST, format!("Invalid JSON: {e}")),
+    };
+    let Some(text) = val.get("text").and_then(Value::as_str) else {
+        return err_json(StatusCode::BAD_REQUEST, "Missing \"text\" field.");
+    };
+    let msg = ConversationMessage {
+        id: val
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        at_ms: val
+            .get("atMs")
+            .or_else(|| val.get("tsMs"))
+            .and_then(Value::as_u64)
+            .unwrap_or(0),
+        role: val
+            .get("role")
+            .and_then(Value::as_str)
+            .unwrap_or("user")
+            .to_string(),
+        author: val
+            .get("author")
+            .and_then(Value::as_str)
+            .unwrap_or("designer")
+            .to_string(),
+        text: text.to_string(),
+        source_ids: val
+            .get("sourceIds")
+            .and_then(Value::as_array)
+            .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
+            .unwrap_or_default(),
+        pc_files_touched: val
+            .get("pcFilesTouched")
+            .and_then(Value::as_array)
+            .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
+            .unwrap_or_default(),
+        rev: val.get("rev").and_then(Value::as_u64),
+        style_id: val.get("styleId").and_then(Value::as_str).map(str::to_string),
+    };
+    match store.append_conversation(&id, &thread, msg) {
+        Ok(saved) => ok_json(json!({
+            "ok": true,
+            "sessionId": id,
+            "thread": thread,
+            "message": saved,
+        })),
+        Err(e) => err_json(StatusCode::BAD_REQUEST, e),
+    }
 }

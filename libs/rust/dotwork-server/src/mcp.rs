@@ -6,6 +6,7 @@
 //! - [`crate::observe::StagingSet`] (non-destructive variation proposals, live previews, user-approved apply)
 //! - Native multimodal MCP content blocks (`text` + `image`), MCP Resources, and MCP Prompts.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use base64::engine::general_purpose::STANDARD as B64;
@@ -13,8 +14,10 @@ use base64::Engine as _;
 use serde_json::{json, Value};
 
 use crate::designer::DesignerPatch;
+use crate::dotproj::{ConversationMessage, SourceRole};
+use crate::ingest::AttachmentInput;
 use crate::observe::{ActivityStatus, CapturePlan, ParticipantActivity};
-use crate::sessions::SessionStore;
+use crate::sessions::{OpenSessionInput, SessionStore};
 use crate::vision::VisionOp;
 
 /// Rich multimodal MCP tool response (supports both structured text AND native PNG image blocks).
@@ -43,266 +46,366 @@ impl ToolReply {
 }
 
 pub fn tools_list() -> Value {
-    json!({
-        "tools": [
-            {
-                "name": "dotwork_capabilities",
-                "description": "Inspect dotwork-server capabilities (gRPC, MCP, LLM Designer provider, macOS CoreML / Qwen Vision provider).",
-                "inputSchema": { "type": "object", "properties": {} },
-                "annotations": { "readOnlyHint": true }
-            },
-            {
-                "name": "sessions_list",
-                "description": "List all active Dotwork Studio sessions currently open on dotwork-server.",
-                "inputSchema": { "type": "object", "properties": {} },
-                "annotations": { "readOnlyHint": true }
-            },
-            {
-                "name": "session_observe",
-                "description": "See what the designer sees right now: returns live selection (selected canvas, layer, entity, pin, lockedParams, visible inspector controls, staged variations) AND the live rendered canvas PNG as a multimodal image block.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "sessionId": { "type": "string" },
-                        "includeImage": { "type": "boolean", "description": "Default true. Captures a fresh live canvas PNG when a Studio window is attached, falling back to cached preview." }
-                    },
-                    "required": ["sessionId"]
+    let mut tools = vec![
+        json!({
+            "name": "dotwork_capabilities",
+            "description": "Inspect dotwork-server capabilities (gRPC, MCP, LLM Designer provider, macOS CoreML / Qwen Vision provider).",
+            "inputSchema": { "type": "object", "properties": {} },
+            "annotations": { "readOnlyHint": true }
+        }),
+        json!({
+            "name": "sessions_list",
+            "description": "List all active Dotwork Studio sessions currently open on dotwork-server.",
+            "inputSchema": { "type": "object", "properties": {} },
+            "annotations": { "readOnlyHint": true }
+        }),
+        json!({
+            "name": "session_observe",
+            "description": "See what the designer sees right now: returns live selection (selected canvas, layer, entity, pin, lockedParams, visible inspector controls, staged variations) AND the live rendered canvas PNG as a multimodal image block.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "sessionId": { "type": "string" },
+                    "includeImage": { "type": "boolean", "description": "Default true. Captures a fresh live canvas PNG when a Studio window is attached, falling back to cached preview." }
                 },
-                "annotations": { "readOnlyHint": true }
+                "required": ["sessionId"]
             },
-            {
-                "name": "session_watch_motion",
-                "description": "Watch the animation play back across timestamps, a fired cue, or a state transition — optionally with a speculative previewPatch without touching the user's canvas! Returns a labeled horizontal filmstrip contact-sheet PNG (image block) plus quantitative frame-to-frame motion deltas.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "sessionId": { "type": "string" },
-                        "times": { "type": "array", "items": { "type": "number" }, "description": "Timestamps in seconds to sample (default [0, 0.5, 1.0, 1.5])." },
-                        "cue": { "type": "string", "description": "Optional cue ID to fire at the start of the strip." },
-                        "fromState": { "type": "string", "description": "Optional starting state/scene ID." },
-                        "toState": { "type": "string", "description": "Optional target state/scene ID to watch transition into." },
-                        "previewPatch": { "type": "object", "description": "Optional non-destructive { setParams, setRoles, setScene, fireCue } to evaluate visually before proposing." }
-                    },
-                    "required": ["sessionId"]
+            "annotations": { "readOnlyHint": true }
+        }),
+        json!({
+            "name": "session_watch_motion",
+            "description": "Watch the animation play back across timestamps, a fired cue, or a state transition — optionally with a speculative previewPatch without touching the user's canvas! Returns a labeled horizontal filmstrip contact-sheet PNG (image block) plus quantitative frame-to-frame motion deltas.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "sessionId": { "type": "string" },
+                    "times": { "type": "array", "items": { "type": "number" }, "description": "Timestamps in seconds to sample (default [0, 0.5, 1.0, 1.5])." },
+                    "cue": { "type": "string", "description": "Optional cue ID to fire at the start of the strip." },
+                    "fromState": { "type": "string", "description": "Optional starting state/scene ID." },
+                    "toState": { "type": "string", "description": "Optional target state/scene ID to watch transition into." },
+                    "previewPatch": { "type": "object", "description": "Optional non-destructive { setParams, setRoles, setScene, fireCue } to evaluate visually before proposing." }
                 },
-                "annotations": { "readOnlyHint": true }
+                "required": ["sessionId"]
             },
-            {
-                "name": "session_sweep_driver",
-                "description": "Sweep an interactive driver (e.g. scroll, hover, audio) across sample values (default [0, 0.25, 0.5, 0.75, 1.0]) and return a labeled contact-sheet PNG + motion metrics so you can inspect interactive responsiveness.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "sessionId": { "type": "string" },
-                        "driver": { "type": "string" },
-                        "samples": { "type": "array", "items": { "type": "number" } },
-                        "previewPatch": { "type": "object" }
-                    },
-                    "required": ["sessionId", "driver"]
+            "annotations": { "readOnlyHint": true }
+        }),
+        json!({
+            "name": "session_sweep_driver",
+            "description": "Sweep an interactive driver (e.g. scroll, hover, audio) across sample values (default [0, 0.25, 0.5, 0.75, 1.0]) and return a labeled contact-sheet PNG + motion metrics so you can inspect interactive responsiveness.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "sessionId": { "type": "string" },
+                    "driver": { "type": "string" },
+                    "samples": { "type": "array", "items": { "type": "number" } },
+                    "previewPatch": { "type": "object" }
                 },
-                "annotations": { "readOnlyHint": true }
+                "required": ["sessionId", "driver"]
             },
-            {
-                "name": "session_propose_variations",
-                "description": "Stage 2-6 named variations for the user to inspect, hover-preview on their live Studio canvas, and approve BEFORE mutating anything. Respects user-locked parameters mechanically.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "sessionId": { "type": "string" },
-                        "variations": {
-                            "type": "array",
-                            "items": {
-                                "type": "object",
-                                "properties": {
-                                    "id": { "type": "string" },
-                                    "label": { "type": "string" },
-                                    "rationale": { "type": "string" },
-                                    "targetScope": { "type": "string" },
-                                    "patch": {
-                                        "type": "object",
-                                        "properties": {
-                                            "setParams": { "type": "object" },
-                                            "setRoles": { "type": "object" },
-                                            "setScene": { "type": "string" },
-                                            "fireCue": { "type": "string" }
-                                        }
+            "annotations": { "readOnlyHint": true }
+        }),
+        json!({
+            "name": "session_propose_variations",
+            "description": "Stage 2-6 named variations for the user to inspect, hover-preview on their live Studio canvas, and approve BEFORE mutating anything. Respects user-locked parameters mechanically.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "sessionId": { "type": "string" },
+                    "variations": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "id": { "type": "string" },
+                                "label": { "type": "string" },
+                                "rationale": { "type": "string" },
+                                "targetScope": { "type": "string" },
+                                "patch": {
+                                    "type": "object",
+                                    "properties": {
+                                        "setParams": { "type": "object" },
+                                        "setRoles": { "type": "object" },
+                                        "setScene": { "type": "string" },
+                                        "fireCue": { "type": "string" }
                                     }
-                                },
-                                "required": ["label", "patch"]
-                            }
-                        },
-                        "renderPreviews": { "type": "boolean", "description": "If true and a live Studio is attached, captures a side-by-side contact sheet of all proposed variations." }
+                                }
+                            },
+                            "required": ["label", "patch"]
+                        }
                     },
-                    "required": ["sessionId", "variations"]
-                }
-            },
-            {
-                "name": "session_preview_variation",
-                "description": "Non-destructively preview a staged variation live on the user's Studio canvas (pass variationId: null or empty string to restore).",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "sessionId": { "type": "string" },
-                        "variationId": { "type": ["string", "null"] }
-                    },
-                    "required": ["sessionId"]
-                }
-            },
-            {
-                "name": "session_apply_variation",
-                "description": "Commit a user-approved staged variation onto the live canvas with a clean undo checkpoint.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "sessionId": { "type": "string" },
-                        "variationId": { "type": "string" }
-                    },
-                    "required": ["sessionId", "variationId"]
-                }
-            },
-            {
-                "name": "session_discard_variations",
-                "description": "Clear staged variations and restore the live canvas cleanly.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": { "sessionId": { "type": "string" } },
-                    "required": ["sessionId"]
-                }
-            },
-            {
-                "name": "session_snapshot",
-                "description": "Read the full JSON snapshot (designs, public params/roles/scenes/cues, live focus, staging, current overrides) of an active session.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": { "sessionId": { "type": "string" } },
-                    "required": ["sessionId"]
+                    "renderPreviews": { "type": "boolean", "description": "If true and a live Studio is attached, captures a side-by-side contact sheet of all proposed variations." }
                 },
-                "annotations": { "readOnlyHint": true }
-            },
-            {
-                "name": "session_set_params",
-                "description": "Directly set one or more dial/param values on the active design (automatically skips user-locked params).",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "sessionId": { "type": "string" },
-                        "values": { "type": "object" }
-                    },
-                    "required": ["sessionId", "values"]
-                }
-            },
-            {
-                "name": "session_set_roles",
-                "description": "Set semantic color roles (e.g. ink, paper, accent) on the active design in a live session.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "sessionId": { "type": "string" },
-                        "roles": { "type": "object" }
-                    },
-                    "required": ["sessionId", "roles"]
-                }
-            },
-            {
-                "name": "session_select_trigger",
-                "description": "Switch the active scene or trigger in a live Dotwork Studio session.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "sessionId": { "type": "string" },
-                        "trigger": { "type": "string" }
-                    },
-                    "required": ["sessionId", "trigger"]
-                }
-            },
-            {
-                "name": "session_fire_cue",
-                "description": "Fire a named interactive cue (e.g. ripple, stir, pulse) on the live Studio canvas.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "sessionId": { "type": "string" },
-                        "cueId": { "type": "string" }
-                    },
-                    "required": ["sessionId", "cueId"]
-                }
-            },
-            {
-                "name": "session_undo",
-                "description": "Undo the most recent design edit in the session.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": { "sessionId": { "type": "string" } },
-                    "required": ["sessionId"]
-                }
-            },
-            {
-                "name": "session_redo",
-                "description": "Redo the most recently undone design edit in the session.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": { "sessionId": { "type": "string" } },
-                    "required": ["sessionId"]
-                }
-            },
-            {
-                "name": "session_designer_turn",
-                "description": "Run a server-side vision-capable LLM Designer turn on the active design.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "sessionId": { "type": "string" },
-                        "prompt": { "type": "string" }
-                    },
-                    "required": ["sessionId", "prompt"]
-                }
-            },
-            {
-                "name": "session_export",
-                "description": "Unified export for any session: export as .dotwork bundle, offline single-file portable-html, Paperclip .pc source, high-DPI png, monochrome svg-glyph, looping animated gif, mov/mp4 video (fixed duration + seamless/ping-pong/native loop), or sprite-sheet.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "sessionId": { "type": "string" },
-                        "format": { "type": "string", "enum": ["dotwork", "portable-html", "pc", "png", "svg-glyph", "gif", "mov", "mp4", "sprite-sheet"] },
-                        "durationSecs": { "type": "number" },
-                        "fps": { "type": "integer" },
-                        "loopMode": { "type": "string", "enum": ["none", "native", "crossfade", "ping-pong"] },
-                        "includeControls": { "type": "boolean" },
-                        "maxWidth": { "type": "integer" },
-                        "glyphThreshold": { "type": "number" }
-                    },
-                    "required": ["sessionId", "format"]
-                }
-            },
-            {
-                "name": "session_export_dotwork",
-                "description": "Compile and export the active design as a portable .dotwork bundle (returns filename, skinHash, and base64 bytes).",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "sessionId": { "type": "string" },
-                        "targets": { "type": "array", "items": { "type": "string" } }
-                    },
-                    "required": ["sessionId"]
-                }
-            },
-            {
-                "name": "session_vision",
-                "description": "Run foreground cutout or layer decomposition on a base64 PNG via macOS CoreML Vision or cloud Qwen adapter.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "sessionId": { "type": "string" },
-                        "op": { "type": "string", "enum": ["cutout", "decompose"] },
-                        "imageBase64": { "type": "string" },
-                        "slotId": { "type": "string" }
-                    },
-                    "required": ["sessionId", "imageBase64"]
-                }
+                "required": ["sessionId", "variations"]
             }
-        ]
-    })
+        }),
+        json!({
+            "name": "session_preview_variation",
+            "description": "Non-destructively preview a staged variation live on the user's Studio canvas (pass variationId: null or empty string to restore).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "sessionId": { "type": "string" },
+                    "variationId": { "type": ["string", "null"] }
+                },
+                "required": ["sessionId"]
+            }
+        }),
+        json!({
+            "name": "session_apply_variation",
+            "description": "Commit a user-approved staged variation onto the live canvas with a clean undo checkpoint.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "sessionId": { "type": "string" },
+                    "variationId": { "type": "string" }
+                },
+                "required": ["sessionId", "variationId"]
+            }
+        }),
+        json!({
+            "name": "session_discard_variations",
+            "description": "Clear staged variations and restore the live canvas cleanly.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "sessionId": { "type": "string" } },
+                "required": ["sessionId"]
+            }
+        }),
+        json!({
+            "name": "session_snapshot",
+            "description": "Read the full JSON snapshot (designs, public params/roles/scenes/cues, live focus, staging, current overrides) of an active session.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "sessionId": { "type": "string" } },
+                "required": ["sessionId"]
+            },
+            "annotations": { "readOnlyHint": true }
+        }),
+        json!({
+            "name": "session_set_params",
+            "description": "Directly set one or more dial/param values on the active design (automatically skips user-locked params).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "sessionId": { "type": "string" },
+                    "values": { "type": "object" }
+                },
+                "required": ["sessionId", "values"]
+            }
+        }),
+        json!({
+            "name": "session_set_roles",
+            "description": "Set semantic color roles (e.g. ink, paper, accent) on the active design in a live session.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "sessionId": { "type": "string" },
+                    "roles": { "type": "object" }
+                },
+                "required": ["sessionId", "roles"]
+            }
+        }),
+        json!({
+            "name": "session_select_trigger",
+            "description": "Switch the active scene or trigger in a live Dotwork Studio session.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "sessionId": { "type": "string" },
+                    "trigger": { "type": "string" }
+                },
+                "required": ["sessionId", "trigger"]
+            }
+        }),
+        json!({
+            "name": "session_fire_cue",
+            "description": "Fire a named interactive cue (e.g. ripple, stir, pulse) on the live Studio canvas.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "sessionId": { "type": "string" },
+                    "cueId": { "type": "string" }
+                },
+                "required": ["sessionId", "cueId"]
+            }
+        }),
+        json!({
+            "name": "session_undo",
+            "description": "Undo the most recent design edit in the session.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "sessionId": { "type": "string" } },
+                "required": ["sessionId"]
+            }
+        }),
+        json!({
+            "name": "session_redo",
+            "description": "Redo the most recently undone design edit in the session.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "sessionId": { "type": "string" } },
+                "required": ["sessionId"]
+            }
+        }),
+        json!({
+            "name": "session_designer_turn",
+            "description": "Run a server-side vision-capable LLM Designer turn on the active design.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "sessionId": { "type": "string" },
+                    "prompt": { "type": "string" }
+                },
+                "required": ["sessionId", "prompt"]
+            }
+        }),
+        json!({
+            "name": "session_export",
+            "description": "Unified export for any session: export as .dotwork bundle, offline single-file portable-html, Paperclip .pc source, high-DPI png, monochrome svg-glyph, looping animated gif, mov/mp4 video (fixed duration + seamless/ping-pong/native loop), or sprite-sheet.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "sessionId": { "type": "string" },
+                    "format": { "type": "string", "enum": ["dotwork", "portable-html", "pc", "png", "svg-glyph", "gif", "mov", "mp4", "sprite-sheet"] },
+                    "durationSecs": { "type": "number" },
+                    "fps": { "type": "integer" },
+                    "loopMode": { "type": "string", "enum": ["none", "native", "crossfade", "ping-pong"] },
+                    "includeControls": { "type": "boolean" },
+                    "maxWidth": { "type": "integer" },
+                    "glyphThreshold": { "type": "number" }
+                },
+                "required": ["sessionId", "format"]
+            }
+        }),
+        json!({
+            "name": "session_export_dotwork",
+            "description": "Compile and export the active design as a portable .dotwork bundle (returns filename, skinHash, and base64 bytes).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "sessionId": { "type": "string" },
+                    "targets": { "type": "array", "items": { "type": "string" } }
+                },
+                "required": ["sessionId"]
+            }
+        }),
+        json!({
+            "name": "session_vision",
+            "description": "Run foreground cutout or layer decomposition on a base64 PNG via macOS CoreML Vision or cloud Qwen adapter.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "sessionId": { "type": "string" },
+                    "op": { "type": "string", "enum": ["cutout", "decompose"] },
+                    "imageBase64": { "type": "string" },
+                    "slotId": { "type": "string" }
+                },
+                "required": ["sessionId", "imageBase64"]
+            }
+        }),
+    ];
+    tools.extend([
+        json!({
+            "name": "project_create_from_attachments",
+            "description": "Create a new Dotwork project session from 1 or more raw media files (images, sketches, videos, SVGs, audio, notes, or .pc files). Extracts palette & video contact sheets into sources/, generates pc/theme.pc, and returns tailored styleSuggestions so you can ask the user which style direction to pick (or pass styleId directly to synthesize immediately).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "title": { "type": "string" },
+                    "paths": { "type": "array", "items": { "type": "string" }, "description": "Local file paths to attach." },
+                    "role": { "type": "string", "enum": ["subject", "style-ref", "motion-ref", "palette-ref", "audio", "note", "unknown"] },
+                    "styleId": { "type": "string", "enum": ["brushwork-storyboard", "brushwork-painting", "brushwork-abstract", "skin-currents", "html-card"] },
+                    "includeImages": { "type": "boolean", "description": "Default true. Includes derived thumbnails/contact sheets as multimodal image blocks." }
+                },
+                "required": ["paths"]
+            }
+        }),
+        json!({
+            "name": "project_add_attachment",
+            "description": "Attach an additional reference image, video clip, SVG, audio, note, or .pc file to an existing project session's sources/.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "sessionId": { "type": "string" },
+                    "path": { "type": "string" },
+                    "filename": { "type": "string" },
+                    "dataBase64": { "type": "string" },
+                    "role": { "type": "string", "enum": ["subject", "style-ref", "motion-ref", "palette-ref", "audio", "note", "unknown"] },
+                    "note": { "type": "string" }
+                },
+                "required": ["sessionId"]
+            }
+        }),
+        json!({
+            "name": "project_list_sources",
+            "description": "Inspect all attached inspiration media, extracted palettes, derived video contact sheets, and recommended styles for a project. Returns derived thumbnails/contact sheets as multimodal image blocks when includeImages is true.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "sessionId": { "type": "string" },
+                    "includeImages": { "type": "boolean", "description": "Default true." }
+                },
+                "required": ["sessionId"]
+            },
+            "annotations": { "readOnlyHint": true }
+        }),
+        json!({
+            "name": "project_apply_style",
+            "description": "Synthesize a chosen style direction (brushwork-storyboard, brushwork-painting, brushwork-abstract, skin-currents, html-card) from the project's attached sources into Paperclip .pc files + live playable Studio output, logging the decision in conversations/main.jsonl.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "sessionId": { "type": "string" },
+                    "styleId": { "type": "string", "enum": ["brushwork-storyboard", "brushwork-painting", "brushwork-abstract", "skin-currents", "html-card"] }
+                },
+                "required": ["sessionId", "styleId"]
+            }
+        }),
+        json!({
+            "name": "project_write_pc",
+            "description": "Write or edit a Paperclip .pc file inside the project's pc/ folder (e.g. theme.pc, brushwork.pc, skin.pc, card.pc). Validates syntax immediately and records the change in conversations/main.jsonl.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "sessionId": { "type": "string" },
+                    "path": { "type": "string", "description": "Relative path under pc/, e.g. \"theme.pc\" or \"brushwork.pc\"." },
+                    "content": { "type": "string" }
+                },
+                "required": ["sessionId", "path", "content"]
+            }
+        }),
+        json!({
+            "name": "project_conversation_read",
+            "description": "Read the persisted project conversation log (conversations/<thread>.jsonl) stored inside the .dotproj.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "sessionId": { "type": "string" },
+                    "thread": { "type": "string", "description": "Defaults to \"main\"." }
+                },
+                "required": ["sessionId"]
+            },
+            "annotations": { "readOnlyHint": true }
+        }),
+        json!({
+            "name": "project_conversation_append",
+            "description": "Append a message or design decision note into the project's persisted conversations/<thread>.jsonl log.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "sessionId": { "type": "string" },
+                    "thread": { "type": "string" },
+                    "role": { "type": "string", "enum": ["user", "assistant", "system"] },
+                    "author": { "type": "string" },
+                    "text": { "type": "string" },
+                    "sourceIds": { "type": "array", "items": { "type": "string" } },
+                    "pcFilesTouched": { "type": "array", "items": { "type": "string" } }
+                },
+                "required": ["sessionId", "text"]
+            }
+        }),
+    ]);
+    json!({ "tools": tools })
 }
 
 pub fn prompts_list() -> Value {
@@ -329,6 +432,13 @@ pub fn prompts_list() -> Value {
                 "arguments": [
                     { "name": "sessionId", "required": true },
                     { "name": "mood", "required": true }
+                ]
+            },
+            {
+                "name": "create_from_inspiration",
+                "description": "Inspect dropped inspiration media (images, sketches, videos), ask the user which style direction fits best, then synthesize into Paperclip .pc and save context to conversations/main.jsonl.",
+                "arguments": [
+                    { "name": "sessionId", "required": true }
                 ]
             }
         ]
@@ -466,6 +576,11 @@ pub async fn handle_rpc(store: Arc<SessionStore>, body: Value) -> Value {
                          and propose 3 variations matching the mood \"{mood}\" using `session_propose_variations`."
                     )
                 }
+                "create_from_inspiration" => format!(
+                    "Call `project_list_sources` (with `includeImages: true`) and `project_conversation_read` on session `{sid}`. \
+                     Look closely at the attached thumbnails/contact sheets and extracted palette, present the recommended `styleSuggestions` to the user, \
+                     and once the user chooses a direction, call `project_apply_style` (and optionally refine `pc/theme.pc` or `pc/brushwork.pc` via `project_write_pc`)."
+                ),
                 other => {
                     return json!({
                         "jsonrpc": "2.0",
@@ -922,6 +1037,294 @@ async fn call_tool(store: Arc<SessionStore>, name: &str, args: Value) -> Result<
                 "hasMask": res.mask_png.is_some(),
                 "hasCutout": res.cutout_png.is_some(),
                 "layerCount": res.layers.len(),
+            })))
+        }
+        "project_create_from_attachments" => {
+            let paths: Vec<PathBuf> = args
+                .get("paths")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .filter(|s| !s.trim().is_empty())
+                        .map(PathBuf::from)
+                        .collect()
+                })
+                .unwrap_or_default();
+            if paths.is_empty() {
+                return Err("Missing non-empty \"paths\" array.".to_string());
+            }
+            let title = args
+                .get("title")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_string)
+                .or_else(|| {
+                    paths
+                        .first()
+                        .and_then(|p| p.file_stem().and_then(|s| s.to_str()))
+                        .map(str::to_string)
+                })
+                .unwrap_or_else(|| "Untitled Project".to_string());
+            let default_role = args
+                .get("role")
+                .and_then(|r| serde_json::from_value::<SourceRole>(r.clone()).ok());
+            let style_id = args
+                .get("styleId")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_string);
+            let include_images = args
+                .get("includeImages")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+
+            let inputs: Vec<AttachmentInput> = paths
+                .into_iter()
+                .map(|p| {
+                    let filename = p
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("attachment.bin")
+                        .to_string();
+                    AttachmentInput {
+                        filename,
+                        bytes: None,
+                        disk_path: Some(p),
+                        media_type: None,
+                        role: default_role,
+                        note: None,
+                    }
+                })
+                .collect();
+
+            let store_clone = store.clone();
+            let author = mcp_client_name.clone();
+            let (sid, added, suggestions, synth_summary, snap, derived_pngs) =
+                tokio::task::spawn_blocking(move || -> Result<_, String> {
+                    let (sid, _, _) = store_clone.open_session(OpenSessionInput {
+                        title: Some(title),
+                        ..Default::default()
+                    })?;
+                    let (added, suggestions, mut snap) =
+                        store_clone.ingest_attachments(&sid, inputs, &author)?;
+                    let mut synth_summary = None;
+                    if let Some(ref style) = style_id {
+                        let (synth, new_snap) = store_clone.synthesize_style(&sid, style, &author)?;
+                        synth_summary = Some(synth.summary);
+                        snap = new_snap;
+                    }
+                    let listing = store_clone.list_sources(&sid)?;
+                    let mut pngs = Vec::new();
+                    for item in &added {
+                        if let Some(d) = item
+                            .derived
+                            .iter()
+                            .find(|d| d.kind == "contact-sheet" || d.kind == "thumbnail")
+                        {
+                            if let Some(bytes) = listing.files.get(&d.path) {
+                                pngs.push(bytes.clone());
+                            }
+                        }
+                    }
+                    Ok((sid, added, suggestions, synth_summary, snap, pngs))
+                })
+                .await
+                .map_err(|e| e.to_string())??;
+
+            let mut reply = ToolReply::json(&json!({
+                "ok": true,
+                "sessionId": sid,
+                "sources": added,
+                "styleSuggestions": suggestions,
+                "synthesized": synth_summary,
+                "nextStep": if synth_summary.is_some() {
+                    "Project synthesized and ready in Studio."
+                } else {
+                    "Ask the user which option from styleSuggestions they prefer, then call project_apply_style."
+                },
+                "snapshot": snap,
+            }));
+            if include_images {
+                for png in derived_pngs.iter().take(4) {
+                    reply = reply.with_png(png);
+                }
+            }
+            Ok(reply)
+        }
+        "project_add_attachment" => {
+            let sid = str_arg("sessionId")?;
+            let disk_path = args
+                .get("path")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .map(PathBuf::from);
+            let bytes = if let Some(b64) = args.get("dataBase64").and_then(Value::as_str) {
+                let clean = b64.split(',').next_back().unwrap_or(b64);
+                Some(B64.decode(clean).map_err(|e| format!("Invalid dataBase64: {e}"))?)
+            } else {
+                None
+            };
+            let filename = args
+                .get("filename")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .or_else(|| {
+                    disk_path
+                        .as_ref()
+                        .and_then(|p| p.file_name().and_then(|n| n.to_str()))
+                        .map(str::to_string)
+                })
+                .unwrap_or_else(|| "attachment.bin".to_string());
+            let role = args
+                .get("role")
+                .and_then(|r| serde_json::from_value::<SourceRole>(r.clone()).ok());
+            let note = args.get("note").and_then(Value::as_str).map(str::to_string);
+            let input = AttachmentInput {
+                filename,
+                bytes,
+                disk_path,
+                media_type: None,
+                role,
+                note,
+            };
+            let store_clone = store.clone();
+            let sid_clone = sid.clone();
+            let author = mcp_client_name.clone();
+            let (added, suggestions, snap) = tokio::task::spawn_blocking(move || {
+                store_clone.ingest_attachments(&sid_clone, vec![input], &author)
+            })
+            .await
+            .map_err(|e| e.to_string())??;
+            Ok(ToolReply::json(&json!({
+                "ok": true,
+                "sessionId": sid,
+                "added": added,
+                "styleSuggestions": suggestions,
+                "snapshot": snap,
+            })))
+        }
+        "project_list_sources" => {
+            let sid = str_arg("sessionId")?;
+            let include_images = args
+                .get("includeImages")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let listing = store.list_sources(&sid)?;
+            let (pc_entries, _) = store.list_pc_files(&sid)?;
+            let mut reply = ToolReply::json(&json!({
+                "ok": true,
+                "sessionId": sid,
+                "sources": listing.sources,
+                "styleSuggestions": listing.suggestions,
+                "pcEntries": pc_entries,
+            }));
+            if include_images {
+                let mut count = 0usize;
+                for item in &listing.sources {
+                    if count >= 4 {
+                        break;
+                    }
+                    if let Some(d) = item
+                        .derived
+                        .iter()
+                        .find(|d| d.kind == "contact-sheet" || d.kind == "thumbnail")
+                    {
+                        if let Some(bytes) = listing.files.get(&d.path) {
+                            reply = reply.with_png(bytes);
+                            count += 1;
+                        }
+                    }
+                }
+            }
+            Ok(reply)
+        }
+        "project_apply_style" => {
+            let sid = str_arg("sessionId")?;
+            let style_id = str_arg("styleId")?;
+            let store_clone = store.clone();
+            let sid_clone = sid.clone();
+            let author = mcp_client_name.clone();
+            let (synth, snap) = tokio::task::spawn_blocking(move || {
+                store_clone.synthesize_style(&sid_clone, &style_id, &author)
+            })
+            .await
+            .map_err(|e| e.to_string())??;
+            let mut reply = ToolReply::json(&json!({
+                "ok": true,
+                "sessionId": sid,
+                "styleId": synth.style_id,
+                "engine": synth.engine,
+                "renderModuleId": synth.render_module_id,
+                "summary": synth.summary,
+                "pcEntries": synth.pc_entries,
+                "snapshot": snap,
+            }));
+            if let Some(ref png) = synth.preview_png {
+                reply = reply.with_png(png);
+            }
+            Ok(reply)
+        }
+        "project_write_pc" => {
+            let sid = str_arg("sessionId")?;
+            let path = str_arg("path")?;
+            let content = str_arg("content")?;
+            let snap = store.write_pc_file(&sid, &path, &content, &mcp_client_name)?;
+            Ok(ToolReply::json(&json!({
+                "ok": true,
+                "sessionId": sid,
+                "path": path,
+                "snapshot": snap,
+            })))
+        }
+        "project_conversation_read" => {
+            let sid = str_arg("sessionId")?;
+            let thread = args.get("thread").and_then(Value::as_str).unwrap_or("main");
+            let messages = store.read_conversation(&sid, thread)?;
+            Ok(ToolReply::json(&json!({
+                "ok": true,
+                "sessionId": sid,
+                "thread": thread,
+                "messages": messages,
+            })))
+        }
+        "project_conversation_append" => {
+            let sid = str_arg("sessionId")?;
+            let text = str_arg("text")?;
+            let thread = args.get("thread").and_then(Value::as_str).unwrap_or("main");
+            let msg = ConversationMessage {
+                id: String::new(),
+                at_ms: 0,
+                role: args
+                    .get("role")
+                    .and_then(Value::as_str)
+                    .unwrap_or("assistant")
+                    .to_string(),
+                author: args
+                    .get("author")
+                    .and_then(Value::as_str)
+                    .unwrap_or(&mcp_client_name)
+                    .to_string(),
+                text,
+                source_ids: args
+                    .get("sourceIds")
+                    .and_then(Value::as_array)
+                    .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
+                    .unwrap_or_default(),
+                pc_files_touched: args
+                    .get("pcFilesTouched")
+                    .and_then(Value::as_array)
+                    .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
+                    .unwrap_or_default(),
+                rev: None,
+                style_id: None,
+            };
+            let saved = store.append_conversation(&sid, thread, msg)?;
+            Ok(ToolReply::json(&json!({
+                "ok": true,
+                "sessionId": sid,
+                "thread": thread,
+                "message": saved,
             })))
         }
         other => Err(format!("Unknown MCP tool \"{other}\"")),

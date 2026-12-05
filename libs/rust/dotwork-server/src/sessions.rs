@@ -25,7 +25,10 @@ use serde_json::{json, Map, Value};
 use tokio::sync::broadcast;
 
 use crate::designer::{DesignerCapabilities, DesignerPatch, DesignerProvider, DesignerTurnInput, DesignerTurnOutput};
-use crate::dotproj::{sha256_hex, DotprojArchive};
+use crate::dotproj::{
+    sha256_hex, ConversationMessage, DotprojArchive, PcEntrypoint, ProjectSourceItem, SourceRole,
+};
+use crate::ingest::{self, AttachmentInput, StyleSuggestionSet, SynthesizedOutput};
 use crate::media_export::{
     build_timeline_plan, encode_gif, encode_portable_html, encode_sprite_sheet, encode_svg_glyph,
     encode_video, finalize_loop_frames, ExportArtifact, ExportFormat, ExportProgress,
@@ -94,6 +97,11 @@ pub struct Session {
     pub designs: Vec<SessionDesign>,
     pub assets: BTreeMap<String, Vec<u8>>,
     pub preview_png: Option<Vec<u8>>,
+    pub sources: Vec<ProjectSourceItem>,
+    pub sources_files: BTreeMap<String, Vec<u8>>,
+    pub pc_entries: Vec<PcEntrypoint>,
+    pub pc_files: BTreeMap<String, String>,
+    pub conversations: BTreeMap<String, Vec<ConversationMessage>>,
     pub focus: StudioFocus,
     pub awareness: AwarenessState,
     pub staging: StagingSet,
@@ -120,6 +128,13 @@ pub struct OpenSessionInput {
     pub filename: Option<String>,
     pub dotproj_bytes: Option<Vec<u8>>,
     pub source_path: Option<PathBuf>,
+}
+
+/// Snapshot of all ingested media sources, computed style suggestions, and embedded/derived bytes.
+pub struct ProjectSourcesListing {
+    pub sources: Vec<ProjectSourceItem>,
+    pub suggestions: StyleSuggestionSet,
+    pub files: BTreeMap<String, Vec<u8>>,
 }
 
 #[derive(Debug, Clone)]
@@ -406,9 +421,27 @@ impl SessionStore {
         let mut active_design_id = String::new();
         let mut assets = BTreeMap::new();
         let mut preview_png = None;
+        let mut sources = Vec::new();
+        let mut sources_files = BTreeMap::new();
+        let mut pc_entries = Vec::new();
+        let mut pc_files = BTreeMap::new();
+        let mut conversations = BTreeMap::new();
 
-        if let Some(proj_bytes) = input.dotproj_bytes.filter(|b| !b.is_empty()) {
-            let proj = DotprojArchive::from_bytes(&proj_bytes)?;
+        let loaded_proj: Option<DotprojArchive> = if let Some(proj_bytes) =
+            input.dotproj_bytes.filter(|b| !b.is_empty())
+        {
+            Some(DotprojArchive::from_bytes(&proj_bytes)?)
+        } else if let Some(ref src_path) = input.source_path {
+            if src_path.is_dir() && src_path.join("project.json").is_file() {
+                Some(DotprojArchive::from_dir(src_path)?)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        if let Some(proj) = loaded_proj {
             if input.title.is_none() {
                 title = proj.manifest.title.clone();
             }
@@ -420,6 +453,11 @@ impl SessionStore {
             }
             preview_png = proj.preview_png;
             assets = proj.assets;
+            sources = proj.manifest.sources;
+            sources_files = proj.sources_files;
+            pc_entries = proj.manifest.pc_entries;
+            pc_files = proj.pc_files;
+            conversations = proj.conversation_logs;
             for entry in &proj.manifest.designs {
                 if let Some(raw) = proj.design_bundles.get(&entry.id) {
                     let design = design_from_dotwork_bytes(raw, Some(&entry.id), Some(&entry.name))?;
@@ -454,7 +492,28 @@ impl SessionStore {
             }
             if src_path.is_file() && src_path.extension().and_then(OsStr::to_str) == Some("pc") {
                 let graph = dotwork_pc::PcGraph::load_fs(src_path)?;
-                if graph.entry_doc()?.effective_target() == "dotwork/brushwork" {
+                let target_str = graph.entry_doc()?.effective_target().to_string();
+                if let Ok(raw_pc) = std::fs::read_to_string(src_path) {
+                    let fname = src_path
+                        .file_name()
+                        .and_then(OsStr::to_str)
+                        .unwrap_or("main.pc")
+                        .to_string();
+                    let stem_id = src_path
+                        .file_stem()
+                        .and_then(OsStr::to_str)
+                        .unwrap_or("main")
+                        .to_string();
+                    pc_files.insert(fname.clone(), raw_pc);
+                    pc_entries.push(PcEntrypoint {
+                        id: stem_id.clone(),
+                        path: fname,
+                        target: target_str.clone(),
+                        label: stem_id,
+                        active: true,
+                    });
+                }
+                if target_str == "dotwork/brushwork" {
                     let book = dotwork_pc::lower_book(&graph, None)?;
                     if input.title.is_none() {
                         if let Some(ref bname) = book.name {
@@ -510,6 +569,11 @@ impl SessionStore {
             designs,
             assets,
             preview_png,
+            sources,
+            sources_files,
+            pc_entries,
+            pc_files,
+            conversations,
             focus: StudioFocus::default(),
             awareness: AwarenessState::default(),
             staging: StagingSet::default(),
@@ -1176,6 +1240,12 @@ impl SessionStore {
         archive.manifest.render_module_id = session.render_module_id.clone();
         archive.preview_png = preview_png.or(session.preview_png);
         archive.assets = session.assets.clone();
+        archive.manifest.sources = session.sources.clone();
+        archive.sources_files = session.sources_files.clone();
+        archive.manifest.pc_entries = session.pc_entries.clone();
+        archive.pc_files = session.pc_files.clone();
+        archive.manifest.conversations = session.conversations.keys().cloned().collect();
+        archive.conversation_logs = session.conversations.clone();
         archive.manifest.active_design_id = if session.active_design_id.is_empty() {
             None
         } else {
@@ -1191,6 +1261,435 @@ impl SessionStore {
             );
         }
         archive.to_bytes()
+    }
+
+    /// Ingest 1 or more raw attachments (images, videos, SVGs, `.pc`, audio, notes) into the
+    /// session's immutable `sources/`, regenerate `pc/theme.pc`, and return style suggestions.
+    pub fn ingest_attachments(
+        &self,
+        session_id: &str,
+        inputs: Vec<AttachmentInput>,
+        author: &str,
+    ) -> Result<(Vec<ProjectSourceItem>, StyleSuggestionSet, Value), String> {
+        let mut ingested = Vec::with_capacity(inputs.len());
+        for inp in inputs {
+            ingested.push(ingest::ingest_attachment(inp)?);
+        }
+
+        let (added_items, suggestions, rev, snap) = {
+            let mut guard = self.sessions.write().expect("session lock");
+            let s = guard
+                .get_mut(session_id)
+                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let mut added = Vec::new();
+            for item in ingested {
+                if let Some(existing) = s.sources.iter().find(|e| e.sha256 == item.item.sha256) {
+                    added.push(existing.clone());
+                    continue;
+                }
+                for (k, v) in item.files {
+                    s.sources_files.insert(k, v);
+                }
+                if s.preview_png.is_none() {
+                    if let Some(prev) = item.preview_png {
+                        s.preview_png = Some(prev);
+                    }
+                }
+                if let Some((pc_name, pc_text)) = item.pc_file {
+                    let target = dotwork_pc::parse_document(&pc_text, &pc_name)
+                        .map(|d| d.effective_target().to_string())
+                        .unwrap_or_else(|_| "any".to_string());
+                    let id = Path::new(&pc_name)
+                        .file_stem()
+                        .and_then(OsStr::to_str)
+                        .unwrap_or("imported")
+                        .to_string();
+                    s.pc_files.insert(pc_name.clone(), pc_text);
+                    if !s.pc_entries.iter().any(|e| e.path == pc_name) {
+                        s.pc_entries.push(PcEntrypoint {
+                            id: id.clone(),
+                            path: pc_name,
+                            target,
+                            label: id,
+                            active: false,
+                        });
+                    }
+                }
+                added.push(item.item.clone());
+                s.sources.push(item.item);
+            }
+
+            // Refresh shared pc/theme.pc from all attached media palettes
+            let theme_pc = ingest::build_theme_pc(&s.title, &s.sources);
+            s.pc_files.insert("theme.pc".to_string(), theme_pc);
+            if !s.pc_entries.iter().any(|e| e.path == "theme.pc") {
+                s.pc_entries.insert(
+                    0,
+                    PcEntrypoint {
+                        id: "theme".to_string(),
+                        path: "theme.pc".to_string(),
+                        target: "any".to_string(),
+                        label: "Theme Tokens".to_string(),
+                        active: false,
+                    },
+                );
+            }
+
+            let suggestions = ingest::suggest_styles_for_sources(&s.sources);
+            s.rev += 1;
+
+            if !added.is_empty() {
+                let names: Vec<String> = added.iter().map(|a| a.filename.clone()).collect();
+                let source_ids: Vec<String> = added.iter().map(|a| a.id.clone()).collect();
+                let msg = ConversationMessage {
+                    id: format!("msg-{}", now_epoch_ms()),
+                    at_ms: now_epoch_ms(),
+                    role: "user".to_string(),
+                    author: author.to_string(),
+                    text: format!(
+                        "Attached {} source(s): {}",
+                        added.len(),
+                        names.join(", ")
+                    ),
+                    source_ids,
+                    pc_files_touched: vec!["theme.pc".to_string()],
+                    rev: Some(s.rev),
+                    style_id: None,
+                };
+                s.conversations
+                    .entry("main".to_string())
+                    .or_default()
+                    .push(msg);
+            }
+
+            (added, suggestions, s.rev, s.snapshot_json())
+        };
+
+        self.emit(
+            session_id,
+            "sources_updated",
+            rev,
+            json!({
+                "addedCount": added_items.len(),
+                "styleSuggestions": suggestions,
+                "rev": rev,
+            }),
+        );
+        Ok((added_items, suggestions, snap))
+    }
+
+    /// Update the artistic role (`subject`, `style-ref`, `motion-ref`, `palette-ref`, `audio`, `note`)
+    /// of an ingested source attachment.
+    pub fn set_source_role(
+        &self,
+        session_id: &str,
+        source_id: &str,
+        role: SourceRole,
+    ) -> Result<Value, String> {
+        let (rev, snap) = {
+            let mut guard = self.sessions.write().expect("session lock");
+            let s = guard
+                .get_mut(session_id)
+                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let item = s
+                .sources
+                .iter_mut()
+                .find(|src| src.id == source_id)
+                .ok_or_else(|| format!("Source \"{source_id}\" not found."))?;
+            item.role = role;
+            s.rev += 1;
+            (s.rev, s.snapshot_json())
+        };
+        self.emit(
+            session_id,
+            "sources_updated",
+            rev,
+            json!({ "sourceId": source_id, "role": role, "rev": rev }),
+        );
+        Ok(snap)
+    }
+
+    /// Read a raw or derived file under `sources/` (e.g. `derived/src-1234-thumb.png`).
+    pub fn get_source_file(
+        &self,
+        session_id: &str,
+        rel_path: &str,
+    ) -> Result<Option<Vec<u8>>, String> {
+        let guard = self.sessions.read().expect("session lock");
+        let s = guard
+            .get(session_id)
+            .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+        let clean = rel_path.trim_start_matches('/');
+        Ok(s.sources_files.get(clean).cloned())
+    }
+
+    /// Return all ingested sources, style suggestions, and embedded/derived file bytes.
+    pub fn list_sources(&self, session_id: &str) -> Result<ProjectSourcesListing, String> {
+        let guard = self.sessions.read().expect("session lock");
+        let s = guard
+            .get(session_id)
+            .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+        let suggestions = ingest::suggest_styles_for_sources(&s.sources);
+        Ok(ProjectSourcesListing {
+            sources: s.sources.clone(),
+            suggestions,
+            files: s.sources_files.clone(),
+        })
+    }
+
+    /// Synthesize a Paperclip `.pc` target + playable Studio output (`brushwork-storyboard`,
+    /// `brushwork-painting`, `brushwork-abstract`, `skin-currents`, `html-card`) from this
+    /// session's attached media sources.
+    pub fn synthesize_style(
+        &self,
+        session_id: &str,
+        style_id: &str,
+        author: &str,
+    ) -> Result<(SynthesizedOutput, Value), String> {
+        let (title, sources, sources_files) = {
+            let guard = self.sessions.read().expect("session lock");
+            let s = guard
+                .get(session_id)
+                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            (s.title.clone(), s.sources.clone(), s.sources_files.clone())
+        };
+
+        let synth = ingest::synthesize_project_style(style_id, &title, &sources, &sources_files)?;
+        let palette = ingest::merged_project_palette(&sources);
+
+        let (rev, snap) = {
+            let mut guard = self.sessions.write().expect("session lock");
+            let s = guard
+                .get_mut(session_id)
+                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+
+            let mut touched = Vec::new();
+            for (path, content) in &synth.pc_files {
+                touched.push(path.clone());
+                s.pc_files.insert(path.clone(), content.clone());
+            }
+            for entry in &mut s.pc_entries {
+                entry.active = false;
+            }
+            for new_entry in &synth.pc_entries {
+                if let Some(existing) = s.pc_entries.iter_mut().find(|e| e.path == new_entry.path) {
+                    existing.target = new_entry.target.clone();
+                    existing.label = new_entry.label.clone();
+                    existing.active = new_entry.active;
+                } else {
+                    s.pc_entries.push(new_entry.clone());
+                }
+            }
+
+            s.engine = Some(synth.engine.clone());
+            s.render_module_id = synth.render_module_id.clone();
+
+            if let Some(ref book_bytes) = synth.book_json {
+                s.assets.insert("book.json".to_string(), book_bytes.clone());
+            }
+            if let Some(ref prev) = synth.preview_png {
+                s.preview_png = Some(prev.clone());
+            }
+
+            // If targeting skin-currents and a design is loaded, apply the extracted palette onto it.
+            if synth.style_id == "skin-currents" {
+                if let Ok(d) = s.active_design_mut() {
+                    let keys = ["gap", "deep", "far", "ink", "hot1", "hot2", "hot3"];
+                    for (idx, k) in keys.iter().enumerate() {
+                        if let Some(hex) = palette.get(idx) {
+                            d.params.insert((*k).to_string(), Value::String(hex.clone()));
+                        }
+                    }
+                }
+            }
+
+            s.rev += 1;
+            let source_ids: Vec<String> = s.sources.iter().map(|src| src.id.clone()).collect();
+            let msg = ConversationMessage {
+                id: format!("msg-{}", now_epoch_ms()),
+                at_ms: now_epoch_ms(),
+                role: "assistant".to_string(),
+                author: author.to_string(),
+                text: synth.summary.clone(),
+                source_ids,
+                pc_files_touched: touched,
+                rev: Some(s.rev),
+                style_id: Some(synth.style_id.clone()),
+            };
+            s.conversations
+                .entry("main".to_string())
+                .or_default()
+                .push(msg);
+
+            (s.rev, s.snapshot_json())
+        };
+
+        self.emit(
+            session_id,
+            "style_synthesized",
+            rev,
+            json!({
+                "styleId": synth.style_id,
+                "engine": synth.engine,
+                "renderModuleId": synth.render_module_id,
+                "summary": synth.summary,
+                "rev": rev,
+            }),
+        );
+        Ok((synth, snap))
+    }
+
+    /// Write or update a `.pc` source file inside the session's `pc/` directory, validate its
+    /// Paperclip syntax, and re-lower Brushwork targets directly into `assets/book.json`.
+    pub fn write_pc_file(
+        &self,
+        session_id: &str,
+        rel_path: &str,
+        content: &str,
+        author: &str,
+    ) -> Result<Value, String> {
+        let clean = rel_path.trim_start_matches('/').trim_start_matches("pc/");
+        if clean.is_empty() || clean.contains("..") {
+            return Err(format!("Invalid .pc path \"{rel_path}\"."));
+        }
+        let parsed = dotwork_pc::parse_document(content, clean).map_err(|e| e.to_string())?;
+        let target = parsed.effective_target().to_string();
+
+        let (rev, snap) = {
+            let mut guard = self.sessions.write().expect("session lock");
+            let s = guard
+                .get_mut(session_id)
+                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            s.pc_files.insert(clean.to_string(), content.to_string());
+            let stem = Path::new(clean)
+                .file_stem()
+                .and_then(OsStr::to_str)
+                .unwrap_or("main")
+                .to_string();
+            if let Some(existing) = s.pc_entries.iter_mut().find(|e| e.path == clean) {
+                existing.target = target.clone();
+            } else {
+                s.pc_entries.push(PcEntrypoint {
+                    id: stem.clone(),
+                    path: clean.to_string(),
+                    target: target.clone(),
+                    label: stem,
+                    active: false,
+                });
+            }
+
+            // If this file is a brushwork target, attempt in-memory graph lowering to refresh book.json
+            if target == "dotwork/brushwork" {
+                let mut mem = dotwork_pc::MemoryFileLoader::default();
+                for (k, v) in &s.pc_files {
+                    mem = mem.with_file(k.clone(), v.clone());
+                }
+                if let Ok(graph) = dotwork_pc::PcGraph::load(clean, &mem) {
+                    if let Ok(book) = dotwork_pc::lower_book(&graph, None) {
+                        // Only overwrite book.json if the lowered book has real scenes and we don't
+                        // discard sampled image paintings when the user only tweaked layout/metadata
+                        if !book.scenes.is_empty() && !s.assets.contains_key("book.json") {
+                            s.assets.insert("book.json".to_string(), book.to_json().into_bytes());
+                            s.engine = Some("particle".to_string());
+                        }
+                    }
+                }
+            }
+
+            s.rev += 1;
+            s.conversations
+                .entry("main".to_string())
+                .or_default()
+                .push(ConversationMessage {
+                    id: format!("msg-{}", now_epoch_ms()),
+                    at_ms: now_epoch_ms(),
+                    role: "assistant".to_string(),
+                    author: author.to_string(),
+                    text: format!("Updated `pc/{clean}` (target: `{target}`)."),
+                    source_ids: Vec::new(),
+                    pc_files_touched: vec![clean.to_string()],
+                    rev: Some(s.rev),
+                    style_id: None,
+                });
+            (s.rev, s.snapshot_json())
+        };
+
+        self.emit(
+            session_id,
+            "pc_updated",
+            rev,
+            json!({ "path": clean, "target": target, "rev": rev }),
+        );
+        Ok(snap)
+    }
+
+    pub fn read_pc_file(&self, session_id: &str, rel_path: &str) -> Result<Option<String>, String> {
+        let guard = self.sessions.read().expect("session lock");
+        let s = guard
+            .get(session_id)
+            .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+        let clean = rel_path.trim_start_matches('/').trim_start_matches("pc/");
+        Ok(s.pc_files.get(clean).cloned())
+    }
+
+    pub fn list_pc_files(
+        &self,
+        session_id: &str,
+    ) -> Result<(Vec<PcEntrypoint>, BTreeMap<String, String>), String> {
+        let guard = self.sessions.read().expect("session lock");
+        let s = guard
+            .get(session_id)
+            .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+        Ok((s.pc_entries.clone(), s.pc_files.clone()))
+    }
+
+    pub fn append_conversation(
+        &self,
+        session_id: &str,
+        thread: &str,
+        mut msg: ConversationMessage,
+    ) -> Result<ConversationMessage, String> {
+        let thread_name = if thread.trim().is_empty() { "main" } else { thread.trim() };
+        if msg.id.trim().is_empty() {
+            msg.id = format!("msg-{}", now_epoch_ms());
+        }
+        if msg.at_ms == 0 {
+            msg.at_ms = now_epoch_ms();
+        }
+        let rev = {
+            let mut guard = self.sessions.write().expect("session lock");
+            let s = guard
+                .get_mut(session_id)
+                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            if msg.rev.is_none() {
+                msg.rev = Some(s.rev);
+            }
+            s.conversations
+                .entry(thread_name.to_string())
+                .or_default()
+                .push(msg.clone());
+            s.rev
+        };
+        self.emit(
+            session_id,
+            "conversation_appended",
+            rev,
+            json!({ "thread": thread_name, "message": msg }),
+        );
+        Ok(msg)
+    }
+
+    pub fn read_conversation(
+        &self,
+        session_id: &str,
+        thread: &str,
+    ) -> Result<Vec<ConversationMessage>, String> {
+        let thread_name = if thread.trim().is_empty() { "main" } else { thread.trim() };
+        let guard = self.sessions.read().expect("session lock");
+        let s = guard
+            .get(session_id)
+            .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+        Ok(s.conversations.get(thread_name).cloned().unwrap_or_default())
     }
 
     pub fn dispatch_command(
@@ -1539,6 +2038,37 @@ impl SessionStore {
 
         let output = res?;
         let (rev, snap) = self.apply_designer_patch(session_id, &output.patch)?;
+        // Persist both user prompt and designer reply inside the project's conversation log
+        let _ = self.append_conversation(
+            session_id,
+            "main",
+            ConversationMessage {
+                id: format!("msg-u-{}", now_epoch_ms()),
+                at_ms: now_epoch_ms(),
+                role: "user".to_string(),
+                author: "designer".to_string(),
+                text: prompt,
+                source_ids: Vec::new(),
+                pc_files_touched: Vec::new(),
+                rev: Some(rev),
+                style_id: None,
+            },
+        );
+        let _ = self.append_conversation(
+            session_id,
+            "main",
+            ConversationMessage {
+                id: format!("msg-a-{}", now_epoch_ms()),
+                at_ms: now_epoch_ms(),
+                role: "assistant".to_string(),
+                author: format!("{}:{}", output.provider, output.model),
+                text: output.reply.clone(),
+                source_ids: Vec::new(),
+                pc_files_touched: Vec::new(),
+                rev: Some(rev),
+                style_id: None,
+            },
+        );
         self.emit(
             session_id,
             "designer_turn",
@@ -1733,6 +2263,23 @@ impl Session {
             })
         });
 
+        let style_suggestions = if self.sources.is_empty() {
+            None
+        } else {
+            Some(ingest::suggest_styles_for_sources(&self.sources))
+        };
+        let conversation_summary: Vec<Value> = self
+            .conversations
+            .iter()
+            .map(|(thread, msgs)| {
+                json!({
+                    "thread": thread,
+                    "count": msgs.len(),
+                    "lastAtMs": msgs.last().map(|m| m.at_ms),
+                })
+            })
+            .collect();
+
         json!({
             "sessionId": self.id,
             "title": self.title,
@@ -1745,6 +2292,11 @@ impl Session {
             "focus": self.focus,
             "awareness": self.awareness.active_list(now_epoch_ms()),
             "staging": self.staging,
+            "sources": self.sources,
+            "pcEntries": self.pc_entries,
+            "pcPaths": self.pc_files.keys().cloned().collect::<Vec<_>>(),
+            "conversations": conversation_summary,
+            "styleSuggestions": style_suggestions,
             "designs": designs,
             "activeDesign": active,
         })

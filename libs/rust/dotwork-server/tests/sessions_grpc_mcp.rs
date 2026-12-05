@@ -601,3 +601,192 @@ async fn paperclip_pc_file_opens_edits_and_exports_end_to_end() {
     .await;
     assert_eq!(mcp_export["result"]["isError"], false, "{mcp_export}");
 }
+
+#[tokio::test]
+async fn multimedia_attachment_ingest_mcp_synthesis_and_dotproj_roundtrip() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let img1_path = tmp.path().join("sunrise.png");
+    let img2_path = tmp.path().join("ocean.png");
+
+    // Generate two distinct colorful synthetic PNG images on disk
+    let mut img1 = image::RgbaImage::new(64, 48);
+    for (x, y, px) in img1.enumerate_pixels_mut() {
+        *px = image::Rgba([
+            235,
+            (90 + (y * 3).min(150)) as u8,
+            (40 + (x * 2).min(120)) as u8,
+            255,
+        ]);
+    }
+    img1.save(&img1_path).expect("save sunrise.png");
+
+    let mut img2 = image::RgbaImage::new(64, 48);
+    for (x, y, px) in img2.enumerate_pixels_mut() {
+        *px = image::Rgba([
+            (20 + x).min(255) as u8,
+            (110 + (y * 2).min(140)) as u8,
+            225,
+            255,
+        ]);
+    }
+    img2.save(&img2_path).expect("save ocean.png");
+
+    let store = SessionStore::new(
+        LlmDesignerProvider::from_env(),
+        AutoVisionProvider::from_env(),
+        false,
+    );
+
+    // 1. Create project from 2 dropped images via MCP (no styleId yet -> asks/suggests styles!)
+    let create_rpc = mcp::handle_rpc(
+        store.clone(),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 301,
+            "method": "tools/call",
+            "params": {
+                "name": "project_create_from_attachments",
+                "arguments": {
+                    "title": "Horizon Studies",
+                    "paths": [img1_path.display().to_string(), img2_path.display().to_string()],
+                    "clientName": "Claude"
+                }
+            }
+        }),
+    )
+    .await;
+    assert_eq!(create_rpc["result"]["isError"], false, "{create_rpc}");
+    let content = create_rpc["result"]["content"].as_array().unwrap();
+    // Should include text JSON + 2 derived thumbnail PNG image blocks for multimodal agent eyes
+    assert!(content.len() >= 3, "expected text + 2 thumbnail images: {content:?}");
+    assert_eq!(content[1]["type"], "image");
+    assert_eq!(content[1]["mimeType"], "image/png");
+
+    let created: Value = serde_json::from_str(content[0]["text"].as_str().unwrap()).unwrap();
+    let sid = created["sessionId"].as_str().unwrap().to_string();
+    assert_eq!(created["sources"].as_array().unwrap().len(), 2);
+    let opts = created["styleSuggestions"]["options"].as_array().unwrap();
+    assert!(
+        opts.iter().any(|o| o["id"] == "brushwork-storyboard" && o["recommended"] == true),
+        "expected brushwork-storyboard recommended for 2 images: {opts:?}"
+    );
+
+    // 2. Apply recommended brushwork-storyboard style via MCP
+    let synth_rpc = mcp::handle_rpc(
+        store.clone(),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 302,
+            "method": "tools/call",
+            "params": {
+                "name": "project_apply_style",
+                "arguments": {
+                    "sessionId": sid,
+                    "styleId": "brushwork-storyboard",
+                    "clientName": "Claude"
+                }
+            }
+        }),
+    )
+    .await;
+    assert_eq!(synth_rpc["result"]["isError"], false, "{synth_rpc}");
+    let synth_json: Value =
+        serde_json::from_str(synth_rpc["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(synth_json["engine"], "particle");
+
+    // Verify playable Brushwork assets/book.json has 2 scenes and 2 sampled paintings
+    let book_bytes = store
+        .get_asset(&sid, "book.json")
+        .unwrap()
+        .expect("book.json generated");
+    let book_json: Value = serde_json::from_slice(&book_bytes).expect("valid book.json");
+    assert_eq!(book_json["title"], "Horizon Studies");
+    assert_eq!(book_json["scenes"].as_array().unwrap().len(), 2);
+    assert_eq!(book_json["paintings"].as_object().unwrap().len(), 2);
+
+    // 3. Also author a second target (`pc/card.pc` targeting html) importing `./theme.pc`
+    let write_pc_rpc = mcp::handle_rpc(
+        store.clone(),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 303,
+            "method": "tools/call",
+            "params": {
+                "name": "project_write_pc",
+                "arguments": {
+                    "sessionId": sid,
+                    "path": "card.pc",
+                    "content": "target html\nimport \"./theme.pc\" as theme\npublic component HeroCard {\n  render div {\n    style extends theme.panelSurface {\n      padding: 20px\n    }\n    text \"Horizon Studies\"\n  }\n}\n",
+                    "clientName": "Claude"
+                }
+            }
+        }),
+    )
+    .await;
+    assert_eq!(write_pc_rpc["result"]["isError"], false, "{write_pc_rpc}");
+
+    // 4. Append a design decision note and read the conversation log
+    let append_rpc = mcp::handle_rpc(
+        store.clone(),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 304,
+            "method": "tools/call",
+            "params": {
+                "name": "project_conversation_append",
+                "arguments": {
+                    "sessionId": sid,
+                    "role": "user",
+                    "author": "Craig",
+                    "text": "Love the warm sunrise to cool ocean transition — keep both pc outputs!"
+                }
+            }
+        }),
+    )
+    .await;
+    assert_eq!(append_rpc["result"]["isError"], false, "{append_rpc}");
+
+    let read_conv = mcp::handle_rpc(
+        store.clone(),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 305,
+            "method": "tools/call",
+            "params": {
+                "name": "project_conversation_read",
+                "arguments": { "sessionId": sid }
+            }
+        }),
+    )
+    .await;
+    let conv_json: Value =
+        serde_json::from_str(read_conv["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let msgs = conv_json["messages"].as_array().unwrap();
+    assert!(msgs.len() >= 4, "expected attach + synth + pc + user note: {msgs:?}");
+
+    // 5. Export `.dotproj` ZIP and reopen into a brand-new SessionStore -> verify 100% persistence!
+    let dotproj_bytes = store.export_dotproj(&sid, None).expect("export .dotproj");
+    let store2 = SessionStore::new(
+        LlmDesignerProvider::from_env(),
+        AutoVisionProvider::from_env(),
+        false,
+    );
+    let (sid2, _, snap2) = store2
+        .open_session(OpenSessionInput {
+            dotproj_bytes: Some(dotproj_bytes),
+            ..Default::default()
+        })
+        .expect("reopen .dotproj");
+
+    assert_eq!(snap2["title"], "Horizon Studies");
+    assert_eq!(snap2["engine"], "particle");
+    assert_eq!(snap2["sources"].as_array().unwrap().len(), 2);
+    let (pc_entries, pc_files) = store2.list_pc_files(&sid2).unwrap();
+    assert!(pc_files.contains_key("theme.pc"));
+    assert!(pc_files.contains_key("brushwork.pc"));
+    assert!(pc_files.contains_key("card.pc"));
+    assert_eq!(pc_entries.len(), 3);
+    let reopened_conv = store2.read_conversation(&sid2, "main").unwrap();
+    assert_eq!(reopened_conv.len(), msgs.len());
+    assert!(store2.get_asset(&sid2, "book.json").unwrap().is_some());
+}

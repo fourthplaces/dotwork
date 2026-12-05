@@ -58,6 +58,7 @@ pub mod events;
 pub mod filmstrip;
 pub mod grpc;
 pub mod host;
+pub mod ingest;
 pub mod mcp;
 pub mod media_export;
 pub mod observe;
@@ -70,12 +71,18 @@ mod watch;
 
 pub use config::{ServerConfig, DEFAULT_PORT, PROJECTS_ENV, ROOTS_ENV, USAGE};
 pub use designer::{DesignerCapabilities, DesignerPatch, DesignerProvider, LlmDesignerProvider};
-pub use dotproj::{DotprojArchive, DotprojDesignEntry, DotprojManifest, DotprojSummary, DOTPROJ_EXTENSION};
+pub use dotproj::{
+    ConversationMessage, DerivedArtifact, DotprojArchive, DotprojDesignEntry, DotprojManifest,
+    DotprojSummary, PcEntrypoint, ProjectSourceItem, SourceRole, SourceStorage, DOTPROJ_EXTENSION,
+};
 pub use embedded::EmbeddedSessionServer;
 pub use events::{Hub, Subscription};
 pub use filmstrip::{stitch_contact_sheet, CapturedFrame, MotionMetrics};
 pub use grpc::GrpcSessionServer;
 pub use host::{BoardState, CallError, CallRequest, CallReply, StudioHost, ADAPTER_COMMANDS};
+pub use ingest::{
+    AttachmentInput, IngestedAttachment, StyleOption, StyleSuggestionSet, SynthesizedOutput,
+};
 pub use media_export::{ExportArtifact, ExportFormat, ExportProgress, ExportRequest, LoopMode, TimelineSpec};
 pub use observe::{
     ActivityStatus, AwarenessState, CaptureOutput, CapturePlan, FrameRenderer, LiveStudioBridge,

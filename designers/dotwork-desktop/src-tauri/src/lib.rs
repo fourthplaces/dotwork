@@ -14,8 +14,9 @@ use std::sync::{Arc, Mutex};
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine as _;
 use dotwork_server::{
-    DotprojArchive, EmbeddedSessionServer, ExportProgress, ExportRequest, OpenSessionInput,
-    ServerCapabilities, SessionStore, DOTPROJ_EXTENSION,
+    AttachmentInput, DotprojArchive, EmbeddedSessionServer, ExportProgress, ExportRequest,
+    OpenSessionInput, ProjectSourceItem, ServerCapabilities, SessionStore, SourceRole,
+    StyleSuggestionSet, DOTPROJ_EXTENSION,
 };
 use serde::{Deserialize, Serialize};
 use tauri::menu::{MenuBuilder, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder};
@@ -47,11 +48,32 @@ struct GalleryProjectCard {
     path: String,
     display_dir: String,
     design_count: usize,
+    source_count: usize,
+    pc_count: usize,
     is_recent: bool,
     is_local: bool,
     engine_badge: String,
     render_module_id: Option<String>,
     preview_data_url: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AttachmentPayload {
+    filename: String,
+    data_base64: Option<String>,
+    path: Option<String>,
+    media_type: Option<String>,
+    role: Option<SourceRole>,
+    note: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CreatedFromMediaReply {
+    opened: OpenedSession,
+    sources: Vec<ProjectSourceItem>,
+    style_suggestions: StyleSuggestionSet,
 }
 
 #[derive(Serialize)]
@@ -328,6 +350,8 @@ fn gallery_list(state: State<'_, DesktopState>) -> Result<Vec<GalleryProjectCard
                 path: path_str.clone(),
                 display_dir: display_dir_for(&path),
                 design_count: summary.manifest.designs.len(),
+                source_count: summary.manifest.sources.len(),
+                pc_count: summary.manifest.pc_entries.len(),
                 is_recent: recent_set.contains(&path_str),
                 is_local,
                 engine_badge,
@@ -509,6 +533,240 @@ fn gallery_create_from_dotwork(
         endpoint,
         render_module_id,
         engine,
+    })
+}
+
+fn create_from_attachment_inputs(
+    state: &DesktopState,
+    title_override: Option<String>,
+    inputs: Vec<AttachmentInput>,
+) -> Result<CreatedFromMediaReply, String> {
+    if inputs.is_empty() {
+        return Err("Provide at least one attachment file.".to_string());
+    }
+    let _ = std::fs::create_dir_all(&state.projects_dir);
+    let title = title_override
+        .filter(|t| !t.trim().is_empty())
+        .or_else(|| {
+            inputs.first().and_then(|i| {
+                Path::new(&i.filename)
+                    .file_stem()
+                    .and_then(OsStr::to_str)
+                    .map(|s| s.replace(['-', '_'], " "))
+            })
+        })
+        .unwrap_or_else(|| "Media Study".to_string());
+
+    let (session_id, _, _) = state.server.store().open_session(OpenSessionInput {
+        title: Some(title.clone()),
+        engine: Some("particle".to_string()),
+        ..Default::default()
+    })?;
+    let (sources, style_suggestions, snap) =
+        state
+            .server
+            .store()
+            .ingest_attachments(&session_id, inputs, "designer")?;
+
+    let proj_path = unique_dotproj_path(&state.projects_dir, &title);
+    let bytes = state.server.store().export_dotproj(&session_id, None)?;
+    std::fs::write(&proj_path, bytes).map_err(|e| format!("write {}: {e}", proj_path.display()))?;
+    let path_str = proj_path.display().to_string();
+    record_recent(state, &path_str);
+
+    let endpoint = state.server.session_endpoint(&session_id);
+    let render_module_id = snap
+        .get("renderModuleId")
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+    let engine = snap
+        .get("engine")
+        .and_then(|v| v.as_str())
+        .unwrap_or("particle")
+        .to_string();
+
+    Ok(CreatedFromMediaReply {
+        opened: OpenedSession {
+            path: path_str,
+            title,
+            session_id,
+            endpoint,
+            render_module_id,
+            engine,
+        },
+        sources,
+        style_suggestions,
+    })
+}
+
+fn write_dotproj_atomic(store: &SessionStore, session_id: &str, path: &str) -> Result<(), String> {
+    let bytes = store.export_dotproj(session_id, None)?;
+    let dst = PathBuf::from(path);
+    if let Some(parent) = dst.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let tmp = dst.with_extension("dotproj.tmp");
+    std::fs::write(&tmp, bytes).map_err(|e| format!("write {}: {e}", tmp.display()))?;
+    std::fs::rename(&tmp, &dst).map_err(|e| format!("rename to {path}: {e}"))?;
+    Ok(())
+}
+
+#[tauri::command]
+fn gallery_create_from_attachments(
+    state: State<'_, DesktopState>,
+    title: Option<String>,
+    files: Vec<AttachmentPayload>,
+) -> Result<CreatedFromMediaReply, String> {
+    let mut inputs = Vec::with_capacity(files.len());
+    for f in files {
+        let bytes = if let Some(b64) = f.data_base64.filter(|s| !s.is_empty()) {
+            let clean = b64.split(',').next_back().unwrap_or(&b64);
+            Some(B64.decode(clean).map_err(|e| format!("invalid base64 for {}: {e}", f.filename))?)
+        } else {
+            None
+        };
+        let disk_path = f.path.filter(|s| !s.trim().is_empty()).map(PathBuf::from);
+        inputs.push(AttachmentInput {
+            filename: f.filename,
+            bytes,
+            disk_path,
+            media_type: f.media_type,
+            role: f.role,
+            note: f.note,
+        });
+    }
+    create_from_attachment_inputs(&state, title, inputs)
+}
+
+#[tauri::command]
+async fn pick_create_from_media(
+    state: State<'_, DesktopState>,
+) -> Result<Option<CreatedFromMediaReply>, String> {
+    let picked = rfd::AsyncFileDialog::new()
+        .set_title("Create Project From Media (Images, Videos, SVGs, Audio, Notes, .pc)")
+        .add_filter(
+            "Inspiration Media",
+            &[
+                "png", "jpg", "jpeg", "webp", "gif", "svg", "mov", "mp4", "m4v", "webm", "mp3",
+                "wav", "m4a", "pc", "md", "txt",
+            ],
+        )
+        .pick_files()
+        .await;
+    let Some(handles) = picked else {
+        return Ok(None);
+    };
+    if handles.is_empty() {
+        return Ok(None);
+    }
+    let inputs: Vec<AttachmentInput> = handles
+        .into_iter()
+        .map(|h| {
+            let p = h.path().to_path_buf();
+            let filename = p
+                .file_name()
+                .and_then(OsStr::to_str)
+                .unwrap_or("attachment.bin")
+                .to_string();
+            AttachmentInput {
+                filename,
+                bytes: None,
+                disk_path: Some(p),
+                media_type: None,
+                role: None,
+                note: None,
+            }
+        })
+        .collect();
+    create_from_attachment_inputs(&state, None, inputs).map(Some)
+}
+
+#[tauri::command]
+async fn pick_add_media_to_session(
+    state: State<'_, DesktopState>,
+    session_id: String,
+    path: String,
+) -> Result<Option<serde_json::Value>, String> {
+    let picked = rfd::AsyncFileDialog::new()
+        .set_title("Add Inspiration Media to Project")
+        .add_filter(
+            "Inspiration Media",
+            &[
+                "png", "jpg", "jpeg", "webp", "gif", "svg", "mov", "mp4", "m4v", "webm", "mp3",
+                "wav", "m4a", "pc", "md", "txt",
+            ],
+        )
+        .pick_files()
+        .await;
+    let Some(handles) = picked else {
+        return Ok(None);
+    };
+    if handles.is_empty() {
+        return Ok(None);
+    }
+    let inputs: Vec<AttachmentInput> = handles
+        .into_iter()
+        .map(|h| {
+            let p = h.path().to_path_buf();
+            let filename = p
+                .file_name()
+                .and_then(OsStr::to_str)
+                .unwrap_or("attachment.bin")
+                .to_string();
+            AttachmentInput {
+                filename,
+                bytes: None,
+                disk_path: Some(p),
+                media_type: None,
+                role: None,
+                note: None,
+            }
+        })
+        .collect();
+    let (added, suggestions, snap) =
+        state
+            .server
+            .store()
+            .ingest_attachments(&session_id, inputs, "designer")?;
+    if path.ends_with(".dotproj") {
+        let _ = write_dotproj_atomic(state.server.store(), &session_id, &path);
+    }
+    Ok(Some(serde_json::json!({
+        "added": added,
+        "styleSuggestions": suggestions,
+        "snapshot": snap,
+    })))
+}
+
+#[tauri::command]
+fn project_apply_style_and_save(
+    state: State<'_, DesktopState>,
+    session_id: String,
+    path: String,
+    style_id: String,
+) -> Result<OpenedSession, String> {
+    let (synth, snap) =
+        state
+            .server
+            .store()
+            .synthesize_style(&session_id, &style_id, "designer")?;
+    if path.ends_with(".dotproj") {
+        write_dotproj_atomic(state.server.store(), &session_id, &path)?;
+        record_recent(&state, &path);
+    }
+    let title = snap
+        .get("title")
+        .and_then(|v| v.as_str())
+        .unwrap_or("Dotwork Project")
+        .to_string();
+    let endpoint = state.server.session_endpoint(&session_id);
+    Ok(OpenedSession {
+        path,
+        title,
+        session_id,
+        endpoint,
+        render_module_id: synth.render_module_id,
+        engine: synth.engine,
     })
 }
 
@@ -758,6 +1016,9 @@ pub fn run() {
             let new_proj = MenuItemBuilder::with_id("file.new", "New Project")
                 .accelerator("CmdOrCtrl+N")
                 .build(app)?;
+            let new_from_media = MenuItemBuilder::with_id("file.new_from_media", "New From Media…")
+                .accelerator("CmdOrCtrl+Shift+N")
+                .build(app)?;
             let open_proj = MenuItemBuilder::with_id("file.open", "Open Project…")
                 .accelerator("CmdOrCtrl+O")
                 .build(app)?;
@@ -776,6 +1037,7 @@ pub fn run() {
 
             let file_menu = SubmenuBuilder::new(app, "File")
                 .item(&new_proj)
+                .item(&new_from_media)
                 .separator()
                 .item(&open_proj)
                 .item(&import_dw)
@@ -819,8 +1081,12 @@ pub fn run() {
             gallery_open,
             pick_open_dotproj,
             pick_import_dotwork,
+            pick_create_from_media,
+            pick_add_media_to_session,
             gallery_create,
             gallery_create_from_dotwork,
+            gallery_create_from_attachments,
+            project_apply_style_and_save,
             gallery_save,
             gallery_close,
             export_session_artifact,

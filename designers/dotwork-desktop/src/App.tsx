@@ -11,6 +11,13 @@ import {
   type StudioExportProgress,
   type StudioProject,
 } from '@dotwork/studio';
+import {
+  MediaStylePickerModal,
+  ProjectContextDrawer,
+  type CreatedFromMediaReply,
+  type OpenedTabInfo,
+  type SourceRole,
+} from './ProjectMediaPanels';
 
 interface GalleryProjectCard {
   id: string;
@@ -18,6 +25,8 @@ interface GalleryProjectCard {
   path: string;
   displayDir: string;
   designCount: number;
+  sourceCount: number;
+  pcCount: number;
   isRecent: boolean;
   isLocal: boolean;
   engineBadge: string;
@@ -33,14 +42,7 @@ interface DesktopInfo {
   capabilities: StudioCapabilities;
 }
 
-interface OpenedTab {
-  path: string;
-  title: string;
-  sessionId: string;
-  endpoint: string;
-  renderModuleId: string | null;
-  engine: string;
-}
+type OpenedTab = OpenedTabInfo;
 
 type ExportFormatId =
   | 'dotwork'
@@ -126,6 +128,10 @@ export function App(): React.ReactElement {
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [draggingOverGallery, setDraggingOverGallery] = useState(false);
+  const [pendingMedia, setPendingMedia] = useState<CreatedFromMediaReply | null>(null);
+  const [mediaBusy, setMediaBusy] = useState(false);
+  const [projectDrawerOpen, setProjectDrawerOpen] = useState(false);
+  const [drawerRefreshToken, setDrawerRefreshToken] = useState(0);
 
   const studioRefs = useRef<Record<string, DotworkStudioHandle | null>>({});
   const exportClearTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -268,6 +274,174 @@ export function App(): React.ReactElement {
     [activateOrAddTab, refreshGallery, flashNotice],
   );
 
+  const createFromDroppedMedia = useCallback(
+    async (files: File[]) => {
+      if (files.length === 0) return;
+      // Fast path if a single .dotwork bundle was dropped
+      if (files.length === 1 && files[0].name.toLowerCase().endsWith('.dotwork')) {
+        await createFromDroppedDotwork(files[0]);
+        return;
+      }
+      try {
+        setError(null);
+        setMediaBusy(true);
+        const payloads = await Promise.all(
+          files.map(async (f) => {
+            const buf = await f.arrayBuffer();
+            return {
+              filename: f.name,
+              dataBase64: uint8ToBase64(new Uint8Array(buf)),
+              mediaType: f.type || null,
+            };
+          }),
+        );
+        const reply = await invoke<CreatedFromMediaReply>('gallery_create_from_attachments', {
+          title: null,
+          files: payloads,
+        });
+        setPendingMedia(reply);
+        void refreshGallery();
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setMediaBusy(false);
+      }
+    },
+    [createFromDroppedDotwork, refreshGallery],
+  );
+
+  const createFromMediaDialog = useCallback(async () => {
+    try {
+      setError(null);
+      const reply = await invoke<CreatedFromMediaReply | null>('pick_create_from_media');
+      if (reply) {
+        setPendingMedia(reply);
+        void refreshGallery();
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  }, [refreshGallery]);
+
+  const handlePendingRoleChange = useCallback(
+    async (sourceId: string, role: SourceRole) => {
+      if (!pendingMedia) return;
+      try {
+        const res = await fetch(
+          `${pendingMedia.opened.endpoint}/sources/${encodeURIComponent(sourceId)}/role`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ role }),
+          },
+        ).then((r) => r.json());
+        if (res.ok && res.snapshot) {
+          setPendingMedia((cur) =>
+            cur
+              ? {
+                  ...cur,
+                  sources: res.snapshot.sources ?? cur.sources,
+                  styleSuggestions: res.snapshot.styleSuggestions ?? cur.styleSuggestions,
+                }
+              : null,
+          );
+        }
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [pendingMedia],
+  );
+
+  const handlePendingApplyStyle = useCallback(
+    async (styleId: string) => {
+      if (!pendingMedia) return;
+      try {
+        setMediaBusy(true);
+        setError(null);
+        const updated = await invoke<OpenedTab>('project_apply_style_and_save', {
+          sessionId: pendingMedia.opened.sessionId,
+          path: pendingMedia.opened.path,
+          styleId,
+        });
+        setPendingMedia(null);
+        activateOrAddTab({ ...updated, reloadNonce: 1 });
+        void refreshGallery();
+        flashNotice(`Created "${updated.title}" (${styleId})`);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setMediaBusy(false);
+      }
+    },
+    [pendingMedia, activateOrAddTab, refreshGallery, flashNotice],
+  );
+
+  const handleClosePendingMedia = useCallback(() => {
+    if (!pendingMedia) return;
+    const opened = pendingMedia.opened;
+    setPendingMedia(null);
+    activateOrAddTab(opened);
+    void refreshGallery();
+  }, [pendingMedia, activateOrAddTab, refreshGallery]);
+
+  const handleTabStyleApplied = useCallback(
+    (updated: OpenedTab) => {
+      setTabs((prev) =>
+        prev.map((t) =>
+          t.sessionId === updated.sessionId
+            ? {
+                ...updated,
+                reloadNonce: (t.reloadNonce ?? 0) + 1,
+              }
+            : t,
+        ),
+      );
+      void refreshGallery();
+    },
+    [refreshGallery],
+  );
+
+  const attachDroppedFilesToTab = useCallback(
+    async (tab: OpenedTab, files: File[]) => {
+      const nonDotwork = files.filter((f) => !f.name.toLowerCase().endsWith('.dotwork'));
+      if (nonDotwork.length === 0) return;
+      try {
+        setError(null);
+        const attachments = await Promise.all(
+          nonDotwork.map(async (f) => ({
+            filename: f.name,
+            dataBase64: uint8ToBase64(new Uint8Array(await f.arrayBuffer())),
+            mediaType: f.type || null,
+          })),
+        );
+        const res = await fetch(`${tab.endpoint}/sources`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ attachments, author: 'designer' }),
+        }).then((r) => r.json());
+        if (!res.ok) {
+          setError(res.error ?? 'Failed to attach media');
+          return;
+        }
+        if (tab.path.endsWith('.dotproj')) {
+          await invoke('gallery_save', {
+            sessionId: tab.sessionId,
+            path: tab.path,
+            previewPngBase64: null,
+          }).catch(() => {});
+        }
+        setDrawerRefreshToken((n) => n + 1);
+        setProjectDrawerOpen(true);
+        flashNotice(`Attached ${nonDotwork.length} source${nonDotwork.length === 1 ? '' : 's'} to ${tab.title}`);
+        void refreshGallery();
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [flashNotice, refreshGallery],
+  );
+
   const closeTab = useCallback(
     async (sessionId: string) => {
       await invoke('gallery_close', { sessionId }).catch(() => {});
@@ -385,6 +559,8 @@ export function App(): React.ReactElement {
       const action = event.payload;
       if (action === 'file.new') {
         void createProject(`Untitled ${projects.length + 1}`, 'currents');
+      } else if (action === 'file.new_from_media') {
+        void createFromMediaDialog();
       } else if (action === 'file.open') {
         void openFromDiskDialog();
       } else if (action === 'file.import_dotwork') {
@@ -406,6 +582,7 @@ export function App(): React.ReactElement {
     projects.length,
     activeTab,
     createProject,
+    createFromMediaDialog,
     openFromDiskDialog,
     importDotworkDialog,
     handleSaveTab,
@@ -511,8 +688,27 @@ export function App(): React.ReactElement {
           <div className="desk-tabbar-right">
             <button
               type="button"
+              className={`desk-chrome-action ${projectDrawerOpen ? 'active' : ''}`}
+              onClick={() => {
+                setExportOpen(false);
+                setProjectDrawerOpen((v) => !v);
+              }}
+              title="Inspect project Sources, Paperclip (.pc) files, and Conversation Log"
+              aria-expanded={projectDrawerOpen}
+            >
+              <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
+                <rect x="2.2" y="2.5" width="11.6" height="11" rx="2" />
+                <path d="M5.5 6h5M5.5 8.5h5M5.5 11h3" />
+              </svg>
+              <span>Project</span>
+            </button>
+            <button
+              type="button"
               className={`desk-chrome-action ${exportOpen ? 'active' : ''}`}
-              onClick={() => setExportOpen((v) => !v)}
+              onClick={() => {
+                setProjectDrawerOpen(false);
+                setExportOpen((v) => !v);
+              }}
               title="Export .dotwork, Portable HTML, MOV, GIF, PNG, or SVG Glyph"
               aria-expanded={exportOpen}
             >
@@ -698,10 +894,8 @@ export function App(): React.ReactElement {
             onDrop={(e) => {
               e.preventDefault();
               setDraggingOverGallery(false);
-              const file = Array.from(e.dataTransfer.files).find((f) =>
-                f.name.toLowerCase().endsWith('.dotwork'),
-              );
-              if (file) void createFromDroppedDotwork(file);
+              const dropped = Array.from(e.dataTransfer.files);
+              if (dropped.length > 0) void createFromDroppedMedia(dropped);
             }}
           >
             <aside className="desk-sidebar">
@@ -743,6 +937,10 @@ export function App(): React.ReactElement {
               <div className="desk-nav-divider" />
 
               <div className="desk-nav-group">
+                <button type="button" className="desk-nav-item" onClick={() => void createFromMediaDialog()}>
+                  <span>From Media…</span>
+                  <span className="desk-kbd">⇧⌘N</span>
+                </button>
                 <button type="button" className="desk-nav-item" onClick={() => void openFromDiskDialog()}>
                   <span>Open…</span>
                   <span className="desk-kbd">⌘O</span>
@@ -791,6 +989,14 @@ export function App(): React.ReactElement {
                       onChange={(e) => setSearch(e.target.value)}
                     />
                   </div>
+                  <button
+                    type="button"
+                    className="desk-btn-ghost"
+                    onClick={() => void createFromMediaDialog()}
+                    title="Drop or pick any image, sketch, video, SVG, audio, note, or .pc file"
+                  >
+                    <span>From Media…</span>
+                  </button>
                   <button
                     type="button"
                     className="desk-btn-primary"
@@ -845,9 +1051,23 @@ export function App(): React.ReactElement {
               key={tab.sessionId}
               className="desk-tab-pane"
               style={{ display: isVisible ? 'flex' : 'none' }}
+              onDragOver={(e) => {
+                if (e.dataTransfer.types.includes('Files')) {
+                  e.preventDefault();
+                }
+              }}
+              onDrop={(e) => {
+                const dropped = Array.from(e.dataTransfer.files);
+                const nonDotwork = dropped.filter((f) => !f.name.toLowerCase().endsWith('.dotwork'));
+                if (nonDotwork.length > 0) {
+                  e.preventDefault();
+                  void attachDroppedFilesToTab(tab, nonDotwork);
+                }
+              }}
             >
               <div className="desk-studio-frame">
                 <DotworkStudio
+                  key={`${tab.sessionId}:${tab.reloadNonce ?? 0}`}
                   ref={(handle) => {
                     studioRefs.current[tab.sessionId] = handle;
                   }}
@@ -869,6 +1089,27 @@ export function App(): React.ReactElement {
           );
         })}
       </div>
+
+      {pendingMedia ? (
+        <MediaStylePickerModal
+          pending={pendingMedia}
+          busy={mediaBusy}
+          onApplyStyle={(styleId) => void handlePendingApplyStyle(styleId)}
+          onRoleChange={(sourceId, role) => void handlePendingRoleChange(sourceId, role)}
+          onClose={handleClosePendingMedia}
+        />
+      ) : null}
+
+      {projectDrawerOpen && activeTab ? (
+        <ProjectContextDrawer
+          tab={activeTab}
+          refreshToken={drawerRefreshToken}
+          onStyleApplied={handleTabStyleApplied}
+          onNotify={flashNotice}
+          onError={setError}
+          onClose={() => setProjectDrawerOpen(false)}
+        />
+      ) : null}
 
       {exportJob ? (
         <div
