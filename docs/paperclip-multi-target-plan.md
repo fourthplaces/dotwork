@@ -62,7 +62,15 @@ flowchart TB
 1. **HTML & CSS is the benchmark target:**
    - Every core language construct (`token`, `param`, `style extends`, `variant a + b`, `transition`, `blend`, `slot`/`insert`, `override`, `Element.name` identity) MUST work seamlessly and idiomatically for **HTML & modern CSS** (including real CSS shorthands, `calc(...)`, `:hover`, `@media`, CSS Grid `[line-name]`, CSS `linear(...)` springs, `@starting-style`, and `animation-timeline: scroll()`) with zero compromises.
    - If HTML/CSS passes cleanly as Benchmark #1, custom rendering engines (`dotwork/skin`, `dotwork/brushwork`, etc.) fall out naturally as clean peer `CanvasProjector`s on the exact same AST & diffing core.
-2. **AST-first live document, `.pc` as the stored file type:**
+2. **Zero Designer leakage into the language (strict `docco` comment boundary):**
+   - Paperclip syntax carries **runtime & compiler semantics only** — never Designer UI metadata.
+   - If you strip every comment from a `.pc` file, the compiled output (HTML/CSS/React, `.dotwork` shader bundle, or Brushwork book) compiles and runs **100% identically**.
+   - All Designer/Studio/editor hints live strictly in structured `docco` comments (`/** ... */`), matching Paperclip's existing `@frame(...)` pattern:
+     - `@frame(x, y, width, height)` — canvas frame placement
+     - `@group("Flow")` / `@label("Flow angle")` — Inspector grouping & display labels
+     - `@sweet(15deg, 40deg)` — Studio Roll / Sweep sweet-spot hints
+     - `@hidden(true)` — hide internal controls from the Designer Inspector
+3. **AST-first live document, `.pc` as the stored file type:**
    - During live editing in `dotwork-server` and Studio, the **Paperclip AST** is the canonical in-memory document — sliders, Inspector edits, States, and MCP/Chat mutations apply directly to the AST via `ast_mutate` (no text re-parsing on every drag, O(1) incremental `VirtDocument` evaluation + `VirtPatch` diffing, clean undo/redo, and stable AST node IDs for Collaborator Awareness).
    - **`.pc` is a first-class stored & portable text format** (`ast_serialize` ↔ `parse`): projects can open `.pc` files directly from disk, store `.pc` sources inside `.dotproj` ZIP archives, and export clean, deterministic, git-diffable `.pc` files anytime.
 2. **Strict authoring/compile boundary (Wall 15 preserved):** Paperclip's parser, graph, AST, and evaluator live strictly in the authoring/compile layer (`dotwork-schema` / `dotwork-export` / `dotwork-server` / future `dotwork-pc`). `dotwork-core` and consumer players (`@dotwork/player`, Apple Metal, Android) stay **pure, zero-I/O, and 0 KB heavier**, continuing to execute compiled `.dotwork` bundles.
@@ -79,26 +87,36 @@ flowchart TB
 Every extension below is deliberately **target-agnostic** — improving HTML/CSS, SwiftUI, Shader Skins, and Brushwork alike without introducing engine-specific hacks.
 
 ### Extension 1 — Typed `param` Declarations (Values vs. Parameter Schemas)
-- **Friction:** Paperclip currently infers untyped props from usage and relies on CSS's fixed external property list for `style` blocks. Custom engines (WGSL shaders, Brushwork) define their own dials requiring `type`, `min`/`max`/`step`, `sweet` ranges (for Roll/Sweep/Morph), angular `wrap`, semantic `role`, and `cost` (`live` | `bake` | `prepare`). HTML components also benefit from typed props with editor controls.
-- **Proposal:** Add a first-class `param` declaration inside components/documents, reusing Paperclip's existing `{ key: value }` declaration syntax for optional metadata:
+- **Friction:** Paperclip currently infers untyped props from usage and relies on CSS's fixed external property list for `style` blocks. Custom engines (WGSL shaders, Brushwork) define their own runtime parameters requiring `type`, default value, domain bounds (`min`/`max`/`step`/`wrap`/`options`), semantic `role` (for runtime theme forwarding), and pipeline `cost` (`live` | `bake` | `prepare`). HTML components also benefit from typed props.
+- **Proposal:** Add a first-class `param` declaration inside components/documents carrying **runtime semantics only**, while all Designer UI hints (`@group`, `@label`, `@sweet`, `@hidden`) stay strictly in `docco` comments:
   ```text
   public component Currents {
+    /**
+     * Flow angle of the current field.
+     * @group("Flow")
+     * @sweet(15deg, 40deg)
+     */
     param flow: number = 31deg {
       min: -90deg
       max: 90deg
       step: 1deg
-      sweet: [15deg, 40deg]
-      group: "Flow"
     }
+
+    /**
+     * @group("Ink")
+     * @sweet(var(theme.lavender), var(theme.cyan), var(theme.amber))
+     */
     param ink: color = var(theme.lavender) {
       role: ink
-      sweet: [var(theme.lavender), var(theme.cyan), var(theme.amber)]
     }
+
+    /** @hidden(true) */
     param stir: number = 1 {
       min: 0
       max: 1
-      hidden: true
+      step: 0.01
     }
+
     // Concise form when no constraints are needed:
     param label: string = "Currents"
   }
@@ -222,9 +240,14 @@ public style calmWater {
 }
 
 public component Currents {
-  param flow: number = 31deg { min: -90deg; max: 90deg; step: 1deg; sweet: [15deg, 40deg] }
-  param ink: color = var(theme.lavender) { role: ink; sweet: [var(theme.lavender), var(theme.cyan), var(theme.amber)] }
-  param stir: number = 1 { min: 0; max: 1; step: 0.01; hidden: true }
+  /** @group("Flow") @sweet(15deg, 40deg) */
+  param flow: number = 31deg { min: -90deg; max: 90deg; step: 1deg }
+
+  /** @group("Ink") @sweet(var(theme.lavender), var(theme.cyan), var(theme.amber)) */
+  param ink: color = var(theme.lavender) { role: ink }
+
+  /** @hidden(true) */
+  param stir: number = 1 { min: 0; max: 1; step: 0.01 }
 
   variant calm trigger { tapped }
   variant stirred trigger { tapped }
