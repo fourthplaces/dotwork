@@ -40,6 +40,14 @@ use crate::observe::{
     ParticipantPresence, SessionObservation, StagingSet, StudioFocus, VariationProposal,
 };
 use crate::vision::{VisionCapabilities, VisionOp, VisionProvider, VisionResult};
+use crate::workspace_reactors::{
+    ReactorContext, ReactorReport, WorkspaceChangeReason, WorkspaceReactorRegistry,
+};
+pub use crate::workspace_store::ProjectCheckpointSummary;
+use crate::workspace_store::{
+    DesignMetaState, DocOp, DocRef, ProjectMetaState, RetentionPolicy, TransactionCommit,
+    WorkspaceDocListing, WorkspaceDocumentStore, WorkspaceReader, WorkspaceTransaction,
+};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -79,63 +87,6 @@ pub struct SessionDesign {
 }
 
 #[derive(Debug, Clone)]
-struct DesignCheckpointState {
-    params: Map<String, Value>,
-    roles: BTreeMap<String, String>,
-    scene: Option<String>,
-    active_trigger: Option<String>,
-}
-
-#[derive(Debug, Clone)]
-pub struct ProjectCheckpoint {
-    pub id: String,
-    pub rev: u64,
-    pub at_ms: u64,
-    pub label: String,
-    pub by: String,
-    pub author: String,
-    pub style_id: Option<String>,
-    pub engine: Option<String>,
-    pub render_module_id: Option<String>,
-    pub active_design_id: String,
-    design_states: BTreeMap<String, DesignCheckpointState>,
-    pc_entries: Vec<PcEntrypoint>,
-    pc_files: BTreeMap<String, String>,
-    assets: BTreeMap<String, Vec<u8>>,
-    preview_png: Option<Vec<u8>>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ProjectCheckpointSummary {
-    pub id: String,
-    pub rev: u64,
-    pub at_ms: u64,
-    pub label: String,
-    pub by: String,
-    pub author: String,
-    pub style_id: Option<String>,
-    pub engine: Option<String>,
-    pub render_module_id: Option<String>,
-}
-
-impl ProjectCheckpoint {
-    fn summary(&self) -> ProjectCheckpointSummary {
-        ProjectCheckpointSummary {
-            id: self.id.clone(),
-            rev: self.rev,
-            at_ms: self.at_ms,
-            label: self.label.clone(),
-            by: self.by.clone(),
-            author: self.author.clone(),
-            style_id: self.style_id.clone(),
-            engine: self.engine.clone(),
-            render_module_id: self.render_module_id.clone(),
-        }
-    }
-}
-
-#[derive(Debug, Clone)]
 pub struct ChatTurnOutcome {
     pub provider: String,
     pub model: String,
@@ -157,22 +108,14 @@ pub struct Session {
     pub rev: u64,
     pub active_design_id: String,
     pub designs: Vec<SessionDesign>,
-    pub assets: BTreeMap<String, Vec<u8>>,
-    pub preview_png: Option<Vec<u8>>,
     pub sources: Vec<ProjectSourceItem>,
-    pub sources_files: BTreeMap<String, Vec<u8>>,
     pub pc_entries: Vec<PcEntrypoint>,
-    pub pc_files: BTreeMap<String, String>,
-    pub code_files: BTreeMap<String, String>,
-    pub engine_files: BTreeMap<String, String>,
+    pub workspace: WorkspaceDocumentStore,
     pub html_cache: BTreeMap<String, paperclip_html::HtmlCssOutput>,
     pub conversations: BTreeMap<String, Vec<ConversationMessage>>,
     pub focus: StudioFocus,
     pub awareness: AwarenessState,
     pub staging: StagingSet,
-    history: Vec<ProjectCheckpoint>,
-    history_cursor: usize,
-    next_checkpoint_seq: u64,
     last_style_id: Option<String>,
 }
 
@@ -241,6 +184,7 @@ pub struct SessionStore {
     designer: Arc<dyn DesignerProvider>,
     vision: Arc<dyn VisionProvider>,
     synthesizers: Arc<crate::synthesis::SynthesisRegistry>,
+    reactors: Arc<WorkspaceReactorRegistry>,
     live_bridge: Arc<LiveStudioBridge>,
     fallback_renderer: Option<Arc<dyn FrameRenderer>>,
     active_exports: std::sync::Mutex<HashMap<String, (String, ExportFormat)>>,
@@ -273,6 +217,7 @@ impl SessionStore {
             designer,
             vision,
             synthesizers: Arc::new(crate::synthesis::SynthesisRegistry::with_builtins()),
+            reactors: Arc::new(WorkspaceReactorRegistry::with_builtins()),
             live_bridge: shared_live_bridge(),
             fallback_renderer,
             active_exports: std::sync::Mutex::new(HashMap::new()),
@@ -296,7 +241,7 @@ impl SessionStore {
             focus: s.focus.clone(),
             awareness: s.awareness.active_list(now),
             staging: s.staging.clone(),
-            preview_png: s.preview_png.clone(),
+            preview_png: s.preview_png(),
             live_studio_attached: self.live_bridge.has_live_client(session_id),
         })
     }
@@ -322,7 +267,7 @@ impl SessionStore {
                 }
             }
             if let Some(png) = preview_png {
-                s.preview_png = Some(png);
+                s.set_preview_png_silent(&png);
             }
             s.awareness.upsert(presence, now);
             (s.rev, s.awareness.active_list(now))
@@ -411,7 +356,7 @@ impl SessionStore {
                     if matches!(plan, CapturePlan::Single { preview_patch: None, .. }) {
                         if let Ok(mut guard) = self.sessions.write() {
                             if let Some(s) = guard.get_mut(session_id) {
-                                s.preview_png = Some(first.png_bytes.clone());
+                                s.set_preview_png_silent(&first.png_bytes);
                             }
                         }
                     }
@@ -431,7 +376,7 @@ impl SessionStore {
             let s = guard
                 .get(session_id)
                 .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
-            s.preview_png.clone()
+            s.preview_png()
         };
         if let Some(png) = cached {
             Ok(CaptureOutput {
@@ -643,6 +588,31 @@ impl SessionStore {
             }
         }
 
+        let mut workspace = WorkspaceDocumentStore::new(ProjectMetaState::default());
+        for (k, v) in &sources_files {
+            let _ = workspace.seed_blob(
+                &format!("sources/{k}"),
+                v,
+                None,
+                Some(RetentionPolicy::ImmutableSource),
+            );
+        }
+        for (k, v) in &pc_files {
+            let _ = workspace.seed_text(&format!("pc/{k}"), v, Some(RetentionPolicy::Versioned));
+        }
+        for (k, v) in &code_files {
+            let _ = workspace.seed_text(&format!("code/{k}"), v, Some(RetentionPolicy::Versioned));
+        }
+        for (k, v) in &engine_files {
+            let _ = workspace.seed_text(&format!("engines/{k}"), v, Some(RetentionPolicy::Versioned));
+        }
+        for (k, v) in &assets {
+            let _ = workspace.seed_blob(&format!("assets/{k}"), v, None, Some(RetentionPolicy::Versioned));
+        }
+        if let Some(ref prev) = preview_png {
+            let _ = workspace.seed_blob("preview.png", prev, Some("image/png"), Some(RetentionPolicy::Versioned));
+        }
+
         let mut session = Session {
             id: id.clone(),
             title,
@@ -651,25 +621,18 @@ impl SessionStore {
             rev: 1,
             active_design_id,
             designs,
-            assets,
-            preview_png,
             sources,
-            sources_files,
             pc_entries,
-            pc_files,
-            code_files,
-            engine_files,
+            workspace,
             html_cache: BTreeMap::new(),
             conversations,
             focus: StudioFocus::default(),
             awareness: AwarenessState::default(),
             staging: StagingSet::default(),
-            history: Vec::new(),
-            history_cursor: 0,
-            next_checkpoint_seq: 0,
             last_style_id: None,
         };
-        session.record_checkpoint("Original", "user", "system", None);
+        let initial_meta = session.capture_meta();
+        session.workspace.set_meta_silent(initial_meta);
         let snap = session.snapshot_json();
         self.sessions.write().expect("session lock").insert(id.clone(), session);
         self.emit(&id, "session_opened", 1, json!({ "sessionId": id }));
@@ -698,8 +661,10 @@ impl SessionStore {
         let s = guard
             .get(session_id)
             .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
-        let clean = key.trim_start_matches('/');
-        Ok(s.assets.get(clean).cloned())
+        let clean = key.trim_start_matches('/').trim_start_matches("assets/");
+        Ok(s.workspace
+            .read_bytes(&format!("assets/{clean}"))
+            .map(|b| b.to_vec()))
     }
 
     pub fn import_dotwork(
@@ -993,7 +958,7 @@ impl SessionStore {
                 .filter(|id| !id.is_empty())
                 .unwrap_or_else(|| slug_stem(&s.title));
             let bundle_json = design.map(|d| d.bundle_json.clone()).unwrap_or_default();
-            (s.title.clone(), stem, bundle_json, s.preview_png.clone())
+            (s.title.clone(), stem, bundle_json, s.preview_png())
         };
 
         let ext = req.format.extension();
@@ -1332,14 +1297,14 @@ impl SessionStore {
         let mut archive = DotprojArchive::new(&session.id, &session.title);
         archive.manifest.engine = session.engine.clone();
         archive.manifest.render_module_id = session.render_module_id.clone();
-        archive.preview_png = preview_png.or(session.preview_png);
-        archive.assets = session.assets.clone();
+        archive.preview_png = preview_png.or_else(|| session.preview_png());
+        archive.assets = session.workspace.bytes_map_under("assets/");
         archive.manifest.sources = session.sources.clone();
-        archive.sources_files = session.sources_files.clone();
+        archive.sources_files = session.workspace.bytes_map_under("sources/");
         archive.manifest.pc_entries = session.pc_entries.clone();
-        archive.pc_files = session.pc_files.clone();
-        archive.code_files = session.code_files.clone();
-        archive.engine_files = session.engine_files.clone();
+        archive.pc_files = session.workspace.text_map_under("pc/");
+        archive.code_files = session.workspace.text_map_under("code/");
+        archive.engine_files = session.workspace.text_map_under("engines/");
         archive.manifest.conversations = session.conversations.keys().cloned().collect();
         archive.conversation_logs = session.conversations.clone();
         archive.manifest.active_design_id = if session.active_design_id.is_empty() {
@@ -1378,17 +1343,29 @@ impl SessionStore {
                 .get_mut(session_id)
                 .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
             let mut added = Vec::new();
+            let mut tx = WorkspaceTransaction::new(author, "user", "Attach sources");
+            tx.record_history = false;
             for item in ingested {
                 if let Some(existing) = s.sources.iter().find(|e| e.sha256 == item.item.sha256) {
                     added.push(existing.clone());
                     continue;
                 }
                 for (k, v) in item.files {
-                    s.sources_files.insert(k, v);
+                    tx.ops.push(DocOp::PutBlob {
+                        path: format!("sources/{k}"),
+                        bytes: v,
+                        media_type: None,
+                        retention: Some(RetentionPolicy::ImmutableSource),
+                    });
                 }
-                if s.preview_png.is_none() {
+                if s.preview_png().is_none() {
                     if let Some(prev) = item.preview_png {
-                        s.preview_png = Some(prev);
+                        tx.ops.push(DocOp::PutBlob {
+                            path: "preview.png".to_string(),
+                            bytes: prev,
+                            media_type: Some("image/png".to_string()),
+                            retention: Some(RetentionPolicy::Versioned),
+                        });
                     }
                 }
                 if let Some((pc_name, pc_text)) = item.pc_file {
@@ -1400,7 +1377,12 @@ impl SessionStore {
                         .and_then(OsStr::to_str)
                         .unwrap_or("imported")
                         .to_string();
-                    s.pc_files.insert(pc_name.clone(), pc_text);
+                    tx.ops.push(DocOp::PutText {
+                        path: format!("pc/{pc_name}"),
+                        content: pc_text,
+                        media_type: None,
+                        retention: Some(RetentionPolicy::Versioned),
+                    });
                     if !s.pc_entries.iter().any(|e| e.path == pc_name) {
                         s.pc_entries.push(PcEntrypoint {
                             id: id.clone(),
@@ -1417,7 +1399,12 @@ impl SessionStore {
 
             // Refresh shared pc/theme.pc from all attached media palettes
             let theme_pc = ingest::build_theme_pc(&s.title, &s.sources);
-            s.pc_files.insert("theme.pc".to_string(), theme_pc);
+            tx.ops.push(DocOp::PutText {
+                path: "pc/theme.pc".to_string(),
+                content: theme_pc,
+                media_type: None,
+                retention: Some(RetentionPolicy::Versioned),
+            });
             if !s.pc_entries.iter().any(|e| e.path == "theme.pc") {
                 s.pc_entries.insert(
                     0,
@@ -1430,9 +1417,11 @@ impl SessionStore {
                     },
                 );
             }
+            tx.next_meta = Some(s.capture_meta());
+            let commit = s.workspace.commit(tx)?;
+            s.rev = commit.rev;
 
             let suggestions = ingest::suggest_styles_for_sources(&s.sources);
-            s.rev += 1;
 
             if !added.is_empty() {
                 let names: Vec<String> = added.iter().map(|a| a.filename.clone()).collect();
@@ -1515,8 +1504,10 @@ impl SessionStore {
         let s = guard
             .get(session_id)
             .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
-        let clean = rel_path.trim_start_matches('/');
-        Ok(s.sources_files.get(clean).cloned())
+        let clean = rel_path.trim_start_matches('/').trim_start_matches("sources/");
+        Ok(s.workspace
+            .read_bytes(&format!("sources/{clean}"))
+            .map(|b| b.to_vec()))
     }
 
     /// Return all ingested sources, style suggestions, and embedded/derived file bytes.
@@ -1529,8 +1520,105 @@ impl SessionStore {
         Ok(ProjectSourcesListing {
             sources: s.sources.clone(),
             suggestions,
-            files: s.sources_files.clone(),
+            files: s.workspace.bytes_map_under("sources/"),
         })
+    }
+
+    /// List all documents currently stored in the session's unified [`WorkspaceDocumentStore`].
+    pub fn list_workspace_docs(&self, session_id: &str) -> Result<Vec<WorkspaceDocListing>, String> {
+        let guard = self.sessions.read().expect("session lock");
+        let s = guard
+            .get(session_id)
+            .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+        Ok(s.workspace.list_all())
+    }
+
+    /// Read any document (text or binary) from the session's unified [`WorkspaceDocumentStore`].
+    pub fn read_workspace_doc(
+        &self,
+        session_id: &str,
+        path: &str,
+    ) -> Result<Option<(DocRef, Vec<u8>)>, String> {
+        let guard = self.sessions.read().expect("session lock");
+        let s = guard
+            .get(session_id)
+            .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+        let Some(doc_ref) = s.workspace.doc_ref(path).cloned() else {
+            return Ok(None);
+        };
+        let Some(bytes) = s.workspace.read_bytes(path) else {
+            return Ok(None);
+        };
+        Ok(Some((doc_ref, bytes.to_vec())))
+    }
+
+    /// Apply an atomic multi-file [`WorkspaceTransaction`] across ANY document types
+    /// (`.pc`, JS/TS, WGSL shaders, custom engines, images/media), record ONE delta history
+    /// step, run all interested [`WorkspaceReactor`]s, and broadcast their minimal patch events!
+    pub fn apply_workspace_transaction(
+        &self,
+        session_id: &str,
+        tx: WorkspaceTransaction,
+    ) -> Result<(TransactionCommit, ReactorReport, Value), String> {
+        let label = tx.label.clone();
+        let author = tx.author.clone();
+        let (commit, report, snap) = {
+            let mut guard = self.sessions.write().expect("session lock");
+            let s = guard
+                .get_mut(session_id)
+                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let commit = s.workspace.commit(tx)?;
+            s.rev = commit.rev;
+            let report = s.run_reactors(
+                &self.reactors,
+                &commit.changed_paths,
+                WorkspaceChangeReason::Commit,
+            );
+            if commit.mutated && !commit.changed_paths.is_empty() {
+                let pc_touched: Vec<String> = commit
+                    .changed_paths
+                    .iter()
+                    .filter_map(|p| p.strip_prefix("pc/").map(str::to_string))
+                    .collect();
+                s.conversations
+                    .entry("main".to_string())
+                    .or_default()
+                    .push(ConversationMessage {
+                        id: format!("msg-{}", now_epoch_ms()),
+                        at_ms: now_epoch_ms(),
+                        role: "assistant".to_string(),
+                        author,
+                        text: format!(
+                            "{} ({})",
+                            label,
+                            commit.changed_paths.join(", ")
+                        ),
+                        source_ids: Vec::new(),
+                        pc_files_touched: pc_touched,
+                        rev: Some(s.rev),
+                        style_id: None,
+                    });
+            }
+            (commit, report, s.snapshot_json())
+        };
+
+        for ev in &report.events {
+            self.emit(session_id, &ev.event_type, commit.rev, ev.payload.clone());
+        }
+        if commit.mutated {
+            self.emit(
+                session_id,
+                "workspace_changed",
+                commit.rev,
+                json!({
+                    "rev": commit.rev,
+                    "checkpointId": commit.checkpoint_id,
+                    "changedPaths": commit.changed_paths,
+                    "reason": "commit",
+                }),
+            );
+        }
+        Ok((commit, report, snap))
     }
 
     /// Engine-agnostic async synthesis: dispatches to whichever registered [`EngineSynthesizer`]
@@ -1569,7 +1657,12 @@ impl SessionStore {
             let s = guard
                 .get(session_id)
                 .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
-            (s.title.clone(), s.sources.clone(), s.sources_files.clone(), s.rev)
+            (
+                s.title.clone(),
+                s.sources.clone(),
+                s.workspace.bytes_map_under("sources/"),
+                s.rev,
+            )
         };
 
         struct StoreSynthesisHost<'a> {
@@ -1661,7 +1754,11 @@ impl SessionStore {
             let s = guard
                 .get(session_id)
                 .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
-            (s.title.clone(), s.sources.clone(), s.sources_files.clone())
+            (
+                s.title.clone(),
+                s.sources.clone(),
+                s.workspace.bytes_map_under("sources/"),
+            )
         };
 
         let synth = ingest::synthesize_project_style(style_id, &title, &sources, &sources_files)?;
@@ -1678,14 +1775,31 @@ impl SessionStore {
         author: &str,
         checkpoint_label: Option<String>,
     ) -> Result<(SynthesizedOutput, Value, String), String> {
-        let (rev, snap, checkpoint_id) = {
+        let (rev, snap, checkpoint_id, reactor_events) = {
             let mut guard = self.sessions.write().expect("session lock");
             let s = guard
                 .get_mut(session_id)
                 .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
 
+            let label = checkpoint_label.unwrap_or_else(|| friendly_style_label(&synth.style_id));
+            let by = if author.eq_ignore_ascii_case("ai")
+                || author.eq_ignore_ascii_case("assistant")
+                || author.eq_ignore_ascii_case("mcp")
+            {
+                "ai"
+            } else {
+                "user"
+            };
+            let mut tx = WorkspaceTransaction::new(author, by, label);
+            tx.style_id = Some(synth.style_id.clone());
+
             for upd in derived_updates {
-                s.sources_files.insert(upd.artifact.path.clone(), upd.bytes);
+                tx.ops.push(DocOp::PutBlob {
+                    path: format!("sources/{}", upd.artifact.path),
+                    bytes: upd.bytes,
+                    media_type: Some(upd.artifact.media_type.clone()),
+                    retention: Some(RetentionPolicy::ImmutableSource),
+                });
                 if let Some(src) = s.sources.iter_mut().find(|item| item.id == upd.source_id) {
                     if let Some(pal) = upd.refined_palette {
                         if !pal.is_empty() {
@@ -1702,7 +1816,12 @@ impl SessionStore {
             let mut touched = Vec::new();
             for (path, content) in &synth.pc_files {
                 touched.push(path.clone());
-                s.pc_files.insert(path.clone(), content.clone());
+                tx.ops.push(DocOp::PutText {
+                    path: format!("pc/{path}"),
+                    content: content.clone(),
+                    media_type: None,
+                    retention: Some(RetentionPolicy::Versioned),
+                });
             }
             for entry in &mut s.pc_entries {
                 entry.active = false;
@@ -1722,10 +1841,20 @@ impl SessionStore {
             s.last_style_id = Some(synth.style_id.clone());
 
             if let Some(ref book_bytes) = synth.book_json {
-                s.assets.insert("book.json".to_string(), book_bytes.clone());
+                tx.ops.push(DocOp::PutBlob {
+                    path: "assets/book.json".to_string(),
+                    bytes: book_bytes.clone(),
+                    media_type: Some("application/json".to_string()),
+                    retention: Some(RetentionPolicy::Versioned),
+                });
             }
             if let Some(ref prev) = synth.preview_png {
-                s.preview_png = Some(prev.clone());
+                tx.ops.push(DocOp::PutBlob {
+                    path: "preview.png".to_string(),
+                    bytes: prev.clone(),
+                    media_type: Some("image/png".to_string()),
+                    retention: Some(RetentionPolicy::Versioned),
+                });
             }
 
             // If targeting a render-module skin and a design is loaded, bind the extracted palette tokens.
@@ -1740,17 +1869,15 @@ impl SessionStore {
                 }
             }
 
-            s.rev += 1;
-            let label = checkpoint_label.unwrap_or_else(|| friendly_style_label(&synth.style_id));
-            let by = if author.eq_ignore_ascii_case("ai")
-                || author.eq_ignore_ascii_case("assistant")
-                || author.eq_ignore_ascii_case("mcp")
-            {
-                "ai"
-            } else {
-                "user"
-            };
-            let cp_id = s.record_checkpoint(label, by, author, Some(synth.style_id.clone()));
+            tx.next_meta = Some(s.capture_meta());
+            let commit = s.workspace.commit(tx)?;
+            s.rev = commit.rev;
+            let report = s.run_reactors(
+                &self.reactors,
+                &commit.changed_paths,
+                WorkspaceChangeReason::Commit,
+            );
+            let cp_id = commit.checkpoint_id.unwrap_or_default();
 
             let source_ids: Vec<String> = s.sources.iter().map(|src| src.id.clone()).collect();
             let msg = ConversationMessage {
@@ -1769,9 +1896,12 @@ impl SessionStore {
                 .or_default()
                 .push(msg);
 
-            (s.rev, s.snapshot_json(), cp_id)
+            (s.rev, s.snapshot_json(), cp_id, report.events)
         };
 
+        for ev in reactor_events {
+            self.emit(session_id, &ev.event_type, rev, ev.payload);
+        }
         self.emit(
             session_id,
             "style_synthesized",
@@ -1788,9 +1918,9 @@ impl SessionStore {
         Ok((synth, snap, checkpoint_id))
     }
 
-    /// Write or update a `.pc` source file inside the session's `pc/` directory, validate against
-    /// `TargetSchemaRegistry`, and hot-reload Brushwork `assets/book.json` (preserving sampled
-    /// paintings via `asset(..., layer: ...)`!) or live Skin palette tokens.
+    /// Write or update a `.pc` source file inside the session's `pc/` directory via the unified
+    /// [`WorkspaceDocumentStore`], running all matching [`WorkspaceReactor`]s (Paperclip validation,
+    /// Brushwork `book.json` lowering, HTML VDOM/CSSOM incremental diffing, Skin token sync).
     pub fn write_pc_file(
         &self,
         session_id: &str,
@@ -1804,13 +1934,20 @@ impl SessionStore {
         }
         let parsed = paperclip::parse_document(content, clean).map_err(|e| e.to_string())?;
         let target = parsed.effective_target().to_string();
+        let by = if author.eq_ignore_ascii_case("ai")
+            || author.eq_ignore_ascii_case("assistant")
+            || author.eq_ignore_ascii_case("mcp")
+        {
+            "ai"
+        } else {
+            "user"
+        };
 
-        let outcome_tuple = {
+        let (rev, snap, report) = {
             let mut guard = self.sessions.write().expect("session lock");
             let s = guard
                 .get_mut(session_id)
                 .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
-            s.pc_files.insert(clean.to_string(), content.to_string());
             let stem = Path::new(clean)
                 .file_stem()
                 .and_then(OsStr::to_str)
@@ -1828,124 +1965,22 @@ impl SessionStore {
                 });
             }
 
-            // Load full in-memory PcGraph and run TargetSchema validation
-            let mut mem = paperclip::MemoryFileLoader::default();
-            for (k, v) in &s.pc_files {
-                mem = mem.with_file(k.clone(), v.clone());
-            }
-            let registry = dotwork_paperclip::dotwork_schema_registry();
-            let mut diagnostics = Vec::new();
-            let mut hot_reloaded = false;
-
-            if let Ok(graph) = paperclip::PcGraph::load(clean, &mem) {
-                diagnostics = paperclip::validate_graph(&graph, &registry);
-            }
-
-            // Live hot-reload Brushwork (`book.json`) when editing brushwork.pc or ANY Token File
-            let brushwork_entries: Vec<String> = if target == "dotwork/brushwork" {
-                vec![clean.to_string()]
-            } else if target == "any" {
-                s.pc_entries
-                    .iter()
-                    .filter(|e| e.target == "dotwork/brushwork")
-                    .map(|e| e.path.clone())
-                    .collect()
-            } else {
-                Vec::new()
-            };
-            for bw_path in brushwork_entries {
-                if let Ok(graph) = paperclip::PcGraph::load(&bw_path, &mem) {
-                    // Extract any previously sampled/decomposed paintings so live .pc edits NEVER clobber them!
-                    let existing_paintings = s
-                        .assets
-                        .get("book.json")
-                        .and_then(|b| serde_json::from_slice::<Value>(b).ok())
-                        .and_then(|v| v.get("paintings").and_then(Value::as_object).cloned())
-                        .unwrap_or_default();
-                    if let Ok(book) = dotwork_paperclip::lower_book_with_paintings(
-                        &graph,
-                        None,
-                        &existing_paintings,
-                    ) {
-                        if !book.scenes.is_empty() {
-                            s.assets
-                                .insert("book.json".to_string(), book.to_json().into_bytes());
-                            s.engine = Some("particle".to_string());
-                            hot_reloaded = true;
-                        }
-                    }
-                }
-            }
-
-            // Live hot-reload Skin palette params when editing ANY Token File on a WGSL skin session
-            if target == "any" && s.engine.as_deref() == Some("render-module") {
-                if let Ok(graph) = paperclip::PcGraph::load(clean, &mem) {
-                    let tokens = graph.collect_visible_tokens(clean);
-                    if let Ok(d) = s.active_design_mut() {
-                        for (k, expr) in tokens {
-                            if matches!(
-                                k.as_str(),
-                                "gap" | "deep" | "far" | "ink" | "hot1" | "hot2" | "hot3"
-                            ) {
-                                if let Some(hex) = expr.as_str_like() {
-                                    d.params.insert(k, Value::String(hex.to_string()));
-                                    hot_reloaded = true;
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Live hot-reload & incremental VDOM/CSSOM diffing across ALL dependent `target html` canvases
-            let html_entries: Vec<String> = if target == "html" {
-                vec![clean.to_string()]
-            } else if target == "any" {
-                s.pc_entries
-                    .iter()
-                    .filter(|e| e.target == "html")
-                    .map(|e| e.path.clone())
-                    .collect()
-            } else {
-                Vec::new()
-            };
-            let mut html_output: Option<paperclip_html::HtmlCssOutput> = None;
-            let mut html_patches: Option<Vec<paperclip_html::HtmlPatch>> = None;
-            let mut html_patches_by_canvas: BTreeMap<String, Vec<paperclip_html::HtmlPatch>> =
-                BTreeMap::new();
-            let mut nodes: Option<Vec<paperclip_engine::RenderedNode>> = None;
-            for html_path in html_entries {
-                if let Ok(graph) = paperclip::PcGraph::load(&html_path, &mem) {
-                    if let Ok(next_out) = paperclip_html::lower_html_css(&graph) {
-                        if let Some(prev_out) = s.html_cache.get(&html_path) {
-                            let patches = paperclip_html::diff_html(prev_out, &next_out);
-                            if html_patches.is_none() {
-                                html_patches = Some(patches.clone());
-                            }
-                            html_patches_by_canvas.insert(html_path.clone(), patches);
-                        }
-                        if nodes.is_none() {
-                            nodes = Some(paperclip_html::build_html_rendered_tree(&next_out));
-                        }
-                        s.html_cache.insert(html_path, next_out.clone());
-                        if html_output.is_none() {
-                            html_output = Some(next_out);
-                        }
-                        hot_reloaded = true;
-                    }
-                }
-            }
-
-            s.rev += 1;
-            let by = if author.eq_ignore_ascii_case("ai")
-                || author.eq_ignore_ascii_case("assistant")
-                || author.eq_ignore_ascii_case("mcp")
-            {
-                "ai"
-            } else {
-                "user"
-            };
-            s.record_checkpoint(format!("Edited pc/{clean}"), by, author, s.last_style_id.clone());
+            let mut tx = WorkspaceTransaction::new(author, by, format!("Edited pc/{clean}"));
+            tx.style_id = s.last_style_id.clone();
+            tx.ops.push(DocOp::PutText {
+                path: format!("pc/{clean}"),
+                content: content.to_string(),
+                media_type: None,
+                retention: Some(RetentionPolicy::Versioned),
+            });
+            tx.next_meta = Some(s.capture_meta());
+            let commit = s.workspace.commit(tx)?;
+            s.rev = commit.rev;
+            let report = s.run_reactors(
+                &self.reactors,
+                &[format!("pc/{clean}")],
+                WorkspaceChangeReason::Commit,
+            );
             s.conversations
                 .entry("main".to_string())
                 .or_default()
@@ -1956,58 +1991,27 @@ impl SessionStore {
                     author: author.to_string(),
                     text: format!(
                         "Updated `pc/{clean}` (target: `{target}`{}).",
-                        if hot_reloaded { ", hot-reloaded canvas" } else { "" }
+                        if report.hot_reloaded { ", hot-reloaded canvas" } else { "" }
                     ),
                     source_ids: Vec::new(),
                     pc_files_touched: vec![clean.to_string()],
                     rev: Some(s.rev),
                     style_id: None,
                 });
-            (
-                s.rev,
-                s.snapshot_json(),
-                diagnostics,
-                hot_reloaded,
-                html_output,
-                html_patches,
-                html_patches_by_canvas,
-                nodes,
-            )
+            (s.rev, s.snapshot_json(), report)
         };
 
-        let (
-            rev,
-            snap,
-            diagnostics,
-            hot_reloaded,
-            html_output,
-            html_patches,
-            html_patches_by_canvas,
-            nodes,
-        ) = outcome_tuple;
-
-        self.emit(
-            session_id,
-            "pc_updated",
-            rev,
-            json!({
-                "path": clean,
-                "target": target,
-                "hotReloaded": hot_reloaded,
-                "diagnostics": diagnostics,
-                "htmlPatches": html_patches,
-                "htmlPatchesByCanvas": html_patches_by_canvas,
-                "rev": rev
-            }),
-        );
+        for ev in &report.events {
+            self.emit(session_id, &ev.event_type, rev, ev.payload.clone());
+        }
         Ok(WritePcOutcome {
             snapshot: snap,
-            diagnostics,
-            hot_reloaded,
-            html_output,
-            html_patches,
-            html_patches_by_canvas,
-            nodes,
+            diagnostics: report.pc_diagnostics,
+            hot_reloaded: report.hot_reloaded,
+            html_output: report.html_output,
+            html_patches: report.html_patches,
+            html_patches_by_canvas: report.html_patches_by_canvas,
+            nodes: report.nodes,
         })
     }
 
@@ -2023,7 +2027,9 @@ impl SessionStore {
             .get(session_id)
             .ok_or_else(|| format!("Unknown session \"{session_id}\"."))?;
 
-        let reg = session_engine_registry(&s.engine_files);
+        let pc_files = s.workspace.text_map_under("pc/");
+        let engine_files = s.workspace.text_map_under("engines/");
+        let reg = session_engine_registry(&engine_files);
         let caps_by_target: BTreeMap<String, paperclip_engine::EngineCapabilities> = reg
             .capabilities_list()
             .into_iter()
@@ -2036,7 +2042,7 @@ impl SessionStore {
         let mut embeddable_widgets = Vec::new();
         let mut all_tokens = Map::new();
 
-        for (path, src) in &s.pc_files {
+        for (path, src) in &pc_files {
             let Ok(doc) = paperclip::parse_document(src, path) else {
                 continue;
             };
@@ -2133,7 +2139,7 @@ impl SessionStore {
             (
                 s.title.clone(),
                 s.sources.clone(),
-                s.pc_files.keys().cloned().collect::<Vec<_>>(),
+                s.workspace.text_map_under("pc/").keys().cloned().collect::<Vec<_>>(),
             )
         };
 
@@ -2279,15 +2285,17 @@ public component {comp_name} {{\n\
         let s = sessions
             .get_mut(session_id)
             .ok_or_else(|| format!("Unknown session \"{session_id}\"."))?;
-        if !s.pc_files.contains_key(clean) {
+        let pc_files = s.workspace.text_map_under("pc/");
+        let engine_files = s.workspace.text_map_under("engines/");
+        if !pc_files.contains_key(clean) {
             return Err(format!("Paperclip file \"{clean}\" not found."));
         }
         let mut mem = paperclip::MemoryFileLoader::default();
-        for (k, v) in &s.pc_files {
+        for (k, v) in &pc_files {
             mem = mem.with_file(k.clone(), v.clone());
         }
         let graph = paperclip::PcGraph::load(clean, &mem)?;
-        let reg = session_engine_registry(&s.engine_files);
+        let reg = session_engine_registry(&engine_files);
         let diagnostics = paperclip::validate_graph(&graph, &reg.schema_registry());
         let compiled = reg.compile(&graph)?;
         if compiled.target_id == "html" {
@@ -2310,7 +2318,7 @@ public component {comp_name} {{\n\
             .get(session_id)
             .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
         let clean = rel_path.trim_start_matches('/').trim_start_matches("pc/");
-        Ok(s.pc_files.get(clean).cloned())
+        Ok(s.workspace.read_text(&format!("pc/{clean}")))
     }
 
     pub fn list_pc_files(
@@ -2321,7 +2329,7 @@ public component {comp_name} {{\n\
         let s = guard
             .get(session_id)
             .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
-        Ok((s.pc_entries.clone(), s.pc_files.clone()))
+        Ok((s.pc_entries.clone(), s.workspace.text_map_under("pc/")))
     }
 
     pub fn list_code_files(&self, session_id: &str) -> Result<BTreeMap<String, String>, String> {
@@ -2329,7 +2337,7 @@ public component {comp_name} {{\n\
         let s = guard
             .get(session_id)
             .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
-        Ok(s.code_files.clone())
+        Ok(s.workspace.text_map_under("code/"))
     }
 
     pub fn read_code_file(&self, session_id: &str, rel_path: &str) -> Result<Option<String>, String> {
@@ -2338,7 +2346,7 @@ public component {comp_name} {{\n\
         let s = guard
             .get(session_id)
             .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
-        Ok(s.code_files.get(&clean).cloned())
+        Ok(s.workspace.read_text(&format!("code/{clean}")))
     }
 
     pub fn write_code_file(
@@ -2348,37 +2356,21 @@ public component {comp_name} {{\n\
         content: &str,
     ) -> Result<Value, String> {
         let clean = crate::code_bundler::normalize_code_path(rel_path)?;
-        let (rev, all_code) = {
-            let mut guard = self.sessions.write().expect("session lock");
-            let s = guard
-                .get_mut(session_id)
-                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
-            s.code_files.insert(clean.clone(), content.to_string());
-            s.rev += 1;
-            (s.rev, s.code_files.clone())
-        };
-
-        let bundle = crate::code_bundler::bundle_code_entry(
-            &all_code,
-            &clean,
-            crate::code_bundler::BundleTarget::WebEsm,
-        );
-        self.emit(
-            session_id,
-            "code_updated",
-            rev,
-            json!({
-                "path": clean,
-                "bundleOk": bundle.ok,
-                "diagnostics": bundle.diagnostics,
-            }),
-        );
+        let mut tx = WorkspaceTransaction::new("designer", "user", format!("Edited code/{clean}"));
+        tx.ops.push(DocOp::PutText {
+            path: format!("code/{clean}"),
+            content: content.to_string(),
+            media_type: None,
+            retention: Some(RetentionPolicy::Versioned),
+        });
+        let (commit, report, _snap) = self.apply_workspace_transaction(session_id, tx)?;
         Ok(json!({
             "path": clean,
-            "rev": rev,
-            "bundleOk": bundle.ok,
-            "bundler": bundle.bundler,
-            "diagnostics": bundle.diagnostics,
+            "rev": commit.rev,
+            "checkpointId": commit.checkpoint_id,
+            "bundleOk": report.bundle_ok,
+            "bundler": report.bundler.unwrap_or_else(|| "passthrough".to_string()),
+            "diagnostics": report.code_diagnostics,
         }))
     }
 
@@ -2394,7 +2386,7 @@ public component {comp_name} {{\n\
             let s = guard
                 .get(session_id)
                 .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
-            s.code_files.clone()
+            s.workspace.text_map_under("code/")
         };
         Ok(crate::code_bundler::bundle_code_entry(&code_files, &clean, target))
     }
@@ -2407,7 +2399,10 @@ public component {comp_name} {{\n\
             let s = guard
                 .get(session_id)
                 .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
-            (s.pc_files.clone(), s.code_files.clone())
+            (
+                s.workspace.text_map_under("pc/"),
+                s.workspace.text_map_under("code/"),
+            )
         };
         if code_files.is_empty() {
             return Ok(None);
@@ -2496,7 +2491,11 @@ public component {comp_name} {{\n\
             let s = guard
                 .get(session_id)
                 .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
-            (s.pc_files.clone(), s.code_files.clone(), s.engine_files.clone())
+            (
+                s.workspace.text_map_under("pc/"),
+                s.workspace.text_map_under("code/"),
+                s.workspace.text_map_under("engines/"),
+            )
         };
 
         let reg = session_engine_registry(&engine_files);
@@ -2572,7 +2571,7 @@ public component {comp_name} {{\n\
             let s = guard
                 .get(session_id)
                 .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
-            s.engine_files.clone()
+            s.workspace.text_map_under("engines/")
         };
         let reg = session_engine_registry(&engine_files);
         // Group custom engines by folder (`<name>/schema.json`, `<name>/engine.ts`)
@@ -2622,7 +2621,7 @@ public component {comp_name} {{\n\
         let s = guard
             .get(session_id)
             .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
-        Ok(s.engine_files.get(&clean).cloned())
+        Ok(s.workspace.read_text(&format!("engines/{clean}")))
     }
 
     pub fn write_engine_file(
@@ -2636,43 +2635,20 @@ public component {comp_name} {{\n\
             let _: paperclip::TargetSchema = serde_json::from_str(content)
                 .map_err(|e| format!("invalid TargetSchema JSON in engines/{clean}: {e}"))?;
         }
-        let (rev, all_engines) = {
-            let mut guard = self.sessions.write().expect("session lock");
-            let s = guard
-                .get_mut(session_id)
-                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
-            s.engine_files.insert(clean.clone(), content.to_string());
-            s.rev += 1;
-            (s.rev, s.engine_files.clone())
-        };
-
-        let bundle = if clean.ends_with(".ts") || clean.ends_with(".tsx") || clean.ends_with(".js") {
-            Some(crate::code_bundler::bundle_code_entry(
-                &all_engines,
-                &clean,
-                crate::code_bundler::BundleTarget::WebEsm,
-            ))
-        } else {
-            None
-        };
-        let bundle_ok = bundle.as_ref().map(|b| b.ok).unwrap_or(true);
-        let diagnostics = bundle.map(|b| b.diagnostics).unwrap_or_default();
-
-        self.emit(
-            session_id,
-            "engine_updated",
-            rev,
-            json!({
-                "path": clean,
-                "bundleOk": bundle_ok,
-                "diagnostics": diagnostics,
-            }),
-        );
+        let mut tx = WorkspaceTransaction::new("designer", "user", format!("Edited engines/{clean}"));
+        tx.ops.push(DocOp::PutText {
+            path: format!("engines/{clean}"),
+            content: content.to_string(),
+            media_type: None,
+            retention: Some(RetentionPolicy::Versioned),
+        });
+        let (commit, report, _snap) = self.apply_workspace_transaction(session_id, tx)?;
         Ok(json!({
             "path": clean,
-            "rev": rev,
-            "bundleOk": bundle_ok,
-            "diagnostics": diagnostics,
+            "rev": commit.rev,
+            "checkpointId": commit.checkpoint_id,
+            "bundleOk": report.bundle_ok,
+            "diagnostics": report.code_diagnostics,
         }))
     }
 
@@ -2687,7 +2663,7 @@ public component {comp_name} {{\n\
             let s = guard
                 .get(session_id)
                 .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
-            s.engine_files.clone()
+            s.workspace.text_map_under("engines/")
         };
         Ok(crate::code_bundler::bundle_code_entry(
             &engine_files,
@@ -2753,7 +2729,7 @@ public component {comp_name} {{\n\
         origin: &str,
         expected_rev: Option<u64>,
     ) -> Result<(u64, Value), String> {
-        let (rev, snap, restored_payload) = {
+        let (rev, snap, restored_payload, restored_events) = {
             let mut guard = self.sessions.write().expect("session lock");
             let s = guard
                 .get_mut(session_id)
@@ -2765,6 +2741,7 @@ public component {comp_name} {{\n\
             }
 
             let mut restored_cp: Option<ProjectCheckpointSummary> = None;
+            let mut restored_events: Vec<crate::workspace_reactors::ReactorEvent> = Vec::new();
             let mut post_checkpoint: Option<(String, &str)> = None;
 
             match command {
@@ -2885,10 +2862,30 @@ public component {comp_name} {{\n\
                     post_checkpoint = Some(("Reset parameters".to_string(), by));
                 }
                 "undo" => {
-                    restored_cp = s.apply_undo();
+                    if let Some(res) = s.workspace.undo() {
+                        s.apply_meta(&res.meta);
+                        s.rev = res.rev;
+                        let report = s.run_reactors(
+                            &self.reactors,
+                            &res.changed_paths,
+                            WorkspaceChangeReason::Undo,
+                        );
+                        restored_events = report.events;
+                        restored_cp = Some(res.checkpoint);
+                    }
                 }
                 "redo" => {
-                    restored_cp = s.apply_redo();
+                    if let Some(res) = s.workspace.redo() {
+                        s.apply_meta(&res.meta);
+                        s.rev = res.rev;
+                        let report = s.run_reactors(
+                            &self.reactors,
+                            &res.changed_paths,
+                            WorkspaceChangeReason::Redo,
+                        );
+                        restored_events = report.events;
+                        restored_cp = Some(res.checkpoint);
+                    }
                 }
                 "history.restore" => {
                     let cp_id = params.get("checkpointId").and_then(Value::as_str);
@@ -2896,13 +2893,23 @@ public component {comp_name} {{\n\
                         .get("cursor")
                         .and_then(Value::as_u64)
                         .map(|n| n as usize);
-                    restored_cp = s.restore_checkpoint(cp_id, cursor);
+                    if let Some(res) = s.workspace.restore(cp_id, cursor) {
+                        s.apply_meta(&res.meta);
+                        s.rev = res.rev;
+                        let report = s.run_reactors(
+                            &self.reactors,
+                            &res.changed_paths,
+                            WorkspaceChangeReason::Restore,
+                        );
+                        restored_events = report.events;
+                        restored_cp = Some(res.checkpoint);
+                    }
                 }
                 "preview.set" => {
                     if let Some(b64) = params.get("pngBase64").and_then(Value::as_str) {
                         let clean = b64.split(',').next_back().unwrap_or(b64);
                         if let Ok(bytes) = B64.decode(clean) {
-                            s.preview_png = Some(bytes);
+                            s.set_preview_png_silent(&bytes);
                         }
                     }
                 }
@@ -2938,7 +2945,7 @@ public component {comp_name} {{\n\
                     if let Some(b64) = params.get("previewPngBase64").and_then(Value::as_str) {
                         let clean = b64.split(',').next_back().unwrap_or(b64);
                         if let Ok(bytes) = B64.decode(clean) {
-                            s.preview_png = Some(bytes);
+                            s.set_preview_png_silent(&bytes);
                         }
                     }
                     // Context heartbeats stay silent on rev/broadcast to avoid feedback loops.
@@ -3046,25 +3053,33 @@ public component {comp_name} {{\n\
                     return Err(format!("Unknown session command \"{other}\"."));
                 }
             }
-            s.rev += 1;
             if let Some((label, by)) = post_checkpoint {
-                s.record_checkpoint(label, by, origin, s.last_style_id.clone());
+                let mut tx = WorkspaceTransaction::new(origin, by, label);
+                tx.style_id = s.last_style_id.clone();
+                tx.next_meta = Some(s.capture_meta());
+                let commit = s.workspace.commit(tx)?;
+                s.rev = commit.rev;
+            } else if restored_cp.is_none() {
+                s.rev = s.workspace.bump_rev();
             }
             let restored_payload = restored_cp.as_ref().map(|cp| {
                 json!({
                     "rev": s.rev,
-                    "cursor": s.history_cursor,
-                    "canUndo": s.can_undo(),
-                    "canRedo": s.can_redo(),
+                    "cursor": s.workspace.history_cursor(),
+                    "canUndo": s.workspace.can_undo(),
+                    "canRedo": s.workspace.can_redo(),
                     "checkpoint": cp,
                     "engine": s.engine,
                     "renderModuleId": s.render_module_id,
-                    "history": s.history_summaries(),
+                    "history": s.workspace.history_summaries(),
                 })
             });
-            (s.rev, s.snapshot_json(), restored_payload)
+            (s.rev, s.snapshot_json(), restored_payload, restored_events)
         };
 
+        for ev in restored_events {
+            self.emit(session_id, &ev.event_type, rev, ev.payload);
+        }
         self.emit(
             session_id,
             "command_applied",
@@ -3084,37 +3099,48 @@ public component {comp_name} {{\n\
             .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
         Ok(json!({
             "rev": s.rev,
-            "cursor": s.history_cursor,
-            "canUndo": s.can_undo(),
-            "canRedo": s.can_redo(),
-            "entries": s.history_summaries(),
+            "cursor": s.workspace.history_cursor(),
+            "canUndo": s.workspace.can_undo(),
+            "canRedo": s.workspace.can_redo(),
+            "entries": s.workspace.history_summaries(),
+            "blobCount": s.workspace.blob_count(),
         }))
     }
 
     pub fn undo(&self, session_id: &str) -> Result<(Option<ProjectCheckpointSummary>, Value), String> {
-        let (rev, cp, payload, snap) = {
+        let (rev, cp, payload, events, snap) = {
             let mut guard = self.sessions.write().expect("session lock");
             let s = guard
                 .get_mut(session_id)
                 .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
-            let cp = s.apply_undo();
-            if cp.is_some() {
-                s.rev += 1;
-            }
+            let mut events = Vec::new();
+            let cp = if let Some(res) = s.workspace.undo() {
+                s.apply_meta(&res.meta);
+                s.rev = res.rev;
+                let report =
+                    s.run_reactors(&self.reactors, &res.changed_paths, WorkspaceChangeReason::Undo);
+                events = report.events;
+                Some(res.checkpoint)
+            } else {
+                None
+            };
             let payload = cp.as_ref().map(|c| {
                 json!({
                     "rev": s.rev,
-                    "cursor": s.history_cursor,
-                    "canUndo": s.can_undo(),
-                    "canRedo": s.can_redo(),
+                    "cursor": s.workspace.history_cursor(),
+                    "canUndo": s.workspace.can_undo(),
+                    "canRedo": s.workspace.can_redo(),
                     "checkpoint": c,
                     "engine": s.engine,
                     "renderModuleId": s.render_module_id,
-                    "history": s.history_summaries(),
+                    "history": s.workspace.history_summaries(),
                 })
             });
-            (s.rev, cp, payload, s.snapshot_json())
+            (s.rev, cp, payload, events, s.snapshot_json())
         };
+        for ev in events {
+            self.emit(session_id, &ev.event_type, rev, ev.payload);
+        }
         if let Some(p) = payload {
             self.emit(session_id, "project_restored", rev, p);
         }
@@ -3122,29 +3148,39 @@ public component {comp_name} {{\n\
     }
 
     pub fn redo(&self, session_id: &str) -> Result<(Option<ProjectCheckpointSummary>, Value), String> {
-        let (rev, cp, payload, snap) = {
+        let (rev, cp, payload, events, snap) = {
             let mut guard = self.sessions.write().expect("session lock");
             let s = guard
                 .get_mut(session_id)
                 .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
-            let cp = s.apply_redo();
-            if cp.is_some() {
-                s.rev += 1;
-            }
+            let mut events = Vec::new();
+            let cp = if let Some(res) = s.workspace.redo() {
+                s.apply_meta(&res.meta);
+                s.rev = res.rev;
+                let report =
+                    s.run_reactors(&self.reactors, &res.changed_paths, WorkspaceChangeReason::Redo);
+                events = report.events;
+                Some(res.checkpoint)
+            } else {
+                None
+            };
             let payload = cp.as_ref().map(|c| {
                 json!({
                     "rev": s.rev,
-                    "cursor": s.history_cursor,
-                    "canUndo": s.can_undo(),
-                    "canRedo": s.can_redo(),
+                    "cursor": s.workspace.history_cursor(),
+                    "canUndo": s.workspace.can_undo(),
+                    "canRedo": s.workspace.can_redo(),
                     "checkpoint": c,
                     "engine": s.engine,
                     "renderModuleId": s.render_module_id,
-                    "history": s.history_summaries(),
+                    "history": s.workspace.history_summaries(),
                 })
             });
-            (s.rev, cp, payload, s.snapshot_json())
+            (s.rev, cp, payload, events, s.snapshot_json())
         };
+        for ev in events {
+            self.emit(session_id, &ev.event_type, rev, ev.payload);
+        }
         if let Some(p) = payload {
             self.emit(session_id, "project_restored", rev, p);
         }
@@ -3157,27 +3193,35 @@ public component {comp_name} {{\n\
         checkpoint_id: Option<&str>,
         cursor: Option<usize>,
     ) -> Result<(ProjectCheckpointSummary, Value), String> {
-        let (rev, cp, payload, snap) = {
+        let (rev, cp, payload, events, snap) = {
             let mut guard = self.sessions.write().expect("session lock");
             let s = guard
                 .get_mut(session_id)
                 .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
-            let cp = s
-                .restore_checkpoint(checkpoint_id, cursor)
+            let res = s
+                .workspace
+                .restore(checkpoint_id, cursor)
                 .ok_or_else(|| "Requested history checkpoint not found.".to_string())?;
-            s.rev += 1;
+            s.apply_meta(&res.meta);
+            s.rev = res.rev;
+            let report =
+                s.run_reactors(&self.reactors, &res.changed_paths, WorkspaceChangeReason::Restore);
+            let cp = res.checkpoint;
             let payload = json!({
                 "rev": s.rev,
-                "cursor": s.history_cursor,
-                "canUndo": s.can_undo(),
-                "canRedo": s.can_redo(),
+                "cursor": s.workspace.history_cursor(),
+                "canUndo": s.workspace.can_undo(),
+                "canRedo": s.workspace.can_redo(),
                 "checkpoint": cp,
                 "engine": s.engine,
                 "renderModuleId": s.render_module_id,
-                "history": s.history_summaries(),
+                "history": s.workspace.history_summaries(),
             });
-            (s.rev, cp, payload, s.snapshot_json())
+            (s.rev, cp, payload, report.events, s.snapshot_json())
         };
+        for ev in events {
+            self.emit(session_id, &ev.event_type, rev, ev.payload);
+        }
         self.emit(session_id, "project_restored", rev, payload);
         Ok((cp, snap))
     }
@@ -3492,8 +3536,12 @@ public component {comp_name} {{\n\
                     d.active_trigger = Some(cue.clone());
                 }
             }
-            s.rev += 1;
-            cp_id = Some(s.record_checkpoint(label, "ai", author, s.last_style_id.clone()));
+            let mut tx = WorkspaceTransaction::new(author, "ai", label);
+            tx.style_id = s.last_style_id.clone();
+            tx.next_meta = Some(s.capture_meta());
+            let commit = s.workspace.commit(tx)?;
+            s.rev = commit.rev;
+            cp_id = commit.checkpoint_id;
         }
         Ok((s.rev, s.snapshot_json(), cp_id))
     }
@@ -3510,9 +3558,16 @@ public component {comp_name} {{\n\
         let rev = {
             let mut guard = self.sessions.write().expect("session lock");
             if let Some(s) = guard.get_mut(session_id) {
+                let mut tx = WorkspaceTransaction::new("vision", "ai", "Vision lift");
+                tx.record_history = false;
                 if let Some(ref cutout) = result.cutout_png {
                     let hash = sha256_hex(cutout);
-                    s.assets.insert(format!("cutout-{}.png", &hash[..12]), cutout.clone());
+                    tx.ops.push(DocOp::PutBlob {
+                        path: format!("assets/cutout-{}.png", &hash[..12]),
+                        bytes: cutout.clone(),
+                        media_type: Some("image/png".to_string()),
+                        retention: Some(RetentionPolicy::Derived),
+                    });
                     if let Ok(d) = s.active_design_mut() {
                         let target_slot = slot_id.filter(|id| !id.is_empty()).unwrap_or("source");
                         d.slot_assets
@@ -3521,13 +3576,20 @@ public component {comp_name} {{\n\
                 }
                 if let Some(ref mask) = result.mask_png {
                     let hash = sha256_hex(mask);
-                    s.assets.insert(format!("mask-{}.png", &hash[..12]), mask.clone());
+                    tx.ops.push(DocOp::PutBlob {
+                        path: format!("assets/mask-{}.png", &hash[..12]),
+                        bytes: mask.clone(),
+                        media_type: Some("image/png".to_string()),
+                        retention: Some(RetentionPolicy::Derived),
+                    });
                     if let Ok(d) = s.active_design_mut() {
                         d.slot_assets
                             .insert("mask".to_string(), ("image/png".to_string(), mask.clone()));
                     }
                 }
-                s.rev += 1;
+                if let Ok(c) = s.workspace.commit(tx) {
+                    s.rev = c.rev;
+                }
                 Some(s.rev)
             } else {
                 None
@@ -3564,37 +3626,24 @@ impl Session {
             .ok_or_else(|| "No design loaded in this session.".to_string())
     }
 
-    fn can_undo(&self) -> bool {
-        self.history_cursor > 0 && !self.history.is_empty()
+    fn preview_png(&self) -> Option<Vec<u8>> {
+        self.workspace.read_bytes("preview.png").map(|b| b.to_vec())
     }
 
-    fn can_redo(&self) -> bool {
-        !self.history.is_empty() && self.history_cursor + 1 < self.history.len()
+    fn set_preview_png_silent(&mut self, bytes: &[u8]) {
+        let _ = self
+            .workspace
+            .put_derived_blob("preview.png", bytes, Some("image/png"), false);
     }
 
-    fn history_summaries(&self) -> Vec<ProjectCheckpointSummary> {
-        self.history.iter().map(ProjectCheckpoint::summary).collect()
-    }
-
-    fn record_checkpoint(
-        &mut self,
-        label: impl Into<String>,
-        by: &str,
-        author: &str,
-        style_id: Option<String>,
-    ) -> String {
-        if !self.history.is_empty() && self.history_cursor + 1 < self.history.len() {
-            self.history.truncate(self.history_cursor + 1);
-        }
-        self.next_checkpoint_seq += 1;
-        let id = format!("cp-{}", self.next_checkpoint_seq);
-        let design_states: BTreeMap<String, DesignCheckpointState> = self
+    fn capture_meta(&self) -> ProjectMetaState {
+        let design_states = self
             .designs
             .iter()
             .map(|d| {
                 (
                     d.id.clone(),
-                    DesignCheckpointState {
+                    DesignMetaState {
                         params: d.params.clone(),
                         roles: d.roles.clone(),
                         scene: d.scene.clone(),
@@ -3603,86 +3652,69 @@ impl Session {
                 )
             })
             .collect();
-        self.history.push(ProjectCheckpoint {
-            id: id.clone(),
-            rev: self.rev,
-            at_ms: now_epoch_ms(),
-            label: label.into(),
-            by: by.to_string(),
-            author: author.to_string(),
-            style_id,
+        ProjectMetaState {
             engine: self.engine.clone(),
             render_module_id: self.render_module_id.clone(),
             active_design_id: self.active_design_id.clone(),
-            design_states,
+            last_style_id: self.last_style_id.clone(),
             pc_entries: self.pc_entries.clone(),
-            pc_files: self.pc_files.clone(),
-            assets: self.assets.clone(),
-            preview_png: self.preview_png.clone(),
-        });
-        // Keep Original (index 0) and cap total history at 50 checkpoints
-        if self.history.len() > 50 {
-            self.history.remove(1);
+            design_states,
         }
-        self.history_cursor = self.history.len().saturating_sub(1);
-        id
     }
 
-    fn restore_checkpoint_at(&mut self, idx: usize) -> Option<ProjectCheckpointSummary> {
-        let cp = self.history.get(idx)?.clone();
-        self.engine = cp.engine.clone();
-        self.render_module_id = cp.render_module_id.clone();
-        self.active_design_id = cp.active_design_id.clone();
-        self.last_style_id = cp.style_id.clone();
-        self.pc_entries = cp.pc_entries.clone();
-        self.pc_files = cp.pc_files.clone();
-        self.assets = cp.assets.clone();
-        self.preview_png = cp.preview_png.clone();
-        self.html_cache.clear();
+    fn apply_meta(&mut self, meta: &ProjectMetaState) {
+        self.engine = meta.engine.clone();
+        self.render_module_id = meta.render_module_id.clone();
+        self.active_design_id = meta.active_design_id.clone();
+        self.last_style_id = meta.last_style_id.clone();
+        self.pc_entries = meta.pc_entries.clone();
         for d in &mut self.designs {
-            if let Some(st) = cp.design_states.get(&d.id) {
+            if let Some(st) = meta.design_states.get(&d.id) {
                 d.params = st.params.clone();
                 d.roles = st.roles.clone();
                 d.scene = st.scene.clone();
                 d.active_trigger = st.active_trigger.clone();
             }
         }
-        self.history_cursor = idx;
-        Some(cp.summary())
     }
 
-    fn restore_checkpoint(
+    fn run_reactors(
         &mut self,
-        checkpoint_id: Option<&str>,
-        cursor: Option<usize>,
-    ) -> Option<ProjectCheckpointSummary> {
-        let idx = if let Some(id) = checkpoint_id.filter(|s| !s.is_empty()) {
-            self.history.iter().position(|c| c.id == id)?
-        } else if let Some(c) = cursor {
-            if c >= self.history.len() {
-                return None;
-            }
-            c
-        } else {
-            return None;
+        reactors: &WorkspaceReactorRegistry,
+        changed_paths: &[String],
+        reason: WorkspaceChangeReason,
+    ) -> ReactorReport {
+        let report = {
+            let mut ctx = ReactorContext {
+                workspace: &mut self.workspace,
+                html_cache: &mut self.html_cache,
+                pc_entries: &mut self.pc_entries,
+                current_engine: self.engine.as_deref(),
+                rev: self.rev,
+                reason,
+            };
+            reactors.react(&mut ctx, changed_paths)
         };
-        self.restore_checkpoint_at(idx)
-    }
-
-    fn apply_undo(&mut self) -> Option<ProjectCheckpointSummary> {
-        if !self.can_undo() {
-            return None;
+        let mut meta_dirty = false;
+        if let Some(ref eng) = report.inferred_engine {
+            if self.engine.as_deref() != Some(eng.as_str()) {
+                self.engine = Some(eng.clone());
+                meta_dirty = true;
+            }
         }
-        let target = self.history_cursor - 1;
-        self.restore_checkpoint_at(target)
-    }
-
-    fn apply_redo(&mut self) -> Option<ProjectCheckpointSummary> {
-        if !self.can_redo() {
-            return None;
+        if !report.skin_param_updates.is_empty() {
+            if let Ok(d) = self.active_design_mut() {
+                for (k, v) in &report.skin_param_updates {
+                    d.params.insert(k.clone(), v.clone());
+                }
+                meta_dirty = true;
+            }
         }
-        let target = self.history_cursor + 1;
-        self.restore_checkpoint_at(target)
+        if meta_dirty && reason == WorkspaceChangeReason::Commit {
+            let updated_meta = self.capture_meta();
+            self.workspace.update_current_meta(updated_meta);
+        }
+        report
     }
 
     pub fn snapshot_json(&self) -> Value {
@@ -3741,6 +3773,25 @@ impl Session {
             })
             .collect();
 
+        let pc_paths: Vec<String> = self
+            .workspace
+            .list_prefix("pc/")
+            .into_iter()
+            .filter_map(|(p, _)| p.strip_prefix("pc/").map(str::to_string))
+            .collect();
+        let code_paths: Vec<String> = self
+            .workspace
+            .list_prefix("code/")
+            .into_iter()
+            .filter_map(|(p, _)| p.strip_prefix("code/").map(str::to_string))
+            .collect();
+        let engine_paths: Vec<String> = self
+            .workspace
+            .list_prefix("engines/")
+            .into_iter()
+            .filter_map(|(p, _)| p.strip_prefix("engines/").map(str::to_string))
+            .collect();
+
         json!({
             "sessionId": self.id,
             "title": self.title,
@@ -3748,18 +3799,19 @@ impl Session {
             "renderModuleId": self.render_module_id,
             "rev": self.rev,
             "activeDesignId": self.active_design_id,
-            "canUndo": self.can_undo(),
-            "canRedo": self.can_redo(),
-            "historyCursor": self.history_cursor,
-            "history": self.history_summaries(),
+            "canUndo": self.workspace.can_undo(),
+            "canRedo": self.workspace.can_redo(),
+            "historyCursor": self.workspace.history_cursor(),
+            "history": self.workspace.history_summaries(),
             "focus": self.focus,
             "awareness": self.awareness.active_list(now_epoch_ms()),
             "staging": self.staging,
             "sources": self.sources,
             "pcEntries": self.pc_entries,
-            "pcPaths": self.pc_files.keys().cloned().collect::<Vec<_>>(),
-            "codePaths": self.code_files.keys().cloned().collect::<Vec<_>>(),
-            "enginePaths": self.engine_files.keys().cloned().collect::<Vec<_>>(),
+            "pcPaths": pc_paths,
+            "codePaths": code_paths,
+            "enginePaths": engine_paths,
+            "docCount": self.workspace.list_all().len(),
             "conversations": conversation_summary,
             "styleSuggestions": style_suggestions,
             "designs": designs,

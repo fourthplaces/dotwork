@@ -410,6 +410,62 @@ pub fn tools_list() -> Value {
                 "required": ["sessionId", "text"]
             }
         }),
+        json!({
+            "name": "dotwork_workspace_docs",
+            "description": "List every document in the session's unified WorkspaceDocumentStore (sources/*, pc/*, code/*, engines/*, shaders/*, assets/*) with SHA-256, kind, mediaType, and retention policy.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "sessionId": { "type": "string" }
+                },
+                "required": ["sessionId"]
+            },
+            "annotations": { "readOnlyHint": true }
+        }),
+        json!({
+            "name": "dotwork_workspace_read",
+            "description": "Read any document (text or binary) from the session's unified WorkspaceDocumentStore by virtual path (e.g. \"code/behavior.ts\", \"pc/card.pc\", \"sources/skyline.png\").",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "sessionId": { "type": "string" },
+                    "path": { "type": "string" }
+                },
+                "required": ["sessionId", "path"]
+            },
+            "annotations": { "readOnlyHint": true }
+        }),
+        json!({
+            "name": "dotwork_workspace_tx",
+            "description": "Apply an atomic multi-file transaction to the Studio WorkspaceDocumentStore across ANY file types (.pc, JS/TS, shaders, custom engines, assets). Automatically records ONE undoable delta history step and triggers all interested engine reactors (JS bundler, HTML VDOM differ, Brushwork lowering, Skin tokens).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "sessionId": { "type": "string" },
+                    "label": { "type": "string", "description": "Short history label shown in Studio Undo/Redo scrubber." },
+                    "ops": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "op": { "type": "string", "enum": ["put_text", "patch_text", "put_blob", "delete", "move"] },
+                                "path": { "type": "string" },
+                                "content": { "type": "string" },
+                                "startByte": { "type": "integer" },
+                                "endByte": { "type": "integer" },
+                                "replacement": { "type": "string" },
+                                "dataBase64": { "type": "string" },
+                                "mediaType": { "type": "string" },
+                                "from": { "type": "string" },
+                                "to": { "type": "string" }
+                            },
+                            "required": ["op"]
+                        }
+                    }
+                },
+                "required": ["sessionId", "ops"]
+            }
+        }),
     ]);
     json!({ "tools": tools })
 }
@@ -1340,6 +1396,63 @@ async fn call_tool(store: Arc<SessionStore>, name: &str, args: Value) -> Result<
                 "sessionId": sid,
                 "thread": thread,
                 "message": saved,
+            })))
+        }
+        "dotwork_workspace_docs" => {
+            let sid = str_arg("sessionId")?;
+            let docs = store.list_workspace_docs(&sid)?;
+            Ok(ToolReply::json(&json!({
+                "ok": true,
+                "sessionId": sid,
+                "docs": docs,
+            })))
+        }
+        "dotwork_workspace_read" => {
+            let sid = str_arg("sessionId")?;
+            let path = str_arg("path")?;
+            let Some((doc_ref, bytes)) = store.read_workspace_doc(&sid, &path)? else {
+                return Err(format!("Document \"{path}\" not found in session \"{sid}\"."));
+            };
+            if doc_ref.kind == crate::workspace_store::DocKind::Text {
+                Ok(ToolReply::json(&json!({
+                    "ok": true,
+                    "sessionId": sid,
+                    "path": path,
+                    "doc": doc_ref,
+                    "content": String::from_utf8_lossy(&bytes),
+                })))
+            } else {
+                let mut reply = ToolReply::json(&json!({
+                    "ok": true,
+                    "sessionId": sid,
+                    "path": path,
+                    "doc": doc_ref,
+                }));
+                if doc_ref.media_type == "image/png" {
+                    reply = reply.with_png(&bytes);
+                }
+                Ok(reply)
+            }
+        }
+        "dotwork_workspace_tx" => {
+            let sid = str_arg("sessionId")?;
+            let tx = crate::workspace_store::parse_workspace_tx_from_json(
+                &args,
+                &mcp_client_name,
+                "ai",
+            )?;
+            let (commit, report, snap) = store.apply_workspace_transaction(&sid, tx)?;
+            Ok(ToolReply::json(&json!({
+                "ok": true,
+                "sessionId": sid,
+                "rev": commit.rev,
+                "checkpointId": commit.checkpoint_id,
+                "changedPaths": commit.changed_paths,
+                "hotReloaded": report.hot_reloaded,
+                "bundleOk": report.bundle_ok,
+                "pcDiagnostics": report.pc_diagnostics,
+                "codeDiagnostics": report.code_diagnostics,
+                "snapshot": snap,
             })))
         }
         other => Err(format!("Unknown MCP tool \"{other}\"")),

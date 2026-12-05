@@ -1484,3 +1484,202 @@ async fn chat_rerender_direction_change_and_full_undo_redo_history() {
     assert!(conv.iter().any(|m| m.role == "user" && m.text.contains("midnight nocturne")));
     assert!(conv.iter().any(|m| m.role == "user" && m.text.contains("HTML / React card")));
 }
+
+#[tokio::test]
+async fn unified_workspace_doc_store_agent_js_and_pc_tx_reactors_and_undo_redo() {
+    let store = SessionStore::new(
+        LlmDesignerProvider::from_env(),
+        AutoVisionProvider::from_env(),
+        false,
+    );
+    let mut rx = store.subscribe();
+    let (sid, _, _) = store
+        .open_session(OpenSessionInput {
+            title: Some("Unified Workspace Test".to_string()),
+            ..Default::default()
+        })
+        .unwrap();
+
+    // 1. Load an image into the same unified WorkspaceDocumentStore under `sources/`
+    let mut img = image::RgbaImage::from_pixel(32, 32, image::Rgba([64, 140, 220, 255]));
+    img.put_pixel(16, 16, image::Rgba([255, 220, 90, 255]));
+    let mut png_bytes = Vec::new();
+    image::DynamicImage::ImageRgba8(img)
+        .write_to(&mut std::io::Cursor::new(&mut png_bytes), image::ImageFormat::Png)
+        .unwrap();
+    store
+        .ingest_attachments(
+            &sid,
+            vec![dotwork_server::ingest::AttachmentInput {
+                filename: "ref.png".to_string(),
+                bytes: Some(png_bytes.clone()),
+                disk_path: None,
+                media_type: Some("image/png".to_string()),
+                role: None,
+                note: None,
+            }],
+            "designer",
+        )
+        .unwrap();
+
+    // 2. Agent submits ONE atomic multi-file transaction via MCP (`dotwork_workspace_tx`)
+    //    creating BOTH JavaScript (`code/behavior.ts`) AND Paperclip (`pc/card.pc`)!
+    let mcp_tx1 = dotwork_server::mcp::handle_rpc(
+        store.clone(),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "dotwork_workspace_tx",
+                "arguments": {
+                    "sessionId": sid,
+                    "label": "Agent created card + spring JS",
+                    "ops": [
+                        {
+                            "op": "put_text",
+                            "path": "code/behavior.ts",
+                            "content": "export const stiffness = 12;\nexport function tick(t: number) { return Math.sin(t * stiffness); }\n"
+                        },
+                        {
+                            "op": "put_text",
+                            "path": "pc/card.pc",
+                            "content": "target html\npublic component HeroCard {\n  render div root {\n    style { padding: 16px }\n    text \"Hello v1\"\n  }\n}\n"
+                        }
+                    ]
+                }
+            }
+        }),
+    )
+    .await;
+    assert_eq!(mcp_tx1["result"]["isError"], false, "mcp tx1 failed: {mcp_tx1}");
+    let tx1_text = mcp_tx1["result"]["content"][0]["text"].as_str().unwrap();
+    let tx1_body: Value = serde_json::from_str(tx1_text).unwrap();
+    assert_eq!(tx1_body["ok"], true);
+    assert_eq!(tx1_body["bundleOk"], true);
+    assert_eq!(tx1_body["hotReloaded"], true);
+
+    // Seed HTML cache via compile so the next edit produces minimal HtmlPatches!
+    let _ = store.compile_pc_engine(&sid, "card.pc").unwrap();
+
+    // Verify all documents (image + JS + .pc) live in ONE unified WorkspaceDocumentStore
+    let docs = store.list_workspace_docs(&sid).unwrap();
+    assert!(docs.iter().any(|d| d.path.starts_with("sources/") && d.path.ends_with("ref.png")));
+    assert!(docs.iter().any(|d| d.path == "code/behavior.ts"));
+    assert!(docs.iter().any(|d| d.path == "pc/card.pc"));
+
+    // Drain events from tx1 and verify BOTH CodeBundlerReactor AND HtmlReactor fired
+    let mut saw_code = false;
+    let mut saw_pc = false;
+    while let Ok(ev) = rx.try_recv() {
+        if ev.event_type == "code_updated" {
+            saw_code = true;
+        }
+        if ev.event_type == "pc_updated" {
+            saw_pc = true;
+        }
+    }
+    assert!(saw_code, "expected CodeBundlerReactor to emit code_updated");
+    assert!(saw_pc, "expected HtmlReactor to emit pc_updated");
+
+    // 3. Agent range-patches JS (`stiffness = 12` -> `stiffness = 48`) AND updates card text in ONE tx
+    let cur_js = store.read_code_file(&sid, "behavior.ts").unwrap().unwrap();
+    let start = cur_js.find("12").unwrap();
+    let mcp_tx2 = dotwork_server::mcp::handle_rpc(
+        store.clone(),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "dotwork_workspace_tx",
+                "arguments": {
+                    "sessionId": sid,
+                    "label": "Agent tuned JS stiffness + card copy",
+                    "ops": [
+                        {
+                            "op": "patch_text",
+                            "path": "code/behavior.ts",
+                            "startByte": start,
+                            "endByte": start + 2,
+                            "replacement": "48"
+                        },
+                        {
+                            "op": "put_text",
+                            "path": "pc/card.pc",
+                            "content": "target html\npublic component HeroCard {\n  render div root {\n    style { padding: 16px }\n    text \"Hello v2\"\n  }\n}\n"
+                        }
+                    ]
+                }
+            }
+        }),
+    )
+    .await;
+    assert_eq!(mcp_tx2["result"]["isError"], false, "mcp tx2 failed: {mcp_tx2}");
+    assert!(store
+        .read_code_file(&sid, "behavior.ts")
+        .unwrap()
+        .unwrap()
+        .contains("stiffness = 48"));
+    assert!(store
+        .read_pc_file(&sid, "card.pc")
+        .unwrap()
+        .unwrap()
+        .contains("Hello v2"));
+
+    // Clear queue before Undo so we verify Undo ALSO triggers reactors!
+    while rx.try_recv().is_ok() {}
+
+    // 4. Undo -> reverts BOTH JS (`48` -> `12`) AND `pc/card.pc` (`v2` -> `v1`) atomically,
+    //    AND fires CodeBundlerReactor + HtmlReactor (with incremental HtmlPatches)!
+    let (_cp, snap_u1) = store.undo(&sid).expect("undo tx2");
+    assert_eq!(snap_u1["historyCursor"], 1);
+    assert!(store
+        .read_code_file(&sid, "behavior.ts")
+        .unwrap()
+        .unwrap()
+        .contains("stiffness = 12"));
+    assert!(store
+        .read_pc_file(&sid, "card.pc")
+        .unwrap()
+        .unwrap()
+        .contains("Hello v1"));
+
+    let mut undo_saw_code = false;
+    let mut undo_saw_html_patch = false;
+    while let Ok(ev) = rx.try_recv() {
+        if ev.event_type == "code_updated" {
+            undo_saw_code = true;
+        }
+        if ev.event_type == "pc_updated"
+            && ev.payload["htmlPatches"]
+                .as_array()
+                .is_some_and(|arr| !arr.is_empty())
+        {
+            undo_saw_html_patch = true;
+        }
+    }
+    assert!(undo_saw_code, "expected Undo to trigger CodeBundlerReactor");
+    assert!(undo_saw_html_patch, "expected Undo to emit incremental HtmlPatch diff");
+
+    // 5. Undo again -> removes both `code/behavior.ts` & `pc/card.pc`, while immutable image source remains intact!
+    let (_cp0, snap_u0) = store.undo(&sid).expect("undo tx1");
+    assert_eq!(snap_u0["historyCursor"], 0);
+    assert!(store.read_code_file(&sid, "behavior.ts").unwrap().is_none());
+    assert!(store.read_pc_file(&sid, "card.pc").unwrap().is_none());
+    assert_eq!(store.list_sources(&sid).unwrap().sources.len(), 1);
+
+    // 6. Redo twice -> restores JS (`stiffness = 48`) and HTML (`Hello v2`) cleanly!
+    store.redo(&sid).unwrap();
+    store.redo(&sid).unwrap();
+    assert!(store
+        .read_code_file(&sid, "behavior.ts")
+        .unwrap()
+        .unwrap()
+        .contains("stiffness = 48"));
+    assert!(store
+        .read_pc_file(&sid, "card.pc")
+        .unwrap()
+        .unwrap()
+        .contains("Hello v2"));
+}

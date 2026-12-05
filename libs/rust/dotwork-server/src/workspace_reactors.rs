@@ -1,0 +1,540 @@
+//! Pluggable, engine-blind [`WorkspaceReactor`] registry.
+//!
+//! Mirrors Paperclip's decoupled domain-engine pattern (`paperclip/libs/workspace/src/server`):
+//! the workspace document store only commits, undoes, or redoes transactions and reports
+//! `changed_paths`. Each engine registers a [`WorkspaceReactor`] that declares the paths it
+//! watches, reads virtual documents via [`WorkspaceReader`], maintains its own derived cache &
+//! differ, and emits minimal engine-specific patches/events.
+
+use std::collections::BTreeMap;
+use std::ffi::OsStr;
+use std::path::Path;
+
+use serde_json::{json, Value};
+
+use crate::code_bundler::{bundle_code_entry, BundleTarget, CodeDiagnostic};
+use crate::dotproj::PcEntrypoint;
+use crate::workspace_store::{WorkspaceDocumentStore, WorkspaceReader};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkspaceChangeReason {
+    Commit,
+    Undo,
+    Redo,
+    Restore,
+}
+
+#[derive(Debug, Clone)]
+pub struct ReactorEvent {
+    pub event_type: String,
+    pub payload: Value,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ReactorReport {
+    pub events: Vec<ReactorEvent>,
+    pub hot_reloaded: bool,
+    pub pc_diagnostics: Vec<paperclip::Diagnostic>,
+    pub code_diagnostics: Vec<CodeDiagnostic>,
+    pub bundle_ok: bool,
+    pub bundler: Option<String>,
+    pub html_output: Option<paperclip_html::HtmlCssOutput>,
+    pub html_patches: Option<Vec<paperclip_html::HtmlPatch>>,
+    pub html_patches_by_canvas: BTreeMap<String, Vec<paperclip_html::HtmlPatch>>,
+    pub nodes: Option<Vec<paperclip_engine::RenderedNode>>,
+    /// Updated skin params from a Token File edit (`param_id -> Value`).
+    pub skin_param_updates: BTreeMap<String, Value>,
+    /// Optional engine switch requested by a reactor (e.g. Brushwork `.pc` compiled `book.json`).
+    pub inferred_engine: Option<String>,
+}
+
+pub struct ReactorContext<'a> {
+    pub workspace: &'a mut WorkspaceDocumentStore,
+    pub html_cache: &'a mut BTreeMap<String, paperclip_html::HtmlCssOutput>,
+    pub pc_entries: &'a mut Vec<PcEntrypoint>,
+    pub current_engine: Option<&'a str>,
+    pub rev: u64,
+    pub reason: WorkspaceChangeReason,
+}
+
+pub trait WorkspaceReactor: Send + Sync {
+    fn id(&self) -> &str;
+    fn interests(&self, changed_paths: &[String]) -> bool;
+    fn react(
+        &self,
+        ctx: &mut ReactorContext<'_>,
+        changed_paths: &[String],
+        report: &mut ReactorReport,
+    );
+}
+
+pub struct WorkspaceReactorRegistry {
+    reactors: Vec<Box<dyn WorkspaceReactor>>,
+}
+
+impl WorkspaceReactorRegistry {
+    pub fn with_builtins() -> Self {
+        Self {
+            reactors: vec![
+                Box::new(PaperclipSyncReactor),
+                Box::new(HtmlReactor),
+                Box::new(BrushworkReactor),
+                Box::new(SkinTokenReactor),
+                Box::new(CodeBundlerReactor),
+                Box::new(CustomEngineReactor),
+            ],
+        }
+    }
+
+    pub fn register(&mut self, reactor: Box<dyn WorkspaceReactor>) {
+        self.reactors.push(reactor);
+    }
+
+    pub fn react(&self, ctx: &mut ReactorContext<'_>, changed_paths: &[String]) -> ReactorReport {
+        let mut report = ReactorReport {
+            bundle_ok: true,
+            ..ReactorReport::default()
+        };
+        if changed_paths.is_empty() {
+            return report;
+        }
+        for reactor in &self.reactors {
+            if reactor.interests(changed_paths) {
+                reactor.react(ctx, changed_paths, &mut report);
+            }
+        }
+        report
+    }
+}
+
+fn pc_loader_from_workspace(workspace: &WorkspaceDocumentStore) -> paperclip::MemoryFileLoader {
+    let mut mem = paperclip::MemoryFileLoader::default();
+    for (rel, content) in workspace.text_map_under("pc/") {
+        mem = mem.with_file(rel, content);
+    }
+    mem
+}
+
+fn changed_pc_rel_paths(changed_paths: &[String]) -> Vec<String> {
+    changed_paths
+        .iter()
+        .filter_map(|p| p.strip_prefix("pc/"))
+        .filter(|rel| rel.ends_with(".pc"))
+        .map(str::to_string)
+        .collect()
+}
+
+/// Keeps `pc_entries` targets/labels in sync with `pc/*.pc` documents and validates them.
+struct PaperclipSyncReactor;
+
+impl WorkspaceReactor for PaperclipSyncReactor {
+    fn id(&self) -> &str {
+        "paperclip-sync"
+    }
+
+    fn interests(&self, changed_paths: &[String]) -> bool {
+        changed_paths
+            .iter()
+            .any(|p| p.starts_with("pc/") && p.ends_with(".pc"))
+    }
+
+    fn react(
+        &self,
+        ctx: &mut ReactorContext<'_>,
+        changed_paths: &[String],
+        report: &mut ReactorReport,
+    ) {
+        let rels = changed_pc_rel_paths(changed_paths);
+        let mem = pc_loader_from_workspace(ctx.workspace);
+        let engine_files = ctx.workspace.text_map_under("engines/");
+        let mut reg = dotwork_paperclip::dotwork_engine_registry();
+        for (path, content) in &engine_files {
+            if path.ends_with("schema.json") {
+                let _ = reg.register_json_schema(content);
+            }
+        }
+        let schemas = reg.schema_registry();
+
+        for rel in &rels {
+            let full = format!("pc/{rel}");
+            let Some(content) = ctx.workspace.read_text(&full) else {
+                ctx.pc_entries.retain(|e| e.path != *rel);
+                continue;
+            };
+            if let Ok(parsed) = paperclip::parse_document(&content, rel) {
+                let target = parsed.effective_target().to_string();
+                let stem = Path::new(rel)
+                    .file_stem()
+                    .and_then(OsStr::to_str)
+                    .unwrap_or("main")
+                    .to_string();
+                if let Some(existing) = ctx.pc_entries.iter_mut().find(|e| e.path == *rel) {
+                    existing.target = target;
+                } else {
+                    ctx.pc_entries.push(PcEntrypoint {
+                        id: stem.clone(),
+                        path: rel.clone(),
+                        target,
+                        label: stem,
+                        active: false,
+                    });
+                }
+                if let Ok(graph) = paperclip::PcGraph::load(rel, &mem) {
+                    let diags = paperclip::validate_graph(&graph, &schemas);
+                    report.pc_diagnostics.extend(diags);
+                }
+            }
+        }
+    }
+}
+
+/// HTML / React Engine Reactor: lowers affected `target html` canvases, diffs against
+/// `html_cache`, and emits minimal incremental `HtmlPatch`es!
+struct HtmlReactor;
+
+impl WorkspaceReactor for HtmlReactor {
+    fn id(&self) -> &str {
+        "html"
+    }
+
+    fn interests(&self, changed_paths: &[String]) -> bool {
+        changed_paths
+            .iter()
+            .any(|p| p.starts_with("pc/") && p.ends_with(".pc"))
+    }
+
+    fn react(
+        &self,
+        ctx: &mut ReactorContext<'_>,
+        changed_paths: &[String],
+        report: &mut ReactorReport,
+    ) {
+        let rels = changed_pc_rel_paths(changed_paths);
+        let mem = pc_loader_from_workspace(ctx.workspace);
+
+        let mut html_entries = Vec::new();
+        let mut include_all_html = false;
+        let mut primary_target = "any".to_string();
+
+        for rel in &rels {
+            let target = ctx
+                .pc_entries
+                .iter()
+                .find(|e| e.path == *rel)
+                .map(|e| e.target.as_str())
+                .unwrap_or("any");
+            if primary_target == "any" && target != "any" {
+                primary_target = target.to_string();
+            }
+            if target == "html" {
+                if !html_entries.contains(rel) {
+                    html_entries.push(rel.clone());
+                }
+            } else if target == "any" {
+                include_all_html = true;
+            }
+        }
+        if include_all_html {
+            for entry in ctx.pc_entries.iter() {
+                if entry.target == "html" && !html_entries.contains(&entry.path) {
+                    html_entries.push(entry.path.clone());
+                }
+            }
+        }
+
+        for html_path in &html_entries {
+            if let Ok(graph) = paperclip::PcGraph::load(html_path, &mem) {
+                if let Ok(next_out) = paperclip_html::lower_html_css(&graph) {
+                    if let Some(prev_out) = ctx.html_cache.get(html_path) {
+                        let patches = paperclip_html::diff_html(prev_out, &next_out);
+                        if report.html_patches.is_none() {
+                            report.html_patches = Some(patches.clone());
+                        }
+                        report
+                            .html_patches_by_canvas
+                            .insert(html_path.clone(), patches);
+                    }
+                    if report.nodes.is_none() {
+                        report.nodes = Some(paperclip_html::build_html_rendered_tree(&next_out));
+                    }
+                    ctx.html_cache.insert(html_path.clone(), next_out.clone());
+                    if report.html_output.is_none() {
+                        report.html_output = Some(next_out);
+                    }
+                    report.hot_reloaded = true;
+                }
+            }
+        }
+
+        if let Some(first_rel) = rels.first() {
+            let target = ctx
+                .pc_entries
+                .iter()
+                .find(|e| e.path == *first_rel)
+                .map(|e| e.target.clone())
+                .unwrap_or(primary_target);
+            report.events.push(ReactorEvent {
+                event_type: "pc_updated".to_string(),
+                payload: json!({
+                    "path": first_rel,
+                    "target": target,
+                    "hotReloaded": report.hot_reloaded,
+                    "diagnostics": report.pc_diagnostics,
+                    "htmlPatches": report.html_patches,
+                    "htmlPatchesByCanvas": report.html_patches_by_canvas,
+                    "rev": ctx.rev,
+                }),
+            });
+        }
+    }
+}
+
+/// Brushwork Engine Reactor: re-lowers `assets/book.json` (preserving sampled paintings!)
+/// whenever a `target dotwork/brushwork` or pure Token File changes directly.
+struct BrushworkReactor;
+
+impl WorkspaceReactor for BrushworkReactor {
+    fn id(&self) -> &str {
+        "dotwork/brushwork"
+    }
+
+    fn interests(&self, changed_paths: &[String]) -> bool {
+        // If `assets/book.json` was ALREADY written explicitly (e.g. by BrushworkSynthesizer or
+        // Undo/Redo restoring the exact checkpointed `book.json`), don't clobber it!
+        if changed_paths.iter().any(|p| p == "assets/book.json") {
+            return false;
+        }
+        changed_paths
+            .iter()
+            .any(|p| p.starts_with("pc/") && p.ends_with(".pc"))
+    }
+
+    fn react(
+        &self,
+        ctx: &mut ReactorContext<'_>,
+        changed_paths: &[String],
+        report: &mut ReactorReport,
+    ) {
+        // On Undo/Redo/Restore, `WorkspaceDocumentStore` already restored the exact checkpointed
+        // `assets/book.json` blob from `BlobStore` — never overwrite it by re-lowering!
+        if ctx.reason != WorkspaceChangeReason::Commit {
+            return;
+        }
+        let rels = changed_pc_rel_paths(changed_paths);
+        let mem = pc_loader_from_workspace(ctx.workspace);
+
+        let mut brushwork_entries = Vec::new();
+        let mut include_all = false;
+        for rel in &rels {
+            let target = ctx
+                .pc_entries
+                .iter()
+                .find(|e| e.path == *rel)
+                .map(|e| e.target.as_str())
+                .unwrap_or("any");
+            if target == "dotwork/brushwork" {
+                if !brushwork_entries.contains(rel) {
+                    brushwork_entries.push(rel.clone());
+                }
+            } else if target == "any" {
+                include_all = true;
+            }
+        }
+        if include_all {
+            for entry in ctx.pc_entries.iter() {
+                if entry.target == "dotwork/brushwork" && !brushwork_entries.contains(&entry.path) {
+                    brushwork_entries.push(entry.path.clone());
+                }
+            }
+        }
+
+        for bw_path in brushwork_entries {
+            if let Ok(graph) = paperclip::PcGraph::load(&bw_path, &mem) {
+                let existing_paintings = ctx
+                    .workspace
+                    .read_bytes("assets/book.json")
+                    .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+                    .and_then(|v| v.get("paintings").and_then(Value::as_object).cloned())
+                    .unwrap_or_default();
+                if let Ok(book) = dotwork_paperclip::lower_book_with_paintings(
+                    &graph,
+                    None,
+                    &existing_paintings,
+                ) {
+                    if !book.scenes.is_empty() {
+                        let attach = ctx.reason == WorkspaceChangeReason::Commit;
+                        let _ = ctx.workspace.put_derived_blob(
+                            "assets/book.json",
+                            book.to_json().as_bytes(),
+                            Some("application/json"),
+                            attach,
+                        );
+                        report.inferred_engine = Some("particle".to_string());
+                        report.hot_reloaded = true;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// WGSL Skin Reactor: syncs shared Token File color variables onto active WGSL Skin parameters.
+struct SkinTokenReactor;
+
+impl WorkspaceReactor for SkinTokenReactor {
+    fn id(&self) -> &str {
+        "dotwork/skin"
+    }
+
+    fn interests(&self, changed_paths: &[String]) -> bool {
+        changed_paths
+            .iter()
+            .any(|p| p.starts_with("pc/") && p.ends_with(".pc"))
+    }
+
+    fn react(
+        &self,
+        ctx: &mut ReactorContext<'_>,
+        changed_paths: &[String],
+        report: &mut ReactorReport,
+    ) {
+        if ctx.current_engine != Some("render-module") {
+            return;
+        }
+        let rels = changed_pc_rel_paths(changed_paths);
+        let mem = pc_loader_from_workspace(ctx.workspace);
+        for rel in rels {
+            let target = ctx
+                .pc_entries
+                .iter()
+                .find(|e| e.path == rel)
+                .map(|e| e.target.as_str())
+                .unwrap_or("any");
+            if target != "any" {
+                continue;
+            }
+            if let Ok(graph) = paperclip::PcGraph::load(&rel, &mem) {
+                let tokens = graph.collect_visible_tokens(&rel);
+                for (k, expr) in tokens {
+                    if matches!(
+                        k.as_str(),
+                        "gap" | "deep" | "far" | "ink" | "hot1" | "hot2" | "hot3"
+                    ) {
+                        if let Some(hex) = expr.as_str_like() {
+                            report
+                                .skin_param_updates
+                                .insert(k, Value::String(hex.to_string()));
+                            report.hot_reloaded = true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// JavaScript / TypeScript Reactor: automatically bundles modified `code/*` modules to ESM
+/// on edits AND Undo/Redo, broadcasting live diagnostics + hot-reload events!
+struct CodeBundlerReactor;
+
+impl WorkspaceReactor for CodeBundlerReactor {
+    fn id(&self) -> &str {
+        "code-bundler"
+    }
+
+    fn interests(&self, changed_paths: &[String]) -> bool {
+        changed_paths.iter().any(|p| p.starts_with("code/"))
+    }
+
+    fn react(
+        &self,
+        ctx: &mut ReactorContext<'_>,
+        changed_paths: &[String],
+        report: &mut ReactorReport,
+    ) {
+        let all_code = ctx.workspace.text_map_under("code/");
+        for full in changed_paths {
+            let Some(rel) = full.strip_prefix("code/") else {
+                continue;
+            };
+            if !all_code.contains_key(rel) {
+                report.events.push(ReactorEvent {
+                    event_type: "code_updated".to_string(),
+                    payload: json!({
+                        "path": rel,
+                        "deleted": true,
+                        "bundleOk": true,
+                        "diagnostics": [],
+                        "rev": ctx.rev,
+                    }),
+                });
+                report.hot_reloaded = true;
+                continue;
+            }
+            let bundle = bundle_code_entry(&all_code, rel, BundleTarget::WebEsm);
+            if !bundle.ok {
+                report.bundle_ok = false;
+            }
+            report.bundler = Some(bundle.bundler.clone());
+            report.code_diagnostics.extend(bundle.diagnostics.clone());
+            report.events.push(ReactorEvent {
+                event_type: "code_updated".to_string(),
+                payload: json!({
+                    "path": rel,
+                    "bundleOk": bundle.ok,
+                    "diagnostics": bundle.diagnostics,
+                    "rev": ctx.rev,
+                }),
+            });
+            report.hot_reloaded = true;
+        }
+    }
+}
+
+/// Custom Project Engine Reactor: bundles modified `engines/*` scripts and broadcasts reloads.
+struct CustomEngineReactor;
+
+impl WorkspaceReactor for CustomEngineReactor {
+    fn id(&self) -> &str {
+        "custom-engine"
+    }
+
+    fn interests(&self, changed_paths: &[String]) -> bool {
+        changed_paths.iter().any(|p| p.starts_with("engines/"))
+    }
+
+    fn react(
+        &self,
+        ctx: &mut ReactorContext<'_>,
+        changed_paths: &[String],
+        report: &mut ReactorReport,
+    ) {
+        let all_engines = ctx.workspace.text_map_under("engines/");
+        for full in changed_paths {
+            let Some(rel) = full.strip_prefix("engines/") else {
+                continue;
+            };
+            let is_script = rel.ends_with(".ts") || rel.ends_with(".tsx") || rel.ends_with(".js");
+            let (bundle_ok, diags) = if is_script && all_engines.contains_key(rel) {
+                let b = bundle_code_entry(&all_engines, rel, BundleTarget::WebEsm);
+                if !b.ok {
+                    report.bundle_ok = false;
+                }
+                report.code_diagnostics.extend(b.diagnostics.clone());
+                (b.ok, b.diagnostics)
+            } else {
+                (true, Vec::new())
+            };
+            report.events.push(ReactorEvent {
+                event_type: "engine_updated".to_string(),
+                payload: json!({
+                    "path": rel,
+                    "bundleOk": bundle_ok,
+                    "diagnostics": diags,
+                    "rev": ctx.rev,
+                }),
+            });
+            report.hot_reloaded = true;
+        }
+    }
+}

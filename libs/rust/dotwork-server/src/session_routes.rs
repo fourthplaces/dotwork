@@ -98,6 +98,9 @@ pub fn session_routes_inner(store: Arc<SessionStore>) -> Router {
         .route("/api/dotwork/sessions/{id}/history/undo", post(undo_history))
         .route("/api/dotwork/sessions/{id}/history/redo", post(redo_history))
         .route("/api/dotwork/sessions/{id}/history/restore", post(restore_history))
+        .route("/api/dotwork/sessions/{id}/docs", get(list_workspace_docs))
+        .route("/api/dotwork/sessions/{id}/docs/{*path}", get(read_workspace_doc))
+        .route("/api/dotwork/sessions/{id}/tx", post(apply_workspace_tx))
         .route("/api/dotwork/sessions/{id}/vision", post(run_vision))
         .route("/api/dotwork/sessions/{id}/events", get(session_events))
         .route("/api/dotwork/sessions/{id}/ws", get(session_ws))
@@ -581,6 +584,73 @@ async fn restore_history(
         Ok((cp, snapshot)) => ok_json(json!({
             "ok": true,
             "restored": cp,
+            "snapshot": snapshot,
+        })),
+        Err(e) => err_json(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn list_workspace_docs(
+    State(store): State<Arc<SessionStore>>,
+    Path(id): Path<String>,
+) -> Response {
+    match store.list_workspace_docs(&id) {
+        Ok(docs) => ok_json(json!({ "ok": true, "docs": docs })),
+        Err(e) => err_json(StatusCode::NOT_FOUND, e),
+    }
+}
+
+async fn read_workspace_doc(
+    State(store): State<Arc<SessionStore>>,
+    Path((id, path)): Path<(String, String)>,
+) -> Response {
+    match store.read_workspace_doc(&id, &path) {
+        Ok(Some((doc_ref, bytes))) => {
+            if doc_ref.kind == crate::workspace_store::DocKind::Text {
+                let text = String::from_utf8_lossy(&bytes).to_string();
+                ok_json(json!({
+                    "ok": true,
+                    "path": path,
+                    "doc": doc_ref,
+                    "content": text,
+                }))
+            } else {
+                ok_json(json!({
+                    "ok": true,
+                    "path": path,
+                    "doc": doc_ref,
+                    "dataBase64": B64.encode(&bytes),
+                }))
+            }
+        }
+        Ok(None) => err_json(StatusCode::NOT_FOUND, format!("Document \"{path}\" not found.")),
+        Err(e) => err_json(StatusCode::NOT_FOUND, e),
+    }
+}
+
+async fn apply_workspace_tx(
+    State(store): State<Arc<SessionStore>>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Response {
+    let val: Value = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(e) => return err_json(StatusCode::BAD_REQUEST, format!("Invalid JSON: {e}")),
+    };
+    let tx = match crate::workspace_store::parse_workspace_tx_from_json(&val, "designer", "user") {
+        Ok(t) => t,
+        Err(e) => return err_json(StatusCode::BAD_REQUEST, e),
+    };
+    match store.apply_workspace_transaction(&id, tx) {
+        Ok((commit, report, snapshot)) => ok_json(json!({
+            "ok": true,
+            "rev": commit.rev,
+            "checkpointId": commit.checkpoint_id,
+            "changedPaths": commit.changed_paths,
+            "hotReloaded": report.hot_reloaded,
+            "bundleOk": report.bundle_ok,
+            "pcDiagnostics": report.pc_diagnostics,
+            "codeDiagnostics": report.code_diagnostics,
             "snapshot": snapshot,
         })),
         Err(e) => err_json(StatusCode::BAD_REQUEST, e),

@@ -70,6 +70,8 @@ pub mod sessions;
 pub mod synthesis;
 pub mod vision;
 mod watch;
+pub mod workspace_reactors;
+pub mod workspace_store;
 
 pub use code_bundler::{
     bundle_code_entry, find_esbuild_binary, normalize_code_path, BundleOutput, BundleTarget,
