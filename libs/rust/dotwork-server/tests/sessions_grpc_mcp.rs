@@ -838,3 +838,73 @@ async fn multimedia_attachment_ingest_mcp_synthesis_and_dotproj_roundtrip() {
     assert_eq!(reopened_conv.len(), msgs.len());
     assert!(store2.get_asset(&sid2, "book.json").unwrap().is_some());
 }
+
+#[tokio::test]
+async fn live_html_pc_compile_and_incremental_patch_stream() {
+    let store = SessionStore::new(
+        LlmDesignerProvider::from_env(),
+        AutoVisionProvider::from_env(),
+        false,
+    );
+    let (sid, _, _) = store
+        .open_session(OpenSessionInput {
+            source_path: Some(currents_dir()),
+            ..Default::default()
+        })
+        .expect("open session");
+
+    let card_v1 = r##"
+target html
+token accent = #ffffff
+public component Badge {
+  prop label = "Draft"
+  render div root {
+    style {
+      padding: 12px
+      color: var(accent)
+    }
+    text label
+  }
+}
+"##;
+    let first = store
+        .write_pc_file(&sid, "badge.pc", card_v1, "designer")
+        .expect("write badge.pc v1");
+    assert!(first.hot_reloaded);
+    assert!(first.html_output.is_some());
+    assert!(first.html_patches.is_none());
+
+    let compiled = store
+        .compile_pc_engine(&sid, "badge.pc")
+        .expect("compile_pc_engine");
+    assert_eq!(compiled["targetId"], "html");
+    assert_eq!(compiled["capabilities"]["supportsNodeRects"], true);
+    assert_eq!(compiled["capabilities"]["supportsChildMounts"], true);
+
+    let card_v2 = r##"
+target html
+token accent = #52ffd8
+public component Badge {
+  prop label = "Live"
+  render div root {
+    style {
+      padding: 20px
+      color: var(accent)
+    }
+    text label
+  }
+}
+"##;
+    let second = store
+        .write_pc_file(&sid, "badge.pc", card_v2, "designer")
+        .expect("write badge.pc v2");
+    assert!(second.hot_reloaded);
+    let patches = second.html_patches.expect("incremental htmlPatches");
+    assert!(!patches.is_empty());
+    let patches_json = serde_json::to_value(&patches).unwrap();
+    let arr = patches_json.as_array().unwrap();
+    assert!(arr.iter().any(|p| p["op"] == "setRootTokens"));
+    assert!(arr.iter().any(|p| p["op"] == "replaceCssRule"));
+    assert!(arr.iter().any(|p| p["op"] == "setText" && p["value"] == "Live"));
+    assert!(!arr.iter().any(|p| p["op"] == "replaceNode"));
+}

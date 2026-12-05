@@ -18,6 +18,7 @@ dotwork-studio.workspace = true
 dotwork-schema.workspace = true
 dotwork-export.workspace = true
 paperclip.workspace = true
+paperclip-engine.workspace = true
 dotwork-paperclip.workspace = true
 dotwork-player-ffi.workspace = true
 serde.workspace = true

@@ -9,6 +9,8 @@
     "build": "vite build"
   },
   "dependencies": {
+    "@dotwork/html-host": "workspace:*",
+    "@dotwork/stage-protocol": "workspace:*",
     "@dotwork/studio": "workspace:*",
     "@dotwork/ui": "workspace:*",
     "@tauri-apps/api": "^2.2.0",

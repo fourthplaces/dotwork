@@ -101,6 +101,7 @@ pub struct Session {
     pub sources_files: BTreeMap<String, Vec<u8>>,
     pub pc_entries: Vec<PcEntrypoint>,
     pub pc_files: BTreeMap<String, String>,
+    pub html_cache: BTreeMap<String, paperclip::HtmlCssOutput>,
     pub conversations: BTreeMap<String, Vec<ConversationMessage>>,
     pub focus: StudioFocus,
     pub awareness: AwarenessState,
@@ -142,6 +143,9 @@ pub struct WritePcOutcome {
     pub snapshot: Value,
     pub diagnostics: Vec<paperclip::Diagnostic>,
     pub hot_reloaded: bool,
+    pub html_output: Option<paperclip::HtmlCssOutput>,
+    pub html_patches: Option<Vec<paperclip_engine::HtmlPatch>>,
+    pub nodes: Option<Vec<paperclip_engine::RenderedNode>>,
 }
 
 #[derive(Debug, Clone)]
@@ -580,6 +584,7 @@ impl SessionStore {
             sources_files,
             pc_entries,
             pc_files,
+            html_cache: BTreeMap::new(),
             conversations,
             focus: StudioFocus::default(),
             awareness: AwarenessState::default(),
@@ -1563,7 +1568,7 @@ impl SessionStore {
         let parsed = paperclip::parse_document(content, clean).map_err(|e| e.to_string())?;
         let target = parsed.effective_target().to_string();
 
-        let (rev, snap, diagnostics, hot_reloaded) = {
+        let outcome_tuple = {
             let mut guard = self.sessions.write().expect("session lock");
             let s = guard
                 .get_mut(session_id)
@@ -1654,6 +1659,34 @@ impl SessionStore {
                 }
             }
 
+            // Live hot-reload & incremental VDOM/CSSOM diffing for `target html` `.pc` entries
+            let html_entry = if target == "html" {
+                Some(clean.to_string())
+            } else if clean == "theme.pc" {
+                s.pc_entries
+                    .iter()
+                    .find(|e| e.target == "html")
+                    .map(|e| e.path.clone())
+            } else {
+                None
+            };
+            let mut html_output: Option<paperclip::HtmlCssOutput> = None;
+            let mut html_patches: Option<Vec<paperclip_engine::HtmlPatch>> = None;
+            let mut nodes: Option<Vec<paperclip_engine::RenderedNode>> = None;
+            if let Some(html_path) = html_entry {
+                if let Ok(graph) = paperclip::PcGraph::load(&html_path, &mem) {
+                    if let Ok(next_out) = paperclip::lower_html_css(&graph) {
+                        if let Some(prev_out) = s.html_cache.get(&html_path) {
+                            html_patches = Some(paperclip_engine::diff_html(prev_out, &next_out));
+                        }
+                        nodes = Some(paperclip_engine::build_html_rendered_tree(&next_out));
+                        s.html_cache.insert(html_path, next_out.clone());
+                        html_output = Some(next_out);
+                        hot_reloaded = true;
+                    }
+                }
+            }
+
             s.rev += 1;
             s.conversations
                 .entry("main".to_string())
@@ -1672,8 +1705,18 @@ impl SessionStore {
                     rev: Some(s.rev),
                     style_id: None,
                 });
-            (s.rev, s.snapshot_json(), diagnostics, hot_reloaded)
+            (
+                s.rev,
+                s.snapshot_json(),
+                diagnostics,
+                hot_reloaded,
+                html_output,
+                html_patches,
+                nodes,
+            )
         };
+
+        let (rev, snap, diagnostics, hot_reloaded, html_output, html_patches, nodes) = outcome_tuple;
 
         self.emit(
             session_id,
@@ -1684,6 +1727,7 @@ impl SessionStore {
                 "target": target,
                 "hotReloaded": hot_reloaded,
                 "diagnostics": diagnostics,
+                "htmlPatches": html_patches,
                 "rev": rev
             }),
         );
@@ -1691,7 +1735,44 @@ impl SessionStore {
             snapshot: snap,
             diagnostics,
             hot_reloaded,
+            html_output,
+            html_patches,
+            nodes,
         })
+    }
+
+    /// Compile any `.pc` file in the session through [`dotwork_paperclip::dotwork_engine_registry`]
+    /// (returning `targetId`, `capabilities`, `nodes`, `payload`, and `diagnostics`).
+    /// For `target html`, also seeds `html_cache` so subsequent edits stream minimal [`HtmlPatch`]es!
+    pub fn compile_pc_engine(&self, session_id: &str, pc_path: &str) -> Result<Value, String> {
+        let clean = pc_path.trim_start_matches('/').trim_start_matches("pc/");
+        let mut sessions = self.sessions.write().expect("session lock");
+        let s = sessions
+            .get_mut(session_id)
+            .ok_or_else(|| format!("Unknown session \"{session_id}\"."))?;
+        if !s.pc_files.contains_key(clean) {
+            return Err(format!("Paperclip file \"{clean}\" not found."));
+        }
+        let mut mem = paperclip::MemoryFileLoader::default();
+        for (k, v) in &s.pc_files {
+            mem = mem.with_file(k.clone(), v.clone());
+        }
+        let graph = paperclip::PcGraph::load(clean, &mem)?;
+        let reg = dotwork_paperclip::dotwork_engine_registry();
+        let diagnostics = paperclip::validate_graph(&graph, &reg.schema_registry());
+        let compiled = reg.compile(&graph)?;
+        if compiled.target_id == "html" {
+            if let Ok(out) = paperclip::lower_html_css(&graph) {
+                s.html_cache.insert(clean.to_string(), out);
+            }
+        }
+        Ok(json!({
+            "targetId": compiled.target_id,
+            "capabilities": compiled.capabilities,
+            "nodes": compiled.nodes,
+            "payload": compiled.payload,
+            "diagnostics": diagnostics,
+        }))
     }
 
     pub fn read_pc_file(&self, session_id: &str, rel_path: &str) -> Result<Option<String>, String> {

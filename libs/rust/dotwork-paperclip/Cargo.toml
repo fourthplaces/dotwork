@@ -9,6 +9,7 @@ description = "Dotwork target adapter for Paperclip (.pc): dotwork/skin and dotw
 
 [dependencies]
 paperclip.workspace = true
+paperclip-engine.workspace = true
 dotwork-core.workspace = true
 dotwork-schema.workspace = true
 serde.workspace = true

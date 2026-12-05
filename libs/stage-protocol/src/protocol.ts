@@ -7,6 +7,7 @@
 //     candidates, undo/redo, source slot read, bundle export, multi-canvas board management).
 
 import type { Box } from './geom.ts';
+import type { ComputedNodeState, NodeRect, RenderedNode } from './engine.ts';
 
 export type BookEntity = Record<string, unknown>;
 
@@ -319,6 +320,10 @@ export type RendererCommand =
   | { kind: 'setCalm'; calm: boolean }
   | { kind: 'resetSim' }
   | { kind: 'captureOutput'; requestId: string; format: 'png' }
+  | { kind: 'applyPayload'; payload: unknown }
+  | { kind: 'applyPatches'; patches: unknown[] }
+  | { kind: 'setVariants'; surfaceId?: SurfaceId; variants: Record<string, boolean> }
+  | { kind: 'inspectNode'; nodeId: string }
   | { kind: 'dispose' };
 
 /** Typed past-tense facts emitted by any StageHost (and its optional AuthoringHost). */
@@ -348,7 +353,10 @@ export type RendererFact =
   | { kind: 'layersSynced'; surfaceId: SurfaceId; layers: LayerNode[] }
   | { kind: 'boardSynced'; canvases: BoardCanvasItem[]; activeCanvasId: string }
   | { kind: 'boardStateSnapshotted'; snapshot: PersistedBoardSnapshot }
-  | { kind: 'historySynced'; canUndo: boolean; canRedo: boolean };
+  | { kind: 'historySynced'; canUndo: boolean; canRedo: boolean }
+  | { kind: 'nodeRectsUpdated'; rects: Record<string, NodeRect> }
+  | { kind: 'computedUpdated'; state: ComputedNodeState }
+  | { kind: 'nodesSynced'; nodes: RenderedNode[] };
 
 /** Optional studio-only authoring capability implemented symmetrically by RenderHost, ParticleHost, and future styles. */
 export type AuthoringHost = {
@@ -383,6 +391,8 @@ export type AuthoringHost = {
   toggleCanvasLayer?: (canvasId: string, layerId: string) => void;
   activateCanvasLayer?: (canvasId: string, layerId: string) => void;
   attachCanvasElement: (canvasId: string, canvas: HTMLCanvasElement | null) => void;
+  /** Generalized container mount for non-canvas engines (HTML/CSS Shadow DOM, SVG, custom engines). */
+  attachSurfaceElement?: (surfaceId: SurfaceId, container: HTMLElement | null) => void;
 };
 
 export type StageHost = {

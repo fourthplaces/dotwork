@@ -20,6 +20,12 @@ importers:
 
   designers/dotwork-desktop:
     dependencies:
+      '@dotwork/html-host':
+        specifier: workspace:*
+        version: link:../../libs/html-host
+      '@dotwork/stage-protocol':
+        specifier: workspace:*
+        version: link:../../libs/stage-protocol
       '@dotwork/studio':
         specifier: workspace:*
         version: link:../../libs/studio
@@ -91,6 +97,12 @@ importers:
       vite:
         specifier: ^7.0.0
         version: 7.3.8(@types/node@22.20.7)(tsx@4.23.15)
+
+  libs/html-host:
+    dependencies:
+      '@dotwork/stage-protocol':
+        specifier: workspace:*
+        version: link:../stage-protocol
 
   libs/machine:
     dependencies:

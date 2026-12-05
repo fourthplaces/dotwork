@@ -1,0 +1,129 @@
+//! Universal Paperclip rendering engine protocol types.
+//!
+//! Shared across `html`, `dotwork/skin`, `dotwork/brushwork`, and any third-party/custom
+//! rendering engine embedded in a designer shell. Zero DOM, zero WebGL, zero Dotwork runtime
+//! dependencies (`serde` + `serde_json` + `paperclip` only).
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// Axis-aligned bounding box in frame-local logical pixels (unzoomed artboard coordinates).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Box2D {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+/// Optional CSS/layout box insets (padding, margin, border) for spacing guides.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BoxInsets {
+    pub top: f64,
+    pub right: f64,
+    pub bottom: f64,
+    pub left: f64,
+}
+
+/// Live geometry readout emitted by any rendering engine (`getFrameRects` generalized).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NodeRect {
+    pub node_id: String,
+    pub source_id: String,
+    pub bounds: Box2D,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub padding: Option<BoxInsets>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub margin: Option<BoxInsets>,
+    #[serde(default)]
+    pub z_order: i32,
+}
+
+/// Engine-neutral rendered tree node carrying orthogonal identity domains:
+/// - `id`: unique runtime instance ID inside the frame
+/// - `source_id`: provenance back to the `.pc` AST node
+/// - `instance_id`: optional call-site chain for instance-scoped `override` edits
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RenderedNode {
+    pub id: String,
+    pub source_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance_id: Option<String>,
+    pub label: String,
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mount_target: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub children: Vec<RenderedNode>,
+}
+
+/// On-demand live computed property readout for a selected or inspected node.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ComputedNodeState {
+    pub node_id: String,
+    pub source_id: String,
+    #[serde(default)]
+    pub properties: BTreeMap<String, Value>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub active_variants: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub resolved_tokens: BTreeMap<String, Value>,
+}
+
+/// Declarative capability flags advertised by every registered rendering engine so the
+/// Designer shell enables/disables affordances without hardcoded engine name checks.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EngineCapabilities {
+    pub target_id: String,
+    pub label: String,
+    pub supports_node_rects: bool,
+    pub supports_computed_props: bool,
+    pub supports_variants: bool,
+    pub supports_timeline: bool,
+    pub supports_scenes: bool,
+    pub supports_drivers: bool,
+    pub supports_cues: bool,
+    pub supports_roll_sweep: bool,
+    pub supports_cutout: bool,
+    pub supports_multi_surface: bool,
+    pub supports_child_mounts: bool,
+    pub supports_bundle_export: bool,
+}
+
+/// Unified compiled payload returned by any `PaperclipTargetEngine`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EngineCompileOutput {
+    pub target_id: String,
+    pub capabilities: EngineCapabilities,
+    pub nodes: Vec<RenderedNode>,
+    pub payload: Value,
+}
+
+/// Built-in capability profile for Paperclip's `target html` engine.
+pub fn html_capabilities() -> EngineCapabilities {
+    EngineCapabilities {
+        target_id: "html".to_string(),
+        label: "HTML / CSS / React".to_string(),
+        supports_node_rects: true,
+        supports_computed_props: true,
+        supports_variants: true,
+        supports_timeline: false,
+        supports_scenes: false,
+        supports_drivers: true,
+        supports_cues: false,
+        supports_roll_sweep: false,
+        supports_cutout: false,
+        supports_multi_surface: true,
+        supports_child_mounts: true,
+        supports_bundle_export: true,
+    }
+}

@@ -21,6 +21,8 @@ members = [
     "dotwork-brushwork",
     # Target-agnostic Paperclip (.pc) authoring frontend & HTML/CSS/React compiler.
     "paperclip",
+    # Universal Paperclip rendering engine protocol, VDOM/CSSOM differ, & generic JSON lowerer.
+    "paperclip-engine",
     # Dotwork target adapter for Paperclip (`dotwork/skin` and `dotwork/brushwork`).
     "dotwork-paperclip",
     # The Studio over local HTTP/SSE/WebSocket for the Web Designer (`dotwork-serve`).
@@ -66,4 +68,5 @@ dotwork-player-ffi = { path = "dotwork-player-ffi" }
 # window isn't compiled into them; the crate's own binary keeps its default `window` feature.
 dotwork-brushwork = { path = "dotwork-brushwork", default-features = false }
 paperclip = { path = "paperclip" }
+paperclip-engine = { path = "paperclip-engine" }
 dotwork-paperclip = { path = "dotwork-paperclip" }

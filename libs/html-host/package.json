@@ -1,0 +1,16 @@
+{
+  "name": "@dotwork/html-host",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Zero-React Paperclip target html rendering host: Shadow DOM + CSSStyleSheet live VDOM/CSSOM patcher, getFrameRects measurement, on-demand computed styles, and nested cross-target engine mounting.",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "test": "tsx --test test/*.test.ts"
+  },
+  "dependencies": {
+    "@dotwork/stage-protocol": "workspace:*"
+  }
+}

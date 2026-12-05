@@ -700,6 +700,7 @@ dependencies = [
  "dotwork-export",
  "dotwork-schema",
  "paperclip",
+ "paperclip-engine",
  "serde",
  "serde_json",
 ]
@@ -737,6 +738,7 @@ dependencies = [
  "futures-util",
  "image",
  "paperclip",
+ "paperclip-engine",
  "prost",
  "reqwest",
  "serde",
@@ -2078,6 +2080,15 @@ dependencies = [
 name = "paperclip"
 version = "0.1.0"
 dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "paperclip-engine"
+version = "0.1.0"
+dependencies = [
+ "paperclip",
  "serde",
  "serde_json",
 ]

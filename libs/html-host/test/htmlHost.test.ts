@@ -1,0 +1,297 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  RenderEngineRegistry,
+  type HtmlCssOutput,
+  type HtmlPatch,
+  type StageHost,
+} from '@dotwork/stage-protocol';
+import { HtmlPatchSurface, htmlEnginePlugin } from '../src/index.ts';
+
+// Minimal zero-dependency DOM mock for Node unit tests of HtmlPatchSurface
+class MockNode {
+  nodeType: number;
+  parentNode: MockElement | null = null;
+  childNodes: MockNode[] = [];
+  private _text = '';
+
+  constructor(nodeType: number, text = '') {
+    this.nodeType = nodeType;
+    this._text = text;
+  }
+
+  get textContent(): string {
+    if (this.nodeType === 3) return this._text;
+    if (this.childNodes.length === 0) return this._text;
+    return this.childNodes.map((c) => c.textContent).join('');
+  }
+
+  set textContent(v: string) {
+    this._text = v;
+    this.childNodes = [];
+  }
+
+  get firstChild(): MockNode | null {
+    return this.childNodes[0] ?? null;
+  }
+
+  appendChild(child: MockNode): MockNode {
+    if (child.parentNode) child.parentNode.removeChild(child);
+    child.parentNode = this as unknown as MockElement;
+    this.childNodes.push(child);
+    return child;
+  }
+
+  insertBefore(child: MockNode, ref: MockNode | null): MockNode {
+    if (child.parentNode) child.parentNode.removeChild(child);
+    child.parentNode = this as unknown as MockElement;
+    if (!ref) {
+      this.childNodes.push(child);
+      return child;
+    }
+    const idx = this.childNodes.indexOf(ref);
+    if (idx < 0) this.childNodes.push(child);
+    else this.childNodes.splice(idx, 0, child);
+    return child;
+  }
+
+  removeChild(child: MockNode): MockNode {
+    const idx = this.childNodes.indexOf(child);
+    if (idx >= 0) this.childNodes.splice(idx, 1);
+    child.parentNode = null;
+    return child;
+  }
+
+  replaceChild(next: MockNode, prev: MockNode): MockNode {
+    const idx = this.childNodes.indexOf(prev);
+    if (idx >= 0) {
+      prev.parentNode = null;
+      next.parentNode = this as unknown as MockElement;
+      this.childNodes[idx] = next;
+    }
+    return prev;
+  }
+
+  remove(): void {
+    this.parentNode?.removeChild(this);
+  }
+}
+
+class MockElement extends MockNode {
+  tagName: string;
+  attrs = new Map<string, string>();
+  style: Record<string, string> = {};
+  className = '';
+  ownerDocument: MockDocument;
+  sheet = {
+    cssRules: [] as string[],
+    insertRule(rule: string, index: number) {
+      this.cssRules.splice(index, 0, rule);
+      return index;
+    },
+    deleteRule(index: number) {
+      this.cssRules.splice(index, 1);
+    },
+  };
+
+  constructor(tag: string, doc: MockDocument) {
+    super(1);
+    this.tagName = tag.toUpperCase();
+    this.ownerDocument = doc;
+  }
+
+  setAttribute(k: string, v: string): void {
+    this.attrs.set(k, v);
+  }
+
+  getAttribute(k: string): string | null {
+    return this.attrs.get(k) ?? null;
+  }
+
+  removeAttribute(k: string): void {
+    this.attrs.delete(k);
+  }
+
+  contains(other: MockNode): boolean {
+    if (other === this) return true;
+    return this.childNodes.some((c) => c === other || (c instanceof MockElement && c.contains(other)));
+  }
+
+  getBoundingClientRect() {
+    return { left: 10, top: 20, width: 200, height: 100 };
+  }
+
+  querySelectorAll(sel: string): MockElement[] {
+    const out: MockElement[] = [];
+    const walk = (el: MockElement) => {
+      if (sel === '[data-pc-node-id]' && el.attrs.has('data-pc-node-id')) out.push(el);
+      for (const ch of el.childNodes) {
+        if (ch instanceof MockElement) walk(ch);
+      }
+    };
+    walk(this);
+    return out;
+  }
+}
+
+class MockDocument {
+  defaultView = null;
+  createElement(tag: string): MockElement {
+    return new MockElement(tag, this);
+  }
+  createTextNode(text: string): MockNode {
+    return new MockNode(3, text);
+  }
+}
+
+test('HtmlPatchSurface patches DOM/CSSOM in place and preserves live mounted child engines', () => {
+  const doc = new MockDocument();
+  const container = doc.createElement('div');
+
+  let childCreates = 0;
+  let childDisposes = 0;
+  const paramUpdates: Array<[string, unknown]> = [];
+  const variantUpdates: Array<Record<string, boolean>> = [];
+
+  const registry = new RenderEngineRegistry();
+  registry.register(htmlEnginePlugin);
+  registry.register({
+    targetId: 'dotwork/skin',
+    capabilities: {
+      targetId: 'dotwork/skin',
+      label: 'Mock Skin',
+      supportsNodeRects: true,
+      supportsComputedProps: true,
+      supportsVariants: true,
+      supportsTimeline: true,
+      supportsScenes: false,
+      supportsDrivers: true,
+      supportsCues: true,
+      supportsRollSweep: true,
+      supportsCutout: false,
+      supportsMultiSurface: true,
+      supportsChildMounts: false,
+      supportsBundleExport: true,
+    },
+    createHost(): StageHost {
+      childCreates += 1;
+      return {
+        send(cmd) {
+          if (cmd.kind === 'setVariants') variantUpdates.push(cmd.variants);
+        },
+        subscribe: () => () => {},
+        dispose() {
+          childDisposes += 1;
+        },
+        authoring: {
+          undo() {},
+          redo() {},
+          setParam(id, val) {
+            paramUpdates.push([id, val]);
+          },
+          applyPreset() {},
+          rollParams() {},
+          toggleParamLock() {},
+          setLayerState() {},
+          setSlotText() {},
+          setDemoSample() {},
+          setSlotAsset() {},
+          readSourceSlot() {},
+          sweepCandidates() {},
+          previewCandidate() {},
+          morphCandidates() {},
+          applyCandidate() {},
+          exportBundle() {},
+          addCanvas() {},
+          duplicateCanvas() {},
+          removeCanvas() {},
+          selectCanvas() {},
+          moveCanvas() {},
+          attachCanvasElement() {},
+          attachSurfaceElement() {},
+        },
+      };
+    },
+  });
+
+  const surface = new HtmlPatchSurface(container as unknown as HTMLElement, {
+    registry,
+    doc: doc as unknown as Document,
+    useShadowDom: false,
+  });
+
+  const initial: HtmlCssOutput = {
+    components: [
+      {
+        name: 'HeroCard',
+        isPublic: true,
+        variants: [{ name: 'primary' }],
+        frame: { x: 0, y: 0, width: 400, height: 220 },
+        rootClass: '_pc_HeroCard',
+        root: {
+          kind: 'element',
+          sourceId: 'root',
+          tag: 'article',
+          className: '_pc_HeroCard',
+          children: [
+            {
+              kind: 'mountedTarget',
+              sourceId: 'preview',
+              target: 'dotwork/skin',
+              componentName: 'Currents',
+              sourceFile: 'currents.pc',
+              className: '_pc_mount',
+              params: { lines: 148 },
+              variants: { cyanWake: false },
+            },
+            {
+              kind: 'element',
+              sourceId: 'heading',
+              tag: 'h2',
+              className: '_pc_h2',
+              children: [{ kind: 'text', sourceId: 'txt', value: 'Before' }],
+            },
+          ],
+        },
+      },
+    ],
+    frames: [],
+    rules: [
+      { selector: ':root', declarations: [['--ink', '#ffffff']] },
+      { selector: '._pc_HeroCard', declarations: [['padding', '16px']] },
+    ],
+    keyframes: [],
+    css: '',
+  };
+
+  surface.renderInitial(initial);
+  assert.equal(childCreates, 1);
+  assert.equal(childDisposes, 0);
+  assert.equal(surface.getActiveMountCount(), 1);
+
+  // Apply minimal VDOM + CSSOM + UpdateMount patches
+  const patches: HtmlPatch[] = [
+    { op: 'setRootTokens', tokens: { '--ink': '#52ffd8' } },
+    { op: 'replaceCssRule', index: 0, cssText: '._pc_HeroCard { padding: 24px; }' },
+    { op: 'setText', frame: 0, path: [1, 0], value: 'After' },
+    { op: 'updateMount', frame: 0, path: [0], params: { lines: 220 }, variants: { cyanWake: true } },
+  ];
+  surface.applyPatches(patches);
+
+  // Child WebGL engine was NEVER torn down or recreated!
+  assert.equal(childCreates, 1);
+  assert.equal(childDisposes, 0);
+  assert.deepEqual(paramUpdates, [['lines', 220]]);
+  assert.deepEqual(variantUpdates, [{ cyanWake: true }]);
+  assert.equal(surface.getRootTokensSnapshot()['--ink'], '#52ffd8');
+  assert.equal(surface.getCssRulesSnapshot()[0], '._pc_HeroCard { padding: 24px; }');
+
+  // Variant forcing adds .v-primary without losing base class
+  surface.setForcedVariants({ primary: true });
+  const { nodeRects } = surface.measureNodeRects();
+  assert.ok(nodeRects['frame:0']);
+  assert.ok(nodeRects['frame:0/0']);
+
+  surface.dispose();
+  assert.equal(childDisposes, 1);
+});

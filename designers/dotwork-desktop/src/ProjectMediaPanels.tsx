@@ -1,5 +1,13 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
+import {
+  RenderEngineRegistry,
+  type HtmlCssOutput,
+  type HtmlPatch,
+  type NodeRect,
+  type StageHost,
+} from '@dotwork/stage-protocol';
+import { htmlEnginePlugin } from '@dotwork/html-host';
 
 export type SourceRole =
   | 'subject'
@@ -286,6 +294,65 @@ export const ProjectContextDrawer: React.FC<{
   const [messages, setMessages] = useState<ConversationMessage[]>([]);
   const [noteText, setNoteText] = useState('');
   const [busy, setBusy] = useState(false);
+  const [htmlRects, setHtmlRects] = useState<Record<string, NodeRect>>({});
+  const [htmlVariants, setHtmlVariants] = useState<Record<string, boolean>>({});
+  const [htmlVariantNames, setHtmlVariantNames] = useState<string[]>([]);
+  const [htmlPatchCount, setHtmlPatchCount] = useState<number>(0);
+  const htmlContainerRef = useRef<HTMLDivElement | null>(null);
+  const htmlHostRef = useRef<StageHost | null>(null);
+
+  const activePcTarget = pcEntries.find((e) => e.path === activePcPath)?.target ?? 'any';
+
+  useEffect(() => {
+    if (section !== 'pc' || activePcTarget !== 'html' || !activePcPath) {
+      htmlHostRef.current?.dispose();
+      htmlHostRef.current = null;
+      return;
+    }
+    const container = htmlContainerRef.current;
+    if (!container) return;
+
+    const registry = new RenderEngineRegistry().register(htmlEnginePlugin);
+    const host = registry.createHost('html');
+    if (!host) return;
+    htmlHostRef.current = host;
+
+    const unsub = host.subscribe((fact) => {
+      if (fact.kind === 'nodeRectsUpdated') {
+        setHtmlRects(fact.rects);
+      }
+    });
+    host.authoring?.attachSurfaceElement?.('pc-preview', container);
+
+    let cancelled = false;
+    fetch(`${tab.endpoint}/pc-compile/${activePcPath}`)
+      .then((r) => r.json())
+      .then((res) => {
+        if (cancelled || !res.ok || !res.compiled?.payload) return;
+        const payload = res.compiled.payload as HtmlCssOutput;
+        const names = new Set<string>();
+        for (const comp of payload.components ?? []) {
+          for (const v of comp.variants ?? []) {
+            const name = typeof v['name'] === 'string' ? (v['name'] as string) : null;
+            if (name) names.add(name);
+          }
+        }
+        setHtmlVariantNames(Array.from(names));
+        setHtmlPatchCount(0);
+        if (Array.isArray(res.compiled.diagnostics)) {
+          setPcDiagnostics(res.compiled.diagnostics);
+        }
+        host.send({ kind: 'applyPayload', payload });
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+      unsub();
+      host.dispose();
+      if (htmlHostRef.current === host) htmlHostRef.current = null;
+    };
+  }, [section, activePcTarget, activePcPath, tab.endpoint]);
 
   const loadAll = useCallback(async () => {
     try {
@@ -368,6 +435,18 @@ export const ProjectContextDrawer: React.FC<{
         return;
       }
       setPcDiagnostics(Array.isArray(res.diagnostics) ? res.diagnostics : []);
+      if (htmlHostRef.current && Array.isArray(res.htmlPatches)) {
+        htmlHostRef.current.send({
+          kind: 'applyPatches',
+          patches: res.htmlPatches as HtmlPatch[],
+        });
+        setHtmlPatchCount((c) => c + (res.htmlPatches as HtmlPatch[]).length);
+      } else if (htmlHostRef.current && res.htmlOutput) {
+        htmlHostRef.current.send({
+          kind: 'applyPayload',
+          payload: res.htmlOutput as HtmlCssOutput,
+        });
+      }
       if (tab.path.endsWith('.dotproj')) {
         await invoke('gallery_save', {
           sessionId: tab.sessionId,
@@ -592,6 +671,39 @@ export const ProjectContextDrawer: React.FC<{
                     );
                   })}
                 </div>
+                {activePcTarget === 'html' ? (
+                  <div className="desk-pc-html-stage">
+                    <div className="desk-pc-html-bar">
+                      <span className="desk-export-group-label">
+                        Live Shadow DOM · {Object.keys(htmlRects).length} rects
+                        {htmlPatchCount > 0 ? ` · ${htmlPatchCount} patched` : ''}
+                      </span>
+                      <div className="desk-pc-variant-pills">
+                        {htmlVariantNames.map((v) => {
+                          const on = Boolean(htmlVariants[v]);
+                          return (
+                            <button
+                              key={v}
+                              type="button"
+                              className={`desk-mini-pill ${on ? 'active' : ''}`}
+                              onClick={() => {
+                                const next = { ...htmlVariants, [v]: !on };
+                                setHtmlVariants(next);
+                                htmlHostRef.current?.send({
+                                  kind: 'setVariants',
+                                  variants: next,
+                                });
+                              }}
+                            >
+                              {v}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                    <div ref={htmlContainerRef} className="desk-pc-html-surface" />
+                  </div>
+                ) : null}
                 <textarea
                   className="desk-pc-editor"
                   value={pcDraft}

@@ -83,6 +83,7 @@ pub fn session_routes_inner(store: Arc<SessionStore>) -> Router {
         .route("/api/dotwork/sessions", get(list_sessions).post(open_session))
         .route("/api/dotwork/sessions/capabilities", get(capabilities))
         .route("/api/dotwork/schemas", get(list_target_schemas))
+        .route("/api/dotwork/engines", get(list_engines))
         .route(
             "/api/dotwork/sessions/{id}",
             get(get_snapshot).delete(close_session),
@@ -114,6 +115,10 @@ pub fn session_routes_inner(store: Arc<SessionStore>) -> Router {
         .route(
             "/api/dotwork/sessions/{id}/pc/{*path}",
             get(read_pc_file).put(write_pc_file),
+        )
+        .route(
+            "/api/dotwork/sessions/{id}/pc-compile/{*path}",
+            get(compile_pc_file),
         )
         .route(
             "/api/dotwork/sessions/{id}/conversations/{thread}",
@@ -204,6 +209,11 @@ async fn capabilities(State(store): State<Arc<SessionStore>>) -> Response {
 async fn list_target_schemas() -> Response {
     let reg = dotwork_paperclip::dotwork_schema_registry();
     ok_json(json!({ "ok": true, "schemas": reg.list() }))
+}
+
+async fn list_engines() -> Response {
+    let reg = dotwork_paperclip::dotwork_engine_registry();
+    ok_json(json!({ "ok": true, "engines": reg.capabilities_list() }))
 }
 
 async fn list_sessions(State(store): State<Arc<SessionStore>>) -> Response {
@@ -950,7 +960,25 @@ async fn write_pc_file(
             "path": path,
             "hotReloaded": outcome.hot_reloaded,
             "diagnostics": outcome.diagnostics,
+            "htmlOutput": outcome.html_output,
+            "htmlPatches": outcome.html_patches,
+            "nodes": outcome.nodes,
             "snapshot": outcome.snapshot,
+        })),
+        Err(e) => err_json(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn compile_pc_file(
+    State(store): State<Arc<SessionStore>>,
+    Path((id, path)): Path<(String, String)>,
+) -> Response {
+    match store.compile_pc_engine(&id, &path) {
+        Ok(compiled) => ok_json(json!({
+            "ok": true,
+            "sessionId": id,
+            "path": path,
+            "compiled": compiled,
         })),
         Err(e) => err_json(StatusCode::BAD_REQUEST, e),
     }

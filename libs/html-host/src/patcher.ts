@@ -1,0 +1,687 @@
+// Shadow DOM + CSSStyleSheet live VDOM/CSSOM patcher for Paperclip `target html`.
+// Zero React dependencies — mutates live DOM nodes and `CSSStyleSheet` rules in-place
+// without `innerHTML` teardown, preserving focus, scroll position, CSS transitions,
+// and mounted cross-target child engines (`UpdateMount`).
+
+import type {
+  Box,
+  ComputedNodeState,
+  HtmlCssOutput,
+  HtmlCssRule,
+  HtmlFrameBounds,
+  HtmlNode,
+  HtmlPatch,
+  InspectorSection,
+  NodeRect,
+  RenderEngineRegistry,
+  StageHost,
+} from '@dotwork/stage-protocol';
+
+export interface LiveChildMount {
+  target: string;
+  componentName: string;
+  sourceFile: string;
+  container: HTMLElement;
+  host: StageHost | null;
+}
+
+export interface HtmlPatchSurfaceOptions {
+  registry: RenderEngineRegistry;
+  /** Optional custom document (for testing or iframes). Defaults to `container.ownerDocument`. */
+  doc?: Document;
+  /** Disable Shadow DOM (e.g. for lightweight unit test DOM mocks). */
+  useShadowDom?: boolean;
+}
+
+export function formatCssRuleText(rule: HtmlCssRule): string {
+  const decls = rule.declarations.map(([k, v]) => `${k}: ${v};`).join(' ');
+  let inner = `${rule.selector} { ${decls} }`;
+  if (rule.supports) inner = `${rule.supports} { ${inner} }`;
+  if (rule.container) inner = `${rule.container} { ${inner} }`;
+  if (rule.media) inner = `${rule.media} { ${inner} }`;
+  return inner;
+}
+
+function effectiveFrames(output: HtmlCssOutput): Array<[HtmlFrameBounds | null, HtmlNode]> {
+  if (output.frames && output.frames.length > 0) {
+    return output.frames;
+  }
+  return output.components.map((c) => [c.frame ?? null, c.root]);
+}
+
+function makeNodeId(frameIndex: number, path: number[]): string {
+  return path.length === 0 ? `frame:${frameIndex}` : `frame:${frameIndex}/${path.join('.')}`;
+}
+
+export class HtmlPatchSurface {
+  private readonly container: HTMLElement;
+  private readonly doc: Document;
+  private readonly registry: RenderEngineRegistry;
+  private readonly rootEl: HTMLElement;
+  private readonly tokenStyleEl: HTMLStyleElement;
+  private readonly rulesStyleEl: HTMLStyleElement;
+  private readonly adoptedTokenSheet: CSSStyleSheet | null = null;
+  private readonly adoptedRulesSheet: CSSStyleSheet | null = null;
+  private frameEls: HTMLElement[] = [];
+  private childMounts = new Map<HTMLElement, LiveChildMount>();
+  private forcedVariants: Record<string, boolean> = {};
+  private currentRulesText: string[] = [];
+  private currentRootTokens: Record<string, string> = {};
+  private lastOutput: HtmlCssOutput | null = null;
+
+  constructor(container: HTMLElement, options: HtmlPatchSurfaceOptions) {
+    this.container = container;
+    this.doc = options.doc ?? container.ownerDocument;
+    this.registry = options.registry;
+
+    const useShadow =
+      options.useShadowDom !== false && typeof container.attachShadow === 'function';
+    const mountParent: ShadowRoot | HTMLElement = useShadow
+      ? (container.shadowRoot ?? container.attachShadow({ mode: 'open' }))
+      : container;
+
+    this.tokenStyleEl = this.doc.createElement('style');
+    this.tokenStyleEl.setAttribute('data-pc-sheet', 'tokens');
+    this.rulesStyleEl = this.doc.createElement('style');
+    this.rulesStyleEl.setAttribute('data-pc-sheet', 'rules');
+
+    this.rootEl = this.doc.createElement('div');
+    this.rootEl.setAttribute('data-pc-stage-root', 'true');
+    this.rootEl.style.position = 'relative';
+    this.rootEl.style.width = '100%';
+    this.rootEl.style.height = '100%';
+    this.rootEl.style.boxSizing = 'border-box';
+
+    // Prefer Constructable Stylesheets inside ShadowRoot when available
+    if (
+      useShadow &&
+      'adoptedStyleSheets' in mountParent &&
+      typeof CSSStyleSheet !== 'undefined' &&
+      typeof CSSStyleSheet.prototype.replaceSync === 'function'
+    ) {
+      const baseSheet = new CSSStyleSheet();
+      baseSheet.replaceSync(
+        ':host { display: block; box-sizing: border-box; } *, *::before, *::after { box-sizing: border-box; }',
+      );
+      this.adoptedTokenSheet = new CSSStyleSheet();
+      this.adoptedRulesSheet = new CSSStyleSheet();
+      (mountParent as ShadowRoot).adoptedStyleSheets = [
+        baseSheet,
+        this.adoptedTokenSheet,
+        this.adoptedRulesSheet,
+      ];
+      mountParent.appendChild(this.rootEl);
+    } else {
+      mountParent.appendChild(this.tokenStyleEl);
+      mountParent.appendChild(this.rulesStyleEl);
+      mountParent.appendChild(this.rootEl);
+    }
+  }
+
+  renderInitial(output: HtmlCssOutput): void {
+    this.lastOutput = output;
+    this.disposeChildMounts();
+    while (this.rootEl.firstChild) {
+      this.rootEl.removeChild(this.rootEl.firstChild);
+    }
+    this.frameEls = [];
+
+    // 1. Extract `:root` custom properties
+    const tokens: Record<string, string> = {};
+    const nonRootRules: string[] = [];
+    for (const rule of output.rules) {
+      if (rule.selector === ':root' && !rule.media && !rule.container && !rule.supports) {
+        for (const [k, v] of rule.declarations) {
+          if (k.startsWith('--')) tokens[k] = v;
+        }
+      } else {
+        nonRootRules.push(formatCssRuleText(rule));
+      }
+    }
+    for (const kf of output.keyframes ?? []) {
+      nonRootRules.push(kf);
+    }
+    this.applyRootTokens(tokens);
+    this.replaceAllRules(nonRootRules);
+
+    // 2. Render frames
+    const frames = effectiveFrames(output);
+    frames.forEach(([bounds, node], idx) => {
+      const frameEl = this.createFrameElement(idx, bounds, node);
+      this.frameEls.push(frameEl);
+      this.rootEl.appendChild(frameEl);
+    });
+    this.syncForcedVariants();
+  }
+
+  applyPatches(patches: HtmlPatch[]): void {
+    for (const patch of patches) {
+      switch (patch.op) {
+        case 'setRootTokens':
+          this.applyRootTokens(patch.tokens);
+          break;
+        case 'insertCssRule':
+          this.insertCssRule(patch.index, patch.cssText);
+          break;
+        case 'deleteCssRule':
+          this.deleteCssRule(patch.index);
+          break;
+        case 'replaceCssRule':
+          this.replaceCssRule(patch.index, patch.cssText);
+          break;
+        case 'addFrame': {
+          const el = this.createFrameElement(patch.index, patch.bounds ?? null, patch.node);
+          this.frameEls.splice(patch.index, 0, el);
+          const before = this.rootEl.childNodes[patch.index] ?? null;
+          this.rootEl.insertBefore(el, before);
+          this.syncForcedVariants();
+          break;
+        }
+        case 'removeFrame': {
+          const removed = this.frameEls.splice(patch.index, 1)[0];
+          if (removed) {
+            this.disposeMountsInSubtree(removed);
+            removed.remove();
+          }
+          break;
+        }
+        case 'updateFrameBounds': {
+          const frameEl = this.frameEls[patch.index];
+          if (frameEl) this.applyFrameBounds(frameEl, patch.bounds ?? null);
+          break;
+        }
+        case 'setAttr': {
+          const target = this.resolveNode(patch.frame, patch.path);
+          if (target && target.nodeType === 1) {
+            const el = target as HTMLElement;
+            if (patch.value == null) el.removeAttribute(patch.name);
+            else el.setAttribute(patch.name, patch.value);
+          }
+          break;
+        }
+        case 'setClass': {
+          const target = this.resolveNode(patch.frame, patch.path);
+          if (target && target.nodeType === 1) {
+            const el = target as HTMLElement;
+            el.setAttribute('data-pc-base-class', patch.className);
+            el.className = patch.className;
+            if (patch.path.length === 0) this.applyVariantsToElement(el);
+          }
+          break;
+        }
+        case 'setText': {
+          const target = this.resolveNode(patch.frame, patch.path);
+          if (target) {
+            target.textContent = patch.value;
+          }
+          break;
+        }
+        case 'insertChild': {
+          const parent = this.resolveNode(patch.frame, patch.parentPath);
+          if (parent && parent.nodeType === 1) {
+            const childPath = [...patch.parentPath, patch.index];
+            const dom = this.buildDomNode(patch.frame, childPath, patch.node);
+            const ref = parent.childNodes[patch.index] ?? null;
+            parent.insertBefore(dom, ref);
+          }
+          break;
+        }
+        case 'removeChild': {
+          const parent = this.resolveNode(patch.frame, patch.parentPath);
+          const child = parent?.childNodes[patch.index];
+          if (child) {
+            if (child.nodeType === 1) this.disposeMountsInSubtree(child as HTMLElement);
+            parent.removeChild(child);
+          }
+          break;
+        }
+        case 'replaceNode': {
+          const existing = this.resolveNode(patch.frame, patch.path);
+          const parent = existing?.parentNode;
+          if (existing && parent) {
+            if (existing.nodeType === 1) this.disposeMountsInSubtree(existing as HTMLElement);
+            const replacement = this.buildDomNode(patch.frame, patch.path, patch.node);
+            parent.replaceChild(replacement, existing);
+            if (patch.path.length === 0 && replacement.nodeType === 1) {
+              this.applyVariantsToElement(replacement as HTMLElement);
+            }
+          }
+          break;
+        }
+        case 'updateMount': {
+          const target = this.resolveNode(patch.frame, patch.path);
+          if (target && target.nodeType === 1) {
+            const el = target as HTMLElement;
+            const live = this.childMounts.get(el);
+            if (live?.host) {
+              for (const [k, v] of Object.entries(patch.params)) {
+                live.host.authoring?.setParam(k, v);
+              }
+              live.host.send({ kind: 'setVariants', variants: patch.variants });
+            }
+            el.setAttribute('data-pc-mount-params', JSON.stringify(patch.params));
+            el.setAttribute('data-pc-mount-variants', JSON.stringify(patch.variants));
+          }
+          break;
+        }
+      }
+    }
+  }
+
+  setForcedVariants(variants: Record<string, boolean>): void {
+    this.forcedVariants = { ...variants };
+    this.syncForcedVariants();
+  }
+
+  getActiveMountCount(): number {
+    return this.childMounts.size;
+  }
+
+  getCssRulesSnapshot(): string[] {
+    return [...this.currentRulesText];
+  }
+
+  getRootTokensSnapshot(): Record<string, string> {
+    return { ...this.currentRootTokens };
+  }
+
+  measureNodeRects(): { nodeRects: Record<string, NodeRect>; boxes: Record<string, Box> } {
+    const nodeRects: Record<string, NodeRect> = {};
+    const boxes: Record<string, Box> = {};
+    const rootRect =
+      typeof this.rootEl.getBoundingClientRect === 'function'
+        ? this.rootEl.getBoundingClientRect()
+        : { left: 0, top: 0, width: 0, height: 0 };
+
+    const win = this.doc.defaultView;
+    const elements =
+      typeof this.rootEl.querySelectorAll === 'function'
+        ? Array.from(this.rootEl.querySelectorAll('[data-pc-node-id]'))
+        : [];
+
+    elements.forEach((raw, zOrder) => {
+      const el = raw as HTMLElement;
+      const nodeId = el.getAttribute('data-pc-node-id');
+      if (!nodeId) return;
+      const sourceId = el.getAttribute('data-pc-source-id') ?? nodeId;
+      const r =
+        typeof el.getBoundingClientRect === 'function'
+          ? el.getBoundingClientRect()
+          : { left: 0, top: 0, width: 0, height: 0 };
+      const bounds: Box = {
+        x: r.left - rootRect.left,
+        y: r.top - rootRect.top,
+        width: r.width,
+        height: r.height,
+      };
+      let padding;
+      let margin;
+      if (win && typeof win.getComputedStyle === 'function') {
+        const cs = win.getComputedStyle(el);
+        padding = {
+          top: parseFloat(cs.paddingTop) || 0,
+          right: parseFloat(cs.paddingRight) || 0,
+          bottom: parseFloat(cs.paddingBottom) || 0,
+          left: parseFloat(cs.paddingLeft) || 0,
+        };
+        margin = {
+          top: parseFloat(cs.marginTop) || 0,
+          right: parseFloat(cs.marginRight) || 0,
+          bottom: parseFloat(cs.marginBottom) || 0,
+          left: parseFloat(cs.marginLeft) || 0,
+        };
+      }
+      nodeRects[nodeId] = { nodeId, sourceId, bounds, padding, margin, zOrder };
+      boxes[nodeId] = bounds;
+    });
+
+    return { nodeRects, boxes };
+  }
+
+  inspectNode(nodeId: string): {
+    computed: ComputedNodeState | null;
+    sections: InspectorSection[];
+  } {
+    const el =
+      typeof this.rootEl.querySelector === 'function'
+        ? (this.rootEl.querySelector(`[data-pc-node-id="${nodeId}"]`) as HTMLElement | null)
+        : null;
+    if (!el) return { computed: null, sections: [] };
+
+    const sourceId = el.getAttribute('data-pc-source-id') ?? nodeId;
+    const properties: Record<string, unknown> = {};
+    const win = this.doc.defaultView;
+    const keys = [
+      'display',
+      'width',
+      'height',
+      'padding',
+      'margin',
+      'gap',
+      'color',
+      'backgroundColor',
+      'fontSize',
+      'fontFamily',
+      'borderRadius',
+      'opacity',
+    ];
+    if (win && typeof win.getComputedStyle === 'function') {
+      const cs = win.getComputedStyle(el) as unknown as Record<string, string>;
+      for (const k of keys) {
+        if (cs[k] !== undefined && cs[k] !== '') {
+          properties[k] = cs[k];
+        }
+      }
+    }
+
+    const activeVariants = Object.entries(this.forcedVariants)
+      .filter(([, on]) => on)
+      .map(([name]) => name);
+
+    const computed: ComputedNodeState = {
+      nodeId,
+      sourceId,
+      properties,
+      activeVariants,
+      resolvedTokens: { ...this.currentRootTokens },
+    };
+
+    const sections: InspectorSection[] = [];
+    // Variant toggles from lowered components
+    const variantNames = new Set<string>();
+    for (const comp of this.lastOutput?.components ?? []) {
+      for (const v of comp.variants ?? []) {
+        const name = typeof v['name'] === 'string' ? (v['name'] as string) : null;
+        if (name) variantNames.add(name);
+      }
+    }
+    if (variantNames.size > 0) {
+      sections.push({
+        id: 'html-variants',
+        title: 'Variants',
+        scope: 'scene',
+        role: 'state',
+        controls: Array.from(variantNames).map((name) => ({
+          kind: 'toggle',
+          id: `variant:${name}`,
+          label: name,
+          value: Boolean(this.forcedVariants[name]),
+        })),
+      });
+    }
+    if (Object.keys(properties).length > 0) {
+      sections.push({
+        id: 'html-computed',
+        title: `Computed (${el.tagName.toLowerCase()})`,
+        scope: 'entity',
+        role: 'dials',
+        targetId: nodeId,
+        controls: Object.entries(properties)
+          .slice(0, 8)
+          .map(([k, v]) => ({
+            kind: 'text',
+            id: `computed:${k}`,
+            label: k,
+            value: String(v),
+          })),
+      });
+    }
+
+    return { computed, sections };
+  }
+
+  dispose(): void {
+    this.disposeChildMounts();
+    this.frameEls = [];
+    this.rootEl.remove();
+    this.tokenStyleEl.remove();
+    this.rulesStyleEl.remove();
+  }
+
+  // ── Internal helpers ─────────────────────────────────────────────────────
+
+  private applyRootTokens(tokens: Record<string, string>): void {
+    this.currentRootTokens = { ...tokens };
+    const decls = Object.entries(tokens)
+      .map(([k, v]) => `${k}: ${v};`)
+      .join(' ');
+    const cssText = decls ? `:host, :root { ${decls} }` : '';
+    if (this.adoptedTokenSheet) {
+      this.adoptedTokenSheet.replaceSync(cssText);
+    } else {
+      this.tokenStyleEl.textContent = cssText;
+    }
+  }
+
+  private replaceAllRules(rules: string[]): void {
+    this.currentRulesText = [...rules];
+    if (this.adoptedRulesSheet) {
+      this.adoptedRulesSheet.replaceSync(rules.join('\n'));
+    } else {
+      this.rulesStyleEl.textContent = rules.join('\n');
+    }
+  }
+
+  private insertCssRule(index: number, cssText: string): void {
+    const safeIdx = Math.max(0, Math.min(index, this.currentRulesText.length));
+    this.currentRulesText.splice(safeIdx, 0, cssText);
+    const sheet = this.adoptedRulesSheet ?? this.rulesStyleEl.sheet;
+    if (sheet && typeof sheet.insertRule === 'function') {
+      try {
+        sheet.insertRule(cssText, Math.min(safeIdx, sheet.cssRules.length));
+        return;
+      } catch {
+        // Fallback to full sheet sync if browser rejects an experimental at-rule
+      }
+    }
+    this.replaceAllRules(this.currentRulesText);
+  }
+
+  private deleteCssRule(index: number): void {
+    if (index < 0 || index >= this.currentRulesText.length) return;
+    this.currentRulesText.splice(index, 1);
+    const sheet = this.adoptedRulesSheet ?? this.rulesStyleEl.sheet;
+    if (sheet && typeof sheet.deleteRule === 'function' && index < sheet.cssRules.length) {
+      try {
+        sheet.deleteRule(index);
+        return;
+      } catch {
+        // Fallback
+      }
+    }
+    this.replaceAllRules(this.currentRulesText);
+  }
+
+  private replaceCssRule(index: number, cssText: string): void {
+    if (index < 0 || index >= this.currentRulesText.length) {
+      this.insertCssRule(index, cssText);
+      return;
+    }
+    this.currentRulesText[index] = cssText;
+    const sheet = this.adoptedRulesSheet ?? this.rulesStyleEl.sheet;
+    if (
+      sheet &&
+      typeof sheet.deleteRule === 'function' &&
+      typeof sheet.insertRule === 'function' &&
+      index < sheet.cssRules.length
+    ) {
+      try {
+        sheet.deleteRule(index);
+        sheet.insertRule(cssText, index);
+        return;
+      } catch {
+        // Fallback
+      }
+    }
+    this.replaceAllRules(this.currentRulesText);
+  }
+
+  private createFrameElement(
+    frameIndex: number,
+    bounds: HtmlFrameBounds | null,
+    rootNode: HtmlNode,
+  ): HTMLElement {
+    const wrapper = this.doc.createElement('div');
+    wrapper.setAttribute('data-pc-frame-index', String(frameIndex));
+    this.applyFrameBounds(wrapper, bounds);
+    const dom = this.buildDomNode(frameIndex, [], rootNode);
+    wrapper.appendChild(dom);
+    return wrapper;
+  }
+
+  private applyFrameBounds(wrapper: HTMLElement, bounds: HtmlFrameBounds | null): void {
+    if (bounds) {
+      wrapper.style.position = 'relative';
+      wrapper.style.width = `${bounds.width}px`;
+      wrapper.style.minHeight = `${bounds.height}px`;
+    } else {
+      wrapper.style.position = 'relative';
+      wrapper.style.width = '100%';
+    }
+  }
+
+  private buildDomNode(frameIndex: number, path: number[], node: HtmlNode): Node {
+    const nodeId = makeNodeId(frameIndex, path);
+    switch (node.kind) {
+      case 'element': {
+        const el = this.doc.createElement(node.tag);
+        el.setAttribute('data-pc-node-id', nodeId);
+        el.setAttribute('data-pc-source-id', node.sourceId);
+        if (node.name) el.setAttribute('data-pc-name', node.name);
+        if (node.className) {
+          el.setAttribute('data-pc-base-class', node.className);
+          el.className = node.className;
+        }
+        if (node.attrs) {
+          for (const [k, v] of Object.entries(node.attrs)) {
+            el.setAttribute(k, v);
+          }
+        }
+        (node.children ?? []).forEach((ch, idx) => {
+          el.appendChild(this.buildDomNode(frameIndex, [...path, idx], ch));
+        });
+        return el;
+      }
+      case 'text': {
+        if (node.className) {
+          const span = this.doc.createElement('span');
+          span.setAttribute('data-pc-node-id', nodeId);
+          span.setAttribute('data-pc-source-id', node.sourceId);
+          span.setAttribute('data-pc-base-class', node.className);
+          span.className = node.className;
+          span.textContent = node.value;
+          return span;
+        }
+        return this.doc.createTextNode(node.value);
+      }
+      case 'slotPlaceholder': {
+        const el = this.doc.createElement('div');
+        el.setAttribute('data-pc-node-id', nodeId);
+        el.setAttribute('data-pc-slot', node.name);
+        (node.fallback ?? []).forEach((ch, idx) => {
+          el.appendChild(this.buildDomNode(frameIndex, [...path, idx], ch));
+        });
+        return el;
+      }
+      case 'mountedTarget': {
+        const mountEl = this.doc.createElement('div');
+        mountEl.setAttribute('data-pc-node-id', nodeId);
+        mountEl.setAttribute('data-pc-source-id', node.sourceId);
+        mountEl.setAttribute('data-pc-mount-target', node.target);
+        mountEl.setAttribute('data-pc-mount-component', node.componentName);
+        mountEl.setAttribute('data-pc-mount-params', JSON.stringify(node.params ?? {}));
+        mountEl.setAttribute('data-pc-mount-variants', JSON.stringify(node.variants ?? {}));
+        if (node.className) {
+          mountEl.setAttribute('data-pc-base-class', node.className);
+          mountEl.className = node.className;
+        }
+        // Ask the shared RenderEngineRegistry to mount the nested child engine!
+        const childHost = this.registry.createHost(node.target, {
+          mount: {
+            componentName: node.componentName,
+            sourceFile: node.sourceFile,
+            params: node.params,
+            variants: node.variants,
+          },
+        });
+        if (childHost?.authoring?.attachSurfaceElement) {
+          childHost.authoring.attachSurfaceElement(nodeId, mountEl);
+        } else if (childHost?.authoring?.attachCanvasElement) {
+          const canvas = this.doc.createElement('canvas');
+          canvas.style.width = '100%';
+          canvas.style.height = '100%';
+          canvas.style.display = 'block';
+          mountEl.appendChild(canvas);
+          childHost.authoring.attachCanvasElement(nodeId, canvas);
+        } else if (!childHost) {
+          // Graceful fallback badge if the target engine isn't registered yet
+          mountEl.style.display = 'flex';
+          mountEl.style.alignItems = 'center';
+          mountEl.style.justifyContent = 'center';
+          mountEl.style.minHeight = '120px';
+          mountEl.style.borderRadius = '10px';
+          mountEl.style.background =
+            'radial-gradient(circle at 30% 30%, rgba(82, 255, 216, 0.22), rgba(24, 16, 40, 0.9))';
+          mountEl.style.border = '1px solid rgba(255,255,255,0.14)';
+          mountEl.style.color = '#e6f7f2';
+          mountEl.style.fontSize = '12px';
+          mountEl.style.fontFamily = 'ui-monospace, SFMono-Regular, monospace';
+          mountEl.textContent = `${node.componentName} · ${node.target}`;
+        }
+        this.childMounts.set(mountEl, {
+          target: node.target,
+          componentName: node.componentName,
+          sourceFile: node.sourceFile,
+          container: mountEl,
+          host: childHost,
+        });
+        return mountEl;
+      }
+    }
+  }
+
+  private resolveNode(frameIndex: number, path: number[]): Node | null {
+    const frameEl = this.frameEls[frameIndex];
+    if (!frameEl || !frameEl.firstChild) return null;
+    let cur: Node = frameEl.firstChild;
+    for (const idx of path) {
+      const next = cur.childNodes[idx];
+      if (!next) return null;
+      cur = next;
+    }
+    return cur;
+  }
+
+  private syncForcedVariants(): void {
+    for (const frameEl of this.frameEls) {
+      const root = frameEl.firstChild;
+      if (root && root.nodeType === 1) {
+        this.applyVariantsToElement(root as HTMLElement);
+      }
+    }
+  }
+
+  private applyVariantsToElement(el: HTMLElement): void {
+    const base = el.getAttribute('data-pc-base-class') ?? '';
+    const extra = Object.entries(this.forcedVariants)
+      .filter(([, on]) => on)
+      .map(([name]) => `v-${name}`);
+    el.className = [base, ...extra].filter(Boolean).join(' ');
+  }
+
+  private disposeMountsInSubtree(root: HTMLElement): void {
+    for (const [el, mount] of Array.from(this.childMounts.entries())) {
+      if (el === root || (typeof root.contains === 'function' && root.contains(el))) {
+        mount.host?.dispose();
+        this.childMounts.delete(el);
+      }
+    }
+  }
+
+  private disposeChildMounts(): void {
+    for (const mount of this.childMounts.values()) {
+      mount.host?.dispose();
+    }
+    this.childMounts.clear();
+  }
+}
