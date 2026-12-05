@@ -168,10 +168,18 @@ export type PlaytestCandidatePatchItem = VariantPatchItem;
 
 export type VariantLifecycle = 'builtIn' | 'saved' | 'ephemeral';
 
+export type VariantKind = 'exclusive' | 'flag';
+
 export type VariantItem = {
   id: string;
   label: string;
   lifecycle: VariantLifecycle;
+  /** `'exclusive'` (mutually exclusive group/scene, default) or `'flag'` (stackable boolean variant). */
+  kind?: VariantKind;
+  /** Optional exclusive group name (e.g. `'mood'` for `variant mood = calm | storm`). */
+  group?: string | null;
+  /** Optional human-readable trigger labels (e.g. `[':hover', 'dark']`). */
+  triggers?: string[];
   active?: boolean;
   modified?: boolean;
   exploredOutsideSweet?: boolean;

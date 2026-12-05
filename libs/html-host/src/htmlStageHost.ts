@@ -15,12 +15,14 @@ import type {
   EngineAiManifest,
   EngineCapabilities,
   InspectorControlValue,
+  PlaytestStateSnapshot,
   RenderEngineHostContext,
   RenderEnginePlugin,
   RendererCommand,
   RendererFact,
   StageHost,
   SurfaceId,
+  VariantItem,
 } from '@dotwork/stage-protocol';
 import { HtmlPatchSurface } from './patcher.ts';
 import type { HtmlCssOutput, HtmlPatch } from './types.ts';
@@ -134,6 +136,34 @@ export function createHtmlStageHost(
     }
   };
 
+  const buildPlaytestSnapshot = (): PlaytestStateSnapshot | null => {
+    if (!latestPayload) return null;
+    const variants = extractVariantsFromPayload(latestPayload, forcedVariants);
+    return {
+      scenes: [],
+      activeSceneIndex: 0,
+      cues: [],
+      drivers: [],
+      calm: false,
+      supportsCutout: false,
+      supportsExportBundle: true,
+      supportsRoll: false,
+      supportsSweep: false,
+      supportsSaveVariant: false,
+      supportsMultiSurface: false,
+      variants,
+      candidates: [],
+      previewCandidateId: null,
+    };
+  };
+
+  const emitPlaytest = () => {
+    const playtest = buildPlaytestSnapshot();
+    if (playtest) {
+      emit({ kind: 'playtestSynced', playtest });
+    }
+  };
+
   const attachSurfaceElement = (surfaceId: SurfaceId, container: HTMLElement | null) => {
     const existing = surfaces.get(surfaceId);
     if (existing) {
@@ -154,6 +184,10 @@ export function createHtmlStageHost(
       resolveBackingModule: options?.resolveBackingModule,
       onCodeError: options?.onCodeError,
       onRequestAiFix: options?.onRequestAiFix,
+      onVariantsChanged: (next) => {
+        forcedVariants = { ...next };
+        emitPlaytest();
+      },
     });
     surfaces.set(surfaceId, surface);
 
@@ -161,6 +195,7 @@ export function createHtmlStageHost(
       surface.renderInitial(latestPayload);
       surface.setForcedVariants(forcedVariants);
       emitRectsForSurface(surface);
+      emitPlaytest();
     }
 
     if (typeof ResizeObserver === 'function') {
@@ -185,12 +220,14 @@ export function createHtmlStageHost(
           s.setForcedVariants(forcedVariants);
         }
         emitRectsAll();
+        emitPlaytest();
       }
     },
     setLayerState: (layerId, stateId) => {
       forcedVariants = { ...forcedVariants, [layerId]: stateId === 'on' || stateId === 'true' };
       for (const s of surfaces.values()) s.setForcedVariants(forcedVariants);
       emitRectsAll();
+      emitPlaytest();
     },
     attachSurfaceElement,
   };
@@ -206,6 +243,7 @@ export function createHtmlStageHost(
             s.setForcedVariants(forcedVariants);
           }
           emitRectsAll();
+          emitPlaytest();
         }
         break;
       }
@@ -223,6 +261,7 @@ export function createHtmlStageHost(
           s.setForcedVariants(forcedVariants);
         }
         emitRectsAll();
+        emitPlaytest();
         break;
       }
       case 'inspectNode': {
@@ -276,6 +315,8 @@ export function createHtmlStageHost(
     send,
     subscribe(listener) {
       listeners.add(listener);
+      const playtest = buildPlaytestSnapshot();
+      if (playtest) listener({ kind: 'playtestSynced', playtest });
       return () => listeners.delete(listener);
     },
     captureFrame,
@@ -292,6 +333,101 @@ export const htmlEnginePlugin: RenderEnginePlugin = {
   aiManifest: HTML_AI_MANIFEST,
   createHost: (ctx) => createHtmlStageHost(ctx),
 };
+
+function humanizeVariantName(raw: string): string {
+  return raw
+    .split(/[-_.\s]+/)
+    .filter(Boolean)
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join(' ');
+}
+
+function formatTriggerLabels(triggers: unknown): string[] {
+  if (!Array.isArray(triggers)) return [];
+  const labels: string[] = [];
+  for (const combo of triggers) {
+    if (!Array.isArray(combo)) continue;
+    const parts: string[] = [];
+    for (const atom of combo) {
+      if (!atom || typeof atom !== 'object') continue;
+      const obj = atom as Record<string, unknown>;
+      const kind = obj['kind'];
+      const val = obj['value'];
+      if (kind === 'str' && typeof val === 'string') {
+        parts.push(val);
+      } else if (kind === 'reference' && val && typeof val === 'object') {
+        const segs = (val as Record<string, unknown>)['segments'];
+        if (Array.isArray(segs)) parts.push(segs.map(String).join('.'));
+      } else if (kind === 'call' && val && typeof val === 'object') {
+        const fnName = (val as Record<string, unknown>)['name'];
+        if (typeof fnName === 'string') parts.push(`${fnName}()`);
+      } else if (kind === 'compare' && val && typeof val === 'object') {
+        const cmp = val as Record<string, unknown>;
+        const left = (cmp['left'] as Record<string, unknown> | undefined)?.['segments'];
+        const op = cmp['op'];
+        if (Array.isArray(left) && typeof op === 'string') {
+          parts.push(`${left.map(String).join('.')} ${op}`);
+        }
+      }
+    }
+    if (parts.length > 0) labels.push(parts.join(' + '));
+  }
+  return labels;
+}
+
+function extractVariantsFromPayload(
+  payload: HtmlCssOutput,
+  forcedVariants: Record<string, boolean>,
+): VariantItem[] {
+  const out: VariantItem[] = [];
+  const seen = new Set<string>();
+  for (const comp of payload.components ?? []) {
+    for (const raw of comp.variants ?? []) {
+      if (!raw || typeof raw !== 'object') continue;
+      const decl = raw as Record<string, unknown>;
+      const kindObj = (decl['kind'] && typeof decl['kind'] === 'object'
+        ? decl['kind']
+        : decl) as Record<string, unknown>;
+      const kind = kindObj['kind'];
+      const triggers = formatTriggerLabels(kindObj['triggers']);
+      if (kind === 'boolean' && typeof kindObj['name'] === 'string') {
+        const name = kindObj['name'];
+        if (seen.has(`flag:${name}`)) continue;
+        seen.add(`flag:${name}`);
+        out.push({
+          id: name,
+          label: humanizeVariantName(name),
+          lifecycle: 'builtIn',
+          kind: 'flag',
+          group: null,
+          triggers: triggers.length > 0 ? triggers : undefined,
+          active: Boolean(forcedVariants[name]),
+        });
+      } else if (kind === 'exclusive' && typeof kindObj['group'] === 'string') {
+        const group = kindObj['group'];
+        const states = Array.isArray(kindObj['states'])
+          ? kindObj['states'].filter((s): s is string => typeof s === 'string')
+          : [];
+        const initial = typeof kindObj['initial'] === 'string' ? kindObj['initial'] : states[0] ?? '';
+        const anyForced = states.some((st) => forcedVariants[st] === true);
+        for (const st of states) {
+          if (seen.has(`group:${group}:${st}`)) continue;
+          seen.add(`group:${group}:${st}`);
+          out.push({
+            id: st,
+            label: humanizeVariantName(st),
+            lifecycle: 'builtIn',
+            kind: 'exclusive',
+            group,
+            triggers: triggers.length > 0 ? triggers : undefined,
+            active: anyForced ? forcedVariants[st] === true : st === initial,
+          });
+        }
+      }
+    }
+  }
+  return out;
+}
 
 function isHtmlCssOutput(val: unknown): val is HtmlCssOutput {
   if (!val || typeof val !== 'object') return false;

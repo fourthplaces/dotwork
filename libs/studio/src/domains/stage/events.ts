@@ -32,6 +32,8 @@ export type StageEvent =
   | { type: 'ui/paramsRolled'; mode?: RollMode; groupId?: string | null }
   | { type: 'ui/rollModeChanged'; mode: RollMode }
   | { type: 'ui/variantSaved'; label?: string }
+  | { type: 'ui/variantToggled'; variantId: string; active: boolean; group?: string | null }
+  | { type: 'ui/variantsReset' }
   | { type: 'ui/candidatePromoted'; candidateId: string; label?: string }
   | { type: 'ui/variantRenamed'; variantId: string; label: string }
   | { type: 'ui/variantRemoved'; variantId: string }

@@ -498,6 +498,40 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
         case 'ui/variantSaved':
           host.authoring?.saveCurrentVariant?.(event.label);
           return;
+        case 'ui/variantToggled': {
+          const all = state.stage.playtest?.variants ?? [];
+          const next: Record<string, boolean> = {};
+          for (const v of all) {
+            if (v.kind === 'flag' || v.group) {
+              next[v.id] = Boolean(v.active);
+            }
+          }
+          if (event.group) {
+            for (const v of all) {
+              if (v.group === event.group) next[v.id] = false;
+            }
+          }
+          next[event.variantId] = event.active;
+          host.send({ kind: 'setVariants', variants: next });
+          return;
+        }
+        case 'ui/variantsReset': {
+          const all = state.stage.playtest?.variants ?? [];
+          const next: Record<string, boolean> = {};
+          let hadFlagsOrGroups = false;
+          for (const v of all) {
+            if (v.kind === 'flag' || v.group) {
+              next[v.id] = false;
+              hadFlagsOrGroups = true;
+            }
+          }
+          if (hadFlagsOrGroups) {
+            host.send({ kind: 'setVariants', variants: next });
+          } else if (state.stage.playtest && state.stage.playtest.activeSceneIndex > 0) {
+            host.send({ kind: 'goToScene', sceneIndex: 0 });
+          }
+          return;
+        }
         case 'ui/candidatePromoted':
           host.authoring?.promoteCandidate?.(event.candidateId, event.label);
           return;

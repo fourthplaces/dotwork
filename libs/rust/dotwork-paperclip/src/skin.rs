@@ -185,8 +185,10 @@ pub fn lower_skin(graph: &PcGraph, component_name: Option<&str>) -> Result<Skin,
         });
     }
 
-    // 4. Collect variant style declarations on root `Skin` element (resolving namespaced keys like `flow.lines` -> `lines`)
+    // 4. Collect single-variant AND multi-variant combo style declarations on root `Skin` element
+    //    (resolving namespaced keys like `flow.lines` -> `lines`)
     let mut variant_values: BTreeMap<String, BTreeMap<String, Value>> = BTreeMap::new();
+    let mut combo_values: Vec<(Vec<String>, BTreeMap<String, Value>)> = Vec::new();
     for style in &render.styles {
         let flat = graph.flatten_style_block(&graph.entry, style);
         for and_group in &style.variant_combos {
@@ -197,12 +199,22 @@ pub fn lower_skin(graph: &PcGraph, component_name: Option<&str>) -> Result<Skin,
                     let canonical = prop_key_map.get(k).cloned().unwrap_or_else(|| k.clone());
                     entry.insert(canonical, expr_to_json_value(v));
                 }
+            } else if and_group.len() > 1 {
+                let mut resolved_map = BTreeMap::new();
+                for (k, v) in &flat {
+                    let canonical = prop_key_map.get(k).cloned().unwrap_or_else(|| k.clone());
+                    resolved_map.insert(canonical, expr_to_json_value(v));
+                }
+                if !resolved_map.is_empty() {
+                    combo_values.push((and_group.clone(), resolved_map));
+                }
             }
         }
     }
 
     // 5. Exclusive variants -> Layers + States; Boolean variants -> States (if triggered/transitioned) or Scenes
     let mut state_to_layer: BTreeMap<String, String> = BTreeMap::new();
+    let mut claimed_dials: BTreeSet<String> = BTreeSet::new();
     let mut signal_ids = BTreeSet::new();
     for variant in &comp.variants {
         match &variant.kind {
@@ -216,8 +228,17 @@ pub fn lower_skin(graph: &PcGraph, component_name: Option<&str>) -> Result<Skin,
                 for state_id in states {
                     let values = variant_values.get(state_id).cloned().unwrap_or_default();
                     for k in values.keys() {
-                        owned_dials.insert(k.clone());
+                        if !claimed_dials.contains(k) {
+                            owned_dials.insert(k.clone());
+                        }
                     }
+                }
+                for k in &owned_dials {
+                    claimed_dials.insert(k.clone());
+                }
+                for state_id in states {
+                    let mut values = variant_values.get(state_id).cloned().unwrap_or_default();
+                    values.retain(|k, _| owned_dials.contains(k));
                     state_to_layer.insert(state_id.clone(), group.clone());
                     skin.states.push(State {
                         id: state_id.clone(),
@@ -260,14 +281,25 @@ pub fn lower_skin(graph: &PcGraph, component_name: Option<&str>) -> Result<Skin,
                     .any(|t| t.from == *name || t.to == *name);
 
                 let values = variant_values.get(name).cloned().unwrap_or_default();
-                if trigger_cue.is_some() || has_transition {
-                    // Interactive Paperclip variant -> State pair (`base` <-> `<name>`) on its own layer!
+                let unclaimed_owns: Vec<String> = values
+                    .keys()
+                    .filter(|k| !claimed_dials.contains(*k))
+                    .cloned()
+                    .collect();
+                if (trigger_cue.is_some() || has_transition) && !unclaimed_owns.is_empty() {
+                    // Interactive Paperclip variant -> State pair (`base` <-> `<name>`) on its own disjoint layer!
                     let layer_id = format!("{name}_state");
-                    let owns: Vec<String> = values.keys().cloned().collect();
+                    for k in &unclaimed_owns {
+                        claimed_dials.insert(k.clone());
+                    }
                     let mut base_vals = BTreeMap::new();
-                    for k in &owns {
+                    let mut layer_vals = BTreeMap::new();
+                    for k in &unclaimed_owns {
                         if let Some(p) = skin.params.iter().find(|p| p.id == *k) {
                             base_vals.insert(k.clone(), p.default.clone());
+                        }
+                        if let Some(v) = values.get(k) {
+                            layer_vals.insert(k.clone(), v.clone());
                         }
                     }
                     state_to_layer.insert("base".to_string(), layer_id.clone());
@@ -283,13 +315,13 @@ pub fn lower_skin(graph: &PcGraph, component_name: Option<&str>) -> Result<Skin,
                         id: name.clone(),
                         label: Some(humanize_id(name)),
                         layer: Some(layer_id.clone()),
-                        values,
+                        values: layer_vals,
                         extra: Map::new(),
                     });
                     skin.layers.push(Layer {
                         id: layer_id.clone(),
                         label: Some(humanize_id(name)),
-                        owns,
+                        owns: unclaimed_owns,
                         initial: Some("base".to_string()),
                         blend: None,
                         extra: Map::new(),
@@ -437,6 +469,41 @@ pub fn lower_skin(graph: &PcGraph, component_name: Option<&str>) -> Result<Skin,
                     extra: Map::new(),
                 });
             }
+        }
+    }
+
+    // 7b. Deterministic multi-variant combo overrides (`style variant a + b { ... }`)
+    //     Ordered by arity (more specific combos win) preserving declaration order on ties.
+    if !combo_values.is_empty() {
+        combo_values.sort_by_key(|(variants, _)| variants.len());
+        let combos_json: Vec<Value> = combo_values
+            .iter()
+            .map(|(variants, values)| {
+                let mut merged = BTreeMap::new();
+                // Deterministic cascade: single-variant overrides in combo order, then combo override
+                for vname in variants {
+                    if let Some(single) = variant_values.get(vname) {
+                        for (k, v) in single {
+                            merged.insert(k.clone(), v.clone());
+                        }
+                    }
+                }
+                for (k, v) in values {
+                    merged.insert(k.clone(), v.clone());
+                }
+                serde_json::json!({
+                    "variants": variants,
+                    "overrides": values,
+                    "resolved": merged,
+                })
+            })
+            .collect();
+        let extra_obj = skin
+            .extra
+            .entry("extra".to_string())
+            .or_insert_with(|| Value::Object(Map::new()));
+        if let Value::Object(map) = extra_obj {
+            map.insert("variantCombos".to_string(), Value::Array(combos_json));
         }
     }
 
@@ -1529,4 +1596,60 @@ fn humanize_id(id: &str) -> String {
         })
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+#[cfg(test)]
+mod combo_variant_tests {
+    use super::lower_skin;
+    use paperclip::semantic::{MemoryFileLoader, PcGraph};
+
+    #[test]
+    fn skin_lowers_multi_variant_combos_with_deterministic_precedence() {
+        let src = r#"
+target dotwork/skin
+
+public component TideSkin {
+  prop wake = 0.4
+  prop glow = 0.2
+
+  variant mood = calm | storm default calm
+  variant night trigger { dark }
+
+  render Skin {
+    style {
+      wake: 0.4
+      glow: 0.2
+    }
+    style variant storm {
+      wake: 0.85
+    }
+    style variant night {
+      wake: 0.3
+      glow: 0.6
+    }
+    style variant storm + night {
+      glow: 0.95
+    }
+    Pass(id: "main", entry: "main.wgsl")
+  }
+}
+"#;
+        let loader = MemoryFileLoader::default().with_file("tide.pc", src);
+        let graph = PcGraph::load("tide.pc", &loader).expect("parse tide.pc");
+        let skin = lower_skin(&graph, Some("TideSkin")).expect("lower skin");
+        let combos = skin
+            .extra
+            .get("extra")
+            .and_then(|v| v.get("variantCombos"))
+            .and_then(|v| v.as_array())
+            .expect("variantCombos should be emitted");
+        assert_eq!(combos.len(), 1);
+        assert_eq!(
+            combos[0]["variants"],
+            serde_json::json!(["storm", "night"])
+        );
+        // `night` overrides `storm` on `wake` (declaration order in combo), and `storm + night` wins on `glow`
+        assert_eq!(combos[0]["resolved"]["wake"], serde_json::json!(0.3));
+        assert_eq!(combos[0]["resolved"]["glow"], serde_json::json!(0.95));
+    }
 }

@@ -49,6 +49,8 @@ export interface HtmlPatchSurfaceOptions {
   ) => Promise<BackingComponentModule | null> | BackingComponentModule | null;
   onCodeError?: (err: CodeRuntimeError) => void;
   onRequestAiFix?: (err: CodeRuntimeError) => void;
+  /** Called when backing component logic toggles a variant via `ctx.setVariant(...)`. */
+  onVariantsChanged?: (variants: Record<string, boolean>) => void;
 }
 
 /**
@@ -102,6 +104,7 @@ export class HtmlPatchSurface {
   private readonly resolveBackingModule?: HtmlPatchSurfaceOptions['resolveBackingModule'];
   private readonly onCodeError?: HtmlPatchSurfaceOptions['onCodeError'];
   private readonly onRequestAiFix?: HtmlPatchSurfaceOptions['onRequestAiFix'];
+  private readonly onVariantsChanged?: HtmlPatchSurfaceOptions['onVariantsChanged'];
   private mountGeneration = 0;
   private forcedVariants: Record<string, boolean> = {};
   private currentRulesText: string[] = [];
@@ -116,6 +119,7 @@ export class HtmlPatchSurface {
     this.resolveBackingModule = options.resolveBackingModule;
     this.onCodeError = options.onCodeError;
     this.onRequestAiFix = options.onRequestAiFix;
+    this.onVariantsChanged = options.onVariantsChanged;
 
     const useShadow =
       options.useShadowDom !== false && typeof container.attachShadow === 'function';
@@ -555,7 +559,9 @@ export class HtmlPatchSurface {
             },
             emit: () => {},
             setVariant: (vname, on) => {
-              this.setForcedVariants({ ...this.forcedVariants, [vname]: on });
+              const next = { ...this.forcedVariants, [vname]: on };
+              this.setForcedVariants(next);
+              this.onVariantsChanged?.(next);
             },
             getSiblingRects: () =>
               Object.values(this.measureNodeRects().nodeRects).map((r) => ({
@@ -855,6 +861,15 @@ export class HtmlPatchSurface {
       const root = frameEl.firstChild;
       if (root && root.nodeType === 1) {
         this.applyVariantsToElement(root as HTMLElement);
+      }
+    }
+    // Cascade active variants to live backing JS/React components and mounted child engines
+    for (const bm of this.backingMounts) {
+      bm.handle.update(bm.props, this.forcedVariants, this.renderMode);
+    }
+    if (Object.keys(this.forcedVariants).length > 0) {
+      for (const mount of this.childMounts.values()) {
+        mount.host?.send({ kind: 'setVariants', variants: this.forcedVariants });
       }
     }
   }

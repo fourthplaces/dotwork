@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { RenderEngineRegistry, type StageHost } from '@dotwork/stage-protocol';
 import {
   HtmlPatchSurface,
+  createHtmlStageHost,
   htmlEnginePlugin,
   rewriteArtboardMediaRule,
   type HtmlCssOutput,
@@ -295,4 +296,81 @@ test('HtmlPatchSurface patches DOM/CSSOM in place and preserves live mounted chi
 
   surface.dispose();
   assert.equal(childDisposes, 1);
+});
+
+test('createHtmlStageHost emits unified composable flag and exclusive group variants', () => {
+  const registry = new RenderEngineRegistry();
+  const payload: HtmlCssOutput = {
+    components: [
+      {
+        name: 'InteractiveCard',
+        isPublic: true,
+        variants: [
+          {
+            id: 'v1',
+            kind: {
+              kind: 'exclusive',
+              group: 'mood',
+              states: ['calm', 'storm'],
+              initial: 'calm',
+              triggers: [],
+            },
+          },
+          {
+            id: 'v2',
+            kind: {
+              kind: 'boolean',
+              name: 'hovered',
+              triggers: [[{ kind: 'reference', value: { segments: ['hover'] } }]],
+            },
+          },
+          {
+            id: 'v3',
+            kind: {
+              kind: 'boolean',
+              name: 'dark',
+              triggers: [[{ kind: 'str', value: '@media (prefers-color-scheme: dark)' }]],
+            },
+          },
+        ],
+        rootClass: '_pc_Card',
+        root: {
+          kind: 'element',
+          sourceId: 'root',
+          tag: 'article',
+          className: '_pc_Card',
+        },
+      },
+    ],
+    frames: [],
+    rules: [],
+    keyframes: [],
+    css: '',
+  };
+
+  const host = createHtmlStageHost({ registry, initialPayload: payload }, { useShadowDom: false });
+  const snapshots: Array<{ variants?: Array<{ id: string; kind?: string; group?: string | null; active?: boolean; triggers?: string[] }> }> = [];
+  host.subscribe((fact) => {
+    if (fact.kind === 'playtestSynced') {
+      snapshots.push(fact.playtest);
+    }
+  });
+
+  assert.equal(snapshots.length, 1);
+  const initialVariants = snapshots[0]?.variants ?? [];
+  assert.equal(initialVariants.length, 4);
+  assert.equal(initialVariants.find((v) => v.id === 'calm')?.active, true);
+  assert.equal(initialVariants.find((v) => v.id === 'calm')?.group, 'mood');
+  assert.equal(initialVariants.find((v) => v.id === 'hovered')?.kind, 'flag');
+  assert.deepEqual(initialVariants.find((v) => v.id === 'hovered')?.triggers, ['hover']);
+
+  // Combine storm (group) + hovered (flag) + dark (flag) simultaneously
+  host.send({ kind: 'setVariants', variants: { calm: false, storm: true, hovered: true, dark: true } });
+  const latest = snapshots[snapshots.length - 1]?.variants ?? [];
+  assert.equal(latest.find((v) => v.id === 'calm')?.active, false);
+  assert.equal(latest.find((v) => v.id === 'storm')?.active, true);
+  assert.equal(latest.find((v) => v.id === 'hovered')?.active, true);
+  assert.equal(latest.find((v) => v.id === 'dark')?.active, true);
+
+  host.dispose();
 });

@@ -1153,6 +1153,44 @@ impl<'a> CssLowerCtx<'a> {
                     for combo in &trig.combos {
                         out.extend(self.expand_trigger_combo(&target_file, combo, visited));
                     }
+                } else if path.segments.len() == 1 {
+                    // Portable semantic triggers -> pure zero-JS CSS rules
+                    let mut b = CssTriggerBranch::default();
+                    match path.segments[0].as_str() {
+                        "hover" => {
+                            b.pseudos.push(":hover".to_string());
+                            out.push(b);
+                        }
+                        "press" | "active" => {
+                            b.pseudos.push(":active".to_string());
+                            out.push(b);
+                        }
+                        "focus" => {
+                            b.pseudos.push(":focus-visible".to_string());
+                            out.push(b);
+                        }
+                        "dark" => {
+                            b.media.push("(prefers-color-scheme: dark)".to_string());
+                            out.push(b);
+                        }
+                        "light" => {
+                            b.media.push("(prefers-color-scheme: light)".to_string());
+                            out.push(b);
+                        }
+                        "reducedMotion" | "reduced_motion" => {
+                            b.media.push("(prefers-reduced-motion: reduce)".to_string());
+                            out.push(b);
+                        }
+                        "compact" => {
+                            b.media.push("(max-width: 640px)".to_string());
+                            out.push(b);
+                        }
+                        "expanded" => {
+                            b.media.push("(min-width: 1024px)".to_string());
+                            out.push(b);
+                        }
+                        _ => {}
+                    }
                 }
                 visited.remove(&key);
                 out
@@ -2094,4 +2132,64 @@ fn escape_html(s: &str) -> String {
         .replace('<', "&lt;")
         .replace('>', "&gt;")
         .replace('"', "&quot;")
+}
+
+#[cfg(test)]
+mod portable_variant_tests {
+    use super::lower_html_css;
+    use paperclip::semantic::{MemoryFileLoader, PcGraph};
+
+    #[test]
+    fn portable_semantic_triggers_compile_to_pure_css_and_combos() {
+        let src = r#"
+target html
+
+public component Card {
+  variant hovered trigger { hover }
+  variant dark trigger { dark }
+  variant compact trigger { compact }
+
+  render article root {
+    style {
+      background: #ffffff
+    }
+    style variant dark {
+      background: #0f1218
+    }
+    style variant hovered {
+      transform: scale(1.02)
+    }
+    style variant dark + hovered {
+      background: #1a2130
+    }
+    style variant compact {
+      padding: 8px
+    }
+  }
+}
+"#;
+        let loader = MemoryFileLoader::default().with_file("card.pc", src);
+        let graph = PcGraph::load("card.pc", &loader).expect("parse card.pc");
+        let out = lower_html_css(&graph).expect("lower html");
+        assert!(
+            out.css.contains(":hover"),
+            "semantic `hover` should emit :hover:\n{}",
+            out.css
+        );
+        assert!(
+            out.css.contains("(prefers-color-scheme: dark)"),
+            "semantic `dark` should emit prefers-color-scheme media query:\n{}",
+            out.css
+        );
+        assert!(
+            out.css.contains("(max-width: 640px)"),
+            "semantic `compact` should emit compact breakpoint:\n{}",
+            out.css
+        );
+        assert!(
+            out.css.contains(".v-dark.v-hovered") || out.css.contains(".v-hovered.v-dark"),
+            "combo `dark + hovered` should emit combined forced-preview class:\n{}",
+            out.css
+        );
+    }
 }

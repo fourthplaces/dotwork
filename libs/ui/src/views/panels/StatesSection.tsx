@@ -27,6 +27,10 @@ export type StatesSectionProps = {
   activePopover: 'explore' | 'transition' | null;
   onTogglePopover: (popover: 'explore' | 'transition') => void;
   onSelectVariant: (variantIndex: number, variantId: string) => void;
+  /** Toggle a composable flag variant or select a value within a named exclusive group. */
+  onToggleVariant?: (variantId: string, active: boolean, group?: string | null) => void;
+  /** Reset all active composable variants back to Base. */
+  onResetVariants?: () => void;
   onSaveCurrentVariant: (label?: string) => void;
   onRenameVariant?: (variantId: string, label: string) => void;
   onRemoveVariant: (variantId: string) => void;
@@ -107,7 +111,7 @@ export function StatesSection(props: StatesSectionProps) {
     return (
       <section className="dw-insp-section dw-states-section" data-testid="states-section">
         <div className="dw-insp-section-head">
-          <span className="dw-insp-section-title">State</span>
+          <span className="dw-insp-section-title">Variants</span>
           <span className="dw-states-scope-tag">{props.entityStates.scopeLabel}</span>
         </div>
 
@@ -173,8 +177,34 @@ export function StatesSection(props: StatesSectionProps) {
     return null;
   }
 
+  // Partition unified variants into:
+  // 1. Classic ungrouped exclusive scenes/presets (Skin / Brushwork dropdown)
+  // 2. Named exclusive variant groups (`variant mood = calm | storm`)
+  // 3. Stackable boolean flag variants (`variant hovered`, `variant dark`)
+  const presetVariants = permanentVariants.filter((v) => v.kind !== 'flag' && !v.group);
+  const flagVariants = permanentVariants.filter((v) => v.kind === 'flag');
+  const groupedVariants = new Map<string, VariantItem[]>();
+  for (const v of permanentVariants) {
+    if (v.kind !== 'flag' && v.group) {
+      const list = groupedVariants.get(v.group) ?? [];
+      list.push(v);
+      groupedVariants.set(v.group, list);
+    }
+  }
+  const hasComposableControls = flagVariants.length > 0 || groupedVariants.size > 0;
+  const activeComposableLabels: string[] = [];
+  for (const [, items] of groupedVariants) {
+    const activeInGroup = items.find((i) => i.active);
+    if (activeInGroup && activeInGroup.id !== items[0]?.id) {
+      activeComposableLabels.push(activeInGroup.label);
+    }
+  }
+  for (const f of flagVariants) {
+    if (f.active) activeComposableLabels.push(f.label);
+  }
+
   const activeVariant =
-    permanentVariants.find((v) => v.active) ?? permanentVariants[0] ?? null;
+    presetVariants.find((v) => v.active) ?? presetVariants[0] ?? null;
 
   const commitAdd = () => {
     props.onSaveCurrentVariant(draftName.trim() || undefined);
@@ -195,8 +225,19 @@ export function StatesSection(props: StatesSectionProps) {
   return (
     <section className="dw-insp-section dw-states-section" data-testid="states-section">
       <div className="dw-insp-section-head">
-        <span className="dw-insp-section-title">State</span>
+        <span className="dw-insp-section-title">Variants</span>
         <div className="dw-states-head-actions">
+          {activeComposableLabels.length > 0 && props.onResetVariants ? (
+            <button
+              type="button"
+              className="dw-variants-reset-btn"
+              title="Reset active variants back to Base"
+              data-testid="variants-reset-btn"
+              onClick={props.onResetVariants}
+            >
+              Reset
+            </button>
+          ) : null}
           {props.supportsExplore ? (
             <button
               type="button"
@@ -213,6 +254,20 @@ export function StatesSection(props: StatesSectionProps) {
         </div>
       </div>
 
+      {hasComposableControls ? (
+        <div
+          className={`dw-variants-context-bar${activeComposableLabels.length > 0 ? ' dw-variants-context-bar--active' : ''}`}
+          data-testid="variants-context-bar"
+        >
+          <span className="dw-variants-context-label">
+            {activeComposableLabels.length > 0
+              ? activeComposableLabels.join(' + ')
+              : 'Base'}
+          </span>
+        </div>
+      ) : null}
+
+      {presetVariants.length > 0 || props.supportsSave ? (
       <div className="dw-states-dropdown" ref={wrapRef}>
         <button
           type="button"
@@ -235,12 +290,12 @@ export function StatesSection(props: StatesSectionProps) {
               className={`dw-variant-dot${activeVariant?.lifecycle === 'saved' ? ' dw-variant-dot--saved' : ''}`}
             />
             <span className="dw-states-trigger-label">
-              {activeVariant?.label ?? 'Default'}
+              {activeVariant?.label ?? 'Base'}
             </span>
             {activeVariant?.modified ? (
               <span
                 className="dw-variant-modified-dot"
-                title="Edited live — open State menu to save as a new State"
+                title="Edited live — open Variants menu to save as a new Variant"
                 data-testid={`variant-modified-${activeVariant.id}`}
               />
             ) : null}
@@ -249,9 +304,9 @@ export function StatesSection(props: StatesSectionProps) {
         </button>
 
         {menuOpen ? (
-          <div className="dw-states-menu" role="listbox" aria-label="States" data-testid="variants-list">
+          <div className="dw-states-menu" role="listbox" aria-label="Variants" data-testid="variants-list">
             <div className="dw-states-menu-list">
-              {permanentVariants.map((variant, idx) => {
+              {presetVariants.map((variant, idx) => {
                 const active = Boolean(variant.active);
                 const isSaved = variant.lifecycle === 'saved';
                 const isRenaming = renamingId === variant.id;
@@ -363,7 +418,7 @@ export function StatesSection(props: StatesSectionProps) {
                       type="text"
                       className="dw-insp-text"
                       value={draftName}
-                      placeholder="New state name…"
+                      placeholder="New variant name…"
                       data-testid="save-variant-input"
                       autoFocus
                       onChange={(e) => setDraftName(e.target.value)}
@@ -395,7 +450,7 @@ export function StatesSection(props: StatesSectionProps) {
                     onClick={() => setAdding(true)}
                   >
                     <IconPlus />
-                    <span>Add state…</span>
+                    <span>Add variant…</span>
                   </button>
                 )}
               </div>
@@ -403,6 +458,67 @@ export function StatesSection(props: StatesSectionProps) {
           </div>
         ) : null}
       </div>
+      ) : null}
+
+      {groupedVariants.size > 0 ? (
+        <div className="dw-variant-groups" data-testid="variant-groups">
+          {Array.from(groupedVariants.entries()).map(([groupName, items]) => (
+            <div key={groupName} className="dw-variant-group-row" data-testid={`variant-group-${groupName}`}>
+              <span className="dw-variant-group-label">{groupName}</span>
+              <div className="dw-variant-chip-list" role="radiogroup" aria-label={groupName}>
+                {items.map((item) => {
+                  const active = Boolean(item.active);
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={active}
+                      className={`dw-variant-chip${active ? ' dw-variant-chip--active' : ''}`}
+                      data-testid={`variant-group-option-${item.id}`}
+                      onClick={() => props.onToggleVariant?.(item.id, true, groupName)}
+                    >
+                      <span>{item.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ))}
+        </div>
+      ) : null}
+
+      {flagVariants.length > 0 ? (
+        <div className="dw-variant-chip-list dw-variant-chip-list--flags" data-testid="variant-flags-list">
+          {flagVariants.map((flag) => {
+            const active = Boolean(flag.active);
+            const triggerBadge = flag.triggers?.[0] ?? null;
+            return (
+              <button
+                key={flag.id}
+                type="button"
+                aria-pressed={active}
+                title={
+                  flag.triggers?.length
+                    ? `${flag.label} · trigger: ${flag.triggers.join(', ')}`
+                    : flag.label
+                }
+                className={`dw-variant-chip${active ? ' dw-variant-chip--active' : ''}`}
+                data-testid={`variant-flag-${flag.id}`}
+                onClick={() => props.onToggleVariant?.(flag.id, !active, null)}
+              >
+                <span className="dw-variant-chip-plus" aria-hidden="true">
+                  {active ? '✓' : '+'}
+                </span>
+                <span>{flag.label}</span>
+                {triggerBadge ? (
+                  <span className="dw-variant-chip-trigger">{triggerBadge}</span>
+                ) : null}
+              </button>
+            );
+          })}
+        </div>
+      ) : null}
     </section>
   );
 }

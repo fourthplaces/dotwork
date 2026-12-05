@@ -145,6 +145,10 @@ export function RightPanel() {
       activePopover={designPopover}
       onTogglePopover={(popover) => send({ type: 'ui/designPopoverToggled', popover })}
       onSelectVariant={(variantIndex) => send({ type: 'ui/sceneTapped', sceneIndex: variantIndex })}
+      onToggleVariant={(variantId, active, group) =>
+        send({ type: 'ui/variantToggled', variantId, active, group })
+      }
+      onResetVariants={() => send({ type: 'ui/variantsReset' })}
       onSaveCurrentVariant={(label) => send({ type: 'ui/variantSaved', label })}
       onRenameVariant={(variantId, label) => send({ type: 'ui/variantRenamed', variantId, label })}
       onRemoveVariant={(variantId) => send({ type: 'ui/variantRemoved', variantId })}

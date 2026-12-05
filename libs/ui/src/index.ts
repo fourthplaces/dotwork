@@ -40,7 +40,9 @@ export {
 export { InspectorView, type InspectorViewProps } from './views/panels/InspectorView.tsx';
 export {
   StatesSection,
+  StatesSection as VariantsSection,
   type StatesSectionProps,
+  type StatesSectionProps as VariantsSectionProps,
   type EntityStatesScope,
   type EntityStateOption,
 } from './views/panels/StatesSection.tsx';
