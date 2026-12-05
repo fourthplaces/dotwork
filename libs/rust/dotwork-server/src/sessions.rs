@@ -1332,6 +1332,16 @@ impl SessionStore {
         inputs: Vec<AttachmentInput>,
         author: &str,
     ) -> Result<(Vec<ProjectSourceItem>, StyleSuggestionSet, Value), String> {
+        self.ingest_attachments_with_replace(session_id, inputs, author, false)
+    }
+
+    pub fn ingest_attachments_with_replace(
+        &self,
+        session_id: &str,
+        inputs: Vec<AttachmentInput>,
+        author: &str,
+        replace: bool,
+    ) -> Result<(Vec<ProjectSourceItem>, StyleSuggestionSet, Value), String> {
         let mut ingested = Vec::with_capacity(inputs.len());
         for inp in inputs {
             ingested.push(ingest::ingest_attachment(inp)?);
@@ -1342,6 +1352,10 @@ impl SessionStore {
             let s = guard
                 .get_mut(session_id)
                 .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            if replace {
+                s.sources.clear();
+                s.workspace.clear_sources();
+            }
             let mut added = Vec::new();
             let mut tx = WorkspaceTransaction::new(author, "user", "Attach sources");
             tx.record_history = false;

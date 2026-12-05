@@ -188,6 +188,7 @@ export function App(): React.ReactElement {
   const [customPluginsBySession, setCustomPluginsBySession] = useState<
     Record<string, RenderEnginePlugin[]>
   >({});
+  const [rightTabByTab, setRightTabByTab] = useState<Record<string, 'chat' | 'design'>>({});
   const [pendingDropAction, setPendingDropAction] = useState<{
     sessionId: string;
     filename: string;
@@ -528,10 +529,19 @@ export function App(): React.ReactElement {
 
   const handleClosePendingMedia = useCallback(() => {
     if (!pendingMedia || mediaBusy) return;
-    const isExistingTab = tabs.some((t) => t.sessionId === pendingMedia.opened.sessionId);
+    const closedTab = pendingMedia.opened;
+    const isExistingTab = tabs.some((t) => t.sessionId === closedTab.sessionId);
     setPendingMedia(null);
+    // Clear uncommitted sources from the blank tab so the next drop never inherits stale files
+    if (closedTab.endpoint) {
+      void fetch(`${closedTab.endpoint}/sources`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ attachments: [], replace: true, author: 'designer' }),
+      }).catch(() => {});
+    }
     if (!isExistingTab) {
-      activateOrAddTab({ ...pendingMedia.opened, isBlank: true });
+      activateOrAddTab({ ...closedTab, isBlank: true });
       void refreshGallery();
     }
   }, [pendingMedia, mediaBusy, tabs, activateOrAddTab, refreshGallery]);
@@ -782,7 +792,7 @@ export function App(): React.ReactElement {
         const res = await fetch(`${tab.endpoint}/sources`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ attachments, author: 'designer' }),
+          body: JSON.stringify({ attachments, replace: true, author: 'designer' }),
         }).then((r) => r.json());
         if (!res.ok) {
           setError(res.error ?? 'Failed to attach media');
@@ -992,7 +1002,7 @@ export function App(): React.ReactElement {
             void fetch(`${activeTab.endpoint}/sources`, {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ attachments, author: 'designer' }),
+              body: JSON.stringify({ attachments, replace: true, author: 'designer' }),
             })
               .then((r) => r.json())
               .then(async (res) => {
@@ -1726,6 +1736,8 @@ export function App(): React.ReactElement {
               }}
               onDrop={(e) => {
                 setDraggingOverBlank(false);
+                // In Tauri, native `onDragDropEvent` already handles Finder drops cleanly — avoid double-ingesting!
+                if (isTauri()) return;
                 const dropped = Array.from(e.dataTransfer.files);
                 const nonDotwork = dropped.filter((f) => !f.name.toLowerCase().endsWith('.dotwork'));
                 if (nonDotwork.length > 0) {
@@ -1808,6 +1820,14 @@ export function App(): React.ReactElement {
                       onSelectEngine={(targetId) => {
                         if (targetId !== currentTargetId) void switchTabTarget(tab, targetId);
                       }}
+                      initialRightTab={rightTabByTab[tab.sessionId]}
+                      onRightTabChange={(nextTab) =>
+                        setRightTabByTab((prev) =>
+                          prev[tab.sessionId] === nextTab
+                            ? prev
+                            : { ...prev, [tab.sessionId]: nextTab },
+                        )
+                      }
                       onDirty={() =>
                         setDirtyByTab((prev) =>
                           prev[tab.sessionId] ? prev : { ...prev, [tab.sessionId]: true },

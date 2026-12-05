@@ -168,6 +168,7 @@ export function compileSchemaToControls(
           id,
           label: def.title,
           value: val,
+          defaultValue: def.defaultValue,
           min: def.min,
           max: def.max,
           step: def.step,

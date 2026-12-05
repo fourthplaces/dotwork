@@ -362,6 +362,12 @@ impl WorkspaceDocumentStore {
         &self.meta
     }
 
+    /// Explicitly clear `sources/*` (used only when the user replaces sources on a blank/fresh canvas drop).
+    /// Artistic Undo/Redo still strictly preserves `RetentionPolicy::ImmutableSource`.
+    pub fn clear_sources(&mut self) {
+        self.docs.retain(|k, _| !k.starts_with("sources/") && k != "preview.png");
+    }
+
     pub fn set_meta_silent(&mut self, meta: ProjectMetaState) {
         self.meta = meta;
         if self.history.len() == 1 {

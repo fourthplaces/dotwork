@@ -14,6 +14,8 @@ export type InspectorViewProps = {
     coalesceKey?: string,
   ) => void;
   onToggleLock?: (targetId: string | null, controlId: string, locked: boolean) => void;
+  /** Fires when the user starts or finishes dragging/scrubbing a dial (for human-AI politeness). */
+  onControlDragStateChange?: (controlId: string, dragging: boolean) => void;
 };
 
 function formatSliderValue(value: number, step: number, unit?: string): string {
@@ -75,13 +77,15 @@ function SliderControlRow(props: {
   control: Extract<InspectorControlSpec, { kind: 'slider' }>;
   onChange: InspectorViewProps['onChange'];
   onToggleLock?: InspectorViewProps['onToggleLock'];
+  onControlDragStateChange?: InspectorViewProps['onControlDragStateChange'];
 }) {
-  const { targetId, control, onChange, onToggleLock } = props;
+  const { targetId, control, onChange, onToggleLock, onControlDragStateChange } = props;
   const [dragging, setDragging] = useState(false);
   const [localValue, setLocalValue] = useState(control.value);
   const dragSeqRef = useRef(0);
   const activeKeyRef = useRef<string | undefined>(undefined);
   const pendingValueRef = useRef<number>(control.value);
+  const initialValueRef = useRef<number>(control.defaultValue ?? control.value);
 
   useEffect(() => {
     if (!dragging) {
@@ -105,6 +109,62 @@ function SliderControlRow(props: {
     sweetWidthPct = Math.max(2, hi - lo);
   }
 
+  const quantize = (raw: number): number => {
+    const clamped = Math.max(control.min, Math.min(control.max, raw));
+    const step = control.step > 0 ? control.step : 0.01;
+    const snapped = Math.round((clamped - control.min) / step) * step + control.min;
+    return Number(Math.max(control.min, Math.min(control.max, snapped)).toFixed(6));
+  };
+
+  const resetToDefault = () => {
+    const targetVal = quantize(control.defaultValue ?? initialValueRef.current);
+    setLocalValue(targetVal);
+    pendingValueRef.current = targetVal;
+    dragSeqRef.current += 1;
+    onChange(targetId, control.id, targetVal, `${targetId ?? 'scene'}:${control.id}:reset:${dragSeqRef.current}`);
+  };
+
+  const handleLabelPointerDown = (e: React.PointerEvent<HTMLLabelElement>) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const startX = e.clientX;
+    const startVal = localValue;
+    let moved = false;
+    dragSeqRef.current += 1;
+    activeKeyRef.current = `${targetId ?? 'scene'}:${control.id}:${dragSeqRef.current}`;
+    setDragging(true);
+    onControlDragStateChange?.(control.id, true);
+
+    const onMove = (ev: PointerEvent) => {
+      const dx = ev.clientX - startX;
+      if (Math.abs(dx) > 2) moved = true;
+      if (!moved) return;
+      const sensitivity = ev.shiftKey ? 900 : 180;
+      const next = quantize(startVal + (dx / sensitivity) * span);
+      setLocalValue(next);
+      pendingValueRef.current = next;
+      if (control.livePreview !== false) {
+        onChange(targetId, control.id, next, activeKeyRef.current);
+      }
+    };
+
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      setDragging(false);
+      onControlDragStateChange?.(control.id, false);
+      if (moved && control.livePreview === false && pendingValueRef.current !== control.value) {
+        onChange(targetId, control.id, pendingValueRef.current, activeKeyRef.current);
+      }
+      activeKeyRef.current = undefined;
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  };
+
   return (
     <div
       className={`dw-insp-row dw-insp-row--stack${control.locked ? ' dw-insp-row--locked' : ''}`}
@@ -120,11 +180,24 @@ function SliderControlRow(props: {
               onToggle={() => onToggleLock(targetId, control.id, !control.locked)}
             />
           ) : null}
-          <label className="dw-insp-label" htmlFor={`dw-ctl-${control.id}`}>
+          <label
+            className="dw-insp-label dw-insp-label--scrub"
+            htmlFor={`dw-ctl-${control.id}`}
+            title="Drag left/right to scrub (Shift for fine control) · Double-click to reset"
+            onPointerDown={handleLabelPointerDown}
+            onDoubleClick={(e) => {
+              e.preventDefault();
+              resetToDefault();
+            }}
+          >
             {control.label}
           </label>
         </span>
-        <span className="dw-insp-val">
+        <span
+          className="dw-insp-val dw-insp-val--resettable"
+          title="Double-click to reset to default"
+          onDoubleClick={resetToDefault}
+        >
           {formatSliderValue(localValue, control.step, control.unit)}
         </span>
       </div>
@@ -153,6 +226,7 @@ function SliderControlRow(props: {
             dragSeqRef.current += 1;
             activeKeyRef.current = `${targetId ?? 'scene'}:${control.id}:${dragSeqRef.current}`;
             setDragging(true);
+            onControlDragStateChange?.(control.id, true);
           }}
           onChange={(e) => {
             const next = Number(e.target.value);
@@ -165,6 +239,7 @@ function SliderControlRow(props: {
           }}
           onPointerUp={() => {
             setDragging(false);
+            onControlDragStateChange?.(control.id, false);
             if (!control.livePreview && pendingValueRef.current !== control.value) {
               onChange(targetId, control.id, pendingValueRef.current, activeKeyRef.current);
             }
@@ -172,6 +247,7 @@ function SliderControlRow(props: {
           }}
           onPointerCancel={() => {
             setDragging(false);
+            onControlDragStateChange?.(control.id, false);
             setLocalValue(control.value);
             activeKeyRef.current = undefined;
           }}
@@ -586,6 +662,7 @@ export function InspectorView(props: InspectorViewProps) {
                       control={control}
                       onChange={props.onChange}
                       onToggleLock={props.onToggleLock}
+                      onControlDragStateChange={props.onControlDragStateChange}
                     />
                   );
                 case 'select':

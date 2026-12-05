@@ -464,6 +464,7 @@ export type InspectorControlSpec =
       id: string;
       label: string;
       value: number;
+      defaultValue?: number;
       min: number;
       max: number;
       step: number;

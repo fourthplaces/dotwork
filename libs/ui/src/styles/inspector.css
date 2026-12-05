@@ -136,6 +136,23 @@
   user-select: none;
 }
 
+.dw-insp-label--scrub {
+  cursor: ew-resize;
+}
+
+.dw-insp-label--scrub:hover {
+  color: var(--dw-ink);
+}
+
+.dw-insp-val--resettable {
+  cursor: pointer;
+  user-select: none;
+}
+
+.dw-insp-val--resettable:hover {
+  color: var(--dw-ink);
+}
+
 .dw-insp-val {
   font-family: var(--dw-font-mono);
   font-size: 10.5px;

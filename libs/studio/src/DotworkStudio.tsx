@@ -58,6 +58,7 @@ import type {
   StagingSet,
   StudioExportProgress,
   StudioFocus,
+  StudioRecentEdit,
   StudioSessionSnapshot,
   StudioTrigger,
   VariationProposal,
@@ -114,7 +115,10 @@ function captureCanvasPngAsync(canvas: HTMLCanvasElement): Promise<string | null
   }
 }
 
-function buildStudioFocus(s: DotworkState): StudioFocus {
+function buildStudioFocus(
+  s: DotworkState,
+  recentEdits: StudioRecentEdit[] = [],
+): StudioFocus {
   const activeCanvas =
     s.stage.canvases.find((c) => c.id === s.stage.activeCanvasId) ?? s.stage.canvases[0] ?? null;
   const layers: Array<Record<string, unknown>> = [];
@@ -184,21 +188,42 @@ function buildStudioFocus(s: DotworkState): StudioFocus {
       height: s.canvas.size.height,
       zoom: s.canvas.transform.z,
     },
+    ...(recentEdits.length > 0 ? { recentEdits: recentEdits.slice(-12) } : {}),
   };
 }
 
-function applyPatchToHost(host: StageHost | null, patch: DesignerPatch | null | undefined): void {
+interface PatchPoliteness {
+  lockedParams?: ReadonlySet<string>;
+  draggingControls?: ReadonlySet<string>;
+  heldParams?: Map<string, unknown>;
+}
+
+function applyPatchToHost(
+  host: StageHost | null,
+  patch: DesignerPatch | null | undefined,
+  politeness?: PatchPoliteness,
+): void {
   if (!host || !patch) return;
   if (patch.setScene && host.authoring?.setControl) {
     host.authoring.setControl('render.scene', patch.setScene);
   }
   if (patch.setRoles && host.authoring?.setControl) {
     for (const [role, hex] of Object.entries(patch.setRoles)) {
-      host.authoring.setControl(`role.${role}`, hex);
+      const cid = `role.${role}`;
+      if (politeness?.lockedParams?.has(cid)) continue;
+      host.authoring.setControl(cid, hex);
     }
   }
   if (patch.setParams && host.authoring) {
     for (const [k, v] of Object.entries(patch.setParams)) {
+      const bare = k.includes('.') ? k.split('.').pop() ?? k : k;
+      if (politeness?.lockedParams?.has(k) || politeness?.lockedParams?.has(bare)) {
+        continue;
+      }
+      if (politeness?.draggingControls?.has(k) || politeness?.draggingControls?.has(bare)) {
+        politeness.heldParams?.set(k, v);
+        continue;
+      }
       if (k.includes('.') && host.authoring.setControl) {
         host.authoring.setControl(k, v as number | string | boolean);
       } else {
@@ -344,6 +369,10 @@ export interface DotworkStudioProps {
   activeEngineId?: string | null;
   /** Called when the user switches rendering engines from the left sidebar Engine dropdown. */
   onSelectEngine?: (engineId: string) => void;
+  /** Optional initial right sidebar tab (`'design'` or `'chat'`), preserved across studio reloads. */
+  initialRightTab?: 'chat' | 'design';
+  /** Called whenever the user switches the right sidebar tab (`'design'` <-> `'chat'`). */
+  onRightTabChange?: (tab: 'chat' | 'design') => void;
 }
 
 /**
@@ -375,12 +404,50 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
       engines,
       activeEngineId,
       onSelectEngine,
+      initialRightTab,
+      onRightTabChange,
     } = props;
 
     const [isDragging, setIsDragging] = useState(false);
     const [staging, setStaging] = useState<StagingSet>({ proposals: [], previewingId: null });
     const [collaborators, setCollaborators] = useState<ParticipantPresence[]>([]);
     const previewBaselineRef = useRef<PersistedBoardSnapshot | null>(null);
+    const draggingControlsRef = useRef<Set<string>>(new Set());
+    const heldAiParamsRef = useRef<Map<string, unknown>>(new Map());
+    const recentEditsRef = useRef<StudioRecentEdit[]>([]);
+
+    const recordRecentEdit = useCallback((entry: Omit<StudioRecentEdit, 'at'>) => {
+      const list = recentEditsRef.current;
+      const now = Date.now();
+      const prev = list[list.length - 1];
+      if (prev && prev.kind === entry.kind && prev.target === entry.target && now - prev.at < 1500) {
+        list[list.length - 1] = { ...entry, at: now };
+      } else {
+        list.push({ ...entry, at: now });
+        if (list.length > 24) list.splice(0, list.length - 24);
+      }
+    }, []);
+
+    const handleControlDragStateChange = useCallback((controlId: string, dragging: boolean) => {
+      if (dragging) {
+        draggingControlsRef.current.add(controlId);
+        return;
+      }
+      draggingControlsRef.current.delete(controlId);
+      const host = hostRef.current;
+      if (!host?.authoring) return;
+      for (const [k, v] of Array.from(heldAiParamsRef.current.entries())) {
+        const bare = k.includes('.') ? k.split('.').pop() ?? k : k;
+        if (k === controlId || bare === controlId) {
+          heldAiParamsRef.current.delete(k);
+          if (k.includes('.') && host.authoring.setControl) {
+            host.authoring.setControl(k, v as number | string | boolean);
+          } else {
+            host.authoring.setParam?.(k, v);
+          }
+        }
+      }
+    }, []);
 
     const sessionClient = useMemo(
       () =>
@@ -437,6 +504,10 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
     onTriggersChangeRef.current = onTriggersChange;
     const onSessionMutatedRef = useRef(onSessionMutated);
     onSessionMutatedRef.current = onSessionMutated;
+    const initialRightTabRef = useRef(initialRightTab);
+    initialRightTabRef.current = initialRightTab;
+    const onRightTabChangeRef = useRef(onRightTabChange);
+    onRightTabChangeRef.current = onRightTabChange;
     const lastMutatedRevRef = useRef<number>(0);
     const notifySessionMutated = useCallback(
       (snap: StudioSessionSnapshot, reason: 'resynthesized' | 'restored' | 'turn') => {
@@ -767,6 +838,9 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
         projectId: current.id,
         projects: [current],
       });
+      if (initialRightTabRef.current) {
+        machine.dispatch({ type: 'ui/rightTabSelected', tab: initialRightTabRef.current });
+      }
       return () => {
         resizeObsRef.current?.disconnect();
         hostRef.current?.dispose();
@@ -786,10 +860,42 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
     useEffect(() => {
       let lastKey = '';
       let lastActive: string | null = null;
+      let lastRightTab: 'chat' | 'design' = machine.getState().workspace.rightPanelTab;
+      let lastControlVals = new Map<string, unknown>();
+      let lastActiveVariantSig = '';
       let sawInitialSnap = false;
       let lastSnap = machine.getState().stage.renderBoardsByProject[projectRef.current.id];
       const unsub = machine.subscribe(() => {
         const s = machine.getState();
+        if (s.workspace.rightPanelTab !== lastRightTab) {
+          lastRightTab = s.workspace.rightPanelTab;
+          onRightTabChangeRef.current?.(lastRightTab);
+        }
+        // Track manual dial & variant changes into the lightweight taste/activity feed for the AI
+        const activeVariants = (s.stage.playtest?.variants ?? [])
+          .filter((v) => v.active)
+          .map((v) => v.label);
+        const variantSig = activeVariants.join(' + ');
+        if (lastActiveVariantSig && variantSig !== lastActiveVariantSig && variantSig) {
+          recordRecentEdit({ kind: 'variant', target: variantSig });
+        }
+        lastActiveVariantSig = variantSig;
+        const nextVals = new Map<string, unknown>();
+        for (const sec of selectInspectorSections(s)) {
+          for (const ctrl of sec.controls) {
+            if ('value' in ctrl) {
+              nextVals.set(ctrl.id, ctrl.value);
+              if (
+                lastControlVals.size > 0 &&
+                lastControlVals.has(ctrl.id) &&
+                lastControlVals.get(ctrl.id) !== ctrl.value
+              ) {
+                recordRecentEdit({ kind: 'dial', target: ctrl.id, value: ctrl.value });
+              }
+            }
+          }
+        }
+        lastControlVals = nextVals;
         const curSnap = s.stage.renderBoardsByProject[projectRef.current.id];
         if (curSnap && curSnap !== lastSnap) {
           lastSnap = curSnap;
@@ -843,7 +949,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
       const scheduleSync = (forcePreview = false) => {
         if (syncTimer) clearTimeout(syncTimer);
         syncTimer = setTimeout(() => {
-          const focus = buildStudioFocus(machine.getState());
+          const focus = buildStudioFocus(machine.getState(), recentEditsRef.current);
           const now = Date.now();
           const wantPreview = forcePreview || now - lastPreviewAt > 2500;
           const png = wantPreview ? captureCanvasDataUrl() : null;
@@ -1082,16 +1188,22 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
           }
 
           const host = hostRef.current;
+          const lockedSet = new Set(buildStudioFocus(machine.getState()).lockedParams);
+          const politeness: PatchPoliteness = {
+            lockedParams: lockedSet,
+            draggingControls: draggingControlsRef.current,
+            heldParams: heldAiParamsRef.current,
+          };
           if (cmd === 'params.set') {
             const values = (p.values ?? p) as Record<string, unknown>;
-            applyPatchToHost(host, { setParams: values });
+            applyPatchToHost(host, { setParams: values }, politeness);
           } else if (cmd === 'roles.set') {
             const roles = (p.roles ?? p) as Record<string, string>;
-            applyPatchToHost(host, { setRoles: roles });
+            applyPatchToHost(host, { setRoles: roles }, politeness);
           } else if (cmd === 'trigger.select' && typeof p.trigger === 'string') {
-            applyPatchToHost(host, { setScene: p.trigger });
+            applyPatchToHost(host, { setScene: p.trigger }, politeness);
           } else if (cmd === 'cue.fire' && typeof p.id === 'string') {
-            applyPatchToHost(host, { fireCue: p.id });
+            applyPatchToHost(host, { fireCue: p.id }, politeness);
           } else if (cmd === 'undo') {
             host?.authoring?.undo?.();
           } else if (cmd === 'redo') {
@@ -1339,6 +1451,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
             engines={engines}
             activeEngineId={activeEngineId}
             onSelectEngine={onSelectEngine}
+            onControlDragStateChange={handleControlDragStateChange}
           />
         </MachineProvider>
 
@@ -1382,20 +1495,42 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
               {staging.proposals.map((prop, idx) => {
                 const isActive = staging.previewingId === prop.id;
                 return (
-                  <button
-                    key={prop.id}
-                    type="button"
-                    className={`dw-staging-chip${isActive ? ' dw-staging-chip--active' : ''}`}
-                    title={prop.rationale || prop.label}
-                    onMouseEnter={() => {
-                      void sessionClient?.previewVariation(prop.id).catch(() => {});
-                    }}
-                    onClick={() => {
-                      void sessionClient?.previewVariation(isActive ? null : prop.id).catch(() => {});
-                    }}
-                  >
-                    {idx + 1}. {prop.label}
-                  </button>
+                  <span key={prop.id} style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}>
+                    <button
+                      type="button"
+                      className={`dw-staging-chip${isActive ? ' dw-staging-chip--active' : ''}`}
+                      title={prop.rationale || prop.label}
+                      onMouseEnter={() => {
+                        void sessionClient?.previewVariation(prop.id).catch(() => {});
+                      }}
+                      onClick={() => {
+                        void sessionClient?.previewVariation(isActive ? null : prop.id).catch(() => {});
+                      }}
+                    >
+                      {idx + 1}. {prop.label}
+                    </button>
+                    <button
+                      type="button"
+                      className="dw-staging-dismiss"
+                      title={`Dismiss "${prop.label}" (logged to taste feed)`}
+                      aria-label={`Dismiss ${prop.label}`}
+                      onClick={() => {
+                        recordRecentEdit({ kind: 'dismiss', target: prop.label });
+                        setStaging((cur) => {
+                          const remaining = cur.proposals.filter((p) => p.id !== prop.id);
+                          const nextPreview = cur.previewingId === prop.id ? null : cur.previewingId;
+                          if (remaining.length === 0) {
+                            void sessionClient?.discardVariations().catch(() => {});
+                          } else if (cur.previewingId === prop.id) {
+                            void sessionClient?.previewVariation(null).catch(() => {});
+                          }
+                          return { proposals: remaining, previewingId: nextPreview };
+                        });
+                      }}
+                    >
+                      ×
+                    </button>
+                  </span>
                 );
               })}
             </div>
@@ -1405,10 +1540,14 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
                 className="dw-staging-apply"
                 onClick={() => {
                   const id = staging.previewingId;
+                  const keptProp = staging.proposals.find((p) => p.id === id);
+                  if (keptProp) {
+                    recordRecentEdit({ kind: 'keep', target: keptProp.label });
+                  }
                   if (id) void sessionClient?.applyVariation(id).catch(() => {});
                 }}
               >
-                Apply
+                Keep
               </button>
             ) : null}
             <button

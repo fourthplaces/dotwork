@@ -928,8 +928,12 @@ async fn ingest_sources(
         .and_then(Value::as_str)
         .unwrap_or("designer")
         .to_string();
+    let replace = val
+        .get("replace")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let arr = match val.get("attachments").and_then(Value::as_array) {
-        Some(a) if !a.is_empty() => a,
+        Some(a) if !a.is_empty() || replace => a,
         _ => return err_json(StatusCode::BAD_REQUEST, "Missing non-empty \"attachments\" array."),
     };
     let mut inputs = Vec::with_capacity(arr.len());
@@ -982,7 +986,10 @@ async fn ingest_sources(
         });
     }
     let sid = id.clone();
-    let res = tokio::task::spawn_blocking(move || store.ingest_attachments(&sid, inputs, &author)).await;
+    let res = tokio::task::spawn_blocking(move || {
+        store.ingest_attachments_with_replace(&sid, inputs, &author, replace)
+    })
+    .await;
     match res {
         Ok(Ok((added, suggestions, snapshot))) => ok_json(json!({
             "ok": true,

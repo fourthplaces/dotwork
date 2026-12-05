@@ -74,6 +74,7 @@ export type RightDesignerPanelProps = {
     coalesceKey?: string,
   ) => void;
   onInspectorLockToggle?: (targetId: string | null, controlId: string, locked: boolean) => void;
+  onControlDragStateChange?: (controlId: string, dragging: boolean) => void;
   onToggleOpen: () => void;
   onStepBack: () => void;
   onSendMessage: (text: string) => void;
@@ -110,6 +111,13 @@ export function RightDesignerPanel(props: RightDesignerPanelProps) {
   const [dragOver, setDragOver] = useState(false);
   const [lightbox, setLightbox] = useState<LightboxState | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const threadEndRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (props.activeTab === 'chat') {
+      threadEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+    }
+  }, [props.activeTab, props.messages.length, props.workingPhase]);
 
   useEffect(() => {
     if (!lightbox) return;
@@ -353,6 +361,7 @@ export function RightDesignerPanel(props: RightDesignerPanelProps) {
                 sections={props.inspectorSections}
                 onChange={props.onInspectorChange}
                 onToggleLock={props.onInspectorLockToggle}
+                onControlDragStateChange={props.onControlDragStateChange}
               />
               {props.dialsFooter}
             </div>
@@ -360,6 +369,89 @@ export function RightDesignerPanel(props: RightDesignerPanelProps) {
         ) : (
           <>
             <div className="dw-thread" data-testid="chat-thread">
+          {props.projectSources && props.projectSources.length > 0 ? (
+            <div className="dw-turn dw-turn--sources" data-testid="chat-inline-sources">
+              <div className="dw-chat-source-card">
+                <div
+                  className={`dw-chat-source-grid${props.projectSources.length > 1 ? ' dw-chat-source-grid--multi' : ''}`}
+                >
+                  {props.projectSources.map((src, idx) =>
+                    src.thumbUrl ? (
+                      <div key={src.id} className="dw-media-wrap dw-chat-source-media">
+                        <img
+                          src={src.thumbUrl}
+                          alt={src.filename}
+                          className="dw-chat-source-img dw-media-clickable"
+                          onClick={() =>
+                            setLightbox({
+                              items: props.projectSources!
+                                .filter((s) => Boolean(s.thumbUrl))
+                                .map((s) => ({
+                                  url: s.thumbUrl!,
+                                  label: s.filename,
+                                  isSketch: true,
+                                })),
+                              index: idx,
+                            })
+                          }
+                        />
+                        <button
+                          type="button"
+                          className="dw-expand-btn"
+                          title="Expand"
+                          aria-label={`Expand ${src.filename}`}
+                          onClick={() =>
+                            setLightbox({
+                              items: props.projectSources!
+                                .filter((s) => Boolean(s.thumbUrl))
+                                .map((s) => ({
+                                  url: s.thumbUrl!,
+                                  label: s.filename,
+                                  isSketch: true,
+                                })),
+                              index: idx,
+                            })
+                          }
+                        >
+                          <IconExpand />
+                        </button>
+                      </div>
+                    ) : (
+                      <div key={src.id} className="dw-msg-file">
+                        {src.filename}
+                      </div>
+                    ),
+                  )}
+                </div>
+                <div className="dw-chat-source-foot">
+                  <span className="dw-chat-source-caption">
+                    {props.projectSources.length === 1
+                      ? props.projectSources[0].filename
+                      : `${props.projectSources.length} source files`}
+                  </span>
+                  {props.onResynthesizeFromSources ? (
+                    <button
+                      type="button"
+                      className="dw-chat-rerender-btn"
+                      disabled={Boolean(props.workingPhase)}
+                      title="Re-render from scratch using original sources"
+                      onClick={() => {
+                        const clean = draft.trim();
+                        const prompt = clean
+                          ? `Re-render from scratch: ${clean}`
+                          : 'Re-render from scratch';
+                        props.onResynthesizeFromSources?.(prompt);
+                        setDraft('');
+                      }}
+                    >
+                      Re-render
+                    </button>
+                  ) : null}
+                </div>
+              </div>
+            </div>
+          ) : null}
+
           {props.messages.map((m) => (
             <div key={m.id} className="dw-turn">
               <div className="dw-msg-user">
@@ -403,8 +495,8 @@ export function RightDesignerPanel(props: RightDesignerPanelProps) {
                     )}
                   </div>
                 ) : null}
-                {m.text ? <div>{m.text}</div> : null}
-                <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                {m.text ? <div className="dw-msg-user-text">{m.text}</div> : null}
+                <div className="dw-msg-user-meta">
                   <button
                     type="button"
                     className="dw-msg-flag"
@@ -418,7 +510,11 @@ export function RightDesignerPanel(props: RightDesignerPanelProps) {
 
               {m.replies.map((r) => (
                 <div key={r.id} className="dw-msg-ai">
-                  {r.text ? <div>{r.text}</div> : null}
+                  <div className="dw-msg-ai-head">
+                    <span className="dw-msg-ai-dot" aria-hidden="true" />
+                    <span className="dw-msg-ai-name">Dotwork</span>
+                  </div>
+                  {r.text ? <div className="dw-msg-ai-text">{r.text}</div> : null}
 
                   {r.choices && r.choices.length > 0 ? (
                     <div className="dw-choice-list" role="radiogroup" aria-label="Variations">
@@ -506,54 +602,8 @@ export function RightDesignerPanel(props: RightDesignerPanelProps) {
           ))}
 
           {props.workingPhase ? <MotesSpinner label={PHASE_COPY[props.workingPhase]} /> : null}
+          <div ref={threadEndRef} />
         </div>
-
-        {props.projectSources && props.projectSources.length > 0 ? (
-          <div className="dw-chat-sources-bar" data-testid="chat-sources-bar">
-            <div className="dw-chat-sources-list">
-              <span className="dw-chat-sources-label">Sources</span>
-              {props.projectSources.map((src) => (
-                <button
-                  key={src.id}
-                  type="button"
-                  className="dw-chat-source-pill"
-                  title={`Inspect original source: ${src.filename}`}
-                  onClick={() => {
-                    if (src.thumbUrl) {
-                      setLightbox({
-                        items: [{ url: src.thumbUrl, label: src.filename, isSketch: true }],
-                        index: 0,
-                      });
-                    }
-                  }}
-                >
-                  {src.thumbUrl ? (
-                    <img src={src.thumbUrl} alt={src.filename} className="dw-chat-source-thumb" />
-                  ) : null}
-                  <span className="dw-chat-source-name">{src.filename}</span>
-                </button>
-              ))}
-            </div>
-            {props.onResynthesizeFromSources ? (
-              <button
-                type="button"
-                className="dw-chat-rerender-btn"
-                disabled={Boolean(props.workingPhase)}
-                title="Re-render from scratch using original sources"
-                onClick={() => {
-                  const clean = draft.trim();
-                  const prompt = clean
-                    ? `Re-render from scratch: ${clean}`
-                    : 'Re-render from scratch';
-                  props.onResynthesizeFromSources?.(prompt);
-                  setDraft('');
-                }}
-              >
-                Re-render
-              </button>
-            ) : null}
-          </div>
-        ) : null}
 
         <div
           className={`dw-composer${dragOver ? ' dw-composer--drag' : ''}`}

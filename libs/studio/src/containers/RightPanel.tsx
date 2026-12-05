@@ -15,7 +15,9 @@ import {
   selectScopedNotes,
 } from '../app/selectors.ts';
 
-export function RightPanel() {
+export function RightPanel(props: {
+  onControlDragStateChange?: (controlId: string, dragging: boolean) => void;
+} = {}) {
   const send = useSend();
   const project = useDotwork(selectActiveProject);
   const activeBranch = useDotwork(selectActiveBranch);
@@ -351,6 +353,7 @@ export function RightPanel() {
         })
       }
       onToggleOpen={() => send({ type: 'ui/panelToggled', side: 'right' })}
+      onControlDragStateChange={props.onControlDragStateChange}
       onStepBack={() => send({ type: 'ui/scopeBackPressed' })}
       onSendMessage={(text) =>
         send({

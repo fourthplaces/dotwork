@@ -18,6 +18,7 @@ export function App(props: {
   engines?: LeftEngineOption[];
   activeEngineId?: string | null;
   onSelectEngine?: (engineId: string) => void;
+  onControlDragStateChange?: (controlId: string, dragging: boolean) => void;
 }) {
   const send = useSend();
   const screen = useDotwork((s) => s.workspace.screen);
@@ -70,7 +71,7 @@ export function App(props: {
             activeEngineId={props.activeEngineId}
             onSelectEngine={props.onSelectEngine}
           />
-          <RightPanel />
+          <RightPanel onControlDragStateChange={props.onControlDragStateChange} />
         </>
       )}
 

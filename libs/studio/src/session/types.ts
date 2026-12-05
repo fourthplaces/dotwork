@@ -188,6 +188,13 @@ export interface PlaybackFocus {
   timeSecs?: number | null;
 }
 
+export interface StudioRecentEdit {
+  kind: 'dial' | 'variant' | 'keep' | 'dismiss';
+  target: string;
+  value?: unknown;
+  at: number;
+}
+
 export interface StudioFocus {
   activeCanvasId?: string | null;
   activeCanvasTitle?: string | null;
@@ -203,6 +210,7 @@ export interface StudioFocus {
   layers: Array<Record<string, unknown>>;
   controls: Array<Record<string, unknown>>;
   viewport?: { width: number; height: number; zoom: number } | null;
+  recentEdits?: StudioRecentEdit[];
 }
 
 export type ParticipantKind = 'human' | 'agent' | 'tool';
