@@ -1,389 +1,309 @@
-# Paperclip Multi-Target DSL & Universal Canvas Projection Plan
+# Paperclip Multi-Target DSL & Compiler Plan (v2)
 
-> **Goal:** Adopt Paperclip's platform-agnostic visual composition language (`.pc`) as a unified, human- and AI-friendly authoring format capable of targeting **HTML/CSS**, **Dotwork Shader Skins (`dotwork.skin/v1`)**, **Brushwork painterly books (`BookDocument`)**, and any future rendering engine — with **zero runtime cost** on consumer players (`@dotwork/player`, Apple Metal, Android) and **zero bolted-on glue**.
+> **Goal:** Use Paperclip's explicit, zero-cascade visual composition language (`.pc`) as a shared compiler frontend and tooling substrate targeting **HTML/CSS (Benchmark #1)**, **Dotwork Shader Skins (`dotwork.skin/v1`)**, and **Brushwork Particle Books (`BookDocument` + `libs/particle-shapes`)** — with **zero runtime cost** on consumer players (`@dotwork/player`, Apple Metal, Android) and **honest target-native lowerers**.
 >
-> **Companion Specs:**
-> - [skin-dsl-and-springs.md](skin-dsl-and-springs.md) — Canonical `dotwork.skin/v1` IR, 6 orthogonal runtime primitives, and analytic velocity-preserving springs.
-> - [dotwork-transitions-and-natural-motion.md](dotwork-transitions-and-natural-motion.md) — Natural motion philosophy and `Enter / Change / Exit` cascades.
-> - [export-and-player-api.md](export-and-player-api.md) — Closed `.dotwork` bundle format and unified export pipeline.
-> - [unified-engine-and-designers-plan.md](unified-engine-and-designers-plan.md) — Monorepo architecture, mechanical walls, and portable Studio SDK.
+> **Architecture evolved from:**
+> - Deep study of [`paperclip-ui/paperclip`](https://github.com/paperclip-ui/paperclip) (`pc/parser.rs`, `css/parser.rs`, `ast_serialize`, `ast_mutate`, `web-renderer`).
+> - Independent Codex (`gpt-5.6-sol`) architectural review against [skin/mod.rs](../libs/rust/dotwork-schema/src/skin/mod.rs), [book.rs](../libs/rust/dotwork-schema/src/book.rs), and [skin-dsl-and-springs.md](skin-dsl-and-springs.md).
+> - Grounded Brushwork audit of `libs/particle-shapes/src/{said.js, described.js, flows.js, river-kinds.js, drawn-line.js}`.
 
 ---
 
-## 1. Why Paperclip Fits (Architectural Ground Truth)
+## 1. Core Design Philosophy (Locked Invariants)
 
-A deep reading of [`paperclip-ui/paperclip`](https://github.com/paperclip-ui/paperclip) (`libs/parser/src/pc/parser.rs`, `libs/parser/src/css/parser.rs`, `libs/proto/src/ast/*.proto`, `libs/ast_serialize`, and `libs/core/src/proto/ast_mutate`) confirms that Paperclip's core language is **already fundamentally decoupled from HTML and CSS**:
-
-- **Zero hardcoded HTML tags:** Any identifier (`div`, `Stage`, `Pass`, `Her`, `RisoPrint`) parses as a generic `Element { namespace, tag_name, name, parameters, body }`.
-- **Zero hardcoded CSS properties:** `libs/parser/src/css/parser.rs` is a generic `name: DeclarationValue` expression parser supporting numbers, arbitrary measurements (`1.6s`, `31deg`, `10px`, `50%`), hex colors, strings, keywords, references, arithmetic, comma/spaced lists, and arbitrary function calls (`var(theme.ink)`, `spring(1.6s, 0)`).
-- **Generic trigger algebra:** `Trigger` items are `Str | Bool | Reference` combined with `+` (AND) and multi-line lists (OR). CSS selectors (`:hover`, `@media`) are merely how the HTML/CSS evaluator interprets those strings.
-- **Built for bidirectional visual editors & AI:** Every AST node carries deterministic IDs, exact UTF-16 source ranges, multi-file `Graph` resolution, lossless `ast_serialize`, and a platform-agnostic `ast_mutate` library (`set_style_declarations`, `set_style_mixins`, `update_variant`, `set_frame_bounds`, `override`, etc.).
-
-HTML/CSS only enter downstream in `libs/evaluator/src/{css,html}` and `libs/compiler-react`.
+1. **Explicit, Zero-Cascade Styling (Paperclip's Defining Fix):**
+   - Paperclip deliberately **breaks the CSS cascade** — no global stylesheets, no arbitrary descendant selectors, no specificity wars, no `!important`, no accidental cross-component bleed.
+   - Every node's properties come **100% explicitly** from: its own `style`, explicit `extends` mixins in declared order, explicit component-scoped `variant` combos, and explicit ancestor `override a.b.c`.
+   - Because HTML/CSS in Paperclip is explicit and local, the exact same composition algebra maps cleanly to WGSL Shader Skins and Brushwork without fighting global inheritance.
+2. **HTML & CSS Is Benchmark #1:**
+   - Every core language construct (`token`, `prop`, `style extends`, `variant`, `transition`, `blend`, `slot`/`insert`, `override`) MUST work cleanly and idiomatically for HTML & modern CSS (shorthands, `calc(...)`, `:hover`, `@media`, CSS Grid `[line-name]`, CSS `linear(...)` springs, `@starting-style`, `animation-timeline: scroll()`).
+3. **Shared Frontend, Honest Target Lowerers (No Lossy Universal Runtime Tree):**
+   - Do **not** flatten HTML/CSS, Shader DAGs, and Brushwork Books into one lossy `VirtNode` tree.
+   - Instead, share **Lossless CST → Typed Semantic HIR → Source Maps & Symbol Resolution**, then lower into each target's honest native IR:
+     - `dotwork-pc-css` → DOM IR + Explicit Scoped CSS Rule IR (and one-way React/Vite codegen).
+     - `dotwork-pc-skin` → `dotwork.skin/v1` (typed state-machine layers + explicit pass DAG → `.dotwork`).
+     - `dotwork-pc-book` → `BookDocument` (normalized cast + forms + flows + drawn arrows + scenes/holds + `Enter/Change/Exit`).
+4. **Lossless Source Truth (CST + Incremental Invalidation):**
+   - `.pc` source text is durable and git-diffable; in memory, a lossless CST preserves comments and formatting byte-for-byte while tolerating incomplete syntax during typing.
+   - Studio edits apply localized CST edits with incremental dependency invalidation (with O(1) hot uniform writes once a compiled binding table exists).
+   - Code generation (React/Vite `.tsx` + `.css`, or typed `DotworkPlayer` wrappers for React/Swift/Kotlin) is strictly **one-way output**.
+5. **Honest `docco` Comment Boundary (Zero Designer Leakage):**
+   - Classify annotations cleanly into three buckets:
+     - **Pure editor metadata (`docco` comments ONLY):** `@frame(x, y, width, height)`, `@group("Flow")`, `@label("Flow angle")`, `@hidden(true)`. Stripping them never changes runtime output.
+     - **Authoring behavior (explicitly documented):** `@sweet(...)` (governs Studio Roll/Sweep sampling bounds; inert to player playback, preserved in authoring manifests).
+     - **Runtime & compiler semantics (language body ONLY):** `prop` types, defaults, bounds (`min`/`max`/`step`/`wrap`/`options`), semantic `role`, pipeline `cost`, passes, flows, arrows, transitions, blends.
+6. **Strict Runtime Wall (Wall 15 Preserved):**
+   - All Paperclip parsing, semantic analysis, and lowering happen strictly at the **authoring & compile layer**. `dotwork-core` and consumer players (`@dotwork/player`, Apple Metal, Android) never import Paperclip and stay 0 KB heavier.
 
 ---
 
-## 2. The 4-Part System Architecture
+## 2. Compiler & Crate Architecture
 
 ```mermaid
 flowchart TB
-    subgraph L1["1. Paperclip File & AST (Target-Agnostic Authoring)"]
-        PC[".pc files + target pragma<br/>import · token · param · style extends · trigger<br/>variant (a + b) · transition · blend · slot/insert · override"]
-        AST["Parser · Multi-file Graph · ast_mutate · ast_serialize<br/>Deterministic node IDs · UTF-16 ranges · @frame metadata"]
-        PC --> AST
-    end
+    PC[".pc files + target pragma<br/>(Lossless source files or inside .dotproj ZIP)"]
+    SYN["dotwork-pc-syntax<br/>Lossless CST · Parser · Formatter · Localized Source Edits"]
+    SEM["dotwork-pc-semantic<br/>Multi-file Graph · Imports · Tokens · Style Mixins · Typed Props<br/>Exclusive & Boolean Variants · Source Maps · Constant Eval"]
 
-    subgraph L2["2. Universal Evaluator + Structural Differ"]
-        EVAL["Evaluates imports, tokens, style extends, active variants (a + b),<br/>slots/inserts, and deep overrides into canonical VirtDocument"]
-        DIFF["Keyed VirtDiff (reconciles by Element.name / node id)<br/>Emits minimal VirtPatch: Insert · Update · Remove · Reorder"]
-        EVAL --> DIFF
-    end
+    CSS["dotwork-pc-css<br/>DOM IR + Explicit Scoped CSS Rules<br/>Live DOM Patcher + React/Vite One-Way Codegen"]
+    SKIN["dotwork-pc-skin<br/>Typed State Machine + Explicit Pass DAG<br/>Lowers -> dotwork.skin/v1 -> .dotwork + Typed Player Wrappers"]
+    BOOK["dotwork-pc-book<br/>Cast + Forms + 3D Shapes + Flows + Arrows + Scenes<br/>Lowers -> BookDocument -> Brushwork Host & .dotwork"]
 
-    subgraph L3["3. Pluggable Target Projectors (CanvasProjector)"]
-        HTML["3a. HTML / CSS Projector<br/>• Patches live DOM + CSS rules<br/>• Reports DOM rects (getFrameRects)"]
-        SKIN["3b. Dotwork Skin Projector<br/>• Lowers to dotwork.skin/v1<br/>• Patches live uniforms (0.3µs)<br/>• Compiles to .dotwork"]
-        BRUSH["3c. Brushwork Projector<br/>• Maps VirtDiff -> Enter / Change / Exit<br/>• Patches BookDocument holds & cast<br/>• Reports entity bounds"]
-    end
+    STUDIO["dotwork-server + Dotwork Studio<br/>Infinite Canvas · ToolsLayer · Inspector · Awareness · MCP · Unified Export"]
 
-    subgraph L4["4. Dotwork Studio + Collaborator Awareness + AI / MCP + Export"]
-        STUDIO["One Infinite Canvas (ToolsLayer, Selectable, Pins)<br/>sourceId + sourceInstanceIds maps any click back to exact .pc AST node<br/>Unified Inspector · States · Transition · Awareness · Chat · MCP · Export"]
-    end
-
-    AST --> EVAL
-    DIFF --> HTML
-    DIFF --> SKIN
-    DIFF --> BRUSH
-    HTML --> STUDIO
+    PC --> SYN --> SEM
+    SEM --> CSS
+    SEM --> SKIN
+    SEM --> BOOK
+    CSS --> STUDIO
     SKIN --> STUDIO
-    BRUSH --> STUDIO
+    BOOK --> STUDIO
 ```
 
-### Key Architectural Invariants
-1. **HTML & CSS is the benchmark target:**
-   - Every core language construct (`token`, `param`, `style extends`, `variant a + b`, `transition`, `blend`, `slot`/`insert`, `override`, `Element.name` identity) MUST work seamlessly and idiomatically for **HTML & modern CSS** (including real CSS shorthands, `calc(...)`, `:hover`, `@media`, CSS Grid `[line-name]`, CSS `linear(...)` springs, `@starting-style`, and `animation-timeline: scroll()`) with zero compromises.
-   - If HTML/CSS passes cleanly as Benchmark #1, custom rendering engines (`dotwork/skin`, `dotwork/brushwork`, etc.) fall out naturally as clean peer `CanvasProjector`s on the exact same AST & diffing core.
-2. **Zero Designer leakage into the language (strict `docco` comment boundary):**
-   - Paperclip syntax carries **runtime & compiler semantics only** — never Designer UI metadata.
-   - If you strip every comment from a `.pc` file, the compiled output (HTML/CSS/React, `.dotwork` shader bundle, or Brushwork book) compiles and runs **100% identically**.
-   - All Designer/Studio/editor hints live strictly in structured `docco` comments (`/** ... */`), matching Paperclip's existing `@frame(...)` pattern:
-     - `@frame(x, y, width, height)` — canvas frame placement
-     - `@group("Flow")` / `@label("Flow angle")` — Inspector grouping & display labels
-     - `@sweet(15deg, 40deg)` — Studio Roll / Sweep sweet-spot hints
-     - `@hidden(true)` — hide internal controls from the Designer Inspector
-3. **AST-first live document, `.pc` as the stored file type:**
-   - During live editing in `dotwork-server` and Studio, the **Paperclip AST** is the canonical in-memory document — sliders, Inspector edits, States, and MCP/Chat mutations apply directly to the AST via `ast_mutate` (no text re-parsing on every drag, O(1) incremental `VirtDocument` evaluation + `VirtPatch` diffing, clean undo/redo, and stable AST node IDs for Collaborator Awareness).
-   - **`.pc` is a first-class stored & portable text format** (`ast_serialize` ↔ `parse`): projects can open `.pc` files directly from disk, store `.pc` sources inside `.dotproj` ZIP archives, and export clean, deterministic, git-diffable `.pc` files anytime.
-2. **Strict authoring/compile boundary (Wall 15 preserved):** Paperclip's parser, graph, AST, and evaluator live strictly in the authoring/compile layer (`dotwork-schema` / `dotwork-export` / `dotwork-server` / future `dotwork-pc`). `dotwork-core` and consumer players (`@dotwork/player`, Apple Metal, Android) stay **pure, zero-I/O, and 0 KB heavier**, continuing to execute compiled `.dotwork` bundles.
-3. **Universal selection & AI awareness:** Because every projected element carries Paperclip's `sourceId` and `sourceInstanceIds`, clicking an HTML button, a WGSL pass, or a Brushwork entity populates the exact same Collaborator Awareness selection and routes Studio sliders and MCP/Chat edits through the same `ast_mutate` pipeline.
-4. **One diffing algorithm serves every engine:**
-   - **HTML/CSS:** Incremental live DOM + stylesheet patching without tearing down mounted frames.
-   - **Dotwork Shader Skins:** Separates hot uniform updates (`Update` → 0.3 µs UBO write) from cold graph/shader rebuilds (`Insert` / `Remove` of `Pass` nodes).
-   - **Brushwork:** Structural diffing between Scene A and Scene B *is* the `Enter / Change / Exit` lifecycle detector.
+### Clean Crate Boundaries (Zero Bloat in `dotwork-schema` or `dotwork-core`)
+- `dotwork-pc-syntax` — lossless CST, parser, formatter, localized edits (allows `_` in keywords alongside `-`, `a-z`, `0-9`).
+- `dotwork-pc-semantic` — dependency graph, symbols, imports, typed `prop`s, exclusive/boolean `variant`s, source provenance (`source_id`, `instance_id`).
+- `dotwork-pc-css`, `dotwork-pc-skin`, `dotwork-pc-book` — honest target-specific validators & lowerers.
+- `dotwork-schema` — stays purely concrete JSON/bundle schemas (`Skin`, `BookDocument`, `.dotwork`).
+- `dotwork-core` — stays pure, zero-I/O, tiny WASM/Metal/Android runtime kernel.
+
+### Separate Identity Domains (Never Conflated)
+- `source_id` — stable AST/CST node provenance (for Studio selection, diagnostics, Awareness, MCP edits).
+- `instance_id` — one evaluated component expansion instance (for deep `override` targeting).
+- `key` — sibling reconciliation key in DOM/list diffing.
+- **Domain IDs** — `entity_id` (cast-global in Brushwork), `pass_id` (graph-global in Skin), `scene_id`, `layer_id`.
 
 ---
 
-## 3. The 5 Proposed Paperclip Extensions (Friction Audit & Resolutions)
+## 3. Core Language Extensions (Minimal, Explicit, Target-Agnostic)
 
-Every extension below is deliberately **target-agnostic** — improving HTML/CSS, SwiftUI, Shader Skins, and Brushwork alike without introducing engine-specific hacks.
+Only **5 clean additions** to Paperclip's core language, with zero engine hacks:
 
-### Extension 1 — Typed `param` Declarations (Values vs. Parameter Schemas)
-- **Friction:** Paperclip currently infers untyped props from usage and relies on CSS's fixed external property list for `style` blocks. Custom engines (WGSL shaders, Brushwork) define their own runtime parameters requiring `type`, default value, domain bounds (`min`/`max`/`step`/`wrap`/`options`), semantic `role` (for runtime theme forwarding), and pipeline `cost` (`live` | `bake` | `prepare`). HTML components also benefit from typed props.
-- **Proposal:** Add a first-class `param` declaration inside components/documents carrying **runtime semantics only**, while all Designer UI hints (`@group`, `@label`, `@sweet`, `@hidden`) stay strictly in `docco` comments:
-  ```text
-  public component Currents {
-    /**
-     * Flow angle of the current field.
-     * @group("Flow")
-     * @sweet(15deg, 40deg)
-     */
-    param flow: number = 31deg {
-      min: -90deg
-      max: 90deg
-      step: 1deg
-    }
-
-    /**
-     * @group("Ink")
-     * @sweet(var(theme.lavender), var(theme.cyan), var(theme.amber))
-     */
-    param ink: color = var(theme.lavender) {
-      role: ink
-    }
-
-    /** @hidden(true) */
-    param stir: number = 1 {
-      min: 0
-      max: 1
-      step: 0.01
-    }
-
-    // Concise form when no constraints are needed:
-    param label: string = "Currents"
-  }
-  ```
-
-### Extension 2 — Unified Expression Grammar (`SimpleExpression` + `DeclarationValue`)
-- **Friction:** In `pc.proto` / `css.proto`, element arguments `Foo(a: ...)` use `SimpleExpression` (`Str | Num | Bool | Reference | Ary` — no `#hex`, no `1.6s` measurements, no `var(...)` / `spring(...)` function calls), while `style` and `token` use `DeclarationValue` (no `[x, y]` lists or `{ k: v }` maps).
-- **Proposal:** Unify both into **one `Expr` / `Value` grammar** valid across `token`, `param`, `style`, and `Element(...)` arguments:
-  ```text
-  Value = Number | Measurement | HexColor | Bool | Str | Keyword
-        | Reference | FunctionCall | Arithmetic
-        | List ([a, b]) | Map ({ k: v }) | SpacedList | CommaList
-  ```
-  This simplifies the parser (one value grammar instead of two) and unlocks `Her(at: [0.3, 0.5], tint: var(theme.amber))`, `sweet: [15deg, 40deg]`, and `Button(gap: 12px, color: #fff)` uniformly.
-  * **CSS Grid compatibility rule:** Inside `style { ... }`, CSS's bare `SpacedList`, `CommaList`, and bracketed named grid lines (`grid-template-columns: [sidebar] 240px [main] 1fr`) stay 100% intact; typed `[a, b]` value lists work everywhere in `param`, `token`, and `Element(...)` arguments.
-
-### Extension 3 — Stateful `transition`, `Enter / Change / Exit` Cascades, & Continuous `blend`
-- **Friction:** Paperclip's `variant a + b` is a stateless boolean algebra (ideal for themes, moods, breakpoints, scenes, and entity forms like `perched` / `gliding`). Motion engines also need phase-scoped cascades, directional edge transitions, and continuous scrubbed drivers.
-- **Proposal:**
-  1. **`Enter / Change / Exit` needs ZERO new syntax** — it falls directly out of Paperclip's existing `style` + `extends` + `override` cascade:
+1. **Optional Top-of-File Target Pragma (`target <id>`):**
+   - `target html` (default for component files without a pragma — 100% backwards-compatible).
+   - `target dotwork/skin` / `target dotwork/brushwork`.
+   - Pure `token`/`style`/`trigger` files (no renderable components) are **untargeted (`any`)** and importable by every engine simultaneously.
+2. **Typed Component Inputs (`prop`):**
+   - `prop flow: number = 31deg { min: -90deg; max: 90deg; step: 1deg }`
+   - Formally distinct from static `token`s, intrinsic element attrs, and `style` declarations. Dimensioned values (`31deg`, `10px`, `1.6s`) type-check compatible units at lowering time.
+3. **Mutually Exclusive Variant Groups + Boolean Variants:**
+   - **Exclusive state group (maps 1:1 to Dotwork `Layer` & UI enums):**
      ```text
-     public style silkyMotion {
-       enter: wind(starry, 1.4s)
-       change: spring(0.55s, bounce: 0)
-       exit: fade(0.8s)
-     }
-
-     public component Her {
-       render Entity root {
-         style extends silkyMotion
-       }
-     }
-
-     // Scene-level surgical override on a single hold:
-     Her her {
-       override root {
-         style { enter: cut }
-       }
-     }
+     variant water = calm | stirred          // exactly one active; `calm` is initial
+     variant size  = sm | md | lg            // eliminates impossible `sm + lg` states in HTML/React!
      ```
-  2. **Directional `transition` block** (beside `variant` inside `component`):
+   - **Independent boolean variant (existing Paperclip):**
      ```text
-     transition calm -> stirred on tap {
-       motion: spring(2.4s, bounce: 0)
-     }
-     transition stirred -> calm on tap {
-       motion: spring(1.6s, bounce: 0)
-     }
-     // Shorthand & wildcards:
-     // transition calm <-> stirred on tap { motion: var(smoothSpring) }
-     // transition * -> calm on reset { motion: cut }
+     variant hover trigger { ":hover", ".hover" }
      ```
-  3. **Continuous scrubbed `blend` block** (maps 1:1 to Dotwork `BlendSpec` stops *and* CSS Scroll-Driven Animations):
-     ```text
-     blend scroll {
-       0.0: calm
-       0.6: stirred
-       1.0: storm
-     }
-     ```
-
-### Extension 4 — Cross-Scene Entity Identity (Zero New Syntax)
-- **Friction:** Brushwork books maintain a persistent cast (`her`, `bird`) across scenes so an entity present in both Scene 1 and Scene 2 morphs smoothly (`Change`) instead of tearing down (`Exit` + `Enter`).
-- **Proposal:** Reuse Paperclip's existing **`Element.name`** (`Her her(...)`) as the stable reconciliation key in the Universal Differ:
-  - Present only in next tree → **`Enter`**
-  - Same `name` (`her`) in prev & next → **`Change`** (diffs `at`, `size`, `palette`, active `variant`, etc.)
-  - Present only in prev tree → **`Exit`**
-  This works identically for Brushwork cast continuity, HTML keyed DOM patching / `view-transition-name`, and shader pass continuity.
-
-### Extension 5 — Target Pragma, Tokenizer (`_`), & `TargetContract`
-- **Friction:** `libs/validate/src/validate.rs` hardcodes HTML/CSS evaluation, `libs/parser/src/css/tokenizer.rs:93` (`is_keyword_part`) omits `_` (breaking `snake_case` shader uniforms like `ink_weight`), and editor tooling/AI assume CSS properties.
-- **Proposal:**
-  1. **Optional top-of-file target pragma:**
-     ```text
-     target dotwork/skin
-     // or: target dotwork/brushwork
-     // or: target html
-     ```
-     - **Pure token/style/trigger files** (no renderable components) default to `target: any` so **one `theme.pc` can be imported simultaneously by HTML UI, WGSL Shader Skins, and Brushwork books.**
-     - **Component files without a pragma** default to `target html` for 100% backwards compatibility.
-  2. **1-character tokenizer fix:** Allow `_` in `is_keyword_part` alongside `-`, `a-z`, `0-9` so `kebab-case`, `camelCase`, and `snake_case` all parse cleanly.
-  3. **`TargetContract` trait:** Each rendering engine registers `{ id, schema (valid tags, built-in style/motion keys, triggers), validate, project }` so linting, autocomplete, Studio Inspector, and MCP stay 100% target-driven.
-
-### Net Grammar Delta Summary
-Only **4 small, target-agnostic keywords** + unified expressions + `_` in keywords:
-1. `target <id>`
-2. `param <name>: <type> = <expr> { ... }`
-3. `transition <from> -> <to> on <trigger> { ... }`
-4. `blend <driver> { <stop>: <variant> ... }`
+4. **Directional `transition` & Continuous Scrubbed `blend`:**
+   - `Enter / Change / Exit` cascades need **zero new syntax** — they live directly in `style` + `extends` + `override` (`enter:`, `change:`, `exit:`).
+   - Directional edges: `transition calm -> stirred on tap { motion: spring(2.4s, bounce: 0) }` (with `<->` and `*` wildcards).
+   - Continuous scrubbed drivers: `blend scroll { 0.0: calm; 0.7: stirred }` (compiles to `BlendSpec` in Dotwork, `animation-timeline: scroll()` in CSS).
+5. **Typed Constant Values Alongside Preserved CSS Declarations:**
+   - Unified typed value expressions (`Number`, `Measurement`, `HexColor`, `Bool`, `Str`, `Reference`, `FunctionCall`, `List [a, b]`, `Map { k: v }`) work in `token`, `prop`, and `Element(...)` args.
+   - Inside `style { ... }`, CSS's ordered declaration list, bare `SpacedList`, `CommaList`, and Grid `[line-name]` stay 100% intact.
 
 ---
 
-## 4. End-to-End Multi-Target Examples (One Shared Theme, Three Engines)
+## 4. Authentic Brushwork Example (`target dotwork/brushwork`)
 
-### Shared Theme (`themes/midnight.pc` — untargeted, reusable everywhere)
-```text
-public token obsidian #0b0c0f
-public token lavender #c9a3ea
-public token cyan #a3d5ea
-public token amber #eac7a3
-public token smoothSpring spring(1.6s, bounce: 0)
+Grounded directly in the real Brushwork engine primitives inside `libs/particle-shapes/src/` (`described.js`, `flows.js`, `drawn-line.js`, `river-kinds.js`, `said.js`):
+- **3D Described Shapes & Depth Bodies:** `ball`, `earth`, `ring`, `torus knot`, `double helix`, `galaxy`, `whirlwind`, `atom`, `flock`, `shell`, `maple`, parametric `curve` / `surface`, plus 3D `body` (`hill`, `disc`, `ball`) and `solid: true`.
+- **Spatial Flows (`flows.js`):** `orbit`, `torus`, `wander`, `wave`, `twist`, `pulse`, `swell` (Gerstner deep water), `curl`.
+- **Drawn Particle Flow Paths (`drawn-line.js`):** `arrows` with drawn `path: [[x, y], ...]` or `swirl`, `speed`, `reach`, `run`, `vary`, `strung`, `returns`, `duration`, plus `runs` and `stroke`.
+- **Articulated Bodies (`said.js`):** `spin`, `swing` with `part`, `hinge`, `power`, `rides`, `heavy`, `answers`, and skeletal `joints`.
+- **Named Page-Turn Manners (`river-kinds.js`):** `river` (`middle`, `wander`, `wind`, `two`, `three`, `swirl`, `loops`, `own`, `owns`, `straight`, `burst`, `whirl`), `carried(lifts, settles)`, `air(stirs, eddies, turns)`, `drift`, `keeps`, `onward`.
 
-public style warmPalette {
-  ink: var(amber)
-  paper: var(obsidian)
-}
-```
-
-### Target A: Dotwork Shader Skin (`looks/currents.pc`)
-```text
-target dotwork/skin
-
-import "../themes/midnight.pc" as theme
-import "./riso.pc" as riso
-
-public trigger tapped { "cue:tap" }
-
-public style calmWater {
-  stir: 0
-  wake: 0.08
-}
-
-public component Currents {
-  /** @group("Flow") @sweet(15deg, 40deg) */
-  param flow: number = 31deg { min: -90deg; max: 90deg; step: 1deg }
-
-  /** @group("Ink") @sweet(var(theme.lavender), var(theme.cyan), var(theme.amber)) */
-  param ink: color = var(theme.lavender) { role: ink }
-
-  /** @hidden(true) */
-  param stir: number = 1 { min: 0; max: 1; step: 0.01 }
-
-  variant calm trigger { tapped }
-  variant stirred trigger { tapped }
-  variant amberDusk trigger { "scene:amber-dusk" }
-
-  transition calm -> stirred on tap { motion: spring(2.4s, bounce: 0) }
-  transition stirred -> calm on tap { motion: var(theme.smoothSpring) }
-
-  render Stage root {
-    style {
-      flow: 31deg
-      ink: var(theme.lavender)
-      stir: 1
-    }
-    style variant calm extends calmWater
-    style variant amberDusk extends theme.warmPalette, calmWater {
-      lines: 96
-    }
-
-    Pass main(kind: "wgsl", entry: "shaders/currents.wgsl", uses: ["lt::hash", "lt::noise"])
-    riso.RisoPrint finish(source: "main.out") {
-      override root {
-        style {
-          ink: var(theme.ink)
-          halftone_mode: round
-        }
-      }
-    }
-  }
-}
-```
-
-### Target B: Brushwork Storybook (`books/horizon.pc`)
 ```text
 target dotwork/brushwork
 
-import "../themes/midnight.pc" as theme
+import "./themes/starry-night.pc" as theme
 
-public style gentleMotion {
-  enter: wind(starry, 1.4s)
-  change: spring(0.6s, bounce: 0.08)
-  exit: fade(0.8s)
+/* ── 1. Reusable Palette, Brush, & Page-Turn Manner Mixins (Explicit, Zero Cascade) ── */
+public token book_budget 48000
+
+public style starry_turn {
+  duration: 4.8s
+  river: "swirl"
+  keeps: 0.82
+  drift: 0.16
+  ease: carried(lifts: 0.35, settles: 0.65)
+  air: { stirs: 0.4, eddies: 3, turns: 12s }
 }
 
-public component Her {
-  variant perched
-  variant gliding
+public style gentle_fade {
+  enter: fade(duration: 1.4s, delay: 0.3s)
+  exit: wind(still, duration: 1.8s)
+}
 
-  render Entity root {
-    style extends gentleMotion
-    style variant perched { form: "perched" }
-    style variant gliding { form: "gliding" }
+/* ── 2. Reusable 3D Planet / Sphere Entity (`described.js`: earth / ball + solid + spin) ── */
+public component PlanetSphere {
+  prop radius: number = 0.8 { min: 0.2; max: 1.4 }
+  prop spin_secs: number = 36s { min: 4s; max: 120s }
+
+  variant form = orb | globe
+
+  render Entity root(dots: 8000, solid: true) {
+    style {
+      body: ball
+      stroke: 0.25
+      spin: spin(duration: var(spin_secs), axis: [0.18, 1, 0])
+    }
+    style variant orb {
+      painting: shape("ball", size: var(radius), bands: 6, colours: var(theme.night))
+      flows: [pulse(far: 0.04, duration: 8s, waves: 1)]
+    }
+    style variant globe {
+      painting: shape("earth", colours: var(theme.earth_tones))
+    }
   }
 }
 
-public component HorizonBook {
-  variant arrival
-  variant flight
+/* ── 3. Reusable Galaxy + Torus-Knot Flow Entity (`flows.js`: orbit + torus) ── */
+public component SpiralGalaxy {
+  prop inner_speed: number = 3.2 { min: 1; max: 8 }
 
-  render Book root {
-    style extends theme.warmPalette
+  render Entity root(dots: 10000) {
+    style {
+      body: disc(size: 0.9, thick: 0.14)
+      painting: shape("galaxy", colours: var(theme.starlight))
+      flows: [
+        orbit(duration: 28s, inner: var(inner_speed)),
+        wander(far: 0.03, duration: 11s, grain: 2, loose: 0.25)
+      ]
+    }
+  }
+}
+
+/* ── 4. Articulated Winged Entity With Multi-Form States (`Her`: perched / gliding) ── */
+public component Her {
+  variant form = perched | gliding | skimming
+
+  render Entity root(dots: 3200, varies: 0.2) {
+    style variant perched {
+      painting: "./paintings/her-perched.png"
+      still: true
+    }
+    style variant gliding {
+      painting: "./paintings/her-gliding.png"
+      swing: [
+        swing(part: "left_wing", about: [-0.08, 0.02], angle: 28deg, duration: 2.2s, power: 0.4,
+          joints: [{ about: [-0.26, 0.01], angle: 18deg, late: 0.15, soft: 0.12 }]),
+        swing(part: "right_wing", about: [0.08, 0.02], angle: -28deg, duration: 2.2s, power: 0.4,
+          joints: [{ about: [0.26, 0.01], angle: -18deg, late: 0.15, soft: 0.12 }])
+      ]
+    }
+    style variant skimming {
+      painting: "./paintings/her-gliding.png"
+      // Follows drawn curve across the waves!
+      arrows: [
+        arrow(
+          path: [[-0.45, 0.12], [-0.1, -0.08], [0.25, 0.06], [0.48, -0.04]],
+          speed: 0.18, vary: 0.25, strung: 0.35
+        )
+      ]
+    }
+  }
+}
+
+/* ── 5. Ocean Waves (`swell` Gerstner trains) + Doodled Swirl Path + Riding Boat ── */
+public component DeepSea {
+  render Entity root(dots: 9000) {
+    style {
+      painting: "./paintings/waves.png"
+      flows: [swell(far: 0.07, duration: 6.4s, waves: 2.5)]
+      // Drawn swirly arrow guides surface foam particles along a doodled path
+      arrows: [
+        arrow(swirl: { at: [0.15, 0.05], size: 0.28, turns: 1.5, inward: false },
+          speed: 0.14, reach: 0.32, vary: 0.3, returns: true, duration: 5s)
+      ]
+    }
+  }
+}
+
+public component Boat {
+  render Entity root(dots: 3500) {
+    style extends gentle_fade {
+      painting: "./paintings/boat.png"
+      // Rocks & lifts in step with DeepSea's Gerstner `swell`
+      swing: swing(rides: 0.06, heavy: 0.4, sits: 0.25)
+    }
+  }
+}
+
+/* ── 6. Multi-Scene Book (Normalized Cast + Holds + Scene Inheritance) ── */
+public component VoyageBook {
+  render Book root(budget: var(book_budget), even_dots: true) {
+    style extends starry_turn
 
     /** @frame(x: 0, y: 0, width: 1080, height: 1080) */
-    Scene opening {
-      Her her(at: [0.28, 0.54], size: 0.42) {
+    Scene harbor {
+      Backplate sky(depth: 0.05, color: var(theme.obsidian), drift: [0.01, 0])
+      PlanetSphere moon(id: "moon", at: [0.28, -0.26], size: 0.32) {
+        override root { style variant orb }
+      }
+      DeepSea sea(id: "sea", at: [0, 0.24], size: 1.1)
+      Boat boat(id: "boat", at: [-0.14, 0.18], size: 0.34)
+      Her her(id: "her", at: [-0.16, 0.02], size: 0.18) {
         override root { style variant perched }
       }
     }
 
     /** @frame(x: 1160, y: 0, width: 1080, height: 1080) */
-    Scene soaring {
-      Her her(at: [0.68, 0.34], size: 0.56) {
-        override root {
-          style variant gliding { enter: cut }
-        }
+    Scene open_sea extends harbor {
+      style {
+        river: "windings"
+        duration: 4.2s
+      }
+      // Explicit entity IDs (`moon`, `boat`, `her`) -> normalized cast `Change` morph!
+      PlanetSphere moon(id: "moon", at: [0.18, -0.30], size: 0.42) {
+        override root { style variant globe }
+      }
+      Boat boat(id: "boat", at: [0.08, 0.20], size: 0.38)
+      Her her(id: "her", at: [0.22, -0.06], size: 0.22) {
+        override root { style variant gliding }
+      }
+    }
+
+    /** @frame(x: 2320, y: 0, width: 1080, height: 1080) */
+    Scene cosmos {
+      style {
+        river: "whirl"
+        duration: 5.2s
+      }
+      // `sea` absent -> Exit; `galaxy` new -> Enter; `boat` & `her` stay -> Change!
+      SpiralGalaxy galaxy(id: "galaxy", at: [0, -0.04], size: 0.92)
+      Boat boat(id: "boat", at: [0, 0.22], size: 0.30)
+      Her her(id: "her", at: [0.02, 0.08], size: 0.16) {
+        override root { style variant skimming }
       }
     }
   }
 }
 ```
-*(Because both scenes name the instance `her`, the Universal Differ reconciles `opening → soaring` as a `Change` patch on `her`, smoothly morphing particles from `perched` at `[0.28, 0.54]` to `gliding` at `[0.68, 0.34]`.)*
 
 ---
 
-## 5. Universal Virtual Tree (`VirtDocument`) & `CanvasProjector` Contract
+## 5. Phased Implementation Roadmap (Lean & Honest Scope)
 
-Instead of Paperclip's legacy HTML-specific `PCModule { html, css }`, the Core Evaluator produces a single canonical `VirtDocument`:
-
-```ts
-interface VirtDocument {
-  target: string;                     // "html" | "dotwork/skin" | "dotwork/brushwork" | ...
-  tokens: Record<string, VirtValue>;  // resolved cross-file tokens
-  triggers: Record<string, VirtTrigger>;
-  frames: VirtNode[];                 // top-level render frames (with @frame bounds)
-}
-
-interface VirtNode {
-  id: string;                         // deterministic instance path id
-  key?: string;                       // Element.name for cross-scene/sibling reconciliation
-  tag: string;                        // "div" | "Stage" | "Pass" | "Entity" | "Scene" | ...
-  sourceId: string;                   // AST node id (click -> exact .pc node)
-  sourceInstanceIds: string[];        // component instance chain (for deep overrides)
-  params?: ParamSpec[];               // declared typed params on component roots
-  props: Record<string, VirtValue>;   // evaluated element parameters
-  style: Record<string, VirtValue>;   // resolved active properties (extends + overrides flattened)
-  variants?: Record<string, Record<string, VirtValue>>; // named variant deltas for live runtime switching
-  transitions?: TransitionSpec[];
-  blends?: BlendSpec[];
-  metadata?: Record<string, VirtValue>; // @frame(x, y, width, height), etc.
-  children: VirtNode[];
-}
-```
-
-Every rendering engine implements one thin **`CanvasProjector`** seam:
-- `mount(container, doc: VirtDocument)` — initialize live canvas / DOM / GPU host
-- `patch(patches: VirtPatch[])` — apply minimal `Insert | Update | Remove | Reorder` diffs incrementally
-- `measureRects(): Record<VirtId, Rect>` — feed live bounding boxes back into Studio `ToolsLayer` / `Selectable` / Pins
-- `captureFrame(plan)` — plugs directly into `dotwork-server`'s `FrameRenderer` for AI eyes & unified Export
+1. **Phase 1 — Minimal Shared Frontend + First Honest Lowerings:**
+   - Build `dotwork-pc-syntax` (lossless CST, `_` in keywords, `target` pragma, typed `prop`, exclusive `variant group = a | b`, preserved CSS declaration AST) + `dotwork-pc-semantic` (imports, symbols, tokens, `style extends`, source maps).
+   - Build CSS acceptance corpus first (zero regressions on Paperclip's explicit HTML/CSS benchmark).
+   - Prove three minimal lowerings end-to-end:
+     - `dotwork-pc-css`: existing Paperclip explicit HTML/CSS + live DOM patcher + `getFrameRects`.
+     - `dotwork-pc-skin`: single-pass `Currents.pc` + shared `theme.pc` → `dotwork.skin/v1` → `.dotwork`.
+     - `dotwork-pc-book`: `TwinOrbs.pc` / `VoyageBook.pc` → `BookDocument` with explicit `id:` cast normalization.
+2. **Phase 2 — State Machines, Multi-Pass Skin DAGs, & Brushwork Flows/Arrows:**
+   - Add `transition` and `blend` syntax once the exclusive-layer state model is verified.
+   - Add explicit typed pass-port DAG wiring in `dotwork-pc-skin` (`prepare → bake → live`, `feedback: true`, sub-skin bindings).
+   - Complete `dotwork-pc-book` lowering for `flows`, `arrows`, `swing`/`joints`, `body`, and `Scene extends`.
+3. **Phase 3 — Studio Live Editing, Collaborator Awareness, & One-Way Codegen:**
+   - Wire Studio Inspector, States dropdown, Collapsible Transition, and MCP/Chat mutations as localized CST edits with incremental invalidation (preserving comments and formatting).
+   - One-way codegen: React/Vite (`.tsx` + `.css`) for `target html`, and typed `DotworkPlayer` wrappers (React, Swift, Kotlin) for `target dotwork/skin` and `target dotwork/brushwork`.
 
 ---
 
-## 6. Phased Implementation Roadmap
+## 6. Open Decision Before Phase 1 Coding
 
-1. **Phase 1 — Core Parser, Graph, Universal Evaluator & Keyed Differ:**
-   - Implement/adapt Paperclip's target-agnostic parser, multi-file dependency graph, unified `Expr` grammar (preserving full CSS shorthand & Grid `[line-name]` fidelity), `target` / `param` / `transition` / `blend` extensions, `_` in keywords, canonical `VirtDocument`, and keyed `VirtPatch` differ.
-   - Keep strictly at the authoring/compile layer (never inside `dotwork-core` or consumer players).
-2. **Phase 2 — Vertical Slice #1 (`html` Benchmark Projector + `dotwork/skin` Projector Side-by-Side):**
-   - **Benchmark #1 (`target html`):** Port Paperclip's live DOM/CSS projector + `patchFrames` + `getFrameRects` onto the Dotwork Studio canvas, verifying real HTML/CSS components (with `param`, `variant a + b`, `style extends`, `transition`, and `blend scroll`) render, patch live, and select cleanly via `ToolsLayer`.
-   - **Peer Proof #2 (`target dotwork/skin`):** Lower `Currents.pc` + shared `themes/midnight.pc` + `riso.pc` into `dotwork.skin/v1`, patch live uniforms incrementally on `RenderBoardHost`, and verify bit-identical rendering & `.dotwork` export.
-3. **Phase 3 — Peer Proof #3 (`dotwork/brushwork` Projector):**
-   - Map keyed `VirtDiff` (`Element.name`) directly to Brushwork `Enter / Change / Exit` holds & cast entities using the same `themes/midnight.pc`.
-4. **Phase 4 — Bidirectional Studio & AI/MCP Editing:**
-   - Wire Studio Inspector controls, States dropdown, Collapsible Transition section, Collaborator Awareness, and MCP/Chat mutations through `ast_mutate` → `ast_serialize` so visual edits round-trip cleanly back to `.pc` source across every target.
-
----
-
-## 7. Open Decision Before Phase 1 Coding
-
-1. **Crate home:** Build a lean, dependency-light `libs/rust/dotwork-pc` crate inside Dotwork (no Protobuf/Lerna overhead, tailored to share `dotwork-server` + WASM cleanly), **or** evolve `paperclip-ui/paperclip` directly as an external Cargo dependency?
+1. **Crate home:** Start fresh with lean, dependency-light `libs/rust/dotwork-pc-*` crates inside Dotwork (no Protobuf/Lerna overhead, tailored to share `dotwork-server` + WASM cleanly), **or** fork/evolve `paperclip-ui/paperclip` as an external Cargo dependency?
