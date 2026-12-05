@@ -59,7 +59,10 @@ flowchart TB
 ```
 
 ### Key Architectural Invariants
-1. **AST-first live document, `.pc` as the stored file type:**
+1. **HTML & CSS is the benchmark target:**
+   - Every core language construct (`token`, `param`, `style extends`, `variant a + b`, `transition`, `blend`, `slot`/`insert`, `override`, `Element.name` identity) MUST work seamlessly and idiomatically for **HTML & modern CSS** (including real CSS shorthands, `calc(...)`, `:hover`, `@media`, CSS Grid `[line-name]`, CSS `linear(...)` springs, `@starting-style`, and `animation-timeline: scroll()`) with zero compromises.
+   - If HTML/CSS passes cleanly as Benchmark #1, custom rendering engines (`dotwork/skin`, `dotwork/brushwork`, etc.) fall out naturally as clean peer `CanvasProjector`s on the exact same AST & diffing core.
+2. **AST-first live document, `.pc` as the stored file type:**
    - During live editing in `dotwork-server` and Studio, the **Paperclip AST** is the canonical in-memory document — sliders, Inspector edits, States, and MCP/Chat mutations apply directly to the AST via `ast_mutate` (no text re-parsing on every drag, O(1) incremental `VirtDocument` evaluation + `VirtPatch` diffing, clean undo/redo, and stable AST node IDs for Collaborator Awareness).
    - **`.pc` is a first-class stored & portable text format** (`ast_serialize` ↔ `parse`): projects can open `.pc` files directly from disk, store `.pc` sources inside `.dotproj` ZIP archives, and export clean, deterministic, git-diffable `.pc` files anytime.
 2. **Strict authoring/compile boundary (Wall 15 preserved):** Paperclip's parser, graph, AST, and evaluator live strictly in the authoring/compile layer (`dotwork-schema` / `dotwork-export` / `dotwork-server` / future `dotwork-pc`). `dotwork-core` and consumer players (`@dotwork/player`, Apple Metal, Android) stay **pure, zero-I/O, and 0 KB heavier**, continuing to execute compiled `.dotwork` bundles.
@@ -110,6 +113,7 @@ Every extension below is deliberately **target-agnostic** — improving HTML/CSS
         | List ([a, b]) | Map ({ k: v }) | SpacedList | CommaList
   ```
   This simplifies the parser (one value grammar instead of two) and unlocks `Her(at: [0.3, 0.5], tint: var(theme.amber))`, `sweet: [15deg, 40deg]`, and `Button(gap: 12px, color: #fff)` uniformly.
+  * **CSS Grid compatibility rule:** Inside `style { ... }`, CSS's bare `SpacedList`, `CommaList`, and bracketed named grid lines (`grid-template-columns: [sidebar] 240px [main] 1fr`) stay 100% intact; typed `[a, b]` value lists work everywhere in `param`, `token`, and `Element(...)` arguments.
 
 ### Extension 3 — Stateful `transition`, `Enter / Change / Exit` Cascades, & Continuous `blend`
 - **Friction:** Paperclip's `variant a + b` is a stateless boolean algebra (ideal for themes, moods, breakpoints, scenes, and entity forms like `perched` / `gliding`). Motion engines also need phase-scoped cascades, directional edge transitions, and continuous scrubbed drivers.
@@ -345,20 +349,18 @@ Every rendering engine implements one thin **`CanvasProjector`** seam:
 ## 6. Phased Implementation Roadmap
 
 1. **Phase 1 — Core Parser, Graph, Universal Evaluator & Keyed Differ:**
-   - Implement/adapt Paperclip's target-agnostic parser, multi-file dependency graph, unified `Expr` grammar, `target` / `param` / `transition` / `blend` extensions, `_` in keywords, canonical `VirtDocument`, and keyed `VirtPatch` differ.
+   - Implement/adapt Paperclip's target-agnostic parser, multi-file dependency graph, unified `Expr` grammar (preserving full CSS shorthand & Grid `[line-name]` fidelity), `target` / `param` / `transition` / `blend` extensions, `_` in keywords, canonical `VirtDocument`, and keyed `VirtPatch` differ.
    - Keep strictly at the authoring/compile layer (never inside `dotwork-core` or consumer players).
-2. **Phase 2 — Vertical Slice #1 (`dotwork/skin` Projector):**
-   - Lower `Currents.pc` + shared `themes/midnight.pc` + `riso.pc` into `dotwork.skin/v1`.
-   - Patch live uniforms incrementally on `RenderBoardHost` and verify bit-identical rendering & `.dotwork` export.
-3. **Phase 3 — Vertical Slice #2 (`html` Projector & `dotwork/brushwork` Projector):**
-   - Port Paperclip's DOM/CSS projector + `getFrameRects` for `target html` on the Studio canvas.
-   - Wire `target dotwork/brushwork` projector mapping keyed `VirtDiff` directly to Brushwork `Enter / Change / Exit` holds & entities.
+2. **Phase 2 — Vertical Slice #1 (`html` Benchmark Projector + `dotwork/skin` Projector Side-by-Side):**
+   - **Benchmark #1 (`target html`):** Port Paperclip's live DOM/CSS projector + `patchFrames` + `getFrameRects` onto the Dotwork Studio canvas, verifying real HTML/CSS components (with `param`, `variant a + b`, `style extends`, `transition`, and `blend scroll`) render, patch live, and select cleanly via `ToolsLayer`.
+   - **Peer Proof #2 (`target dotwork/skin`):** Lower `Currents.pc` + shared `themes/midnight.pc` + `riso.pc` into `dotwork.skin/v1`, patch live uniforms incrementally on `RenderBoardHost`, and verify bit-identical rendering & `.dotwork` export.
+3. **Phase 3 — Peer Proof #3 (`dotwork/brushwork` Projector):**
+   - Map keyed `VirtDiff` (`Element.name`) directly to Brushwork `Enter / Change / Exit` holds & cast entities using the same `themes/midnight.pc`.
 4. **Phase 4 — Bidirectional Studio & AI/MCP Editing:**
-   - Wire Studio Inspector controls, States dropdown, Collapsible Transition section, Collaborator Awareness, and MCP/Chat mutations through `ast_mutate` → `ast_serialize` so visual edits round-trip cleanly back to `.pc` source.
+   - Wire Studio Inspector controls, States dropdown, Collapsible Transition section, Collaborator Awareness, and MCP/Chat mutations through `ast_mutate` → `ast_serialize` so visual edits round-trip cleanly back to `.pc` source across every target.
 
 ---
 
-## 7. Open Decisions to Lock Down Before Phase 1 Coding
+## 7. Open Decision Before Phase 1 Coding
 
 1. **Crate home:** Build a lean, dependency-light `libs/rust/dotwork-pc` crate inside Dotwork (no Protobuf/Lerna overhead, tailored to share `dotwork-server` + WASM cleanly), **or** evolve `paperclip-ui/paperclip` directly as an external Cargo dependency?
-2. **First two projectors in the vertical slice:** Prove `html + dotwork/skin` first (validating Paperclip's DOM projector right beside WGSL shaders), **or** `dotwork/skin + dotwork/brushwork` first?
