@@ -260,3 +260,49 @@ test('guardEnginePlugin isolates broken vibe-coded engines and forwards SignalBu
   const card = container.children[0] as unknown as MockEl;
   assert.equal(card.getAttribute('data-dotwork-code-error'), 'true');
 });
+
+test('createBehaviorRunner supports hitTest, setActorTransform, listActors, and keyboard input', () => {
+  const behaviorJs = `
+    var __dotworkBehavior = {
+      onTick: function(world, input, dt) {
+        var hit = world.hitTest(input.pointerX || 0, input.pointerY || 0);
+        if (hit && input.pointerDown) {
+          world.setActorTransform(hit, { x: input.pointerX, y: input.pointerY, scale: 1.15 });
+        }
+        if (input.keys && input.keys.indexOf("ArrowRight") >= 0) {
+          var cur = world.getActorTransform("orb_a") || { x: 0.25, y: 0.5 };
+          world.setActorTransform("orb_a", { x: Math.round((cur.x + 0.1 * dt) * 1000) / 1000, y: cur.y });
+        }
+      }
+    };
+  `;
+
+  const runner = createBehaviorRunner(behaviorJs);
+  runner.setActorSnapshot([
+    { id: 'orb_a', x: 0.18, y: 0.43, width: 0.14, height: 0.14 },
+    { id: 'orb_b', x: 0.68, y: 0.43, width: 0.14, height: 0.14 },
+  ]);
+
+  const dragCmds = runner.tick(0.016, {
+    time: 0.1,
+    pointerX: 0.25,
+    pointerY: 0.5,
+    pointerDown: true,
+    keys: [],
+  });
+  assert.deepEqual(dragCmds, [
+    { kind: 'setActorTransform', id: 'orb_a', transform: { x: 0.25, y: 0.5, scale: 1.15 } },
+  ]);
+
+  const keyCmds = runner.tick(0.5, {
+    time: 0.6,
+    pointerX: 0.0,
+    pointerY: 0.0,
+    pointerDown: false,
+    keys: ['ArrowRight'],
+  });
+  assert.deepEqual(keyCmds, [
+    { kind: 'setActorTransform', id: 'orb_a', transform: { x: 0.3, y: 0.5, scale: 1.15 } },
+  ]);
+  runner.dispose();
+});

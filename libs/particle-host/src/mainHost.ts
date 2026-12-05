@@ -64,10 +64,17 @@ import {
   computeEntityNormRect,
   type PaintingResolver,
 } from './rendererCore.ts';
+import {
+  createParticleBehaviorBridge,
+  type BridgeBehaviorInput,
+  type BridgeBehaviorRunner,
+} from './behaviorBridge.ts';
 
 export type MainStageHostOptions = {
   resolvePainting?: PaintingResolver;
   useGpuCard?: boolean;
+  behaviorRunner?: BridgeBehaviorRunner;
+  getBehaviorInput?: () => BridgeBehaviorInput;
 };
 
 interface StyleDelta {
@@ -533,6 +540,7 @@ export function createMainStageHost(
   let rollMode: RollMode = 'explore15';
   let defaultTransition: ParticleTransitionConfig = cloneParticleTransition(DEFAULT_PARTICLE_TRANSITION);
   const transitionBySceneKey = new Map<string, ParticleTransitionConfig>();
+  const behaviorBridge = createParticleBehaviorBridge();
   const lockedControls = new Set<string>();
   const styleBySceneKey = new Map<string, RenderStyle>();
   let savedVariants: ParticleSavedVariant[] = [];
@@ -746,7 +754,22 @@ export function createMainStageHost(
   function paintSurface(slot: ParticleSurfaceSlot): number {
     if (!slot.show || !slot.painter || disposed) return 0;
     resizeSurfaceBacking(slot);
-    const out = slot.show.at(tick);
+    if (options.behaviorRunner && book && slot.id === activeSurfaceId) {
+      behaviorBridge.setScene(book, slot.sceneIndex);
+      const input = options.getBehaviorInput?.() ?? { time: tick / 60 };
+      behaviorBridge.step(options.behaviorRunner, 1 / 60, input, {
+        onGoToScene: (sceneName) => {
+          if (!compiled) return;
+          const idx = compiled.names.indexOf(sceneName);
+          if (idx >= 0) slot.show?.tap?.(idx, tick);
+        },
+      });
+    }
+    const rawOut = slot.show.at(tick);
+    const out =
+      options.behaviorRunner && compiled
+        ? behaviorBridge.applyToFrame(rawOut, compiled, compiled.picture(slot.sceneIndex)?.entity)
+        : rawOut;
     slot.painter.setClock?.(tick / 60);
     slot.painter.paint(out);
     return Number(out?.n ?? out?.count ?? 0);

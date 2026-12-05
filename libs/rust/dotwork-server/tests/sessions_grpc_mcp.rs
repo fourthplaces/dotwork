@@ -1997,3 +1997,183 @@ async fn all_render_module_starters_compile_clean_paperclip() {
     }
     assert_eq!(checked, 7, "expected all 7 shader-backed render-host starter modules");
 }
+
+#[test]
+fn brushwork_pc_single_source_of_truth_ast_mutations_and_undo_redo() {
+    let store = SessionStore::new(LlmDesignerProvider::from_env(), AutoVisionProvider::from_env(), true);
+    let (sid, _, _) = store
+        .open_session(OpenSessionInput {
+            title: Some("Brushwork SSOT Test".to_string()),
+            engine: Some("particle".to_string()),
+            ..Default::default()
+        })
+        .expect("open session");
+
+    let initial_pc = r#"target dotwork/brushwork
+
+public component Orb {
+    render Entity {
+        style {
+            kind: "sphere"
+            count: 600
+            palette: [#e8c47a, #f5e2a8]
+            turn: { axis: [0, 1, 0], angle: 0.4 }
+        }
+    }
+}
+
+public component Ribbon {
+    render Thread {
+        style {
+            palette: [#e8c47a, #f6e09e]
+            width: 0.012
+            thickness: 2
+        }
+    }
+}
+
+public component Story {
+    render Book {
+        Scene opening {
+            Orb orb_a(at: [0.25, 0.5], size: 0.14)
+            Orb orb_b(at: [0.75, 0.5], size: 0.14)
+            Ribbon ribbon(follows: [orb_a, orb_b])
+        }
+
+        Scene finale {
+            Orb orb_a(at: [0.5, 0.5], size: 0.22)
+        }
+    }
+}
+"#;
+    let written = store
+        .write_pc_file(&sid, "brushwork.pc", initial_pc, "designer")
+        .expect("write bodywork.pc");
+    assert!(written.hot_reloaded, "BrushworkReactor should lower assets/book.json");
+
+    let read_book = |label: &str| -> Value {
+        let bytes = store
+            .get_asset(&sid, "book.json")
+            .expect(label)
+            .expect("book.json exists");
+        serde_json::from_slice(&bytes).expect("parse book.json")
+    };
+
+    let book_v1 = read_book("book.json v1");
+    assert_eq!(book_v1["scenes"][0]["holds"]["orb_a"]["at"], json!([0.25, 0.5]));
+    assert_eq!(book_v1["scenes"][1]["holds"]["orb_a"]["at"], json!([0.5, 0.5]));
+
+    // 1. Live canvas drag via `brushwork.entity.transform` scoped to `opening`
+    let (rev_after_drag, _) = store
+        .dispatch_command(
+            &sid,
+            "brushwork.entity.transform",
+            &json!({
+                "scene": "opening",
+                "holdId": "orb_a",
+                "at": [0.33, 0.67],
+                "size": 0.19
+            }),
+            "designer",
+            None,
+        )
+        .expect("dispatch brushwork.entity.transform");
+    assert!(rev_after_drag > 1);
+
+    let pc_after_drag = store
+        .read_pc_file(&sid, "brushwork.pc")
+        .expect("read brushwork.pc")
+        .expect("brushwork.pc exists");
+    assert!(pc_after_drag.contains("0.33") && pc_after_drag.contains("0.67"));
+
+    let book_v2 = read_book("book.json v2");
+    assert_eq!(book_v2["scenes"][0]["holds"]["orb_a"]["at"], json!([0.33, 0.67]));
+    assert_eq!(book_v2["scenes"][0]["holds"]["orb_a"]["size"], json!(0.19));
+    // Scoped mutation must NOT touch `finale/orb_a`!
+    assert_eq!(book_v2["scenes"][1]["holds"]["orb_a"]["at"], json!([0.5, 0.5]));
+
+    // 2. Granular nested AST sub-key edit via `pc.mutate` (preserves sibling `turn.axis`!)
+    store
+        .dispatch_command(
+            &sid,
+            "pc.mutate",
+            &json!({
+                "path": "brushwork.pc",
+                "label": "Adjust orb spin angle",
+                "ops": [{
+                    "op": "setElementStyleSubKey",
+                    "element_id": "Orb/Entity",
+                    "property": "turn",
+                    "path": ["angle"],
+                    "value": { "kind": "number", "value": 1.25 }
+                }]
+            }),
+            "designer",
+            None,
+        )
+        .expect("dispatch nested SetElementStyleSubKey");
+    let pc_after_turn = store
+        .read_pc_file(&sid, "brushwork.pc")
+        .expect("read pc")
+        .expect("pc exists");
+    assert!(pc_after_turn.contains("1.25"), "updated turn.angle must be in brushwork.pc");
+    assert!(pc_after_turn.contains("axis"), "sibling turn.axis must be preserved");
+    let book_after_turn = read_book("book after turn");
+    let orb_ent = &book_after_turn["entities"]["orb_a"];
+    let turn_val = if orb_ent["turn"].is_object() {
+        &orb_ent["turn"]
+    } else {
+        &orb_ent["forms"]["main"]["turn"]
+    };
+    assert_eq!(turn_val["angle"], json!(1.25), "book entities: {}", book_after_turn["entities"]);
+    assert_eq!(turn_val["axis"], json!([0, 1, 0]));
+
+    store
+        .dispatch_command(
+            &sid,
+            "pc.mutate",
+            &json!({
+                "path": "brushwork.pc",
+                "label": "Widen ribbon stroke",
+                "ops": [{
+                    "op": "setElementStyleDecl",
+                    "element_id": "Ribbon/Thread",
+                    "property": "width",
+                    "value": { "kind": "number", "value": 0.024 }
+                }]
+            }),
+            "designer",
+            None,
+        )
+        .expect("dispatch pc.mutate");
+
+    let ribbon_width = |book: &Value| -> Value {
+        let ent = &book["entities"]["ribbon"];
+        if ent["thread"]["width"].is_number() {
+            ent["thread"]["width"].clone()
+        } else {
+            ent["forms"]["main"]["thread"]["width"].clone()
+        }
+    };
+
+    let book_v3 = read_book("book.json v3");
+    assert_eq!(ribbon_width(&book_v3), json!(0.024));
+
+    // 3. Atomic Undo restores BOTH `pc/brushwork.pc` AND `assets/book.json`!
+    let (undone_cp, _) = store.undo(&sid).expect("undo ribbon edit");
+    assert!(undone_cp.is_some());
+    let book_undo1 = read_book("book.json after undo 1");
+    assert_eq!(ribbon_width(&book_undo1), json!(0.012));
+
+    let _ = store.undo(&sid).expect("undo turn edit");
+    let (undone_cp2, _) = store.undo(&sid).expect("undo drag edit");
+    assert!(undone_cp2.is_some());
+    let book_undo2 = read_book("book.json after undo 2");
+    assert_eq!(book_undo2["scenes"][0]["holds"]["orb_a"]["at"], json!([0.25, 0.5]));
+
+    // 4. Redo replays the drag cleanly!
+    let (redone_cp, _) = store.redo(&sid).expect("redo drag edit");
+    assert!(redone_cp.is_some());
+    let book_redo = read_book("book.json after redo");
+    assert_eq!(book_redo["scenes"][0]["holds"]["orb_a"]["at"], json!([0.33, 0.67]));
+}

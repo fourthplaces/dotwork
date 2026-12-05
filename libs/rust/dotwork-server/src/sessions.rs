@@ -2023,6 +2023,117 @@ impl SessionStore {
         })
     }
 
+    /// Apply granular Paperclip AST mutations (`MutationOp`s) directly to a `pc/*.pc` file,
+    /// keeping `.pc` as the single source of truth while committing through
+    /// [`WorkspaceDocumentStore`] so `BrushworkReactor` / `HtmlReactor` / `SkinTokenReactor`
+    /// reactively re-lower derived assets (`assets/book.json`, HTML patches, skin tokens) with
+    /// atomic Undo/Redo checkpoints.
+    pub fn mutate_pc_file(
+        &self,
+        session_id: &str,
+        rel_path: &str,
+        ops: &[paperclip::MutationOp],
+        author: &str,
+        label: Option<&str>,
+    ) -> Result<(u64, WritePcOutcome), String> {
+        let clean = rel_path.trim_start_matches('/').trim_start_matches("pc/");
+        if clean.is_empty() || clean.contains("..") {
+            return Err(format!("Invalid .pc path \"{rel_path}\"."));
+        }
+        if ops.is_empty() {
+            return Err("mutate_pc_file requires at least one MutationOp.".to_string());
+        }
+        let by = if author.eq_ignore_ascii_case("ai")
+            || author.eq_ignore_ascii_case("assistant")
+            || author.eq_ignore_ascii_case("mcp")
+        {
+            "ai"
+        } else {
+            "user"
+        };
+
+        let (rev, snap, report) = {
+            let mut guard = self.sessions.write().expect("session lock");
+            let s = guard
+                .get_mut(session_id)
+                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let full_path = format!("pc/{clean}");
+            let current = s
+                .workspace
+                .read_text(&full_path)
+                .ok_or_else(|| format!("Paperclip file \"{full_path}\" not found in session."))?;
+            let mut doc = paperclip::parse_document(&current, clean).map_err(|e| e.to_string())?;
+            let mut applied = 0usize;
+            for op in ops {
+                if paperclip::apply_mutation(&mut doc, op) {
+                    applied += 1;
+                }
+            }
+            if applied == 0 {
+                return Err(format!(
+                    "None of the {} mutation op(s) matched any node in \"{full_path}\".",
+                    ops.len()
+                ));
+            }
+            let next_src = paperclip::serialize_document(&doc);
+            let target = doc.effective_target().to_string();
+            let stem = Path::new(clean)
+                .file_stem()
+                .and_then(OsStr::to_str)
+                .unwrap_or("main")
+                .to_string();
+            if let Some(existing) = s.pc_entries.iter_mut().find(|e| e.path == clean) {
+                existing.target = target.clone();
+            } else {
+                s.pc_entries.push(PcEntrypoint {
+                    id: stem.clone(),
+                    path: clean.to_string(),
+                    target: target.clone(),
+                    label: stem,
+                    active: false,
+                });
+            }
+            let tx_label = label
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("Mutated pc/{clean}"));
+            let mut tx = WorkspaceTransaction::new(author, by, tx_label);
+            tx.style_id = s.last_style_id.clone();
+            tx.ops.push(DocOp::PutText {
+                path: full_path.clone(),
+                content: next_src,
+                media_type: None,
+                retention: Some(RetentionPolicy::Versioned),
+            });
+            tx.next_meta = Some(s.capture_meta());
+            let commit = s.workspace.commit(tx)?;
+            s.rev = commit.rev;
+            let report = s.run_reactors(
+                &self.reactors,
+                &[full_path],
+                WorkspaceChangeReason::Commit,
+            );
+            (s.rev, s.snapshot_json(), report)
+        };
+
+        for ev in &report.events {
+            self.emit(session_id, &ev.event_type, rev, ev.payload.clone());
+        }
+        Ok((
+            rev,
+            WritePcOutcome {
+                snapshot: snap,
+                diagnostics: report.pc_diagnostics,
+                hot_reloaded: report.hot_reloaded,
+                html_output: report.html_output,
+                html_patches: report.html_patches,
+                html_patches_by_canvas: report.html_patches_by_canvas,
+                nodes: report.nodes,
+            },
+        ))
+    }
+
     /// Build the Project Graph Index classifying every `pc/*.pc` file cleanly into:
     /// - `tokenFiles` (pure untargeted tokens shared across EVERY engine)
     /// - `styleLibraries` (engine-scoped reusable styles & triggers)
@@ -3056,6 +3167,132 @@ public component {comp_name} {{\n\
                 "variations.discard" => {
                     s.staging.proposals.clear();
                     s.staging.previewing_id = None;
+                }
+                "pc.mutate" => {
+                    let path = params
+                        .get("path")
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                        .or_else(|| s.pc_entries.first().map(|e| e.path.clone()))
+                        .ok_or_else(|| "pc.mutate requires \"path\" (no .pc file in session).".to_string())?;
+                    let raw_ops = params
+                        .get("ops")
+                        .ok_or_else(|| "pc.mutate requires an \"ops\" array.".to_string())?;
+                    let ops: Vec<paperclip::MutationOp> = serde_json::from_value(raw_ops.clone())
+                        .map_err(|e| format!("Invalid pc.mutate ops: {e}"))?;
+                    let label = params.get("label").and_then(Value::as_str).map(str::to_string);
+                    drop(guard);
+                    let (rev, outcome) = self.mutate_pc_file(
+                        session_id,
+                        &path,
+                        &ops,
+                        origin,
+                        label.as_deref(),
+                    )?;
+                    self.emit(
+                        session_id,
+                        "command_applied",
+                        rev,
+                        json!({ "command": command, "origin": origin, "rev": rev, "params": params }),
+                    );
+                    return Ok((rev, outcome.snapshot));
+                }
+                "brushwork.entity.transform" => {
+                    let path = params
+                        .get("path")
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                        .or_else(|| {
+                            s.pc_entries
+                                .iter()
+                                .find(|e| e.target == "dotwork/brushwork")
+                                .map(|e| e.path.clone())
+                        })
+                        .unwrap_or_else(|| "brushwork.pc".to_string());
+                    let raw_id = params
+                        .get("holdId")
+                        .or_else(|| params.get("elementId"))
+                        .and_then(Value::as_str)
+                        .filter(|v| !v.trim().is_empty())
+                        .ok_or_else(|| {
+                            "brushwork.entity.transform requires \"holdId\" (or \"elementId\")."
+                                .to_string()
+                        })?;
+                    let element_id = match params.get("scene").and_then(Value::as_str) {
+                        Some(scene) if !scene.trim().is_empty() && !raw_id.contains('/') => {
+                            format!("{}/{}", scene.trim(), raw_id.trim())
+                        }
+                        _ => raw_id.trim().to_string(),
+                    };
+                    let mut ops = Vec::new();
+                    if let Some(at) = params.get("at") {
+                        ops.push(paperclip::MutationOp::SetElementArg {
+                            element_id: element_id.clone(),
+                            arg: "at".to_string(),
+                            path: Vec::new(),
+                            value: json_value_to_pc_expr(at),
+                        });
+                    }
+                    if let Some(size) = params.get("size").and_then(Value::as_f64) {
+                        ops.push(paperclip::MutationOp::SetElementArg {
+                            element_id: element_id.clone(),
+                            arg: "size".to_string(),
+                            path: Vec::new(),
+                            value: paperclip::Expr::Number(size),
+                        });
+                    }
+                    if let Some(depth) = params.get("depth").and_then(Value::as_f64) {
+                        ops.push(paperclip::MutationOp::SetElementArg {
+                            element_id: element_id.clone(),
+                            arg: "depth".to_string(),
+                            path: Vec::new(),
+                            value: paperclip::Expr::Number(depth),
+                        });
+                    }
+                    if let Some(style_obj) = params.get("style").and_then(Value::as_object) {
+                        for (k, v) in style_obj {
+                            if let Some((prop, rest)) = k.split_once('.') {
+                                let sub_path: Vec<String> =
+                                    rest.split('.').map(str::to_string).collect();
+                                ops.push(paperclip::MutationOp::SetElementStyleSubKey {
+                                    element_id: element_id.clone(),
+                                    variant_combo: Vec::new(),
+                                    property: prop.to_string(),
+                                    path: sub_path,
+                                    value: json_value_to_pc_expr(v),
+                                });
+                            } else {
+                                ops.push(paperclip::MutationOp::SetElementStyleDecl {
+                                    element_id: element_id.clone(),
+                                    variant_combo: Vec::new(),
+                                    property: k.clone(),
+                                    value: json_value_to_pc_expr(v),
+                                });
+                            }
+                        }
+                    }
+                    if ops.is_empty() {
+                        return Err(
+                            "brushwork.entity.transform requires at least one of \"at\", \"size\", \"depth\", or \"style\"."
+                                .to_string(),
+                        );
+                    }
+                    let label = format!("Transform {raw_id}");
+                    drop(guard);
+                    let (rev, outcome) = self.mutate_pc_file(
+                        session_id,
+                        &path,
+                        &ops,
+                        origin,
+                        Some(&label),
+                    )?;
+                    self.emit(
+                        session_id,
+                        "command_applied",
+                        rev,
+                        json!({ "command": command, "origin": origin, "rev": rev, "params": params }),
+                    );
+                    return Ok((rev, outcome.snapshot));
                 }
                 other => {
                     return Err(format!("Unknown session command \"{other}\"."));
@@ -4365,5 +4602,28 @@ fn collect_ns_tokens(
             all_tokens.insert(key, val);
         }
         collect_ns_tokens(&next_prefix, &ns.namespaces, file_tokens, all_tokens);
+    }
+}
+
+fn json_value_to_pc_expr(v: &Value) -> paperclip::Expr {
+    match v {
+        Value::Null => paperclip::Expr::Keyword("none".to_string()),
+        Value::Bool(b) => paperclip::Expr::Bool(*b),
+        Value::Number(n) => paperclip::Expr::Number(n.as_f64().unwrap_or(0.0)),
+        Value::String(s) => {
+            if s.starts_with('#') && (s.len() == 4 || s.len() == 7 || s.len() == 9) {
+                paperclip::Expr::HexColor(s.clone())
+            } else {
+                paperclip::Expr::Str(s.clone())
+            }
+        }
+        Value::Array(arr) => {
+            paperclip::Expr::List(arr.iter().map(json_value_to_pc_expr).collect())
+        }
+        Value::Object(map) => paperclip::Expr::Map(
+            map.iter()
+                .map(|(k, val)| (k.clone(), json_value_to_pc_expr(val)))
+                .collect(),
+        ),
     }
 }

@@ -1578,3 +1578,102 @@ fn nearest_palette_index(rgb: [u8; 3], palette: &[[u8; 3]]) -> usize {
     best_i
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn blue_noise_brushwork_fill_is_dense_and_isotropic() {
+        // Synthesize a clean rounded-blob illustration on warm paper if no external proof image is passed
+        let proof_in = std::env::var("DOTWORK_PROOF_INPUT").ok();
+        let bytes = if let Some(ref p) = proof_in {
+            std::fs::read(p).expect("read DOTWORK_PROOF_INPUT")
+        } else {
+            let mut img = image::RgbaImage::from_pixel(320, 320, image::Rgba([248, 244, 232, 255]));
+            for y in 0..320u32 {
+                for x in 0..320u32 {
+                    let dx = x as f32 - 160.0;
+                    let dy = y as f32 - 160.0;
+                    let r = (dx * dx + dy * dy).sqrt();
+                    if r < 95.0 {
+                        let shade = if r > 86.0 {
+                            [54, 42, 36, 255]
+                        } else {
+                            [236, 178, 92, 255]
+                        };
+                        img.put_pixel(x, y, image::Rgba(shade));
+                    }
+                }
+            }
+            let mut out = Vec::new();
+            image::DynamicImage::ImageRgba8(img)
+                .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
+                .unwrap();
+            out
+        };
+
+        let (env_val, subj_val) =
+            image_to_brushwork_layers(&bytes, "proof", 18_000).expect("decompose");
+        let subj_x = subj_val["x"].as_array().expect("subject x");
+        let subj_y = subj_val["y"].as_array().expect("subject y");
+        let subj_c = subj_val["c"].as_array().expect("subject c");
+        assert!(
+            subj_x.len() >= 1_500,
+            "expected lush subject fill, got only {} dots",
+            subj_x.len()
+        );
+        assert_eq!(subj_x.len(), subj_y.len());
+        assert_eq!(subj_x.len(), subj_c.len());
+
+        // Optional visual proof dump (never written during normal CI runs)
+        if let Ok(proof_out) = std::env::var("DOTWORK_PROOF_OUTPUT") {
+            let w = subj_val["width"].as_u64().unwrap_or(640) as u32;
+            let h = subj_val["height"].as_u64().unwrap_or(640) as u32;
+            let mut canvas = image::RgbaImage::from_pixel(w, h, image::Rgba([247, 242, 231, 255]));
+            let draw_layer = |canvas: &mut image::RgbaImage, layer: &Value, radius: i32| {
+                let pal: Vec<[u8; 3]> = layer["palette"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|v| v.as_str().and_then(parse_hex_rgb))
+                    .collect();
+                let xs = layer["x"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+                let ys = layer["y"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+                let cs = layer["c"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+                let ss = layer["s"].as_array();
+                for i in 0..xs.len() {
+                    let cx = xs[i].as_u64().unwrap_or(0) as i32;
+                    let cy = ys[i].as_u64().unwrap_or(0) as i32;
+                    let ci = cs[i].as_u64().unwrap_or(0) as usize;
+                    let rgb = pal.get(ci).copied().unwrap_or([80, 60, 40]);
+                    let scale = ss
+                        .and_then(|arr| arr.get(i))
+                        .and_then(Value::as_f64)
+                        .unwrap_or(1.0);
+                    let r = ((radius as f64) * scale).round().max(1.0) as i32;
+                    for dy in -r..=r {
+                        for dx in -r..=r {
+                            if dx * dx + dy * dy <= r * r {
+                                let px = cx + dx;
+                                let py = cy + dy;
+                                if px >= 0 && py >= 0 && (px as u32) < w && (py as u32) < h {
+                                    canvas.put_pixel(
+                                        px as u32,
+                                        py as u32,
+                                        image::Rgba([rgb[0], rgb[1], rgb[2], 255]),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            };
+            draw_layer(&mut canvas, &env_val, 3);
+            draw_layer(&mut canvas, &subj_val, 3);
+            image::DynamicImage::ImageRgba8(canvas)
+                .save(&proof_out)
+                .expect("save DOTWORK_PROOF_OUTPUT");
+        }
+    }
+}
+

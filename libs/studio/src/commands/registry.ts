@@ -218,7 +218,7 @@ export function createBuiltInStudioCommands(): StudioCommand[] {
       label: 'Zoom In',
       category: 'View',
       shortcut: 'Mod+=',
-      aliases: ['Mod++', '+'],
+      aliases: ['Mod++', '+', '='],
       when: 'canvas',
       run: ({ dispatch }) => {
         dispatch({ type: 'ui/canvasZoomStepped', direction: 'in' });

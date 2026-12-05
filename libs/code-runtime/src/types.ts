@@ -53,6 +53,27 @@ export interface CodeRuntimeError {
   stack?: string;
 }
 
+export interface ActorTransform {
+  /** Normalized canvas X center (0..1) or target X position. */
+  x?: number;
+  /** Normalized canvas Y center (0..1) or target Y position. */
+  y?: number;
+  /** Depth offset in scene units. */
+  z?: number;
+  /** Uniform scale multiplier (1 = unchanged). */
+  scale?: number;
+  /** Opacity multiplier (0..1). */
+  opacity?: number;
+}
+
+export interface ActorHitRect {
+  id: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
 export interface BehaviorInput {
   time: number;
   pointerX?: number;
@@ -61,6 +82,8 @@ export interface BehaviorInput {
   scrollY?: number;
   viewportWidth?: number;
   viewportHeight?: number;
+  /** Currently pressed key names (e.g. `['ArrowLeft', 'Space']`). */
+  keys?: string[];
 }
 
 export type BehaviorCommand =
@@ -69,7 +92,8 @@ export type BehaviorCommand =
   | { kind: 'setHold'; name: string; active: boolean }
   | { kind: 'fireCue'; name: string; payload?: Record<string, unknown> }
   | { kind: 'snapThread'; id: string; x: number; y: number }
-  | { kind: 'goToScene'; scene: string };
+  | { kind: 'goToScene'; scene: string }
+  | { kind: 'setActorTransform'; id: string; transform: ActorTransform };
 
 export interface BehaviorWorld {
   setParam: (name: string, value: number | string | boolean) => void;
@@ -79,12 +103,24 @@ export interface BehaviorWorld {
   snapThread: (id: string, x: number, y: number) => void;
   goToScene: (scene: string) => void;
   getParam: (name: string) => number | string | boolean | undefined;
+  /** Move/scale a live scene actor (e.g. a Brushwork entity or orb) in normalized canvas space. */
+  setActorTransform: (id: string, transform: ActorTransform) => void;
+  /** Read the current transform of a scene actor if set. */
+  getActorTransform: (id: string) => ActorTransform | undefined;
+  /** Zero-DOM normalized hit-test (0..1 canvas space): returns topmost actor id at `(x, y)` or `null`. */
+  hitTest: (x: number, y: number) => string | null;
+  /** List all current actors and their normalized bounding rects. */
+  listActors: () => ActorHitRect[];
 }
 
 export interface BehaviorRunner {
   tick: (dt: number, input: BehaviorInput) => BehaviorCommand[];
   dispatchEvent: (event: string, payload?: Record<string, unknown>) => BehaviorCommand[];
   setParamSnapshot: (params: Record<string, number | string | boolean>) => void;
+  setActorSnapshot: (
+    actors: ActorHitRect[],
+    transforms?: Record<string, ActorTransform>,
+  ) => void;
   lastError: () => string | null;
   dispose: () => void;
 }

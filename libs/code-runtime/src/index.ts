@@ -12,6 +12,8 @@ export {
   type GuardEnginePluginOptions,
 } from './engineLoader.ts';
 export type {
+  ActorHitRect,
+  ActorTransform,
   BackingComponentContext,
   BackingComponentInstance,
   BackingComponentModule,

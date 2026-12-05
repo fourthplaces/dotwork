@@ -3,6 +3,8 @@
 // contract executed inside Apple's `JavaScriptCore` (`JSContext`) on iOS Metal.
 
 import type {
+  ActorHitRect,
+  ActorTransform,
   BehaviorCommand,
   BehaviorInput,
   BehaviorRunner,
@@ -27,6 +29,8 @@ export function createBehaviorRunner(behaviorJs: string): BehaviorRunner {
   let exportsObj: PortableBehaviorExports | null = null;
   let errorText: string | null = null;
   let paramSnapshot: Record<string, number | string | boolean> = {};
+  let actorSnapshot: ActorHitRect[] = [];
+  let actorTransforms: Record<string, ActorTransform> = {};
   let disposed = false;
 
   try {
@@ -80,6 +84,23 @@ export function createBehaviorRunner(behaviorJs: string): BehaviorRunner {
       out.push({ kind: 'goToScene', scene });
     },
     getParam: (name) => paramSnapshot[name],
+    setActorTransform: (id, transform) => {
+      const merged: ActorTransform = { ...(actorTransforms[id] ?? {}), ...transform };
+      actorTransforms[id] = merged;
+      out.push({ kind: 'setActorTransform', id, transform: { ...merged } });
+    },
+    getActorTransform: (id) => (actorTransforms[id] ? { ...actorTransforms[id] } : undefined),
+    hitTest: (x, y) => {
+      // Iterate in reverse paint order so topmost actor wins
+      for (let i = actorSnapshot.length - 1; i >= 0; i -= 1) {
+        const r = actorSnapshot[i];
+        if (x >= r.x && x <= r.x + r.width && y >= r.y && y <= r.y + r.height) {
+          return r.id;
+        }
+      }
+      return null;
+    },
+    listActors: () => actorSnapshot.map((r) => ({ ...r })),
   });
 
   return {
@@ -105,6 +126,15 @@ export function createBehaviorRunner(behaviorJs: string): BehaviorRunner {
     },
     setParamSnapshot(params) {
       paramSnapshot = { ...params };
+    },
+    setActorSnapshot(actors, transforms) {
+      actorSnapshot = actors.map((r) => ({ ...r }));
+      if (transforms) {
+        actorTransforms = {};
+        for (const [k, v] of Object.entries(transforms)) {
+          actorTransforms[k] = { ...v };
+        }
+      }
     },
     lastError: () => errorText,
     dispose() {

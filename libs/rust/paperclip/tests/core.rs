@@ -1,6 +1,6 @@
 use paperclip::{
-    parse_document, serialize_document, validate_graph, DiagnosticSeverity, MemoryFileLoader,
-    PcGraph, TargetSchemaRegistry,
+    apply_mutation, parse_document, serialize_document, validate_graph, DiagnosticSeverity, Expr,
+    MemoryFileLoader, MutationOp, PcGraph, TargetSchemaRegistry,
 };
 
 #[test]
@@ -137,4 +137,87 @@ public component View {
         d2.iter().any(|d| d.code == "pc.cross_target_trigger"),
         "expected pc.cross_target_trigger, got: {d2:?}"
     );
+}
+
+#[test]
+fn nested_style_subkey_and_element_arg_ast_mutations_preserve_siblings() {
+    let src = r##"
+target html
+
+public component Card {
+  render article root(at: [0, 0], curve: { kind: "cubic", loops: 1 }) {
+    style {
+      border: { width: 1px, style: "solid", color: #ff5a93 }
+      shadow: [
+        { x: 0, y: 2px, blur: 6px, color: #00000022 },
+        { x: 0, y: 12px, blur: 32px, color: #00000044 }
+      ]
+    }
+  }
+}
+"##;
+    let mut doc = parse_document(src, "card.pc").expect("parse card.pc");
+
+    // 1. Patch `border.width` without clobbering `border.style` or `border.color`
+    assert!(apply_mutation(
+        &mut doc,
+        &MutationOp::SetElementStyleSubKey {
+            element_id: "root".into(),
+            variant_combo: vec![],
+            property: "border".into(),
+            path: vec!["width".into()],
+            value: Expr::Measurement {
+                value: 3.0,
+                unit: "px".into(),
+            },
+        }
+    ));
+
+    // 2. Patch `shadow.1.blur` inside a list of objects
+    assert!(apply_mutation(
+        &mut doc,
+        &MutationOp::SetElementStyleSubKey {
+            element_id: "root".into(),
+            variant_combo: vec![],
+            property: "shadow".into(),
+            path: vec!["1".into(), "blur".into()],
+            value: Expr::Measurement {
+                value: 48.0,
+                unit: "px".into(),
+            },
+        }
+    ));
+
+    // 3. Patch nested arg `curve.loops` and flat arg `at`
+    assert!(apply_mutation(
+        &mut doc,
+        &MutationOp::SetElementArg {
+            element_id: "root".into(),
+            arg: "curve".into(),
+            path: vec!["loops".into()],
+            value: Expr::Number(2.0),
+        }
+    ));
+    assert!(apply_mutation(
+        &mut doc,
+        &MutationOp::SetElementArg {
+            element_id: "root".into(),
+            arg: "at".into(),
+            path: vec![],
+            value: Expr::List(vec![Expr::Number(0.25), Expr::Number(-0.1)]),
+        }
+    ));
+
+    let out = serialize_document(&doc);
+    assert!(out.contains("width: 3px"), "{out}");
+    assert!(out.contains("style: \"solid\""), "{out}");
+    assert!(out.contains("color: #ff5a93"), "{out}");
+    assert!(out.contains("blur: 48px"), "{out}");
+    assert!(out.contains("blur: 6px"), "{out}");
+    assert!(out.contains("loops: 2"), "{out}");
+    assert!(out.contains("kind: \"cubic\""), "{out}");
+    assert!(out.contains("at: [0.25, -0.1]"), "{out}");
+
+    // Must re-parse cleanly!
+    let _ = parse_document(&out, "card.pc").expect("reparse mutated card.pc");
 }

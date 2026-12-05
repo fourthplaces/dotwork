@@ -1,6 +1,38 @@
 import Foundation
 import JavaScriptCore
 
+public struct DotworkActorTransform: Equatable, Sendable {
+    public var x: Double?
+    public var y: Double?
+    public var z: Double?
+    public var scale: Double?
+    public var opacity: Double?
+
+    public init(x: Double? = nil, y: Double? = nil, z: Double? = nil, scale: Double? = nil, opacity: Double? = nil) {
+        self.x = x
+        self.y = y
+        self.z = z
+        self.scale = scale
+        self.opacity = opacity
+    }
+}
+
+public struct DotworkActorHitRect: Equatable, Sendable {
+    public var id: String
+    public var x: Double
+    public var y: Double
+    public var width: Double
+    public var height: Double
+
+    public init(id: String, x: Double, y: Double, width: Double, height: Double) {
+        self.id = id
+        self.x = x
+        self.y = y
+        self.width = width
+        self.height = height
+    }
+}
+
 public struct DotworkBehaviorInput: Sendable {
     public var time: Double
     public var pointerX: Double?
@@ -9,6 +41,7 @@ public struct DotworkBehaviorInput: Sendable {
     public var scrollY: Double?
     public var viewportWidth: Double?
     public var viewportHeight: Double?
+    public var keys: [String]
 
     public init(
         time: Double = 0,
@@ -17,7 +50,8 @@ public struct DotworkBehaviorInput: Sendable {
         pointerDown: Bool = false,
         scrollY: Double? = nil,
         viewportWidth: Double? = nil,
-        viewportHeight: Double? = nil
+        viewportHeight: Double? = nil,
+        keys: [String] = []
     ) {
         self.time = time
         self.pointerX = pointerX
@@ -26,6 +60,7 @@ public struct DotworkBehaviorInput: Sendable {
         self.scrollY = scrollY
         self.viewportWidth = viewportWidth
         self.viewportHeight = viewportHeight
+        self.keys = keys
     }
 }
 
@@ -38,6 +73,7 @@ public enum DotworkBehaviorCommand: Equatable, Sendable {
     case fireCue(name: String)
     case snapThread(id: String, x: Double, y: Double)
     case goToScene(scene: String)
+    case setActorTransform(id: String, transform: DotworkActorTransform)
 }
 
 /// Isolated Apple `JavaScriptCore` runtime for portable ES2020 `behavior.js` scripts bundled inside
@@ -71,6 +107,8 @@ public final class DotworkBehaviorRuntime: @unchecked Sendable {
         (function() {
           "use strict";
           var __params = Object.create(null);
+          var __actors = [];
+          var __transforms = Object.create(null);
           function __makeWorld(cmds) {
             return {
               setParam: function(name, value) {
@@ -94,9 +132,37 @@ public final class DotworkBehaviorRuntime: @unchecked Sendable {
               },
               getParam: function(name) {
                 return __params[String(name)];
+              },
+              setActorTransform: function(id, transform) {
+                var key = String(id);
+                var prev = __transforms[key] || {};
+                var next = Object.assign({}, prev, transform || {});
+                __transforms[key] = next;
+                cmds.push({ kind: "setActorTransform", id: key, transform: next });
+              },
+              getActorTransform: function(id) {
+                var cur = __transforms[String(id)];
+                return cur ? Object.assign({}, cur) : undefined;
+              },
+              hitTest: function(x, y) {
+                var px = Number(x || 0), py = Number(y || 0);
+                for (var i = __actors.length - 1; i >= 0; i--) {
+                  var r = __actors[i];
+                  if (px >= r.x && px <= r.x + r.width && py >= r.y && py <= r.y + r.height) {
+                    return r.id;
+                  }
+                }
+                return null;
+              },
+              listActors: function() {
+                return __actors.map(function(r) { return Object.assign({}, r); });
               }
             };
           }
+
+          globalThis.__dwSetActors = function(actorsJson) {
+            __actors = actorsJson ? JSON.parse(actorsJson) : [];
+          };
 
           var __exports = (function(window, document, fetch, XMLHttpRequest, WebSocket) {
             "use strict";
@@ -130,6 +196,24 @@ public final class DotworkBehaviorRuntime: @unchecked Sendable {
         _ = self.context.evaluateScript(harness)
     }
 
+    public func setActorSnapshot(_ actors: [DotworkActorHitRect]) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard lastErrorMessage == nil,
+              let fn = context.objectForKeyedSubscript("__dwSetActors"),
+              !fn.isUndefined else {
+            return
+        }
+        let arr: [[String: Any]] = actors.map {
+            ["id": $0.id, "x": $0.x, "y": $0.y, "width": $0.width, "height": $0.height]
+        }
+        guard let data = try? JSONSerialization.data(withJSONObject: arr),
+              let jsonStr = String(data: data, encoding: .utf8) else {
+            return
+        }
+        _ = fn.call(withArguments: [jsonStr])
+    }
+
     public func tick(dt: Double, input: DotworkBehaviorInput) -> [DotworkBehaviorCommand] {
         lock.lock()
         defer { lock.unlock() }
@@ -141,6 +225,7 @@ public final class DotworkBehaviorRuntime: @unchecked Sendable {
         var dict: [String: Any] = [
             "time": input.time,
             "pointerDown": input.pointerDown,
+            "keys": input.keys,
         ]
         if let px = input.pointerX { dict["pointerX"] = px }
         if let py = input.pointerY { dict["pointerY"] = py }
@@ -217,6 +302,19 @@ public final class DotworkBehaviorRuntime: @unchecked Sendable {
             case "goToScene":
                 if let scene = item["scene"] as? String {
                     out.append(.goToScene(scene: scene))
+                }
+            case "setActorTransform":
+                if let id = item["id"] as? String, let t = item["transform"] as? [String: Any] {
+                    out.append(.setActorTransform(
+                        id: id,
+                        transform: DotworkActorTransform(
+                            x: t["x"] as? Double,
+                            y: t["y"] as? Double,
+                            z: t["z"] as? Double,
+                            scale: t["scale"] as? Double,
+                            opacity: t["opacity"] as? Double
+                        )
+                    ))
                 }
             default:
                 continue

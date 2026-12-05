@@ -70,6 +70,20 @@ describe('Studio CommandRegistry & Context-Aware Keymap', () => {
     const zoomIn = reg.matchKeyEvent(fakeKeyEvent({ key: '=', code: 'Equal', metaKey: true }), ws, false);
     assert.equal(zoomIn?.id, 'view.zoom_in');
 
+    // macOS Shift+Cmd+= (`Cmd++`) and bare `=` / `+` must also zoom in cleanly
+    assert.equal(
+      reg.matchKeyEvent(fakeKeyEvent({ key: '+', code: 'Equal', metaKey: true, shiftKey: true }), ws, false)?.id,
+      'view.zoom_in',
+    );
+    assert.equal(
+      reg.matchKeyEvent(fakeKeyEvent({ key: '=', code: 'Equal' }), ws, false)?.id,
+      'view.zoom_in',
+    );
+    assert.equal(
+      reg.matchKeyEvent(fakeKeyEvent({ key: '+', code: 'Equal', shiftKey: true }), ws, false)?.id,
+      'view.zoom_in',
+    );
+
     const zoomOut = reg.matchKeyEvent(fakeKeyEvent({ key: '-', code: 'Minus', metaKey: true }), ws, false);
     assert.equal(zoomOut?.id, 'view.zoom_out');
 

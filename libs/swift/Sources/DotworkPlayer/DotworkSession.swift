@@ -322,6 +322,11 @@ public final class DotworkSession: @unchecked Sendable {
                 try? fireCue("snapThread:\(id)")
             case let .goToScene(scene):
                 try? goToScene(scene)
+            case let .setActorTransform(id, transform):
+                if let x = transform.x { try? setDriver("actor:\(id).x", value: x) }
+                if let y = transform.y { try? setDriver("actor:\(id).y", value: y) }
+                if let z = transform.z { try? setDriver("actor:\(id).z", value: z) }
+                if let s = transform.scale { try? setDriver("actor:\(id).scale", value: s) }
             }
         }
     }

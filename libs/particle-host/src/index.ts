@@ -6,6 +6,16 @@ export { createMainStageHost, type MainStageHostOptions } from './mainHost.ts';
 export { createWorkerStageHost } from './workerHost.ts';
 export { computeEntityNormRect } from './rendererCore.ts';
 export {
+  createParticleBehaviorBridge,
+  type BehaviorBridgeCallbacks,
+  type BridgeActorHitRect,
+  type BridgeActorTransform,
+  type BridgeBehaviorCommand,
+  type BridgeBehaviorInput,
+  type BridgeBehaviorRunner,
+  type ParticleBehaviorBridge,
+} from './behaviorBridge.ts';
+export {
   particleInspectorAdapter,
   inspectSceneSections,
   PARTICLE_TRANSITION_REGISTRY,

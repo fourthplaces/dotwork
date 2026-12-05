@@ -368,6 +368,20 @@ fn lower_scene_instance(
         }
     }
 
+    // For multi-form Brushwork components (non-legacy `kind:`), explicitly bind `as: "main"`
+    // when no variant flag was passed so `serde_json::Map` alphabetical key ordering on `forms`
+    // can never cause `said.js` to pick an alphabetically earlier variant (like `baby` or `gliding`)
+    // ahead of the base pose `main`!
+    if !is_legacy_kind_entity
+        && !hold.unknown.contains_key("as")
+        && resolved_comp
+            .as_ref()
+            .is_some_and(|(_, c)| !c.variants.is_empty())
+    {
+        hold.unknown
+            .insert("as".to_string(), Value::String("main".to_string()));
+    }
+
     if !transition_props.is_empty() {
         hold.transition = Some(build_node_transition_config(&transition_props));
     }
