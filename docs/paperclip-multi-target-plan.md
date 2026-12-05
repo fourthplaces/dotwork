@@ -59,9 +59,12 @@ flowchart TB
 ```
 
 ### Key Architectural Invariants
-1. **Strict authoring/compile boundary (Wall 15 preserved):** Paperclip's parser, graph, AST, and evaluator live strictly in the authoring/compile layer (`dotwork-schema` / `dotwork-export` / `dotwork-server` / future `dotwork-pc`). `dotwork-core` and consumer players (`@dotwork/player`, Apple Metal, Android) stay **pure, zero-I/O, and 0 KB heavier**, continuing to execute compiled `.dotwork` bundles.
-2. **Universal selection & AI awareness:** Because every projected element carries Paperclip's `sourceId` and `sourceInstanceIds`, clicking an HTML button, a WGSL pass, or a Brushwork entity populates the exact same Collaborator Awareness selection and routes Studio sliders and MCP/Chat edits through the same `ast_mutate` pipeline.
-3. **One diffing algorithm serves every engine:**
+1. **AST-first live document, `.pc` as the stored file type:**
+   - During live editing in `dotwork-server` and Studio, the **Paperclip AST** is the canonical in-memory document — sliders, Inspector edits, States, and MCP/Chat mutations apply directly to the AST via `ast_mutate` (no text re-parsing on every drag, O(1) incremental `VirtDocument` evaluation + `VirtPatch` diffing, clean undo/redo, and stable AST node IDs for Collaborator Awareness).
+   - **`.pc` is a first-class stored & portable text format** (`ast_serialize` ↔ `parse`): projects can open `.pc` files directly from disk, store `.pc` sources inside `.dotproj` ZIP archives, and export clean, deterministic, git-diffable `.pc` files anytime.
+2. **Strict authoring/compile boundary (Wall 15 preserved):** Paperclip's parser, graph, AST, and evaluator live strictly in the authoring/compile layer (`dotwork-schema` / `dotwork-export` / `dotwork-server` / future `dotwork-pc`). `dotwork-core` and consumer players (`@dotwork/player`, Apple Metal, Android) stay **pure, zero-I/O, and 0 KB heavier**, continuing to execute compiled `.dotwork` bundles.
+3. **Universal selection & AI awareness:** Because every projected element carries Paperclip's `sourceId` and `sourceInstanceIds`, clicking an HTML button, a WGSL pass, or a Brushwork entity populates the exact same Collaborator Awareness selection and routes Studio sliders and MCP/Chat edits through the same `ast_mutate` pipeline.
+4. **One diffing algorithm serves every engine:**
    - **HTML/CSS:** Incremental live DOM + stylesheet patching without tearing down mounted frames.
    - **Dotwork Shader Skins:** Separates hot uniform updates (`Update` → 0.3 µs UBO write) from cold graph/shader rebuilds (`Insert` / `Remove` of `Pass` nodes).
    - **Brushwork:** Structural diffing between Scene A and Scene B *is* the `Enter / Change / Exit` lifecycle detector.
