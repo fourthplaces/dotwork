@@ -147,6 +147,28 @@ fn default_true() -> bool {
     true
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportProgress {
+    pub export_id: String,
+    pub session_id: String,
+    pub format: ExportFormat,
+    pub phase: String,
+    /// Normalized progress in `0.0..=1.0`.
+    pub progress: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completed_frames: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_frames: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filename: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes: Option<usize>,
+    pub message: String,
+}
+
 #[derive(Debug, Clone)]
 pub struct ExportArtifact {
     pub filename: String,

@@ -8,13 +8,14 @@
 use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine as _;
 use dotwork_server::{
-    DotprojArchive, EmbeddedSessionServer, ExportRequest, OpenSessionInput, ServerCapabilities,
-    SessionStore, DOTPROJ_EXTENSION,
+    DotprojArchive, EmbeddedSessionServer, ExportProgress, ExportRequest, OpenSessionInput,
+    ServerCapabilities, SessionStore, DOTPROJ_EXTENSION,
 };
 use serde::{Deserialize, Serialize};
 use tauri::menu::{MenuBuilder, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder};
@@ -527,13 +528,14 @@ fn gallery_close(state: State<'_, DesktopState>, session_id: String) -> Result<(
     state.server.store().close_session(&session_id)
 }
 
+static NEXT_EXPORT_ID: AtomicU64 = AtomicU64::new(1);
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct SavedExportReply {
+struct StartedExportReply {
+    export_id: String,
     path: String,
     filename: String,
-    bytes: usize,
-    frame_count: usize,
 }
 
 #[tauri::command]
@@ -541,10 +543,11 @@ async fn export_session_artifact(
     state: State<'_, DesktopState>,
     session_id: String,
     request: ExportRequest,
-) -> Result<Option<SavedExportReply>, String> {
-    let artifact = state.server.store().export_media(&session_id, request).await?;
-    let ext = artifact.format.extension();
-    let label = match artifact.format {
+) -> Result<Option<StartedExportReply>, String> {
+    let store = Arc::clone(state.server.store());
+    let suggested = store.suggested_export_filename(&session_id, request.format)?;
+    let ext = request.format.extension();
+    let label = match request.format {
         dotwork_server::ExportFormat::Dotwork => "Dotwork Bundle",
         dotwork_server::ExportFormat::PortableHtml => "Portable HTML",
         dotwork_server::ExportFormat::Png => "PNG Image",
@@ -555,27 +558,130 @@ async fn export_session_artifact(
         dotwork_server::ExportFormat::SpriteSheet => "Sprite Sheet PNG",
     };
 
-    let picked = rfd::FileDialog::new()
+    // Pick destination FIRST with non-blocking async file dialog so cancel costs zero render work
+    // and the UI unblocks immediately once the path is chosen.
+    let picked = rfd::AsyncFileDialog::new()
         .set_title(format!("Export {label}"))
         .set_directory(&state.projects_dir)
-        .set_file_name(&artifact.filename)
+        .set_file_name(&suggested)
         .add_filter(label, &[ext])
-        .save_file();
+        .save_file()
+        .await;
 
-    let Some(dst) = picked else {
+    let Some(handle) = picked else {
         return Ok(None);
     };
-    std::fs::write(&dst, &artifact.bytes).map_err(|e| format!("write {}: {e}", dst.display()))?;
-    Ok(Some(SavedExportReply {
-        path: dst.display().to_string(),
-        filename: dst
-            .file_name()
-            .and_then(OsStr::to_str)
-            .unwrap_or(&artifact.filename)
-            .to_string(),
-        bytes: artifact.bytes.len(),
-        frame_count: artifact.frame_count,
+    let dst = handle.path().to_path_buf();
+    let filename = dst
+        .file_name()
+        .and_then(OsStr::to_str)
+        .unwrap_or(&suggested)
+        .to_string();
+    let path_str = dst.display().to_string();
+    let export_id = format!("exp-{}", NEXT_EXPORT_ID.fetch_add(1, Ordering::Relaxed));
+
+    // Run export + disk write entirely in the background; all progress streams cleanly through
+    // `dotwork-server` -> `<DotworkStudio onExportProgress={...} />`.
+    let bg_export_id = export_id.clone();
+    let bg_filename = filename.clone();
+    let bg_path = path_str.clone();
+    let bg_format = request.format;
+    tauri::async_runtime::spawn(async move {
+        match store
+            .export_media_with_id(&session_id, request, Some(&bg_export_id))
+            .await
+        {
+            Ok(artifact) => {
+                store.emit_export_progress(ExportProgress {
+                    export_id: bg_export_id.clone(),
+                    session_id: session_id.clone(),
+                    format: bg_format,
+                    phase: "writing".to_string(),
+                    progress: 0.94,
+                    completed_frames: Some(artifact.frame_count),
+                    total_frames: Some(artifact.frame_count),
+                    filename: Some(bg_filename.clone()),
+                    path: Some(bg_path.clone()),
+                    bytes: Some(artifact.bytes.len()),
+                    message: format!("Saving {bg_filename}…"),
+                });
+                let total_bytes = artifact.bytes.len();
+                let frame_count = artifact.frame_count;
+                let write_res = tauri::async_runtime::spawn_blocking(move || {
+                    std::fs::write(&dst, &artifact.bytes)
+                        .map_err(|e| format!("write {}: {e}", dst.display()))
+                })
+                .await
+                .map_err(|e| e.to_string())
+                .and_then(|r| r);
+
+                match write_res {
+                    Ok(()) => {
+                        let kb = (total_bytes / 1024).max(1);
+                        let size_str = if kb >= 1024 {
+                            format!("{:.1} MB", kb as f64 / 1024.0)
+                        } else {
+                            format!("{kb} KB")
+                        };
+                        store.emit_export_progress(ExportProgress {
+                            export_id: bg_export_id,
+                            session_id,
+                            format: bg_format,
+                            phase: "done".to_string(),
+                            progress: 1.0,
+                            completed_frames: Some(frame_count),
+                            total_frames: Some(frame_count),
+                            filename: Some(bg_filename.clone()),
+                            path: Some(bg_path),
+                            bytes: Some(total_bytes),
+                            message: format!("Exported {bg_filename} ({size_str})"),
+                        });
+                    }
+                    Err(err) => {
+                        store.emit_export_progress(ExportProgress {
+                            export_id: bg_export_id,
+                            session_id,
+                            format: bg_format,
+                            phase: "error".to_string(),
+                            progress: 1.0,
+                            completed_frames: None,
+                            total_frames: None,
+                            filename: Some(bg_filename),
+                            path: None,
+                            bytes: None,
+                            message: err,
+                        });
+                    }
+                }
+            }
+            Err(_) => {
+                // `export_media_with_id` already emitted the terminal `error` progress event.
+            }
+        }
+    });
+
+    Ok(Some(StartedExportReply {
+        export_id,
+        path: path_str,
+        filename,
     }))
+}
+
+#[tauri::command]
+fn reveal_in_finder(path: String) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg("-R")
+            .arg(&path)
+            .spawn()
+            .map_err(|e| format!("reveal {path}: {e}"))?;
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = path;
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -705,6 +811,7 @@ pub fn run() {
             gallery_save,
             gallery_close,
             export_session_artifact,
+            reveal_in_finder,
             save_exported_dotwork,
         ])
         .run(tauri::generate_context!())

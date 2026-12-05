@@ -219,3 +219,18 @@ export interface CapturedFramePayload {
   label: string;
   pngBase64: string;
 }
+
+export interface StudioExportProgress {
+  exportId: string;
+  sessionId: string;
+  format: string;
+  phase: 'preparing' | 'capturing' | 'encoding' | 'writing' | 'done' | 'error' | string;
+  /** Normalized progress in 0..1. */
+  progress: number;
+  completedFrames?: number | null;
+  totalFrames?: number | null;
+  filename?: string | null;
+  path?: string | null;
+  bytes?: number | null;
+  message: string;
+}

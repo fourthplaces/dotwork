@@ -76,7 +76,7 @@ pub use events::{Hub, Subscription};
 pub use filmstrip::{stitch_contact_sheet, CapturedFrame, MotionMetrics};
 pub use grpc::GrpcSessionServer;
 pub use host::{BoardState, CallError, CallRequest, CallReply, StudioHost, ADAPTER_COMMANDS};
-pub use media_export::{ExportArtifact, ExportFormat, ExportRequest, LoopMode, TimelineSpec};
+pub use media_export::{ExportArtifact, ExportFormat, ExportProgress, ExportRequest, LoopMode, TimelineSpec};
 pub use observe::{
     ActivityStatus, AwarenessState, CaptureOutput, CapturePlan, FrameRenderer, LiveStudioBridge,
     ParticipantActivity, ParticipantKind, ParticipantPresence, PlaybackFocus, SessionObservation,

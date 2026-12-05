@@ -8,6 +8,7 @@ import {
   type DotworkStudioHandle,
   type ExportDotworkResult,
   type StudioCapabilities,
+  type StudioExportProgress,
   type StudioProject,
 } from '@dotwork/studio';
 
@@ -53,11 +54,10 @@ type ExportFormatId =
 
 type ExportLoopKind = 'crossfade' | 'ping-pong' | 'native';
 
-interface SavedExportReply {
+interface StartedExportReply {
+  exportId: string;
   path: string;
   filename: string;
-  bytes: number;
-  frameCount: number;
 }
 
 const EXPORT_FORMATS: Array<{
@@ -120,12 +120,34 @@ export function App(): React.ReactElement {
   const [exportLoopKind, setExportLoopKind] = useState<ExportLoopKind>('crossfade');
   const [exportIncludeControls, setExportIncludeControls] = useState<boolean>(true);
   const [exportGlyphThreshold, setExportGlyphThreshold] = useState<number>(0.45);
-  const [exportBusy, setExportBusy] = useState<boolean>(false);
+  const [exportJob, setExportJob] = useState<StudioExportProgress | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [draggingOverGallery, setDraggingOverGallery] = useState(false);
 
   const studioRefs = useRef<Record<string, DotworkStudioHandle | null>>({});
+  const exportClearTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const exportRunning = Boolean(
+    exportJob && exportJob.phase !== 'done' && exportJob.phase !== 'error',
+  );
+
+  const handleExportProgress = useCallback((prog: StudioExportProgress) => {
+    if (exportClearTimerRef.current) {
+      clearTimeout(exportClearTimerRef.current);
+      exportClearTimerRef.current = null;
+    }
+    setExportJob((prev) => ({
+      ...prog,
+      filename: prog.filename ?? prev?.filename ?? null,
+      path: prog.path ?? prev?.path ?? null,
+    }));
+    if (prog.phase === 'done') {
+      exportClearTimerRef.current = setTimeout(() => {
+        setExportJob((cur) => (cur?.exportId === prog.exportId ? null : cur));
+      }, 7000);
+    }
+  }, []);
 
   const flashNotice = useCallback((msg: string) => {
     setNotice(msg);
@@ -303,8 +325,7 @@ export function App(): React.ReactElement {
   );
 
   const handleRunExport = useCallback(async () => {
-    if (!activeTab || exportBusy) return;
-    setExportBusy(true);
+    if (!activeTab) return;
     setError(null);
     try {
       const loopMode = !exportLoopEnabled
@@ -312,7 +333,7 @@ export function App(): React.ReactElement {
         : exportLoopKind === 'crossfade'
           ? { mode: 'crossfade', overlap_ratio: 0.2 }
           : { mode: exportLoopKind };
-      const saved = await invoke<SavedExportReply | null>('export_session_artifact', {
+      const started = await invoke<StartedExportReply | null>('export_session_artifact', {
         sessionId: activeTab.sessionId,
         request: {
           format: exportFormat,
@@ -326,20 +347,24 @@ export function App(): React.ReactElement {
           glyphThreshold: exportGlyphThreshold,
         },
       });
-      if (saved) {
+      if (started) {
         setExportOpen(false);
-        const kb = Math.max(1, Math.round(saved.bytes / 1024));
-        const suffix = saved.frameCount > 1 ? ` · ${saved.frameCount} frames` : '';
-        flashNotice(`Exported ${saved.filename} (${kb} KB${suffix})`);
+        handleExportProgress({
+          exportId: started.exportId,
+          sessionId: activeTab.sessionId,
+          format: exportFormat,
+          phase: 'preparing',
+          progress: 0.04,
+          filename: started.filename,
+          path: started.path,
+          message: `Preparing ${started.filename}…`,
+        });
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setExportBusy(false);
     }
   }, [
     activeTab,
-    exportBusy,
     exportFormat,
     exportDuration,
     exportFps,
@@ -347,7 +372,7 @@ export function App(): React.ReactElement {
     exportLoopKind,
     exportIncludeControls,
     exportGlyphThreshold,
-    flashNotice,
+    handleExportProgress,
   ]);
 
   // Wire native macOS File menu actions (`⌘N`, `⌘O`, `⌘I`, `⌘S`, `⌘1`, `⌘W`).
@@ -489,11 +514,15 @@ export function App(): React.ReactElement {
               title="Export .dotwork, Portable HTML, MOV, GIF, PNG, or SVG Glyph"
               aria-expanded={exportOpen}
             >
-              <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M8 10V2.5M5 5.2 8 2.2l3 3" />
-                <path d="M3 10.5v2.2a.8.8 0 0 0 .8.8h8.4a.8.8 0 0 0 .8-.8v-2.2" />
-              </svg>
-              <span>Export</span>
+              {exportRunning ? (
+                <span className="desk-spinner" aria-hidden="true" />
+              ) : (
+                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M8 10V2.5M5 5.2 8 2.2l3 3" />
+                  <path d="M3 10.5v2.2a.8.8 0 0 0 .8.8h8.4a.8.8 0 0 0 .8-.8v-2.2" />
+                </svg>
+              )}
+              <span>{exportRunning ? `${Math.round((exportJob?.progress ?? 0) * 100)}%` : 'Export'}</span>
             </button>
           </div>
         ) : null}
@@ -501,7 +530,7 @@ export function App(): React.ReactElement {
 
       {/* Clean Monochrome Geist Export Popover (wired directly into dotwork-server) */}
       {exportOpen && activeTab ? (
-        <div className="desk-export-backdrop" onClick={() => !exportBusy && setExportOpen(false)}>
+        <div className="desk-export-backdrop" onClick={() => setExportOpen(false)}>
           <div className="desk-export-popover" onClick={(e) => e.stopPropagation()} role="dialog" aria-label="Export">
             <div className="desk-export-head">
               <span className="desk-export-title">Export</span>
@@ -641,11 +670,11 @@ export function App(): React.ReactElement {
             <button
               type="button"
               className="desk-export-go"
-              disabled={exportBusy}
+              disabled={exportRunning}
               onClick={() => void handleRunExport()}
             >
-              {exportBusy
-                ? 'Rendering…'
+              {exportRunning
+                ? 'Export in progress…'
                 : `Export ${EXPORT_FORMATS.find((f) => f.id === exportFormat)?.label ?? ''}`}
             </button>
           </div>
@@ -830,6 +859,7 @@ export function App(): React.ReactElement {
                     )
                   }
                   onExportDotwork={handleExportDotwork}
+                  onExportProgress={handleExportProgress}
                   onImportDotworkFile={createFromDroppedDotwork}
                 />
               </div>
@@ -837,6 +867,66 @@ export function App(): React.ReactElement {
           );
         })}
       </div>
+
+      {exportJob ? (
+        <div
+          className={`desk-export-progress ${exportJob.phase === 'error' ? 'err' : ''}`}
+          role="status"
+          aria-live="polite"
+        >
+          <div className="desk-export-progress-head">
+            <div className="desk-export-progress-title">
+              {exportJob.phase === 'done' ? (
+                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M3.5 8.5 6.5 11.5 12.5 4.5" />
+                </svg>
+              ) : exportJob.phase === 'error' ? (
+                <span className="desk-export-progress-dot err" aria-hidden="true" />
+              ) : (
+                <span className="desk-spinner" aria-hidden="true" />
+              )}
+              <span className="desk-export-progress-name">
+                {exportJob.filename ?? 'Export'}
+              </span>
+            </div>
+            <div className="desk-export-progress-right">
+              {exportJob.phase !== 'done' && exportJob.phase !== 'error' ? (
+                <span className="desk-export-progress-pct">
+                  {Math.round(Math.max(0, Math.min(1, exportJob.progress)) * 100)}%
+                </span>
+              ) : null}
+              {exportJob.phase === 'done' && exportJob.path ? (
+                <button
+                  type="button"
+                  className="desk-export-reveal"
+                  onClick={() => void invoke('reveal_in_finder', { path: exportJob.path })}
+                >
+                  Reveal
+                </button>
+              ) : null}
+              <button
+                type="button"
+                className="desk-export-dismiss"
+                aria-label="Dismiss export status"
+                onClick={() => setExportJob(null)}
+              >
+                ×
+              </button>
+            </div>
+          </div>
+
+          {exportJob.phase !== 'done' && exportJob.phase !== 'error' ? (
+            <div className="desk-progress-track">
+              <div
+                className="desk-progress-fill"
+                style={{ width: `${Math.round(Math.max(0.03, Math.min(1, exportJob.progress)) * 100)}%` }}
+              />
+            </div>
+          ) : null}
+
+          <div className="desk-export-progress-msg">{exportJob.message}</div>
+        </div>
+      ) : null}
 
       {notice || error ? (
         <div className={`desk-toast ${error ? 'err' : ''}`}>

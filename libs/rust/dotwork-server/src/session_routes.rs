@@ -585,6 +585,18 @@ async fn drive_session_ws(mut socket: WebSocket, store: Arc<SessionStore>, sessi
                                 let _ = store.update_presence(&session_id, presence, preview_png);
                                 continue;
                             }
+                            if msg_type == "capture_progress" {
+                                let completed = req
+                                    .get("completed")
+                                    .and_then(Value::as_u64)
+                                    .unwrap_or(0) as usize;
+                                let total = req
+                                    .get("total")
+                                    .and_then(Value::as_u64)
+                                    .unwrap_or(0) as usize;
+                                store.emit_capture_progress(&session_id, completed, total);
+                                continue;
+                            }
                             if msg_type == "capture_response" {
                                 if let Some(req_id) = req.get("requestId").and_then(Value::as_str) {
                                     if let Some(err) = req.get("error").and_then(Value::as_str) {

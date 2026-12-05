@@ -40,6 +40,7 @@ import type {
   ExportDotworkResult,
   ParticipantPresence,
   StagingSet,
+  StudioExportProgress,
   StudioFocus,
   StudioTrigger,
   VariationProposal,
@@ -56,6 +57,43 @@ function waitAnimationFrames(count = 2): Promise<void> {
     };
     requestAnimationFrame(step);
   });
+}
+
+function yieldToMainThread(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 0));
+}
+
+function captureCanvasPngAsync(canvas: HTMLCanvasElement): Promise<string | null> {
+  if (canvas.width === 0 || canvas.height === 0) return Promise.resolve(null);
+  if (typeof canvas.toBlob === 'function') {
+    return new Promise((resolve) => {
+      try {
+        canvas.toBlob((blob) => {
+          if (!blob) {
+            try {
+              resolve(canvas.toDataURL('image/png'));
+            } catch {
+              resolve(null);
+            }
+            return;
+          }
+          const reader = new FileReader();
+          reader.onloadend = () => {
+            resolve(typeof reader.result === 'string' ? reader.result : null);
+          };
+          reader.onerror = () => resolve(null);
+          reader.readAsDataURL(blob);
+        }, 'image/png');
+      } catch {
+        resolve(null);
+      }
+    });
+  }
+  try {
+    return Promise.resolve(canvas.toDataURL('image/png'));
+  } catch {
+    return Promise.resolve(null);
+  }
 }
 
 function buildStudioFocus(s: DotworkState): StudioFocus {
@@ -243,6 +281,10 @@ export interface DotworkStudioProps {
   onDirty?: () => void;
   /** Called when the user exports a `.dotwork` bundle. */
   onExportDotwork?: (result: ExportDotworkResult) => void | Promise<void>;
+  /** Called with live non-blocking export progress updates (`preparing` -> `capturing` -> `encoding` -> `done` | `error`). */
+  onExportProgress?: (progress: StudioExportProgress) => void;
+  /** Called when collaborator or AI agent presence changes on this session. */
+  onPresenceChange?: (participants: ParticipantPresence[]) => void;
   /** Called when a `.dotwork` file is dropped directly onto the Studio canvas. */
   onImportDotworkFile?: (file: File) => void | Promise<void>;
   /** Optional custom fetch implementation. */
@@ -269,6 +311,8 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
       onBackHome,
       onDirty,
       onExportDotwork,
+      onExportProgress,
+      onPresenceChange,
       onImportDotworkFile,
       fetchImpl,
     } = props;
@@ -297,6 +341,10 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
     onDirtyRef.current = onDirty;
     const onExportRef = useRef(onExportDotwork);
     onExportRef.current = onExportDotwork;
+    const onExportProgressRef = useRef(onExportProgress);
+    onExportProgressRef.current = onExportProgress;
+    const onPresenceChangeRef = useRef(onPresenceChange);
+    onPresenceChangeRef.current = onPresenceChange;
     const onSelectTriggerRef = useRef(onSelectTrigger);
     onSelectTriggerRef.current = onSelectTrigger;
     const onTriggersChangeRef = useRef(onTriggersChange);
@@ -563,19 +611,21 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
     useEffect(() => {
       if (!sessionClient) return;
 
-      const captureCurrentPng = (): string | null => {
+      const findActiveCanvas = (): HTMLCanvasElement | null => {
         const activeId = machine.getState().stage.activeCanvasId;
-        const candidate =
+        return (
           (activeId ? boardElsRef.current.get(activeId) : null) ??
           boardElsRef.current.values().next().value ??
           artworkElsRef.current.values().next().value ??
-          canvasRef.current;
-        if (!candidate || candidate.width === 0 || candidate.height === 0) return null;
-        try {
-          return candidate.toDataURL('image/png');
-        } catch {
-          return null;
-        }
+          canvasRef.current ??
+          null
+        );
+      };
+
+      const captureCurrentPngAsync = async (): Promise<string | null> => {
+        const candidate = findActiveCanvas();
+        if (!candidate) return null;
+        return captureCanvasPngAsync(candidate);
       };
 
       const restoreBaseline = () => {
@@ -587,9 +637,11 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
 
       const handleCaptureRequest = async ({
         plan,
+        reportProgress,
       }: {
         requestId: string;
         plan: CapturePlan;
+        reportProgress: (completed: number, total: number) => void;
       }): Promise<CapturedFramePayload[]> => {
         const host = hostRef.current;
         if (!host) throw new Error('Stage host not mounted yet.');
@@ -609,13 +661,14 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
               host.send({ kind: 'seek', timeSeconds: plan.atSecs });
             }
             await waitAnimationFrames(3);
-            const png = captureCurrentPng();
+            const png = await captureCurrentPngAsync();
             if (png) {
               frames.push({
                 label: typeof plan.atSecs === 'number' ? `t=${plan.atSecs.toFixed(2)}s` : 'live',
                 pngBase64: png,
               });
             }
+            reportProgress(1, 1);
           } else if (plan.kind === 'filmstrip') {
             host.send({ kind: 'setPlaying', playing: false });
             if (plan.fromState && host.authoring?.setControl) {
@@ -628,24 +681,34 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
             if (plan.cue) {
               host.send({ kind: 'fireCue', cueId: plan.cue });
             }
-            const settle = plan.times.length > 16 ? 2 : 3;
-            for (const t of plan.times.slice(0, 240)) {
+            const sampleTimes = plan.times.slice(0, 240);
+            const total = sampleTimes.length;
+            const settle = total > 16 ? 2 : 3;
+            for (let i = 0; i < total; i += 1) {
+              const t = sampleTimes[i]!;
               host.send({ kind: 'seek', timeSeconds: t });
               await waitAnimationFrames(settle);
-              const png = captureCurrentPng();
+              const png = await captureCurrentPngAsync();
               if (png) {
                 frames.push({ label: `t=${t.toFixed(2)}s`, pngBase64: png });
+              }
+              reportProgress(i + 1, total);
+              if (i % 4 === 3) {
+                await yieldToMainThread();
               }
             }
           } else if (plan.kind === 'driverSweep') {
             host.send({ kind: 'setPlaying', playing: false });
-            for (const val of plan.samples.slice(0, 8)) {
+            const samples = plan.samples.slice(0, 8);
+            for (let i = 0; i < samples.length; i += 1) {
+              const val = samples[i]!;
               host.send({ kind: 'setDriver', driver: plan.driver, value: val });
               await waitAnimationFrames(3);
-              const png = captureCurrentPng();
+              const png = await captureCurrentPngAsync();
               if (png) {
                 frames.push({ label: `${plan.driver}=${val.toFixed(2)}`, pngBase64: png });
               }
+              reportProgress(i + 1, samples.length);
             }
           }
         } finally {
@@ -660,6 +723,9 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
 
       const disconnect = sessionClient.connectLiveSocket({
         onCaptureRequest: handleCaptureRequest,
+        onExportProgress: (prog) => {
+          onExportProgressRef.current?.(prog);
+        },
         onPresenceChanged: (participants, selfId) => {
           const others = participants.filter((p) => {
             if (selfId && p.id === selfId) return false;
@@ -668,6 +734,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
             return true;
           });
           setCollaborators(others);
+          onPresenceChangeRef.current?.(others);
         },
         onEvent: (ev) => {
           const payload = ev.payload as Record<string, unknown> | undefined;

@@ -6,6 +6,7 @@ import type {
   ParticipantPresence,
   StudioCapabilities,
   StudioEvent,
+  StudioExportProgress,
   StudioFocus,
   StudioSessionSnapshot,
   VariationProposal,
@@ -274,9 +275,11 @@ export class DotworkSessionClient {
       participants: ParticipantPresence[],
       selfParticipantId: string | null,
     ) => void;
+    onExportProgress?: (progress: StudioExportProgress) => void;
     onCaptureRequest?: (req: {
       requestId: string;
       plan: CapturePlan;
+      reportProgress: (completed: number, total: number) => void;
     }) => Promise<CapturedFramePayload[]>;
   }): () => void {
     if (typeof WebSocket === 'undefined') {
@@ -329,6 +332,13 @@ export class DotworkSessionClient {
           }
           return;
         }
+        if (parsed.eventType === 'export_progress') {
+          const payload = parsed.payload as StudioExportProgress | undefined;
+          if (payload && typeof payload.exportId === 'string') {
+            handlers.onExportProgress?.(payload);
+          }
+          return;
+        }
         if (parsed.type === 'capture_request' && typeof parsed.requestId === 'string') {
           const reqId = parsed.requestId;
           const plan = parsed.plan as CapturePlan;
@@ -342,8 +352,24 @@ export class DotworkSessionClient {
             );
             return;
           }
+          const reportProgress = (completed: number, total: number) => {
+            if (ws && ws.readyState === WebSocket.OPEN) {
+              try {
+                ws.send(
+                  JSON.stringify({
+                    type: 'capture_progress',
+                    requestId: reqId,
+                    completed,
+                    total,
+                  }),
+                );
+              } catch {
+                /* ignore transient progress send error */
+              }
+            }
+          };
           void handlers
-            .onCaptureRequest({ requestId: reqId, plan })
+            .onCaptureRequest({ requestId: reqId, plan, reportProgress })
             .then((frames) => {
               ws?.send(JSON.stringify({ type: 'capture_response', requestId: reqId, frames }));
             })

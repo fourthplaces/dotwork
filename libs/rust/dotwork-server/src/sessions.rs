@@ -28,7 +28,8 @@ use crate::designer::{DesignerCapabilities, DesignerPatch, DesignerProvider, Des
 use crate::dotproj::{sha256_hex, DotprojArchive};
 use crate::media_export::{
     build_timeline_plan, encode_gif, encode_portable_html, encode_sprite_sheet, encode_svg_glyph,
-    encode_video, finalize_loop_frames, ExportArtifact, ExportFormat, ExportRequest, LoopMode,
+    encode_video, finalize_loop_frames, ExportArtifact, ExportFormat, ExportProgress,
+    ExportRequest, LoopMode,
 };
 use crate::observe::{
     enforce_locks, now_epoch_ms, shared_live_bridge, ActivityStatus, AwarenessState, CaptureOutput,
@@ -148,6 +149,7 @@ pub struct SessionStore {
     vision: Arc<dyn VisionProvider>,
     live_bridge: Arc<LiveStudioBridge>,
     fallback_renderer: Option<Arc<dyn FrameRenderer>>,
+    active_exports: std::sync::Mutex<HashMap<String, (String, ExportFormat)>>,
     grpc_enabled: bool,
 }
 
@@ -178,6 +180,7 @@ impl SessionStore {
             vision,
             live_bridge: shared_live_bridge(),
             fallback_renderer,
+            active_exports: std::sync::Mutex::new(HashMap::new()),
             grpc_enabled,
         })
     }
@@ -647,12 +650,90 @@ impl SessionStore {
         Ok(ExportedDotwork { filename, skin_hash, bytes })
     }
 
+    /// Compute the default export filename for a session + format without rendering anything yet.
+    pub fn suggested_export_filename(
+        &self,
+        session_id: &str,
+        format: ExportFormat,
+    ) -> Result<String, String> {
+        let guard = self.sessions.read().expect("session lock");
+        let s = guard
+            .get(session_id)
+            .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+        let stem = s
+            .active_design()
+            .map(|d| d.id.clone())
+            .filter(|id| !id.is_empty())
+            .unwrap_or_else(|| slug_stem(&s.title));
+        let ext = format.extension();
+        Ok(match format {
+            ExportFormat::SpriteSheet => format!("{stem}-sprite.png"),
+            ExportFormat::SvgGlyph => format!("{stem}-glyph.svg"),
+            _ => format!("{stem}.{ext}"),
+        })
+    }
+
+    /// Emit live frame-capture progress from an attached Studio WebSocket into `export_progress`.
+    pub fn emit_capture_progress(&self, session_id: &str, completed: usize, total: usize) {
+        let active = {
+            self.active_exports
+                .lock()
+                .expect("active_exports lock")
+                .get(session_id)
+                .cloned()
+        };
+        if let Some((export_id, format)) = active {
+            let frac = if total > 0 {
+                (completed as f32 / total as f32).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let progress = 0.08 + frac * 0.60;
+            self.emit_export_progress(ExportProgress {
+                export_id,
+                session_id: session_id.to_string(),
+                format,
+                phase: "capturing".to_string(),
+                progress,
+                completed_frames: Some(completed),
+                total_frames: Some(total),
+                filename: None,
+                path: None,
+                bytes: None,
+                message: format!("Capturing frame {completed} / {total}…"),
+            });
+        }
+    }
+
+    /// Broadcast an [`ExportProgress`] update over the session event stream (WS + SSE).
+    pub fn emit_export_progress(&self, prog: ExportProgress) {
+        let rev = self
+            .sessions
+            .read()
+            .ok()
+            .and_then(|g| g.get(&prog.session_id).map(|s| s.rev))
+            .unwrap_or(0);
+        let payload = serde_json::to_value(&prog).unwrap_or_else(|_| json!({}));
+        self.emit(&prog.session_id, "export_progress", rev, payload);
+    }
+
     /// Unified multi-format export pipeline (`.dotwork`, Portable `.html`, `.png`, `.svg` Glyph,
     /// looping `.gif`, `.mov`, `.mp4`, and Sprite Sheet) built over `dotwork-export` + `FrameRenderer`.
     pub async fn export_media(
         &self,
         session_id: &str,
         req: ExportRequest,
+    ) -> Result<ExportArtifact, String> {
+        self.export_media_with_id(session_id, req, None).await
+    }
+
+    /// Unified export pipeline with an explicit `export_id` so UI hosts receive live non-blocking
+    /// `export_progress` events through `<DotworkStudio onExportProgress={...} />`.
+    pub async fn export_media_with_id(
+        &self,
+        session_id: &str,
+        req: ExportRequest,
+        export_id: Option<&str>,
     ) -> Result<ExportArtifact, String> {
         let (title, stem, bundle_json, cached_preview) = {
             let guard = self.sessions.read().expect("session lock");
@@ -680,7 +761,30 @@ impl SessionStore {
             _ => format!("{stem}.{ext}"),
         };
 
-        match req.format {
+        let eid = export_id
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("exp-{}", self.next_seq.fetch_add(1, Ordering::Relaxed)));
+        {
+            self.active_exports
+                .lock()
+                .expect("active_exports lock")
+                .insert(session_id.to_string(), (eid.clone(), req.format));
+        }
+        self.emit_export_progress(ExportProgress {
+            export_id: eid.clone(),
+            session_id: session_id.to_string(),
+            format: req.format,
+            phase: "preparing".to_string(),
+            progress: 0.04,
+            completed_frames: None,
+            total_frames: None,
+            filename: Some(filename.clone()),
+            path: None,
+            bytes: None,
+            message: format!("Preparing {} export…", ext.to_uppercase()),
+        });
+
+        let result: Result<ExportArtifact, String> = match req.format {
             ExportFormat::Dotwork => {
                 let exp = self.export_dotwork(session_id, req.design_id.as_deref(), None)?;
                 Ok(ExportArtifact {
@@ -695,6 +799,19 @@ impl SessionStore {
                 })
             }
             ExportFormat::PortableHtml => {
+                self.emit_export_progress(ExportProgress {
+                    export_id: eid.clone(),
+                    session_id: session_id.to_string(),
+                    format: req.format,
+                    phase: "capturing".to_string(),
+                    progress: 0.35,
+                    completed_frames: None,
+                    total_frames: None,
+                    filename: Some(filename.clone()),
+                    path: None,
+                    bytes: None,
+                    message: "Capturing preview frame…".to_string(),
+                });
                 let latest_png = match self
                     .capture_visual(
                         session_id,
@@ -716,12 +833,31 @@ impl SessionStore {
                         .and_then(|e| String::from_utf8(e.bytes).ok())
                         .unwrap_or_else(|| "{}".to_string())
                 };
-                let bytes = encode_portable_html(
-                    &title,
-                    &effective_bundle,
-                    latest_png.as_deref(),
-                    req.include_controls,
-                )?;
+                self.emit_export_progress(ExportProgress {
+                    export_id: eid.clone(),
+                    session_id: session_id.to_string(),
+                    format: req.format,
+                    phase: "encoding".to_string(),
+                    progress: 0.78,
+                    completed_frames: None,
+                    total_frames: None,
+                    filename: Some(filename.clone()),
+                    path: None,
+                    bytes: None,
+                    message: "Packing offline Portable HTML…".to_string(),
+                });
+                let include_controls = req.include_controls;
+                let title_owned = title.clone();
+                let bytes = tokio::task::spawn_blocking(move || {
+                    encode_portable_html(
+                        &title_owned,
+                        &effective_bundle,
+                        latest_png.as_deref(),
+                        include_controls,
+                    )
+                })
+                .await
+                .map_err(|e| e.to_string())??;
                 Ok(ExportArtifact {
                     filename,
                     mime_type: req.format.mime_type().to_string(),
@@ -734,6 +870,19 @@ impl SessionStore {
                 })
             }
             ExportFormat::Png => {
+                self.emit_export_progress(ExportProgress {
+                    export_id: eid.clone(),
+                    session_id: session_id.to_string(),
+                    format: req.format,
+                    phase: "capturing".to_string(),
+                    progress: 0.45,
+                    completed_frames: Some(0),
+                    total_frames: Some(1),
+                    filename: Some(filename.clone()),
+                    path: None,
+                    bytes: None,
+                    message: "Capturing canvas PNG…".to_string(),
+                });
                 let cap = self
                     .capture_visual(
                         session_id,
@@ -761,6 +910,19 @@ impl SessionStore {
                 })
             }
             ExportFormat::SvgGlyph => {
+                self.emit_export_progress(ExportProgress {
+                    export_id: eid.clone(),
+                    session_id: session_id.to_string(),
+                    format: req.format,
+                    phase: "capturing".to_string(),
+                    progress: 0.35,
+                    completed_frames: Some(0),
+                    total_frames: Some(1),
+                    filename: Some(filename.clone()),
+                    path: None,
+                    bytes: None,
+                    message: "Capturing silhouette…".to_string(),
+                });
                 let cap = self
                     .capture_visual(
                         session_id,
@@ -773,8 +935,24 @@ impl SessionStore {
                 let png = cap
                     .contact_sheet_png
                     .ok_or_else(|| "No frame captured for SVG glyph.".to_string())?;
+                self.emit_export_progress(ExportProgress {
+                    export_id: eid.clone(),
+                    session_id: session_id.to_string(),
+                    format: req.format,
+                    phase: "encoding".to_string(),
+                    progress: 0.72,
+                    completed_frames: Some(1),
+                    total_frames: Some(1),
+                    filename: Some(filename.clone()),
+                    path: None,
+                    bytes: None,
+                    message: "Tracing SVG glyph…".to_string(),
+                });
                 let threshold = req.glyph_threshold.unwrap_or(0.45);
-                let (bytes, w, h) = encode_svg_glyph(&png, threshold)?;
+                let (bytes, w, h) =
+                    tokio::task::spawn_blocking(move || encode_svg_glyph(&png, threshold))
+                        .await
+                        .map_err(|e| e.to_string())??;
                 Ok(ExportArtifact {
                     filename,
                     mime_type: req.format.mime_type().to_string(),
@@ -788,6 +966,23 @@ impl SessionStore {
             }
             ExportFormat::Gif | ExportFormat::Mov | ExportFormat::Mp4 | ExportFormat::SpriteSheet => {
                 let sampled = build_timeline_plan(&req.timeline);
+                let total_samples = match &sampled.plan {
+                    CapturePlan::Filmstrip { times, .. } => times.len(),
+                    _ => 1,
+                };
+                self.emit_export_progress(ExportProgress {
+                    export_id: eid.clone(),
+                    session_id: session_id.to_string(),
+                    format: req.format,
+                    phase: "capturing".to_string(),
+                    progress: 0.08,
+                    completed_frames: Some(0),
+                    total_frames: Some(total_samples),
+                    filename: Some(filename.clone()),
+                    path: None,
+                    bytes: None,
+                    message: format!("Capturing 0 / {total_samples} frames…"),
+                });
                 let cap = self.capture_visual(session_id, &sampled.plan).await?;
                 let default_cap_w = match req.format {
                     ExportFormat::Gif => Some(640),
@@ -795,22 +990,39 @@ impl SessionStore {
                     _ => None,
                 };
                 let max_w = req.max_width.or(default_cap_w);
-                let frames = finalize_loop_frames(&cap.frames, &sampled, max_w)?;
-                let frame_count = frames.len();
-                let w = frames.first().map(|f| f.width());
-                let h = frames.first().map(|f| f.height());
-                let fps = sampled.fps;
+                self.emit_export_progress(ExportProgress {
+                    export_id: eid.clone(),
+                    session_id: session_id.to_string(),
+                    format: req.format,
+                    phase: "encoding".to_string(),
+                    progress: 0.74,
+                    completed_frames: Some(total_samples),
+                    total_frames: Some(total_samples),
+                    filename: Some(filename.clone()),
+                    path: None,
+                    bytes: None,
+                    message: format!("Encoding {}…", ext.to_uppercase()),
+                });
                 let format = req.format;
-                let (bytes, out_w, out_h) = tokio::task::spawn_blocking(move || match format {
-                    ExportFormat::Gif => encode_gif(&frames, fps).map(|b| (b, w, h)),
-                    ExportFormat::Mov | ExportFormat::Mp4 => {
-                        encode_video(&frames, fps, format).map(|b| (b, w, h))
-                    }
-                    ExportFormat::SpriteSheet => {
-                        encode_sprite_sheet(&frames, max_w.unwrap_or(280))
-                            .map(|(b, sw, sh)| (b, Some(sw), Some(sh)))
-                    }
-                    _ => unreachable!(),
+                let fps = sampled.fps;
+                let loop_mode = sampled.loop_mode;
+                let (bytes, out_w, out_h, frame_count) = tokio::task::spawn_blocking(move || {
+                    let frames = finalize_loop_frames(&cap.frames, &sampled, max_w)?;
+                    let count = frames.len();
+                    let w = frames.first().map(|f| f.width());
+                    let h = frames.first().map(|f| f.height());
+                    let (b, ow, oh) = match format {
+                        ExportFormat::Gif => encode_gif(&frames, fps).map(|b| (b, w, h))?,
+                        ExportFormat::Mov | ExportFormat::Mp4 => {
+                            encode_video(&frames, fps, format).map(|b| (b, w, h))?
+                        }
+                        ExportFormat::SpriteSheet => {
+                            encode_sprite_sheet(&frames, max_w.unwrap_or(280))
+                                .map(|(b, sw, sh)| (b, Some(sw), Some(sh)))?
+                        }
+                        _ => unreachable!(),
+                    };
+                    Ok::<_, String>((b, ow, oh, count))
                 })
                 .await
                 .map_err(|e| e.to_string())??;
@@ -823,10 +1035,34 @@ impl SessionStore {
                     frame_count,
                     width: out_w,
                     height: out_h,
-                    loop_mode: sampled.loop_mode,
+                    loop_mode,
                 })
             }
+        };
+
+        {
+            self.active_exports
+                .lock()
+                .expect("active_exports lock")
+                .remove(session_id);
         }
+
+        if let Err(ref err) = result {
+            self.emit_export_progress(ExportProgress {
+                export_id: eid,
+                session_id: session_id.to_string(),
+                format: req.format,
+                phase: "error".to_string(),
+                progress: 1.0,
+                completed_frames: None,
+                total_frames: None,
+                filename: None,
+                path: None,
+                bytes: None,
+                message: err.clone(),
+            });
+        }
+        result
     }
 
     /// Pack the entire session into a `.dotproj` ZIP archive (ready to write to disk by Desktop host).

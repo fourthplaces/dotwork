@@ -36,6 +36,7 @@ export type {
   StudioDesignSummary,
   StudioDriverSpec,
   StudioEvent,
+  StudioExportProgress,
   StudioFocus,
   StudioInterface,
   StudioParamSpec,
