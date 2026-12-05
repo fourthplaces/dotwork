@@ -407,11 +407,26 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
         initialState: seedState,
         deps: {
           loadBook: async (proj) => {
-            const book = bookLoader ? await bookLoader(proj) : structuredClone(FALLBACK_BOOK);
+            let book: BookDocument | null = null;
+            if (bookLoader) {
+              book = await bookLoader(proj);
+            } else if (endpoint) {
+              try {
+                const doFetch = fetchImpl ?? globalThis.fetch;
+                const cleanEndpoint = endpoint.replace(/\/$/, '');
+                const res = await doFetch(`${cleanEndpoint}/assets/book.json`);
+                if (res.ok) {
+                  book = (await res.json()) as BookDocument;
+                }
+              } catch {
+                /* fall back to built-in book when session has no embedded book.json */
+              }
+            }
+            const resolved = book ?? structuredClone(FALLBACK_BOOK);
             return {
-              book,
+              book: resolved,
               sceneIndex: proj.sceneIndex ?? 0,
-              suggestedLook: proj.defaultLook ?? 'painterly',
+              suggestedLook: proj.defaultLook ?? 'brushed',
             };
           },
           getStageHost: () => hostRef.current,

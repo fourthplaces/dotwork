@@ -317,6 +317,8 @@ fn gallery_list(state: State<'_, DesktopState>) -> Result<Vec<GalleryProjectCard
                 .or_else(|| fallback_thumbnail_data_url(render_module_id.as_deref()));
             let engine_badge = if render_module_id.is_some() {
                 "WGSL".to_string()
+            } else if summary.manifest.engine.as_deref() == Some("particle") {
+                "Brushwork".to_string()
             } else {
                 "Dotwork".to_string()
             };
@@ -344,7 +346,6 @@ fn gallery_open(state: State<'_, DesktopState>, path: String) -> Result<OpenedSe
     let (session_id, _, snap) = if is_pc {
         state.server.store().open_session(OpenSessionInput {
             source_path: Some(file),
-            engine: Some("render-module".to_string()),
             ..Default::default()
         })?
     } else {

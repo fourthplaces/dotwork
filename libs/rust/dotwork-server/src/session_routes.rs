@@ -93,6 +93,7 @@ pub fn session_routes_inner(store: Arc<SessionStore>) -> Router {
         .route("/api/dotwork/sessions/{id}/vision", post(run_vision))
         .route("/api/dotwork/sessions/{id}/events", get(session_events))
         .route("/api/dotwork/sessions/{id}/ws", get(session_ws))
+        .route("/api/dotwork/sessions/{id}/assets/{*key}", get(get_session_asset))
         .route("/api/dotwork/mcp", post(mcp_rpc))
         .route("/mcp", post(mcp_rpc))
         .with_state(store)
@@ -230,6 +231,35 @@ async fn open_session(State(store): State<Arc<SessionStore>>, body: Bytes) -> Re
 async fn get_snapshot(State(store): State<Arc<SessionStore>>, Path(id): Path<String>) -> Response {
     match store.snapshot(&id) {
         Ok((rev, snapshot)) => ok_json(json!({ "ok": true, "sessionId": id, "rev": rev, "snapshot": snapshot })),
+        Err(e) => err_json(StatusCode::NOT_FOUND, e),
+    }
+}
+
+async fn get_session_asset(
+    State(store): State<Arc<SessionStore>>,
+    Path((id, key)): Path<(String, String)>,
+) -> Response {
+    match store.get_asset(&id, &key) {
+        Ok(Some(bytes)) => {
+            let content_type = if key.ends_with(".json") {
+                "application/json; charset=utf-8"
+            } else if key.ends_with(".png") {
+                "image/png"
+            } else if key.ends_with(".jpg") || key.ends_with(".jpeg") {
+                "image/jpeg"
+            } else if key.ends_with(".svg") {
+                "image/svg+xml"
+            } else {
+                "application/octet-stream"
+            };
+            (
+                StatusCode::OK,
+                [(header::CONTENT_TYPE, content_type)],
+                bytes,
+            )
+                .into_response()
+        }
+        Ok(None) => err_json(StatusCode::NOT_FOUND, format!("Asset \"{key}\" not found.")),
         Err(e) => err_json(StatusCode::NOT_FOUND, e),
     }
 }

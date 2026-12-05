@@ -452,17 +452,46 @@ impl SessionStore {
                     ..Default::default()
                 });
             }
-            let packed = load_or_compile_source(src_path)?;
-            let stem = src_path
-                .file_stem()
-                .and_then(OsStr::to_str)
-                .unwrap_or("design");
-            let design = design_from_packed(packed, Some(stem), None)?;
-            if input.title.is_none() {
-                title = design.name.clone();
+            if src_path.is_file() && src_path.extension().and_then(OsStr::to_str) == Some("pc") {
+                let graph = dotwork_pc::PcGraph::load_fs(src_path)?;
+                if graph.entry_doc()?.effective_target() == "dotwork/brushwork" {
+                    let book = dotwork_pc::lower_book(&graph, None)?;
+                    if input.title.is_none() {
+                        if let Some(ref bname) = book.name {
+                            title = bname.clone();
+                        }
+                    }
+                    engine = Some("particle".to_string());
+                    assets.insert("book.json".to_string(), book.to_json().into_bytes());
+                } else {
+                    let packed = load_or_compile_source(src_path)?;
+                    let stem = src_path
+                        .file_stem()
+                        .and_then(OsStr::to_str)
+                        .unwrap_or("design");
+                    let design = design_from_packed(packed, Some(stem), None)?;
+                    if input.title.is_none() {
+                        title = design.name.clone();
+                    }
+                    if engine.is_none() {
+                        engine = Some("render-module".to_string());
+                    }
+                    active_design_id = design.id.clone();
+                    designs.push(design);
+                }
+            } else {
+                let packed = load_or_compile_source(src_path)?;
+                let stem = src_path
+                    .file_stem()
+                    .and_then(OsStr::to_str)
+                    .unwrap_or("design");
+                let design = design_from_packed(packed, Some(stem), None)?;
+                if input.title.is_none() {
+                    title = design.name.clone();
+                }
+                active_design_id = design.id.clone();
+                designs.push(design);
             }
-            active_design_id = design.id.clone();
-            designs.push(design);
         }
 
         if active_design_id.is_empty() {
@@ -508,6 +537,15 @@ impl SessionStore {
             .get(session_id)
             .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
         Ok((s.rev, s.snapshot_json()))
+    }
+
+    pub fn get_asset(&self, session_id: &str, key: &str) -> Result<Option<Vec<u8>>, String> {
+        let guard = self.sessions.read().expect("session lock");
+        let s = guard
+            .get(session_id)
+            .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+        let clean = key.trim_start_matches('/');
+        Ok(s.assets.get(clean).cloned())
     }
 
     pub fn import_dotwork(
