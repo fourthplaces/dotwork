@@ -5,67 +5,78 @@ import "./theme.pc" as theme
 /**
  * Two-drum risograph halftone & paper-tooth print pass using Dotwork's GLSL shader libs. Accepts image + Core ML cutout mask + headline text, or live canvas output from another module.
  * @id("riso-print")
- * @label("riso-print")
+ * @label("Roots-Art / Riso Print (WebGL2)")
  */
 public component RisoPrint {
   namespace inks {
-    prop paper = var(theme.paper) { label: "Paper Stock", role: paper }
-    prop inkprimary = var(theme.inkprimary) { bind: "inkPrimary", label: "Ink Drum 1", role: ink }
-    prop inksecondary = var(theme.inksecondary) { bind: "inkSecondary", label: "Ink Drum 2", role: ink }
+    prop paper = theme.palette.paper { label: "Paper Stock", role: paper }
+    prop inkPrimary = theme.palette.inkprimary { label: "Ink Drum 1", role: ink }
+    prop inkSecondary = theme.palette.inksecondary { label: "Ink Drum 2", role: ink }
   }
-
   namespace screen {
-    prop screencell = 5.5 { bind: "screenCell", label: "Halftone Cell (px)", range: 2.5..18, step: 0.5 }
-    prop dotgain = 0.22 { bind: "dotGain", label: "Dot Gain", range: 0..0.7, step: 0.02 }
+    prop screenCell = 5.5 { label: "Halftone Cell (px)", range: 2.5..18, step: 0.5 }
+    prop dotGain = 0.22 { label: "Dot Gain", range: 0..0.7, step: 0.02 }
   }
-
   namespace press {
     prop misregister = 4.5 { label: "Plate Offset (px)", range: 0..18, step: 0.5 }
     prop tooth = 0.7 { label: "Paper Tooth", range: 0..1, step: 0.05 }
     prop contrast = 1.25 { label: "Ink Contrast", range: 0.5..2.4, step: 0.05 }
     prop seed: seed = "press1" { label: "Seed" }
   }
-
   namespace source {
-    prop invertsource = false { bind: "invertSource", label: "Invert Light-on-Dark" }
-    prop usemask = true { bind: "useMask", label: "Isolate Cutout Mask" }
+    prop invertSource = false { label: "Invert Light-on-Dark" }
+    prop useMask = true { label: "Isolate Cutout Mask" }
   }
 
-  variant particlePress
-  variant punkZine
-  variant quietBook
+  variant editorial
+  variant particlepress
+  variant punkzine
+  variant quietbook
 
-  render Skin(temporal: continuous, mixSpace: oklab) {
-    style variant particlePress {
-      inks.paper: #f5f0e6
-      inks.inkprimary: #1b3388
-      inks.inksecondary: #d94f30
-      screen.screencell: 4.5
-      press.misregister: 3.5
-      press.tooth: 0.75
-      press.contrast: 1.45
-      source.invertsource: true
+  render Skin(temporal: continuous) {
+    style variant editorial {
+      contrast: 1.25
+      inkPrimary: #1d3fbb
+      inkSecondary: #e8452c
+      invertSource: false
+      misregister: 4.5
+      paper: #f4efe4
+      screenCell: 5.5
+      tooth: 0.7
     }
-    style variant punkZine {
-      inks.paper: #ede6d6
-      inks.inkprimary: #141418
-      inks.inksecondary: #ff48b0
-      screen.screencell: 7.5
-      press.misregister: 8.0
-      press.tooth: 0.9
-      press.contrast: 1.65
-      source.invertsource: false
+    style variant particlepress {
+      contrast: 1.45
+      inkPrimary: #1b3388
+      inkSecondary: #d94f30
+      invertSource: true
+      misregister: 3.5
+      paper: #f5f0e6
+      screenCell: 4.5
+      tooth: 0.75
     }
-    style variant quietBook {
-      inks.paper: #f7f5f0
-      inks.inkprimary: #182848
-      inks.inksecondary: #007a5e
-      screen.screencell: 3.5
-      press.misregister: 1.5
-      press.tooth: 0.45
-      press.contrast: 1.1
-      source.invertsource: false
+    style variant punkzine {
+      contrast: 1.65
+      inkPrimary: #141418
+      inkSecondary: #ff48b0
+      invertSource: false
+      misregister: 8
+      paper: #ede6d6
+      screenCell: 7.5
+      tooth: 0.9
     }
-    Pass main(kind: wgsl, entry: "shaders/shader.wgsl")
+    style variant quietbook {
+      contrast: 1.1
+      inkPrimary: #182848
+      inkSecondary: #007a5e
+      invertSource: false
+      misregister: 1.5
+      paper: #f7f5f0
+      screenCell: 3.5
+      tooth: 0.45
+    }
+    Slot source(kind: "image", label: "Source Image / Upstream Surface")
+    Slot mask(kind: "mask", label: "Foreground Cutout Mask (Core ML / Vision)")
+    Slot headline(kind: "text", label: "Headline Slot")
+    Pass main(kind: metal, entry: "../../compiled/riso-print/shader.wgsl")
   }
 }

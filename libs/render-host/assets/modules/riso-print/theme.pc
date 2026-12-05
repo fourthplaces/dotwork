@@ -1,6 +1,6 @@
 target any
-
-// Theme tokens for riso-print
-public token paper #f4efe4
-public token inkprimary #1d3fbb
-public token inksecondary #e8452c
+public namespace palette {
+  token paper = #f4efe4
+  token inkprimary = #1d3fbb
+  token inksecondary = #e8452c
+}

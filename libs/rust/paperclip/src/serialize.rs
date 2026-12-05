@@ -57,6 +57,11 @@ pub fn serialize_document(doc: &Document) -> String {
         out.push('\n');
     }
 
+    for tr in &doc.transitions {
+        write_named_transition(&mut out, tr, 0);
+        out.push('\n');
+    }
+
     for comp in &doc.components {
         write_doc(&mut out, comp.doc.as_ref(), 0);
         if comp.is_public {
@@ -291,6 +296,21 @@ fn write_trigger(out: &mut String, trig: &TriggerDecl, level: usize) {
     out.push_str("}\n");
 }
 
+fn write_named_transition(out: &mut String, tr: &NamedTransitionDecl, level: usize) {
+    write_doc(out, tr.doc.as_ref(), level);
+    indent(out, level);
+    if tr.is_public {
+        out.push_str("public ");
+    }
+    out.push_str(&format!("transition {} {{\n", tr.name));
+    for prop in &tr.props {
+        indent(out, level + 1);
+        out.push_str(&format!("{}: {}\n", prop.name, format_expr(&prop.value)));
+    }
+    indent(out, level);
+    out.push_str("}\n");
+}
+
 fn write_namespace(out: &mut String, ns: &NamespaceDecl, level: usize) {
     indent(out, level);
     if ns.is_public {
@@ -307,6 +327,9 @@ fn write_namespace(out: &mut String, ns: &NamespaceDecl, level: usize) {
     }
     for trig in &ns.triggers {
         write_trigger(out, trig, level + 1);
+    }
+    for tr in &ns.transitions {
+        write_named_transition(out, tr, level + 1);
     }
     for child in &ns.namespaces {
         write_namespace(out, child, level + 1);
@@ -548,11 +571,18 @@ pub fn format_expr(expr: &Expr) -> String {
 }
 
 pub fn format_number(n: f64) -> String {
-    if n.fract() == 0.0 && n.abs() < 1e12 {
+    if n.abs() < 1e-6 {
+        "0".to_string()
+    } else if n.fract() == 0.0 && n.abs() < 1e12 {
         format!("{}", n as i64)
     } else {
         let s = format!("{n:.6}");
-        s.trim_end_matches('0').trim_end_matches('.').to_string()
+        let trimmed = s.trim_end_matches('0').trim_end_matches('.');
+        if trimmed.is_empty() || trimmed == "-0" {
+            "0".to_string()
+        } else {
+            trimmed.to_string()
+        }
     }
 }
 

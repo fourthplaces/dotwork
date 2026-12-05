@@ -887,17 +887,22 @@ impl<'a> CssLowerCtx<'a> {
         if flat.is_empty() {
             return;
         }
-        let declarations: Vec<(String, String)> = flat
-            .into_iter()
-            .map(|(k, (raw_var, resolved))| {
-                let val = if let Some(var_name) = raw_var {
-                    format!("var(--{}, {})", sanitize_css_var(&var_name), format_css_value(&resolved))
-                } else {
-                    format_css_value(&resolved)
-                };
-                (k, val)
-            })
-            .collect();
+        let mut declarations: Vec<(String, String)> = Vec::new();
+        for (k, (raw_var, resolved)) in flat {
+            if let Some(var_name) = raw_var {
+                let css_prop = canonical_css_prop(&k);
+                declarations.push((
+                    css_prop,
+                    format!(
+                        "var(--{}, {})",
+                        sanitize_css_var(&var_name),
+                        format_css_prop_value(&k, &resolved)
+                    ),
+                ));
+            } else {
+                expand_structured_css_decl(&k, &resolved, &mut declarations);
+            }
+        }
 
         if style.variant_combos.is_empty() {
             let selector = match instance_scope {
@@ -1018,33 +1023,21 @@ impl<'a> CssLowerCtx<'a> {
         }
         for decl in &style.declarations {
             let mut resolved_override: Option<Expr> = None;
-            let var_name = if let Expr::Var(ref path) = decl.value {
-                if let Some((tok_file, _)) = self.graph.resolve_token(from_file, path) {
-                    if tok_file == self.graph.entry {
-                        Some(path.segments.join("-"))
-                    } else if let Some(entry_doc) = self.graph.documents.get(&self.graph.entry) {
-                        // Prefix with the entry document's import alias when resolved from an imported file
-                        let alias = entry_doc.imports.iter().find_map(|imp| {
-                            let resolved_imp = paperclip::semantic::normalize_path(
-                                &paperclip::semantic::resolve_relative_path(
-                                    &self.graph.entry,
-                                    &imp.path,
-                                ),
-                            );
-                            (resolved_imp == tok_file).then(|| imp.namespace.clone())
-                        });
-                        if let Some(a) = alias {
-                            if path.segments.first().map(String::as_str) == Some(a.as_str()) {
-                                Some(path.segments.join("-"))
-                            } else {
-                                Some(format!("{a}-{}", path.segments.join("-")))
-                            }
-                        } else {
-                            Some(path.segments.join("-"))
-                        }
+            let token_ref_path: Option<RefPath> = match &decl.value {
+                Expr::Var(path) | Expr::Reference(path) => Some(path.clone()),
+                Expr::Keyword(word) => {
+                    let single = RefPath::single(word.as_str());
+                    if self.graph.resolve_token(from_file, &single).is_some() {
+                        Some(single)
                     } else {
-                        Some(path.segments.join("-"))
+                        None
                     }
+                }
+                _ => None,
+            };
+            let var_name = if let Some(ref path) = token_ref_path {
+                if let Some((tok_file, _)) = self.graph.resolve_token(from_file, path) {
+                    self.css_var_name_for_token(from_file, &tok_file, path)
                 } else if let Some(prop_name) = match_component_prop_name(owner_comp, &decl.value) {
                     let css_var = format!("pc-{}", sanitize_css_var(&prop_name));
                     self.current_dynamic_vars
@@ -1065,9 +1058,110 @@ impl<'a> CssLowerCtx<'a> {
             } else {
                 None
             };
-            let resolved = resolved_override
-                .unwrap_or_else(|| self.graph.resolve_expr(from_file, &decl.value));
+            let resolved = resolved_override.unwrap_or_else(|| {
+                if var_name.is_some() {
+                    self.graph.resolve_expr(from_file, &decl.value)
+                } else {
+                    self.resolve_expr_for_css(from_file, &decl.value)
+                }
+            });
             out.insert(decl.name.clone(), (var_name, resolved));
+        }
+    }
+
+    fn css_var_name_for_token(&self, _from_file: &str, tok_file: &str, path: &RefPath) -> Option<String> {
+        if tok_file == self.graph.entry {
+            Some(path.segments.join("-"))
+        } else if let Some(entry_doc) = self.graph.documents.get(&self.graph.entry) {
+            let alias = entry_doc.imports.iter().find_map(|imp| {
+                let resolved_imp = paperclip::semantic::normalize_path(
+                    &paperclip::semantic::resolve_relative_path(&self.graph.entry, &imp.path),
+                );
+                (resolved_imp == tok_file).then(|| imp.namespace.clone())
+            });
+            if let Some(a) = alias {
+                if path.segments.first().map(String::as_str) == Some(a.as_str()) {
+                    Some(path.segments.join("-"))
+                } else {
+                    Some(format!("{a}-{}", path.segments.join("-")))
+                }
+            } else {
+                Some(path.segments.join("-"))
+            }
+        } else {
+            Some(path.segments.join("-"))
+        }
+    }
+
+    /// Recursively resolve expressions for CSS output, turning nested token references
+    /// inside maps/lists/functions (e.g. `border: { color: theme.hot2 }`,
+    /// `linearGradient(135deg, theme.gap, theme.ink)`) into CSS `var(--..., fallback)`.
+    fn resolve_expr_for_css(&self, from_file: &str, expr: &Expr) -> Expr {
+        match expr {
+            Expr::Var(path) | Expr::Reference(path) => {
+                if let Some((tok_file, _)) = self.graph.resolve_token(from_file, path) {
+                    let resolved = self.graph.resolve_expr(from_file, expr);
+                    if let Some(var_name) = self.css_var_name_for_token(from_file, &tok_file, path) {
+                        return Expr::Raw(format!(
+                            "var(--{}, {})",
+                            sanitize_css_var(&var_name),
+                            format_css_value(&resolved)
+                        ));
+                    }
+                    return resolved;
+                }
+                self.graph.resolve_expr(from_file, expr)
+            }
+            Expr::Keyword(word) => {
+                let single = RefPath::single(word.as_str());
+                if let Some((tok_file, _)) = self.graph.resolve_token(from_file, &single) {
+                    let resolved = self.graph.resolve_expr(from_file, expr);
+                    if let Some(var_name) = self.css_var_name_for_token(from_file, &tok_file, &single) {
+                        return Expr::Raw(format!(
+                            "var(--{}, {})",
+                            sanitize_css_var(&var_name),
+                            format_css_value(&resolved)
+                        ));
+                    }
+                    return resolved;
+                }
+                expr.clone()
+            }
+            Expr::Map(entries) => Expr::Map(
+                entries
+                    .iter()
+                    .map(|(k, v)| (k.clone(), self.resolve_expr_for_css(from_file, v)))
+                    .collect(),
+            ),
+            Expr::List(items) => Expr::List(
+                items
+                    .iter()
+                    .map(|i| self.resolve_expr_for_css(from_file, i))
+                    .collect(),
+            ),
+            Expr::FunctionCall { name, args } => Expr::FunctionCall {
+                name: name.clone(),
+                args: args
+                    .iter()
+                    .map(|a| CallArg {
+                        name: a.name.clone(),
+                        value: self.resolve_expr_for_css(from_file, &a.value),
+                    })
+                    .collect(),
+            },
+            Expr::Spaced(items) => Expr::Spaced(
+                items
+                    .iter()
+                    .map(|i| self.resolve_expr_for_css(from_file, i))
+                    .collect(),
+            ),
+            Expr::Comma(items) => Expr::Comma(
+                items
+                    .iter()
+                    .map(|i| self.resolve_expr_for_css(from_file, i))
+                    .collect(),
+            ),
+            other => self.graph.resolve_expr(from_file, other),
         }
     }
 
@@ -1427,11 +1521,266 @@ pub fn extract_frame_bounds(doc: Option<&DocComment>) -> Option<FrameBounds> {
     })
 }
 
+fn canonical_css_prop(name: &str) -> String {
+    match name {
+        "shadow" => return "box-shadow".to_string(),
+        "radius" => return "border-radius".to_string(),
+        _ => {}
+    }
+    if name.starts_with("--") || !name.chars().any(|c| c.is_ascii_uppercase()) {
+        return name.to_string();
+    }
+    let mut out = String::with_capacity(name.len() + 4);
+    for c in name.chars() {
+        if c.is_ascii_uppercase() {
+            out.push('-');
+            out.push(c.to_ascii_lowercase());
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+fn css_function_name(name: &str) -> String {
+    match name {
+        "linearGradient" => "linear-gradient".to_string(),
+        "radialGradient" => "radial-gradient".to_string(),
+        "conicGradient" => "conic-gradient".to_string(),
+        "repeatingLinearGradient" => "repeating-linear-gradient".to_string(),
+        "repeatingRadialGradient" => "repeating-radial-gradient".to_string(),
+        other => other.to_string(),
+    }
+}
+
+fn css_atom_unquoted(expr: &Expr) -> String {
+    match expr {
+        Expr::Raw(s) | Expr::Str(s) | Expr::Keyword(s) | Expr::HexColor(s) => s.clone(),
+        Expr::Var(path) | Expr::Reference(path) => {
+            format!("var(--{})", sanitize_css_var(&path.segments.join("-")))
+        }
+        Expr::FunctionCall { name, args } => format!(
+            "{}({})",
+            css_function_name(name),
+            args.iter()
+                .map(|a| css_atom_unquoted(&a.value))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        Expr::Spaced(items) => items
+            .iter()
+            .map(css_atom_unquoted)
+            .collect::<Vec<_>>()
+            .join(" "),
+        Expr::Comma(items) => items
+            .iter()
+            .map(css_atom_unquoted)
+            .collect::<Vec<_>>()
+            .join(", "),
+        other => format_expr(other),
+    }
+}
+
+fn format_css_prop_value(prop: &str, expr: &Expr) -> String {
+    let css_prop = canonical_css_prop(prop);
+    if matches!(css_prop.as_str(), "content" | "font-family") {
+        return format_css_value(expr);
+    }
+    match expr {
+        Expr::Str(s) => s.clone(),
+        Expr::List(items) => items
+            .iter()
+            .map(|i| format_css_prop_value(prop, i))
+            .collect::<Vec<_>>()
+            .join(" "),
+        Expr::FunctionCall { name, args } => format!(
+            "{}({})",
+            css_function_name(name),
+            args.iter()
+                .map(|a| format_css_prop_value(prop, &a.value))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        _ => format_css_value(expr),
+    }
+}
+
+fn map_lookup<'a>(entries: &'a [(String, Expr)], key: &str) -> Option<&'a Expr> {
+    entries.iter().find(|(k, _)| k == key).map(|(_, v)| v)
+}
+
+fn format_shadow_map(entries: &[(String, Expr)]) -> String {
+    let mut parts = Vec::new();
+    if matches!(map_lookup(entries, "inset"), Some(Expr::Bool(true))) {
+        parts.push("inset".to_string());
+    }
+    parts.push(
+        map_lookup(entries, "x")
+            .map(css_atom_unquoted)
+            .unwrap_or_else(|| "0".to_string()),
+    );
+    parts.push(
+        map_lookup(entries, "y")
+            .map(css_atom_unquoted)
+            .unwrap_or_else(|| "0".to_string()),
+    );
+    if let Some(blur) = map_lookup(entries, "blur") {
+        parts.push(css_atom_unquoted(blur));
+    }
+    if let Some(spread) = map_lookup(entries, "spread") {
+        if map_lookup(entries, "blur").is_none() {
+            parts.push("0".to_string());
+        }
+        parts.push(css_atom_unquoted(spread));
+    }
+    if let Some(color) = map_lookup(entries, "color") {
+        parts.push(css_atom_unquoted(color));
+    }
+    parts.join(" ")
+}
+
+fn format_border_map(entries: &[(String, Expr)]) -> String {
+    let width = map_lookup(entries, "width")
+        .map(css_atom_unquoted)
+        .unwrap_or_else(|| "1px".to_string());
+    let style = map_lookup(entries, "style")
+        .map(css_atom_unquoted)
+        .unwrap_or_else(|| "solid".to_string());
+    if let Some(color) = map_lookup(entries, "color") {
+        format!("{width} {style} {}", css_atom_unquoted(color))
+    } else {
+        format!("{width} {style}")
+    }
+}
+
+/// Expand structured JS-object declarations (`border`, `padding`, `margin`, `shadow`, `font`,
+/// `transform`) into idiomatic CSS declarations while preserving flat CSS declarations verbatim.
+fn expand_structured_css_decl(prop: &str, expr: &Expr, out: &mut Vec<(String, String)>) {
+    let css_prop = canonical_css_prop(prop);
+    match (css_prop.as_str(), expr) {
+        ("border" | "border-top" | "border-right" | "border-bottom" | "border-left" | "outline", Expr::Map(entries)) => {
+            out.push((css_prop, format_border_map(entries)));
+        }
+        ("padding" | "margin", Expr::Map(entries)) => {
+            let x = map_lookup(entries, "x");
+            let y = map_lookup(entries, "y");
+            let top = map_lookup(entries, "top");
+            let right = map_lookup(entries, "right");
+            let bottom = map_lookup(entries, "bottom");
+            let left = map_lookup(entries, "left");
+            if let (Some(xv), Some(yv)) = (x, y) {
+                if top.is_none() && right.is_none() && bottom.is_none() && left.is_none() {
+                    out.push((
+                        css_prop,
+                        format!("{} {}", css_atom_unquoted(yv), css_atom_unquoted(xv)),
+                    ));
+                    return;
+                }
+            }
+            if let (Some(t), Some(r), Some(b), Some(l)) = (top, right, bottom, left) {
+                out.push((
+                    css_prop,
+                    format!(
+                        "{} {} {} {}",
+                        css_atom_unquoted(t),
+                        css_atom_unquoted(r),
+                        css_atom_unquoted(b),
+                        css_atom_unquoted(l)
+                    ),
+                ));
+                return;
+            }
+            if let Some(v) = y {
+                out.push((format!("{css_prop}-block"), css_atom_unquoted(v)));
+            }
+            if let Some(v) = x {
+                out.push((format!("{css_prop}-inline"), css_atom_unquoted(v)));
+            }
+            if let Some(v) = top {
+                out.push((format!("{css_prop}-top"), css_atom_unquoted(v)));
+            }
+            if let Some(v) = right {
+                out.push((format!("{css_prop}-right"), css_atom_unquoted(v)));
+            }
+            if let Some(v) = bottom {
+                out.push((format!("{css_prop}-bottom"), css_atom_unquoted(v)));
+            }
+            if let Some(v) = left {
+                out.push((format!("{css_prop}-left"), css_atom_unquoted(v)));
+            }
+        }
+        ("box-shadow", Expr::Map(entries)) => {
+            out.push((css_prop, format_shadow_map(entries)));
+        }
+        ("box-shadow", Expr::List(items)) => {
+            let shadows: Vec<String> = items
+                .iter()
+                .map(|item| match item {
+                    Expr::Map(entries) => format_shadow_map(entries),
+                    other => css_atom_unquoted(other),
+                })
+                .collect();
+            out.push((css_prop, shadows.join(", ")));
+        }
+        ("font", Expr::Map(entries)) => {
+            if let Some(v) = map_lookup(entries, "family") {
+                out.push(("font-family".to_string(), format_css_value(v)));
+            }
+            if let Some(v) = map_lookup(entries, "size") {
+                out.push(("font-size".to_string(), css_atom_unquoted(v)));
+            }
+            if let Some(v) = map_lookup(entries, "weight") {
+                out.push(("font-weight".to_string(), css_atom_unquoted(v)));
+            }
+            if let Some(v) = map_lookup(entries, "lineHeight") {
+                out.push(("line-height".to_string(), css_atom_unquoted(v)));
+            }
+            if let Some(v) = map_lookup(entries, "letterSpacing") {
+                out.push(("letter-spacing".to_string(), css_atom_unquoted(v)));
+            }
+        }
+        ("transform", Expr::Map(entries)) => {
+            let mut parts = Vec::new();
+            let tx = map_lookup(entries, "x");
+            let ty = map_lookup(entries, "y");
+            if tx.is_some() || ty.is_some() {
+                parts.push(format!(
+                    "translate({}, {})",
+                    tx.map(css_atom_unquoted).unwrap_or_else(|| "0".to_string()),
+                    ty.map(css_atom_unquoted).unwrap_or_else(|| "0".to_string()),
+                ));
+            }
+            if let Some(s) = map_lookup(entries, "scale") {
+                parts.push(format!("scale({})", css_atom_unquoted(s)));
+            }
+            if let Some(r) = map_lookup(entries, "rotate") {
+                parts.push(format!("rotate({})", css_atom_unquoted(r)));
+            }
+            if !parts.is_empty() {
+                out.push((css_prop, parts.join(" ")));
+            }
+        }
+        _ => {
+            out.push((css_prop, format_css_prop_value(prop, expr)));
+        }
+    }
+}
+
 fn format_css_value(expr: &Expr) -> String {
     match expr {
         Expr::Raw(s) => s.clone(),
         Expr::Str(s) => format!("\"{s}\""),
-        Expr::Var(path) => format!("var(--{})", sanitize_css_var(&path.segments.join("-"))),
+        Expr::Var(path) | Expr::Reference(path) => {
+            format!("var(--{})", sanitize_css_var(&path.segments.join("-")))
+        }
+        Expr::FunctionCall { name, args } => format!(
+            "{}({})",
+            css_function_name(name),
+            args.iter()
+                .map(|a| format_css_value(&a.value))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
         other => format_expr(other),
     }
 }

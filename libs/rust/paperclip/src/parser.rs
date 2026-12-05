@@ -371,6 +371,9 @@ impl<'a> Parser<'a> {
                 doc.styles.push(self.parse_style_block(is_public, start)?);
             } else if self.eat_keyword("trigger") {
                 doc.triggers.push(self.parse_trigger(is_public, start)?);
+            } else if self.eat_keyword("transition") {
+                doc.transitions
+                    .push(self.parse_named_transition(is_public, doc_comment, start)?);
             } else if self.eat_keyword("component") {
                 doc.components
                     .push(self.parse_component(is_public, doc_comment, start)?);
@@ -380,7 +383,7 @@ impl<'a> Parser<'a> {
                 doc.frames.push(el);
             } else {
                 return Err(self.err(
-                    "expected `token`, `namespace`, `style`, `trigger`, or `component` after `public`",
+                    "expected `token`, `namespace`, `style`, `trigger`, `transition`, or `component` after `public`",
                 ));
             }
         }
@@ -422,12 +425,15 @@ impl<'a> Parser<'a> {
                 ns.styles.push(self.parse_style_block(item_public, item_start)?);
             } else if self.eat_keyword("trigger") {
                 ns.triggers.push(self.parse_trigger(item_public, item_start)?);
+            } else if self.eat_keyword("transition") {
+                ns.transitions
+                    .push(self.parse_named_transition(item_public, item_doc, item_start)?);
             } else if self.eat_keyword("namespace") {
                 ns.namespaces
                     .push(self.parse_namespace(item_public, item_start)?);
             } else {
                 return Err(self.err(
-                    "expected `token`, `style`, `trigger`, or `namespace` inside `namespace`",
+                    "expected `token`, `style`, `trigger`, `transition`, or `namespace` inside `namespace`",
                 ));
             }
         }
@@ -924,6 +930,45 @@ impl<'a> Parser<'a> {
             s.push_str(&self.parse_ident()?);
         }
         Ok(s)
+    }
+
+    fn parse_named_transition(
+        &mut self,
+        is_public: bool,
+        doc: Option<DocComment>,
+        start: Span,
+    ) -> Result<NamedTransitionDecl, ParseError> {
+        let name = self.parse_ident()?;
+        let mut props = Vec::new();
+        self.expect_char('{')?;
+        loop {
+            self.skip_ws_and_comments();
+            if self.peek() == Some('}') {
+                self.advance();
+                break;
+            }
+            if self.is_eof() {
+                return Err(self.err("unterminated `transition` block"));
+            }
+            let p_start = self.span_here();
+            let key = self.parse_decl_key()?;
+            self.expect_char(':')?;
+            let val = self.parse_decl_value_until_line_or_semi(false)?;
+            props.push(Decl {
+                id: self.alloc_id("tprop"),
+                name: key,
+                value: val,
+                span: self.span_from(p_start),
+            });
+        }
+        Ok(NamedTransitionDecl {
+            id: self.alloc_id("ntrans"),
+            is_public,
+            name,
+            props,
+            doc,
+            span: self.span_from(start),
+        })
     }
 
     fn parse_transition(&mut self, start: Span) -> Result<TransitionDecl, ParseError> {

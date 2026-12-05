@@ -63,7 +63,7 @@ pub fn brushwork_target_schema() -> TargetSchema {
         description: "Painterly particle storybooks with 3D entities, sampled/decomposed paintings, flows, arrows, and wind transitions.".to_string(),
         allow_unknown_elements: false,
         elements: vec![
-            ElementSchema::new("Book", "Root Brushwork storybook", &["name", "title"], true),
+            ElementSchema::new("Book", "Root Brushwork storybook", &["name", "title", "change"], true),
             ElementSchema::new(
                 "Backplate",
                 "Atmospheric backdrop layer behind scenes",
@@ -73,7 +73,7 @@ pub fn brushwork_target_schema() -> TargetSchema {
             ElementSchema::new(
                 "Scene",
                 "Beat / scene holding entities (supports `Scene extends base`)",
-                &["name", "bg", "ambient", "wind", "look", "paper", "duration"],
+                &["name", "bg", "ambient", "wind", "look", "paper", "duration", "change", "wide", "after", "brush"],
                 false,
             ),
             ElementSchema::new(
@@ -85,13 +85,21 @@ pub fn brushwork_target_schema() -> TargetSchema {
             ElementSchema::new(
                 "Flow",
                 "Continuous particle motion flow on an entity",
-                &["kind", "amplitude", "speed", "far", "duration", "direction", "angle", "turns", "strength", "radius", "axis", "scale"],
+                &[
+                    "kind", "amplitude", "speed", "far", "duration", "direction", "angle",
+                    "turns", "strength", "radius", "axis", "scale", "waves", "grain",
+                    "loose", "moves", "along", "inner", "ring", "winds", "loops", "foot",
+                ],
                 true,
             ),
             ElementSchema::new(
                 "Arrow",
-                "Drawn particle path curve",
-                &["id", "points", "flowSpeed", "spread", "width", "color"],
+                "Drawn particle path curve or swirl guide",
+                &[
+                    "id", "points", "flowSpeed", "spread", "width", "color",
+                    "speed", "reach", "swirl", "path", "run", "strung", "vary",
+                    "returns", "duration",
+                ],
                 true,
             ),
             ElementSchema::new(

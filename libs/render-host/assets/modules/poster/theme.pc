@@ -1,6 +1,0 @@
-target any
-
-// Theme tokens for poster
-public token paper #f4f1ea
-public token ink #1b1a1f
-public token accent #e8452c

@@ -176,6 +176,42 @@ impl PcGraph {
         find_trigger_in_doc(doc, segs, false).map(|t| (from_file.to_string(), t))
     }
 
+    /// Resolve a named `transition` preset (`wind`, `motion.wind`, `shared.motion.wind`).
+    pub fn resolve_transition(
+        &self,
+        from_file: &str,
+        path: &RefPath,
+    ) -> Option<(String, &NamedTransitionDecl)> {
+        let segs = path.segments.as_slice();
+        if segs.is_empty() {
+            return None;
+        }
+        if segs.len() >= 2 {
+            if let Some((target_file, target_doc)) = self.resolve_import_doc(from_file, &segs[0]) {
+                if let Some(tr) = find_transition_in_doc(target_doc, &segs[1..], true) {
+                    return Some((target_file, tr));
+                }
+            }
+        }
+        let doc = self.documents.get(from_file)?;
+        find_transition_in_doc(doc, segs, false).map(|t| (from_file.to_string(), t))
+    }
+
+    /// Collect all named transitions declared in `from_file` (top-level + local namespaces)
+    /// as `(qualified_name, decl)` pairs.
+    pub fn collect_local_transitions(&self, from_file: &str) -> Vec<(String, &NamedTransitionDecl)> {
+        let mut out = Vec::new();
+        if let Some(doc) = self.documents.get(from_file) {
+            for tr in &doc.transitions {
+                out.push((tr.name.clone(), tr));
+            }
+            for ns in &doc.namespaces {
+                collect_ns_transitions(ns, &ns.name, false, &mut out);
+            }
+        }
+        out
+    }
+
     /// Deterministically infer a [`PropDecl`]'s type when `: type` is omitted.
     pub fn infer_prop_type(&self, from_file: &str, prop: &PropDecl) -> String {
         if let Some(ref explicit) = prop.prop_type {
@@ -305,8 +341,19 @@ impl PcGraph {
             return expr.clone();
         }
         match expr {
-            Expr::Var(path) => {
+            Expr::Var(path) | Expr::Reference(path) => {
                 if let Some((tok_file, tok)) = self.resolve_token(from_file, path) {
+                    *depth += 1;
+                    let resolved = self.resolve_expr_inner(&tok_file, &tok.value, depth);
+                    *depth -= 1;
+                    resolved
+                } else {
+                    expr.clone()
+                }
+            }
+            Expr::Keyword(word) => {
+                let path = RefPath::single(word.as_str());
+                if let Some((tok_file, tok)) = self.resolve_token(from_file, &path) {
                     *depth += 1;
                     let resolved = self.resolve_expr_inner(&tok_file, &tok.value, depth);
                     *depth -= 1;
@@ -505,6 +552,61 @@ fn find_trigger_in_ns<'a>(
         .iter()
         .find(|n| (!require_public || n.is_public) && n.name == segs[0])?;
     find_trigger_in_ns(child, &segs[1..], require_public)
+}
+
+fn find_transition_in_doc<'a>(
+    doc: &'a Document,
+    segs: &[String],
+    require_public: bool,
+) -> Option<&'a NamedTransitionDecl> {
+    if segs.len() == 1 {
+        return doc
+            .transitions
+            .iter()
+            .find(|t| (!require_public || t.is_public) && t.name == segs[0]);
+    }
+    let ns = doc
+        .namespaces
+        .iter()
+        .find(|n| (!require_public || n.is_public) && n.name == segs[0])?;
+    find_transition_in_ns(ns, &segs[1..], require_public)
+}
+
+fn find_transition_in_ns<'a>(
+    ns: &'a NamespaceDecl,
+    segs: &[String],
+    require_public: bool,
+) -> Option<&'a NamedTransitionDecl> {
+    if segs.len() == 1 {
+        return ns
+            .transitions
+            .iter()
+            .find(|t| (!require_public || t.is_public) && t.name == segs[0]);
+    }
+    let child = ns
+        .namespaces
+        .iter()
+        .find(|n| (!require_public || n.is_public) && n.name == segs[0])?;
+    find_transition_in_ns(child, &segs[1..], require_public)
+}
+
+fn collect_ns_transitions<'a>(
+    ns: &'a NamespaceDecl,
+    prefix: &str,
+    require_public: bool,
+    out: &mut Vec<(String, &'a NamedTransitionDecl)>,
+) {
+    for tr in &ns.transitions {
+        if !require_public || tr.is_public {
+            out.push((format!("{prefix}.{}", tr.name), tr));
+        }
+    }
+    for child in &ns.namespaces {
+        if !require_public || child.is_public {
+            let next = format!("{prefix}.{}", child.name);
+            collect_ns_transitions(child, &next, require_public, out);
+        }
+    }
 }
 
 pub fn normalize_path(path: &str) -> String {

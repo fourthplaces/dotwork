@@ -7,8 +7,9 @@
 use std::path::{Path, PathBuf};
 
 use dotwork_paperclip::{
-    dotwork_mount_codegen, dotwork_schema_registry, lower_book, lower_book_with_paintings,
-    lower_skin, prepare_virtual_skin_entries, skin_to_pc,
+    book_theme_to_pc, book_to_pc, dotwork_mount_codegen, dotwork_schema_registry, lower_book,
+    lower_book_with_paintings, lower_skin, prepare_virtual_skin_entries, skin_from_module_json,
+    skin_to_pc, skin_to_pc_with_theme,
 };
 use paperclip::{
     apply_mutation, parse_document, serialize_document, validate_graph, DiagnosticSeverity, Expr,
@@ -500,4 +501,343 @@ public component ButterflyBook {
     assert_eq!(joints[0]["late"], 0.14);
     assert_eq!(joints[0]["soft"], 0.12);
     assert_eq!(swings[1]["part"], "right_wing");
+}
+
+#[test]
+fn html_css_kitchen_sink_platform_agnostic_dsl() {
+    let theme_pc = r#"
+target any
+
+public namespace palette {
+  token ink  = #c9a3ea
+  token hot2 = #ff5a93
+  token gap  = #0a0410
+}
+"#;
+    let card_pc = r#"
+target html
+
+import "./theme.pc" as theme
+
+token accent = #4fd1c5
+
+public component KitchenSinkCard {
+  variant primary
+  variant hovered trigger { ":hover" }
+
+  render article {
+    style {
+      display: "grid"
+      gridTemplateColumns: [140px, 1fr]
+      alignItems: "center"
+      color: theme.palette.ink
+      background: linearGradient(135deg, theme.palette.gap, accent)
+      padding: { x: 20px, y: 12px }
+      margin: { top: 4px, right: 8px, bottom: 12px, left: 16px }
+      radius: 12px
+      border: { width: 1px, style: "solid", color: theme.palette.hot2 }
+      shadow: [
+        { x: 0, y: 2px, blur: 6px, color: #00000022 },
+        { x: 0, y: 12px, blur: 32px, color: #00000044, inset: true }
+      ]
+      font: { family: "Inter", size: 15px, weight: 600, lineHeight: 1.4, letterSpacing: 0.02em }
+      transform: { x: 4px, y: -2px, scale: 1.02, rotate: -1deg }
+      width: calc(100% - 32px)
+    }
+    style variant primary + hovered {
+      border: { width: 2px, style: "dashed", color: accent }
+    }
+    text "Kitchen Sink"
+  }
+}
+"#;
+
+    let loader = MemoryFileLoader::default()
+        .with_file("theme.pc", theme_pc)
+        .with_file("card.pc", card_pc);
+    let graph = PcGraph::load("card.pc", &loader).expect("load kitchen sink");
+    let diags = validate_graph(&graph, &dotwork_schema_registry());
+    assert!(
+        diags.iter().all(|d| d.severity != DiagnosticSeverity::Error),
+        "unexpected kitchen sink diagnostics: {diags:?}"
+    );
+
+    let out = lower_html_css(&graph).expect("lower kitchen sink HTML/CSS");
+    let css = &out.css;
+    assert!(css.contains("--theme-palette-ink: #c9a3ea;"), "{css}");
+    assert!(css.contains("--accent: #4fd1c5;"), "{css}");
+    assert!(css.contains("display: grid;"), "{css}");
+    assert!(css.contains("grid-template-columns: 140px 1fr;"), "{css}");
+    assert!(css.contains("align-items: center;"), "{css}");
+    assert!(css.contains("color: var(--theme-palette-ink, #c9a3ea);"), "{css}");
+    assert!(
+        css.contains("background: linear-gradient(135deg, var(--theme-palette-gap, #0a0410), var(--accent, #4fd1c5));"),
+        "{css}"
+    );
+    assert!(css.contains("padding: 12px 20px;"), "{css}");
+    assert!(css.contains("margin: 4px 8px 12px 16px;"), "{css}");
+    assert!(css.contains("border-radius: 12px;"), "{css}");
+    assert!(
+        css.contains("border: 1px solid var(--theme-palette-hot2, #ff5a93);"),
+        "{css}"
+    );
+    assert!(
+        css.contains("box-shadow: 0 2px 6px #00000022, inset 0 12px 32px #00000044;"),
+        "{css}"
+    );
+    assert!(css.contains("font-family: \"Inter\";"), "{css}");
+    assert!(css.contains("font-size: 15px;"), "{css}");
+    assert!(css.contains("font-weight: 600;"), "{css}");
+    assert!(css.contains("line-height: 1.4;"), "{css}");
+    assert!(css.contains("letter-spacing: 0.02em;"), "{css}");
+    assert!(
+        css.contains("transform: translate(4px, -2px) scale(1.02) rotate(-1deg);"),
+        "{css}"
+    );
+    assert!(css.contains("width: calc(100% - 32px);"), "{css}");
+    assert!(
+        css.contains("border: 2px dashed var(--accent, #4fd1c5);"),
+        "{css}"
+    );
+}
+
+#[test]
+fn brushwork_kitchen_sink_book_to_pc_lossless_roundtrip() {
+    let original_json = serde_json::json!({
+        "title": "3D Maple & Gull Study",
+        "change": "wind",
+        "changes": {
+            "wind": {
+                "duration": 4.5,
+                "river": "chance",
+                "keeps": 1,
+                "shows": 0.04,
+                "drift": 0.3,
+                "paces": { "least": 0.3, "most": 0.7, "far": 2.2, "uneven": 0.3, "gusts": 0.5 }
+            },
+            "morph": {
+                "duration": 2.4,
+                "river": "straight",
+                "keeps": 0,
+                "shows": 1,
+                "drift": 0.1
+            }
+        },
+        "entities": {
+            "sky": {
+                "label": "the sky",
+                "density": 0.45,
+                "forms": {
+                    "night": {
+                        "painting": "starry.sky",
+                        "arrows": [
+                            { "speed": 0.0042, "reach": 0.05, "swirl": { "at": [-0.11, -0.1275], "size": 0.2, "turns": 1.75 } }
+                        ]
+                    }
+                }
+            },
+            "maple": {
+                "density": 3.2,
+                "forms": {
+                    "is": {
+                        "painting": { "shape": "maple", "dots": 90000 },
+                        "stroke": 0.6,
+                        "only": "leaves",
+                        "spin": { "duration": 150 },
+                        "flows": [
+                            { "kind": "twist", "angle": 0.05, "duration": 7, "waves": 0.4 },
+                            { "kind": "wander", "far": 0.005, "duration": 2.4, "grain": 6, "loose": 0.6 }
+                        ]
+                    }
+                }
+            },
+            "her": {
+                "label": "the bird",
+                "dots": 4200,
+                "forms": {
+                    "lifting": {
+                        "painting": "bird.lifting",
+                        "swing": [
+                            { "part": "wing", "about": [0, 0.225], "angle": 0.08, "duration": 1.6, "joints": [{ "about": [-0.2, 0], "angle": 0.2 }] }
+                        ]
+                    },
+                    "gliding": {
+                        "painting": "bird.gliding",
+                        "density": 1.1,
+                        "flows": [
+                            { "kind": "wave", "far": 0.015, "duration": 2.8, "moves": "upright" }
+                        ],
+                        "swing": [
+                            { "part": "wing", "about": [0, 0.225], "angle": 0.03, "duration": 3.2 }
+                        ]
+                    }
+                }
+            }
+        },
+        "scenes": [
+            {
+                "name": "3D Maple",
+                "holds": {
+                    "sky": { "as": "night", "at": [0, -0.125], "size": 1.35, "depth": 0.58 },
+                    "maple": { "at": [0, -0.07], "size": 0.8, "turn": { "axis": "across", "angle": -0.16 } },
+                    "her": { "as": "lifting", "at": [0.21, -0.18], "size": 0.12, "depth": 0.4 },
+                    "her_twin": { "of": "her", "as": "gliding", "at": [-0.24, -0.22], "size": 0.09, "depth": 0.5 }
+                }
+            },
+            {
+                "name": "Open Water",
+                "change": "morph",
+                "holds": {
+                    "sky": { "as": "night", "at": [0, -0.125], "size": 1.35 },
+                    "her": { "as": "gliding", "at": [0.05, -0.24], "size": 0.1 }
+                }
+            }
+        ],
+        "paintings": {
+            "starry.sky": { "palette": ["#0f396c", "#dfb624"], "x": [0.1], "y": [0.2], "c": [0] },
+            "bird.lifting": { "palette": ["#f6f1e6", "#1d2230"], "x": [0.3], "y": [0.4], "c": [0] },
+            "bird.gliding": { "palette": ["#f6f1e6", "#1d2230"], "x": [0.5], "y": [0.6], "c": [1] }
+        }
+    });
+
+    let orig_book = dotwork_schema::book::BookDocument::from_json(&original_json.to_string())
+        .expect("parse original book");
+    let theme_pc = serialize_document(&book_theme_to_pc(&orig_book));
+    let bw_pc = serialize_document(&book_to_pc(&orig_book));
+
+    // Must be clean, idiomatic Paperclip: zero `variant is`, zero `form:`, typed `motion.wind`, typed `asset(...)`
+    assert!(!bw_pc.contains("variant is"), "must not leak dummy `variant is`:\n{bw_pc}");
+    assert!(!bw_pc.contains("form:"), "must not leak `form:` arg:\n{bw_pc}");
+    assert!(bw_pc.contains("change: motion.wind"), "typed transition ref:\n{bw_pc}");
+    assert!(bw_pc.contains("change: motion.morph"), "typed scene transition ref:\n{bw_pc}");
+    assert!(bw_pc.contains("asset(\"paintings/starry.sky.json\")"), "typed asset ref:\n{bw_pc}");
+    assert!(bw_pc.contains("gliding: true"), "typed boolean variant flag:\n{bw_pc}");
+
+    let loader = MemoryFileLoader::default()
+        .with_file("theme.pc", &theme_pc)
+        .with_file("brushwork.pc", &bw_pc);
+    let graph = PcGraph::load("brushwork.pc", &loader).expect("reparse generated brushwork.pc");
+    let diags = validate_graph(&graph, &dotwork_schema_registry());
+    assert!(
+        diags.iter().all(|d| d.severity != DiagnosticSeverity::Error),
+        "generated brushwork.pc schema errors: {diags:?}\n{bw_pc}"
+    );
+
+    let paintings = orig_book
+        .unknown
+        .get("paintings")
+        .and_then(|v| v.as_object())
+        .cloned()
+        .unwrap_or_default();
+    let lowered = lower_book_with_paintings(&graph, None, &paintings).expect("lower roundtrip book");
+
+    // 1-to-1 structural assertions
+    assert_eq!(lowered.unknown.get("title"), Some(&serde_json::json!("3D Maple & Gull Study")));
+    assert_eq!(lowered.unknown.get("change"), Some(&serde_json::json!("wind")));
+    assert_eq!(
+        lowered.unknown["changes"]["wind"]["paces"]["gusts"],
+        serde_json::json!(0.5)
+    );
+    assert_eq!(
+        lowered.unknown["changes"]["morph"]["river"],
+        serde_json::json!("straight")
+    );
+
+    let maple = lowered.entity("maple").expect("maple entity");
+    assert_eq!(maple.unknown["density"], serde_json::json!(3.2));
+    let maple_form = &maple.unknown["forms"]["main"];
+    assert_eq!(maple_form["painting"], serde_json::json!({ "shape": "maple", "dots": 90000 }));
+    assert_eq!(maple_form["stroke"], serde_json::json!(0.6));
+    assert_eq!(maple_form["only"], serde_json::json!("leaves"));
+    assert_eq!(maple_form["spin"], serde_json::json!({ "duration": 150 }));
+    assert_eq!(maple_form["flows"].as_array().unwrap().len(), 2);
+    assert_eq!(maple_form["flows"][1]["grain"], serde_json::json!(6));
+
+    let sky = lowered.entity("sky").expect("sky entity");
+    assert_eq!(sky.unknown["forms"]["main"]["painting"], serde_json::json!("starry.sky"));
+    assert_eq!(
+        sky.unknown["forms"]["main"]["arrows"][0]["swirl"]["turns"],
+        serde_json::json!(1.75)
+    );
+
+    let her = lowered.entity("her").expect("her entity");
+    assert_eq!(her.unknown["forms"]["main"]["painting"], serde_json::json!("bird.lifting"));
+    assert_eq!(her.unknown["forms"]["main"]["swing"][0]["joints"][0]["angle"], serde_json::json!(0.2));
+    assert_eq!(her.unknown["forms"]["gliding"]["painting"], serde_json::json!("bird.gliding"));
+    assert_eq!(her.unknown["forms"]["gliding"]["density"], serde_json::json!(1.1));
+    assert_eq!(her.unknown["forms"]["gliding"]["flows"][0]["moves"], serde_json::json!("upright"));
+    assert_eq!(her.unknown["forms"]["gliding"]["swing"][0]["angle"], serde_json::json!(0.03));
+
+    // Shared cast `of: "her"` preserved cleanly!
+    let twin_hold = lowered.scenes[0].hold("her_twin").expect("her_twin hold");
+    assert_eq!(twin_hold.unknown.get("of"), Some(&serde_json::json!("her")));
+    assert_eq!(twin_hold.unknown.get("as"), Some(&serde_json::json!("gliding")));
+    assert_eq!(lowered.scenes[1].unknown.get("change"), Some(&serde_json::json!("morph")));
+    assert_eq!(lowered.entities.0.len(), 3, "must not duplicate `her` entity for `her_twin`");
+}
+
+#[test]
+fn skin_starters_canonical_roundtrip_one_to_one() {
+    let modules_root = repo_root().join("libs/render-host/assets/modules");
+    let shader_starters = [
+        "currents-wgsl",
+        "omono-icon-wgsl",
+        "screen-wgsl",
+        "specks-wgsl",
+        "tide-wgsl",
+        "riso-print",
+        "pop",
+    ];
+
+    for mod_id in shader_starters {
+        let dir = modules_root.join(mod_id);
+        let skin_json_path = dir.join("skin.json");
+        let orig_skin: dotwork_core::skin::Skin = if skin_json_path.exists() {
+            let raw = std::fs::read_to_string(&skin_json_path).expect("read skin.json");
+            serde_json::from_str(&raw).expect("parse skin.json")
+        } else {
+            let raw = std::fs::read_to_string(dir.join("module.json")).expect("read module.json");
+            let val: serde_json::Value = serde_json::from_str(&raw).expect("parse module.json");
+            let compiled_wgsl = repo_root()
+                .join("libs/render-host/assets/compiled")
+                .join(mod_id)
+                .join("shader.wgsl");
+            let entry_override = compiled_wgsl
+                .exists()
+                .then(|| format!("../../compiled/{mod_id}/shader.wgsl"));
+            skin_from_module_json(&val, entry_override.as_deref())
+                .unwrap_or_else(|e| panic!("skin_from_module_json({mod_id}): {e}"))
+        };
+
+        let (theme_doc, skin_doc) = skin_to_pc_with_theme(&orig_skin);
+        let theme_src = serialize_document(&theme_doc);
+        let skin_src = serialize_document(&skin_doc);
+
+        assert!(
+            !skin_src.contains("var("),
+            "starter {mod_id} should use bare symbol refs, not `var(...)`:\n{skin_src}"
+        );
+
+        let loader = MemoryFileLoader::default()
+            .with_file("theme.pc", &theme_src)
+            .with_file("skin.pc", &skin_src);
+        let graph = PcGraph::load("skin.pc", &loader)
+            .unwrap_or_else(|e| panic!("parse {mod_id} skin.pc: {e}\n{skin_src}"));
+        let diags = validate_graph(&graph, &dotwork_schema_registry());
+        assert!(
+            diags.iter().all(|d| d.severity != DiagnosticSeverity::Error),
+            "{mod_id} skin.pc diagnostics: {diags:?}\n{skin_src}"
+        );
+
+        let lowered = lower_skin(&graph, None)
+            .unwrap_or_else(|e| panic!("lower {mod_id} skin.pc: {e}\n{skin_src}"));
+
+        assert_eq!(lowered.id, orig_skin.id, "{mod_id} id");
+        assert_eq!(lowered.params.len(), orig_skin.params.len(), "{mod_id} param count");
+        assert_eq!(lowered.slots.len(), orig_skin.slots.len(), "{mod_id} slot count");
+        assert_eq!(lowered.passes.len(), orig_skin.passes.len(), "{mod_id} pass count");
+        assert_eq!(lowered.scenes.len(), orig_skin.scenes.len(), "{mod_id} scene/preset count");
+        assert_eq!(lowered.passes[0].uses, orig_skin.passes[0].uses, "{mod_id} shader uses");
+        assert_eq!(lowered.passes[0].entry, orig_skin.passes[0].entry, "{mod_id} shader entry");
+    }
 }

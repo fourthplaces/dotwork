@@ -1,6 +1,6 @@
 target any
-
-// Theme tokens for omono-icon-wgsl
-public token paper #f6f2e8
-public token ink #1c2030
-public token accent #e25232
+public namespace palette {
+  token paper = #f6f2e8
+  token ink = #1c2030
+  token accent = #e25232
+}

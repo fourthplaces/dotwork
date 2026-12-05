@@ -5,39 +5,44 @@ import "./theme.pc" as theme
 /**
  * Scattered ink specks over warm tactile paper, written once in WGSL and compiled via naga to WebGPU, WebGL2 GLSL ES 3.00, and Apple Metal MSL.
  * @id("specks-wgsl")
- * @label("specks-wgsl")
+ * @label("Specks (Write-Once WGSL)")
  */
 public component SpecksWgsl {
   namespace inks {
-    prop paper = var(theme.paper) { label: "Paper", role: paper }
-    prop ink = var(theme.ink) { label: "Ink", role: ink }
-    prop accent = var(theme.accent) { label: "Accent", role: accent }
+    prop paper = theme.palette.paper { label: "Paper", sweet: [#f4efe4, #ede6d6, #18181c], role: paper }
+    prop ink = theme.palette.ink { label: "Ink", sweet: [#1d3fbb, #e8452c, #007a5e, #f4efe4], role: ink }
+    prop accent = theme.palette.accent { label: "Accent", sweet: [#e8452c, #ff48b0, #f2b632], role: accent }
   }
-
   namespace specks {
     prop density = 22 { label: "Density", range: 6..60, step: 1, sweet: 14..36 }
     prop radius = 0.22 { label: "Speck Size", range: 0.05..0.45, step: 0.01, sweet: 0.12..0.34 }
     prop seed: seed = "a1" { label: "Seed" }
   }
-
   namespace paper {
     prop tooth = 0.65 { label: "Paper Tooth", range: 0..1, step: 0.05, sweet: 0.3..0.9 }
   }
-
   namespace motion {
     prop drift = 0.18 { label: "Drift Speed", range: 0..1, step: 0.02, sweet: 0.05..0.4 }
   }
 
-  variant nightGold
+  variant cobaltcream
+  variant nightgold
 
-  render Skin(temporal: continuous, mixSpace: oklab) {
-    style variant nightGold {
-      inks.paper: #141418
-      inks.ink: #f2b632
-      inks.accent: #ff48b0
-      specks.density: 28
-      specks.radius: 0.18
+  render Skin(temporal: continuous) {
+    style variant cobaltcream {
+      accent: #e8452c
+      density: 22
+      ink: #1d3fbb
+      paper: #f4efe4
+      radius: 0.22
     }
-    Pass main(kind: wgsl, entry: "shaders/shader.wgsl")
+    style variant nightgold {
+      accent: #ff48b0
+      density: 28
+      ink: #f2b632
+      paper: #141418
+      radius: 0.18
+    }
+    Pass main(kind: wgsl, entry: "../../compiled/specks-wgsl/shader.wgsl", uses: ["std::hash", "std::paper", "std::blend"])
   }
 }

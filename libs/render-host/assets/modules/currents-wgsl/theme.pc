@@ -1,11 +1,11 @@
 target any
-
-// Theme tokens for currents-wgsl
-public token chrome #b9b9bd
-public token hot1 #e3202b
-public token hot2 #ff5a93
-public token hot3 #ffab1f
-public token ink #c9a3ea
-public token deep #5a2c96
-public token far #7b3fd0
-public token gap #0a0410
+public namespace palette {
+  token chrome = #b9b9bd
+  token hot1 = #e3202b
+  token hot2 = #ff5a93
+  token hot3 = #ffab1f
+  token ink = #c9a3ea
+  token deep = #5a2c96
+  token far = #7b3fd0
+  token gap = #0a0410
+}

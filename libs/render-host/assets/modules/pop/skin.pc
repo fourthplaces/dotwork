@@ -5,12 +5,14 @@ import "./theme.pc" as theme
 /**
  * Port of Dotwork's example Pop look onto render-module/v1: shared GLSL hash/noise libs, validRange rolling, and pure clockless spring transitions on tap.
  * @id("pop")
- * @label("pop")
+ * @label("Pop (WebGL2)")
  */
 public component Pop {
+  prop open = 1 { label: "Open", range: 0..1, step: 0.01, hidden: true }
+
   namespace colors {
-    prop paper = var(theme.paper) { label: "Paper", role: paper }
-    prop ink = var(theme.ink) { label: "Ink", role: ink }
+    prop paper = theme.palette.paper { label: "Paper", role: paper }
+    prop ink = theme.palette.ink { label: "Ink", role: ink }
   }
 
   namespace grid {
@@ -19,26 +21,29 @@ public component Pop {
     prop seed: seed = "a1" { label: "Seed" }
   }
 
-  namespace main {
-    prop open = 1 { label: "Open", range: 0..1, step: 0.01, hidden: true }
-  }
-
+  variant editorial
+  variant finegrid
   variant midnight
-  variant fineGrid
 
-  render Skin(temporal: continuous, mixSpace: oklab) {
+  render Skin(temporal: continuous) {
+    style variant editorial {
+      cells: 9
+      ink: #e8452c
+      paper: #f4f1ea
+      wobble: 0.3
+    }
+    style variant finegrid {
+      cells: 22
+      ink: #2fb56a
+      paper: #eef0ec
+      wobble: 0.2
+    }
     style variant midnight {
-      colors.paper: #161822
-      colors.ink: #f2b632
-      grid.cells: 14
-      grid.wobble: 0.45
+      cells: 14
+      ink: #f2b632
+      paper: #161822
+      wobble: 0.45
     }
-    style variant fineGrid {
-      colors.paper: #eef0ec
-      colors.ink: #2fb56a
-      grid.cells: 22
-      grid.wobble: 0.2
-    }
-    Pass main(kind: wgsl, entry: "shaders/shader.wgsl")
+    Pass main(kind: metal, entry: "shader.metal")
   }
 }

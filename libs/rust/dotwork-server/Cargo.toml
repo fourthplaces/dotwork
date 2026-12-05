@@ -13,7 +13,12 @@ path = "src/lib.rs"
 name = "dotwork-serve"
 path = "src/bin/dotwork-serve.rs"
 
+[[bin]]
+name = "dotwork-migrate-pc"
+path = "src/bin/dotwork-migrate-pc.rs"
+
 [dependencies]
+dotwork-core.workspace = true
 dotwork-studio.workspace = true
 dotwork-schema.workspace = true
 dotwork-export.workspace = true

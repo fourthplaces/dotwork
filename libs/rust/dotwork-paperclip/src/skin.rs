@@ -1119,10 +1119,11 @@ pub fn skin_to_pc(skin: &Skin) -> Document {
     }
 
     for (i, scene) in skin.scenes.iter().enumerate() {
+        let scene_ident = to_camel_ident(&scene.id);
         variants.push(VariantDecl {
             id: format!("v-scene-{i}"),
             kind: VariantKind::Boolean {
-                name: scene.id.clone(),
+                name: scene_ident.clone(),
                 triggers: Vec::new(),
             },
             span: Span::default(),
@@ -1140,7 +1141,7 @@ pub fn skin_to_pc(skin: &Skin) -> Document {
             decls.push(Decl {
                 id: format!("sc-{i}-s-{k}"),
                 name: k.clone(),
-                value: Expr::Keyword(st.clone()),
+                value: Expr::Str(st.clone()),
                 span: Span::default(),
             });
         }
@@ -1149,7 +1150,7 @@ pub fn skin_to_pc(skin: &Skin) -> Document {
                 id: format!("sc-style-{i}"),
                 is_public: false,
                 name: None,
-                variant_combos: vec![vec![scene.id.clone()]],
+                variant_combos: vec![vec![scene_ident]],
                 extends: Vec::new(),
                 declarations: decls,
                 span: Span::default(),
@@ -1216,8 +1217,11 @@ pub fn skin_to_pc(skin: &Skin) -> Document {
     for (i, slot) in skin.slots.iter().enumerate() {
         let mut args = vec![(
             "kind".to_string(),
-            Expr::Keyword(format!("{:?}", slot.kind).to_lowercase()),
+            Expr::Str(format!("{:?}", slot.kind).to_lowercase()),
         )];
+        if let Some(ref lbl) = slot.label {
+            args.push(("label".to_string(), Expr::Str(lbl.clone())));
+        }
         if slot.required {
             args.push(("required".to_string(), Expr::Bool(true)));
         }
@@ -1318,6 +1322,7 @@ pub fn skin_to_pc(skin: &Skin) -> Document {
         tokens: Vec::new(),
         styles: Vec::new(),
         triggers: Vec::new(),
+        transitions: Vec::new(),
         components: vec![ComponentDecl {
             id: format!("comp-{}", skin.id),
             is_public: true,
@@ -1334,6 +1339,329 @@ pub fn skin_to_pc(skin: &Skin) -> Document {
         }],
         frames: Vec::new(),
     }
+}
+
+/// Emit a paired `(theme.pc, skin.pc)` from a canonical [`Skin`]:
+/// color defaults live in `theme.pc` (`public namespace palette { token ... }`) and `skin.pc`
+/// references them via clean bare symbol paths (`theme.palette.<tok>` — zero `var(...)`!).
+pub fn skin_to_pc_with_theme(skin: &Skin) -> (Document, Document) {
+    let mut skin_doc = skin_to_pc(skin);
+    let mut palette_tokens: Vec<TokenDecl> = Vec::new();
+    let mut seen_tok: BTreeSet<String> = BTreeSet::new();
+
+    if let Some(comp) = skin_doc.components.first_mut() {
+        let mut rewrite_prop = |prop: &mut PropDecl| {
+            if let Some(Expr::HexColor(ref hx)) = prop.default {
+                let mut tname = to_camel_ident(&prop.name);
+                while seen_tok.contains(&tname) {
+                    tname.push('C');
+                }
+                seen_tok.insert(tname.clone());
+                palette_tokens.push(TokenDecl {
+                    id: format!("tok-{}", palette_tokens.len()),
+                    is_public: true,
+                    name: tname.clone(),
+                    value: Expr::HexColor(hx.clone()),
+                    doc: None,
+                    span: Span::default(),
+                });
+                prop.default = Some(Expr::Reference(RefPath {
+                    segments: vec!["theme".to_string(), "palette".to_string(), tname],
+                }));
+            }
+        };
+        for p in &mut comp.props {
+            rewrite_prop(p);
+        }
+        for ns in &mut comp.namespaces {
+            for p in &mut ns.props {
+                rewrite_prop(p);
+            }
+        }
+    }
+
+    if palette_tokens.is_empty() {
+        palette_tokens.push(TokenDecl {
+            id: "tok-0".to_string(),
+            is_public: true,
+            name: "ink".to_string(),
+            value: Expr::HexColor("#1c2030".to_string()),
+            doc: None,
+            span: Span::default(),
+        });
+    }
+
+    let theme_doc = Document {
+        id: format!("theme-{}", skin.id),
+        target: Some("any".to_string()),
+        imports: Vec::new(),
+        namespaces: vec![NamespaceDecl {
+            id: "ns-palette".to_string(),
+            is_public: true,
+            name: "palette".to_string(),
+            tokens: palette_tokens,
+            styles: Vec::new(),
+            triggers: Vec::new(),
+            transitions: Vec::new(),
+            namespaces: Vec::new(),
+            span: Span::default(),
+        }],
+        tokens: Vec::new(),
+        styles: Vec::new(),
+        triggers: Vec::new(),
+        transitions: Vec::new(),
+        components: Vec::new(),
+        frames: Vec::new(),
+    };
+
+    skin_doc.imports.push(ImportDecl {
+        id: "imp-theme".to_string(),
+        path: "./theme.pc".to_string(),
+        namespace: "theme".to_string(),
+        span: Span::default(),
+    });
+
+    (theme_doc, skin_doc)
+}
+
+/// Convert a `render-module/v2` `module.json` into a canonical `dotwork_core::skin::Skin`
+/// so starter modules round-trip cleanly through [`skin_to_pc_with_theme`] and [`lower_skin`].
+pub fn skin_from_module_json(
+    mod_val: &Value,
+    shader_entry_override: Option<&str>,
+) -> Result<Skin, String> {
+    let id = mod_val
+        .get("id")
+        .and_then(Value::as_str)
+        .ok_or("module.json missing `id`")?
+        .to_string();
+    let name = mod_val
+        .get("name")
+        .or_else(|| mod_val.get("label"))
+        .and_then(Value::as_str)
+        .unwrap_or(&id)
+        .to_string();
+    let about = mod_val
+        .get("description")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+
+    let temporal = match mod_val.get("temporal").and_then(Value::as_str) {
+        Some("continuous") => TemporalMode::Continuous,
+        Some("clockless") | Some("static") | Some("on-demand") => TemporalMode::OnDemand,
+        _ => TemporalMode::Continuous,
+    };
+
+    // Determine primary shader pass from `targets`
+    let targets = mod_val
+        .get("targets")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let primary_target = targets
+        .iter()
+        .find(|t| t.get("backend").and_then(Value::as_str) == Some("wgsl"))
+        .or_else(|| {
+            targets
+                .iter()
+                .find(|t| t.get("backend").and_then(Value::as_str) == Some("metal"))
+        })
+        .ok_or_else(|| format!("module `{id}` has no WGSL or Metal shader target"))?;
+
+    let backend = primary_target
+        .get("backend")
+        .and_then(Value::as_str)
+        .unwrap_or("wgsl");
+    let pass_kind = if backend == "metal" {
+        PassKind::Metal
+    } else {
+        PassKind::Wgsl
+    };
+    let entry = shader_entry_override
+        .map(str::to_string)
+        .or_else(|| {
+            primary_target
+                .get("entry")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
+        .unwrap_or_else(|| "shader.wgsl".to_string());
+    let uses: Vec<String> = primary_target
+        .get("libs")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    // Slots (skip trigger/scalar interaction inputs; map media/text slots cleanly)
+    let mut slots: Vec<Slot> = Vec::new();
+    for inp in mod_val
+        .get("inputs")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let Some(sid) = inp.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        let kind_str = inp.get("kind").and_then(Value::as_str).unwrap_or("");
+        if matches!(kind_str, "trigger" | "scalar") || matches!(sid, "tap" | "scroll") {
+            continue;
+        }
+        let kind = match kind_str {
+            "mask" => SlotKind::Mask,
+            "text" => SlotKind::Text,
+            "video" => SlotKind::Video,
+            "data" => SlotKind::Data,
+            "surface" => SlotKind::Surface,
+            "" if sid == "mask" => SlotKind::Mask,
+            "" if sid == "headline" => SlotKind::Text,
+            _ => SlotKind::Image,
+        };
+        slots.push(Slot {
+            id: sid.to_string(),
+            kind,
+            label: inp.get("label").and_then(Value::as_str).map(str::to_string),
+            required: inp.get("required").and_then(Value::as_bool).unwrap_or(false),
+            live: false,
+            default: None,
+            accepts: None,
+            max_chars: None,
+            extra: Map::new(),
+        });
+    }
+
+    // Params
+    let mut params: Vec<Param> = Vec::new();
+    for p in mod_val
+        .get("params")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let Some(pid) = p.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        let ptype = match p.get("type").and_then(Value::as_str).unwrap_or("number") {
+            "color" => ParamType::Color,
+            "seed" => ParamType::Seed,
+            "bool" | "boolean" => ParamType::Bool,
+            "choice" => ParamType::Choice,
+            _ => ParamType::Number,
+        };
+        let press = p.get("press");
+        let sweet = press.and_then(|pr| {
+            if let (Some(lo), Some(hi)) = (pr.get("min"), pr.get("max")) {
+                Some(vec![lo.clone(), hi.clone()])
+            } else {
+                pr.get("colors").and_then(Value::as_array).cloned()
+            }
+        });
+        let options = p.get("options").and_then(Value::as_array).map(|arr| {
+            arr.iter()
+                .filter_map(|v| {
+                    v.as_str()
+                        .map(str::to_string)
+                        .or_else(|| v.get("value").and_then(Value::as_str).map(str::to_string))
+                })
+                .collect()
+        });
+        let hidden = p.get("hidden").and_then(Value::as_bool).unwrap_or(false);
+        params.push(Param {
+            id: pid.to_string(),
+            label: p.get("label").and_then(Value::as_str).map(str::to_string),
+            group: p.get("group").and_then(Value::as_str).map(str::to_string),
+            param_type: ptype,
+            default: p.get("default").cloned().unwrap_or(Value::from(0)),
+            min: p.get("min").and_then(Value::as_f64),
+            max: p.get("max").and_then(Value::as_f64),
+            step: p.get("step").and_then(Value::as_f64),
+            wrap: p.get("wrap").and_then(Value::as_f64),
+            unit: p.get("unit").and_then(Value::as_str).map(str::to_string),
+            sweet,
+            options,
+            role: p.get("role").and_then(Value::as_str).map(str::to_string),
+            hidden,
+            public: !hidden,
+            cost: ParamCost::default(),
+            extra: Map::new(),
+        });
+    }
+
+    // Presets -> Scenes (preserving ALL presets!)
+    let mut scenes: Vec<Scene> = Vec::new();
+    if let Some(presets) = mod_val.get("presets").and_then(Value::as_object) {
+        for (raw_id, pval) in presets {
+            let mut vals = BTreeMap::new();
+            if let Some(vmap) = pval.get("values").and_then(Value::as_object) {
+                for (k, v) in vmap {
+                    vals.insert(k.clone(), v.clone());
+                }
+            }
+            let scene_id = to_camel_ident(raw_id);
+            let label = pval
+                .get("label")
+                .and_then(Value::as_str)
+                .unwrap_or(raw_id)
+                .to_string();
+            scenes.push(Scene {
+                id: scene_id,
+                label,
+                params: vals,
+                states: BTreeMap::new(),
+                transition: None,
+                extra: Map::new(),
+            });
+        }
+    }
+
+    let pass = Pass {
+        id: "main".to_string(),
+        kind: pass_kind,
+        stage: PassStage::Live,
+        entry: Some(entry),
+        op: None,
+        uses,
+        feedback: false,
+        on_resize: FeedbackResize::Clear,
+        warmup_frames: 0,
+        output: None,
+        color_space: None,
+        reference: None,
+        slots: BTreeMap::new(),
+        roles: BTreeMap::new(),
+        expose: BTreeMap::new(),
+        pin: Map::new(),
+        extra: Map::new(),
+    };
+
+    Ok(Skin {
+        format: "dotwork.skin".to_string(),
+        version: 1,
+        id,
+        name,
+        about,
+        runtime_class: RuntimeClass::SandboxedGpu,
+        temporal,
+        mix_space: ColorMixSpace::Oklab,
+        capabilities: vec![Capability::Wgsl],
+        sizes: Vec::new(),
+        slots,
+        params,
+        signals: Vec::new(),
+        layers: Vec::new(),
+        states: Vec::new(),
+        transitions: Vec::new(),
+        default_transitions: None,
+        scenes,
+        passes: vec![pass],
+        edges: Vec::new(),
+        output: None,
+        extra: Map::new(),
+    })
 }
 
 fn to_camel_ident(s: &str) -> String {

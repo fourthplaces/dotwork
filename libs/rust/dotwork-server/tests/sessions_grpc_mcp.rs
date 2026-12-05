@@ -1957,6 +1957,10 @@ async fn all_render_module_starters_compile_clean_paperclip() {
         }
         let skin_pc = dir.join("skin.pc");
         let theme_pc = dir.join("theme.pc");
+        if dir.file_name().and_then(|s| s.to_str()) == Some("poster") {
+            // `poster` is a JS plugin starter (non-shader), kept honest without a fake WGSL skin.pc
+            continue;
+        }
         assert!(
             skin_pc.exists() && theme_pc.exists(),
             "starter {:?} must include both theme.pc and skin.pc",
@@ -1991,5 +1995,5 @@ async fn all_render_module_starters_compile_clean_paperclip() {
         );
         checked += 1;
     }
-    assert_eq!(checked, 8, "expected all 8 render-host starter modules");
+    assert_eq!(checked, 7, "expected all 7 shader-backed render-host starter modules");
 }

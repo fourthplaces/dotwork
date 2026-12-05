@@ -290,6 +290,21 @@ pub struct TransitionDecl {
     pub span: Span,
 }
 
+/// First-class named reusable transition preset (`public transition wind { duration: 4.5, ... }`)
+/// declared at document or namespace scope and referenced by typed symbol path (`change: motion.wind`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NamedTransitionDecl {
+    pub id: String,
+    pub is_public: bool,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub props: Vec<Decl>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub doc: Option<DocComment>,
+    pub span: Span,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BlendStopDecl {
@@ -428,6 +443,8 @@ pub struct NamespaceDecl {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub triggers: Vec<TriggerDecl>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub transitions: Vec<NamedTransitionDecl>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub namespaces: Vec<NamespaceDecl>,
     pub span: Span,
 }
@@ -451,6 +468,8 @@ pub struct Document {
     pub styles: Vec<StyleBlock>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub triggers: Vec<TriggerDecl>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub transitions: Vec<NamedTransitionDecl>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub components: Vec<ComponentDecl>,
     /// Top-level standalone frames/instances rendered directly on the canvas.

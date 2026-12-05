@@ -1,5 +1,5 @@
 target any
-
-// Theme tokens for tide-wgsl
-public token top #f7c873
-public token bottom #1f3a8a
+public namespace palette {
+  token top = #f7c873
+  token bottom = #1f3a8a
+}

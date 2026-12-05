@@ -5,16 +5,15 @@ import "./theme.pc" as theme
 /**
  * Bands of colour that drift seamlessly in OKLab. Three simultaneous Dotwork state layers: a 12s drift loop, a tap that lifts bands with cast shadows, and a scroll blend layer that tilts them.
  * @id("tide-wgsl")
- * @label("tide-wgsl")
+ * @label("Tide — OKLab Bands (Write-Once WGSL)")
  */
 public component TideWgsl {
   namespace colour {
-    prop top = var(theme.top) { label: "Top", role: accent }
-    prop bottom = var(theme.bottom) { label: "Bottom", role: paper }
+    prop top = theme.palette.top { label: "Top", sweet: [#f7c873, #f2e9dc, #ffd1dc, #c8f0e0], role: accent }
+    prop bottom = theme.palette.bottom { label: "Bottom", sweet: [#1f3a8a, #0b3d2e, #5b1d5e, #1b1a1f], role: paper }
   }
-
   namespace shape {
-    prop shape = "bands" { label: "Shape" }
+    prop shape: choice = "bands" { label: "Shape", options: ["bands", "rings"] }
     prop bands = 9 { label: "Bands", range: 3..24, step: 1, sweet: 6..14 }
     prop wobble = 0.35 { label: "Wobble", range: 0..1, step: 0.01, sweet: 0.15..0.6 }
     prop grain = true { label: "Grain" }
@@ -24,26 +23,35 @@ public component TideWgsl {
     prop tilt = 0 { label: "Tilt", range: 0..1, step: 0.01, hidden: true }
   }
 
-  variant emeraldMist
-  variant blushPlum
+  variant amberindigo
+  variant blushplum
+  variant emeraldmist
 
-  render Skin(temporal: continuous, mixSpace: oklab) {
-    style variant emeraldMist {
-      colour.top: #c8f0e0
-      colour.bottom: #0b3d2e
-      shape.shape: "rings"
-      shape.bands: 12
-      shape.wobble: 0.45
-      shape.grain: true
+  render Skin(temporal: continuous) {
+    style variant amberindigo {
+      bands: 9
+      bottom: #1f3a8a
+      grain: true
+      shape: "bands"
+      top: #f7c873
+      wobble: 0.35
     }
-    style variant blushPlum {
-      colour.top: #ffd1dc
-      colour.bottom: #5b1d5e
-      shape.shape: "bands"
-      shape.bands: 7
-      shape.wobble: 0.25
-      shape.grain: true
+    style variant blushplum {
+      bands: 7
+      bottom: #5b1d5e
+      grain: true
+      shape: "bands"
+      top: #ffd1dc
+      wobble: 0.25
     }
-    Pass main(kind: wgsl, entry: "shaders/shader.wgsl")
+    style variant emeraldmist {
+      bands: 12
+      bottom: #0b3d2e
+      grain: true
+      shape: "rings"
+      top: #c8f0e0
+      wobble: 0.45
+    }
+    Pass main(kind: wgsl, entry: "../../compiled/tide-wgsl/shader.wgsl", uses: ["lt::hash", "lt::noise", "lt::color"])
   }
 }

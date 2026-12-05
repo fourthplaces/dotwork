@@ -61,10 +61,37 @@ pub fn lower_book_with_paintings(
         .ok_or_else(|| "Book component has no `render` block".to_string())?;
 
     let mut book_name = Some(book_comp.name.clone());
+    let mut book_title_explicit: Option<String> = None;
+    let mut book_change: Option<String> = None;
+    let mut changes_map: Map<String, Value> = Map::new();
+
+    // Collect local/namespaced `transition <name> { ... }` presets into `book.changes`
+    for (_qname, tr) in graph.collect_local_transitions(&graph.entry) {
+        let key = transition_canonical_key(tr);
+        changes_map.insert(key, lower_named_transition(graph, &graph.entry, tr));
+    }
+
     for (k, v) in &render.args {
-        if k == "name" {
-            let resolved = graph.resolve_expr(&graph.entry, v);
-            book_name = resolved.as_str_like().map(str::to_string);
+        let resolved = graph.resolve_expr(&graph.entry, v);
+        match k.as_str() {
+            "name" => {
+                book_name = resolved.as_str_like().map(str::to_string);
+            }
+            "title" => {
+                if let Some(t) = resolved.as_str_like() {
+                    book_name = Some(t.to_string());
+                    book_title_explicit = Some(t.to_string());
+                }
+            }
+            "change" => {
+                if let Some((cname, cval)) = resolve_transition_arg(graph, &graph.entry, v) {
+                    if let Some(obj) = cval {
+                        changes_map.entry(cname.clone()).or_insert(obj);
+                    }
+                    book_change = Some(cname);
+                }
+            }
+            _ => {}
         }
     }
 
@@ -113,8 +140,22 @@ pub fn lower_book_with_paintings(
                     BookScene::default()
                 };
 
-                // Scene name & optional extra args (e.g. `bg`, `ambient`, `wind`)
+                // Scene name & optional extra args (e.g. `change`, `bg`, `ambient`, `wind`, `wide`)
                 for (k, v) in &el.args {
+                    if k == "change" {
+                        if let Some((cname, cval)) = resolve_transition_arg(graph, &graph.entry, v) {
+                            if let Some(obj) = cval {
+                                changes_map.entry(cname.clone()).or_insert(obj);
+                            }
+                            scene.unknown.insert("change".to_string(), Value::String(cname));
+                        } else {
+                            let resolved = graph.resolve_expr(&graph.entry, v);
+                            scene
+                                .unknown
+                                .insert("change".to_string(), expr_to_json_value(&resolved));
+                        }
+                        continue;
+                    }
                     let resolved = graph.resolve_expr(&graph.entry, v);
                     if k == "name" {
                         scene.name = resolved.as_str_like().map(str::to_string);
@@ -123,7 +164,7 @@ pub fn lower_book_with_paintings(
                     }
                 }
 
-                // Scene base style declarations (e.g. `wind`, `paper`, `atmosphere`)
+                // Scene base style declarations (e.g. `wind`, `paper`, `atmosphere`, `brush`)
                 for style in &el.styles {
                     if style.variant_combos.is_empty() {
                         for (k, v) in graph.flatten_style_block(&graph.entry, style) {
@@ -181,6 +222,22 @@ pub fn lower_book_with_paintings(
     }
 
     let mut unknown = Map::new();
+    if let Some(t) = book_title_explicit {
+        unknown.insert("title".to_string(), Value::String(t));
+    }
+    for style in &render.styles {
+        if style.variant_combos.is_empty() {
+            for (k, v) in graph.flatten_style_block(&graph.entry, style) {
+                unknown.insert(k, expr_to_json_value(&v));
+            }
+        }
+    }
+    if !changes_map.is_empty() {
+        unknown.insert("changes".to_string(), Value::Object(changes_map));
+    }
+    if let Some(ch) = book_change {
+        unknown.insert("change".to_string(), Value::String(ch));
+    }
     if !existing_paintings.is_empty() {
         unknown.insert(
             "paintings".to_string(),
@@ -214,7 +271,7 @@ fn lower_scene_instance(
     entity_index: &mut BTreeMap<String, usize>,
 ) -> Result<(String, BookHold), String> {
     // Explicit `id:` arg or `as alias` or lowercased tag
-    let ent_id = inst
+    let hold_id = inst
         .args
         .iter()
         .find(|(k, _)| k == "id")
@@ -222,12 +279,20 @@ fn lower_scene_instance(
         .or_else(|| inst.name.clone())
         .unwrap_or_else(|| inst.tag.to_lowercase());
 
-    // Ensure entity is registered in the normalized cast (`book.entities`)
-    if !entity_index.contains_key(&ent_id) {
-        let entity = if let Some((comp_file, comp)) =
-            graph.resolve_component(file, inst.namespace.as_deref(), &inst.tag)
-        {
-            lower_entity_component(graph, &comp_file, comp)
+    let resolved_comp = graph.resolve_component(file, inst.namespace.as_deref(), &inst.tag);
+    let canonical_ent_id = resolved_comp
+        .as_ref()
+        .and_then(|(_, c)| c.doc.as_ref().and_then(|d| d.string_annotation("id")))
+        .unwrap_or_else(|| hold_id.clone());
+    let is_legacy_kind_entity = resolved_comp
+        .as_ref()
+        .and_then(|(_, c)| c.render.as_ref())
+        .is_some_and(|r| r.args.iter().any(|(k, _)| k == "kind"));
+
+    // Ensure canonical entity is registered in the normalized cast (`book.entities`)
+    if !entity_index.contains_key(&canonical_ent_id) {
+        let entity = if let Some((ref comp_file, comp)) = resolved_comp {
+            lower_entity_component(graph, comp_file, comp)
         } else {
             let mut ent = BookEntity::default();
             ent.unknown
@@ -235,12 +300,16 @@ fn lower_scene_instance(
             ent
         };
         let idx = entities.len();
-        entities.push((ent_id.clone(), entity));
-        entity_index.insert(ent_id.clone(), idx);
+        entities.push((canonical_ent_id.clone(), entity));
+        entity_index.insert(canonical_ent_id.clone(), idx);
     }
 
     // Build `BookHold` from instance args + inline styles + nested children
     let mut hold = BookHold::default();
+    if canonical_ent_id != hold_id {
+        hold.unknown
+            .insert("of".to_string(), Value::String(canonical_ent_id.clone()));
+    }
     let mut transition_props: Vec<(String, Value)> = Vec::new();
 
     for (k, v) in &inst.args {
@@ -255,18 +324,19 @@ fn lower_scene_instance(
                 transition_props.push((k.clone(), expr_to_json_value(&resolved)));
             }
             other => {
-                // Classic Paperclip boolean variant flag (`Her her(standing: true)`) -> sets `form` / `as`
+                // Classic Paperclip boolean variant flag (`Her her(gliding: true)`) -> sets `as`
+                // (and legacy `form` only for `kind:` entities like `voyage.pc`)
                 if matches!(resolved, Expr::Bool(true)) {
-                    let is_bool_variant = graph
-                        .resolve_component(file, inst.namespace.as_deref(), &inst.tag)
-                        .is_some_and(|(_, comp)| {
-                            comp.variants.iter().any(|var| {
-                                matches!(&var.kind, VariantKind::Boolean { name, .. } if name == other)
-                            })
-                        });
+                    let is_bool_variant = resolved_comp.as_ref().is_some_and(|(_, comp)| {
+                        comp.variants.iter().any(|var| {
+                            matches!(&var.kind, VariantKind::Boolean { name, .. } if name == other)
+                        })
+                    });
                     if is_bool_variant {
-                        hold.unknown
-                            .insert("form".to_string(), Value::String(other.to_string()));
+                        if is_legacy_kind_entity {
+                            hold.unknown
+                                .insert("form".to_string(), Value::String(other.to_string()));
+                        }
                         hold.unknown
                             .insert("as".to_string(), Value::String(other.to_string()));
                         continue;
@@ -315,12 +385,32 @@ fn lower_scene_instance(
         hold.children = Some(KeyedList(child_holds));
     }
 
-    Ok((ent_id, hold))
+    Ok((hold_id, hold))
+}
+
+fn is_brushwork_form_key(k: &str) -> bool {
+    matches!(
+        k,
+        "painting"
+            | "thread"
+            | "only"
+            | "body"
+            | "spin"
+            | "still"
+            | "stroke"
+            | "runs"
+            | "solid"
+            | "palette"
+    )
 }
 
 fn lower_entity_component(graph: &PcGraph, file: &str, comp: &ComponentDecl) -> BookEntity {
     let mut ent = BookEntity::default();
     let mut transition_props: Vec<(String, Value)> = Vec::new();
+    let is_legacy_kind = comp
+        .render
+        .as_ref()
+        .is_some_and(|r| r.args.iter().any(|(k, _)| k == "kind"));
 
     // Base properties from component props (including namespaced props)
     for (_ns, prop) in comp.all_props() {
@@ -332,25 +422,38 @@ fn lower_entity_component(graph: &PcGraph, file: &str, comp: &ComponentDecl) -> 
     }
 
     if let Some(ref render) = comp.render {
-        // Root element tag (e.g. `Entity`, `Sphere`, `Landscape`, `Doodle`)
+        let mut base_form = Map::new();
+
+        // Root element args (`label`, or legacy `kind`, `dots`, `painting`, `source`)
         for (k, v) in &render.args {
             let resolved = graph.resolve_expr(file, v);
             if k == "painting" {
-                ent.unknown
-                    .insert(k.clone(), resolve_painting_expr(&resolved));
+                let pval = resolve_painting_expr(&resolved);
+                if is_legacy_kind {
+                    ent.unknown.insert(k.clone(), pval);
+                } else {
+                    base_form.insert(k.clone(), pval);
+                }
             } else {
                 ent.unknown.insert(k.clone(), expr_to_json_value(&resolved));
             }
         }
 
-        // Base style -> entity properties (`say`, `flows`, `arrows`, `body`, `solid`, `spin`, `swing`, `painting`, etc.)
+        // Base style -> entity properties + base form properties
         for style in &render.styles {
             if style.variant_combos.is_empty() {
                 for (k, v) in graph.flatten_style_block(file, style) {
                     if matches!(k.as_str(), "enter" | "exit" | "change") {
                         transition_props.push((k, expr_to_json_value(&v)));
                     } else if k == "painting" {
-                        ent.unknown.insert(k, resolve_painting_expr(&v));
+                        let pval = resolve_painting_expr(&v);
+                        if is_legacy_kind {
+                            ent.unknown.insert(k, pval);
+                        } else {
+                            base_form.insert(k, pval);
+                        }
+                    } else if !is_legacy_kind && is_brushwork_form_key(&k) {
+                        base_form.insert(k, expr_to_json_value(&v));
                     } else {
                         ent.unknown.insert(k, expr_to_json_value(&v));
                     }
@@ -358,9 +461,9 @@ fn lower_entity_component(graph: &PcGraph, file: &str, comp: &ComponentDecl) -> 
             }
         }
 
-        // Both classic Paperclip boolean variants (`variant standing`, `variant walking`) AND
-        // exclusive variants (`variant form = sitting | standing | walking`) -> `forms: { ... }`
-        let mut forms_map = Map::new();
+        // Collect variant poses (`variant gliding`, `variant form = a | b`) -> `forms`
+        let mut variant_order: Vec<String> = Vec::new();
+        let mut variant_forms: BTreeMap<String, Map<String, Value>> = BTreeMap::new();
         for variant in &comp.variants {
             match &variant.kind {
                 VariantKind::Exclusive {
@@ -369,12 +472,16 @@ fn lower_entity_component(graph: &PcGraph, file: &str, comp: &ComponentDecl) -> 
                     initial,
                     ..
                 } => {
-                    if group == "form" {
+                    if is_legacy_kind && group == "form" {
                         ent.unknown
                             .insert("defaultForm".to_string(), Value::String(initial.clone()));
                     }
                     for st in states {
-                        let mut form_obj = Map::new();
+                        if !variant_forms.contains_key(st) {
+                            variant_order.push(st.clone());
+                            variant_forms.insert(st.clone(), Map::new());
+                        }
+                        let form_obj = variant_forms.get_mut(st).unwrap();
                         for style in &render.styles {
                             if style
                                 .variant_combos
@@ -382,17 +489,23 @@ fn lower_entity_component(graph: &PcGraph, file: &str, comp: &ComponentDecl) -> 
                                 .any(|c| c.len() == 1 && c[0] == *st)
                             {
                                 for (k, v) in graph.flatten_style_block(file, style) {
-                                    form_obj.insert(k, expr_to_json_value(&v));
+                                    let val = if k == "painting" {
+                                        resolve_painting_expr(&v)
+                                    } else {
+                                        expr_to_json_value(&v)
+                                    };
+                                    form_obj.insert(k, val);
                                 }
                             }
-                        }
-                        if !form_obj.is_empty() {
-                            forms_map.insert(st.clone(), Value::Object(form_obj));
                         }
                     }
                 }
                 VariantKind::Boolean { name, .. } => {
-                    let mut form_obj = Map::new();
+                    if !variant_forms.contains_key(name) {
+                        variant_order.push(name.clone());
+                        variant_forms.insert(name.clone(), Map::new());
+                    }
+                    let form_obj = variant_forms.get_mut(name).unwrap();
                     for style in &render.styles {
                         if style
                             .variant_combos
@@ -400,90 +513,222 @@ fn lower_entity_component(graph: &PcGraph, file: &str, comp: &ComponentDecl) -> 
                             .any(|c| c.len() == 1 && c[0] == *name)
                         {
                             for (k, v) in graph.flatten_style_block(file, style) {
-                                form_obj.insert(k, expr_to_json_value(&v));
+                                let val = if k == "painting" {
+                                    resolve_painting_expr(&v)
+                                } else {
+                                    expr_to_json_value(&v)
+                                };
+                                form_obj.insert(k, val);
                             }
                         }
-                    }
-                    if !form_obj.is_empty() {
-                        forms_map.insert(name.clone(), Value::Object(form_obj));
                     }
                 }
             }
         }
-        if !forms_map.is_empty() {
-            ent.unknown
-                .insert("forms".to_string(), Value::Object(forms_map));
-        }
 
-        // Child sub-parts inside an entity (`Flow`, `Arrow`, `Bone`/`Swing` + nested `Joint`, `Part`, `Solid`)
-        let mut flows = Vec::new();
-        let mut arrows = Vec::new();
-        let mut swings = Vec::new();
+        // Child sub-parts inside an entity (`Flow`, `Arrow`, `Bone`/`Swing` + nested `Joint`)
+        // Supports per-variant overrides cleanly via Paperclip's own `style variant <v> { ... }`!
+        let mut base_flows = Vec::new();
+        let mut base_arrows = Vec::new();
+        let mut base_swings = Vec::new();
+        let mut var_flows: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+        let mut var_arrows: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+        let mut var_swings: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+
         for ch in &render.children {
             if let ChildNode::Element(ch_el) = ch {
-                let mut obj = Map::new();
-                if let Some(ref el_name) = ch_el.name {
-                    obj.insert("id".to_string(), Value::String(el_name.clone()));
+                let mut arg_obj = Map::new();
+                if is_legacy_kind {
+                    if let Some(ref el_name) = ch_el.name {
+                        arg_obj.insert("id".to_string(), Value::String(el_name.clone()));
+                    }
                 }
                 for (k, v) in &ch_el.args {
-                    obj.insert(
+                    arg_obj.insert(
                         k.clone(),
                         expr_to_json_value(&graph.resolve_expr(file, v)),
                     );
                 }
+
+                // Collect nested `Joint` children on `Bone`/`Swing`
+                let mut joints = Vec::new();
+                if matches!(ch_el.tag.as_str(), "Bone" | "Swing") {
+                    for jnode in &ch_el.children {
+                        if let ChildNode::Element(j_el) = jnode {
+                            if j_el.tag == "Joint" {
+                                let mut jobj = Map::new();
+                                for (jk, jv) in &j_el.args {
+                                    jobj.insert(
+                                        jk.clone(),
+                                        expr_to_json_value(&graph.resolve_expr(file, jv)),
+                                    );
+                                }
+                                for js in &j_el.styles {
+                                    for (jk, jv) in graph.flatten_style_block(file, js) {
+                                        jobj.insert(jk, expr_to_json_value(&jv));
+                                    }
+                                }
+                                joints.push(Value::Object(jobj));
+                            }
+                        }
+                    }
+                    if !joints.is_empty() {
+                        arg_obj.insert("joints".to_string(), Value::Array(joints));
+                    }
+                    arg_obj.remove("id");
+                }
+
+                let has_base_style = ch_el.styles.iter().any(|s| s.variant_combos.is_empty());
+                let variant_styles: Vec<&StyleBlock> = ch_el
+                    .styles
+                    .iter()
+                    .filter(|s| !s.variant_combos.is_empty())
+                    .collect();
+
+                let mut base_obj = arg_obj.clone();
                 for s in &ch_el.styles {
-                    for (k, v) in graph.flatten_style_block(file, s) {
-                        obj.insert(k, expr_to_json_value(&v));
+                    if s.variant_combos.is_empty() {
+                        for (k, v) in graph.flatten_style_block(file, s) {
+                            base_obj.insert(k, expr_to_json_value(&v));
+                        }
                     }
                 }
+
+                let include_in_base = variant_styles.is_empty() || has_base_style;
                 match ch_el.tag.as_str() {
-                    "Flow" => flows.push(Value::Object(obj)),
-                    "Arrow" | "Path" => arrows.push(Value::Object(obj)),
-                    "Bone" | "Swing" => {
-                        // Collect nested `Joint` children into `joints: [...]` for Brushwork's BONES chain!
-                        let mut joints = Vec::new();
-                        for jnode in &ch_el.children {
-                            if let ChildNode::Element(j_el) = jnode {
-                                if j_el.tag == "Joint" {
-                                    let mut jobj = Map::new();
-                                    for (jk, jv) in &j_el.args {
-                                        jobj.insert(
-                                            jk.clone(),
-                                            expr_to_json_value(&graph.resolve_expr(file, jv)),
-                                        );
-                                    }
-                                    for js in &j_el.styles {
-                                        for (jk, jv) in graph.flatten_style_block(file, js) {
-                                            jobj.insert(jk, expr_to_json_value(&jv));
-                                        }
-                                    }
-                                    joints.push(Value::Object(jobj));
+                    "Flow" => {
+                        if include_in_base {
+                            base_flows.push(Value::Object(base_obj.clone()));
+                        }
+                        for vs in &variant_styles {
+                            let mut vobj = base_obj.clone();
+                            for (k, v) in graph.flatten_style_block(file, vs) {
+                                vobj.insert(k, expr_to_json_value(&v));
+                            }
+                            for combo in &vs.variant_combos {
+                                if combo.len() == 1 {
+                                    var_flows
+                                        .entry(combo[0].clone())
+                                        .or_default()
+                                        .push(Value::Object(vobj.clone()));
                                 }
                             }
                         }
-                        if !joints.is_empty() {
-                            obj.insert("joints".to_string(), Value::Array(joints));
+                    }
+                    "Arrow" | "Path" => {
+                        if include_in_base {
+                            base_arrows.push(Value::Object(base_obj.clone()));
                         }
-                        // Remove internal `id` on Brushwork swing objects if redundant so `said.js` reads cleanly
-                        obj.remove("id");
-                        swings.push(Value::Object(obj));
+                        for vs in &variant_styles {
+                            let mut vobj = base_obj.clone();
+                            for (k, v) in graph.flatten_style_block(file, vs) {
+                                vobj.insert(k, expr_to_json_value(&v));
+                            }
+                            for combo in &vs.variant_combos {
+                                if combo.len() == 1 {
+                                    var_arrows
+                                        .entry(combo[0].clone())
+                                        .or_default()
+                                        .push(Value::Object(vobj.clone()));
+                                }
+                            }
+                        }
+                    }
+                    "Bone" | "Swing" => {
+                        if include_in_base {
+                            base_swings.push(Value::Object(base_obj.clone()));
+                        }
+                        for vs in &variant_styles {
+                            let mut vobj = base_obj.clone();
+                            for (k, v) in graph.flatten_style_block(file, vs) {
+                                vobj.insert(k, expr_to_json_value(&v));
+                            }
+                            for combo in &vs.variant_combos {
+                                if combo.len() == 1 {
+                                    var_swings
+                                        .entry(combo[0].clone())
+                                        .or_default()
+                                        .push(Value::Object(vobj.clone()));
+                                }
+                            }
+                        }
                     }
                     other => {
-                        ent.unknown.insert(other.to_lowercase(), Value::Object(obj));
+                        ent.unknown
+                            .insert(other.to_lowercase(), Value::Object(base_obj));
                     }
                 }
             }
         }
-        if !flows.is_empty() {
-            ent.unknown.insert("flows".to_string(), Value::Array(flows));
-        }
-        if !arrows.is_empty() {
-            ent.unknown
-                .insert("arrows".to_string(), Value::Array(arrows));
-        }
-        if !swings.is_empty() {
-            ent.unknown
-                .insert("swing".to_string(), Value::Array(swings));
+
+        if is_legacy_kind {
+            if !base_flows.is_empty() {
+                ent.unknown
+                    .insert("flows".to_string(), Value::Array(base_flows));
+            }
+            if !base_arrows.is_empty() {
+                ent.unknown
+                    .insert("arrows".to_string(), Value::Array(base_arrows));
+            }
+            if !base_swings.is_empty() {
+                ent.unknown
+                    .insert("swing".to_string(), Value::Array(base_swings));
+            }
+            let mut forms_map = Map::new();
+            for vname in variant_order {
+                if let Some(mut fm) = variant_forms.remove(&vname) {
+                    if let Some(fl) = var_flows.remove(&vname) {
+                        fm.insert("flows".to_string(), Value::Array(fl));
+                    }
+                    if let Some(ar) = var_arrows.remove(&vname) {
+                        fm.insert("arrows".to_string(), Value::Array(ar));
+                    }
+                    if let Some(sw) = var_swings.remove(&vname) {
+                        fm.insert("swing".to_string(), Value::Array(sw));
+                    }
+                    if !fm.is_empty() {
+                        forms_map.insert(vname, Value::Object(fm));
+                    }
+                }
+            }
+            if !forms_map.is_empty() {
+                ent.unknown
+                    .insert("forms".to_string(), Value::Object(forms_map));
+            }
+        } else {
+            if !base_flows.is_empty() {
+                base_form.insert("flows".to_string(), Value::Array(base_flows));
+            }
+            if !base_arrows.is_empty() {
+                base_form.insert("arrows".to_string(), Value::Array(base_arrows));
+            }
+            if !base_swings.is_empty() {
+                base_form.insert("swing".to_string(), Value::Array(base_swings));
+            }
+            let mut forms_map = Map::new();
+            if !base_form.is_empty() {
+                forms_map.insert("main".to_string(), Value::Object(base_form));
+            }
+            for vname in variant_order {
+                if let Some(mut fm) = variant_forms.remove(&vname) {
+                    if let Some(fl) = var_flows.remove(&vname) {
+                        fm.insert("flows".to_string(), Value::Array(fl));
+                    }
+                    if let Some(ar) = var_arrows.remove(&vname) {
+                        fm.insert("arrows".to_string(), Value::Array(ar));
+                    }
+                    if let Some(sw) = var_swings.remove(&vname) {
+                        fm.insert("swing".to_string(), Value::Array(sw));
+                    }
+                    if !fm.is_empty() {
+                        forms_map.insert(vname, Value::Object(fm));
+                    }
+                }
+            }
+            if !forms_map.is_empty() {
+                ent.unknown
+                    .insert("forms".to_string(), Value::Object(forms_map));
+            }
         }
     }
 
@@ -543,8 +788,8 @@ fn lower_entity_component(graph: &PcGraph, file: &str, comp: &ComponentDecl) -> 
     ent
 }
 
-/// Convert `asset("sources/boat.png", layer: "subject")` or `"src.subject"` into the
-/// canonical painting key (`src.boat.subject` / `src.subject`) used inside `book.paintings`.
+/// Convert `asset("sources/boat.png", layer: "subject")`, `asset("paintings/starry.sky.json")`,
+/// or `"src.subject"` into the canonical painting key used inside `book.paintings`.
 fn resolve_painting_expr(expr: &Expr) -> Value {
     if let Expr::FunctionCall { name, args } = expr {
         if name == "asset" {
@@ -552,6 +797,10 @@ fn resolve_painting_expr(expr: &Expr) -> Value {
                 .first()
                 .and_then(|a| a.value.as_str_like())
                 .unwrap_or("artwork");
+            if let Some(rest) = src_path.strip_prefix("paintings/") {
+                let key = rest.strip_suffix(".json").unwrap_or(rest);
+                return Value::String(key.to_string());
+            }
             let stem = std::path::Path::new(src_path)
                 .file_stem()
                 .and_then(|s| s.to_str())
@@ -568,6 +817,54 @@ fn resolve_painting_expr(expr: &Expr) -> Value {
         }
     }
     expr_to_json_value(expr)
+}
+
+fn transition_canonical_key(tr: &NamedTransitionDecl) -> String {
+    tr.doc
+        .as_ref()
+        .and_then(|d| d.string_annotation("id"))
+        .unwrap_or_else(|| tr.name.clone())
+}
+
+fn lower_named_transition(graph: &PcGraph, file: &str, tr: &NamedTransitionDecl) -> Value {
+    let mut map = Map::new();
+    for d in &tr.props {
+        let resolved = graph.resolve_expr(file, &d.value);
+        map.insert(d.name.clone(), expr_to_json_value(&resolved));
+    }
+    Value::Object(map)
+}
+
+fn resolve_transition_arg(
+    graph: &PcGraph,
+    file: &str,
+    expr: &Expr,
+) -> Option<(String, Option<Value>)> {
+    match expr {
+        Expr::Reference(path) => {
+            if let Some((tr_file, tr)) = graph.resolve_transition(file, path) {
+                Some((
+                    transition_canonical_key(tr),
+                    Some(lower_named_transition(graph, &tr_file, tr)),
+                ))
+            } else {
+                path.segments.last().map(|s| (s.clone(), None))
+            }
+        }
+        Expr::Keyword(word) => {
+            let single = RefPath::single(word.as_str());
+            if let Some((tr_file, tr)) = graph.resolve_transition(file, &single) {
+                Some((
+                    transition_canonical_key(tr),
+                    Some(lower_named_transition(graph, &tr_file, tr)),
+                ))
+            } else {
+                Some((word.clone(), None))
+            }
+        }
+        Expr::Str(s) => Some((s.clone(), None)),
+        _ => None,
+    }
 }
 
 fn parse_phase_from_decls(
@@ -786,4 +1083,980 @@ fn expr_to_pair(expr: &Expr) -> Option<[f64; 2]> {
         }
     }
     None
+}
+
+// ============================================================================
+// Canonical Reverse Emitter: `BookDocument` -> Idiomatic Paperclip `.pc` AST
+// ============================================================================
+
+const RESERVED_PC_WORDS: &[&str] = &[
+    "style", "variant", "component", "render", "prop", "token", "import", "public", "export",
+    "target", "namespace", "transition", "trigger", "slot", "text", "true", "false", "as",
+    "extends", "var", "blend", "insert", "override", "script", "default", "on",
+];
+
+fn is_valid_pc_ident(s: &str) -> bool {
+    let mut chars = s.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    if !(first.is_ascii_alphabetic() || first == '_') {
+        return false;
+    }
+    if !chars.all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        return false;
+    }
+    !RESERVED_PC_WORDS.contains(&s)
+}
+
+fn sanitize_ident(raw: &str, pascal: bool) -> String {
+    let parts: Vec<String> = raw
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|p| !p.is_empty())
+        .map(str::to_string)
+        .collect();
+    if parts.is_empty() {
+        return if pascal { "Item".into() } else { "item".into() };
+    }
+    let mut out = if pascal {
+        parts
+            .iter()
+            .map(|p| {
+                let mut ch = p.chars();
+                match ch.next() {
+                    Some(c) => format!("{}{}", c.to_ascii_uppercase(), ch.as_str()),
+                    None => String::new(),
+                }
+            })
+            .collect::<String>()
+    } else {
+        let mut s = parts[0].to_ascii_lowercase();
+        for p in &parts[1..] {
+            let mut ch = p.chars();
+            if let Some(c) = ch.next() {
+                s.push(c.to_ascii_uppercase());
+                s.push_str(ch.as_str());
+            }
+        }
+        s
+    };
+    if out.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+        out = format!("{}{out}", if pascal { "V" } else { "v" });
+    }
+    if RESERVED_PC_WORDS.contains(&out.as_str()) {
+        out.push_str("Item");
+    }
+    out
+}
+
+fn painting_value_to_pc_expr(val: &Value) -> Expr {
+    if let Some(key) = val.as_str() {
+        return Expr::FunctionCall {
+            name: "asset".to_string(),
+            args: vec![CallArg {
+                name: None,
+                value: Expr::Str(format!("paintings/{key}.json")),
+            }],
+        };
+    }
+    crate::skin::json_value_to_expr(val)
+}
+
+fn push_behavior_children(
+    children: &mut Vec<ChildNode>,
+    tag: &str,
+    items: &[Value],
+    variant_name: Option<&str>,
+    seq: &mut usize,
+) {
+    for item in items {
+        let Some(obj) = item.as_object() else {
+            continue;
+        };
+        *seq += 1;
+        let mut args: Vec<(String, Expr)> = Vec::new();
+        let mut style_decls: Vec<Decl> = Vec::new();
+        let mut joint_children: Vec<ChildNode> = Vec::new();
+
+        for (k, v) in obj {
+            if tag == "Bone" && k == "joints" {
+                if let Some(jarr) = v.as_array() {
+                    for jitem in jarr {
+                        if let Some(jobj) = jitem.as_object() {
+                            *seq += 1;
+                            let jargs = jobj
+                                .iter()
+                                .map(|(jk, jv)| (jk.clone(), crate::skin::json_value_to_expr(jv)))
+                                .collect();
+                            joint_children.push(ChildNode::Element(ElementNode {
+                                id: format!("joint-{seq}"),
+                                namespace: None,
+                                tag: "Joint".to_string(),
+                                name: None,
+                                extends: None,
+                                args: jargs,
+                                styles: Vec::new(),
+                                overrides: Vec::new(),
+                                children: Vec::new(),
+                                doc: None,
+                                span: Span::default(),
+                            }));
+                        }
+                    }
+                }
+                continue;
+            }
+            let expr = crate::skin::json_value_to_expr(v);
+            if variant_name.is_some() {
+                style_decls.push(Decl {
+                    id: format!("bd-{seq}-{}", style_decls.len()),
+                    name: k.clone(),
+                    value: expr,
+                    span: Span::default(),
+                });
+            } else {
+                args.push((k.clone(), expr));
+            }
+        }
+
+        let styles = if let Some(vname) = variant_name {
+            vec![StyleBlock {
+                id: format!("bst-{seq}"),
+                is_public: false,
+                name: None,
+                variant_combos: vec![vec![vname.to_string()]],
+                extends: Vec::new(),
+                declarations: style_decls,
+                span: Span::default(),
+            }]
+        } else {
+            Vec::new()
+        };
+
+        children.push(ChildNode::Element(ElementNode {
+            id: format!("beh-{seq}"),
+            namespace: None,
+            tag: tag.to_string(),
+            name: None,
+            extends: None,
+            args,
+            styles,
+            overrides: Vec::new(),
+            children: joint_children,
+            doc: None,
+            span: Span::default(),
+        }));
+    }
+}
+
+fn value_as_list(v: &Value) -> Vec<Value> {
+    match v {
+        Value::Array(arr) => arr.clone(),
+        Value::Object(_) => vec![v.clone()],
+        _ => Vec::new(),
+    }
+}
+
+/// Extract a pure `target any` `theme.pc` [`Document`] containing palette color tokens from a [`BookDocument`].
+pub fn book_theme_to_pc(book: &BookDocument) -> Document {
+    let mut colors: Vec<String> = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+
+    let mut push_hex = |s: &str| {
+        let trimmed = s.trim();
+        if trimmed.len() >= 7
+            && trimmed.starts_with('#')
+            && trimmed[1..7].chars().all(|c| c.is_ascii_hexdigit())
+        {
+            let hx = trimmed[..7].to_ascii_lowercase();
+            if seen.insert(hx.clone()) {
+                colors.push(hx);
+            }
+        }
+    };
+
+    if let Some(ref pal) = book.palette {
+        for v in pal.values() {
+            if let Some(s) = v.as_str() {
+                push_hex(s);
+            }
+        }
+    }
+    if let Some(paintings) = book.unknown.get("paintings").and_then(Value::as_object) {
+        for pv in paintings.values() {
+            if let Some(arr) = pv.get("palette").and_then(Value::as_array) {
+                for c in arr {
+                    if let Some(s) = c.as_str() {
+                        push_hex(s);
+                    }
+                }
+            }
+        }
+    }
+    for (_, ent) in &book.entities.0 {
+        if let Some(forms) = ent.unknown.get("forms").and_then(Value::as_object) {
+            for fv in forms.values() {
+                if let Some(p) = fv.get("painting").and_then(Value::as_object) {
+                    for k in ["colours", "palette"] {
+                        if let Some(arr) = p.get(k).and_then(Value::as_array) {
+                            for c in arr {
+                                if let Some(s) = c.as_str() {
+                                    push_hex(s);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if colors.is_empty() {
+        colors = vec![
+            "#f6f1e6".into(),
+            "#1d2230".into(),
+            "#c85a3a".into(),
+            "#4e7a9e".into(),
+            "#e8c47a".into(),
+        ];
+    }
+
+    let names = [
+        "ink", "deep", "accent", "warm", "far", "paper", "highlight", "mid", "shadow", "mist",
+    ];
+    let tokens: Vec<TokenDecl> = colors
+        .into_iter()
+        .take(10)
+        .enumerate()
+        .map(|(i, hx)| TokenDecl {
+            id: format!("tok-{i}"),
+            is_public: true,
+            name: names
+                .get(i)
+                .map(|s| (*s).to_string())
+                .unwrap_or_else(|| format!("swatch{}", i + 1)),
+            value: Expr::HexColor(hx),
+            doc: None,
+            span: Span::default(),
+        })
+        .collect();
+
+    Document {
+        id: "theme-doc".to_string(),
+        target: Some("any".to_string()),
+        imports: Vec::new(),
+        namespaces: vec![NamespaceDecl {
+            id: "ns-palette".to_string(),
+            is_public: true,
+            name: "palette".to_string(),
+            tokens,
+            styles: Vec::new(),
+            triggers: Vec::new(),
+            transitions: Vec::new(),
+            namespaces: Vec::new(),
+            span: Span::default(),
+        }],
+        tokens: Vec::new(),
+        styles: Vec::new(),
+        triggers: Vec::new(),
+        transitions: Vec::new(),
+        components: Vec::new(),
+        frames: Vec::new(),
+    }
+}
+
+/// Convert any canonical [`BookDocument`] into a lossless, idiomatic `target dotwork/brushwork`
+/// Paperclip [`Document`] with:
+/// - Named `transition` presets inside `namespace motion { ... }` referenced by typed symbol (`motion.wind`)
+/// - Clean single-form entities (no dummy `variant is`) and Paperclip `variant` poses for multi-form entities
+/// - First-class `Flow`, `Arrow`, and `Bone`/`Joint` child elements (varying via `style variant <v>`)
+/// - Typed `asset("paintings/<key>.json")` references for baked point clouds
+pub fn book_to_pc(book: &BookDocument) -> Document {
+    let mut seq = 0usize;
+    let title = book
+        .unknown
+        .get("title")
+        .and_then(Value::as_str)
+        .or(book.name.as_deref())
+        .unwrap_or("Brushwork Book");
+
+    // 1. Named transition presets (`book.unknown["changes"]`) -> `public namespace motion { transition ... }`
+    let mut change_ident_by_key: BTreeMap<String, String> = BTreeMap::new();
+    let mut motion_transitions: Vec<NamedTransitionDecl> = Vec::new();
+    if let Some(changes) = book.unknown.get("changes").and_then(Value::as_object) {
+        for (ck, cv) in changes {
+            let ident = if is_valid_pc_ident(ck) {
+                ck.clone()
+            } else {
+                sanitize_ident(ck, false)
+            };
+            change_ident_by_key.insert(ck.clone(), ident.clone());
+            let mut props = Vec::new();
+            if let Some(cobj) = cv.as_object() {
+                for (pk, pv) in cobj {
+                    seq += 1;
+                    props.push(Decl {
+                        id: format!("tp-{seq}"),
+                        name: pk.clone(),
+                        value: crate::skin::json_value_to_expr(pv),
+                        span: Span::default(),
+                    });
+                }
+            }
+            seq += 1;
+            let tr_doc = (ident != *ck).then(|| DocComment {
+                text: String::new(),
+                annotations: vec![DocAnnotation {
+                    name: "id".to_string(),
+                    args: vec![CallArg {
+                        name: None,
+                        value: Expr::Str(ck.clone()),
+                    }],
+                }],
+            });
+            motion_transitions.push(NamedTransitionDecl {
+                id: format!("tr-{seq}"),
+                is_public: true,
+                name: ident,
+                props,
+                doc: tr_doc,
+                span: Span::default(),
+            });
+        }
+    }
+
+    let namespaces = if motion_transitions.is_empty() {
+        Vec::new()
+    } else {
+        vec![NamespaceDecl {
+            id: "ns-motion".to_string(),
+            is_public: true,
+            name: "motion".to_string(),
+            tokens: Vec::new(),
+            styles: Vec::new(),
+            triggers: Vec::new(),
+            transitions: motion_transitions,
+            namespaces: Vec::new(),
+            span: Span::default(),
+        }]
+    };
+
+    // 2. Cast entities (`book.entities`) -> `public component <CompName>`
+    struct EntityMeta {
+        comp_name: String,
+        base_form_key: Option<String>,
+        variant_by_form_key: BTreeMap<String, String>,
+    }
+    let mut entity_meta: BTreeMap<String, EntityMeta> = BTreeMap::new();
+    let mut used_comp_names: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let mut components: Vec<ComponentDecl> = Vec::new();
+
+    for (ent_id, ent) in &book.entities.0 {
+        let base_label = ent
+            .unknown
+            .get("label")
+            .and_then(Value::as_str)
+            .unwrap_or(ent_id.as_str());
+        let base_pascal = sanitize_ident(base_label, true);
+        let mut comp_name = base_pascal.clone();
+        let mut suffix = 2usize;
+        while used_comp_names.contains(&comp_name) {
+            comp_name = format!("{base_pascal}{suffix}");
+            suffix += 1;
+        }
+        used_comp_names.insert(comp_name.clone());
+
+        let mut render_args: Vec<(String, Expr)> = Vec::new();
+        if let Some(lbl) = ent.unknown.get("label").and_then(Value::as_str) {
+            render_args.push(("label".to_string(), Expr::Str(lbl.to_string())));
+        }
+
+        let mut base_style_decls: Vec<Decl> = Vec::new();
+        let mut variant_decls: Vec<VariantDecl> = Vec::new();
+        let mut style_blocks: Vec<StyleBlock> = Vec::new();
+        let mut entity_children: Vec<ChildNode> = Vec::new();
+
+        // Extract forms cleanly, choosing the cleanest form (no form-level entity-key override) as base pose
+        let mut forms_entries: Vec<(String, Map<String, Value>)> = ent
+            .unknown
+            .get("forms")
+            .and_then(Value::as_object)
+            .map(|m| {
+                m.iter()
+                    .filter_map(|(fk, fv)| fv.as_object().map(|o| (fk.clone(), o.clone())))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if forms_entries.len() > 1 {
+            if let Some(best_idx) = forms_entries
+                .iter()
+                .position(|(k, _)| matches!(k.as_str(), "is" | "main" | "default" | "idle" | "base"))
+                .or_else(|| {
+                    forms_entries
+                        .iter()
+                        .position(|(_, o)| !o.contains_key("density") && !o.contains_key("brush"))
+                })
+            {
+                if best_idx > 0 {
+                    let base = forms_entries.remove(best_idx);
+                    forms_entries.insert(0, base);
+                }
+            }
+        }
+
+        let base_form_key = forms_entries.first().map(|(k, _)| k.clone());
+        let mut variant_by_form_key: BTreeMap<String, String> = BTreeMap::new();
+        let mut used_variants: std::collections::BTreeSet<String> =
+            std::collections::BTreeSet::new();
+
+        // Entity-level properties (e.g. `density`, `dots`, `brush`, `paint`, `arc`, `varies`, `loose`)
+        for (ek, ev) in &ent.unknown {
+            if matches!(ek.as_str(), "label" | "forms") {
+                continue;
+            }
+            let adjusted = if ek == "paint" {
+                if let Some(pobj) = ev.as_object() {
+                    let mut cloned = pobj.clone();
+                    if let Some(pas) = cloned.get("as").and_then(Value::as_str) {
+                        if base_form_key.as_deref() == Some(pas) {
+                            cloned.insert("as".to_string(), Value::String("main".to_string()));
+                        }
+                    }
+                    Value::Object(cloned)
+                } else {
+                    ev.clone()
+                }
+            } else {
+                ev.clone()
+            };
+            seq += 1;
+            base_style_decls.push(Decl {
+                id: format!("ed-{seq}"),
+                name: ek.clone(),
+                value: crate::skin::json_value_to_expr(&adjusted),
+                span: Span::default(),
+            });
+        }
+
+        // First form -> base `style { ... }` + base `Flow` / `Arrow` / `Bone` children (zero dummy `variant is`!)
+        if let Some((_, first_form)) = forms_entries.first() {
+            for (fk, fv) in first_form {
+                match fk.as_str() {
+                    "flows" => {
+                        push_behavior_children(
+                            &mut entity_children,
+                            "Flow",
+                            &value_as_list(fv),
+                            None,
+                            &mut seq,
+                        );
+                    }
+                    "arrows" => {
+                        push_behavior_children(
+                            &mut entity_children,
+                            "Arrow",
+                            &value_as_list(fv),
+                            None,
+                            &mut seq,
+                        );
+                    }
+                    "swing" => {
+                        push_behavior_children(
+                            &mut entity_children,
+                            "Bone",
+                            &value_as_list(fv),
+                            None,
+                            &mut seq,
+                        );
+                    }
+                    "painting" => {
+                        seq += 1;
+                        base_style_decls.push(Decl {
+                            id: format!("fd-{seq}"),
+                            name: fk.clone(),
+                            value: painting_value_to_pc_expr(fv),
+                            span: Span::default(),
+                        });
+                    }
+                    _ => {
+                        seq += 1;
+                        base_style_decls.push(Decl {
+                            id: format!("fd-{seq}"),
+                            name: fk.clone(),
+                            value: crate::skin::json_value_to_expr(fv),
+                            span: Span::default(),
+                        });
+                    }
+                }
+            }
+        }
+
+        if !base_style_decls.is_empty() {
+            seq += 1;
+            style_blocks.push(StyleBlock {
+                id: format!("es-{seq}"),
+                is_public: false,
+                name: None,
+                variant_combos: Vec::new(),
+                extends: Vec::new(),
+                declarations: base_style_decls,
+                span: Span::default(),
+            });
+        }
+
+        // Additional forms -> real Paperclip `variant <vname>` + `style variant <vname> { ... }`
+        for (fk, fobj) in forms_entries.iter().skip(1) {
+            let base_v = if is_valid_pc_ident(fk) {
+                fk.clone()
+            } else {
+                sanitize_ident(fk, false)
+            };
+            let mut vname = base_v.clone();
+            let mut vsuf = 2usize;
+            while used_variants.contains(&vname) {
+                vname = format!("{base_v}{vsuf}");
+                vsuf += 1;
+            }
+            used_variants.insert(vname.clone());
+            variant_by_form_key.insert(fk.clone(), vname.clone());
+
+            seq += 1;
+            variant_decls.push(VariantDecl {
+                id: format!("var-{seq}"),
+                kind: VariantKind::Boolean {
+                    name: vname.clone(),
+                    triggers: Vec::new(),
+                },
+                span: Span::default(),
+            });
+
+            let mut v_decls: Vec<Decl> = Vec::new();
+            for (k, v) in fobj {
+                match k.as_str() {
+                    "flows" => {
+                        push_behavior_children(
+                            &mut entity_children,
+                            "Flow",
+                            &value_as_list(v),
+                            Some(&vname),
+                            &mut seq,
+                        );
+                    }
+                    "arrows" => {
+                        push_behavior_children(
+                            &mut entity_children,
+                            "Arrow",
+                            &value_as_list(v),
+                            Some(&vname),
+                            &mut seq,
+                        );
+                    }
+                    "swing" => {
+                        push_behavior_children(
+                            &mut entity_children,
+                            "Bone",
+                            &value_as_list(v),
+                            Some(&vname),
+                            &mut seq,
+                        );
+                    }
+                    "painting" => {
+                        seq += 1;
+                        v_decls.push(Decl {
+                            id: format!("vd-{seq}"),
+                            name: k.clone(),
+                            value: painting_value_to_pc_expr(v),
+                            span: Span::default(),
+                        });
+                    }
+                    _ => {
+                        seq += 1;
+                        v_decls.push(Decl {
+                            id: format!("vd-{seq}"),
+                            name: k.clone(),
+                            value: crate::skin::json_value_to_expr(v),
+                            span: Span::default(),
+                        });
+                    }
+                }
+            }
+
+            if !v_decls.is_empty() {
+                seq += 1;
+                style_blocks.push(StyleBlock {
+                    id: format!("vs-{seq}"),
+                    is_public: false,
+                    name: None,
+                    variant_combos: vec![vec![vname.clone()]],
+                    extends: Vec::new(),
+                    declarations: v_decls,
+                    span: Span::default(),
+                });
+            }
+        }
+
+        // Preserve canonical entity ID via `@id("<ent_id>")` so `of:` sharing & cast keys round-trip 1-to-1
+        let doc = Some(DocComment {
+            text: String::new(),
+            annotations: vec![DocAnnotation {
+                name: "id".to_string(),
+                args: vec![CallArg {
+                    name: None,
+                    value: Expr::Str(ent_id.clone()),
+                }],
+            }],
+        });
+
+        seq += 1;
+        components.push(ComponentDecl {
+            id: format!("comp-{seq}"),
+            is_public: true,
+            name: comp_name.clone(),
+            doc,
+            scripts: Vec::new(),
+            props: Vec::new(),
+            namespaces: Vec::new(),
+            variants: variant_decls,
+            transitions: Vec::new(),
+            blends: Vec::new(),
+            render: Some(ElementNode {
+                id: format!("ent-{seq}"),
+                namespace: None,
+                tag: "Entity".to_string(),
+                name: None,
+                extends: None,
+                args: render_args,
+                styles: style_blocks,
+                overrides: Vec::new(),
+                children: entity_children,
+                doc: None,
+                span: Span::default(),
+            }),
+            span: Span::default(),
+        });
+
+        entity_meta.insert(
+            ent_id.clone(),
+            EntityMeta {
+                comp_name,
+                base_form_key,
+                variant_by_form_key,
+            },
+        );
+    }
+
+    // Helper to convert a hold (+ recursive nested children) into a Paperclip component instance
+    fn build_hold_element(
+        hold_id: &str,
+        hold: &BookHold,
+        entity_meta: &BTreeMap<String, EntityMeta>,
+        seq: &mut usize,
+    ) -> ElementNode {
+        let target_ent = hold
+            .unknown
+            .get("of")
+            .and_then(Value::as_str)
+            .unwrap_or(hold_id);
+        let meta = entity_meta.get(target_ent);
+        let tag = meta
+            .map(|m| m.comp_name.clone())
+            .unwrap_or_else(|| sanitize_ident(target_ent, true));
+
+        let mut args: Vec<(String, Expr)> = Vec::new();
+        let el_name = if is_valid_pc_ident(hold_id) {
+            Some(hold_id.to_string())
+        } else {
+            args.push(("id".to_string(), Expr::Str(hold_id.to_string())));
+            None
+        };
+
+        // Variant pose activation via typed boolean variant flag (NOT stringly-typed `as:`)
+        if let Some(as_form) = hold.unknown.get("as").and_then(Value::as_str) {
+            if let Some(m) = meta {
+                if m.base_form_key.as_deref() != Some(as_form) {
+                    if let Some(vname) = m.variant_by_form_key.get(as_form) {
+                        args.push((vname.clone(), Expr::Bool(true)));
+                    } else {
+                        args.push(("as".to_string(), Expr::Str(as_form.to_string())));
+                    }
+                }
+            } else {
+                args.push(("as".to_string(), Expr::Str(as_form.to_string())));
+            }
+        }
+
+        if let Some([x, y]) = hold.at {
+            args.push((
+                "at".to_string(),
+                Expr::List(vec![Expr::Number(x), Expr::Number(y)]),
+            ));
+        }
+        if let Some(sz) = hold.size {
+            args.push(("size".to_string(), Expr::Number(sz)));
+        }
+        if let Some(ref on) = hold.on {
+            args.push(("on".to_string(), Expr::Str(on.clone())));
+        }
+        if let Some(ref pal) = hold.palette {
+            args.push(("palette".to_string(), crate::skin::json_value_to_expr(pal)));
+        }
+        for (hk, hv) in &hold.unknown {
+            if matches!(hk.as_str(), "of" | "as") {
+                continue;
+            }
+            args.push((hk.clone(), crate::skin::json_value_to_expr(hv)));
+        }
+
+        let mut child_nodes: Vec<ChildNode> = Vec::new();
+        if let Some(ref children) = hold.children {
+            for (cid, chold) in &children.0 {
+                child_nodes.push(ChildNode::Element(build_hold_element(
+                    cid,
+                    chold,
+                    entity_meta,
+                    seq,
+                )));
+            }
+        }
+
+        *seq += 1;
+        ElementNode {
+            id: format!("hold-{seq}"),
+            namespace: None,
+            tag,
+            name: el_name,
+            extends: None,
+            args,
+            styles: Vec::new(),
+            overrides: Vec::new(),
+            children: child_nodes,
+            doc: None,
+            span: Span::default(),
+        }
+    }
+
+    // 3. Root Book component (`render Book(title: "...", change: motion.<c>)`)
+    let mut book_args: Vec<(String, Expr)> =
+        vec![("title".to_string(), Expr::Str(title.to_string()))];
+    if let Some(default_change) = book.unknown.get("change").and_then(Value::as_str) {
+        if let Some(ident) = change_ident_by_key.get(default_change) {
+            book_args.push((
+                "change".to_string(),
+                Expr::Reference(RefPath {
+                    segments: vec!["motion".to_string(), ident.clone()],
+                }),
+            ));
+        } else {
+            book_args.push(("change".to_string(), Expr::Str(default_change.to_string())));
+        }
+    }
+
+    let mut book_style_decls: Vec<Decl> = Vec::new();
+    for (bk, bv) in &book.unknown {
+        if matches!(bk.as_str(), "title" | "changes" | "change" | "paintings") {
+            continue;
+        }
+        seq += 1;
+        book_style_decls.push(Decl {
+            id: format!("bkd-{seq}"),
+            name: bk.clone(),
+            value: crate::skin::json_value_to_expr(bv),
+            span: Span::default(),
+        });
+    }
+    let book_styles = if book_style_decls.is_empty() {
+        Vec::new()
+    } else {
+        seq += 1;
+        vec![StyleBlock {
+            id: format!("bks-{seq}"),
+            is_public: false,
+            name: None,
+            variant_combos: Vec::new(),
+            extends: Vec::new(),
+            declarations: book_style_decls,
+            span: Span::default(),
+        }]
+    };
+
+    let mut book_children: Vec<ChildNode> = Vec::new();
+    if let Some(ref backplates) = book.backplates {
+        for bp in backplates {
+            let mut bp_args = Vec::new();
+            if let Some(ref lbl) = bp.label {
+                bp_args.push(("label".to_string(), Expr::Str(lbl.clone())));
+            }
+            if let Some(ref c) = bp.color {
+                bp_args.push(("color".to_string(), Expr::HexColor(c.clone())));
+            }
+            bp_args.push(("depth".to_string(), Expr::Number(bp.depth)));
+            bp_args.push(("size".to_string(), Expr::Number(bp.size)));
+            if let Some([px, py]) = bp.parallax {
+                bp_args.push((
+                    "parallax".to_string(),
+                    Expr::List(vec![Expr::Number(px), Expr::Number(py)]),
+                ));
+            }
+            if let Some(op) = bp.opacity {
+                bp_args.push(("opacity".to_string(), Expr::Number(op)));
+            }
+            seq += 1;
+            book_children.push(ChildNode::Element(ElementNode {
+                id: format!("bp-{seq}"),
+                namespace: None,
+                tag: "Backplate".to_string(),
+                name: is_valid_pc_ident(&bp.id).then(|| bp.id.clone()),
+                extends: None,
+                args: bp_args,
+                styles: Vec::new(),
+                overrides: Vec::new(),
+                children: Vec::new(),
+                doc: None,
+                span: Span::default(),
+            }));
+        }
+    }
+
+    let mut used_scene_aliases: std::collections::BTreeSet<String> =
+        std::collections::BTreeSet::new();
+    for (idx, sc) in book.scenes.iter().enumerate() {
+        let sc_name = sc
+            .name
+            .clone()
+            .unwrap_or_else(|| format!("Scene {}", idx + 1));
+        let base_alias = sanitize_ident(&sc_name, false);
+        let mut sc_alias = base_alias.clone();
+        let mut snum = 2usize;
+        while used_scene_aliases.contains(&sc_alias) || matches!(sc_alias.as_str(), "scene" | "book") {
+            sc_alias = format!("{base_alias}{snum}");
+            snum += 1;
+        }
+        used_scene_aliases.insert(sc_alias.clone());
+
+        let mut sc_args: Vec<(String, Expr)> = vec![("name".to_string(), Expr::Str(sc_name))];
+        if let Some(sc_ch_val) = sc.unknown.get("change") {
+            if let Some(sc_ch) = sc_ch_val.as_str() {
+                if let Some(ident) = change_ident_by_key.get(sc_ch) {
+                    sc_args.push((
+                        "change".to_string(),
+                        Expr::Reference(RefPath {
+                            segments: vec!["motion".to_string(), ident.clone()],
+                        }),
+                    ));
+                } else {
+                    sc_args.push(("change".to_string(), Expr::Str(sc_ch.to_string())));
+                }
+            } else {
+                sc_args.push((
+                    "change".to_string(),
+                    crate::skin::json_value_to_expr(sc_ch_val),
+                ));
+            }
+        }
+
+        let mut sc_style_decls = Vec::new();
+        for (sk, sv) in &sc.unknown {
+            if sk == "change" {
+                continue;
+            }
+            seq += 1;
+            sc_style_decls.push(Decl {
+                id: format!("scd-{seq}"),
+                name: sk.clone(),
+                value: crate::skin::json_value_to_expr(sv),
+                span: Span::default(),
+            });
+        }
+        let sc_styles = if sc_style_decls.is_empty() {
+            Vec::new()
+        } else {
+            seq += 1;
+            vec![StyleBlock {
+                id: format!("scs-{seq}"),
+                is_public: false,
+                name: None,
+                variant_combos: Vec::new(),
+                extends: Vec::new(),
+                declarations: sc_style_decls,
+                span: Span::default(),
+            }]
+        };
+
+        let mut hold_children: Vec<ChildNode> = Vec::new();
+        if let Some(ref holds) = sc.holds {
+            for (hid, hval) in &holds.0 {
+                hold_children.push(ChildNode::Element(build_hold_element(
+                    hid,
+                    hval,
+                    &entity_meta,
+                    &mut seq,
+                )));
+            }
+        }
+
+        seq += 1;
+        book_children.push(ChildNode::Element(ElementNode {
+            id: format!("scene-{seq}"),
+            namespace: None,
+            tag: "Scene".to_string(),
+            name: Some(sc_alias),
+            extends: None,
+            args: sc_args,
+            styles: sc_styles,
+            overrides: Vec::new(),
+            children: hold_children,
+            doc: None,
+            span: Span::default(),
+        }));
+    }
+
+    let mut book_comp_name = sanitize_ident(title, true);
+    if used_comp_names.contains(&book_comp_name) {
+        book_comp_name.push_str("Book");
+    }
+
+    seq += 1;
+    components.push(ComponentDecl {
+        id: format!("comp-book-{seq}"),
+        is_public: true,
+        name: book_comp_name,
+        doc: None,
+        scripts: Vec::new(),
+        props: Vec::new(),
+        namespaces: Vec::new(),
+        variants: Vec::new(),
+        transitions: Vec::new(),
+        blends: Vec::new(),
+        render: Some(ElementNode {
+            id: format!("book-{seq}"),
+            namespace: None,
+            tag: "Book".to_string(),
+            name: None,
+            extends: None,
+            args: book_args,
+            styles: book_styles,
+            overrides: Vec::new(),
+            children: book_children,
+            doc: None,
+            span: Span::default(),
+        }),
+        span: Span::default(),
+    });
+
+    Document {
+        id: "brushwork-doc".to_string(),
+        target: Some("dotwork/brushwork".to_string()),
+        imports: vec![ImportDecl {
+            id: "imp-theme".to_string(),
+            path: "./theme.pc".to_string(),
+            namespace: "theme".to_string(),
+            span: Span::default(),
+        }],
+        namespaces,
+        tokens: Vec::new(),
+        styles: Vec::new(),
+        triggers: Vec::new(),
+        transitions: Vec::new(),
+        components,
+        frames: Vec::new(),
+    }
 }
