@@ -572,18 +572,23 @@ export function createRendererCore(
       };
     };
 
-    const { change: _bookChange, ...bookRest } = nextBook as Record<string, unknown>;
-    const compileBook = {
+    const { change: _bookChange, name: bookName, ...bookRest } = nextBook as Record<string, unknown>;
+    const compileBook: Record<string, unknown> = {
       ...bookRest,
+      ...(typeof bookRest.title === 'string' && bookRest.title
+        ? {}
+        : typeof bookName === 'string' && bookName
+          ? { title: bookName }
+          : {}),
       entities: sanitizeEntitiesForCompile(nextBook.entities),
       evenDots: true,
       scenes: multiScene
         ? nextBook.scenes.map((s, i) => sanitizeScene(s, `scene-${i}`))
         : [sanitizeScene(sc, 'scene')],
     };
-    delete (compileBook as Record<string, unknown>).paintings;
-    delete (compileBook as Record<string, unknown>).backplates;
-    delete (compileBook as Record<string, unknown>).layeredManifest;
+    delete compileBook.paintings;
+    delete compileBook.backplates;
+    delete compileBook.layeredManifest;
 
     // Upload painted multiplane backplates (sky, distant mountains) before compiling particles
     const rawBackplates = Array.isArray(nextBook.backplates) ? nextBook.backplates : [];
