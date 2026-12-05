@@ -58,9 +58,11 @@ import type {
   StagingSet,
   StudioExportProgress,
   StudioFocus,
+  StudioSessionSnapshot,
   StudioTrigger,
   VariationProposal,
 } from './session/types.ts';
+import type { NoteItem } from './domains/notes/state.ts';
 import { FALLBACK_BOOK } from './domains/catalog/loader.ts';
 
 function waitAnimationFrames(count = 2): Promise<void> {
@@ -327,6 +329,11 @@ export interface DotworkStudioProps {
   onPresenceChange?: (participants: ParticipantPresence[]) => void;
   /** Called when a `.dotwork` file is dropped directly onto the Studio canvas. */
   onImportDotworkFile?: (file: File) => void | Promise<void>;
+  /** Called when Chat re-renders from sources or History Undo/Redo restores the project state. */
+  onSessionMutated?: (
+    snapshot: StudioSessionSnapshot,
+    reason: 'resynthesized' | 'restored' | 'turn',
+  ) => void;
   /** Optional custom fetch implementation. */
   fetchImpl?: typeof globalThis.fetch;
   /** Optional additional target engine plugins (e.g. custom WebGL/Canvas/Game engines). */
@@ -356,6 +363,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
       onExportProgress,
       onPresenceChange,
       onImportDotworkFile,
+      onSessionMutated,
       fetchImpl,
       enginePlugins,
     } = props;
@@ -418,6 +426,18 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
     onSelectTriggerRef.current = onSelectTrigger;
     const onTriggersChangeRef = useRef(onTriggersChange);
     onTriggersChangeRef.current = onTriggersChange;
+    const onSessionMutatedRef = useRef(onSessionMutated);
+    onSessionMutatedRef.current = onSessionMutated;
+    const lastMutatedRevRef = useRef<number>(0);
+    const notifySessionMutated = useCallback(
+      (snap: StudioSessionSnapshot, reason: 'resynthesized' | 'restored' | 'turn') => {
+        if (snap.rev > 0 && snap.rev === lastMutatedRevRef.current) return;
+        lastMutatedRevRef.current = snap.rev;
+        onSessionMutatedRef.current?.(snap, reason);
+      },
+      [],
+    );
+    const syncSnapshotRef = useRef<((snap: StudioSessionSnapshot) => void) | null>(null);
 
     const machine = useMemo(() => {
       const kept: Stamped<DotworkEvent>[] = [];
@@ -538,6 +558,30 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
             const bytes = new TextEncoder().encode(bundleJson);
             await onExportRef.current?.({ filename, skinHash: '', bytes });
           },
+          sessionUndo: async () => {
+            if (!sessionClient) return;
+            const res = await sessionClient.undo();
+            syncSnapshotRef.current?.(res.snapshot);
+            if (res.restored) {
+              notifySessionMutated(res.snapshot, 'restored');
+            }
+          },
+          sessionRedo: async () => {
+            if (!sessionClient) return;
+            const res = await sessionClient.redo();
+            syncSnapshotRef.current?.(res.snapshot);
+            if (res.restored) {
+              notifySessionMutated(res.snapshot, 'restored');
+            }
+          },
+          sessionRestoreHistory: async (cursor) => {
+            if (!sessionClient) return;
+            const res = await sessionClient.restoreHistory({ cursor });
+            syncSnapshotRef.current?.(res.snapshot);
+            if (res.restored) {
+              notifySessionMutated(res.snapshot, 'restored');
+            }
+          },
           // Inject session-backed Rust dotwork-server LLM Designer
           sessionStatus: async () => {
             if (!sessionClient) return { ready: false, provider: null, model: null };
@@ -551,6 +595,12 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
           sessionTurn: async (prompt, frames) => {
             if (!sessionClient) throw new Error('No session LLM backend connected.');
             const res = await sessionClient.designerTurn(prompt, frames);
+            syncSnapshotRef.current?.(res.snapshot);
+            if (res.resynthesized) {
+              notifySessionMutated(res.snapshot, 'resynthesized');
+            } else {
+              notifySessionMutated(res.snapshot, 'turn');
+            }
             return {
               reply: res.reply,
               provider: res.provider,
@@ -587,6 +637,117 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
 
     const projectRef = useRef(project);
     projectRef.current = project;
+
+    // Sync server session history, immutable sources, and persisted Chat log into Studio machine.
+    const syncSnapshotIntoMachine = useCallback(
+      (snap: StudioSessionSnapshot) => {
+        const rawHistory = snap.history ?? [];
+        // StageChrome renders index 0 ("Original") itself and maps 1..N to props.history.
+        const steps = rawHistory.slice(1).map((h) => ({
+          id: h.id,
+          label: h.label,
+          by: h.by === 'ai' ? ('ai' as const) : ('user' as const),
+        }));
+        const cursor =
+          typeof snap.historyCursor === 'number'
+            ? snap.historyCursor
+            : steps.length;
+        const baseEndpoint = sessionClient?.endpoint ?? '';
+        const sources = (snap.sources ?? []).map((src) => {
+          const thumbPath =
+            src.derived?.find((d) => d.kind === 'cutout')?.path ??
+            src.derived?.find((d) => d.kind === 'thumbnail' || d.kind === 'keyframe')?.path ??
+            (src.mediaType.startsWith('image/') ? src.embeddedPath : null);
+          return {
+            id: src.id,
+            filename: src.filename,
+            thumbUrl:
+              baseEndpoint && thumbPath
+                ? `${baseEndpoint}/source-files/${encodeURI(thumbPath)}`
+                : null,
+          };
+        });
+        machine.dispatch({
+          type: 'stage/sessionSynced',
+          history: steps,
+          cursor,
+          canUndo: Boolean(snap.canUndo),
+          canRedo: Boolean(snap.canRedo),
+          sources,
+        });
+      },
+      [machine, sessionClient],
+    );
+    syncSnapshotRef.current = syncSnapshotIntoMachine;
+
+    useEffect(() => {
+      if (!sessionClient) return;
+      let cancelled = false;
+      void sessionClient
+        .getSnapshot()
+        .then((snap) => {
+          if (!cancelled) syncSnapshotIntoMachine(snap);
+        })
+        .catch(() => {});
+
+      void sessionClient
+        .getConversation('main')
+        .then((msgs) => {
+          if (cancelled || msgs.length === 0) return;
+          const items: NoteItem[] = [];
+          const pid = projectRef.current.id;
+          for (const m of msgs) {
+            if (m.role === 'user') {
+              items.push({
+                id: m.id,
+                projectId: pid,
+                entityId: null,
+                isRule: false,
+                resolved: false,
+                text: m.text,
+                at: new Date(m.atMs || Date.now()).toISOString(),
+                replies: [],
+              });
+            } else if (m.role === 'assistant') {
+              const last = items[items.length - 1];
+              if (last) {
+                last.replies.push({
+                  id: m.id,
+                  author: 'designer',
+                  text: m.text,
+                  at: new Date(m.atMs || Date.now()).toISOString(),
+                });
+              } else {
+                items.push({
+                  id: `note-${m.id}`,
+                  projectId: pid,
+                  entityId: null,
+                  isRule: false,
+                  resolved: false,
+                  text: m.styleId ? `Synthesized ${m.styleId}` : 'Project initialized',
+                  at: new Date(m.atMs || Date.now()).toISOString(),
+                  replies: [
+                    {
+                      id: m.id,
+                      author: 'designer',
+                      text: m.text,
+                      at: new Date(m.atMs || Date.now()).toISOString(),
+                    },
+                  ],
+                });
+              }
+            }
+          }
+          if (items.length > 0) {
+            machine.dispatch({ type: 'store/notesLoaded', items });
+          }
+        })
+        .catch(() => {});
+
+      return () => {
+        cancelled = true;
+      };
+    }, [machine, sessionClient, syncSnapshotIntoMachine]);
 
     // Boot machine on mount (opens the single active project directly — never Home).
     // Depends ONLY on `machine` so host re-renders never tear down the active GPU stage.
@@ -823,6 +984,63 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
         onEvent: (ev) => {
           const payload = ev.payload as Record<string, unknown> | undefined;
           if (!payload) return;
+
+          // Live engine-owned synthesis progress (e.g. during Chat re-render from sources)
+          if (ev.eventType === 'synthesis_progress') {
+            const label =
+              typeof payload.label === 'string' && payload.label
+                ? payload.label
+                : 'Synthesizing…';
+            const detail = typeof payload.detail === 'string' ? payload.detail : '';
+            const frac =
+              typeof payload.fraction === 'number' && Number.isFinite(payload.fraction)
+                ? payload.fraction
+                : null;
+            machine.dispatch({
+              type: 'stage/synthesisProgress',
+              label,
+              detail,
+              value: frac,
+              done: frac !== null && frac >= 1,
+            });
+            return;
+          }
+
+          if (ev.eventType === 'style_synthesized') {
+            machine.dispatch({
+              type: 'stage/synthesisProgress',
+              label: '',
+              detail: '',
+              value: null,
+              done: true,
+            });
+            void sessionClient
+              .getSnapshot()
+              .then((snap) => {
+                syncSnapshotIntoMachine(snap);
+              })
+              .catch(() => {});
+            return;
+          }
+
+          if (ev.eventType === 'project_restored') {
+            void sessionClient
+              .getSnapshot()
+              .then((snap) => {
+                syncSnapshotIntoMachine(snap);
+                notifySessionMutated(snap, 'restored');
+              })
+              .catch(() => {});
+            return;
+          }
+
+          if (ev.eventType === 'sources_updated') {
+            void sessionClient
+              .getSnapshot()
+              .then((snap) => syncSnapshotIntoMachine(snap))
+              .catch(() => {});
+            return;
+          }
 
           // Live Paperclip HTML incremental VDOM/CSSOM patching from `dotwork-server`
           if (ev.eventType === 'pc_updated') {

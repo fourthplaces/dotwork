@@ -4,6 +4,8 @@ import type {
   DesignerTurnResult,
   ExportDotworkResult,
   ParticipantPresence,
+  SessionConversationMessage,
+  SessionHistoryEntry,
   StudioCapabilities,
   StudioEvent,
   StudioExportProgress,
@@ -155,11 +157,20 @@ export class DotworkSessionClient {
     };
   }
 
-  async designerTurn(prompt: string, framesBase64: string[] = []): Promise<DesignerTurnResult> {
+  async designerTurn(
+    prompt: string,
+    framesBase64: string[] = [],
+    options?: { mode?: 'auto' | 'resynthesize' | 'refine'; styleId?: string },
+  ): Promise<DesignerTurnResult> {
     const res = await this.http(`${this.endpoint}/designer/turn`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ prompt, framesBase64 }),
+      body: JSON.stringify({
+        prompt,
+        framesBase64,
+        ...(options?.mode ? { mode: options.mode } : {}),
+        ...(options?.styleId ? { styleId: options.styleId } : {}),
+      }),
     });
     const body = (await res.json()) as {
       ok?: boolean;
@@ -168,6 +179,11 @@ export class DotworkSessionClient {
       model?: string;
       reply?: string;
       patch?: Record<string, unknown>;
+      resynthesized?: boolean;
+      styleId?: string | null;
+      engine?: string | null;
+      renderModuleId?: string | null;
+      checkpointId?: string | null;
       snapshot?: StudioSessionSnapshot;
     };
     if (!body.ok || !body.snapshot) {
@@ -178,8 +194,106 @@ export class DotworkSessionClient {
       model: body.model ?? '',
       reply: body.reply ?? '',
       patch: body.patch ?? {},
+      resynthesized: Boolean(body.resynthesized),
+      styleId: body.styleId ?? null,
+      engine: body.engine ?? null,
+      renderModuleId: body.renderModuleId ?? null,
+      checkpointId: body.checkpointId ?? null,
       snapshot: body.snapshot,
     };
+  }
+
+  async getHistory(): Promise<{
+    rev: number;
+    cursor: number;
+    canUndo: boolean;
+    canRedo: boolean;
+    entries: SessionHistoryEntry[];
+  }> {
+    const res = await this.http(`${this.endpoint}/history`, { method: 'GET' });
+    const body = (await res.json()) as {
+      ok?: boolean;
+      error?: string;
+      history?: {
+        rev: number;
+        cursor: number;
+        canUndo: boolean;
+        canRedo: boolean;
+        entries: SessionHistoryEntry[];
+      };
+    };
+    if (!body.ok || !body.history) {
+      throw new Error(body.error ?? 'Failed to load project history');
+    }
+    return body.history;
+  }
+
+  async undo(): Promise<{ restored: SessionHistoryEntry | null; snapshot: StudioSessionSnapshot }> {
+    const res = await this.http(`${this.endpoint}/history/undo`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}',
+    });
+    const body = (await res.json()) as {
+      ok?: boolean;
+      error?: string;
+      restored?: SessionHistoryEntry | null;
+      snapshot?: StudioSessionSnapshot;
+    };
+    if (!body.ok || !body.snapshot) {
+      throw new Error(body.error ?? 'Undo failed');
+    }
+    return { restored: body.restored ?? null, snapshot: body.snapshot };
+  }
+
+  async redo(): Promise<{ restored: SessionHistoryEntry | null; snapshot: StudioSessionSnapshot }> {
+    const res = await this.http(`${this.endpoint}/history/redo`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}',
+    });
+    const body = (await res.json()) as {
+      ok?: boolean;
+      error?: string;
+      restored?: SessionHistoryEntry | null;
+      snapshot?: StudioSessionSnapshot;
+    };
+    if (!body.ok || !body.snapshot) {
+      throw new Error(body.error ?? 'Redo failed');
+    }
+    return { restored: body.restored ?? null, snapshot: body.snapshot };
+  }
+
+  async restoreHistory(opts: {
+    checkpointId?: string;
+    cursor?: number;
+  }): Promise<{ restored: SessionHistoryEntry | null; snapshot: StudioSessionSnapshot }> {
+    const res = await this.http(`${this.endpoint}/history/restore`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(opts),
+    });
+    const body = (await res.json()) as {
+      ok?: boolean;
+      error?: string;
+      restored?: SessionHistoryEntry | null;
+      snapshot?: StudioSessionSnapshot;
+    };
+    if (!body.ok || !body.snapshot) {
+      throw new Error(body.error ?? 'Restore history failed');
+    }
+    return { restored: body.restored ?? null, snapshot: body.snapshot };
+  }
+
+  async getConversation(thread = 'main'): Promise<SessionConversationMessage[]> {
+    const res = await this.http(`${this.endpoint}/conversations/${encodeURIComponent(thread)}`, {
+      method: 'GET',
+    });
+    const body = (await res.json()) as {
+      ok?: boolean;
+      messages?: SessionConversationMessage[];
+    };
+    return body.ok && Array.isArray(body.messages) ? body.messages : [];
   }
 
   async runVision(

@@ -109,6 +109,11 @@ export type StageState = {
   activeCanvasId: string | null;
   authoringCanUndo: boolean;
   authoringCanRedo: boolean;
+  sessionHistory: Array<{ id: string; label: string; by: 'user' | 'ai' }>;
+  sessionHistoryCursor: number;
+  sessionCanUndo: boolean;
+  sessionCanRedo: boolean;
+  sessionSources: Array<{ id: string; filename: string; thumbUrl: string | null }>;
 };
 
 export const initialStageState: StageState = {
@@ -140,4 +145,9 @@ export const initialStageState: StageState = {
   activeCanvasId: null,
   authoringCanUndo: false,
   authoringCanRedo: false,
+  sessionHistory: [],
+  sessionHistoryCursor: 0,
+  sessionCanUndo: false,
+  sessionCanRedo: false,
+  sessionSources: [],
 };

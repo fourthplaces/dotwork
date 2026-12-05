@@ -69,13 +69,51 @@ export interface StudioActiveDesign {
   bundleJson: string;
 }
 
+export interface SessionHistoryEntry {
+  id: string;
+  rev: number;
+  atMs: number;
+  label: string;
+  by: 'user' | 'ai';
+  author: string;
+  styleId?: string | null;
+  engine?: string | null;
+  renderModuleId?: string | null;
+}
+
+export interface SessionSourceSummary {
+  id: string;
+  filename: string;
+  mediaType: string;
+  role: string;
+  embeddedPath?: string | null;
+  derived?: Array<{ kind: string; path: string }>;
+}
+
+export interface SessionConversationMessage {
+  id: string;
+  atMs: number;
+  role: 'user' | 'assistant' | 'system' | string;
+  author: string;
+  text: string;
+  sourceIds?: string[];
+  pcFilesTouched?: string[];
+  rev?: number | null;
+  styleId?: string | null;
+}
+
 export interface StudioSessionSnapshot {
   sessionId: string;
   title: string;
+  engine?: string | null;
+  renderModuleId?: string | null;
   rev: number;
   activeDesignId: string;
   canUndo: boolean;
   canRedo: boolean;
+  historyCursor?: number;
+  history?: SessionHistoryEntry[];
+  sources?: SessionSourceSummary[];
   focus?: StudioFocus;
   awareness?: ParticipantPresence[];
   designs: StudioDesignSummary[];
@@ -123,6 +161,11 @@ export interface DesignerTurnResult {
   model: string;
   reply: string;
   patch: Record<string, unknown>;
+  resynthesized?: boolean;
+  styleId?: string | null;
+  engine?: string | null;
+  renderModuleId?: string | null;
+  checkpointId?: string | null;
   snapshot: StudioSessionSnapshot;
 }
 

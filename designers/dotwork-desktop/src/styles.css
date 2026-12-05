@@ -2279,3 +2279,60 @@ body,
 .dw-project-card.archived:hover {
   opacity: 1;
 }
+
+.desk-history-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-height: 210px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.desk-history-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid rgba(236, 235, 230, 0.08);
+  background: rgba(255, 255, 255, 0.02);
+  font-size: 12px;
+  color: var(--dw-ink);
+}
+
+.desk-history-row.active {
+  border-color: rgba(255, 255, 255, 0.24);
+  background: rgba(255, 255, 255, 0.065);
+}
+
+.desk-history-row.future {
+  opacity: 0.55;
+}
+
+.desk-history-meta {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.desk-history-idx {
+  font-family: var(--dw-font-mono);
+  font-size: 10.5px;
+  color: var(--dw-muted);
+  min-width: 16px;
+}
+
+.desk-history-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.desk-history-current {
+  font-size: 10.5px;
+  color: var(--dw-muted);
+  flex-shrink: 0;
+}

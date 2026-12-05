@@ -46,6 +46,12 @@ export type ThreadMessage = {
   }>;
 };
 
+export type ProjectSourceChip = {
+  id: string;
+  filename: string;
+  thumbUrl?: string | null;
+};
+
 export type RightDesignerPanelProps = {
   open: boolean;
   activeTab: 'chat' | 'design';
@@ -53,6 +59,7 @@ export type RightDesignerPanelProps = {
   canStepBack: boolean;
   messages: ThreadMessage[];
   pendingAttachments: ChatAttachmentItem[];
+  projectSources?: ProjectSourceChip[];
   workingPhase: 'drafting' | 'watching' | 'refining' | null;
   inspectorSections: InspectorSection[];
   statesSection?: ReactNode;
@@ -70,6 +77,7 @@ export type RightDesignerPanelProps = {
   onToggleOpen: () => void;
   onStepBack: () => void;
   onSendMessage: (text: string) => void;
+  onResynthesizeFromSources?: (prompt: string) => void;
   onAddAttachment: (file: { name: string; url: string; kind: string }) => void;
   onRemoveAttachment: (id: string) => void;
   onPickChoice: (messageId: string, replyId: string, choiceId: string) => void;
@@ -500,6 +508,53 @@ export function RightDesignerPanel(props: RightDesignerPanelProps) {
           {props.workingPhase ? <MotesSpinner label={PHASE_COPY[props.workingPhase]} /> : null}
         </div>
 
+        {props.projectSources && props.projectSources.length > 0 ? (
+          <div className="dw-chat-sources-bar" data-testid="chat-sources-bar">
+            <div className="dw-chat-sources-list">
+              <span className="dw-chat-sources-label">Sources</span>
+              {props.projectSources.map((src) => (
+                <button
+                  key={src.id}
+                  type="button"
+                  className="dw-chat-source-pill"
+                  title={`Inspect original source: ${src.filename}`}
+                  onClick={() => {
+                    if (src.thumbUrl) {
+                      setLightbox({
+                        items: [{ url: src.thumbUrl, label: src.filename, isSketch: true }],
+                        index: 0,
+                      });
+                    }
+                  }}
+                >
+                  {src.thumbUrl ? (
+                    <img src={src.thumbUrl} alt={src.filename} className="dw-chat-source-thumb" />
+                  ) : null}
+                  <span className="dw-chat-source-name">{src.filename}</span>
+                </button>
+              ))}
+            </div>
+            {props.onResynthesizeFromSources ? (
+              <button
+                type="button"
+                className="dw-chat-rerender-btn"
+                disabled={Boolean(props.workingPhase)}
+                title="Re-render from scratch using original sources"
+                onClick={() => {
+                  const clean = draft.trim();
+                  const prompt = clean
+                    ? `Re-render from scratch: ${clean}`
+                    : 'Re-render from scratch';
+                  props.onResynthesizeFromSources?.(prompt);
+                  setDraft('');
+                }}
+              >
+                Re-render
+              </button>
+            ) : null}
+          </div>
+        ) : null}
+
         <div
           className={`dw-composer${dragOver ? ' dw-composer--drag' : ''}`}
           onDragOver={(e) => {
@@ -541,7 +596,11 @@ export function RightDesignerPanel(props: RightDesignerPanelProps) {
 
           <textarea
             value={draft}
-            placeholder="Say what you want"
+            placeholder={
+              props.projectSources && props.projectSources.length > 0
+                ? 'Refine, change direction, or re-render from scratch'
+                : 'Say what you want'
+            }
             onChange={(e) => setDraft(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === 'Enter' && !e.shiftKey) {

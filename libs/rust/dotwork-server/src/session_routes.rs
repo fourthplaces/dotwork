@@ -94,6 +94,10 @@ pub fn session_routes_inner(store: Arc<SessionStore>) -> Router {
         .route("/api/dotwork/sessions/{id}/export", post(export_media))
         .route("/api/dotwork/sessions/{id}/export-dotproj", post(export_dotproj))
         .route("/api/dotwork/sessions/{id}/designer/turn", post(designer_turn))
+        .route("/api/dotwork/sessions/{id}/history", get(get_history))
+        .route("/api/dotwork/sessions/{id}/history/undo", post(undo_history))
+        .route("/api/dotwork/sessions/{id}/history/redo", post(redo_history))
+        .route("/api/dotwork/sessions/{id}/history/restore", post(restore_history))
         .route("/api/dotwork/sessions/{id}/vision", post(run_vision))
         .route("/api/dotwork/sessions/{id}/events", get(session_events))
         .route("/api/dotwork/sessions/{id}/ws", get(session_ws))
@@ -506,17 +510,80 @@ async fn designer_turn(
         .and_then(Value::as_array)
         .map(|arr| arr.iter().filter_map(Value::as_str).map(str::to_string).collect())
         .unwrap_or_default();
+    let mode = val.get("mode").and_then(Value::as_str);
+    let style_id = val.get("styleId").and_then(Value::as_str);
 
-    match store.designer_turn(&id, prompt.to_string(), frames).await {
+    match store
+        .designer_turn_with_options(&id, prompt.to_string(), frames, mode, style_id)
+        .await
+    {
         Ok((out, snapshot)) => ok_json(json!({
             "ok": true,
             "provider": out.provider,
             "model": out.model,
             "reply": out.reply,
             "patch": out.patch,
+            "resynthesized": out.resynthesized,
+            "styleId": out.style_id,
+            "engine": out.engine,
+            "renderModuleId": out.render_module_id,
+            "checkpointId": out.checkpoint_id,
             "snapshot": snapshot,
         })),
         Err(e) => err_json(StatusCode::OK, e),
+    }
+}
+
+async fn get_history(State(store): State<Arc<SessionStore>>, Path(id): Path<String>) -> Response {
+    match store.history(&id) {
+        Ok(hist) => ok_json(json!({ "ok": true, "history": hist })),
+        Err(e) => err_json(StatusCode::NOT_FOUND, e),
+    }
+}
+
+async fn undo_history(State(store): State<Arc<SessionStore>>, Path(id): Path<String>) -> Response {
+    match store.undo(&id) {
+        Ok((cp, snapshot)) => ok_json(json!({
+            "ok": true,
+            "restored": cp,
+            "snapshot": snapshot,
+        })),
+        Err(e) => err_json(StatusCode::NOT_FOUND, e),
+    }
+}
+
+async fn redo_history(State(store): State<Arc<SessionStore>>, Path(id): Path<String>) -> Response {
+    match store.redo(&id) {
+        Ok((cp, snapshot)) => ok_json(json!({
+            "ok": true,
+            "restored": cp,
+            "snapshot": snapshot,
+        })),
+        Err(e) => err_json(StatusCode::NOT_FOUND, e),
+    }
+}
+
+async fn restore_history(
+    State(store): State<Arc<SessionStore>>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Response {
+    let val: Value = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(e) => return err_json(StatusCode::BAD_REQUEST, format!("Invalid JSON: {e}")),
+    };
+    let checkpoint_id = val.get("checkpointId").and_then(Value::as_str);
+    let cursor = val
+        .get("cursor")
+        .and_then(Value::as_u64)
+        .map(|n| n as usize);
+    match store.restore_history(&id, checkpoint_id, cursor) {
+        Ok((cp, snapshot)) => ok_json(json!({
+            "ok": true,
+            "restored": cp,
+            "snapshot": snapshot,
+        })),
+        Err(e) => err_json(StatusCode::BAD_REQUEST, e),
     }
 }
 

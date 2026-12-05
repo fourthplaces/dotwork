@@ -50,9 +50,19 @@ export function Stage(props: {
   const activeCanvasId = useDotwork((s) => s.stage.activeCanvasId);
   const authoringCanUndo = useDotwork((s) => s.stage.authoringCanUndo);
   const authoringCanRedo = useDotwork((s) => s.stage.authoringCanRedo);
-  const progressText = useDotwork((s) => (s.stage.loading ? s.stage.progressText : ''));
-  const progressDetail = useDotwork((s) => (s.stage.loading ? s.stage.progressDetail : ''));
-  const progressValue = useDotwork((s) => (s.stage.loading ? s.stage.progressValue : null));
+  const sessionHistory = useDotwork((s) => s.stage.sessionHistory);
+  const sessionHistoryCursor = useDotwork((s) => s.stage.sessionHistoryCursor);
+  const sessionCanUndo = useDotwork((s) => s.stage.sessionCanUndo);
+  const sessionCanRedo = useDotwork((s) => s.stage.sessionCanRedo);
+  const progressText = useDotwork((s) =>
+    s.stage.loading || s.stage.progressText ? s.stage.progressText : '',
+  );
+  const progressDetail = useDotwork((s) =>
+    s.stage.loading || s.stage.progressText ? s.stage.progressDetail : '',
+  );
+  const progressValue = useDotwork((s) =>
+    s.stage.loading || s.stage.progressText ? s.stage.progressValue : null,
+  );
   const stageSize = useDotwork((s) => s.canvas.size);
   const transform = useDotwork((s) => s.canvas.transform);
   const placingComment = useDotwork((s) => s.canvas.placingComment);
@@ -344,10 +354,20 @@ export function Stage(props: {
             loadingText={progressText}
             loadingDetail={progressDetail}
             loadingProgress={progressValue}
-            history={activeBranch.history.map((e) => ({ id: e.id, label: e.label, by: e.by }))}
-            historyCursor={activeBranch.cursor}
-            canUndoOverride={authoringCanUndo || activeBranch.cursor > 0}
-            canRedoOverride={authoringCanRedo || activeBranch.cursor < activeBranch.history.length}
+            history={
+              sessionHistory.length > 0
+                ? sessionHistory
+                : activeBranch.history.map((e) => ({ id: e.id, label: e.label, by: e.by }))
+            }
+            historyCursor={
+              sessionHistory.length > 0 ? sessionHistoryCursor : activeBranch.cursor
+            }
+            canUndoOverride={
+              sessionCanUndo || authoringCanUndo || activeBranch.cursor > 0
+            }
+            canRedoOverride={
+              sessionCanRedo || authoringCanRedo || activeBranch.cursor < activeBranch.history.length
+            }
             onTogglePlay={() => send({ type: 'ui/playToggled' })}
             onResetSim={playtest ? () => send({ type: 'ui/simReset' }) : undefined}
             onToggleCommentMode={() => send({ type: 'ui/commentModeToggled' })}

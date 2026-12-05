@@ -22,6 +22,7 @@ export function RightPanel() {
   const open = useDotwork((s) => s.workspace.rightPanelOpen);
   const activeTab = useDotwork((s) => s.workspace.rightPanelTab);
   const designPopover = useDotwork((s) => s.workspace.designPopover);
+  const sessionSources = useDotwork((s) => s.stage.sessionSources);
   const scope = useDotwork(selectActiveScope);
   const notes = useDotwork(selectScopedNotes);
   const inspectorSections = useDotwork(selectInspectorSections);
@@ -328,6 +329,7 @@ export function RightPanel() {
       canStepBack={scope.kind !== 'project'}
       messages={syncedNotes}
       pendingAttachments={attachments}
+      projectSources={sessionSources}
       workingPhase={turn?.phase ?? null}
       inspectorSections={dialsSections}
       statesSection={statesSection}
@@ -354,6 +356,17 @@ export function RightPanel() {
           isRule: false,
           entityId: targetEntityId,
           pinId,
+          attachments,
+        })
+      }
+      onResynthesizeFromSources={(text) =>
+        send({
+          type: 'ui/messageSubmitted',
+          projectId: project.id,
+          text,
+          isRule: false,
+          entityId: null,
+          pinId: null,
           attachments,
         })
       }

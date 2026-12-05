@@ -22,6 +22,10 @@ export type StageEngineDeps = {
   checkCapabilities?: () => Promise<{ coreMLAvailable: boolean }>;
   /** Optional host-injected bundle export callback (e.g. native macOS Save dialog in Tauri). */
   onExportBundle?: (bundleJson: string, filename: string, destination: 'download' | 'embed') => void | Promise<void>;
+  /** Optional session-backed full-project history controls (undo/redo/restore across AI turns & engines). */
+  sessionUndo?: () => void | Promise<void>;
+  sessionRedo?: () => void | Promise<void>;
+  sessionRestoreHistory?: (cursor: number) => void | Promise<void>;
 };
 
 export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineDeps> = (
@@ -466,10 +470,27 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
           host.send({ kind: 'resetSim' });
           return;
         case 'ui/historyUndone':
-          if (before.stage.authoringCanUndo) host.authoring?.undo?.();
+          if (before.stage.authoringCanUndo && !before.stage.sessionCanUndo) {
+            host.authoring?.undo?.();
+          } else if (before.stage.sessionCanUndo && deps.sessionUndo) {
+            void deps.sessionUndo();
+          } else if (before.stage.authoringCanUndo) {
+            host.authoring?.undo?.();
+          }
           return;
         case 'ui/historyRedone':
-          if (before.stage.authoringCanRedo) host.authoring?.redo?.();
+          if (before.stage.authoringCanRedo && !before.stage.sessionCanRedo) {
+            host.authoring?.redo?.();
+          } else if (before.stage.sessionCanRedo && deps.sessionRedo) {
+            void deps.sessionRedo();
+          } else if (before.stage.authoringCanRedo) {
+            host.authoring?.redo?.();
+          }
+          return;
+        case 'ui/historyScrubbed':
+          if (before.stage.sessionHistory.length > 0 && deps.sessionRestoreHistory) {
+            void deps.sessionRestoreHistory(event.cursor);
+          }
           return;
         case 'ui/paramsRolled':
           host.authoring?.rollParams?.(event.mode ?? state.stage.rollMode, event.groupId ?? null);

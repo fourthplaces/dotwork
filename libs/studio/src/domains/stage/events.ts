@@ -70,6 +70,21 @@ export type StageEvent =
   | { type: 'stage/boardSynced'; canvases: BoardCanvasItem[]; activeCanvasId: string }
   | { type: 'stage/boardSnapshotted'; projectId: string; snapshot: PersistedBoardSnapshot }
   | { type: 'stage/historySynced'; canUndo: boolean; canRedo: boolean }
+  | {
+      type: 'stage/sessionSynced';
+      history: Array<{ id: string; label: string; by: 'user' | 'ai' }>;
+      cursor: number;
+      canUndo: boolean;
+      canRedo: boolean;
+      sources: Array<{ id: string; filename: string; thumbUrl: string | null }>;
+    }
+  | {
+      type: 'stage/synthesisProgress';
+      label: string;
+      detail: string;
+      value: number | null;
+      done?: boolean;
+    }
   | { type: 'stage/cueFlashed'; cueId: string; source: 'manual' | 'crossing' }
   | { type: 'stage/capabilitiesChecked'; coreMLAvailable: boolean }
   | { type: 'stage/cutoutStarted' }

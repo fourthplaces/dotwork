@@ -79,11 +79,73 @@ pub struct SessionDesign {
 }
 
 #[derive(Debug, Clone)]
-struct UndoEntry {
-    active_design_id: String,
+struct DesignCheckpointState {
     params: Map<String, Value>,
     roles: BTreeMap<String, String>,
     scene: Option<String>,
+    active_trigger: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ProjectCheckpoint {
+    pub id: String,
+    pub rev: u64,
+    pub at_ms: u64,
+    pub label: String,
+    pub by: String,
+    pub author: String,
+    pub style_id: Option<String>,
+    pub engine: Option<String>,
+    pub render_module_id: Option<String>,
+    pub active_design_id: String,
+    design_states: BTreeMap<String, DesignCheckpointState>,
+    pc_entries: Vec<PcEntrypoint>,
+    pc_files: BTreeMap<String, String>,
+    assets: BTreeMap<String, Vec<u8>>,
+    preview_png: Option<Vec<u8>>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectCheckpointSummary {
+    pub id: String,
+    pub rev: u64,
+    pub at_ms: u64,
+    pub label: String,
+    pub by: String,
+    pub author: String,
+    pub style_id: Option<String>,
+    pub engine: Option<String>,
+    pub render_module_id: Option<String>,
+}
+
+impl ProjectCheckpoint {
+    fn summary(&self) -> ProjectCheckpointSummary {
+        ProjectCheckpointSummary {
+            id: self.id.clone(),
+            rev: self.rev,
+            at_ms: self.at_ms,
+            label: self.label.clone(),
+            by: self.by.clone(),
+            author: self.author.clone(),
+            style_id: self.style_id.clone(),
+            engine: self.engine.clone(),
+            render_module_id: self.render_module_id.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ChatTurnOutcome {
+    pub provider: String,
+    pub model: String,
+    pub reply: String,
+    pub patch: DesignerPatch,
+    pub resynthesized: bool,
+    pub style_id: Option<String>,
+    pub engine: Option<String>,
+    pub render_module_id: Option<String>,
+    pub checkpoint_id: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -108,8 +170,10 @@ pub struct Session {
     pub focus: StudioFocus,
     pub awareness: AwarenessState,
     pub staging: StagingSet,
-    undo: Vec<UndoEntry>,
-    redo: Vec<UndoEntry>,
+    history: Vec<ProjectCheckpoint>,
+    history_cursor: usize,
+    next_checkpoint_seq: u64,
+    last_style_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -579,7 +643,7 @@ impl SessionStore {
             }
         }
 
-        let session = Session {
+        let mut session = Session {
             id: id.clone(),
             title,
             engine,
@@ -600,9 +664,12 @@ impl SessionStore {
             focus: StudioFocus::default(),
             awareness: AwarenessState::default(),
             staging: StagingSet::default(),
-            undo: Vec::new(),
-            redo: Vec::new(),
+            history: Vec::new(),
+            history_cursor: 0,
+            next_checkpoint_seq: 0,
+            last_style_id: None,
         };
+        session.record_checkpoint("Original", "user", "system", None);
         let snap = session.snapshot_json();
         self.sessions.write().expect("session lock").insert(id.clone(), session);
         self.emit(&id, "session_opened", 1, json!({ "sessionId": id }));
@@ -1477,6 +1544,26 @@ impl SessionStore {
         author: &str,
         art_direction: Option<String>,
     ) -> Result<(SynthesizedOutput, Value), String> {
+        let (synth, snap, _cp_id) = self
+            .synthesize_style_with_options_and_label(
+                session_id,
+                style_id,
+                author,
+                art_direction,
+                None,
+            )
+            .await?;
+        Ok((synth, snap))
+    }
+
+    pub async fn synthesize_style_with_options_and_label(
+        &self,
+        session_id: &str,
+        style_id: &str,
+        author: &str,
+        art_direction: Option<String>,
+        checkpoint_label: Option<String>,
+    ) -> Result<(SynthesizedOutput, Value, String), String> {
         let (title, sources, sources_files, rev_now) = {
             let guard = self.sessions.read().expect("session lock");
             let s = guard
@@ -1542,7 +1629,13 @@ impl SessionStore {
         };
 
         let result = self.synthesizers.synthesize(&req, &host).await?;
-        self.apply_synthesized_output(session_id, result.output, result.derived_updates, author)
+        self.apply_synthesized_output_with_label(
+            session_id,
+            result.output,
+            result.derived_updates,
+            author,
+            checkpoint_label,
+        )
     }
 
     /// Convenience async wrapper calling `synthesize_style_with_options(..., None)`.
@@ -1572,17 +1665,20 @@ impl SessionStore {
         };
 
         let synth = ingest::synthesize_project_style(style_id, &title, &sources, &sources_files)?;
-        self.apply_synthesized_output(session_id, synth, vec![], author)
+        let (out, snap, _cp_id) =
+            self.apply_synthesized_output_with_label(session_id, synth, vec![], author, None)?;
+        Ok((out, snap))
     }
 
-    fn apply_synthesized_output(
+    fn apply_synthesized_output_with_label(
         &self,
         session_id: &str,
         synth: SynthesizedOutput,
         derived_updates: Vec<crate::synthesis::DerivedFileUpdate>,
         author: &str,
-    ) -> Result<(SynthesizedOutput, Value), String> {
-        let (rev, snap) = {
+        checkpoint_label: Option<String>,
+    ) -> Result<(SynthesizedOutput, Value, String), String> {
+        let (rev, snap, checkpoint_id) = {
             let mut guard = self.sessions.write().expect("session lock");
             let s = guard
                 .get_mut(session_id)
@@ -1623,6 +1719,7 @@ impl SessionStore {
 
             s.engine = Some(synth.engine.clone());
             s.render_module_id = synth.render_module_id.clone();
+            s.last_style_id = Some(synth.style_id.clone());
 
             if let Some(ref book_bytes) = synth.book_json {
                 s.assets.insert("book.json".to_string(), book_bytes.clone());
@@ -1644,6 +1741,17 @@ impl SessionStore {
             }
 
             s.rev += 1;
+            let label = checkpoint_label.unwrap_or_else(|| friendly_style_label(&synth.style_id));
+            let by = if author.eq_ignore_ascii_case("ai")
+                || author.eq_ignore_ascii_case("assistant")
+                || author.eq_ignore_ascii_case("mcp")
+            {
+                "ai"
+            } else {
+                "user"
+            };
+            let cp_id = s.record_checkpoint(label, by, author, Some(synth.style_id.clone()));
+
             let source_ids: Vec<String> = s.sources.iter().map(|src| src.id.clone()).collect();
             let msg = ConversationMessage {
                 id: format!("msg-{}", now_epoch_ms()),
@@ -1661,7 +1769,7 @@ impl SessionStore {
                 .or_default()
                 .push(msg);
 
-            (s.rev, s.snapshot_json())
+            (s.rev, s.snapshot_json(), cp_id)
         };
 
         self.emit(
@@ -1673,10 +1781,11 @@ impl SessionStore {
                 "engine": synth.engine,
                 "renderModuleId": synth.render_module_id,
                 "summary": synth.summary,
+                "checkpointId": checkpoint_id,
                 "rev": rev,
             }),
         );
-        Ok((synth, snap))
+        Ok((synth, snap, checkpoint_id))
     }
 
     /// Write or update a `.pc` source file inside the session's `pc/` directory, validate against
@@ -1828,6 +1937,15 @@ impl SessionStore {
             }
 
             s.rev += 1;
+            let by = if author.eq_ignore_ascii_case("ai")
+                || author.eq_ignore_ascii_case("assistant")
+                || author.eq_ignore_ascii_case("mcp")
+            {
+                "ai"
+            } else {
+                "user"
+            };
+            s.record_checkpoint(format!("Edited pc/{clean}"), by, author, s.last_style_id.clone());
             s.conversations
                 .entry("main".to_string())
                 .or_default()
@@ -2635,7 +2753,7 @@ public component {comp_name} {{\n\
         origin: &str,
         expected_rev: Option<u64>,
     ) -> Result<(u64, Value), String> {
-        let (rev, snap) = {
+        let (rev, snap, restored_payload) = {
             let mut guard = self.sessions.write().expect("session lock");
             let s = guard
                 .get_mut(session_id)
@@ -2645,6 +2763,9 @@ public component {comp_name} {{\n\
                     return Err(format!("Revision conflict: expected {exp}, session is at {}.", s.rev));
                 }
             }
+
+            let mut restored_cp: Option<ProjectCheckpointSummary> = None;
+            let mut post_checkpoint: Option<(String, &str)> = None;
 
             match command {
                 "title.set" => {
@@ -2683,8 +2804,8 @@ public component {comp_name} {{\n\
                         .and_then(Value::as_object)
                         .or_else(|| params.as_object())
                         .ok_or_else(|| "params.set requires an object of values".to_string())?;
-                    s.push_undo();
                     let d = s.active_design_mut()?;
+                    let mut keys_changed = Vec::new();
                     for (k, v) in values {
                         if k == "values" {
                             continue;
@@ -2694,10 +2815,17 @@ public component {comp_name} {{\n\
                             continue;
                         }
                         d.params.insert(k.clone(), v.clone());
+                        keys_changed.push(bare.to_string());
                     }
+                    let label = if keys_changed.len() == 1 {
+                        format!("Adjusted {}", keys_changed[0])
+                    } else {
+                        "Adjusted parameters".to_string()
+                    };
+                    let by = if origin == "designer" { "user" } else { "ai" };
+                    post_checkpoint = Some((label, by));
                 }
                 "roles.set" => {
-                    s.push_undo();
                     let d = s.active_design_mut()?;
                     let values = params
                         .get("roles")
@@ -2709,21 +2837,29 @@ public component {comp_name} {{\n\
                             d.roles.insert(k.clone(), hex.to_string());
                         }
                     }
+                    let by = if origin == "designer" { "user" } else { "ai" };
+                    post_checkpoint = Some(("Updated palette roles".to_string(), by));
                 }
                 "scene.set" | "trigger.select" => {
-                    s.push_undo();
                     let d = s.active_design_mut()?;
+                    let mut chosen = None;
                     if let Some(id) = params
                         .get("scene")
                         .or_else(|| params.get("trigger"))
                         .or_else(|| params.get("id"))
                         .and_then(Value::as_str)
                     {
+                        chosen = Some(id.to_string());
                         d.active_trigger = Some(id.to_string());
                         if d.triggers.iter().any(|t| t.id == id && t.kind == "scene") {
                             d.scene = Some(id.to_string());
                         }
                     }
+                    let label = chosen
+                        .map(|id| format!("State: {id}"))
+                        .unwrap_or_else(|| "Changed state".to_string());
+                    let by = if origin == "designer" { "user" } else { "ai" };
+                    post_checkpoint = Some((label, by));
                 }
                 "driver.set" => {
                     let d = s.active_design_mut()?;
@@ -2741,17 +2877,26 @@ public component {comp_name} {{\n\
                     }
                 }
                 "params.reset" => {
-                    s.push_undo();
                     let d = s.active_design_mut()?;
                     d.params.clear();
                     d.roles.clear();
                     d.scene = None;
+                    let by = if origin == "designer" { "user" } else { "ai" };
+                    post_checkpoint = Some(("Reset parameters".to_string(), by));
                 }
                 "undo" => {
-                    s.apply_undo();
+                    restored_cp = s.apply_undo();
                 }
                 "redo" => {
-                    s.apply_redo();
+                    restored_cp = s.apply_redo();
+                }
+                "history.restore" => {
+                    let cp_id = params.get("checkpointId").and_then(Value::as_str);
+                    let cursor = params
+                        .get("cursor")
+                        .and_then(Value::as_u64)
+                        .map(|n| n as usize);
+                    restored_cp = s.restore_checkpoint(cp_id, cursor);
                 }
                 "preview.set" => {
                     if let Some(b64) = params.get("pngBase64").and_then(Value::as_str) {
@@ -2869,7 +3014,6 @@ public component {comp_name} {{\n\
                         .cloned()
                         .ok_or_else(|| format!("Unknown staged variation \"{vid}\"."))?;
                     let (patch, _) = enforce_locks(&proposal.patch, &s.focus.locked_params);
-                    s.push_undo();
                     if let Ok(d) = s.active_design_mut() {
                         for (k, v) in &patch.set_params {
                             d.params.insert(k.clone(), v.clone());
@@ -2887,6 +3031,12 @@ public component {comp_name} {{\n\
                     }
                     s.staging.proposals.clear();
                     s.staging.previewing_id = None;
+                    let lbl = if proposal.label.trim().is_empty() {
+                        "Applied variation".to_string()
+                    } else {
+                        format!("Variation: {}", proposal.label.trim())
+                    };
+                    post_checkpoint = Some((lbl, "ai"));
                 }
                 "variations.discard" => {
                     s.staging.proposals.clear();
@@ -2897,7 +3047,22 @@ public component {comp_name} {{\n\
                 }
             }
             s.rev += 1;
-            (s.rev, s.snapshot_json())
+            if let Some((label, by)) = post_checkpoint {
+                s.record_checkpoint(label, by, origin, s.last_style_id.clone());
+            }
+            let restored_payload = restored_cp.as_ref().map(|cp| {
+                json!({
+                    "rev": s.rev,
+                    "cursor": s.history_cursor,
+                    "canUndo": s.can_undo(),
+                    "canRedo": s.can_redo(),
+                    "checkpoint": cp,
+                    "engine": s.engine,
+                    "renderModuleId": s.render_module_id,
+                    "history": s.history_summaries(),
+                })
+            });
+            (s.rev, s.snapshot_json(), restored_payload)
         };
 
         self.emit(
@@ -2906,7 +3071,115 @@ public component {comp_name} {{\n\
             rev,
             json!({ "command": command, "origin": origin, "rev": rev, "params": params }),
         );
+        if let Some(payload) = restored_payload {
+            self.emit(session_id, "project_restored", rev, payload);
+        }
         Ok((rev, snap))
+    }
+
+    pub fn history(&self, session_id: &str) -> Result<Value, String> {
+        let guard = self.sessions.read().expect("session lock");
+        let s = guard
+            .get(session_id)
+            .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+        Ok(json!({
+            "rev": s.rev,
+            "cursor": s.history_cursor,
+            "canUndo": s.can_undo(),
+            "canRedo": s.can_redo(),
+            "entries": s.history_summaries(),
+        }))
+    }
+
+    pub fn undo(&self, session_id: &str) -> Result<(Option<ProjectCheckpointSummary>, Value), String> {
+        let (rev, cp, payload, snap) = {
+            let mut guard = self.sessions.write().expect("session lock");
+            let s = guard
+                .get_mut(session_id)
+                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let cp = s.apply_undo();
+            if cp.is_some() {
+                s.rev += 1;
+            }
+            let payload = cp.as_ref().map(|c| {
+                json!({
+                    "rev": s.rev,
+                    "cursor": s.history_cursor,
+                    "canUndo": s.can_undo(),
+                    "canRedo": s.can_redo(),
+                    "checkpoint": c,
+                    "engine": s.engine,
+                    "renderModuleId": s.render_module_id,
+                    "history": s.history_summaries(),
+                })
+            });
+            (s.rev, cp, payload, s.snapshot_json())
+        };
+        if let Some(p) = payload {
+            self.emit(session_id, "project_restored", rev, p);
+        }
+        Ok((cp, snap))
+    }
+
+    pub fn redo(&self, session_id: &str) -> Result<(Option<ProjectCheckpointSummary>, Value), String> {
+        let (rev, cp, payload, snap) = {
+            let mut guard = self.sessions.write().expect("session lock");
+            let s = guard
+                .get_mut(session_id)
+                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let cp = s.apply_redo();
+            if cp.is_some() {
+                s.rev += 1;
+            }
+            let payload = cp.as_ref().map(|c| {
+                json!({
+                    "rev": s.rev,
+                    "cursor": s.history_cursor,
+                    "canUndo": s.can_undo(),
+                    "canRedo": s.can_redo(),
+                    "checkpoint": c,
+                    "engine": s.engine,
+                    "renderModuleId": s.render_module_id,
+                    "history": s.history_summaries(),
+                })
+            });
+            (s.rev, cp, payload, s.snapshot_json())
+        };
+        if let Some(p) = payload {
+            self.emit(session_id, "project_restored", rev, p);
+        }
+        Ok((cp, snap))
+    }
+
+    pub fn restore_history(
+        &self,
+        session_id: &str,
+        checkpoint_id: Option<&str>,
+        cursor: Option<usize>,
+    ) -> Result<(ProjectCheckpointSummary, Value), String> {
+        let (rev, cp, payload, snap) = {
+            let mut guard = self.sessions.write().expect("session lock");
+            let s = guard
+                .get_mut(session_id)
+                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let cp = s
+                .restore_checkpoint(checkpoint_id, cursor)
+                .ok_or_else(|| "Requested history checkpoint not found.".to_string())?;
+            s.rev += 1;
+            let payload = json!({
+                "rev": s.rev,
+                "cursor": s.history_cursor,
+                "canUndo": s.can_undo(),
+                "canRedo": s.can_redo(),
+                "checkpoint": cp,
+                "engine": s.engine,
+                "renderModuleId": s.render_module_id,
+                "history": s.history_summaries(),
+            });
+            (s.rev, cp, payload, s.snapshot_json())
+        };
+        self.emit(session_id, "project_restored", rev, payload);
+        Ok((cp, snap))
     }
 
     pub async fn designer_turn(
@@ -2915,23 +3188,180 @@ public component {comp_name} {{\n\
         prompt: String,
         frames_base64: Vec<String>,
     ) -> Result<(DesignerTurnOutput, Value), String> {
+        let (outcome, snap) = self
+            .designer_turn_with_options(session_id, prompt, frames_base64, None, None)
+            .await?;
+        Ok((
+            DesignerTurnOutput {
+                provider: outcome.provider,
+                model: outcome.model,
+                reply: outcome.reply,
+                patch: outcome.patch,
+            },
+            snap,
+        ))
+    }
+
+    /// Unified Chat turn supporting BOTH:
+    /// 1. Full re-render / direction change from the project's immutable `sources/` (across ANY
+    ///    engine — Brushwork, HTML/React, WGSL Skin — with real engine-streamed progress & full
+    ///    undoable checkpointing).
+    /// 2. Conversational parameter/role/scene refinements on active GPU Skin designs.
+    pub async fn designer_turn_with_options(
+        &self,
+        session_id: &str,
+        prompt: String,
+        frames_base64: Vec<String>,
+        mode: Option<&str>,
+        explicit_style_id: Option<&str>,
+    ) -> Result<(ChatTurnOutcome, Value), String> {
         let now = now_epoch_ms();
-        let (input, target_scope) = {
+        let (has_design, has_sources, current_engine, last_style, source_names, target_scope) = {
             let guard = self.sessions.read().expect("session lock");
             let s = guard
                 .get(session_id)
                 .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
-            let d = s
-                .active_design()
-                .ok_or_else(|| "No active design in session. Drop or load a .dotwork file first.".to_string())?;
             let scope = s
                 .focus
                 .selected_layer_name
                 .clone()
                 .or_else(|| s.focus.active_state_label.clone())
-                .or_else(|| Some(d.name.clone()));
+                .or_else(|| s.active_design().map(|d| d.name.clone()))
+                .or_else(|| Some(s.title.clone()));
+            let names: Vec<String> = s.sources.iter().map(|src| src.filename.clone()).collect();
+            (
+                s.active_design().is_some(),
+                !s.sources.is_empty(),
+                s.engine.clone(),
+                s.last_style_id.clone(),
+                names,
+                scope,
+            )
+        };
+
+        let explicit_resynth = mode == Some("resynthesize") || explicit_style_id.is_some();
+        let wants_resynth = explicit_resynth
+            || (has_sources && prompt_requests_resynthesis(&prompt))
+            || (!has_design && (has_sources || prompt_mentions_target_style(&prompt).is_some()));
+
+        let short_label = truncate_label(&prompt, 42);
+
+        if wants_resynth {
+            let resolved_style = explicit_style_id
+                .map(str::to_string)
+                .or_else(|| prompt_mentions_target_style(&prompt))
+                .or(last_style)
+                .unwrap_or_else(|| match current_engine.as_deref() {
+                    Some("html") => "html-card".to_string(),
+                    Some("render-module") => "skin-currents".to_string(),
+                    _ if !has_sources => "brushwork-abstract".to_string(),
+                    _ => "brushwork-painting".to_string(),
+                });
+
+            self.set_agent_activity(
+                session_id,
+                "agent:chat",
+                "Chat Designer",
+                ParticipantActivity {
+                    status: ActivityStatus::Thinking,
+                    label: Some(format!("Re-rendering: {short_label}")),
+                    target_scope,
+                },
+                Some(90_000),
+            );
+
+            // Persist user's prompt first so conversation order is always User -> AI
+            let user_msg_rev = self
+                .sessions
+                .read()
+                .ok()
+                .and_then(|g| g.get(session_id).map(|s| s.rev));
+            let _ = self.append_conversation(
+                session_id,
+                "main",
+                ConversationMessage {
+                    id: format!("msg-u-{}", now_epoch_ms()),
+                    at_ms: now_epoch_ms(),
+                    role: "user".to_string(),
+                    author: "designer".to_string(),
+                    text: prompt.clone(),
+                    source_ids: Vec::new(),
+                    pc_files_touched: Vec::new(),
+                    rev: user_msg_rev,
+                    style_id: Some(resolved_style.clone()),
+                },
+            );
+
+            let cp_label = if prompt.trim().is_empty() {
+                format!("Re-rendered {}", friendly_style_label(&resolved_style))
+            } else {
+                format!("Chat: {}", truncate_label(&prompt, 36))
+            };
+            let res = self
+                .synthesize_style_with_options_and_label(
+                    session_id,
+                    &resolved_style,
+                    "ai",
+                    Some(prompt.clone()),
+                    Some(cp_label),
+                )
+                .await;
+            self.remove_presence(session_id, "agent:chat");
+
+            let (synth, snap, cp_id) = res?;
+            let src_note = if source_names.is_empty() {
+                String::new()
+            } else {
+                format!(" from {}", source_names.join(", "))
+            };
+            let reply = format!(
+                "{} (re-rendered{} — undo anytime in History).",
+                synth.summary, src_note
+            );
+            let rev = snap.get("rev").and_then(Value::as_u64).unwrap_or(0);
+            self.emit(
+                session_id,
+                "designer_turn",
+                rev,
+                json!({
+                    "provider": "engine-synthesizer",
+                    "model": resolved_style,
+                    "reply": reply,
+                    "patch": {},
+                    "resynthesized": true,
+                    "styleId": synth.style_id,
+                    "engine": synth.engine,
+                    "renderModuleId": synth.render_module_id,
+                    "checkpointId": cp_id,
+                }),
+            );
+            return Ok((
+                ChatTurnOutcome {
+                    provider: "engine-synthesizer".to_string(),
+                    model: synth.style_id.clone(),
+                    reply,
+                    patch: DesignerPatch::default(),
+                    resynthesized: true,
+                    style_id: Some(synth.style_id),
+                    engine: Some(synth.engine),
+                    render_module_id: synth.render_module_id,
+                    checkpoint_id: Some(cp_id),
+                },
+                snap,
+            ));
+        }
+
+        let input = {
+            let guard = self.sessions.read().expect("session lock");
+            let s = guard
+                .get(session_id)
+                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let d = s.active_design().ok_or_else(|| {
+                "Drop media onto the canvas or attach a source file first so I can synthesize or re-render from it."
+                    .to_string()
+            })?;
             let awareness = s.awareness.active_list(now);
-            let turn_in = DesignerTurnInput {
+            DesignerTurnInput {
                 prompt: prompt.clone(),
                 frames_base64,
                 design_name: d.name.clone(),
@@ -2941,21 +3371,9 @@ public component {comp_name} {{\n\
                 current_scene: d.scene.clone(),
                 studio_focus: serde_json::to_value(&s.focus).ok(),
                 awareness: serde_json::to_value(&awareness).ok(),
-            };
-            (turn_in, scope)
-        };
-
-        let short_label = {
-            let trimmed = prompt.trim();
-            if trimmed.chars().count() > 42 {
-                let prefix: String = trimmed.chars().take(41).collect();
-                format!("{prefix}…")
-            } else if trimmed.is_empty() {
-                "Designing…".to_string()
-            } else {
-                trimmed.to_string()
             }
         };
+
         self.set_agent_activity(
             session_id,
             "agent:chat",
@@ -2972,7 +3390,13 @@ public component {comp_name} {{\n\
         self.remove_presence(session_id, "agent:chat");
 
         let output = res?;
-        let (rev, snap) = self.apply_designer_patch(session_id, &output.patch)?;
+        let cp_label = format!("Chat: {}", truncate_label(&prompt, 36));
+        let (rev, snap, cp_id) = self.apply_designer_patch_with_label(
+            session_id,
+            &output.patch,
+            &cp_label,
+            &format!("{}:{}", output.provider, output.model),
+        )?;
         // Persist both user prompt and designer reply inside the project's conversation log
         let _ = self.append_conversation(
             session_id,
@@ -3008,12 +3432,41 @@ public component {comp_name} {{\n\
             session_id,
             "designer_turn",
             rev,
-            json!({ "provider": output.provider, "model": output.model, "reply": output.reply, "patch": output.patch }),
+            json!({
+                "provider": output.provider,
+                "model": output.model,
+                "reply": output.reply,
+                "patch": output.patch,
+                "resynthesized": false,
+                "checkpointId": cp_id,
+            }),
         );
-        Ok((output, snap))
+        Ok((
+            ChatTurnOutcome {
+                provider: output.provider,
+                model: output.model,
+                reply: output.reply,
+                patch: output.patch,
+                resynthesized: false,
+                style_id: None,
+                engine: current_engine,
+                render_module_id: snap
+                    .get("renderModuleId")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+                checkpoint_id: cp_id,
+            },
+            snap,
+        ))
     }
 
-    fn apply_designer_patch(&self, session_id: &str, patch: &DesignerPatch) -> Result<(u64, Value), String> {
+    fn apply_designer_patch_with_label(
+        &self,
+        session_id: &str,
+        patch: &DesignerPatch,
+        label: &str,
+        author: &str,
+    ) -> Result<(u64, Value, Option<String>), String> {
         let mut guard = self.sessions.write().expect("session lock");
         let s = guard
             .get_mut(session_id)
@@ -3022,8 +3475,8 @@ public component {comp_name} {{\n\
             || !patch.set_roles.is_empty()
             || patch.set_scene.is_some()
             || patch.fire_cue.is_some();
+        let mut cp_id = None;
         if mutated {
-            s.push_undo();
             if let Ok(d) = s.active_design_mut() {
                 for (k, v) in &patch.set_params {
                     d.params.insert(k.clone(), v.clone());
@@ -3040,8 +3493,9 @@ public component {comp_name} {{\n\
                 }
             }
             s.rev += 1;
+            cp_id = Some(s.record_checkpoint(label, "ai", author, s.last_style_id.clone()));
         }
-        Ok((s.rev, s.snapshot_json()))
+        Ok((s.rev, s.snapshot_json(), cp_id))
     }
 
     pub async fn run_vision(
@@ -3110,53 +3564,125 @@ impl Session {
             .ok_or_else(|| "No design loaded in this session.".to_string())
     }
 
-    fn push_undo(&mut self) {
-        if let Some(d) = self.active_design() {
-            self.undo.push(UndoEntry {
-                active_design_id: d.id.clone(),
-                params: d.params.clone(),
-                roles: d.roles.clone(),
-                scene: d.scene.clone(),
-            });
-            if self.undo.len() > 100 {
-                self.undo.remove(0);
-            }
-            self.redo.clear();
-        }
+    fn can_undo(&self) -> bool {
+        self.history_cursor > 0 && !self.history.is_empty()
     }
 
-    fn apply_undo(&mut self) {
-        if let Some(prev) = self.undo.pop() {
-            if let Some(d) = self.designs.iter_mut().find(|d| d.id == prev.active_design_id) {
-                self.redo.push(UndoEntry {
-                    active_design_id: d.id.clone(),
-                    params: d.params.clone(),
-                    roles: d.roles.clone(),
-                    scene: d.scene.clone(),
-                });
-                d.params = prev.params;
-                d.roles = prev.roles;
-                d.scene = prev.scene;
-                self.active_design_id = prev.active_design_id;
-            }
-        }
+    fn can_redo(&self) -> bool {
+        !self.history.is_empty() && self.history_cursor + 1 < self.history.len()
     }
 
-    fn apply_redo(&mut self) {
-        if let Some(next) = self.redo.pop() {
-            if let Some(d) = self.designs.iter_mut().find(|d| d.id == next.active_design_id) {
-                self.undo.push(UndoEntry {
-                    active_design_id: d.id.clone(),
-                    params: d.params.clone(),
-                    roles: d.roles.clone(),
-                    scene: d.scene.clone(),
-                });
-                d.params = next.params;
-                d.roles = next.roles;
-                d.scene = next.scene;
-                self.active_design_id = next.active_design_id;
+    fn history_summaries(&self) -> Vec<ProjectCheckpointSummary> {
+        self.history.iter().map(ProjectCheckpoint::summary).collect()
+    }
+
+    fn record_checkpoint(
+        &mut self,
+        label: impl Into<String>,
+        by: &str,
+        author: &str,
+        style_id: Option<String>,
+    ) -> String {
+        if !self.history.is_empty() && self.history_cursor + 1 < self.history.len() {
+            self.history.truncate(self.history_cursor + 1);
+        }
+        self.next_checkpoint_seq += 1;
+        let id = format!("cp-{}", self.next_checkpoint_seq);
+        let design_states: BTreeMap<String, DesignCheckpointState> = self
+            .designs
+            .iter()
+            .map(|d| {
+                (
+                    d.id.clone(),
+                    DesignCheckpointState {
+                        params: d.params.clone(),
+                        roles: d.roles.clone(),
+                        scene: d.scene.clone(),
+                        active_trigger: d.active_trigger.clone(),
+                    },
+                )
+            })
+            .collect();
+        self.history.push(ProjectCheckpoint {
+            id: id.clone(),
+            rev: self.rev,
+            at_ms: now_epoch_ms(),
+            label: label.into(),
+            by: by.to_string(),
+            author: author.to_string(),
+            style_id,
+            engine: self.engine.clone(),
+            render_module_id: self.render_module_id.clone(),
+            active_design_id: self.active_design_id.clone(),
+            design_states,
+            pc_entries: self.pc_entries.clone(),
+            pc_files: self.pc_files.clone(),
+            assets: self.assets.clone(),
+            preview_png: self.preview_png.clone(),
+        });
+        // Keep Original (index 0) and cap total history at 50 checkpoints
+        if self.history.len() > 50 {
+            self.history.remove(1);
+        }
+        self.history_cursor = self.history.len().saturating_sub(1);
+        id
+    }
+
+    fn restore_checkpoint_at(&mut self, idx: usize) -> Option<ProjectCheckpointSummary> {
+        let cp = self.history.get(idx)?.clone();
+        self.engine = cp.engine.clone();
+        self.render_module_id = cp.render_module_id.clone();
+        self.active_design_id = cp.active_design_id.clone();
+        self.last_style_id = cp.style_id.clone();
+        self.pc_entries = cp.pc_entries.clone();
+        self.pc_files = cp.pc_files.clone();
+        self.assets = cp.assets.clone();
+        self.preview_png = cp.preview_png.clone();
+        self.html_cache.clear();
+        for d in &mut self.designs {
+            if let Some(st) = cp.design_states.get(&d.id) {
+                d.params = st.params.clone();
+                d.roles = st.roles.clone();
+                d.scene = st.scene.clone();
+                d.active_trigger = st.active_trigger.clone();
             }
         }
+        self.history_cursor = idx;
+        Some(cp.summary())
+    }
+
+    fn restore_checkpoint(
+        &mut self,
+        checkpoint_id: Option<&str>,
+        cursor: Option<usize>,
+    ) -> Option<ProjectCheckpointSummary> {
+        let idx = if let Some(id) = checkpoint_id.filter(|s| !s.is_empty()) {
+            self.history.iter().position(|c| c.id == id)?
+        } else if let Some(c) = cursor {
+            if c >= self.history.len() {
+                return None;
+            }
+            c
+        } else {
+            return None;
+        };
+        self.restore_checkpoint_at(idx)
+    }
+
+    fn apply_undo(&mut self) -> Option<ProjectCheckpointSummary> {
+        if !self.can_undo() {
+            return None;
+        }
+        let target = self.history_cursor - 1;
+        self.restore_checkpoint_at(target)
+    }
+
+    fn apply_redo(&mut self) -> Option<ProjectCheckpointSummary> {
+        if !self.can_redo() {
+            return None;
+        }
+        let target = self.history_cursor + 1;
+        self.restore_checkpoint_at(target)
     }
 
     pub fn snapshot_json(&self) -> Value {
@@ -3222,8 +3748,10 @@ impl Session {
             "renderModuleId": self.render_module_id,
             "rev": self.rev,
             "activeDesignId": self.active_design_id,
-            "canUndo": !self.undo.is_empty(),
-            "canRedo": !self.redo.is_empty(),
+            "canUndo": self.can_undo(),
+            "canRedo": self.can_redo(),
+            "historyCursor": self.history_cursor,
+            "history": self.history_summaries(),
             "focus": self.focus,
             "awareness": self.awareness.active_list(now_epoch_ms()),
             "staging": self.staging,
@@ -3238,6 +3766,97 @@ impl Session {
             "activeDesign": active,
         })
     }
+}
+
+fn friendly_style_label(style_id: &str) -> String {
+    match style_id {
+        "brushwork-painting" => "Painterly Brushwork".to_string(),
+        "brushwork-storyboard" => "Brushwork Storyboard".to_string(),
+        "brushwork-abstract" => "3D Particle Sculpture".to_string(),
+        "html-card" => "HTML / React Card".to_string(),
+        "skin-currents" => "Currents Shader Study".to_string(),
+        other => other.to_string(),
+    }
+}
+
+fn truncate_label(text: &str, max_chars: usize) -> String {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return "Designing…".to_string();
+    }
+    if trimmed.chars().count() > max_chars {
+        let prefix: String = trimmed.chars().take(max_chars.saturating_sub(1)).collect();
+        format!("{prefix}…")
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn prompt_mentions_target_style(prompt: &str) -> Option<String> {
+    let lower = prompt.to_ascii_lowercase();
+    if lower.contains("html")
+        || lower.contains("react")
+        || lower.contains("story card")
+        || lower.contains("web card")
+        || lower.contains("ui card")
+    {
+        return Some("html-card".to_string());
+    }
+    if lower.contains("currents")
+        || lower.contains("wgsl")
+        || lower.contains("shader")
+        || lower.contains("gpu skin")
+    {
+        return Some("skin-currents".to_string());
+    }
+    if lower.contains("particle sculpture")
+        || lower.contains("3d sculpture")
+        || lower.contains("abstract sculpture")
+        || lower.contains("galaxy")
+        || lower.contains("nebula")
+    {
+        return Some("brushwork-abstract".to_string());
+    }
+    if lower.contains("storyboard") || lower.contains("multi-scene") {
+        return Some("brushwork-storyboard".to_string());
+    }
+    if lower.contains("brushwork")
+        || lower.contains("painterly")
+        || lower.contains("watercolor")
+        || lower.contains("3d buildings")
+        || lower.contains("3d diorama")
+    {
+        return Some("brushwork-painting".to_string());
+    }
+    None
+}
+
+fn prompt_requests_resynthesis(prompt: &str) -> bool {
+    let lower = prompt.to_ascii_lowercase();
+    let explicit = [
+        "re-render",
+        "rerender",
+        "re render",
+        "re-synthesize",
+        "resynthesize",
+        "from scratch",
+        "start over",
+        "from source",
+        "from the source",
+        "from my source",
+        "from the original",
+        "rebuild",
+        "regenerate",
+        "change direction",
+        "new direction",
+        "different direction",
+        "try a different",
+        "switch to",
+        "turn this into",
+        "convert to",
+        "convert this",
+    ];
+    explicit.iter().any(|kw| lower.contains(kw)) || prompt_mentions_target_style(&lower).is_some()
 }
 
 fn normalize_engine_path(raw: &str) -> Result<String, String> {

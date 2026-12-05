@@ -22,6 +22,7 @@ import {
   type StudioCapabilities,
   type StudioExportProgress,
   type StudioProject,
+  type StudioSessionSnapshot,
 } from '@dotwork/studio';
 import {
   MediaStylePickerModal,
@@ -548,6 +549,61 @@ export function App(): React.ReactElement {
             : t,
         ),
       );
+      setDrawerRefreshToken((n) => n + 1);
+      void refreshGallery();
+    },
+    [refreshGallery],
+  );
+
+  const handleSessionMutated = useCallback(
+    async (
+      tab: OpenedTab,
+      snapshot: StudioSessionSnapshot,
+      reason: 'resynthesized' | 'restored' | 'turn',
+    ) => {
+      const nextEngine = snapshot.engine ?? tab.engine;
+      const nextRenderModuleId =
+        snapshot.renderModuleId !== undefined ? snapshot.renderModuleId : tab.renderModuleId;
+      const nextTargetId =
+        nextEngine === 'html'
+          ? 'html'
+          : nextRenderModuleId
+            ? 'dotwork/skin'
+            : 'dotwork/brushwork';
+      const nextPcPath =
+        nextTargetId === 'html'
+          ? 'card.pc'
+          : nextTargetId === 'dotwork/skin'
+            ? 'skin.pc'
+            : 'brushwork.pc';
+
+      if (reason === 'resynthesized' || reason === 'restored') {
+        setTabs((prev) =>
+          prev.map((t) =>
+            t.sessionId === tab.sessionId
+              ? {
+                  ...t,
+                  engine: nextEngine,
+                  renderModuleId: nextRenderModuleId,
+                  targetId: nextTargetId,
+                  activePcPath: nextPcPath,
+                  isBlank: false,
+                  reloadNonce: (t.reloadNonce ?? 0) + 1,
+                }
+              : t,
+          ),
+        );
+      }
+
+      if (tab.path.endsWith('.dotproj')) {
+        const preview = studioRefs.current[tab.sessionId]?.capturePreviewPng() ?? null;
+        await invoke('gallery_save', {
+          sessionId: tab.sessionId,
+          path: tab.path,
+          previewPngBase64: preview,
+        }).catch(() => {});
+      }
+      setDrawerRefreshToken((n) => n + 1);
       void refreshGallery();
     },
     [refreshGallery],
@@ -1772,6 +1828,9 @@ export function App(): React.ReactElement {
                       onExportDotwork={handleExportDotwork}
                       onExportProgress={handleExportProgress}
                       onImportDotworkFile={createFromDroppedDotwork}
+                      onSessionMutated={(snap, reason) =>
+                        void handleSessionMutated(tab, snap, reason)
+                      }
                     />
 
                     {activeDropPrompt ? (
@@ -1945,6 +2004,13 @@ export function App(): React.ReactElement {
           tab={activeTab}
           refreshToken={drawerRefreshToken}
           onStyleApplied={handleTabStyleApplied}
+          onHistoryRestored={(snap) =>
+            void handleSessionMutated(
+              activeTab,
+              snap as unknown as StudioSessionSnapshot,
+              'restored',
+            )
+          }
           onPcHotReloaded={() =>
             setTabs((prev) =>
               prev.map((t) =>

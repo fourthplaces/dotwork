@@ -356,6 +356,26 @@ export const stageReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) =
       st.authoringCanRedo = event.canRedo;
       return;
     }
+    case 'stage/sessionSynced': {
+      st.sessionHistory = event.history;
+      st.sessionHistoryCursor = event.cursor;
+      st.sessionCanUndo = event.canUndo;
+      st.sessionCanRedo = event.canRedo;
+      st.sessionSources = event.sources;
+      return;
+    }
+    case 'stage/synthesisProgress': {
+      if (event.done) {
+        st.progressText = '';
+        st.progressDetail = '';
+        st.progressValue = null;
+      } else {
+        st.progressText = event.label;
+        st.progressDetail = event.detail;
+        st.progressValue = event.value;
+      }
+      return;
+    }
     case 'stage/inspectorUpdated': {
       st.renderInspectorSections = event.sections;
       return;
@@ -590,7 +610,7 @@ export const stageReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) =
       return;
     }
     case 'ui/historyUndone': {
-      if (st.authoringCanUndo) return;
+      if (st.authoringCanUndo || st.sessionCanUndo) return;
       const pid = draft.workspace.openProjectId;
       if (!pid) return;
       const br = ensureActiveBranch(draft, pid);
@@ -603,7 +623,7 @@ export const stageReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) =
       return;
     }
     case 'ui/historyRedone': {
-      if (st.authoringCanRedo) return;
+      if (st.authoringCanRedo || st.sessionCanRedo) return;
       const pid = draft.workspace.openProjectId;
       if (!pid) return;
       const br = ensureActiveBranch(draft, pid);
@@ -616,6 +636,7 @@ export const stageReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) =
       return;
     }
     case 'ui/historyScrubbed': {
+      if (st.sessionHistory.length > 0) return;
       const pid = draft.workspace.openProjectId;
       if (!pid) return;
       const br = ensureActiveBranch(draft, pid);

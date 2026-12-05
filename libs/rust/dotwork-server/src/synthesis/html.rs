@@ -76,8 +76,24 @@ impl EngineSynthesizer for HtmlSynthesizer {
             let visuals = collect_visual_sources(&req.sources, &req.sources_files);
             let mut eyebrow = "FEATURED STUDY".to_string();
             let mut heading = req.title.clone();
-            let mut subtitle = "Crafted from your dropped media with shared Paperclip tokens.".to_string();
+            let mut subtitle = req
+                .art_direction
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|d| format!("Directed study — {d}"))
+                .unwrap_or_else(|| {
+                    "Crafted from your dropped media with shared Paperclip tokens.".to_string()
+                });
             let mut cta = "Explore".to_string();
+            let dark_mood = req
+                .art_direction
+                .as_deref()
+                .map(|d| {
+                    let l = d.to_ascii_lowercase();
+                    l.contains("dark") || l.contains("night") || l.contains("noir") || l.contains("midnight")
+                })
+                .unwrap_or(false);
 
             // Optional Vision LLM pass to infer real semantic copy & hierarchy from dropped art/mockup
             if host.ai_capabilities().ready {
@@ -154,12 +170,14 @@ impl EngineSynthesizer for HtmlSynthesizer {
                 })
                 .unwrap_or_default();
 
+            let surface_bg = if dark_mood { "#101218" } else { "var(theme.surface)" };
+            let surface_ink = if dark_mood { "#f2f4f8" } else { "var(theme.ink)" };
             let card_pc = format!(
                 "target html\n\n\
 import \"./theme.pc\" as theme\n\n\
 public style panelSurface {{\n\
-  background: var(theme.surface)\n\
-  color: var(theme.ink)\n\
+  background: {surface_bg}\n\
+  color: {surface_ink}\n\
   border: 1px solid var(theme.border)\n\
   border-radius: var(theme.radius)\n\
 }}\n\n\

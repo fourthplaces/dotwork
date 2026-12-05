@@ -523,15 +523,37 @@ export interface PcDiagnostic {
   hint?: string | null;
 }
 
+export interface HistoryCheckpointItem {
+  id: string;
+  rev: number;
+  atMs: number;
+  label: string;
+  by: 'user' | 'ai';
+  author: string;
+  styleId?: string | null;
+  engine?: string | null;
+  renderModuleId?: string | null;
+}
+
 export const ProjectContextDrawer: React.FC<{
   tab: OpenedTabInfo;
   refreshToken: number;
   onStyleApplied: (updated: OpenedTabInfo) => void;
+  onHistoryRestored?: (snapshot: Record<string, unknown>) => void;
   onPcHotReloaded: () => void;
   onNotify: (msg: string) => void;
   onError: (msg: string) => void;
   onClose: () => void;
-}> = ({ tab, refreshToken, onStyleApplied, onPcHotReloaded, onNotify, onError, onClose }) => {
+}> = ({
+  tab,
+  refreshToken,
+  onStyleApplied,
+  onHistoryRestored,
+  onPcHotReloaded,
+  onNotify,
+  onError,
+  onClose,
+}) => {
   const [section, setSection] = useState<'sources' | 'pc' | 'log'>('sources');
   const [sources, setSources] = useState<ProjectSourceItem[]>([]);
   const [suggestions, setSuggestions] = useState<StyleSuggestionSet | null>(null);
@@ -543,6 +565,10 @@ export const ProjectContextDrawer: React.FC<{
   const [pcDirty, setPcDirty] = useState(false);
   const [pcDiagnostics, setPcDiagnostics] = useState<PcDiagnostic[]>([]);
   const [messages, setMessages] = useState<ConversationMessage[]>([]);
+  const [historyEntries, setHistoryEntries] = useState<HistoryCheckpointItem[]>([]);
+  const [historyCursor, setHistoryCursor] = useState(0);
+  const [canUndo, setCanUndo] = useState(false);
+  const [canRedo, setCanRedo] = useState(false);
   const [noteText, setNoteText] = useState('');
   const [busy, setBusy] = useState(false);
   const [htmlRects, setHtmlRects] = useState<Record<string, NodeRect>>({});
@@ -610,10 +636,11 @@ export const ProjectContextDrawer: React.FC<{
 
   const loadAll = useCallback(async () => {
     try {
-      const [srcRes, pcRes, convRes] = await Promise.all([
+      const [srcRes, pcRes, convRes, histRes] = await Promise.all([
         fetch(`${tab.endpoint}/sources`).then((r) => r.json()),
         fetch(`${tab.endpoint}/pc`).then((r) => r.json()),
         fetch(`${tab.endpoint}/conversations/main`).then((r) => r.json()),
+        fetch(`${tab.endpoint}/history`).then((r) => r.json()),
       ]);
       if (srcRes.ok) {
         setSources(srcRes.sources ?? []);
@@ -635,6 +662,12 @@ export const ProjectContextDrawer: React.FC<{
       }
       if (convRes.ok) {
         setMessages(convRes.messages ?? []);
+      }
+      if (histRes.ok && histRes.history) {
+        setHistoryEntries(histRes.history.entries ?? []);
+        setHistoryCursor(histRes.history.cursor ?? 0);
+        setCanUndo(Boolean(histRes.history.canUndo));
+        setCanRedo(Boolean(histRes.history.canRedo));
       }
     } catch (err) {
       onError(err instanceof Error ? err.message : String(err));
@@ -812,6 +845,41 @@ export const ProjectContextDrawer: React.FC<{
     }
   };
 
+  const handleHistoryAction = async (
+    action: 'undo' | 'redo' | 'restore',
+    checkpointId?: string,
+  ) => {
+    try {
+      setBusy(true);
+      const url =
+        action === 'undo'
+          ? `${tab.endpoint}/history/undo`
+          : action === 'redo'
+            ? `${tab.endpoint}/history/redo`
+            : `${tab.endpoint}/history/restore`;
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: action === 'restore' ? JSON.stringify({ checkpointId }) : '{}',
+      }).then((r) => r.json());
+      if (!res.ok) {
+        onError(res.error ?? 'Failed to restore history');
+        return;
+      }
+      if (res.snapshot) {
+        onHistoryRestored?.(res.snapshot);
+      }
+      await loadAll();
+      if (res.restored?.label) {
+        onNotify(`Restored: ${res.restored.label}`);
+      }
+    } catch (err) {
+      onError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <div className="desk-export-backdrop" onClick={onClose}>
       <aside
@@ -853,7 +921,7 @@ export const ProjectContextDrawer: React.FC<{
             className={`desk-drawer-tab ${section === 'log' ? 'active' : ''}`}
             onClick={() => setSection('log')}
           >
-            Log & Styles ({messages.length})
+            History & Log ({Math.max(0, historyEntries.length - 1)})
           </button>
         </div>
 
@@ -1086,6 +1154,66 @@ export const ProjectContextDrawer: React.FC<{
 
         {section === 'log' ? (
           <div className="desk-drawer-body">
+            <div className="desk-drawer-bar">
+              <span className="desk-export-group-label">
+                Project History ({historyCursor}/{Math.max(0, historyEntries.length - 1)})
+              </span>
+              <div className="desk-pc-variant-pills">
+                <button
+                  type="button"
+                  className="desk-mini-pill"
+                  disabled={!canUndo || busy}
+                  onClick={() => void handleHistoryAction('undo')}
+                >
+                  Undo
+                </button>
+                <button
+                  type="button"
+                  className="desk-mini-pill"
+                  disabled={!canRedo || busy}
+                  onClick={() => void handleHistoryAction('redo')}
+                >
+                  Redo
+                </button>
+              </div>
+            </div>
+
+            {historyEntries.length > 0 ? (
+              <div className="desk-history-list">
+                {historyEntries.map((cp, idx) => {
+                  const isCurrent = idx === historyCursor;
+                  const isFuture = idx > historyCursor;
+                  return (
+                    <div
+                      key={cp.id}
+                      className={`desk-history-row${isCurrent ? ' active' : ''}${isFuture ? ' future' : ''}`}
+                    >
+                      <div className="desk-history-meta">
+                        <span className="desk-history-idx">{idx}</span>
+                        <span className="desk-history-label">{cp.label}</span>
+                        {cp.by === 'ai' ? <span className="desk-style-badge">AI</span> : null}
+                      </div>
+                      {!isCurrent ? (
+                        <button
+                          type="button"
+                          className="desk-mini-pill"
+                          disabled={busy}
+                          onClick={() => void handleHistoryAction('restore', cp.id)}
+                        >
+                          Restore
+                        </button>
+                      ) : (
+                        <span className="desk-history-current">Current</span>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            ) : null}
+
+            <div className="desk-drawer-bar" style={{ marginTop: 6 }}>
+              <span className="desk-export-group-label">Conversation Log</span>
+            </div>
             <div className="desk-log-list">
               {messages.length === 0 ? (
                 <div className="desk-drawer-empty">

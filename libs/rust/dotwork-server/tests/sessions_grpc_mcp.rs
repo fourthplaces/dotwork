@@ -1349,3 +1349,138 @@ async fn engine_synthesizer_streams_progress_and_builds_3d_skyline_entities() {
     let validation = store.validate_pc_workspace(&sid, false).unwrap();
     assert_eq!(validation["ok"], true, "validation failed: {validation}");
 }
+
+#[tokio::test]
+async fn chat_rerender_direction_change_and_full_undo_redo_history() {
+    let mut img = image::RgbaImage::from_pixel(320, 160, image::Rgba([244, 240, 234, 255]));
+    for (x0, x1, top, rgba) in [
+        (30, 82, 42, [86u8, 128, 196, 255]),
+        (94, 152, 22, [218u8, 178, 92, 255]),
+        (164, 222, 34, [96u8, 158, 186, 255]),
+        (234, 290, 50, [142u8, 114, 172, 255]),
+    ] {
+        for y in top..142 {
+            for x in x0..x1 {
+                img.put_pixel(x, y, image::Rgba(rgba));
+            }
+        }
+    }
+    let mut png_bytes = Vec::new();
+    image::DynamicImage::ImageRgba8(img)
+        .write_to(&mut std::io::Cursor::new(&mut png_bytes), image::ImageFormat::Png)
+        .unwrap();
+
+    let store = SessionStore::new(
+        LlmDesignerProvider::from_env(),
+        AutoVisionProvider::from_env(),
+        false,
+    );
+    let (sid, _, _) = store
+        .open_session(OpenSessionInput {
+            title: Some("Skyline Iteration".to_string()),
+            ..Default::default()
+        })
+        .unwrap();
+    store
+        .ingest_attachments(
+            &sid,
+            vec![dotwork_server::ingest::AttachmentInput {
+                filename: "skyline.png".to_string(),
+                bytes: Some(png_bytes),
+                disk_path: None,
+                media_type: Some("image/png".to_string()),
+                role: None,
+                note: None,
+            }],
+            "designer",
+        )
+        .unwrap();
+
+    // 1. Initial synthesis -> Brushwork (history cursor = 1)
+    let (_synth1, snap1) = store
+        .synthesize_style_with_options(&sid, "brushwork-painting", "designer", None)
+        .await
+        .expect("initial brushwork");
+    assert_eq!(snap1["engine"], "particle");
+    assert_eq!(snap1["canUndo"], true);
+    assert_eq!(snap1["canRedo"], false);
+    assert_eq!(snap1["historyCursor"], 1);
+    assert_eq!(snap1["sources"].as_array().unwrap().len(), 1);
+
+    // 2. Chat re-render from immutable sources with new creative direction (nocturne + calm)
+    let (turn_night, snap2) = store
+        .designer_turn_with_options(
+            &sid,
+            "Re-render from scratch as a calm midnight nocturne skyline".to_string(),
+            vec![],
+            None,
+            None,
+        )
+        .await
+        .expect("chat rerender");
+    assert!(turn_night.resynthesized);
+    assert_eq!(snap2["engine"], "particle");
+    assert_eq!(snap2["historyCursor"], 2);
+    assert_eq!(snap2["sources"].as_array().unwrap().len(), 1);
+    let book_night: Value =
+        serde_json::from_slice(&store.get_asset(&sid, "book.json").unwrap().unwrap()).unwrap();
+    assert_eq!(book_night["look"]["bg"], "#0b1020");
+
+    // 3. Chat direction switch to an entirely different rendering engine (HTML / React Card)
+    let (turn_html, snap3) = store
+        .designer_turn_with_options(
+            &sid,
+            "Change direction — turn this into an HTML / React card in dark mode".to_string(),
+            vec![],
+            None,
+            None,
+        )
+        .await
+        .expect("chat switch to html");
+    assert!(turn_html.resynthesized);
+    assert_eq!(turn_html.style_id.as_deref(), Some("html-card"));
+    assert_eq!(snap3["engine"], "html");
+    assert_eq!(snap3["historyCursor"], 3);
+    assert!(store.read_pc_file(&sid, "card.pc").unwrap().is_some());
+    // Immutable sources remain intact after switching engines!
+    assert_eq!(store.list_sources(&sid).unwrap().sources.len(), 1);
+
+    // 4. Undo -> restores midnight nocturne Brushwork (`particle` + `#0b1020` book.json)!
+    let (cp_undo1, snap_u1) = store.undo(&sid).expect("undo 1");
+    assert!(cp_undo1.is_some());
+    assert_eq!(snap_u1["engine"], "particle");
+    assert_eq!(snap_u1["historyCursor"], 2);
+    assert_eq!(snap_u1["canUndo"], true);
+    assert_eq!(snap_u1["canRedo"], true);
+    let book_after_undo1: Value =
+        serde_json::from_slice(&store.get_asset(&sid, "book.json").unwrap().unwrap()).unwrap();
+    assert_eq!(book_after_undo1["look"]["bg"], "#0b1020");
+
+    // 5. Undo again -> restores original Painterly Brushwork (no midnight look.bg override)
+    let (_cp_undo2, snap_u2) = store.undo(&sid).expect("undo 2");
+    assert_eq!(snap_u2["historyCursor"], 1);
+    let book_after_undo2: Value =
+        serde_json::from_slice(&store.get_asset(&sid, "book.json").unwrap().unwrap()).unwrap();
+    assert!(book_after_undo2.get("look").is_none());
+
+    // 6. Redo twice -> jumps back to HTML / React Card!
+    let _ = store.redo(&sid).expect("redo 1");
+    let (_cp_redo2, snap_r2) = store.redo(&sid).expect("redo 2");
+    assert_eq!(snap_r2["engine"], "html");
+    assert_eq!(snap_r2["historyCursor"], 3);
+    assert_eq!(snap_r2["canRedo"], false);
+
+    // 7. Restore directly by checkpoint ID -> jumps back to midnight nocturne cleanly
+    let hist = store.history(&sid).expect("history");
+    let cp2_id = hist["entries"][2]["id"].as_str().unwrap().to_string();
+    let (restored, snap_jump) = store
+        .restore_history(&sid, Some(&cp2_id), None)
+        .expect("restore by id");
+    assert_eq!(restored.id, cp2_id);
+    assert_eq!(snap_jump["engine"], "particle");
+    assert_eq!(snap_jump["historyCursor"], 2);
+    // Conversation log preserved both user prompts and AI replies!
+    let conv = store.read_conversation(&sid, "main").unwrap();
+    assert!(conv.iter().any(|m| m.role == "user" && m.text.contains("midnight nocturne")));
+    assert!(conv.iter().any(|m| m.role == "user" && m.text.contains("HTML / React card")));
+}

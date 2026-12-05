@@ -37,6 +37,92 @@ use super::{
     EngineSynthesisResult, EngineSynthesizer, SynthesisHost, SynthesisProgress, SynthesisRequest,
 };
 
+#[derive(Debug, Clone)]
+struct ArtDirectionHints {
+    bg: Option<String>,
+    motion_scale: f32,
+    extrusion_scale: f32,
+    mood_label: Option<String>,
+}
+
+impl ArtDirectionHints {
+    fn parse(direction: Option<&str>) -> Self {
+        let mut h = Self {
+            bg: None,
+            motion_scale: 1.0,
+            extrusion_scale: 1.0,
+            mood_label: None,
+        };
+        let Some(raw) = direction.map(str::trim).filter(|s| !s.is_empty()) else {
+            return h;
+        };
+        let lower = raw.to_ascii_lowercase();
+        if lower.contains("night")
+            || lower.contains("midnight")
+            || lower.contains("nocturne")
+            || lower.contains("noir")
+            || lower.contains("dark")
+            || lower.contains("neon")
+        {
+            h.bg = Some("#0b1020".to_string());
+            h.mood_label = Some("nocturne".to_string());
+        } else if lower.contains("twilight")
+            || lower.contains("dusk")
+            || lower.contains("violet")
+            || lower.contains("purple")
+        {
+            h.bg = Some("#1b162c".to_string());
+            h.mood_label = Some("twilight".to_string());
+        } else if lower.contains("sunset")
+            || lower.contains("golden")
+            || lower.contains("amber")
+            || lower.contains("sunrise")
+            || lower.contains("warm")
+        {
+            h.bg = Some("#f6e5d0".to_string());
+            h.mood_label = Some("golden hour".to_string());
+        } else if lower.contains("paper")
+            || lower.contains("bright")
+            || lower.contains("daylight")
+            || lower.contains("clean")
+        {
+            h.bg = Some("#f8f7f3".to_string());
+            h.mood_label = Some("bright paper".to_string());
+        }
+
+        if lower.contains("calm")
+            || lower.contains("still")
+            || lower.contains("gentle")
+            || lower.contains("slow")
+            || lower.contains("serene")
+            || lower.contains("meditative")
+        {
+            h.motion_scale = 0.5;
+        } else if lower.contains("dramatic")
+            || lower.contains("fast")
+            || lower.contains("windy")
+            || lower.contains("storm")
+            || lower.contains("energetic")
+            || lower.contains("vivid")
+        {
+            h.motion_scale = 1.65;
+        }
+
+        if lower.contains("deep")
+            || lower.contains("tall")
+            || lower.contains("dramatic")
+            || lower.contains("extrud")
+            || lower.contains("3d")
+            || lower.contains("sculpt")
+        {
+            h.extrusion_scale = 1.38;
+        } else if lower.contains("flat") || lower.contains("subtle") || lower.contains("minimal") {
+            h.extrusion_scale = 0.68;
+        }
+        h
+    }
+}
+
 pub struct BrushworkSynthesizer;
 
 impl EngineSynthesizer for BrushworkSynthesizer {
@@ -575,22 +661,29 @@ impl EngineSynthesizer for BrushworkSynthesizer {
                 }
             }
 
-            let book = json!({
-                "title": req.title,
-                "changes": {
+            let hints = ArtDirectionHints::parse(req.art_direction.as_deref());
+            let mut book_obj = Map::new();
+            book_obj.insert("title".to_string(), json!(req.title));
+            if let Some(ref bg) = hints.bg {
+                book_obj.insert("look".to_string(), json!({ "bg": bg }));
+            }
+            book_obj.insert(
+                "changes".to_string(),
+                json!({
                     "wind": {
-                        "duration": 3.4,
+                        "duration": (3.4 / hints.motion_scale).clamp(1.8, 7.0),
                         "river": "chance",
                         "keeps": 1,
                         "shows": 0.14,
-                        "drift": 0.3,
+                        "drift": (0.3 * hints.motion_scale).clamp(0.1, 0.7),
                         "paces": { "least": 0.35, "most": 0.75, "far": 2.0, "uneven": 0.3, "gusts": 0.4 }
                     }
-                },
-                "entities": entities,
-                "scenes": scenes,
-                "paintings": paintings,
-            });
+                }),
+            );
+            book_obj.insert("entities".to_string(), Value::Object(entities));
+            book_obj.insert("scenes".to_string(), Value::Array(scenes.clone()));
+            book_obj.insert("paintings".to_string(), Value::Object(paintings));
+            let book = Value::Object(book_obj);
 
             let brushwork_pc = format!(
                 "target dotwork/brushwork\n\nimport \"./theme.pc\" as theme\n\npublic component Atmosphere {{\n  render Entity(kind: \"flock\") {{\n    style {{\n      color: var(theme.deep)\n      ink: var(theme.ink)\n    }}\n  }}\n}}\n\n{pc_component_defs}public component ProjectBook {{\n  render Book(name: \"{}\") {{\n{pc_scene_blocks}  }}\n}}\n",
@@ -612,17 +705,22 @@ impl EngineSynthesizer for BrushworkSynthesizer {
                 .and_then(|(_, b)| image::load_from_memory(b).ok())
                 .and_then(|img| encode_framed_thumbnail(&img, 560, 350).ok());
 
+            let mood_suffix = hints
+                .mood_label
+                .as_deref()
+                .map(|m| format!(" ({m} palette)"))
+                .unwrap_or_default();
             let summary = match (any_coreml_cutout, any_wing_rig) {
                 (true, true) => format!(
-                    "Lifted foreground subject via macOS CoreML Vision, rigged 3D hinged wing Bone + Joint chains, and synthesized {} Brushwork scene(s) into `pc/brushwork.pc` + `pc/theme.pc`.",
+                    "Lifted foreground subject via macOS CoreML Vision, rigged 3D hinged wing Bone + Joint chains, and synthesized {} Brushwork scene(s){mood_suffix} into `pc/brushwork.pc` + `pc/theme.pc`.",
                     scenes.len()
                 ),
                 (true, false) => format!(
-                    "Lifted foreground subject via macOS CoreML Vision and synthesized {} Brushwork scene(s) into `pc/brushwork.pc` + `pc/theme.pc`.",
+                    "Lifted foreground subject via macOS CoreML Vision and synthesized {} Brushwork scene(s){mood_suffix} into `pc/brushwork.pc` + `pc/theme.pc`.",
                     scenes.len()
                 ),
                 _ => format!(
-                    "Synthesized {} Brushwork scene(s) into `pc/brushwork.pc` + `pc/theme.pc`.",
+                    "Synthesized {} Brushwork scene(s){mood_suffix} into `pc/brushwork.pc` + `pc/theme.pc`.",
                     scenes.len()
                 ),
             };
@@ -977,6 +1075,11 @@ where
         buildings = segment_skyline_buildings_local(&grid, &roof_y, &base_y, &v_edge_col);
     }
 
+    let hints = ArtDirectionHints::parse(req.art_direction.as_deref());
+    for b in &mut buildings {
+        b.extrusion_ratio = (b.extrusion_ratio * hints.extrusion_scale).clamp(0.06, 0.36);
+    }
+
     emit(
         1,
         0.58,
@@ -1168,8 +1271,8 @@ where
             "swing": {
                 "about": [0, 0],
                 "axis": [0, 1, 0],
-                "angle": 0.24,
-                "duration": 10.5
+                "angle": (0.24 * hints.motion_scale.sqrt()).clamp(0.12, 0.42),
+                "duration": (10.5 / hints.motion_scale).clamp(5.0, 22.0)
             },
             "children": children_elev
         }),
@@ -1234,22 +1337,28 @@ where
         active: true,
     });
 
-    let book = json!({
-        "title": req.title,
-        "changes": {
+    let mut book_obj = Map::new();
+    book_obj.insert("title".to_string(), json!(req.title));
+    if let Some(ref bg) = hints.bg {
+        book_obj.insert("look".to_string(), json!({ "bg": bg }));
+    }
+    book_obj.insert(
+        "changes".to_string(),
+        json!({
             "wind": {
-                "duration": 3.2,
+                "duration": (3.2 / hints.motion_scale).clamp(1.6, 7.0),
                 "river": "chance",
                 "keeps": 1,
                 "shows": 0.14,
-                "drift": 0.28,
+                "drift": (0.28 * hints.motion_scale).clamp(0.08, 0.65),
                 "paces": { "least": 0.35, "most": 0.75, "far": 1.8, "uneven": 0.25, "gusts": 0.35 }
             }
-        },
-        "entities": entities,
-        "scenes": scenes,
-        "paintings": paintings,
-    });
+        }),
+    );
+    book_obj.insert("entities".to_string(), Value::Object(entities));
+    book_obj.insert("scenes".to_string(), Value::Array(scenes));
+    book_obj.insert("paintings".to_string(), Value::Object(paintings));
+    let book = Value::Object(book_obj);
 
     let book_bytes = serde_json::to_vec(&book).map_err(|e| e.to_string())?;
     let preview_png = encode_framed_thumbnail(orig_img, 560, 350).ok();
