@@ -50,6 +50,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod code_bundler;
 pub mod config;
 pub mod designer;
 pub mod dotproj;
@@ -69,6 +70,10 @@ pub mod sessions;
 pub mod vision;
 mod watch;
 
+pub use code_bundler::{
+    bundle_code_entry, find_esbuild_binary, normalize_code_path, BundleOutput, BundleTarget,
+    CodeDiagnostic,
+};
 pub use config::{ServerConfig, DEFAULT_PORT, PROJECTS_ENV, ROOTS_ENV, USAGE};
 pub use designer::{DesignerCapabilities, DesignerPatch, DesignerProvider, LlmDesignerProvider};
 pub use dotproj::{

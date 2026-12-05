@@ -1,0 +1,13 @@
+{
+  "name": "@dotwork/code-runtime",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Zero-React live backing-component host (renderMode, mountSlot, error boundaries, live ESM loader) and sandboxed portable behavior.js runner.",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "test": "tsx --test test/*.test.ts"
+  }
+}

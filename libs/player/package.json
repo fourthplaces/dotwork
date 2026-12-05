@@ -23,6 +23,7 @@
     "build": "node scripts/build.mjs"
   },
   "dependencies": {
+    "@dotwork/code-runtime": "workspace:*",
     "@dotwork/particle-host": "workspace:*",
     "@dotwork/render-host": "workspace:*",
     "@noble/hashes": "^2.4.0",

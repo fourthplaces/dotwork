@@ -2,6 +2,11 @@
 // control the host API promises. One player = one bundle = one engine session. The engine is loaded
 // lazily through a standard dynamic `import()` the first time a bundle of that kind plays.
 
+import {
+  createBehaviorRunner,
+  type BehaviorCommand,
+  type BehaviorRunner,
+} from '@dotwork/code-runtime';
 import { engineKind, guardValue, resolveInterface } from './bundle.ts';
 import { Timeline, type Control } from './clock.ts';
 import { LoadedDotwork, openDotwork, type OpenOptions, type PosterInfo } from './container.ts';
@@ -147,6 +152,11 @@ class PlayerImpl {
   private ac: AbortController;
   private lastScene: string | null = null;
   private lastPlan: import('@dotwork/render-host/reader').RenderPlan | null = null;
+  private behaviorRunner: BehaviorRunner | null = null;
+  private pointerX = 0.5;
+  private pointerY = 0.5;
+  private pointerDown = false;
+  private pointerCleanup: (() => void) | null = null;
 
   constructor(source: DotworkSource, private opts: PlayerOptions) {
     this.fit = opts.fit ?? 'cover';
@@ -197,6 +207,40 @@ class PlayerImpl {
     if (this.disposed) return;
     this.loaded = loaded;
     this.poster = loaded.poster();
+
+    if (loaded.behaviorJs) {
+      this.behaviorRunner = createBehaviorRunner(loaded.behaviorJs);
+      if (typeof this.element.addEventListener === 'function') {
+        const updatePtr = (ev: PointerEvent) => {
+          const rect = this.element.getBoundingClientRect();
+          if (rect.width > 0 && rect.height > 0) {
+            this.pointerX = Math.max(0, Math.min(1, (ev.clientX - rect.left) / rect.width));
+            this.pointerY = Math.max(0, Math.min(1, (ev.clientY - rect.top) / rect.height));
+          }
+        };
+        const onDown = (ev: PointerEvent) => {
+          this.pointerDown = true;
+          updatePtr(ev);
+          this.scheduleFrame();
+        };
+        const onMove = (ev: PointerEvent) => {
+          updatePtr(ev);
+          this.scheduleFrame();
+        };
+        const onUp = () => {
+          this.pointerDown = false;
+          this.scheduleFrame();
+        };
+        this.element.addEventListener('pointerdown', onDown);
+        this.element.addEventListener('pointermove', onMove);
+        this.element.addEventListener('pointerup', onUp);
+        this.pointerCleanup = () => {
+          this.element.removeEventListener('pointerdown', onDown);
+          this.element.removeEventListener('pointermove', onMove);
+          this.element.removeEventListener('pointerup', onUp);
+        };
+      }
+    }
 
     // Instant first paint: show the bundle's poster immediately while WASM + WebGPU/WebGL2 boot.
     if (this.poster?.src && typeof document !== 'undefined') {
@@ -406,6 +450,40 @@ class PlayerImpl {
     this.pushControl({ kind: 'cue', id, source: 'host' });
   }
 
+  dispatchBehaviorEvent(event: string, payload?: Record<string, unknown>) {
+    if (!this.behaviorRunner) return;
+    const cmds = this.behaviorRunner.dispatchEvent(event, payload);
+    if (cmds.length > 0) {
+      this.applyBehaviorCommands(cmds);
+      this.scheduleFrame();
+    }
+  }
+
+  private applyBehaviorCommands(commands: BehaviorCommand[]) {
+    for (const cmd of commands) {
+      switch (cmd.kind) {
+        case 'setParam':
+          this.setParam(cmd.name, cmd.value as ParamInput);
+          break;
+        case 'fireCue':
+          this.fireCue(cmd.name);
+          break;
+        case 'goToScene':
+          this.goToScene(cmd.scene);
+          break;
+        case 'setVariant':
+          this.setState('root', cmd.name, cmd.active ? 'on' : 'off');
+          break;
+        case 'setHold':
+          this.setDriver(`hold:${cmd.name}`, cmd.active ? 1 : 0);
+          break;
+        case 'snapThread':
+          this.fireCue(`snapThread:${cmd.id}`);
+          break;
+      }
+    }
+  }
+
   setDriver(id: string, value: DriverInput) {
     // Clean up previous subscription for this driver
     if (typeof value === 'function') {
@@ -528,6 +606,22 @@ class PlayerImpl {
     const size = this.frameSize();
     if (size.width <= 0 || size.height <= 0) return;
 
+    let behaviorActive = false;
+    if (this.behaviorRunner) {
+      const cmds = this.behaviorRunner.tick(dt, {
+        time: this.time,
+        pointerX: this.pointerX,
+        pointerY: this.pointerY,
+        pointerDown: this.pointerDown,
+        viewportWidth: size.width,
+        viewportHeight: size.height,
+      });
+      if (cmds.length > 0) {
+        this.applyBehaviorCommands(cmds);
+        behaviorActive = true;
+      }
+    }
+
     const clock = this.timeline.clockAt(this.time);
     const result = this.session.frame(size, clock);
     const resolved = result instanceof Promise ? null : result;
@@ -545,7 +639,7 @@ class PlayerImpl {
     this.animating = resolved?.animate ?? false;
     this.emit('frame', undefined);
 
-    if ((this.animating && this.playing) || driverMoved) this.scheduleFrame();
+    if ((this.animating && this.playing) || driverMoved || behaviorActive) this.scheduleFrame();
   }
 
   // -- queries --------------------------------------------------------------
@@ -636,6 +730,10 @@ class PlayerImpl {
     this.themeMo?.disconnect();
     this.colorSchemeMq?.removeEventListener?.('change', this.onThemeChange);
     for (const off of this.driverSubs) off();
+    this.pointerCleanup?.();
+    this.pointerCleanup = null;
+    this.behaviorRunner?.dispose();
+    this.behaviorRunner = null;
     this.session?.dispose();
     this.engine?.dispose();
     this.session = null;

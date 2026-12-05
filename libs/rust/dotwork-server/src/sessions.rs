@@ -101,6 +101,7 @@ pub struct Session {
     pub sources_files: BTreeMap<String, Vec<u8>>,
     pub pc_entries: Vec<PcEntrypoint>,
     pub pc_files: BTreeMap<String, String>,
+    pub code_files: BTreeMap<String, String>,
     pub html_cache: BTreeMap<String, paperclip_html::HtmlCssOutput>,
     pub conversations: BTreeMap<String, Vec<ConversationMessage>>,
     pub focus: StudioFocus,
@@ -437,6 +438,7 @@ impl SessionStore {
         let mut sources_files = BTreeMap::new();
         let mut pc_entries = Vec::new();
         let mut pc_files = BTreeMap::new();
+        let mut code_files = BTreeMap::new();
         let mut conversations = BTreeMap::new();
 
         let loaded_proj: Option<DotprojArchive> = if let Some(proj_bytes) =
@@ -469,6 +471,7 @@ impl SessionStore {
             sources_files = proj.sources_files;
             pc_entries = proj.manifest.pc_entries;
             pc_files = proj.pc_files;
+            code_files = proj.code_files;
             conversations = proj.conversation_logs;
             for entry in &proj.manifest.designs {
                 if let Some(raw) = proj.design_bundles.get(&entry.id) {
@@ -585,6 +588,7 @@ impl SessionStore {
             sources_files,
             pc_entries,
             pc_files,
+            code_files,
             html_cache: BTreeMap::new(),
             conversations,
             focus: StudioFocus::default(),
@@ -718,7 +722,7 @@ impl SessionStore {
             || remix.scene.is_some()
             || remix.platforms.is_some();
 
-        let final_packed = if needs_remix {
+        let mut final_packed = if needs_remix {
             match compile(&design.packed, &remix, &Runners::new()) {
                 Ok((remixed, _)) => remixed,
                 // If shader stage requires an external runner not attached, fall back to updating config directly.
@@ -756,6 +760,10 @@ impl SessionStore {
         } else {
             design.packed.clone()
         };
+
+        if let Some(behavior_js) = self.bundle_session_behavior_js(session_id)? {
+            final_packed.behavior_js = Some(behavior_js);
+        }
 
         let bytes = final_packed
             .to_bytes(Container::Auto)
@@ -1257,6 +1265,7 @@ impl SessionStore {
         archive.sources_files = session.sources_files.clone();
         archive.manifest.pc_entries = session.pc_entries.clone();
         archive.pc_files = session.pc_files.clone();
+        archive.code_files = session.code_files.clone();
         archive.manifest.conversations = session.conversations.keys().cloned().collect();
         archive.conversation_logs = session.conversations.clone();
         archive.manifest.active_design_id = if session.active_design_id.is_empty() {
@@ -2079,6 +2088,248 @@ public component {comp_name} {{\n\
         Ok((s.pc_entries.clone(), s.pc_files.clone()))
     }
 
+    pub fn list_code_files(&self, session_id: &str) -> Result<BTreeMap<String, String>, String> {
+        let guard = self.sessions.read().expect("session lock");
+        let s = guard
+            .get(session_id)
+            .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+        Ok(s.code_files.clone())
+    }
+
+    pub fn read_code_file(&self, session_id: &str, rel_path: &str) -> Result<Option<String>, String> {
+        let clean = crate::code_bundler::normalize_code_path(rel_path)?;
+        let guard = self.sessions.read().expect("session lock");
+        let s = guard
+            .get(session_id)
+            .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+        Ok(s.code_files.get(&clean).cloned())
+    }
+
+    pub fn write_code_file(
+        &self,
+        session_id: &str,
+        rel_path: &str,
+        content: &str,
+    ) -> Result<Value, String> {
+        let clean = crate::code_bundler::normalize_code_path(rel_path)?;
+        let (rev, all_code) = {
+            let mut guard = self.sessions.write().expect("session lock");
+            let s = guard
+                .get_mut(session_id)
+                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            s.code_files.insert(clean.clone(), content.to_string());
+            s.rev += 1;
+            (s.rev, s.code_files.clone())
+        };
+
+        let bundle = crate::code_bundler::bundle_code_entry(
+            &all_code,
+            &clean,
+            crate::code_bundler::BundleTarget::WebEsm,
+        );
+        self.emit(
+            session_id,
+            "code_updated",
+            rev,
+            json!({
+                "path": clean,
+                "bundleOk": bundle.ok,
+                "diagnostics": bundle.diagnostics,
+            }),
+        );
+        Ok(json!({
+            "path": clean,
+            "rev": rev,
+            "bundleOk": bundle.ok,
+            "bundler": bundle.bundler,
+            "diagnostics": bundle.diagnostics,
+        }))
+    }
+
+    pub fn bundle_code_file(
+        &self,
+        session_id: &str,
+        rel_path: &str,
+        target: crate::code_bundler::BundleTarget,
+    ) -> Result<crate::code_bundler::BundleOutput, String> {
+        let clean = crate::code_bundler::normalize_code_path(rel_path)?;
+        let code_files = {
+            let guard = self.sessions.read().expect("session lock");
+            let s = guard
+                .get(session_id)
+                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            s.code_files.clone()
+        };
+        Ok(crate::code_bundler::bundle_code_entry(&code_files, &clean, target))
+    }
+
+    /// Collect and bundle any `script(..., target: "behavior")` referenced by `.pc` files (or
+    /// fallback `code/behavior.ts` / `code/behavior.js`) into a portable ES2020 `behavior.js`.
+    pub fn bundle_session_behavior_js(&self, session_id: &str) -> Result<Option<String>, String> {
+        let (pc_files, code_files) = {
+            let guard = self.sessions.read().expect("session lock");
+            let s = guard
+                .get(session_id)
+                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            (s.pc_files.clone(), s.code_files.clone())
+        };
+        if code_files.is_empty() {
+            return Ok(None);
+        }
+
+        // 1. Look for explicit `script(..., target: "behavior")` in any `.pc` file
+        let mut behavior_entry: Option<String> = None;
+        for (path, src) in &pc_files {
+            if let Ok(doc) = paperclip::parse_document(src, path) {
+                for comp in &doc.components {
+                    for sdecl in &comp.scripts {
+                        let mut src_val = None;
+                        let mut target_val = None;
+                        for (k, v) in &sdecl.args {
+                            if let Some(text) = v.as_str_like() {
+                                if k == "src" {
+                                    src_val = Some(text.to_string());
+                                } else if k == "target" {
+                                    target_val = Some(text.to_string());
+                                }
+                            }
+                        }
+                        if target_val.as_deref() == Some("behavior") {
+                            if let Some(raw_src) = src_val {
+                                let normalized = raw_src
+                                    .trim_start_matches("../")
+                                    .trim_start_matches("./")
+                                    .trim_start_matches("code/");
+                                if code_files.contains_key(normalized) {
+                                    behavior_entry = Some(normalized.to_string());
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    if behavior_entry.is_some() {
+                        break;
+                    }
+                }
+            }
+            if behavior_entry.is_some() {
+                break;
+            }
+        }
+
+        // 2. Fallback to conventional `code/behavior.ts` or `code/behavior.js`
+        if behavior_entry.is_none() {
+            for candidate in ["behavior.ts", "behavior.js"] {
+                if code_files.contains_key(candidate) {
+                    behavior_entry = Some(candidate.to_string());
+                    break;
+                }
+            }
+        }
+
+        let Some(entry) = behavior_entry else {
+            return Ok(None);
+        };
+        let out = crate::code_bundler::bundle_code_entry(
+            &code_files,
+            &entry,
+            crate::code_bundler::BundleTarget::PortableBehavior,
+        );
+        if !out.ok {
+            let summary = out
+                .diagnostics
+                .iter()
+                .map(|d| d.message.as_str())
+                .collect::<Vec<_>>()
+                .join("; ");
+            return Err(format!("failed to bundle behavior.js from code/{entry}: {summary}"));
+        }
+        Ok(Some(out.js))
+    }
+
+    /// Single-call AI validation endpoint: validates every `.pc` file against the active
+    /// `TargetSchemaRegistry`, optionally checks `code/` bundling, and returns structured
+    /// diagnostics + schemas so an AI can self-correct in one turn.
+    pub fn validate_pc_workspace(
+        &self,
+        session_id: &str,
+        check_code: bool,
+    ) -> Result<Value, String> {
+        let (pc_files, code_files) = {
+            let guard = self.sessions.read().expect("session lock");
+            let s = guard
+                .get(session_id)
+                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            (s.pc_files.clone(), s.code_files.clone())
+        };
+
+        let reg = dotwork_paperclip::dotwork_engine_registry();
+        let schemas = reg.schema_registry();
+
+        let mut loader = paperclip::MemoryFileLoader::default();
+        for (k, v) in &pc_files {
+            loader = loader.with_file(k.clone(), v.clone());
+        }
+
+        let mut pc_diagnostics = Vec::new();
+        let mut all_ok = true;
+        for path in pc_files.keys() {
+            match paperclip::PcGraph::load(path, &loader) {
+                Ok(graph) => {
+                    let diags = paperclip::validate_graph(&graph, &schemas);
+                    for d in diags {
+                        if matches!(d.severity, paperclip::DiagnosticSeverity::Error) {
+                            all_ok = false;
+                        }
+                        pc_diagnostics.push(json!({
+                            "file": d.file,
+                            "severity": d.severity,
+                            "code": d.code,
+                            "message": d.message,
+                            "line": d.line,
+                            "col": d.col,
+                        }));
+                    }
+                }
+                Err(err) => {
+                    all_ok = false;
+                    pc_diagnostics.push(json!({
+                        "file": path,
+                        "severity": "error",
+                        "code": "pc.parse",
+                        "message": err,
+                    }));
+                }
+            }
+        }
+
+        let mut code_diagnostics = Vec::new();
+        if check_code {
+            for path in code_files.keys() {
+                let res = crate::code_bundler::bundle_code_entry(
+                    &code_files,
+                    path,
+                    crate::code_bundler::BundleTarget::WebEsm,
+                );
+                if !res.ok {
+                    all_ok = false;
+                }
+                for d in res.diagnostics {
+                    code_diagnostics.push(d);
+                }
+            }
+        }
+
+        Ok(json!({
+            "ok": all_ok,
+            "pcFiles": pc_files.keys().cloned().collect::<Vec<_>>(),
+            "codeFiles": code_files.keys().cloned().collect::<Vec<_>>(),
+            "pcDiagnostics": pc_diagnostics,
+            "codeDiagnostics": code_diagnostics,
+            "schemas": schemas.list(),
+        }))
+    }
+
     pub fn append_conversation(
         &self,
         session_id: &str,
@@ -2731,6 +2982,7 @@ impl Session {
             "sources": self.sources,
             "pcEntries": self.pc_entries,
             "pcPaths": self.pc_files.keys().cloned().collect::<Vec<_>>(),
+            "codePaths": self.code_files.keys().cloned().collect::<Vec<_>>(),
             "conversations": conversation_summary,
             "styleSuggestions": style_suggestions,
             "designs": designs,

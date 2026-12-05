@@ -1,8 +1,9 @@
 use paperclip::{validate_graph, MemoryFileLoader, PcGraph};
 use paperclip_engine::EngineRegistry;
 use paperclip_html::{
-    build_html_rendered_tree, diff_html, emit_react_tsx, emit_react_tsx_with, lower_html_css,
-    HtmlPatch, HtmlTargetEngine, MountCodegen,
+    build_html_rendered_tree, diff_html, emit_react_dts, emit_react_tsx, emit_react_tsx_with,
+    emit_react_tsx_with_options, lower_html_css, HtmlPatch, HtmlTargetEngine, MountCodegen,
+    ReactCodegenOptions,
 };
 
 #[test]
@@ -145,4 +146,110 @@ public component Card {
 
     let tree = build_html_rendered_tree(&out2);
     assert_eq!(tree[0].children[0].mount_target.as_deref(), Some("acme/shader"));
+}
+
+#[test]
+fn self_hosting_react_compiler_slots_attrs_dynamic_vars_and_hoc() {
+    let pc = r##"
+target html
+
+public component Badge {
+  prop label = "Info"
+  variant active
+  render span badgeRoot {
+    style {
+      padding: 2px 8px
+    }
+    text label
+  }
+}
+
+public component StatusToast {
+  script(src: "./StatusToast.controller.tsx", target: "react", name: "StatusToast")
+  script("../code/toast-behavior.ts", target: "behavior")
+  prop text = "Saved"
+  prop docsUrl = "https://dotwork.app"
+  prop progress = "50%"
+  variant kind = info | error
+
+  render div root {
+    style {
+      width: var(progress)
+      display: flex
+      gap: 8px
+    }
+    Badge statusBadge(label: "Live", active: true)
+    slot icon {
+      span {
+        text "Design-time placeholder"
+      }
+    }
+    a docsLink(href: docsUrl, target: "_blank") {
+      text text
+    }
+    button dismissBtn(type: "button") {
+      text "Dismiss"
+    }
+    slot children {
+      span {
+        text "Default canvas preview"
+      }
+    }
+  }
+}
+"##;
+
+    let mem = MemoryFileLoader::default().with_file("StatusToast.pc", pc);
+    let graph = PcGraph::load("StatusToast.pc", &mem).unwrap();
+    let out = lower_html_css(&graph).unwrap();
+
+    // Dynamic `prop progress` referenced via `var(progress)` emits `--pc-progress`
+    assert!(out.css.contains("var(--pc-progress, \"50%\")") || out.css.contains("var(--pc-progress,"));
+    let toast = out
+        .components
+        .iter()
+        .find(|c| c.name == "StatusToast")
+        .expect("StatusToast component");
+    assert_eq!(toast.scripts.len(), 2);
+    assert_eq!(toast.scripts[0].target, "react");
+    assert_eq!(toast.scripts[1].target, "behavior");
+    assert_eq!(toast.scripts[1].src, "../code/toast-behavior.ts");
+    assert!(toast
+        .dynamic_css_vars
+        .iter()
+        .any(|(p, v)| p == "progress" && v == "--pc-progress"));
+
+    // Default codegen: design-time slot previews omitted at runtime, named slots & elements threaded
+    let tsx = emit_react_tsx(&out, "./StatusToast.css");
+    assert!(tsx.contains("import * as _script_0 from \"./StatusToast.controller\";"));
+    assert!(tsx.contains("export type BaseStatusToastProps = {"));
+    assert!(tsx.contains("icon?: React.ReactNode;"));
+    assert!(tsx.contains("dismissBtn?: { as?: React.ElementType; className?: string } & React.ButtonHTMLAttributes<HTMLButtonElement>;"));
+    assert!(tsx.contains("docsLink?: { as?: React.ElementType; className?: string } & React.AnchorHTMLAttributes<HTMLAnchorElement>;"));
+    assert!(tsx.contains("statusBadge?: { as?: React.ElementType; className?: string } & Partial<React.ComponentProps<typeof Badge>>;"));
+    assert!(tsx.contains("$$scopeClassName?: string;"));
+    assert!(tsx.contains("href={props.docsUrl ?? \"https://dotwork.app\"}"));
+    assert!(tsx.contains("\"--pc-progress\": props.progress"));
+    assert!(tsx.contains("<Badge $$scopeClassName="));
+    assert!(tsx.contains("{props.icon}"));
+    assert!(!tsx.contains("Design-time placeholder"));
+    assert!(tsx.contains("export const StatusToast = React.memo(_script_0.StatusToast(_StatusToast));"));
+    assert!(tsx.contains("export type StatusToastProps = React.ComponentProps<typeof StatusToast>;"));
+
+    // Opt-in runtime slot fallbacks
+    let tsx_fallback = emit_react_tsx_with_options(
+        &out,
+        "./StatusToast.css",
+        &ReactCodegenOptions {
+            mount: MountCodegen::default(),
+            slot_fallbacks_at_runtime: true,
+        },
+    );
+    assert!(tsx_fallback.contains("{props.icon ?? ("));
+    assert!(tsx_fallback.contains("Design-time placeholder"));
+
+    // Standalone .d.ts declarations
+    let dts = emit_react_dts(&out);
+    assert!(dts.contains("export type BaseStatusToastProps = {"));
+    assert!(dts.contains("export declare const StatusToast:"));
 }

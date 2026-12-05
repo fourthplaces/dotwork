@@ -1,0 +1,54 @@
+target html
+
+import "../themes/midnight.pc" as theme
+
+/**
+ * Interactive Map backing widget demo with a Paperclip-styled `slot pin`.
+ * Calm static preview in `renderMode: "canvas"`, interactive pan/zoom in `"preview"`.
+ */
+public component InteractiveMapCard {
+  script(src: "./code/interactive-map.ts", target: "web", name: "InteractiveMap")
+  prop title = "Studio Locations"
+  prop zoom = 12
+  prop lat = 37.7749
+  prop lng = -122.4194
+
+  render section card {
+    style {
+      display: flex
+      flex-direction: column
+      gap: 12px
+      padding: 16px
+      border-radius: 18px
+      background: var(theme.surface)
+      color: var(theme.ink)
+    }
+
+    h3 heading {
+      text title
+    }
+
+    div mapOutlet {
+      style {
+        position: relative
+        width: 420px
+        height: 240px
+        border-radius: 12px
+        overflow: hidden
+      }
+      slot pin {
+        div defaultPin {
+          style {
+            padding: 4px 10px
+            border-radius: 999px
+            background: var(theme.accent)
+            color: #0b0d14
+            font-size: 12px
+            font-weight: 600
+          }
+          text "SF Studio"
+        }
+      }
+    }
+  }
+}

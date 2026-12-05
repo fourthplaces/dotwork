@@ -120,7 +120,8 @@ fn html_css_benchmark_and_react_codegen_end_to_end() {
     // One-way React TSX codegen with dynamic prop bindings AND cross-target <DotworkCanvas />!
     let tsx = emit_react_tsx_with(&lowered, "./card.css", &dotwork_mount_codegen());
     assert!(tsx.contains("import { DotworkCanvas } from \"@dotwork/player/react\";"), "{tsx}");
-    assert!(tsx.contains("export interface HeroCardProps"), "{tsx}");
+    assert!(tsx.contains("export type BaseHeroCardProps = {"), "{tsx}");
+    assert!(tsx.contains("export type HeroCardProps = BaseHeroCardProps;"), "{tsx}");
     assert!(tsx.contains("primary?: boolean;"), "{tsx}");
     assert!(tsx.contains("{props.title ?? \"Currents\"}"), "dynamic prop binding:\n{tsx}");
     assert!(tsx.contains("<DotworkCanvas") && tsx.contains("design=\"Currents\""), "cross-target mount:\n{tsx}");

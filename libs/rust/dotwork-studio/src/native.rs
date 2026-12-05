@@ -89,7 +89,7 @@ impl CompileService for ExportCompiler {
         read: ReadFile<'_>,
         progress: &mut dyn FnMut(CompileProgress),
     ) -> Result<CompileOutput, String> {
-        let base = PackedBundle { bundle: input.bundle.clone(), assets: input.assets.clone() };
+        let base = PackedBundle { bundle: input.bundle.clone(), assets: input.assets.clone(), behavior_js: None };
         base.check().map_err(|error| error.to_string())?;
         let remix = remix_from_json(overrides, read)?;
         progress(CompileProgress::new("compile", "Applying the overrides and running the stages they changed", 0.3));

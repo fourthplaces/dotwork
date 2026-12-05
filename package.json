@@ -10,7 +10,7 @@
     "typecheck": "tsc -p tsconfig.dotwork.json",
     "typecheck:dotwork": "tsc -p tsconfig.dotwork.json",
     "walls": "node scripts/check-walls.mjs",
-    "test": "pnpm --filter @dotwork/stage-protocol test && pnpm --filter @dotwork/html-host test && pnpm --filter @dotwork/machine test && pnpm --filter @dotwork/particle-host test && pnpm --filter @dotwork/render-host test && pnpm --filter @dotwork/studio test && node --test libs/particle-shapes/test/wiring.test.mjs libs/particle-shapes/test/described.test.mjs libs/particle-shapes/test/painterly.test.mjs libs/particle-shapes/test/thread.test.mjs",
+    "test": "pnpm --filter @dotwork/stage-protocol test && pnpm --filter @dotwork/code-runtime test && pnpm --filter @dotwork/html-host test && pnpm --filter @dotwork/machine test && pnpm --filter @dotwork/particle-host test && pnpm --filter @dotwork/render-host test && pnpm --filter @dotwork/studio test && node --test libs/particle-shapes/test/wiring.test.mjs libs/particle-shapes/test/described.test.mjs libs/particle-shapes/test/painterly.test.mjs libs/particle-shapes/test/thread.test.mjs",
     "check:dotwork": "node scripts/check-walls.mjs && pnpm test:walls && pnpm test:rust && pnpm typecheck:dotwork && pnpm --filter @dotwork/render-host build:embed && pnpm test && pnpm --filter @dotwork/web-designer build && pnpm --filter @dotwork/desktop build",
     "test:walls": "node --test scripts/check-walls.test.mjs",
     "test:rust": "RUSTC_WRAPPER= cargo test --manifest-path libs/rust/Cargo.toml -p dotwork-core"

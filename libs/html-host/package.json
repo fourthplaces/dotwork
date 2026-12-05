@@ -11,6 +11,7 @@
     "test": "tsx --test test/*.test.ts"
   },
   "dependencies": {
+    "@dotwork/code-runtime": "workspace:*",
     "@dotwork/stage-protocol": "workspace:*"
   }
 }

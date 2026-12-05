@@ -192,6 +192,8 @@ pub struct DotprojArchive {
     pub sources_files: BTreeMap<String, Vec<u8>>,
     /// Map of relative path under `pc/` -> UTF-8 Paperclip `.pc` source text.
     pub pc_files: BTreeMap<String, String>,
+    /// Map of relative path under `code/` -> UTF-8 backing component / behavior script source (`*.ts`, `*.tsx`, `*.js`).
+    pub code_files: BTreeMap<String, String>,
     /// Map of thread name -> reference-based chat messages (`conversations/<thread>.jsonl`).
     pub conversation_logs: BTreeMap<String, Vec<ConversationMessage>>,
 }
@@ -272,6 +274,7 @@ impl DotprojArchive {
             assets: BTreeMap::new(),
             sources_files: BTreeMap::new(),
             pc_files: BTreeMap::new(),
+            code_files: BTreeMap::new(),
             conversation_logs: BTreeMap::new(),
         }
     }
@@ -356,6 +359,21 @@ impl DotprojArchive {
                     clean.to_string()
                 } else {
                     format!("pc/{clean}")
+                };
+                zip.start_file(path, deflated).map_err(|e| e.to_string())?;
+                zip.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
+            }
+
+            // 4b. Embedded backing component / behavior script files under `code/`
+            for (rel, text) in &self.code_files {
+                let clean = rel.trim_start_matches('/');
+                if clean.contains("..") || clean.is_empty() {
+                    continue;
+                }
+                let path = if clean.starts_with("code/") {
+                    clean.to_string()
+                } else {
+                    format!("code/{clean}")
                 };
                 zip.start_file(path, deflated).map_err(|e| e.to_string())?;
                 zip.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
@@ -459,6 +477,17 @@ impl DotprojArchive {
             }
             std::fs::write(dst, text.as_bytes()).map_err(|e| e.to_string())?;
         }
+        for (rel, text) in &self.code_files {
+            let clean = rel.trim_start_matches('/').trim_start_matches("code/");
+            if clean.is_empty() || clean.contains("..") {
+                continue;
+            }
+            let dst = dir.join("code").join(clean);
+            if let Some(p) = dst.parent() {
+                std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
+            }
+            std::fs::write(dst, text.as_bytes()).map_err(|e| e.to_string())?;
+        }
         for (thread, msgs) in &self.conversation_logs {
             let dst = dir
                 .join("conversations")
@@ -529,6 +558,13 @@ impl DotprojArchive {
                 pc_files.insert(k, s);
             }
         }
+        let code_raw = collect_dir_files(&dir.join("code"))?;
+        let mut code_files = BTreeMap::new();
+        for (k, v) in code_raw {
+            if let Ok(s) = String::from_utf8(v) {
+                code_files.insert(k, s);
+            }
+        }
         let conv_raw = collect_dir_files(&dir.join("conversations"))?;
         let mut conversation_logs = BTreeMap::new();
         for (k, v) in conv_raw {
@@ -545,6 +581,7 @@ impl DotprojArchive {
             assets,
             sources_files,
             pc_files,
+            code_files,
             conversation_logs,
         })
     }
@@ -624,6 +661,7 @@ impl DotprojArchive {
         let mut assets = BTreeMap::new();
         let mut sources_files = BTreeMap::new();
         let mut pc_files = BTreeMap::new();
+        let mut code_files = BTreeMap::new();
         let mut conversation_logs = BTreeMap::new();
 
         for i in 0..archive.len() {
@@ -653,6 +691,12 @@ impl DotprojArchive {
                     file.read_to_string(&mut text).map_err(|e| e.to_string())?;
                     pc_files.insert(rel.to_string(), text);
                 }
+            } else if let Some(rel) = name.strip_prefix("code/") {
+                if !rel.is_empty() {
+                    let mut text = String::new();
+                    file.read_to_string(&mut text).map_err(|e| e.to_string())?;
+                    code_files.insert(rel.to_string(), text);
+                }
             } else if let Some(rel) = name.strip_prefix("conversations/") {
                 if let Some(stem) = rel.strip_suffix(".jsonl") {
                     if !stem.is_empty() {
@@ -671,6 +715,7 @@ impl DotprojArchive {
             assets,
             sources_files,
             pc_files,
+            code_files,
             conversation_logs,
         })
     }
@@ -722,6 +767,10 @@ mod tests {
             "theme.pc".to_string(),
             "public token ink #c9a3ea\n".to_string(),
         );
+        proj.code_files.insert(
+            "orb-snap.ts".to_string(),
+            "export function onTick() {}\n".to_string(),
+        );
         proj.manifest.pc_entries.push(PcEntrypoint {
             id: "theme".to_string(),
             path: "theme.pc".to_string(),
@@ -752,6 +801,10 @@ mod tests {
         assert_eq!(restored.manifest.title, "Currents Exploration");
         assert_eq!(restored.sources_files["src-1-sketch.png"], vec![9, 8, 7]);
         assert_eq!(restored.pc_files["theme.pc"], "public token ink #c9a3ea\n");
+        assert_eq!(
+            restored.code_files["orb-snap.ts"],
+            "export function onTick() {}\n"
+        );
         assert_eq!(restored.conversation_logs["main"].len(), 1);
         assert_eq!(
             restored.conversation_logs["main"][0].source_ids,
@@ -764,6 +817,7 @@ mod tests {
         restored.write_dir(&dir).unwrap();
         let from_dir = DotprojArchive::from_dir(&dir).unwrap();
         assert_eq!(from_dir.pc_files, restored.pc_files);
+        assert_eq!(from_dir.code_files, restored.code_files);
         assert_eq!(from_dir.conversation_logs, restored.conversation_logs);
         assert_eq!(from_dir.sources_files, restored.sources_files);
     }

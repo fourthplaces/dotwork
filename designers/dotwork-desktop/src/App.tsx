@@ -5,6 +5,7 @@ import { getCurrentWebview } from '@tauri-apps/api/webview';
 import {
   DotworkStudio,
   createBrushworkProject,
+  createHtmlProject,
   createRenderProject,
   type DotworkStudioHandle,
   type ExportDotworkResult,
@@ -94,6 +95,14 @@ const isTauri = (): boolean => typeof window !== 'undefined' && '__TAURI_INTERNA
 
 function toStudioProject(tab: OpenedTab): StudioProject {
   const collectionTitle = tab.path.split('/').pop() ?? 'Project';
+  if (tab.engine === 'html') {
+    return createHtmlProject({
+      id: `desktop-${tab.sessionId}`,
+      title: tab.title,
+      pcPath: tab.activePcPath ?? 'card.pc',
+      collectionTitle,
+    });
+  }
   if (tab.renderModuleId) {
     return createRenderProject({
       id: `desktop-${tab.sessionId}`,
@@ -1234,15 +1243,20 @@ export function App(): React.ReactElement {
                                       ? {
                                           ...t,
                                           isBlank: false,
-                                          engine: target === 'dotwork/skin' ? 'render-module' : 'particle',
+                                          engine:
+                                            target === 'html'
+                                              ? 'html'
+                                              : target === 'dotwork/skin'
+                                                ? 'render-module'
+                                                : 'particle',
                                           renderModuleId: target === 'dotwork/skin' ? 'currents-wgsl' : null,
+                                          activePcPath: typeof res.path === 'string' ? res.path : t.activePcPath,
                                           reloadNonce: (t.reloadNonce ?? 0) + 1,
                                         }
                                       : t,
                                   ),
                                 );
                                 setDrawerRefreshToken((n) => n + 1);
-                                if (target === 'html') setProjectDrawerOpen(true);
                                 flashNotice(`Created ${res.path} (${label})`);
                               } catch (err) {
                                 setError(err instanceof Error ? err.message : String(err));

@@ -38,6 +38,9 @@ use crate::hash::{content_hash, hash_hex, stable_value_hash, value_hash};
 
 /// The bundle's entry in a ZIP `.dotwork`.
 pub const BUNDLE_ENTRY: &str = "bundle.json";
+/// Optional portable zero-DOM ES2020 behavior script inside a ZIP `.dotwork` (executed in Web
+/// Workers / sandboxed runner on web and Apple `JavaScriptCore` on iOS Metal).
+pub const BEHAVIOR_ENTRY: &str = "behavior.js";
 /// Where a ZIP `.dotwork` keeps its assets.
 pub const ASSET_FOLDER: &str = "assets";
 /// The poster's entry in a ZIP `.dotwork` when it is WebP: frame zero, findable by name.
@@ -65,7 +68,9 @@ impl Container {
     pub fn resolve(self, packed: &PackedBundle) -> Container {
         match self {
             Container::Auto => {
-                if packed.bundle.baked.assets.values().any(|asset| is_binary_media(&asset.mime_type)) {
+                if packed.behavior_js.is_some()
+                    || packed.bundle.baked.assets.values().any(|asset| is_binary_media(&asset.mime_type))
+                {
                     Container::Zip
                 } else {
                     Container::Json
@@ -99,11 +104,13 @@ impl Default for ReadLimits {
 pub struct PackedBundle {
     pub bundle: DotworkBundle,
     pub assets: BTreeMap<String, Vec<u8>>,
+    /// Optional portable ES2020 `behavior.js` script stored alongside `bundle.json` in ZIP containers.
+    pub behavior_js: Option<String>,
 }
 
 impl PackedBundle {
     pub fn new(bundle: DotworkBundle) -> PackedBundle {
-        PackedBundle { bundle, assets: BTreeMap::new() }
+        PackedBundle { bundle, assets: BTreeMap::new(), behavior_js: None }
     }
 
     /// Adds bytes as a content-addressed asset (its key is its hash) and returns the key. Adding the
@@ -210,6 +217,10 @@ impl PackedBundle {
             let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
             zip.start_file(BUNDLE_ENTRY, options)?;
             zip.write_all(format!("{}\n", bundle.to_json()).as_bytes())?;
+            if let Some(ref js) = self.behavior_js {
+                zip.start_file(BEHAVIOR_ENTRY, options)?;
+                zip.write_all(js.as_bytes())?;
+            }
             for (path, bytes) in entries {
                 zip.start_file(path.as_str(), options)?;
                 zip.write_all(bytes)?;
@@ -300,7 +311,19 @@ impl PackedBundle {
             };
             assets.insert(key.clone(), data);
         }
-        PackedBundle::verified(bundle, assets)
+        let mut packed = PackedBundle::verified(bundle, assets)?;
+        if let Some(&(b_index, b_size)) = entries.get(BEHAVIOR_ENTRY) {
+            if b_size > limits.max_manifest_bytes {
+                return Err(ExportError::Container(format!(
+                    "{BEHAVIOR_ENTRY} is {b_size} bytes; this reader takes at most {}.",
+                    limits.max_manifest_bytes
+                )));
+            }
+            let js = String::from_utf8(read_entry(&mut archive, BEHAVIOR_ENTRY, b_index, b_size)?)
+                .map_err(|_| ExportError::Container(format!("{BEHAVIOR_ENTRY} isn't UTF-8.")))?;
+            packed.behavior_js = Some(js);
+        }
+        Ok(packed)
     }
 
     /// The read bundle, checked, with its assets' `dataBase64` and `chunk` cleared (the bytes are in
@@ -317,7 +340,7 @@ impl PackedBundle {
             asset.data_base64 = None;
             asset.chunk = None;
         }
-        Ok(PackedBundle { bundle, assets })
+        Ok(PackedBundle { bundle, assets, behavior_js: None })
     }
 
     /// The poster's bytes and media type, when the bundle has one.
@@ -395,6 +418,9 @@ pub(crate) fn zip_chunks(
 ) -> Result<BTreeMap<String, (String, usize, u64)>> {
     let mut chunks = BTreeMap::new();
     let mut used: BTreeSet<&str> = BTreeSet::from([BUNDLE_ENTRY]);
+    if entries.contains_key(BEHAVIOR_ENTRY) {
+        used.insert(BEHAVIOR_ENTRY);
+    }
     for (key, asset) in &bundle.baked.assets {
         match (&asset.data_base64, &asset.chunk) {
             (Some(_), None) => declared_hash(key, asset)?,

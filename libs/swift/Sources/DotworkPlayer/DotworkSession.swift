@@ -22,10 +22,16 @@ public final class DotworkSession: @unchecked Sendable {
     private let lock = NSLock()
     private var handle: OpaquePointer?
     private let assetResolver: (@Sendable (String) -> Data?)?
+    private let behaviorRuntime: DotworkBehaviorRuntime?
+    private var behaviorTime: Double = 0
+    private var behaviorPointerX: Double = 0.5
+    private var behaviorPointerY: Double = 0.5
+    private var behaviorPointerDown: Bool = false
 
     public let interface: DotworkInterface
     public let media: [DotworkMediaAsset]
     public let posterData: Data?
+    public var hasBehaviorScript: Bool { behaviorRuntime != nil }
 
     private static func lastErrorMessage() -> String {
         guard let cstr = dotwork_player_last_error() else { return "Unknown Dotwork FFI error." }
@@ -57,10 +63,12 @@ public final class DotworkSession: @unchecked Sendable {
         bundleJSON: Data,
         assetResolver: (@Sendable (String) -> Data?)? = nil,
         posterData: Data? = nil,
+        behaviorJS: String? = nil,
         options: DotworkOptions = .init()
     ) throws {
         self.assetResolver = assetResolver
         self.posterData = posterData
+        self.behaviorRuntime = behaviorJS.map { DotworkBehaviorRuntime(scriptSource: $0) }
 
         let optsData = try JSONEncoder().encode(options)
         let optsStr = String(decoding: optsData, as: UTF8.self)
@@ -91,6 +99,7 @@ public final class DotworkSession: @unchecked Sendable {
             bundleJSON: bundle.bundleJSON,
             assetResolver: { key in bundle.assetData(forKey: key) },
             posterData: bundle.posterData,
+            behaviorJS: bundle.behaviorJS,
             options: options
         )
     }
@@ -278,7 +287,61 @@ public final class DotworkSession: @unchecked Sendable {
         dotwork_player_set_surface(h, widthPoints, heightPoints, scale, mmPerPoint ?? -1.0)
     }
 
+    /// Update normalized pointer coordinates (`0...1`) for any bundled `behavior.js` script.
+    public func setBehaviorPointer(x: Double, y: Double, down: Bool) {
+        lock.lock()
+        behaviorPointerX = x
+        behaviorPointerY = y
+        behaviorPointerDown = down
+        lock.unlock()
+    }
+
+    /// Dispatch a named event to the bundled `behavior.js` script and apply emitted commands to FFI.
+    public func dispatchBehaviorEvent(_ event: String, payloadJSON: String? = nil) {
+        guard let runtime = behaviorRuntime else { return }
+        let commands = runtime.dispatchEvent(event, payloadJSON: payloadJSON)
+        applyBehaviorCommands(commands)
+    }
+
+    private func applyBehaviorCommands(_ commands: [DotworkBehaviorCommand]) {
+        for cmd in commands {
+            switch cmd {
+            case let .setParamNumber(name, value):
+                try? setParam(name, number: value)
+            case let .setParamString(name, value):
+                try? setParam(name, string: value)
+            case let .setParamBool(name, value):
+                try? setParam(name, bool: value)
+            case let .setVariant(name, active):
+                try? setStates([name: active ? "on" : "off"])
+            case let .setHold(name, active):
+                try? setDriver("hold:\(name)", value: active ? 1.0 : 0.0)
+            case let .fireCue(name):
+                try? fireCue(name)
+            case let .snapThread(id, _, _):
+                try? fireCue("snapThread:\(id)")
+            case let .goToScene(scene):
+                try? goToScene(scene)
+            }
+        }
+    }
+
     public func advance(dt: Double) {
+        if let runtime = behaviorRuntime {
+            lock.lock()
+            behaviorTime += dt
+            let input = DotworkBehaviorInput(
+                time: behaviorTime,
+                pointerX: behaviorPointerX,
+                pointerY: behaviorPointerY,
+                pointerDown: behaviorPointerDown
+            )
+            lock.unlock()
+            let commands = runtime.tick(dt: dt, input: input)
+            if !commands.isEmpty {
+                applyBehaviorCommands(commands)
+            }
+        }
         lock.lock()
         defer { lock.unlock() }
         guard let h = handle else { return }

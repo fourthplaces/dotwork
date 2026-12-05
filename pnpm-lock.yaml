@@ -104,8 +104,13 @@ importers:
         specifier: ^7.0.0
         version: 7.3.8(@types/node@22.20.7)(tsx@4.23.15)
 
+  libs/code-runtime: {}
+
   libs/html-host:
     dependencies:
+      '@dotwork/code-runtime':
+        specifier: workspace:*
+        version: link:../code-runtime
       '@dotwork/stage-protocol':
         specifier: workspace:*
         version: link:../stage-protocol
@@ -136,6 +141,9 @@ importers:
 
   libs/player:
     dependencies:
+      '@dotwork/code-runtime':
+        specifier: workspace:*
+        version: link:../code-runtime
       '@dotwork/particle-host':
         specifier: workspace:*
         version: link:../particle-host
@@ -179,6 +187,12 @@ importers:
 
   libs/studio:
     dependencies:
+      '@dotwork/code-runtime':
+        specifier: workspace:*
+        version: link:../code-runtime
+      '@dotwork/html-host':
+        specifier: workspace:*
+        version: link:../html-host
       '@dotwork/machine':
         specifier: workspace:*
         version: link:../machine

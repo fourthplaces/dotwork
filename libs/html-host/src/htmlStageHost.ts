@@ -2,6 +2,11 @@
 // Plugs into any `RenderEngineRegistry` identically to GPU Skins and Brushwork.
 
 import type {
+  BackingComponentModule,
+  CodeRuntimeError,
+  RenderMode,
+} from '@dotwork/code-runtime';
+import type {
   AuthoringHost,
   EngineCapabilities,
   InspectorControlValue,
@@ -34,6 +39,13 @@ export const HTML_ENGINE_CAPABILITIES: EngineCapabilities = {
 
 export interface HtmlStageHostOptions {
   useShadowDom?: boolean;
+  renderMode?: RenderMode;
+  resolveBackingModule?: (
+    src: string,
+    target: string,
+  ) => Promise<BackingComponentModule | null> | BackingComponentModule | null;
+  onCodeError?: (err: CodeRuntimeError) => void;
+  onRequestAiFix?: (err: CodeRuntimeError) => void;
 }
 
 export function createHtmlStageHost(
@@ -88,6 +100,10 @@ export function createHtmlStageHost(
     const surface = new HtmlPatchSurface(container, {
       registry: ctx.registry,
       useShadowDom: options?.useShadowDom,
+      renderMode: options?.renderMode,
+      resolveBackingModule: options?.resolveBackingModule,
+      onCodeError: options?.onCodeError,
+      onRequestAiFix: options?.onRequestAiFix,
     });
     surfaces.set(surfaceId, surface);
 
@@ -106,6 +122,12 @@ export function createHtmlStageHost(
 
   const authoring: AuthoringHost = {
     setControl: (controlId: string, value: InspectorControlValue) => {
+      if (controlId === 'renderMode' && (value === 'canvas' || value === 'preview' || value === 'export')) {
+        for (const s of surfaces.values()) {
+          s.setRenderMode(value);
+        }
+        return;
+      }
       if (controlId.startsWith('variant:')) {
         const name = controlId.slice('variant:'.length);
         forcedVariants = { ...forcedVariants, [name]: Boolean(value) };

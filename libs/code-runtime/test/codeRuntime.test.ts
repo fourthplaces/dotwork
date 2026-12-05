@@ -1,0 +1,195 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {
+  createBehaviorRunner,
+  mountGuardedBackingComponent,
+  type BackingComponentContext,
+  type CodeRuntimeError,
+} from '../src/index.ts';
+
+interface MockEl {
+  tagName: string;
+  style: Record<string, string>;
+  children: MockEl[];
+  setAttribute: (k: string, v: string) => void;
+  getAttribute: (k: string) => string | null;
+  appendChild: (child: MockEl) => MockEl;
+  addEventListener: (type: string, fn: () => void) => void;
+  click: () => void;
+  textContent: string;
+  ownerDocument: Document;
+}
+
+function createMockElement(tag: string): MockEl {
+  const attrs = new Map<string, string>();
+  const children: MockEl[] = [];
+  const listeners = new Map<string, Array<() => void>>();
+  let _text = '';
+  const el: MockEl = {
+    tagName: tag.toUpperCase(),
+    style: {} as Record<string, string>,
+    children,
+    setAttribute(k: string, v: string) {
+      attrs.set(k, v);
+    },
+    getAttribute(k: string) {
+      return attrs.get(k) ?? null;
+    },
+    appendChild(child: MockEl) {
+      children.push(child);
+      return child;
+    },
+    addEventListener(type: string, fn: () => void) {
+      const list = listeners.get(type) ?? [];
+      list.push(fn);
+      listeners.set(type, list);
+    },
+    click() {
+      for (const fn of listeners.get('click') ?? []) fn();
+    },
+    get textContent() {
+      return _text;
+    },
+    set textContent(v: string) {
+      _text = v;
+      if (v === '') children.length = 0;
+    },
+    ownerDocument: null as unknown as Document,
+  };
+  return el;
+}
+
+function createMockDom() {
+  const doc = {
+    createElement(tag: string) {
+      const el = createMockElement(tag);
+      el.ownerDocument = doc as unknown as Document;
+      return el;
+    },
+  };
+  return doc as unknown as Document;
+}
+
+test('mountGuardedBackingComponent supports update, renderMode, mountSlot, and isolates throws', () => {
+  const doc = createMockDom();
+  const root = doc.createElement('div');
+  const slotMounts: string[] = [];
+  const updates: Array<{ zoom: unknown; mode: string }> = [];
+
+  const ctx: BackingComponentContext = {
+    el: root,
+    renderMode: 'canvas',
+    mountSlot(name, outletEl) {
+      slotMounts.push(`${name}:${outletEl.tagName}`);
+      return () => slotMounts.push(`unmount:${name}`);
+    },
+    emit() {},
+    setVariant() {},
+    getSiblingRects: () => [],
+  };
+
+  let unmountPin: (() => void) | null = null;
+  const handle = mountGuardedBackingComponent({
+    moduleName: 'interactive-map.ts',
+    module: {
+      mount(c, props) {
+        const outlet = c.el.ownerDocument.createElement('div');
+        c.el.appendChild(outlet);
+        unmountPin = c.mountSlot('pin', outlet);
+        updates.push({ zoom: props.zoom, mode: c.renderMode });
+        return {
+          update(nextProps, _nextVariants, mode) {
+            updates.push({ zoom: nextProps.zoom, mode });
+          },
+          unmount() {
+            unmountPin?.();
+          },
+        };
+      },
+    },
+    ctx,
+    initialProps: { zoom: 12 },
+    initialVariants: {},
+  });
+
+  assert.equal(handle.getError(), null);
+  assert.deepEqual(slotMounts, ['pin:DIV']);
+  handle.update({ zoom: 16 }, {}, 'preview');
+  assert.deepEqual(updates, [
+    { zoom: 12, mode: 'canvas' },
+    { zoom: 16, mode: 'preview' },
+  ]);
+  handle.unmount();
+  assert.deepEqual(slotMounts, ['pin:DIV', 'unmount:pin']);
+
+  // Throwing script renders an inline error card with Fix with AI callback instead of crashing
+  const errContainer = doc.createElement('div');
+  const seenErrors: CodeRuntimeError[] = [];
+  let aiFixRequested = false;
+  const broken = mountGuardedBackingComponent({
+    moduleName: 'broken-widget.ts',
+    module: {
+      mount() {
+        throw new Error('Cannot read properties of undefined');
+      },
+    },
+    ctx: { ...ctx, el: errContainer },
+    initialProps: {},
+    initialVariants: {},
+    onError: (e) => seenErrors.push(e),
+    onRequestAiFix: () => {
+      aiFixRequested = true;
+    },
+  });
+
+  assert.equal(seenErrors.length, 1);
+  assert.equal(seenErrors[0].phase, 'mount');
+  assert.equal(broken.getError()?.message, 'Cannot read properties of undefined');
+  const card = errContainer.children[0] as unknown as ReturnType<typeof createMockElement>;
+  assert.equal(card.getAttribute('data-dotwork-code-error'), 'true');
+  const fixBtn = card.children[2] as unknown as ReturnType<typeof createMockElement>;
+  fixBtn.click();
+  assert.equal(aiFixRequested, true);
+});
+
+test('createBehaviorRunner runs portable behavior.js zero-DOM and blocks browser globals', () => {
+  const behaviorJs = `
+    var __dotworkBehavior = {
+      onTick: function(world, input, dt) {
+        var hasDom = typeof window !== "undefined" || typeof document !== "undefined" || typeof fetch !== "undefined";
+        world.setParam("hasDom", hasDom);
+        var x = input.pointerX != null ? input.pointerX : 0.5;
+        world.setParam("orbPull", Math.round((x + dt) * 100) / 100);
+        if (input.pointerDown) {
+          world.snapThread("tether-1", x, input.pointerY || 0);
+          world.fireCue("orbSnap", { force: 1 });
+        }
+      },
+      onEvent: function(world, event) {
+        if (event === "reset") {
+          world.setVariant("calm", true);
+          world.goToScene("intro");
+        }
+      }
+    };
+  `;
+
+  const runner = createBehaviorRunner(behaviorJs);
+  assert.equal(runner.lastError(), null);
+
+  const cmds = runner.tick(0.05, { time: 1.0, pointerX: 0.7, pointerY: 0.4, pointerDown: true });
+  assert.deepEqual(cmds, [
+    { kind: 'setParam', name: 'hasDom', value: false },
+    { kind: 'setParam', name: 'orbPull', value: 0.75 },
+    { kind: 'snapThread', id: 'tether-1', x: 0.7, y: 0.4 },
+    { kind: 'fireCue', name: 'orbSnap', payload: { force: 1 } },
+  ]);
+
+  const evCmds = runner.dispatchEvent('reset');
+  assert.deepEqual(evCmds, [
+    { kind: 'setVariant', name: 'calm', active: true },
+    { kind: 'goToScene', scene: 'intro' },
+  ]);
+
+  runner.dispose();
+});

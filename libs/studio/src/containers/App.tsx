@@ -9,6 +9,7 @@ import { BoardScreen } from './Board.tsx';
 
 export function App(props: {
   onCanvasMount: (canvas: HTMLCanvasElement | null) => void;
+  onSurfaceMount?: (el: HTMLElement | null) => void;
   onBoardCanvasElement: (canvasId: string, el: HTMLCanvasElement | null) => void;
   onBoardStageElement: (el: HTMLDivElement | null) => void;
   onArtworkElement: (canvasId: string, el: HTMLCanvasElement | null) => void;
@@ -56,6 +57,7 @@ export function App(props: {
         <>
           <Stage
             onCanvasMount={props.onCanvasMount}
+            onSurfaceMount={props.onSurfaceMount}
             onBoardCanvasElement={props.onBoardCanvasElement}
           />
           <LeftPanel onBackHome={props.onBackHome} hideHome={props.hideHome} />

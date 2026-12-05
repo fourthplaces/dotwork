@@ -19,6 +19,7 @@ import { DotworkError, type PreloadPolicy } from './types.ts';
 import { isSafeEntryPath, isZip, ZipArchive } from './zip.ts';
 
 export const BUNDLE_ENTRY = 'bundle.json';
+export const BEHAVIOR_ENTRY = 'behavior.js';
 export const MAX_MANIFEST_BYTES = 16 << 20;
 export const MAX_ENTRY_BYTES = 1 << 30;
 
@@ -191,6 +192,7 @@ export class LoadedDotwork {
     private readonly chunks: ChunkSource | null,
     readonly url: string | null = null,
     private readonly chunksSync: ((path: string) => Uint8Array) | null = null,
+    readonly behaviorJs: string | null = null,
   ) {
     this.plan = loadingPlan(bundle);
   }
@@ -345,6 +347,7 @@ function asBundle(value: unknown): DotworkBundleJson {
 /** `zip_chunks`: each chunk is an entry of its declared size, no entry is two assets, nothing rides along. */
 function zipSource(b: DotworkBundleJson, zip: ZipArchive): ChunkSource {
   const used = new Set([BUNDLE_ENTRY]);
+  if (zip.entries.has(BEHAVIOR_ENTRY)) used.add(BEHAVIOR_ENTRY);
   for (const [key, a] of Object.entries(b.baked?.assets ?? {})) {
     if (a.chunk == null) continue;
     const entry = zip.entries.get(a.chunk);
@@ -392,7 +395,22 @@ export function openBytes(bytes: Uint8Array, opts: OpenOptions & { url?: string 
     if (entry.size > max) throw new DotworkError('invalid-bundle', `The manifest is ${entry.size} bytes; this reader takes at most ${max}.`);
     const bundle = parseManifest(zip.read(BUNDLE_ENTRY), max);
     checkManifest(bundle);
-    return new LoadedDotwork(bundle, entry.size, zipSource(bundle, zip), opts.url ?? null, (path) => zip.read(path));
+    let behaviorJs: string | null = null;
+    const behaviorEntry = zip.entries.get(BEHAVIOR_ENTRY);
+    if (behaviorEntry) {
+      if (behaviorEntry.size > max) {
+        throw new DotworkError('invalid-bundle', `${BEHAVIOR_ENTRY} is ${behaviorEntry.size} bytes; this reader takes at most ${max}.`);
+      }
+      behaviorJs = new TextDecoder('utf-8', { fatal: true }).decode(zip.read(BEHAVIOR_ENTRY));
+    }
+    return new LoadedDotwork(
+      bundle,
+      entry.size,
+      zipSource(bundle, zip),
+      opts.url ?? null,
+      (path) => zip.read(path),
+      behaviorJs,
+    );
   }
   const bundle = parseManifest(bytes, max);
   checkManifest(bundle);

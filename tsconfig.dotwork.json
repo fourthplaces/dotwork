@@ -5,6 +5,8 @@
     "libs/machine/src/**/*.tsx",
     "libs/machine/test/**/*.ts",
     "libs/stage-protocol/src/**/*.ts",
+    "libs/code-runtime/src/**/*.ts",
+    "libs/code-runtime/test/**/*.ts",
     "libs/html-host/src/**/*.ts",
     "libs/html-host/test/**/*.ts",
     "libs/particle-host/src/**/*.ts",

@@ -31,6 +31,7 @@ function formatProviderBadge(raw?: string | null): string {
 
 export function Stage(props: {
   onCanvasMount: (canvas: HTMLCanvasElement | null) => void;
+  onSurfaceMount?: (el: HTMLElement | null) => void;
   onBoardCanvasElement: (canvasId: string, el: HTMLCanvasElement | null) => void;
 }) {
   const send = useSend();
@@ -130,9 +131,13 @@ export function Stage(props: {
     label: n.text,
   }));
 
-  const canvasEngineKey = project?.renderModuleId
-    ? `render:${project.renderModuleId}`
-    : 'particle';
+  const isSurfaceEngine =
+    project?.engine === 'html' || (Boolean(project?.targetId) && project?.targetId !== 'dotwork/skin' && project?.targetId !== 'dotwork/brushwork');
+  const canvasEngineKey = isSurfaceEngine
+    ? `surface:${project?.targetId ?? project?.engine ?? 'html'}:${project?.pcPath ?? project?.id ?? 'main'}`
+    : project?.renderModuleId
+      ? `render:${project.renderModuleId}`
+      : 'particle';
 
   return (
     <StageShell
@@ -141,11 +146,26 @@ export function Stage(props: {
       rightPanelOpen={rightPanelOpen}
       onWheel={(payload) => send({ type: 'ui/canvasPanned', ...payload })}
       renderLayer={
-        <canvas
-          key={canvasEngineKey}
-          ref={props.onCanvasMount}
-          style={canvases.length > 0 ? { display: 'none' } : undefined}
-        />
+        isSurfaceEngine && props.onSurfaceMount ? (
+          <div
+            key={canvasEngineKey}
+            ref={props.onSurfaceMount}
+            className="dw-html-stage-surface"
+            data-testid="studio-surface-mount"
+            style={{
+              width: '100%',
+              height: '100%',
+              overflow: 'auto',
+              display: canvases.length > 0 ? 'none' : 'block',
+            }}
+          />
+        ) : (
+          <canvas
+            key={canvasEngineKey}
+            ref={props.onCanvasMount}
+            style={canvases.length > 0 ? { display: 'none' } : undefined}
+          />
+        )
       }
       boardLayer={
         canvases.length > 0 ? (

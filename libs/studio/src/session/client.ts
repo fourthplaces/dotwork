@@ -406,6 +406,50 @@ export class DotworkSessionClient {
     };
   }
 
+  /** Compile a `.pc` canvas file through the server's registered Paperclip target engine. */
+  async compilePcFile(pcPath: string): Promise<{
+    targetId: string;
+    payload: unknown;
+    nodes: unknown[];
+    diagnostics: unknown[];
+  } | null> {
+    const clean = pcPath.replace(/^\/+/, '').replace(/^pc\//, '');
+    const res = await this.http(`${this.endpoint}/pc-compile/${encodeURI(clean)}`, {
+      method: 'GET',
+    });
+    if (!res.ok) return null;
+    const body = (await res.json()) as {
+      ok?: boolean;
+      compiled?: {
+        targetId: string;
+        payload: unknown;
+        nodes: unknown[];
+        diagnostics: unknown[];
+      };
+    };
+    return body.ok && body.compiled ? body.compiled : null;
+  }
+
+  /** Build the live bundled ESM URL for a `code/` backing script inside this session. */
+  codeEsmUrl(codePath: string): string {
+    const clean = codePath
+      .replace(/^\.\.\//, '')
+      .replace(/^\.\//, '')
+      .replace(/^\/+/, '')
+      .replace(/^code\//, '');
+    return `${this.endpoint}/code-esm/${encodeURI(clean)}`;
+  }
+
+  /** Run single-call `.pc` + `code/` validation & schema introspection for AI / editor tooling. */
+  async validatePcWorkspace(checkCode = true): Promise<Record<string, unknown>> {
+    const res = await this.http(`${this.endpoint}/pc/validate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ checkCode }),
+    });
+    return (await res.json()) as Record<string, unknown>;
+  }
+
   /** Subscribe to live session events over SSE (auto-cleans up on returned unsubscribe). */
   subscribe(onEvent: (event: StudioEvent) => void): () => void {
     if (typeof EventSource === 'undefined') {

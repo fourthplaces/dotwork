@@ -1,0 +1,53 @@
+target html
+
+/**
+ * Self-hosted Paperclip UI primitive for Dotwork Studio status notifications.
+ * Compiled via `paperclip-html` (`pc-react`) into `StatusToast.pc.tsx` + `StatusToast.pc.css`.
+ */
+public component StatusToast {
+  script(src: "./StatusToast.controller.tsx", target: "react", name: "StatusToast")
+
+  prop text = "Saved"
+  variant kind = info | error
+
+  render div root {
+    style {
+      position: fixed
+      top: 72px
+      left: 50%
+      transform: translateX(-50%)
+      display: flex
+      align-items: center
+      gap: 10px
+      padding: 9px 14px
+      border-radius: 999px
+      background: rgba(18, 19, 24, 0.92)
+      border: 1px solid rgba(255, 255, 255, 0.14)
+      color: #f4f5f7
+      font-size: 12px
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.6)
+      z-index: 400
+    }
+    style variant error {
+      border-color: #ff5c72
+      color: #ffd5da
+    }
+
+    span message {
+      text text
+    }
+
+    button dismissBtn(type: "button") {
+      style {
+        padding: 6px 12px
+        border-radius: 999px
+        border: 1px solid rgba(255, 255, 255, 0.12)
+        font-size: 12px
+        color: #f4f5f7
+        background: rgba(255, 255, 255, 0.04)
+        cursor: pointer
+      }
+      text "Dismiss"
+    }
+  }
+}

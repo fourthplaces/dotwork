@@ -20,7 +20,9 @@ export type ProjectSummary = {
   defaultLook: string;
   isDrawingsOnly?: boolean;
   isCustom?: boolean;
-  engine?: 'particle' | 'render-module';
+  engine?: 'particle' | 'render-module' | 'html';
+  targetId?: string;
+  pcPath?: string;
   renderModuleId?: string;
   engineBadge?: string;
   pipeline: ProjectPipeline;

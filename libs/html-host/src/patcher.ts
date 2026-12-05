@@ -4,6 +4,13 @@
 // and mounted cross-target child engines (`UpdateMount`).
 
 import type {
+  BackingComponentModule,
+  CodeRuntimeError,
+  GuardedBackingHandle,
+  RenderMode,
+} from '@dotwork/code-runtime';
+import { mountGuardedBackingComponent, renderCodeErrorCard } from '@dotwork/code-runtime';
+import type {
   Box,
   ComputedNodeState,
   InspectorSection,
@@ -33,6 +40,15 @@ export interface HtmlPatchSurfaceOptions {
   doc?: Document;
   /** Disable Shadow DOM (e.g. for lightweight unit test DOM mocks). */
   useShadowDom?: boolean;
+  /** Active render mode (`'canvas'` edit mode vs `'preview'` / `'export'`). Defaults to `'canvas'`. */
+  renderMode?: RenderMode;
+  /** Optional resolver for `script(target: "web")` backing modules attached to HTML components. */
+  resolveBackingModule?: (
+    src: string,
+    target: string,
+  ) => Promise<BackingComponentModule | null> | BackingComponentModule | null;
+  onCodeError?: (err: CodeRuntimeError) => void;
+  onRequestAiFix?: (err: CodeRuntimeError) => void;
 }
 
 /**
@@ -78,6 +94,15 @@ export class HtmlPatchSurface {
   private readonly adoptedRulesSheet: CSSStyleSheet | null = null;
   private frameEls: HTMLElement[] = [];
   private childMounts = new Map<HTMLElement, LiveChildMount>();
+  private backingMounts: Array<{
+    handle: GuardedBackingHandle;
+    props: Record<string, unknown>;
+  }> = [];
+  private renderMode: RenderMode;
+  private readonly resolveBackingModule?: HtmlPatchSurfaceOptions['resolveBackingModule'];
+  private readonly onCodeError?: HtmlPatchSurfaceOptions['onCodeError'];
+  private readonly onRequestAiFix?: HtmlPatchSurfaceOptions['onRequestAiFix'];
+  private mountGeneration = 0;
   private forcedVariants: Record<string, boolean> = {};
   private currentRulesText: string[] = [];
   private currentRootTokens: Record<string, string> = {};
@@ -87,6 +112,10 @@ export class HtmlPatchSurface {
     this.container = container;
     this.doc = options.doc ?? container.ownerDocument;
     this.registry = options.registry;
+    this.renderMode = options.renderMode ?? 'canvas';
+    this.resolveBackingModule = options.resolveBackingModule;
+    this.onCodeError = options.onCodeError;
+    this.onRequestAiFix = options.onRequestAiFix;
 
     const useShadow =
       options.useShadowDom !== false && typeof container.attachShadow === 'function';
@@ -134,6 +163,8 @@ export class HtmlPatchSurface {
 
   renderInitial(output: HtmlCssOutput): void {
     this.lastOutput = output;
+    this.mountGeneration += 1;
+    this.disposeBackingMounts();
     this.disposeChildMounts();
     while (this.rootEl.firstChild) {
       this.rootEl.removeChild(this.rootEl.firstChild);
@@ -166,6 +197,16 @@ export class HtmlPatchSurface {
       this.rootEl.appendChild(frameEl);
     });
     this.syncForcedVariants();
+    this.mountComponentBackingScripts(output);
+  }
+
+  /** Switch between Edit (`'canvas'`) and Play (`'preview'` / `'export'`) modes in-place. */
+  setRenderMode(mode: RenderMode): void {
+    if (this.renderMode === mode) return;
+    this.renderMode = mode;
+    for (const bm of this.backingMounts) {
+      bm.handle.update(bm.props, this.forcedVariants, this.renderMode);
+    }
   }
 
   applyPatches(patches: HtmlPatch[]): void {
@@ -449,11 +490,127 @@ export class HtmlPatchSurface {
   }
 
   dispose(): void {
+    this.mountGeneration += 1;
+    this.disposeBackingMounts();
     this.disposeChildMounts();
     this.frameEls = [];
     this.rootEl.remove();
     this.tokenStyleEl.remove();
     this.rulesStyleEl.remove();
+  }
+
+  private mountComponentBackingScripts(output: HtmlCssOutput): void {
+    const resolver = this.resolveBackingModule;
+    if (!resolver) return;
+    const gen = this.mountGeneration;
+    output.components.forEach((comp, idx) => {
+      const webScript = (comp.scripts ?? []).find((s) => s.target === 'web');
+      if (!webScript) return;
+      const frameEl = this.frameEls[idx];
+      const rootNode = frameEl?.firstChild;
+      if (!rootNode || rootNode.nodeType !== 1) return;
+      const rootEl = rootNode as HTMLElement;
+
+      // Capture Paperclip-rendered slot elements before the backing component claims the outlet
+      const slotElements = new Map<string, HTMLElement>();
+      const queryable = rootEl as unknown as {
+        querySelectorAll?: (sel: string) => Iterable<HTMLElement>;
+      };
+      if (typeof queryable.querySelectorAll === 'function') {
+        for (const slotEl of queryable.querySelectorAll('[data-pc-slot]')) {
+          const sname = slotEl.getAttribute('data-pc-slot');
+          if (sname) slotElements.set(sname, slotEl);
+        }
+      }
+
+      // Mount into the first named outlet child if present, otherwise into rootEl
+      let mountContainer: HTMLElement = rootEl;
+      if (typeof queryable.querySelectorAll === 'function') {
+        for (const candidate of queryable.querySelectorAll('[data-pc-name]')) {
+          const cname = candidate.getAttribute('data-pc-name') ?? '';
+          if (cname.toLowerCase().includes('outlet') || cname.toLowerCase().includes('map')) {
+            mountContainer = candidate;
+            break;
+          }
+        }
+      }
+
+      const mountWithModule = (mod: BackingComponentModule | null) => {
+        if (!mod || gen !== this.mountGeneration) return;
+        const handle = mountGuardedBackingComponent({
+          moduleName: webScript.src,
+          module: mod,
+          ctx: {
+            el: mountContainer,
+            renderMode: this.renderMode,
+            mountSlot: (slotName, outletEl) => {
+              const slotEl = slotElements.get(slotName);
+              if (!slotEl) return () => {};
+              outletEl.appendChild(slotEl);
+              return () => {
+                if (slotEl.parentNode === outletEl) {
+                  outletEl.removeChild(slotEl);
+                }
+              };
+            },
+            emit: () => {},
+            setVariant: (vname, on) => {
+              this.setForcedVariants({ ...this.forcedVariants, [vname]: on });
+            },
+            getSiblingRects: () =>
+              Object.values(this.measureNodeRects().nodeRects).map((r) => ({
+                id: r.nodeId,
+                rect: {
+                  x: r.bounds.x,
+                  y: r.bounds.y,
+                  width: r.bounds.width,
+                  height: r.bounds.height,
+                },
+              })),
+          },
+          initialProps: {},
+          initialVariants: this.forcedVariants,
+          onError: this.onCodeError,
+          onRequestAiFix: this.onRequestAiFix,
+        });
+        this.backingMounts.push({ handle, props: {} });
+      };
+
+      try {
+        const resolved = resolver(webScript.src, webScript.target);
+        if (resolved && typeof (resolved as Promise<BackingComponentModule | null>).then === 'function') {
+          void (resolved as Promise<BackingComponentModule | null>)
+            .then(mountWithModule)
+            .catch((err) => {
+              if (gen !== this.mountGeneration) return;
+              const codeErr: CodeRuntimeError = {
+                moduleName: webScript.src,
+                phase: 'load',
+                message: err instanceof Error ? err.message : String(err),
+              };
+              renderCodeErrorCard(mountContainer, codeErr, this.onRequestAiFix);
+              this.onCodeError?.(codeErr);
+            });
+        } else {
+          mountWithModule(resolved as BackingComponentModule | null);
+        }
+      } catch (err) {
+        const codeErr: CodeRuntimeError = {
+          moduleName: webScript.src,
+          phase: 'load',
+          message: err instanceof Error ? err.message : String(err),
+        };
+        renderCodeErrorCard(mountContainer, codeErr, this.onRequestAiFix);
+        this.onCodeError?.(codeErr);
+      }
+    });
+  }
+
+  private disposeBackingMounts(): void {
+    for (const bm of this.backingMounts) {
+      bm.handle.unmount();
+    }
+    this.backingMounts = [];
   }
 
   // ── Internal helpers ─────────────────────────────────────────────────────

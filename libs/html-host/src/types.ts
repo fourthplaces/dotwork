@@ -49,10 +49,17 @@ export type HtmlNode =
       variants?: Record<string, boolean>;
     };
 
+export type HtmlLoweredScript = {
+  src: string;
+  target: string;
+  name?: string;
+};
+
 export type HtmlLoweredComponent = {
   name: string;
   isPublic: boolean;
   variants: Array<Record<string, unknown>>;
+  scripts?: HtmlLoweredScript[];
   frame?: HtmlFrameBounds;
   root: HtmlNode;
   rootClass: string;

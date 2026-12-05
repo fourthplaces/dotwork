@@ -9,13 +9,22 @@ import React, {
 } from 'react';
 import { createMachine, type Stamped } from '@dotwork/machine';
 import { MachineProvider } from '@dotwork/machine/react';
-import { createMainStageHost } from '@dotwork/particle-host';
-import type { BookDocument, PersistedBoardSnapshot, StageHost } from '@dotwork/stage-protocol';
+import { loadCodeModule } from '@dotwork/code-runtime';
+import { createHtmlStageHost, HTML_ENGINE_CAPABILITIES } from '@dotwork/html-host';
+import { brushworkEnginePlugin, createMainStageHost } from '@dotwork/particle-host';
+import {
+  RenderEngineRegistry,
+  type BookDocument,
+  type PersistedBoardSnapshot,
+  type RenderEnginePlugin,
+  type StageHost,
+} from '@dotwork/stage-protocol';
 import {
   createRenderBoardHost,
   ensureStudioWasmReady,
   loadStarterRenderModule,
   buildDefaultRenderDocument,
+  skinEnginePlugin,
   STARTER_RENDER_PROJECTS,
   upgradeLegacyModuleJson,
 } from '@dotwork/render-host';
@@ -242,7 +251,31 @@ export function createBrushworkProject(options: {
     sceneIndex: 0,
     defaultLook: 'painterly',
     engine: 'particle',
+    targetId: 'dotwork/brushwork',
     engineBadge: options.badge ?? 'Brushwork',
+    pipeline: { canvas: true },
+  };
+}
+
+/** Create a Paperclip `target html` project descriptor for `<DotworkStudio />` with live Shadow DOM patching. */
+export function createHtmlProject(options: {
+  id: string;
+  title: string;
+  pcPath?: string;
+  collectionTitle?: string;
+  badge?: string;
+}): StudioProject {
+  return {
+    id: options.id,
+    title: options.title,
+    collectionTitle: options.collectionTitle ?? 'Project',
+    bookId: null,
+    sceneIndex: 0,
+    defaultLook: 'painterly',
+    engine: 'html',
+    targetId: 'html',
+    pcPath: options.pcPath ?? 'card.pc',
+    engineBadge: options.badge ?? 'HTML',
     pipeline: { canvas: true },
   };
 }
@@ -289,6 +322,8 @@ export interface DotworkStudioProps {
   onImportDotworkFile?: (file: File) => void | Promise<void>;
   /** Optional custom fetch implementation. */
   fetchImpl?: typeof globalThis.fetch;
+  /** Optional additional target engine plugins (e.g. custom WebGL/Canvas/Game engines). */
+  enginePlugins?: RenderEnginePlugin[];
 }
 
 /**
@@ -315,6 +350,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
       onPresenceChange,
       onImportDotworkFile,
       fetchImpl,
+      enginePlugins,
     } = props;
 
     const [isDragging, setIsDragging] = useState(false);
@@ -330,8 +366,30 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
       [endpoint, capabilitiesEndpoint, fetchImpl],
     );
 
+    const engineRegistry = useMemo(() => {
+      const reg = new RenderEngineRegistry();
+      reg.register(skinEnginePlugin);
+      reg.register(brushworkEnginePlugin);
+      reg.register({
+        targetId: 'html',
+        capabilities: HTML_ENGINE_CAPABILITIES,
+        createHost: (ctx) =>
+          createHtmlStageHost(ctx, {
+            renderMode: 'canvas',
+            resolveBackingModule: sessionClient
+              ? (src) => loadCodeModule(sessionClient.codeEsmUrl(src), Date.now())
+              : undefined,
+          }),
+      });
+      for (const extra of enginePlugins ?? []) {
+        reg.register(extra);
+      }
+      return reg;
+    }, [sessionClient, enginePlugins]);
+
     const hostRef = useRef<StageHost | null>(null);
     const canvasRef = useRef<HTMLCanvasElement | null>(null);
+    const surfaceRef = useRef<HTMLElement | null>(null);
     const boardElsRef = useRef(new Map<string, HTMLCanvasElement>());
     const resizeObsRef = useRef<ResizeObserver | null>(null);
     const hostWaitersRef = useRef(new Set<(host: StageHost) => void>());
@@ -753,7 +811,31 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
         },
         onEvent: (ev) => {
           const payload = ev.payload as Record<string, unknown> | undefined;
-          if (!payload || ev.eventType !== 'command_applied') return;
+          if (!payload) return;
+
+          // Live Paperclip HTML incremental VDOM/CSSOM patching from `dotwork-server`
+          if (ev.eventType === 'pc_updated') {
+            const host = hostRef.current;
+            const activeProj = selectActiveProject(machine.getState()) ?? projectRef.current;
+            if (host && (activeProj.engine === 'html' || activeProj.targetId === 'html')) {
+              const targetPc = activeProj.pcPath ?? 'card.pc';
+              const byCanvas = payload.htmlPatchesByCanvas as Record<string, unknown[]> | undefined;
+              const canvasPatches = byCanvas?.[targetPc];
+              const directPatches = Array.isArray(payload.htmlPatches)
+                ? (payload.htmlPatches as unknown[])
+                : null;
+              if (canvasPatches && canvasPatches.length > 0) {
+                host.send({ kind: 'applyPatches', patches: canvasPatches });
+              } else if (directPatches && directPatches.length > 0 && payload.path === targetPc) {
+                host.send({ kind: 'applyPatches', patches: directPatches });
+              } else if (payload.htmlOutput && payload.path === targetPc) {
+                host.send({ kind: 'applyPayload', payload: payload.htmlOutput });
+              }
+            }
+            return;
+          }
+
+          if (ev.eventType !== 'command_applied') return;
           const cmd = typeof payload.command === 'string' ? payload.command : '';
           const origin = typeof payload.origin === 'string' ? payload.origin : '';
           const p = (payload.params ?? {}) as Record<string, unknown>;
@@ -903,6 +985,52 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
       [machine],
     );
 
+    const onSurfaceMount = useCallback(
+      (el: HTMLElement | null) => {
+        if (el === surfaceRef.current) return;
+        resizeObsRef.current?.disconnect();
+        resizeObsRef.current = null;
+        if (hostRef.current) {
+          hostRef.current.dispose();
+          hostRef.current = null;
+        }
+        surfaceRef.current = el;
+        if (!el) return;
+
+        const state = machine.getState();
+        const activeProject = selectActiveProject(state) ?? projectRef.current;
+        const targetId = activeProject.targetId ?? (activeProject.engine === 'html' ? 'html' : 'dotwork/brushwork');
+        const created = engineRegistry.createHost(targetId, {});
+        if (!created) return;
+
+        hostRef.current = created;
+        created.authoring?.attachSurfaceElement?.('main', el);
+        for (const cb of [...hostWaitersRef.current]) cb(created);
+
+        // Hydrate initial compiled `.pc` HTML payload when bound to a live session
+        if (sessionClient && targetId === 'html') {
+          const pcPath = activeProject.pcPath ?? 'card.pc';
+          void sessionClient.compilePcFile(pcPath).then((compiled) => {
+            if (compiled && hostRef.current === created) {
+              created.send({ kind: 'applyPayload', payload: compiled.payload });
+            }
+          });
+        }
+
+        const measureTarget = el.closest('.dw-stage-shell') ?? el;
+        const measure = () => {
+          const r = measureTarget.getBoundingClientRect();
+          if (r.width > 0 && r.height > 0) {
+            machine.dispatch({ type: 'ui/canvasResized', size: { width: r.width, height: r.height } });
+          }
+        };
+        resizeObsRef.current = new ResizeObserver(measure);
+        resizeObsRef.current.observe(measureTarget);
+        measure();
+      },
+      [machine, engineRegistry, sessionClient],
+    );
+
     const onBoardCanvasElement = useCallback((canvasId: string, el: HTMLCanvasElement | null) => {
       if (el) boardElsRef.current.set(canvasId, el);
       else boardElsRef.current.delete(canvasId);
@@ -964,6 +1092,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
         <MachineProvider machine={machine}>
           <App
             onCanvasMount={onCanvasMount}
+            onSurfaceMount={onSurfaceMount}
             onBoardCanvasElement={onBoardCanvasElement}
             onBoardStageElement={onBoardStageElement}
             onArtworkElement={onArtworkElement}

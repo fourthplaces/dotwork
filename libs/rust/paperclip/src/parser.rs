@@ -729,10 +729,15 @@ impl<'a> Parser<'a> {
                 self.advance();
                 break;
             }
-            let k = self.parse_decl_key()?;
-            self.expect_char(':')?;
-            let v = self.parse_arg_expr()?;
-            args.push((k, v));
+            if args.is_empty() && self.peek() == Some('"') {
+                let v = self.parse_arg_expr()?;
+                args.push(("src".to_string(), v));
+            } else {
+                let k = self.parse_decl_key()?;
+                self.expect_char(':')?;
+                let v = self.parse_arg_expr()?;
+                args.push((k, v));
+            }
             self.skip_ws_and_comments();
             if self.peek() == Some(',') {
                 self.advance();

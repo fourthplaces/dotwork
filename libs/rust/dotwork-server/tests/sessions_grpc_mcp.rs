@@ -968,3 +968,69 @@ async fn project_pc_index_classifies_files_and_fans_out_token_edits() {
         "expected theme.pc edit to fan out patches to hero.pc"
     );
 }
+
+#[tokio::test]
+async fn code_bundling_ai_validate_and_portable_behavior_dotwork_export() {
+    let store = SessionStore::new(
+        LlmDesignerProvider::from_env(),
+        AutoVisionProvider::from_env(),
+        false,
+    );
+    let (sid, _, _) = store
+        .open_session(OpenSessionInput {
+            source_path: Some(currents_dir()),
+            ..Default::default()
+        })
+        .expect("open session");
+
+    // Write a TypeScript behavior script under `code/`
+    let write_res = store
+        .write_code_file(
+            &sid,
+            "orb-snap.ts",
+            r#"export function onTick(world: { setParam: (k: string, v: number) => void }, input: { time: number }) {
+  world.setParam("energy", Math.sin(input.time));
+}
+"#,
+        )
+        .expect("write code/orb-snap.ts");
+    assert_eq!(write_res["bundleOk"], true);
+
+    // Reference it from a `.pc` canvas via `script("../code/orb-snap.ts", target: "behavior")`
+    store
+        .write_pc_file(
+            &sid,
+            "card.pc",
+            r#"target html
+public component InteractiveCard {
+  script("../code/orb-snap.ts", target: "behavior")
+  render div root {
+    text "Interactive"
+  }
+}
+"#,
+            "ai",
+        )
+        .expect("write card.pc");
+
+    // Single-call AI workspace validation checks `.pc` + `code/` + returns schemas
+    let validation = store.validate_pc_workspace(&sid, true).expect("validate_pc_workspace");
+    assert_eq!(validation["ok"], true, "validation failed: {validation}");
+    assert!(validation["schemas"].as_array().unwrap().len() >= 3);
+
+    // Exporting `.dotwork` automatically bundles portable ES2020 `behavior.js` into the ZIP archive
+    let exported = store
+        .export_dotwork(&sid, None, None)
+        .expect("export .dotwork with behavior.js");
+    let restored = dotwork_export::PackedBundle::from_bytes(
+        &exported.bytes,
+        None,
+        dotwork_export::ReadLimits::default(),
+    )
+    .expect("read back exported .dotwork");
+    let behavior_js = restored
+        .behavior_js
+        .expect("expected behavior.js embedded inside .dotwork ZIP");
+    assert!(behavior_js.contains("__dotworkBehavior"));
+    assert!(behavior_js.contains("onTick"));
+}

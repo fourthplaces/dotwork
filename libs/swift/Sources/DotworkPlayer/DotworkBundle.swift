@@ -6,6 +6,8 @@ import Foundation
 public struct DotworkBundle: Sendable {
     public let bundleJSON: Data
     public let posterData: Data?
+    /// Optional portable ES2020 `behavior.js` script embedded in ZIP `.dotwork` bundles.
+    public let behaviorJS: String?
     private let entries: [String: Data]
 
     public var allAssetKeys: [String] {
@@ -21,10 +23,16 @@ public struct DotworkBundle: Sendable {
             self.bundleJSON = manifest
             self.entries = files
             self.posterData = files["poster.webp"] ?? files["poster.png"]
+            if let jsData = files["behavior.js"] {
+                self.behaviorJS = String(data: jsData, encoding: .utf8)
+            } else {
+                self.behaviorJS = nil
+            }
         } else {
             self.bundleJSON = data
             self.entries = [:]
             self.posterData = Self.extractInlinePoster(from: data)
+            self.behaviorJS = nil
         }
     }
 

@@ -12,8 +12,9 @@ pub mod engine;
 pub mod schema;
 
 pub use css::{
-    emit_html_preview, emit_html_preview_with, emit_react_tsx, emit_react_tsx_with,
-    lower_html_css, CssRule, FrameBounds, HtmlCssOutput, HtmlNode, LoweredComponent, MountCodegen,
+    emit_html_preview, emit_html_preview_with, emit_react_dts, emit_react_tsx, emit_react_tsx_with,
+    emit_react_tsx_with_options, lower_html_css, CssRule, FrameBounds, HtmlCssOutput, HtmlNode,
+    LoweredComponent, LoweredScript, MountCodegen, ReactCodegenOptions, ReactComponentCall,
 };
 pub use diff::{
     build_html_rendered_tree, collect_non_root_css_rules, diff_html, effective_frames,

@@ -1,6 +1,6 @@
 # Paperclip Multi-Engine, Self-Hosting, Scripting & Game Engine Architecture Plan
 
-> **Status:** Foundation shipped on `main` (`3191e7f`). Next phases defined below.
+> **Status:** Foundation + Phases A, B, C, and D implemented and verified across Rust, TypeScript, Web Player, Dotwork Desktop, and Apple Swift/Metal `JavaScriptCore`.
 > **Scope:** Captures the complete architectural alignment across `paperclip`, `paperclip-engine`, `paperclip-html`, `dotwork-paperclip`, `@dotwork/stage-protocol`, `@dotwork/html-host`, `dotwork-server`, Dotwork Desktop, iOS Metal scripting, multi-framework codegen, and game-engine extensibility.
 
 ---

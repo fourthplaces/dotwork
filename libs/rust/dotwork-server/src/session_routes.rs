@@ -117,12 +117,25 @@ pub fn session_routes_inner(store: Arc<SessionStore>) -> Router {
             post(create_canvas_pc),
         )
         .route(
+            "/api/dotwork/sessions/{id}/pc/validate",
+            post(validate_pc_workspace),
+        )
+        .route(
             "/api/dotwork/sessions/{id}/pc/{*path}",
             get(read_pc_file).put(write_pc_file),
         )
         .route(
             "/api/dotwork/sessions/{id}/pc-compile/{*path}",
             get(compile_pc_file),
+        )
+        .route("/api/dotwork/sessions/{id}/code", get(list_code_files))
+        .route(
+            "/api/dotwork/sessions/{id}/code/{*path}",
+            get(read_code_file).put(write_code_file),
+        )
+        .route(
+            "/api/dotwork/sessions/{id}/code-esm/{*path}",
+            get(serve_code_esm),
         )
         .route(
             "/api/dotwork/sessions/{id}/conversations/{thread}",
@@ -1023,6 +1036,105 @@ async fn compile_pc_file(
             "path": path,
             "compiled": compiled,
         })),
+        Err(e) => err_json(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn validate_pc_workspace(
+    State(store): State<Arc<SessionStore>>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Response {
+    let check_code = serde_json::from_slice::<Value>(&body)
+        .ok()
+        .and_then(|v| v.get("checkCode").and_then(Value::as_bool))
+        .unwrap_or(true);
+    match store.validate_pc_workspace(&id, check_code) {
+        Ok(result) => ok_json(result),
+        Err(e) => err_json(StatusCode::NOT_FOUND, e),
+    }
+}
+
+async fn list_code_files(
+    State(store): State<Arc<SessionStore>>,
+    Path(id): Path<String>,
+) -> Response {
+    match store.list_code_files(&id) {
+        Ok(files) => ok_json(json!({
+            "ok": true,
+            "sessionId": id,
+            "files": files,
+        })),
+        Err(e) => err_json(StatusCode::NOT_FOUND, e),
+    }
+}
+
+async fn read_code_file(
+    State(store): State<Arc<SessionStore>>,
+    Path((id, path)): Path<(String, String)>,
+) -> Response {
+    match store.read_code_file(&id, &path) {
+        Ok(Some(content)) => ok_json(json!({
+            "ok": true,
+            "sessionId": id,
+            "path": path,
+            "content": content,
+        })),
+        Ok(None) => err_json(StatusCode::NOT_FOUND, format!("Code file \"code/{path}\" not found.")),
+        Err(e) => err_json(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn write_code_file(
+    State(store): State<Arc<SessionStore>>,
+    Path((id, path)): Path<(String, String)>,
+    body: Bytes,
+) -> Response {
+    let val: Value = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(e) => return err_json(StatusCode::BAD_REQUEST, format!("Invalid JSON: {e}")),
+    };
+    let Some(content) = val.get("content").and_then(Value::as_str) else {
+        return err_json(StatusCode::BAD_REQUEST, "Missing \"content\" field.");
+    };
+    match store.write_code_file(&id, &path, content) {
+        Ok(res) => ok_json(json!({
+            "ok": true,
+            "sessionId": id,
+            "result": res,
+        })),
+        Err(e) => err_json(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn serve_code_esm(
+    State(store): State<Arc<SessionStore>>,
+    Path((id, path)): Path<(String, String)>,
+) -> Response {
+    match store.bundle_code_file(&id, &path, crate::code_bundler::BundleTarget::WebEsm) {
+        Ok(out) if out.ok => {
+            let mut resp = Response::new(axum::body::Body::from(out.js));
+            *resp.status_mut() = StatusCode::OK;
+            resp.headers_mut().insert(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("application/javascript; charset=utf-8"),
+            );
+            resp.headers_mut().insert(
+                header::CACHE_CONTROL,
+                HeaderValue::from_static("no-store"),
+            );
+            resp
+        }
+        Ok(out) => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({
+                "ok": false,
+                "error": "Failed to bundle code module",
+                "bundler": out.bundler,
+                "diagnostics": out.diagnostics,
+            })),
+        )
+            .into_response(),
         Err(e) => err_json(StatusCode::BAD_REQUEST, e),
     }
 }
