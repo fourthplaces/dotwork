@@ -8,8 +8,12 @@ service DotworkSessionService {
   rpc ListSessions(Empty) returns (SessionListReply);
   rpc GetSnapshot(SessionIdRequest) returns (SessionReply);
   rpc DispatchCommand(CommandRequest) returns (SessionReply);
+  rpc AttachSources(AttachSourcesRequest) returns (AttachSourcesReply);
+  rpc SynthesizeStyle(SynthesizeStyleRequest) returns (SynthesizeStyleReply);
   rpc ImportDotwork(ImportDotworkRequest) returns (SessionReply);
   rpc ExportDotwork(ExportDotworkRequest) returns (ExportDotworkReply);
+  rpc ExportDotproj(SessionIdRequest) returns (ExportDotprojReply);
+  rpc GetAsset(GetAssetRequest) returns (GetAssetReply);
   rpc DesignerTurn(DesignerTurnRequest) returns (DesignerTurnReply);
   rpc RunVision(VisionRequest) returns (VisionReply);
   rpc GetCapabilities(Empty) returns (CapabilitiesReply);
@@ -89,12 +93,86 @@ message ExportDotworkReply {
   bytes dotwork_bytes = 5;
 }
 
+message QuickReply {
+  string label = 1;
+  string prompt = 2;
+}
+
+message SourceAttachment {
+  string filename = 1;
+  string media_type = 2;
+  // Raw binary payload (preferred for mobile / remote clients — avoids base64 bloat).
+  bytes data = 3;
+  // Optional host-local disk path (rejected when server runs in remote_mode).
+  string source_path = 4;
+  // Optional text/note content or art direction hint attached with the source.
+  string note = 5;
+}
+
+message AttachSourcesRequest {
+  string session_id = 1;
+  repeated SourceAttachment attachments = 2;
+  bool replace = 3;
+  string author = 4;
+}
+
+message AttachSourcesReply {
+  bool ok = 1;
+  string error = 2;
+  string sources_json = 3;
+  string style_suggestions_json = 4;
+  string snapshot_json = 5;
+}
+
+message SynthesizeStyleRequest {
+  string session_id = 1;
+  string style_id = 2;
+  string art_direction = 3;
+  string author = 4;
+}
+
+message SynthesizeStyleReply {
+  bool ok = 1;
+  string error = 2;
+  string style_id = 3;
+  string engine = 4;
+  string render_module_id = 5;
+  string summary = 6;
+  repeated QuickReply quick_replies = 7;
+  bytes preview_png = 8;
+  string snapshot_json = 9;
+}
+
+message ExportDotprojReply {
+  bool ok = 1;
+  string error = 2;
+  string filename = 3;
+  bytes dotproj_bytes = 4;
+}
+
+message GetAssetRequest {
+  string session_id = 1;
+  // Workspace asset key such as "book.json", "preview.png", or "sources/derived/...".
+  string key = 2;
+}
+
+message GetAssetReply {
+  bool ok = 1;
+  string error = 2;
+  string media_type = 3;
+  bytes data = 4;
+}
+
 message DesignerTurnRequest {
   string session_id = 1;
   string prompt = 2;
   // Optional base64-encoded PNG frames from the live canvas for visual self-check.
   repeated string frames_base64 = 3;
   string context_json = 4;
+  // Optional turn mode: "auto", "resynthesize", or "refine".
+  string mode = 5;
+  // Optional explicit synthesis style override (e.g. "brushwork-painting").
+  string style_id = 6;
 }
 
 message DesignerTurnReply {
@@ -105,6 +183,8 @@ message DesignerTurnReply {
   string reply = 5;
   string applied_patch_json = 6;
   string snapshot_json = 7;
+  repeated QuickReply quick_replies = 8;
+  bool resynthesized = 9;
 }
 
 message VisionRequest {

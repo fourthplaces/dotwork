@@ -86,7 +86,7 @@ pub use dotproj::{
 pub use embedded::EmbeddedSessionServer;
 pub use events::{Hub, Subscription};
 pub use filmstrip::{stitch_contact_sheet, CapturedFrame, MotionMetrics};
-pub use grpc::GrpcSessionServer;
+pub use grpc::{GrpcServerConfig, GrpcSessionServer};
 pub use host::{BoardState, CallError, CallRequest, CallReply, StudioHost, ADAPTER_COMMANDS};
 pub use ingest::{
     AttachmentInput, IngestedAttachment, StyleOption, StyleSuggestionSet, SynthesizedOutput,

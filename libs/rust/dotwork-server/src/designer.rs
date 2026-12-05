@@ -254,14 +254,14 @@ fn read_env_or_dotenv(key: &str) -> Option<String> {
 }
 
 impl ResolvedLlmConfig {
-    fn load() -> Self {
+    fn load(allow_local_bridges: bool) -> Self {
         let pref = read_env_or_dotenv("DESIGNER_PROVIDER")
             .unwrap_or_else(|| "auto".to_string())
             .to_ascii_lowercase();
         let gemini_key =
             read_env_or_dotenv("GEMINI_API_KEY").or_else(|| read_env_or_dotenv("GOOGLE_API_KEY"));
         let anthropic_key = read_env_or_dotenv("ANTHROPIC_API_KEY");
-        let allow_local = local_agent_bridges_enabled();
+        let allow_local = allow_local_bridges && local_agent_bridges_enabled();
         let claude_bin = if allow_local {
             find_local_cli_binary("claude")
         } else {
@@ -272,7 +272,7 @@ impl ResolvedLlmConfig {
         } else {
             None
         };
-        let apple_foundation_available = detect_apple_foundation_available();
+        let apple_foundation_available = allow_local && detect_apple_foundation_available();
         let has_gemini = gemini_key.is_some();
         let has_anthropic = anthropic_key.is_some() || claude_bin.is_some();
 
@@ -346,17 +346,29 @@ impl ResolvedLlmConfig {
 
 pub struct LlmDesignerProvider {
     http: reqwest::Client,
+    allow_local_bridges: bool,
 }
 
 impl LlmDesignerProvider {
     pub fn from_env() -> Arc<Self> {
         Arc::new(Self {
             http: reqwest::Client::new(),
+            allow_local_bridges: true,
+        })
+    }
+
+    /// Cloud-only provider for remote/hosted `dotwork-server` deployments:
+    /// never spawns local CLI subprocesses (`claude`/`codex`) or macOS Apple Foundation helpers,
+    /// using only server-configured cloud API keys (`GEMINI_API_KEY`, `ANTHROPIC_API_KEY`).
+    pub fn from_env_remote() -> Arc<Self> {
+        Arc::new(Self {
+            http: reqwest::Client::new(),
+            allow_local_bridges: false,
         })
     }
 
     fn resolve(&self) -> ResolvedLlmConfig {
-        ResolvedLlmConfig::load()
+        ResolvedLlmConfig::load(self.allow_local_bridges)
     }
 }
 

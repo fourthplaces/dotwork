@@ -1772,31 +1772,6 @@ impl SessionStore {
             .await
     }
 
-    /// Synchronous fallback synthesis (delegates to `ingest::synthesize_project_style`).
-    pub fn synthesize_style(
-        &self,
-        session_id: &str,
-        style_id: &str,
-        author: &str,
-    ) -> Result<(SynthesizedOutput, Value), String> {
-        let (title, sources, sources_files) = {
-            let guard = self.sessions.read().expect("session lock");
-            let s = guard
-                .get(session_id)
-                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
-            (
-                s.title.clone(),
-                s.sources.clone(),
-                s.workspace.bytes_map_under("sources/"),
-            )
-        };
-
-        let synth = ingest::synthesize_project_style(style_id, &title, &sources, &sources_files)?;
-        let (out, snap, _cp_id) =
-            self.apply_synthesized_output_with_label(session_id, synth, vec![], author, None)?;
-        Ok((out, snap))
-    }
-
     fn apply_synthesized_output_with_label(
         &self,
         session_id: &str,

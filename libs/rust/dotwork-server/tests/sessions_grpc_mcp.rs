@@ -1683,3 +1683,256 @@ async fn unified_workspace_doc_store_agent_js_and_pc_tx_reactors_and_undo_redo()
         .unwrap()
         .contains("Hello v2"));
 }
+
+#[tokio::test]
+async fn grpc_remote_mobile_doodle_auth_and_synthesis_flow() {
+    use dotwork_server::grpc::pb::dotwork_session_service_client::DotworkSessionServiceClient;
+    use dotwork_server::grpc::pb::{
+        AttachSourcesRequest, DesignerTurnRequest, GetAssetRequest, SourceAttachment,
+        SynthesizeStyleRequest,
+    };
+    use dotwork_server::{
+        AutoVisionProvider, DesignerProvider, DotprojArchive, GrpcServerConfig, GrpcSessionServer,
+        LlmDesignerProvider, SessionStore,
+    };
+    use image::{DynamicImage, ImageFormat, Rgba, RgbaImage};
+    use std::io::Cursor;
+    use tonic::metadata::MetadataValue;
+    use tonic::{Code, Request};
+
+    // Draw a simple dark-ink doodle on white paper (simulating iPhone PencilKit export)
+    let mut img = RgbaImage::from_pixel(160, 120, Rgba([255, 255, 255, 255]));
+    for x in 40..120 {
+        for y in 45..52 {
+            img.put_pixel(x, y, Rgba([22, 24, 30, 255]));
+        }
+    }
+    for y in 45..100 {
+        for x in 76..84 {
+            img.put_pixel(x, y, Rgba([22, 24, 30, 255]));
+        }
+    }
+    let mut png_bytes = Vec::new();
+    DynamicImage::ImageRgba8(img)
+        .write_to(&mut Cursor::new(&mut png_bytes), ImageFormat::Png)
+        .expect("encode doodle png");
+
+    // Verify remote LLM provider never picks local CLI or Apple Foundation bridges
+    let remote_llm = LlmDesignerProvider::from_env_remote();
+    let caps = remote_llm.capabilities();
+    assert_ne!(caps.provider, "claude-cli");
+    assert_ne!(caps.provider, "codex-cli");
+    assert_ne!(caps.provider, "apple-foundation");
+
+    let store = SessionStore::new(remote_llm, AutoVisionProvider::from_env(), true);
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind grpc");
+    let addr = listener.local_addr().expect("local addr");
+    let incoming = TcpListenerStream::new(listener);
+
+    let token = "mobile-secret-token-42";
+    let grpc_svc =
+        GrpcSessionServer::with_config(store.clone(), GrpcServerConfig::remote(Some(token.into())))
+            .into_service();
+
+    let server_task = tokio::spawn(async move {
+        tonic::transport::Server::builder()
+            .add_service(grpc_svc)
+            .serve_with_incoming(incoming)
+            .await
+            .expect("grpc remote server");
+    });
+
+    let mut client = DotworkSessionServiceClient::connect(format!("http://{addr}"))
+        .await
+        .expect("connect grpc");
+
+    fn authed<T>(msg: T, token: &str) -> Request<T> {
+        let mut req = Request::new(msg);
+        let val: MetadataValue<_> = format!("Bearer {token}").parse().unwrap();
+        req.metadata_mut().insert("authorization", val);
+        req
+    }
+
+    // 1. Missing or wrong bearer token must be rejected with Unauthenticated
+    let unauth_err = client
+        .list_sessions(Request::new(Empty {}))
+        .await
+        .unwrap_err();
+    assert_eq!(unauth_err.code(), Code::Unauthenticated);
+
+    let wrong_err = client
+        .list_sessions(authed(Empty {}, "wrong-token"))
+        .await
+        .unwrap_err();
+    assert_eq!(wrong_err.code(), Code::Unauthenticated);
+
+    // 2. Host-local source_path is rejected in remote_mode
+    let path_err = client
+        .open_session(authed(
+            OpenSessionRequest {
+                title: "Bad".into(),
+                source_path: "/etc/passwd".into(),
+                ..Default::default()
+            },
+            token,
+        ))
+        .await
+        .unwrap_err();
+    assert_eq!(path_err.code(), Code::PermissionDenied);
+
+    // 3. Open clean mobile session
+    let opened = client
+        .open_session(authed(
+            OpenSessionRequest {
+                title: "iPhone Doodle".into(),
+                ..Default::default()
+            },
+            token,
+        ))
+        .await
+        .expect("open session")
+        .into_inner();
+    assert!(opened.ok, "{}", opened.error);
+    let sid = opened.session_id.clone();
+
+    // 4. Subscribe to live session event stream
+    let mut events = client
+        .subscribe_events(authed(SessionIdRequest { session_id: sid.clone() }, token))
+        .await
+        .expect("subscribe events")
+        .into_inner();
+
+    // 5. Host-local source_path on AttachSources is also rejected in remote_mode
+    let attach_path_err = client
+        .attach_sources(authed(
+            AttachSourcesRequest {
+                session_id: sid.clone(),
+                attachments: vec![SourceAttachment {
+                    filename: "leak.png".into(),
+                    source_path: "/tmp/secret.png".into(),
+                    ..Default::default()
+                }],
+                replace: false,
+                author: "mobile".into(),
+            },
+            token,
+        ))
+        .await
+        .unwrap_err();
+    assert_eq!(attach_path_err.code(), Code::PermissionDenied);
+
+    // 6. Attach raw PNG sketch bytes over gRPC (zero base64)
+    let attached = client
+        .attach_sources(authed(
+            AttachSourcesRequest {
+                session_id: sid.clone(),
+                attachments: vec![SourceAttachment {
+                    filename: "doodle.png".into(),
+                    media_type: "image/png".into(),
+                    data: png_bytes,
+                    source_path: String::new(),
+                    note: String::new(),
+                }],
+                replace: true,
+                author: "mobile".into(),
+            },
+            token,
+        ))
+        .await
+        .expect("attach sources")
+        .into_inner();
+    assert!(attached.ok, "{}", attached.error);
+    assert!(attached.sources_json.contains("doodle.png"));
+
+    // 7. Synthesize Brushwork painting via gRPC
+    let synth = client
+        .synthesize_style(authed(
+            SynthesizeStyleRequest {
+                session_id: sid.clone(),
+                style_id: "brushwork-painting".into(),
+                art_direction: String::new(),
+                author: "mobile".into(),
+            },
+            token,
+        ))
+        .await
+        .expect("synthesize style")
+        .into_inner();
+    assert!(synth.ok, "{}", synth.error);
+    assert_eq!(synth.engine, "particle");
+    assert!(
+        !synth.preview_png.is_empty(),
+        "expected offline preview PNG bytes from synthesis"
+    );
+    assert!(
+        !synth.quick_replies.is_empty(),
+        "expected conversational quick_replies style chips for sketch"
+    );
+
+    // 8. Fetch compiled book.json + preview.png via GetAsset
+    let book_asset = client
+        .get_asset(authed(
+            GetAssetRequest {
+                session_id: sid.clone(),
+                key: "book.json".into(),
+            },
+            token,
+        ))
+        .await
+        .expect("get book.json")
+        .into_inner();
+    assert!(book_asset.ok, "{}", book_asset.error);
+    assert_eq!(book_asset.media_type, "application/json");
+    let book_val: Value = serde_json::from_slice(&book_asset.data).expect("valid book json");
+    assert!(book_val["scenes"].is_array());
+
+    // 9. Export portable .dotproj archive for Desktop handoff
+    let exported = client
+        .export_dotproj(authed(SessionIdRequest { session_id: sid.clone() }, token))
+        .await
+        .expect("export dotproj")
+        .into_inner();
+    assert!(exported.ok, "{}", exported.error);
+    assert!(exported.filename.ends_with(".dotproj"));
+    let archive = DotprojArchive::from_bytes(&exported.dotproj_bytes).expect("valid dotproj zip");
+    assert_eq!(archive.manifest.title, "iPhone Doodle");
+
+    // 10. Follow-up chat turn via gRPC returns quick_replies / resynthesized fields cleanly
+    let turn = client
+        .designer_turn(authed(
+            DesignerTurnRequest {
+                session_id: sid.clone(),
+                prompt: "Reimagine as a warm watercolor dreamscape".into(),
+                mode: "resynthesize".into(),
+                style_id: "brushwork-painting".into(),
+                ..Default::default()
+            },
+            token,
+        ))
+        .await
+        .expect("designer turn")
+        .into_inner();
+    assert!(turn.ok, "{}", turn.error);
+    assert!(turn.resynthesized);
+
+    // 11. Verify live gRPC event stream received sources_updated & style_synthesized
+    let mut saw_sources = false;
+    let mut saw_synthesized = false;
+    while let Ok(Ok(Some(ev))) =
+        tokio::time::timeout(std::time::Duration::from_millis(200), events.message()).await
+    {
+        if ev.event_type == "sources_updated" {
+            saw_sources = true;
+        }
+        if ev.event_type == "style_synthesized" {
+            saw_synthesized = true;
+        }
+    }
+    assert!(saw_sources, "expected sources_updated on gRPC event stream");
+    assert!(
+        saw_synthesized,
+        "expected style_synthesized on gRPC event stream"
+    );
+
+    server_task.abort();
+}
