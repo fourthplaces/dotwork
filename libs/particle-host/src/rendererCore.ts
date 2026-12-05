@@ -590,6 +590,7 @@ export function createRendererCore(
     delete compileBook.paintings;
     delete compileBook.backplates;
     delete compileBook.layeredManifest;
+    delete compileBook.look;
 
     // Upload painted multiplane backplates (sky, distant mountains) before compiling particles
     const rawBackplates = Array.isArray(nextBook.backplates) ? nextBook.backplates : [];

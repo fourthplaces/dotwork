@@ -977,6 +977,7 @@ export function createMainStageHost(
     delete compileBook.paintings;
     delete compileBook.backplates;
     delete compileBook.layeredManifest;
+    delete compileBook.look;
 
     const rawBackplates = Array.isArray(nextBook.backplates) ? nextBook.backplates : [];
     const nextCompileSig = JSON.stringify({

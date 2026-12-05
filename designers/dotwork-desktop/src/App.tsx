@@ -1529,6 +1529,9 @@ export function App(): React.ReactElement {
             onDrop={(e) => {
               e.preventDefault();
               setDraggingOverGallery(false);
+              // In Tauri Desktop, native `onDragDropEvent` already receives Finder drops;
+              // skip WebView HTML5 `onDrop` to prevent duplicate/racing imports.
+              if (isTauri()) return;
               const dropped = Array.from(e.dataTransfer.files);
               if (dropped.length > 0) void createFromDroppedMedia(dropped);
             }}
