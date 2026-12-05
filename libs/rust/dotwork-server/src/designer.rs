@@ -6,6 +6,7 @@
 
 use std::collections::BTreeMap;
 use std::future::Future;
+use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
 
@@ -93,8 +94,8 @@ pub trait DesignerProvider: Send + Sync {
     }
 }
 
-pub struct LlmDesignerProvider {
-    http: reqwest::Client,
+#[derive(Debug, Clone)]
+struct ResolvedLlmConfig {
     provider: String,
     model: String,
     api_key: String,
@@ -104,14 +105,77 @@ pub struct LlmDesignerProvider {
     has_anthropic: bool,
 }
 
-impl LlmDesignerProvider {
-    pub fn from_env() -> Arc<Self> {
-        let env_non_empty = |k: &str| std::env::var(k).ok().filter(|v| !v.trim().is_empty());
-        let pref = env_non_empty("DESIGNER_PROVIDER")
+fn dotenv_candidate_paths() -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    paths.push(PathBuf::from(".env"));
+    if let Ok(home) = std::env::var("HOME") {
+        let home_dir = PathBuf::from(home);
+        paths.push(
+            home_dir
+                .join("Library")
+                .join("Application Support")
+                .join("Dotwork Desktop")
+                .join(".env"),
+        );
+        paths.push(home_dir.join(".dotwork").join(".env"));
+        paths.push(home_dir.join(".env"));
+    }
+    paths
+}
+
+fn parse_dotenv_value(contents: &str, key: &str) -> Option<String> {
+    for raw_line in contents.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let line = line.strip_prefix("export ").map(str::trim).unwrap_or(line);
+        let Some((lhs, rhs)) = line.split_once('=') else {
+            continue;
+        };
+        if lhs.trim() != key {
+            continue;
+        }
+        let val = rhs.trim();
+        let unquoted = if (val.starts_with('"') && val.ends_with('"') && val.len() >= 2)
+            || (val.starts_with('\'') && val.ends_with('\'') && val.len() >= 2)
+        {
+            &val[1..val.len() - 1]
+        } else {
+            val.split(" #").next().unwrap_or(val).trim()
+        };
+        if !unquoted.trim().is_empty() {
+            return Some(unquoted.trim().to_string());
+        }
+    }
+    None
+}
+
+fn read_env_or_dotenv(key: &str) -> Option<String> {
+    if let Ok(v) = std::env::var(key) {
+        let trimmed = v.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_string());
+        }
+    }
+    for path in dotenv_candidate_paths() {
+        if let Ok(contents) = std::fs::read_to_string(&path) {
+            if let Some(found) = parse_dotenv_value(&contents, key) {
+                return Some(found);
+            }
+        }
+    }
+    None
+}
+
+impl ResolvedLlmConfig {
+    fn load() -> Self {
+        let pref = read_env_or_dotenv("DESIGNER_PROVIDER")
             .unwrap_or_else(|| "auto".to_string())
             .to_ascii_lowercase();
-        let gemini_key = env_non_empty("GEMINI_API_KEY").or_else(|| env_non_empty("GOOGLE_API_KEY"));
-        let anthropic_key = env_non_empty("ANTHROPIC_API_KEY");
+        let gemini_key =
+            read_env_or_dotenv("GEMINI_API_KEY").or_else(|| read_env_or_dotenv("GOOGLE_API_KEY"));
+        let anthropic_key = read_env_or_dotenv("ANTHROPIC_API_KEY");
         let has_gemini = gemini_key.is_some();
         let has_anthropic = anthropic_key.is_some();
 
@@ -123,7 +187,7 @@ impl LlmDesignerProvider {
             (_, None, None) => ("none".to_string(), String::new()),
         };
 
-        let model = env_non_empty("DESIGNER_MODEL").unwrap_or_else(|| {
+        let model = read_env_or_dotenv("DESIGNER_MODEL").unwrap_or_else(|| {
             if provider == "gemini" {
                 "gemini-2.5-flash".to_string()
             } else if provider == "anthropic" {
@@ -132,11 +196,10 @@ impl LlmDesignerProvider {
                 String::new()
             }
         });
-        let image_model = env_non_empty("DOTWORK_IMAGE_MODEL")
+        let image_model = read_env_or_dotenv("DOTWORK_IMAGE_MODEL")
             .unwrap_or_else(|| "gemini-2.5-flash-image".to_string());
 
-        Arc::new(Self {
-            http: reqwest::Client::new(),
+        Self {
             provider,
             model,
             api_key,
@@ -144,36 +207,54 @@ impl LlmDesignerProvider {
             image_model,
             has_gemini,
             has_anthropic,
+        }
+    }
+}
+
+pub struct LlmDesignerProvider {
+    http: reqwest::Client,
+}
+
+impl LlmDesignerProvider {
+    pub fn from_env() -> Arc<Self> {
+        Arc::new(Self {
+            http: reqwest::Client::new(),
         })
+    }
+
+    fn resolve(&self) -> ResolvedLlmConfig {
+        ResolvedLlmConfig::load()
     }
 }
 
 impl DesignerProvider for LlmDesignerProvider {
     fn capabilities(&self) -> DesignerCapabilities {
+        let cfg = self.resolve();
         DesignerCapabilities {
-            ready: self.provider != "none" && !self.api_key.is_empty(),
-            provider: self.provider.clone(),
-            model: self.model.clone(),
-            has_gemini: self.has_gemini,
-            has_anthropic: self.has_anthropic,
+            ready: cfg.provider != "none" && !cfg.api_key.is_empty(),
+            provider: cfg.provider,
+            model: cfg.model,
+            has_gemini: cfg.has_gemini,
+            has_anthropic: cfg.has_anthropic,
         }
     }
 
     fn turn<'a>(&'a self, input: &'a DesignerTurnInput) -> DesignerFuture<'a> {
         Box::pin(async move {
-            if self.provider == "none" || self.api_key.is_empty() {
-                return Err("No LLM provider key configured on dotwork-server (set GEMINI_API_KEY or ANTHROPIC_API_KEY).".to_string());
+            let cfg = self.resolve();
+            if cfg.provider == "none" || cfg.api_key.is_empty() {
+                return Err("No LLM provider key configured on dotwork-server (add GEMINI_API_KEY or ANTHROPIC_API_KEY to ~/.dotwork/.env).".to_string());
             }
             let system = build_system_prompt(input);
-            let raw_text = match self.provider.as_str() {
-                "gemini" => self.call_gemini(&system, input).await?,
-                "anthropic" => self.call_anthropic(&system, input).await?,
+            let raw_text = match cfg.provider.as_str() {
+                "gemini" => self.call_gemini(&cfg, &system, input).await?,
+                "anthropic" => self.call_anthropic(&cfg, &system, input).await?,
                 other => return Err(format!("Unsupported LLM provider \"{other}\".")),
             };
             let (reply, patch) = parse_designer_response(&raw_text);
             Ok(DesignerTurnOutput {
-                provider: self.provider.clone(),
-                model: self.model.clone(),
+                provider: cfg.provider,
+                model: cfg.model,
                 reply,
                 patch,
             })
@@ -187,12 +268,19 @@ impl DesignerProvider for LlmDesignerProvider {
         images: &'a [VisionImageInput],
     ) -> VisionJsonFuture<'a> {
         Box::pin(async move {
-            if self.provider == "none" || self.api_key.is_empty() {
-                return Err("No LLM provider key configured on dotwork-server (set GEMINI_API_KEY or ANTHROPIC_API_KEY).".to_string());
+            let cfg = self.resolve();
+            if cfg.provider == "none" || cfg.api_key.is_empty() {
+                return Err("No LLM provider key configured on dotwork-server (add GEMINI_API_KEY or ANTHROPIC_API_KEY to ~/.dotwork/.env).".to_string());
             }
-            let raw_text = match self.provider.as_str() {
-                "gemini" => self.call_gemini_raw(system_prompt, user_prompt, images).await?,
-                "anthropic" => self.call_anthropic_raw(system_prompt, user_prompt, images).await?,
+            let raw_text = match cfg.provider.as_str() {
+                "gemini" => {
+                    self.call_gemini_raw(&cfg, system_prompt, user_prompt, images)
+                        .await?
+                }
+                "anthropic" => {
+                    self.call_anthropic_raw(&cfg, system_prompt, user_prompt, images)
+                        .await?
+                }
                 other => return Err(format!("Unsupported LLM provider \"{other}\".")),
             };
             extract_json_value(&raw_text)
@@ -205,13 +293,15 @@ impl DesignerProvider for LlmDesignerProvider {
         reference_images: &'a [VisionImageInput],
     ) -> GenerateImageFuture<'a> {
         Box::pin(async move {
-            let Some(ref key) = self.gemini_key else {
+            let cfg = self.resolve();
+            let Some(ref key) = cfg.gemini_key else {
                 return Err(
-                    "Image generation requires GEMINI_API_KEY or GOOGLE_API_KEY on dotwork-server."
+                    "Image generation requires GEMINI_API_KEY or GOOGLE_API_KEY (set in env or ~/.dotwork/.env)."
                         .to_string(),
                 );
             };
-            self.call_gemini_image(key, prompt, reference_images).await
+            self.call_gemini_image(&cfg, key, prompt, reference_images)
+                .await
         })
     }
 }
@@ -219,6 +309,7 @@ impl DesignerProvider for LlmDesignerProvider {
 impl LlmDesignerProvider {
     async fn call_gemini_image(
         &self,
+        cfg: &ResolvedLlmConfig,
         key: &str,
         prompt: &str,
         reference_images: &[VisionImageInput],
@@ -237,7 +328,7 @@ impl LlmDesignerProvider {
         }
 
         let candidates = [
-            self.image_model.as_str(),
+            cfg.image_model.as_str(),
             "gemini-2.0-flash-preview-image-generation",
             "gemini-2.0-flash-exp-image-generation",
         ];
@@ -296,6 +387,7 @@ impl LlmDesignerProvider {
     }
     async fn call_gemini_raw(
         &self,
+        cfg: &ResolvedLlmConfig,
         system: &str,
         prompt: &str,
         images: &[VisionImageInput],
@@ -311,7 +403,7 @@ impl LlmDesignerProvider {
         }
         let url = format!(
             "https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent?key={}",
-            self.model, self.api_key
+            cfg.model, cfg.api_key
         );
         let resp = self
             .http
@@ -338,6 +430,7 @@ impl LlmDesignerProvider {
 
     async fn call_anthropic_raw(
         &self,
+        cfg: &ResolvedLlmConfig,
         system: &str,
         prompt: &str,
         images: &[VisionImageInput],
@@ -357,10 +450,10 @@ impl LlmDesignerProvider {
         let resp = self
             .http
             .post("https://api.anthropic.com/v1/messages")
-            .header("x-api-key", &self.api_key)
+            .header("x-api-key", &cfg.api_key)
             .header("anthropic-version", "2023-06-01")
             .json(&json!({
-                "model": self.model,
+                "model": cfg.model,
                 "max_tokens": 3072,
                 "system": system,
                 "messages": [{ "role": "user", "content": content }]
@@ -380,7 +473,12 @@ impl LlmDesignerProvider {
             .ok_or_else(|| "Anthropic returned no text content.".to_string())
     }
 
-    async fn call_gemini(&self, system: &str, input: &DesignerTurnInput) -> Result<String, String> {
+    async fn call_gemini(
+        &self,
+        cfg: &ResolvedLlmConfig,
+        system: &str,
+        input: &DesignerTurnInput,
+    ) -> Result<String, String> {
         let images: Vec<VisionImageInput> = input
             .frames_base64
             .iter()
@@ -390,10 +488,16 @@ impl LlmDesignerProvider {
                 data_base64: f.clone(),
             })
             .collect();
-        self.call_gemini_raw(system, &input.prompt, &images).await
+        self.call_gemini_raw(cfg, system, &input.prompt, &images)
+            .await
     }
 
-    async fn call_anthropic(&self, system: &str, input: &DesignerTurnInput) -> Result<String, String> {
+    async fn call_anthropic(
+        &self,
+        cfg: &ResolvedLlmConfig,
+        system: &str,
+        input: &DesignerTurnInput,
+    ) -> Result<String, String> {
         let images: Vec<VisionImageInput> = input
             .frames_base64
             .iter()
@@ -403,7 +507,8 @@ impl LlmDesignerProvider {
                 data_base64: f.clone(),
             })
             .collect();
-        self.call_anthropic_raw(system, &input.prompt, &images).await
+        self.call_anthropic_raw(cfg, system, &input.prompt, &images)
+            .await
     }
 }
 
@@ -521,5 +626,29 @@ mod tests {
         assert_eq!(patch.set_params.get("wake"), Some(&json!(0.21)));
         assert_eq!(patch.set_roles.get("ink").map(String::as_str), Some("#eac7a3"));
         assert_eq!(patch.set_scene.as_deref(), Some("amber-dusk"));
+    }
+
+    #[test]
+    fn parses_dotenv_key_formats() {
+        let env_txt = "\
+# Dotwork AI keys
+export GEMINI_API_KEY=\"AIza-test-key-123\"
+ANTHROPIC_API_KEY='sk-ant-456'
+DOTWORK_IMAGE_MODEL=gemini-2.5-flash-image # inline comment
+EMPTY_KEY=
+";
+        assert_eq!(
+            parse_dotenv_value(env_txt, "GEMINI_API_KEY").as_deref(),
+            Some("AIza-test-key-123")
+        );
+        assert_eq!(
+            parse_dotenv_value(env_txt, "ANTHROPIC_API_KEY").as_deref(),
+            Some("sk-ant-456")
+        );
+        assert_eq!(
+            parse_dotenv_value(env_txt, "DOTWORK_IMAGE_MODEL").as_deref(),
+            Some("gemini-2.5-flash-image")
+        );
+        assert_eq!(parse_dotenv_value(env_txt, "EMPTY_KEY"), None);
     }
 }

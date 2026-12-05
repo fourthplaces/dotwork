@@ -496,7 +496,8 @@ export function createMainStageHost(
 
   function applyStyleToSurface(slot: ParticleSurfaceSlot) {
     if (!slot.painter) return;
-    const resolved = resolveRenderStyle(slot.style);
+    const bookLook = (book as { look?: unknown } | null)?.look;
+    const resolved = resolveRenderStyle(slot.style, bookLook);
     slot.painter.wear(resolved);
     slot.painter.set('darkFrom', -0.15);
     slot.painter.set('darkOver', 1.6);

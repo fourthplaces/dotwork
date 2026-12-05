@@ -560,7 +560,16 @@ pub fn extract_palette_from_image(img: &DynamicImage, count: usize) -> Vec<Strin
 }
 
 pub fn encode_framed_thumbnail(img: &DynamicImage, width: u32, height: u32) -> Result<Vec<u8>, String> {
-    let mut canvas = RgbaImage::from_pixel(width, height, Rgba([11, 13, 19, 255]));
+    encode_framed_thumbnail_on_bg(img, width, height, [11, 13, 19, 255])
+}
+
+pub fn encode_framed_thumbnail_on_bg(
+    img: &DynamicImage,
+    width: u32,
+    height: u32,
+    bg: [u8; 4],
+) -> Result<Vec<u8>, String> {
+    let mut canvas = RgbaImage::from_pixel(width, height, Rgba(bg));
     let resized = img.resize(width - 24, height - 24, FilterType::Lanczos3).to_rgba8();
     let ox = (width - resized.width()) / 2;
     let oy = (height - resized.height()) / 2;
@@ -881,8 +890,8 @@ fn decompose_from_coreml_cutout(
     let target_h = ((target_w as f32) * fg_aspect).round().max(180.0) as u32;
 
     // High-resolution sampling grid strictly over the lifted foreground subject
-    let grid_w = 220u32;
-    let grid_h = ((grid_w as f32) * fg_aspect).round().max(80.0) as u32;
+    let grid_w = 260u32;
+    let grid_h = ((grid_w as f32) * fg_aspect).round().max(96.0) as u32;
     let grid = cropped
         .resize_exact(grid_w, grid_h, FilterType::Triangle)
         .to_rgba8();
@@ -959,6 +968,7 @@ fn decompose_from_coreml_cutout(
         ci: usize,
         angle: u32,
         part: usize,
+        is_contour: bool,
     }
     let mut fg_dots: Vec<FgDot> = Vec::new();
     for gy in 0..grid_h {
@@ -991,6 +1001,8 @@ fn decompose_from_coreml_cutout(
             } else {
                 255
             };
+            let px_lum = 0.299 * p[0] as f32 + 0.587 * p[1] as f32 + 0.114 * p[2] as f32;
+            let is_contour = mag > 85.0 || (px_lum < 72.0 && p[3] >= 150);
 
             let nx = (gx as f32 / grid_w as f32) - 0.5;
             let ny = (gy as f32 / grid_h as f32) - 0.5;
@@ -1012,6 +1024,7 @@ fn decompose_from_coreml_cutout(
                 ci,
                 angle,
                 part,
+                is_contour,
             });
         }
     }
@@ -1050,27 +1063,71 @@ fn decompose_from_coreml_cutout(
         (max_total_dots * 64) / 100
     };
     let limit = subj_budget.min(fg_dots.len()).max(200.min(fg_dots.len()));
-    let stride = (fg_dots.len() as f64 / limit.max(1) as f64).max(1.0);
     let sx = target_w as f32 / grid_w as f32;
     let sy = target_h as f32 / grid_h as f32;
 
-    let mut xs = Vec::with_capacity(limit);
-    let mut ys = Vec::with_capacity(limit);
-    let mut cs = Vec::with_capacity(limit);
-    let mut as_vec = Vec::with_capacity(limit);
-    let mut ps = Vec::with_capacity(limit);
+    // Stratified selection: prioritize contour/ink strokes (up to 62% of dot budget) so fine
+    // linework, eyes, smiles, and crisp silhouettes stay continuous instead of being skipped
+    // by uniform striding across large flat washes, then fill the remaining budget evenly.
+    let mut contour_indices: Vec<usize> = Vec::new();
+    let mut fill_indices: Vec<usize> = Vec::new();
+    for (idx, dot) in fg_dots.iter().enumerate() {
+        if dot.is_contour {
+            contour_indices.push(idx);
+        } else {
+            fill_indices.push(idx);
+        }
+    }
+    let mut chosen_indices: Vec<usize> = Vec::with_capacity(limit);
+    if fg_dots.len() <= limit {
+        chosen_indices.extend(0..fg_dots.len());
+    } else if contour_indices.is_empty() || fill_indices.is_empty() {
+        let stride = (fg_dots.len() as f64 / limit.max(1) as f64).max(1.0);
+        for i in 0..limit {
+            let idx = ((i as f64) * stride).floor() as usize;
+            if idx < fg_dots.len() {
+                chosen_indices.push(idx);
+            }
+        }
+    } else {
+        let max_contour = ((limit * 62) / 100).max(1);
+        let contour_take = contour_indices.len().min(max_contour);
+        let fill_take = (limit - contour_take).min(fill_indices.len());
+        let contour_stride = (contour_indices.len() as f64 / contour_take.max(1) as f64).max(1.0);
+        for i in 0..contour_take {
+            let ci = ((i as f64) * contour_stride).floor() as usize;
+            if let Some(&idx) = contour_indices.get(ci) {
+                chosen_indices.push(idx);
+            }
+        }
+        let fill_stride = (fill_indices.len() as f64 / fill_take.max(1) as f64).max(1.0);
+        for i in 0..fill_take {
+            let fi = ((i as f64) * fill_stride).floor() as usize;
+            if let Some(&idx) = fill_indices.get(fi) {
+                chosen_indices.push(idx);
+            }
+        }
+        // Paint fills first and contours/ink on top so crisp linework sits cleanly over washes!
+        chosen_indices.sort_by_key(|&idx| (fg_dots[idx].is_contour, idx));
+    }
+
+    let mut xs = Vec::with_capacity(chosen_indices.len());
+    let mut ys = Vec::with_capacity(chosen_indices.len());
+    let mut cs = Vec::with_capacity(chosen_indices.len());
+    let mut as_vec = Vec::with_capacity(chosen_indices.len());
+    let mut ps = Vec::with_capacity(chosen_indices.len());
     let mut hash_state: u32 = 0x9e37_79b9;
     let mut next_jitter = || -> f32 {
         hash_state = hash_state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
         ((hash_state >> 16) as f32 / 65535.0) - 0.5
     };
-    for i in 0..limit {
-        let idx = ((i as f64) * stride).floor() as usize;
+    for &idx in &chosen_indices {
         if let Some(dot) = fg_dots.get(idx) {
-            let x = ((dot.gx as f32 + 0.5 + next_jitter() * 0.65) * sx)
+            let jitter = if dot.is_contour { 0.28 } else { 0.65 };
+            let x = ((dot.gx as f32 + 0.5 + next_jitter() * jitter) * sx)
                 .round()
                 .clamp(2.0, (target_w - 2) as f32) as u32;
-            let y = ((dot.gy as f32 + 0.5 + next_jitter() * 0.65) * sy)
+            let y = ((dot.gy as f32 + 0.5 + next_jitter() * jitter) * sy)
                 .round()
                 .clamp(2.0, (target_h - 2) as f32) as u32;
             xs.push(x);

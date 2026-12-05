@@ -27,8 +27,9 @@ use serde_json::{json, Map, Value};
 use crate::designer::VisionImageInput;
 use crate::dotproj::{DerivedArtifact, PcEntrypoint, ProjectSourceItem};
 use crate::ingest::{
-    encode_framed_thumbnail, extract_foreground_palette_from_bytes, extract_palette_from_image,
-    image_to_brushwork_layers_with_cutout, merged_project_palette, StyleOption, SynthesizedOutput,
+    encode_framed_thumbnail, encode_framed_thumbnail_on_bg, extract_foreground_palette_from_bytes,
+    extract_palette_from_image, image_to_brushwork_layers_with_cutout, merged_project_palette,
+    StyleOption, SynthesizedOutput,
 };
 use crate::vision::VisionOp;
 
@@ -243,14 +244,18 @@ impl EngineSynthesizer for BrushworkSynthesizer {
             let mut cutout_by_source: BTreeMap<String, Vec<u8>> = BTreeMap::new();
             let mut refined_sources = req.sources.clone();
             let mut sketch_feeling_note: Option<String> = None;
+            let mut is_rough_sketch = false;
+            let mut sketch_used_ai_image = false;
 
             if !multi {
                 if let Some((src, bytes)) = visuals.first() {
                     if let Ok(img) = image::load_from_memory(bytes) {
                         // Rough doodle / sketch path: detect monochrome linework on light paper,
                         // infer subject + feeling up front via LLM, and dress it up into a clean
-                        // full-color painted illustration before feeding into Living Brushwork!
+                        // painted illustration (or crisp warm-paper ink & wash offline) before
+                        // feeding into Living Brushwork!
                         if detect_rough_sketch(&img) {
+                            is_rough_sketch = true;
                             let hints = ArtDirectionHints::parse(req.art_direction.as_deref());
                             emit(
                                 0,
@@ -310,10 +315,11 @@ impl EngineSynthesizer for BrushworkSynthesizer {
                                     (normalized, true)
                                 }
                                 Err(_) => {
-                                    // Offline fallback: clean ink-lift + storybook gouache color-fill on transparent alpha
-                                    (colorize_rough_sketch_locally(&img, &hints), false)
+                                    // Offline fallback: calligraphic ink + gentle cohesive watercolor wash
+                                    (render_clean_ink_sketch_locally(&img, &hints), false)
                                 }
                             };
+                            sketch_used_ai_image = used_ai_image;
 
                             let dims = image::load_from_memory(&ill_png)
                                 .ok()
@@ -338,7 +344,7 @@ impl EngineSynthesizer for BrushworkSynthesizer {
                                 Some(if used_ai_image {
                                     format!("Painted illustration ({feeling_label}) — lifting & rigging Brushwork")
                                 } else {
-                                    format!("Painted storybook study ({feeling_label}) — rigging Brushwork")
+                                    "Lifted ink & soft watercolor wash — preparing warm paper stage".to_string()
                                 }),
                                 Some(preview_url),
                             );
@@ -357,7 +363,7 @@ impl EngineSynthesizer for BrushworkSynthesizer {
                             });
                             illustrated_by_source.insert(src.id.clone(), ill_png.clone());
                             if !used_ai_image {
-                                // Offline gouache color-fill already has clean transparent alpha cutout!
+                                // Offline ink-and-wash already has clean transparent alpha cutout!
                                 cutout_by_source.insert(src.id.clone(), ill_png);
                             }
                         } else {
@@ -493,6 +499,19 @@ impl EngineSynthesizer for BrushworkSynthesizer {
                 None,
             );
 
+            let hints = ArtDirectionHints::parse(req.art_direction.as_deref());
+            let sketch_is_dark =
+                is_rough_sketch && matches!(hints.mood_label.as_deref(), Some("nocturne" | "twilight"));
+            let sketch_bg_hex: Option<String> = if is_rough_sketch {
+                Some(if sketch_is_dark {
+                    hints.bg.clone().unwrap_or_else(|| "#0d1324".to_string())
+                } else {
+                    hints.bg.clone().unwrap_or_else(|| "#f6f1e6".to_string())
+                })
+            } else {
+                hints.bg.clone()
+            };
+
             let (mut pc_files, mut pc_entries) = init_theme_pc(&req.title, &refined_sources);
             let palette = merged_project_palette(&refined_sources);
 
@@ -504,23 +523,64 @@ impl EngineSynthesizer for BrushworkSynthesizer {
             let mut any_coreml_cutout = false;
             let mut any_wing_rig = false;
 
-            entities.insert(
-                "sky".to_string(),
-                json!({
-                    "label": "Atmosphere",
-                    "dots": 1400,
-                    "forms": {
-                        "main": {
-                            "painting": {
-                                "shape": "flock",
-                                "dots": 1400,
-                                "colours": palette.iter().take(4).cloned().collect::<Vec<_>>(),
-                            },
-                            "flows": [{ "kind": "wander", "far": 0.012, "duration": 10 }]
+            if is_rough_sketch {
+                let (sky_dots, sky_colours) = if sketch_is_dark {
+                    (
+                        320,
+                        vec![
+                            "#18243f".to_string(),
+                            "#213154".to_string(),
+                            "#2b406c".to_string(),
+                            "#3a5284".to_string(),
+                        ],
+                    )
+                } else {
+                    (
+                        240,
+                        vec![
+                            "#ede4d3".to_string(),
+                            "#e5dac6".to_string(),
+                            "#f1eadc".to_string(),
+                            "#dfd3bc".to_string(),
+                        ],
+                    )
+                };
+                entities.insert(
+                    "sky".to_string(),
+                    json!({
+                        "label": if sketch_is_dark { "Night Paper" } else { "Paper Grain" },
+                        "dots": sky_dots,
+                        "forms": {
+                            "main": {
+                                "painting": {
+                                    "shape": "flock",
+                                    "dots": sky_dots,
+                                    "colours": sky_colours,
+                                },
+                                "flows": [{ "kind": "wander", "far": 0.006, "duration": 14 }]
+                            }
                         }
-                    }
-                }),
-            );
+                    }),
+                );
+            } else {
+                entities.insert(
+                    "sky".to_string(),
+                    json!({
+                        "label": "Atmosphere",
+                        "dots": 1400,
+                        "forms": {
+                            "main": {
+                                "painting": {
+                                    "shape": "flock",
+                                    "dots": 1400,
+                                    "colours": palette.iter().take(4).cloned().collect::<Vec<_>>(),
+                                },
+                                "flows": [{ "kind": "wander", "far": 0.012, "duration": 10 }]
+                            }
+                        }
+                    }),
+                );
+            }
 
             for (idx, (src, bytes)) in chosen_visuals.iter().enumerate() {
                 let raw_stem = Path::new(&src.filename)
@@ -546,12 +606,18 @@ impl EngineSynthesizer for BrushworkSynthesizer {
                     .map(Vec::as_slice)
                     .unwrap_or(bytes);
                 let cutout_slice = cutout_by_source.get(&src.id).map(Vec::as_slice);
-                let decomp =
-                    image_to_brushwork_layers_with_cutout(effective_bytes, cutout_slice, raw_stem, 5600)?;
+                let dot_budget = if is_rough_sketch { 6800 } else { 5600 };
+                let decomp = image_to_brushwork_layers_with_cutout(
+                    effective_bytes,
+                    cutout_slice,
+                    raw_stem,
+                    dot_budget,
+                )?;
+                let use_wing_rig = decomp.has_wing_rig && !(is_rough_sketch && !sketch_used_ai_image);
                 if decomp.used_coreml_cutout {
                     any_coreml_cutout = true;
                 }
-                if decomp.has_wing_rig {
+                if use_wing_rig {
                     any_wing_rig = true;
                 }
 
@@ -577,7 +643,7 @@ impl EngineSynthesizer for BrushworkSynthesizer {
                     false
                 };
 
-                if !has_env && decomp.used_coreml_cutout {
+                if !has_env && decomp.used_coreml_cutout && !is_rough_sketch {
                     entities.insert(
                         "sky".to_string(),
                         json!({
@@ -599,7 +665,7 @@ impl EngineSynthesizer for BrushworkSynthesizer {
 
                 paintings.insert(subj_key.clone(), decomp.subject_painting);
 
-                if decomp.has_wing_rig {
+                if use_wing_rig {
                     let hover_swing = json!([
                         {
                             "part": "left_wing",
@@ -679,16 +745,21 @@ impl EngineSynthesizer for BrushworkSynthesizer {
                         }),
                     );
                 } else {
+                    let (subj_dots, subj_stroke, wander_far, wander_dur) = if is_rough_sketch {
+                        (decomp.subject_dots.clamp(2400, 6800), 0.20, 0.0022, 7.5)
+                    } else {
+                        (decomp.subject_dots.clamp(2000, 5200), 0.28, 0.004, 7.0)
+                    };
                     entities.insert(
                         subj_id.clone(),
                         json!({
                             "label": format!("{raw_stem} (Subject)"),
-                            "dots": decomp.subject_dots.clamp(2000, 5200),
+                            "dots": subj_dots,
                             "forms": {
                                 "main": {
                                     "painting": subj_key,
-                                    "stroke": 0.28,
-                                    "flows": [{ "kind": "wander", "far": 0.004, "duration": 7.0 }]
+                                    "stroke": subj_stroke,
+                                    "flows": [{ "kind": "wander", "far": wander_far, "duration": wander_dur }]
                                 }
                             }
                         }),
@@ -700,7 +771,7 @@ impl EngineSynthesizer for BrushworkSynthesizer {
                 if has_env {
                     holds.insert(env_id.clone(), json!({ "as": "main", "at": [0, 0], "size": 0.94 }));
                 }
-                if decomp.has_wing_rig {
+                if use_wing_rig {
                     holds.insert(
                         subj_id.clone(),
                         json!({
@@ -734,7 +805,7 @@ impl EngineSynthesizer for BrushworkSynthesizer {
                         scenes.push(json!({ "name": format!("{raw_stem} — Perched"), "holds": perched_holds }));
                     }
                 } else {
-                    holds.insert(subj_id.clone(), json!({ "as": "main", "at": [0, 0], "size": 0.94 }));
+                    holds.insert(subj_id.clone(), json!({ "as": "main", "at": [0, 0], "size": 0.92 }));
                     scenes.push(json!({ "name": raw_stem, "holds": holds }));
                 }
 
@@ -746,7 +817,7 @@ impl EngineSynthesizer for BrushworkSynthesizer {
                         "public component {comp_env} {{\n  render Entity(kind: \"painting\", painting: asset(\"sources/{safe_src}\", layer: \"env\")) {{\n    Flow(kind: \"wave\", duration: 10.5, far: 0.011)\n  }}\n}}\n\n"
                     ));
                 }
-                if decomp.has_wing_rig {
+                if use_wing_rig {
                     pc_component_defs.push_str(&format!(
                         "public component {comp_subj} {{\n  variant hover\n  variant soar\n  variant perched\n\n  render Entity(kind: \"painting\", painting: asset(\"sources/{safe_src}\", layer: \"subject\"), dots: {}) {{\n    style {{\n      stroke: 0.34\n    }}\n    Bone(part: \"left_wing\", about: [-0.04, 0], hinge: [0, 1], angle: 0.68, duration: 0.95, power: 0.28, answers: 0.032) {{\n      Joint(about: [-0.26, -0.02], angle: 0.32, set: 0.08, late: 0.14, soft: 0.12)\n    }}\n    Bone(part: \"right_wing\", about: [0.04, 0], hinge: [0, 1], angle: -0.68, duration: 0.95, power: 0.28) {{\n      Joint(about: [0.26, -0.02], angle: -0.32, set: -0.08, late: 0.14, soft: 0.12)\n    }}\n    Flow(kind: \"wander\", duration: 6.5, far: 0.0025)\n  }}\n}}\n\n",
                         decomp.subject_dots.clamp(2400, 5600)
@@ -762,7 +833,7 @@ impl EngineSynthesizer for BrushworkSynthesizer {
                 } else {
                     String::new()
                 };
-                if decomp.has_wing_rig {
+                if use_wing_rig {
                     pc_scene_blocks.push_str(&format!(
                         "    Scene scene_{}(name: \"{} — Hover\") {{\n      Atmosphere sky(at: [0, 0], size: 1)\n{env_line}      {comp_subj} {subj_id}(hover: true, at: [0, 0], size: 0.86)\n    }}\n",
                         idx + 1,
@@ -784,17 +855,31 @@ impl EngineSynthesizer for BrushworkSynthesizer {
                     }
                 } else {
                     pc_scene_blocks.push_str(&format!(
-                        "    Scene scene_{}(name: \"{}\") {{\n      Atmosphere sky(at: [0, 0], size: 1)\n{env_line}      {comp_subj} {subj_id}(at: [0, 0], size: 0.94)\n    }}\n",
+                        "    Scene scene_{}(name: \"{}\") {{\n      Atmosphere sky(at: [0, 0], size: 1)\n{env_line}      {comp_subj} {subj_id}(at: [0, 0], size: 0.92)\n    }}\n",
                         idx + 1,
                         raw_stem.replace('"', "'"),
                     ));
                 }
             }
 
-            let hints = ArtDirectionHints::parse(req.art_direction.as_deref());
             let mut book_obj = Map::new();
             book_obj.insert("title".to_string(), json!(req.title));
-            if let Some(ref bg) = hints.bg {
+            if is_rough_sketch {
+                let bg = sketch_bg_hex
+                    .as_deref()
+                    .unwrap_or(if sketch_is_dark { "#0d1324" } else { "#f6f1e6" });
+                book_obj.insert(
+                    "look".to_string(),
+                    json!({
+                        "bg": bg,
+                        "paper": if sketch_is_dark { 0.16 } else { 0.24 },
+                        "relief": if sketch_is_dark { 0.08 } else { 0.14 },
+                        "wideBy": 0.78,
+                        "dab": 0.40,
+                        "big": 1.00
+                    }),
+                );
+            } else if let Some(ref bg) = sketch_bg_hex {
                 book_obj.insert("look".to_string(), json!({ "bg": bg }));
             }
             book_obj.insert(
@@ -830,6 +915,10 @@ impl EngineSynthesizer for BrushworkSynthesizer {
             });
 
             let book_bytes = serde_json::to_vec(&book).map_err(|e| e.to_string())?;
+            let thumb_bg_rgba: Option<[u8; 4]> = sketch_bg_hex
+                .as_deref()
+                .and_then(parse_hex)
+                .map(|[r, g, b]| [r, g, b, 255]);
             let preview_png = chosen_visuals
                 .first()
                 .and_then(|(src, b)| {
@@ -839,17 +928,29 @@ impl EngineSynthesizer for BrushworkSynthesizer {
                         .unwrap_or(b);
                     image::load_from_memory(eff).ok()
                 })
-                .and_then(|img| encode_framed_thumbnail(&img, 560, 350).ok());
+                .and_then(|img| match thumb_bg_rgba {
+                    Some(bg) => encode_framed_thumbnail_on_bg(&img, 560, 350, bg).ok(),
+                    None => encode_framed_thumbnail(&img, 560, 350).ok(),
+                });
 
             let mood_suffix = hints
                 .mood_label
                 .as_deref()
                 .map(|m| format!(" with a {m} feel"))
                 .unwrap_or_default();
-            let summary = if let Some(ref feeling) = sketch_feeling_note {
-                format!(
-                    "Turned your rough sketch into a full-color {feeling} illustration and painted it onto the canvas with gentle motion."
-                )
+            let summary = if is_rough_sketch {
+                if sketch_used_ai_image {
+                    let feeling = sketch_feeling_note
+                        .as_deref()
+                        .unwrap_or("warm whimsical storybook gouache");
+                    format!(
+                        "Turned your rough sketch into a full-color {feeling} illustration on textured paper with gentle motion."
+                    )
+                } else if sketch_is_dark {
+                    "Lifted your rough sketch as luminous chalk strokes on indigo paper with gentle motion. Add a GEMINI_API_KEY to ~/.dotwork/.env anytime to have AI automatically dress rough sketches up into full-color illustrations.".to_string()
+                } else {
+                    "Lifted your rough sketch onto warm textured paper with crisp ink strokes, soft watercolor washes, and gentle motion. Add a GEMINI_API_KEY to ~/.dotwork/.env anytime to have AI automatically dress rough sketches up into full-color illustrations.".to_string()
+                }
             } else {
                 match (any_coreml_cutout, any_wing_rig) {
                     (true, true) => format!(
@@ -2460,44 +2561,74 @@ fn encode_rgba_png(rgba: &RgbaImage) -> Option<Vec<u8>> {
     Some(out.into_inner())
 }
 
-/// Offline / zero-key fallback for rough monochrome sketches:
-/// 1. Dilates thin strokes slightly so near-closed doodles seal cleanly,
-/// 2. Flood-fills exterior white paper from all four edges to transparent alpha,
-/// 3. Connected-component labels enclosed drawn regions and fills each with a
-///    harmonious storybook gouache wash tinted by `ArtDirectionHints`,
-/// 4. Composites crisp expressive ink outlines on top so Brushwork immediately
-///    paints a rich, colorful, cutout-ready character instead of white paper!
-fn colorize_rough_sketch_locally(img: &DynamicImage, hints: &ArtDirectionHints) -> Vec<u8> {
-    let resized = img.resize(512, 512, FilterType::Triangle).to_rgba8();
+/// Offline / zero-key editorial ink-and-wash renderer for rough monochrome sketches:
+/// 1. Extracts continuous ink intensity and applies subtle calligraphic nib bolding so thin
+///    1-2px pen strokes stay crisp and unbroken through Brushwork's dot sampler.
+/// 2. Flood-fills exterior paper from all four borders and identifies enclosed regions,
+///    strictly filtering out tiny shapes (eyes, bubbles, smiles, letter loops) so only major
+///    structural regions (hats, garments, bodies, canopies) receive a gentle watercolor wash.
+/// 3. Harmonizes watercolor washes by vertical band (top / middle / lower) instead of random
+///    component order so symmetric pairs (like left and right legs or sleeves) always match.
+/// 4. On explicit dark/nocturne moods, renders luminous warm ivory chalk on deep indigo;
+///    otherwise renders deep warm espresso-sumi ink suited for warm cotton paper (`#f6f1e6`).
+fn render_clean_ink_sketch_locally(img: &DynamicImage, hints: &ArtDirectionHints) -> Vec<u8> {
+    let resized = img.resize(512, 512, FilterType::Lanczos3).to_rgba8();
     let (w, h) = (resized.width() as usize, resized.height() as usize);
     let n = w * h;
+    if n == 0 {
+        return Vec::new();
+    }
 
-    // 1. Identify ink pixels (dark strokes)
-    let mut is_ink = vec![false; n];
+    // 1. Continuous ink intensity (0.0 = paper, 1.0 = full dark ink)
+    let mut raw_ink = vec![0.0f32; n];
     for y in 0..h {
         for x in 0..w {
             let [r, g, b, a] = resized.get_pixel(x as u32, y as u32).0;
+            if a < 28 {
+                continue;
+            }
             let luma = 0.299 * r as f32 + 0.587 * g as f32 + 0.114 * b as f32;
-            if a >= 40 && luma < 175.0 {
-                is_ink[y * w + x] = true;
-            }
+            let strength = ((218.0 - luma) / 155.0).clamp(0.0, 1.0) * (a as f32 / 255.0);
+            raw_ink[y * w + x] = strength;
         }
     }
 
-    // Slight 1px dilation for flood-fill barrier so tiny gaps in hand-drawn loops stay enclosed
-    let mut barrier = is_ink.clone();
-    for y in 1..h.saturating_sub(1) {
-        for x in 1..w.saturating_sub(1) {
-            if is_ink[y * w + x] {
-                barrier[y * w + (x - 1)] = true;
-                barrier[y * w + (x + 1)] = true;
-                barrier[(y - 1) * w + x] = true;
-                barrier[(y + 1) * w + x] = true;
+    // Gentle calligraphic nib bolding (3x3 weighted max) so 1-2px sketches stay bold and legible
+    // when sampled onto Brushwork's dot grid.
+    let mut bold_ink = vec![0.0f32; n];
+    for y in 0..h {
+        for x in 0..w {
+            let mut best = raw_ink[y * w + x];
+            for dy in -1isize..=1 {
+                let ny = y as isize + dy;
+                if ny < 0 || ny >= h as isize {
+                    continue;
+                }
+                for dx in -1isize..=1 {
+                    if dx == 0 && dy == 0 {
+                        continue;
+                    }
+                    let nx = x as isize + dx;
+                    if nx < 0 || nx >= w as isize {
+                        continue;
+                    }
+                    let weight = if dx == 0 || dy == 0 { 0.58 } else { 0.34 };
+                    let v = raw_ink[ny as usize * w + nx as usize] * weight;
+                    if v > best {
+                        best = v;
+                    }
+                }
             }
+            bold_ink[y * w + x] = best;
         }
     }
 
-    // 2. BFS flood-fill from all border non-barrier pixels -> exterior paper
+    // 2. Flood-fill exterior paper using slightly dilated ink barrier so near-closed shapes seal
+    let mut barrier = vec![false; n];
+    for i in 0..n {
+        barrier[i] = bold_ink[i] >= 0.28;
+    }
+
     let mut exterior = vec![false; n];
     let mut queue = std::collections::VecDeque::new();
     for x in 0..w {
@@ -2536,8 +2667,10 @@ fn colorize_rough_sketch_locally(img: &DynamicImage, hints: &ArtDirectionHints) 
         }
     }
 
-    // 3. Connected components for enclosed interior regions
+    // 3. Connected components for enclosed interior regions + area & vertical centroid stats
     let mut region_id = vec![0u32; n];
+    let mut region_areas: Vec<usize> = vec![0]; // 1-indexed
+    let mut region_y_sum: Vec<usize> = vec![0];
     let mut next_region = 1u32;
     for y in 0..h {
         for x in 0..w {
@@ -2545,9 +2678,13 @@ fn colorize_rough_sketch_locally(img: &DynamicImage, hints: &ArtDirectionHints) 
             if !exterior[idx] && !barrier[idx] && region_id[idx] == 0 {
                 let rid = next_region;
                 next_region += 1;
+                let mut area = 0usize;
+                let mut y_sum = 0usize;
                 region_id[idx] = rid;
                 queue.push_back((x, y));
                 while let Some((cx, cy)) = queue.pop_front() {
+                    area += 1;
+                    y_sum += cy;
                     let neighbors = [
                         (cx.wrapping_sub(1), cy),
                         (cx + 1, cy),
@@ -2564,59 +2701,118 @@ fn colorize_rough_sketch_locally(img: &DynamicImage, hints: &ArtDirectionHints) 
                         }
                     }
                 }
+                region_areas.push(area);
+                region_y_sum.push(y_sum);
             }
         }
     }
 
-    // Harmonious storybook gouache palette tuned to the feeling/mood
-    let gouache_palette: &[[u8; 3]] = match hints.mood_label.as_deref() {
-        Some("nocturne") => &[
-            [86, 118, 198],
-            [238, 184, 92],
-            [116, 174, 168],
-            [188, 122, 164],
-            [236, 224, 196],
-        ],
-        Some("twilight") => &[
-            [168, 114, 196],
-            [240, 164, 108],
-            [108, 152, 186],
-            [236, 208, 158],
-            [218, 124, 142],
-        ],
-        _ => &[
-            [232, 126, 94],  // warm terracotta coral
-            [244, 196, 104], // honey ochre
-            [122, 174, 146], // sage leaf
-            [118, 158, 206], // storybook sky blue
-            [244, 232, 204], // warm dumpling cream
-            [224, 146, 168], // soft rose
-        ],
-    };
+    // Only wash structural shapes (>= ~0.19% of canvas area) so tiny eyes, bubbles,
+    // and stray handwritten letter loops stay crisp paper + ink instead of blotchy fills!
+    let min_wash_area = (n / 520).max(140);
+    // Avoid filling a single gigantic full-page frame border if the artist drew a box around the page
+    let max_wash_area = (n * 42) / 100;
 
-    let ink_rgb: [u8; 3] = match hints.mood_label.as_deref() {
-        Some("nocturne") => [28, 34, 58],
-        _ => [38, 34, 42],
-    };
+    let is_dark = matches!(hints.mood_label.as_deref(), Some("nocturne" | "twilight"));
+    let (top_wash, mid_wash, low_wash, ink_rgb): ([u8; 3], [u8; 3], [u8; 3], [u8; 3]) =
+        match hints.mood_label.as_deref() {
+            Some("nocturne") => (
+                [88, 114, 166],  // moonlit slate-blue
+                [122, 112, 162], // soft starlight violet
+                [66, 94, 134],   // midnight sea wash
+                [245, 235, 214], // luminous warm ivory chalk ink
+            ),
+            Some("twilight") => (
+                [144, 108, 174], // dusk amethyst
+                [198, 146, 136], // twilight rose
+                [96, 114, 158],  // evening indigo
+                [248, 238, 220], // luminous cream chalk ink
+            ),
+            Some("golden hour") => (
+                [238, 176, 118], // warm sunset apricot
+                [246, 224, 178], // honey cream
+                [214, 162, 142], // terracotta blush
+                [46, 32, 26],    // deep sepia umber ink
+            ),
+            _ => (
+                [235, 168, 128], // warm storybook apricot-terracotta (hats, roofs, canopies)
+                [243, 224, 184], // toasted dumpling honey-cream (bodies, trunks, mid shapes)
+                [158, 184, 176], // muted storybook sage-slate (pants, boots, lower shapes)
+                [34, 28, 30],    // rich espresso-sumi ink
+            ),
+        };
+
+    // Determine vertical bounds of all ink so top/mid/lower wash bands adapt to the subject
+    let mut ink_min_y = h;
+    let mut ink_max_y = 0usize;
+    for y in 0..h {
+        for x in 0..w {
+            if raw_ink[y * w + x] >= 0.35 {
+                ink_min_y = ink_min_y.min(y);
+                ink_max_y = ink_max_y.max(y);
+            }
+        }
+    }
+    let span_y = ink_max_y.saturating_sub(ink_min_y).max(1) as f32;
 
     let mut out = RgbaImage::new(w as u32, h as u32);
     for y in 0..h {
         for x in 0..w {
             let idx = y * w + x;
-            let [r, g, b, a] = resized.get_pixel(x as u32, y as u32).0;
-            if is_ink[idx] {
-                let luma = (0.299 * r as f32 + 0.587 * g as f32 + 0.114 * b as f32).clamp(0.0, 255.0);
-                let strength = ((210.0 - luma) / 180.0).clamp(0.35, 1.0);
-                let alpha = (strength * (a as f32)).clamp(90.0, 255.0) as u8;
-                out.put_pixel(x as u32, y as u32, image::Rgba([ink_rgb[0], ink_rgb[1], ink_rgb[2], alpha]));
-            } else if region_id[idx] > 0 {
-                let base = gouache_palette[(region_id[idx] as usize - 1) % gouache_palette.len()];
-                // Subtle painterly paper shading gradient so strokes feel warm and dimensional
-                let shade = 0.92 + 0.12 * (1.0 - y as f32 / h.max(1) as f32);
-                let pr = (base[0] as f32 * shade).clamp(0.0, 255.0) as u8;
-                let pg = (base[1] as f32 * shade).clamp(0.0, 255.0) as u8;
-                let pb = (base[2] as f32 * shade).clamp(0.0, 255.0) as u8;
-                out.put_pixel(x as u32, y as u32, image::Rgba([pr, pg, pb, 245]));
+            let ink_s = bold_ink[idx];
+            let rid = region_id[idx] as usize;
+            let has_wash = rid > 0
+                && region_areas[rid] >= min_wash_area
+                && region_areas[rid] <= max_wash_area;
+
+            let wash_px = if has_wash {
+                let cy = region_y_sum[rid] as f32 / region_areas[rid].max(1) as f32;
+                let rel_y = ((cy - ink_min_y as f32) / span_y).clamp(0.0, 1.0);
+                let base = if rel_y < 0.36 {
+                    top_wash
+                } else if rel_y < 0.66 {
+                    mid_wash
+                } else {
+                    low_wash
+                };
+                // Subtle sunlit watercolor gradient top-to-bottom + delicate paper warmth
+                let shade = if is_dark {
+                    0.86 + 0.22 * (1.0 - y as f32 / h.max(1) as f32)
+                } else {
+                    0.94 + 0.08 * (1.0 - y as f32 / h.max(1) as f32)
+                };
+                let wr = (base[0] as f32 * shade).clamp(0.0, 255.0);
+                let wg = (base[1] as f32 * shade).clamp(0.0, 255.0);
+                let wb = (base[2] as f32 * shade).clamp(0.0, 255.0);
+                let wa = if is_dark { 175.0f32 } else { 218.0f32 };
+                Some([wr, wg, wb, wa])
+            } else {
+                None
+            };
+
+            if ink_s >= 0.22 {
+                let ink_alpha = ((ink_s - 0.16) / 0.68).clamp(0.0, 1.0);
+                if let Some([wr, wg, wb, wa]) = wash_px {
+                    // Alpha-composite crisp ink over the watercolor wash
+                    let r = ink_rgb[0] as f32 * ink_alpha + wr * (1.0 - ink_alpha);
+                    let g = ink_rgb[1] as f32 * ink_alpha + wg * (1.0 - ink_alpha);
+                    let b = ink_rgb[2] as f32 * ink_alpha + wb * (1.0 - ink_alpha);
+                    let a = (ink_alpha * 255.0).max(wa).clamp(0.0, 255.0) as u8;
+                    out.put_pixel(x as u32, y as u32, image::Rgba([r as u8, g as u8, b as u8, a]));
+                } else {
+                    let a = (ink_alpha * 255.0).clamp(48.0, 255.0) as u8;
+                    out.put_pixel(
+                        x as u32,
+                        y as u32,
+                        image::Rgba([ink_rgb[0], ink_rgb[1], ink_rgb[2], a]),
+                    );
+                }
+            } else if let Some([wr, wg, wb, wa]) = wash_px {
+                out.put_pixel(
+                    x as u32,
+                    y as u32,
+                    image::Rgba([wr as u8, wg as u8, wb as u8, wa as u8]),
+                );
             } else {
                 out.put_pixel(x as u32, y as u32, image::Rgba([0, 0, 0, 0]));
             }
@@ -2722,6 +2918,20 @@ mod sketch_illustration_tests {
             res.output.summary.contains("rough sketch"),
             "summary should note sketch illustration: {}",
             res.output.summary
+        );
+        let book_val: Value =
+            serde_json::from_slice(res.output.book_json.as_ref().expect("book_json")).expect("parse book");
+        assert!(
+            book_val.pointer("/look/bg").and_then(Value::as_str).is_some(),
+            "rough sketch book should include warm paper look.bg: {book_val}"
+        );
+        let sky_colours = book_val
+            .pointer("/entities/sky/forms/main/painting/colours")
+            .and_then(Value::as_array)
+            .expect("sky colours");
+        assert!(
+            !sky_colours.iter().any(|c| c.as_str() == Some("#0c1322")),
+            "rough sketch on warm paper must not use dark navy sky backdrop"
         );
     }
 }

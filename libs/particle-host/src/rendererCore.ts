@@ -430,7 +430,8 @@ export function createRendererCore(
   }
 
   function applyStyle() {
-    const resolved = resolveRenderStyle(style);
+    const bookLook = (book as { look?: unknown } | null)?.look;
+    const resolved = resolveRenderStyle(style, bookLook);
     painter.wear(resolved);
     painter.set('darkFrom', -0.15);
     painter.set('darkOver', 1.6);
