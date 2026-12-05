@@ -5,6 +5,7 @@ import {
   StatesSection,
   TransitionSection,
   type EntityStatesScope,
+  type LiveChatOptionsProps,
 } from '@dotwork/ui';
 import { useDotwork, useSend } from '../app/hooks.ts';
 import {
@@ -17,6 +18,7 @@ import {
 
 export function RightPanel(props: {
   onControlDragStateChange?: (controlId: string, dragging: boolean) => void;
+  liveOptions?: LiveChatOptionsProps | null;
 } = {}) {
   const send = useSend();
   const project = useDotwork(selectActiveProject);
@@ -343,6 +345,7 @@ export function RightPanel(props: {
       messages={syncedNotes}
       pendingAttachments={attachments}
       projectSources={sessionSources}
+      liveOptions={props.liveOptions}
       workingPhase={turn?.phase ?? null}
       inspectorSections={dialsSections}
       statesSection={statesSection}

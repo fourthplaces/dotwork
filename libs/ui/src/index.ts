@@ -33,6 +33,8 @@ export {
 export {
   RightDesignerPanel,
   type RightDesignerPanelProps,
+  type LiveChatOptionItem,
+  type LiveChatOptionsProps,
   type ThreadMessage,
   type ChatAttachmentItem,
   type ChatChoiceItem,

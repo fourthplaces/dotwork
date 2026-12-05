@@ -1934,6 +1934,16 @@ impl SessionStore {
                 .or_default()
                 .push(msg);
 
+            if !synth.staged_variations.is_empty() {
+                s.staging = StagingSet {
+                    proposals: synth.staged_variations.clone(),
+                    previewing_id: None,
+                };
+            } else {
+                s.staging.proposals.clear();
+                s.staging.previewing_id = None;
+            }
+
             (s.rev, s.snapshot_json(), cp_id, report.events)
         };
 
@@ -1950,10 +1960,24 @@ impl SessionStore {
                 "renderModuleId": synth.render_module_id,
                 "summary": synth.summary,
                 "quickReplies": synth.quick_replies,
+                "stagedVariations": synth.staged_variations,
                 "checkpointId": checkpoint_id,
                 "rev": rev,
             }),
         );
+        if !synth.staged_variations.is_empty() {
+            self.emit(
+                session_id,
+                "command_applied",
+                rev,
+                json!({
+                    "command": "variations.propose",
+                    "origin": "ai",
+                    "rev": rev,
+                    "params": { "variations": synth.staged_variations },
+                }),
+            );
+        }
         Ok((synth, snap, checkpoint_id))
     }
 

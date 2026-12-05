@@ -300,10 +300,19 @@ impl EngineSynthesizer for BrushworkSynthesizer {
                                 None,
                             );
 
-                            let prompt = sketch_plan
+                            let mut prompt = sketch_plan
                                 .as_ref()
                                 .map(|p| p.illustration_prompt.clone())
                                 .unwrap_or_else(|| default_sketch_illustration_prompt(&feeling_label));
+                            if sketch_plan
+                                .as_ref()
+                                .and_then(|p| p.motion.as_ref())
+                                .is_some_and(|m| m.has_diagram_arrows)
+                            {
+                                prompt.push_str(
+                                    " Omit all hand-drawn motion arrows, dotted trajectories, panel dividers, and handwritten labels from the painted artwork; express that movement organically through posture, wind-blown elements, and atmosphere."
+                                );
+                            }
 
                             let sketch_b64 = B64.encode(bytes);
                             let mime = if src.media_type.starts_with("image/") {
@@ -767,26 +776,63 @@ impl EngineSynthesizer for BrushworkSynthesizer {
                     } else {
                         (decomp.subject_dots.clamp(3200, 14000), 0.26, 0.004, 7.0)
                     };
+                    let active_motion = sketch_plan_opt
+                        .as_ref()
+                        .and_then(|p| p.motion.clone())
+                        .or_else(|| infer_motion_from_text(req.art_direction.as_deref()));
+                    let mut main_form = Map::new();
+                    main_form.insert("painting".to_string(), json!(subj_key));
+                    main_form.insert("stroke".to_string(), json!(subj_stroke));
+                    let mut flows = vec![json!({
+                        "kind": "wander",
+                        "far": wander_far,
+                        "duration": wander_dur
+                    })];
+                    if let Some(ref m) = active_motion {
+                        apply_inferred_motion_to_form(&mut main_form, &mut flows, m, hints.motion_scale);
+                    }
+                    main_form.insert("flows".to_string(), Value::Array(flows));
                     entities.insert(
                         subj_id.clone(),
                         json!({
                             "label": format!("{raw_stem} (Subject)"),
                             "dots": subj_dots,
                             "forms": {
-                                "main": {
-                                    "painting": subj_key,
-                                    "stroke": subj_stroke,
-                                    "flows": [{ "kind": "wander", "far": wander_far, "duration": wander_dur }]
-                                }
+                                "main": Value::Object(main_form)
                             }
                         }),
                     );
+                }
+
+                // If the doodle narrated directional wind or rising sparks/lanterns via arrows or
+                // trails, synthesize a live particle stream entity carrying dots in that direction!
+                let active_motion = sketch_plan_opt
+                    .as_ref()
+                    .and_then(|p| p.motion.clone())
+                    .or_else(|| infer_motion_from_text(req.art_direction.as_deref()));
+                let mut stream_id_opt: Option<String> = None;
+                let stream_accent = palette
+                    .get(2)
+                    .or_else(|| palette.first())
+                    .map(String::as_str)
+                    .unwrap_or("#e8c47a");
+                if let Some(ref m) = active_motion {
+                    if let Some((sid, stream_entity, stream_hold)) =
+                        build_motion_stream_entity(m, stream_accent, idx)
+                    {
+                        entities.insert(sid.clone(), stream_entity);
+                        stream_id_opt = Some(sid);
+                        let _ = stream_hold;
+                    }
                 }
 
                 let mut holds = Map::new();
                 holds.insert("sky".to_string(), json!({ "as": "main", "at": [0, 0], "size": 1.0 }));
                 if has_env {
                     holds.insert(env_id.clone(), json!({ "as": "main", "at": [0, 0], "size": 0.94 }));
+                }
+                if let Some(ref sid) = stream_id_opt {
+                    holds.insert(sid.clone(), json!({ "as": "main", "at": [0, 0], "size": 1.0 }));
                 }
                 if use_wing_rig {
                     holds.insert(
@@ -955,6 +1001,28 @@ impl EngineSynthesizer for BrushworkSynthesizer {
                 .as_deref()
                 .map(|m| format!(" with a {m} feel"))
                 .unwrap_or_default();
+            let has_user_direction = req
+                .art_direction
+                .as_deref()
+                .map(str::trim)
+                .is_some_and(|s| !s.is_empty());
+            let motion_note_opt = sketch_plan_opt
+                .as_ref()
+                .and_then(|p| p.motion.as_ref())
+                .and_then(|m| m.note.clone())
+                .or_else(|| {
+                    infer_motion_from_text(req.art_direction.as_deref()).and_then(|m| m.note)
+                });
+            let staged_variations = if is_rough_sketch && has_user_direction {
+                build_sketch_variation_proposals(
+                    req.art_direction.as_deref(),
+                    sketch_is_dark,
+                    sketch_plan_opt.as_ref(),
+                )
+            } else {
+                Vec::new()
+            };
+
             let (summary, quick_replies) = if is_rough_sketch {
                 let default_replies = default_sketch_quick_replies(
                     sketch_plan_opt
@@ -968,9 +1036,16 @@ impl EngineSynthesizer for BrushworkSynthesizer {
                     .map(|p| p.quick_replies.clone())
                     .unwrap_or(default_replies);
 
+                let motion_line = motion_note_opt
+                    .as_deref()
+                    .map(|n| format!(" {n}"))
+                    .unwrap_or_default();
+
                 if sketch_minimal_ink_requested {
                     (
-                        "Kept your original ink lines minimal and crisp on warm textured paper with gentle motion. Want to try another direction?".to_string(),
+                        format!(
+                            "Kept your original ink lines minimal and crisp on warm textured paper.{motion_line} Toggle between the 3 looks below to see which feel fits best."
+                        ),
                         replies,
                     )
                 } else if sketch_used_ai_image {
@@ -982,33 +1057,66 @@ impl EngineSynthesizer for BrushworkSynthesizer {
                         .and_then(|p| p.chat_note.clone())
                         .unwrap_or_else(|| {
                             format!(
-                                "Turned your rough sketch into a full-color {feeling} illustration on textured paper with gentle motion."
+                                "Turned your rough sketch into a full-color {feeling} illustration on textured paper."
                             )
                         });
-                    let question = sketch_plan_opt
-                        .as_ref()
-                        .and_then(|p| p.follow_up_question.clone())
-                        .or_else(|| {
-                            if req.art_direction.as_deref().map(str::trim).unwrap_or("").is_empty() {
-                                Some("What style are you looking for? Pick a direction below or tell me what you're imagining.".to_string())
-                            } else {
-                                None
-                            }
-                        });
-                    let text = match question {
-                        Some(q) => format!("{lead}\n\n{q}"),
-                        None => lead,
+                    let lead_with_motion = if motion_line.is_empty()
+                        || lead.to_ascii_lowercase().contains("wind")
+                        || lead.to_ascii_lowercase().contains("walk")
+                        || lead.to_ascii_lowercase().contains("orbit")
+                        || lead.to_ascii_lowercase().contains("breeze")
+                    {
+                        lead
+                    } else {
+                        format!("{lead}{motion_line}")
                     };
-                    (text, replies)
+                    if !staged_variations.is_empty() {
+                        (
+                            format!(
+                                "{lead_with_motion}\n\nI put 3 takes below you can click between right here on the canvas — tap any to preview, then keep the one you love."
+                            ),
+                            Vec::new(),
+                        )
+                    } else {
+                        let question = sketch_plan_opt
+                            .as_ref()
+                            .and_then(|p| p.follow_up_question.clone())
+                            .or_else(|| {
+                                if !has_user_direction {
+                                    Some("What feel or motion are you imagining? Pick a direction below or tell me in your own words.".to_string())
+                                } else {
+                                    None
+                                }
+                            });
+                        let text = match question {
+                            Some(q) => format!("{lead_with_motion}\n\n{q}"),
+                            None => lead_with_motion,
+                        };
+                        (text, replies)
+                    }
                 } else if sketch_is_dark {
+                    let tail = if !staged_variations.is_empty() {
+                        "Click between the 3 takes below to compare looks live."
+                    } else {
+                        "What feel or motion are you imagining?"
+                    };
                     (
-                        "Lifted your rough sketch as luminous chalk strokes on indigo paper with gentle motion. Sign in to Claude/Codex CLI or add an API key in ~/.dotwork/.env anytime to have AI automatically dress rough sketches up into full-color illustrations.".to_string(),
-                        replies,
+                        format!(
+                            "Lifted your rough sketch as luminous chalk strokes on indigo paper.{motion_line} {tail}"
+                        ),
+                        if staged_variations.is_empty() { replies } else { Vec::new() },
                     )
                 } else {
+                    let tail = if !staged_variations.is_empty() {
+                        "I put 3 takes below you can click between live on the canvas — tap any to compare and keep your favorite."
+                    } else {
+                        "What feel or motion are you imagining? Pick a direction below or describe how you want it to move."
+                    };
                     (
-                        "Lifted your rough sketch onto warm textured paper with crisp ink strokes, soft watercolor washes, and gentle motion. What style are you looking for?".to_string(),
-                        replies,
+                        format!(
+                            "Lifted your rough sketch onto warm textured paper with crisp ink strokes and soft washes.{motion_line}\n\n{tail}"
+                        ),
+                        if staged_variations.is_empty() { replies } else { Vec::new() },
                     )
                 }
             } else {
@@ -1040,6 +1148,7 @@ impl EngineSynthesizer for BrushworkSynthesizer {
                     preview_png,
                     summary,
                     quick_replies,
+                    staged_variations,
                 },
                 derived_updates,
             })
@@ -1687,6 +1796,7 @@ where
                 buildings.len()
             ),
             quick_replies: vec![],
+            staged_variations: vec![],
         },
         derived_updates: vec![],
     })
@@ -2419,6 +2529,7 @@ fn synthesize_abstract(
             preview_png: None,
             summary: "Created a 2-scene 3D painterly sculpture using the colors from your media.".to_string(),
             quick_replies: vec![],
+            staged_variations: vec![],
         },
         derived_updates: vec![],
     })
@@ -2492,6 +2603,15 @@ fn round4(v: f64) -> f64 {
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone)]
+struct SketchMotion {
+    kind: String,
+    direction: [f32; 2],
+    strength: f32,
+    has_diagram_arrows: bool,
+    note: Option<String>,
+}
+
+#[derive(Debug, Clone)]
 struct SketchArtPlan {
     interpretation: String,
     feeling: String,
@@ -2499,6 +2619,306 @@ struct SketchArtPlan {
     chat_note: Option<String>,
     follow_up_question: Option<String>,
     quick_replies: Vec<QuickReplyOption>,
+    motion: Option<SketchMotion>,
+}
+
+fn infer_motion_from_text(direction: Option<&str>) -> Option<SketchMotion> {
+    let text = direction?.trim();
+    if text.is_empty() {
+        return None;
+    }
+    let lower = text.to_ascii_lowercase();
+    let dx = if lower.contains("left") && !lower.contains("left to right") && !lower.contains("left-to-right") {
+        -1.0
+    } else {
+        1.0
+    };
+    if lower.contains("wind") || lower.contains("breeze") || lower.contains("gust") || lower.contains("blow") {
+        return Some(SketchMotion {
+            kind: "wind".to_string(),
+            direction: [dx, -0.08],
+            strength: if lower.contains("gust") || lower.contains("storm") { 0.85 } else { 0.55 },
+            has_diagram_arrows: true,
+            note: Some(if dx > 0.0 {
+                "Added a live breeze sweeping particles from left to right.".to_string()
+            } else {
+                "Added a live breeze sweeping particles from right to left.".to_string()
+            }),
+        });
+    }
+    if lower.contains("walk") || lower.contains("stride") || lower.contains("march") || lower.contains("stroll") {
+        return Some(SketchMotion {
+            kind: "walk".to_string(),
+            direction: [dx, 0.0],
+            strength: 0.6,
+            has_diagram_arrows: false,
+            note: Some("Added a rhythmic walking bob and forward lean.".to_string()),
+        });
+    }
+    if lower.contains("orbit") || lower.contains("swirl") || lower.contains("spin") || lower.contains("revolve") {
+        return Some(SketchMotion {
+            kind: "orbit".to_string(),
+            direction: [0.0, 0.0],
+            strength: 0.65,
+            has_diagram_arrows: true,
+            note: Some("Added gentle orbital motion and revolving particle trails.".to_string()),
+        });
+    }
+    if lower.contains("rise") || lower.contains("float") || lower.contains("lantern") || lower.contains("bloom") || lower.contains("sparkle") {
+        return Some(SketchMotion {
+            kind: "rise".to_string(),
+            direction: [0.05, -1.0],
+            strength: 0.6,
+            has_diagram_arrows: false,
+            note: Some("Added buoyant upward drifting motes rising gently through the scene.".to_string()),
+        });
+    }
+    if lower.contains("wave") || lower.contains("water") || lower.contains("sail") || lower.contains("ocean") {
+        return Some(SketchMotion {
+            kind: "wave".to_string(),
+            direction: [dx, 0.0],
+            strength: 0.55,
+            has_diagram_arrows: false,
+            note: Some("Added rolling wave swell and gentle rocking motion.".to_string()),
+        });
+    }
+    if lower.contains("pulse") || lower.contains("breath") || lower.contains("glow") {
+        return Some(SketchMotion {
+            kind: "pulse".to_string(),
+            direction: [0.0, 0.0],
+            strength: 0.5,
+            has_diagram_arrows: false,
+            note: Some("Added soft breathing pulse motion.".to_string()),
+        });
+    }
+    None
+}
+
+fn apply_inferred_motion_to_form(
+    form: &mut Map<String, Value>,
+    flows: &mut Vec<Value>,
+    motion: &SketchMotion,
+    motion_scale: f32,
+) {
+    let s = (motion.strength.clamp(0.2, 1.0) * motion_scale).clamp(0.2, 1.4);
+    match motion.kind.as_str() {
+        "wind" => {
+            flows.push(json!({
+                "kind": "wave",
+                "far": 0.006 * s,
+                "duration": (4.2 / s).clamp(2.2, 8.0),
+                "along": [motion.direction[0], motion.direction[1]]
+            }));
+            flows.push(json!({
+                "kind": "gust",
+                "far": 0.008 * s,
+                "duration": (5.5 / s).clamp(2.8, 9.0),
+                "reverse": motion.direction[0] < 0.0
+            }));
+        }
+        "walk" => {
+            form.insert(
+                "swing".to_string(),
+                json!({
+                    "about": [0.0, 0.36],
+                    "angle": 0.075 * s,
+                    "duration": (1.45 / s).clamp(0.85, 2.4),
+                    "power": 0.25
+                }),
+            );
+        }
+        "orbit" => {
+            form.insert(
+                "spin".to_string(),
+                json!({
+                    "duration": (18.0 / s).clamp(8.0, 32.0),
+                    "axis": [0, 0, 1]
+                }),
+            );
+            flows.push(json!({
+                "kind": "orbit",
+                "far": 0.012 * s,
+                "duration": (9.0 / s).clamp(4.5, 16.0)
+            }));
+        }
+        "rise" => {
+            flows.push(json!({
+                "kind": "pulse",
+                "far": 0.005 * s,
+                "duration": (4.8 / s).clamp(2.5, 8.0)
+            }));
+        }
+        "wave" => {
+            form.insert(
+                "swing".to_string(),
+                json!({
+                    "about": [0.0, 0.28],
+                    "angle": 0.055 * s,
+                    "duration": (3.8 / s).clamp(2.2, 6.5)
+                }),
+            );
+            flows.push(json!({
+                "kind": "wave",
+                "far": 0.008 * s,
+                "duration": (5.2 / s).clamp(2.8, 9.0)
+            }));
+        }
+        "pulse" => {
+            flows.push(json!({
+                "kind": "pulse",
+                "far": 0.008 * s,
+                "duration": (3.8 / s).clamp(2.0, 7.0)
+            }));
+        }
+        _ => {}
+    }
+}
+
+fn build_motion_stream_entity(
+    motion: &SketchMotion,
+    accent: &str,
+    idx: usize,
+) -> Option<(String, Value, Value)> {
+    match motion.kind.as_str() {
+        "wind" => {
+            let sid = format!("wind_stream_{}", idx + 1);
+            let left_to_right = motion.direction[0] >= 0.0;
+            let (x0, x1) = if left_to_right { (-0.48, 0.48) } else { (0.48, -0.48) };
+            let dy = (motion.direction[1] * 0.14).clamp(-0.18, 0.18);
+            let ent = json!({
+                "label": "Wind Breeze",
+                "dots": 950,
+                "forms": {
+                    "main": {
+                        "arrow": {
+                            "path": [[x0, -0.18], [0.0, -0.22 + dy], [x1, -0.16 + dy]],
+                            "width": 0.14,
+                            "loop": true,
+                            "pace": (0.28 + motion.strength * 0.25).clamp(0.22, 0.62),
+                            "size": 0.9,
+                            "opacity": 0.48,
+                            "palette": ["#f7f2e4", accent, "#dce9f5"]
+                        }
+                    }
+                }
+            });
+            Some((sid, ent, json!({ "as": "main", "at": [0, 0], "size": 1.0 })))
+        }
+        "rise" => {
+            let sid = format!("rising_motes_{}", idx + 1);
+            let ent = json!({
+                "label": "Rising Glow",
+                "dots": 700,
+                "forms": {
+                    "main": {
+                        "arrow": {
+                            "path": [[0.0, 0.36], [0.04, 0.0], [-0.02, -0.42]],
+                            "width": 0.32,
+                            "loop": true,
+                            "pace": (0.14 + motion.strength * 0.14).clamp(0.12, 0.36),
+                            "size": 0.95,
+                            "opacity": 0.56,
+                            "palette": ["#f7e29c", accent, "#fff5d4"]
+                        }
+                    }
+                }
+            });
+            Some((sid, ent, json!({ "as": "main", "at": [0, 0], "size": 1.0 })))
+        }
+        _ => None,
+    }
+}
+
+fn build_sketch_variation_proposals(
+    art_direction: Option<&str>,
+    is_dark: bool,
+    plan: Option<&SketchArtPlan>,
+) -> Vec<crate::observe::VariationProposal> {
+    use crate::designer::DesignerPatch;
+    use crate::observe::VariationProposal;
+
+    let mut p1 = DesignerPatch::default();
+    p1.set_params.insert("style.look".to_string(), json!("brushed"));
+    p1.set_params.insert("style.fat".to_string(), json!(2.2));
+    p1.set_params.insert("style.vivid".to_string(), json!(1.15));
+    p1.set_params.insert("style.painterly".to_string(), json!(0.75));
+
+    let mut p2 = DesignerPatch::default();
+    p2.set_params.insert("style.look".to_string(), json!("watercolour"));
+    p2.set_params.insert("style.wideBy".to_string(), json!(1.45));
+    p2.set_params.insert("style.vivid".to_string(), json!(1.08));
+    p2.set_params.insert("style.painterly".to_string(), json!(0.55));
+
+    let lower = art_direction.unwrap_or("").to_ascii_lowercase();
+    let interp = plan.map(|p| p.interpretation.as_str()).unwrap_or("dress_up");
+    let (third_label, third_rationale, third_look, third_vivid, third_fat) = if is_dark
+        || lower.contains("night")
+        || lower.contains("moon")
+        || lower.contains("lantern")
+        || lower.contains("dream")
+        || interp == "kinetic_diagram"
+    {
+        (
+            "Luminous Glow",
+            "Soft atmospheric halo & radiant particles",
+            if is_dark { "moonlight" } else { "luminous" },
+            1.35,
+            1.6,
+        )
+    } else if lower.contains("minimal") || lower.contains("ink") || lower.contains("poster") {
+        (
+            "Crisp Ink & Paper",
+            "Fine calligraphic nib strokes on textured paper",
+            "ink",
+            1.0,
+            1.2,
+        )
+    } else {
+        (
+            "Soft Chalk Pastel",
+            "Tactile dry-chalk grain with warm storybook tooth",
+            "chalk",
+            1.18,
+            2.0,
+        )
+    };
+    let mut p3 = DesignerPatch::default();
+    p3.set_params.insert("style.look".to_string(), json!(third_look));
+    p3.set_params.insert("style.vivid".to_string(), json!(third_vivid));
+    p3.set_params.insert("style.fat".to_string(), json!(third_fat));
+
+    vec![
+        VariationProposal {
+            id: "take-gouache".to_string(),
+            label: "Painterly Gouache".to_string(),
+            rationale: "Rich bristled brushwork with warm studio texture".to_string(),
+            target_scope: None,
+            patch: p1,
+            status: "pending".to_string(),
+            origin: "ai".to_string(),
+            preview_data_url: None,
+        },
+        VariationProposal {
+            id: "take-watercolour".to_string(),
+            label: "Airy Watercolour".to_string(),
+            rationale: "Soft translucent washes that let the motion breathe".to_string(),
+            target_scope: None,
+            patch: p2,
+            status: "pending".to_string(),
+            origin: "ai".to_string(),
+            preview_data_url: None,
+        },
+        VariationProposal {
+            id: "take-atmosphere".to_string(),
+            label: third_label.to_string(),
+            rationale: third_rationale.to_string(),
+            target_scope: None,
+            patch: p3,
+            status: "pending".to_string(),
+            origin: "ai".to_string(),
+            preview_data_url: None,
+        },
+    ]
 }
 
 fn direction_requests_minimal_ink(direction: &str) -> bool {
@@ -2554,42 +2974,60 @@ fn default_sketch_quick_replies(interpretation: &str) -> Vec<QuickReplyOption> {
     }
 }
 
-/// Fast (<2ms) pixel heuristic to distinguish rough monochrome ink/pencil doodles
-/// (e.g. stick figures, stick trees, notebook character sketches) from finished full-color
-/// paintings or photographs.
+/// Fast (<2ms) pixel heuristic to distinguish rough doodles & notebook/napkin sketches
+/// (including photographed cream sketchbook paper with desk borders or 1-2 accent markers)
+/// from finished full-color paintings or photographs.
 pub fn detect_rough_sketch(img: &DynamicImage) -> bool {
     let small = img.resize(160, 160, FilterType::Triangle).to_rgba8();
-    let total = (small.width() * small.height()).max(1) as f32;
+    let (sw, sh) = small.dimensions();
+    // Sample the interior 72% so wooden desks / book spines around photographed sketches don't skew stats
+    let x0 = (sw as f32 * 0.14) as u32;
+    let x1 = ((sw as f32 * 0.86) as u32).max(x0 + 1).min(sw);
+    let y0 = (sh as f32 * 0.14) as u32;
+    let y1 = ((sh as f32 * 0.86) as u32).max(y0 + 1).min(sh);
+    let total = ((x1 - x0) * (y1 - y0)).max(1) as f32;
+
     let mut light_or_clear = 0u32;
     let mut dark_ink = 0u32;
+    let mut mid_graphite = 0u32;
     let mut chromatic = 0u32;
 
-    for px in small.pixels() {
-        let [r, g, b, a] = px.0;
-        if a < 28 {
-            light_or_clear += 1;
-            continue;
-        }
-        let max_c = r.max(g).max(b);
-        let min_c = r.min(g).min(b);
-        let spread = (max_c - min_c) as f32;
-        let sat = if max_c > 0 { spread / max_c as f32 } else { 0.0 };
-        let luma = 0.299 * r as f32 + 0.587 * g as f32 + 0.114 * b as f32;
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let [r, g, b, a] = small.get_pixel(x, y).0;
+            if a < 28 {
+                light_or_clear += 1;
+                continue;
+            }
+            let max_c = r.max(g).max(b);
+            let min_c = r.min(g).min(b);
+            let spread = (max_c - min_c) as f32;
+            let sat = if max_c > 0 { spread / max_c as f32 } else { 0.0 };
+            let luma = 0.299 * r as f32 + 0.587 * g as f32 + 0.114 * b as f32;
 
-        if luma >= 224.0 && sat <= 0.14 {
-            light_or_clear += 1;
-        } else if luma <= 115.0 && sat <= 0.28 {
-            dark_ink += 1;
-        } else if sat >= 0.22 && luma > 24.0 && luma < 242.0 {
-            chromatic += 1;
+            if luma >= 175.0 && sat <= 0.24 {
+                light_or_clear += 1;
+            } else if luma <= 120.0 && sat <= 0.28 {
+                dark_ink += 1;
+            } else if luma > 120.0 && luma < 175.0 && sat <= 0.24 {
+                mid_graphite += 1;
+            } else if sat >= 0.24 && luma > 24.0 && luma < 245.0 {
+                chromatic += 1;
+            }
         }
     }
 
     let light_ratio = light_or_clear as f32 / total;
     let ink_ratio = dark_ink as f32 / total;
+    let graphite_ratio = (dark_ink + mid_graphite) as f32 / total;
     let chroma_ratio = chromatic as f32 / total;
+    let paper_plus_ink = light_ratio + graphite_ratio;
 
-    light_ratio >= 0.60 && (0.005..=0.38).contains(&ink_ratio) && chroma_ratio <= 0.06
+    light_ratio >= 0.42
+        && (0.005..=0.52).contains(&graphite_ratio)
+        && ink_ratio >= 0.003
+        && chroma_ratio <= 0.22
+        && paper_plus_ink >= 0.72
 }
 
 fn default_sketch_illustration_prompt(feeling: &str) -> String {
@@ -2613,25 +3051,40 @@ async fn try_infer_sketch_art_plan(
         return None;
     }
     let system_prompt = r#"You are a thoughtful, imaginative art director for Dotwork.
-The user just dropped a rough hand-drawn doodle or sketch. Use your best artistic judgment to decide HOW to interpret it:
-1. "reimagine": Use when the sketch is SHORTHAND / SCENE BLOCKING (stick figures, stick trees, stick rivers, stick mountains, stick suns, simple diagrammed landscapes). In this case, write an illustrationPrompt that BREAKS FREE of literal stick outlines — turn stick figures into real proportional illustrated people (with hair, clothes, expressive pose), stick trees into real organic branching trees with layered foliage, squiggly lines into shimmering rivers, and zigzag peaks into layered atmospheric mountains arranged in the artist's layout!
-2. "dress_up": Use when the sketch is a SPECIFIC CHARACTER, CREATURE, OR OBJECT DESIGN (non-stick shapes, deliberate quirky proportions or negative space). In this case, write an illustrationPrompt that cleans up, colors, shades, and adds painterly texture to ONLY what the artist actually drew — NEVER invent extra outlines or anatomy that aren't in the drawing (for example, do NOT draw a round head circle around floating eyes/mouth if the artist left the face open!).
+The user just dropped a rough hand-drawn doodle, notebook sketch, or motion diagram. Use your best artistic judgment to read BOTH their visual intent AND any motion narration cues:
+1. "reimagine": Use when the sketch is SHORTHAND / SCENE BLOCKING (stick figures, landscapes, sailboats, hills, lanterns, rough thumbnails). Write an illustrationPrompt that turns rough blocking into a lush, full-color painted scene arranged in the artist's layout!
+2. "dress_up": Use when the sketch is a SPECIFIC CHARACTER, CREATURE, OR OBJECT DESIGN (non-stick shapes, deliberate quirky proportions). Clean up, color, and shade ONLY what the artist drew — NEVER invent extra outlines or anatomy that aren't in the drawing.
+3. "kinetic_diagram": Use when the sketch is an ABSTRACT KINETIC / PARTICLE / ORBIT / GRAPHIC POSTER composition (orbs, ribbons, wave bands, focal circles).
+4. "storyboard": Use when the sketch shows a multi-step transformation (e.g. "1. calm -> 2. bloom"). Illustrate the culminating expressive moment cleanly without panel borders or step numbers.
 
-Always omit stray handwritten margin notes or titles from the illustration itself.
+CRITICAL — MOTION & ARROW NARRATION:
+Look closely for hand-drawn directional arrows, curved wind lines, stride/motion lines behind feet, dotted lantern/sparkle trajectories, orbital arrows, wave lines, or handwritten words like "wind", "walk", "bloom", "calm".
+- Set "motion.kind" to one of: "wind", "walk", "orbit", "rise", "wave", "pulse", or "still".
+- Set "motion.direction" to normalized [dx, dy] (e.g. [1.0, 0.0] for left-to-right wind, [0.0, -1.0] for rising lanterns/petals).
+- Set "motion.hasDiagramArrows": true whenever the sketch contains explanatory arrows or handwritten motion labels.
+- ALWAYS instruct the illustrationPrompt to OMIT literal black arrows, dotted annotation lines, panel dividers, and handwritten notes/labels from the painted artwork — express that motion organically (billowing sails, leaning grass, warm glowing sparks) so Dotwork's live particle engine can animate the motion for real!
+
 Also write:
-- "chatNote": 1 short, warm plain-English sentence telling the artist what you made (never mention SVG, JSON, shaders, or filenames).
-- "followUpQuestion": 1 short natural conversational question asking what style or direction they're imagining (e.g. "What style are you looking for?" or a tailored question based on their sketch). Set to null ONLY if the artist already gave a very specific direction.
-- "quickReplies": 4 short, distinct clickable style options tailored to this sketch (each with a 1-3 word "label" like "Dreamscape", "Oil painting", "Storybook gouache", "Minimal dotwork", and a vivid "prompt").
+- "chatNote": 1-2 short, warm plain-English sentences telling the artist what you saw, what motion you inferred (if any), and what you made (never mention SVG, JSON, shaders, or filenames).
+- "followUpQuestion": 1 short conversational question asking about their intended feel or movement (e.g. "Want to lean into a warm storybook breeze or a moodier painterly look?"). Set to null ONLY if the artist already gave a very specific direction.
+- "quickReplies": 4 short, distinct clickable direction options tailored to this sketch (each with a 1-3 word "label" and a vivid "prompt").
 
 Return ONLY valid JSON:
 {
-  "interpretation": "reimagine" | "dress_up",
+  "interpretation": "reimagine" | "dress_up" | "kinetic_diagram" | "storyboard",
   "subject": "concise description of what is drawn",
   "handwrittenTitle": "optional title if handwritten notes exist, else null",
   "feeling": "2-5 evocative feeling words",
-  "illustrationPrompt": "clear, decisive illustration prompt reflecting your chosen interpretation",
-  "chatNote": "1 warm plain-English sentence describing what you painted",
-  "followUpQuestion": "What style are you looking for? ...",
+  "motion": {
+    "kind": "wind" | "walk" | "orbit" | "rise" | "wave" | "pulse" | "still",
+    "direction": [1.0, 0.0],
+    "strength": 0.6,
+    "hasDiagramArrows": true,
+    "note": "I turned your wind arrows into a live breeze sweeping left to right."
+  },
+  "illustrationPrompt": "clear, decisive illustration prompt reflecting your chosen interpretation and omitting all literal diagram arrows/text",
+  "chatNote": "1-2 warm plain-English sentences describing what you painted and how it moves",
+  "followUpQuestion": "What feel or motion are you imagining?",
   "quickReplies": [
     { "label": "Dreamscape", "prompt": "..." },
     { "label": "Oil painting", "prompt": "..." },
@@ -2673,7 +3126,7 @@ Return ONLY valid JSON:
         .get("interpretation")
         .and_then(Value::as_str)
         .map(str::trim)
-        .filter(|s| *s == "reimagine" || *s == "dress_up")
+        .filter(|s| matches!(*s, "reimagine" | "dress_up" | "kinetic_diagram" | "storyboard"))
         .unwrap_or("dress_up")
         .to_string();
     let feeling = val
@@ -2724,6 +3177,49 @@ Return ONLY valid JSON:
         })
         .unwrap_or_default();
 
+    let motion = val.get("motion").and_then(Value::as_object).and_then(|m| {
+        let kind = m
+            .get("kind")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|k| matches!(*k, "wind" | "walk" | "orbit" | "rise" | "wave" | "pulse" | "still"))?
+            .to_string();
+        if kind == "still" {
+            return None;
+        }
+        let dir = m
+            .get("direction")
+            .and_then(Value::as_array)
+            .filter(|a| a.len() >= 2)
+            .map(|a| [
+                a[0].as_f64().unwrap_or(1.0) as f32,
+                a[1].as_f64().unwrap_or(0.0) as f32,
+            ])
+            .unwrap_or([1.0, 0.0]);
+        let strength = m
+            .get("strength")
+            .and_then(Value::as_f64)
+            .unwrap_or(0.6)
+            .clamp(0.2, 1.0) as f32;
+        let has_diagram_arrows = m
+            .get("hasDiagramArrows")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let note = m
+            .get("note")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        Some(SketchMotion {
+            kind,
+            direction: dir,
+            strength,
+            has_diagram_arrows,
+            note,
+        })
+    });
+
     Some(SketchArtPlan {
         interpretation,
         feeling,
@@ -2731,6 +3227,7 @@ Return ONLY valid JSON:
         chat_note,
         follow_up_question,
         quick_replies,
+        motion,
     })
 }
 
@@ -3132,5 +3629,91 @@ mod sketch_illustration_tests {
             !sky_colours.iter().any(|c| c.as_str() == Some("#0c1322")),
             "rough sketch on warm paper must not use dark navy sky backdrop"
         );
+    }
+
+    #[tokio::test]
+    async fn doodle_motion_inference_and_three_live_chat_options() {
+        let doodle_bytes = make_doodle_png();
+        let src_item = ProjectSourceItem {
+            id: "src-wind".to_string(),
+            filename: "sailboat-wind.png".to_string(),
+            media_type: "image/png".to_string(),
+            sha256: "feedface".to_string(),
+            bytes_len: doodle_bytes.len() as u64,
+            storage: SourceStorage::Embedded,
+            embedded_path: Some("raw/sailboat-wind.png".to_string()),
+            external_path: None,
+            width: Some(256),
+            height: Some(256),
+            duration_secs: None,
+            palette: vec!["#ffffff".to_string(), "#101010".to_string()],
+            role: SourceRole::Subject,
+            note: None,
+            added_at_ms: 0,
+            derived: vec![],
+        };
+        let mut sources_files = BTreeMap::new();
+        sources_files.insert("raw/sailboat-wind.png".to_string(), doodle_bytes);
+
+        // Turn 0: initial drop without art direction -> asks clarifying question + quick replies, no premature staged options
+        let turn0 = BrushworkSynthesizer
+            .synthesize(
+                &SynthesisRequest {
+                    run_id: "run-0".to_string(),
+                    style_id: "brushwork-painting".to_string(),
+                    title: "Sailboat".to_string(),
+                    art_direction: None,
+                    sources: vec![src_item.clone()],
+                    sources_files: sources_files.clone(),
+                },
+                &NullSynthesisHost,
+            )
+            .await
+            .expect("turn 0");
+        assert!(!turn0.output.quick_replies.is_empty(), "Turn 0 should offer clarifying quick replies");
+        assert!(turn0.output.staged_variations.is_empty(), "Turn 0 should wait for user clarification before staging 3 takes");
+
+        // Turn 1: user clarifies vibe + wind motion -> wires live wind_stream Arrow + gust flow AND stages 3 toggleable options!
+        let turn1 = BrushworkSynthesizer
+            .synthesize(
+                &SynthesisRequest {
+                    run_id: "run-1".to_string(),
+                    style_id: "brushwork-painting".to_string(),
+                    title: "Sailboat".to_string(),
+                    art_direction: Some("Painterly dreamscape with wind sweeping left to right".to_string()),
+                    sources: vec![src_item],
+                    sources_files,
+                },
+                &NullSynthesisHost,
+            )
+            .await
+            .expect("turn 1");
+        assert_eq!(turn1.output.staged_variations.len(), 3, "Turn 1 should stage 3 live-toggleable options");
+        let book_val: Value =
+            serde_json::from_slice(turn1.output.book_json.as_ref().expect("book_json")).expect("parse");
+        assert!(
+            book_val.pointer("/entities/wind_stream_1/forms/main/arrow").is_some(),
+            "inferred wind motion should emit live wind_stream_1 Arrow particle layer"
+        );
+
+        // If DOTWORK_DOODLES_DIR is set, verify ALL real generated sketchbook/napkin doodles are detected cleanly!
+        if let Ok(dir) = std::env::var("DOTWORK_DOODLES_DIR") {
+            let mut count = 0usize;
+            for entry in std::fs::read_dir(&dir).expect("read DOTWORK_DOODLES_DIR") {
+                let path = entry.expect("entry").path();
+                if path.extension().and_then(|e| e.to_str()).is_some_and(|e| e == "jpg" || e == "png") {
+                    let bytes = std::fs::read(&path).expect("read doodle");
+                    let img = image::load_from_memory(&bytes).expect("decode doodle");
+                    let detected = detect_rough_sketch(&img);
+                    assert!(
+                        detected,
+                        "Expected real doodle {:?} to be detected as rough sketch!",
+                        path.file_name()
+                    );
+                    count += 1;
+                }
+            }
+            assert!(count >= 6, "expected at least 6 real test doodles, found {count}");
+        }
     }
 }

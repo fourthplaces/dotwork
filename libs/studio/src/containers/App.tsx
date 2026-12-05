@@ -1,4 +1,4 @@
-import { HomeLibrary, StatusToast, type LeftEngineOption } from '@dotwork/ui';
+import { HomeLibrary, StatusToast, type LeftEngineOption, type LiveChatOptionsProps } from '@dotwork/ui';
 import { useDotwork, useSend } from '../app/hooks.ts';
 import { workspaceCards } from '../domains/board/view.ts';
 import { LeftPanel } from './LeftPanel.tsx';
@@ -19,6 +19,7 @@ export function App(props: {
   activeEngineId?: string | null;
   onSelectEngine?: (engineId: string) => void;
   onControlDragStateChange?: (controlId: string, dragging: boolean) => void;
+  liveOptions?: LiveChatOptionsProps | null;
 }) {
   const send = useSend();
   const screen = useDotwork((s) => s.workspace.screen);
@@ -71,7 +72,10 @@ export function App(props: {
             activeEngineId={props.activeEngineId}
             onSelectEngine={props.onSelectEngine}
           />
-          <RightPanel onControlDragStateChange={props.onControlDragStateChange} />
+          <RightPanel
+            onControlDragStateChange={props.onControlDragStateChange}
+            liveOptions={props.liveOptions}
+          />
         </>
       )}
 

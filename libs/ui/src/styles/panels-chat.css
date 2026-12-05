@@ -506,6 +506,155 @@
   cursor: default;
 }
 
+/* Interactive live-toggleable option deck inside chat */
+.dw-live-options {
+  margin-top: 8px;
+  padding: 10px;
+  border-radius: 12px;
+  border: 1px solid var(--dw-border-strong);
+  background: rgba(255, 255, 255, 0.03);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.dw-live-options-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.dw-live-options-title {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  color: var(--dw-ink-muted);
+}
+
+.dw-live-options-dismiss {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--dw-ink-muted);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+  padding: 2px 4px;
+}
+
+.dw-live-options-dismiss:hover {
+  color: var(--dw-ink);
+}
+
+.dw-live-options-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.dw-live-option-btn {
+  appearance: none;
+  width: 100%;
+  text-align: left;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--dw-border);
+  background: rgba(255, 255, 255, 0.025);
+  color: var(--dw-ink);
+  font: inherit;
+  cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease;
+}
+
+.dw-live-option-btn:hover {
+  background: rgba(236, 235, 230, 0.08);
+  border-color: var(--dw-border-strong);
+}
+
+.dw-live-option-btn--active {
+  background: rgba(236, 235, 230, 0.14);
+  border-color: var(--dw-ivory);
+}
+
+.dw-live-option-badge {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 10.5px;
+  font-weight: 600;
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--dw-ink);
+  margin-top: 1px;
+}
+
+.dw-live-option-btn--active .dw-live-option-badge {
+  background: var(--dw-ivory);
+  color: #161614;
+}
+
+.dw-live-option-copy {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.dw-live-option-label {
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.25;
+}
+
+.dw-live-option-rationale {
+  font-size: 11px;
+  line-height: 1.3;
+  color: var(--dw-ink-muted);
+}
+
+.dw-live-option-check {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  color: var(--dw-ivory);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-top: 2px;
+}
+
+.dw-live-options-actions {
+  display: flex;
+  justify-content: flex-end;
+  padding-top: 2px;
+}
+
+.dw-live-keep-btn {
+  appearance: none;
+  border: 0;
+  border-radius: 999px;
+  background: var(--dw-ivory);
+  color: #161614;
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 5px 12px;
+  cursor: pointer;
+}
+
+.dw-live-keep-btn:hover {
+  opacity: 0.92;
+}
+
 /* Multiple-choice illustration variations inside chat */
 .dw-choice-list {
   display: flex;

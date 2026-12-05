@@ -58,6 +58,20 @@ export type ProjectSourceChip = {
   thumbUrl?: string | null;
 };
 
+export type LiveChatOptionItem = {
+  id: string;
+  label: string;
+  rationale?: string;
+};
+
+export type LiveChatOptionsProps = {
+  items: LiveChatOptionItem[];
+  activeId: string | null;
+  onToggle: (id: string | null) => void;
+  onKeep: (id: string) => void;
+  onDismiss: () => void;
+};
+
 export type RightDesignerPanelProps = {
   open: boolean;
   activeTab: 'chat' | 'design';
@@ -66,6 +80,7 @@ export type RightDesignerPanelProps = {
   messages: ThreadMessage[];
   pendingAttachments: ChatAttachmentItem[];
   projectSources?: ProjectSourceChip[];
+  liveOptions?: LiveChatOptionsProps | null;
   workingPhase: 'drafting' | 'watching' | 'refining' | null;
   inspectorSections: InspectorSection[];
   statesSection?: ReactNode;
@@ -627,6 +642,63 @@ export function RightDesignerPanel(props: RightDesignerPanelProps) {
               })}
             </div>
           ))}
+
+          {props.liveOptions && props.liveOptions.items.length > 0 ? (
+            <div className="dw-live-options" role="radiogroup" aria-label="Interactive look options">
+              <div className="dw-live-options-head">
+                <span className="dw-live-options-title">Try a look live</span>
+                <button
+                  type="button"
+                  className="dw-live-options-dismiss"
+                  title="Dismiss options"
+                  onClick={() => props.liveOptions?.onDismiss()}
+                >
+                  Dismiss
+                </button>
+              </div>
+              <div className="dw-live-options-list">
+                {props.liveOptions.items.map((opt, idx) => {
+                  const active = props.liveOptions?.activeId === opt.id;
+                  const letter = CHOICE_LETTERS[idx] ?? String(idx + 1);
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={active}
+                      className={`dw-live-option-btn${active ? ' dw-live-option-btn--active' : ''}`}
+                      onClick={() => props.liveOptions?.onToggle(active ? null : opt.id)}
+                    >
+                      <span className="dw-live-option-badge">{letter}</span>
+                      <span className="dw-live-option-copy">
+                        <span className="dw-live-option-label">{opt.label}</span>
+                        {opt.rationale ? (
+                          <span className="dw-live-option-rationale">{opt.rationale}</span>
+                        ) : null}
+                      </span>
+                      <span className="dw-live-option-check" aria-hidden="true">
+                        {active ? <IconCheck /> : null}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+              {props.liveOptions.activeId ? (
+                <div className="dw-live-options-actions">
+                  <button
+                    type="button"
+                    className="dw-live-keep-btn"
+                    onClick={() => {
+                      const id = props.liveOptions?.activeId;
+                      if (id) props.liveOptions?.onKeep(id);
+                    }}
+                  >
+                    Keep this look
+                  </button>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
 
           {props.workingPhase ? <MotesSpinner label={PHASE_COPY[props.workingPhase]} /> : null}
           <div ref={threadEndRef} />

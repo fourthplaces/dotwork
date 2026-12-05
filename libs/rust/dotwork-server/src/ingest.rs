@@ -73,6 +73,9 @@ pub struct SynthesizedOutput {
     pub preview_png: Option<Vec<u8>>,
     pub summary: String,
     pub quick_replies: Vec<crate::dotproj::QuickReplyOption>,
+    /// Optional interactive variations staged directly into the Chat window once the agent
+    /// has a clear understanding of the user's intended vibe/motion.
+    pub staged_variations: Vec<crate::observe::VariationProposal>,
 }
 
 pub fn infer_media_type(filename: &str, explicit: Option<&str>) -> String {

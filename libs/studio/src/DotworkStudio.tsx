@@ -1522,6 +1522,31 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
             activeEngineId={activeEngineId}
             onSelectEngine={onSelectEngine}
             onControlDragStateChange={handleControlDragStateChange}
+            liveOptions={
+              staging.proposals.length > 0
+                ? {
+                    items: staging.proposals.map((p) => ({
+                      id: p.id,
+                      label: p.label,
+                      rationale: p.rationale,
+                    })),
+                    activeId: staging.previewingId ?? null,
+                    onToggle: (id) => {
+                      void sessionClient?.previewVariation(id).catch(() => {});
+                    },
+                    onKeep: (id) => {
+                      const keptProp = staging.proposals.find((p) => p.id === id);
+                      if (keptProp) {
+                        recordRecentEdit({ kind: 'keep', target: keptProp.label });
+                      }
+                      void sessionClient?.applyVariation(id).catch(() => {});
+                    },
+                    onDismiss: () => {
+                      void sessionClient?.discardVariations().catch(() => {});
+                    },
+                  }
+                : null
+            }
           />
         </MachineProvider>
 
