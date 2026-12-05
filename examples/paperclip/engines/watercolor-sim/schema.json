@@ -1,0 +1,33 @@
+{
+  "id": "custom/watercolor",
+  "label": "Watercolor Pigment Sim",
+  "description": "Vibe-coded custom painting engine demonstrating zero-Rust TargetSchema + RenderEnginePlugin v2 (canvasTools, gizmos, dropActions, SignalBus, captureFrame).",
+  "allowUnknownElements": false,
+  "elements": [
+    {
+      "tag": "Paper",
+      "description": "Root cold-press paper canvas with grain & wetness.",
+      "allowedArgs": ["grain", "wetness", "tint"],
+      "strictArgs": false
+    },
+    {
+      "tag": "Wash",
+      "description": "Soft pigment wash pool that blooms across wet paper.",
+      "allowedArgs": ["color", "x", "y", "radius", "opacity"],
+      "strictArgs": false
+    },
+    {
+      "tag": "Wind",
+      "description": "Directional drift force guiding pigment edges.",
+      "allowedArgs": ["dx", "dy", "strength"],
+      "strictArgs": false
+    }
+  ],
+  "triggers": [
+    {
+      "kind": "signal",
+      "example": "\"signal:wet\"",
+      "description": "Activates when a live SignalBus driver crosses threshold."
+    }
+  ]
+}

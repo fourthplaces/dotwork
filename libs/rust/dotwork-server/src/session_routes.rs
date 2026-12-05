@@ -137,6 +137,15 @@ pub fn session_routes_inner(store: Arc<SessionStore>) -> Router {
             "/api/dotwork/sessions/{id}/code-esm/{*path}",
             get(serve_code_esm),
         )
+        .route("/api/dotwork/sessions/{id}/engines", get(list_session_engines))
+        .route(
+            "/api/dotwork/sessions/{id}/engines/{*path}",
+            get(read_engine_file).put(write_engine_file),
+        )
+        .route(
+            "/api/dotwork/sessions/{id}/engines-esm/{*path}",
+            get(serve_engine_esm),
+        )
         .route(
             "/api/dotwork/sessions/{id}/conversations/{thread}",
             get(read_conversation).post(append_conversation),
@@ -1130,6 +1139,90 @@ async fn serve_code_esm(
             Json(json!({
                 "ok": false,
                 "error": "Failed to bundle code module",
+                "bundler": out.bundler,
+                "diagnostics": out.diagnostics,
+            })),
+        )
+            .into_response(),
+        Err(e) => err_json(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn list_session_engines(
+    State(store): State<Arc<SessionStore>>,
+    Path(id): Path<String>,
+) -> Response {
+    match store.list_engine_files(&id) {
+        Ok(data) => ok_json(json!({
+            "ok": true,
+            "sessionId": id,
+            "engines": data,
+        })),
+        Err(e) => err_json(StatusCode::NOT_FOUND, e),
+    }
+}
+
+async fn read_engine_file(
+    State(store): State<Arc<SessionStore>>,
+    Path((id, path)): Path<(String, String)>,
+) -> Response {
+    match store.read_engine_file(&id, &path) {
+        Ok(Some(content)) => ok_json(json!({
+            "ok": true,
+            "sessionId": id,
+            "path": path,
+            "content": content,
+        })),
+        Ok(None) => err_json(StatusCode::NOT_FOUND, format!("Engine file \"engines/{path}\" not found.")),
+        Err(e) => err_json(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn write_engine_file(
+    State(store): State<Arc<SessionStore>>,
+    Path((id, path)): Path<(String, String)>,
+    body: Bytes,
+) -> Response {
+    let val: Value = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(e) => return err_json(StatusCode::BAD_REQUEST, format!("Invalid JSON: {e}")),
+    };
+    let Some(content) = val.get("content").and_then(Value::as_str) else {
+        return err_json(StatusCode::BAD_REQUEST, "Missing \"content\" field.");
+    };
+    match store.write_engine_file(&id, &path, content) {
+        Ok(res) => ok_json(json!({
+            "ok": true,
+            "sessionId": id,
+            "result": res,
+        })),
+        Err(e) => err_json(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn serve_engine_esm(
+    State(store): State<Arc<SessionStore>>,
+    Path((id, path)): Path<(String, String)>,
+) -> Response {
+    match store.bundle_engine_file(&id, &path) {
+        Ok(out) if out.ok => {
+            let mut resp = Response::new(axum::body::Body::from(out.js));
+            *resp.status_mut() = StatusCode::OK;
+            resp.headers_mut().insert(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("application/javascript; charset=utf-8"),
+            );
+            resp.headers_mut().insert(
+                header::CACHE_CONTROL,
+                HeaderValue::from_static("no-store"),
+            );
+            resp
+        }
+        Ok(out) => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({
+                "ok": false,
+                "error": "Failed to bundle custom engine module",
                 "bundler": out.bundler,
                 "diagnostics": out.diagnostics,
             })),

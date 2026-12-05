@@ -9,5 +9,8 @@
   },
   "scripts": {
     "test": "tsx --test test/*.test.ts"
+  },
+  "dependencies": {
+    "@dotwork/stage-protocol": "workspace:*"
   }
 }

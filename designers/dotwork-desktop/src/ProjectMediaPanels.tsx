@@ -90,6 +90,7 @@ export interface OpenedTabInfo {
   endpoint: string;
   renderModuleId: string | null;
   engine: string;
+  targetId?: string;
   activePcPath?: string;
   reloadNonce?: number;
   isBlank?: boolean;

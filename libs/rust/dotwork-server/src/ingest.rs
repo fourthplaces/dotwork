@@ -89,6 +89,7 @@ pub fn infer_media_type(filename: &str, explicit: Option<&str>) -> String {
         "webp" => "image/webp",
         "gif" => "image/gif",
         "svg" => "image/svg+xml",
+        "pdf" => "application/pdf",
         "mov" => "video/quicktime",
         "mp4" | "m4v" => "video/mp4",
         "webm" => "video/webm",
@@ -108,7 +109,7 @@ pub fn infer_media_type(filename: &str, explicit: Option<&str>) -> String {
 pub fn infer_default_role(media_type: &str) -> SourceRole {
     if media_type.starts_with("video/") || media_type == "image/gif" {
         SourceRole::MotionRef
-    } else if media_type.starts_with("image/") {
+    } else if media_type.starts_with("image/") || media_type == "application/pdf" {
         SourceRole::Subject
     } else if media_type.starts_with("audio/") {
         SourceRole::Audio
@@ -228,6 +229,56 @@ pub fn ingest_attachment(input: AttachmentInput) -> Result<IngestedAttachment, S
                         height: Some(350),
                     });
                     preview_png = Some(thumb);
+                }
+            }
+        }
+    } else if media_type == "application/pdf" {
+        let temp_guard;
+        let pdf_path: Option<&Path> = if let Some(ref p) = input.disk_path {
+            Some(p.as_path())
+        } else if let Some(ref raw) = raw_bytes_opt {
+            if let Ok(tmp) = tempfile::Builder::new().suffix(".pdf").tempfile() {
+                if std::fs::write(tmp.path(), raw).is_ok() {
+                    temp_guard = Some(tmp);
+                    temp_guard.as_ref().map(|t| t.path())
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        if let Some(pp) = pdf_path {
+            if let Some(page_png) = rasterize_pdf_first_page(pp) {
+                if let Ok(img) = image::load_from_memory(&page_png) {
+                    let (pw, ph) = img.dimensions();
+                    width = Some(pw);
+                    height = Some(ph);
+                    palette = extract_palette_from_image(&img, 6);
+                    let page_path = format!("derived/{id}-page1.png");
+                    files.insert(page_path.clone(), page_png);
+                    derived.push(DerivedArtifact {
+                        kind: "pdf-page".to_string(),
+                        path: page_path,
+                        media_type: "image/png".to_string(),
+                        width: Some(pw),
+                        height: Some(ph),
+                    });
+                    if let Ok(thumb) = encode_framed_thumbnail(&img, 560, 350) {
+                        let thumb_path = format!("derived/{id}-thumb.png");
+                        files.insert(thumb_path.clone(), thumb.clone());
+                        derived.push(DerivedArtifact {
+                            kind: "thumbnail".to_string(),
+                            path: thumb_path,
+                            media_type: "image/png".to_string(),
+                            width: Some(560),
+                            height: Some(350),
+                        });
+                        preview_png = Some(thumb);
+                    }
                 }
             }
         }
@@ -361,6 +412,78 @@ fn probe_video_metadata(path: &Path) -> Option<(Option<u32>, Option<u32>, Option
         .and_then(Value::as_str)
         .and_then(|s| s.parse::<f64>().ok());
     Some((w, h, dur))
+}
+
+/// Rasterize the first page of a dropped PDF to a crisp PNG using macOS built-in `sips`
+/// (CoreGraphics/PDFKit), falling back to `qlmanage` or `pdftoppm`.
+fn rasterize_pdf_first_page(path: &Path) -> Option<Vec<u8>> {
+    let dir = tempfile::tempdir().ok()?;
+    let out_png = dir.path().join("page1.png");
+
+    // 1. macOS `sips` (native CoreGraphics PDF rasterizer, always available on macOS)
+    if let Ok(status) = Command::new("sips")
+        .args(["-s", "format", "png", "-Z", "1600"])
+        .arg(path)
+        .arg("--out")
+        .arg(&out_png)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+    {
+        if status.success() {
+            if let Ok(bytes) = std::fs::read(&out_png) {
+                if !bytes.is_empty() {
+                    return Some(bytes);
+                }
+            }
+        }
+    }
+
+    // 2. macOS `qlmanage` QuickLook PDF thumbnail fallback
+    if let Ok(status) = Command::new("qlmanage")
+        .args(["-t", "-s", "1600", "-o"])
+        .arg(dir.path())
+        .arg(path)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+    {
+        if status.success() {
+            if let Ok(rd) = std::fs::read_dir(dir.path()) {
+                for entry in rd.flatten() {
+                    if entry.path().extension().and_then(|e| e.to_str()) == Some("png") {
+                        if let Ok(bytes) = std::fs::read(entry.path()) {
+                            if !bytes.is_empty() {
+                                return Some(bytes);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 3. Cross-platform Poppler `pdftoppm` fallback
+    let prefix = dir.path().join("poppler-page");
+    if let Ok(status) = Command::new("pdftoppm")
+        .args(["-png", "-r", "150", "-f", "1", "-l", "1", "-singlefile"])
+        .arg(path)
+        .arg(&prefix)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+    {
+        if status.success() {
+            let candidate = dir.path().join("poppler-page.png");
+            if let Ok(bytes) = std::fs::read(candidate) {
+                if !bytes.is_empty() {
+                    return Some(bytes);
+                }
+            }
+        }
+    }
+
+    None
 }
 
 fn extract_video_contact_sheet(path: &Path, duration: Option<f64>) -> Option<Vec<u8>> {
@@ -506,7 +629,10 @@ public token radius  = 14px\n",
 pub fn suggest_styles_for_sources(sources: &[ProjectSourceItem]) -> StyleSuggestionSet {
     let image_count = sources
         .iter()
-        .filter(|s| s.media_type.starts_with("image/") && s.media_type != "image/svg+xml")
+        .filter(|s| {
+            (s.media_type.starts_with("image/") && s.media_type != "image/svg+xml")
+                || s.media_type == "application/pdf"
+        })
         .count();
     let video_count = sources
         .iter()
@@ -880,7 +1006,7 @@ pub fn synthesize_project_style(
         active: false,
     }];
 
-    // Collect visual source bytes (original images OR video contact sheets)
+    // Collect visual source bytes (original images, rasterized PDF pages, OR video contact sheets)
     let visual_sources: Vec<(&ProjectSourceItem, Vec<u8>)> = sources
         .iter()
         .filter_map(|s| {
@@ -888,8 +1014,12 @@ pub fn synthesize_project_style(
                 let path = s.embedded_path.as_deref()?;
                 let bytes = sources_files.get(path)?.clone();
                 Some((s, bytes))
-            } else if let Some(sheet) = s.derived.iter().find(|d| d.kind == "contact-sheet") {
-                let bytes = sources_files.get(&sheet.path)?.clone();
+            } else if let Some(derived) = s
+                .derived
+                .iter()
+                .find(|d| d.kind == "pdf-page" || d.kind == "contact-sheet")
+            {
+                let bytes = sources_files.get(&derived.path)?.clone();
                 Some((s, bytes))
             } else {
                 None

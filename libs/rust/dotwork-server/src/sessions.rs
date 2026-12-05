@@ -102,6 +102,7 @@ pub struct Session {
     pub pc_entries: Vec<PcEntrypoint>,
     pub pc_files: BTreeMap<String, String>,
     pub code_files: BTreeMap<String, String>,
+    pub engine_files: BTreeMap<String, String>,
     pub html_cache: BTreeMap<String, paperclip_html::HtmlCssOutput>,
     pub conversations: BTreeMap<String, Vec<ConversationMessage>>,
     pub focus: StudioFocus,
@@ -439,6 +440,7 @@ impl SessionStore {
         let mut pc_entries = Vec::new();
         let mut pc_files = BTreeMap::new();
         let mut code_files = BTreeMap::new();
+        let mut engine_files = BTreeMap::new();
         let mut conversations = BTreeMap::new();
 
         let loaded_proj: Option<DotprojArchive> = if let Some(proj_bytes) =
@@ -472,6 +474,7 @@ impl SessionStore {
             pc_entries = proj.manifest.pc_entries;
             pc_files = proj.pc_files;
             code_files = proj.code_files;
+            engine_files = proj.engine_files;
             conversations = proj.conversation_logs;
             for entry in &proj.manifest.designs {
                 if let Some(raw) = proj.design_bundles.get(&entry.id) {
@@ -589,6 +592,7 @@ impl SessionStore {
             pc_entries,
             pc_files,
             code_files,
+            engine_files,
             html_cache: BTreeMap::new(),
             conversations,
             focus: StudioFocus::default(),
@@ -1266,6 +1270,7 @@ impl SessionStore {
         archive.manifest.pc_entries = session.pc_entries.clone();
         archive.pc_files = session.pc_files.clone();
         archive.code_files = session.code_files.clone();
+        archive.engine_files = session.engine_files.clone();
         archive.manifest.conversations = session.conversations.keys().cloned().collect();
         archive.conversation_logs = session.conversations.clone();
         archive.manifest.active_design_id = if session.active_design_id.is_empty() {
@@ -1787,7 +1792,7 @@ impl SessionStore {
             .get(session_id)
             .ok_or_else(|| format!("Unknown session \"{session_id}\"."))?;
 
-        let reg = dotwork_paperclip::dotwork_engine_registry();
+        let reg = session_engine_registry(&s.engine_files);
         let caps_by_target: BTreeMap<String, paperclip_engine::EngineCapabilities> = reg
             .capabilities_list()
             .into_iter()
@@ -2051,7 +2056,7 @@ public component {comp_name} {{\n\
             mem = mem.with_file(k.clone(), v.clone());
         }
         let graph = paperclip::PcGraph::load(clean, &mem)?;
-        let reg = dotwork_paperclip::dotwork_engine_registry();
+        let reg = session_engine_registry(&s.engine_files);
         let diagnostics = paperclip::validate_graph(&graph, &reg.schema_registry());
         let compiled = reg.compile(&graph)?;
         if compiled.target_id == "html" {
@@ -2255,15 +2260,15 @@ public component {comp_name} {{\n\
         session_id: &str,
         check_code: bool,
     ) -> Result<Value, String> {
-        let (pc_files, code_files) = {
+        let (pc_files, code_files, engine_files) = {
             let guard = self.sessions.read().expect("session lock");
             let s = guard
                 .get(session_id)
                 .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
-            (s.pc_files.clone(), s.code_files.clone())
+            (s.pc_files.clone(), s.code_files.clone(), s.engine_files.clone())
         };
 
-        let reg = dotwork_paperclip::dotwork_engine_registry();
+        let reg = session_engine_registry(&engine_files);
         let schemas = reg.schema_registry();
 
         let mut loader = paperclip::MemoryFileLoader::default();
@@ -2328,6 +2333,136 @@ public component {comp_name} {{\n\
             "codeDiagnostics": code_diagnostics,
             "schemas": schemas.list(),
         }))
+    }
+
+    pub fn list_engine_files(&self, session_id: &str) -> Result<Value, String> {
+        let engine_files = {
+            let guard = self.sessions.read().expect("session lock");
+            let s = guard
+                .get(session_id)
+                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            s.engine_files.clone()
+        };
+        let reg = session_engine_registry(&engine_files);
+        // Group custom engines by folder (`<name>/schema.json`, `<name>/engine.ts`)
+        let mut custom = Vec::new();
+        let mut folders: BTreeMap<String, (Option<String>, Option<String>)> = BTreeMap::new();
+        for path in engine_files.keys() {
+            if let Some((folder, file)) = path.split_once('/') {
+                let entry = folders.entry(folder.to_string()).or_insert((None, None));
+                if file == "schema.json" {
+                    entry.0 = Some(path.clone());
+                } else if file == "engine.ts" || file == "engine.tsx" || file == "engine.js" {
+                    entry.1 = Some(path.clone());
+                }
+            }
+        }
+        for (folder, (schema_path, entry_path)) in folders {
+            let target_id = schema_path
+                .as_ref()
+                .and_then(|p| engine_files.get(p))
+                .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+                .and_then(|v| v.get("id").and_then(Value::as_str).map(str::to_string))
+                .unwrap_or_else(|| format!("custom/{folder}"));
+            let label = schema_path
+                .as_ref()
+                .and_then(|p| engine_files.get(p))
+                .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+                .and_then(|v| v.get("label").and_then(Value::as_str).map(str::to_string))
+                .unwrap_or_else(|| folder.clone());
+            custom.push(json!({
+                "folder": folder,
+                "targetId": target_id,
+                "label": label,
+                "schemaPath": schema_path,
+                "entryPath": entry_path,
+            }));
+        }
+        Ok(json!({
+            "files": engine_files,
+            "customEngines": custom,
+            "capabilities": reg.capabilities_list(),
+        }))
+    }
+
+    pub fn read_engine_file(&self, session_id: &str, rel_path: &str) -> Result<Option<String>, String> {
+        let clean = normalize_engine_path(rel_path)?;
+        let guard = self.sessions.read().expect("session lock");
+        let s = guard
+            .get(session_id)
+            .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+        Ok(s.engine_files.get(&clean).cloned())
+    }
+
+    pub fn write_engine_file(
+        &self,
+        session_id: &str,
+        rel_path: &str,
+        content: &str,
+    ) -> Result<Value, String> {
+        let clean = normalize_engine_path(rel_path)?;
+        if clean.ends_with("schema.json") {
+            let _: paperclip::TargetSchema = serde_json::from_str(content)
+                .map_err(|e| format!("invalid TargetSchema JSON in engines/{clean}: {e}"))?;
+        }
+        let (rev, all_engines) = {
+            let mut guard = self.sessions.write().expect("session lock");
+            let s = guard
+                .get_mut(session_id)
+                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            s.engine_files.insert(clean.clone(), content.to_string());
+            s.rev += 1;
+            (s.rev, s.engine_files.clone())
+        };
+
+        let bundle = if clean.ends_with(".ts") || clean.ends_with(".tsx") || clean.ends_with(".js") {
+            Some(crate::code_bundler::bundle_code_entry(
+                &all_engines,
+                &clean,
+                crate::code_bundler::BundleTarget::WebEsm,
+            ))
+        } else {
+            None
+        };
+        let bundle_ok = bundle.as_ref().map(|b| b.ok).unwrap_or(true);
+        let diagnostics = bundle.map(|b| b.diagnostics).unwrap_or_default();
+
+        self.emit(
+            session_id,
+            "engine_updated",
+            rev,
+            json!({
+                "path": clean,
+                "bundleOk": bundle_ok,
+                "diagnostics": diagnostics,
+            }),
+        );
+        Ok(json!({
+            "path": clean,
+            "rev": rev,
+            "bundleOk": bundle_ok,
+            "diagnostics": diagnostics,
+        }))
+    }
+
+    pub fn bundle_engine_file(
+        &self,
+        session_id: &str,
+        rel_path: &str,
+    ) -> Result<crate::code_bundler::BundleOutput, String> {
+        let clean = normalize_engine_path(rel_path)?;
+        let engine_files = {
+            let guard = self.sessions.read().expect("session lock");
+            let s = guard
+                .get(session_id)
+                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            s.engine_files.clone()
+        };
+        Ok(crate::code_bundler::bundle_code_entry(
+            &engine_files,
+            &clean,
+            crate::code_bundler::BundleTarget::WebEsm,
+        ))
     }
 
     pub fn append_conversation(
@@ -2983,12 +3118,37 @@ impl Session {
             "pcEntries": self.pc_entries,
             "pcPaths": self.pc_files.keys().cloned().collect::<Vec<_>>(),
             "codePaths": self.code_files.keys().cloned().collect::<Vec<_>>(),
+            "enginePaths": self.engine_files.keys().cloned().collect::<Vec<_>>(),
             "conversations": conversation_summary,
             "styleSuggestions": style_suggestions,
             "designs": designs,
             "activeDesign": active,
         })
     }
+}
+
+fn normalize_engine_path(raw: &str) -> Result<String, String> {
+    let trimmed = raw
+        .trim()
+        .trim_start_matches('/')
+        .trim_start_matches("./")
+        .trim_start_matches("engines/");
+    if trimmed.is_empty() || trimmed.contains("..") || trimmed.contains('\\') {
+        return Err(format!("invalid engine path \"{raw}\""));
+    }
+    Ok(trimmed.to_string())
+}
+
+fn session_engine_registry(
+    engine_files: &BTreeMap<String, String>,
+) -> paperclip_engine::EngineRegistry {
+    let mut reg = dotwork_paperclip::dotwork_engine_registry();
+    for (path, content) in engine_files {
+        if path.ends_with("schema.json") {
+            let _ = reg.register_json_schema(content);
+        }
+    }
+    reg
 }
 
 fn slug_stem(title: &str) -> String {

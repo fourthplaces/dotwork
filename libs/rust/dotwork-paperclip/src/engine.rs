@@ -3,7 +3,8 @@
 
 use paperclip::{PcGraph, TargetSchema};
 use paperclip_engine::{
-    EngineCapabilities, EngineCompileOutput, EngineRegistry, PaperclipTargetEngine, RenderedNode,
+    ClockModel, EngineCapabilities, EngineCompileOutput, EngineRegistry, PaperclipTargetEngine,
+    RenderedNode,
 };
 use paperclip_html::{HtmlTargetEngine, MountCodegen};
 
@@ -15,6 +16,7 @@ pub fn skin_capabilities() -> EngineCapabilities {
     EngineCapabilities {
         target_id: "dotwork/skin".to_string(),
         label: "Dotwork GPU Skin".to_string(),
+        clock_model: ClockModel::Scrubbable,
         supports_node_rects: true,
         supports_computed_props: true,
         supports_variants: true,
@@ -34,6 +36,7 @@ pub fn brushwork_capabilities() -> EngineCapabilities {
     EngineCapabilities {
         target_id: "dotwork/brushwork".to_string(),
         label: "Dotwork Brushwork".to_string(),
+        clock_model: ClockModel::Simulation,
         supports_node_rects: true,
         supports_computed_props: true,
         supports_variants: true,

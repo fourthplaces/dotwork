@@ -10,9 +10,16 @@ import React, {
 import { createMachine, type Stamped } from '@dotwork/machine';
 import { MachineProvider } from '@dotwork/machine/react';
 import { loadCodeModule } from '@dotwork/code-runtime';
-import { createHtmlStageHost, HTML_ENGINE_CAPABILITIES } from '@dotwork/html-host';
+import {
+  createHtmlStageHost,
+  HTML_AI_MANIFEST,
+  HTML_CANVAS_TOOLS,
+  HTML_ENGINE_CAPABILITIES,
+  htmlDropActions,
+} from '@dotwork/html-host';
 import { brushworkEnginePlugin, createMainStageHost } from '@dotwork/particle-host';
 import {
+  createSignalBus,
   RenderEngineRegistry,
   type BookDocument,
   type PersistedBoardSnapshot,
@@ -373,6 +380,9 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
       reg.register({
         targetId: 'html',
         capabilities: HTML_ENGINE_CAPABILITIES,
+        canvasTools: HTML_CANVAS_TOOLS,
+        dropActions: htmlDropActions,
+        aiManifest: HTML_AI_MANIFEST,
         createHost: (ctx) =>
           createHtmlStageHost(ctx, {
             renderMode: 'canvas',
@@ -387,6 +397,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
       return reg;
     }, [sessionClient, enginePlugins]);
 
+    const signalBus = useMemo(() => createSignalBus(), []);
     const hostRef = useRef<StageHost | null>(null);
     const canvasRef = useRef<HTMLCanvasElement | null>(null);
     const surfaceRef = useRef<HTMLElement | null>(null);
@@ -1000,7 +1011,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
         const state = machine.getState();
         const activeProject = selectActiveProject(state) ?? projectRef.current;
         const targetId = activeProject.targetId ?? (activeProject.engine === 'html' ? 'html' : 'dotwork/brushwork');
-        const created = engineRegistry.createHost(targetId, {});
+        const created = engineRegistry.createHost(targetId, { signals: signalBus });
         if (!created) return;
 
         hostRef.current = created;

@@ -9,6 +9,7 @@
     "build": "vite build"
   },
   "dependencies": {
+    "@dotwork/code-runtime": "workspace:*",
     "@dotwork/html-host": "workspace:*",
     "@dotwork/particle-host": "workspace:*",
     "@dotwork/render-host": "workspace:*",

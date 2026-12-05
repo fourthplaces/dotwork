@@ -1,0 +1,14 @@
+target custom/watercolor
+
+import "../../themes/midnight.pc" as theme
+
+public component MidnightLagoon {
+  prop wetness = 0.72 { range: 0.1..1.0 }
+  variant calm
+
+  render Paper sheet(tint: var(theme.surface), wetness: wetness) {
+    Wash primary(color: var(theme.accent), x: 0.42, y: 0.48, radius: 0.26, opacity: 0.45)
+    Wash echo(color: var(theme.ink), x: 0.64, y: 0.55, radius: 0.2, opacity: 0.32)
+    Wind drift(dx: 0.1, dy: -0.04, strength: 0.35)
+  }
+}

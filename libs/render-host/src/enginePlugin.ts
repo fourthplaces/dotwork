@@ -3,6 +3,11 @@
 
 import type {
   AuthoringHost,
+  CanvasToolSpec,
+  CapturedFrameResult,
+  DropActionSpec,
+  DropSourceKind,
+  EngineAiManifest,
   EngineCapabilities,
   RenderEngineHostContext,
   RenderEnginePlugin,
@@ -14,6 +19,7 @@ import { createRenderBoardHost, type RenderBoardHostOptions } from './renderBoar
 export const SKIN_ENGINE_CAPABILITIES: EngineCapabilities = {
   targetId: 'dotwork/skin',
   label: 'Dotwork GPU Skin',
+  clockModel: 'scrubbable',
   supportsNodeRects: true,
   supportsComputedProps: true,
   supportsVariants: true,
@@ -26,6 +32,51 @@ export const SKIN_ENGINE_CAPABILITIES: EngineCapabilities = {
   supportsMultiSurface: true,
   supportsChildMounts: false,
   supportsBundleExport: true,
+};
+
+export const SKIN_CANVAS_TOOLS: readonly CanvasToolSpec[] = [
+  { id: 'select', label: 'Select', shortcut: 'V', cursor: 'default' },
+  { id: 'pan', label: 'Pan', shortcut: 'H', cursor: 'grab' },
+  { id: 'roll', label: 'Explore Roll', shortcut: 'R', cursor: 'pointer' },
+];
+
+export function skinDropActions(kind: DropSourceKind): DropActionSpec[] {
+  if (kind === 'image' || kind === 'pdf' || kind === 'video') {
+    return [
+      {
+        id: 'bind-slot',
+        label: 'Bind to Shader Surface',
+        description: 'Feed this media directly into the live WGSL/Metal shader surface & palette',
+        defaultAction: true,
+        pipelineStages: ['Ingest & Palette', 'Bind Surface Slot', 'Live GPU Shader'],
+        styleId: 'gpu-skin',
+      },
+      {
+        id: 'palette-ref',
+        label: 'Extract Palette Tokens Only',
+        description: 'Add extracted colors to theme.pc without replacing the active surface',
+      },
+    ];
+  }
+  if (kind === 'audio') {
+    return [
+      {
+        id: 'bind-audio-driver',
+        label: 'Drive Shader with Audio',
+        description: 'Attach audio energy signal to shader drivers',
+        defaultAction: true,
+      },
+    ];
+  }
+  return [];
+}
+
+export const SKIN_AI_MANIFEST: EngineAiManifest = {
+  targetId: 'dotwork/skin',
+  label: 'Dotwork GPU Skin',
+  summary:
+    'Scrubbable WGSL/Metal/GLSL multi-pass GPU shader surface with typed parameters, color roles, cues, and generative roll exploration.',
+  exportFormats: ['dotwork', 'portable-html', 'mp4', 'mov', 'gif', 'png', 'pc'],
 };
 
 const COMPONENT_MODULE_ALIASES: Record<string, string> = {
@@ -63,6 +114,9 @@ export function createSkinEnginePlugin(options?: SkinEnginePluginOptions): Rende
   return {
     targetId: 'dotwork/skin',
     capabilities: SKIN_ENGINE_CAPABILITIES,
+    canvasTools: SKIN_CANVAS_TOOLS,
+    dropActions: skinDropActions,
+    aiManifest: SKIN_AI_MANIFEST,
     createHost(ctx: RenderEngineHostContext): StageHost {
       const moduleId = resolveSkinModuleId(ctx, defaultModuleId);
       const ownedCanvases = new Map<SurfaceId, HTMLCanvasElement>();
@@ -70,6 +124,14 @@ export function createSkinEnginePlugin(options?: SkinEnginePluginOptions): Rende
         moduleId,
         ensureWasm: options?.ensureWasm,
         loadModule: options?.loadModule,
+      });
+      const unsubSignals = ctx.signals?.subscribe('*', () => {
+        const snap = ctx.signals?.snapshot() ?? {};
+        for (const [driver, value] of Object.entries(snap)) {
+          if (typeof value === 'number' || typeof value === 'boolean') {
+            inner.send({ kind: 'setDriver', driver, value });
+          }
+        }
       });
 
       const attachSurfaceElement = (surfaceId: SurfaceId, container: HTMLElement | null) => {
@@ -111,10 +173,27 @@ export function createSkinEnginePlugin(options?: SkinEnginePluginOptions): Rende
         attachSurfaceElement,
       };
 
+      const captureFrame = async (): Promise<CapturedFrameResult | null> => {
+        const first = ownedCanvases.values().next().value;
+        if (!first || first.width === 0 || first.height === 0) return null;
+        try {
+          return {
+            dataUrl: first.toDataURL('image/png'),
+            width: first.width,
+            height: first.height,
+            format: 'png',
+          };
+        } catch {
+          return null;
+        }
+      };
+
       return {
         send: inner.send,
         subscribe: inner.subscribe,
+        captureFrame,
         dispose() {
+          unsubSignals?.();
           for (const canvas of ownedCanvases.values()) canvas.remove();
           ownedCanvases.clear();
           inner.dispose();

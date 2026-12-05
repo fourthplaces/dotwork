@@ -38,9 +38,118 @@ export type ComputedNodeState = {
   resolvedTokens?: Record<string, unknown>;
 };
 
+export type ClockModel = 'static' | 'scrubbable' | 'simulation';
+
+export type DropSourceKind =
+  | 'image'
+  | 'pdf'
+  | 'svg'
+  | 'video'
+  | 'audio'
+  | 'text'
+  | 'model3d'
+  | 'pc'
+  | 'unknown';
+
+export type DropActionSpec = {
+  id: string;
+  label: string;
+  description?: string;
+  /** Preferred default action when multiple choices are shown (or sole auto-run action). */
+  defaultAction?: boolean;
+  /** Optional ordered visible pipeline stages rendered on-canvas while the action executes. */
+  pipelineStages?: string[];
+  /** Optional server synthesis style ID if this action invokes backend synthesis. */
+  styleId?: string;
+};
+
+export type CanvasToolSpec = {
+  id: string;
+  label: string;
+  icon?: string;
+  shortcut?: string;
+  cursor?: string;
+};
+
+export type GizmoSpec =
+  | { kind: 'resize-box'; id: string; bounds: Box; label?: string }
+  | { kind: 'translate-2d'; id: string; x: number; y: number; label?: string }
+  | { kind: 'rotate'; id: string; x: number; y: number; angleRad: number; label?: string }
+  | { kind: 'radius-ring'; id: string; x: number; y: number; radius: number; label?: string }
+  | { kind: 'vector-arrow'; id: string; x: number; y: number; dx: number; dy: number; label?: string }
+  | { kind: 'polyline-points'; id: string; points: Array<[number, number]>; closed?: boolean; label?: string };
+
+export type AuthoringEdit =
+  | { kind: 'setProp'; sourceId: string; name: string; value: unknown }
+  | { kind: 'setStyle'; sourceId: string; property: string; value: string }
+  | { kind: 'setVariant'; sourceId: string; variant: string; active: boolean }
+  | { kind: 'setAttr'; sourceId: string; name: string; value: string | null }
+  | { kind: 'moveNode'; sourceId: string; x: number; y: number }
+  | { kind: 'insertNode'; parentSourceId: string; tag: string; attrs?: Record<string, string> }
+  | { kind: 'deleteNode'; sourceId: string }
+  | { kind: 'custom'; op: string; payload: Record<string, unknown> };
+
+export type CapturedFrameResult = {
+  dataUrl: string;
+  width: number;
+  height: number;
+  format: 'png' | 'webp' | 'svg';
+};
+
+export type SignalValue = number | string | boolean;
+
+/** Lightweight shared live driver/signal bus connecting sibling & mounted engines on the stage. */
+export interface SignalBus {
+  get: (name: string) => SignalValue | undefined;
+  set: (name: string, value: SignalValue) => void;
+  subscribe: (name: string, listener: (value: SignalValue) => void) => () => void;
+  snapshot: () => Record<string, SignalValue>;
+}
+
+export function createSignalBus(initial?: Record<string, SignalValue>): SignalBus {
+  const values = new Map<string, SignalValue>(Object.entries(initial ?? {}));
+  const subs = new Map<string, Set<(value: SignalValue) => void>>();
+  return {
+    get: (name) => values.get(name),
+    set: (name, value) => {
+      if (values.get(name) === value) return;
+      values.set(name, value);
+      const set = subs.get(name);
+      if (set) {
+        for (const fn of set) fn(value);
+      }
+      const wildcard = subs.get('*');
+      if (wildcard) {
+        for (const fn of wildcard) fn(value);
+      }
+    },
+    subscribe: (name, listener) => {
+      let set = subs.get(name);
+      if (!set) {
+        set = new Set();
+        subs.set(name, set);
+      }
+      set.add(listener);
+      return () => {
+        set?.delete(listener);
+      };
+    },
+    snapshot: () => Object.fromEntries(values.entries()),
+  };
+}
+
+export type EngineAiManifest = {
+  targetId: string;
+  label: string;
+  summary: string;
+  examplePc?: string;
+  exportFormats?: string[];
+};
+
 export type EngineCapabilities = {
   targetId: string;
   label: string;
+  clockModel?: ClockModel;
   supportsNodeRects: boolean;
   supportsComputedProps: boolean;
   supportsVariants: boolean;
@@ -67,6 +176,8 @@ export type EngineCompileOutput = {
 export type RenderEngineHostContext = {
   /** Shared registry so host engines (like `html`) can mount child target engines (`dotwork/skin`, etc.). */
   registry: RenderEngineRegistry;
+  /** Optional shared cross-engine live signal/driver bus (`scroll`, `pointer`, `audio.bass`, etc.). */
+  signals?: SignalBus;
   /** Optional initial payload (target-specific IR: HtmlCssOutput, Skin, BookDocument, or custom JSON). */
   initialPayload?: unknown;
   /** Optional mount metadata when created as a nested cross-target child inside another engine. */
@@ -81,6 +192,12 @@ export type RenderEngineHostContext = {
 export interface RenderEnginePlugin {
   readonly targetId: string;
   readonly capabilities: EngineCapabilities;
+  /** Declarative canvas toolbar tools contributed by this engine (rendered agnostically by Studio). */
+  readonly canvasTools?: readonly CanvasToolSpec[];
+  /** Declarative drop actions for media dropped onto a canvas running this engine. */
+  dropActions?: (kind: DropSourceKind) => DropActionSpec[];
+  /** Self-describing AI/MCP manifest so agents immediately know how to author for this engine. */
+  readonly aiManifest?: EngineAiManifest;
   createHost: (ctx: RenderEngineHostContext) => StageHost;
 }
 
@@ -116,6 +233,7 @@ export class RenderEngineRegistry {
     if (!plugin) return null;
     return plugin.createHost({
       registry: this,
+      signals: opts?.signals,
       initialPayload: opts?.initialPayload,
       mount: opts?.mount,
     });

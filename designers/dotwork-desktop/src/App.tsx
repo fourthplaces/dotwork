@@ -3,6 +3,16 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import {
+  RenderEngineRegistry,
+  type DropActionSpec,
+  type DropSourceKind,
+  type RenderEnginePlugin,
+} from '@dotwork/stage-protocol';
+import { loadCustomEnginePlugin } from '@dotwork/code-runtime';
+import { htmlEnginePlugin } from '@dotwork/html-host';
+import { brushworkEnginePlugin } from '@dotwork/particle-host';
+import { skinEnginePlugin } from '@dotwork/render-host';
+import {
   DotworkStudio,
   createBrushworkProject,
   createHtmlProject,
@@ -93,15 +103,38 @@ function uint8ToBase64(bytes: Uint8Array): string {
 
 const isTauri = (): boolean => typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 
+function inferDropSourceKind(filename: string): DropSourceKind {
+  const ext = filename.split('.').pop()?.toLowerCase() ?? '';
+  if (ext === 'pdf') return 'pdf';
+  if (ext === 'svg') return 'svg';
+  if (['png', 'jpg', 'jpeg', 'webp', 'gif', 'avif', 'heic'].includes(ext)) return 'image';
+  if (['mov', 'mp4', 'm4v', 'webm'].includes(ext)) return 'video';
+  if (['mp3', 'wav', 'm4a', 'ogg', 'flac'].includes(ext)) return 'audio';
+  if (ext === 'pc') return 'pc';
+  if (['md', 'txt', 'json'].includes(ext)) return 'text';
+  if (['glb', 'gltf', 'obj', 'usdz'].includes(ext)) return 'model3d';
+  return 'unknown';
+}
+
+function tabTargetId(tab: OpenedTab): string {
+  if (tab.targetId) return tab.targetId;
+  if (tab.engine === 'html') return 'html';
+  if (tab.renderModuleId || tab.engine === 'render-module') return 'dotwork/skin';
+  return 'dotwork/brushwork';
+}
+
 function toStudioProject(tab: OpenedTab): StudioProject {
   const collectionTitle = tab.path.split('/').pop() ?? 'Project';
-  if (tab.engine === 'html') {
-    return createHtmlProject({
+  const tid = tabTargetId(tab);
+  if (tid === 'html' || (tid !== 'dotwork/skin' && tid !== 'dotwork/brushwork')) {
+    const base = createHtmlProject({
       id: `desktop-${tab.sessionId}`,
       title: tab.title,
       pcPath: tab.activePcPath ?? 'card.pc',
       collectionTitle,
+      badge: tid === 'html' ? 'HTML' : tid,
     });
+    return { ...base, targetId: tid };
   }
   if (tab.renderModuleId) {
     return createRenderProject({
@@ -142,9 +175,40 @@ export function App(): React.ReactElement {
   const [mediaBusy, setMediaBusy] = useState(false);
   const [projectDrawerOpen, setProjectDrawerOpen] = useState(false);
   const [drawerRefreshToken, setDrawerRefreshToken] = useState(0);
+  const [customPluginsBySession, setCustomPluginsBySession] = useState<
+    Record<string, RenderEnginePlugin[]>
+  >({});
+  const [pendingDropAction, setPendingDropAction] = useState<{
+    sessionId: string;
+    filename: string;
+    kind: DropSourceKind;
+    actions: DropActionSpec[];
+  } | null>(null);
+  const [pipelineRun, setPipelineRun] = useState<{
+    sessionId: string;
+    label: string;
+    stages: string[];
+    activeIdx: number;
+  } | null>(null);
 
   const studioRefs = useRef<Record<string, DotworkStudioHandle | null>>({});
   const exportClearTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const buildRegistryForSession = useCallback(
+    (sessionId?: string | null) => {
+      const reg = new RenderEngineRegistry();
+      reg.register(brushworkEnginePlugin);
+      reg.register(skinEnginePlugin);
+      reg.register(htmlEnginePlugin);
+      if (sessionId) {
+        for (const extra of customPluginsBySession[sessionId] ?? []) {
+          reg.register(extra);
+        }
+      }
+      return reg;
+    },
+    [customPluginsBySession],
+  );
 
   const exportRunning = Boolean(
     exportJob && exportJob.phase !== 'done' && exportJob.phase !== 'error',
@@ -413,6 +477,160 @@ export function App(): React.ReactElement {
     [refreshGallery],
   );
 
+  const executeDropAction = useCallback(
+    async (tab: OpenedTab, action: DropActionSpec) => {
+      setPendingDropAction(null);
+      const stages = action.pipelineStages ?? [];
+      let stageTimer: ReturnType<typeof setInterval> | null = null;
+      if (stages.length > 0) {
+        setPipelineRun({ sessionId: tab.sessionId, label: action.label, stages, activeIdx: 0 });
+        let idx = 0;
+        stageTimer = setInterval(() => {
+          idx = Math.min(idx + 1, stages.length - 1);
+          setPipelineRun((cur) =>
+            cur && cur.sessionId === tab.sessionId ? { ...cur, activeIdx: idx } : cur,
+          );
+        }, 700);
+      }
+
+      try {
+        if (action.styleId) {
+          const res = await fetch(`${tab.endpoint}/synthesize`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ styleId: action.styleId, author: 'designer' }),
+          }).then((r) => r.json());
+          if (!res.ok) {
+            setError(res.error ?? `Failed to run ${action.label}`);
+            return;
+          }
+          if (tab.path.endsWith('.dotproj')) {
+            await invoke('gallery_save', {
+              sessionId: tab.sessionId,
+              path: tab.path,
+              previewPngBase64: null,
+            }).catch(() => {});
+          }
+          setTabs((prev) =>
+            prev.map((t) =>
+              t.sessionId === tab.sessionId
+                ? {
+                    ...t,
+                    isBlank: false,
+                    reloadNonce: (t.reloadNonce ?? 0) + 1,
+                  }
+                : t,
+            ),
+          );
+          setDrawerRefreshToken((n) => n + 1);
+          flashNotice(`${action.label} complete`);
+          void refreshGallery();
+        } else {
+          setDrawerRefreshToken((n) => n + 1);
+          flashNotice(`${action.label} applied`);
+        }
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      } finally {
+        if (stageTimer) clearInterval(stageTimer);
+        setPipelineRun((cur) => (cur?.sessionId === tab.sessionId ? null : cur));
+      }
+    },
+    [flashNotice, refreshGallery],
+  );
+
+  const routePostDropForTab = useCallback(
+    (
+      tab: OpenedTab,
+      firstFilename: string,
+      snapshot: { sources?: unknown[]; styleSuggestions?: unknown } | undefined,
+    ) => {
+      if (tab.isBlank && snapshot?.styleSuggestions) {
+        setPendingMedia({
+          opened: { ...tab, isBlank: false },
+          sources: (snapshot.sources ?? []) as CreatedFromMediaReply['sources'],
+          styleSuggestions: snapshot.styleSuggestions as CreatedFromMediaReply['styleSuggestions'],
+        });
+        return;
+      }
+
+      const reg = buildRegistryForSession(tab.sessionId);
+      const plugin = reg.get(tabTargetId(tab));
+      const kind = inferDropSourceKind(firstFilename);
+      const actions = plugin?.dropActions?.(kind) ?? [];
+      if (actions.length === 1) {
+        void executeDropAction(tab, actions[0]);
+      } else if (actions.length >= 2) {
+        setPendingDropAction({
+          sessionId: tab.sessionId,
+          filename: firstFilename,
+          kind,
+          actions,
+        });
+      }
+    },
+    [buildRegistryForSession, executeDropAction],
+  );
+
+  const switchTabTarget = useCallback(
+    async (tab: OpenedTab, targetId: string) => {
+      try {
+        setError(null);
+        const pcRes = await fetch(`${tab.endpoint}/pc`).then((r) => r.json());
+        const existingCanvases = (pcRes?.index?.canvases ?? []) as Array<{
+          path: string;
+          target: string;
+        }>;
+        let canvasPath = existingCanvases.find((c) => c.target === targetId)?.path;
+        if (!canvasPath) {
+          const created = await fetch(`${tab.endpoint}/pc/canvas`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ target: targetId, author: 'designer' }),
+          }).then((r) => r.json());
+          if (!created.ok) {
+            setError(created.error ?? `Failed to create ${targetId} canvas`);
+            return;
+          }
+          canvasPath = typeof created.path === 'string' ? created.path : undefined;
+          if (tab.path.endsWith('.dotproj')) {
+            await invoke('gallery_save', {
+              sessionId: tab.sessionId,
+              path: tab.path,
+              previewPngBase64: null,
+            }).catch(() => {});
+          }
+        }
+        setTabs((prev) =>
+          prev.map((t) =>
+            t.sessionId === tab.sessionId
+              ? {
+                  ...t,
+                  isBlank: false,
+                  targetId,
+                  engine:
+                    targetId === 'html'
+                      ? 'html'
+                      : targetId === 'dotwork/skin'
+                        ? 'render-module'
+                        : targetId === 'dotwork/brushwork'
+                          ? 'particle'
+                          : 'html',
+                  renderModuleId: targetId === 'dotwork/skin' ? 'currents-wgsl' : null,
+                  activePcPath: canvasPath ?? t.activePcPath,
+                  reloadNonce: (t.reloadNonce ?? 0) + 1,
+                }
+              : t,
+          ),
+        );
+        setDrawerRefreshToken((n) => n + 1);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [],
+  );
+
   const attachDroppedFilesToTab = useCallback(
     async (tab: OpenedTab, files: File[]) => {
       const nonDotwork = files.filter((f) => !f.name.toLowerCase().endsWith('.dotwork'));
@@ -443,22 +661,14 @@ export function App(): React.ReactElement {
           }).catch(() => {});
         }
         setDrawerRefreshToken((n) => n + 1);
-        if (tab.isBlank && res.snapshot?.styleSuggestions) {
-          setPendingMedia({
-            opened: { ...tab, isBlank: false },
-            sources: res.snapshot.sources ?? [],
-            styleSuggestions: res.snapshot.styleSuggestions,
-          });
-        } else {
-          setProjectDrawerOpen(true);
-        }
+        routePostDropForTab(tab, nonDotwork[0].name, res.snapshot);
         flashNotice(`Attached ${nonDotwork.length} source${nonDotwork.length === 1 ? '' : 's'} to ${tab.title}`);
         void refreshGallery();
       } catch (err) {
         setError(err instanceof Error ? err.message : String(err));
       }
     },
-    [flashNotice, refreshGallery],
+    [flashNotice, refreshGallery, routePostDropForTab],
   );
 
   const closeTab = useCallback(
@@ -621,15 +831,7 @@ export function App(): React.ReactElement {
                   }).catch(() => {});
                 }
                 setDrawerRefreshToken((n) => n + 1);
-                if (activeTab.isBlank && res.snapshot?.styleSuggestions) {
-                  setPendingMedia({
-                    opened: { ...activeTab, isBlank: false },
-                    sources: res.snapshot.sources ?? [],
-                    styleSuggestions: res.snapshot.styleSuggestions,
-                  });
-                } else {
-                  setProjectDrawerOpen(true);
-                }
+                routePostDropForTab(activeTab, attachments[0]?.filename ?? 'media.png', res.snapshot);
                 flashNotice(`Attached ${paths.length} source${paths.length === 1 ? '' : 's'} to ${activeTab.title}`);
                 void refreshGallery();
               })
@@ -661,7 +863,43 @@ export function App(): React.ReactElement {
     return () => {
       unlisten?.();
     };
-  }, [activeTabId, activeTab, openProjectPath, flashNotice, refreshGallery]);
+  }, [activeTabId, activeTab, openProjectPath, flashNotice, refreshGallery, routePostDropForTab]);
+
+  // Dynamically discover & load any custom vibe-coded engines stored under `.dotproj/engines/*`
+  useEffect(() => {
+    if (!activeTab) return;
+    let cancelled = false;
+    void fetch(`${activeTab.endpoint}/engines`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then(async (body) => {
+        if (cancelled || !body?.ok) return;
+        const customList = (body.engines?.customEngines ?? []) as Array<{
+          targetId: string;
+          entryPath?: string | null;
+        }>;
+        const loaded: RenderEnginePlugin[] = [];
+        for (const item of customList) {
+          if (!item.entryPath) continue;
+          try {
+            const esmUrl = `${activeTab.endpoint}/engines-esm/${encodeURI(item.entryPath)}`;
+            const plugin = await loadCustomEnginePlugin(esmUrl, {
+              cacheBust: drawerRefreshToken,
+              onError: (err) => setError(`Custom engine ${err.moduleName}: ${err.message}`),
+            });
+            loaded.push(plugin);
+          } catch (err) {
+            setError(err instanceof Error ? err.message : String(err));
+          }
+        }
+        if (!cancelled) {
+          setCustomPluginsBySession((prev) => ({ ...prev, [activeTab.sessionId]: loaded }));
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [activeTab, drawerRefreshToken]);
 
   // Wire native macOS File menu actions (`⌘N`, `⌘O`, `⌘I`, `⌘S`, `⌘1`, `⌘W`).
   useEffect(() => {
@@ -1150,6 +1388,13 @@ export function App(): React.ReactElement {
         {tabs.map((tab) => {
           const isVisible = activeTabId === tab.sessionId;
           const projectEntry = toStudioProject(tab);
+          const tabRegistry = buildRegistryForSession(tab.sessionId);
+          const registeredEngines = tabRegistry.list();
+          const currentTargetId = tabTargetId(tab);
+          const activeDropPrompt =
+            pendingDropAction?.sessionId === tab.sessionId ? pendingDropAction : null;
+          const activePipeline =
+            pipelineRun?.sessionId === tab.sessionId ? pipelineRun : null;
           return (
             <div
               key={tab.sessionId}
@@ -1175,9 +1420,9 @@ export function App(): React.ReactElement {
                     <div className="desk-blank-card">
                       <div className="desk-blank-title">Drop media onto the canvas</div>
                       <div className="desk-blank-sub">
-                        Drop any image, sketch, video, SVG, audio, or <code>.pc</code> file — Dotwork
-                        extracts shared tokens into <code>theme.pc</code> and lets you pick a target
-                        rendering engine.
+                        Drop any image, sketch, <strong>PDF</strong>, video, SVG, audio, or{' '}
+                        <code>.pc</code> file — Dotwork extracts shared tokens into{' '}
+                        <code>theme.pc</code> and lets you pick a target rendering engine.
                       </div>
                       <div className="desk-blank-actions">
                         <button
@@ -1208,86 +1453,112 @@ export function App(): React.ReactElement {
                       </div>
                       <div className="desk-blank-or">or start a blank canvas directly</div>
                       <div className="desk-blank-engines">
-                        {(
-                          [
-                            ['dotwork/brushwork', 'Brushwork'],
-                            ['dotwork/skin', 'GPU Skin'],
-                            ['html', 'HTML / CSS'],
-                          ] as const
-                        ).map(([target, label]) => (
+                        {registeredEngines.map((eng) => (
                           <button
-                            key={target}
+                            key={eng.targetId}
                             type="button"
                             className="desk-mini-pill"
-                            onClick={async () => {
-                              try {
-                                const res = await fetch(`${tab.endpoint}/pc/canvas`, {
-                                  method: 'POST',
-                                  headers: { 'Content-Type': 'application/json' },
-                                  body: JSON.stringify({ target, author: 'designer' }),
-                                }).then((r) => r.json());
-                                if (!res.ok) {
-                                  setError(res.error ?? 'Failed to create canvas');
-                                  return;
-                                }
-                                if (tab.path.endsWith('.dotproj')) {
-                                  await invoke('gallery_save', {
-                                    sessionId: tab.sessionId,
-                                    path: tab.path,
-                                    previewPngBase64: null,
-                                  }).catch(() => {});
-                                }
-                                setTabs((prev) =>
-                                  prev.map((t) =>
-                                    t.sessionId === tab.sessionId
-                                      ? {
-                                          ...t,
-                                          isBlank: false,
-                                          engine:
-                                            target === 'html'
-                                              ? 'html'
-                                              : target === 'dotwork/skin'
-                                                ? 'render-module'
-                                                : 'particle',
-                                          renderModuleId: target === 'dotwork/skin' ? 'currents-wgsl' : null,
-                                          activePcPath: typeof res.path === 'string' ? res.path : t.activePcPath,
-                                          reloadNonce: (t.reloadNonce ?? 0) + 1,
-                                        }
-                                      : t,
-                                  ),
-                                );
-                                setDrawerRefreshToken((n) => n + 1);
-                                flashNotice(`Created ${res.path} (${label})`);
-                              } catch (err) {
-                                setError(err instanceof Error ? err.message : String(err));
-                              }
-                            }}
+                            onClick={() => void switchTabTarget(tab, eng.targetId)}
                           >
-                            + {label}
+                            + {eng.capabilities.label}
                           </button>
                         ))}
                       </div>
                     </div>
                   </div>
                 ) : (
-                  <DotworkStudio
-                    key={`${tab.sessionId}:${tab.reloadNonce ?? 0}`}
-                    ref={(handle) => {
-                      studioRefs.current[tab.sessionId] = handle;
-                    }}
-                    project={projectEntry}
-                    sessionId={tab.sessionId}
-                    endpoint={tab.endpoint}
-                    layout="full"
-                    onDirty={() =>
-                      setDirtyByTab((prev) =>
-                        prev[tab.sessionId] ? prev : { ...prev, [tab.sessionId]: true },
-                      )
-                    }
-                    onExportDotwork={handleExportDotwork}
-                    onExportProgress={handleExportProgress}
-                    onImportDotworkFile={createFromDroppedDotwork}
-                  />
+                  <>
+                    <div className="desk-target-switcher" role="tablist" aria-label="Target Engine">
+                      {registeredEngines.map((eng) => {
+                        const isActive = eng.targetId === currentTargetId;
+                        return (
+                          <button
+                            key={eng.targetId}
+                            type="button"
+                            role="tab"
+                            aria-selected={isActive}
+                            className={`desk-target-pill${isActive ? ' active' : ''}`}
+                            onClick={() => {
+                              if (!isActive) void switchTabTarget(tab, eng.targetId);
+                            }}
+                          >
+                            {eng.capabilities.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <DotworkStudio
+                      key={`${tab.sessionId}:${tab.reloadNonce ?? 0}`}
+                      ref={(handle) => {
+                        studioRefs.current[tab.sessionId] = handle;
+                      }}
+                      project={projectEntry}
+                      sessionId={tab.sessionId}
+                      endpoint={tab.endpoint}
+                      layout="full"
+                      enginePlugins={customPluginsBySession[tab.sessionId]}
+                      onDirty={() =>
+                        setDirtyByTab((prev) =>
+                          prev[tab.sessionId] ? prev : { ...prev, [tab.sessionId]: true },
+                        )
+                      }
+                      onExportDotwork={handleExportDotwork}
+                      onExportProgress={handleExportProgress}
+                      onImportDotworkFile={createFromDroppedDotwork}
+                    />
+
+                    {activeDropPrompt ? (
+                      <div className="desk-drop-action-bar" role="dialog" aria-label="Choose drop action">
+                        <div className="desk-drop-action-head">
+                          <span>
+                            Dropped <strong>{activeDropPrompt.filename}</strong> ({activeDropPrompt.kind})
+                          </span>
+                          <button
+                            type="button"
+                            className="desk-mini-pill"
+                            onClick={() => setPendingDropAction(null)}
+                          >
+                            Dismiss
+                          </button>
+                        </div>
+                        <div className="desk-drop-action-row">
+                          {activeDropPrompt.actions.map((act) => (
+                            <button
+                              key={act.id}
+                              type="button"
+                              className={`desk-drop-action-btn${act.defaultAction ? ' primary' : ''}`}
+                              onClick={() => void executeDropAction(tab, act)}
+                            >
+                              <span className="desk-drop-action-label">{act.label}</span>
+                              {act.description ? (
+                                <span className="desk-drop-action-desc">{act.description}</span>
+                              ) : null}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    ) : null}
+
+                    {activePipeline ? (
+                      <div className="desk-pipeline-overlay" role="status" aria-live="polite">
+                        {activePipeline.stages.map((stage, idx) => {
+                          const state =
+                            idx < activePipeline.activeIdx
+                              ? 'done'
+                              : idx === activePipeline.activeIdx
+                                ? 'active'
+                                : 'pending';
+                          return (
+                            <span key={stage} className={`desk-pipeline-step ${state}`}>
+                              {state === 'done' ? '✓' : state === 'active' ? '●' : '○'} {stage}
+                              {idx < activePipeline.stages.length - 1 ? ' →' : ''}
+                            </span>
+                          );
+                        })}
+                      </div>
+                    ) : null}
+                  </>
                 )}
               </div>
             </div>

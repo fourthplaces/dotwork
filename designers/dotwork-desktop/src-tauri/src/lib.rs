@@ -647,8 +647,8 @@ async fn pick_create_from_media(
         .add_filter(
             "Inspiration Media",
             &[
-                "png", "jpg", "jpeg", "webp", "gif", "svg", "mov", "mp4", "m4v", "webm", "mp3",
-                "wav", "m4a", "pc", "md", "txt",
+                "png", "jpg", "jpeg", "webp", "gif", "svg", "pdf", "mov", "mp4", "m4v", "webm",
+                "mp3", "wav", "m4a", "pc", "md", "txt",
             ],
         )
         .pick_files()
@@ -692,8 +692,8 @@ async fn pick_add_media_to_session(
         .add_filter(
             "Inspiration Media",
             &[
-                "png", "jpg", "jpeg", "webp", "gif", "svg", "mov", "mp4", "m4v", "webm", "mp3",
-                "wav", "m4a", "pc", "md", "txt",
+                "png", "jpg", "jpeg", "webp", "gif", "svg", "pdf", "mov", "mp4", "m4v", "webm",
+                "mp3", "wav", "m4a", "pc", "md", "txt",
             ],
         )
         .pick_files()

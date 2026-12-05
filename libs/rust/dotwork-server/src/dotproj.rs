@@ -194,6 +194,8 @@ pub struct DotprojArchive {
     pub pc_files: BTreeMap<String, String>,
     /// Map of relative path under `code/` -> UTF-8 backing component / behavior script source (`*.ts`, `*.tsx`, `*.js`).
     pub code_files: BTreeMap<String, String>,
+    /// Map of relative path under `engines/` -> custom vibe-coded engine files (`<name>/schema.json`, `<name>/engine.ts`).
+    pub engine_files: BTreeMap<String, String>,
     /// Map of thread name -> reference-based chat messages (`conversations/<thread>.jsonl`).
     pub conversation_logs: BTreeMap<String, Vec<ConversationMessage>>,
 }
@@ -275,6 +277,7 @@ impl DotprojArchive {
             sources_files: BTreeMap::new(),
             pc_files: BTreeMap::new(),
             code_files: BTreeMap::new(),
+            engine_files: BTreeMap::new(),
             conversation_logs: BTreeMap::new(),
         }
     }
@@ -374,6 +377,21 @@ impl DotprojArchive {
                     clean.to_string()
                 } else {
                     format!("code/{clean}")
+                };
+                zip.start_file(path, deflated).map_err(|e| e.to_string())?;
+                zip.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
+            }
+
+            // 4c. Embedded custom rendering engines under `engines/`
+            for (rel, text) in &self.engine_files {
+                let clean = rel.trim_start_matches('/');
+                if clean.contains("..") || clean.is_empty() {
+                    continue;
+                }
+                let path = if clean.starts_with("engines/") {
+                    clean.to_string()
+                } else {
+                    format!("engines/{clean}")
                 };
                 zip.start_file(path, deflated).map_err(|e| e.to_string())?;
                 zip.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
@@ -488,6 +506,17 @@ impl DotprojArchive {
             }
             std::fs::write(dst, text.as_bytes()).map_err(|e| e.to_string())?;
         }
+        for (rel, text) in &self.engine_files {
+            let clean = rel.trim_start_matches('/').trim_start_matches("engines/");
+            if clean.is_empty() || clean.contains("..") {
+                continue;
+            }
+            let dst = dir.join("engines").join(clean);
+            if let Some(p) = dst.parent() {
+                std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
+            }
+            std::fs::write(dst, text.as_bytes()).map_err(|e| e.to_string())?;
+        }
         for (thread, msgs) in &self.conversation_logs {
             let dst = dir
                 .join("conversations")
@@ -565,6 +594,13 @@ impl DotprojArchive {
                 code_files.insert(k, s);
             }
         }
+        let engine_raw = collect_dir_files(&dir.join("engines"))?;
+        let mut engine_files = BTreeMap::new();
+        for (k, v) in engine_raw {
+            if let Ok(s) = String::from_utf8(v) {
+                engine_files.insert(k, s);
+            }
+        }
         let conv_raw = collect_dir_files(&dir.join("conversations"))?;
         let mut conversation_logs = BTreeMap::new();
         for (k, v) in conv_raw {
@@ -582,6 +618,7 @@ impl DotprojArchive {
             sources_files,
             pc_files,
             code_files,
+            engine_files,
             conversation_logs,
         })
     }
@@ -662,6 +699,7 @@ impl DotprojArchive {
         let mut sources_files = BTreeMap::new();
         let mut pc_files = BTreeMap::new();
         let mut code_files = BTreeMap::new();
+        let mut engine_files = BTreeMap::new();
         let mut conversation_logs = BTreeMap::new();
 
         for i in 0..archive.len() {
@@ -697,6 +735,12 @@ impl DotprojArchive {
                     file.read_to_string(&mut text).map_err(|e| e.to_string())?;
                     code_files.insert(rel.to_string(), text);
                 }
+            } else if let Some(rel) = name.strip_prefix("engines/") {
+                if !rel.is_empty() {
+                    let mut text = String::new();
+                    file.read_to_string(&mut text).map_err(|e| e.to_string())?;
+                    engine_files.insert(rel.to_string(), text);
+                }
             } else if let Some(rel) = name.strip_prefix("conversations/") {
                 if let Some(stem) = rel.strip_suffix(".jsonl") {
                     if !stem.is_empty() {
@@ -716,6 +760,7 @@ impl DotprojArchive {
             sources_files,
             pc_files,
             code_files,
+            engine_files,
             conversation_logs,
         })
     }

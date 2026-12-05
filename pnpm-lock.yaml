@@ -20,6 +20,9 @@ importers:
 
   designers/dotwork-desktop:
     dependencies:
+      '@dotwork/code-runtime':
+        specifier: workspace:*
+        version: link:../../libs/code-runtime
       '@dotwork/html-host':
         specifier: workspace:*
         version: link:../../libs/html-host
@@ -104,7 +107,11 @@ importers:
         specifier: ^7.0.0
         version: 7.3.8(@types/node@22.20.7)(tsx@4.23.15)
 
-  libs/code-runtime: {}
+  libs/code-runtime:
+    dependencies:
+      '@dotwork/stage-protocol':
+        specifier: workspace:*
+        version: link:../stage-protocol
 
   libs/html-host:
     dependencies:

@@ -77,6 +77,20 @@ pub struct ComputedNodeState {
     pub resolved_tokens: BTreeMap<String, Value>,
 }
 
+/// Time/simulation model advertised by a rendering engine so timelines, filmstrip capture,
+/// and video/GIF exporters behave deterministically across static UI, shaders, and simulations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ClockModel {
+    /// Static or event-driven layout (`html`, `ui`, print): 0fps until edited or interacted with.
+    #[default]
+    Static,
+    /// Stateless-in-time (`dotwork/skin`, keyframed motion): instantaneous seek to any `t`.
+    Scrubbable,
+    /// Stateful frame-to-frame simulation (`dotwork/brushwork`, fluid/game engines): needs `reset` + fixed `step(dt)`.
+    Simulation,
+}
+
 /// Declarative capability flags advertised by every registered rendering engine so the
 /// Designer shell enables/disables affordances without hardcoded engine name checks.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -84,6 +98,8 @@ pub struct ComputedNodeState {
 pub struct EngineCapabilities {
     pub target_id: String,
     pub label: String,
+    #[serde(default)]
+    pub clock_model: ClockModel,
     pub supports_node_rects: bool,
     pub supports_computed_props: bool,
     pub supports_variants: bool,

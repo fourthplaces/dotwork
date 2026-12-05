@@ -2,10 +2,12 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   createBehaviorRunner,
+  guardEnginePlugin,
   mountGuardedBackingComponent,
   type BackingComponentContext,
   type CodeRuntimeError,
 } from '../src/index.ts';
+import { createSignalBus, RenderEngineRegistry } from '@dotwork/stage-protocol';
 
 interface MockEl {
   tagName: string;
@@ -192,4 +194,69 @@ test('createBehaviorRunner runs portable behavior.js zero-DOM and blocks browser
   ]);
 
   runner.dispose();
+});
+
+test('guardEnginePlugin isolates broken vibe-coded engines and forwards SignalBus + dropActions', () => {
+  const doc = createMockDom();
+  const container = doc.createElement('div');
+  const errors: CodeRuntimeError[] = [];
+
+  const brokenPlugin = guardEnginePlugin(
+    {
+      targetId: 'custom/broken-sim',
+      capabilities: {
+        targetId: 'custom/broken-sim',
+        label: 'Broken Sim',
+        clockModel: 'simulation',
+        supportsNodeRects: true,
+        supportsComputedProps: false,
+        supportsVariants: false,
+        supportsTimeline: false,
+        supportsScenes: false,
+        supportsDrivers: true,
+        supportsCues: false,
+        supportsRollSweep: false,
+        supportsCutout: false,
+        supportsMultiSurface: false,
+        supportsChildMounts: false,
+        supportsBundleExport: false,
+      },
+      dropActions: () => [
+        { id: 'stamp', label: 'Stamp onto Canvas', defaultAction: true },
+      ],
+      createHost() {
+        return {
+          send() {
+            throw new Error('Shader uniform exploded');
+          },
+          subscribe: () => () => {},
+          dispose() {},
+          authoring: {
+            attachSurfaceElement() {},
+          },
+        };
+      },
+    },
+    { onError: (e) => errors.push(e) },
+  );
+
+  const reg = new RenderEngineRegistry();
+  reg.register(brokenPlugin);
+  assert.equal(brokenPlugin.dropActions?.('image').length, 1);
+
+  const bus = createSignalBus({ wetness: 0.5 });
+  const seenSignals: unknown[] = [];
+  bus.subscribe('wetness', (v) => seenSignals.push(v));
+  bus.set('wetness', 0.9);
+  assert.deepEqual(seenSignals, [0.9]);
+
+  const host = reg.createHost('custom/broken-sim', { signals: bus });
+  assert.ok(host);
+  host.authoring?.attachSurfaceElement?.('main', container);
+  host.send({ kind: 'resetSim' });
+
+  assert.equal(errors.length, 1);
+  assert.equal(errors[0].message, 'Shader uniform exploded');
+  const card = container.children[0] as unknown as MockEl;
+  assert.equal(card.getAttribute('data-dotwork-code-error'), 'true');
 });

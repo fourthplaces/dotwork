@@ -1,7 +1,10 @@
 // Public front door for `@dotwork/html-host`.
 export {
+  HTML_AI_MANIFEST,
+  HTML_CANVAS_TOOLS,
   HTML_ENGINE_CAPABILITIES,
   createHtmlStageHost,
+  htmlDropActions,
   htmlEnginePlugin,
   type HtmlStageHostOptions,
 } from './htmlStageHost.ts';

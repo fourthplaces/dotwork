@@ -7,7 +7,15 @@
 //     candidates, undo/redo, source slot read, bundle export, multi-canvas board management).
 
 import type { Box } from './geom.ts';
-import type { ComputedNodeState, NodeRect, RenderedNode } from './engine.ts';
+import type {
+  AuthoringEdit,
+  CapturedFrameResult,
+  ComputedNodeState,
+  DropSourceKind,
+  GizmoSpec,
+  NodeRect,
+  RenderedNode,
+} from './engine.ts';
 
 export type BookEntity = Record<string, unknown>;
 
@@ -356,7 +364,9 @@ export type RendererFact =
   | { kind: 'historySynced'; canUndo: boolean; canRedo: boolean }
   | { kind: 'nodeRectsUpdated'; rects: Record<string, NodeRect> }
   | { kind: 'computedUpdated'; state: ComputedNodeState }
-  | { kind: 'nodesSynced'; nodes: RenderedNode[] };
+  | { kind: 'nodesSynced'; nodes: RenderedNode[] }
+  | { kind: 'gizmosUpdated'; nodeId: string; gizmos: GizmoSpec[] }
+  | { kind: 'editsEmitted'; edits: AuthoringEdit[] };
 
 /**
  * Optional studio-only authoring capability implemented symmetrically by RenderHost, ParticleHost,
@@ -398,12 +408,41 @@ export type AuthoringHost = {
   attachCanvasElement?: (canvasId: string, canvas: HTMLCanvasElement | null) => void;
   /** Generalized container mount for any engine (HTML/CSS Shadow DOM, GPU canvas, SVG, custom). */
   attachSurfaceElement?: (surfaceId: SurfaceId, container: HTMLElement | null) => void;
+  /** Declarative gizmos for the currently selected node (rendered by unified ToolsLayer). */
+  getGizmos?: (nodeId: string) => GizmoSpec[];
+  /** Forward active canvas-tool pointer gestures (`paint`, `text`, `spawn`, etc.) into the engine. */
+  onToolPointer?: (event: {
+    phase: 'down' | 'move' | 'up';
+    toolId: string;
+    x: number;
+    y: number;
+    shiftKey?: boolean;
+    altKey?: boolean;
+  }) => void;
+  /** Handle an engine-declared `dropAction` on a dropped media source. */
+  onDropAction?: (
+    actionId: string,
+    source: {
+      id: string;
+      kind: DropSourceKind;
+      filename: string;
+      url?: string;
+      palette?: string[];
+    },
+  ) => void | Promise<void>;
 };
 
 export type StageHost = {
   send: (command: RendererCommand) => void;
   subscribe: (listener: (fact: RendererFact) => void) => () => void;
   dispose: () => void;
+  /** Engine-owned frame capture for AI Live Eyes, thumbnails, filmstrips, and media export. */
+  captureFrame?: (opts?: {
+    width?: number;
+    height?: number;
+    time?: number;
+    format?: 'png' | 'webp' | 'svg';
+  }) => Promise<CapturedFrameResult | null>;
   /** Optional authoring capability (present on studio-authorable hosts like RenderBoardHost). */
   readonly authoring?: AuthoringHost;
 };

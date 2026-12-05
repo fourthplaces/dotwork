@@ -1034,3 +1034,67 @@ public component InteractiveCard {
     assert!(behavior_js.contains("__dotworkBehavior"));
     assert!(behavior_js.contains("onTick"));
 }
+
+#[tokio::test]
+async fn custom_project_engine_registers_schema_bundles_esm_and_compiles_pc() {
+    let store = SessionStore::new(
+        LlmDesignerProvider::from_env(),
+        AutoVisionProvider::from_env(),
+        false,
+    );
+    let (sid, _, _) = store
+        .open_session(OpenSessionInput {
+            source_path: Some(currents_dir()),
+            ..Default::default()
+        })
+        .expect("open session");
+
+    let schema_json = include_str!("../../../../examples/paperclip/engines/watercolor-sim/schema.json");
+    let schema_res = store
+        .write_engine_file(&sid, "watercolor-sim/schema.json", schema_json)
+        .expect("write watercolor schema");
+    assert_eq!(schema_res["bundleOk"], true);
+
+    let engine_ts = r#"export const plugin = {
+  targetId: "custom/watercolor",
+  capabilities: { targetId: "custom/watercolor", label: "Watercolor", clockModel: "simulation" },
+  createHost: () => ({ send() {}, subscribe: () => () => {}, dispose() {} }),
+};
+"#;
+    let engine_res = store
+        .write_engine_file(&sid, "watercolor-sim/engine.ts", engine_ts)
+        .expect("write watercolor engine.ts");
+    assert_eq!(engine_res["bundleOk"], true);
+
+    store
+        .write_pc_file(
+            &sid,
+            "lagoon.pc",
+            r##"target custom/watercolor
+public component Lagoon {
+  render Paper sheet(tint: "#f5f0e6", wetness: 0.7) {
+    Wash bloom(color: "#2a9d8f", x: 0.5, y: 0.5, radius: 0.25)
+  }
+}
+"##,
+            "ai",
+        )
+        .expect("write lagoon.pc");
+
+    // Validation recognizes `custom/watercolor` via project `engines/watercolor-sim/schema.json`!
+    let validation = store.validate_pc_workspace(&sid, false).expect("validate");
+    assert_eq!(validation["ok"], true, "validation failed: {validation}");
+
+    // Compile `lagoon.pc` through generic JSON lowering
+    let compiled = store
+        .compile_pc_engine(&sid, "lagoon.pc")
+        .expect("compile custom watercolor pc");
+    assert_eq!(compiled["targetId"], "custom/watercolor");
+
+    // Bundle `engines/watercolor-sim/engine.ts` to live ESM
+    let esm = store
+        .bundle_engine_file(&sid, "watercolor-sim/engine.ts")
+        .expect("bundle engine esm");
+    assert!(esm.ok);
+    assert!(esm.js.contains("custom/watercolor"));
+}

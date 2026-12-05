@@ -8,6 +8,11 @@ import type {
 } from '@dotwork/code-runtime';
 import type {
   AuthoringHost,
+  CanvasToolSpec,
+  CapturedFrameResult,
+  DropActionSpec,
+  DropSourceKind,
+  EngineAiManifest,
   EngineCapabilities,
   InspectorControlValue,
   RenderEngineHostContext,
@@ -23,6 +28,7 @@ import type { HtmlCssOutput, HtmlPatch } from './types.ts';
 export const HTML_ENGINE_CAPABILITIES: EngineCapabilities = {
   targetId: 'html',
   label: 'HTML / CSS / React',
+  clockModel: 'static',
   supportsNodeRects: true,
   supportsComputedProps: true,
   supportsVariants: true,
@@ -35,6 +41,50 @@ export const HTML_ENGINE_CAPABILITIES: EngineCapabilities = {
   supportsMultiSurface: true,
   supportsChildMounts: true,
   supportsBundleExport: true,
+};
+
+export const HTML_CANVAS_TOOLS: readonly CanvasToolSpec[] = [
+  { id: 'select', label: 'Select', shortcut: 'V', cursor: 'default' },
+  { id: 'frame', label: 'Frame', shortcut: 'F', cursor: 'crosshair' },
+  { id: 'text', label: 'Text', shortcut: 'T', cursor: 'text' },
+  { id: 'box', label: 'Box', shortcut: 'R', cursor: 'crosshair' },
+  { id: 'image', label: 'Image', shortcut: 'I', cursor: 'copy' },
+];
+
+export function htmlDropActions(kind: DropSourceKind): DropActionSpec[] {
+  if (kind === 'image' || kind === 'pdf' || kind === 'svg') {
+    return [
+      {
+        id: 'embed-image',
+        label: 'Embed Image Layer',
+        description: 'Embed directly into the HTML layout and extract shared tokens to theme.pc',
+        defaultAction: true,
+        styleId: 'html-card',
+      },
+    ];
+  }
+  if (kind === 'video') {
+    return [
+      {
+        id: 'embed-video',
+        label: 'Embed Video Element',
+        description: 'Insert a looping HTML video element',
+        defaultAction: true,
+        styleId: 'html-card',
+      },
+    ];
+  }
+  return [];
+}
+
+export const HTML_AI_MANIFEST: EngineAiManifest = {
+  targetId: 'html',
+  label: 'HTML / CSS / React',
+  summary:
+    'Zero-cascade scoped HTML/CSS/React layout engine with live Shadow DOM patching, named slots, dynamic CSS vars, and live mounted child canvases.',
+  examplePc:
+    'target html\npublic component Card {\n  prop title = "Hello"\n  render article root {\n    style { padding: 16px; border-radius: 12px }\n    h2 heading { text title }\n  }\n}\n',
+  exportFormats: ['react', 'html', 'css', 'pc'],
 };
 
 export interface HtmlStageHostOptions {
@@ -207,12 +257,28 @@ export function createHtmlStageHost(
     listeners.clear();
   };
 
+  const captureFrame = async (opts?: {
+    width?: number;
+    height?: number;
+    format?: 'png' | 'webp' | 'svg';
+  }): Promise<CapturedFrameResult | null> => {
+    if (!latestPayload) return null;
+    const width = Math.max(64, Math.round(opts?.width ?? 640));
+    const height = Math.max(64, Math.round(opts?.height ?? 400));
+    const css = (latestPayload.css ?? '').replace(/</g, '&lt;');
+    const title = latestPayload.components[0]?.name ?? 'HTML Canvas';
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"><foreignObject width="100%" height="100%"><div xmlns="http://www.w3.org/1999/xhtml" style="width:100%;height:100%;background:#0e1018;color:#f4f5f7;font-family:system-ui,sans-serif;padding:16px;box-sizing:border-box;"><style>${css}</style><div>${title}</div></div></foreignObject></svg>`;
+    const dataUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+    return { dataUrl, width, height, format: 'svg' };
+  };
+
   return {
     send,
     subscribe(listener) {
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
+    captureFrame,
     dispose,
     authoring,
   };
@@ -221,6 +287,9 @@ export function createHtmlStageHost(
 export const htmlEnginePlugin: RenderEnginePlugin = {
   targetId: 'html',
   capabilities: HTML_ENGINE_CAPABILITIES,
+  canvasTools: HTML_CANVAS_TOOLS,
+  dropActions: htmlDropActions,
+  aiManifest: HTML_AI_MANIFEST,
   createHost: (ctx) => createHtmlStageHost(ctx),
 };
 
