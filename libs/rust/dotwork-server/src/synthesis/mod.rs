@@ -76,6 +76,7 @@ pub struct EngineSynthesisResult {
 
 pub type HostVisionFuture<'a> = Pin<Box<dyn Future<Output = Result<VisionResult, String>> + Send + 'a>>;
 pub type HostAiJsonFuture<'a> = Pin<Box<dyn Future<Output = Result<Value, String>> + Send + 'a>>;
+pub type HostAiImageFuture<'a> = Pin<Box<dyn Future<Output = Result<Vec<u8>, String>> + Send + 'a>>;
 pub type EngineSynthesisFuture<'a> =
     Pin<Box<dyn Future<Output = Result<EngineSynthesisResult, String>> + Send + 'a>>;
 
@@ -92,6 +93,15 @@ pub trait SynthesisHost: Send + Sync {
         user_prompt: &'a str,
         images: &'a [VisionImageInput],
     ) -> HostAiJsonFuture<'a>;
+
+    /// Generate a full-color painted illustration conditioned on a rough sketch or reference image.
+    fn ai_generate_image<'a>(
+        &'a self,
+        _prompt: &'a str,
+        _reference_images: &'a [VisionImageInput],
+    ) -> HostAiImageFuture<'a> {
+        Box::pin(async { Err("Image generation unavailable on this SynthesisHost.".to_string()) })
+    }
 
     fn report_progress(&self, progress: SynthesisProgress);
 }

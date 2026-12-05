@@ -64,6 +64,7 @@ pub struct VisionImageInput {
 
 pub type DesignerFuture<'a> = Pin<Box<dyn Future<Output = Result<DesignerTurnOutput, String>> + Send + 'a>>;
 pub type VisionJsonFuture<'a> = Pin<Box<dyn Future<Output = Result<Value, String>> + Send + 'a>>;
+pub type GenerateImageFuture<'a> = Pin<Box<dyn Future<Output = Result<Vec<u8>, String>> + Send + 'a>>;
 
 pub trait DesignerProvider: Send + Sync {
     fn capabilities(&self) -> DesignerCapabilities;
@@ -80,6 +81,16 @@ pub trait DesignerProvider: Send + Sync {
     ) -> VisionJsonFuture<'a> {
         Box::pin(async { Err("Vision JSON is not supported by this provider.".to_string()) })
     }
+
+    /// Generic image-conditioned illustration generator (e.g. turning rough doodles/sketches into
+    /// full-color painted illustrations while preserving silhouette and layout).
+    fn generate_image<'a>(
+        &'a self,
+        _prompt: &'a str,
+        _reference_images: &'a [VisionImageInput],
+    ) -> GenerateImageFuture<'a> {
+        Box::pin(async { Err("Image generation is not supported by this provider.".to_string()) })
+    }
 }
 
 pub struct LlmDesignerProvider {
@@ -87,6 +98,8 @@ pub struct LlmDesignerProvider {
     provider: String,
     model: String,
     api_key: String,
+    gemini_key: Option<String>,
+    image_model: String,
     has_gemini: bool,
     has_anthropic: bool,
 }
@@ -102,7 +115,7 @@ impl LlmDesignerProvider {
         let has_gemini = gemini_key.is_some();
         let has_anthropic = anthropic_key.is_some();
 
-        let (provider, api_key) = match (pref.as_str(), gemini_key, anthropic_key) {
+        let (provider, api_key) = match (pref.as_str(), gemini_key.clone(), anthropic_key) {
             ("gemini", Some(k), _) => ("gemini".to_string(), k),
             ("anthropic", _, Some(k)) => ("anthropic".to_string(), k),
             (_, Some(k), _) => ("gemini".to_string(), k),
@@ -119,12 +132,16 @@ impl LlmDesignerProvider {
                 String::new()
             }
         });
+        let image_model = env_non_empty("DOTWORK_IMAGE_MODEL")
+            .unwrap_or_else(|| "gemini-2.5-flash-image".to_string());
 
         Arc::new(Self {
             http: reqwest::Client::new(),
             provider,
             model,
             api_key,
+            gemini_key,
+            image_model,
             has_gemini,
             has_anthropic,
         })
@@ -181,9 +198,102 @@ impl DesignerProvider for LlmDesignerProvider {
             extract_json_value(&raw_text)
         })
     }
+
+    fn generate_image<'a>(
+        &'a self,
+        prompt: &'a str,
+        reference_images: &'a [VisionImageInput],
+    ) -> GenerateImageFuture<'a> {
+        Box::pin(async move {
+            let Some(ref key) = self.gemini_key else {
+                return Err(
+                    "Image generation requires GEMINI_API_KEY or GOOGLE_API_KEY on dotwork-server."
+                        .to_string(),
+                );
+            };
+            self.call_gemini_image(key, prompt, reference_images).await
+        })
+    }
 }
 
 impl LlmDesignerProvider {
+    async fn call_gemini_image(
+        &self,
+        key: &str,
+        prompt: &str,
+        reference_images: &[VisionImageInput],
+    ) -> Result<Vec<u8>, String> {
+        use base64::engine::general_purpose::STANDARD as B64;
+        use base64::Engine as _;
+
+        let mut parts = vec![json!({ "text": prompt })];
+        for img in reference_images.iter().take(2) {
+            let clean = img.data_base64.split(',').next_back().unwrap_or(&img.data_base64);
+            if !clean.is_empty() {
+                parts.push(json!({
+                    "inline_data": { "mime_type": img.mime_type, "data": clean }
+                }));
+            }
+        }
+
+        let candidates = [
+            self.image_model.as_str(),
+            "gemini-2.0-flash-preview-image-generation",
+            "gemini-2.0-flash-exp-image-generation",
+        ];
+        let mut last_err = String::new();
+        for model in candidates {
+            let url = format!(
+                "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={key}"
+            );
+            let resp = match self
+                .http
+                .post(&url)
+                .json(&json!({
+                    "contents": [{ "role": "user", "parts": parts }],
+                    "generationConfig": {
+                        "responseModalities": ["IMAGE", "TEXT"],
+                        "temperature": 0.65
+                    }
+                }))
+                .send()
+                .await
+            {
+                Ok(r) => r,
+                Err(e) => {
+                    last_err = format!("Gemini image request ({model}) failed: {e}");
+                    continue;
+                }
+            };
+            if !resp.status().is_success() {
+                let status = resp.status();
+                let txt = resp.text().await.unwrap_or_default();
+                last_err = format!("Gemini image ({model}) returned {status}: {txt}");
+                continue;
+            }
+            let body: Value = resp.json().await.map_err(|e| e.to_string())?;
+            if let Some(parts_arr) = body
+                .pointer("/candidates/0/content/parts")
+                .and_then(Value::as_array)
+            {
+                for part in parts_arr {
+                    let b64 = part
+                        .pointer("/inlineData/data")
+                        .or_else(|| part.pointer("/inline_data/data"))
+                        .and_then(Value::as_str);
+                    if let Some(data_str) = b64 {
+                        if let Ok(bytes) = B64.decode(data_str) {
+                            if !bytes.is_empty() {
+                                return Ok(bytes);
+                            }
+                        }
+                    }
+                }
+            }
+            last_err = format!("Gemini image ({model}) returned no image bytes.");
+        }
+        Err(last_err)
+    }
     async fn call_gemini_raw(
         &self,
         system: &str,

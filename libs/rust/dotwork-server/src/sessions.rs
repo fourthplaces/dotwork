@@ -1713,6 +1713,16 @@ impl SessionStore {
                     .vision_json(system_prompt, user_prompt, images)
             }
 
+            fn ai_generate_image<'a>(
+                &'a self,
+                prompt: &'a str,
+                reference_images: &'a [crate::designer::VisionImageInput],
+            ) -> crate::synthesis::HostAiImageFuture<'a> {
+                self.store
+                    .designer
+                    .generate_image(prompt, reference_images)
+            }
+
             fn report_progress(&self, progress: crate::synthesis::SynthesisProgress) {
                 if let Ok(payload) = serde_json::to_value(&progress) {
                     self.store

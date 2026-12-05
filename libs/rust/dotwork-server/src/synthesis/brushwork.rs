@@ -238,38 +238,159 @@ impl EngineSynthesizer for BrushworkSynthesizer {
             );
 
             let multi = req.style_id == "brushwork-storyboard" && visuals.len() > 1;
+            let mut derived_updates = Vec::new();
+            let mut illustrated_by_source: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+            let mut cutout_by_source: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+            let mut refined_sources = req.sources.clone();
+            let mut sketch_feeling_note: Option<String> = None;
+
             if !multi {
                 if let Some((src, bytes)) = visuals.first() {
                     if let Ok(img) = image::load_from_memory(bytes) {
-                        // Optional Vision LLM Art Director pass when an LLM key is configured
-                        let ai_plan = try_ai_art_director(
-                            host,
-                            src,
-                            bytes,
-                            req.art_direction.as_deref(),
-                        )
-                        .await;
-
-                        let is_skyline = ai_plan
-                            .as_ref()
-                            .is_some_and(|p| p.scene_kind == "skyline_3d")
-                            || detect_architectural_skyline(&img, req.art_direction.as_deref());
-
-                        if is_skyline {
+                        // Rough doodle / sketch path: detect monochrome linework on light paper,
+                        // infer subject + feeling up front via LLM, and dress it up into a clean
+                        // full-color painted illustration before feeding into Living Brushwork!
+                        if detect_rough_sketch(&img) {
+                            let hints = ArtDirectionHints::parse(req.art_direction.as_deref());
                             emit(
-                                1,
-                                0.42,
-                                Some("Extruding individual 3D volumetric buildings, sky wash & foliage".to_string()),
+                                0,
+                                0.16,
+                                Some("Detected rough sketch — inferring subject & feeling up front".to_string()),
                                 None,
                             );
-                            let result = synthesize_3d_architectural_skyline(
-                                req,
+                            let sketch_plan = try_infer_sketch_art_plan(
+                                host,
                                 src,
-                                &img,
-                                ai_plan.as_ref(),
-                                &emit,
-                            )?;
-                            return Ok(result);
+                                bytes,
+                                req.art_direction.as_deref(),
+                            )
+                            .await;
+                            let feeling_label = sketch_plan
+                                .as_ref()
+                                .map(|p| p.feeling.clone())
+                                .or_else(|| req.art_direction.clone())
+                                .unwrap_or_else(|| "warm whimsical storybook gouache".to_string());
+                            sketch_feeling_note = Some(feeling_label.clone());
+
+                            emit(
+                                1,
+                                0.30,
+                                Some(format!(
+                                    "Illustrating sketch ({feeling_label}) before rigging Brushwork"
+                                )),
+                                None,
+                            );
+
+                            let prompt = sketch_plan
+                                .as_ref()
+                                .map(|p| p.illustration_prompt.clone())
+                                .unwrap_or_else(|| default_sketch_illustration_prompt(&feeling_label));
+
+                            let sketch_b64 = B64.encode(bytes);
+                            let mime = if src.media_type.starts_with("image/") {
+                                src.media_type.clone()
+                            } else {
+                                "image/png".to_string()
+                            };
+                            let ref_img = VisionImageInput {
+                                mime_type: mime,
+                                data_base64: sketch_b64,
+                            };
+
+                            let (ill_png, used_ai_image) = match host
+                                .ai_generate_image(&prompt, &[ref_img])
+                                .await
+                            {
+                                Ok(raw_img) => {
+                                    // Normalize to clean PNG bytes
+                                    let normalized = image::load_from_memory(&raw_img)
+                                        .ok()
+                                        .and_then(|decoded| encode_rgba_png(&decoded.to_rgba8()))
+                                        .unwrap_or(raw_img);
+                                    (normalized, true)
+                                }
+                                Err(_) => {
+                                    // Offline fallback: clean ink-lift + storybook gouache color-fill on transparent alpha
+                                    (colorize_rough_sketch_locally(&img, &hints), false)
+                                }
+                            };
+
+                            let dims = image::load_from_memory(&ill_png)
+                                .ok()
+                                .map(|i| (i.width(), i.height()));
+                            let ill_pal = if used_ai_image {
+                                image::load_from_memory(&ill_png)
+                                    .ok()
+                                    .map(|i| extract_palette_from_image(&i, 7))
+                                    .unwrap_or_default()
+                            } else {
+                                extract_foreground_palette_from_bytes(&ill_png, 7)
+                            };
+                            if !ill_pal.is_empty() {
+                                if let Some(s) = refined_sources.iter_mut().find(|x| x.id == src.id) {
+                                    s.palette = ill_pal.clone();
+                                }
+                            }
+                            let preview_url = format!("data:image/png;base64,{}", B64.encode(&ill_png));
+                            emit(
+                                1,
+                                0.46,
+                                Some(if used_ai_image {
+                                    format!("Painted illustration ({feeling_label}) — lifting & rigging Brushwork")
+                                } else {
+                                    format!("Painted storybook study ({feeling_label}) — rigging Brushwork")
+                                }),
+                                Some(preview_url),
+                            );
+                            let ill_rel = format!("derived/{}-illustrated.png", src.id);
+                            derived_updates.push(DerivedFileUpdate {
+                                source_id: src.id.clone(),
+                                artifact: DerivedArtifact {
+                                    kind: "illustration".to_string(),
+                                    path: ill_rel,
+                                    media_type: "image/png".to_string(),
+                                    width: dims.map(|d| d.0),
+                                    height: dims.map(|d| d.1),
+                                },
+                                bytes: ill_png.clone(),
+                                refined_palette: if ill_pal.is_empty() { None } else { Some(ill_pal) },
+                            });
+                            illustrated_by_source.insert(src.id.clone(), ill_png.clone());
+                            if !used_ai_image {
+                                // Offline gouache color-fill already has clean transparent alpha cutout!
+                                cutout_by_source.insert(src.id.clone(), ill_png);
+                            }
+                        } else {
+                            // Optional Vision LLM Art Director pass when an LLM key is configured
+                            let ai_plan = try_ai_art_director(
+                                host,
+                                src,
+                                bytes,
+                                req.art_direction.as_deref(),
+                            )
+                            .await;
+
+                            let is_skyline = ai_plan
+                                .as_ref()
+                                .is_some_and(|p| p.scene_kind == "skyline_3d")
+                                || detect_architectural_skyline(&img, req.art_direction.as_deref());
+
+                            if is_skyline {
+                                emit(
+                                    1,
+                                    0.42,
+                                    Some("Extruding individual 3D volumetric buildings, sky wash & foliage".to_string()),
+                                    None,
+                                );
+                                let result = synthesize_3d_architectural_skyline(
+                                    req,
+                                    src,
+                                    &img,
+                                    ai_plan.as_ref(),
+                                    &emit,
+                                )?;
+                                return Ok(result);
+                            }
                         }
                     }
                 }
@@ -282,13 +403,9 @@ impl EngineSynthesizer for BrushworkSynthesizer {
                 visuals.into_iter().take(1).collect()
             };
 
-            let mut derived_updates = Vec::new();
-            let mut cutout_by_source: BTreeMap<String, Vec<u8>> = BTreeMap::new();
-            let mut refined_sources = req.sources.clone();
-
             emit(
                 1,
-                0.35,
+                0.52,
                 Some(if host.vision_capabilities().coreml_available {
                     "Lifting foreground subject via macOS CoreML Vision".to_string()
                 } else {
@@ -298,14 +415,23 @@ impl EngineSynthesizer for BrushworkSynthesizer {
             );
 
             for (src, bytes) in &chosen_visuals {
-                if let Some(existing) = src.derived.iter().find(|d| d.kind == "cutout") {
-                    if let Some(existing_bytes) = req.sources_files.get(&existing.path) {
-                        cutout_by_source.insert(src.id.clone(), existing_bytes.clone());
-                        continue;
+                if cutout_by_source.contains_key(&src.id) {
+                    continue;
+                }
+                let effective_bytes: &[u8] = illustrated_by_source
+                    .get(&src.id)
+                    .map(Vec::as_slice)
+                    .unwrap_or(bytes);
+                if req.art_direction.is_none() && !illustrated_by_source.contains_key(&src.id) {
+                    if let Some(existing) = src.derived.iter().find(|d| d.kind == "cutout") {
+                        if let Some(existing_bytes) = req.sources_files.get(&existing.path) {
+                            cutout_by_source.insert(src.id.clone(), existing_bytes.clone());
+                            continue;
+                        }
                     }
                 }
                 if host.vision_capabilities().ready {
-                    if let Ok(res) = host.vision(VisionOp::Decompose, bytes).await {
+                    if let Ok(res) = host.vision(VisionOp::Decompose, effective_bytes).await {
                         if let Some(cutout) = res.cutout_png {
                             let rel = format!("derived/{}-cutout.png", src.id);
                             let dims = image::load_from_memory(&cutout)
@@ -415,9 +541,13 @@ impl EngineSynthesizer for BrushworkSynthesizer {
                 let env_key = format!("src.{raw_stem}.env");
                 let subj_key = format!("src.{raw_stem}.subject");
 
+                let effective_bytes: &[u8] = illustrated_by_source
+                    .get(&src.id)
+                    .map(Vec::as_slice)
+                    .unwrap_or(bytes);
                 let cutout_slice = cutout_by_source.get(&src.id).map(Vec::as_slice);
                 let decomp =
-                    image_to_brushwork_layers_with_cutout(bytes, cutout_slice, raw_stem, 5600)?;
+                    image_to_brushwork_layers_with_cutout(effective_bytes, cutout_slice, raw_stem, 5600)?;
                 if decomp.used_coreml_cutout {
                     any_coreml_cutout = true;
                 }
@@ -702,7 +832,13 @@ impl EngineSynthesizer for BrushworkSynthesizer {
             let book_bytes = serde_json::to_vec(&book).map_err(|e| e.to_string())?;
             let preview_png = chosen_visuals
                 .first()
-                .and_then(|(_, b)| image::load_from_memory(b).ok())
+                .and_then(|(src, b)| {
+                    let eff: &[u8] = illustrated_by_source
+                        .get(&src.id)
+                        .map(Vec::as_slice)
+                        .unwrap_or(b);
+                    image::load_from_memory(eff).ok()
+                })
                 .and_then(|img| encode_framed_thumbnail(&img, 560, 350).ok());
 
             let mood_suffix = hints
@@ -710,19 +846,26 @@ impl EngineSynthesizer for BrushworkSynthesizer {
                 .as_deref()
                 .map(|m| format!(" ({m} palette)"))
                 .unwrap_or_default();
-            let summary = match (any_coreml_cutout, any_wing_rig) {
-                (true, true) => format!(
-                    "Lifted foreground subject via macOS CoreML Vision, rigged 3D hinged wing Bone + Joint chains, and synthesized {} Brushwork scene(s){mood_suffix} into `pc/brushwork.pc` + `pc/theme.pc`.",
+            let summary = if let Some(ref feeling) = sketch_feeling_note {
+                format!(
+                    "Detected rough sketch, illustrated it up front ({feeling}), and synthesized {} lively Brushwork scene(s) into `pc/brushwork.pc` + `pc/theme.pc`.",
                     scenes.len()
-                ),
-                (true, false) => format!(
-                    "Lifted foreground subject via macOS CoreML Vision and synthesized {} Brushwork scene(s){mood_suffix} into `pc/brushwork.pc` + `pc/theme.pc`.",
-                    scenes.len()
-                ),
-                _ => format!(
-                    "Synthesized {} Brushwork scene(s){mood_suffix} into `pc/brushwork.pc` + `pc/theme.pc`.",
-                    scenes.len()
-                ),
+                )
+            } else {
+                match (any_coreml_cutout, any_wing_rig) {
+                    (true, true) => format!(
+                        "Lifted foreground subject via macOS CoreML Vision, rigged 3D hinged wing Bone + Joint chains, and synthesized {} Brushwork scene(s){mood_suffix} into `pc/brushwork.pc` + `pc/theme.pc`.",
+                        scenes.len()
+                    ),
+                    (true, false) => format!(
+                        "Lifted foreground subject via macOS CoreML Vision and synthesized {} Brushwork scene(s){mood_suffix} into `pc/brushwork.pc` + `pc/theme.pc`.",
+                        scenes.len()
+                    ),
+                    _ => format!(
+                        "Synthesized {} Brushwork scene(s){mood_suffix} into `pc/brushwork.pc` + `pc/theme.pc`.",
+                        scenes.len()
+                    ),
+                }
             };
 
             emit(3, 1.0, Some("Brushwork stage ready".to_string()), None);
@@ -2180,4 +2323,408 @@ fn nearest_rgb(rgb: [u8; 3], pal: &[[u8; 3]]) -> usize {
 
 fn round4(v: f64) -> f64 {
     (v * 10000.0).round() / 10000.0
+}
+
+// ---------------------------------------------------------------------------
+// Rough Sketch / Doodle Detection + Up-Front Feeling Inference & Illustration
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone)]
+struct SketchArtPlan {
+    feeling: String,
+    illustration_prompt: String,
+}
+
+/// Fast (<2ms) pixel heuristic to distinguish rough monochrome ink/pencil doodles
+/// (e.g. stick figures, stick trees, notebook character sketches) from finished full-color
+/// paintings or photographs.
+pub fn detect_rough_sketch(img: &DynamicImage) -> bool {
+    let small = img.resize(160, 160, FilterType::Triangle).to_rgba8();
+    let total = (small.width() * small.height()).max(1) as f32;
+    let mut light_or_clear = 0u32;
+    let mut dark_ink = 0u32;
+    let mut chromatic = 0u32;
+
+    for px in small.pixels() {
+        let [r, g, b, a] = px.0;
+        if a < 28 {
+            light_or_clear += 1;
+            continue;
+        }
+        let max_c = r.max(g).max(b);
+        let min_c = r.min(g).min(b);
+        let spread = (max_c - min_c) as f32;
+        let sat = if max_c > 0 { spread / max_c as f32 } else { 0.0 };
+        let luma = 0.299 * r as f32 + 0.587 * g as f32 + 0.114 * b as f32;
+
+        if luma >= 224.0 && sat <= 0.14 {
+            light_or_clear += 1;
+        } else if luma <= 115.0 && sat <= 0.28 {
+            dark_ink += 1;
+        } else if sat >= 0.22 && luma > 24.0 && luma < 242.0 {
+            chromatic += 1;
+        }
+    }
+
+    let light_ratio = light_or_clear as f32 / total;
+    let ink_ratio = dark_ink as f32 / total;
+    let chroma_ratio = chromatic as f32 / total;
+
+    light_ratio >= 0.60 && (0.005..=0.38).contains(&ink_ratio) && chroma_ratio <= 0.06
+}
+
+fn default_sketch_illustration_prompt(feeling: &str) -> String {
+    format!(
+        "Transform this rough hand-drawn sketch into a rich, cleaned-up, full-color painted illustration \
+         with a {feeling} feel. Preserve the artist's exact composition, pose, silhouette, proportions, \
+         and playful spirit — turn rough stick elements (like stick trees, stick figures, shapes, or doodles) \
+         into lush, believable painterly objects and expressive characters. Paint on a clean, uncluttered \
+         soft warm-ivory backdrop with rich gouache/watercolor texture and natural shading. Omit any \
+         handwritten margin notes or labels from the artwork itself."
+    )
+}
+
+async fn try_infer_sketch_art_plan(
+    host: &dyn SynthesisHost,
+    src: &ProjectSourceItem,
+    bytes: &[u8],
+    art_direction: Option<&str>,
+) -> Option<SketchArtPlan> {
+    if !host.ai_capabilities().ready {
+        return None;
+    }
+    let system_prompt = r#"You are a warm, imaginative art director for Dotwork.
+The user just dropped a rough hand-drawn doodle or sketch (which could be stick figures, a stick tree, a quirky character, or a quick idea).
+Your job is to infer what is drawn and choose a natural, evocative 2-5 word feeling (unless the user already specified one), then write a single crisp prompt to re-illustrate the sketch into a lush, cleaned-up full-color painted illustration that faithfully honors the artist's pose, silhouette, layout, and charm (turning stick trees into real painted trees, stick figures into expressive illustrated characters, etc.).
+Always exclude stray handwritten labels/notes from the painted image itself.
+Return ONLY valid JSON:
+{
+  "subject": "concise description of what is drawn",
+  "handwrittenTitle": "optional title if handwritten notes exist, else null",
+  "feeling": "2-5 evocative feeling words, e.g. warm whimsical storybook gouache",
+  "illustrationPrompt": "clear image-generation prompt conditioning on the sketch"
+}"#;
+
+    let direction_note = art_direction
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|d| format!("User's requested feeling / art direction: \"{d}\". Honor this feeling closely."))
+        .unwrap_or_else(|| {
+            "No explicit feeling was given — infer the single most charming, fitting feeling up front from the sketch itself.".to_string()
+        });
+    let user_prompt = format!(
+        "Inspect this rough sketch ({filename}) and return the JSON art plan.\n{direction_note}",
+        filename = src.filename
+    );
+
+    let thumb_b64 = image::load_from_memory(bytes)
+        .ok()
+        .and_then(|img| {
+            let resized = img.resize(512, 512, FilterType::Triangle);
+            encode_rgba_png(&resized.to_rgba8()).map(|b| B64.encode(b))
+        })
+        .unwrap_or_else(|| B64.encode(bytes));
+
+    let img_in = VisionImageInput {
+        mime_type: "image/png".to_string(),
+        data_base64: thumb_b64,
+    };
+
+    let val = host
+        .ai_vision_json(system_prompt, &user_prompt, &[img_in])
+        .await
+        .ok()?;
+    let feeling = val
+        .get("feeling")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("warm whimsical storybook gouache")
+        .to_string();
+    let illustration_prompt = val
+        .get("illustrationPrompt")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| default_sketch_illustration_prompt(&feeling));
+
+    Some(SketchArtPlan {
+        feeling,
+        illustration_prompt,
+    })
+}
+
+fn encode_rgba_png(rgba: &RgbaImage) -> Option<Vec<u8>> {
+    let mut out = std::io::Cursor::new(Vec::new());
+    DynamicImage::ImageRgba8(rgba.clone())
+        .write_to(&mut out, image::ImageFormat::Png)
+        .ok()?;
+    Some(out.into_inner())
+}
+
+/// Offline / zero-key fallback for rough monochrome sketches:
+/// 1. Dilates thin strokes slightly so near-closed doodles seal cleanly,
+/// 2. Flood-fills exterior white paper from all four edges to transparent alpha,
+/// 3. Connected-component labels enclosed drawn regions and fills each with a
+///    harmonious storybook gouache wash tinted by `ArtDirectionHints`,
+/// 4. Composites crisp expressive ink outlines on top so Brushwork immediately
+///    paints a rich, colorful, cutout-ready character instead of white paper!
+fn colorize_rough_sketch_locally(img: &DynamicImage, hints: &ArtDirectionHints) -> Vec<u8> {
+    let resized = img.resize(512, 512, FilterType::Triangle).to_rgba8();
+    let (w, h) = (resized.width() as usize, resized.height() as usize);
+    let n = w * h;
+
+    // 1. Identify ink pixels (dark strokes)
+    let mut is_ink = vec![false; n];
+    for y in 0..h {
+        for x in 0..w {
+            let [r, g, b, a] = resized.get_pixel(x as u32, y as u32).0;
+            let luma = 0.299 * r as f32 + 0.587 * g as f32 + 0.114 * b as f32;
+            if a >= 40 && luma < 175.0 {
+                is_ink[y * w + x] = true;
+            }
+        }
+    }
+
+    // Slight 1px dilation for flood-fill barrier so tiny gaps in hand-drawn loops stay enclosed
+    let mut barrier = is_ink.clone();
+    for y in 1..h.saturating_sub(1) {
+        for x in 1..w.saturating_sub(1) {
+            if is_ink[y * w + x] {
+                barrier[y * w + (x - 1)] = true;
+                barrier[y * w + (x + 1)] = true;
+                barrier[(y - 1) * w + x] = true;
+                barrier[(y + 1) * w + x] = true;
+            }
+        }
+    }
+
+    // 2. BFS flood-fill from all border non-barrier pixels -> exterior paper
+    let mut exterior = vec![false; n];
+    let mut queue = std::collections::VecDeque::new();
+    for x in 0..w {
+        for &y in &[0usize, h.saturating_sub(1)] {
+            let idx = y * w + x;
+            if !barrier[idx] && !exterior[idx] {
+                exterior[idx] = true;
+                queue.push_back((x, y));
+            }
+        }
+    }
+    for y in 0..h {
+        for &x in &[0usize, w.saturating_sub(1)] {
+            let idx = y * w + x;
+            if !barrier[idx] && !exterior[idx] {
+                exterior[idx] = true;
+                queue.push_back((x, y));
+            }
+        }
+    }
+    while let Some((cx, cy)) = queue.pop_front() {
+        let neighbors = [
+            (cx.wrapping_sub(1), cy),
+            (cx + 1, cy),
+            (cx, cy.wrapping_sub(1)),
+            (cx, cy + 1),
+        ];
+        for (nx, ny) in neighbors {
+            if nx < w && ny < h {
+                let nidx = ny * w + nx;
+                if !barrier[nidx] && !exterior[nidx] {
+                    exterior[nidx] = true;
+                    queue.push_back((nx, ny));
+                }
+            }
+        }
+    }
+
+    // 3. Connected components for enclosed interior regions
+    let mut region_id = vec![0u32; n];
+    let mut next_region = 1u32;
+    for y in 0..h {
+        for x in 0..w {
+            let idx = y * w + x;
+            if !exterior[idx] && !barrier[idx] && region_id[idx] == 0 {
+                let rid = next_region;
+                next_region += 1;
+                region_id[idx] = rid;
+                queue.push_back((x, y));
+                while let Some((cx, cy)) = queue.pop_front() {
+                    let neighbors = [
+                        (cx.wrapping_sub(1), cy),
+                        (cx + 1, cy),
+                        (cx, cy.wrapping_sub(1)),
+                        (cx, cy + 1),
+                    ];
+                    for (nx, ny) in neighbors {
+                        if nx < w && ny < h {
+                            let nidx = ny * w + nx;
+                            if !exterior[nidx] && !barrier[nidx] && region_id[nidx] == 0 {
+                                region_id[nidx] = rid;
+                                queue.push_back((nx, ny));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Harmonious storybook gouache palette tuned to the feeling/mood
+    let gouache_palette: &[[u8; 3]] = match hints.mood_label.as_deref() {
+        Some("nocturne") => &[
+            [86, 118, 198],
+            [238, 184, 92],
+            [116, 174, 168],
+            [188, 122, 164],
+            [236, 224, 196],
+        ],
+        Some("twilight") => &[
+            [168, 114, 196],
+            [240, 164, 108],
+            [108, 152, 186],
+            [236, 208, 158],
+            [218, 124, 142],
+        ],
+        _ => &[
+            [232, 126, 94],  // warm terracotta coral
+            [244, 196, 104], // honey ochre
+            [122, 174, 146], // sage leaf
+            [118, 158, 206], // storybook sky blue
+            [244, 232, 204], // warm dumpling cream
+            [224, 146, 168], // soft rose
+        ],
+    };
+
+    let ink_rgb: [u8; 3] = match hints.mood_label.as_deref() {
+        Some("nocturne") => [28, 34, 58],
+        _ => [38, 34, 42],
+    };
+
+    let mut out = RgbaImage::new(w as u32, h as u32);
+    for y in 0..h {
+        for x in 0..w {
+            let idx = y * w + x;
+            let [r, g, b, a] = resized.get_pixel(x as u32, y as u32).0;
+            if is_ink[idx] {
+                let luma = (0.299 * r as f32 + 0.587 * g as f32 + 0.114 * b as f32).clamp(0.0, 255.0);
+                let strength = ((210.0 - luma) / 180.0).clamp(0.35, 1.0);
+                let alpha = (strength * (a as f32)).clamp(90.0, 255.0) as u8;
+                out.put_pixel(x as u32, y as u32, image::Rgba([ink_rgb[0], ink_rgb[1], ink_rgb[2], alpha]));
+            } else if region_id[idx] > 0 {
+                let base = gouache_palette[(region_id[idx] as usize - 1) % gouache_palette.len()];
+                // Subtle painterly paper shading gradient so strokes feel warm and dimensional
+                let shade = 0.92 + 0.12 * (1.0 - y as f32 / h.max(1) as f32);
+                let pr = (base[0] as f32 * shade).clamp(0.0, 255.0) as u8;
+                let pg = (base[1] as f32 * shade).clamp(0.0, 255.0) as u8;
+                let pb = (base[2] as f32 * shade).clamp(0.0, 255.0) as u8;
+                out.put_pixel(x as u32, y as u32, image::Rgba([pr, pg, pb, 245]));
+            } else {
+                out.put_pixel(x as u32, y as u32, image::Rgba([0, 0, 0, 0]));
+            }
+        }
+    }
+
+    encode_rgba_png(&out).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod sketch_illustration_tests {
+    use super::*;
+    use crate::dotproj::{SourceRole, SourceStorage};
+    use crate::synthesis::NullSynthesisHost;
+
+    fn make_doodle_png() -> Vec<u8> {
+        let mut img = RgbaImage::from_pixel(256, 256, image::Rgba([255, 255, 255, 255]));
+        // Draw a pointy triangular hat + round dumpling body in black ink
+        for t in 0..100 {
+            let y = 30 + t;
+            let xl = 128 - (t * 60) / 100;
+            let xr = 128 + (t * 60) / 100;
+            for dx in 0..3 {
+                img.put_pixel((xl + dx) as u32, y as u32, image::Rgba([16, 16, 16, 255]));
+                img.put_pixel((xr - dx) as u32, y as u32, image::Rgba([16, 16, 16, 255]));
+            }
+        }
+        for x in 68..=188 {
+            for dy in 0..3 {
+                img.put_pixel(x, 130 + dy, image::Rgba([16, 16, 16, 255]));
+            }
+        }
+        for deg in 0..360 {
+            let rad = (deg as f32).to_radians();
+            let x = (128.0 + rad.cos() * 36.0) as u32;
+            let y = (182.0 + rad.sin() * 36.0) as u32;
+            for dx in 0..3 {
+                img.put_pixel(x + dx, y, image::Rgba([16, 16, 16, 255]));
+            }
+        }
+        encode_rgba_png(&img).expect("encode doodle png")
+    }
+
+    #[tokio::test]
+    async fn rough_doodle_is_detected_and_illustrated_into_brushwork() {
+        let doodle_bytes = make_doodle_png();
+        let decoded = image::load_from_memory(&doodle_bytes).expect("decode doodle");
+        assert!(
+            detect_rough_sketch(&decoded),
+            "monochrome black-on-white doodle should be detected as rough sketch"
+        );
+
+        // Full-color vibrant painting should NOT be mistaken for a rough sketch
+        let mut colorful = RgbaImage::new(160, 160);
+        for (x, y, px) in colorful.enumerate_pixels_mut() {
+            *px = image::Rgba([(x % 255) as u8, ((y * 2) % 255) as u8, 180, 255]);
+        }
+        assert!(
+            !detect_rough_sketch(&DynamicImage::ImageRgba8(colorful)),
+            "vivid full-color artwork should not trigger rough sketch detector"
+        );
+
+        let src_item = ProjectSourceItem {
+            id: "src-doodle".to_string(),
+            filename: "dumpling-ster.png".to_string(),
+            media_type: "image/png".to_string(),
+            sha256: "deadbeef".to_string(),
+            bytes_len: doodle_bytes.len() as u64,
+            storage: SourceStorage::Embedded,
+            embedded_path: Some("raw/dumpling-ster.png".to_string()),
+            external_path: None,
+            width: Some(256),
+            height: Some(256),
+            duration_secs: None,
+            palette: vec!["#ffffff".to_string(), "#101010".to_string()],
+            role: SourceRole::Subject,
+            note: None,
+            added_at_ms: 0,
+            derived: vec![],
+        };
+        let mut sources_files = BTreeMap::new();
+        sources_files.insert("raw/dumpling-ster.png".to_string(), doodle_bytes);
+
+        let req = SynthesisRequest {
+            run_id: "run-doodle".to_string(),
+            style_id: "brushwork-painting".to_string(),
+            title: "Dumpling-ster".to_string(),
+            art_direction: Some("warm cozy storybook".to_string()),
+            sources: vec![src_item],
+            sources_files,
+        };
+        let res = BrushworkSynthesizer
+            .synthesize(&req, &NullSynthesisHost)
+            .await
+            .expect("synthesize rough doodle");
+        assert!(
+            res.derived_updates
+                .iter()
+                .any(|u| u.artifact.kind == "illustration"),
+            "should emit an illustrated derived artifact for rough sketches"
+        );
+        assert!(
+            res.output.summary.contains("Detected rough sketch"),
+            "summary should note sketch illustration: {}",
+            res.output.summary
+        );
+    }
 }
