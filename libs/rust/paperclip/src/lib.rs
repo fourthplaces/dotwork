@@ -23,7 +23,7 @@ pub use ast::{
     Span, StyleBlock, TokenDecl, TransitionDecl, TriggerAtom, TriggerDecl, VariantDecl,
     VariantKind,
 };
-pub use mutate::{apply_mutation, MutationOp};
+pub use mutate::{apply_mutation, apply_mutation_with_inverse, MutationOp};
 pub use parser::{parse_document, ParseError};
 pub use schema::{
     validate_graph, Diagnostic, DiagnosticSeverity, ElementSchema, TargetSchema,

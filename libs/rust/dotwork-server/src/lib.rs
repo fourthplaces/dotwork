@@ -63,6 +63,7 @@ pub mod ingest;
 pub mod mcp;
 pub mod media_export;
 pub mod observe;
+pub mod reconciler;
 mod routes;
 mod server;
 pub mod session_routes;
@@ -97,10 +98,17 @@ pub use observe::{
     ParticipantActivity, ParticipantKind, ParticipantPresence, PlaybackFocus, SessionObservation,
     StagingSet, StudioFocus, VariationProposal,
 };
+pub use reconciler::{
+    Actor, ConflictPolicy, ConflictReason, DeferredBatch, DesignFieldOp, FieldConflict, FieldLease,
+    FieldLock, FieldPath, ReconcileDecision, ReconcileEntry, SessionReconciler, StateOp,
+};
 pub use routes::{router, App};
 pub use server::{RunningServer, Server, StartError};
 pub use session_routes::{session_router_with_config, standalone_session_router, SessionRouterConfig};
-pub use sessions::{ExportedDotwork, OpenSessionInput, ServerCapabilities, SessionEvent, SessionStore, TriggerInfo};
+pub use sessions::{
+    ExportedDotwork, OpenSessionInput, ReconcileOutcome, ReconcileStatus, ServerCapabilities,
+    SessionEvent, SessionStore, TriggerInfo,
+};
 pub use vision::{AutoVisionProvider, VisionCapabilities, VisionOp, VisionProvider, VisionResult};
 
 /// Workspace board companion routes.

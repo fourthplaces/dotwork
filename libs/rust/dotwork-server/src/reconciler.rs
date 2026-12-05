@@ -1,0 +1,777 @@
+//! Engine-blind, actor-blind multiplayer & AI Reconciliation Kernel.
+//!
+//! Humans (Desktop/Web), remote multiplayer peers, and AI agents (MCP / Studio Chat) all submit
+//! the exact same [`ActorBatch`] of addressable, invertible [`StateOp`]s through ONE reconciler:
+//!
+//! 1. **Canonical Hierarchical Addressing ([`FieldPath`]):** Every mutable field (Paperclip AST
+//!    arg, style declaration, nested style sub-key, token, prop, frame, or design dial/role/scene)
+//!    maps to a slash-delimited [`FieldPath`]. Two ops commute iff neither path is a prefix of the
+//!    other.
+//! 2. **Uniform [`Actor`] Identity:** No `if origin == "designer"` vs `"claude"` special-cases.
+//!    Locks ([`FieldLock`]) and ephemeral drag/edit holds ([`FieldLease`]) are owned by an
+//!    `actor.id`; any other actor (human OR AI) colliding with a lock or active lease is handled
+//!    by the exact same rule.
+//! 3. **Path-Level Commutative Merge:** A batch submitted against `base_rev < current_rev`
+//!    auto-merges cleanly whenever its paths are disjoint from all paths committed since `base_rev`.
+//! 4. **Per-Actor Inverse-Op Undo & Selective Revert:** Every committed [`ReconcileEntry`] keeps
+//!    its exact algebraic `inverse_ops`, allowing each participant to undo their own edits (or
+//!    selectively revert a specific collaborator's transaction) without clobbering peer work.
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::observe::ParticipantKind;
+
+/// Canonical hierarchical address of any mutable field in a Dotwork session.
+/// Prefix containment defines conflict & lock scope (e.g. locking `pc/theme.pc/token/palette`
+/// automatically protects `pc/theme.pc/token/palette/gold`).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct FieldPath(pub Vec<String>);
+
+impl FieldPath {
+    pub fn new(segments: Vec<String>) -> Self {
+        Self(segments.into_iter().filter(|s| !s.is_empty()).collect())
+    }
+
+    pub fn parse(raw: &str) -> Self {
+        Self::new(raw.split('/').map(str::to_string).collect())
+    }
+
+    pub fn display(&self) -> String {
+        self.0.join("/")
+    }
+
+    /// Returns `true` if `self` is equal to or an ancestor of `other`.
+    pub fn is_prefix_of(&self, other: &FieldPath) -> bool {
+        if self.0.len() > other.0.len() {
+            return false;
+        }
+        self.0.iter().zip(other.0.iter()).all(|(a, b)| a == b)
+    }
+
+    /// Two field paths conflict iff one is a prefix of the other.
+    pub fn conflicts_with(&self, other: &FieldPath) -> bool {
+        self.is_prefix_of(other) || other.is_prefix_of(self)
+    }
+
+    pub fn pc_field(rel_path: &str, op: &paperclip::MutationOp) -> Self {
+        let clean = rel_path.trim_start_matches('/').trim_start_matches("pc/");
+        let mut segs = vec!["pc".to_string(), clean.to_string()];
+        segs.extend(op.address_segments());
+        Self::new(segs)
+    }
+
+    pub fn design_param(design_id: &str, param: &str) -> Self {
+        let bare = param.strip_prefix("param.").unwrap_or(param);
+        Self::new(vec![
+            "design".to_string(),
+            design_id.to_string(),
+            "param".to_string(),
+            bare.to_string(),
+        ])
+    }
+
+    pub fn design_role(design_id: &str, role: &str) -> Self {
+        Self::new(vec![
+            "design".to_string(),
+            design_id.to_string(),
+            "role".to_string(),
+            role.to_string(),
+        ])
+    }
+
+    pub fn design_scene(design_id: &str) -> Self {
+        Self::new(vec![
+            "design".to_string(),
+            design_id.to_string(),
+            "scene".to_string(),
+        ])
+    }
+
+    pub fn design_trigger(design_id: &str) -> Self {
+        Self::new(vec![
+            "design".to_string(),
+            design_id.to_string(),
+            "trigger".to_string(),
+        ])
+    }
+}
+
+/// Uniform identity for any participant submitting edits (human, remote peer, AI agent, tool).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Actor {
+    pub id: String,
+    pub kind: ParticipantKind,
+    pub name: String,
+}
+
+impl Actor {
+    pub fn new(id: impl Into<String>, kind: ParticipantKind, name: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            kind,
+            name: name.into(),
+        }
+    }
+
+    /// Normalize legacy origin strings (`"designer"`, `"claude"`, `"mcp"`, `"human:maya"`, etc.)
+    /// into a canonical [`Actor`] without scattering role checks throughout the codebase.
+    pub fn from_origin(origin: &str) -> Self {
+        let trimmed = origin.trim();
+        if let Some(rest) = trimmed.strip_prefix("human:") {
+            return Self::new(trimmed, ParticipantKind::Human, rest);
+        }
+        if let Some(rest) = trimmed.strip_prefix("agent:") {
+            return Self::new(trimmed, ParticipantKind::Agent, rest);
+        }
+        if let Some(rest) = trimmed.strip_prefix("tool:") {
+            return Self::new(trimmed, ParticipantKind::Tool, rest);
+        }
+        if trimmed.is_empty()
+            || trimmed.eq_ignore_ascii_case("designer")
+            || trimmed.eq_ignore_ascii_case("human")
+            || trimmed.eq_ignore_ascii_case("user")
+        {
+            return Self::new("human:designer", ParticipantKind::Human, "Designer");
+        }
+        if trimmed.eq_ignore_ascii_case("claude")
+            || trimmed.eq_ignore_ascii_case("ai")
+            || trimmed.eq_ignore_ascii_case("assistant")
+            || trimmed.eq_ignore_ascii_case("mcp")
+        {
+            return Self::new(
+                format!("agent:{}", trimmed.to_ascii_lowercase()),
+                ParticipantKind::Agent,
+                trimmed,
+            );
+        }
+        Self::new(trimmed, ParticipantKind::Human, trimmed)
+    }
+
+    /// History attribution tag (`"ai"` vs `"user"`) derived purely from `ParticipantKind`.
+    pub fn history_by(&self) -> &'static str {
+        match self.kind {
+            ParticipantKind::Agent => "ai",
+            ParticipantKind::Human | ParticipantKind::Tool => "user",
+        }
+    }
+}
+
+/// Invertible operations on structured Design metadata (params, color roles, scene, trigger).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "camelCase")]
+pub enum DesignFieldOp {
+    SetParam { key: String, value: Value },
+    RemoveParam { key: String },
+    SetRole { key: String, hex: String },
+    RemoveRole { key: String },
+    SetScene { scene: String },
+    ClearScene,
+    SetTrigger { trigger: String },
+    ClearTrigger,
+}
+
+/// One addressable, algebraically invertible state mutation across any document or design field.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "domain", rename_all = "camelCase")]
+pub enum StateOp {
+    Pc {
+        path: String,
+        #[serde(flatten)]
+        op: paperclip::MutationOp,
+    },
+    Design {
+        design_id: String,
+        #[serde(flatten)]
+        op: DesignFieldOp,
+    },
+}
+
+impl StateOp {
+    pub fn field_path(&self) -> FieldPath {
+        match self {
+            StateOp::Pc { path, op } => FieldPath::pc_field(path, op),
+            StateOp::Design { design_id, op } => match op {
+                DesignFieldOp::SetParam { key, .. } | DesignFieldOp::RemoveParam { key } => {
+                    FieldPath::design_param(design_id, key)
+                }
+                DesignFieldOp::SetRole { key, .. } | DesignFieldOp::RemoveRole { key } => {
+                    FieldPath::design_role(design_id, key)
+                }
+                DesignFieldOp::SetScene { .. } | DesignFieldOp::ClearScene => {
+                    FieldPath::design_scene(design_id)
+                }
+                DesignFieldOp::SetTrigger { .. } | DesignFieldOp::ClearTrigger => {
+                    FieldPath::design_trigger(design_id)
+                }
+            },
+        }
+    }
+}
+
+/// Declarative conflict handling chosen by the caller (no hidden role-based `if/else` in the engine).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ConflictPolicy {
+    /// Auto-merge disjoint paths; reject if a path was modified since `base_rev`, locked, or leased.
+    #[default]
+    RejectOnConflict,
+    /// Auto-merge disjoint paths; if a path is held under another actor's active lease, defer the
+    /// batch and replay it cleanly when the lease releases; still rejects hard locks.
+    DeferOnLease,
+    /// Respect hard locks & active leases, but allow overwriting stale same-path revisions.
+    LastWriteWins,
+}
+
+/// A hard lock on a hierarchical [`FieldPath`] owned by one actor (or system-wide when `owner` is `None`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FieldLock {
+    pub path: FieldPath,
+    pub owner: Option<String>,
+}
+
+/// A batch deferred while another actor holds an active drag/interaction lease.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeferredBatch {
+    pub actor: Actor,
+    pub label: String,
+    pub ops: Vec<StateOp>,
+    pub queued_at_ms: u64,
+}
+
+/// An ephemeral hold/lease on a [`FieldPath`] (e.g. while dragging an orb or scrubbing a dial).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FieldLease {
+    pub id: String,
+    pub path: FieldPath,
+    pub holder: String,
+    pub expires_at_ms: u64,
+    #[serde(default)]
+    pub deferred: Vec<DeferredBatch>,
+}
+
+/// Structured reason a single [`StateOp`] conflicted during reconciliation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "reason", rename_all = "camelCase")]
+pub enum ConflictReason {
+    Locked {
+        lock_path: String,
+        owner: Option<String>,
+    },
+    HeldByLease {
+        lease_id: String,
+        lease_path: String,
+        holder: String,
+    },
+    ConcurrentWrite {
+        conflicting_rev: u64,
+        by_actor: String,
+        conflicting_path: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FieldConflict {
+    pub path: String,
+    pub detail: ConflictReason,
+}
+
+/// Decision returned by [`SessionReconciler::prepare_batch`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum ReconcileDecision {
+    /// Safe to commit immediately (including disjoint auto-merges when `merged_over_revs > 0`).
+    Apply {
+        ops: Vec<StateOp>,
+        merged_over_revs: u64,
+    },
+    /// Queued cleanly on an active lease; will be replayed when the lease releases.
+    Deferred {
+        lease_id: String,
+        holder: String,
+        paths: Vec<String>,
+    },
+    /// Refused cleanly with exact per-field conflict reasons (nothing mutated).
+    Blocked { conflicts: Vec<FieldConflict> },
+}
+
+/// One committed entry in the addressable op-log, storing exact algebraic inverse ops for
+/// per-actor Undo and selective Revert.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReconcileEntry {
+    pub id: String,
+    pub rev: u64,
+    pub at_ms: u64,
+    pub actor: Actor,
+    pub label: String,
+    pub forward_ops: Vec<StateOp>,
+    pub inverse_ops: Vec<StateOp>,
+    pub touched_paths: Vec<FieldPath>,
+    #[serde(default)]
+    pub undone: bool,
+    /// Optional tx id this entry reverted/undid (prevents undoing an undo as a normal forward op).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reverts_tx_id: Option<String>,
+}
+
+/// Unified multiplayer & AI reconciler held by each live session.
+#[derive(Debug, Clone, Default)]
+pub struct SessionReconciler {
+    locks: BTreeMap<String, FieldLock>,
+    leases: BTreeMap<String, FieldLease>,
+    entries: Vec<ReconcileEntry>,
+    next_tx_seq: u64,
+    next_lease_seq: u64,
+}
+
+impl SessionReconciler {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn prune_expired_leases(&mut self, now_ms: u64) -> Vec<DeferredBatch> {
+        let expired_ids: Vec<String> = self
+            .leases
+            .iter()
+            .filter(|(_, l)| l.expires_at_ms > 0 && now_ms >= l.expires_at_ms)
+            .map(|(id, _)| id.clone())
+            .collect();
+        let mut flushed = Vec::new();
+        for id in expired_ids {
+            if let Some(lease) = self.leases.remove(&id) {
+                flushed.extend(lease.deferred);
+            }
+        }
+        flushed
+    }
+
+    pub fn set_lock(&mut self, path: FieldPath, owner: Option<String>) {
+        self.locks
+            .insert(path.display(), FieldLock { path, owner });
+    }
+
+    pub fn clear_lock(&mut self, path: &FieldPath) -> bool {
+        self.locks.remove(&path.display()).is_some()
+    }
+
+    /// Replace all locks owned by `owner` under `prefix` (e.g. syncing `StudioFocus.locked_params`
+    /// into the unified lock table cleanly without duplicating a second lock store).
+    pub fn sync_owner_locks_under(
+        &mut self,
+        owner: &str,
+        prefix: &FieldPath,
+        next_paths: Vec<FieldPath>,
+    ) {
+        self.locks.retain(|_, lock| {
+            !(lock.owner.as_deref() == Some(owner) && prefix.is_prefix_of(&lock.path))
+        });
+        for p in next_paths {
+            self.set_lock(p, Some(owner.to_string()));
+        }
+    }
+
+    pub fn active_locks(&self) -> Vec<FieldLock> {
+        self.locks.values().cloned().collect()
+    }
+
+    pub fn acquire_lease(
+        &mut self,
+        holder: impl Into<String>,
+        path: FieldPath,
+        ttl_ms: u64,
+        now_ms: u64,
+    ) -> Result<FieldLease, FieldConflict> {
+        self.prune_expired_leases(now_ms);
+        let holder = holder.into();
+        // Check if another actor already holds a conflicting lease
+        for lease in self.leases.values() {
+            if lease.holder != holder && lease.path.conflicts_with(&path) {
+                return Err(FieldConflict {
+                    path: path.display(),
+                    detail: ConflictReason::HeldByLease {
+                        lease_id: lease.id.clone(),
+                        lease_path: lease.path.display(),
+                        holder: lease.holder.clone(),
+                    },
+                });
+            }
+        }
+        // Renew existing identical lease by the same holder if present
+        if let Some(existing) = self
+            .leases
+            .values_mut()
+            .find(|l| l.holder == holder && l.path == path)
+        {
+            existing.expires_at_ms = now_ms.saturating_add(ttl_ms.max(500));
+            return Ok(existing.clone());
+        }
+        self.next_lease_seq += 1;
+        let id = format!("lease-{}", self.next_lease_seq);
+        let lease = FieldLease {
+            id: id.clone(),
+            path,
+            holder,
+            expires_at_ms: now_ms.saturating_add(ttl_ms.max(500)),
+            deferred: Vec::new(),
+        };
+        self.leases.insert(id, lease.clone());
+        Ok(lease)
+    }
+
+    /// Release a lease and return any deferred batches queued while it was held.
+    pub fn release_lease(&mut self, lease_id: &str) -> Option<(FieldLease, Vec<DeferredBatch>)> {
+        let mut lease = self.leases.remove(lease_id)?;
+        let deferred = std::mem::take(&mut lease.deferred);
+        Some((lease, deferred))
+    }
+
+    pub fn active_leases(&self) -> Vec<FieldLease> {
+        self.leases.values().cloned().collect()
+    }
+
+    /// Evaluate an incoming batch from ANY actor against locks, leases, and concurrent commits
+    /// since `base_rev`. Pure policy — zero actor-role hardcoding.
+    #[allow(clippy::too_many_arguments)]
+    pub fn prepare_batch(
+        &mut self,
+        actor: &Actor,
+        label: &str,
+        base_rev: Option<u64>,
+        current_rev: u64,
+        ops: &[StateOp],
+        policy: ConflictPolicy,
+        now_ms: u64,
+    ) -> ReconcileDecision {
+        self.prune_expired_leases(now_ms);
+        let paths: Vec<FieldPath> = ops.iter().map(StateOp::field_path).collect();
+        let mut conflicts = Vec::new();
+        let mut blocking_lease_id: Option<(String, String)> = None;
+
+        // 1. Check hard locks (uniformly: only the lock owner may write)
+        for p in &paths {
+            for lock in self.locks.values() {
+                if lock.path.conflicts_with(p)
+                    && lock.owner.as_deref() != Some(actor.id.as_str())
+                {
+                    conflicts.push(FieldConflict {
+                        path: p.display(),
+                        detail: ConflictReason::Locked {
+                            lock_path: lock.path.display(),
+                            owner: lock.owner.clone(),
+                        },
+                    });
+                }
+            }
+        }
+        if !conflicts.is_empty() {
+            return ReconcileDecision::Blocked { conflicts };
+        }
+
+        // 2. Check active leases held by other actors
+        for p in &paths {
+            for lease in self.leases.values() {
+                if lease.holder != actor.id && lease.path.conflicts_with(p) {
+                    if blocking_lease_id.is_none() {
+                        blocking_lease_id = Some((lease.id.clone(), lease.holder.clone()));
+                    }
+                    conflicts.push(FieldConflict {
+                        path: p.display(),
+                        detail: ConflictReason::HeldByLease {
+                            lease_id: lease.id.clone(),
+                            lease_path: lease.path.display(),
+                            holder: lease.holder.clone(),
+                        },
+                    });
+                }
+            }
+        }
+        if !conflicts.is_empty() {
+            if policy == ConflictPolicy::DeferOnLease {
+                if let Some((lid, holder)) = blocking_lease_id {
+                    if let Some(lease) = self.leases.get_mut(&lid) {
+                        lease.deferred.push(DeferredBatch {
+                            actor: actor.clone(),
+                            label: label.to_string(),
+                            ops: ops.to_vec(),
+                            queued_at_ms: now_ms,
+                        });
+                    }
+                    return ReconcileDecision::Deferred {
+                        lease_id: lid,
+                        holder,
+                        paths: paths.iter().map(FieldPath::display).collect(),
+                    };
+                }
+            }
+            return ReconcileDecision::Blocked { conflicts };
+        }
+
+        // 3. Path-level commutative reconciliation against commits since `base_rev`
+        let merged_over_revs = match base_rev.filter(|&r| r > 0 && r < current_rev) {
+            Some(base) => {
+                if policy != ConflictPolicy::LastWriteWins {
+                    for entry in self.entries.iter().filter(|e| e.rev > base) {
+                        if entry.actor.id == actor.id {
+                            continue;
+                        }
+                        for p in &paths {
+                            for touched in &entry.touched_paths {
+                                if touched.conflicts_with(p) {
+                                    conflicts.push(FieldConflict {
+                                        path: p.display(),
+                                        detail: ConflictReason::ConcurrentWrite {
+                                            conflicting_rev: entry.rev,
+                                            by_actor: entry.actor.id.clone(),
+                                            conflicting_path: touched.display(),
+                                        },
+                                    });
+                                }
+                            }
+                        }
+                    }
+                }
+                if !conflicts.is_empty() {
+                    return ReconcileDecision::Blocked { conflicts };
+                }
+                current_rev - base
+            }
+            None => 0,
+        };
+
+        ReconcileDecision::Apply {
+            ops: ops.to_vec(),
+            merged_over_revs,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_committed(
+        &mut self,
+        rev: u64,
+        at_ms: u64,
+        actor: Actor,
+        label: impl Into<String>,
+        forward_ops: Vec<StateOp>,
+        inverse_ops: Vec<StateOp>,
+        reverts_tx_id: Option<String>,
+    ) -> ReconcileEntry {
+        self.next_tx_seq += 1;
+        let touched_paths = forward_ops.iter().map(StateOp::field_path).collect();
+        let entry = ReconcileEntry {
+            id: format!("tx-{}", self.next_tx_seq),
+            rev,
+            at_ms,
+            actor,
+            label: label.into(),
+            forward_ops,
+            inverse_ops,
+            touched_paths,
+            undone: false,
+            reverts_tx_id,
+        };
+        self.entries.push(entry.clone());
+        entry
+    }
+
+    /// Find the most recent non-undone forward transaction authored by `actor_id` (per-actor Undo).
+    pub fn latest_undoable_for_actor(&self, actor_id: &str) -> Option<&ReconcileEntry> {
+        self.entries.iter().rev().find(|e| {
+            e.actor.id == actor_id
+                && !e.undone
+                && e.reverts_tx_id.is_none()
+                && !e.inverse_ops.is_empty()
+        })
+    }
+
+    /// Find the most recently undone transaction authored by `actor_id` (per-actor Redo).
+    pub fn latest_redoable_for_actor(&self, actor_id: &str) -> Option<&ReconcileEntry> {
+        self.entries.iter().rev().find(|e| {
+            e.actor.id == actor_id
+                && e.undone
+                && e.reverts_tx_id.is_none()
+                && !e.forward_ops.is_empty()
+        })
+    }
+
+    pub fn mark_undone(&mut self, tx_id: &str, undone: bool) {
+        if let Some(entry) = self.entries.iter_mut().find(|e| e.id == tx_id) {
+            entry.undone = undone;
+        }
+    }
+
+    pub fn entry_by_id(&self, tx_id: &str) -> Option<&ReconcileEntry> {
+        self.entries.iter().find(|e| e.id == tx_id)
+    }
+
+    pub fn entries(&self) -> &[ReconcileEntry] {
+        &self.entries
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use paperclip::{Expr, MutationOp};
+    use serde_json::json;
+
+    #[test]
+    fn disjoint_concurrent_human_and_ai_edits_auto_merge_while_same_path_conflicts() {
+        let mut rec = SessionReconciler::new();
+        let human = Actor::from_origin("human:craig");
+        let ai = Actor::from_origin("agent:claude");
+
+        let human_op = StateOp::Pc {
+            path: "brushwork.pc".into(),
+            op: MutationOp::SetElementArg {
+                element_id: "opening/orb_a".into(),
+                arg: "at".into(),
+                path: vec![],
+                value: Expr::List(vec![Expr::Number(0.3), Expr::Number(0.6)]),
+            },
+        };
+        let ai_disjoint_op = StateOp::Pc {
+            path: "brushwork.pc".into(),
+            op: MutationOp::SetElementStyleDecl {
+                element_id: "Ribbon/Thread".into(),
+                variant_combo: vec![],
+                property: "width".into(),
+                value: Expr::Number(0.02),
+            },
+        };
+        let ai_conflicting_op = StateOp::Pc {
+            path: "brushwork.pc".into(),
+            op: MutationOp::SetElementArg {
+                element_id: "opening/orb_a".into(),
+                arg: "at".into(),
+                path: vec![],
+                value: Expr::List(vec![Expr::Number(0.8), Expr::Number(0.2)]),
+            },
+        };
+
+        // Human commits at rev 2 (based on rev 1)
+        assert!(matches!(
+            rec.prepare_batch(
+                &human,
+                "Move orb_a",
+                Some(1),
+                1,
+                std::slice::from_ref(&human_op),
+                ConflictPolicy::RejectOnConflict,
+                1_000,
+            ),
+            ReconcileDecision::Apply { merged_over_revs: 0, .. }
+        ));
+        rec.record_committed(
+            2,
+            1_000,
+            human.clone(),
+            "Move orb_a",
+            vec![human_op.clone()],
+            vec![human_op.clone()],
+            None,
+        );
+
+        // AI submits a DISJOINT op based on stale rev 1 -> auto-merges cleanly over rev 2!
+        assert!(matches!(
+            rec.prepare_batch(
+                &ai,
+                "Widen ribbon",
+                Some(1),
+                2,
+                std::slice::from_ref(&ai_disjoint_op),
+                ConflictPolicy::RejectOnConflict,
+                1_050,
+            ),
+            ReconcileDecision::Apply { merged_over_revs: 1, .. }
+        ));
+
+        // AI submits a CONFLICTING op to `opening/orb_a/arg/at` based on stale rev 1 -> blocked cleanly!
+        match rec.prepare_batch(
+            &ai,
+            "Move orb_a too",
+            Some(1),
+            2,
+            std::slice::from_ref(&ai_conflicting_op),
+            ConflictPolicy::RejectOnConflict,
+            1_060,
+        ) {
+            ReconcileDecision::Blocked { conflicts } => {
+                assert_eq!(conflicts.len(), 1);
+                assert!(matches!(
+                    conflicts[0].detail,
+                    ConflictReason::ConcurrentWrite { conflicting_rev: 2, .. }
+                ));
+            }
+            other => panic!("expected Blocked, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn hierarchical_locks_and_drag_leases_treat_humans_and_ai_uniformly() {
+        let mut rec = SessionReconciler::new();
+        let craig = Actor::from_origin("human:craig");
+        let maya = Actor::from_origin("human:maya");
+        let claude = Actor::from_origin("agent:claude");
+
+        // Craig locks `pc/theme.pc/token/palette` -> protects nested `palette.gold` from BOTH Maya AND Claude!
+        rec.set_lock(
+            FieldPath::parse("pc/theme.pc/token/palette"),
+            Some(craig.id.clone()),
+        );
+        let gold_edit = StateOp::Pc {
+            path: "theme.pc".into(),
+            op: MutationOp::SetToken {
+                name: "palette.gold".into(),
+                value: Expr::HexColor("#ffd700".into()),
+            },
+        };
+        assert!(matches!(
+            rec.prepare_batch(&craig, "Craig edits own lock", None, 1, std::slice::from_ref(&gold_edit), ConflictPolicy::RejectOnConflict, 100),
+            ReconcileDecision::Apply { .. }
+        ));
+        assert!(matches!(
+            rec.prepare_batch(&maya, "Maya blocked by Craig lock", None, 1, std::slice::from_ref(&gold_edit), ConflictPolicy::RejectOnConflict, 100),
+            ReconcileDecision::Blocked { .. }
+        ));
+        assert!(matches!(
+            rec.prepare_batch(&claude, "Claude blocked by Craig lock", None, 1, std::slice::from_ref(&gold_edit), ConflictPolicy::RejectOnConflict, 100),
+            ReconcileDecision::Blocked { .. }
+        ));
+
+        // Craig holds an ephemeral drag lease on `design/main/param/wake`
+        let lease = rec
+            .acquire_lease(
+                craig.id.clone(),
+                FieldPath::design_param("main", "wake"),
+                3_000,
+                1_000,
+            )
+            .expect("acquire lease");
+        let wake_op = StateOp::Design {
+            design_id: "main".into(),
+            op: DesignFieldOp::SetParam {
+                key: "wake".into(),
+                value: json!(0.42),
+            },
+        };
+
+        // Claude submits with `DeferOnLease` -> queued cleanly instead of fighting Craig's drag!
+        assert!(matches!(
+            rec.prepare_batch(&claude, "Tune wake", None, 1, std::slice::from_ref(&wake_op), ConflictPolicy::DeferOnLease, 1_200),
+            ReconcileDecision::Deferred { .. }
+        ));
+
+        // When Craig releases the lease, deferred batch flushes ready to commit!
+        let (_, deferred) = rec.release_lease(&lease.id).expect("release lease");
+        assert_eq!(deferred.len(), 1);
+        assert_eq!(deferred[0].actor.id, claude.id);
+        assert_eq!(deferred[0].ops, vec![wake_op]);
+    }
+}

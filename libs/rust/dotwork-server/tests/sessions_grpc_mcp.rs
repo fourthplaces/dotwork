@@ -2177,3 +2177,246 @@ public component Story {
     let book_redo = read_book("book.json after redo");
     assert_eq!(book_redo["scenes"][0]["holds"]["orb_a"]["at"], json!([0.33, 0.67]));
 }
+
+#[tokio::test]
+async fn unified_multiplayer_human_peer_and_mcp_ai_reconciliation() {
+    use dotwork_server::{Actor, ConflictPolicy, FieldPath, ReconcileStatus, StateOp};
+    use paperclip::{Expr, MutationOp};
+
+    let store = SessionStore::new(LlmDesignerProvider::from_env(), AutoVisionProvider::from_env(), true);
+    let (sid, _, _) = store
+        .open_session(OpenSessionInput {
+            title: Some("Multiplayer Orbs".to_string()),
+            engine: Some("particle".to_string()),
+            ..Default::default()
+        })
+        .expect("open session");
+
+    let initial_pc = r#"target dotwork/brushwork
+
+public component Orb {
+    render Entity {
+        style {
+            kind: "sphere"
+            count: 500
+            palette: [#e8c47a, #f5e2a8]
+        }
+    }
+}
+
+public component Ribbon {
+    render Thread {
+        style {
+            palette: [#e8c47a, #f6e09e]
+            width: 0.012
+        }
+    }
+}
+
+public component Story {
+    render Book {
+        Scene opening {
+            Orb orb_a(at: [0.25, 0.5], size: 0.14)
+            Orb orb_b(at: [0.75, 0.5], size: 0.14)
+            Ribbon ribbon(follows: [orb_a, orb_b])
+        }
+    }
+}
+"#;
+    store
+        .write_pc_file(&sid, "brushwork.pc", initial_pc, "human:craig")
+        .expect("seed brushwork.pc");
+    let (base_rev, _) = store.snapshot(&sid).expect("snap base");
+
+    let read_book = || -> Value {
+        let bytes = store.get_asset(&sid, "book.json").unwrap().unwrap();
+        serde_json::from_slice(&bytes).unwrap()
+    };
+
+    // 1. Craig moves `orb_a` based on `base_rev`
+    let craig = Actor::from_origin("human:craig");
+    let craig_move = store
+        .reconcile_batch(
+            &sid,
+            craig.clone(),
+            "Move orb_a",
+            Some(base_rev),
+            vec![StateOp::Pc {
+                path: "brushwork.pc".into(),
+                op: MutationOp::SetElementArg {
+                    element_id: "opening/orb_a".into(),
+                    arg: "at".into(),
+                    path: vec![],
+                    value: Expr::List(vec![Expr::Number(0.35), Expr::Number(0.65)]),
+                },
+            }],
+            ConflictPolicy::RejectOnConflict,
+        )
+        .expect("craig move");
+    assert!(matches!(
+        craig_move.status,
+        ReconcileStatus::Committed { merged_over_revs: 0, .. }
+    ));
+
+    // 2. MCP AI Agent widens `Ribbon/Thread` from the SAME STALE `base_rev` -> auto-merges cleanly!
+    let mcp_ribbon = mcp::handle_rpc(
+        store.clone(),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 101,
+            "method": "tools/call",
+            "params": {
+                "name": "session_mutate",
+                "arguments": {
+                    "sessionId": sid,
+                    "actorId": "agent:claude",
+                    "label": "Widen ribbon",
+                    "baseRev": base_rev,
+                    "policy": "rejectOnConflict",
+                    "ops": [{
+                        "domain": "pc",
+                        "path": "brushwork.pc",
+                        "op": "setElementStyleDecl",
+                        "element_id": "Ribbon/Thread",
+                        "property": "width",
+                        "value": { "kind": "number", "value": 0.028 }
+                    }]
+                }
+            }
+        }),
+    )
+    .await;
+    assert_eq!(mcp_ribbon["result"]["isError"], false, "{mcp_ribbon}");
+    let mcp_body: Value =
+        serde_json::from_str(mcp_ribbon["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(mcp_body["result"]["status"], "committed");
+    assert_eq!(mcp_body["result"]["merged_over_revs"], 1);
+    let claude_ribbon_tx_id = mcp_body["result"]["tx"]["id"].as_str().unwrap().to_string();
+
+    // 3. Remote peer Maya tries to move `opening/orb_a` from stale `base_rev` -> Blocked cleanly!
+    let maya = Actor::from_origin("human:maya");
+    let maya_conflict = store
+        .reconcile_batch(
+            &sid,
+            maya.clone(),
+            "Conflicting move",
+            Some(base_rev),
+            vec![StateOp::Pc {
+                path: "brushwork.pc".into(),
+                op: MutationOp::SetElementArg {
+                    element_id: "opening/orb_a".into(),
+                    arg: "at".into(),
+                    path: vec![],
+                    value: Expr::List(vec![Expr::Number(0.9), Expr::Number(0.1)]),
+                },
+            }],
+            ConflictPolicy::RejectOnConflict,
+        )
+        .expect("maya conflict check");
+    assert!(matches!(maya_conflict.status, ReconcileStatus::Blocked { .. }));
+
+    // 4. Craig acquires a drag lease on `opening/orb_a/arg/at`
+    let lease = store
+        .acquire_lease(
+            &sid,
+            &craig,
+            FieldPath::parse("pc/brushwork.pc/el/opening/orb_a/arg/at"),
+            10_000,
+        )
+        .expect("acquire drag lease");
+
+    // While leased: Claude's edit to `orb_a.at` is DEFERRED (doesn't fight Craig's cursor!)
+    let claude = Actor::from_origin("agent:claude");
+    let deferred = store
+        .reconcile_batch(
+            &sid,
+            claude.clone(),
+            "Nudge orb_a after drag",
+            None,
+            vec![StateOp::Pc {
+                path: "brushwork.pc".into(),
+                op: MutationOp::SetElementArg {
+                    element_id: "opening/orb_a".into(),
+                    arg: "at".into(),
+                    path: vec![],
+                    value: Expr::List(vec![Expr::Number(0.4), Expr::Number(0.6)]),
+                },
+            }],
+            ConflictPolicy::DeferOnLease,
+        )
+        .expect("defer while leased");
+    assert!(matches!(deferred.status, ReconcileStatus::Deferred { .. }));
+    assert_eq!(read_book()["scenes"][0]["holds"]["orb_a"]["at"], json!([0.35, 0.65]));
+
+    // Meanwhile Claude's edit to DISJOINT `orb_b.at` commits immediately!
+    let orb_b_res = store
+        .reconcile_batch(
+            &sid,
+            claude.clone(),
+            "Move orb_b",
+            None,
+            vec![StateOp::Pc {
+                path: "brushwork.pc".into(),
+                op: MutationOp::SetElementArg {
+                    element_id: "opening/orb_b".into(),
+                    arg: "at".into(),
+                    path: vec![],
+                    value: Expr::List(vec![Expr::Number(0.82), Expr::Number(0.45)]),
+                },
+            }],
+            ConflictPolicy::DeferOnLease,
+        )
+        .expect("disjoint orb_b");
+    assert!(matches!(orb_b_res.status, ReconcileStatus::Committed { .. }));
+    assert_eq!(read_book()["scenes"][0]["holds"]["orb_b"]["at"], json!([0.82, 0.45]));
+
+    // Craig releases lease -> Claude's deferred `orb_a` edit auto-replays!
+    let replayed = store.release_lease(&sid, &lease.id).expect("release lease");
+    assert_eq!(replayed.len(), 1);
+    assert!(matches!(replayed[0].status, ReconcileStatus::Committed { .. }));
+    assert_eq!(read_book()["scenes"][0]["holds"]["orb_a"]["at"], json!([0.4, 0.6]));
+
+    // 5. Per-Actor Undo: Craig undoes HIS edit -> restores orb_a to [0.25, 0.5] WITHOUT clobbering
+    //    Claude's ribbon width (0.028) OR Claude's orb_b move ([0.82, 0.45])!
+    let undone = store.undo_actor(&sid, craig.clone()).expect("craig undo");
+    assert!(undone.is_some());
+    let book_after_craig_undo = read_book();
+    assert_eq!(book_after_craig_undo["scenes"][0]["holds"]["orb_a"]["at"], json!([0.25, 0.5]));
+    assert_eq!(book_after_craig_undo["scenes"][0]["holds"]["orb_b"]["at"], json!([0.82, 0.45]));
+    let ribbon_w = &book_after_craig_undo["entities"]["ribbon"]["thread"]["width"];
+    let ribbon_w = if ribbon_w.is_number() {
+        ribbon_w
+    } else {
+        &book_after_craig_undo["entities"]["ribbon"]["forms"]["main"]["thread"]["width"]
+    };
+    assert_eq!(ribbon_w, &json!(0.028));
+
+    // 6. Selective Revert via MCP `session_revert_tx`: revert ONLY Claude's ribbon edit!
+    let rev_mcp = mcp::handle_rpc(
+        store.clone(),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 102,
+            "method": "tools/call",
+            "params": {
+                "name": "session_revert_tx",
+                "arguments": {
+                    "sessionId": sid,
+                    "txId": claude_ribbon_tx_id,
+                    "actorId": "human:craig"
+                }
+            }
+        }),
+    )
+    .await;
+    assert_eq!(rev_mcp["result"]["isError"], false, "{rev_mcp}");
+    let book_after_revert = read_book();
+    let ribbon_w_after = &book_after_revert["entities"]["ribbon"]["thread"]["width"];
+    let ribbon_w_after = if ribbon_w_after.is_number() {
+        ribbon_w_after
+    } else {
+        &book_after_revert["entities"]["ribbon"]["forms"]["main"]["thread"]["width"]
+    };
+    assert_eq!(ribbon_w_after, &json!(0.012), "Claude's ribbon edit reverted cleanly");
+    assert_eq!(book_after_revert["scenes"][0]["holds"]["orb_b"]["at"], json!([0.82, 0.45]), "orb_b untouched");
+}

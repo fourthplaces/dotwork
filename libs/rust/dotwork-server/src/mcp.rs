@@ -182,6 +182,35 @@ pub fn tools_list() -> Value {
             "annotations": { "readOnlyHint": true }
         }),
         json!({
+            "name": "session_mutate",
+            "description": "Submit an atomic batch of addressable StateOps (Paperclip AST mutations or design params/roles) through the unified multiplayer reconciler. Disjoint edits auto-merge over concurrent peer commits; hard locks and active drag leases return structured Deferred/Blocked outcomes instead of clobbering.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "sessionId": { "type": "string" },
+                    "ops": { "type": "array", "items": { "type": "object" } },
+                    "label": { "type": "string" },
+                    "actorId": { "type": "string", "description": "Optional actor id (default: agent:claude)." },
+                    "baseRev": { "type": "integer", "description": "Last observed session rev for path-level commutative merge." },
+                    "policy": { "type": "string", "enum": ["rejectOnConflict", "deferOnLease", "lastWriteWins"] }
+                },
+                "required": ["sessionId", "ops"]
+            }
+        }),
+        json!({
+            "name": "session_revert_tx",
+            "description": "Selectively revert a specific reconciled transaction by txId without rewinding unrelated edits by other collaborators.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "sessionId": { "type": "string" },
+                    "txId": { "type": "string" },
+                    "actorId": { "type": "string" }
+                },
+                "required": ["sessionId", "txId"]
+            }
+        }),
+        json!({
             "name": "session_set_params",
             "description": "Directly set one or more dial/param values on the active design (automatically skips user-locked params).",
             "inputSchema": {
@@ -970,6 +999,45 @@ async fn call_tool(store: Arc<SessionStore>, name: &str, args: Value) -> Result<
             let sid = str_arg("sessionId")?;
             let (_, snap) = store.snapshot(&sid)?;
             Ok(ToolReply::json(&snap))
+        }
+        "session_mutate" => {
+            let sid = str_arg("sessionId")?;
+            let raw_ops = args
+                .get("ops")
+                .ok_or_else(|| "Missing required argument \"ops\"".to_string())?;
+            let ops: Vec<crate::reconciler::StateOp> = serde_json::from_value(raw_ops.clone())
+                .map_err(|e| format!("Invalid ops: {e}"))?;
+            let label = args
+                .get("label")
+                .and_then(Value::as_str)
+                .unwrap_or("AI mutation");
+            let actor = crate::reconciler::Actor::from_origin(
+                args.get("actorId").and_then(Value::as_str).unwrap_or("agent:claude"),
+            );
+            let base_rev = args.get("baseRev").and_then(Value::as_u64);
+            let policy = args
+                .get("policy")
+                .and_then(|v| serde_json::from_value::<crate::reconciler::ConflictPolicy>(v.clone()).ok())
+                .unwrap_or(crate::reconciler::ConflictPolicy::DeferOnLease);
+            let outcome = store.reconcile_batch(&sid, actor, label, base_rev, ops, policy)?;
+            Ok(ToolReply::json(&json!({
+                "rev": outcome.rev,
+                "result": outcome.status,
+                "snapshot": outcome.snapshot,
+            })))
+        }
+        "session_revert_tx" => {
+            let sid = str_arg("sessionId")?;
+            let tx_id = str_arg("txId")?;
+            let actor = crate::reconciler::Actor::from_origin(
+                args.get("actorId").and_then(Value::as_str).unwrap_or("agent:claude"),
+            );
+            let outcome = store.revert_tx(&sid, &tx_id, actor)?;
+            Ok(ToolReply::json(&json!({
+                "rev": outcome.rev,
+                "result": outcome.status,
+                "snapshot": outcome.snapshot,
+            })))
         }
         "session_set_params" => {
             let sid = str_arg("sessionId")?;

@@ -1,6 +1,7 @@
-//! Granular, target-agnostic AST mutations keyed by `(source_id | name, property)` so
-//! collaborative sessions, MCP tools, and Designer UI edits patch `.pc` cleanly without
-//! clobbering unrelated declarations.
+//! Granular, target-agnostic, algebraically invertible AST mutations keyed by canonical
+//! hierarchical field paths so collaborative human/AI sessions, MCP tools, and Designer UI edits
+//! reconcile cleanly, auto-merge disjoint paths, and support per-actor Undo without clobbering
+//! peer work.
 
 use serde::{Deserialize, Serialize};
 
@@ -15,6 +16,8 @@ pub enum MutationOp {
         prop: String,
         value: Expr,
     },
+    /// Clear a component's `prop` default value (exact inverse of inserting a new default).
+    ClearPropDefault { component: String, prop: String },
     /// Set or insert a declaration inside an element's base or variant `style` block.
     SetElementStyleDecl {
         element_id: String,
@@ -34,6 +37,14 @@ pub enum MutationOp {
         path: Vec<String>,
         value: Expr,
     },
+    /// Remove a nested key inside a composite style declaration (exact inverse of inserting a sub-key).
+    RemoveElementStyleSubKey {
+        element_id: String,
+        #[serde(default)]
+        variant_combo: Vec<String>,
+        property: String,
+        path: Vec<String>,
+    },
     /// Set or insert a named argument on an element (`at`, `size`, `depth`, `kind`, `move`, etc.),
     /// optionally patching a nested sub-path inside a composite arg (e.g. `turn.angle`, `curve.loops`).
     SetElementArg {
@@ -43,6 +54,13 @@ pub enum MutationOp {
         path: Vec<String>,
         value: Expr,
     },
+    /// Remove a named argument (or nested sub-key within it) from an element.
+    RemoveElementArg {
+        element_id: String,
+        arg: String,
+        #[serde(default)]
+        path: Vec<String>,
+    },
     /// Remove a declaration inside an element's base or variant `style` block.
     RemoveElementStyleDecl {
         element_id: String,
@@ -50,7 +68,7 @@ pub enum MutationOp {
         variant_combo: Vec<String>,
         property: String,
     },
-    /// Update a top-level `token` value.
+    /// Update a top-level or namespaced `token` value.
     SetToken { name: String, value: Expr },
     /// Update `@frame(x, y, width, height)` docco metadata on a component or standalone frame.
     SetFrameBounds {
@@ -60,52 +78,159 @@ pub enum MutationOp {
         width: f64,
         height: f64,
     },
+    /// Remove `@frame(...)` docco metadata (exact inverse of inserting frame bounds).
+    RemoveFrameBounds { target_id: String },
+}
+
+impl MutationOp {
+    /// Canonical hierarchical address segments within a `.pc` document.
+    /// Two ops commute cleanly whenever neither address is a prefix of the other.
+    pub fn address_segments(&self) -> Vec<String> {
+        let combo_key = |combo: &[String]| -> String {
+            if combo.is_empty() {
+                "_base".to_string()
+            } else {
+                let mut sorted = combo.to_vec();
+                sorted.sort();
+                sorted.join("+")
+            }
+        };
+        match self {
+            MutationOp::SetPropDefault { component, prop, .. }
+            | MutationOp::ClearPropDefault { component, prop } => {
+                let mut segs = vec!["prop".to_string(), component.clone()];
+                segs.extend(prop.split('.').map(str::to_string));
+                segs
+            }
+            MutationOp::SetToken { name, .. } => {
+                let mut segs = vec!["token".to_string()];
+                segs.extend(name.split('.').map(str::to_string));
+                segs
+            }
+            MutationOp::SetElementStyleDecl {
+                element_id,
+                variant_combo,
+                property,
+                ..
+            }
+            | MutationOp::RemoveElementStyleDecl {
+                element_id,
+                variant_combo,
+                property,
+            } => {
+                let mut segs = vec!["el".to_string()];
+                segs.extend(element_id.split('/').map(str::to_string));
+                segs.push("style".to_string());
+                segs.push(combo_key(variant_combo));
+                segs.push(property.clone());
+                segs
+            }
+            MutationOp::SetElementStyleSubKey {
+                element_id,
+                variant_combo,
+                property,
+                path,
+                ..
+            }
+            | MutationOp::RemoveElementStyleSubKey {
+                element_id,
+                variant_combo,
+                property,
+                path,
+            } => {
+                let mut segs = vec!["el".to_string()];
+                segs.extend(element_id.split('/').map(str::to_string));
+                segs.push("style".to_string());
+                segs.push(combo_key(variant_combo));
+                segs.push(property.clone());
+                segs.extend(path.iter().cloned());
+                segs
+            }
+            MutationOp::SetElementArg {
+                element_id,
+                arg,
+                path,
+                ..
+            }
+            | MutationOp::RemoveElementArg {
+                element_id,
+                arg,
+                path,
+            } => {
+                let mut segs = vec!["el".to_string()];
+                segs.extend(element_id.split('/').map(str::to_string));
+                segs.push("arg".to_string());
+                segs.push(arg.clone());
+                segs.extend(path.iter().cloned());
+                segs
+            }
+            MutationOp::SetFrameBounds { target_id, .. }
+            | MutationOp::RemoveFrameBounds { target_id } => {
+                let mut segs = vec!["frame".to_string()];
+                segs.extend(target_id.split('/').map(str::to_string));
+                segs
+            }
+        }
+    }
 }
 
 /// Apply a single mutation to a [`Document`]. Returns `true` if a node was updated.
 pub fn apply_mutation(doc: &mut Document, op: &MutationOp) -> bool {
+    apply_mutation_with_inverse(doc, op).is_some()
+}
+
+/// Apply a single mutation to a [`Document`] and return its exact inverse [`MutationOp`].
+/// Applying the returned inverse restores the exact prior AST state.
+pub fn apply_mutation_with_inverse(doc: &mut Document, op: &MutationOp) -> Option<MutationOp> {
     match op {
         MutationOp::SetPropDefault {
             component,
             prop,
             value,
         } => {
-            if let Some(comp) = doc.components.iter_mut().find(|c| c.name == *component) {
-                if let Some((ns_name, prop_name)) = prop.split_once('.') {
-                    if let Some(ns) = comp.namespaces.iter_mut().find(|n| n.name == ns_name) {
-                        if let Some(p) = ns.props.iter_mut().find(|p| p.name == prop_name) {
-                            p.default = Some(value.clone());
-                            return true;
-                        }
-                    }
-                }
-                if let Some(p) = comp.props.iter_mut().find(|p| p.name == *prop) {
-                    p.default = Some(value.clone());
-                    return true;
-                }
-                for ns in &mut comp.namespaces {
-                    if let Some(p) = ns.props.iter_mut().find(|p| p.name == *prop) {
-                        p.default = Some(value.clone());
-                        return true;
-                    }
-                }
-            }
-            false
+            let p = find_prop_mut(doc, component, prop)?;
+            let prev = p.default.replace(value.clone());
+            Some(match prev {
+                Some(old) => MutationOp::SetPropDefault {
+                    component: component.clone(),
+                    prop: prop.clone(),
+                    value: old,
+                },
+                None => MutationOp::ClearPropDefault {
+                    component: component.clone(),
+                    prop: prop.clone(),
+                },
+            })
+        }
+        MutationOp::ClearPropDefault { component, prop } => {
+            let p = find_prop_mut(doc, component, prop)?;
+            let prev = p.default.take()?;
+            Some(MutationOp::SetPropDefault {
+                component: component.clone(),
+                prop: prop.clone(),
+                value: prev,
+            })
         }
         MutationOp::SetToken { name, value } => {
             if let Some((ns_name, tok_name)) = name.split_once('.') {
                 if let Some(ns) = doc.namespaces.iter_mut().find(|n| n.name == ns_name) {
                     if let Some(tok) = ns.tokens.iter_mut().find(|t| t.name == tok_name) {
-                        tok.value = value.clone();
-                        return true;
+                        let old = std::mem::replace(&mut tok.value, value.clone());
+                        return Some(MutationOp::SetToken {
+                            name: name.clone(),
+                            value: old,
+                        });
                     }
                 }
             }
             if let Some(tok) = doc.tokens.iter_mut().find(|t| t.name == *name) {
-                tok.value = value.clone();
-                return true;
+                let old = std::mem::replace(&mut tok.value, value.clone());
+                return Some(MutationOp::SetToken {
+                    name: name.clone(),
+                    value: old,
+                });
             }
-            false
+            None
         }
         MutationOp::SetElementStyleDecl {
             element_id,
@@ -113,47 +238,49 @@ pub fn apply_mutation(doc: &mut Document, op: &MutationOp) -> bool {
             property,
             value,
         } => {
-            let target_combos: Vec<Vec<String>> = if variant_combo.is_empty() {
-                Vec::new()
-            } else {
-                vec![variant_combo.clone()]
-            };
-            if let Some(el) = find_element_mut(doc, element_id) {
-                if let Some(style) = el
-                    .styles
-                    .iter_mut()
-                    .find(|s| s.variant_combos == target_combos)
-                {
-                    if let Some(decl) = style.declarations.iter_mut().find(|d| d.name == *property)
-                    {
-                        decl.value = value.clone();
-                    } else {
-                        style.declarations.push(Decl {
-                            id: format!("{}:decl:{property}", style.id),
-                            name: property.clone(),
-                            value: value.clone(),
-                            span: Span::default(),
-                        });
-                    }
-                } else {
-                    el.styles.push(StyleBlock {
-                        id: format!("{}:style:{}", el.id, el.styles.len()),
-                        is_public: false,
-                        name: None,
-                        variant_combos: target_combos,
-                        extends: Vec::new(),
-                        declarations: vec![Decl {
-                            id: format!("{}:decl:{property}", el.id),
-                            name: property.clone(),
-                            value: value.clone(),
-                            span: Span::default(),
-                        }],
-                        span: Span::default(),
+            let target_combos = combos_for(variant_combo);
+            let el = find_element_mut(doc, element_id)?;
+            if let Some(style) = el
+                .styles
+                .iter_mut()
+                .find(|s| s.variant_combos == target_combos)
+            {
+                if let Some(decl) = style.declarations.iter_mut().find(|d| d.name == *property) {
+                    let old = std::mem::replace(&mut decl.value, value.clone());
+                    return Some(MutationOp::SetElementStyleDecl {
+                        element_id: element_id.clone(),
+                        variant_combo: variant_combo.clone(),
+                        property: property.clone(),
+                        value: old,
                     });
                 }
-                return true;
+                style.declarations.push(Decl {
+                    id: format!("{}:decl:{property}", style.id),
+                    name: property.clone(),
+                    value: value.clone(),
+                    span: Span::default(),
+                });
+            } else {
+                el.styles.push(StyleBlock {
+                    id: format!("{}:style:{}", el.id, el.styles.len()),
+                    is_public: false,
+                    name: None,
+                    variant_combos: target_combos,
+                    extends: Vec::new(),
+                    declarations: vec![Decl {
+                        id: format!("{}:decl:{property}", el.id),
+                        name: property.clone(),
+                        value: value.clone(),
+                        span: Span::default(),
+                    }],
+                    span: Span::default(),
+                });
             }
-            false
+            Some(MutationOp::RemoveElementStyleDecl {
+                element_id: element_id.clone(),
+                variant_combo: variant_combo.clone(),
+                property: property.clone(),
+            })
         }
         MutationOp::SetElementStyleSubKey {
             element_id,
@@ -163,7 +290,7 @@ pub fn apply_mutation(doc: &mut Document, op: &MutationOp) -> bool {
             value,
         } => {
             if path.is_empty() {
-                return apply_mutation(
+                return apply_mutation_with_inverse(
                     doc,
                     &MutationOp::SetElementStyleDecl {
                         element_id: element_id.clone(),
@@ -173,46 +300,88 @@ pub fn apply_mutation(doc: &mut Document, op: &MutationOp) -> bool {
                     },
                 );
             }
-            let target_combos: Vec<Vec<String>> = if variant_combo.is_empty() {
-                Vec::new()
+            let target_combos = combos_for(variant_combo);
+            let el = find_element_mut(doc, element_id)?;
+            let style = if let Some(existing) = el
+                .styles
+                .iter_mut()
+                .find(|s| s.variant_combos == target_combos)
+            {
+                existing
             } else {
-                vec![variant_combo.clone()]
+                el.styles.push(StyleBlock {
+                    id: format!("{}:style:{}", el.id, el.styles.len()),
+                    is_public: false,
+                    name: None,
+                    variant_combos: target_combos,
+                    extends: Vec::new(),
+                    declarations: Vec::new(),
+                    span: Span::default(),
+                });
+                el.styles.last_mut().unwrap()
             };
-            if let Some(el) = find_element_mut(doc, element_id) {
-                let style = if let Some(existing) = el
-                    .styles
-                    .iter_mut()
-                    .find(|s| s.variant_combos == target_combos)
-                {
-                    existing
-                } else {
-                    el.styles.push(StyleBlock {
-                        id: format!("{}:style:{}", el.id, el.styles.len()),
-                        is_public: false,
-                        name: None,
-                        variant_combos: target_combos,
-                        extends: Vec::new(),
-                        declarations: Vec::new(),
-                        span: Span::default(),
-                    });
-                    el.styles.last_mut().unwrap()
+            if let Some(decl) = style.declarations.iter_mut().find(|d| d.name == *property) {
+                return match patch_expr_path_with_prev(&mut decl.value, path, value)? {
+                    Some(old) => Some(MutationOp::SetElementStyleSubKey {
+                        element_id: element_id.clone(),
+                        variant_combo: variant_combo.clone(),
+                        property: property.clone(),
+                        path: path.clone(),
+                        value: old,
+                    }),
+                    None => Some(MutationOp::RemoveElementStyleSubKey {
+                        element_id: element_id.clone(),
+                        variant_combo: variant_combo.clone(),
+                        property: property.clone(),
+                        path: path.clone(),
+                    }),
                 };
-                if let Some(decl) = style.declarations.iter_mut().find(|d| d.name == *property) {
-                    return patch_expr_path(&mut decl.value, path, value);
-                } else {
-                    let mut root = Expr::Map(Vec::new());
-                    if patch_expr_path(&mut root, path, value) {
-                        style.declarations.push(Decl {
-                            id: format!("{}:decl:{property}", style.id),
-                            name: property.clone(),
-                            value: root,
-                            span: Span::default(),
-                        });
-                        return true;
-                    }
-                }
             }
-            false
+            let mut root = Expr::Map(Vec::new());
+            patch_expr_path_with_prev(&mut root, path, value)?;
+            style.declarations.push(Decl {
+                id: format!("{}:decl:{property}", style.id),
+                name: property.clone(),
+                value: root,
+                span: Span::default(),
+            });
+            Some(MutationOp::RemoveElementStyleDecl {
+                element_id: element_id.clone(),
+                variant_combo: variant_combo.clone(),
+                property: property.clone(),
+            })
+        }
+        MutationOp::RemoveElementStyleSubKey {
+            element_id,
+            variant_combo,
+            property,
+            path,
+        } => {
+            if path.is_empty() {
+                return apply_mutation_with_inverse(
+                    doc,
+                    &MutationOp::RemoveElementStyleDecl {
+                        element_id: element_id.clone(),
+                        variant_combo: variant_combo.clone(),
+                        property: property.clone(),
+                    },
+                );
+            }
+            let target_combos = combos_for(variant_combo);
+            let el = find_element_mut(doc, element_id)?;
+            let style = el
+                .styles
+                .iter_mut()
+                .find(|s| s.variant_combos == target_combos)?;
+            let decl = style.declarations.iter_mut().find(|d| d.name == *property)?;
+            let removed = remove_expr_path(&mut decl.value, path)?;
+            Some(MutationOp::SetElementStyleSubKey {
+                element_id: element_id.clone(),
+                variant_combo: variant_combo.clone(),
+                property: property.clone(),
+                path: path.clone(),
+                value: removed,
+            })
         }
         MutationOp::SetElementArg {
             element_id,
@@ -220,48 +389,92 @@ pub fn apply_mutation(doc: &mut Document, op: &MutationOp) -> bool {
             path,
             value,
         } => {
-            if let Some(el) = find_element_mut(doc, element_id) {
-                if path.is_empty() {
-                    if let Some((_, existing)) = el.args.iter_mut().find(|(k, _)| k == arg) {
-                        *existing = value.clone();
-                    } else {
-                        el.args.push((arg.clone(), value.clone()));
-                    }
-                    return true;
-                }
+            let el = find_element_mut(doc, element_id)?;
+            if path.is_empty() {
                 if let Some((_, existing)) = el.args.iter_mut().find(|(k, _)| k == arg) {
-                    return patch_expr_path(existing, path, value);
+                    let old = std::mem::replace(existing, value.clone());
+                    return Some(MutationOp::SetElementArg {
+                        element_id: element_id.clone(),
+                        arg: arg.clone(),
+                        path: Vec::new(),
+                        value: old,
+                    });
                 }
-                let mut root = Expr::Map(Vec::new());
-                if patch_expr_path(&mut root, path, value) {
-                    el.args.push((arg.clone(), root));
-                    return true;
-                }
+                el.args.push((arg.clone(), value.clone()));
+                return Some(MutationOp::RemoveElementArg {
+                    element_id: element_id.clone(),
+                    arg: arg.clone(),
+                    path: Vec::new(),
+                });
             }
-            false
+            if let Some((_, existing)) = el.args.iter_mut().find(|(k, _)| k == arg) {
+                return match patch_expr_path_with_prev(existing, path, value)? {
+                    Some(old) => Some(MutationOp::SetElementArg {
+                        element_id: element_id.clone(),
+                        arg: arg.clone(),
+                        path: path.clone(),
+                        value: old,
+                    }),
+                    None => Some(MutationOp::RemoveElementArg {
+                        element_id: element_id.clone(),
+                        arg: arg.clone(),
+                        path: path.clone(),
+                    }),
+                };
+            }
+            let mut root = Expr::Map(Vec::new());
+            patch_expr_path_with_prev(&mut root, path, value)?;
+            el.args.push((arg.clone(), root));
+            Some(MutationOp::RemoveElementArg {
+                element_id: element_id.clone(),
+                arg: arg.clone(),
+                path: Vec::new(),
+            })
+        }
+        MutationOp::RemoveElementArg {
+            element_id,
+            arg,
+            path,
+        } => {
+            let el = find_element_mut(doc, element_id)?;
+            if path.is_empty() {
+                let idx = el.args.iter().position(|(k, _)| k == arg)?;
+                let (_, removed) = el.args.remove(idx);
+                return Some(MutationOp::SetElementArg {
+                    element_id: element_id.clone(),
+                    arg: arg.clone(),
+                    path: Vec::new(),
+                    value: removed,
+                });
+            }
+            let (_, existing) = el.args.iter_mut().find(|(k, _)| k == arg)?;
+            let removed = remove_expr_path(existing, path)?;
+            Some(MutationOp::SetElementArg {
+                element_id: element_id.clone(),
+                arg: arg.clone(),
+                path: path.clone(),
+                value: removed,
+            })
         }
         MutationOp::RemoveElementStyleDecl {
             element_id,
             variant_combo,
             property,
         } => {
-            let target_combos: Vec<Vec<String>> = if variant_combo.is_empty() {
-                Vec::new()
-            } else {
-                vec![variant_combo.clone()]
-            };
-            if let Some(el) = find_element_mut(doc, element_id) {
-                if let Some(style) = el
-                    .styles
-                    .iter_mut()
-                    .find(|s| s.variant_combos == target_combos)
-                {
-                    let before = style.declarations.len();
-                    style.declarations.retain(|d| d.name != *property);
-                    return style.declarations.len() != before;
-                }
-            }
-            false
+            let target_combos = combos_for(variant_combo);
+            let el = find_element_mut(doc, element_id)?;
+            let style = el
+                .styles
+                .iter_mut()
+                .find(|s| s.variant_combos == target_combos)?;
+            let idx = style.declarations.iter().position(|d| d.name == *property)?;
+            let removed = style.declarations.remove(idx);
+            Some(MutationOp::SetElementStyleDecl {
+                element_id: element_id.clone(),
+                variant_combo: variant_combo.clone(),
+                property: property.clone(),
+                value: removed.value,
+            })
         }
         MutationOp::SetFrameBounds {
             target_id,
@@ -270,88 +483,212 @@ pub fn apply_mutation(doc: &mut Document, op: &MutationOp) -> bool {
             width,
             height,
         } => {
-            let ann = DocAnnotation {
-                name: "frame".to_string(),
-                args: vec![
-                    CallArg {
-                        name: Some("x".to_string()),
-                        value: Expr::Number(*x),
-                    },
-                    CallArg {
-                        name: Some("y".to_string()),
-                        value: Expr::Number(*y),
-                    },
-                    CallArg {
-                        name: Some("width".to_string()),
-                        value: Expr::Number(*width),
-                    },
-                    CallArg {
-                        name: Some("height".to_string()),
-                        value: Expr::Number(*height),
-                    },
-                ],
-            };
-            if let Some(comp) = doc
-                .components
-                .iter_mut()
-                .find(|c| c.id == *target_id || c.name == *target_id)
-            {
-                upsert_doc_annotation(&mut comp.doc, ann);
-                return true;
-            }
-            if let Some(el) = find_element_mut(doc, target_id) {
-                upsert_doc_annotation(&mut el.doc, ann);
-                return true;
-            }
-            false
+            let ann = make_frame_annotation(*x, *y, *width, *height);
+            let doc_slot = find_frame_doc_slot_mut(doc, target_id)?;
+            let prev = upsert_doc_annotation(doc_slot, ann);
+            Some(match prev.and_then(|a| extract_frame_bounds(&a)) {
+                Some((ox, oy, ow, oh)) => MutationOp::SetFrameBounds {
+                    target_id: target_id.clone(),
+                    x: ox,
+                    y: oy,
+                    width: ow,
+                    height: oh,
+                },
+                None => MutationOp::RemoveFrameBounds {
+                    target_id: target_id.clone(),
+                },
+            })
+        }
+        MutationOp::RemoveFrameBounds { target_id } => {
+            let doc_slot = find_frame_doc_slot_mut(doc, target_id)?;
+            let comment = doc_slot.as_mut()?;
+            let idx = comment.annotations.iter().position(|a| a.name == "frame")?;
+            let removed = comment.annotations.remove(idx);
+            let (ox, oy, ow, oh) = extract_frame_bounds(&removed)?;
+            Some(MutationOp::SetFrameBounds {
+                target_id: target_id.clone(),
+                x: ox,
+                y: oy,
+                width: ow,
+                height: oh,
+            })
         }
     }
 }
 
-fn patch_expr_path(expr: &mut Expr, path: &[String], value: &Expr) -> bool {
+fn combos_for(variant_combo: &[String]) -> Vec<Vec<String>> {
+    if variant_combo.is_empty() {
+        Vec::new()
+    } else {
+        vec![variant_combo.to_vec()]
+    }
+}
+
+fn find_prop_mut<'a>(
+    doc: &'a mut Document,
+    component: &str,
+    prop: &str,
+) -> Option<&'a mut PropDecl> {
+    let comp = doc.components.iter_mut().find(|c| c.name == component)?;
+    if let Some((ns_name, prop_name)) = prop.split_once('.') {
+        if let Some(ns_idx) = comp.namespaces.iter().position(|n| n.name == ns_name) {
+            if let Some(p_idx) = comp.namespaces[ns_idx]
+                .props
+                .iter()
+                .position(|p| p.name == prop_name)
+            {
+                return Some(&mut comp.namespaces[ns_idx].props[p_idx]);
+            }
+        }
+    }
+    if let Some(p_idx) = comp.props.iter().position(|p| p.name == prop) {
+        return Some(&mut comp.props[p_idx]);
+    }
+    for ns in &mut comp.namespaces {
+        if let Some(p) = ns.props.iter_mut().find(|p| p.name == prop) {
+            return Some(p);
+        }
+    }
+    None
+}
+
+fn make_frame_annotation(x: f64, y: f64, width: f64, height: f64) -> DocAnnotation {
+    DocAnnotation {
+        name: "frame".to_string(),
+        args: vec![
+            CallArg {
+                name: Some("x".to_string()),
+                value: Expr::Number(x),
+            },
+            CallArg {
+                name: Some("y".to_string()),
+                value: Expr::Number(y),
+            },
+            CallArg {
+                name: Some("width".to_string()),
+                value: Expr::Number(width),
+            },
+            CallArg {
+                name: Some("height".to_string()),
+                value: Expr::Number(height),
+            },
+        ],
+    }
+}
+
+fn extract_frame_bounds(ann: &DocAnnotation) -> Option<(f64, f64, f64, f64)> {
+    let mut x = None;
+    let mut y = None;
+    let mut w = None;
+    let mut h = None;
+    for (idx, arg) in ann.args.iter().enumerate() {
+        let val = arg.value.as_f64()?;
+        match arg.name.as_deref() {
+            Some("x") => x = Some(val),
+            Some("y") => y = Some(val),
+            Some("width") => w = Some(val),
+            Some("height") => h = Some(val),
+            None => match idx {
+                0 => x = Some(val),
+                1 => y = Some(val),
+                2 => w = Some(val),
+                3 => h = Some(val),
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+    Some((x?, y?, w?, h?))
+}
+
+fn find_frame_doc_slot_mut<'a>(
+    doc: &'a mut Document,
+    target_id: &str,
+) -> Option<&'a mut Option<DocComment>> {
+    if let Some(idx) = doc
+        .components
+        .iter()
+        .position(|c| c.id == target_id || c.name == target_id)
+    {
+        return Some(&mut doc.components[idx].doc);
+    }
+    find_element_mut(doc, target_id).map(|el| &mut el.doc)
+}
+
+/// Patch a nested path in `expr`, returning `Some(Some(prev))` if an existing value was replaced,
+/// `Some(None)` if a new key was inserted, or `None` if the path was invalid (e.g. out-of-bounds index).
+fn patch_expr_path_with_prev(
+    expr: &mut Expr,
+    path: &[String],
+    value: &Expr,
+) -> Option<Option<Expr>> {
     let Some((head, tail)) = path.split_first() else {
-        *expr = value.clone();
-        return true;
+        let prev = std::mem::replace(expr, value.clone());
+        return Some(Some(prev));
     };
     if let Ok(idx) = head.parse::<usize>() {
         if let Expr::List(items) = expr {
             if idx < items.len() {
-                return patch_expr_path(&mut items[idx], tail, value);
+                return patch_expr_path_with_prev(&mut items[idx], tail, value);
             }
         }
-        return false;
+        return None;
     }
     if !matches!(expr, Expr::Map(_)) {
         *expr = Expr::Map(Vec::new());
     }
     if let Expr::Map(entries) = expr {
         if let Some((_, existing)) = entries.iter_mut().find(|(k, _)| k == head) {
-            return patch_expr_path(existing, tail, value);
+            return patch_expr_path_with_prev(existing, tail, value);
         }
         let mut next = if tail.is_empty() {
             value.clone()
         } else {
             Expr::Map(Vec::new())
         };
-        let ok = if tail.is_empty() {
-            true
-        } else {
-            patch_expr_path(&mut next, tail, value)
-        };
-        if ok {
-            entries.push((head.clone(), next));
+        if !tail.is_empty() {
+            patch_expr_path_with_prev(&mut next, tail, value)?;
         }
-        return ok;
+        entries.push((head.clone(), next));
+        return Some(None);
     }
-    false
+    None
 }
 
-fn upsert_doc_annotation(doc: &mut Option<DocComment>, ann: DocAnnotation) {
+fn remove_expr_path(expr: &mut Expr, path: &[String]) -> Option<Expr> {
+    let (head, tail) = path.split_first()?;
+    if let Ok(idx) = head.parse::<usize>() {
+        if let Expr::List(items) = expr {
+            if idx < items.len() {
+                if tail.is_empty() {
+                    return Some(items.remove(idx));
+                }
+                return remove_expr_path(&mut items[idx], tail);
+            }
+        }
+        return None;
+    }
+    if let Expr::Map(entries) = expr {
+        if tail.is_empty() {
+            let pos = entries.iter().position(|(k, _)| k == head)?;
+            return Some(entries.remove(pos).1);
+        }
+        let (_, child) = entries.iter_mut().find(|(k, _)| k == head)?;
+        return remove_expr_path(child, tail);
+    }
+    None
+}
+
+fn upsert_doc_annotation(
+    doc: &mut Option<DocComment>,
+    ann: DocAnnotation,
+) -> Option<DocAnnotation> {
     let comment = doc.get_or_insert_with(DocComment::default);
     if let Some(existing) = comment.annotations.iter_mut().find(|a| a.name == ann.name) {
-        *existing = ann;
+        Some(std::mem::replace(existing, ann))
     } else {
         comment.annotations.push(ann);
+        None
     }
 }
 

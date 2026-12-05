@@ -46,6 +46,9 @@ pub struct ReactorReport {
     pub skin_param_updates: BTreeMap<String, Value>,
     /// Optional engine switch requested by a reactor (e.g. Brushwork `.pc` compiled `book.json`).
     pub inferred_engine: Option<String>,
+    /// Generalized engine-blind per-reactor projection envelopes (`reactor_id -> JSON payload`).
+    /// New engines publish here without ever adding engine-specific fields to [`ReactorReport`].
+    pub outputs: BTreeMap<String, Value>,
 }
 
 pub struct ReactorContext<'a> {
@@ -262,6 +265,13 @@ impl WorkspaceReactor for HtmlReactor {
                         report.html_output = Some(next_out);
                     }
                     report.hot_reloaded = true;
+                    report.outputs.insert(
+                        self.id().to_string(),
+                        json!({
+                            "canvas": html_path,
+                            "patchCount": report.html_patches_by_canvas.get(html_path.as_str()).map_or(0, Vec::len),
+                        }),
+                    );
                 }
             }
         }
@@ -391,6 +401,14 @@ impl WorkspaceReactor for BrushworkReactor {
                         );
                         report.inferred_engine = Some("particle".to_string());
                         report.hot_reloaded = true;
+                        report.outputs.insert(
+                            self.id().to_string(),
+                            json!({
+                                "source": bw_path,
+                                "asset": "assets/book.json",
+                                "sceneCount": book.scenes.len(),
+                            }),
+                        );
                     }
                 }
             }

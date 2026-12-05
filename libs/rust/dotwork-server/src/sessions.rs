@@ -39,6 +39,10 @@ use crate::observe::{
     CapturePlan, FrameRenderer, LiveStudioBridge, ParticipantActivity, ParticipantKind,
     ParticipantPresence, SessionObservation, StagingSet, StudioFocus, VariationProposal,
 };
+use crate::reconciler::{
+    Actor, ConflictPolicy, DesignFieldOp, FieldConflict, FieldLease, FieldPath, ReconcileDecision,
+    ReconcileEntry, SessionReconciler, StateOp,
+};
 use crate::vision::{VisionCapabilities, VisionOp, VisionProvider, VisionResult};
 use crate::workspace_reactors::{
     ReactorContext, ReactorReport, WorkspaceChangeReason, WorkspaceReactorRegistry,
@@ -117,6 +121,7 @@ pub struct Session {
     pub focus: StudioFocus,
     pub awareness: AwarenessState,
     pub staging: StagingSet,
+    pub reconciler: SessionReconciler,
     last_style_id: Option<String>,
 }
 
@@ -157,6 +162,32 @@ pub struct WritePcOutcome {
     pub html_patches: Option<Vec<paperclip_html::HtmlPatch>>,
     pub html_patches_by_canvas: BTreeMap<String, Vec<paperclip_html::HtmlPatch>>,
     pub nodes: Option<Vec<paperclip_engine::RenderedNode>>,
+}
+
+/// Structured status returned by [`SessionStore::reconcile_batch`].
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "status", rename_all = "camelCase")]
+pub enum ReconcileStatus {
+    Committed {
+        tx: ReconcileEntry,
+        merged_over_revs: u64,
+    },
+    Deferred {
+        lease_id: String,
+        holder: String,
+        paths: Vec<String>,
+    },
+    Blocked {
+        conflicts: Vec<FieldConflict>,
+    },
+}
+
+/// Complete outcome of submitting an [`Actor`] batch of [`StateOp`]s through the reconciler.
+pub struct ReconcileOutcome {
+    pub rev: u64,
+    pub status: ReconcileStatus,
+    pub snapshot: Value,
+    pub write_outcome: Option<WritePcOutcome>,
 }
 
 #[derive(Debug, Clone)]
@@ -630,6 +661,7 @@ impl SessionStore {
             focus: StudioFocus::default(),
             awareness: AwarenessState::default(),
             staging: StagingSet::default(),
+            reconciler: SessionReconciler::new(),
             last_style_id: None,
         };
         let initial_meta = session.capture_meta();
@@ -2023,11 +2055,490 @@ impl SessionStore {
         })
     }
 
-    /// Apply granular Paperclip AST mutations (`MutationOp`s) directly to a `pc/*.pc` file,
-    /// keeping `.pc` as the single source of truth while committing through
-    /// [`WorkspaceDocumentStore`] so `BrushworkReactor` / `HtmlReactor` / `SkinTokenReactor`
-    /// reactively re-lower derived assets (`assets/book.json`, HTML patches, skin tokens) with
-    /// atomic Undo/Redo checkpoints.
+    /// Unified multiplayer & AI mutation pipeline: validates locks, leases, and path-level
+    /// commutative merges against `base_rev`, applies every [`StateOp`] atomically while recording
+    /// exact algebraic `inverse_ops`, commits ONE [`WorkspaceTransaction`], and triggers all
+    /// interested [`WorkspaceReactor`]s.
+    pub fn reconcile_batch(
+        &self,
+        session_id: &str,
+        actor: Actor,
+        label: &str,
+        base_rev: Option<u64>,
+        ops: Vec<StateOp>,
+        policy: ConflictPolicy,
+    ) -> Result<ReconcileOutcome, String> {
+        self.reconcile_batch_inner(session_id, actor, label, base_rev, ops, policy, None, None, true)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn reconcile_batch_inner(
+        &self,
+        session_id: &str,
+        actor: Actor,
+        label: &str,
+        base_rev: Option<u64>,
+        ops: Vec<StateOp>,
+        policy: ConflictPolicy,
+        reverts_tx_id: Option<String>,
+        mark_undone: Option<(String, bool)>,
+        emit_tx_event: bool,
+    ) -> Result<ReconcileOutcome, String> {
+        if ops.is_empty() {
+            return Err("reconcile_batch requires at least one StateOp.".to_string());
+        }
+        let now_ms = now_epoch_ms();
+        let (rev, status, snap, reactor_events, write_outcome) = {
+            let mut guard = self.sessions.write().expect("session lock");
+            let s = guard
+                .get_mut(session_id)
+                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+
+            match s.reconciler.prepare_batch(
+                &actor,
+                label,
+                base_rev,
+                s.rev,
+                &ops,
+                policy,
+                now_ms,
+            ) {
+                ReconcileDecision::Deferred {
+                    lease_id,
+                    holder,
+                    paths,
+                } => {
+                    let rev = s.rev;
+                    let snap = s.snapshot_json();
+                    (
+                        rev,
+                        ReconcileStatus::Deferred {
+                            lease_id,
+                            holder,
+                            paths,
+                        },
+                        snap,
+                        Vec::new(),
+                        None,
+                    )
+                }
+                ReconcileDecision::Blocked { conflicts } => {
+                    let rev = s.rev;
+                    let snap = s.snapshot_json();
+                    (
+                        rev,
+                        ReconcileStatus::Blocked { conflicts },
+                        snap,
+                        Vec::new(),
+                        None,
+                    )
+                }
+                ReconcileDecision::Apply {
+                    ops: validated_ops,
+                    merged_over_revs,
+                } => {
+                    // Stage PC document edits per file so errors remain 100% atomic.
+                    let mut staged_pc: BTreeMap<String, paperclip::Document> = BTreeMap::new();
+                    let mut staged_designs = s.designs.clone();
+                    let mut forward_applied: Vec<StateOp> = Vec::with_capacity(validated_ops.len());
+                    let mut inverse_stack: Vec<StateOp> = Vec::with_capacity(validated_ops.len());
+
+                    for op in validated_ops {
+                        match op {
+                            StateOp::Pc { path, op: pc_op } => {
+                                let clean = path
+                                    .trim_start_matches('/')
+                                    .trim_start_matches("pc/")
+                                    .to_string();
+                                if clean.is_empty() || clean.contains("..") {
+                                    return Err(format!("Invalid .pc path \"{path}\"."));
+                                }
+                                let doc = match staged_pc.entry(clean.clone()) {
+                                    std::collections::btree_map::Entry::Occupied(e) => e.into_mut(),
+                                    std::collections::btree_map::Entry::Vacant(e) => {
+                                        let full = format!("pc/{clean}");
+                                        let src = s.workspace.read_text(&full).ok_or_else(|| {
+                                            format!("Paperclip file \"{full}\" not found in session.")
+                                        })?;
+                                        let parsed = paperclip::parse_document(&src, &clean)
+                                            .map_err(|err| err.to_string())?;
+                                        e.insert(parsed)
+                                    }
+                                };
+                                let inv_pc = paperclip::apply_mutation_with_inverse(doc, &pc_op)
+                                    .ok_or_else(|| {
+                                        format!(
+                                            "Mutation op did not match any node in \"pc/{clean}\": {pc_op:?}"
+                                        )
+                                    })?;
+                                forward_applied.push(StateOp::Pc {
+                                    path: clean.clone(),
+                                    op: pc_op,
+                                });
+                                inverse_stack.push(StateOp::Pc {
+                                    path: clean,
+                                    op: inv_pc,
+                                });
+                            }
+                            StateOp::Design {
+                                design_id,
+                                op: d_op,
+                            } => {
+                                let target_id = if design_id.trim().is_empty() {
+                                    s.active_design_id.clone()
+                                } else {
+                                    design_id
+                                };
+                                let idx = staged_designs
+                                    .iter()
+                                    .position(|d| d.id == target_id)
+                                    .or((!staged_designs.is_empty()).then_some(0))
+                                    .ok_or_else(|| {
+                                        format!("Design \"{target_id}\" not found in session.")
+                                    })?;
+                                let d = &mut staged_designs[idx];
+                                let real_id = d.id.clone();
+                                let inv_d = apply_design_op_with_inverse(d, &d_op);
+                                forward_applied.push(StateOp::Design {
+                                    design_id: real_id.clone(),
+                                    op: d_op,
+                                });
+                                if let Some(inv) = inv_d {
+                                    inverse_stack.push(StateOp::Design {
+                                        design_id: real_id,
+                                        op: inv,
+                                    });
+                                }
+                            }
+                        }
+                    }
+
+                    // All ops validated & staged cleanly -> commit atomically!
+                    s.designs = staged_designs;
+                    let mut tx =
+                        WorkspaceTransaction::new(actor.id.clone(), actor.history_by(), label);
+                    tx.style_id = s.last_style_id.clone();
+                    let mut changed_paths = Vec::new();
+                    for (clean, doc) in &staged_pc {
+                        let full = format!("pc/{clean}");
+                        let target = doc.effective_target().to_string();
+                        let stem = Path::new(clean)
+                            .file_stem()
+                            .and_then(OsStr::to_str)
+                            .unwrap_or("main")
+                            .to_string();
+                        if let Some(existing) = s.pc_entries.iter_mut().find(|e| e.path == *clean) {
+                            existing.target = target;
+                        } else {
+                            s.pc_entries.push(PcEntrypoint {
+                                id: stem.clone(),
+                                path: clean.clone(),
+                                target,
+                                label: stem,
+                                active: false,
+                            });
+                        }
+                        tx.ops.push(DocOp::PutText {
+                            path: full.clone(),
+                            content: paperclip::serialize_document(doc),
+                            media_type: None,
+                            retention: Some(RetentionPolicy::Versioned),
+                        });
+                        changed_paths.push(full);
+                    }
+                    tx.next_meta = Some(s.capture_meta());
+                    let commit = s.workspace.commit(tx)?;
+                    s.rev = commit.rev;
+
+                    let report = if changed_paths.is_empty() {
+                        ReactorReport::default()
+                    } else {
+                        s.run_reactors(
+                            &self.reactors,
+                            &changed_paths,
+                            WorkspaceChangeReason::Commit,
+                        )
+                    };
+
+                    inverse_stack.reverse();
+                    if let Some((target_tx_id, flag)) = mark_undone {
+                        s.reconciler.mark_undone(&target_tx_id, flag);
+                    }
+                    let entry = s.reconciler.record_committed(
+                        s.rev,
+                        now_ms,
+                        actor.clone(),
+                        label,
+                        forward_applied,
+                        inverse_stack,
+                        reverts_tx_id,
+                    );
+                    let rev = s.rev;
+                    let snap = s.snapshot_json();
+                    let write_out = if staged_pc.is_empty() {
+                        None
+                    } else {
+                        Some(WritePcOutcome {
+                            snapshot: snap.clone(),
+                            diagnostics: report.pc_diagnostics,
+                            hot_reloaded: report.hot_reloaded,
+                            html_output: report.html_output,
+                            html_patches: report.html_patches,
+                            html_patches_by_canvas: report.html_patches_by_canvas,
+                            nodes: report.nodes,
+                        })
+                    };
+                    (
+                        rev,
+                        ReconcileStatus::Committed {
+                            tx: entry,
+                            merged_over_revs,
+                        },
+                        snap,
+                        report.events,
+                        write_out,
+                    )
+                }
+            }
+        };
+
+        for ev in &reactor_events {
+            self.emit(session_id, &ev.event_type, rev, ev.payload.clone());
+        }
+        match &status {
+            ReconcileStatus::Committed {
+                tx,
+                merged_over_revs,
+            } if emit_tx_event => {
+                self.emit(
+                    session_id,
+                    "tx_committed",
+                    rev,
+                    json!({
+                        "tx": tx,
+                        "mergedOverRevs": merged_over_revs,
+                    }),
+                );
+            }
+            ReconcileStatus::Committed { .. } => {}
+            ReconcileStatus::Deferred {
+                lease_id,
+                holder,
+                paths,
+            } => {
+                self.emit(
+                    session_id,
+                    "batch_deferred",
+                    rev,
+                    json!({
+                        "leaseId": lease_id,
+                        "holder": holder,
+                        "paths": paths,
+                    }),
+                );
+            }
+            ReconcileStatus::Blocked { .. } => {}
+        }
+
+        Ok(ReconcileOutcome {
+            rev,
+            status,
+            snapshot: snap,
+            write_outcome,
+        })
+    }
+
+    /// Acquire an ephemeral drag/edit lease on a [`FieldPath`] for any participant.
+    pub fn acquire_lease(
+        &self,
+        session_id: &str,
+        actor: &Actor,
+        path: FieldPath,
+        ttl_ms: u64,
+    ) -> Result<FieldLease, String> {
+        let now_ms = now_epoch_ms();
+        let (rev, lease) = {
+            let mut guard = self.sessions.write().expect("session lock");
+            let s = guard
+                .get_mut(session_id)
+                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let lease = s
+                .reconciler
+                .acquire_lease(actor.id.clone(), path, ttl_ms, now_ms)
+                .map_err(|c| format!("Field \"{}\" is already held: {:?}", c.path, c.detail))?;
+            (s.rev, lease)
+        };
+        self.emit(session_id, "lease_acquired", rev, json!({ "lease": lease }));
+        Ok(lease)
+    }
+
+    /// Release an active lease and automatically replay any deferred batches queued against it!
+    pub fn release_lease(
+        &self,
+        session_id: &str,
+        lease_id: &str,
+    ) -> Result<Vec<ReconcileOutcome>, String> {
+        let (rev, lease, deferred) = {
+            let mut guard = self.sessions.write().expect("session lock");
+            let s = guard
+                .get_mut(session_id)
+                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let (lease, deferred) = s
+                .reconciler
+                .release_lease(lease_id)
+                .ok_or_else(|| format!("Unknown lease \"{lease_id}\"."))?;
+            (s.rev, lease, deferred)
+        };
+        self.emit(
+            session_id,
+            "lease_released",
+            rev,
+            json!({ "leaseId": lease.id, "path": lease.path.display(), "deferredCount": deferred.len() }),
+        );
+        let mut replayed = Vec::with_capacity(deferred.len());
+        for batch in deferred {
+            let outcome = self.reconcile_batch(
+                session_id,
+                batch.actor,
+                &batch.label,
+                None,
+                batch.ops,
+                ConflictPolicy::DeferOnLease,
+            )?;
+            replayed.push(outcome);
+        }
+        Ok(replayed)
+    }
+
+    /// Set or clear a hard [`FieldLock`] on any [`FieldPath`].
+    pub fn set_field_lock(
+        &self,
+        session_id: &str,
+        path: FieldPath,
+        owner: Option<String>,
+        locked: bool,
+    ) -> Result<(u64, Value), String> {
+        let (rev, snap) = {
+            let mut guard = self.sessions.write().expect("session lock");
+            let s = guard
+                .get_mut(session_id)
+                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            if locked {
+                s.reconciler.set_lock(path.clone(), owner.clone());
+            } else {
+                s.reconciler.clear_lock(&path);
+            }
+            (s.rev, s.snapshot_json())
+        };
+        self.emit(
+            session_id,
+            "lock_changed",
+            rev,
+            json!({ "path": path.display(), "owner": owner, "locked": locked }),
+        );
+        Ok((rev, snap))
+    }
+
+    /// Per-actor Undo: reverses ONLY `actor`'s most recent non-undone transaction via its exact
+    /// inverse ops through the same reconciler — preserving concurrent peer/AI work cleanly!
+    pub fn undo_actor(
+        &self,
+        session_id: &str,
+        actor: Actor,
+    ) -> Result<Option<ReconcileOutcome>, String> {
+        let target = {
+            let guard = self.sessions.read().expect("session lock");
+            let s = guard
+                .get(session_id)
+                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            s.reconciler.latest_undoable_for_actor(&actor.id).cloned()
+        };
+        let Some(entry) = target else {
+            return Ok(None);
+        };
+        let label = format!("Undo: {}", entry.label);
+        let outcome = self.reconcile_batch_inner(
+            session_id,
+            actor,
+            &label,
+            None,
+            entry.inverse_ops,
+            ConflictPolicy::RejectOnConflict,
+            Some(entry.id.clone()),
+            Some((entry.id, true)),
+            true,
+        )?;
+        Ok(Some(outcome))
+    }
+
+    /// Per-actor Redo: reapplies `actor`'s most recently undone transaction cleanly.
+    pub fn redo_actor(
+        &self,
+        session_id: &str,
+        actor: Actor,
+    ) -> Result<Option<ReconcileOutcome>, String> {
+        let target = {
+            let guard = self.sessions.read().expect("session lock");
+            let s = guard
+                .get(session_id)
+                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            s.reconciler.latest_redoable_for_actor(&actor.id).cloned()
+        };
+        let Some(entry) = target else {
+            return Ok(None);
+        };
+        let label = format!("Redo: {}", entry.label);
+        let outcome = self.reconcile_batch_inner(
+            session_id,
+            actor,
+            &label,
+            None,
+            entry.forward_ops,
+            ConflictPolicy::RejectOnConflict,
+            None,
+            Some((entry.id, false)),
+            true,
+        )?;
+        Ok(Some(outcome))
+    }
+
+    /// Selective Revert: reverts any specific transaction `tx_id` (authored by self, another human,
+    /// or an AI agent) without rewinding unrelated edits.
+    pub fn revert_tx(
+        &self,
+        session_id: &str,
+        tx_id: &str,
+        by_actor: Actor,
+    ) -> Result<ReconcileOutcome, String> {
+        let entry = {
+            let guard = self.sessions.read().expect("session lock");
+            let s = guard
+                .get(session_id)
+                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            s.reconciler
+                .entry_by_id(tx_id)
+                .cloned()
+                .ok_or_else(|| format!("Transaction \"{tx_id}\" not found."))?
+        };
+        if entry.inverse_ops.is_empty() {
+            return Err(format!("Transaction \"{tx_id}\" has no revertible operations."));
+        }
+        let label = format!("Revert: {}", entry.label);
+        self.reconcile_batch_inner(
+            session_id,
+            by_actor,
+            &label,
+            None,
+            entry.inverse_ops,
+            ConflictPolicy::RejectOnConflict,
+            Some(entry.id.clone()),
+            Some((entry.id, true)),
+            true,
+        )
+    }
+
+    /// Thin convenience wrapper over [`SessionStore::reconcile_batch`] for single-file `.pc` AST
+    /// mutations.
     pub fn mutate_pc_file(
         &self,
         session_id: &str,
@@ -2036,102 +2547,49 @@ impl SessionStore {
         author: &str,
         label: Option<&str>,
     ) -> Result<(u64, WritePcOutcome), String> {
-        let clean = rel_path.trim_start_matches('/').trim_start_matches("pc/");
-        if clean.is_empty() || clean.contains("..") {
-            return Err(format!("Invalid .pc path \"{rel_path}\"."));
-        }
-        if ops.is_empty() {
-            return Err("mutate_pc_file requires at least one MutationOp.".to_string());
-        }
-        let by = if author.eq_ignore_ascii_case("ai")
-            || author.eq_ignore_ascii_case("assistant")
-            || author.eq_ignore_ascii_case("mcp")
-        {
-            "ai"
-        } else {
-            "user"
-        };
-
-        let (rev, snap, report) = {
-            let mut guard = self.sessions.write().expect("session lock");
-            let s = guard
-                .get_mut(session_id)
-                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
-            let full_path = format!("pc/{clean}");
-            let current = s
-                .workspace
-                .read_text(&full_path)
-                .ok_or_else(|| format!("Paperclip file \"{full_path}\" not found in session."))?;
-            let mut doc = paperclip::parse_document(&current, clean).map_err(|e| e.to_string())?;
-            let mut applied = 0usize;
-            for op in ops {
-                if paperclip::apply_mutation(&mut doc, op) {
-                    applied += 1;
-                }
+        let state_ops: Vec<StateOp> = ops
+            .iter()
+            .cloned()
+            .map(|op| StateOp::Pc {
+                path: rel_path.to_string(),
+                op,
+            })
+            .collect();
+        let tx_label = label
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("Mutated pc/{rel_path}"));
+        let outcome = self.reconcile_batch(
+            session_id,
+            Actor::from_origin(author),
+            &tx_label,
+            None,
+            state_ops,
+            ConflictPolicy::RejectOnConflict,
+        )?;
+        match outcome.status {
+            ReconcileStatus::Committed { .. } => Ok((
+                outcome.rev,
+                outcome.write_outcome.unwrap_or(WritePcOutcome {
+                    snapshot: outcome.snapshot,
+                    diagnostics: Vec::new(),
+                    hot_reloaded: false,
+                    html_output: None,
+                    html_patches: None,
+                    html_patches_by_canvas: BTreeMap::new(),
+                    nodes: None,
+                }),
+            )),
+            ReconcileStatus::Deferred {
+                lease_id, holder, ..
+            } => Err(format!(
+                "Mutation deferred while \"{holder}\" holds lease \"{lease_id}\"."
+            )),
+            ReconcileStatus::Blocked { conflicts } => {
+                Err(format!("Mutation blocked by conflicts: {conflicts:?}"))
             }
-            if applied == 0 {
-                return Err(format!(
-                    "None of the {} mutation op(s) matched any node in \"{full_path}\".",
-                    ops.len()
-                ));
-            }
-            let next_src = paperclip::serialize_document(&doc);
-            let target = doc.effective_target().to_string();
-            let stem = Path::new(clean)
-                .file_stem()
-                .and_then(OsStr::to_str)
-                .unwrap_or("main")
-                .to_string();
-            if let Some(existing) = s.pc_entries.iter_mut().find(|e| e.path == clean) {
-                existing.target = target.clone();
-            } else {
-                s.pc_entries.push(PcEntrypoint {
-                    id: stem.clone(),
-                    path: clean.to_string(),
-                    target: target.clone(),
-                    label: stem,
-                    active: false,
-                });
-            }
-            let tx_label = label
-                .map(str::trim)
-                .filter(|l| !l.is_empty())
-                .map(str::to_string)
-                .unwrap_or_else(|| format!("Mutated pc/{clean}"));
-            let mut tx = WorkspaceTransaction::new(author, by, tx_label);
-            tx.style_id = s.last_style_id.clone();
-            tx.ops.push(DocOp::PutText {
-                path: full_path.clone(),
-                content: next_src,
-                media_type: None,
-                retention: Some(RetentionPolicy::Versioned),
-            });
-            tx.next_meta = Some(s.capture_meta());
-            let commit = s.workspace.commit(tx)?;
-            s.rev = commit.rev;
-            let report = s.run_reactors(
-                &self.reactors,
-                &[full_path],
-                WorkspaceChangeReason::Commit,
-            );
-            (s.rev, s.snapshot_json(), report)
-        };
-
-        for ev in &report.events {
-            self.emit(session_id, &ev.event_type, rev, ev.payload.clone());
         }
-        Ok((
-            rev,
-            WritePcOutcome {
-                snapshot: snap,
-                diagnostics: report.pc_diagnostics,
-                hot_reloaded: report.hot_reloaded,
-                html_output: report.html_output,
-                html_patches: report.html_patches,
-                html_patches_by_canvas: report.html_patches_by_canvas,
-                nodes: report.nodes,
-            },
-        ))
     }
 
     /// Build the Project Graph Index classifying every `pc/*.pc` file cleanly into:
@@ -2853,9 +3311,26 @@ public component {comp_name} {{\n\
             let s = guard
                 .get_mut(session_id)
                 .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
-            if let Some(exp) = expected_rev.filter(|&r| r > 0) {
-                if s.rev != exp {
-                    return Err(format!("Revision conflict: expected {exp}, session is at {}.", s.rev));
+            let reconciled_cmd = matches!(
+                command,
+                "doc.mutate"
+                    | "pc.mutate"
+                    | "brushwork.entity.transform"
+                    | "params.set"
+                    | "roles.set"
+                    | "lease.acquire"
+                    | "lease.release"
+                    | "lock.set"
+                    | "lock.clear"
+                    | "undo.actor"
+                    | "redo.actor"
+                    | "tx.revert"
+            );
+            if !reconciled_cmd {
+                if let Some(exp) = expected_rev.filter(|&r| r > 0) {
+                    if s.rev != exp {
+                        return Err(format!("Revision conflict: expected {exp}, session is at {}.", s.rev));
+                    }
                 }
             }
 
@@ -2890,27 +3365,26 @@ public component {comp_name} {{\n\
                     }
                 }
                 "params.set" => {
-                    let locked = if origin != "designer" {
-                        s.focus.locked_params.clone()
-                    } else {
-                        Vec::new()
-                    };
                     let values = params
                         .get("values")
                         .and_then(Value::as_object)
                         .or_else(|| params.as_object())
                         .ok_or_else(|| "params.set requires an object of values".to_string())?;
-                    let d = s.active_design_mut()?;
+                    let design_id = s.active_design_id.clone();
+                    let mut ops = Vec::new();
                     let mut keys_changed = Vec::new();
                     for (k, v) in values {
                         if k == "values" {
                             continue;
                         }
                         let bare = k.strip_prefix("param.").unwrap_or(k);
-                        if locked.iter().any(|l| l == k || l.strip_prefix("param.").unwrap_or(l) == bare) {
-                            continue;
-                        }
-                        d.params.insert(k.clone(), v.clone());
+                        ops.push(StateOp::Design {
+                            design_id: design_id.clone(),
+                            op: DesignFieldOp::SetParam {
+                                key: k.clone(),
+                                value: v.clone(),
+                            },
+                        });
                         keys_changed.push(bare.to_string());
                     }
                     let label = if keys_changed.len() == 1 {
@@ -2918,23 +3392,56 @@ public component {comp_name} {{\n\
                     } else {
                         "Adjusted parameters".to_string()
                     };
-                    let by = if origin == "designer" { "user" } else { "ai" };
-                    post_checkpoint = Some((label, by));
+                    let policy = parse_conflict_policy(params);
+                    let actor = Actor::from_origin(origin);
+                    drop(guard);
+                    let outcome = self.reconcile_batch_inner(
+                        session_id,
+                        actor,
+                        &label,
+                        expected_rev,
+                        ops,
+                        policy,
+                        None,
+                        None,
+                        false,
+                    )?;
+                    return finish_reconciled_command(self, session_id, command, origin, params, outcome);
                 }
                 "roles.set" => {
-                    let d = s.active_design_mut()?;
                     let values = params
                         .get("roles")
                         .and_then(Value::as_object)
                         .or_else(|| params.as_object())
                         .ok_or_else(|| "roles.set requires role hex colors".to_string())?;
+                    let design_id = s.active_design_id.clone();
+                    let mut ops = Vec::new();
                     for (k, v) in values {
                         if let Some(hex) = v.as_str() {
-                            d.roles.insert(k.clone(), hex.to_string());
+                            ops.push(StateOp::Design {
+                                design_id: design_id.clone(),
+                                op: DesignFieldOp::SetRole {
+                                    key: k.clone(),
+                                    hex: hex.to_string(),
+                                },
+                            });
                         }
                     }
-                    let by = if origin == "designer" { "user" } else { "ai" };
-                    post_checkpoint = Some(("Updated palette roles".to_string(), by));
+                    let policy = parse_conflict_policy(params);
+                    let actor = Actor::from_origin(origin);
+                    drop(guard);
+                    let outcome = self.reconcile_batch_inner(
+                        session_id,
+                        actor,
+                        "Updated palette roles",
+                        expected_rev,
+                        ops,
+                        policy,
+                        None,
+                        None,
+                        false,
+                    )?;
+                    return finish_reconciled_command(self, session_id, command, origin, params, outcome);
                 }
                 "scene.set" | "trigger.select" => {
                     let d = s.active_design_mut()?;
@@ -3041,13 +3548,27 @@ public component {comp_name} {{\n\
                         let pid = params
                             .get("participantId")
                             .and_then(Value::as_str)
-                            .unwrap_or("human:local")
+                            .unwrap_or("human:designer")
                             .to_string();
                         let pname = params
                             .get("participantName")
                             .and_then(Value::as_str)
                             .unwrap_or("Designer")
                             .to_string();
+                        let lock_paths: Vec<FieldPath> = focus
+                            .locked_params
+                            .iter()
+                            .map(|k| FieldPath::design_param(&s.active_design_id, k))
+                            .collect();
+                        s.reconciler.sync_owner_locks_under(
+                            &pid,
+                            &FieldPath::new(vec![
+                                "design".into(),
+                                s.active_design_id.clone(),
+                                "param".into(),
+                            ]),
+                            lock_paths,
+                        );
                         s.awareness.upsert(
                             ParticipantPresence {
                                 id: pid,
@@ -3077,6 +3598,20 @@ public component {comp_name} {{\n\
                     if presence.kind == ParticipantKind::Human {
                         if let Some(ref focus) = presence.focus {
                             s.focus = focus.clone();
+                            let lock_paths: Vec<FieldPath> = focus
+                                .locked_params
+                                .iter()
+                                .map(|k| FieldPath::design_param(&s.active_design_id, k))
+                                .collect();
+                            s.reconciler.sync_owner_locks_under(
+                                &presence.id,
+                                &FieldPath::new(vec![
+                                    "design".into(),
+                                    s.active_design_id.clone(),
+                                    "param".into(),
+                                ]),
+                                lock_paths,
+                            );
                         }
                     }
                     s.awareness.upsert(presence, now);
@@ -3168,6 +3703,33 @@ public component {comp_name} {{\n\
                     s.staging.proposals.clear();
                     s.staging.previewing_id = None;
                 }
+                "doc.mutate" => {
+                    let raw_ops = params
+                        .get("ops")
+                        .ok_or_else(|| "doc.mutate requires an \"ops\" array.".to_string())?;
+                    let ops: Vec<StateOp> = serde_json::from_value(raw_ops.clone())
+                        .map_err(|e| format!("Invalid doc.mutate ops: {e}"))?;
+                    let label = params
+                        .get("label")
+                        .and_then(Value::as_str)
+                        .unwrap_or("Updated document")
+                        .to_string();
+                    let policy = parse_conflict_policy(params);
+                    let actor = Actor::from_origin(origin);
+                    drop(guard);
+                    let outcome = self.reconcile_batch_inner(
+                        session_id,
+                        actor,
+                        &label,
+                        expected_rev,
+                        ops,
+                        policy,
+                        None,
+                        None,
+                        false,
+                    )?;
+                    return finish_reconciled_command(self, session_id, command, origin, params, outcome);
+                }
                 "pc.mutate" => {
                     let path = params
                         .get("path")
@@ -3178,24 +3740,35 @@ public component {comp_name} {{\n\
                     let raw_ops = params
                         .get("ops")
                         .ok_or_else(|| "pc.mutate requires an \"ops\" array.".to_string())?;
-                    let ops: Vec<paperclip::MutationOp> = serde_json::from_value(raw_ops.clone())
+                    let pc_ops: Vec<paperclip::MutationOp> = serde_json::from_value(raw_ops.clone())
                         .map_err(|e| format!("Invalid pc.mutate ops: {e}"))?;
-                    let label = params.get("label").and_then(Value::as_str).map(str::to_string);
+                    let ops: Vec<StateOp> = pc_ops
+                        .into_iter()
+                        .map(|op| StateOp::Pc {
+                            path: path.clone(),
+                            op,
+                        })
+                        .collect();
+                    let label = params
+                        .get("label")
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                        .unwrap_or_else(|| format!("Mutated pc/{path}"));
+                    let policy = parse_conflict_policy(params);
+                    let actor = Actor::from_origin(origin);
                     drop(guard);
-                    let (rev, outcome) = self.mutate_pc_file(
+                    let outcome = self.reconcile_batch_inner(
                         session_id,
-                        &path,
-                        &ops,
-                        origin,
-                        label.as_deref(),
+                        actor,
+                        &label,
+                        expected_rev,
+                        ops,
+                        policy,
+                        None,
+                        None,
+                        false,
                     )?;
-                    self.emit(
-                        session_id,
-                        "command_applied",
-                        rev,
-                        json!({ "command": command, "origin": origin, "rev": rev, "params": params }),
-                    );
-                    return Ok((rev, outcome.snapshot));
+                    return finish_reconciled_command(self, session_id, command, origin, params, outcome);
                 }
                 "brushwork.entity.transform" => {
                     let path = params
@@ -3224,9 +3797,9 @@ public component {comp_name} {{\n\
                         }
                         _ => raw_id.trim().to_string(),
                     };
-                    let mut ops = Vec::new();
+                    let mut pc_ops = Vec::new();
                     if let Some(at) = params.get("at") {
-                        ops.push(paperclip::MutationOp::SetElementArg {
+                        pc_ops.push(paperclip::MutationOp::SetElementArg {
                             element_id: element_id.clone(),
                             arg: "at".to_string(),
                             path: Vec::new(),
@@ -3234,7 +3807,7 @@ public component {comp_name} {{\n\
                         });
                     }
                     if let Some(size) = params.get("size").and_then(Value::as_f64) {
-                        ops.push(paperclip::MutationOp::SetElementArg {
+                        pc_ops.push(paperclip::MutationOp::SetElementArg {
                             element_id: element_id.clone(),
                             arg: "size".to_string(),
                             path: Vec::new(),
@@ -3242,7 +3815,7 @@ public component {comp_name} {{\n\
                         });
                     }
                     if let Some(depth) = params.get("depth").and_then(Value::as_f64) {
-                        ops.push(paperclip::MutationOp::SetElementArg {
+                        pc_ops.push(paperclip::MutationOp::SetElementArg {
                             element_id: element_id.clone(),
                             arg: "depth".to_string(),
                             path: Vec::new(),
@@ -3254,7 +3827,7 @@ public component {comp_name} {{\n\
                             if let Some((prop, rest)) = k.split_once('.') {
                                 let sub_path: Vec<String> =
                                     rest.split('.').map(str::to_string).collect();
-                                ops.push(paperclip::MutationOp::SetElementStyleSubKey {
+                                pc_ops.push(paperclip::MutationOp::SetElementStyleSubKey {
                                     element_id: element_id.clone(),
                                     variant_combo: Vec::new(),
                                     property: prop.to_string(),
@@ -3262,7 +3835,7 @@ public component {comp_name} {{\n\
                                     value: json_value_to_pc_expr(v),
                                 });
                             } else {
-                                ops.push(paperclip::MutationOp::SetElementStyleDecl {
+                                pc_ops.push(paperclip::MutationOp::SetElementStyleDecl {
                                     element_id: element_id.clone(),
                                     variant_combo: Vec::new(),
                                     property: k.clone(),
@@ -3271,28 +3844,98 @@ public component {comp_name} {{\n\
                             }
                         }
                     }
-                    if ops.is_empty() {
+                    if pc_ops.is_empty() {
                         return Err(
                             "brushwork.entity.transform requires at least one of \"at\", \"size\", \"depth\", or \"style\"."
                                 .to_string(),
                         );
                     }
+                    let ops: Vec<StateOp> = pc_ops
+                        .into_iter()
+                        .map(|op| StateOp::Pc {
+                            path: path.clone(),
+                            op,
+                        })
+                        .collect();
                     let label = format!("Transform {raw_id}");
+                    let policy = parse_conflict_policy(params);
+                    let actor = Actor::from_origin(origin);
                     drop(guard);
-                    let (rev, outcome) = self.mutate_pc_file(
+                    let outcome = self.reconcile_batch_inner(
                         session_id,
-                        &path,
-                        &ops,
-                        origin,
-                        Some(&label),
+                        actor,
+                        &label,
+                        expected_rev,
+                        ops,
+                        policy,
+                        None,
+                        None,
+                        false,
                     )?;
-                    self.emit(
+                    return finish_reconciled_command(self, session_id, command, origin, params, outcome);
+                }
+                "lease.acquire" => {
+                    let raw_path = params
+                        .get("path")
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| "lease.acquire requires \"path\".".to_string())?;
+                    let ttl_ms = params.get("ttlMs").and_then(Value::as_u64).unwrap_or(5_000);
+                    let actor = Actor::from_origin(origin);
+                    drop(guard);
+                    let _ = self.acquire_lease(session_id, &actor, FieldPath::parse(raw_path), ttl_ms)?;
+                    return self.snapshot(session_id);
+                }
+                "lease.release" => {
+                    let lease_id = params
+                        .get("leaseId")
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| "lease.release requires \"leaseId\".".to_string())?
+                        .to_string();
+                    drop(guard);
+                    let _ = self.release_lease(session_id, &lease_id)?;
+                    return self.snapshot(session_id);
+                }
+                "lock.set" | "lock.clear" => {
+                    let raw_path = params
+                        .get("path")
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| format!("{command} requires \"path\"."))?;
+                    let actor = Actor::from_origin(origin);
+                    let locked = command == "lock.set";
+                    drop(guard);
+                    return self.set_field_lock(
                         session_id,
-                        "command_applied",
-                        rev,
-                        json!({ "command": command, "origin": origin, "rev": rev, "params": params }),
+                        FieldPath::parse(raw_path),
+                        Some(actor.id),
+                        locked,
                     );
-                    return Ok((rev, outcome.snapshot));
+                }
+                "undo.actor" => {
+                    let actor = Actor::from_origin(origin);
+                    drop(guard);
+                    return match self.undo_actor(session_id, actor)? {
+                        Some(outcome) => finish_reconciled_command(self, session_id, command, origin, params, outcome),
+                        None => self.snapshot(session_id),
+                    };
+                }
+                "redo.actor" => {
+                    let actor = Actor::from_origin(origin);
+                    drop(guard);
+                    return match self.redo_actor(session_id, actor)? {
+                        Some(outcome) => finish_reconciled_command(self, session_id, command, origin, params, outcome),
+                        None => self.snapshot(session_id),
+                    };
+                }
+                "tx.revert" => {
+                    let tx_id = params
+                        .get("txId")
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| "tx.revert requires \"txId\".".to_string())?
+                        .to_string();
+                    let actor = Actor::from_origin(origin);
+                    drop(guard);
+                    let outcome = self.revert_tx(session_id, &tx_id, actor)?;
+                    return finish_reconciled_command(self, session_id, command, origin, params, outcome);
                 }
                 other => {
                     return Err(format!("Unknown session command \"{other}\"."));
@@ -4081,6 +4724,11 @@ impl Session {
             "focus": self.focus,
             "awareness": self.awareness.active_list(now_epoch_ms()),
             "staging": self.staging,
+            "reconciler": {
+                "locks": self.reconciler.active_locks(),
+                "leases": self.reconciler.active_leases(),
+                "recentTx": self.reconciler.entries().iter().rev().take(20).cloned().collect::<Vec<_>>(),
+            },
             "sources": self.sources,
             "pcEntries": self.pc_entries,
             "pcPaths": pc_paths,
@@ -4625,5 +5273,113 @@ fn json_value_to_pc_expr(v: &Value) -> paperclip::Expr {
                 .map(|(k, val)| (k.clone(), json_value_to_pc_expr(val)))
                 .collect(),
         ),
+    }
+}
+
+fn parse_conflict_policy(params: &Value) -> ConflictPolicy {
+    params
+        .get("policy")
+        .or_else(|| params.get("conflictPolicy"))
+        .and_then(|v| serde_json::from_value::<ConflictPolicy>(v.clone()).ok())
+        .unwrap_or(ConflictPolicy::RejectOnConflict)
+}
+
+fn finish_reconciled_command(
+    store: &SessionStore,
+    session_id: &str,
+    command: &str,
+    origin: &str,
+    params: &Value,
+    outcome: ReconcileOutcome,
+) -> Result<(u64, Value), String> {
+    match outcome.status {
+        ReconcileStatus::Committed {
+            tx,
+            merged_over_revs,
+        } => {
+            store.emit(
+                session_id,
+                "command_applied",
+                outcome.rev,
+                json!({
+                    "command": command,
+                    "origin": origin,
+                    "rev": outcome.rev,
+                    "params": params,
+                    "tx": tx,
+                    "mergedOverRevs": merged_over_revs,
+                }),
+            );
+            Ok((outcome.rev, outcome.snapshot))
+        }
+        ReconcileStatus::Deferred { .. } => Ok((outcome.rev, outcome.snapshot)),
+        ReconcileStatus::Blocked { conflicts } => Err(format!(
+            "Conflict: {}",
+            serde_json::to_string(&conflicts).unwrap_or_else(|_| format!("{conflicts:?}"))
+        )),
+    }
+}
+
+fn apply_design_op_with_inverse(
+    d: &mut SessionDesign,
+    op: &DesignFieldOp,
+) -> Option<DesignFieldOp> {
+    match op {
+        DesignFieldOp::SetParam { key, value } => {
+            let prev = d.params.insert(key.clone(), value.clone());
+            Some(match prev {
+                Some(old) => DesignFieldOp::SetParam {
+                    key: key.clone(),
+                    value: old,
+                },
+                None => DesignFieldOp::RemoveParam { key: key.clone() },
+            })
+        }
+        DesignFieldOp::RemoveParam { key } => {
+            let old = d.params.remove(key)?;
+            Some(DesignFieldOp::SetParam {
+                key: key.clone(),
+                value: old,
+            })
+        }
+        DesignFieldOp::SetRole { key, hex } => {
+            let prev = d.roles.insert(key.clone(), hex.clone());
+            Some(match prev {
+                Some(old) => DesignFieldOp::SetRole {
+                    key: key.clone(),
+                    hex: old,
+                },
+                None => DesignFieldOp::RemoveRole { key: key.clone() },
+            })
+        }
+        DesignFieldOp::RemoveRole { key } => {
+            let old = d.roles.remove(key)?;
+            Some(DesignFieldOp::SetRole {
+                key: key.clone(),
+                hex: old,
+            })
+        }
+        DesignFieldOp::SetScene { scene } => {
+            let prev = d.scene.replace(scene.clone());
+            Some(match prev {
+                Some(old) => DesignFieldOp::SetScene { scene: old },
+                None => DesignFieldOp::ClearScene,
+            })
+        }
+        DesignFieldOp::ClearScene => {
+            let old = d.scene.take()?;
+            Some(DesignFieldOp::SetScene { scene: old })
+        }
+        DesignFieldOp::SetTrigger { trigger } => {
+            let prev = d.active_trigger.replace(trigger.clone());
+            Some(match prev {
+                Some(old) => DesignFieldOp::SetTrigger { trigger: old },
+                None => DesignFieldOp::ClearTrigger,
+            })
+        }
+        DesignFieldOp::ClearTrigger => {
+            let old = d.active_trigger.take()?;
+            Some(DesignFieldOp::SetTrigger { trigger: old })
+        }
     }
 }

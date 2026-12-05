@@ -221,3 +221,78 @@ public component Card {
     // Must re-parse cleanly!
     let _ = parse_document(&out, "card.pc").expect("reparse mutated card.pc");
 }
+
+#[test]
+fn mutation_ops_are_algebraically_invertible_and_commute_on_disjoint_paths() {
+    use paperclip::{apply_mutation_with_inverse, parse_document, serialize_document, Expr, MutationOp};
+
+    let src = r#"target dotwork/brushwork
+
+token gold = #e8c47a
+
+public component Orb {
+    render Entity {
+        style {
+            turn: { axis: [0, 1, 0], angle: 0.4 }
+        }
+    }
+}
+
+public component Story {
+    render Book {
+        Scene opening {
+            Orb orb_a(at: [0.2, 0.5])
+        }
+    }
+}
+"#;
+    let mut doc = parse_document(src, "story.pc").expect("parse");
+    let before = serialize_document(&doc);
+
+    let ops = vec![
+        MutationOp::SetToken {
+            name: "gold".into(),
+            value: Expr::HexColor("#ffd700".into()),
+        },
+        MutationOp::SetElementStyleSubKey {
+            element_id: "Orb/Entity".into(),
+            variant_combo: vec![],
+            property: "turn".into(),
+            path: vec!["angle".into()],
+            value: Expr::Number(1.5),
+        },
+        // Insert a brand-new nested sub-key and a brand-new element arg
+        MutationOp::SetElementStyleSubKey {
+            element_id: "Orb/Entity".into(),
+            variant_combo: vec![],
+            property: "turn".into(),
+            path: vec!["damping".into()],
+            value: Expr::Number(0.8),
+        },
+        MutationOp::SetElementArg {
+            element_id: "opening/orb_a".into(),
+            arg: "depth".into(),
+            path: vec![],
+            value: Expr::Number(0.35),
+        },
+    ];
+
+    let mut inverses = Vec::new();
+    for op in &ops {
+        let inv = apply_mutation_with_inverse(&mut doc, op)
+            .unwrap_or_else(|| panic!("expected inverse for {op:?}"));
+        inverses.push(inv);
+    }
+    assert_ne!(serialize_document(&doc), before);
+
+    // Verify disjoint addresses
+    assert_ne!(ops[0].address_segments(), ops[1].address_segments());
+    assert_ne!(ops[1].address_segments(), ops[2].address_segments());
+
+    // Applying inverses in reverse order restores the EXACT original serialized document!
+    for inv in inverses.iter().rev() {
+        apply_mutation_with_inverse(&mut doc, inv)
+            .unwrap_or_else(|| panic!("expected re-inverse for {inv:?}"));
+    }
+    assert_eq!(serialize_document(&doc), before);
+}
