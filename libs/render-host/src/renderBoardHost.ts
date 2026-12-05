@@ -723,22 +723,22 @@ export function createRenderBoardHost(options: RenderBoardHostOptions): StageHos
         return;
       }
       case 'preset':
-        authoring.applyPreset(action.presetId);
+        authoring.applyPreset?.(action.presetId);
         return;
       case 'param':
-        authoring.setParam(action.paramId, action.value);
+        authoring.setParam?.(action.paramId, action.value);
         return;
       case 'state':
-        authoring.setLayerState(action.layerId, action.stateId);
+        authoring.setLayerState?.(action.layerId, action.stateId);
         return;
       case 'slotText':
-        authoring.setSlotText(action.slot, action.text);
+        authoring.setSlotText?.(action.slot, action.text);
         return;
       case 'demoSample':
-        authoring.setDemoSample(action.sampleId);
+        authoring.setDemoSample?.(action.sampleId);
         return;
       case 'slotImage':
-        authoring.setSlotAsset(action.slot, action.dataUrl);
+        authoring.setSlotAsset?.(action.slot, action.dataUrl);
         return;
     }
   }
@@ -1197,10 +1197,10 @@ export function createRenderBoardHost(options: RenderBoardHostOptions): StageHos
         return;
       }
       case 'unmountSurface':
-        authoring.removeCanvas(cmd.surfaceId);
+        authoring.removeCanvas?.(cmd.surfaceId);
         return;
       case 'setActiveSurface':
-        authoring.selectCanvas(cmd.surfaceId);
+        authoring.selectCanvas?.(cmd.surfaceId);
         return;
       case 'setBook': {
         const nextModuleId =

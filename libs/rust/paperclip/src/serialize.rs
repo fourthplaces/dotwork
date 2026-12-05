@@ -542,7 +542,7 @@ pub fn format_expr(expr: &Expr) -> String {
             .map(format_expr)
             .collect::<Vec<_>>()
             .join(", "),
-        Expr::RawCss(s) => s.clone(),
+        Expr::Raw(s) => s.clone(),
         Expr::Range { min, max } => format!("{}..{}", format_expr(min), format_expr(max)),
     }
 }

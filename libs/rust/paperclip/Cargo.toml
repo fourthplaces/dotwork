@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 publish.workspace = true
-description = "Target-agnostic Paperclip (.pc) parser, multi-file semantic graph, collaborative AST mutations, serializer, pluggable TargetSchema validator, and HTML/CSS/React lowerer."
+description = "100% target-agnostic Paperclip (.pc) language frontend: AST, parser, multi-file semantic graph, collaborative AST mutations, serializer, and pluggable TargetSchema validator."
 
 [dependencies]
 serde.workspace = true

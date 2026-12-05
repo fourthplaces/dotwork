@@ -1,12 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { RenderEngineRegistry, type StageHost } from '@dotwork/stage-protocol';
 import {
-  RenderEngineRegistry,
+  HtmlPatchSurface,
+  htmlEnginePlugin,
+  rewriteArtboardMediaRule,
   type HtmlCssOutput,
   type HtmlPatch,
-  type StageHost,
-} from '@dotwork/stage-protocol';
-import { HtmlPatchSurface, htmlEnginePlugin } from '../src/index.ts';
+} from '../src/index.ts';
 
 // Minimal zero-dependency DOM mock for Node unit tests of HtmlPatchSurface
 class MockNode {
@@ -184,30 +185,9 @@ test('HtmlPatchSurface patches DOM/CSSOM in place and preserves live mounted chi
           childDisposes += 1;
         },
         authoring: {
-          undo() {},
-          redo() {},
           setParam(id, val) {
             paramUpdates.push([id, val]);
           },
-          applyPreset() {},
-          rollParams() {},
-          toggleParamLock() {},
-          setLayerState() {},
-          setSlotText() {},
-          setDemoSample() {},
-          setSlotAsset() {},
-          readSourceSlot() {},
-          sweepCandidates() {},
-          previewCandidate() {},
-          morphCandidates() {},
-          applyCandidate() {},
-          exportBundle() {},
-          addCanvas() {},
-          duplicateCanvas() {},
-          removeCanvas() {},
-          selectCanvas() {},
-          moveCanvas() {},
-          attachCanvasElement() {},
           attachSurfaceElement() {},
         },
       };
@@ -291,6 +271,27 @@ test('HtmlPatchSurface patches DOM/CSSOM in place and preserves live mounted chi
   const { nodeRects } = surface.measureNodeRects();
   assert.ok(nodeRects['frame:0']);
   assert.ok(nodeRects['frame:0/0']);
+  assert.ok(nodeRects['frame:0/1']);
+
+  // Mid-list insertChild re-indexes siblings cleanly so nodeIds stay exact
+  surface.applyPatches([
+    {
+      op: 'insertChild',
+      frame: 0,
+      parentPath: [],
+      index: 1,
+      node: { kind: 'element', sourceId: 'badge', tag: 'span', className: '_pc_badge' },
+    },
+  ]);
+  const afterInsert = surface.measureNodeRects().nodeRects;
+  assert.equal(afterInsert['frame:0/1']?.sourceId, 'badge');
+  assert.equal(afterInsert['frame:0/2']?.sourceId, 'heading');
+
+  // Responsive @media queries rewrite cleanly to @container inside artboard frames
+  assert.equal(
+    rewriteArtboardMediaRule('@media (max-width: 640px) { ._pc_card { padding: 8px; } }'),
+    '@container (max-width: 640px) { ._pc_card { padding: 8px; } }',
+  );
 
   surface.dispose();
   assert.equal(childDisposes, 1);

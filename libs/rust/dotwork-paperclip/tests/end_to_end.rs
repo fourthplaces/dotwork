@@ -7,14 +7,14 @@
 use std::path::{Path, PathBuf};
 
 use dotwork_paperclip::{
-    dotwork_schema_registry, lower_book, lower_book_with_paintings, lower_skin,
-    prepare_virtual_skin_entries, skin_to_pc,
+    dotwork_mount_codegen, dotwork_schema_registry, lower_book, lower_book_with_paintings,
+    lower_skin, prepare_virtual_skin_entries, skin_to_pc,
 };
 use paperclip::{
-    apply_mutation, emit_html_preview, emit_react_tsx, lower_html_css, parse_document,
-    serialize_document, validate_graph, DiagnosticSeverity, Expr, MemoryFileLoader, MutationOp,
-    PcGraph,
+    apply_mutation, parse_document, serialize_document, validate_graph, DiagnosticSeverity, Expr,
+    MemoryFileLoader, MutationOp, PcGraph,
 };
+use paperclip_html::{emit_html_preview_with, emit_react_tsx_with, lower_html_css};
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -118,7 +118,7 @@ fn html_css_benchmark_and_react_codegen_end_to_end() {
     );
 
     // One-way React TSX codegen with dynamic prop bindings AND cross-target <DotworkCanvas />!
-    let tsx = emit_react_tsx(&lowered, "./card.css");
+    let tsx = emit_react_tsx_with(&lowered, "./card.css", &dotwork_mount_codegen());
     assert!(tsx.contains("import { DotworkCanvas } from \"@dotwork/player/react\";"), "{tsx}");
     assert!(tsx.contains("export interface HeroCardProps"), "{tsx}");
     assert!(tsx.contains("primary?: boolean;"), "{tsx}");
@@ -128,7 +128,7 @@ fn html_css_benchmark_and_react_codegen_end_to_end() {
     assert!(tsx.contains("\"cyanWake\":true"), "variant flag passed to mounted skin:\n{tsx}");
 
     // Self-contained HTML preview
-    let html = emit_html_preview(&lowered, "HeroCard Preview");
+    let html = emit_html_preview_with(&lowered, "HeroCard Preview", &dotwork_mount_codegen());
     assert!(html.contains("<!doctype html>"));
     assert!(html.contains("<dotwork-canvas"));
     assert!(html.contains("Currents — Paperclip"));

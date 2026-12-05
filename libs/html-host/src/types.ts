@@ -1,0 +1,89 @@
+// Paperclip `target html` IR & Patch types (1:1 mirror of `libs/rust/paperclip-html`).
+// Strictly scoped to `@dotwork/html-host` — NEVER leaked into `@dotwork/stage-protocol`.
+
+export type HtmlFrameBounds = {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+};
+
+export type HtmlCssRule = {
+  selector: string;
+  media?: string;
+  container?: string;
+  supports?: string;
+  declarations: Array<[string, string]>;
+};
+
+export type HtmlNode =
+  | {
+      kind: 'element';
+      sourceId: string;
+      tag: string;
+      className: string;
+      name?: string;
+      attrs?: Record<string, string>;
+      children?: HtmlNode[];
+    }
+  | {
+      kind: 'text';
+      sourceId: string;
+      value: string;
+      propName?: string;
+      className?: string;
+    }
+  | {
+      kind: 'slotPlaceholder';
+      name: string;
+      fallback?: HtmlNode[];
+    }
+  | {
+      kind: 'mountedTarget';
+      sourceId: string;
+      target: string;
+      componentName: string;
+      sourceFile: string;
+      className: string;
+      params?: Record<string, unknown>;
+      variants?: Record<string, boolean>;
+    };
+
+export type HtmlLoweredComponent = {
+  name: string;
+  isPublic: boolean;
+  variants: Array<Record<string, unknown>>;
+  frame?: HtmlFrameBounds;
+  root: HtmlNode;
+  rootClass: string;
+};
+
+export type HtmlCssOutput = {
+  components: HtmlLoweredComponent[];
+  frames: Array<[HtmlFrameBounds | null, HtmlNode]>;
+  rules: HtmlCssRule[];
+  keyframes: string[];
+  css: string;
+};
+
+export type HtmlPatch =
+  | { op: 'setRootTokens'; tokens: Record<string, string> }
+  | { op: 'insertCssRule'; index: number; cssText: string }
+  | { op: 'deleteCssRule'; index: number }
+  | { op: 'replaceCssRule'; index: number; cssText: string }
+  | { op: 'addFrame'; index: number; bounds?: HtmlFrameBounds | null; node: HtmlNode }
+  | { op: 'removeFrame'; index: number }
+  | { op: 'updateFrameBounds'; index: number; bounds?: HtmlFrameBounds | null }
+  | { op: 'setAttr'; frame: number; path: number[]; name: string; value?: string | null }
+  | { op: 'setClass'; frame: number; path: number[]; className: string }
+  | { op: 'setText'; frame: number; path: number[]; value: string }
+  | { op: 'insertChild'; frame: number; parentPath: number[]; index: number; node: HtmlNode }
+  | { op: 'removeChild'; frame: number; parentPath: number[]; index: number }
+  | { op: 'replaceNode'; frame: number; path: number[]; node: HtmlNode }
+  | {
+      op: 'updateMount';
+      frame: number;
+      path: number[];
+      params: Record<string, unknown>;
+      variants: Record<string, boolean>;
+    };

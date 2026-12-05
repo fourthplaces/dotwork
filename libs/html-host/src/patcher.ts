@@ -6,16 +6,18 @@
 import type {
   Box,
   ComputedNodeState,
-  HtmlCssOutput,
-  HtmlCssRule,
-  HtmlFrameBounds,
-  HtmlNode,
-  HtmlPatch,
   InspectorSection,
   NodeRect,
   RenderEngineRegistry,
   StageHost,
 } from '@dotwork/stage-protocol';
+import type {
+  HtmlCssOutput,
+  HtmlCssRule,
+  HtmlFrameBounds,
+  HtmlNode,
+  HtmlPatch,
+} from './types.ts';
 
 export interface LiveChildMount {
   target: string;
@@ -33,13 +35,25 @@ export interface HtmlPatchSurfaceOptions {
   useShadowDom?: boolean;
 }
 
-export function formatCssRuleText(rule: HtmlCssRule): string {
+/**
+ * Rewrite viewport `@media (max-width/min-width: ...)` rules to `@container (...)` when rendering
+ * inside a Shadow DOM artboard frame (`container-type: inline-size`) so responsive breakpoints
+ * react to the artboard's width rather than the outer Designer window width.
+ */
+export function rewriteArtboardMediaRule(cssText: string): string {
+  return cssText.replace(
+    /@media\s*\(((?:min|max)-width\s*:[^)]+)\)/gi,
+    '@container ($1)',
+  );
+}
+
+export function formatCssRuleText(rule: HtmlCssRule, artboardScoped = true): string {
   const decls = rule.declarations.map(([k, v]) => `${k}: ${v};`).join(' ');
   let inner = `${rule.selector} { ${decls} }`;
   if (rule.supports) inner = `${rule.supports} { ${inner} }`;
   if (rule.container) inner = `${rule.container} { ${inner} }`;
   if (rule.media) inner = `${rule.media} { ${inner} }`;
-  return inner;
+  return artboardScoped ? rewriteArtboardMediaRule(inner) : inner;
 }
 
 function effectiveFrames(output: HtmlCssOutput): Array<[HtmlFrameBounds | null, HtmlNode]> {
@@ -161,19 +175,20 @@ export class HtmlPatchSurface {
           this.applyRootTokens(patch.tokens);
           break;
         case 'insertCssRule':
-          this.insertCssRule(patch.index, patch.cssText);
+          this.insertCssRule(patch.index, rewriteArtboardMediaRule(patch.cssText));
           break;
         case 'deleteCssRule':
           this.deleteCssRule(patch.index);
           break;
         case 'replaceCssRule':
-          this.replaceCssRule(patch.index, patch.cssText);
+          this.replaceCssRule(patch.index, rewriteArtboardMediaRule(patch.cssText));
           break;
         case 'addFrame': {
           const el = this.createFrameElement(patch.index, patch.bounds ?? null, patch.node);
           this.frameEls.splice(patch.index, 0, el);
           const before = this.rootEl.childNodes[patch.index] ?? null;
           this.rootEl.insertBefore(el, before);
+          this.reindexFrames();
           this.syncForcedVariants();
           break;
         }
@@ -182,6 +197,7 @@ export class HtmlPatchSurface {
           if (removed) {
             this.disposeMountsInSubtree(removed);
             removed.remove();
+            this.reindexFrames();
           }
           break;
         }
@@ -223,6 +239,7 @@ export class HtmlPatchSurface {
             const dom = this.buildDomNode(patch.frame, childPath, patch.node);
             const ref = parent.childNodes[patch.index] ?? null;
             parent.insertBefore(dom, ref);
+            this.reindexSubtree(patch.frame, patch.parentPath, parent);
           }
           break;
         }
@@ -232,6 +249,7 @@ export class HtmlPatchSurface {
           if (child) {
             if (child.nodeType === 1) this.disposeMountsInSubtree(child as HTMLElement);
             parent.removeChild(child);
+            this.reindexSubtree(patch.frame, patch.parentPath, parent);
           }
           break;
         }
@@ -255,7 +273,7 @@ export class HtmlPatchSurface {
             const live = this.childMounts.get(el);
             if (live?.host) {
               for (const [k, v] of Object.entries(patch.params)) {
-                live.host.authoring?.setParam(k, v);
+                live.host.authoring?.setParam?.(k, v);
               }
               live.host.send({ kind: 'setVariants', variants: patch.variants });
             }
@@ -530,13 +548,36 @@ export class HtmlPatchSurface {
   }
 
   private applyFrameBounds(wrapper: HTMLElement, bounds: HtmlFrameBounds | null): void {
+    wrapper.style.position = 'relative';
+    wrapper.style.containerType = 'inline-size';
     if (bounds) {
-      wrapper.style.position = 'relative';
       wrapper.style.width = `${bounds.width}px`;
       wrapper.style.minHeight = `${bounds.height}px`;
     } else {
-      wrapper.style.position = 'relative';
       wrapper.style.width = '100%';
+    }
+  }
+
+  private reindexFrames(): void {
+    this.frameEls.forEach((frameEl, idx) => {
+      frameEl.setAttribute('data-pc-frame-index', String(idx));
+      if (frameEl.firstChild) {
+        this.reindexSubtree(idx, [], frameEl.firstChild);
+      }
+    });
+  }
+
+  private reindexSubtree(frameIndex: number, path: number[], node: Node): void {
+    if (node.nodeType === 1) {
+      const el = node as HTMLElement;
+      if (el.getAttribute('data-pc-node-id') !== null) {
+        el.setAttribute('data-pc-node-id', makeNodeId(frameIndex, path));
+      }
+      // Do not walk inside a mounted child engine's own DOM subtree
+      if (el.getAttribute('data-pc-mount-target') !== null) return;
+      for (let i = 0; i < el.childNodes.length; i++) {
+        this.reindexSubtree(frameIndex, [...path, i], el.childNodes[i]);
+      }
     }
   }
 

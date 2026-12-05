@@ -53,7 +53,7 @@ pub enum Expr {
     Spaced(Vec<Expr>),
     Comma(Vec<Expr>),
     /// Preserved raw CSS expression (e.g. Grid `[sidebar] 240px [main] 1fr` or `calc(...)`).
-    RawCss(String),
+    Raw(String),
     /// Numeric range literal (`25..80`, `-90..90`).
     Range { min: Box<Expr>, max: Box<Expr> },
 }
@@ -76,7 +76,7 @@ impl Expr {
 
     pub fn as_str_like(&self) -> Option<&str> {
         match self {
-            Expr::Str(s) | Expr::Keyword(s) | Expr::HexColor(s) | Expr::RawCss(s) => Some(s.as_str()),
+            Expr::Str(s) | Expr::Keyword(s) | Expr::HexColor(s) | Expr::Raw(s) => Some(s.as_str()),
             _ => None,
         }
     }
@@ -436,7 +436,7 @@ pub struct NamespaceDecl {
 #[serde(rename_all = "camelCase")]
 pub struct Document {
     pub id: String,
-    /// Optional explicit target pragma (`html`, `dotwork/skin`, `dotwork/brushwork`).
+    /// Optional explicit target pragma (e.g. `html`, `dotwork/skin`, `three/scene`).
     /// `None` on pure token/style/trigger files means `any` (importable by all targets);
     /// `None` on files containing components defaults to `html`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -482,7 +482,7 @@ pub fn expr_to_json_value(expr: &Expr) -> serde_json::Value {
             }
         }
         Expr::Bool(b) => Value::Bool(*b),
-        Expr::HexColor(s) | Expr::Str(s) | Expr::Keyword(s) | Expr::RawCss(s) => {
+        Expr::HexColor(s) | Expr::Str(s) | Expr::Keyword(s) | Expr::Raw(s) => {
             Value::String(s.clone())
         }
         Expr::Reference(r) | Expr::Var(r) => Value::String(r.display()),
@@ -510,5 +510,18 @@ pub fn expr_to_json_value(expr: &Expr) -> serde_json::Value {
             expr_to_json_value(min),
             expr_to_json_value(max),
         ]),
+    }
+}
+
+/// Convert a duration expression (`0.4s`, `400ms`, or plain numeric seconds) into `f64` seconds.
+pub fn expr_to_seconds(expr: &Expr) -> Option<f64> {
+    match expr {
+        Expr::Number(n) => Some(*n),
+        Expr::Measurement { value, unit } => match unit.as_str() {
+            "s" => Some(*value),
+            "ms" => Some(*value / 1000.0),
+            _ => Some(*value),
+        },
+        _ => None,
     }
 }

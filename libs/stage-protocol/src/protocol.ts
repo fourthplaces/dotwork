@@ -358,40 +358,45 @@ export type RendererFact =
   | { kind: 'computedUpdated'; state: ComputedNodeState }
   | { kind: 'nodesSynced'; nodes: RenderedNode[] };
 
-/** Optional studio-only authoring capability implemented symmetrically by RenderHost, ParticleHost, and future styles. */
+/**
+ * Optional studio-only authoring capability implemented symmetrically by RenderHost, ParticleHost,
+ * HtmlStageHost, and future target engines. Engine-specific facets (generative roll/sweep, media
+ * slots, multi-canvas board ops, canvas vs container mounting) are optional so hosts only
+ * implement what they genuinely support — zero empty no-op stubs.
+ */
 export type AuthoringHost = {
-  undo: () => void;
-  redo: () => void;
+  undo?: () => void;
+  redo?: () => void;
   setControl?: (controlId: string, value: InspectorControlValue, targetEntityId?: string | null) => void;
-  setParam: (paramId: string, value: unknown) => void;
-  applyPreset: (presetId: string) => void;
-  rollParams: (mode?: RollMode, groupId?: string | null) => void;
-  toggleParamLock: (paramId: string, locked: boolean) => void;
-  setLayerState: (layerId: string, stateId: string) => void;
-  setSlotText: (slot: string, text: string) => void;
-  setDemoSample: (sampleId: string) => void;
-  setSlotAsset: (slot: string, dataUrl: string, mime?: string) => void;
-  readSourceSlot: (requestId: string) => void;
-  sweepCandidates: (count?: number, explore?: boolean, mode?: RollMode) => void;
-  previewCandidate: (candidateId: string | null) => void;
-  morphCandidates: (fromId: string, toId: string, t: number) => void;
-  applyCandidate: (candidateId: string, subset?: string[]) => void;
+  setParam?: (paramId: string, value: unknown) => void;
+  applyPreset?: (presetId: string) => void;
+  rollParams?: (mode?: RollMode, groupId?: string | null) => void;
+  toggleParamLock?: (paramId: string, locked: boolean) => void;
+  setLayerState?: (layerId: string, stateId: string) => void;
+  setSlotText?: (slot: string, text: string) => void;
+  setDemoSample?: (sampleId: string) => void;
+  setSlotAsset?: (slot: string, dataUrl: string, mime?: string) => void;
+  readSourceSlot?: (requestId: string) => void;
+  sweepCandidates?: (count?: number, explore?: boolean, mode?: RollMode) => void;
+  previewCandidate?: (candidateId: string | null) => void;
+  morphCandidates?: (fromId: string, toId: string, t: number) => void;
+  applyCandidate?: (candidateId: string, subset?: string[]) => void;
   saveCurrentVariant?: (label?: string) => void;
   promoteCandidate?: (candidateId: string, label?: string) => void;
   renameVariant?: (variantId: string, label: string) => void;
   removeVariant?: (variantId: string) => void;
-  exportBundle: (requestId: string, destination: BundleDestination) => void;
+  exportBundle?: (requestId: string, destination: BundleDestination) => void;
   spawnSurface?: (surfaceId: SurfaceId, source?: SurfaceSpawnSource) => void;
   hydrateSnapshot?: (snapshot: PersistedBoardSnapshot) => void;
-  addCanvas: (presetId?: string) => void;
-  duplicateCanvas: (canvasId: string) => void;
-  removeCanvas: (canvasId: string) => void;
-  selectCanvas: (canvasId: string) => void;
-  moveCanvas: (canvasId: string, x: number, y: number) => void;
+  addCanvas?: (presetId?: string) => void;
+  duplicateCanvas?: (canvasId: string) => void;
+  removeCanvas?: (canvasId: string) => void;
+  selectCanvas?: (canvasId: string) => void;
+  moveCanvas?: (canvasId: string, x: number, y: number) => void;
   toggleCanvasLayer?: (canvasId: string, layerId: string) => void;
   activateCanvasLayer?: (canvasId: string, layerId: string) => void;
-  attachCanvasElement: (canvasId: string, canvas: HTMLCanvasElement | null) => void;
-  /** Generalized container mount for non-canvas engines (HTML/CSS Shadow DOM, SVG, custom engines). */
+  attachCanvasElement?: (canvasId: string, canvas: HTMLCanvasElement | null) => void;
+  /** Generalized container mount for any engine (HTML/CSS Shadow DOM, GPU canvas, SVG, custom). */
   attachSurfaceElement?: (surfaceId: SurfaceId, container: HTMLElement | null) => void;
 };
 

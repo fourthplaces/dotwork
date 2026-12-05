@@ -27,3 +27,9 @@ export {
   upgradeProjectJson,
   type RenderBoardHostOptions,
 } from './renderBoardHost.ts';
+export {
+  SKIN_ENGINE_CAPABILITIES,
+  createSkinEnginePlugin,
+  skinEnginePlugin,
+  type SkinEnginePluginOptions,
+} from './enginePlugin.ts';

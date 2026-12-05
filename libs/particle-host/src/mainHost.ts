@@ -1742,10 +1742,10 @@ export function createMainStageHost(
         return;
       }
       case 'unmountSurface':
-        authoring.removeCanvas(cmd.surfaceId);
+        authoring.removeCanvas?.(cmd.surfaceId);
         return;
       case 'setActiveSurface':
-        authoring.selectCanvas(cmd.surfaceId);
+        authoring.selectCanvas?.(cmd.surfaceId);
         return;
       case 'setBook':
         void compileAndSwap(cmd.book, cmd.sceneIndex ?? 0, cmd.style);
@@ -1814,7 +1814,7 @@ export function createMainStageHost(
         }
         const cand = candidates.find((c) => c.id === cmd.variantId);
         if (cand) {
-          authoring.previewCandidate(cand.id);
+          authoring.previewCandidate?.(cand.id);
           return;
         }
         const byId = (book?.scenes ?? []).findIndex(

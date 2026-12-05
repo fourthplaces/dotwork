@@ -19,10 +19,12 @@ members = [
     "dotwork-compiler-ffi",
     "dotwork-cli",
     "dotwork-brushwork",
-    # Target-agnostic Paperclip (.pc) authoring frontend & HTML/CSS/React compiler.
+    # 100% target-agnostic Paperclip (.pc) language frontend (AST, parser, semantic graph, schemas).
     "paperclip",
-    # Universal Paperclip rendering engine protocol, VDOM/CSSOM differ, & generic JSON lowerer.
+    # 100% target-agnostic Paperclip rendering engine protocol, capabilities, & generic JSON IR.
     "paperclip-engine",
+    # First-party HTML/CSS/React target output & VDOM/CSSOM differ plugin for Paperclip.
+    "paperclip-html",
     # Dotwork target adapter for Paperclip (`dotwork/skin` and `dotwork/brushwork`).
     "dotwork-paperclip",
     # The Studio over local HTTP/SSE/WebSocket for the Web Designer (`dotwork-serve`).
@@ -69,4 +71,5 @@ dotwork-player-ffi = { path = "dotwork-player-ffi" }
 dotwork-brushwork = { path = "dotwork-brushwork", default-features = false }
 paperclip = { path = "paperclip" }
 paperclip-engine = { path = "paperclip-engine" }
+paperclip-html = { path = "paperclip-html" }
 dotwork-paperclip = { path = "dotwork-paperclip" }

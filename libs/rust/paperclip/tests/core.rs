@@ -1,92 +1,63 @@
 use paperclip::{
-    emit_react_tsx, lower_html_css, parse_document, serialize_document, validate_graph,
-    DiagnosticSeverity, MemoryFileLoader, PcGraph, TargetSchemaRegistry,
+    parse_document, serialize_document, validate_graph, DiagnosticSeverity, MemoryFileLoader,
+    PcGraph, TargetSchemaRegistry,
 };
 
 #[test]
-fn standalone_paperclip_dnf_triggers_and_custom_json_schema() {
-    let mem = MemoryFileLoader::default().with_file(
-        "button.pc",
-        r##"
-target html
+fn pure_paperclip_language_and_custom_json_target_schema() {
+    let mut reg = TargetSchemaRegistry::new();
+    reg.register_json(
+        r#"{
+            "id": "acme/canvas",
+            "label": "Acme Canvas",
+            "description": "Custom third-party renderer",
+            "allowUnknownElements": false,
+            "elements": [
+                { "tag": "Stage", "description": "Root stage", "allowedArgs": ["fps"], "strictArgs": true }
+            ],
+            "triggers": []
+        }"#,
+    )
+    .expect("register JSON schema");
 
+    let good_src = r##"
+target acme/canvas
 token accent = #52ffd8
-
-public component Pill {
-  prop label = "Go"
-  variant primary
-  variant hovered trigger {
-    ":hover"
-    ":focus-visible"
-  }
-  transition * <-> hovered {
-    motion: spring(duration: 0.35s, bounce: 0.15)
-  }
-
-  render button root {
-    style {
-      background: #111
-      color: var(accent)
+public component Demo {
+  prop fps = 60 { range: 24..120 }
+  variant active
+  render Stage main(fps: 60) {
+    style variant active {
+      tint: var(accent)
     }
-    style variant primary + hovered {
-      background: var(accent)
-      color: #000
-    }
-    text label
   }
 }
-"##,
-    );
+"##;
 
-    let graph = PcGraph::load("button.pc", &mem).expect("load button.pc");
-    let reg = TargetSchemaRegistry::builtin();
+    let mem = MemoryFileLoader::default().with_file("demo.pc", good_src);
+    let graph = PcGraph::load("demo.pc", &mem).expect("load demo.pc");
     let diags = validate_graph(&graph, &reg);
     assert!(diags.is_empty(), "expected zero diagnostics, got: {diags:?}");
 
-    let out = lower_html_css(&graph).expect("lower html");
-    assert!(out.css.contains("--accent: #52ffd8;"));
-    assert!(out.css.contains("linear("));
-    assert!(out.css.contains(".v-primary:hover"));
-    assert!(out.css.contains(".v-primary:focus-visible"));
-
-    let tsx = emit_react_tsx(&out, "./button.css");
-    assert!(tsx.contains("props.label ?? \"Go\""));
-
     // Round-trip serialize -> parse
-    let doc = parse_document(mem.files.get("button.pc").unwrap(), "button.pc").unwrap();
+    let doc = parse_document(good_src, "demo.pc").unwrap();
     let serialized = serialize_document(&doc);
-    let reparsed = parse_document(&serialized, "button.pc").unwrap();
-    assert_eq!(reparsed.components[0].name, "Pill");
+    let reparsed = parse_document(&serialized, "demo.pc").unwrap();
+    assert_eq!(reparsed.components[0].name, "Demo");
 
-    // Register a third-party renderer TargetSchema purely via JSON
-    let mut custom_reg = TargetSchemaRegistry::builtin();
-    custom_reg
-        .register_json(
-            r#"{
-                "id": "acme/canvas",
-                "label": "Acme Canvas",
-                "description": "Custom third-party renderer",
-                "allowUnknownElements": false,
-                "elements": [
-                    { "tag": "Stage", "description": "Root stage", "allowedArgs": ["fps"], "strictArgs": true }
-                ],
-                "triggers": []
-            }"#,
-        )
-        .expect("register JSON schema");
-
-    let custom_mem = MemoryFileLoader::default().with_file(
-        "scene.pc",
+    // Catch invalid argument against registered JSON schema
+    let bad_mem = MemoryFileLoader::default().with_file(
+        "bad.pc",
         r#"
 target acme/canvas
-public component Demo {
+public component Bad {
   render Stage main(fps: 60, bogus: 1) {}
 }
 "#,
     );
-    let custom_graph = PcGraph::load("scene.pc", &custom_mem).unwrap();
-    let custom_diags = validate_graph(&custom_graph, &custom_reg);
-    assert!(custom_diags.iter().any(|d| {
+    let bad_graph = PcGraph::load("bad.pc", &bad_mem).unwrap();
+    let bad_diags = validate_graph(&bad_graph, &reg);
+    assert!(bad_diags.iter().any(|d| {
         d.severity == DiagnosticSeverity::Error
             && d.code == "pc.invalid_arg"
             && d.message.contains("bogus")

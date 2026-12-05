@@ -2,12 +2,16 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import {
   RenderEngineRegistry,
-  type HtmlCssOutput,
-  type HtmlPatch,
   type NodeRect,
   type StageHost,
 } from '@dotwork/stage-protocol';
-import { htmlEnginePlugin } from '@dotwork/html-host';
+import {
+  htmlEnginePlugin,
+  type HtmlCssOutput,
+  type HtmlPatch,
+} from '@dotwork/html-host';
+import { skinEnginePlugin } from '@dotwork/render-host';
+import { brushworkEnginePlugin } from '@dotwork/particle-host';
 
 export type SourceRole =
   | 'subject'
@@ -312,7 +316,10 @@ export const ProjectContextDrawer: React.FC<{
     const container = htmlContainerRef.current;
     if (!container) return;
 
-    const registry = new RenderEngineRegistry().register(htmlEnginePlugin);
+    const registry = new RenderEngineRegistry()
+      .register(htmlEnginePlugin)
+      .register(skinEnginePlugin)
+      .register(brushworkEnginePlugin);
     const host = registry.createHost('html');
     if (!host) return;
     htmlHostRef.current = host;

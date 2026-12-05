@@ -258,7 +258,7 @@ async function start() {
   };
 
   const onBoardCanvasElement = (canvasId: string, el: HTMLCanvasElement | null) => {
-    currentHost?.authoring?.attachCanvasElement(canvasId, el);
+    currentHost?.authoring?.attachCanvasElement?.(canvasId, el);
   };
 
   const initialProjectId = params.get('project');

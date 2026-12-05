@@ -184,7 +184,7 @@ function applyPatchToHost(host: StageHost | null, patch: DesignerPatch | null | 
       if (k.includes('.') && host.authoring.setControl) {
         host.authoring.setControl(k, v as number | string | boolean);
       } else {
-        host.authoring.setParam(k, v);
+        host.authoring.setParam?.(k, v);
       }
     }
   }
@@ -773,9 +773,9 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
           } else if (cmd === 'cue.fire' && typeof p.id === 'string') {
             applyPatchToHost(host, { fireCue: p.id });
           } else if (cmd === 'undo') {
-            host?.authoring?.undo();
+            host?.authoring?.undo?.();
           } else if (cmd === 'redo') {
-            host?.authoring?.redo();
+            host?.authoring?.redo?.();
           } else if (cmd === 'variations.propose') {
             const raw = Array.isArray(p.variations) ? (p.variations as VariationProposal[]) : [];
             const normalized = raw.map((v, idx) => ({
@@ -906,7 +906,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
     const onBoardCanvasElement = useCallback((canvasId: string, el: HTMLCanvasElement | null) => {
       if (el) boardElsRef.current.set(canvasId, el);
       else boardElsRef.current.delete(canvasId);
-      hostRef.current?.authoring?.attachCanvasElement(canvasId, el);
+      hostRef.current?.authoring?.attachCanvasElement?.(canvasId, el);
     }, []);
 
     const onBoardStageElement = useCallback(

@@ -1281,14 +1281,14 @@ impl<'a> Parser<'a> {
     }
 
     /// Parse a declaration value until `;`, newline (unless inside brackets/parens/braces), or `}`.
-    /// When `css_mode` is true, CSS Grid `[line-name] 240px [main] 1fr` and `calc(...)`
-    /// are preserved faithfully as [`Expr::RawCss`] while ordinary typed values (`[a, b]`,
+    /// Complex expression literals like `[line-name] 240px [main] 1fr` or `calc(...)`
+    /// are preserved faithfully as [`Expr::Raw`] while ordinary typed values (`[a, b]`,
     /// `{ k: v }`, `var(...)`, measurements, hex colors, spaced/comma lists) parse into structured AST.
     fn parse_decl_value_until_line_or_semi(&mut self, css_mode: bool) -> Result<Expr, ParseError> {
         self.skip_horizontal_ws();
         if css_mode && self.looks_like_raw_css_value() {
             let raw = self.capture_raw_css_value();
-            return Ok(Expr::RawCss(raw));
+            return Ok(Expr::Raw(raw));
         }
 
         let mut comma_parts: Vec<Expr> = Vec::new();

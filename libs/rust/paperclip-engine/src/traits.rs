@@ -2,14 +2,13 @@
 
 use std::collections::BTreeMap;
 
-use paperclip::{html_target_schema, lower_html_css, PcGraph, TargetSchema, TargetSchemaRegistry};
+use paperclip::{PcGraph, TargetSchema, TargetSchemaRegistry};
 
 use crate::generic::lower_generic_json;
-use crate::html_diff::build_html_rendered_tree;
-use crate::protocol::{html_capabilities, EngineCapabilities, EngineCompileOutput};
+use crate::protocol::{EngineCapabilities, EngineCompileOutput};
 
-/// Trait implemented by every first-party or custom Rust Paperclip target engine
-/// (`html`, `dotwork/skin`, `dotwork/brushwork`, etc.).
+/// Trait implemented by every Paperclip target output engine
+/// (`paperclip-html`, `dotwork-paperclip`, or custom renderers).
 pub trait PaperclipTargetEngine: Send + Sync {
     fn target_id(&self) -> &str;
     fn schema(&self) -> TargetSchema;
@@ -17,57 +16,16 @@ pub trait PaperclipTargetEngine: Send + Sync {
     fn compile(&self, graph: &PcGraph) -> Result<EngineCompileOutput, String>;
 }
 
-/// Built-in HTML / CSS / React target engine.
-#[derive(Debug, Default)]
-pub struct HtmlTargetEngine;
-
-impl PaperclipTargetEngine for HtmlTargetEngine {
-    fn target_id(&self) -> &str {
-        "html"
-    }
-
-    fn schema(&self) -> TargetSchema {
-        html_target_schema()
-    }
-
-    fn capabilities(&self) -> EngineCapabilities {
-        html_capabilities()
-    }
-
-    fn compile(&self, graph: &PcGraph) -> Result<EngineCompileOutput, String> {
-        let out = lower_html_css(graph)?;
-        let nodes = build_html_rendered_tree(&out);
-        let payload = serde_json::to_value(&out)
-            .map_err(|e| format!("serialize HtmlCssOutput payload: {e}"))?;
-        Ok(EngineCompileOutput {
-            target_id: "html".to_string(),
-            capabilities: self.capabilities(),
-            nodes,
-            payload,
-        })
-    }
-}
-
-/// Unified server/CLI/WASM registry of Paperclip target engines + JSON-only custom schemas.
+/// Unified target-agnostic registry of Paperclip target engines + JSON-only custom schemas.
+#[derive(Default)]
 pub struct EngineRegistry {
     engines: BTreeMap<String, Box<dyn PaperclipTargetEngine>>,
     json_schemas: BTreeMap<String, TargetSchema>,
 }
 
-impl Default for EngineRegistry {
-    fn default() -> Self {
-        Self::builtin()
-    }
-}
-
 impl EngineRegistry {
-    pub fn builtin() -> Self {
-        let mut reg = Self {
-            engines: BTreeMap::new(),
-            json_schemas: BTreeMap::new(),
-        };
-        reg.register(Box::new(HtmlTargetEngine));
-        reg
+    pub fn new() -> Self {
+        Self::default()
     }
 
     pub fn register(&mut self, engine: Box<dyn PaperclipTargetEngine>) {
@@ -86,11 +44,8 @@ impl EngineRegistry {
     }
 
     pub fn capabilities_list(&self) -> Vec<EngineCapabilities> {
-        let mut out: Vec<EngineCapabilities> = self
-            .engines
-            .values()
-            .map(|e| e.capabilities())
-            .collect();
+        let mut out: Vec<EngineCapabilities> =
+            self.engines.values().map(|e| e.capabilities()).collect();
         for schema in self.json_schemas.values() {
             out.push(EngineCapabilities {
                 target_id: schema.id.clone(),
@@ -106,7 +61,7 @@ impl EngineRegistry {
     }
 
     pub fn schema_registry(&self) -> TargetSchemaRegistry {
-        let mut reg = TargetSchemaRegistry::default();
+        let mut reg = TargetSchemaRegistry::new();
         for engine in self.engines.values() {
             reg.register(engine.schema());
         }

@@ -4,8 +4,6 @@
 import type {
   AuthoringHost,
   EngineCapabilities,
-  HtmlCssOutput,
-  HtmlPatch,
   InspectorControlValue,
   RenderEngineHostContext,
   RenderEnginePlugin,
@@ -15,6 +13,7 @@ import type {
   SurfaceId,
 } from '@dotwork/stage-protocol';
 import { HtmlPatchSurface } from './patcher.ts';
+import type { HtmlCssOutput, HtmlPatch } from './types.ts';
 
 export const HTML_ENGINE_CAPABILITIES: EngineCapabilities = {
   targetId: 'html',
@@ -106,8 +105,6 @@ export function createHtmlStageHost(
   };
 
   const authoring: AuthoringHost = {
-    undo: () => {},
-    redo: () => {},
     setControl: (controlId: string, value: InspectorControlValue) => {
       if (controlId.startsWith('variant:')) {
         const name = controlId.slice('variant:'.length);
@@ -118,31 +115,10 @@ export function createHtmlStageHost(
         emitRectsAll();
       }
     },
-    setParam: () => {},
-    applyPreset: () => {},
-    rollParams: () => {},
-    toggleParamLock: () => {},
     setLayerState: (layerId, stateId) => {
       forcedVariants = { ...forcedVariants, [layerId]: stateId === 'on' || stateId === 'true' };
       for (const s of surfaces.values()) s.setForcedVariants(forcedVariants);
       emitRectsAll();
-    },
-    setSlotText: () => {},
-    setDemoSample: () => {},
-    setSlotAsset: () => {},
-    readSourceSlot: () => {},
-    sweepCandidates: () => {},
-    previewCandidate: () => {},
-    morphCandidates: () => {},
-    applyCandidate: () => {},
-    exportBundle: () => {},
-    addCanvas: () => {},
-    duplicateCanvas: () => {},
-    removeCanvas: () => {},
-    selectCanvas: () => {},
-    moveCanvas: () => {},
-    attachCanvasElement: () => {
-      // HTML host mounts into an HTMLElement container via `attachSurfaceElement`.
     },
     attachSurfaceElement,
   };

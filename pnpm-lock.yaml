@@ -23,6 +23,12 @@ importers:
       '@dotwork/html-host':
         specifier: workspace:*
         version: link:../../libs/html-host
+      '@dotwork/particle-host':
+        specifier: workspace:*
+        version: link:../../libs/particle-host
+      '@dotwork/render-host':
+        specifier: workspace:*
+        version: link:../../libs/render-host
       '@dotwork/stage-protocol':
         specifier: workspace:*
         version: link:../../libs/stage-protocol

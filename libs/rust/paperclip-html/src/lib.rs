@@ -1,0 +1,23 @@
+//! `paperclip-html`: First-party `target html` output compiler and VDOM/CSSOM differ for
+//! [`paperclip`] + [`paperclip_engine`].
+//!
+//! HTML/CSS is strictly an output target plugin — never baked into `paperclip` or
+//! `paperclip-engine` core.
+
+#![forbid(unsafe_code)]
+
+pub mod css;
+pub mod diff;
+pub mod engine;
+pub mod schema;
+
+pub use css::{
+    emit_html_preview, emit_html_preview_with, emit_react_tsx, emit_react_tsx_with,
+    lower_html_css, CssRule, FrameBounds, HtmlCssOutput, HtmlNode, LoweredComponent, MountCodegen,
+};
+pub use diff::{
+    build_html_rendered_tree, collect_non_root_css_rules, diff_html, effective_frames,
+    extract_root_tokens, format_css_rule, HtmlPatch,
+};
+pub use engine::{html_capabilities, HtmlTargetEngine};
+pub use schema::html_target_schema;

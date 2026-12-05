@@ -10,17 +10,16 @@
 //! - Physical spring `linear(...)` easings (closed-form perceptual `(duration, bounce)`
 //!   oscillator) & scroll blends.
 //! - Cross-target mounting: `target html` components can import & mount components from other
-//!   targets (e.g. `target dotwork/skin` or `target dotwork/brushwork`) with typed props.
+//!   targets with typed props via configurable [`MountCodegen`].
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::PI;
 
+use paperclip::ast::{expr_to_json_value, expr_to_seconds, *};
+use paperclip::semantic::PcGraph;
+use paperclip::serialize::{format_expr, format_number};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-
-use crate::ast::{expr_to_json_value, *};
-use crate::semantic::PcGraph;
-use crate::serialize::{format_expr, format_number};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -71,8 +70,7 @@ pub enum HtmlNode {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         fallback: Vec<HtmlNode>,
     },
-    /// Cross-target mount of a `dotwork/skin`, `dotwork/brushwork`, or custom renderer component
-    /// directly inside an HTML/React layout tree.
+    /// Cross-target mount of another target renderer component directly inside an HTML/React tree.
     MountedTarget {
         source_id: String,
         target: String,
@@ -326,7 +324,7 @@ impl<'a> CssLowerCtx<'a> {
                 .map(|d| d.effective_target())
                 .unwrap_or("html");
 
-            // Cross-target mount (`dotwork/skin`, `dotwork/brushwork`, or custom renderer inside `html`!)
+            // Cross-target mount (any non-html target component mounted inside `html`)
             if target_kind != "html" && target_kind != "any" {
                 let mount_class = scoped_class(&owner_comp.name, &target_comp.name, &el.id);
                 for st in &el.styles {
@@ -864,8 +862,8 @@ impl<'a> CssLowerCtx<'a> {
                     } else if let Some(entry_doc) = self.graph.documents.get(&self.graph.entry) {
                         // Prefix with the entry document's import alias when resolved from an imported file
                         let alias = entry_doc.imports.iter().find_map(|imp| {
-                            let resolved_imp = crate::semantic::normalize_path(
-                                &crate::semantic::resolve_relative_path(&self.graph.entry, &imp.path),
+                            let resolved_imp = paperclip::semantic::normalize_path(
+                                &paperclip::semantic::resolve_relative_path(&self.graph.entry, &imp.path),
                             );
                             (resolved_imp == tok_file).then(|| imp.namespace.clone())
                         });
@@ -1084,8 +1082,7 @@ impl<'a> CssLowerCtx<'a> {
 }
 
 /// Convert `spring(duration: 0.4s, bounce: 0.12)` into CSS `all 0.4s linear(...)` using the
-/// closed-form perceptual `(duration, bounce)` damped harmonic oscillator (Apple WWDC 2023 /
-/// Dotwork `Oscillator::from_perceptual` math).
+/// closed-form perceptual `(duration, bounce)` damped harmonic oscillator.
 pub fn motion_expr_to_css_transition(expr: &Expr) -> String {
     match expr {
         Expr::FunctionCall { name, args } if name == "spring" => {
@@ -1184,18 +1181,6 @@ fn css_curve_name(name: &str) -> &str {
     }
 }
 
-pub fn expr_to_seconds(expr: &Expr) -> Option<f64> {
-    match expr {
-        Expr::Number(n) => Some(*n),
-        Expr::Measurement { value, unit } => match unit.as_str() {
-            "s" => Some(*value),
-            "ms" => Some(*value / 1000.0),
-            _ => Some(*value),
-        },
-        _ => None,
-    }
-}
-
 pub fn extract_frame_bounds(doc: Option<&DocComment>) -> Option<FrameBounds> {
     let ann = doc?.annotation("frame")?;
     let mut x = 0.0;
@@ -1223,7 +1208,7 @@ pub fn extract_frame_bounds(doc: Option<&DocComment>) -> Option<FrameBounds> {
 
 fn format_css_value(expr: &Expr) -> String {
     match expr {
-        Expr::RawCss(s) => s.clone(),
+        Expr::Raw(s) => s.clone(),
         Expr::Str(s) => format!("\"{s}\""),
         Expr::Var(path) => format!("var(--{})", sanitize_css_var(&path.segments.join("-"))),
         other => format_expr(other),
@@ -1232,7 +1217,7 @@ fn format_css_value(expr: &Expr) -> String {
 
 fn expr_to_plain_text(expr: &Expr) -> String {
     match expr {
-        Expr::Str(s) | Expr::Keyword(s) | Expr::HexColor(s) | Expr::RawCss(s) => s.clone(),
+        Expr::Str(s) | Expr::Keyword(s) | Expr::HexColor(s) | Expr::Raw(s) => s.clone(),
         other => format_expr(other),
     }
 }
@@ -1304,13 +1289,46 @@ fn has_mounted_target(node: &HtmlNode) -> bool {
     }
 }
 
-/// One-way React/TSX codegen from a lowered [`HtmlCssOutput`], with dynamic prop bindings
-/// and cross-target `<DotworkCanvas />` mounting.
+/// Configurable mount element codegen for cross-target components embedded inside HTML/React.
+///
+/// Defaults to renderer-neutral `<PaperclipMount />` (`@paperclip/mount`) and `<paperclip-mount>`
+/// so `paperclip-html` has zero host-framework coupling. Host adapters (such as `dotwork-paperclip`)
+/// supply their own runtime component/tag via [`emit_react_tsx_with`] / [`emit_html_preview_with`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MountCodegen {
+    pub react_import: String,
+    pub react_component: String,
+    pub html_tag: String,
+}
+
+impl Default for MountCodegen {
+    fn default() -> Self {
+        Self {
+            react_import: "@paperclip/mount".to_string(),
+            react_component: "PaperclipMount".to_string(),
+            html_tag: "paperclip-mount".to_string(),
+        }
+    }
+}
+
+/// One-way React/TSX codegen from a lowered [`HtmlCssOutput`] using default [`MountCodegen`].
 pub fn emit_react_tsx(output: &HtmlCssOutput, css_import_path: &str) -> String {
+    emit_react_tsx_with(output, css_import_path, &MountCodegen::default())
+}
+
+/// One-way React/TSX codegen with custom cross-target [`MountCodegen`].
+pub fn emit_react_tsx_with(
+    output: &HtmlCssOutput,
+    css_import_path: &str,
+    mount: &MountCodegen,
+) -> String {
     let mut out = String::new();
     out.push_str("import React from \"react\";\n");
     if output.components.iter().any(|c| has_mounted_target(&c.root)) {
-        out.push_str("import { DotworkCanvas } from \"@dotwork/player/react\";\n");
+        out.push_str(&format!(
+            "import {{ {} }} from \"{}\";\n",
+            mount.react_component, mount.react_import
+        ));
     }
     out.push_str(&format!("import \"{css_import_path}\";\n\n"));
 
@@ -1364,14 +1382,20 @@ pub fn emit_react_tsx(output: &HtmlCssOutput, css_import_path: &str) -> String {
         }
         out.push_str(", props.className].filter(Boolean).join(\" \");\n");
         out.push_str("  return (\n");
-        write_jsx_node(&mut out, &comp.root, 2, true);
+        write_jsx_node(&mut out, &comp.root, 2, true, mount);
         out.push_str("  );\n}\n\n");
     }
 
     out
 }
 
-fn write_jsx_node(out: &mut String, node: &HtmlNode, indent_lvl: usize, is_root: bool) {
+fn write_jsx_node(
+    out: &mut String,
+    node: &HtmlNode,
+    indent_lvl: usize,
+    is_root: bool,
+    mount: &MountCodegen,
+) {
     let pad = "  ".repeat(indent_lvl);
     match node {
         HtmlNode::Element {
@@ -1395,7 +1419,7 @@ fn write_jsx_node(out: &mut String, node: &HtmlNode, indent_lvl: usize, is_root:
             } else {
                 out.push_str(">\n");
                 for ch in children {
-                    write_jsx_node(out, ch, indent_lvl + 1, false);
+                    write_jsx_node(out, ch, indent_lvl + 1, false, mount);
                 }
                 out.push_str(&format!("{pad}</{tag}>\n"));
             }
@@ -1428,7 +1452,7 @@ fn write_jsx_node(out: &mut String, node: &HtmlNode, indent_lvl: usize, is_root:
                     out.push_str(&format!("{pad}{{props.children ?? (\n"));
                     out.push_str(&format!("{pad}  <>\n"));
                     for ch in fallback {
-                        write_jsx_node(out, ch, indent_lvl + 2, false);
+                        write_jsx_node(out, ch, indent_lvl + 2, false, mount);
                     }
                     out.push_str(&format!("{pad}  </>\n"));
                     out.push_str(&format!("{pad})}}\n"));
@@ -1437,7 +1461,7 @@ fn write_jsx_node(out: &mut String, node: &HtmlNode, indent_lvl: usize, is_root:
                 out.push_str(&format!("{pad}{{/* slot: {name} */}}\n"));
             } else {
                 for ch in fallback {
-                    write_jsx_node(out, ch, indent_lvl, false);
+                    write_jsx_node(out, ch, indent_lvl, false, mount);
                 }
             }
         }
@@ -1453,14 +1477,24 @@ fn write_jsx_node(out: &mut String, node: &HtmlNode, indent_lvl: usize, is_root:
             let variants_json =
                 serde_json::to_string(variants).unwrap_or_else(|_| "{}".to_string());
             out.push_str(&format!(
-                "{pad}<DotworkCanvas className=\"{class_name}\" target=\"{target}\" design=\"{component_name}\" params={{{params_json}}} variants={{{variants_json}}} />\n"
+                "{pad}<{} className=\"{class_name}\" target=\"{target}\" design=\"{component_name}\" params={{{params_json}}} variants={{{variants_json}}} />\n",
+                mount.react_component
             ));
         }
     }
 }
 
-/// Emit a self-contained HTML preview document with the lowered scoped CSS inline.
+/// Emit a self-contained HTML preview document with default [`MountCodegen`].
 pub fn emit_html_preview(output: &HtmlCssOutput, title: &str) -> String {
+    emit_html_preview_with(output, title, &MountCodegen::default())
+}
+
+/// Emit a self-contained HTML preview document with custom cross-target [`MountCodegen`].
+pub fn emit_html_preview_with(
+    output: &HtmlCssOutput,
+    title: &str,
+    mount: &MountCodegen,
+) -> String {
     let mut out = String::new();
     out.push_str("<!doctype html>\n<html lang=\"en\">\n<head>\n  <meta charset=\"utf-8\" />\n");
     out.push_str(&format!("  <title>{}</title>\n", escape_html(title)));
@@ -1470,18 +1504,18 @@ pub fn emit_html_preview(output: &HtmlCssOutput, title: &str) -> String {
     out.push_str("  </style>\n</head>\n<body>\n");
     if output.frames.is_empty() {
         for comp in &output.components {
-            write_html_node(&mut out, &comp.root, 1);
+            write_html_node(&mut out, &comp.root, 1, mount);
         }
     } else {
         for (_, node) in &output.frames {
-            write_html_node(&mut out, node, 1);
+            write_html_node(&mut out, node, 1, mount);
         }
     }
     out.push_str("</body>\n</html>\n");
     out
 }
 
-fn write_html_node(out: &mut String, node: &HtmlNode, indent_lvl: usize) {
+fn write_html_node(out: &mut String, node: &HtmlNode, indent_lvl: usize, mount: &MountCodegen) {
     let pad = "  ".repeat(indent_lvl);
     match node {
         HtmlNode::Element {
@@ -1501,7 +1535,7 @@ fn write_html_node(out: &mut String, node: &HtmlNode, indent_lvl: usize) {
             } else {
                 out.push('\n');
                 for ch in children {
-                    write_html_node(out, ch, indent_lvl + 1);
+                    write_html_node(out, ch, indent_lvl + 1, mount);
                 }
                 out.push_str(&format!("{pad}</{tag}>\n"));
             }
@@ -1520,7 +1554,7 @@ fn write_html_node(out: &mut String, node: &HtmlNode, indent_lvl: usize) {
         }
         HtmlNode::SlotPlaceholder { fallback, .. } => {
             for ch in fallback {
-                write_html_node(out, ch, indent_lvl);
+                write_html_node(out, ch, indent_lvl, mount);
             }
         }
         HtmlNode::MountedTarget {
@@ -1533,7 +1567,8 @@ fn write_html_node(out: &mut String, node: &HtmlNode, indent_lvl: usize) {
             let params_attr =
                 escape_html(&serde_json::to_string(params).unwrap_or_else(|_| "{}".to_string()));
             out.push_str(&format!(
-                "{pad}<dotwork-canvas class=\"{class_name}\" data-target=\"{target}\" data-design=\"{component_name}\" data-params=\"{params_attr}\"></dotwork-canvas>\n"
+                "{pad}<{} class=\"{class_name}\" data-target=\"{target}\" data-design=\"{component_name}\" data-params=\"{params_attr}\"></{}>\n",
+                mount.html_tag, mount.html_tag
             ));
         }
     }

@@ -25,3 +25,8 @@ export {
   type ResolvedNodeTransition,
   type ResolvedPhaseTransition,
 } from './inspector.ts';
+export {
+  BRUSHWORK_ENGINE_CAPABILITIES,
+  createBrushworkEnginePlugin,
+  brushworkEnginePlugin,
+} from './enginePlugin.ts';

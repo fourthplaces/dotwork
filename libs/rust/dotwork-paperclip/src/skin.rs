@@ -16,7 +16,6 @@ use dotwork_core::skin::{
 use serde_json::{Map, Value};
 
 use paperclip::ast::*;
-use paperclip::css::expr_to_seconds;
 use paperclip::semantic::PcGraph;
 
 const AMBIENT_DRIVERS: &[&str] = &["aspect", "pointer.x", "pointer.y", "pointer.down"];

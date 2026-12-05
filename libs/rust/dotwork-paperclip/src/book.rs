@@ -13,7 +13,6 @@ use dotwork_schema::keyed::KeyedList;
 use serde_json::{Map, Value};
 
 use paperclip::ast::*;
-use paperclip::css::expr_to_seconds;
 use paperclip::semantic::PcGraph;
 
 /// Lower a `target dotwork/brushwork` `.pc` graph into a canonical [`BookDocument`].

@@ -7,11 +7,11 @@
 
 use std::collections::BTreeMap;
 
-use paperclip::{CssRule, FrameBounds, HtmlCssOutput, HtmlNode};
+use paperclip_engine::RenderedNode;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::protocol::RenderedNode;
+use crate::css::{CssRule, FrameBounds, HtmlCssOutput, HtmlNode};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase")]

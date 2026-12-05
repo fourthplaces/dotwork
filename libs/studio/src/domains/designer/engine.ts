@@ -341,7 +341,7 @@ export const designerEngine: EngineCreator<DotworkState, DotworkEvent, DesignerE
               if (k.includes('.') && host.authoring.setControl) {
                 host.authoring.setControl(k, v as number | string | boolean);
               } else {
-                host.authoring.setParam(k, v);
+                host.authoring.setParam?.(k, v);
               }
             }
           }

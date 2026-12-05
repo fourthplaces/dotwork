@@ -10,6 +10,8 @@
   },
   "dependencies": {
     "@dotwork/html-host": "workspace:*",
+    "@dotwork/particle-host": "workspace:*",
+    "@dotwork/render-host": "workspace:*",
     "@dotwork/stage-protocol": "workspace:*",
     "@dotwork/studio": "workspace:*",
     "@dotwork/ui": "workspace:*",

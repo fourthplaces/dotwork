@@ -2,11 +2,13 @@
 //! `dotwork/brushwork`) registered onto [`paperclip::TargetSchemaRegistry`].
 
 use paperclip::{ElementSchema, TargetSchema, TargetSchemaRegistry, TriggerSchema};
+use paperclip_html::html_target_schema;
 
-/// Build a [`TargetSchemaRegistry`] preloaded with Paperclip's built-in `html` target plus
+/// Build a [`TargetSchemaRegistry`] preloaded with `html` (`paperclip-html`) plus
 /// Dotwork's `dotwork/skin` and `dotwork/brushwork` targets.
 pub fn dotwork_schema_registry() -> TargetSchemaRegistry {
-    let mut reg = TargetSchemaRegistry::builtin();
+    let mut reg = TargetSchemaRegistry::new();
+    reg.register(html_target_schema());
     reg.register(skin_target_schema());
     reg.register(brushwork_target_schema());
     reg

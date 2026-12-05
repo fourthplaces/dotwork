@@ -11,6 +11,7 @@
 
 pub use paperclip;
 pub use paperclip_engine;
+pub use paperclip_html;
 
 pub mod book;
 pub mod engine;
@@ -19,8 +20,8 @@ pub mod skin;
 
 pub use book::{lower_book, lower_book_with_paintings};
 pub use engine::{
-    brushwork_capabilities, dotwork_engine_registry, skin_capabilities, BrushworkTargetEngine,
-    SkinTargetEngine,
+    brushwork_capabilities, dotwork_engine_registry, dotwork_mount_codegen, skin_capabilities,
+    BrushworkTargetEngine, SkinTargetEngine,
 };
 pub use schema::{brushwork_target_schema, dotwork_schema_registry, skin_target_schema};
 pub use skin::{lower_skin, prepare_virtual_skin_entries, skin_to_pc};

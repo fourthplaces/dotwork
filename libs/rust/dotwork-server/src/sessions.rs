@@ -101,7 +101,7 @@ pub struct Session {
     pub sources_files: BTreeMap<String, Vec<u8>>,
     pub pc_entries: Vec<PcEntrypoint>,
     pub pc_files: BTreeMap<String, String>,
-    pub html_cache: BTreeMap<String, paperclip::HtmlCssOutput>,
+    pub html_cache: BTreeMap<String, paperclip_html::HtmlCssOutput>,
     pub conversations: BTreeMap<String, Vec<ConversationMessage>>,
     pub focus: StudioFocus,
     pub awareness: AwarenessState,
@@ -143,8 +143,8 @@ pub struct WritePcOutcome {
     pub snapshot: Value,
     pub diagnostics: Vec<paperclip::Diagnostic>,
     pub hot_reloaded: bool,
-    pub html_output: Option<paperclip::HtmlCssOutput>,
-    pub html_patches: Option<Vec<paperclip_engine::HtmlPatch>>,
+    pub html_output: Option<paperclip_html::HtmlCssOutput>,
+    pub html_patches: Option<Vec<paperclip_html::HtmlPatch>>,
     pub nodes: Option<Vec<paperclip_engine::RenderedNode>>,
 }
 
@@ -1670,16 +1670,16 @@ impl SessionStore {
             } else {
                 None
             };
-            let mut html_output: Option<paperclip::HtmlCssOutput> = None;
-            let mut html_patches: Option<Vec<paperclip_engine::HtmlPatch>> = None;
+            let mut html_output: Option<paperclip_html::HtmlCssOutput> = None;
+            let mut html_patches: Option<Vec<paperclip_html::HtmlPatch>> = None;
             let mut nodes: Option<Vec<paperclip_engine::RenderedNode>> = None;
             if let Some(html_path) = html_entry {
                 if let Ok(graph) = paperclip::PcGraph::load(&html_path, &mem) {
-                    if let Ok(next_out) = paperclip::lower_html_css(&graph) {
+                    if let Ok(next_out) = paperclip_html::lower_html_css(&graph) {
                         if let Some(prev_out) = s.html_cache.get(&html_path) {
-                            html_patches = Some(paperclip_engine::diff_html(prev_out, &next_out));
+                            html_patches = Some(paperclip_html::diff_html(prev_out, &next_out));
                         }
-                        nodes = Some(paperclip_engine::build_html_rendered_tree(&next_out));
+                        nodes = Some(paperclip_html::build_html_rendered_tree(&next_out));
                         s.html_cache.insert(html_path, next_out.clone());
                         html_output = Some(next_out);
                         hot_reloaded = true;
@@ -1762,7 +1762,7 @@ impl SessionStore {
         let diagnostics = paperclip::validate_graph(&graph, &reg.schema_registry());
         let compiled = reg.compile(&graph)?;
         if compiled.target_id == "html" {
-            if let Ok(out) = paperclip::lower_html_css(&graph) {
+            if let Ok(out) = paperclip_html::lower_html_css(&graph) {
                 s.html_cache.insert(clean.to_string(), out);
             }
         }

@@ -164,6 +164,52 @@ for (const f of all) {
       }
     }
   }
+  // Wall 18: libs/rust/paperclip and libs/rust/paperclip-engine stay 100% target-agnostic
+  // (zero Dotwork dependencies AND zero HTML/CSS output types like CssRule/HtmlNode/HtmlPatch/DotworkCanvas).
+  if (f.rel.startsWith('libs/rust/paperclip/') || f.rel.startsWith('libs/rust/paperclip-engine/')) {
+    if (f.rel.endsWith('Cargo.toml')) {
+      for (const bad of ['dotwork-', 'paperclip-html', 'wgpu', 'winit', 'tokio']) {
+        if (new RegExp(`^\\s*${bad}[a-z-]*\\s*=`, 'm').test(f.text)) {
+          fail(18, f, `pure Paperclip crate depends on ${bad} (CSS/Dotwork must stay external target plugins)`);
+        }
+      }
+    } else if (f.rel.endsWith('.rs')) {
+      for (const [label, re] of [
+        ['dotwork_*', /\bdotwork_[a-z_]+\b/],
+        ['DotworkCanvas', /\bDotworkCanvas\b/],
+        ['HtmlNode', /\bHtmlNode\b/],
+        ['CssRule', /\bCssRule\b/],
+        ['HtmlPatch', /\bHtmlPatch\b/],
+      ]) {
+        if (re.test(f.code)) fail(18, f, `pure Paperclip crate references ${label} (HTML/CSS & Dotwork are external outputs)`);
+      }
+    }
+  }
+  // Wall 19: libs/stage-protocol stays target-agnostic (no HTML/CSS IR types) and libs/html-host
+  // stays zero-React / zero-Studio / zero cross-host imports.
+  if (f.rel.startsWith('libs/stage-protocol/src/') && f.rel.endsWith('.ts')) {
+    for (const [label, re] of [
+      ['HtmlCssOutput', /\bHtmlCssOutput\b/],
+      ['HtmlPatch', /\bHtmlPatch\b/],
+      ['HtmlNode', /\bHtmlNode\b/],
+    ]) {
+      if (re.test(f.code)) fail(19, f, `stage-protocol leaks target-specific type ${label} (belongs in @dotwork/html-host)`);
+    }
+  }
+  if (f.rel.startsWith('libs/html-host/src/')) {
+    for (const imp of f.imports) {
+      if (
+        imp.spec === 'react' ||
+        imp.spec === 'react-dom' ||
+        imp.target.startsWith('libs/studio') ||
+        imp.target.startsWith('libs/ui') ||
+        imp.target.startsWith('libs/render-host') ||
+        imp.target.startsWith('libs/particle-host')
+      ) {
+        fail(19, f, `html-host imports ${imp.spec} (must stay pure @dotwork/stage-protocol only)`);
+      }
+    }
+  }
   // Wall 17: portable studio entry, containers, app core, and session client stay portable
   // (no hardcoded /api/ paths, localStorage, or window.history; legacy web-host engines live under domains/*/engine.ts).
   if (f.rel.startsWith('libs/studio/src/') && !f.rel.startsWith('libs/studio/src/domains/')) {
@@ -439,4 +485,4 @@ if (broken.length > 0) {
   process.exit(1);
 }
 
-console.log(`The walls hold: ${all.length} files checked across ${TARGET_ROOTS.length} web packages (walls 1–17).`);
+console.log(`The walls hold: ${all.length} files checked across ${TARGET_ROOTS.length} web packages (walls 1–19).`);

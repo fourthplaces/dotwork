@@ -76,14 +76,11 @@ pub struct TargetSchemaRegistry {
 }
 
 impl TargetSchemaRegistry {
-    /// Registry populated with Paperclip's built-in `html` target schema.
-    ///
-    /// Target adapters (such as `dotwork-paperclip` for `dotwork/skin` and `dotwork/brushwork`)
-    /// call [`Self::register`] or [`Self::register_json`] to add their schemas.
-    pub fn builtin() -> Self {
-        let mut reg = Self::default();
-        reg.register(html_target_schema());
-        reg
+    /// Create an empty registry. Target plugins (such as `paperclip-html` or
+    /// `dotwork-paperclip`) register their schemas via [`Self::register`] or
+    /// [`Self::register_json`].
+    pub fn new() -> Self {
+        Self::default()
     }
 
     pub fn register(&mut self, schema: TargetSchema) {
@@ -103,37 +100,6 @@ impl TargetSchemaRegistry {
 
     pub fn list(&self) -> Vec<&TargetSchema> {
         self.schemas.values().collect()
-    }
-}
-
-pub fn html_target_schema() -> TargetSchema {
-    TargetSchema {
-        id: "html".to_string(),
-        label: "HTML / CSS / React".to_string(),
-        description: "Explicit zero-cascade DOM + CSS with DNF variant triggers, physical spring linear() easings, scroll blends, and cross-target component mounts.".to_string(),
-        allow_unknown_elements: true,
-        elements: vec![
-            ElementSchema::new("div", "Generic layout container", &[], false),
-            ElementSchema::new("article", "Card / self-contained composition", &[], false),
-            ElementSchema::new("section", "Document section", &[], false),
-            ElementSchema::new("header", "Header block", &[], false),
-            ElementSchema::new("footer", "Footer block", &[], false),
-            ElementSchema::new("button", "Interactive button", &["type", "disabled", "aria-label"], false),
-            ElementSchema::new("a", "Hyperlink", &["href", "target", "rel"], false),
-            ElementSchema::new("img", "Image element", &["src", "alt", "width", "height"], false),
-            ElementSchema::new("span", "Inline text wrapper", &[], false),
-            ElementSchema::new("h1", "Heading 1", &[], false),
-            ElementSchema::new("h2", "Heading 2", &[], false),
-            ElementSchema::new("h3", "Heading 3", &[], false),
-            ElementSchema::new("p", "Paragraph", &[], false),
-        ],
-        triggers: vec![
-            TriggerSchema::new("css-pseudo", "\":hover\"", "Pseudo-class or attribute selector on component root"),
-            TriggerSchema::new("css-media", "\"@media (max-width: 640px)\"", "Responsive CSS media query"),
-            TriggerSchema::new("css-container", "\"@container (min-width: 400px)\"", "CSS container query"),
-            TriggerSchema::new("css-ancestor", "\".dark &\"", "Ancestor context selector"),
-            TriggerSchema::new("default-on", "true", "Variant active by default"),
-        ],
     }
 }
 

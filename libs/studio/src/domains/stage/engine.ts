@@ -68,8 +68,8 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
           });
           return;
         }
-        if (res.maskDataUrl) activeHost?.authoring?.setSlotAsset('mask', res.maskDataUrl, 'image/png');
-        if (res.cutoutDataUrl) activeHost?.authoring?.setSlotAsset('source', res.cutoutDataUrl, 'image/png');
+        if (res.maskDataUrl) activeHost?.authoring?.setSlotAsset?.('mask', res.maskDataUrl, 'image/png');
+        if (res.cutoutDataUrl) activeHost?.authoring?.setSlotAsset?.('source', res.cutoutDataUrl, 'image/png');
         const msLabel = typeof res.ms === 'number' ? `${Math.round(res.ms)}ms` : 'done';
         dispatch({
           type: 'stage/cutoutFinished',
@@ -111,7 +111,7 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
         });
         return;
       }
-      activeHost?.authoring?.setSlotAsset('mask', json.maskDataUrl, 'image/png');
+      activeHost?.authoring?.setSlotAsset?.('mask', json.maskDataUrl, 'image/png');
       const msLabel = typeof json.ms === 'number' ? `${Math.round(json.ms)}ms` : 'done';
       dispatch({
         type: 'stage/cutoutFinished',
@@ -466,18 +466,16 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
           host.send({ kind: 'resetSim' });
           return;
         case 'ui/historyUndone':
-          if (before.stage.authoringCanUndo) host.authoring?.undo();
+          if (before.stage.authoringCanUndo) host.authoring?.undo?.();
           return;
         case 'ui/historyRedone':
-          if (before.stage.authoringCanRedo) host.authoring?.redo();
+          if (before.stage.authoringCanRedo) host.authoring?.redo?.();
           return;
         case 'ui/paramsRolled':
-          host.authoring?.rollParams(event.mode ?? state.stage.rollMode, event.groupId ?? null);
+          host.authoring?.rollParams?.(event.mode ?? state.stage.rollMode, event.groupId ?? null);
           return;
         case 'ui/variantSaved':
-          if (selectActiveProject(state)?.engine === 'render-module') {
-            host.authoring?.saveCurrentVariant?.(event.label);
-          }
+          host.authoring?.saveCurrentVariant?.(event.label);
           return;
         case 'ui/candidatePromoted':
           host.authoring?.promoteCandidate?.(event.candidateId, event.label);
@@ -486,12 +484,7 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
           host.authoring?.renameVariant?.(event.variantId, event.label);
           return;
         case 'ui/variantRemoved':
-          if (selectActiveProject(state)?.engine === 'render-module') {
-            host.authoring?.removeVariant?.(event.variantId);
-          } else {
-            // Also allow removing ephemeral-promoted style takes if present on Particle Books
-            host.authoring?.removeVariant?.(event.variantId);
-          }
+          host.authoring?.removeVariant?.(event.variantId);
           return;
         case 'ui/variantOpenedAsCanvas':
           host.authoring?.spawnSurface?.(
@@ -500,48 +493,48 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
           );
           return;
         case 'ui/inspectorLockToggled': {
-          host.authoring?.toggleParamLock(event.controlId, event.locked);
+          host.authoring?.toggleParamLock?.(event.controlId, event.locked);
           return;
         }
         case 'ui/stillExportRequested':
           host.send({ kind: 'captureOutput', requestId: `req-${++exportSeq}`, format: 'png' });
           return;
         case 'ui/bundleExportRequested':
-          host.authoring?.exportBundle(`req-${++exportSeq}`, 'download');
+          host.authoring?.exportBundle?.(`req-${++exportSeq}`, 'download');
           return;
         case 'ui/embedRequested':
-          host.authoring?.exportBundle(`req-${++exportSeq}`, 'embed');
+          host.authoring?.exportBundle?.(`req-${++exportSeq}`, 'embed');
           return;
         case 'ui/cutoutRequested':
           dispatch({ type: 'stage/cutoutStarted' });
-          host.authoring?.readSourceSlot(`req-${++exportSeq}`);
+          host.authoring?.readSourceSlot?.(`req-${++exportSeq}`);
           return;
         case 'ui/candidateSwept':
-          host.authoring?.sweepCandidates(event.count, event.explore, state.stage.rollMode);
+          host.authoring?.sweepCandidates?.(event.count, event.explore, state.stage.rollMode);
           return;
         case 'ui/candidatePreviewed':
-          host.authoring?.previewCandidate(event.candidateId);
+          host.authoring?.previewCandidate?.(event.candidateId);
           return;
         case 'ui/candidateApplied':
-          host.authoring?.applyCandidate(event.candidateId, event.subset);
+          host.authoring?.applyCandidate?.(event.candidateId, event.subset);
           return;
         case 'ui/candidateMorphed':
-          host.authoring?.morphCandidates(event.fromId, event.toId, event.t);
+          host.authoring?.morphCandidates?.(event.fromId, event.toId, event.t);
           return;
         case 'ui/canvasAdded':
-          host.authoring?.addCanvas();
+          host.authoring?.addCanvas?.();
           return;
         case 'ui/canvasDuplicated':
-          host.authoring?.duplicateCanvas(event.canvasId);
+          host.authoring?.duplicateCanvas?.(event.canvasId);
           return;
         case 'ui/canvasRemoved':
-          host.authoring?.removeCanvas(event.canvasId);
+          host.authoring?.removeCanvas?.(event.canvasId);
           return;
         case 'ui/canvasSelected':
-          host.authoring?.selectCanvas(event.canvasId);
+          host.authoring?.selectCanvas?.(event.canvasId);
           return;
         case 'ui/canvasMoved':
-          host.authoring?.moveCanvas(event.canvasId, event.x, event.y);
+          host.authoring?.moveCanvas?.(event.canvasId, event.x, event.y);
           return;
         case 'ui/canvasLayerToggled':
           host.authoring?.toggleCanvasLayer?.(event.canvasId, event.layerId);

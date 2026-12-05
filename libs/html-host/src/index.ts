@@ -8,6 +8,15 @@ export {
 export {
   HtmlPatchSurface,
   formatCssRuleText,
+  rewriteArtboardMediaRule,
   type HtmlPatchSurfaceOptions,
   type LiveChildMount,
 } from './patcher.ts';
+export type {
+  HtmlCssOutput,
+  HtmlCssRule,
+  HtmlFrameBounds,
+  HtmlLoweredComponent,
+  HtmlNode,
+  HtmlPatch,
+} from './types.ts';

@@ -272,35 +272,35 @@ describe('@dotwork/render-host', () => {
     host.authoring!.toggleCanvasLayer?.(first.id, 'input:mask');
 
     // Select second canvas
-    host.authoring!.selectCanvas(second.id);
+    host.authoring!.selectCanvas?.(second.id);
     assert.equal(latestBoard().activeCanvasId, second.id);
 
     // Move second canvas
-    host.authoring!.moveCanvas(second.id, 420, 180);
+    host.authoring!.moveCanvas?.(second.id, 420, 180);
     const moved = latestBoard().canvases.find((c) => c.id === second.id)!;
     assert.equal(moved.x, 420);
     assert.equal(moved.y, 180);
 
     // Add 4th canvas and duplicate it -> 5 canvases
-    host.authoring!.addCanvas();
+    host.authoring!.addCanvas?.();
     assert.equal(latestBoard().canvases.length, 4);
     const addedId = latestBoard().activeCanvasId;
-    host.authoring!.duplicateCanvas(addedId);
+    host.authoring!.duplicateCanvas?.(addedId);
     assert.equal(latestBoard().canvases.length, 5);
     const dupId = latestBoard().activeCanvasId;
 
     // Remove duplicated canvas -> back to 4
-    host.authoring!.removeCanvas(dupId);
+    host.authoring!.removeCanvas?.(dupId);
     assert.equal(latestBoard().canvases.length, 4);
 
     // Real Undo/Redo syncs historySynced fact independently per canvas
-    host.authoring!.selectCanvas(addedId);
-    host.authoring!.setParam('outline', 1.9);
+    host.authoring!.selectCanvas?.(addedId);
+    host.authoring!.setParam?.('outline', 1.9);
     const histAfterEdit = facts
       .filter((f): f is Extract<RendererFact, { kind: 'historySynced' }> => f.kind === 'historySynced')
       .at(-1)!;
     assert.equal(histAfterEdit.canUndo, true);
-    host.authoring!.undo();
+    host.authoring!.undo?.();
     const histAfterUndo = facts
       .filter((f): f is Extract<RendererFact, { kind: 'historySynced' }> => f.kind === 'historySynced')
       .at(-1)!;
@@ -308,7 +308,7 @@ describe('@dotwork/render-host', () => {
     assert.equal(histAfterUndo.canRedo, true);
 
     // Typed exportBundle (no magic string prefixes)
-    host.authoring!.exportBundle('req-embed-1', 'embed');
+    host.authoring!.exportBundle?.('req-embed-1', 'embed');
     const exportedFact = facts.find(
       (f): f is Extract<RendererFact, { kind: 'bundleExported' }> =>
         f.kind === 'bundleExported' && f.requestId === 'req-embed-1',
@@ -318,7 +318,7 @@ describe('@dotwork/render-host', () => {
     assert.equal(JSON.parse(exportedFact.bundleJson).schema, 'render-bundle/v2');
 
     // Typed readSourceSlot cleanly reports exportFailed when headless (no canvas/source image)
-    host.authoring!.readSourceSlot('req-src-1');
+    host.authoring!.readSourceSlot?.('req-src-1');
     const failedFact = facts.find(
       (f): f is Extract<RendererFact, { kind: 'exportFailed' }> =>
         f.kind === 'exportFailed' && f.requestId === 'req-src-1',
@@ -396,13 +396,13 @@ describe('@dotwork/render-host', () => {
     host.authoring!.renameVariant?.('take-1', 'Bold Ink');
 
     // 3. Checkpoint-backed Undo reverts cleanly even across saveCurrentVariant
-    host.authoring!.undo(); // undo grain edit
-    host.authoring!.undo(); // undo saveCurrentVariant on active session
+    host.authoring!.undo?.(); // undo grain edit
+    host.authoring!.undo?.(); // undo saveCurrentVariant on active session
     const histAfterUndo = facts
       .filter((f): f is Extract<RendererFact, { kind: 'historySynced' }> => f.kind === 'historySynced')
       .at(-1)!;
     assert.equal(histAfterUndo.canRedo, true);
-    host.authoring!.redo(); // redo saveCurrentVariant
+    host.authoring!.redo?.(); // redo saveCurrentVariant
 
     // 4. Transition controls update role:'transition' section & persist in snapshot
     host.authoring!.setControl?.('render.transition.duration', 1.35);
@@ -421,8 +421,8 @@ describe('@dotwork/render-host', () => {
     assert.equal(latestBoard().activeCanvasId, 'canvas-take-1');
 
     // 6. Roll modes (`sweet_only`, `full_range`) + Sweep 4 + promote candidate
-    host.authoring!.rollParams('sweet_only');
-    host.authoring!.sweepCandidates(4, true, 'explore15');
+    host.authoring!.rollParams?.('sweet_only');
+    host.authoring!.sweepCandidates?.(4, true, 'explore15');
     const ephemeral = (latestPlaytest().variants ?? []).filter((v) => v.lifecycle === 'ephemeral');
     assert.equal(ephemeral.length, 4);
     host.authoring!.promoteCandidate?.(ephemeral[0].id, 'Sweep Winner');
@@ -437,7 +437,7 @@ describe('@dotwork/render-host', () => {
     assert.equal(persisted.surfaces.length, countBeforeSpawn + 1);
 
     // 8. Exported bundle containing custom takes still validates in WasmRenderPlayer
-    host.authoring!.exportBundle('req-custom-takes', 'download');
+    host.authoring!.exportBundle?.('req-custom-takes', 'download');
     const bundleFact = facts.find(
       (f): f is Extract<RendererFact, { kind: 'bundleExported' }> =>
         f.kind === 'bundleExported' && f.requestId === 'req-custom-takes',

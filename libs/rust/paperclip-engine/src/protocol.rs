@@ -107,23 +107,3 @@ pub struct EngineCompileOutput {
     pub nodes: Vec<RenderedNode>,
     pub payload: Value,
 }
-
-/// Built-in capability profile for Paperclip's `target html` engine.
-pub fn html_capabilities() -> EngineCapabilities {
-    EngineCapabilities {
-        target_id: "html".to_string(),
-        label: "HTML / CSS / React".to_string(),
-        supports_node_rects: true,
-        supports_computed_props: true,
-        supports_variants: true,
-        supports_timeline: false,
-        supports_scenes: false,
-        supports_drivers: true,
-        supports_cues: false,
-        supports_roll_sweep: false,
-        supports_cutout: false,
-        supports_multi_surface: true,
-        supports_child_mounts: true,
-        supports_bundle_export: true,
-    }
-}

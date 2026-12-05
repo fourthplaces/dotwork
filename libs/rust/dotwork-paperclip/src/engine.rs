@@ -5,6 +5,7 @@ use paperclip::{PcGraph, TargetSchema};
 use paperclip_engine::{
     EngineCapabilities, EngineCompileOutput, EngineRegistry, PaperclipTargetEngine, RenderedNode,
 };
+use paperclip_html::{HtmlTargetEngine, MountCodegen};
 
 use crate::book::lower_book;
 use crate::schema::{brushwork_target_schema, skin_target_schema};
@@ -132,9 +133,19 @@ impl PaperclipTargetEngine for BrushworkTargetEngine {
     }
 }
 
+/// Dotwork React/HTML mount codegen mapping cross-target mounts to `<DotworkCanvas />`.
+pub fn dotwork_mount_codegen() -> MountCodegen {
+    MountCodegen {
+        react_import: "@dotwork/player/react".to_string(),
+        react_component: "DotworkCanvas".to_string(),
+        html_tag: "dotwork-canvas".to_string(),
+    }
+}
+
 /// Build an [`EngineRegistry`] populated with `html`, `dotwork/skin`, and `dotwork/brushwork`.
 pub fn dotwork_engine_registry() -> EngineRegistry {
-    let mut reg = EngineRegistry::builtin();
+    let mut reg = EngineRegistry::new();
+    reg.register(Box::new(HtmlTargetEngine));
     reg.register(Box::new(SkinTargetEngine));
     reg.register(Box::new(BrushworkTargetEngine));
     reg

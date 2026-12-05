@@ -167,7 +167,7 @@ export const artworkEngine: EngineCreator<DotworkState, DotworkEvent, ArtworkEng
       g.unsubscribe = host.subscribe((fact) => onFact(g, fact));
       for (const id of g.canvasIds) {
         const el = deps.getArtworkElement?.(id) ?? null;
-        if (el) host.authoring?.attachCanvasElement(id, el);
+        if (el) host.authoring?.attachCanvasElement?.(id, el);
       }
       const size = getState().canvas.size;
       host.send({ kind: 'mount', width: size.width, height: size.height, dpr: 1 });
@@ -195,8 +195,8 @@ export const artworkEngine: EngineCreator<DotworkState, DotworkEvent, ArtworkEng
       g.values.set(id, c.values);
       const changed = Object.keys(next).filter((k) => next[k] !== old[k]);
       if (changed.length === 0) continue;
-      host.authoring.selectCanvas(id);
-      for (const k of changed) host.authoring.setParam(k, next[k]);
+      host.authoring.selectCanvas?.(id);
+      for (const k of changed) host.authoring.setParam?.(k, next[k]);
       scheduleThumbnail(id, thumbDelay + 300);
     }
   }
@@ -239,7 +239,7 @@ export const artworkEngine: EngineCreator<DotworkState, DotworkEvent, ArtworkEng
   const stopWatching = deps.watchArtworkElements?.((canvasId, el) => {
     const g = groupOf(canvasId);
     if (!g?.host?.authoring) return;
-    g.host.authoring.attachCanvasElement(canvasId, el);
+    g.host.authoring.attachCanvasElement?.(canvasId, el);
     if (el) scheduleThumbnail(canvasId);
   });
 
@@ -254,7 +254,7 @@ export const artworkEngine: EngineCreator<DotworkState, DotworkEvent, ArtworkEng
       if (event.type === 'ui/boardInputTriggered') {
         const g = groupOf(event.canvasId);
         if (g?.host?.authoring) {
-          g.host.authoring.selectCanvas(event.canvasId);
+          g.host.authoring.selectCanvas?.(event.canvasId);
           g.host.send({ kind: 'fireCue', cueId: event.inputId });
         }
       }
