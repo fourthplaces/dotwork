@@ -136,13 +136,205 @@ function formatBytes(n: number): string {
   return `${n} B`;
 }
 
+export interface SynthesisProgressState {
+  styleId: string;
+  styleLabel: string;
+  stages: string[];
+  activeIdx: number;
+  progress: number;
+}
+
+const GALAXY_DOTS = Array.from({ length: 108 }, (_, i) => {
+  const arm = i % 3;
+  const t = (i / 108) ** 0.85;
+  const angle = arm * ((Math.PI * 2) / 3) + t * 5.2 + Math.sin(i * 12.7) * 0.28;
+  const r = 6 + t * 72;
+  const x = 140 + Math.cos(angle) * r * 1.18;
+  const y = 84 + Math.sin(angle) * r * 0.54;
+  const size = 1.2 + (1 - t) * 2.1 + (i % 4 === 0 ? 0.8 : 0);
+  const opacity = 0.35 + (1 - t * 0.55) * 0.65;
+  return { x, y, size, opacity, ci: i % 5 };
+});
+
+const BRUSH_MOTES = Array.from({ length: 42 }, (_, i) => {
+  const a = (i / 42) * Math.PI * 2 + (i % 5) * 0.19;
+  const rx = 54 + ((i * 37) % 68);
+  const ry = 28 + ((i * 29) % 44);
+  const x = 140 + Math.cos(a) * rx;
+  const y = 84 + Math.sin(a) * ry;
+  const r = 1.3 + ((i * 13) % 10) * 0.22;
+  const opacity = 0.4 + ((i * 19) % 10) * 0.055;
+  return { x, y, r, opacity, ci: i % 5 };
+});
+
+const StyleVisualPreview: React.FC<{
+  styleId: string;
+  thumbUrls: string[];
+  palette: string[];
+  title: string;
+}> = ({ styleId, thumbUrls, palette, title }) => {
+  const c0 = palette[0] ?? '#58c7e8';
+  const c1 = palette[1] ?? '#8f9bff';
+  const c2 = palette[2] ?? '#e08bd8';
+  const c3 = palette[3] ?? '#f0c26e';
+  const c4 = palette[4] ?? '#e6e8f0';
+  const pal = [c0, c1, c2, c3, c4];
+  const hero = thumbUrls[0] ?? null;
+
+  if (styleId === 'brushwork-painting') {
+    return (
+      <div className="desk-style-preview brushwork">
+        <div
+          className="desk-preview-aura"
+          style={{
+            background: `radial-gradient(circle at 50% 48%, ${c0}44 0%, ${c1}22 42%, rgba(10,13,22,0.96) 78%)`,
+          }}
+        />
+        {hero ? (
+          <div className="desk-preview-brush-hero">
+            <img src={hero} alt="" className="desk-preview-brush-img" />
+            <div className="desk-preview-halftone" />
+          </div>
+        ) : null}
+        <svg className="desk-preview-svg" viewBox="0 0 280 168" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+          {BRUSH_MOTES.map((m, idx) => (
+            <circle key={idx} cx={m.x} cy={m.y} r={m.r} fill={pal[m.ci]} fillOpacity={m.opacity} />
+          ))}
+          <path
+            d="M36 122 C82 96, 120 132, 168 92 S234 62, 254 44"
+            fill="none"
+            stroke={c0}
+            strokeWidth="1.2"
+            strokeOpacity="0.38"
+            strokeDasharray="3 5"
+          />
+        </svg>
+      </div>
+    );
+  }
+
+  if (styleId === 'brushwork-storyboard') {
+    const frames = thumbUrls.length > 0 ? thumbUrls.slice(0, 3) : [null, null, null];
+    return (
+      <div className="desk-style-preview storyboard">
+        <div
+          className="desk-preview-aura"
+          style={{
+            background: `linear-gradient(135deg, ${c0}24 0%, rgba(12,14,22,0.96) 55%, ${c2}22 100%)`,
+          }}
+        />
+        <div className="desk-preview-filmstrip">
+          {frames.map((url, idx) => (
+            <div key={idx} className="desk-preview-frame">
+              {url ? (
+                <img src={url} alt="" />
+              ) : (
+                <div className="desk-preview-frame-fill" style={{ background: pal[idx % pal.length] }} />
+              )}
+              <span className="desk-preview-frame-num">0{idx + 1}</span>
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+  }
+
+  if (styleId === 'html-card') {
+    return (
+      <div className="desk-style-preview htmlcard">
+        <div
+          className="desk-preview-aura"
+          style={{
+            background: `radial-gradient(circle at 80% 18%, ${c0}28 0%, rgba(13,14,18,0.97) 68%)`,
+          }}
+        />
+        <div className="desk-preview-ui-card">
+          <div className="desk-preview-ui-media">
+            {hero ? (
+              <img src={hero} alt="" />
+            ) : (
+              <div
+                className="desk-preview-ui-swatch"
+                style={{ background: `linear-gradient(135deg, ${c0}, ${c1})` }}
+              />
+            )}
+          </div>
+          <div className="desk-preview-ui-copy">
+            <div className="desk-preview-ui-title">{title}</div>
+            <div className="desk-preview-ui-line w75" />
+            <div className="desk-preview-ui-line w50" />
+            <div className="desk-preview-ui-foot">
+              <span className="desk-preview-ui-cta" style={{ background: c0 }} />
+              <span className="desk-preview-ui-dot" style={{ background: c1 }} />
+              <span className="desk-preview-ui-dot" style={{ background: c2 }} />
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (styleId === 'skin-currents') {
+    return (
+      <div className="desk-style-preview currents">
+        <div
+          className="desk-preview-aura"
+          style={{
+            background: `linear-gradient(180deg, #0b0e17 0%, #111626 100%)`,
+          }}
+        />
+        <svg className="desk-preview-svg" viewBox="0 0 280 168" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+          {Array.from({ length: 14 }, (_, idx) => {
+            const y = 14 + idx * 11;
+            const amp = 10 + (idx % 3) * 5;
+            const col = pal[idx % pal.length];
+            const w = idx % 4 === 1 ? 2.4 : 1.15;
+            const op = idx % 4 === 1 ? 0.85 : 0.36;
+            return (
+              <path
+                key={idx}
+                d={`M -10 ${y} C 65 ${y - amp}, 125 ${y + amp}, 190 ${y - amp * 0.6} S 265 ${y + amp * 0.5}, 295 ${y}`}
+                fill="none"
+                stroke={col}
+                strokeWidth={w}
+                strokeOpacity={op}
+                strokeLinecap="round"
+              />
+            );
+          })}
+          <circle cx="148" cy="84" r="14" fill={c0} fillOpacity="0.22" />
+          <circle cx="148" cy="84" r="6" fill={c4} fillOpacity="0.88" />
+        </svg>
+      </div>
+    );
+  }
+
+  // Default / brushwork-abstract (3D Particle Sculpture)
+  return (
+    <div className="desk-style-preview abstract">
+      <div
+        className="desk-preview-aura"
+        style={{
+          background: `radial-gradient(circle at 50% 50%, ${c1}36 0%, ${c0}16 38%, rgba(9,11,18,0.98) 76%)`,
+        }}
+      />
+      <svg className="desk-preview-svg" viewBox="0 0 280 168" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+        {GALAXY_DOTS.map((d, idx) => (
+          <circle key={idx} cx={d.x} cy={d.y} r={d.size} fill={pal[d.ci]} fillOpacity={d.opacity} />
+        ))}
+      </svg>
+    </div>
+  );
+};
+
 export const MediaStylePickerModal: React.FC<{
   pending: CreatedFromMediaReply;
   busy: boolean;
+  synthesisProgress?: SynthesisProgressState | null;
   onApplyStyle: (styleId: string) => void;
-  onRoleChange: (sourceId: string, role: SourceRole) => void;
+  onChangeMedia?: () => void;
   onClose: () => void;
-}> = ({ pending, busy, onApplyStyle, onRoleChange, onClose }) => {
+}> = ({ pending, busy, synthesisProgress, onApplyStyle, onChangeMedia, onClose }) => {
   const { opened, sources, styleSuggestions } = pending;
   const recommended =
     styleSuggestions.options.find((o) => o.recommended)?.id ??
@@ -154,124 +346,181 @@ export const MediaStylePickerModal: React.FC<{
     setSelectedStyle(recommended);
   }, [recommended]);
 
+  const thumbUrls = sources
+    .map((src) => previewUrlForSource(opened.endpoint, src))
+    .filter((u): u is string => Boolean(u));
+  const primaryThumb = thumbUrls[0] ?? null;
+  const primaryFile = sources[0]?.filename ?? opened.title;
+  const palette = styleSuggestions.palette;
+
+  if (synthesisProgress || busy) {
+    const prog = synthesisProgress ?? {
+      styleId: selectedStyle,
+      styleLabel:
+        styleSuggestions.options.find((o) => o.id === selectedStyle)?.label ?? 'Project',
+      stages: ['Processing media', 'Synthesizing style', 'Loading Designer'],
+      activeIdx: 0,
+      progress: 0.25,
+    };
+    const accent = palette[0] ?? '#7fd8f0';
+    return (
+      <div className="desk-modal-backdrop">
+        <div
+          className="desk-synth-card"
+          role="status"
+          aria-live="polite"
+          aria-label="Synthesizing project"
+        >
+          <div className="desk-synth-visual">
+            <div
+              className="desk-synth-glow"
+              style={{ background: `radial-gradient(circle, ${accent}40 0%, transparent 70%)` }}
+            />
+            {primaryThumb ? (
+              <img src={primaryThumb} alt={primaryFile} className="desk-synth-thumb" />
+            ) : (
+              <div className="desk-synth-thumb-fallback">
+                <span className="desk-loader-ring" />
+              </div>
+            )}
+          </div>
+
+          <div className="desk-synth-title">Synthesizing {prog.styleLabel}…</div>
+          <div className="desk-synth-sub">{primaryFile}</div>
+
+          <div className="desk-synth-bar-track">
+            <div
+              className="desk-synth-bar-fill"
+              style={{ width: `${Math.round(Math.max(8, Math.min(100, prog.progress * 100)))}%` }}
+            />
+          </div>
+
+          <div className="desk-synth-steps">
+            {prog.stages.map((stage, idx) => {
+              const state =
+                idx < prog.activeIdx ? 'done' : idx === prog.activeIdx ? 'active' : 'pending';
+              return (
+                <div key={stage} className={`desk-synth-step ${state}`}>
+                  <span className="desk-synth-step-icon" aria-hidden="true">
+                    {state === 'done' ? (
+                      <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                        <path d="M3.5 8.5 6.5 11.5 12.5 4.5" />
+                      </svg>
+                    ) : state === 'active' ? (
+                      <span className="desk-spinner" />
+                    ) : (
+                      <span className="desk-synth-step-dot" />
+                    )}
+                  </span>
+                  <span>{stage}</span>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="desk-modal-backdrop" onClick={onClose}>
       <div
-        className="desk-media-modal"
+        className="desk-gallery-modal"
         onClick={(e) => e.stopPropagation()}
         role="dialog"
-        aria-label="Create Project From Media"
+        aria-label="Choose your style"
       >
-        <div className="desk-media-head">
+        <div className="desk-gallery-modal-head">
           <div>
-            <div className="desk-media-title">{opened.title}</div>
-            <div className="desk-media-sub">{styleSuggestions.prompt}</div>
+            <div className="desk-gallery-modal-title">Choose your style</div>
           </div>
-          <button type="button" className="desk-export-dismiss" onClick={onClose} aria-label="Close">
-            ×
-          </button>
+
+          <div className="desk-gallery-modal-meta">
+            <div className="desk-media-pill" title={primaryFile}>
+              {primaryThumb ? (
+                <img src={primaryThumb} alt="" className="desk-media-pill-thumb" />
+              ) : null}
+              <span className="desk-media-pill-name">
+                {sources.length > 1 ? `${primaryFile} +${sources.length - 1}` : primaryFile}
+              </span>
+              {palette.length > 0 ? (
+                <span className="desk-media-pill-dots" aria-hidden="true">
+                  {palette.slice(0, 4).map((hex) => (
+                    <span key={hex} className="desk-media-pill-dot" style={{ background: hex }} />
+                  ))}
+                </span>
+              ) : null}
+            </div>
+            <button
+              type="button"
+              className="desk-export-dismiss"
+              onClick={onClose}
+              aria-label="Close"
+            >
+              ×
+            </button>
+          </div>
         </div>
 
-        {/* Attached source thumbnails + per-file role picker */}
-        <div className="desk-source-strip">
-          {sources.map((src) => {
-            const thumb = previewUrlForSource(opened.endpoint, src);
+        {/* Visual Style Gallery */}
+        <div className="desk-style-visual-grid">
+          {styleSuggestions.options.map((opt) => {
+            const isSelected = selectedStyle === opt.id;
             return (
-              <div key={src.id} className="desk-source-chip">
-                <div className="desk-source-thumb">
-                  {thumb ? (
-                    <img src={thumb} alt={src.filename} />
-                  ) : (
-                    <span className="desk-source-ext">
-                      {src.filename.split('.').pop()?.toUpperCase() ?? 'FILE'}
+              <button
+                key={opt.id}
+                type="button"
+                className={`desk-style-visual-card ${isSelected ? 'active' : ''}`}
+                onClick={() => setSelectedStyle(opt.id)}
+              >
+                <div className="desk-style-preview-wrap">
+                  <StyleVisualPreview
+                    styleId={opt.id}
+                    thumbUrls={thumbUrls}
+                    palette={palette}
+                    title={opened.title}
+                  />
+                  {isSelected ? (
+                    <span className="desk-style-check" aria-hidden="true">
+                      <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+                        <path d="M3.5 8.5 6.5 11.5 12.5 4.5" />
+                      </svg>
                     </span>
-                  )}
+                  ) : null}
                 </div>
-                <div className="desk-source-meta">
-                  <div className="desk-source-name" title={src.filename}>
-                    {src.filename}
+                <div className="desk-style-visual-body">
+                  <div className="desk-style-card-top">
+                    <span className="desk-style-card-label">{opt.label}</span>
+                    {opt.recommended ? (
+                      <span className="desk-style-badge">Recommended</span>
+                    ) : null}
                   </div>
-                  <div className="desk-source-info">
-                    <span>
-                      {src.width && src.height
-                        ? `${src.width}×${src.height}`
-                        : src.durationSecs
-                          ? `${src.durationSecs.toFixed(1)}s`
-                          : formatBytes(src.bytes)}
-                    </span>
-                    <select
-                      className="desk-role-select"
-                      value={src.role}
-                      onChange={(e) => onRoleChange(src.id, e.target.value as SourceRole)}
-                    >
-                      {ROLE_OPTIONS.map((r) => (
-                        <option key={r.value} value={r.value}>
-                          {r.label}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
+                  <div className="desk-style-card-desc">{opt.description}</div>
                 </div>
-              </div>
+              </button>
             );
           })}
         </div>
 
-        {/* Extracted theme.pc palette swatches */}
-        {styleSuggestions.palette.length > 0 ? (
-          <div className="desk-palette-row">
-            <span className="desk-export-group-label">Extracted pc/theme.pc palette</span>
-            <div className="desk-swatches">
-              {styleSuggestions.palette.slice(0, 7).map((hex) => (
-                <span
-                  key={hex}
-                  className="desk-swatch"
-                  style={{ background: hex }}
-                  title={hex}
-                />
-              ))}
-            </div>
-          </div>
-        ) : null}
-
-        {/* Style Direction Cards */}
-        <div className="desk-style-grid">
-          {styleSuggestions.options.map((opt) => (
-            <button
-              key={opt.id}
-              type="button"
-              className={`desk-style-card ${selectedStyle === opt.id ? 'active' : ''}`}
-              onClick={() => setSelectedStyle(opt.id)}
-            >
-              <div className="desk-style-card-top">
-                <span className="desk-style-card-label">{opt.label}</span>
-                <span className="desk-style-badge">
-                  {opt.recommended ? `Recommended · ${opt.badge}` : opt.badge}
-                </span>
-              </div>
-              <div className="desk-style-card-desc">{opt.description}</div>
-            </button>
-          ))}
-        </div>
-
-        <div className="desk-media-foot">
-          <span className="desk-media-hint">
-            Saves immutable <code>sources/</code>, <code>pc/theme.pc</code>, and chat context inside{' '}
-            <code>{opened.path.split('/').pop()}</code>
-          </span>
-          <div className="desk-media-actions">
-            <button type="button" className="desk-btn-ghost" onClick={onClose} disabled={busy}>
-              Skip
-            </button>
+        <div className="desk-gallery-modal-foot">
+          {onChangeMedia ? (
             <button
               type="button"
-              className="desk-btn-primary"
-              disabled={busy}
-              onClick={() => onApplyStyle(selectedStyle)}
+              className="desk-btn-quiet"
+              onClick={onChangeMedia}
             >
-              {busy ? 'Synthesizing…' : 'Synthesize & Open'}
+              Choose different media
             </button>
-          </div>
+          ) : (
+            <span />
+          )}
+          <button
+            type="button"
+            className="desk-btn-primary desk-btn-synthesize"
+            onClick={() => onApplyStyle(selectedStyle)}
+          >
+            Synthesize
+          </button>
         </div>
       </div>
     </div>

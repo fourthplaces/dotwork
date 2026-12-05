@@ -2221,7 +2221,7 @@ public component InspirationCard {{\n\
             });
             Ok(SynthesizedOutput {
                 style_id: style_id.to_string(),
-                engine: "particle".to_string(),
+                engine: "html".to_string(),
                 render_module_id: None,
                 pc_files,
                 pc_entries,

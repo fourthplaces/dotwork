@@ -28,7 +28,7 @@ import {
   ProjectContextDrawer,
   type CreatedFromMediaReply,
   type OpenedTabInfo,
-  type SourceRole,
+  type SynthesisProgressState,
 } from './ProjectMediaPanels';
 
 interface GalleryProjectCard {
@@ -171,7 +171,10 @@ export function App(): React.ReactElement {
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [draggingOverGallery, setDraggingOverGallery] = useState(false);
+  const [draggingOverBlank, setDraggingOverBlank] = useState(false);
+  const [ingestingMedia, setIngestingMedia] = useState<{ label: string } | null>(null);
   const [pendingMedia, setPendingMedia] = useState<CreatedFromMediaReply | null>(null);
+  const [synthesisProgress, setSynthesisProgress] = useState<SynthesisProgressState | null>(null);
   const [mediaBusy, setMediaBusy] = useState(false);
   const [projectDrawerOpen, setProjectDrawerOpen] = useState(false);
   const [drawerRefreshToken, setDrawerRefreshToken] = useState(0);
@@ -256,8 +259,21 @@ export function App(): React.ReactElement {
 
   const activateOrAddTab = useCallback((opened: OpenedTab) => {
     setTabs((prev) => {
-      const existing = prev.find((t) => t.path === opened.path);
-      if (existing) return prev;
+      const existingIdx = prev.findIndex(
+        (t) => t.sessionId === opened.sessionId || t.path === opened.path,
+      );
+      if (existingIdx >= 0) {
+        const existing = prev[existingIdx];
+        const merged: OpenedTab = {
+          ...existing,
+          ...opened,
+          isBlank: opened.isBlank ?? false,
+          reloadNonce: opened.reloadNonce ?? (existing.reloadNonce ?? 0) + 1,
+        };
+        const next = [...prev];
+        next[existingIdx] = merged;
+        return next;
+      }
       return [...prev, opened];
     });
     setActiveTabId(opened.sessionId);
@@ -359,6 +375,7 @@ export function App(): React.ReactElement {
       try {
         setError(null);
         setMediaBusy(true);
+        setIngestingMedia({ label: files.length === 1 ? files[0].name : `${files.length} files` });
         const payloads = await Promise.all(
           files.map(async (f) => {
             const buf = await f.arrayBuffer();
@@ -378,6 +395,7 @@ export function App(): React.ReactElement {
       } catch (err) {
         setError(err instanceof Error ? err.message : String(err));
       } finally {
+        setIngestingMedia(null);
         setMediaBusy(false);
       }
     },
@@ -397,52 +415,109 @@ export function App(): React.ReactElement {
     }
   }, [refreshGallery]);
 
-  const handlePendingRoleChange = useCallback(
-    async (sourceId: string, role: SourceRole) => {
-      if (!pendingMedia) return;
-      try {
-        const res = await fetch(
-          `${pendingMedia.opened.endpoint}/sources/${encodeURIComponent(sourceId)}/role`,
-          {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ role }),
-          },
-        ).then((r) => r.json());
-        if (res.ok && res.snapshot) {
-          setPendingMedia((cur) =>
-            cur
-              ? {
-                  ...cur,
-                  sources: res.snapshot.sources ?? cur.sources,
-                  styleSuggestions: res.snapshot.styleSuggestions ?? cur.styleSuggestions,
-                }
-              : null,
-          );
-        }
-      } catch (err) {
-        setError(err instanceof Error ? err.message : String(err));
-      }
-    },
-    [pendingMedia],
-  );
-
   const handlePendingApplyStyle = useCallback(
     async (styleId: string) => {
       if (!pendingMedia) return;
+      const opt = pendingMedia.styleSuggestions.options.find((o) => o.id === styleId);
+      const styleLabel = opt?.label ?? styleId;
+      const stages =
+        styleId === 'brushwork-painting' || styleId === 'brushwork-storyboard'
+          ? [
+              'Lifting subject with CoreML Vision',
+              'Sampling painterly brushstrokes & bones',
+              'Generating theme.pc & brushwork.pc',
+              'Loading Designer',
+            ]
+          : styleId === 'html-card'
+            ? [
+                'Extracting tokens into theme.pc',
+                'Generating card.pc component',
+                'Compiling live HTML / React preview',
+                'Loading Designer',
+              ]
+            : styleId === 'skin-currents'
+              ? [
+                  'Extracting palette into theme.pc',
+                  'Binding WGSL Currents shader',
+                  'Loading GPU Designer',
+                ]
+              : [
+                  'Extracting palette into theme.pc',
+                  'Composing 3D particle sculpture',
+                  'Loading Designer',
+                ];
+
+      setMediaBusy(true);
+      setError(null);
+      setSynthesisProgress({
+        styleId,
+        styleLabel,
+        stages,
+        activeIdx: 0,
+        progress: 0.14,
+      });
+
+      let stepIdx = 0;
+      const stepTimer = setInterval(() => {
+        stepIdx = Math.min(stepIdx + 1, Math.max(0, stages.length - 2));
+        const pct = Math.min(0.86, 0.18 + (stepIdx / Math.max(1, stages.length - 1)) * 0.68);
+        setSynthesisProgress((cur) =>
+          cur ? { ...cur, activeIdx: stepIdx, progress: pct } : cur,
+        );
+      }, 650);
+
       try {
-        setMediaBusy(true);
-        setError(null);
         const updated = await invoke<OpenedTab>('project_apply_style_and_save', {
           sessionId: pendingMedia.opened.sessionId,
           path: pendingMedia.opened.path,
           styleId,
         });
-        setPendingMedia(null);
-        activateOrAddTab({ ...updated, reloadNonce: 1 });
+        clearInterval(stepTimer);
+
+        const targetId =
+          styleId === 'html-card'
+            ? 'html'
+            : styleId === 'skin-currents'
+              ? 'dotwork/skin'
+              : 'dotwork/brushwork';
+        const activePcPath =
+          styleId === 'html-card'
+            ? 'card.pc'
+            : styleId === 'skin-currents'
+              ? 'skin.pc'
+              : 'brushwork.pc';
+
+        setSynthesisProgress({
+          styleId,
+          styleLabel,
+          stages,
+          activeIdx: stages.length - 1,
+          progress: 0.96,
+        });
+
+        activateOrAddTab({
+          ...updated,
+          isBlank: false,
+          targetId,
+          engine:
+            styleId === 'html-card'
+              ? 'html'
+              : styleId === 'skin-currents'
+                ? 'render-module'
+                : updated.engine,
+          activePcPath,
+        });
+        setDrawerRefreshToken((n) => n + 1);
         void refreshGallery();
-        flashNotice(`Created "${updated.title}" (${styleId})`);
+
+        // Keep the loader up briefly while the newly mounted Designer paints its first frame
+        await new Promise((resolve) => setTimeout(resolve, 320));
+        setSynthesisProgress(null);
+        setPendingMedia(null);
+        flashNotice(`Synthesized "${updated.title}"`);
       } catch (err) {
+        clearInterval(stepTimer);
+        setSynthesisProgress(null);
         setError(err instanceof Error ? err.message : String(err));
       } finally {
         setMediaBusy(false);
@@ -452,12 +527,14 @@ export function App(): React.ReactElement {
   );
 
   const handleClosePendingMedia = useCallback(() => {
-    if (!pendingMedia) return;
-    const opened = pendingMedia.opened;
+    if (!pendingMedia || mediaBusy) return;
+    const isExistingTab = tabs.some((t) => t.sessionId === pendingMedia.opened.sessionId);
     setPendingMedia(null);
-    activateOrAddTab(opened);
-    void refreshGallery();
-  }, [pendingMedia, activateOrAddTab, refreshGallery]);
+    if (!isExistingTab) {
+      activateOrAddTab({ ...pendingMedia.opened, isBlank: true });
+      void refreshGallery();
+    }
+  }, [pendingMedia, mediaBusy, tabs, activateOrAddTab, refreshGallery]);
 
   const handleTabStyleApplied = useCallback(
     (updated: OpenedTab) => {
@@ -637,6 +714,9 @@ export function App(): React.ReactElement {
       if (nonDotwork.length === 0) return;
       try {
         setError(null);
+        setIngestingMedia({
+          label: nonDotwork.length === 1 ? nonDotwork[0].name : `${nonDotwork.length} files`,
+        });
         const attachments = await Promise.all(
           nonDotwork.map(async (f) => ({
             filename: f.name,
@@ -662,13 +742,43 @@ export function App(): React.ReactElement {
         }
         setDrawerRefreshToken((n) => n + 1);
         routePostDropForTab(tab, nonDotwork[0].name, res.snapshot);
-        flashNotice(`Attached ${nonDotwork.length} source${nonDotwork.length === 1 ? '' : 's'} to ${tab.title}`);
         void refreshGallery();
       } catch (err) {
         setError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setIngestingMedia(null);
       }
     },
-    [flashNotice, refreshGallery, routePostDropForTab],
+    [refreshGallery, routePostDropForTab],
+  );
+
+  const pickMediaForTab = useCallback(
+    async (tab: OpenedTab) => {
+      try {
+        setError(null);
+        setIngestingMedia({ label: 'media' });
+        const res = await invoke<Record<string, unknown> | null>(
+          'pick_add_media_to_session',
+          { sessionId: tab.sessionId, path: tab.path },
+        );
+        if (!res) return;
+        const srcRes = await fetch(`${tab.endpoint}/sources`).then((r) => r.json());
+        if (srcRes.ok && srcRes.styleSuggestions) {
+          setPendingMedia({
+            opened: { ...tab, isBlank: false },
+            sources: srcRes.sources ?? [],
+            styleSuggestions: srcRes.styleSuggestions,
+          });
+          setDrawerRefreshToken((n) => n + 1);
+          void refreshGallery();
+        }
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setIngestingMedia(null);
+      }
+    },
+    [refreshGallery],
   );
 
   const closeTab = useCallback(
@@ -788,11 +898,17 @@ export function App(): React.ReactElement {
       .onDragDropEvent((event) => {
         const payload = event.payload;
         if (payload.type === 'enter' || payload.type === 'over') {
-          if (activeTabId === 'home') setDraggingOverGallery(true);
+          if (activeTabId === 'home') {
+            setDraggingOverGallery(true);
+          } else if (activeTab?.isBlank) {
+            setDraggingOverBlank(true);
+          }
         } else if (payload.type === 'leave') {
           setDraggingOverGallery(false);
+          setDraggingOverBlank(false);
         } else if (payload.type === 'drop') {
           setDraggingOverGallery(false);
+          setDraggingOverBlank(false);
           const paths = payload.paths ?? [];
           if (paths.length === 0) return;
 
@@ -812,6 +928,12 @@ export function App(): React.ReactElement {
               filename: p.split('/').pop() ?? 'attachment.bin',
               path: p,
             }));
+            setIngestingMedia({
+              label:
+                attachments.length === 1
+                  ? attachments[0].filename
+                  : `${attachments.length} files`,
+            });
             void fetch(`${activeTab.endpoint}/sources`, {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
@@ -832,10 +954,10 @@ export function App(): React.ReactElement {
                 }
                 setDrawerRefreshToken((n) => n + 1);
                 routePostDropForTab(activeTab, attachments[0]?.filename ?? 'media.png', res.snapshot);
-                flashNotice(`Attached ${paths.length} source${paths.length === 1 ? '' : 's'} to ${activeTab.title}`);
                 void refreshGallery();
               })
-              .catch((err) => setError(err instanceof Error ? err.message : String(err)));
+              .catch((err) => setError(err instanceof Error ? err.message : String(err)))
+              .finally(() => setIngestingMedia(null));
           } else {
             // Dropped on Home Gallery -> zero-copy create from native disk paths!
             const files = paths.map((p) => ({
@@ -843,6 +965,9 @@ export function App(): React.ReactElement {
               path: p,
             }));
             setMediaBusy(true);
+            setIngestingMedia({
+              label: files.length === 1 ? files[0].filename : `${files.length} files`,
+            });
             void invoke<CreatedFromMediaReply>('gallery_create_from_attachments', {
               title: null,
               files,
@@ -852,7 +977,10 @@ export function App(): React.ReactElement {
                 void refreshGallery();
               })
               .catch((err) => setError(err instanceof Error ? err.message : String(err)))
-              .finally(() => setMediaBusy(false));
+              .finally(() => {
+                setIngestingMedia(null);
+                setMediaBusy(false);
+              });
           }
         }
       })
@@ -1403,9 +1531,14 @@ export function App(): React.ReactElement {
               onDragOver={(e) => {
                 if (e.dataTransfer.types.includes('Files')) {
                   e.preventDefault();
+                  if (tab.isBlank) setDraggingOverBlank(true);
                 }
               }}
+              onDragLeave={(e) => {
+                if (e.currentTarget === e.target) setDraggingOverBlank(false);
+              }}
               onDrop={(e) => {
+                setDraggingOverBlank(false);
                 const dropped = Array.from(e.dataTransfer.files);
                 const nonDotwork = dropped.filter((f) => !f.name.toLowerCase().endsWith('.dotwork'));
                 if (nonDotwork.length > 0) {
@@ -1416,55 +1549,57 @@ export function App(): React.ReactElement {
             >
               <div className="desk-studio-frame">
                 {tab.isBlank ? (
-                  <div className="desk-blank-canvas">
-                    <div className="desk-blank-card">
-                      <div className="desk-blank-title">Drop media onto the canvas</div>
-                      <div className="desk-blank-sub">
-                        Drop any image, sketch, <strong>PDF</strong>, video, SVG, audio, or{' '}
-                        <code>.pc</code> file — Dotwork extracts shared tokens into{' '}
-                        <code>theme.pc</code> and lets you pick a target rendering engine.
+                  <div className={`desk-blank-canvas${draggingOverBlank ? ' dragging' : ''}`}>
+                    {ingestingMedia ? (
+                      <div className="desk-loader-stage" role="status" aria-live="polite">
+                        <span className="desk-loader-ring" aria-hidden="true" />
+                        <div className="desk-loader-title">Reading {ingestingMedia.label}…</div>
+                        <div className="desk-loader-sub">Preparing style previews</div>
                       </div>
-                      <div className="desk-blank-actions">
+                    ) : (
+                      <div className="desk-blank-splash">
+                        <div className="desk-blank-icon" aria-hidden="true">
+                          <svg
+                            width="26"
+                            height="26"
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            stroke="currentColor"
+                            strokeWidth="1.4"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                          >
+                            <rect x="3" y="4" width="18" height="16" rx="3" />
+                            <circle cx="8.5" cy="9.5" r="1.4" />
+                            <path d="M21 15.5 16.2 10.7a1.2 1.2 0 0 0-1.7 0L7 18.2" />
+                          </svg>
+                        </div>
+                        <div className="desk-blank-title">
+                          {draggingOverBlank ? 'Release to import' : 'Drop media onto the canvas'}
+                        </div>
                         <button
                           type="button"
-                          className="desk-btn-primary"
-                          onClick={async () => {
-                            try {
-                              const res = await invoke<Record<string, unknown> | null>(
-                                'pick_add_media_to_session',
-                                { sessionId: tab.sessionId, path: tab.path },
-                              );
-                              if (!res) return;
-                              const srcRes = await fetch(`${tab.endpoint}/sources`).then((r) => r.json());
-                              if (srcRes.ok && srcRes.styleSuggestions) {
-                                setPendingMedia({
-                                  opened: { ...tab, isBlank: false },
-                                  sources: srcRes.sources ?? [],
-                                  styleSuggestions: srcRes.styleSuggestions,
-                                });
-                              }
-                            } catch (err) {
-                              setError(err instanceof Error ? err.message : String(err));
-                            }
-                          }}
+                          className="desk-btn-light"
+                          onClick={() => void pickMediaForTab(tab)}
                         >
-                          + Choose Media…
+                          <svg
+                            width="13"
+                            height="13"
+                            viewBox="0 0 16 16"
+                            fill="none"
+                            stroke="currentColor"
+                            strokeWidth="1.5"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                            aria-hidden="true"
+                          >
+                            <path d="M8 11V3M5 6l3-3 3 3" />
+                            <path d="M3 11.5v1.2a.8.8 0 0 0 .8.8h8.4a.8.8 0 0 0 .8-.8v-1.2" />
+                          </svg>
+                          <span>Choose media</span>
                         </button>
                       </div>
-                      <div className="desk-blank-or">or start a blank canvas directly</div>
-                      <div className="desk-blank-engines">
-                        {registeredEngines.map((eng) => (
-                          <button
-                            key={eng.targetId}
-                            type="button"
-                            className="desk-mini-pill"
-                            onClick={() => void switchTabTarget(tab, eng.targetId)}
-                          >
-                            + {eng.capabilities.label}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
+                    )}
                   </div>
                 ) : (
                   <>
@@ -1566,12 +1701,31 @@ export function App(): React.ReactElement {
         })}
       </div>
 
+      {ingestingMedia && !pendingMedia && (!activeTab || !activeTab.isBlank) ? (
+        <div className="desk-modal-backdrop">
+          <div className="desk-loader-stage" role="status" aria-live="polite">
+            <span className="desk-loader-ring" aria-hidden="true" />
+            <div className="desk-loader-title">Reading {ingestingMedia.label}…</div>
+            <div className="desk-loader-sub">Preparing style previews</div>
+          </div>
+        </div>
+      ) : null}
+
       {pendingMedia ? (
         <MediaStylePickerModal
           pending={pendingMedia}
           busy={mediaBusy}
+          synthesisProgress={synthesisProgress}
           onApplyStyle={(styleId) => void handlePendingApplyStyle(styleId)}
-          onRoleChange={(sourceId, role) => void handlePendingRoleChange(sourceId, role)}
+          onChangeMedia={() => {
+            const targetTab = tabs.find((t) => t.sessionId === pendingMedia.opened.sessionId);
+            setPendingMedia(null);
+            if (targetTab) {
+              void pickMediaForTab(targetTab);
+            } else {
+              void createFromMediaDialog();
+            }
+          }}
           onClose={handleClosePendingMedia}
         />
       ) : null}
