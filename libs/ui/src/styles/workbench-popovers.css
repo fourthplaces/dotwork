@@ -854,124 +854,204 @@
   color: var(--dw-ink);
 }
 
-.dw-variants-context-bar {
+.dw-form-segmented {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  padding: 5px 8px;
-  border-radius: 6px;
-  border: 1px solid var(--dw-border);
-  background: rgba(236, 235, 230, 0.025);
-  font-size: 11px;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.dw-form-seg-btn {
+  flex: 1;
+  min-width: 0;
+  height: 23px;
+  padding: 0 7px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
   color: var(--dw-muted);
-}
-
-.dw-variants-context-bar--active {
-  border-color: rgba(236, 235, 230, 0.28);
-  background: rgba(236, 235, 230, 0.085);
-  color: var(--dw-ivory);
+  font-size: 11px;
   font-weight: 500;
-}
-
-.dw-variants-context-bar--combo {
-  border-color: rgba(236, 235, 230, 0.42);
-  background: rgba(236, 235, 230, 0.14);
-  color: var(--dw-ivory);
-  font-weight: 600;
-}
-
-.dw-variants-context-label {
+  cursor: pointer;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  transition: background 100ms ease, color 100ms ease;
 }
 
-.dw-variants-context-badge {
-  flex-shrink: 0;
-  padding: 1px 5px;
-  border-radius: 4px;
+.dw-form-seg-btn:hover {
+  color: var(--dw-ink);
+}
+
+.dw-form-seg-btn--active {
   background: rgba(236, 235, 230, 0.14);
   color: var(--dw-ivory);
-  font-size: 9.5px;
-  font-weight: 600;
-  letter-spacing: 0.02em;
+  font-weight: 560;
 }
 
-.dw-variant-checklist {
+.dw-variant-list {
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 1px;
 }
 
-.dw-variant-check-row {
+.dw-var-row {
+  position: relative;
   display: flex;
   align-items: center;
-  gap: 4px;
-  min-height: 26px;
-  padding: 2px 4px;
+  gap: 6px;
+  min-height: 27px;
+  padding: 2px 6px;
   border-radius: 6px;
-  border: 1px solid transparent;
-  transition: background 110ms ease, border-color 110ms ease;
+  border: none;
+  background: transparent;
+  color: var(--dw-prose);
+  font-size: 12px;
+  font-weight: 430;
+  text-align: left;
+  cursor: pointer;
+  transition: background 90ms ease, color 90ms ease;
 }
 
-.dw-variant-check-row:hover {
-  background: rgba(236, 235, 230, 0.045);
+.dw-var-row:hover {
+  background: rgba(236, 235, 230, 0.06);
+  color: var(--dw-ink);
 }
 
-.dw-variant-check-row--active {
-  background: rgba(236, 235, 230, 0.08);
-  border-color: rgba(236, 235, 230, 0.16);
+.dw-var-row--active {
+  background: rgba(236, 235, 230, 0.12);
+  color: var(--dw-ivory);
+  font-weight: 530;
 }
 
-.dw-variant-check-btn {
+.dw-var-row--active:hover {
+  background: rgba(236, 235, 230, 0.15);
+}
+
+.dw-var-select-btn {
   flex: 1;
   min-width: 0;
   display: flex;
   align-items: center;
   gap: 7px;
-  padding: 2px 3px;
+  padding: 2px 0;
   border: none;
   background: transparent;
-  color: var(--dw-prose);
-  font-size: 11.5px;
-  font-weight: 500;
+  color: inherit;
+  font: inherit;
   text-align: left;
   cursor: pointer;
 }
 
-.dw-variant-check-row--active .dw-variant-check-btn {
-  color: var(--dw-ivory);
-}
-
-.dw-variant-checkbox {
-  width: 14px;
-  height: 14px;
+.dw-var-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
   flex-shrink: 0;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: 3.5px;
-  border: 1.25px solid rgba(236, 235, 230, 0.32);
-  background: rgba(236, 235, 230, 0.03);
-  color: #141413;
-  transition: background 100ms ease, border-color 100ms ease;
+  background: rgba(236, 235, 230, 0.22);
+  transition: background 100ms ease, transform 100ms ease;
 }
 
-.dw-variant-checkbox svg {
-  width: 10px;
-  height: 10px;
-}
-
-.dw-variant-checkbox--checked {
+.dw-var-dot--active {
   background: var(--dw-ivory);
-  border-color: var(--dw-ivory);
+  transform: scale(1.15);
 }
 
-.dw-variant-check-label {
+.dw-var-label {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.dw-var-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  flex-shrink: 0;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 90ms ease;
+}
+
+.dw-var-row:hover .dw-var-actions,
+.dw-var-row:focus-within .dw-var-actions {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.dw-var-mini {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--dw-muted);
+  cursor: pointer;
+  transition: background 90ms ease, color 90ms ease;
+}
+
+.dw-var-mini svg {
+  width: 11px;
+  height: 11px;
+}
+
+.dw-var-mini:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--dw-ink);
+}
+
+.dw-var-mini--on {
+  color: var(--dw-ivory);
+}
+
+.dw-var-mini--danger:hover {
+  background: rgba(255, 92, 92, 0.14);
+  color: var(--dw-danger);
+}
+
+.dw-var-combo-active {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: rgba(236, 235, 230, 0.10);
+  border: 1px solid rgba(236, 235, 230, 0.22);
+  color: var(--dw-ivory);
+  font-size: 11px;
+  font-weight: 530;
+}
+
+.dw-var-combo-active-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dw-var-combo-clear {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--dw-muted);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.dw-var-combo-clear:hover {
+  background: rgba(255, 255, 255, 0.1);
+  color: var(--dw-ivory);
 }
 
 .dw-variant-combos {
@@ -1046,9 +1126,9 @@
 
 /* Nested Layer Tree Guide Lines */
 .dw-layer-children {
-  margin-left: 14px;
+  margin-left: 12px;
   padding-left: 6px;
-  border-left: 1px solid rgba(236, 235, 230, 0.11);
+  border-left: 1px solid rgba(236, 235, 230, 0.08);
   display: flex;
   flex-direction: column;
   gap: 1px;

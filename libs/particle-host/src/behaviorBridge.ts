@@ -74,6 +74,10 @@ export interface ParticleBehaviorBridge {
     commands: BridgeBehaviorCommand[],
     callbacks?: BehaviorBridgeCallbacks,
   ) => void;
+  /** Apply relative per-entity transform deltas evaluated from external continuous drivers. */
+  setDriverDeltas: (deltas: Record<string, BridgeActorTransform>) => void;
+  /** True when any behavior transform, driver delta, or thread snap needs frame warping. */
+  hasActiveTransforms: () => boolean;
   /** Apply live actor transforms & thread anchor tethering to a CPU `CompiledFrame`. */
   applyToFrame: (
     frame: CompiledFrame,
@@ -97,6 +101,19 @@ interface BaseActorInfo {
   follows: string[];
 }
 
+function extractFollowIds(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const out: string[] = [];
+  for (const item of raw) {
+    if (typeof item === 'string') {
+      out.push(item);
+    } else if (item && typeof item === 'object' && typeof (item as { of?: unknown }).of === 'string') {
+      out.push((item as { of: string }).of);
+    }
+  }
+  return out;
+}
+
 function extractBaseActors(
   book: BookDocument,
   sceneIndex: number,
@@ -106,19 +123,19 @@ function extractBaseActors(
   if (!sc?.holds) return [];
   const out: BaseActorInfo[] = [];
   for (const [id, rawHold] of Object.entries(sc.holds)) {
-    const hold = (rawHold ?? {}) as BookHold & { follows?: string[]; thread?: { follows?: string[] } };
+    const hold = (rawHold ?? {}) as BookHold & { follows?: unknown[]; thread?: { follows?: unknown[] } };
     const rect = computeEntityNormRect(id, hold);
     const ent = (book.entities?.[id] ?? {}) as Record<string, unknown>;
     const forms = (ent.forms ?? {}) as Record<string, Record<string, unknown>>;
     const mainForm =
       typeof hold.as === 'string' ? forms[hold.as] : forms.main ?? Object.values(forms)[0];
-    const entThread = (ent.thread ?? mainForm?.thread) as { follows?: string[] } | undefined;
+    const entThread = (ent.thread ?? mainForm?.thread) as { follows?: unknown[] } | undefined;
     const follows = Array.isArray(hold.follows)
-      ? hold.follows.map(String)
+      ? extractFollowIds(hold.follows)
       : Array.isArray(hold.thread?.follows)
-        ? hold.thread.follows.map(String)
+        ? extractFollowIds(hold.thread?.follows)
         : Array.isArray(entThread?.follows)
-          ? entThread.follows.map(String)
+          ? extractFollowIds(entThread?.follows)
           : [];
     out.push({
       id,
@@ -136,14 +153,25 @@ export function createParticleBehaviorBridge(): ParticleBehaviorBridge {
   let baseActors: BaseActorInfo[] = [];
   let baseById = new Map<string, BaseActorInfo>();
   const transforms: Record<string, BridgeActorTransform> = {};
+  let driverDeltas: Record<string, BridgeActorTransform> = {};
   const threadSnaps: Record<string, { x: number; y: number }> = {};
+
+  function resolveEntityDelta(actor: BaseActorInfo): { dx: number; dy: number; dz: number; scale: number } {
+    const t = transforms[actor.id];
+    const d = driverDeltas[actor.id];
+    const dx = (t?.x !== undefined ? t.x - actor.baseCx : 0) + (d?.x ?? 0);
+    const dy = (t?.y !== undefined ? t.y - actor.baseCy : 0) + (d?.y ?? 0);
+    const dz = (t?.z ?? 0) + (d?.z ?? 0);
+    const scaleA = t?.scale !== undefined && t.scale > 0 ? t.scale : 1;
+    const scaleB = d?.scale !== undefined && d.scale > 0 ? d.scale : 1;
+    return { dx, dy, dz, scale: scaleA * scaleB };
+  }
 
   function computeLiveRects(): BridgeActorHitRect[] {
     return baseActors.map((a) => {
-      const t = transforms[a.id];
-      const cx = t?.x !== undefined ? t.x : a.baseCx;
-      const cy = t?.y !== undefined ? t.y : a.baseCy;
-      const scale = t?.scale !== undefined && t.scale > 0 ? t.scale : 1;
+      const { dx, dy, scale } = resolveEntityDelta(a);
+      const cx = a.baseCx + dx;
+      const cy = a.baseCy + dy;
       const w = a.baseW * scale;
       const h = a.baseH * scale;
       return {
@@ -199,8 +227,18 @@ export function createParticleBehaviorBridge(): ParticleBehaviorBridge {
       return commands;
     },
     applyCommands,
+    setDriverDeltas(deltas) {
+      driverDeltas = deltas;
+    },
+    hasActiveTransforms() {
+      return (
+        Object.keys(transforms).length > 0 ||
+        Object.keys(driverDeltas).length > 0 ||
+        Object.keys(threadSnaps).length > 0
+      );
+    },
     applyToFrame(frame, compiledBook, entityIds) {
-      const hasTransforms = Object.keys(transforms).length > 0;
+      const hasTransforms = Object.keys(transforms).length > 0 || Object.keys(driverDeltas).length > 0;
       const hasSnaps = Object.keys(threadSnaps).length > 0;
       if (!hasTransforms && !hasSnaps) return frame;
 
@@ -211,22 +249,21 @@ export function createParticleBehaviorBridge(): ParticleBehaviorBridge {
       const n = Number(frame.n ?? 0);
       if (!xArr || !yArr || !entArr || n <= 0) return frame;
 
-      // Map numeric entityId -> actor transform delta (in particle-shapes normalized space, where
-      // x, y are centered on 0 with [-0.5..0.5] or [0..1] depending on frame space; we derive delta
-      // in [0..1] canvas coordinates which matches particle-shapes unit width/height!)
+      // Map numeric entityId -> actor transform delta (composing behavior + driver deltas cleanly)
       const actorDeltaByNumId = new Map<
         number,
         { dx: number; dy: number; dz: number; scale: number; cx: number; cy: number }
       >();
 
-      for (const [id, t] of Object.entries(transforms)) {
+      const affectedIds = new Set([...Object.keys(transforms), ...Object.keys(driverDeltas)]);
+      for (const id of affectedIds) {
         const base = baseById.get(id);
         if (!base) continue;
         const numId = compiledBook.entityId(id);
-        const dx = t.x !== undefined ? t.x - base.baseCx : 0;
-        const dy = t.y !== undefined ? t.y - base.baseCy : 0;
-        const dz = t.z ?? 0;
-        const scale = t.scale !== undefined && t.scale > 0 ? t.scale : 1;
+        const { dx, dy, dz, scale } = resolveEntityDelta(base);
+        if (Math.abs(dx) < 1e-6 && Math.abs(dy) < 1e-6 && Math.abs(dz) < 1e-6 && Math.abs(scale - 1) < 1e-6) {
+          continue;
+        }
         actorDeltaByNumId.set(numId, {
           dx,
           dy,
@@ -250,9 +287,7 @@ export function createParticleBehaviorBridge(): ParticleBehaviorBridge {
         for (const targetId of actor.follows) {
           const targetBase = baseById.get(targetId);
           if (!targetBase) continue;
-          const t = transforms[targetId];
-          const dx = t?.x !== undefined ? t.x - targetBase.baseCx : 0;
-          const dy = t?.y !== undefined ? t.y - targetBase.baseCy : 0;
+          const { dx, dy } = resolveEntityDelta(targetBase);
           anchors.push({ bx: targetBase.baseCx, by: targetBase.baseCy, dx, dy });
           sumDx += dx;
           sumDy += dy;
@@ -333,6 +368,7 @@ export function createParticleBehaviorBridge(): ParticleBehaviorBridge {
     },
     reset() {
       for (const k of Object.keys(transforms)) delete transforms[k];
+      driverDeltas = {};
       for (const k of Object.keys(threadSnaps)) delete threadSnaps[k];
     },
   };

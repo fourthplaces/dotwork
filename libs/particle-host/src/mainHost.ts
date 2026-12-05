@@ -69,6 +69,13 @@ import {
   type BridgeBehaviorInput,
   type BridgeBehaviorRunner,
 } from './behaviorBridge.ts';
+import {
+  describeBookInterface,
+  evaluateDriverBindings,
+  mergeDriverSpecs,
+  resolveCueTransition,
+  type DriverBindingMap,
+} from './affordances.ts';
 
 export type MainStageHostOptions = {
   resolvePainting?: PaintingResolver;
@@ -522,7 +529,11 @@ export function createMainStageHost(
   let gpuBackplates: PainterBackplate[] = [];
   let playing = true;
   let calm = false;
-  let driverScroll = 0;
+  let driverValues: Record<string, number> = { scroll: 0 };
+  let runtimeDrivers: DriverBindingMap = {};
+  let driverLookOverrides: Record<string, number> = {};
+  let hostLookOverrides: Record<string, unknown> | null = null;
+  let cueLookOverrides: Record<string, unknown> | null = null;
   let highlightIds: string[] | null = null;
   let tick = 0;
   let compileSeq = 0;
@@ -616,15 +627,52 @@ export function createMainStageHost(
     return surfaces.get(activeSurfaceId) ?? surfaces.values().next().value ?? null;
   }
 
+  function composeEffectiveBookLook(): unknown {
+    const rawBookLook = (book as { look?: unknown } | null)?.look;
+    const baseObj =
+      rawBookLook && typeof rawBookLook === 'object'
+        ? { ...(rawBookLook as Record<string, unknown>) }
+        : typeof rawBookLook === 'string'
+          ? { preset: rawBookLook }
+          : {};
+    const hasExtra =
+      Boolean(hostLookOverrides && Object.keys(hostLookOverrides).length > 0) ||
+      Boolean(cueLookOverrides && Object.keys(cueLookOverrides).length > 0) ||
+      Object.keys(driverLookOverrides).length > 0;
+    if (!hasExtra) return rawBookLook;
+    return {
+      ...baseObj,
+      ...(hostLookOverrides ?? {}),
+      ...(cueLookOverrides ?? {}),
+      ...driverLookOverrides,
+    };
+  }
+
   function applyStyleToSurface(slot: ParticleSurfaceSlot) {
     if (!slot.painter) return;
-    const bookLook = (book as { look?: unknown } | null)?.look;
-    const resolved = resolveRenderStyle(slot.style, bookLook);
+    const resolved = resolveRenderStyle(slot.style, composeEffectiveBookLook());
     slot.painter.wear(resolved);
     slot.painter.set('darkFrom', -0.15);
     slot.painter.set('darkOver', 1.6);
     slot.painter.set('darker', 0.32);
     slot.painter.set('smaller', 0);
+  }
+
+  function syncDriverEvaluations(applyTimeScrub: boolean) {
+    const specs = mergeDriverSpecs(book, runtimeDrivers);
+    const evaluated = evaluateDriverBindings(driverValues, specs);
+    driverLookOverrides = evaluated.lookOverrides;
+    if (book) {
+      const activeSlot = getActiveSurface();
+      if (activeSlot) behaviorBridge.setScene(book, activeSlot.sceneIndex);
+    }
+    behaviorBridge.setDriverDeltas(evaluated.entityTransforms);
+    for (const s of surfaces.values()) {
+      applyStyleToSurface(s);
+    }
+    if (applyTimeScrub && evaluated.scrubTick !== null) {
+      tick = evaluated.scrubTick;
+    }
   }
 
   function applyShowDefaultsToSlot(targetShow: ShowHandle, cfg: ParticleTransitionConfig = defaultTransition) {
@@ -766,8 +814,12 @@ export function createMainStageHost(
       });
     }
     const rawOut = slot.show.at(tick);
+    const shouldWarp = (Boolean(options.behaviorRunner) || behaviorBridge.hasActiveTransforms()) && Boolean(compiled);
+    if (shouldWarp && book && !options.behaviorRunner) {
+      behaviorBridge.setScene(book, slot.sceneIndex);
+    }
     const out =
-      options.behaviorRunner && compiled
+      shouldWarp && compiled
         ? behaviorBridge.applyToFrame(rawOut, compiled, compiled.picture(slot.sceneIndex)?.entity)
         : rawOut;
     slot.painter.setClock?.(tick / 60);
@@ -924,8 +976,9 @@ export function createMainStageHost(
     ];
     const variantCombos = buildVariantCombos(slot);
 
-    const cues = [{ id: 'pulse', label: 'Pulse' }];
-    const drivers = [{ id: 'scroll', label: 'Scroll', value: driverScroll }];
+    const iface = describeBookInterface(book, driverValues, runtimeDrivers, null);
+    const cues = iface.cues.map((c) => ({ id: c.id, label: c.label }));
+    const drivers = iface.drivers.map((d) => ({ id: d.id, label: d.label, value: d.value }));
     const playback: PlaybackSnapshot = {
       calm,
       drivers,
@@ -1125,6 +1178,8 @@ export function createMainStageHost(
     delete compileBook.backplates;
     delete compileBook.layeredManifest;
     delete compileBook.look;
+    delete compileBook.cues;
+    delete compileBook.drivers;
 
     const rawBackplates = Array.isArray(nextBook.backplates) ? nextBook.backplates : [];
     const nextCompileSig = JSON.stringify({
@@ -1416,11 +1471,54 @@ export function createMainStageHost(
     return true;
   }
 
+  function buildMannerForSlot(
+    baseSceneIndex: number,
+    targetSceneIndex: number,
+    mannerName?: string,
+    durationSecs?: number,
+  ): Record<string, unknown> {
+    const cfg = resolveTransitionForScene(targetSceneIndex);
+    const baseManner = buildParticleTransitionManner(cfg, durationSecs);
+    let named: Record<string, unknown> = {};
+    if (mannerName && compiled && typeof compiled.manner === 'function') {
+      try {
+        named = compiled.manner(mannerName) ?? {};
+      } catch {
+        named = {};
+      }
+    }
+    const byEntity = compiled
+      ? compileBookEntityTransitions(book, compiled, baseSceneIndex, targetSceneIndex)
+      : null;
+    return {
+      ...baseManner,
+      ...named,
+      ...(typeof durationSecs === 'number' && Number.isFinite(durationSecs) ? { duration: durationSecs } : {}),
+      ...(byEntity ? { byEntity } : {}),
+    };
+  }
+
+  function applyStatePatchOnSlot(
+    slot: ParticleSurfaceSlot,
+    statePatch: Record<string, unknown>,
+    mannerName?: string,
+    durationSecs?: number,
+  ) {
+    if (!compiled || !slot.show || typeof slot.show.tap !== 'function') return;
+    const cfg = resolveTransitionForScene(slot.sceneIndex);
+    slot.show.set('stroke', getParticleTransitionStroke(cfg));
+    const manner = buildMannerForSlot(slot.sceneIndex, slot.sceneIndex, mannerName, durationSecs);
+    slot.show.tap(statePatch, tick, manner);
+    paintSurface(slot);
+    emitActiveState();
+  }
+
   function goToSceneOnSlot(
     slot: ParticleSurfaceSlot,
     targetIdx: number,
     durationSecs?: number,
     variantIdOverride?: string | null,
+    mannerName?: string,
   ) {
     if (!compiled || !slot.show) return;
     rememberSceneStyle(slot);
@@ -1428,14 +1526,11 @@ export function createMainStageHost(
     const prevIdx = slot.sceneIndex;
     const cfg = resolveTransitionForScene(clamped);
     slot.show.set('stroke', getParticleTransitionStroke(cfg));
-    const byEntity = compileBookEntityTransitions(book, compiled, prevIdx, clamped);
-    const manner = {
-      ...buildParticleTransitionManner(cfg, durationSecs),
-      ...(byEntity ? { byEntity } : {}),
-    };
+    const manner = buildMannerForSlot(prevIdx, clamped, mannerName, durationSecs);
     if (typeof slot.show.tap === 'function' && clamped !== prevIdx) {
       slot.show.tap(clamped, tick, manner);
     }
+    cueLookOverrides = null;
     slot.sceneIndex = clamped;
     const nextKey = sceneKeyFor(clamped);
     slot.activeVariantId = variantIdOverride ?? nextKey;
@@ -2021,11 +2116,25 @@ export function createMainStageHost(
             slot.style = cloneJson(saved.style);
             applyStyleToSurface(slot);
             slot.title = saved.label;
-            goToSceneOnSlot(slot, saved.sceneIndex, cmd.durationSecs, saved.id);
+            goToSceneOnSlot(slot, saved.sceneIndex, cmd.durationSecs, saved.id, cmd.manner);
           }
           return;
         }
-        goToSceneOnSlot(slot, cmd.sceneIndex, cmd.durationSecs);
+        goToSceneOnSlot(slot, cmd.sceneIndex, cmd.durationSecs, null, cmd.manner);
+        return;
+      }
+      case 'transitionState': {
+        const slot = getActiveSurface();
+        if (!slot || !book) return;
+        const resolved = resolveCueTransition(book, slot.sceneIndex, {
+          holds: cmd.holds,
+          after: cmd.after,
+          manner: cmd.manner,
+          durationSecs: cmd.durationSecs,
+        });
+        if (resolved?.statePatch) {
+          applyStatePatchOnSlot(slot, resolved.statePatch, resolved.manner, resolved.durationSecs);
+        }
         return;
       }
       case 'setVariants': {
@@ -2092,22 +2201,87 @@ export function createMainStageHost(
       case 'setControl':
         authoring.setControl?.(cmd.controlId, cmd.value);
         return;
-      case 'fireCue':
-        tick += 8;
-        paintAllSurfaces();
+      case 'fireCue': {
+        const slot = getActiveSurface();
+        const resolved = slot ? resolveCueTransition(book, slot.sceneIndex, cmd.cueId) : null;
+        if (slot && resolved) {
+          if (resolved.look) {
+            cueLookOverrides = { ...(cueLookOverrides ?? {}), ...resolved.look };
+            applyStyleToSurface(slot);
+          }
+          if (resolved.statePatch) {
+            applyStatePatchOnSlot(slot, resolved.statePatch, resolved.manner, resolved.durationSecs);
+          } else if (typeof resolved.sceneIndex === 'number') {
+            goToSceneOnSlot(slot, resolved.sceneIndex, resolved.durationSecs, null, resolved.manner);
+          } else {
+            paintAllSurfaces();
+          }
+        } else {
+          tick += 8;
+          paintAllSurfaces();
+        }
         emit({ kind: 'cueFired', cueId: cmd.cueId, source: 'manual' });
         return;
+      }
       case 'setDriver': {
-        if (cmd.driver === 'scroll' && typeof cmd.value === 'number' && Number.isFinite(cmd.value)) {
-          const prev = driverScroll;
-          driverScroll = Math.max(0, Math.min(1, cmd.value));
-          tick = Math.round(driverScroll * 360);
-          paintAllSurfaces();
-          if ((prev < 0.5 && driverScroll >= 0.5) || (prev >= 0.5 && driverScroll < 0.5)) {
-            emit({ kind: 'cueFired', cueId: 'midpoint', source: 'crossing' });
-          }
-          emitActiveState();
+        const numVal =
+          typeof cmd.value === 'boolean'
+            ? cmd.value
+              ? 1
+              : 0
+            : typeof cmd.value === 'number' && Number.isFinite(cmd.value)
+              ? cmd.value
+              : null;
+        if (numVal === null) return;
+        const prev = driverValues[cmd.driver] ?? 0;
+        driverValues = { ...driverValues, [cmd.driver]: numVal };
+        syncDriverEvaluations(true);
+        paintAllSurfaces();
+        if (cmd.driver === 'scroll' && ((prev < 0.5 && numVal >= 0.5) || (prev >= 0.5 && numVal < 0.5))) {
+          emit({ kind: 'cueFired', cueId: 'midpoint', source: 'crossing' });
         }
+        emitActiveState();
+        return;
+      }
+      case 'bindDriver': {
+        const existing = runtimeDrivers[cmd.driver];
+        runtimeDrivers = {
+          ...runtimeDrivers,
+          [cmd.driver]: {
+            label: cmd.label ?? existing?.label ?? cmd.driver,
+            kind: existing?.kind ?? 'number',
+            default: cmd.defaultValue ?? existing?.default ?? 0,
+            min: existing?.min ?? 0,
+            max: existing?.max ?? 1,
+            bindings: [...(existing?.bindings ?? []), cmd.binding],
+          },
+        };
+        if (driverValues[cmd.driver] === undefined) {
+          driverValues = { ...driverValues, [cmd.driver]: cmd.defaultValue ?? 0 };
+        }
+        syncDriverEvaluations(false);
+        paintAllSurfaces();
+        emitActiveState();
+        return;
+      }
+      case 'clearDriverBindings': {
+        if (runtimeDrivers[cmd.driver]) {
+          const next = { ...runtimeDrivers };
+          delete next[cmd.driver];
+          runtimeDrivers = next;
+        }
+        syncDriverEvaluations(false);
+        paintAllSurfaces();
+        emitActiveState();
+        return;
+      }
+      case 'setLookOverrides': {
+        hostLookOverrides = cmd.overrides ? { ...cmd.overrides } : null;
+        for (const s of surfaces.values()) {
+          applyStyleToSurface(s);
+        }
+        paintAllSurfaces();
+        emitActiveState();
         return;
       }
       case 'setCalm':
@@ -2123,7 +2297,10 @@ export function createMainStageHost(
       case 'resetSim': {
         if (!compiled) return;
         tick = 0;
-        driverScroll = 0;
+        driverValues = { scroll: 0 };
+        cueLookOverrides = null;
+        behaviorBridge.reset();
+        syncDriverEvaluations(false);
         for (const s of surfaces.values()) {
           if (s.canvas) mountCompiledOntoSurface(s);
         }

@@ -9,16 +9,34 @@ export type LeftEngineOption = {
   label: string;
 };
 
+export type LeftSidebarSectionItem = {
+  id: string;
+  label: string;
+  index?: number;
+  active: boolean;
+  modified?: boolean;
+};
+
+export type LeftSidebarSection = {
+  id: string;
+  title: string;
+  items: LeftSidebarSectionItem[];
+  onSelect: (item: LeftSidebarSectionItem) => void;
+  onSpawnAsCanvas?: (item: LeftSidebarSectionItem) => void;
+};
+
 export type LeftEntityItem = {
   id: string;
   name: string;
   color: string;
-  dots: number;
+  dots?: number;
   indent: number;
   parentId?: string | null;
   hasChildren?: boolean;
-  bodyShape: string | null;
-  renderMode?: 'plane' | 'particles' | 'primitive';
+  kind?: LayerNode['kind'];
+  badge?: string | null;
+  bodyShape?: string | null;
+  renderMode?: string;
   hidden: boolean;
   selected: boolean;
   focused: boolean;
@@ -32,6 +50,8 @@ export type LeftEntitiesPanelProps = {
   engines?: LeftEngineOption[];
   activeEngineId?: string | null;
   onSelectEngine?: (engineId: string) => void;
+  /** Engine-exposed navigable sections rendered agnostically above Layers (e.g. Scenes, Presets, Cameras). */
+  sections?: LeftSidebarSection[];
   canvases?: BoardCanvasItem[];
   activeCanvasId?: string | null;
   onAddCanvas?: () => void;
@@ -56,8 +76,8 @@ function entitiesToLayerNodes(entities: LeftEntityItem[]): LayerNode[] {
     id: e.id,
     parentId: e.parentId ?? null,
     name: e.name,
-    kind: e.renderMode === 'plane' ? 'plane' : 'entity',
-    badge: e.renderMode === 'plane' ? 'Plane' : null,
+    kind: e.kind ?? (e.renderMode === 'plane' ? 'plane' : 'entity'),
+    badge: e.badge ?? (e.renderMode === 'plane' ? 'Plane' : null),
     color: e.color,
     indent: e.indent,
     hasChildren: e.hasChildren,
@@ -353,6 +373,89 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
         </div>
       ) : null}
 
+      {(props.sections ?? [])
+        .filter((sec) => sec.items.length > 0)
+        .map((sec) => {
+          const secCollapsed = Boolean(collapsed[`sec:${sec.id}`]);
+          return (
+            <section
+              key={sec.id}
+              className="dw-left-nav-section"
+              data-testid={`left-section-${sec.id}`}
+              aria-label={sec.title}
+            >
+              <button
+                type="button"
+                className="dw-section-label dw-nav-section-head"
+                aria-expanded={!secCollapsed}
+                onClick={() => toggleCollapse(`sec:${sec.id}`)}
+              >
+                <span className="dw-layers-head-left">
+                  <span className="dw-nav-section-chevron" aria-hidden="true">
+                    <IconChevron open={!secCollapsed} />
+                  </span>
+                  <span>{sec.title}</span>
+                  <span className="dw-layers-count">{sec.items.length}</span>
+                </span>
+              </button>
+
+              {!secCollapsed ? (
+                <div
+                  className="dw-nav-section-list"
+                  role="listbox"
+                  aria-label={sec.title}
+                  data-testid={`left-section-list-${sec.id}`}
+                >
+                  {sec.items.map((item, i) => (
+                    <div
+                      key={item.id}
+                      role="option"
+                      tabIndex={0}
+                      aria-selected={item.active}
+                      className={`dw-entity-row dw-nav-item-row${item.active ? ' dw-entity-row--selected dw-nav-item-row--active' : ''}`}
+                      data-testid={`left-section-item-${sec.id}-${item.id}`}
+                      title={item.label}
+                      onClick={() => sec.onSelect(item)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          sec.onSelect(item);
+                        }
+                      }}
+                    >
+                      <span className="dw-nav-item-index">{(item.index ?? i) + 1}</span>
+                      <span className="dw-entity-name">{item.label}</span>
+                      {item.modified ? (
+                        <span className="dw-variant-modified-dot" title="Edited live" />
+                      ) : null}
+                      {sec.onSpawnAsCanvas ? (
+                        <span className="dw-entity-actions">
+                          <button
+                            type="button"
+                            className="dw-entity-eye"
+                            title={`Open "${item.label}" as sibling canvas`}
+                            aria-label={`Open ${item.label} as canvas`}
+                            data-testid={`left-section-spawn-${sec.id}-${item.id}`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              sec.onSpawnAsCanvas!(item);
+                            }}
+                          >
+                            <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                              <rect x="5.5" y="5.5" width="8" height="8" rx="1.6" />
+                              <path d="M10.5 5.5V3.9A1.4 1.4 0 0 0 9.1 2.5H3.9A1.4 1.4 0 0 0 2.5 3.9v5.2a1.4 1.4 0 0 0 1.4 1.4h1.6" />
+                            </svg>
+                          </button>
+                        </span>
+                      ) : null}
+                    </div>
+                  ))}
+                </div>
+              ) : null}
+            </section>
+          );
+        })}
+
       <div className="dw-section-label dw-section-label--action dw-layers-head">
         <span className="dw-layers-head-left">
           <span>Layers</span>
@@ -403,86 +506,93 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
 
           const visibleLayers = frame.layers.filter((l) => !isHiddenByCollapse(l));
 
+          const showCanvasWrapper = frames.length > 1 || visibleLayers.length === 0;
+
           return (
             <div key={frame.id} className="dw-canvas-group">
-              <div
-                role="button"
-                tabIndex={0}
-                className={`dw-entity-row dw-canvas-row${canvasRowSelected ? ' dw-entity-row--selected' : ''}`}
-                data-testid={frame.isRealCanvas ? `canvas-row-${frame.id}` : 'scene-canvas-root'}
-                aria-selected={canvasRowSelected}
-                onClick={() => {
-                  if (frame.isRealCanvas) {
-                    props.onSelectCanvas?.(frame.id);
-                    props.onDeselectEntity?.();
-                  } else {
-                    props.onDeselectEntity?.();
-                  }
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault();
+              {showCanvasWrapper ? (
+                <div
+                  role="button"
+                  tabIndex={0}
+                  className={`dw-entity-row dw-canvas-row${canvasRowSelected ? ' dw-entity-row--selected' : ''}`}
+                  data-testid={frame.isRealCanvas ? `canvas-row-${frame.id}` : 'scene-canvas-root'}
+                  aria-selected={canvasRowSelected}
+                  onClick={() => {
                     if (frame.isRealCanvas) {
                       props.onSelectCanvas?.(frame.id);
                       props.onDeselectEntity?.();
                     } else {
                       props.onDeselectEntity?.();
                     }
-                  }
-                }}
-              >
-                {frame.layers.length > 0 ? (
-                  <button
-                    type="button"
-                    className="dw-entity-chevron"
-                    title={canvasExpanded ? 'Collapse canvas' : 'Expand canvas'}
-                    aria-expanded={canvasExpanded}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      toggleCollapse(`canvas:${frame.id}`);
-                    }}
-                  >
-                    <IconChevron open={canvasExpanded} />
-                  </button>
-                ) : (
-                  <span className="dw-entity-chevron-spacer" aria-hidden="true" />
-                )}
-                <LayerKindIcon kind="entity" isFrame />
-                <span className="dw-entity-name dw-canvas-name">{frame.title}</span>
-                {frame.isRealCanvas && props.onDuplicateCanvas ? (
-                  <button
-                    type="button"
-                    className="dw-entity-eye"
-                    title={`Duplicate ${frame.title}`}
-                    aria-label={`Duplicate ${frame.title}`}
-                    data-testid={`duplicate-canvas-${frame.id}`}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      props.onDuplicateCanvas!(frame.id);
-                    }}
-                  >
-                    ⧉
-                  </button>
-                ) : null}
-                {frame.isRealCanvas && frames.length > 1 && props.onRemoveCanvas ? (
-                  <button
-                    type="button"
-                    className="dw-entity-del"
-                    title={`Delete ${frame.title}`}
-                    aria-label={`Delete ${frame.title}`}
-                    data-testid={`delete-canvas-${frame.id}`}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      props.onRemoveCanvas!(frame.id);
-                    }}
-                  >
-                    <IconTrash />
-                  </button>
-                ) : null}
-              </div>
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      if (frame.isRealCanvas) {
+                        props.onSelectCanvas?.(frame.id);
+                        props.onDeselectEntity?.();
+                      } else {
+                        props.onDeselectEntity?.();
+                      }
+                    }
+                  }}
+                >
+                  {frame.layers.length > 0 ? (
+                    <button
+                      type="button"
+                      className="dw-entity-chevron"
+                      title={canvasExpanded ? 'Collapse canvas' : 'Expand canvas'}
+                      aria-expanded={canvasExpanded}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        toggleCollapse(`canvas:${frame.id}`);
+                      }}
+                    >
+                      <IconChevron open={canvasExpanded} />
+                    </button>
+                  ) : (
+                    <span className="dw-entity-chevron-spacer" aria-hidden="true" />
+                  )}
+                  <LayerKindIcon kind="entity" isFrame />
+                  <span className="dw-entity-name dw-canvas-name">{frame.title}</span>
+                  {frame.isRealCanvas && props.onDuplicateCanvas ? (
+                    <button
+                      type="button"
+                      className="dw-entity-eye"
+                      title={`Duplicate ${frame.title}`}
+                      aria-label={`Duplicate ${frame.title}`}
+                      data-testid={`duplicate-canvas-${frame.id}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        props.onDuplicateCanvas!(frame.id);
+                      }}
+                    >
+                      <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                        <rect x="5.5" y="5.5" width="8" height="8" rx="1.6" />
+                        <path d="M10.5 5.5V3.9A1.4 1.4 0 0 0 9.1 2.5H3.9A1.4 1.4 0 0 0 2.5 3.9v5.2a1.4 1.4 0 0 0 1.4 1.4h1.6" />
+                      </svg>
+                    </button>
+                  ) : null}
+                  {frame.isRealCanvas && frames.length > 1 && props.onRemoveCanvas ? (
+                    <button
+                      type="button"
+                      className="dw-entity-del"
+                      title={`Delete ${frame.title}`}
+                      aria-label={`Delete ${frame.title}`}
+                      data-testid={`delete-canvas-${frame.id}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        props.onRemoveCanvas!(frame.id);
+                      }}
+                    >
+                      <IconTrash />
+                    </button>
+                  ) : null}
+                </div>
+              ) : null}
 
-              {canvasExpanded && visibleLayers.length > 0 ? (
-                <div className="dw-layer-children">
+              {(canvasExpanded || !showCanvasWrapper) && visibleLayers.length > 0 ? (
+                <div className={showCanvasWrapper ? 'dw-layer-children' : 'dw-layer-flat'}>
                 {visibleLayers.map((layer) => {
                     const isEntityKind = layer.kind === 'entity' || layer.kind === 'plane';
                     const nestedLevel =
@@ -583,45 +693,47 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
                           </span>
                         ) : null}
 
-                        {layer.toggleable ? (
-                          <button
-                            type="button"
-                            className="dw-entity-eye"
-                            title={layer.hidden ? `Show ${layer.name}` : `Hide ${layer.name}`}
-                            aria-label={layer.hidden ? `Show ${layer.name}` : `Hide ${layer.name}`}
-                            data-testid={
-                              frame.isRealCanvas
-                                ? `toggle-layer-${frame.id}-${layer.id}`
-                                : undefined
-                            }
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              if (isEntityKind) {
-                                props.onToggleVisibility(layer.id);
-                              } else {
-                                props.onToggleCanvasLayer?.(frame.id, layer.id);
+                        <span className="dw-entity-actions">
+                          {layer.toggleable ? (
+                            <button
+                              type="button"
+                              className="dw-entity-eye"
+                              title={layer.hidden ? `Show ${layer.name}` : `Hide ${layer.name}`}
+                              aria-label={layer.hidden ? `Show ${layer.name}` : `Hide ${layer.name}`}
+                              data-testid={
+                                frame.isRealCanvas
+                                  ? `toggle-layer-${frame.id}-${layer.id}`
+                                  : undefined
                               }
-                            }}
-                          >
-                            <IconEye hidden={Boolean(layer.hidden)} />
-                          </button>
-                        ) : null}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                if (isEntityKind) {
+                                  props.onToggleVisibility(layer.id);
+                                } else {
+                                  props.onToggleCanvasLayer?.(frame.id, layer.id);
+                                }
+                              }}
+                            >
+                              <IconEye hidden={Boolean(layer.hidden)} />
+                            </button>
+                          ) : null}
 
-                        {isEntityKind && layer.deletable ? (
-                          <button
-                            type="button"
-                            className="dw-entity-del"
-                            title={`Delete ${layer.name}`}
-                            aria-label={`Delete ${layer.name}`}
-                            data-testid={`delete-entity-${layer.id}`}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              props.onDeleteEntity(layer.id);
-                            }}
-                          >
-                            <IconTrash />
-                          </button>
-                        ) : null}
+                          {isEntityKind && layer.deletable ? (
+                            <button
+                              type="button"
+                              className="dw-entity-del"
+                              title={`Delete ${layer.name}`}
+                              aria-label={`Delete ${layer.name}`}
+                              data-testid={`delete-entity-${layer.id}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                props.onDeleteEntity(layer.id);
+                              }}
+                            >
+                              <IconTrash />
+                            </button>
+                          ) : null}
+                        </span>
                       </div>
                     );
                   })}

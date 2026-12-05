@@ -36,6 +36,17 @@ export {
   type ResolvedPhaseTransition,
 } from './inspector.ts';
 export {
+  describeBookInterface,
+  resolveEntityByReference,
+  evaluateDriverBindings,
+  mergeDriverSpecs,
+  resolveCueTransition,
+  type DriverBindingMap,
+  type EvaluatedDrivers,
+  type ResolvedCueTransition,
+  type ResolvedEntityMatch,
+} from './affordances.ts';
+export {
   BRUSHWORK_ENGINE_CAPABILITIES,
   createBrushworkEnginePlugin,
   brushworkEnginePlugin,

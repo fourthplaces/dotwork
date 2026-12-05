@@ -54,6 +54,7 @@ interface DesktopInfo {
   mcpUrl: string;
   projectsDir: string;
   capabilities: StudioCapabilities;
+  initialOpenPath?: string | null;
 }
 
 type OpenedTab = OpenedTabInfo;
@@ -261,8 +262,15 @@ export function App(): React.ReactElement {
     }
   }, []);
 
+  const didAutoOpenRef = useRef(false);
+
   useEffect(() => {
     void refreshGallery();
+    const onFocus = () => {
+      void refreshGallery();
+    };
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
   }, [refreshGallery]);
 
   const activateOrAddTab = useCallback((opened: OpenedTab) => {
@@ -305,6 +313,12 @@ export function App(): React.ReactElement {
     },
     [tabs, activateOrAddTab, refreshGallery],
   );
+
+  useEffect(() => {
+    if (didAutoOpenRef.current || !info?.initialOpenPath) return;
+    didAutoOpenRef.current = true;
+    void openProjectPath(info.initialOpenPath);
+  }, [info?.initialOpenPath, openProjectPath]);
 
   const openFromDiskDialog = useCallback(async () => {
     try {

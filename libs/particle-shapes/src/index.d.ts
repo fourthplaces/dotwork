@@ -19,13 +19,16 @@ export interface CompiledBook {
   readonly names: string[];
   entityId(name: string): number;
   picture(index: number): CompiledPicture;
+  state?(told: Record<string, unknown>): number;
+  named?(name: string): number;
+  manner?(name: unknown): Record<string, unknown>;
   [key: string]: unknown;
 }
 
 export interface ShowHandle {
   at(tick: number): CompiledFrame;
   set(key: string, value: unknown): void;
-  tap?(page: number | string, tick: number, manner?: unknown): void;
+  tap?(page: number | string | Record<string, unknown>, tick: number, manner?: unknown): unknown;
   letGo(): void;
 }
 

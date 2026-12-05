@@ -28,6 +28,14 @@ import type {
 import { DEFAULT_STYLE_KNOBS } from './protocol.ts';
 import { DEFAULT_PALETTE } from './palette.ts';
 import { resolveRenderStyle } from './style.ts';
+import { createParticleBehaviorBridge } from './behaviorBridge.ts';
+import {
+  describeBookInterface,
+  evaluateDriverBindings,
+  mergeDriverSpecs,
+  resolveCueTransition,
+  type DriverBindingMap,
+} from './affordances.ts';
 import {
   DEFAULT_PARTICLE_TRANSITION,
   applyParticleTransitionControlValue,
@@ -412,6 +420,12 @@ export function createRendererCore(
   let fpsAvg = 60;
   let statsCounter = 0;
   let transitionConfig: ParticleTransitionConfig = cloneParticleTransition(DEFAULT_PARTICLE_TRANSITION);
+  const behaviorBridge = createParticleBehaviorBridge();
+  let driverValues: Record<string, number> = { scroll: 0 };
+  let runtimeDrivers: DriverBindingMap = {};
+  let driverLookOverrides: Record<string, number> = {};
+  let hostLookOverrides: Record<string, unknown> | null = null;
+  let cueLookOverrides: Record<string, unknown> | null = null;
 
   function paintingNamed(name: string): unknown {
     const inline = (book as { paintings?: Record<string, unknown> } | null)?.paintings?.[name];
@@ -429,14 +443,46 @@ export function createRendererCore(
     }
   }
 
+  function composeEffectiveLook(): unknown {
+    const rawBookLook = (book as { look?: unknown } | null)?.look;
+    const baseObj =
+      rawBookLook && typeof rawBookLook === 'object'
+        ? { ...(rawBookLook as Record<string, unknown>) }
+        : typeof rawBookLook === 'string'
+          ? { preset: rawBookLook }
+          : {};
+    const hasExtra =
+      Boolean(hostLookOverrides && Object.keys(hostLookOverrides).length > 0) ||
+      Boolean(cueLookOverrides && Object.keys(cueLookOverrides).length > 0) ||
+      Object.keys(driverLookOverrides).length > 0;
+    if (!hasExtra) return rawBookLook;
+    return {
+      ...baseObj,
+      ...(hostLookOverrides ?? {}),
+      ...(cueLookOverrides ?? {}),
+      ...driverLookOverrides,
+    };
+  }
+
   function applyStyle() {
-    const bookLook = (book as { look?: unknown } | null)?.look;
-    const resolved = resolveRenderStyle(style, bookLook);
+    const resolved = resolveRenderStyle(style, composeEffectiveLook());
     painter.wear(resolved);
     painter.set('darkFrom', -0.15);
     painter.set('darkOver', 1.6);
     painter.set('darker', 0.32);
     painter.set('smaller', 0);
+  }
+
+  function syncDriverEvaluations(applyTimeScrub: boolean) {
+    const specs = mergeDriverSpecs(book, runtimeDrivers);
+    const evaluated = evaluateDriverBindings(driverValues, specs);
+    driverLookOverrides = evaluated.lookOverrides;
+    if (book) behaviorBridge.setScene(book, sceneIndex);
+    behaviorBridge.setDriverDeltas(evaluated.entityTransforms);
+    applyStyle();
+    if (applyTimeScrub && evaluated.scrubTick !== null) {
+      tick = evaluated.scrubTick;
+    }
   }
 
   function applyHighlight() {
@@ -528,7 +574,11 @@ export function createRendererCore(
 
   function paintCurrent() {
     if (!show || disposed) return 0;
-    const out = show.at(tick);
+    const rawOut = show.at(tick);
+    const out =
+      compiled && behaviorBridge.hasActiveTransforms()
+        ? behaviorBridge.applyToFrame(rawOut, compiled, compiled.picture(sceneIndex)?.entity)
+        : rawOut;
     painter.setClock?.(tick / 60);
     painter.paint(out);
     return Number(out?.n ?? out?.count ?? 0);
@@ -591,6 +641,8 @@ export function createRendererCore(
     delete compileBook.backplates;
     delete compileBook.layeredManifest;
     delete compileBook.look;
+    delete compileBook.cues;
+    delete compileBook.drivers;
 
     // Upload painted multiplane backplates (sky, distant mountains) before compiling particles
     const rawBackplates = Array.isArray(nextBook.backplates) ? nextBook.backplates : [];
@@ -739,13 +791,14 @@ export function createRendererCore(
       kind: 'inspectorUpdated',
       sections: compiled && compiled.count > 1 ? [buildParticleTransitionSection(transitionConfig)] : [],
     });
+    const iface = describeBookInterface(book, driverValues, runtimeDrivers, null);
     emit({
       kind: 'playtestSynced',
       playtest: {
         scenes,
         activeSceneIndex: sceneIndex,
-        cues: [{ id: 'pulse', label: 'Pulse' }],
-        drivers: [{ id: 'scroll', label: 'Scroll', value: driverScroll }],
+        cues: iface.cues.map((c) => ({ id: c.id, label: c.label })),
+        drivers: iface.drivers.map((d) => ({ id: d.id, label: d.label, value: d.value })),
         calm,
         supportsCutout: false,
         supportsExportBundle: false,
@@ -896,23 +949,124 @@ export function createRendererCore(
       case 'setControl':
         applyTransitionControl(cmd.controlId, cmd.value);
         return;
-      case 'fireCue':
-        // Nudge clock slightly forward to visibly pulse live particles and emit fact
-        tick += 8;
+      case 'transitionState': {
+        if (!compiled || !show || !book || typeof show.tap !== 'function') return;
+        const resolved = resolveCueTransition(book, sceneIndex, {
+          holds: cmd.holds,
+          after: cmd.after,
+          manner: cmd.manner,
+          durationSecs: cmd.durationSecs,
+        });
+        if (!resolved?.statePatch) return;
+        let named: Record<string, unknown> = {};
+        if (resolved.manner && typeof compiled.manner === 'function') {
+          try {
+            named = compiled.manner(resolved.manner) ?? {};
+          } catch {
+            named = {};
+          }
+        }
+        const manner = {
+          ...buildParticleTransitionManner(transitionConfig, resolved.durationSecs),
+          ...named,
+        };
+        show.tap(resolved.statePatch, tick, manner);
         paintCurrent();
+        emitParticlePlaytest();
+        return;
+      }
+      case 'fireCue': {
+        const resolved = resolveCueTransition(book, sceneIndex, cmd.cueId);
+        if (resolved && compiled && show) {
+          if (resolved.look) {
+            cueLookOverrides = { ...(cueLookOverrides ?? {}), ...resolved.look };
+            applyStyle();
+          }
+          let named: Record<string, unknown> = {};
+          if (resolved.manner && typeof compiled.manner === 'function') {
+            try {
+              named = compiled.manner(resolved.manner) ?? {};
+            } catch {
+              named = {};
+            }
+          }
+          const manner = {
+            ...buildParticleTransitionManner(transitionConfig, resolved.durationSecs),
+            ...named,
+          };
+          if (resolved.statePatch && typeof show.tap === 'function') {
+            show.tap(resolved.statePatch, tick, manner);
+          } else if (typeof resolved.sceneIndex === 'number' && typeof show.tap === 'function') {
+            show.tap(resolved.sceneIndex, tick, manner);
+            sceneIndex = resolved.sceneIndex;
+          }
+          paintCurrent();
+          emitParticlePlaytest();
+        } else {
+          tick += 8;
+          paintCurrent();
+        }
         emit({ kind: 'cueFired', cueId: cmd.cueId, source: 'manual' });
         return;
+      }
       case 'setDriver': {
-        if (cmd.driver === 'scroll' && typeof cmd.value === 'number' && Number.isFinite(cmd.value)) {
-          const prev = driverScroll;
-          driverScroll = Math.max(0, Math.min(1, cmd.value));
-          tick = Math.round(driverScroll * 360);
-          paintCurrent();
-          if ((prev < 0.5 && driverScroll >= 0.5) || (prev >= 0.5 && driverScroll < 0.5)) {
-            emit({ kind: 'cueFired', cueId: 'midpoint', source: 'crossing' });
-          }
-          emitParticlePlaytest();
+        const numVal =
+          typeof cmd.value === 'boolean'
+            ? cmd.value
+              ? 1
+              : 0
+            : typeof cmd.value === 'number' && Number.isFinite(cmd.value)
+              ? cmd.value
+              : null;
+        if (numVal === null) return;
+        const prev = driverValues[cmd.driver] ?? 0;
+        driverValues = { ...driverValues, [cmd.driver]: numVal };
+        if (cmd.driver === 'scroll') driverScroll = Math.max(0, Math.min(1, numVal));
+        syncDriverEvaluations(true);
+        paintCurrent();
+        if (cmd.driver === 'scroll' && ((prev < 0.5 && numVal >= 0.5) || (prev >= 0.5 && numVal < 0.5))) {
+          emit({ kind: 'cueFired', cueId: 'midpoint', source: 'crossing' });
         }
+        emitParticlePlaytest();
+        return;
+      }
+      case 'bindDriver': {
+        const existing = runtimeDrivers[cmd.driver];
+        runtimeDrivers = {
+          ...runtimeDrivers,
+          [cmd.driver]: {
+            label: cmd.label ?? existing?.label ?? cmd.driver,
+            kind: existing?.kind ?? 'number',
+            default: cmd.defaultValue ?? existing?.default ?? 0,
+            min: existing?.min ?? 0,
+            max: existing?.max ?? 1,
+            bindings: [...(existing?.bindings ?? []), cmd.binding],
+          },
+        };
+        if (driverValues[cmd.driver] === undefined) {
+          driverValues = { ...driverValues, [cmd.driver]: cmd.defaultValue ?? 0 };
+        }
+        syncDriverEvaluations(false);
+        paintCurrent();
+        emitParticlePlaytest();
+        return;
+      }
+      case 'clearDriverBindings': {
+        if (runtimeDrivers[cmd.driver]) {
+          const next = { ...runtimeDrivers };
+          delete next[cmd.driver];
+          runtimeDrivers = next;
+        }
+        syncDriverEvaluations(false);
+        paintCurrent();
+        emitParticlePlaytest();
+        return;
+      }
+      case 'setLookOverrides': {
+        hostLookOverrides = cmd.overrides ? { ...cmd.overrides } : null;
+        applyStyle();
+        paintCurrent();
+        emitParticlePlaytest();
         return;
       }
       case 'setCalm':
@@ -936,6 +1090,10 @@ export function createRendererCore(
         }
         tick = 0;
         driverScroll = 0;
+        driverValues = { scroll: 0 };
+        cueLookOverrides = null;
+        behaviorBridge.reset();
+        syncDriverEvaluations(false);
         show = createShow(compiled, {
           page: Math.max(0, Math.min(sceneIndex, compiled.count - 1)),
           ...(useGpuCard ? { strokes: painter.strokes } : {}),

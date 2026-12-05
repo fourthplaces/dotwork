@@ -672,7 +672,7 @@ export function InspectorView(props: InspectorViewProps) {
   if (props.sections.length === 0) {
     return (
       <div className="dw-insp-empty" data-testid="design-inspector-empty">
-        No controls exposed for this scene.
+        No controls exposed for this selection.
       </div>
     );
   }

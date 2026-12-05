@@ -700,6 +700,7 @@ function inspectEntitySections(
           kind: 'select',
           id: 'entity.form',
           label: 'Form',
+          placement: 'primary',
           value: target.formName,
           options: formNames.map((name) => ({
             value: name,

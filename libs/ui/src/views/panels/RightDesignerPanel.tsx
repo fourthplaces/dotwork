@@ -363,17 +363,6 @@ export function RightDesignerPanel(props: RightDesignerPanelProps) {
           </button>
         </div>
 
-        {props.canStepBack ? (
-          <div className="dw-scope-subhead">
-            <IconButton title="Back to scene" size="sm" onClick={props.onStepBack}>
-              <IconArrowLeft />
-            </IconButton>
-            <span className="dw-scope-title" data-testid="scope-title">
-              {props.scopeTitle}
-            </span>
-          </div>
-        ) : null}
-
         {props.activeTab === 'design' ? (
           <div className="dw-design-body">
             <div className="dw-design-scroll">

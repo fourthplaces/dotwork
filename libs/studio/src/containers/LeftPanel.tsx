@@ -1,4 +1,8 @@
-import { LeftEntitiesPanel, type LeftEngineOption } from '@dotwork/ui';
+import {
+  LeftEntitiesPanel,
+  type LeftEngineOption,
+  type LeftSidebarSection,
+} from '@dotwork/ui';
 import { useDotwork, useSend } from '../app/hooks.ts';
 import {
   selectActiveProject,
@@ -22,10 +26,34 @@ export function LeftPanel(
   const focused = useDotwork(selectFocusedEntity);
   const canvases = useDotwork((s) => s.stage.canvases);
   const activeCanvasId = useDotwork((s) => s.stage.activeCanvasId);
+  const playtest = useDotwork((s) => s.stage.playtest);
 
   if (!project) return null;
 
   const backHome = props.onBackHome ?? (props.hideHome ? undefined : () => send({ type: 'ui/homePressed' }));
+
+  // Build generic engine-exposed left sidebar sections (only shown when the active engine exposes >1 item)
+  const sections: LeftSidebarSection[] = [];
+  const engineScenes = (playtest?.variants ?? []).filter(
+    (v) => v.lifecycle !== 'ephemeral' && v.kind !== 'flag' && !v.group && v.lifecycle !== 'saved',
+  );
+  if (engineScenes.length > 1) {
+    sections.push({
+      id: 'scenes',
+      title: 'Scenes',
+      items: engineScenes.map((v, index) => ({
+        id: v.id,
+        index,
+        label: v.label,
+        active: Boolean(v.active),
+        modified: Boolean(v.modified),
+      })),
+      onSelect: (item) => send({ type: 'ui/sceneTapped', sceneIndex: item.index ?? 0 }),
+      onSpawnAsCanvas: playtest?.supportsMultiSurface
+        ? (item) => send({ type: 'ui/variantOpenedAsCanvas', variantId: item.id })
+        : undefined,
+    });
+  }
 
   return (
     <LeftEntitiesPanel
@@ -36,6 +64,7 @@ export function LeftPanel(
       engines={props.engines}
       activeEngineId={props.activeEngineId}
       onSelectEngine={props.onSelectEngine}
+      sections={sections}
       canvases={canvases}
       activeCanvasId={activeCanvasId}
       onAddCanvas={() => send({ type: 'ui/canvasAdded' })}

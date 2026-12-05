@@ -92,7 +92,7 @@ export function buildRenderInspectorSections(
       id: 'render-preset',
       title: 'Style Preset',
       scope: 'scene',
-      role: 'state',
+      role: 'scenes',
       controls: [
         {
           kind: 'select',

@@ -47,41 +47,100 @@
   padding: 0 2px;
 }
 
+.dw-left-nav-section {
+  border-bottom: 1px solid var(--dw-border);
+  padding-bottom: 6px;
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+}
+
+.dw-nav-section-head {
+  width: 100%;
+  padding: 10px 10px 5px;
+  text-align: left;
+  cursor: pointer;
+  transition: color 90ms ease;
+}
+
+.dw-nav-section-head:hover {
+  color: var(--dw-ink);
+}
+
+.dw-nav-section-chevron {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 12px;
+  height: 12px;
+  color: var(--dw-faint);
+}
+
+.dw-nav-section-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 0 6px;
+  max-height: 196px;
+  overflow-y: auto;
+}
+
+.dw-nav-item-row {
+  gap: 7px;
+}
+
+.dw-nav-item-index {
+  width: 14px;
+  flex-shrink: 0;
+  text-align: center;
+  font-family: var(--dw-font-mono);
+  font-size: 10px;
+  color: var(--dw-faint);
+  transition: color 90ms ease;
+}
+
+.dw-nav-item-row--active .dw-nav-item-index {
+  color: var(--dw-ivory);
+}
+
+.dw-layer-flat {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
 .dw-layers-head {
-  padding: 12px 12px 7px;
+  padding: 10px 12px 5px;
 }
 
 .dw-layers-head-left {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
 }
 
 .dw-layers-count {
-  font-size: 9.5px;
-  font-weight: 600;
+  font-family: var(--dw-font-mono);
+  font-size: 10px;
+  font-weight: 500;
   letter-spacing: 0;
-  color: var(--dw-muted);
-  background: rgba(236, 235, 230, 0.08);
-  border: 1px solid rgba(236, 235, 230, 0.1);
-  border-radius: 999px;
-  padding: 1px 6px;
-  line-height: 1.3;
+  color: var(--dw-faint);
+  line-height: 1;
 }
 
 .dw-entity-list {
   flex: 1;
   overflow-y: auto;
-  padding: 4px 8px 14px;
+  padding: 2px 6px 14px;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 2px;
 }
 
 .dw-canvas-group {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 1px;
   position: relative;
 }
 
@@ -89,23 +148,25 @@
   position: relative;
   display: flex;
   align-items: center;
-  gap: 8px;
-  min-height: 32px;
-  padding: 5px 9px;
-  border-radius: 8px;
+  gap: 6px;
+  min-height: 27px;
+  padding: 3px 6px;
+  border-radius: 6px;
   border: 1px solid transparent;
   color: var(--dw-prose);
-  font-size: 12.5px;
-  font-weight: 450;
+  font-size: 12px;
+  font-weight: 430;
   cursor: pointer;
-  transition: background 110ms ease, border-color 110ms ease, color 110ms ease, box-shadow 110ms ease;
+  user-select: none;
+  transition: background 90ms ease, color 90ms ease;
 }
 
 .dw-canvas-row {
-  min-height: 34px;
-  background: rgba(255, 255, 255, 0.025);
-  border-color: rgba(255, 255, 255, 0.045);
+  min-height: 28px;
+  padding: 3px 6px;
+  background: transparent;
   color: var(--dw-ink);
+  font-size: 12px;
   font-weight: 550;
   margin-bottom: 1px;
 }
@@ -115,22 +176,18 @@
 }
 
 .dw-entity-row:hover {
-  background: rgba(236, 235, 230, 0.065);
-  border-color: rgba(236, 235, 230, 0.08);
+  background: rgba(236, 235, 230, 0.06);
   color: var(--dw-ink);
 }
 
 .dw-entity-row--selected {
-  background: rgba(236, 235, 230, 0.115);
-  border-color: rgba(236, 235, 230, 0.24);
-  box-shadow: inset 2.5px 0 0 var(--dw-ivory);
+  background: rgba(236, 235, 230, 0.12);
   color: var(--dw-ink);
-  font-weight: 550;
+  font-weight: 520;
 }
 
 .dw-entity-row--selected:hover {
-  background: rgba(236, 235, 230, 0.14);
-  border-color: rgba(236, 235, 230, 0.28);
+  background: rgba(236, 235, 230, 0.15);
 }
 
 .dw-entity-row--dim {
@@ -138,53 +195,43 @@
 }
 
 .dw-layer-icon {
-  width: 20px;
-  height: 20px;
-  border-radius: 5px;
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  background: rgba(255, 255, 255, 0.045);
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  color: var(--dw-muted);
-  transition: background 110ms ease, border-color 110ms ease, color 110ms ease;
+  color: var(--dw-faint);
+  transition: color 90ms ease;
 }
 
-.dw-entity-row:hover .dw-layer-icon {
-  color: var(--dw-ink);
-  background: rgba(255, 255, 255, 0.075);
-}
-
+.dw-entity-row:hover .dw-layer-icon,
 .dw-entity-row--selected .dw-layer-icon {
-  color: var(--dw-ivory);
-  background: rgba(236, 235, 230, 0.14);
-  border-color: rgba(236, 235, 230, 0.28);
+  color: var(--dw-ink);
 }
 
 .dw-layer-icon--frame {
-  color: var(--dw-ink);
-  background: rgba(236, 235, 230, 0.08);
+  color: var(--dw-muted);
 }
 
 .dw-entity-swatch {
-  width: 10px;
-  height: 10px;
-  border-radius: 3px;
-  border: 1px solid rgba(255, 255, 255, 0.3);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.25), 0 0 0 1px rgba(0, 0, 0, 0.22);
 }
 
 .dw-entity-chevron {
-  width: 16px;
-  height: 16px;
+  width: 14px;
+  height: 14px;
   flex-shrink: 0;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   color: var(--dw-faint);
-  border-radius: 4px;
-  transition: color 110ms ease, background 110ms ease;
+  border-radius: 3px;
+  transition: color 90ms ease, background 90ms ease;
 }
 
 .dw-entity-chevron:hover {
@@ -193,16 +240,16 @@
 }
 
 .dw-entity-chevron-spacer {
-  width: 16px;
+  width: 14px;
   flex-shrink: 0;
 }
 
 .dw-entity-dot {
-  width: 9px;
-  height: 9px;
+  width: 8px;
+  height: 8px;
   border-radius: 50%;
   flex-shrink: 0;
-  border: 1px solid rgba(255, 255, 255, 0.2);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.22);
 }
 
 .dw-entity-name {
@@ -211,6 +258,15 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  line-height: 1.3;
+}
+
+.dw-entity-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  flex-shrink: 0;
+  margin-left: auto;
 }
 
 .dw-entity-eye,
@@ -218,19 +274,32 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 22px;
-  height: 22px;
+  width: 20px;
+  height: 20px;
   color: var(--dw-muted);
-  border-radius: 5px;
+  border-radius: 4px;
   opacity: 0;
-  transition: opacity 110ms ease, color 110ms ease, background 110ms ease;
+  pointer-events: none;
+  transition: opacity 90ms ease, color 90ms ease, background 90ms ease;
 }
 
 .dw-entity-row:hover .dw-entity-eye,
 .dw-entity-row:hover .dw-entity-del,
-.dw-entity-row--selected .dw-entity-eye,
+.dw-entity-row:focus-within .dw-entity-eye,
+.dw-entity-row:focus-within .dw-entity-del,
 .dw-entity-row--dim .dw-entity-eye {
   opacity: 1;
+  pointer-events: auto;
+}
+
+.dw-entity-row--selected:not(:hover) .dw-entity-actions .dw-entity-eye,
+.dw-entity-row--selected:not(:hover) .dw-entity-actions .dw-entity-del {
+  opacity: 0;
+}
+
+.dw-entity-row--selected.dw-entity-row--dim .dw-entity-actions .dw-entity-eye {
+  opacity: 1;
+  pointer-events: auto;
 }
 
 .dw-entity-eye:hover {

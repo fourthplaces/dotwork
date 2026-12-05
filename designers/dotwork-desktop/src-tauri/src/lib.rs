@@ -29,6 +29,7 @@ struct DesktopState {
     recents: Mutex<Vec<String>>,
     archived: Mutex<Vec<String>>,
     starter_modules_dir: Option<PathBuf>,
+    initial_open_path: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -39,6 +40,7 @@ struct DesktopInfo {
     mcp_url: String,
     projects_dir: String,
     capabilities: ServerCapabilities,
+    initial_open_path: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -287,6 +289,7 @@ fn desktop_info(state: State<'_, DesktopState>) -> DesktopInfo {
         mcp_url: state.server.mcp_url(),
         projects_dir: display_dir_for(&state.projects_dir.join("x")),
         capabilities: state.server.capabilities(),
+        initial_open_path: state.initial_open_path.clone(),
     }
 }
 
@@ -1084,6 +1087,15 @@ pub fn run() {
         ensure_starter_projects(&projects_dir, server.store(), starter_modules_dir.as_deref());
     }
 
+    let initial_open_path = std::env::var("DOTWORK_OPEN_PROJECT")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            std::env::args()
+                .skip(1)
+                .find(|arg| arg.ends_with(".dotproj") && Path::new(arg).exists())
+        });
+
     let state = DesktopState {
         server,
         projects_dir,
@@ -1091,6 +1103,7 @@ pub fn run() {
         recents: Mutex::new(saved_state.paths),
         archived: Mutex::new(saved_state.archived),
         starter_modules_dir,
+        initial_open_path,
     };
 
     tauri::Builder::default()

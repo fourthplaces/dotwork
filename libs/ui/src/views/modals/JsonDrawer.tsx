@@ -9,7 +9,7 @@ export function JsonDrawer(props: {
     <Modal title="Production Book JSON" onClose={props.onClose}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 10 }}>
         <span style={{ fontSize: 11.5, color: 'var(--dw-muted)' }}>
-          Exact BookDocument sent to the encapsulated particle renderer.
+          Live document payload sent to the active render engine.
         </span>
         <button type="button" className="dw-pill-btn dw-pill-btn--primary" onClick={props.onCopy}>
           Copy JSON

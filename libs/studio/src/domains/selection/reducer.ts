@@ -33,11 +33,14 @@ function hitTestEntity(state: DotworkState, screenPoint: Point): { id: string; n
         }
       : normalizedBoxToStage(normRect, state.canvas.size);
     if (boxIntersectsPoint(stageBox, stagePoint)) {
+      const normArea = Math.max(0, normRect.width) * Math.max(0, normRect.height);
+      const isAmbientField =
+        ent.isBackdrop || (normArea > 0.68 && typeof ent.depth === 'number' && ent.depth > 0.05);
       hits.push({
         id: ent.id,
         name: ent.name,
         area: boxArea(stageBox),
-        isBackdrop: ent.isBackdrop,
+        isBackdrop: isAmbientField,
       });
     }
   }

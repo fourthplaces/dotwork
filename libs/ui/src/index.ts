@@ -29,6 +29,8 @@ export {
   type LeftEntitiesPanelProps,
   type LeftEntityItem,
   type LeftEngineOption,
+  type LeftSidebarSection,
+  type LeftSidebarSectionItem,
 } from './views/panels/LeftEntitiesPanel.tsx';
 export {
   RightDesignerPanel,

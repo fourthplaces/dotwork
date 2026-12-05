@@ -93,37 +93,41 @@ export function RightPanel(props: {
 
   const isEntityScope = scope.kind === 'focusedEntity' || scope.kind === 'selectedEntity';
 
-  // Lift entity.form into the unified STATES list when a multi-form entity is selected
+  // Lift any engine-declared `placement: 'primary'` select control into the top selector when an entity is selected
   let entityStates: EntityStatesScope | null = null;
+  let liftedControlId: string | null = null;
   if (isEntityScope) {
     for (const sec of inspectorSections) {
-      const formCtrl = sec.controls.find((c) => c.id === 'entity.form' && c.kind === 'select');
-      if (formCtrl && formCtrl.kind === 'select' && formCtrl.options.length > 0) {
+      const primaryCtrl = sec.controls.find(
+        (c) => c.kind === 'select' && c.placement === 'primary',
+      );
+      if (primaryCtrl && primaryCtrl.kind === 'select' && primaryCtrl.options.length > 0) {
+        liftedControlId = primaryCtrl.id;
         entityStates = {
+          title: primaryCtrl.label,
           scopeLabel: scope.entity.name,
-          activeValue: formCtrl.value,
-          options: formCtrl.options,
-          onSelect: (val) => handleInspectorChange(sec.targetId ?? targetEntityId, 'entity.form', val),
+          activeValue: primaryCtrl.value,
+          options: primaryCtrl.options,
+          onSelect: (val) =>
+            handleInspectorChange(sec.targetId ?? targetEntityId, primaryCtrl.id, val),
         };
         break;
       }
     }
   }
 
-  // Filter redundant preset & lifted entity.form controls out of Dials
+  // Filter lifted primary controls out of generic dials; sections with `role: 'scenes'` live in Left Sidebar
   const dialsSections = inspectorSections
-    .filter((s) => (!s.role || s.role === 'inputs' || s.role === 'dials') && s.id !== 'render-preset')
+    .filter((s) => !s.role || s.role === 'inputs' || s.role === 'dials')
     .map((sec) => {
-      if (!entityStates) return sec;
-      const remaining = sec.controls.filter((c) => c.id !== 'entity.form');
+      if (!liftedControlId) return sec;
+      const remaining = sec.controls.filter((c) => c.id !== liftedControlId);
       return remaining.length === sec.controls.length ? sec : { ...sec, controls: remaining };
     })
     .filter((sec) => sec.controls.length > 0);
 
   const transitionSections = inspectorSections.filter((s) => s.role === 'transition');
-  const stateSections = inspectorSections.filter(
-    (s) => s.role === 'state' && s.id !== 'render-preset',
-  );
+  const stateSections = inspectorSections.filter((s) => s.role === 'state');
   const transitionSummary =
     transitionSections.length === 0
       ? null

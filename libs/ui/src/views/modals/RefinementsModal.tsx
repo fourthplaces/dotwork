@@ -37,7 +37,7 @@ export function RefinementsModal(props: {
   return (
     <Modal title={`Engine & Editor Refinements (${openCount} open)`} onClose={props.onClose}>
       <div style={{ fontSize: 12, color: 'var(--dw-muted)', marginTop: 8, lineHeight: 1.45 }}>
-        Log particle-engine gaps or editor interaction tweaks here (saved to local{' '}
+        Log engine gaps or editor interaction tweaks here (saved to local{' '}
         <code>data/escalations.json</code> for training the system).
       </div>
 
