@@ -570,4 +570,96 @@ describe('@dotwork/render-host', () => {
     assert.equal(latestTransitionSummary(), 'Bouncy · 0.55s');
     host.dispose();
   });
+
+  it('supports checking multiple variants simultaneously and authoring combo-specific overrides', async () => {
+    ensureNodeWasm();
+    const mod = loadDiskOmonoModule();
+    const facts: RendererFact[] = [];
+    const host = createRenderBoardHost({
+      moduleId: 'omono-icon-wgsl',
+      ensureWasm: async () => ensureNodeWasm(),
+      loadModule: async () => mod,
+    });
+    host.subscribe((f) => facts.push(f));
+    host.send({ kind: 'mount', width: 1280, height: 800, dpr: 1 });
+    await new Promise((r) => setTimeout(r, 30));
+
+    const latestPlaytest = () =>
+      facts
+        .filter((f): f is Extract<RendererFact, { kind: 'playtestSynced' }> => f.kind === 'playtestSynced')
+        .at(-1)!.playtest;
+    const latestSections = () =>
+      facts
+        .filter((f): f is Extract<RendererFact, { kind: 'inspectorUpdated' }> => f.kind === 'inspectorUpdated')
+        .at(-1)!.sections;
+    const latestSnapshot = () =>
+      facts
+        .filter((f): f is Extract<RendererFact, { kind: 'boardStateSnapshotted' }> => f.kind === 'boardStateSnapshotted')
+        .at(-1)!.snapshot;
+    const paramVal = (id: string) => {
+      const ctrl = latestSections().flatMap((s) => s.controls).find((c) => c.id === `render.param.${id}`);
+      return ctrl && ctrl.kind === 'slider' ? ctrl.value : NaN;
+    };
+
+    // 1. Create Variant A ("Thick") changing `outline`
+    host.authoring!.saveCurrentVariant?.('Thick');
+    host.authoring!.setControl?.('render.param.outline', 1.9);
+
+    // 2. Return to Base and create Variant B ("Grained") changing `tooth`
+    host.send({ kind: 'setVariants', variants: { 'take-1': false } });
+    host.authoring!.saveCurrentVariant?.('Grained');
+    host.authoring!.setControl?.('render.param.tooth', 0.8);
+
+    // 3. Check BOTH Variant A + Variant B simultaneously -> both deltas compose!
+    host.send({ kind: 'setVariants', variants: { 'take-1': true, 'take-2': true } });
+    const activeFlags = (latestPlaytest().variants ?? []).filter((v) => v.kind === 'flag' && v.active);
+    assert.deepEqual(activeFlags.map((v) => v.id), ['take-1', 'take-2']);
+    assert.ok(Math.abs(paramVal('outline') - 1.9) < 0.05, `expected outline ~1.9 in combo, got ${paramVal('outline')}`);
+    assert.ok(Math.abs(paramVal('tooth') - 0.8) < 0.05, `expected tooth ~0.8 in combo, got ${paramVal('tooth')}`);
+
+    // 4. Edit a dial WHILE both are checked -> recorded specifically as a combo override!
+    host.authoring!.setControl?.('render.param.outline', 2.45);
+    const combos = latestPlaytest().variantCombos ?? [];
+    assert.equal(combos.length, 1);
+    assert.equal(combos[0].id, 'take-1+take-2');
+    assert.equal(combos[0].label, 'Thick + Grained');
+    assert.equal(combos[0].overrideCount, 1);
+    assert.equal(combos[0].active, true);
+    assert.ok(Math.abs(paramVal('outline') - 2.45) < 0.05);
+
+    // 5. Uncheck Variant B -> Variant A alone still has its original outline=1.9!
+    host.send({ kind: 'setVariants', variants: { 'take-1': true, 'take-2': false } });
+    assert.ok(Math.abs(paramVal('outline') - 1.9) < 0.05, `expected Thick alone to remain 1.9, got ${paramVal('outline')}`);
+
+    // 6. Re-check both -> combo override outline=2.45 returns!
+    host.send({ kind: 'setVariants', variants: { 'take-1': true, 'take-2': true } });
+    assert.ok(Math.abs(paramVal('outline') - 2.45) < 0.05);
+
+    // 7. PersistedBoardSnapshot preserves comboOverrides + activeVariantIds across reload
+    const snap = latestSnapshot();
+    assert.ok(snap.comboOverrides?.['take-1+take-2']);
+    const host2 = createRenderBoardHost({
+      moduleId: 'omono-icon-wgsl',
+      initialSnapshot: snap,
+      ensureWasm: async () => ensureNodeWasm(),
+      loadModule: async () => mod,
+    });
+    const facts2: RendererFact[] = [];
+    host2.subscribe((f) => facts2.push(f));
+    host2.send({ kind: 'mount', width: 1280, height: 800, dpr: 1 });
+    await new Promise((r) => setTimeout(r, 30));
+    const pt2 = facts2
+      .filter((f): f is Extract<RendererFact, { kind: 'playtestSynced' }> => f.kind === 'playtestSynced')
+      .at(-1)!.playtest;
+    assert.equal(pt2.variantCombos?.length, 1);
+    assert.equal(pt2.variantCombos?.[0].active, true);
+
+    // 8. Clearing the combo override falls back cleanly to composed Thick (1.9) + Grained (0.8)
+    host.authoring!.removeVariantCombo?.('take-1+take-2');
+    assert.equal(latestPlaytest().variantCombos?.length ?? 0, 0);
+    assert.ok(Math.abs(paramVal('outline') - 1.9) < 0.05);
+
+    host2.dispose();
+    host.dispose();
+  });
 });

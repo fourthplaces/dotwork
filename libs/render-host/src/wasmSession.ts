@@ -766,6 +766,53 @@ export class RenderWasmSession {
     return res;
   }
 
+  /**
+   * Apply a composed multi-variant parameter overlay atomically onto scene 0 without
+   * polluting the user's undo history (used when toggling combinable variant checkboxes).
+   */
+  applyComposedParams(presetId: string | null, params: Record<string, unknown>): void {
+    const sdoc = this.getDocument();
+    const scenes = getNonStateScenes(sdoc);
+    const baseSceneId = scenes[0]?.id ?? null;
+    if (this.activeSceneIndex !== 0 && baseSceneId) {
+      this.execute({
+        cmd: 'preview_scene',
+        scene_id: baseSceneId,
+        transition: { duration_secs: 0, curve: 'linear' },
+        clock: {
+          transition_secs: 0,
+          cue_clock: { mode: 'paused', secs: 0 },
+          ambient_secs: 0,
+          since_last_input_secs: 0,
+          calm: false,
+        },
+      });
+      this.activeSceneIndex = 0;
+    }
+    const targetPreset =
+      presetId ??
+      sdoc?.published.nodes[0]?.preset ??
+      Object.keys(this.mod.manifest.presets ?? {})[0] ??
+      null;
+    const hiddenIds = new Set(this.mod.manifest.params.filter((p) => p.hidden).map((p) => p.id));
+    const mutations: Array<Record<string, unknown>> = [];
+    if (targetPreset) {
+      mutations.push({
+        op: 'set_node_preset',
+        node: 'main',
+        preset: targetPreset,
+        clear_overrides: true,
+      });
+    }
+    for (const [param, value] of Object.entries(params)) {
+      if (hiddenIds.has(param)) continue;
+      mutations.push({ op: 'set_param', target: { node: 'main', param }, value });
+    }
+    if (mutations.length > 0) {
+      this.execute({ cmd: 'apply_mutations', mode: 'apply', mutations });
+    }
+  }
+
   applyPreset(presetId: string): StudioCommandResult {
     const before = this.captureCheckpoint();
     const sdoc = this.getDocument();

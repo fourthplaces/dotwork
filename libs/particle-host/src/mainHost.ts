@@ -39,6 +39,7 @@ import {
   type SurfaceId,
   type SurfaceSpawnSource,
   type Swatch,
+  type VariantComboItem,
   type VariantItem,
   type VariantPatchItem,
 } from './protocol.ts';
@@ -69,11 +70,18 @@ export type MainStageHostOptions = {
   useGpuCard?: boolean;
 };
 
+interface StyleDelta {
+  look?: string;
+  knobs?: Partial<RenderStyle['knobs']>;
+  overrides?: Record<string, unknown>;
+}
+
 interface ParticleSavedVariant {
   id: string;
   label: string;
   sceneIndex: number;
   style: RenderStyle;
+  delta: StyleDelta;
 }
 
 interface ParticleEphemeralCandidate {
@@ -86,8 +94,11 @@ interface ParticleEphemeralCandidate {
 
 interface SurfaceCheckpoint {
   style: RenderStyle;
+  baseStyle: RenderStyle;
   sceneIndex: number;
+  activeVariantIds: string[];
   savedVariants: ParticleSavedVariant[];
+  comboOverrides: Record<string, StyleDelta>;
 }
 
 interface ParticleSurfaceSlot {
@@ -99,12 +110,74 @@ interface ParticleSurfaceSlot {
   height: number;
   sceneIndex: number;
   style: RenderStyle;
+  baseStyle: RenderStyle;
   activeVariantId: string | null;
+  activeVariantIds: string[];
   canvas: HTMLCanvasElement | null;
   painter: ReturnType<typeof strokePainter> | null;
   show: ShowHandle | null;
   undoStack: SurfaceCheckpoint[];
   redoStack: SurfaceCheckpoint[];
+}
+
+function canonicalComboKey(ids: string[]): string {
+  return [...new Set(ids)].sort().join('+');
+}
+
+function computeStyleDelta(base: RenderStyle, next: RenderStyle): StyleDelta {
+  const delta: StyleDelta = {};
+  if (next.look !== base.look) {
+    delta.look = next.look;
+  }
+  const baseKnobs = base.knobs ?? DEFAULT_STYLE_KNOBS;
+  const nextKnobs = next.knobs ?? DEFAULT_STYLE_KNOBS;
+  for (const key of ['fat', 'vivid'] as const) {
+    if (nextKnobs[key] !== baseKnobs[key]) {
+      delta.knobs = delta.knobs ?? {};
+      delta.knobs[key] = nextKnobs[key];
+    }
+  }
+  const baseOv = base.overrides ?? {};
+  const nextOv = next.overrides ?? {};
+  for (const [k, v] of Object.entries(nextOv)) {
+    if (JSON.stringify(baseOv[k]) !== JSON.stringify(v)) {
+      delta.overrides = delta.overrides ?? {};
+      delta.overrides[k] = cloneJson(v);
+    }
+  }
+  return delta;
+}
+
+function mergeStyleDelta(target: StyleDelta, patch: StyleDelta): StyleDelta {
+  const out: StyleDelta = cloneJson(target);
+  if (patch.look !== undefined) out.look = patch.look;
+  if (patch.knobs) {
+    out.knobs = { ...(out.knobs ?? {}), ...patch.knobs };
+  }
+  if (patch.overrides) {
+    out.overrides = { ...(out.overrides ?? {}), ...cloneJson(patch.overrides) };
+  }
+  return out;
+}
+
+function applyStyleDelta(base: RenderStyle, delta: StyleDelta): RenderStyle {
+  const out: RenderStyle = cloneJson(base);
+  if (delta.look !== undefined) out.look = delta.look;
+  if (delta.knobs) {
+    out.knobs = { ...out.knobs, ...delta.knobs };
+  }
+  if (delta.overrides && Object.keys(delta.overrides).length > 0) {
+    out.overrides = { ...(out.overrides ?? {}), ...cloneJson(delta.overrides) };
+  }
+  return out;
+}
+
+function countStyleDeltaKeys(delta: StyleDelta): number {
+  let count = 0;
+  if (delta.look !== undefined) count += 1;
+  if (delta.knobs) count += Object.keys(delta.knobs).length;
+  if (delta.overrides) count += Object.keys(delta.overrides).length;
+  return count;
 }
 
 function cloneJson<T>(value: T): T {
@@ -463,6 +536,7 @@ export function createMainStageHost(
   const lockedControls = new Set<string>();
   const styleBySceneKey = new Map<string, RenderStyle>();
   let savedVariants: ParticleSavedVariant[] = [];
+  let comboOverrides: Record<string, StyleDelta> = {};
   let candidates: ParticleEphemeralCandidate[] = [];
   let previewCandidateId: string | null = null;
   let previewBaselineStyle: RenderStyle | null = null;
@@ -480,8 +554,48 @@ export function createMainStageHost(
     return transitionBySceneKey.get(sceneKeyFor(idx)) ?? defaultTransition;
   }
 
+  function composeStyleForSlot(slot: ParticleSurfaceSlot): RenderStyle {
+    let composed = cloneJson(slot.baseStyle);
+    const activeSet = new Set(slot.activeVariantIds);
+    // 1. Apply individual checked variants in declaration order
+    for (const sv of savedVariants) {
+      if (activeSet.has(sv.id)) {
+        composed = applyStyleDelta(composed, sv.delta);
+      }
+    }
+    // 2. Apply matching multi-variant combo overrides ordered by specificity (2-way, 3-way, ...)
+    const matchingCombos = Object.entries(comboOverrides)
+      .map(([key, delta]) => ({ key, ids: key.split('+').filter(Boolean), delta }))
+      .filter((entry) => entry.ids.length >= 2 && entry.ids.every((id) => activeSet.has(id)))
+      .sort((a, b) => a.ids.length - b.ids.length || a.key.localeCompare(b.key));
+    for (const combo of matchingCombos) {
+      composed = applyStyleDelta(composed, combo.delta);
+    }
+    return composed;
+  }
+
+  function buildVariantCombos(slot: ParticleSurfaceSlot): VariantComboItem[] {
+    const labelById = new Map(savedVariants.map((sv) => [sv.id, sv.label]));
+    const activeComboKey =
+      slot.activeVariantIds.length >= 2 ? canonicalComboKey(slot.activeVariantIds) : '';
+    const out: VariantComboItem[] = [];
+    for (const [id, delta] of Object.entries(comboOverrides)) {
+      const ids = id.split('+').filter((vid) => labelById.has(vid));
+      const overrideCount = countStyleDeltaKeys(delta);
+      if (ids.length < 2 || overrideCount === 0) continue;
+      out.push({
+        id,
+        variantIds: ids,
+        label: ids.map((vid) => labelById.get(vid) ?? vid).join(' + '),
+        overrideCount,
+        active: activeComboKey === id,
+      });
+    }
+    return out;
+  }
+
   function rememberSceneStyle(slot: ParticleSurfaceSlot) {
-    styleBySceneKey.set(sceneKeyFor(slot.sceneIndex), cloneJson(slot.style));
+    styleBySceneKey.set(sceneKeyFor(slot.sceneIndex), cloneJson(slot.baseStyle));
   }
 
   function paintingNamed(name: string): unknown {
@@ -766,13 +880,15 @@ export function createMainStageHost(
         id: sc.id,
         label: sc.label,
         lifecycle: sc.custom ? 'saved' : 'builtIn',
-        active: !previewCandidateId && activeVariantId === sc.id && slot.sceneIndex === sc.sceneIndex,
+        active: !previewCandidateId && slot.sceneIndex === sc.sceneIndex,
       })),
       ...savedVariants.map((sv): VariantItem => ({
         id: sv.id,
         label: sv.label,
         lifecycle: 'saved',
-        active: !previewCandidateId && activeVariantId === sv.id,
+        kind: 'flag',
+        active: !previewCandidateId && slot.activeVariantIds.includes(sv.id),
+        modified: countStyleDeltaKeys(sv.delta) > 0,
       })),
       ...candidateItems.map((cand): VariantItem => ({
         id: cand.id,
@@ -783,6 +899,7 @@ export function createMainStageHost(
         patches: cand.patches,
       })),
     ];
+    const variantCombos = buildVariantCombos(slot);
 
     const cues = [{ id: 'pulse', label: 'Pulse' }];
     const drivers = [{ id: 'scroll', label: 'Scroll', value: driverScroll }];
@@ -805,6 +922,7 @@ export function createMainStageHost(
       },
       rollMode,
       variants,
+      variantCombos,
       previewVariantId: previewCandidateId,
       layers,
       canUndo: slot.undoStack.length > 0,
@@ -831,6 +949,7 @@ export function createMainStageHost(
         supportsMultiSurface: true,
         rollMode,
         variants,
+        variantCombos,
         candidates: candidateItems,
         previewCandidateId,
       },
@@ -845,8 +964,11 @@ export function createMainStageHost(
   function pushUndo(slot: ParticleSurfaceSlot) {
     slot.undoStack.push({
       style: cloneJson(slot.style),
+      baseStyle: cloneJson(slot.baseStyle),
       sceneIndex: slot.sceneIndex,
+      activeVariantIds: [...slot.activeVariantIds],
       savedVariants: cloneJson(savedVariants),
+      comboOverrides: cloneJson(comboOverrides),
     });
     if (slot.undoStack.length > 50) slot.undoStack.shift();
     slot.redoStack = [];
@@ -918,7 +1040,9 @@ export function createMainStageHost(
       height: opts.height,
       sceneIndex: opts.sceneIndex,
       style: cloneJson(opts.style),
+      baseStyle: cloneJson(opts.style),
       activeVariantId: opts.activeVariantId ?? String(opts.sceneIndex),
+      activeVariantIds: [],
       canvas: null,
       painter: null,
       show: null,
@@ -1295,7 +1419,8 @@ export function createMainStageHost(
     if (!variantIdOverride) {
       const remembered = styleBySceneKey.get(nextKey);
       if (remembered) {
-        slot.style = cloneJson(remembered);
+        slot.baseStyle = cloneJson(remembered);
+        slot.style = composeStyleForSlot(slot);
         applyStyleToSurface(slot);
       }
     }
@@ -1429,12 +1554,19 @@ export function createMainStageHost(
       clearPreview(false);
       slot.redoStack.push({
         style: cloneJson(slot.style),
+        baseStyle: cloneJson(slot.baseStyle),
         sceneIndex: slot.sceneIndex,
+        activeVariantIds: [...slot.activeVariantIds],
         savedVariants: cloneJson(savedVariants),
+        comboOverrides: cloneJson(comboOverrides),
       });
       const prev = slot.undoStack.pop()!;
       slot.style = cloneJson(prev.style);
+      slot.baseStyle = cloneJson(prev.baseStyle);
+      slot.activeVariantIds = [...prev.activeVariantIds];
+      slot.activeVariantId = prev.activeVariantIds[0] ?? sceneKeyFor(prev.sceneIndex);
       savedVariants = cloneJson(prev.savedVariants);
+      comboOverrides = cloneJson(prev.comboOverrides);
       applyStyleToSurface(slot);
       if (prev.sceneIndex !== slot.sceneIndex) {
         goToSceneOnSlot(slot, prev.sceneIndex, 0.2);
@@ -1450,12 +1582,19 @@ export function createMainStageHost(
       clearPreview(false);
       slot.undoStack.push({
         style: cloneJson(slot.style),
+        baseStyle: cloneJson(slot.baseStyle),
         sceneIndex: slot.sceneIndex,
+        activeVariantIds: [...slot.activeVariantIds],
         savedVariants: cloneJson(savedVariants),
+        comboOverrides: cloneJson(comboOverrides),
       });
       const next = slot.redoStack.pop()!;
       slot.style = cloneJson(next.style);
+      slot.baseStyle = cloneJson(next.baseStyle);
+      slot.activeVariantIds = [...next.activeVariantIds];
+      slot.activeVariantId = next.activeVariantIds[0] ?? sceneKeyFor(next.sceneIndex);
       savedVariants = cloneJson(next.savedVariants);
+      comboOverrides = cloneJson(next.comboOverrides);
       applyStyleToSurface(slot);
       if (next.sceneIndex !== slot.sceneIndex) {
         goToSceneOnSlot(slot, next.sceneIndex, 0.2);
@@ -1471,7 +1610,28 @@ export function createMainStageHost(
       if (!slot || !book || !controlId.startsWith('style.')) return;
       clearPreview(false);
       pushUndo(slot);
-      slot.style = applyStyleValuesMap(slot.style, { [controlId]: value }, book, slot.sceneIndex);
+      const beforeStyle = cloneJson(slot.style);
+      const afterStyle = applyStyleValuesMap(beforeStyle, { [controlId]: value }, book, slot.sceneIndex);
+      const stepDelta = computeStyleDelta(beforeStyle, afterStyle);
+      if (slot.activeVariantIds.length === 0) {
+        slot.baseStyle = cloneJson(afterStyle);
+        slot.style = cloneJson(afterStyle);
+      } else if (slot.activeVariantIds.length === 1) {
+        const vid = slot.activeVariantIds[0];
+        savedVariants = savedVariants.map((sv) =>
+          sv.id === vid
+            ? { ...sv, delta: mergeStyleDelta(sv.delta, stepDelta), style: cloneJson(afterStyle) }
+            : sv,
+        );
+        slot.style = composeStyleForSlot(slot);
+      } else {
+        const comboKey = canonicalComboKey(slot.activeVariantIds);
+        comboOverrides = {
+          ...comboOverrides,
+          [comboKey]: mergeStyleDelta(comboOverrides[comboKey] ?? {}, stepDelta),
+        };
+        slot.style = composeStyleForSlot(slot);
+      }
       rememberSceneStyle(slot);
       applyStyleToSurface(slot);
       paintSurface(slot);
@@ -1589,13 +1749,18 @@ export function createMainStageHost(
       pushUndo(slot);
       const seq = variantSeq++;
       const id = `take-${seq}`;
-      const cleanLabel = label?.trim() || `Take ${seq}`;
+      const cleanLabel = label?.trim() || `Variant ${seq}`;
+      const delta = computeStyleDelta(slot.baseStyle, slot.style);
       savedVariants = [
         ...savedVariants,
-        { id, label: cleanLabel, sceneIndex: slot.sceneIndex, style: cloneJson(slot.style) },
+        { id, label: cleanLabel, sceneIndex: slot.sceneIndex, style: cloneJson(slot.style), delta },
       ];
+      slot.activeVariantIds = [id];
       slot.activeVariantId = id;
+      slot.style = composeStyleForSlot(slot);
       slot.title = cleanLabel;
+      applyStyleToSurface(slot);
+      paintSurface(slot);
       emitBoard();
       emitActiveState();
     },
@@ -1610,13 +1775,15 @@ export function createMainStageHost(
       pushUndo(slot);
       const seq = variantSeq++;
       const id = `take-${seq}`;
-      const cleanLabel = label?.trim() || `Take ${seq}`;
+      const cleanLabel = label?.trim() || `Variant ${seq}`;
+      const delta = computeStyleDelta(slot.baseStyle, promotedStyle);
       savedVariants = [
         ...savedVariants,
-        { id, label: cleanLabel, sceneIndex: slot.sceneIndex, style: promotedStyle },
+        { id, label: cleanLabel, sceneIndex: slot.sceneIndex, style: promotedStyle, delta },
       ];
-      slot.style = promotedStyle;
+      slot.activeVariantIds = [id];
       slot.activeVariantId = id;
+      slot.style = composeStyleForSlot(slot);
       slot.title = cleanLabel;
       applyStyleToSurface(slot);
       paintSurface(slot);
@@ -1630,7 +1797,13 @@ export function createMainStageHost(
       if (idx < 0) return;
       savedVariants = savedVariants.map((v, i) => (i === idx ? { ...v, label: clean } : v));
       for (const s of surfaces.values()) {
-        if (s.activeVariantId === variantId) s.title = clean;
+        if (s.activeVariantIds.length === 1 && s.activeVariantIds[0] === variantId) {
+          s.title = clean;
+        } else if (s.activeVariantIds.includes(variantId)) {
+          s.title = s.activeVariantIds
+            .map((vid) => savedVariants.find((v) => v.id === vid)?.label ?? vid)
+            .join(' + ');
+        }
       }
       emitBoard();
       emitActiveState();
@@ -1640,11 +1813,41 @@ export function createMainStageHost(
       if (!slot || !savedVariants.some((v) => v.id === variantId)) return;
       pushUndo(slot);
       savedVariants = savedVariants.filter((v) => v.id !== variantId);
-      if (slot.activeVariantId === variantId) {
-        slot.activeVariantId = sceneKeyFor(slot.sceneIndex);
-        slot.title = book?.scenes?.[slot.sceneIndex]?.name || book?.name || 'Canvas 1';
+      const nextCombos: Record<string, StyleDelta> = {};
+      for (const [k, v] of Object.entries(comboOverrides)) {
+        if (!k.split('+').includes(variantId)) nextCombos[k] = v;
+      }
+      comboOverrides = nextCombos;
+      for (const s of surfaces.values()) {
+        if (s.activeVariantIds.includes(variantId)) {
+          s.activeVariantIds = s.activeVariantIds.filter((id) => id !== variantId);
+          s.activeVariantId = s.activeVariantIds[0] ?? sceneKeyFor(s.sceneIndex);
+          s.style = composeStyleForSlot(s);
+          s.title =
+            s.activeVariantIds.length > 0
+              ? s.activeVariantIds
+                  .map((vid) => savedVariants.find((v) => v.id === vid)?.label ?? vid)
+                  .join(' + ')
+              : book?.scenes?.[s.sceneIndex]?.name || book?.name || 'Canvas 1';
+          applyStyleToSurface(s);
+          paintSurface(s);
+        }
       }
       emitBoard();
+      emitActiveState();
+    },
+    removeVariantCombo(comboId) {
+      const slot = getActiveSurface();
+      if (!slot || !(comboId in comboOverrides)) return;
+      pushUndo(slot);
+      const nextCombos = { ...comboOverrides };
+      delete nextCombos[comboId];
+      comboOverrides = nextCombos;
+      for (const s of surfaces.values()) {
+        s.style = composeStyleForSlot(s);
+        applyStyleToSurface(s);
+        paintSurface(s);
+      }
       emitActiveState();
     },
     exportBundle(requestId) {
@@ -1802,6 +2005,30 @@ export function createMainStageHost(
         goToSceneOnSlot(slot, cmd.sceneIndex, cmd.durationSecs);
         return;
       }
+      case 'setVariants': {
+        const slot = cmd.surfaceId
+          ? (surfaces.get(cmd.surfaceId) ?? getActiveSurface())
+          : getActiveSurface();
+        if (!slot) return;
+        clearPreview(false);
+        const nextActive = savedVariants
+          .filter((sv) => cmd.variants[sv.id] === true)
+          .map((sv) => sv.id);
+        slot.activeVariantIds = nextActive;
+        slot.activeVariantId = nextActive[0] ?? sceneKeyFor(slot.sceneIndex);
+        slot.style = composeStyleForSlot(slot);
+        slot.title =
+          nextActive.length > 0
+            ? nextActive
+                .map((vid) => savedVariants.find((v) => v.id === vid)?.label ?? vid)
+                .join(' + ')
+            : book?.scenes?.[slot.sceneIndex]?.name || book?.name || 'Canvas 1';
+        applyStyleToSurface(slot);
+        paintSurface(slot);
+        emitBoard();
+        emitActiveState();
+        return;
+      }
       case 'goToVariant': {
         const slot = cmd.surfaceId ? (surfaces.get(cmd.surfaceId) ?? getActiveSurface()) : getActiveSurface();
         if (!slot) return;
@@ -1809,7 +2036,8 @@ export function createMainStageHost(
         const saved = savedVariants.find((v) => v.id === cmd.variantId);
         if (saved) {
           clearPreview(false);
-          slot.style = cloneJson(saved.style);
+          slot.activeVariantIds = [saved.id];
+          slot.style = composeStyleForSlot(slot);
           applyStyleToSurface(slot);
           slot.title = saved.label;
           goToSceneOnSlot(slot, saved.sceneIndex, cmd.durationSecs, saved.id);

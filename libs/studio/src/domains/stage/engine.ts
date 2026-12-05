@@ -502,7 +502,7 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
           const all = state.stage.playtest?.variants ?? [];
           const next: Record<string, boolean> = {};
           for (const v of all) {
-            if (v.kind === 'flag' || v.group) {
+            if (v.kind === 'flag' || v.group || v.lifecycle === 'saved') {
               next[v.id] = Boolean(v.active);
             }
           }
@@ -515,12 +515,30 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
           host.send({ kind: 'setVariants', variants: next });
           return;
         }
+        case 'ui/variantComboSelected': {
+          const all = state.stage.playtest?.variants ?? [];
+          const target = new Set(event.variantIds);
+          const next: Record<string, boolean> = {};
+          for (const v of all) {
+            if (v.kind === 'flag' || v.group || v.lifecycle === 'saved') {
+              next[v.id] = target.has(v.id);
+            }
+          }
+          for (const id of event.variantIds) {
+            next[id] = true;
+          }
+          host.send({ kind: 'setVariants', variants: next });
+          return;
+        }
+        case 'ui/variantComboRemoved':
+          host.authoring?.removeVariantCombo?.(event.comboId);
+          return;
         case 'ui/variantsReset': {
           const all = state.stage.playtest?.variants ?? [];
           const next: Record<string, boolean> = {};
           let hadFlagsOrGroups = false;
           for (const v of all) {
-            if (v.kind === 'flag' || v.group) {
+            if (v.kind === 'flag' || v.group || v.lifecycle === 'saved') {
               next[v.id] = false;
               hadFlagsOrGroups = true;
             }

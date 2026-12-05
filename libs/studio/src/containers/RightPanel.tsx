@@ -141,6 +141,7 @@ export function RightPanel(props: {
       isEntityScope={isEntityScope}
       entityStates={entityStates}
       variants={playtest?.variants ?? []}
+      variantCombos={playtest?.variantCombos ?? []}
       supportsExplore={Boolean(playtest && (playtest.supportsRoll || playtest.supportsSweep))}
       supportsSave={Boolean(playtest?.supportsSaveVariant)}
       supportsMultiSurface={Boolean(playtest?.supportsMultiSurface)}
@@ -149,6 +150,12 @@ export function RightPanel(props: {
       onSelectVariant={(variantIndex) => send({ type: 'ui/sceneTapped', sceneIndex: variantIndex })}
       onToggleVariant={(variantId, active, group) =>
         send({ type: 'ui/variantToggled', variantId, active, group })
+      }
+      onSelectVariantCombo={(variantIds) =>
+        send({ type: 'ui/variantComboSelected', variantIds })
+      }
+      onRemoveVariantCombo={(comboId) =>
+        send({ type: 'ui/variantComboRemoved', comboId })
       }
       onResetVariants={() => send({ type: 'ui/variantsReset' })}
       onSaveCurrentVariant={(label) => send({ type: 'ui/variantSaved', label })}

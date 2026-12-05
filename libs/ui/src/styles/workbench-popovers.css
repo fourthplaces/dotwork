@@ -857,6 +857,8 @@
 .dw-variants-context-bar {
   display: flex;
   align-items: center;
+  justify-content: space-between;
+  gap: 6px;
   padding: 5px 8px;
   border-radius: 6px;
   border: 1px solid var(--dw-border);
@@ -872,10 +874,174 @@
   font-weight: 500;
 }
 
+.dw-variants-context-bar--combo {
+  border-color: rgba(236, 235, 230, 0.42);
+  background: rgba(236, 235, 230, 0.14);
+  color: var(--dw-ivory);
+  font-weight: 600;
+}
+
 .dw-variants-context-label {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.dw-variants-context-badge {
+  flex-shrink: 0;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(236, 235, 230, 0.14);
+  color: var(--dw-ivory);
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.dw-variant-checklist {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.dw-variant-check-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 26px;
+  padding: 2px 4px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  transition: background 110ms ease, border-color 110ms ease;
+}
+
+.dw-variant-check-row:hover {
+  background: rgba(236, 235, 230, 0.045);
+}
+
+.dw-variant-check-row--active {
+  background: rgba(236, 235, 230, 0.08);
+  border-color: rgba(236, 235, 230, 0.16);
+}
+
+.dw-variant-check-btn {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 2px 3px;
+  border: none;
+  background: transparent;
+  color: var(--dw-prose);
+  font-size: 11.5px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+}
+
+.dw-variant-check-row--active .dw-variant-check-btn {
+  color: var(--dw-ivory);
+}
+
+.dw-variant-checkbox {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 3.5px;
+  border: 1.25px solid rgba(236, 235, 230, 0.32);
+  background: rgba(236, 235, 230, 0.03);
+  color: #141413;
+  transition: background 100ms ease, border-color 100ms ease;
+}
+
+.dw-variant-checkbox svg {
+  width: 10px;
+  height: 10px;
+}
+
+.dw-variant-checkbox--checked {
+  background: var(--dw-ivory);
+  border-color: var(--dw-ivory);
+}
+
+.dw-variant-check-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dw-variant-combos {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding-top: 2px;
+}
+
+.dw-variant-combo-pill {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 6px;
+  border: 1px solid var(--dw-border);
+  background: rgba(236, 235, 230, 0.04);
+  overflow: hidden;
+}
+
+.dw-variant-combo-pill--active {
+  border-color: var(--dw-ivory);
+  background: rgba(236, 235, 230, 0.16);
+}
+
+.dw-variant-combo-select {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 7px;
+  border: none;
+  background: transparent;
+  color: var(--dw-prose);
+  font-size: 10.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.dw-variant-combo-pill--active .dw-variant-combo-select {
+  color: var(--dw-ivory);
+}
+
+.dw-variant-combo-count {
+  padding: 0 4px;
+  border-radius: 3px;
+  background: rgba(236, 235, 230, 0.12);
+  font-size: 9.5px;
+  color: var(--dw-muted);
+}
+
+.dw-variant-combo-remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 22px;
+  border: none;
+  border-left: 1px solid rgba(236, 235, 230, 0.08);
+  background: transparent;
+  color: var(--dw-faint);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.dw-variant-combo-remove:hover {
+  color: var(--dw-ivory);
+  background: rgba(236, 235, 230, 0.08);
+}
+
+.dw-variant-add-row {
+  padding-top: 2px;
 }
 
 .dw-variant-groups {

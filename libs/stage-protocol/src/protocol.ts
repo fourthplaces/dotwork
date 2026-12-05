@@ -187,6 +187,20 @@ export type VariantItem = {
   patches?: VariantPatchItem[];
 };
 
+/** A defined multi-variant combination (e.g. `Hover + Dark`) carrying combo-specific overrides. */
+export type VariantComboItem = {
+  /** Canonical sorted combo key (e.g. `"take-1+take-2"`). */
+  id: string;
+  /** Member variant IDs included in this combination. */
+  variantIds: string[];
+  /** Human-readable combo label (e.g. `"Hover + Dark"`). */
+  label: string;
+  /** Number of controls/params specifically overridden for this combination. */
+  overrideCount: number;
+  /** True when the active checked variants match this exact combination. */
+  active?: boolean;
+};
+
 export type PlaytestCandidateItem = {
   id: string;
   label: string;
@@ -234,6 +248,8 @@ export type SavedVariantSpec = {
   id: string;
   label: string;
   params: Record<string, unknown>;
+  /** Sparse diff from base preset defaults used when combining multiple variants simultaneously. */
+  delta?: Record<string, unknown>;
   layerStates?: Record<string, string>;
   presetId: string | null;
 };
@@ -252,6 +268,8 @@ export type PersistedSurfaceSnapshot = {
   sourceDataUrl: string | null;
   maskDataUrl: string | null;
   activeSceneIndex: number;
+  /** Active combinable variant IDs currently checked on this canvas. */
+  activeVariantIds?: string[];
 };
 
 export type PersistedBoardSnapshot = {
@@ -259,6 +277,8 @@ export type PersistedBoardSnapshot = {
   moduleId: string;
   variantSeq: number;
   variants: SavedVariantSpec[];
+  /** Multi-variant combination overrides keyed by canonical sorted `"id1+id2"` combo key. */
+  comboOverrides?: Record<string, Record<string, unknown>>;
   transitionDurationSecs: number;
   transitionCurve: string;
   transitionByStateId?: Record<string, { durationSecs: number; curve: string }>;
@@ -287,6 +307,7 @@ export type AuthoringSnapshot = {
   };
   rollMode: RollMode;
   variants: VariantItem[];
+  variantCombos?: VariantComboItem[];
   previewVariantId: string | null;
   layers: LayerNode[];
   canUndo: boolean;
@@ -307,6 +328,7 @@ export type PlaytestStateSnapshot = {
   supportsMultiSurface?: boolean;
   rollMode?: RollMode;
   variants?: VariantItem[];
+  variantCombos?: VariantComboItem[];
   candidates: PlaytestCandidateItem[];
   previewCandidateId: string | null;
 };
@@ -403,6 +425,7 @@ export type AuthoringHost = {
   promoteCandidate?: (candidateId: string, label?: string) => void;
   renameVariant?: (variantId: string, label: string) => void;
   removeVariant?: (variantId: string) => void;
+  removeVariantCombo?: (comboId: string) => void;
   exportBundle?: (requestId: string, destination: BundleDestination) => void;
   spawnSurface?: (surfaceId: SurfaceId, source?: SurfaceSpawnSource) => void;
   hydrateSnapshot?: (snapshot: PersistedBoardSnapshot) => void;

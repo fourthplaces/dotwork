@@ -17,6 +17,7 @@ import type {
   StageHost,
   SurfaceId,
   SurfaceSpawnSource,
+  VariantComboItem,
 } from '@dotwork/stage-protocol';
 import initStudio, {
   seedToVec4,
@@ -87,6 +88,26 @@ interface BoardCanvasSlot {
   engine: CanvasEngine | null;
   tapCleanup: (() => void) | null;
   attachSeq: number;
+  activeVariantIds: string[];
+  basePresetId: string | null;
+  baseParams: Record<string, unknown>;
+}
+
+function canonicalComboKey(ids: string[]): string {
+  return [...new Set(ids)].sort().join('+');
+}
+
+function diffParamRecord(
+  base: Record<string, unknown>,
+  next: Record<string, unknown>,
+): Record<string, unknown> {
+  const delta: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(next)) {
+    if (JSON.stringify(base[k]) !== JSON.stringify(v)) {
+      delta[k] = v;
+    }
+  }
+  return delta;
 }
 
 export interface RenderBoardHostOptions {
@@ -125,6 +146,7 @@ export function createRenderBoardHost(options: RenderBoardHostOptions): StageHos
 
   let variantSeq = 1;
   let sharedVariants: SavedVariantSpec[] = [];
+  let comboOverrides: Record<string, Record<string, unknown>> = {};
   let rollMode: RollMode = 'explore15';
   let transitionDurationSecs = 0.55;
   let transitionCurve = 'spring(0)';
@@ -221,6 +243,80 @@ export function createRenderBoardHost(options: RenderBoardHostOptions): StageHos
     emit({ kind: 'boardSynced', canvases, activeCanvasId });
   }
 
+  function getPresetDefaults(presetId: string | null): Record<string, unknown> {
+    const out: Record<string, unknown> = {};
+    if (!loaded) return out;
+    for (const p of loaded.manifest.params) {
+      if (!p.hidden && p.default !== undefined) {
+        out[p.id] = p.default;
+      }
+    }
+    const presetVals = presetId ? loaded.manifest.presets?.[presetId]?.values : null;
+    if (presetVals && typeof presetVals === 'object') {
+      for (const [k, v] of Object.entries(presetVals)) {
+        out[k] = v;
+      }
+    }
+    return out;
+  }
+
+  function composeParamsForSlot(slot: BoardCanvasSlot): Record<string, unknown> {
+    const presetDefaults = getPresetDefaults(slot.basePresetId);
+    const composed: Record<string, unknown> = { ...presetDefaults, ...slot.baseParams };
+    const activeSet = new Set(slot.activeVariantIds);
+    // 1. Layer each checked variant's sparse delta in declaration order
+    for (const v of sharedVariants) {
+      if (!activeSet.has(v.id)) continue;
+      const vDelta =
+        v.delta && Object.keys(v.delta).length > 0
+          ? v.delta
+          : diffParamRecord(getPresetDefaults(v.presetId ?? slot.basePresetId), v.params);
+      Object.assign(composed, vDelta);
+    }
+    // 2. Layer matching multi-variant combo overrides ordered by specificity (2-way, 3-way, ...)
+    const matchingCombos = Object.entries(comboOverrides)
+      .map(([key, ov]) => ({ key, ids: key.split('+').filter(Boolean), ov }))
+      .filter((entry) => entry.ids.length >= 2 && entry.ids.every((id) => activeSet.has(id)))
+      .sort((a, b) => a.ids.length - b.ids.length || a.key.localeCompare(b.key));
+    for (const combo of matchingCombos) {
+      Object.assign(composed, combo.ov);
+    }
+    return composed;
+  }
+
+  function applyComposedVariantsToSlot(slot: BoardCanvasSlot) {
+    if (slot.activeVariantIds.length === 0) {
+      slot.session.applyComposedParams(slot.basePresetId, slot.baseParams);
+      slot.title = slot.session.getPresetLabel();
+      return;
+    }
+    const composed = composeParamsForSlot(slot);
+    slot.session.applyComposedParams(slot.basePresetId, composed);
+    slot.title = slot.activeVariantIds
+      .map((vid) => sharedVariants.find((v) => v.id === vid)?.label ?? vid)
+      .join(' + ');
+  }
+
+  function buildVariantCombos(slot: BoardCanvasSlot): VariantComboItem[] {
+    const labelById = new Map(sharedVariants.map((v) => [v.id, v.label]));
+    const activeComboKey =
+      slot.activeVariantIds.length >= 2 ? canonicalComboKey(slot.activeVariantIds) : '';
+    const out: VariantComboItem[] = [];
+    for (const [id, ov] of Object.entries(comboOverrides)) {
+      const ids = id.split('+').filter((vid) => labelById.has(vid));
+      const overrideCount = Object.keys(ov).length;
+      if (ids.length < 2 || overrideCount === 0) continue;
+      out.push({
+        id,
+        variantIds: ids,
+        label: ids.map((vid) => labelById.get(vid) ?? vid).join(' + '),
+        overrideCount,
+        active: activeComboKey === id,
+      });
+    }
+    return out;
+  }
+
   function emitBoardSnapshot() {
     if (!loaded || slots.size === 0 || disposed) return;
     const snapshot: PersistedBoardSnapshot = {
@@ -231,19 +327,27 @@ export function createRenderBoardHost(options: RenderBoardHostOptions): StageHos
         id: v.id,
         label: v.label,
         params: { ...v.params },
+        ...(v.delta && Object.keys(v.delta).length > 0 ? { delta: { ...v.delta } } : {}),
         ...(v.layerStates && Object.keys(v.layerStates).length > 0
           ? { layerStates: { ...v.layerStates } }
           : {}),
         presetId: v.presetId,
       })),
+      ...(Object.keys(comboOverrides).length > 0
+        ? {
+            comboOverrides: Object.fromEntries(
+              Object.entries(comboOverrides).map(([k, v]) => [k, { ...v }]),
+            ),
+          }
+        : {}),
       transitionDurationSecs,
       transitionCurve,
       ...(transitionByStateId.size > 0
         ? { transitionByStateId: Object.fromEntries(transitionByStateId.entries()) }
         : {}),
       activeSurfaceId: activeCanvasId,
-      surfaces: [...slots.values()].map((s) =>
-        s.session.toPersistedSlot({
+      surfaces: [...slots.values()].map((s) => ({
+        ...s.session.toPersistedSlot({
           id: s.id,
           title: s.title,
           x: s.x,
@@ -251,7 +355,8 @@ export function createRenderBoardHost(options: RenderBoardHostOptions): StageHos
           width: s.width,
           height: s.height,
         }),
-      ),
+        ...(s.activeVariantIds.length > 0 ? { activeVariantIds: [...s.activeVariantIds] } : {}),
+      })),
     };
     emit({ kind: 'boardStateSnapshotted', snapshot });
   }
@@ -270,17 +375,39 @@ export function createRenderBoardHost(options: RenderBoardHostOptions): StageHos
       transitionScopeMode: resolvedTr.scoped ? 'state' : 'all',
     });
     if (!snap) return;
+    const activeSet = new Set(slot.activeVariantIds);
+    const previewing = Boolean(snap.playtest.previewCandidateId);
+    const enrichedVariants = (snap.playtest.variants ?? []).map((v) =>
+      v.lifecycle === 'saved'
+        ? {
+            ...v,
+            kind: 'flag' as const,
+            active: !previewing && activeSet.has(v.id),
+          }
+        : v,
+    );
+    const variantCombos = buildVariantCombos(slot);
+    const nextPlaytest = {
+      ...snap.playtest,
+      variants: enrichedVariants,
+      variantCombos,
+    };
+    const nextAuthoring = {
+      ...snap.authoring,
+      variants: enrichedVariants,
+      variantCombos,
+    };
     const playback: PlaybackSnapshot = {
       calm,
-      drivers: snap.playtest.drivers,
-      cues: snap.playtest.cues,
+      drivers: nextPlaytest.drivers,
+      cues: nextPlaytest.cues,
       supportsResetSim: true,
     };
     emit({ kind: 'inspectorUpdated', sections: snap.sections });
     emit({ kind: 'playbackSynced', playback });
-    emit({ kind: 'authoringSynced', authoring: snap.authoring });
-    emit({ kind: 'layersSynced', surfaceId: slot.id, layers: snap.authoring.layers });
-    emit({ kind: 'playtestSynced', playtest: snap.playtest });
+    emit({ kind: 'authoringSynced', authoring: nextAuthoring });
+    emit({ kind: 'layersSynced', surfaceId: slot.id, layers: nextAuthoring.layers });
+    emit({ kind: 'playtestSynced', playtest: nextPlaytest });
     emit({
       kind: 'historySynced',
       canUndo: slot.session.canUndo,
@@ -303,19 +430,25 @@ export function createRenderBoardHost(options: RenderBoardHostOptions): StageHos
   }
 
   function commitInPlaceIfSavedVariant(slot: BoardCanvasSlot, variantIdBefore: string | null) {
-    if (!variantIdBefore || !variantIdBefore.startsWith('take-')) return;
-    const idx = sharedVariants.findIndex((v) => v.id === variantIdBefore);
+    if (slot.activeVariantIds.length >= 2) return;
+    const targetId =
+      slot.activeVariantIds.length === 1 ? slot.activeVariantIds[0] : variantIdBefore;
+    if (!targetId || !targetId.startsWith('take-')) return;
+    const idx = sharedVariants.findIndex((v) => v.id === targetId);
     if (idx < 0) return;
     const plan = drawSlot(slot);
     const params = slot.session.captureEditableParams(plan);
     const layerStates = slot.session.captureLayerStates(plan);
+    const baseForDiff = getPresetDefaults(sharedVariants[idx].presetId ?? slot.basePresetId);
+    const delta = diffParamRecord(baseForDiff, params);
     const updated: SavedVariantSpec = {
       ...sharedVariants[idx],
       params,
+      delta,
       layerStates,
     };
     sharedVariants = sharedVariants.map((v, i) => (i === idx ? updated : v));
-    syncVariantsAcrossBoard(slot.id, variantIdBefore, false);
+    syncVariantsAcrossBoard(slot.id, targetId, false);
   }
 
   function detachSlotEngine(slot: BoardCanvasSlot) {
@@ -412,6 +545,7 @@ export function createRenderBoardHost(options: RenderBoardHostOptions): StageHos
       });
     }
 
+    const initialDoc = session.getDocument();
     const slot: BoardCanvasSlot = {
       id,
       title: opts.title,
@@ -425,6 +559,12 @@ export function createRenderBoardHost(options: RenderBoardHostOptions): StageHos
       engine: null,
       tapCleanup: null,
       attachSeq: 0,
+      activeVariantIds: [],
+      basePresetId:
+        opts.presetId && opts.presetId in (mod.manifest.presets ?? {})
+          ? opts.presetId
+          : (initialDoc?.published.nodes[0]?.preset ?? null),
+      baseParams: {},
     };
     slots.set(id, slot);
     const pending = pendingElements.get(id);
@@ -496,6 +636,7 @@ export function createRenderBoardHost(options: RenderBoardHostOptions): StageHos
       transitionSecs = 0;
       variantSeq = 1;
       sharedVariants = [];
+      comboOverrides = {};
       transitionDurationSecs = 0.55;
       transitionCurve = 'spring(0)';
       transitionByStateId.clear();
@@ -509,7 +650,19 @@ export function createRenderBoardHost(options: RenderBoardHostOptions): StageHos
 
       if (snap && Array.isArray(snap.surfaces) && snap.surfaces.length > 0) {
         variantSeq = Math.max(1, Number(snap.variantSeq) || 1);
-        sharedVariants = Array.isArray(snap.variants) ? snap.variants.map((v) => ({ ...v, params: { ...v.params } })) : [];
+        sharedVariants = Array.isArray(snap.variants)
+          ? snap.variants.map((v) => ({
+              ...v,
+              params: { ...v.params },
+              ...(v.delta ? { delta: { ...v.delta } } : {}),
+            }))
+          : [];
+        comboOverrides =
+          snap.comboOverrides && typeof snap.comboOverrides === 'object'
+            ? Object.fromEntries(
+                Object.entries(snap.comboOverrides).map(([k, v]) => [k, { ...v }]),
+              )
+            : {};
         transitionDurationSecs =
           typeof snap.transitionDurationSecs === 'number' && Number.isFinite(snap.transitionDurationSecs)
             ? Math.max(0.1, Math.min(3, snap.transitionDurationSecs))
@@ -539,6 +692,19 @@ export function createRenderBoardHost(options: RenderBoardHostOptions): StageHos
           slot.session.hydrateFromPersistedSlot(surf);
           if (sharedVariants.length > 0) {
             slot.session.syncCustomVariants(sharedVariants);
+          }
+          if (Array.isArray(surf.activeVariantIds) && surf.activeVariantIds.length > 0) {
+            slot.activeVariantIds = surf.activeVariantIds.filter((vid) =>
+              sharedVariants.some((v) => v.id === vid),
+            );
+            if (slot.activeVariantIds.length >= 2) {
+              applyComposedVariantsToSlot(slot);
+            }
+          } else {
+            const hydratedActive = slot.session.getActiveVariantId();
+            if (hydratedActive && sharedVariants.some((v) => v.id === hydratedActive)) {
+              slot.activeVariantIds = [hydratedActive];
+            }
           }
           if (surf.sourceDataUrl && typeof Image !== 'undefined') {
             void loadImageFromDataUrl(surf.sourceDataUrl).then((img) => {
@@ -849,7 +1015,20 @@ export function createRenderBoardHost(options: RenderBoardHostOptions): StageHos
       if (!slot) return;
       const activeTakeId = slot.session.getActiveVariantId();
       slot.session.setParam(paramId, value);
-      commitInPlaceIfSavedVariant(slot, activeTakeId);
+      if (slot.activeVariantIds.length >= 2) {
+        const comboKey = canonicalComboKey(slot.activeVariantIds);
+        comboOverrides = {
+          ...comboOverrides,
+          [comboKey]: { ...(comboOverrides[comboKey] ?? {}), [paramId]: value },
+        };
+      } else if (slot.activeVariantIds.length === 1) {
+        commitInPlaceIfSavedVariant(slot, slot.activeVariantIds[0]);
+      } else {
+        const plan = drawSlot(slot);
+        const editable = slot.session.captureEditableParams(plan);
+        slot.baseParams = diffParamRecord(getPresetDefaults(slot.basePresetId), editable);
+        commitInPlaceIfSavedVariant(slot, activeTakeId);
+      }
       const plan = drawAllSlots();
       if (paramId === 'useMask' || activeTakeId?.startsWith('take-')) emitBoard();
       emitActiveState(plan);
@@ -858,8 +1037,14 @@ export function createRenderBoardHost(options: RenderBoardHostOptions): StageHos
     applyPreset(presetId) {
       const slot = getActiveSlot();
       if (!slot) return;
-      slot.session.applyPreset(presetId);
-      slot.title = slot.session.getPresetLabel();
+      slot.basePresetId = presetId;
+      slot.baseParams = {};
+      if (slot.activeVariantIds.length > 0) {
+        applyComposedVariantsToSlot(slot);
+      } else {
+        slot.session.applyPreset(presetId);
+        slot.title = slot.session.getPresetLabel();
+      }
       emitBoard();
       emitActiveState(drawSlot(slot));
       emitBoardSnapshot();
@@ -998,17 +1183,21 @@ export function createRenderBoardHost(options: RenderBoardHostOptions): StageHos
       const params = slot.session.captureEditableParams(plan);
       const layerStates = slot.session.captureLayerStates(plan);
       const doc = slot.session.getDocument();
+      const presetId = doc?.published.nodes[0]?.preset ?? slot.basePresetId ?? null;
+      const delta = diffParamRecord(getPresetDefaults(presetId), params);
       const seq = variantSeq++;
       const id = `take-${seq}`;
-      const cleanLabel = label?.trim() || `State ${seq}`;
+      const cleanLabel = label?.trim() || `Variant ${seq}`;
       const spec: SavedVariantSpec = {
         id,
         label: cleanLabel,
         params,
+        delta,
         layerStates,
-        presetId: doc?.published.nodes[0]?.preset ?? null,
+        presetId,
       };
       sharedVariants = [...sharedVariants, spec];
+      slot.activeVariantIds = [id];
       syncVariantsAcrossBoard(slot.id, id, true);
       slot.title = cleanLabel;
       emitBoard();
@@ -1023,17 +1212,21 @@ export function createRenderBoardHost(options: RenderBoardHostOptions): StageHos
       if (!params) return;
       const layerStates = slot.session.captureLayerStates(plan);
       const doc = slot.session.getDocument();
+      const presetId = doc?.published.nodes[0]?.preset ?? slot.basePresetId ?? null;
+      const delta = diffParamRecord(getPresetDefaults(presetId), params);
       const seq = variantSeq++;
       const id = `take-${seq}`;
-      const cleanLabel = label?.trim() || `State ${seq}`;
+      const cleanLabel = label?.trim() || `Variant ${seq}`;
       const spec: SavedVariantSpec = {
         id,
         label: cleanLabel,
         params,
+        delta,
         layerStates,
-        presetId: doc?.published.nodes[0]?.preset ?? null,
+        presetId,
       };
       sharedVariants = [...sharedVariants, spec];
+      slot.activeVariantIds = [id];
       syncVariantsAcrossBoard(slot.id, id, true);
       slot.title = cleanLabel;
       emitBoard();
@@ -1049,7 +1242,11 @@ export function createRenderBoardHost(options: RenderBoardHostOptions): StageHos
       const active = getActiveSlot();
       syncVariantsAcrossBoard(active?.id ?? null, undefined, false);
       for (const s of slots.values()) {
-        if (s.session.getActiveVariantId() === variantId) {
+        if (s.activeVariantIds.length >= 2 && s.activeVariantIds.includes(variantId)) {
+          s.title = s.activeVariantIds
+            .map((vid) => sharedVariants.find((v) => v.id === vid)?.label ?? vid)
+            .join(' + ');
+        } else if (s.session.getActiveVariantId() === variantId || s.activeVariantIds[0] === variantId) {
           s.title = clean;
         }
       }
@@ -1062,9 +1259,35 @@ export function createRenderBoardHost(options: RenderBoardHostOptions): StageHos
       if (!slot) return;
       if (!sharedVariants.some((v) => v.id === variantId)) return;
       sharedVariants = sharedVariants.filter((v) => v.id !== variantId);
-      syncVariantsAcrossBoard(slot.id, null, true);
-      slot.title = slot.session.getPresetLabel();
+      const nextCombos: Record<string, Record<string, unknown>> = {};
+      for (const [k, v] of Object.entries(comboOverrides)) {
+        if (!k.split('+').includes(variantId)) nextCombos[k] = v;
+      }
+      comboOverrides = nextCombos;
+      for (const s of slots.values()) {
+        s.activeVariantIds = s.activeVariantIds.filter((id) => id !== variantId);
+      }
+      syncVariantsAcrossBoard(slot.id, slot.activeVariantIds[0] ?? null, true);
+      if (slot.activeVariantIds.length >= 2) {
+        applyComposedVariantsToSlot(slot);
+      } else {
+        slot.title = slot.session.getPresetLabel();
+      }
       emitBoard();
+      emitActiveState(drawAllSlots());
+      emitBoardSnapshot();
+    },
+    removeVariantCombo(comboId) {
+      const slot = getActiveSlot();
+      if (!slot || !(comboId in comboOverrides)) return;
+      const nextCombos = { ...comboOverrides };
+      delete nextCombos[comboId];
+      comboOverrides = nextCombos;
+      for (const s of slots.values()) {
+        if (s.activeVariantIds.length >= 2) {
+          applyComposedVariantsToSlot(s);
+        }
+      }
       emitActiveState(drawAllSlots());
       emitBoardSnapshot();
     },
@@ -1228,6 +1451,14 @@ export function createRenderBoardHost(options: RenderBoardHostOptions): StageHos
         const slot = getActiveSlot();
         if (!slot) return;
         const targetStateId = slot.session.getSceneIdAt(cmd.sceneIndex);
+        if (targetStateId && sharedVariants.some((v) => v.id === targetStateId)) {
+          slot.activeVariantIds = [targetStateId];
+        } else {
+          slot.activeVariantIds = [];
+          if (targetStateId && loaded && targetStateId in (loaded.manifest.presets ?? {})) {
+            slot.basePresetId = targetStateId;
+          }
+        }
         const resolvedTr = resolveTransitionForState(targetStateId);
         const sceneId = slot.session.goToScene(
           cmd.sceneIndex,
@@ -1245,10 +1476,33 @@ export function createRenderBoardHost(options: RenderBoardHostOptions): StageHos
         scheduleFrame();
         return;
       }
+      case 'setVariants': {
+        const slot = cmd.surfaceId ? (slots.get(cmd.surfaceId) ?? getActiveSlot()) : getActiveSlot();
+        if (!slot) return;
+        activeCanvasId = slot.id;
+        slot.activeVariantIds = sharedVariants
+          .filter((v) => cmd.variants[v.id] === true)
+          .map((v) => v.id);
+        applyComposedVariantsToSlot(slot);
+        lastFrameMs = 0;
+        emitBoard();
+        emitActiveState(drawSlot(slot));
+        emitBoardSnapshot();
+        scheduleFrame();
+        return;
+      }
       case 'goToVariant': {
         const slot = cmd.surfaceId ? (slots.get(cmd.surfaceId) ?? getActiveSlot()) : getActiveSlot();
         if (!slot) return;
         activeCanvasId = slot.id;
+        if (sharedVariants.some((v) => v.id === cmd.variantId)) {
+          slot.activeVariantIds = [cmd.variantId];
+        } else {
+          slot.activeVariantIds = [];
+          if (loaded && cmd.variantId in (loaded.manifest.presets ?? {})) {
+            slot.basePresetId = cmd.variantId;
+          }
+        }
         const resolvedTr = resolveTransitionForState(cmd.variantId);
         const sceneId = slot.session.goToVariant(
           cmd.variantId,
