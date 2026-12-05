@@ -27,6 +27,7 @@ struct DesktopState {
     projects_dir: PathBuf,
     recents_file: PathBuf,
     recents: Mutex<Vec<String>>,
+    archived: Mutex<Vec<String>>,
     starter_modules_dir: Option<PathBuf>,
 }
 
@@ -52,6 +53,7 @@ struct GalleryProjectCard {
     pc_count: usize,
     is_recent: bool,
     is_local: bool,
+    is_archived: bool,
     engine_badge: String,
     render_module_id: Option<String>,
     preview_data_url: Option<String>,
@@ -89,7 +91,10 @@ struct OpenedSession {
 
 #[derive(Serialize, Deserialize, Default)]
 struct RecentsFile {
+    #[serde(default)]
     paths: Vec<String>,
+    #[serde(default)]
+    archived: Vec<String>,
 }
 
 fn default_projects_dir() -> PathBuf {
@@ -141,29 +146,33 @@ fn fallback_thumbnail_data_url(render_module_id: Option<&str>) -> Option<String>
     None
 }
 
-fn load_recents(path: &Path) -> Vec<String> {
+fn load_gallery_state(path: &Path) -> RecentsFile {
     std::fs::read_to_string(path)
         .ok()
         .and_then(|s| serde_json::from_str::<RecentsFile>(&s).ok())
-        .map(|r| r.paths)
         .unwrap_or_default()
 }
 
-fn save_recents(path: &Path, list: &[String]) {
+fn save_gallery_state(path: &Path, recents: &[String], archived: &[String]) {
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    if let Ok(text) = serde_json::to_string_pretty(&RecentsFile { paths: list.to_vec() }) {
+    let file = RecentsFile {
+        paths: recents.to_vec(),
+        archived: archived.to_vec(),
+    };
+    if let Ok(text) = serde_json::to_string_pretty(&file) {
         let _ = std::fs::write(path, text);
     }
 }
 
 fn record_recent(state: &DesktopState, file_path: &str) {
-    let mut guard = state.recents.lock().expect("recents lock");
-    guard.retain(|p| p != file_path);
-    guard.insert(0, file_path.to_string());
-    guard.truncate(30);
-    save_recents(&state.recents_file, &guard);
+    let mut recents = state.recents.lock().expect("recents lock");
+    let archived = state.archived.lock().expect("archived lock");
+    recents.retain(|p| p != file_path);
+    recents.insert(0, file_path.to_string());
+    recents.truncate(30);
+    save_gallery_state(&state.recents_file, &recents, &archived);
 }
 
 fn display_dir_for(path: &Path) -> String {
@@ -285,7 +294,9 @@ fn desktop_info(state: State<'_, DesktopState>) -> DesktopInfo {
 fn gallery_list(state: State<'_, DesktopState>) -> Result<Vec<GalleryProjectCard>, String> {
     let _ = std::fs::create_dir_all(&state.projects_dir);
     let recents = state.recents.lock().expect("recents lock").clone();
+    let archived = state.archived.lock().expect("archived lock").clone();
     let recent_set: HashSet<String> = recents.iter().cloned().collect();
+    let archived_set: HashSet<String> = archived.iter().cloned().collect();
 
     let mut ordered_paths: Vec<PathBuf> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
@@ -316,11 +327,20 @@ fn gallery_list(state: State<'_, DesktopState>) -> Result<Vec<GalleryProjectCard
         }
     }
 
+    // 3. Any archived external projects still present on disk
+    for a in &archived {
+        let p = PathBuf::from(a);
+        if p.is_file() && seen.insert(a.clone()) {
+            ordered_paths.push(p);
+        }
+    }
+
     let mut cards = Vec::new();
     for path in ordered_paths {
         if let Ok(summary) = DotprojArchive::read_summary(&path) {
             let path_str = path.display().to_string();
             let is_local = path.starts_with(&state.projects_dir);
+            let is_archived = archived_set.contains(&path_str);
             let first_design_id = summary
                 .manifest
                 .designs
@@ -339,6 +359,8 @@ fn gallery_list(state: State<'_, DesktopState>) -> Result<Vec<GalleryProjectCard
                 .or_else(|| fallback_thumbnail_data_url(render_module_id.as_deref()));
             let engine_badge = if render_module_id.is_some() {
                 "WGSL".to_string()
+            } else if summary.manifest.engine.as_deref() == Some("html") {
+                "HTML".to_string()
             } else if summary.manifest.engine.as_deref() == Some("particle") {
                 "Brushwork".to_string()
             } else {
@@ -354,6 +376,7 @@ fn gallery_list(state: State<'_, DesktopState>) -> Result<Vec<GalleryProjectCard
                 pc_count: summary.manifest.pc_entries.len(),
                 is_recent: recent_set.contains(&path_str),
                 is_local,
+                is_archived,
                 engine_badge,
                 render_module_id,
                 preview_data_url,
@@ -361,6 +384,46 @@ fn gallery_list(state: State<'_, DesktopState>) -> Result<Vec<GalleryProjectCard
         }
     }
     Ok(cards)
+}
+
+#[tauri::command]
+fn gallery_archive(state: State<'_, DesktopState>, path: String) -> Result<(), String> {
+    let recents = state.recents.lock().expect("recents lock");
+    let mut archived = state.archived.lock().expect("archived lock");
+    if !archived.iter().any(|p| p == &path) {
+        archived.insert(0, path);
+    }
+    save_gallery_state(&state.recents_file, &recents, &archived);
+    Ok(())
+}
+
+#[tauri::command]
+fn gallery_restore(state: State<'_, DesktopState>, path: String) -> Result<(), String> {
+    let recents = state.recents.lock().expect("recents lock");
+    let mut archived = state.archived.lock().expect("archived lock");
+    archived.retain(|p| p != &path);
+    save_gallery_state(&state.recents_file, &recents, &archived);
+    Ok(())
+}
+
+#[tauri::command]
+fn gallery_delete_permanent(state: State<'_, DesktopState>, path: String) -> Result<(), String> {
+    let p = PathBuf::from(&path);
+    // Safety check: only delete `.dotproj` project files/directories from disk
+    if p.extension().and_then(OsStr::to_str) != Some(DOTPROJ_EXTENSION) {
+        return Err(format!("Refusing to delete non-.dotproj path: {path}"));
+    }
+    if p.is_file() {
+        std::fs::remove_file(&p).map_err(|e| format!("delete {path}: {e}"))?;
+    } else if p.is_dir() {
+        std::fs::remove_dir_all(&p).map_err(|e| format!("delete {path}: {e}"))?;
+    }
+    let mut recents = state.recents.lock().expect("recents lock");
+    let mut archived = state.archived.lock().expect("archived lock");
+    recents.retain(|x| x != &path);
+    archived.retain(|x| x != &path);
+    save_gallery_state(&state.recents_file, &recents, &archived);
+    Ok(())
 }
 
 #[tauri::command]
@@ -987,15 +1050,18 @@ pub fn run() {
     let server = EmbeddedSessionServer::from_env().expect("embedded dotwork-server started");
     let projects_dir = default_projects_dir();
     let recents_file = default_recents_file();
-    let recents = load_recents(&recents_file);
+    let saved_state = load_gallery_state(&recents_file);
     let starter_modules_dir = find_starter_modules_dir();
-    ensure_starter_projects(&projects_dir, server.store(), starter_modules_dir.as_deref());
+    if saved_state.archived.is_empty() {
+        ensure_starter_projects(&projects_dir, server.store(), starter_modules_dir.as_deref());
+    }
 
     let state = DesktopState {
         server,
         projects_dir,
         recents_file,
-        recents: Mutex::new(recents),
+        recents: Mutex::new(saved_state.paths),
+        archived: Mutex::new(saved_state.archived),
         starter_modules_dir,
     };
 
@@ -1080,6 +1146,9 @@ pub fn run() {
             desktop_info,
             gallery_list,
             gallery_open,
+            gallery_archive,
+            gallery_restore,
+            gallery_delete_permanent,
             pick_open_dotproj,
             pick_import_dotwork,
             pick_create_from_media,

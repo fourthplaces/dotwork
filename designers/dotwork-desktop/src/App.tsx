@@ -41,6 +41,7 @@ interface GalleryProjectCard {
   pcCount: number;
   isRecent: boolean;
   isLocal: boolean;
+  isArchived: boolean;
   engineBadge: string;
   renderModuleId: string | null;
   previewDataUrl: string | null;
@@ -156,7 +157,12 @@ export function App(): React.ReactElement {
   const [projects, setProjects] = useState<GalleryProjectCard[]>([]);
   const [tabs, setTabs] = useState<OpenedTab[]>([]);
   const [activeTabId, setActiveTabId] = useState<string>('home');
-  const [navFilter, setNavFilter] = useState<'all' | 'recents' | 'local'>('all');
+  const [navFilter, setNavFilter] = useState<'all' | 'recents' | 'local' | 'archive'>('all');
+  const [contextMenu, setContextMenu] = useState<{
+    project: GalleryProjectCard;
+    x: number;
+    y: number;
+  } | null>(null);
   const [search, setSearch] = useState('');
   const [dirtyByTab, setDirtyByTab] = useState<Record<string, boolean>>({});
   const [exportOpen, setExportOpen] = useState(false);
@@ -1060,15 +1066,107 @@ export function App(): React.ReactElement {
     closeTab,
   ]);
 
+  useEffect(() => {
+    if (!contextMenu) return;
+    const dismiss = () => setContextMenu(null);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setContextMenu(null);
+    };
+    window.addEventListener('click', dismiss);
+    window.addEventListener('keydown', onKey);
+    window.addEventListener('blur', dismiss);
+    return () => {
+      window.removeEventListener('click', dismiss);
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('blur', dismiss);
+    };
+  }, [contextMenu]);
+
+  const handleArchiveProject = useCallback(
+    async (proj: GalleryProjectCard) => {
+      setContextMenu(null);
+      try {
+        setError(null);
+        const openTab = tabs.find((t) => t.path === proj.path);
+        if (openTab) {
+          await closeTab(openTab.sessionId);
+        }
+        await invoke('gallery_archive', { path: proj.path });
+        await refreshGallery();
+        flashNotice(`Archived "${proj.title}"`);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [tabs, closeTab, refreshGallery, flashNotice],
+  );
+
+  const handleRestoreProject = useCallback(
+    async (proj: GalleryProjectCard) => {
+      setContextMenu(null);
+      try {
+        setError(null);
+        await invoke('gallery_restore', { path: proj.path });
+        await refreshGallery();
+        flashNotice(`Restored "${proj.title}"`);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [refreshGallery, flashNotice],
+  );
+
+  const handleDeleteProjectPermanent = useCallback(
+    async (proj: GalleryProjectCard) => {
+      setContextMenu(null);
+      try {
+        setError(null);
+        const openTab = tabs.find((t) => t.path === proj.path);
+        if (openTab) {
+          await closeTab(openTab.sessionId);
+        }
+        await invoke('gallery_delete_permanent', { path: proj.path });
+        await refreshGallery();
+        flashNotice(`Deleted "${proj.title}" permanently`);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [tabs, closeTab, refreshGallery, flashNotice],
+  );
+
+  const handleEmptyArchive = useCallback(async () => {
+    const archived = projects.filter((p) => p.isArchived);
+    if (archived.length === 0) return;
+    try {
+      setError(null);
+      for (const proj of archived) {
+        const openTab = tabs.find((t) => t.path === proj.path);
+        if (openTab) {
+          await closeTab(openTab.sessionId);
+        }
+        await invoke('gallery_delete_permanent', { path: proj.path });
+      }
+      await refreshGallery();
+      flashNotice(`Permanently deleted ${archived.length} archived project${archived.length === 1 ? '' : 's'}`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  }, [projects, tabs, closeTab, refreshGallery, flashNotice]);
+
+  const activeProjects = useMemo(() => projects.filter((p) => !p.isArchived), [projects]);
+  const archivedProjects = useMemo(() => projects.filter((p) => p.isArchived), [projects]);
+
   const filteredProjects = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return projects.filter((p) => {
+    const pool = navFilter === 'archive' ? archivedProjects : activeProjects;
+    return pool.filter((p) => {
       if (navFilter === 'recents' && !p.isRecent) return false;
       if (navFilter === 'local' && !p.isLocal) return false;
       if (!q) return true;
       return p.title.toLowerCase().includes(q) || p.path.toLowerCase().includes(q);
     });
-  }, [projects, navFilter, search]);
+  }, [activeProjects, archivedProjects, navFilter, search]);
 
   if (!isTauri()) {
     return (
@@ -1373,7 +1471,7 @@ export function App(): React.ReactElement {
               <div className="desk-brand">
                 <svg className="desk-brand-mark" width="18" height="18" viewBox="0 0 18 18" fill="none" aria-hidden="true">
                   <circle cx="9" cy="9" r="7.2" stroke="currentColor" strokeOpacity="0.22" strokeWidth="1.2" />
-                  <circle cx="9" cy="9" r="3.4" fill="currentColor" />
+                  <circle cx="9" cy="9" r="1.65" fill="#ffffff" />
                 </svg>
                 <span className="desk-brand-name">Dotwork</span>
               </div>
@@ -1385,7 +1483,7 @@ export function App(): React.ReactElement {
                   onClick={() => setNavFilter('all')}
                 >
                   <span>All Projects</span>
-                  <span className="desk-nav-count">{projects.length}</span>
+                  <span className="desk-nav-count">{activeProjects.length}</span>
                 </button>
                 <button
                   type="button"
@@ -1393,7 +1491,7 @@ export function App(): React.ReactElement {
                   onClick={() => setNavFilter('recents')}
                 >
                   <span>Recents</span>
-                  <span className="desk-nav-count">{projects.filter((p) => p.isRecent).length}</span>
+                  <span className="desk-nav-count">{activeProjects.filter((p) => p.isRecent).length}</span>
                 </button>
                 <button
                   type="button"
@@ -1401,7 +1499,15 @@ export function App(): React.ReactElement {
                   onClick={() => setNavFilter('local')}
                 >
                   <span>Local Folder</span>
-                  <span className="desk-nav-count">{projects.filter((p) => p.isLocal).length}</span>
+                  <span className="desk-nav-count">{activeProjects.filter((p) => p.isLocal).length}</span>
+                </button>
+                <button
+                  type="button"
+                  className={`desk-nav-item ${navFilter === 'archive' ? 'active' : ''}`}
+                  onClick={() => setNavFilter('archive')}
+                >
+                  <span>Archive</span>
+                  <span className="desk-nav-count">{archivedProjects.length}</span>
                 </button>
               </div>
 
@@ -1443,7 +1549,9 @@ export function App(): React.ReactElement {
                     ? 'Recents'
                     : navFilter === 'local'
                       ? 'Local Folder'
-                      : 'Projects'}
+                      : navFilter === 'archive'
+                        ? 'Archive'
+                        : 'Projects'}
                 </h1>
 
                 <div className="desk-gallery-controls">
@@ -1460,47 +1568,77 @@ export function App(): React.ReactElement {
                       onChange={(e) => setSearch(e.target.value)}
                     />
                   </div>
-                  <button
-                    type="button"
-                    className="desk-btn-primary"
-                    onClick={() => void createProject(`Untitled ${projects.length + 1}`, 'blank')}
-                  >
-                    <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" aria-hidden="true">
-                      <path d="M6 2v8M2 6h8" />
-                    </svg>
-                    <span>New Project</span>
-                  </button>
+                  {navFilter === 'archive' ? (
+                    archivedProjects.length > 0 ? (
+                      <button
+                        type="button"
+                        className="desk-btn-danger-ghost"
+                        onClick={() => void handleEmptyArchive()}
+                      >
+                        Empty Archive
+                      </button>
+                    ) : null
+                  ) : (
+                    <button
+                      type="button"
+                      className="desk-btn-primary"
+                      onClick={() => void createProject(`Untitled ${projects.length + 1}`, 'blank')}
+                    >
+                      <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" aria-hidden="true">
+                        <path d="M6 2v8M2 6h8" />
+                      </svg>
+                      <span>New Project</span>
+                    </button>
+                  )}
                 </div>
               </div>
 
-              <div className="dw-home-grid">
-                {filteredProjects.map((proj) => {
-                  const isOpen = tabs.some((t) => t.path === proj.path);
-                  return (
-                    <button
-                      key={proj.path}
-                      type="button"
-                      className="dw-project-card"
-                      onClick={() => void openProjectPath(proj.path)}
-                    >
-                      <div className="dw-project-card-media">
-                        {proj.previewDataUrl ? (
-                          <img src={proj.previewDataUrl} alt={proj.title} />
-                        ) : (
-                          <div className="dw-project-card-placeholder" />
-                        )}
-                      </div>
-                      <div className="dw-project-card-body">
-                        <div className="desk-card-title-row">
-                          <span className="dw-project-card-title">{proj.title}</span>
-                          {isOpen ? <span className="desk-open-dot" title="Open in tab" /> : null}
+              {filteredProjects.length === 0 ? (
+                <div className="desk-empty-gallery">
+                  {navFilter === 'archive'
+                    ? 'No archived projects. Right-click any project to archive it.'
+                    : 'No matching projects.'}
+                </div>
+              ) : (
+                <div className="dw-home-grid">
+                  {filteredProjects.map((proj) => {
+                    const isOpen = tabs.some((t) => t.path === proj.path);
+                    return (
+                      <button
+                        key={proj.path}
+                        type="button"
+                        className={`dw-project-card${proj.isArchived ? ' archived' : ''}`}
+                        onClick={() => {
+                          if (!proj.isArchived) void openProjectPath(proj.path);
+                        }}
+                        onContextMenu={(e) => {
+                          e.preventDefault();
+                          const menuW = 210;
+                          const menuH = proj.isArchived ? 148 : 184;
+                          const x = Math.min(e.clientX, window.innerWidth - menuW - 12);
+                          const y = Math.min(e.clientY, window.innerHeight - menuH - 12);
+                          setContextMenu({ project: proj, x: Math.max(8, x), y: Math.max(8, y) });
+                        }}
+                      >
+                        <div className="dw-project-card-media">
+                          {proj.previewDataUrl ? (
+                            <img src={proj.previewDataUrl} alt={proj.title} />
+                          ) : (
+                            <div className="dw-project-card-placeholder" />
+                          )}
                         </div>
-                        <div className="dw-project-card-sub">{proj.displayDir}</div>
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
+                        <div className="dw-project-card-body">
+                          <div className="desk-card-title-row">
+                            <span className="dw-project-card-title">{proj.title}</span>
+                            {isOpen ? <span className="desk-open-dot" title="Open in tab" /> : null}
+                          </div>
+                          <div className="dw-project-card-sub">{proj.displayDir}</div>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
             </main>
           </div>
         ) : null}
@@ -1693,6 +1831,93 @@ export function App(): React.ReactElement {
           );
         })}
       </div>
+
+      {contextMenu ? (
+        <div
+          className="desk-context-menu"
+          style={{ left: contextMenu.x, top: contextMenu.y }}
+          role="menu"
+          onClick={(e) => e.stopPropagation()}
+        >
+          {contextMenu.project.isArchived ? (
+            <>
+              <button
+                type="button"
+                className="desk-context-item"
+                role="menuitem"
+                onClick={() => void handleRestoreProject(contextMenu.project)}
+              >
+                Restore to Projects
+              </button>
+              <button
+                type="button"
+                className="desk-context-item"
+                role="menuitem"
+                onClick={() => {
+                  const p = contextMenu.project.path;
+                  setContextMenu(null);
+                  void invoke('reveal_in_finder', { path: p });
+                }}
+              >
+                Reveal in Finder
+              </button>
+              <div className="desk-context-sep" />
+              <button
+                type="button"
+                className="desk-context-item danger"
+                role="menuitem"
+                onClick={() => void handleDeleteProjectPermanent(contextMenu.project)}
+              >
+                Delete Permanently
+              </button>
+            </>
+          ) : (
+            <>
+              <button
+                type="button"
+                className="desk-context-item"
+                role="menuitem"
+                onClick={() => {
+                  const p = contextMenu.project.path;
+                  setContextMenu(null);
+                  void openProjectPath(p);
+                }}
+              >
+                Open
+              </button>
+              <button
+                type="button"
+                className="desk-context-item"
+                role="menuitem"
+                onClick={() => {
+                  const p = contextMenu.project.path;
+                  setContextMenu(null);
+                  void invoke('reveal_in_finder', { path: p });
+                }}
+              >
+                Reveal in Finder
+              </button>
+              <div className="desk-context-sep" />
+              <button
+                type="button"
+                className="desk-context-item"
+                role="menuitem"
+                onClick={() => void handleArchiveProject(contextMenu.project)}
+              >
+                Archive
+              </button>
+              <button
+                type="button"
+                className="desk-context-item danger"
+                role="menuitem"
+                onClick={() => void handleDeleteProjectPermanent(contextMenu.project)}
+              >
+                Delete Permanently
+              </button>
+            </>
+          )}
+        </div>
+      ) : null}
 
       {ingestingMedia && !pendingMedia && (!activeTab || !activeTab.isBlank) ? (
         <div className="desk-modal-backdrop">
