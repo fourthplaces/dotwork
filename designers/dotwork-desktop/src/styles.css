@@ -1857,6 +1857,38 @@ body,
   padding-top: 4px;
 }
 
+.desk-gallery-foot-left {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.desk-art-dir-input {
+  flex: 1;
+  min-width: 0;
+  height: 34px;
+  padding: 0 12px;
+  border-radius: 9px;
+  border: 1px solid rgba(236, 235, 230, 0.11);
+  background: rgba(236, 235, 230, 0.035);
+  color: var(--dw-ink);
+  font-family: var(--dw-font-sans);
+  font-size: 12px;
+  outline: none;
+  transition: border-color 120ms ease, background 120ms ease;
+}
+
+.desk-art-dir-input::placeholder {
+  color: rgba(236, 235, 230, 0.36);
+}
+
+.desk-art-dir-input:focus {
+  border-color: rgba(236, 235, 230, 0.3);
+  background: rgba(236, 235, 230, 0.06);
+}
+
 .desk-btn-synthesize {
   min-width: 124px;
   height: 34px;

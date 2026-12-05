@@ -176,6 +176,7 @@ pub struct SessionStore {
     events: broadcast::Sender<SessionEvent>,
     designer: Arc<dyn DesignerProvider>,
     vision: Arc<dyn VisionProvider>,
+    synthesizers: Arc<crate::synthesis::SynthesisRegistry>,
     live_bridge: Arc<LiveStudioBridge>,
     fallback_renderer: Option<Arc<dyn FrameRenderer>>,
     active_exports: std::sync::Mutex<HashMap<String, (String, ExportFormat)>>,
@@ -207,6 +208,7 @@ impl SessionStore {
             events,
             designer,
             vision,
+            synthesizers: Arc::new(crate::synthesis::SynthesisRegistry::with_builtins()),
             live_bridge: shared_live_bridge(),
             fallback_renderer,
             active_exports: std::sync::Mutex::new(HashMap::new()),
@@ -1464,105 +1466,97 @@ impl SessionStore {
         })
     }
 
-    /// Async Vision-enhanced synthesis: when targeting Brushwork (`brushwork-painting` or
-    /// `brushwork-storyboard`), runs the active Vision provider (native macOS CoreML Vision
-    /// `VNGenerateForegroundInstanceMaskRequest` on macOS, or Qwen layered decomposition in the
-    /// cloud) on visual sources that don't yet have a `cutout` derived layer, persists the
-    /// lifted cutout + alpha mask onto the project sources, and then runs `synthesize_style`.
+    /// Engine-agnostic async synthesis: dispatches to whichever registered [`EngineSynthesizer`]
+    /// owns `style_id`, gives it a generic [`SynthesisHost`] (Vision, AI Vision JSON, and live
+    /// `"synthesis_progress"` event broadcasting), persists any derived artifacts it produced,
+    /// and applies its `.pc` / stage outputs cleanly onto the session.
+    pub async fn synthesize_style_with_options(
+        &self,
+        session_id: &str,
+        style_id: &str,
+        author: &str,
+        art_direction: Option<String>,
+    ) -> Result<(SynthesizedOutput, Value), String> {
+        let (title, sources, sources_files, rev_now) = {
+            let guard = self.sessions.read().expect("session lock");
+            let s = guard
+                .get(session_id)
+                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            (s.title.clone(), s.sources.clone(), s.sources_files.clone(), s.rev)
+        };
+
+        struct StoreSynthesisHost<'a> {
+            store: &'a SessionStore,
+            session_id: String,
+            rev: u64,
+        }
+
+        impl crate::synthesis::SynthesisHost for StoreSynthesisHost<'_> {
+            fn vision_capabilities(&self) -> crate::vision::VisionCapabilities {
+                self.store.vision.capabilities()
+            }
+
+            fn ai_capabilities(&self) -> crate::designer::DesignerCapabilities {
+                self.store.designer.capabilities()
+            }
+
+            fn vision<'a>(
+                &'a self,
+                op: VisionOp,
+                image_bytes: &'a [u8],
+            ) -> crate::synthesis::HostVisionFuture<'a> {
+                self.store.vision.run(op, image_bytes)
+            }
+
+            fn ai_vision_json<'a>(
+                &'a self,
+                system_prompt: &'a str,
+                user_prompt: &'a str,
+                images: &'a [crate::designer::VisionImageInput],
+            ) -> crate::synthesis::HostAiJsonFuture<'a> {
+                self.store
+                    .designer
+                    .vision_json(system_prompt, user_prompt, images)
+            }
+
+            fn report_progress(&self, progress: crate::synthesis::SynthesisProgress) {
+                if let Ok(payload) = serde_json::to_value(&progress) {
+                    self.store
+                        .emit(&self.session_id, "synthesis_progress", self.rev, payload);
+                }
+            }
+        }
+
+        let req = crate::synthesis::SynthesisRequest {
+            run_id: format!("synth-{}", now_epoch_ms()),
+            style_id: style_id.to_string(),
+            title,
+            art_direction,
+            sources,
+            sources_files,
+        };
+        let host = StoreSynthesisHost {
+            store: self,
+            session_id: session_id.to_string(),
+            rev: rev_now,
+        };
+
+        let result = self.synthesizers.synthesize(&req, &host).await?;
+        self.apply_synthesized_output(session_id, result.output, result.derived_updates, author)
+    }
+
+    /// Convenience async wrapper calling `synthesize_style_with_options(..., None)`.
     pub async fn synthesize_style_with_vision(
         &self,
         session_id: &str,
         style_id: &str,
         author: &str,
     ) -> Result<(SynthesizedOutput, Value), String> {
-        if style_id == "brushwork-painting" || style_id == "brushwork-storyboard" {
-            let candidates: Vec<(String, Vec<u8>)> = {
-                let guard = self.sessions.read().expect("session lock");
-                let s = guard
-                    .get(session_id)
-                    .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
-                let limit = if style_id == "brushwork-storyboard" {
-                    s.sources.len()
-                } else {
-                    1
-                };
-                s.sources
-                    .iter()
-                    .filter_map(|src| {
-                        let already_cut = src.derived.iter().any(|d| d.kind == "cutout");
-                        if already_cut {
-                            return None;
-                        }
-                        if src.media_type.starts_with("image/") && src.media_type != "image/svg+xml" {
-                            let path = src.embedded_path.as_deref()?;
-                            let bytes = s.sources_files.get(path)?.clone();
-                            Some((src.id.clone(), bytes))
-                        } else if let Some(d) = src
-                            .derived
-                            .iter()
-                            .find(|d| d.kind == "pdf-page" || d.kind == "contact-sheet")
-                        {
-                            let bytes = s.sources_files.get(&d.path)?.clone();
-                            Some((src.id.clone(), bytes))
-                        } else {
-                            None
-                        }
-                    })
-                    .take(limit)
-                    .collect()
-            };
-
-            if !candidates.is_empty() && self.vision.capabilities().ready {
-                for (src_id, img_bytes) in candidates {
-                    if let Ok(res) = self.vision.run(VisionOp::Decompose, &img_bytes).await {
-                        let mut guard = self.sessions.write().expect("session lock");
-                        if let Some(s) = guard.get_mut(session_id) {
-                            if let Some(src) = s.sources.iter_mut().find(|item| item.id == src_id) {
-                                if let Some(cutout) = res.cutout_png {
-                                    let rel = format!("derived/{src_id}-cutout.png");
-                                    let dims = image::load_from_memory(&cutout)
-                                        .ok()
-                                        .map(|img| (img.width(), img.height()));
-                                    let fg_pal = ingest::extract_foreground_palette_from_bytes(&cutout, 7);
-                                    if !fg_pal.is_empty() {
-                                        src.palette = fg_pal;
-                                    }
-                                    s.sources_files.insert(rel.clone(), cutout);
-                                    src.derived.push(crate::dotproj::DerivedArtifact {
-                                        kind: "cutout".to_string(),
-                                        path: rel,
-                                        media_type: "image/png".to_string(),
-                                        width: dims.map(|d| d.0),
-                                        height: dims.map(|d| d.1),
-                                    });
-                                }
-                                if let Some(mask) = res.mask_png {
-                                    let rel = format!("derived/{src_id}-mask.png");
-                                    let dims = image::load_from_memory(&mask)
-                                        .ok()
-                                        .map(|img| (img.width(), img.height()));
-                                    s.sources_files.insert(rel.clone(), mask);
-                                    src.derived.push(crate::dotproj::DerivedArtifact {
-                                        kind: "mask".to_string(),
-                                        path: rel,
-                                        media_type: "image/png".to_string(),
-                                        width: dims.map(|d| d.0),
-                                        height: dims.map(|d| d.1),
-                                    });
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        self.synthesize_style(session_id, style_id, author)
+        self.synthesize_style_with_options(session_id, style_id, author, None)
+            .await
     }
 
-    /// Synthesize a Paperclip `.pc` target + playable Studio output (`brushwork-storyboard`,
-    /// `brushwork-painting`, `brushwork-abstract`, `skin-currents`, `html-card`) from this
-    /// session's attached media sources.
+    /// Synchronous fallback synthesis (delegates to `ingest::synthesize_project_style`).
     pub fn synthesize_style(
         &self,
         session_id: &str,
@@ -1578,13 +1572,36 @@ impl SessionStore {
         };
 
         let synth = ingest::synthesize_project_style(style_id, &title, &sources, &sources_files)?;
-        let palette = ingest::merged_project_palette(&sources);
+        self.apply_synthesized_output(session_id, synth, vec![], author)
+    }
 
+    fn apply_synthesized_output(
+        &self,
+        session_id: &str,
+        synth: SynthesizedOutput,
+        derived_updates: Vec<crate::synthesis::DerivedFileUpdate>,
+        author: &str,
+    ) -> Result<(SynthesizedOutput, Value), String> {
         let (rev, snap) = {
             let mut guard = self.sessions.write().expect("session lock");
             let s = guard
                 .get_mut(session_id)
                 .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+
+            for upd in derived_updates {
+                s.sources_files.insert(upd.artifact.path.clone(), upd.bytes);
+                if let Some(src) = s.sources.iter_mut().find(|item| item.id == upd.source_id) {
+                    if let Some(pal) = upd.refined_palette {
+                        if !pal.is_empty() {
+                            src.palette = pal;
+                        }
+                    }
+                    src.derived.retain(|d| d.path != upd.artifact.path);
+                    src.derived.push(upd.artifact);
+                }
+            }
+
+            let palette = ingest::merged_project_palette(&s.sources);
 
             let mut touched = Vec::new();
             for (path, content) in &synth.pc_files {
@@ -1614,8 +1631,8 @@ impl SessionStore {
                 s.preview_png = Some(prev.clone());
             }
 
-            // If targeting skin-currents and a design is loaded, apply the extracted palette onto it.
-            if synth.style_id == "skin-currents" {
+            // If targeting a render-module skin and a design is loaded, bind the extracted palette tokens.
+            if synth.render_module_id.is_some() {
                 if let Ok(d) = s.active_design_mut() {
                     let keys = ["gap", "deep", "far", "ink", "hot1", "hot2", "hot3"];
                     for (idx, k) in keys.iter().enumerate() {

@@ -56,11 +56,30 @@ pub struct DesignerTurnOutput {
     pub patch: DesignerPatch,
 }
 
+#[derive(Debug, Clone)]
+pub struct VisionImageInput {
+    pub mime_type: String,
+    pub data_base64: String,
+}
+
 pub type DesignerFuture<'a> = Pin<Box<dyn Future<Output = Result<DesignerTurnOutput, String>> + Send + 'a>>;
+pub type VisionJsonFuture<'a> = Pin<Box<dyn Future<Output = Result<Value, String>> + Send + 'a>>;
 
 pub trait DesignerProvider: Send + Sync {
     fn capabilities(&self) -> DesignerCapabilities;
     fn turn<'a>(&'a self, input: &'a DesignerTurnInput) -> DesignerFuture<'a>;
+
+    /// Generic multimodal Vision-LLM JSON helper available to any registered `EngineSynthesizer`.
+    /// Keeps `dotwork-server` completely engine-agnostic while letting engines request structured
+    /// visual art direction, scene decomposition, or layout interpretation.
+    fn vision_json<'a>(
+        &'a self,
+        _system_prompt: &'a str,
+        _user_prompt: &'a str,
+        _images: &'a [VisionImageInput],
+    ) -> VisionJsonFuture<'a> {
+        Box::pin(async { Err("Vision JSON is not supported by this provider.".to_string()) })
+    }
 }
 
 pub struct LlmDesignerProvider {
@@ -143,16 +162,40 @@ impl DesignerProvider for LlmDesignerProvider {
             })
         })
     }
+
+    fn vision_json<'a>(
+        &'a self,
+        system_prompt: &'a str,
+        user_prompt: &'a str,
+        images: &'a [VisionImageInput],
+    ) -> VisionJsonFuture<'a> {
+        Box::pin(async move {
+            if self.provider == "none" || self.api_key.is_empty() {
+                return Err("No LLM provider key configured on dotwork-server (set GEMINI_API_KEY or ANTHROPIC_API_KEY).".to_string());
+            }
+            let raw_text = match self.provider.as_str() {
+                "gemini" => self.call_gemini_raw(system_prompt, user_prompt, images).await?,
+                "anthropic" => self.call_anthropic_raw(system_prompt, user_prompt, images).await?,
+                other => return Err(format!("Unsupported LLM provider \"{other}\".")),
+            };
+            extract_json_value(&raw_text)
+        })
+    }
 }
 
 impl LlmDesignerProvider {
-    async fn call_gemini(&self, system: &str, input: &DesignerTurnInput) -> Result<String, String> {
-        let mut parts = vec![json!({ "text": input.prompt })];
-        for frame in input.frames_base64.iter().take(3) {
-            let clean = frame.split(',').next_back().unwrap_or(frame);
+    async fn call_gemini_raw(
+        &self,
+        system: &str,
+        prompt: &str,
+        images: &[VisionImageInput],
+    ) -> Result<String, String> {
+        let mut parts = vec![json!({ "text": prompt })];
+        for img in images.iter().take(4) {
+            let clean = img.data_base64.split(',').next_back().unwrap_or(&img.data_base64);
             if !clean.is_empty() {
                 parts.push(json!({
-                    "inline_data": { "mime_type": "image/png", "data": clean }
+                    "inline_data": { "mime_type": img.mime_type, "data": clean }
                 }));
             }
         }
@@ -166,7 +209,7 @@ impl LlmDesignerProvider {
             .json(&json!({
                 "system_instruction": { "parts": [{ "text": system }] },
                 "contents": [{ "role": "user", "parts": parts }],
-                "generationConfig": { "responseMimeType": "application/json", "temperature": 0.4 }
+                "generationConfig": { "responseMimeType": "application/json", "temperature": 0.35 }
             }))
             .send()
             .await
@@ -183,18 +226,23 @@ impl LlmDesignerProvider {
             .ok_or_else(|| "Gemini returned no text content.".to_string())
     }
 
-    async fn call_anthropic(&self, system: &str, input: &DesignerTurnInput) -> Result<String, String> {
+    async fn call_anthropic_raw(
+        &self,
+        system: &str,
+        prompt: &str,
+        images: &[VisionImageInput],
+    ) -> Result<String, String> {
         let mut content = Vec::new();
-        for frame in input.frames_base64.iter().take(3) {
-            let clean = frame.split(',').next_back().unwrap_or(frame);
+        for img in images.iter().take(4) {
+            let clean = img.data_base64.split(',').next_back().unwrap_or(&img.data_base64);
             if !clean.is_empty() {
                 content.push(json!({
                     "type": "image",
-                    "source": { "type": "base64", "media_type": "image/png", "data": clean }
+                    "source": { "type": "base64", "media_type": img.mime_type, "data": clean }
                 }));
             }
         }
-        content.push(json!({ "type": "text", "text": input.prompt }));
+        content.push(json!({ "type": "text", "text": prompt }));
 
         let resp = self
             .http
@@ -203,7 +251,7 @@ impl LlmDesignerProvider {
             .header("anthropic-version", "2023-06-01")
             .json(&json!({
                 "model": self.model,
-                "max_tokens": 1024,
+                "max_tokens": 3072,
                 "system": system,
                 "messages": [{ "role": "user", "content": content }]
             }))
@@ -221,6 +269,49 @@ impl LlmDesignerProvider {
             .map(str::to_string)
             .ok_or_else(|| "Anthropic returned no text content.".to_string())
     }
+
+    async fn call_gemini(&self, system: &str, input: &DesignerTurnInput) -> Result<String, String> {
+        let images: Vec<VisionImageInput> = input
+            .frames_base64
+            .iter()
+            .take(3)
+            .map(|f| VisionImageInput {
+                mime_type: "image/png".to_string(),
+                data_base64: f.clone(),
+            })
+            .collect();
+        self.call_gemini_raw(system, &input.prompt, &images).await
+    }
+
+    async fn call_anthropic(&self, system: &str, input: &DesignerTurnInput) -> Result<String, String> {
+        let images: Vec<VisionImageInput> = input
+            .frames_base64
+            .iter()
+            .take(3)
+            .map(|f| VisionImageInput {
+                mime_type: "image/png".to_string(),
+                data_base64: f.clone(),
+            })
+            .collect();
+        self.call_anthropic_raw(system, &input.prompt, &images).await
+    }
+}
+
+fn extract_json_value(raw: &str) -> Result<Value, String> {
+    let trimmed = raw.trim();
+    if let Ok(v) = serde_json::from_str::<Value>(trimmed) {
+        return Ok(v);
+    }
+    if let Some(start) = trimmed.find('{') {
+        if let Some(end) = trimmed.rfind('}') {
+            if end > start {
+                if let Ok(v) = serde_json::from_str::<Value>(&trimmed[start..=end]) {
+                    return Ok(v);
+                }
+            }
+        }
+    }
+    Err("Vision LLM did not return valid JSON.".to_string())
 }
 
 fn build_system_prompt(input: &DesignerTurnInput) -> String {

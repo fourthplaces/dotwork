@@ -142,6 +142,8 @@ export interface SynthesisProgressState {
   stages: string[];
   activeIdx: number;
   progress: number;
+  detail?: string | null;
+  previewDataUrl?: string | null;
 }
 
 const GALAXY_DOTS = Array.from({ length: 108 }, (_, i) => {
@@ -331,7 +333,7 @@ export const MediaStylePickerModal: React.FC<{
   pending: CreatedFromMediaReply;
   busy: boolean;
   synthesisProgress?: SynthesisProgressState | null;
-  onApplyStyle: (styleId: string) => void;
+  onApplyStyle: (styleId: string, artDirection?: string) => void;
   onChangeMedia?: () => void;
   onClose: () => void;
 }> = ({ pending, busy, synthesisProgress, onApplyStyle, onChangeMedia, onClose }) => {
@@ -341,6 +343,7 @@ export const MediaStylePickerModal: React.FC<{
     styleSuggestions.options[0]?.id ??
     'brushwork-painting';
   const [selectedStyle, setSelectedStyle] = useState<string>(recommended);
+  const [artDirection, setArtDirection] = useState<string>('');
 
   useEffect(() => {
     setSelectedStyle(recommended);
@@ -358,11 +361,12 @@ export const MediaStylePickerModal: React.FC<{
       styleId: selectedStyle,
       styleLabel:
         styleSuggestions.options.find((o) => o.id === selectedStyle)?.label ?? 'Project',
-      stages: ['Processing media', 'Synthesizing style', 'Loading Designer'],
+      stages: ['Connecting to engine…'],
       activeIdx: 0,
-      progress: 0.25,
+      progress: 0.1,
     };
     const accent = palette[0] ?? '#7fd8f0';
+    const liveThumb = prog.previewDataUrl ?? primaryThumb;
     return (
       <div className="desk-modal-backdrop">
         <div
@@ -376,8 +380,8 @@ export const MediaStylePickerModal: React.FC<{
               className="desk-synth-glow"
               style={{ background: `radial-gradient(circle, ${accent}40 0%, transparent 70%)` }}
             />
-            {primaryThumb ? (
-              <img src={primaryThumb} alt={primaryFile} className="desk-synth-thumb" />
+            {liveThumb ? (
+              <img src={liveThumb} alt={primaryFile} className="desk-synth-thumb" />
             ) : (
               <div className="desk-synth-thumb-fallback">
                 <span className="desk-loader-ring" />
@@ -386,7 +390,7 @@ export const MediaStylePickerModal: React.FC<{
           </div>
 
           <div className="desk-synth-title">Synthesizing {prog.styleLabel}…</div>
-          <div className="desk-synth-sub">{primaryFile}</div>
+          <div className="desk-synth-sub">{prog.detail ?? primaryFile}</div>
 
           <div className="desk-synth-bar-track">
             <div
@@ -503,21 +507,33 @@ export const MediaStylePickerModal: React.FC<{
         </div>
 
         <div className="desk-gallery-modal-foot">
-          {onChangeMedia ? (
-            <button
-              type="button"
-              className="desk-btn-quiet"
-              onClick={onChangeMedia}
-            >
-              Choose different media
-            </button>
-          ) : (
-            <span />
-          )}
+          <div className="desk-gallery-foot-left">
+            <input
+              type="text"
+              className="desk-art-dir-input"
+              placeholder="Optional art direction (e.g. turn each building into a 3D tower)…"
+              value={artDirection}
+              onChange={(e) => setArtDirection(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  onApplyStyle(selectedStyle, artDirection.trim() || undefined);
+                }
+              }}
+            />
+            {onChangeMedia ? (
+              <button
+                type="button"
+                className="desk-btn-quiet"
+                onClick={onChangeMedia}
+              >
+                Change media
+              </button>
+            ) : null}
+          </div>
           <button
             type="button"
             className="desk-btn-primary desk-btn-synthesize"
-            onClick={() => onApplyStyle(selectedStyle)}
+            onClick={() => onApplyStyle(selectedStyle, artDirection.trim() || undefined)}
           >
             Synthesize
           </button>

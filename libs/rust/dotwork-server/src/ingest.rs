@@ -625,7 +625,8 @@ public token radius  = 14px\n",
     )
 }
 
-/// Inspect attached media and propose concrete style directions for Studio UI & MCP agents.
+/// Inspect attached media and propose concrete style directions by querying all registered
+/// engine synthesizers (zero hardcoded engine logic in core ingestion).
 pub fn suggest_styles_for_sources(sources: &[ProjectSourceItem]) -> StyleSuggestionSet {
     let image_count = sources
         .iter()
@@ -642,63 +643,19 @@ pub fn suggest_styles_for_sources(sources: &[ProjectSourceItem]) -> StyleSuggest
 
     let prompt = if image_count > 1 {
         format!(
-            "Detected {image_count} images. Should these become a multi-scene Brushwork storyboard, a single painterly piece, or a palette-driven shader study?"
+            "Detected {image_count} images. Pick a style to synthesize across your registered engines:"
         )
     } else if video_count > 0 {
         format!(
-            "Extracted motion contact sheet from {video_count} video clip(s). Pick a live visual direction to synthesize into Paperclip `.pc`:"
+            "Extracted motion contact sheet from {video_count} video clip(s). Choose a style to synthesize:"
         )
     } else if image_count == 1 {
-        "Extracted palette & geometry from your image. How would you like to bring it to life?".to_string()
+        "Choose a style to bring your artwork to life:".to_string()
     } else {
-        "Choose a live Paperclip target to start this project:".to_string()
+        "Choose a style to start this project:".to_string()
     };
 
-    let mut options = Vec::new();
-    if image_count > 1 {
-        options.push(StyleOption {
-            id: "brushwork-storyboard".to_string(),
-            label: format!("Brushwork Storyboard ({image_count} Scenes)"),
-            target: "dotwork/brushwork".to_string(),
-            badge: "Brushwork".to_string(),
-            description: "Convert each dropped image into a painterly particle scene with wind transitions between them.".to_string(),
-            recommended: true,
-        });
-    }
-    if image_count >= 1 || video_count >= 1 {
-        options.push(StyleOption {
-            id: "brushwork-painting".to_string(),
-            label: "Painterly Brushwork".to_string(),
-            target: "dotwork/brushwork".to_string(),
-            badge: "Brushwork".to_string(),
-            description: "Sample your visual attachment into live painterly particle strokes with drift, glows, and oil/ink/chalk looks.".to_string(),
-            recommended: image_count == 1,
-        });
-    }
-    options.push(StyleOption {
-        id: "skin-currents".to_string(),
-        label: "Currents Flow Shader".to_string(),
-        target: "dotwork/skin".to_string(),
-        badge: "WGSL".to_string(),
-        description: "Generate a `pc/skin.pc` WGSL shader study driven by your extracted `pc/theme.pc` color tokens.".to_string(),
-        recommended: image_count == 0 && video_count > 0,
-    });
-    options.push(StyleOption {
-        id: "brushwork-abstract".to_string(),
-        label: "3D Particle Sculpture".to_string(),
-        target: "dotwork/brushwork".to_string(),
-        badge: "3D Brushwork".to_string(),
-        description: "Generate a procedural 3D galaxy/whirlwind/earth particle study colored by your inspiration palette.".to_string(),
-        recommended: image_count == 0 && video_count == 0,
-    });
-    options.push(StyleOption {
-        id: "html-card".to_string(),
-        label: "HTML / React Card".to_string(),
-        target: "html".to_string(),
-        badge: "HTML/CSS".to_string(),
-        description: "Generate an explicit zero-cascade `pc/card.pc` web component themed with your extracted tokens.".to_string(),
-        recommended: false,
-    });
+    let options = crate::synthesis::SynthesisRegistry::with_builtins().suggest_styles(sources);
 
     StyleSuggestionSet {
         prompt,

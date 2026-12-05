@@ -416,110 +416,103 @@ export function App(): React.ReactElement {
   }, [refreshGallery]);
 
   const handlePendingApplyStyle = useCallback(
-    async (styleId: string) => {
+    async (styleId: string, artDirection?: string) => {
       if (!pendingMedia) return;
       const opt = pendingMedia.styleSuggestions.options.find((o) => o.id === styleId);
       const styleLabel = opt?.label ?? styleId;
-      const stages =
-        styleId === 'brushwork-painting' || styleId === 'brushwork-storyboard'
-          ? [
-              'Lifting subject with CoreML Vision',
-              'Sampling painterly brushstrokes & bones',
-              'Generating theme.pc & brushwork.pc',
-              'Loading Designer',
-            ]
-          : styleId === 'html-card'
-            ? [
-                'Extracting tokens into theme.pc',
-                'Generating card.pc component',
-                'Compiling live HTML / React preview',
-                'Loading Designer',
-              ]
-            : styleId === 'skin-currents'
-              ? [
-                  'Extracting palette into theme.pc',
-                  'Binding WGSL Currents shader',
-                  'Loading GPU Designer',
-                ]
-              : [
-                  'Extracting palette into theme.pc',
-                  'Composing 3D particle sculpture',
-                  'Loading Designer',
-                ];
+      const expectedTarget = opt?.target;
 
       setMediaBusy(true);
       setError(null);
       setSynthesisProgress({
         styleId,
         styleLabel,
-        stages,
+        stages: ['Starting engine pipeline…'],
         activeIdx: 0,
-        progress: 0.14,
+        progress: 0.08,
+        detail: 'Waiting for engine progress',
       });
 
-      let stepIdx = 0;
-      const stepTimer = setInterval(() => {
-        stepIdx = Math.min(stepIdx + 1, Math.max(0, stages.length - 2));
-        const pct = Math.min(0.86, 0.18 + (stepIdx / Math.max(1, stages.length - 1)) * 0.68);
-        setSynthesisProgress((cur) =>
-          cur ? { ...cur, activeIdx: stepIdx, progress: pct } : cur,
-        );
-      }, 650);
+      // Subscribe directly to real engine-emitted `synthesis_progress` events over SSE —
+      // Desktop UI knows nothing about any engine's internal steps!
+      let es: EventSource | null = null;
+      try {
+        es = new EventSource(`${pendingMedia.opened.endpoint}/events`);
+        es.onmessage = (ev) => {
+          try {
+            const msg = JSON.parse(ev.data) as {
+              type?: string;
+              payload?: {
+                styleId?: string;
+                styleLabel?: string;
+                steps?: string[];
+                stepIndex?: number;
+                fraction?: number;
+                detail?: string | null;
+                previewDataUrl?: string | null;
+              };
+            };
+            if (msg.type === 'synthesis_progress' && msg.payload) {
+              const p = msg.payload;
+              setSynthesisProgress({
+                styleId: p.styleId ?? styleId,
+                styleLabel: p.styleLabel ?? styleLabel,
+                stages: p.steps && p.steps.length > 0 ? p.steps : ['Synthesizing…'],
+                activeIdx: typeof p.stepIndex === 'number' ? p.stepIndex : 0,
+                progress: typeof p.fraction === 'number' ? p.fraction : 0.5,
+                detail: p.detail ?? null,
+                previewDataUrl: p.previewDataUrl ?? null,
+              });
+            }
+          } catch {
+            // ignore non-JSON keepalive events
+          }
+        };
+      } catch {
+        // SSE optional fallback
+      }
 
       try {
         const updated = await invoke<OpenedTab>('project_apply_style_and_save', {
           sessionId: pendingMedia.opened.sessionId,
           path: pendingMedia.opened.path,
           styleId,
+          artDirection: artDirection ?? null,
         });
-        clearInterval(stepTimer);
 
         const targetId =
-          styleId === 'html-card'
+          expectedTarget ??
+          (updated.engine === 'html'
             ? 'html'
-            : styleId === 'skin-currents'
+            : updated.renderModuleId
               ? 'dotwork/skin'
-              : 'dotwork/brushwork';
+              : 'dotwork/brushwork');
         const activePcPath =
-          styleId === 'html-card'
+          targetId === 'html'
             ? 'card.pc'
-            : styleId === 'skin-currents'
+            : targetId === 'dotwork/skin'
               ? 'skin.pc'
               : 'brushwork.pc';
-
-        setSynthesisProgress({
-          styleId,
-          styleLabel,
-          stages,
-          activeIdx: stages.length - 1,
-          progress: 0.96,
-        });
 
         activateOrAddTab({
           ...updated,
           isBlank: false,
           targetId,
-          engine:
-            styleId === 'html-card'
-              ? 'html'
-              : styleId === 'skin-currents'
-                ? 'render-module'
-                : updated.engine,
           activePcPath,
         });
         setDrawerRefreshToken((n) => n + 1);
         void refreshGallery();
 
-        // Keep the loader up briefly while the newly mounted Designer paints its first frame
-        await new Promise((resolve) => setTimeout(resolve, 320));
+        // Hold the 100% engine-reported state briefly while the newly mounted Designer paints
+        await new Promise((resolve) => setTimeout(resolve, 260));
         setSynthesisProgress(null);
         setPendingMedia(null);
         flashNotice(`Synthesized "${updated.title}"`);
       } catch (err) {
-        clearInterval(stepTimer);
         setSynthesisProgress(null);
         setError(err instanceof Error ? err.message : String(err));
       } finally {
+        es?.close();
         setMediaBusy(false);
       }
     },
@@ -1716,7 +1709,9 @@ export function App(): React.ReactElement {
           pending={pendingMedia}
           busy={mediaBusy}
           synthesisProgress={synthesisProgress}
-          onApplyStyle={(styleId) => void handlePendingApplyStyle(styleId)}
+          onApplyStyle={(styleId, artDirection) =>
+            void handlePendingApplyStyle(styleId, artDirection)
+          }
           onChangeMedia={() => {
             const targetTab = tabs.find((t) => t.sessionId === pendingMedia.opened.sessionId);
             setPendingMedia(null);

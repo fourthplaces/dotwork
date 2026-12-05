@@ -1243,7 +1243,109 @@ async fn run_real_coreml_magic_drop_from_env() {
     }
 
     let dotproj_bytes = store.export_dotproj(&sid, None).expect("export .dotproj");
-    std::fs::write(out_dir.join("blue-morpho.dotproj"), &dotproj_bytes)
-        .expect("write blue-morpho.dotproj");
-    println!("WROTE blue-morpho.dotproj: {} bytes", dotproj_bytes.len());
+    std::fs::write(out_dir.join("project.dotproj"), &dotproj_bytes)
+        .expect("write project.dotproj");
+    println!("WROTE project.dotproj: {} bytes", dotproj_bytes.len());
+}
+
+#[tokio::test]
+async fn engine_synthesizer_streams_progress_and_builds_3d_skyline_entities() {
+    use image::{ImageBuffer, ImageFormat, Rgba};
+    use std::io::Cursor;
+
+    // Synthesize a clean wide watercolor skyline test fixture (pastel sky + 5 vertical towers + foliage)
+    let (w, h) = (360u32, 160u32);
+    let mut img = ImageBuffer::from_pixel(w, h, Rgba([0, 0, 0, 0]));
+    for y in 12..108 {
+        for x in 10..350 {
+            img.put_pixel(x, y, Rgba([212, 228, 244, 255])); // soft pastel sky wash
+        }
+    }
+    let towers = [
+        (36u32, 74u32, 62u32, Rgba([185, 118, 72, 255])),
+        (82, 128, 26, Rgba([92, 126, 176, 255])),
+        (138, 176, 32, Rgba([214, 182, 108, 255])),
+        (188, 240, 44, Rgba([112, 152, 188, 255])),
+        (252, 308, 28, Rgba([106, 132, 180, 255])),
+    ];
+    for (x0, x1, y0, col) in towers {
+        for y in y0..138 {
+            for x in x0..x1 {
+                let is_edge = x == x0 || x == x1 - 1 || y == y0;
+                img.put_pixel(x, y, if is_edge { Rgba([42, 46, 58, 255]) } else { col });
+            }
+        }
+    }
+    for y in 134..152 {
+        for x in 20..340 {
+            img.put_pixel(x, y, Rgba([98, 146, 118, 255])); // foreground foliage
+        }
+    }
+    let mut png_bytes = Vec::new();
+    image::DynamicImage::ImageRgba8(img)
+        .write_to(&mut Cursor::new(&mut png_bytes), ImageFormat::Png)
+        .unwrap();
+
+    let store = SessionStore::new(
+        LlmDesignerProvider::from_env(),
+        AutoVisionProvider::from_env(),
+        false,
+    );
+    let mut rx = store.subscribe();
+    let (sid, _, _) = store
+        .open_session(OpenSessionInput {
+            title: Some("Skyline Test".to_string()),
+            engine: Some("particle".to_string()),
+            ..Default::default()
+        })
+        .unwrap();
+    store
+        .ingest_attachments(
+            &sid,
+            vec![dotwork_server::ingest::AttachmentInput {
+                filename: "skyline.png".to_string(),
+                bytes: Some(png_bytes),
+                disk_path: None,
+                media_type: Some("image/png".to_string()),
+                role: None,
+                note: None,
+            }],
+            "designer",
+        )
+        .unwrap();
+
+    let (synth, _snap) = store
+        .synthesize_style_with_options(&sid, "brushwork-painting", "designer", None)
+        .await
+        .expect("synthesize 3D skyline");
+
+    // Collect real engine-emitted `synthesis_progress` events from the session event bus!
+    let mut progress_events = Vec::new();
+    while let Ok(ev) = rx.try_recv() {
+        if ev.event_type == "synthesis_progress" {
+            progress_events.push(ev);
+        }
+    }
+    assert!(
+        progress_events.len() >= 3,
+        "expected engine-emitted synthesis_progress events, got {}",
+        progress_events.len()
+    );
+
+    let book: Value = serde_json::from_slice(synth.book_json.as_ref().unwrap()).unwrap();
+    let ents = book["entities"].as_object().unwrap();
+    let building_keys: Vec<_> = ents.keys().filter(|k| k.starts_with("building_")).collect();
+    assert!(
+        building_keys.len() >= 4,
+        "expected individual 3D building entities, got {building_keys:?}"
+    );
+    // Verify buildings actually carry 3D `z` coordinates!
+    let first_paint = book["paintings"][format!("skyline.{}", building_keys[0])].as_object().unwrap();
+    assert!(
+        first_paint.contains_key("z"),
+        "expected 3D z coordinates on extruded building painting"
+    );
+    // Verify generated Paperclip validates with zero errors!
+    let validation = store.validate_pc_workspace(&sid, false).unwrap();
+    assert_eq!(validation["ok"], true, "validation failed: {validation}");
 }

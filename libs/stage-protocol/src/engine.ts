@@ -189,6 +189,36 @@ export type RenderEngineHostContext = {
   };
 };
 
+export type SynthesisProgressEvent = {
+  runId: string;
+  targetId: string;
+  styleId: string;
+  styleLabel: string;
+  stepIndex: number;
+  totalSteps: number;
+  steps: string[];
+  label: string;
+  detail?: string | null;
+  fraction: number;
+  previewDataUrl?: string | null;
+};
+
+export type EngineSynthesisStyle = {
+  id: string;
+  label: string;
+  target: string;
+  badge: string;
+  description: string;
+  recommended: boolean;
+};
+
+export interface EngineSynthesisHost {
+  reportProgress: (event: SynthesisProgressEvent) => void;
+  vision?: (op: 'cutout' | 'decompose', imageBase64: string) => Promise<unknown>;
+  aiVisionJson?: (systemPrompt: string, userPrompt: string, imagesBase64: string[]) => Promise<unknown>;
+  writePc?: (path: string, content: string) => Promise<void>;
+}
+
 export interface RenderEnginePlugin {
   readonly targetId: string;
   readonly capabilities: EngineCapabilities;
@@ -198,6 +228,14 @@ export interface RenderEnginePlugin {
   dropActions?: (kind: DropSourceKind) => DropActionSpec[];
   /** Self-describing AI/MCP manifest so agents immediately know how to author for this engine. */
   readonly aiManifest?: EngineAiManifest;
+  /** Optional engine-owned media synthesis flywheel (for vibe-coded custom JS/TS engines). */
+  readonly synthesis?: {
+    suggestStyles?: (sources: Array<{ filename: string; mediaType: string }>) => EngineSynthesisStyle[];
+    synthesize?: (
+      req: { styleId: string; title: string; artDirection?: string | null; sources: unknown[] },
+      host: EngineSynthesisHost,
+    ) => Promise<void>;
+  };
   createHost: (ctx: RenderEngineHostContext) => StageHost;
 }
 

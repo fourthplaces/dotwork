@@ -67,6 +67,7 @@ mod routes;
 mod server;
 pub mod session_routes;
 pub mod sessions;
+pub mod synthesis;
 pub mod vision;
 mod watch;
 

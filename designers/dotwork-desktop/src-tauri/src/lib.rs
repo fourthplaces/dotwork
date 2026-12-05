@@ -744,11 +744,12 @@ async fn project_apply_style_and_save(
     session_id: String,
     path: String,
     style_id: String,
+    art_direction: Option<String>,
 ) -> Result<OpenedSession, String> {
     let (synth, snap) = state
         .server
         .store()
-        .synthesize_style_with_vision(&session_id, &style_id, "designer")
+        .synthesize_style_with_options(&session_id, &style_id, "designer", art_direction)
         .await?;
     if path.ends_with(".dotproj") {
         write_dotproj_atomic(state.server.store(), &session_id, &path)?;

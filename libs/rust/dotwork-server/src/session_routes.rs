@@ -916,8 +916,14 @@ async fn synthesize_style(
         .and_then(Value::as_str)
         .unwrap_or("designer")
         .to_string();
+    let art_direction = val
+        .get("artDirection")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
     match store
-        .synthesize_style_with_vision(&id, &style_id, &author)
+        .synthesize_style_with_options(&id, &style_id, &author, art_direction)
         .await
     {
         Ok((synth, snapshot)) => ok_json(json!({
