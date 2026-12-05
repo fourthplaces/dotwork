@@ -1934,18 +1934,8 @@ export function App(): React.ReactElement {
           pending={pendingMedia}
           busy={mediaBusy}
           synthesisProgress={synthesisProgress}
-          onApplyStyle={(styleId, artDirection) =>
-            void handlePendingApplyStyle(styleId, artDirection)
-          }
-          onChangeMedia={() => {
-            const targetTab = tabs.find((t) => t.sessionId === pendingMedia.opened.sessionId);
-            setPendingMedia(null);
-            if (targetTab) {
-              void pickMediaForTab(targetTab);
-            } else {
-              void createFromMediaDialog();
-            }
-          }}
+          onApplyStyle={(styleId) => void handlePendingApplyStyle(styleId)}
+          onBack={handleClosePendingMedia}
           onClose={handleClosePendingMedia}
         />
       ) : null}

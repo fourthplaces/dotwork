@@ -333,17 +333,16 @@ export const MediaStylePickerModal: React.FC<{
   pending: CreatedFromMediaReply;
   busy: boolean;
   synthesisProgress?: SynthesisProgressState | null;
-  onApplyStyle: (styleId: string, artDirection?: string) => void;
-  onChangeMedia?: () => void;
+  onApplyStyle: (styleId: string) => void;
+  onBack?: () => void;
   onClose: () => void;
-}> = ({ pending, busy, synthesisProgress, onApplyStyle, onChangeMedia, onClose }) => {
+}> = ({ pending, busy, synthesisProgress, onApplyStyle, onBack, onClose }) => {
   const { opened, sources, styleSuggestions } = pending;
   const recommended =
     styleSuggestions.options.find((o) => o.recommended)?.id ??
     styleSuggestions.options[0]?.id ??
     'brushwork-painting';
   const [selectedStyle, setSelectedStyle] = useState<string>(recommended);
-  const [artDirection, setArtDirection] = useState<string>('');
 
   useEffect(() => {
     setSelectedStyle(recommended);
@@ -435,35 +434,15 @@ export const MediaStylePickerModal: React.FC<{
         aria-label="Choose your style"
       >
         <div className="desk-gallery-modal-head">
-          <div>
-            <div className="desk-gallery-modal-title">Choose your style</div>
-          </div>
-
-          <div className="desk-gallery-modal-meta">
-            <div className="desk-media-pill" title={primaryFile}>
-              {primaryThumb ? (
-                <img src={primaryThumb} alt="" className="desk-media-pill-thumb" />
-              ) : null}
-              <span className="desk-media-pill-name">
-                {sources.length > 1 ? `${primaryFile} +${sources.length - 1}` : primaryFile}
-              </span>
-              {palette.length > 0 ? (
-                <span className="desk-media-pill-dots" aria-hidden="true">
-                  {palette.slice(0, 4).map((hex) => (
-                    <span key={hex} className="desk-media-pill-dot" style={{ background: hex }} />
-                  ))}
-                </span>
-              ) : null}
-            </div>
-            <button
-              type="button"
-              className="desk-export-dismiss"
-              onClick={onClose}
-              aria-label="Close"
-            >
-              ×
-            </button>
-          </div>
+          <div className="desk-gallery-modal-title">Choose your style</div>
+          <button
+            type="button"
+            className="desk-export-dismiss"
+            onClick={onClose}
+            aria-label="Close"
+          >
+            ×
+          </button>
         </div>
 
         {/* Visual Style Gallery */}
@@ -507,35 +486,26 @@ export const MediaStylePickerModal: React.FC<{
         </div>
 
         <div className="desk-gallery-modal-foot">
-          <div className="desk-gallery-foot-left">
-            <input
-              type="text"
-              className="desk-art-dir-input"
-              placeholder="Optional art direction (e.g. turn each building into a 3D tower)…"
-              value={artDirection}
-              onChange={(e) => setArtDirection(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') {
-                  onApplyStyle(selectedStyle, artDirection.trim() || undefined);
-                }
-              }}
-            />
-            {onChangeMedia ? (
-              <button
-                type="button"
-                className="desk-btn-quiet"
-                onClick={onChangeMedia}
-              >
-                Change media
-              </button>
-            ) : null}
-          </div>
+          <button
+            type="button"
+            className="desk-btn-ghost"
+            onClick={onBack ?? onClose}
+          >
+            <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M10 3.5 5.5 8 10 12.5" />
+            </svg>
+            <span>Back</span>
+          </button>
           <button
             type="button"
             className="desk-btn-primary desk-btn-synthesize"
-            onClick={() => onApplyStyle(selectedStyle, artDirection.trim() || undefined)}
+            onClick={() => onApplyStyle(selectedStyle)}
           >
-            Synthesize
+            <svg width="13" height="13" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+              <path d="M8 1.5c.35 2.85 1.15 4.15 4 4.5-2.85.35-3.65 1.65-4 4.5-.35-2.85-1.15-4.15-4-4.5 2.85-.35 3.65-1.65 4-4.5Z" />
+              <path d="M12.8 9.8c.2 1.25.55 1.8 1.8 2-1.25.2-1.6.75-1.8 2-.2-1.25-.55-1.8-1.8-2 1.25-.2 1.6-.75 1.8-2Z" fillOpacity="0.82" />
+            </svg>
+            <span>Bring to life</span>
           </button>
         </div>
       </div>
