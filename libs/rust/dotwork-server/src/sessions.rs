@@ -3377,15 +3377,11 @@ public component {comp_name} {{\n\
             self.remove_presence(session_id, "agent:chat");
 
             let (synth, snap, cp_id) = res?;
-            let src_note = if source_names.is_empty() {
-                String::new()
+            let reply = if source_names.is_empty() {
+                synth.summary.clone()
             } else {
-                format!(" from {}", source_names.join(", "))
+                format!("{} Rebuilt fresh from {}.", synth.summary, source_names.join(", "))
             };
-            let reply = format!(
-                "{} (re-rendered{} — undo anytime in History).",
-                synth.summary, src_note
-            );
             let rev = snap.get("rev").and_then(Value::as_u64).unwrap_or(0);
             self.emit(
                 session_id,

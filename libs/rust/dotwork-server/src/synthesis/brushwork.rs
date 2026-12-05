@@ -844,26 +844,23 @@ impl EngineSynthesizer for BrushworkSynthesizer {
             let mood_suffix = hints
                 .mood_label
                 .as_deref()
-                .map(|m| format!(" ({m} palette)"))
+                .map(|m| format!(" with a {m} feel"))
                 .unwrap_or_default();
             let summary = if let Some(ref feeling) = sketch_feeling_note {
                 format!(
-                    "Detected rough sketch, illustrated it up front ({feeling}), and synthesized {} lively Brushwork scene(s) into `pc/brushwork.pc` + `pc/theme.pc`.",
-                    scenes.len()
+                    "Turned your rough sketch into a full-color {feeling} illustration and painted it onto the canvas with gentle motion."
                 )
             } else {
                 match (any_coreml_cutout, any_wing_rig) {
                     (true, true) => format!(
-                        "Lifted foreground subject via macOS CoreML Vision, rigged 3D hinged wing Bone + Joint chains, and synthesized {} Brushwork scene(s){mood_suffix} into `pc/brushwork.pc` + `pc/theme.pc`.",
+                        "Lifted your subject off the background, added gentle wing motion, and set up {} live views (Hover, Soar, and Perched){mood_suffix}.",
                         scenes.len()
                     ),
                     (true, false) => format!(
-                        "Lifted foreground subject via macOS CoreML Vision and synthesized {} Brushwork scene(s){mood_suffix} into `pc/brushwork.pc` + `pc/theme.pc`.",
-                        scenes.len()
+                        "Lifted your subject off the background and painted it onto the canvas with soft motion{mood_suffix}."
                     ),
                     _ => format!(
-                        "Synthesized {} Brushwork scene(s){mood_suffix} into `pc/brushwork.pc` + `pc/theme.pc`.",
-                        scenes.len()
+                        "Painted your image onto the canvas with gentle atmospheric motion{mood_suffix}."
                     ),
                 }
             };
@@ -1523,7 +1520,7 @@ where
             book_json: Some(book_bytes),
             preview_png,
             summary: format!(
-                "Decomposed skyline into {} individual 3D volumetric particle buildings + drifting watercolor sky wash + swaying foreground foliage into `pc/brushwork.pc` + `pc/theme.pc`.",
+                "Built a 3D painterly skyline with {} layered buildings, a drifting watercolor sky, and softly swaying foreground foliage.",
                 buildings.len()
             ),
         },
@@ -2256,7 +2253,7 @@ fn synthesize_abstract(
             pc_entries,
             book_json: Some(book_bytes),
             preview_png: None,
-            summary: "Synthesized a 2-scene 3D Brushwork sculpture themed from your sources into `pc/brushwork.pc`.".to_string(),
+            summary: "Created a 2-scene 3D painterly sculpture using the colors from your media.".to_string(),
         },
         derived_updates: vec![],
     })
@@ -2722,7 +2719,7 @@ mod sketch_illustration_tests {
             "should emit an illustrated derived artifact for rough sketches"
         );
         assert!(
-            res.output.summary.contains("Detected rough sketch"),
+            res.output.summary.contains("rough sketch"),
             "summary should note sketch illustration: {}",
             res.output.summary
         );

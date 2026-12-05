@@ -138,7 +138,7 @@ public component InspiredCurrents {{\n\
                     pc_entries,
                     book_json: None,
                     preview_png: None,
-                    summary: "Generated `pc/skin.pc` + `pc/theme.pc` and bound extracted palette tokens to the Currents WGSL shader."
+                    summary: "Styled the canvas as a flowing atmospheric background using the colors pulled from your media."
                         .to_string(),
                 },
                 derived_updates: vec![],

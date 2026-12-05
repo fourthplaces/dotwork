@@ -256,7 +256,7 @@ public component InspirationCard {{\n\
                     pc_entries,
                     book_json: None,
                     preview_png: None,
-                    summary: "Generated `pc/card.pc` + `pc/theme.pc` for explicit zero-cascade HTML/React output."
+                    summary: "Created an interactive card layout styled with the colors pulled from your media."
                         .to_string(),
                 },
                 derived_updates: vec![],

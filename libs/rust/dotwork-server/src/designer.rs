@@ -455,7 +455,7 @@ fn build_system_prompt(input: &DesignerTurnInput) -> String {
          Current role colors: {}\n\
          Current scene: {}{}{}\n\
          Reply ONLY with a JSON object of shape:\n\
-         {{\n  \"reply\": \"short explanation of the visual adjustment\",\n  \
+         {{\n  \"reply\": \"1-2 short plain-English sentences telling the artist what you actually changed visually (e.g. 'Warmed up the palette and slowed the drift so it feels calmer.'). Never mention file names, JSON keys, parameter IDs, shaders, or engine internals.\",\n  \
          \"setParams\": {{ \"<paramId>\": <value> }},\n  \
          \"setRoles\": {{ \"<roleName>\": \"#rrggbb\" }},\n  \
          \"setScene\": \"<sceneId>\" | null,\n  \
