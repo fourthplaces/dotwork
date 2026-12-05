@@ -101,6 +101,7 @@ pub fn brushwork_target_schema() -> TargetSchema {
                     "kind", "amplitude", "speed", "far", "duration", "direction", "angle",
                     "turns", "strength", "radius", "axis", "scale", "waves", "grain",
                     "loose", "moves", "along", "inner", "ring", "winds", "loops", "foot",
+                    "gust", "reverse",
                 ],
                 true,
             ),
@@ -110,7 +111,7 @@ pub fn brushwork_target_schema() -> TargetSchema {
                 &[
                     "id", "points", "flowSpeed", "spread", "width", "color",
                     "speed", "reach", "swirl", "path", "run", "strung", "vary",
-                    "returns", "duration",
+                    "returns", "duration", "brush", "loop", "pace", "size", "opacity",
                 ],
                 true,
             ),

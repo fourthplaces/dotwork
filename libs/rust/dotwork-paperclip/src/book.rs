@@ -1865,17 +1865,48 @@ pub fn book_to_pc(book: &BookDocument) -> Document {
         );
     }
 
+    // Optional book-level `cast` map (`hold_id -> entity_id` OR `{ of: entity_id, runs: ..., ... }`),
+    // folded cleanly into component instantiation + default hold args!
+    let cast_map: BTreeMap<String, (String, Map<String, Value>)> = book
+        .unknown
+        .get("cast")
+        .and_then(Value::as_object)
+        .map(|m| {
+            m.iter()
+                .filter_map(|(k, v)| {
+                    if let Some(s) = v.as_str() {
+                        Some((k.clone(), (s.to_string(), Map::new())))
+                    } else if let Some(obj) = v.as_object() {
+                        let of = obj.get("of").and_then(Value::as_str)?.to_string();
+                        let mut defaults = Map::new();
+                        for (dk, dv) in obj {
+                            if dk != "of" {
+                                defaults.insert(dk.clone(), dv.clone());
+                            }
+                        }
+                        Some((k.clone(), (of, defaults)))
+                    } else {
+                        None
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
     // Helper to convert a hold (+ recursive nested children) into a Paperclip component instance
     fn build_hold_element(
         hold_id: &str,
         hold: &BookHold,
         entity_meta: &BTreeMap<String, EntityMeta>,
+        cast_map: &BTreeMap<String, (String, Map<String, Value>)>,
         seq: &mut usize,
     ) -> ElementNode {
+        let cast_entry = cast_map.get(hold_id);
         let target_ent = hold
             .unknown
             .get("of")
             .and_then(Value::as_str)
+            .or_else(|| cast_entry.map(|(of, _)| of.as_str()))
             .unwrap_or(hold_id);
         let meta = entity_meta.get(target_ent);
         let tag = meta
@@ -1921,7 +1952,14 @@ pub fn book_to_pc(book: &BookDocument) -> Document {
             args.push(("palette".to_string(), crate::skin::json_value_to_expr(pal)));
         }
         let mut child_nodes: Vec<ChildNode> = Vec::new();
+        // Merge any book-level `cast` defaults underneath the hold's explicit fields
+        let mut merged_unknown = cast_entry
+            .map(|(_, defs)| defs.clone())
+            .unwrap_or_default();
         for (hk, hv) in &hold.unknown {
+            merged_unknown.insert(hk.clone(), hv.clone());
+        }
+        for (hk, hv) in &merged_unknown {
             if matches!(hk.as_str(), "of" | "as") {
                 continue;
             }
@@ -1996,6 +2034,7 @@ pub fn book_to_pc(book: &BookDocument) -> Document {
                     cid,
                     chold,
                     entity_meta,
+                    cast_map,
                     seq,
                 )));
             }
@@ -2035,7 +2074,7 @@ pub fn book_to_pc(book: &BookDocument) -> Document {
 
     let mut book_style_decls: Vec<Decl> = Vec::new();
     for (bk, bv) in &book.unknown {
-        if matches!(bk.as_str(), "title" | "changes" | "change" | "paintings") {
+        if matches!(bk.as_str(), "title" | "changes" | "change" | "paintings" | "cast") {
             continue;
         }
         seq += 1;
@@ -2171,6 +2210,7 @@ pub fn book_to_pc(book: &BookDocument) -> Document {
                     hid,
                     hval,
                     &entity_meta,
+                    &cast_map,
                     &mut seq,
                 )));
             }
