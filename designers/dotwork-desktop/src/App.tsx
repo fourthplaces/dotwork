@@ -1144,6 +1144,8 @@ export function App(): React.ReactElement {
         setActiveTabId('home');
       } else if (action === 'file.close_tab' && activeTab) {
         void closeTab(activeTab.sessionId);
+      } else if (activeTab) {
+        studioRefs.current[activeTab.sessionId]?.executeCommand(action);
       }
     }).then((fn) => {
       if (disposed) {

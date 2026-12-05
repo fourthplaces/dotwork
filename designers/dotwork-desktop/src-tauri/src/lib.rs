@@ -1153,13 +1153,47 @@ pub fn run() {
                 .item(&PredefinedMenuItem::select_all(app, None)?)
                 .build()?;
 
+            let zoom_in = MenuItemBuilder::with_id("view.zoom_in", "Zoom In")
+                .accelerator("CmdOrCtrl+=")
+                .build(app)?;
+            let zoom_out = MenuItemBuilder::with_id("view.zoom_out", "Zoom Out")
+                .accelerator("CmdOrCtrl+-")
+                .build(app)?;
+            let zoom_reset = MenuItemBuilder::with_id("view.zoom_reset", "Actual Size")
+                .accelerator("CmdOrCtrl+0")
+                .build(app)?;
+            let toggle_left = MenuItemBuilder::with_id("view.toggle_left_panel", "Toggle Layers Sidebar")
+                .accelerator("CmdOrCtrl+[")
+                .build(app)?;
+            let toggle_right = MenuItemBuilder::with_id("view.toggle_right_panel", "Toggle Design / Chat Sidebar")
+                .accelerator("CmdOrCtrl+]")
+                .build(app)?;
+            let toggle_all = MenuItemBuilder::with_id("view.toggle_all_panels", "Toggle All Panels")
+                .accelerator("CmdOrCtrl+\\")
+                .build(app)?;
+            let shortcuts_item = MenuItemBuilder::with_id("view.shortcuts", "Keyboard Shortcuts")
+                .accelerator("CmdOrCtrl+/")
+                .build(app)?;
+
+            let view_menu = SubmenuBuilder::new(app, "View")
+                .item(&zoom_in)
+                .item(&zoom_out)
+                .item(&zoom_reset)
+                .separator()
+                .item(&toggle_left)
+                .item(&toggle_right)
+                .item(&toggle_all)
+                .separator()
+                .item(&shortcuts_item)
+                .build()?;
+
             let window_menu = SubmenuBuilder::new(app, "Window")
                 .item(&PredefinedMenuItem::minimize(app, None)?)
                 .item(&PredefinedMenuItem::maximize(app, None)?)
                 .build()?;
 
             let menu = MenuBuilder::new(app)
-                .items(&[&app_menu, &file_menu, &edit_menu, &window_menu])
+                .items(&[&app_menu, &file_menu, &edit_menu, &view_menu, &window_menu])
                 .build()?;
             app.set_menu(menu)?;
 

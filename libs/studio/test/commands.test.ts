@@ -1,0 +1,93 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  createStudioCommandRegistry,
+  formatShortcutLabel,
+  isWhenContextActive,
+} from '../src/commands/registry.ts';
+import { initialState } from '../src/app/state.ts';
+import type { DotworkEvent } from '../src/app/events.ts';
+
+function fakeKeyEvent(init: {
+  key: string;
+  code?: string;
+  metaKey?: boolean;
+  ctrlKey?: boolean;
+  shiftKey?: boolean;
+  altKey?: boolean;
+}): KeyboardEvent {
+  return {
+    key: init.key,
+    code: init.code ?? '',
+    metaKey: Boolean(init.metaKey),
+    ctrlKey: Boolean(init.ctrlKey),
+    shiftKey: Boolean(init.shiftKey),
+    altKey: Boolean(init.altKey),
+  } as unknown as KeyboardEvent;
+}
+
+describe('Studio CommandRegistry & Context-Aware Keymap', () => {
+  it('activates selection.entity shortcuts only when a layer is selected', () => {
+    const reg = createStudioCommandRegistry();
+    const baseWorkspace = {
+      ...initialState,
+      workspace: { ...initialState.workspace, screen: 'workspace' as const },
+    };
+    const withSelection = {
+      ...baseWorkspace,
+      selection: { ...baseWorkspace.selection, entityId: 'clouds' },
+    };
+
+    assert.equal(isWhenContextActive('selection.entity', baseWorkspace), false);
+    assert.equal(isWhenContextActive('selection.entity', withSelection), true);
+
+    // Pressing 'I' with no selection does NOT trigger isolate
+    const noHit = reg.matchKeyEvent(fakeKeyEvent({ key: 'i', code: 'KeyI' }), baseWorkspace, false);
+    assert.equal(noHit, null);
+
+    // Pressing 'I' with a layer selected matches spring-loaded Hold I isolate command
+    const hit = reg.matchKeyEvent(fakeKeyEvent({ key: 'i', code: 'KeyI' }), withSelection, false);
+    assert.ok(hit);
+    assert.equal(hit.id, 'layer.isolate');
+    assert.equal(hit.hold, true);
+
+    const dispatched: DotworkEvent[] = [];
+    hit.run({ state: withSelection, dispatch: (e) => dispatched.push(e) });
+    hit.release?.({ state: withSelection, dispatch: (e) => dispatched.push(e) });
+    assert.deepEqual(
+      dispatched.map((e) => e.type),
+      ['ui/entityIsolateStarted', 'ui/entityIsolateEnded'],
+    );
+  });
+
+  it('routes zoom, panel, and undo commands cleanly and respects typing inputs', () => {
+    const reg = createStudioCommandRegistry();
+    const ws = {
+      ...initialState,
+      workspace: { ...initialState.workspace, screen: 'workspace' as const },
+    };
+
+    const zoomIn = reg.matchKeyEvent(fakeKeyEvent({ key: '=', code: 'Equal', metaKey: true }), ws, false);
+    assert.equal(zoomIn?.id, 'view.zoom_in');
+
+    const zoomOut = reg.matchKeyEvent(fakeKeyEvent({ key: '-', code: 'Minus', metaKey: true }), ws, false);
+    assert.equal(zoomOut?.id, 'view.zoom_out');
+
+    const zoomReset = reg.matchKeyEvent(fakeKeyEvent({ key: '0', code: 'Digit0', metaKey: true }), ws, false);
+    assert.equal(zoomReset?.id, 'view.zoom_reset');
+
+    // While typing in an input, plain letter keys & Mod+Z must NOT be stolen from text editing
+    assert.equal(reg.matchKeyEvent(fakeKeyEvent({ key: 'c', code: 'KeyC' }), ws, true), null);
+    assert.equal(reg.matchKeyEvent(fakeKeyEvent({ key: 'z', code: 'KeyZ', metaKey: true }), ws, true), null);
+    // While typing, Mod+= (Zoom In) and Escape still work cleanly
+    assert.equal(reg.matchKeyEvent(fakeKeyEvent({ key: '=', code: 'Equal', metaKey: true }), ws, true)?.id, 'view.zoom_in');
+    assert.equal(reg.matchKeyEvent(fakeKeyEvent({ key: 'Escape', code: 'Escape' }), ws, true)?.id, 'layer.deselect');
+  });
+
+  it('formats platform shortcut labels cleanly including Hold prefix', () => {
+    assert.equal(formatShortcutLabel('Mod+=', true, false), '⌘+');
+    assert.equal(formatShortcutLabel('Mod+Shift+Z', true, false), '⌘⇧Z');
+    assert.equal(formatShortcutLabel('I', true, true), 'Hold I');
+    assert.equal(formatShortcutLabel('Mod+-', false, false), 'Ctrl+−');
+  });
+});

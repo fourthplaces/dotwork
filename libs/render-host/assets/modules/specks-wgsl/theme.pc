@@ -1,0 +1,6 @@
+target any
+
+// Theme tokens for specks-wgsl
+public token paper #f4efe4
+public token ink #1d3fbb
+public token accent #e8452c

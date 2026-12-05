@@ -121,6 +121,9 @@ export function CanvasBoardLayer(props: CanvasBoardLayerProps) {
               ev.stopPropagation();
               if (!active) onSelectCanvas(item.id);
             }}
+            onClick={(ev) => {
+              ev.stopPropagation();
+            }}
           >
             <div
               className="dw-board-card-head"

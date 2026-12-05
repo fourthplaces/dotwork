@@ -94,3 +94,8 @@ export { JsonDrawer } from './views/modals/JsonDrawer.tsx';
 export { DoodleOverlay } from './views/modals/DoodleOverlay.tsx';
 export { NewProjectModal } from './views/modals/NewProjectModal.tsx';
 export { RefinementsModal, type RefinementItem } from './views/modals/RefinementsModal.tsx';
+export {
+  ShortcutsModal,
+  type ShortcutsModalProps,
+  type ShortcutDisplayItem,
+} from './views/modals/ShortcutsModal.tsx';

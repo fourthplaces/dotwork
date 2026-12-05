@@ -20,6 +20,21 @@ export {
 
 export { DotworkSessionClient } from './session/client.ts';
 
+export {
+  createStudioCommandRegistry,
+  createBuiltInStudioCommands,
+  bindStudioKeymap,
+  formatShortcutLabel,
+  isWhenContextActive,
+  type CommandCategory,
+  type CommandListEntry,
+  type CommandRegistry,
+  type CommandWhen,
+  type StudioCommand,
+  type StudioCommandContext,
+  type StudioCommandDescriptor,
+} from './commands/registry.ts';
+
 export type {
   ActivityStatus,
   CapturePlan,

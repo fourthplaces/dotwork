@@ -77,6 +77,18 @@ export const selectionReducer: Recipe<DotworkState, DotworkEvent> = (draft, even
     }
     case 'ui/entitySelected': {
       sel.entityId = event.entityId;
+      // Only one layer focused/selected at a time; selecting another or deselecting clears isolation
+      if (sel.focusedEntityId && sel.focusedEntityId !== event.entityId) {
+        sel.focusedEntityId = null;
+      }
+      sel.pinId = null;
+      sel.draftPin = null;
+      return;
+    }
+    case 'ui/canvasSelected': {
+      // Selecting a canvas focuses that canvas and deselects any individual child layer
+      sel.entityId = null;
+      sel.focusedEntityId = null;
       sel.pinId = null;
       sel.draftPin = null;
       return;
@@ -90,6 +102,16 @@ export const selectionReducer: Recipe<DotworkState, DotworkEvent> = (draft, even
       return;
     }
     case 'ui/entityFocusExited': {
+      sel.focusedEntityId = null;
+      return;
+    }
+    case 'ui/entityIsolateStarted': {
+      if (sel.entityId) {
+        sel.focusedEntityId = sel.entityId;
+      }
+      return;
+    }
+    case 'ui/entityIsolateEnded': {
       sel.focusedEntityId = null;
       return;
     }
@@ -142,11 +164,14 @@ export const selectionReducer: Recipe<DotworkState, DotworkEvent> = (draft, even
       }
       if (hit) {
         sel.entityId = hit.id;
+        if (sel.focusedEntityId && sel.focusedEntityId !== hit.id) {
+          sel.focusedEntityId = null;
+        }
         return;
       }
-      if (!sel.focusedEntityId) {
-        sel.entityId = null;
-      }
+      // Clicking empty space always deselects the active layer & exits isolation
+      sel.entityId = null;
+      sel.focusedEntityId = null;
       return;
     }
     case 'ui/scopeBackPressed': {

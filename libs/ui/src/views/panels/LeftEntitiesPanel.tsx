@@ -44,6 +44,7 @@ export type LeftEntitiesPanelProps = {
   onBackHome?: () => void;
   onExitFocus: () => void;
   onSelectEntity: (id: string) => void;
+  onDeselectEntity?: () => void;
   onHoverEntity: (id: string | null) => void;
   onToggleFocus: (id: string) => void;
   onToggleVisibility: (id: string) => void;
@@ -342,9 +343,9 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
       ) : null}
 
       {props.focusedEntityName ? (
-        <div className="dw-focus-banner">
+        <div className="dw-focus-banner" title="Release I to return to the full scene">
           <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-            {props.focusedEntityName}
+            Isolated: {props.focusedEntityName}
           </span>
           <button type="button" className="dw-pill-btn" onClick={props.onExitFocus}>
             Exit
@@ -375,11 +376,21 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
         ) : null}
       </div>
 
-      <div className="dw-entity-list" data-testid={hasRealCanvases ? 'canvases-list' : 'entities-list'}>
+      <div
+        className="dw-entity-list"
+        data-testid={hasRealCanvases ? 'canvases-list' : 'entities-list'}
+        onClick={(e) => {
+          if (e.target === e.currentTarget) {
+            props.onDeselectEntity?.();
+          }
+        }}
+      >
         {frames.map((frame) => {
           const canvasExpanded = !collapsed[`canvas:${frame.id}`];
           const byId = new Map(frame.layers.map((l) => [l.id, l]));
           const hasAnyNested = frame.layers.some((l) => l.hasChildren || (l.indent ?? 0) > 0);
+          const hasSelectedLayer = frame.layers.some((l) => Boolean(l.selected));
+          const canvasRowSelected = frame.selected && !hasSelectedLayer;
 
           const isHiddenByCollapse = (layer: LayerNode): boolean => {
             let pid = layer.parentId ?? null;
@@ -397,18 +408,26 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
               <div
                 role="button"
                 tabIndex={0}
-                className={`dw-entity-row dw-canvas-row${frame.selected && frame.isRealCanvas ? ' dw-entity-row--selected' : ''}`}
+                className={`dw-entity-row dw-canvas-row${canvasRowSelected ? ' dw-entity-row--selected' : ''}`}
                 data-testid={frame.isRealCanvas ? `canvas-row-${frame.id}` : 'scene-canvas-root'}
-                aria-selected={frame.selected}
+                aria-selected={canvasRowSelected}
                 onClick={() => {
-                  if (frame.isRealCanvas) props.onSelectCanvas?.(frame.id);
-                  else toggleCollapse(`canvas:${frame.id}`);
+                  if (frame.isRealCanvas) {
+                    props.onSelectCanvas?.(frame.id);
+                    props.onDeselectEntity?.();
+                  } else {
+                    props.onDeselectEntity?.();
+                  }
                 }}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' || e.key === ' ') {
                     e.preventDefault();
-                    if (frame.isRealCanvas) props.onSelectCanvas?.(frame.id);
-                    else toggleCollapse(`canvas:${frame.id}`);
+                    if (frame.isRealCanvas) {
+                      props.onSelectCanvas?.(frame.id);
+                      props.onDeselectEntity?.();
+                    } else {
+                      props.onDeselectEntity?.();
+                    }
                   }
                 }}
               >
@@ -462,19 +481,21 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
                 ) : null}
               </div>
 
-              {canvasExpanded
-                ? visibleLayers.map((layer) => {
+              {canvasExpanded && visibleLayers.length > 0 ? (
+                <div className="dw-layer-children">
+                {visibleLayers.map((layer) => {
                     const isEntityKind = layer.kind === 'entity' || layer.kind === 'plane';
-                    const depth =
+                    const nestedLevel =
                       typeof layer.indent === 'number'
-                        ? layer.indent + 1
+                        ? layer.indent
                         : layer.parentId
-                          ? 2
-                          : 1;
+                          ? 1
+                          : 0;
                     const layerKey = `${frame.id}:${layer.id}`;
                     const layerExpanded = !collapsed[layerKey];
                     const rowCls = [
                       'dw-entity-row',
+                      'dw-layer-child-row',
                       !isEntityKind ? 'dw-layer-row' : '',
                       layer.selected ? 'dw-entity-row--selected' : '',
                       layer.hidden ? 'dw-entity-row--dim' : '',
@@ -501,7 +522,7 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
                         role="button"
                         tabIndex={0}
                         className={rowCls}
-                        style={{ paddingLeft: `${9 + depth * 14}px` }}
+                        style={{ paddingLeft: `${8 + nestedLevel * 14}px` }}
                         data-testid={
                           frame.isRealCanvas
                             ? `canvas-layer-${frame.id}-${layer.id}`
@@ -511,14 +532,14 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
                         data-indent={isEntityKind ? (layer.indent ?? 0) : undefined}
                         data-layer-kind={layer.kind}
                         aria-selected={Boolean(layer.selected)}
+                        title={
+                          isEntityKind && layer.selected
+                            ? `${layer.name} · Hold I to isolate`
+                            : layer.name
+                        }
                         onMouseEnter={isEntityKind ? () => props.onHoverEntity(layer.id) : undefined}
                         onMouseLeave={isEntityKind ? () => props.onHoverEntity(null) : undefined}
                         onClick={handleRowClick}
-                        onDoubleClick={
-                          isEntityKind && layer.focusable
-                            ? () => props.onToggleFocus(layer.id)
-                            : undefined
-                        }
                         onKeyDown={(e) => {
                           if (e.key === 'Enter' || e.key === ' ') {
                             e.preventDefault();
@@ -603,8 +624,9 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
                         ) : null}
                       </div>
                     );
-                  })
-                : null}
+                  })}
+                </div>
+              ) : null}
             </div>
           );
         })}

@@ -1,0 +1,5 @@
+target any
+
+// Theme tokens for pop
+public token paper #f4f1ea
+public token ink #e8452c

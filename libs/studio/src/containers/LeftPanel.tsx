@@ -52,6 +52,7 @@ export function LeftPanel(
       onBackHome={backHome}
       onExitFocus={() => send({ type: 'ui/entityFocusExited' })}
       onSelectEntity={(entityId) => send({ type: 'ui/entitySelected', entityId })}
+      onDeselectEntity={() => send({ type: 'ui/entitySelected', entityId: null })}
       onHoverEntity={(entityId) => send({ type: 'ui/entityHovered', entityId })}
       onToggleFocus={(entityId) => send({ type: 'ui/entityFocusToggled', entityId })}
       onToggleVisibility={(entityId) => send({ type: 'ui/entityVisibilityToggled', entityId })}

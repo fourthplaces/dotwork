@@ -1,0 +1,44 @@
+target dotwork/skin
+
+import "./theme.pc" as theme
+
+/**
+ * Port of Dotwork's example Pop look onto render-module/v1: shared GLSL hash/noise libs, validRange rolling, and pure clockless spring transitions on tap.
+ * @id("pop")
+ * @label("pop")
+ */
+public component Pop {
+  namespace colors {
+    prop paper = var(theme.paper) { label: "Paper", role: paper }
+    prop ink = var(theme.ink) { label: "Ink", role: ink }
+  }
+
+  namespace grid {
+    prop cells = 9 { label: "Cells", range: 3..36, step: 1 }
+    prop wobble = 0.3 { label: "Wobble", range: 0..1, step: 0.01 }
+    prop seed: seed = "a1" { label: "Seed" }
+  }
+
+  namespace main {
+    prop open = 1 { label: "Open", range: 0..1, step: 0.01, hidden: true }
+  }
+
+  variant midnight
+  variant fineGrid
+
+  render Skin(temporal: continuous, mixSpace: oklab) {
+    style variant midnight {
+      colors.paper: #161822
+      colors.ink: #f2b632
+      grid.cells: 14
+      grid.wobble: 0.45
+    }
+    style variant fineGrid {
+      colors.paper: #eef0ec
+      colors.ink: #2fb56a
+      grid.cells: 22
+      grid.wobble: 0.2
+    }
+    Pass main(kind: wgsl, entry: "shaders/shader.wgsl")
+  }
+}

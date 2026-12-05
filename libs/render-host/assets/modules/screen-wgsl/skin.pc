@@ -1,0 +1,56 @@
+target dotwork/skin
+
+import "./theme.pc" as theme
+
+/**
+ * Two subtractive inks printed through angled halftone screens on fibrous paper stock. Built directly from Dotwork's WGSL spices (halftone, paper, color, noise, hash).
+ * @id("screen-wgsl")
+ * @label("screen-wgsl")
+ */
+public component ScreenWgsl {
+  namespace inks {
+    prop ink1 = var(theme.ink1) { label: "Ink 1", role: ink }
+    prop ink2 = var(theme.ink2) { label: "Ink 2", role: accent }
+    prop paper = var(theme.paper) { label: "Paper", role: paper }
+  }
+
+  namespace picture {
+    prop field = "blobs" { label: "Field" }
+    prop seed: seed = "a1" { label: "Seed" }
+  }
+
+  namespace screen {
+    prop screen = "cosine" { label: "Dot" }
+    prop cell = 12 { label: "Dot size", range: 4..40, step: 0.5, sweet: 8..18 }
+    prop angle1 = 15 { label: "Angle 1", range: 0..90, step: 1 }
+    prop angle2 = 75 { label: "Angle 2", range: 0..90, step: 1 }
+  }
+
+  namespace press {
+    prop gain = 0.2 { label: "Dot gain", range: 0..1, step: 0.02, sweet: 0.05..0.4 }
+    prop tooth = 0.5 { label: "Paper tooth", range: 0..1, step: 0.02, sweet: 0.3..0.8 }
+  }
+
+  variant marigoldPine
+  variant rosePlumLines
+
+  render Skin(temporal: static, mixSpace: oklab) {
+    style variant marigoldPine {
+      inks.ink1: #f2b632
+      inks.ink2: #0f7f86
+      inks.paper: #f6f3ec
+      picture.field: "blobs"
+      screen.screen: "round"
+      screen.cell: 14
+    }
+    style variant rosePlumLines {
+      inks.ink1: #ff6fa8
+      inks.ink2: #6a4bb5
+      inks.paper: #efe7d8
+      picture.field: "ramp"
+      screen.screen: "line"
+      screen.cell: 10
+    }
+    Pass main(kind: wgsl, entry: "shaders/shader.wgsl")
+  }
+}

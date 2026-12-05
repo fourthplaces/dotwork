@@ -15,6 +15,7 @@ export function StageShell(props: {
   leftPanelOpen?: boolean;
   rightPanelOpen?: boolean;
   onWheel?: (payload: StageWheelPayload) => void;
+  onBackgroundClick?: () => void;
   renderLayer: ReactNode;
   boardLayer?: ReactNode;
   toolsLayer: ReactNode;
@@ -52,6 +53,16 @@ export function StageShell(props: {
       data-testid="stage-shell"
       data-left-open={props.leftPanelOpen === false ? 'false' : 'true'}
       data-right-open={props.rightPanelOpen === false ? 'false' : 'true'}
+      onClick={(ev) => {
+        const target = ev.target as HTMLElement | null;
+        if (
+          target === shellRef.current ||
+          target?.classList.contains('dw-board-stage') ||
+          target?.classList.contains('dw-board-layer')
+        ) {
+          props.onBackgroundClick?.();
+        }
+      }}
     >
       <div
         className="dw-render-layer"

@@ -1,0 +1,69 @@
+target dotwork/skin
+
+import "./theme.pc" as theme
+
+/**
+ * Clockless deterministic image-to-image WGSL style filter: turns any uploaded or generated icon/subject into a cohesive squircle badge with Sobel ink outlines, 2-tone palette quantization, Core ML mask isolation, and tactile paper grain.
+ * @id("omono-icon-wgsl")
+ * @label("omono-icon-wgsl")
+ */
+public component OmonoIconWgsl {
+  namespace palette {
+    prop paper = var(theme.paper) { label: "Badge Ground", role: paper }
+    prop ink = var(theme.ink) { label: "Primary Ink", role: ink }
+    prop accent = var(theme.accent) { label: "Accent Ink", role: accent }
+  }
+
+  namespace lineTone {
+    prop outline = 1.15 { label: "Ink Outline Weight", range: 0..2.5, step: 0.05, sweet: 0.5..1.8 }
+    prop posterize = 4 { label: "Tone Steps", range: 2..8, step: 1, sweet: 2..5 }
+  }
+
+  namespace frame {
+    prop cornerradius = 0.22 { bind: "cornerRadius", label: "Badge Radius", range: 0..0.48, step: 0.02, sweet: 0.12..0.36 }
+  }
+
+  namespace texture {
+    prop tooth = 0.45 { label: "Paper Grain", range: 0..1, step: 0.05, sweet: 0.15..0.75 }
+    prop seed: seed = "omono1" { label: "Seed" }
+  }
+
+  namespace source {
+    prop usemask = true { bind: "useMask", label: "Use Core ML Mask" }
+  }
+
+  variant blueprint
+  variant forestStamp
+  variant nightGlyph
+
+  render Skin(temporal: static, mixSpace: oklab) {
+    style variant blueprint {
+      palette.paper: #eef3fb
+      palette.ink: #18378f
+      palette.accent: #2d9cdb
+      lineTone.outline: 1.4
+      lineTone.posterize: 4
+      frame.cornerradius: 0.18
+      texture.tooth: 0.35
+    }
+    style variant forestStamp {
+      palette.paper: #edf3ec
+      palette.ink: #1d4d38
+      palette.accent: #d9822b
+      lineTone.outline: 1.0
+      lineTone.posterize: 3
+      frame.cornerradius: 0.28
+      texture.tooth: 0.65
+    }
+    style variant nightGlyph {
+      palette.paper: #1a1c24
+      palette.ink: #f4efe4
+      palette.accent: #e9c46a
+      lineTone.outline: 1.3
+      lineTone.posterize: 4
+      frame.cornerradius: 0.24
+      texture.tooth: 0.3
+    }
+    Pass main(kind: wgsl, entry: "shaders/shader.wgsl")
+  }
+}

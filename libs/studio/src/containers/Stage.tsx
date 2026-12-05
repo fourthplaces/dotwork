@@ -178,6 +178,7 @@ export function Stage(props: {
       leftPanelOpen={leftPanelOpen}
       rightPanelOpen={rightPanelOpen}
       onWheel={(payload) => send({ type: 'ui/canvasPanned', ...payload })}
+      onBackgroundClick={() => send({ type: 'ui/entitySelected', entityId: null })}
       renderLayer={
         isSurfaceEngine && props.onSurfaceMount ? (
           <div

@@ -1,0 +1,6 @@
+target any
+
+// Theme tokens for screen-wgsl
+public token ink1 #e8452c
+public token ink2 #2a5cd8
+public token paper #f4efe6

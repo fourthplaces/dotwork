@@ -1936,3 +1936,60 @@ async fn grpc_remote_mobile_doodle_auth_and_synthesis_flow() {
 
     server_task.abort();
 }
+
+#[tokio::test]
+async fn all_render_module_starters_compile_clean_paperclip() {
+    let modules_root = PathBuf::from(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../libs/render-host/assets/modules"
+    ));
+    let store = SessionStore::new(
+        LlmDesignerProvider::from_env(),
+        AutoVisionProvider::from_env(),
+        false,
+    );
+
+    let mut checked = 0usize;
+    for entry in std::fs::read_dir(&modules_root).expect("read modules dir") {
+        let dir = entry.expect("dir entry").path();
+        if !dir.is_dir() {
+            continue;
+        }
+        let skin_pc = dir.join("skin.pc");
+        let theme_pc = dir.join("theme.pc");
+        assert!(
+            skin_pc.exists() && theme_pc.exists(),
+            "starter {:?} must include both theme.pc and skin.pc",
+            dir
+        );
+        let (sid, _, _) = store
+            .open_session(OpenSessionInput {
+                source_path: Some(currents_dir()),
+                ..Default::default()
+            })
+            .unwrap_or_else(|e| panic!("open host session for {:?} failed: {e}", dir));
+        // Load theme.pc + skin.pc into the session workspace and compile via Paperclip
+        let theme_src = std::fs::read_to_string(&theme_pc).expect("read theme.pc");
+        let skin_src = std::fs::read_to_string(&skin_pc).expect("read skin.pc");
+        let theme_out = store
+            .write_pc_file(&sid, "theme.pc", &theme_src, "designer")
+            .unwrap_or_else(|e| panic!("theme.pc failed for {:?}: {e}", dir));
+        assert!(
+            theme_out.diagnostics.is_empty(),
+            "theme.pc diagnostics for {:?}: {:?}",
+            dir,
+            theme_out.diagnostics
+        );
+        let skin_out = store
+            .write_pc_file(&sid, "skin.pc", &skin_src, "designer")
+            .unwrap_or_else(|e| panic!("skin.pc failed for {:?}: {e}", dir));
+        assert!(
+            skin_out.diagnostics.is_empty(),
+            "skin.pc diagnostics for {:?}: {:?}",
+            dir,
+            skin_out.diagnostics
+        );
+        checked += 1;
+    }
+    assert_eq!(checked, 8, "expected all 8 render-host starter modules");
+}

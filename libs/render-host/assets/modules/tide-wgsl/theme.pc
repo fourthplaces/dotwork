@@ -1,0 +1,5 @@
+target any
+
+// Theme tokens for tide-wgsl
+public token top #f7c873
+public token bottom #1f3a8a

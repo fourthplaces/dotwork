@@ -897,8 +897,8 @@ fn decompose_from_coreml_cutout(
     let target_h = ((target_w as f32) * fg_aspect).round().max(180.0) as u32;
 
     // High-resolution sampling grid strictly over the lifted foreground subject
-    let grid_w = 260u32;
-    let grid_h = ((grid_w as f32) * fg_aspect).round().max(96.0) as u32;
+    let grid_w = 340u32;
+    let grid_h = ((grid_w as f32) * fg_aspect).round().max(112.0) as u32;
     let grid = cropped
         .resize_exact(grid_w, grid_h, FilterType::Triangle)
         .to_rgba8();
@@ -1065,17 +1065,54 @@ fn decompose_from_coreml_cutout(
 
     // Allocate dot budget: if background is clean paper, give ALL dots to the lifted subject!
     let subj_budget = if background_is_blank_paper {
-        max_total_dots.max(5200)
+        max_total_dots.max(12000)
     } else {
-        (max_total_dots * 64) / 100
+        (max_total_dots * 72) / 100
     };
     let limit = subj_budget.min(fg_dots.len()).max(200.min(fg_dots.len()));
     let sx = target_w as f32 / grid_w as f32;
     let sy = target_h as f32 / grid_h as f32;
 
-    // Stratified selection: prioritize contour/ink strokes (up to 62% of dot budget) so fine
-    // linework, eyes, smiles, and crisp silhouettes stay continuous instead of being skipped
-    // by uniform striding across large flat washes, then fill the remaining budget evenly.
+    // 2D blue-noise (Interleaved Gradient Noise + spatial micro-cell stratification) selection.
+    // Eliminates the scanline vertical/diagonal moiré striping caused by 1D row-major striding,
+    // packing interior shape fills organically like real stipple/dotwork while keeping contours crisp!
+    let blue_noise_select = |indices: &[usize], take: usize| -> Vec<usize> {
+        if indices.len() <= take {
+            return indices.to_vec();
+        }
+        let ign = |gx: u32, gy: u32| -> f64 {
+            let x = gx as f64;
+            let y = gy as f64;
+            let a = (0.06711056 * x + 0.00583715 * y).fract();
+            (52.9829189 * a).fract()
+        };
+        let cell = ((indices.len() as f64 / take.max(1) as f64).sqrt()).max(1.0);
+        let mut bins: BTreeMap<(u32, u32), Vec<(f64, usize)>> = BTreeMap::new();
+        for &idx in indices {
+            let d = &fg_dots[idx];
+            let bx = ((d.gx as f64) / cell).floor() as u32;
+            let by = ((d.gy as f64) / cell).floor() as u32;
+            bins.entry((bx, by))
+                .or_default()
+                .push((ign(d.gx, d.gy), idx));
+        }
+        let mut rounds: Vec<(usize, f64, usize)> = Vec::with_capacity(indices.len());
+        for (_, mut list) in bins {
+            list.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+            for (rank, (score, idx)) in list.into_iter().enumerate() {
+                rounds.push((rank, score, idx));
+            }
+        }
+        rounds.sort_by(|a, b| {
+            a.0.cmp(&b.0)
+                .then_with(|| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal))
+        });
+        rounds.into_iter().take(take).map(|(_, _, idx)| idx).collect()
+    };
+
+    // Stratified selection: reserve up to 34% for crisp ink contours/features and 66%+ for lush
+    // interior shape fills so faces, hats, and garments read as solid filled shapes rather than
+    // sparse outlines.
     let mut contour_indices: Vec<usize> = Vec::new();
     let mut fill_indices: Vec<usize> = Vec::new();
     for (idx, dot) in fg_dots.iter().enumerate() {
@@ -1089,32 +1126,17 @@ fn decompose_from_coreml_cutout(
     if fg_dots.len() <= limit {
         chosen_indices.extend(0..fg_dots.len());
     } else if contour_indices.is_empty() || fill_indices.is_empty() {
-        let stride = (fg_dots.len() as f64 / limit.max(1) as f64).max(1.0);
-        for i in 0..limit {
-            let idx = ((i as f64) * stride).floor() as usize;
-            if idx < fg_dots.len() {
-                chosen_indices.push(idx);
-            }
-        }
+        let all: Vec<usize> = (0..fg_dots.len()).collect();
+        chosen_indices = blue_noise_select(&all, limit);
     } else {
-        let max_contour = ((limit * 62) / 100).max(1);
+        let max_contour = ((limit * 34) / 100).max(1);
         let contour_take = contour_indices.len().min(max_contour);
         let fill_take = (limit - contour_take).min(fill_indices.len());
-        let contour_stride = (contour_indices.len() as f64 / contour_take.max(1) as f64).max(1.0);
-        for i in 0..contour_take {
-            let ci = ((i as f64) * contour_stride).floor() as usize;
-            if let Some(&idx) = contour_indices.get(ci) {
-                chosen_indices.push(idx);
-            }
-        }
-        let fill_stride = (fill_indices.len() as f64 / fill_take.max(1) as f64).max(1.0);
-        for i in 0..fill_take {
-            let fi = ((i as f64) * fill_stride).floor() as usize;
-            if let Some(&idx) = fill_indices.get(fi) {
-                chosen_indices.push(idx);
-            }
-        }
-        // Paint fills first and contours/ink on top so crisp linework sits cleanly over washes!
+        let extra_contour = (limit - contour_take - fill_take)
+            .min(contour_indices.len().saturating_sub(contour_take));
+        chosen_indices.extend(blue_noise_select(&fill_indices, fill_take));
+        chosen_indices.extend(blue_noise_select(&contour_indices, contour_take + extra_contour));
+        // Paint shape fills first and crisp ink contours on top!
         chosen_indices.sort_by_key(|&idx| (fg_dots[idx].is_contour, idx));
     }
 
@@ -1122,6 +1144,7 @@ fn decompose_from_coreml_cutout(
     let mut ys = Vec::with_capacity(chosen_indices.len());
     let mut cs = Vec::with_capacity(chosen_indices.len());
     let mut as_vec = Vec::with_capacity(chosen_indices.len());
+    let mut ss_vec = Vec::with_capacity(chosen_indices.len());
     let mut ps = Vec::with_capacity(chosen_indices.len());
     let mut hash_state: u32 = 0x9e37_79b9;
     let mut next_jitter = || -> f32 {
@@ -1130,7 +1153,7 @@ fn decompose_from_coreml_cutout(
     };
     for &idx in &chosen_indices {
         if let Some(dot) = fg_dots.get(idx) {
-            let jitter = if dot.is_contour { 0.28 } else { 0.65 };
+            let jitter = if dot.is_contour { 0.24 } else { 0.85 };
             let x = ((dot.gx as f32 + 0.5 + next_jitter() * jitter) * sx)
                 .round()
                 .clamp(2.0, (target_w - 2) as f32) as u32;
@@ -1141,6 +1164,8 @@ fn decompose_from_coreml_cutout(
             ys.push(y);
             cs.push(dot.ci);
             as_vec.push(dot.angle);
+            // Fuller dabs for interior shape washes, crisp finer marks for dark ink outlines
+            ss_vec.push(if dot.is_contour { 0.84 } else { 1.24 });
             ps.push(dot.part);
         }
     }
@@ -1150,12 +1175,13 @@ fn decompose_from_coreml_cutout(
         "picture": format!("{stem}.subject"),
         "width": target_w,
         "height": target_h,
-        "painted": 0.46,
+        "painted": 0.56,
         "palette": fg_palette_hex,
         "x": xs,
         "y": ys,
         "c": cs,
         "a": as_vec,
+        "s": ss_vec,
     });
     if has_wing_rig {
         if let Some(m) = subj_obj.as_object_mut() {
@@ -1459,7 +1485,30 @@ fn decompose_heuristic(
 
     let build_layer = |pts: &[(u32, u32, usize)], name: &str, max_d: usize, seed: u32| -> Value {
         let limit = max_d.min(pts.len()).max(120.min(pts.len()));
-        let stride = (pts.len() as f64 / limit.max(1) as f64).max(1.0);
+        // 2D blue-noise cell selection (zero scanline striping)
+        let ign = |gx: u32, gy: u32| -> f64 {
+            let a = (0.06711056 * gx as f64 + 0.00583715 * gy as f64).fract();
+            (52.9829189 * a).fract()
+        };
+        let cell = ((pts.len() as f64 / limit.max(1) as f64).sqrt()).max(1.0);
+        let mut bins: BTreeMap<(u32, u32), Vec<(f64, usize)>> = BTreeMap::new();
+        for (i, &(gx, gy, _)) in pts.iter().enumerate() {
+            let bx = ((gx as f64) / cell).floor() as u32;
+            let by = ((gy as f64) / cell).floor() as u32;
+            bins.entry((bx, by)).or_default().push((ign(gx, gy), i));
+        }
+        let mut rounds: Vec<(usize, f64, usize)> = Vec::with_capacity(pts.len());
+        for (_, mut list) in bins {
+            list.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+            for (rank, (score, idx)) in list.into_iter().enumerate() {
+                rounds.push((rank, score, idx));
+            }
+        }
+        rounds.sort_by(|a, b| {
+            a.0.cmp(&b.0)
+                .then_with(|| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal))
+        });
+
         let mut xs = Vec::with_capacity(limit);
         let mut ys = Vec::with_capacity(limit);
         let mut cs = Vec::with_capacity(limit);
@@ -1470,8 +1519,7 @@ fn decompose_heuristic(
         };
         let sx = target_w as f32 / gw as f32;
         let sy = target_h as f32 / gh as f32;
-        for i in 0..limit {
-            let idx = ((i as f64) * stride).floor() as usize;
+        for (_, _, idx) in rounds.into_iter().take(limit) {
             if let Some(&(gx, gy, ci)) = pts.get(idx) {
                 let x = ((gx as f32 + 0.5 + next_jitter() * 0.9) * sx)
                     .round()
@@ -1488,7 +1536,7 @@ fn decompose_heuristic(
             "picture": name,
             "width": target_w,
             "height": target_h,
-            "painted": 0.42,
+            "painted": 0.52,
             "palette": palette_hex,
             "x": xs,
             "y": ys,

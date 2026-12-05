@@ -1,0 +1,43 @@
+target dotwork/skin
+
+import "./theme.pc" as theme
+
+/**
+ * Scattered ink specks over warm tactile paper, written once in WGSL and compiled via naga to WebGPU, WebGL2 GLSL ES 3.00, and Apple Metal MSL.
+ * @id("specks-wgsl")
+ * @label("specks-wgsl")
+ */
+public component SpecksWgsl {
+  namespace inks {
+    prop paper = var(theme.paper) { label: "Paper", role: paper }
+    prop ink = var(theme.ink) { label: "Ink", role: ink }
+    prop accent = var(theme.accent) { label: "Accent", role: accent }
+  }
+
+  namespace specks {
+    prop density = 22 { label: "Density", range: 6..60, step: 1, sweet: 14..36 }
+    prop radius = 0.22 { label: "Speck Size", range: 0.05..0.45, step: 0.01, sweet: 0.12..0.34 }
+    prop seed: seed = "a1" { label: "Seed" }
+  }
+
+  namespace paper {
+    prop tooth = 0.65 { label: "Paper Tooth", range: 0..1, step: 0.05, sweet: 0.3..0.9 }
+  }
+
+  namespace motion {
+    prop drift = 0.18 { label: "Drift Speed", range: 0..1, step: 0.02, sweet: 0.05..0.4 }
+  }
+
+  variant nightGold
+
+  render Skin(temporal: continuous, mixSpace: oklab) {
+    style variant nightGold {
+      inks.paper: #141418
+      inks.ink: #f2b632
+      inks.accent: #ff48b0
+      specks.density: 28
+      specks.radius: 0.18
+    }
+    Pass main(kind: wgsl, entry: "shaders/shader.wgsl")
+  }
+}

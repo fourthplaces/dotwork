@@ -622,7 +622,7 @@ impl EngineSynthesizer for BrushworkSynthesizer {
                     .map(Vec::as_slice)
                     .unwrap_or(bytes);
                 let cutout_slice = cutout_by_source.get(&src.id).map(Vec::as_slice);
-                let dot_budget = if is_rough_sketch { 6800 } else { 5600 };
+                let dot_budget = if is_rough_sketch { 18000 } else { 14000 };
                 let decomp = image_to_brushwork_layers_with_cutout(
                     effective_bytes,
                     cutout_slice,
@@ -739,7 +739,7 @@ impl EngineSynthesizer for BrushworkSynthesizer {
                         subj_id.clone(),
                         json!({
                             "label": format!("{raw_stem} (Winged Subject)"),
-                            "dots": decomp.subject_dots.clamp(2400, 5600),
+                            "dots": decomp.subject_dots.clamp(2400, 14000),
                             "forms": {
                                 "hover": {
                                     "painting": subj_key,
@@ -763,9 +763,9 @@ impl EngineSynthesizer for BrushworkSynthesizer {
                     );
                 } else {
                     let (subj_dots, subj_stroke, wander_far, wander_dur) = if is_rough_sketch {
-                        (decomp.subject_dots.clamp(2400, 6800), 0.20, 0.0022, 7.5)
+                        (decomp.subject_dots.clamp(4000, 18000), 0.18, 0.0020, 7.5)
                     } else {
-                        (decomp.subject_dots.clamp(2000, 5200), 0.28, 0.004, 7.0)
+                        (decomp.subject_dots.clamp(3200, 14000), 0.26, 0.004, 7.0)
                     };
                     entities.insert(
                         subj_id.clone(),
@@ -837,7 +837,7 @@ impl EngineSynthesizer for BrushworkSynthesizer {
                 if use_wing_rig {
                     pc_component_defs.push_str(&format!(
                         "public component {comp_subj} {{\n  variant hover\n  variant soar\n  variant perched\n\n  render Entity(kind: \"painting\", painting: asset(\"sources/{safe_src}\", layer: \"subject\"), dots: {}) {{\n    style {{\n      stroke: 0.34\n    }}\n    Bone(part: \"left_wing\", about: [-0.04, 0], hinge: [0, 1], angle: 0.68, duration: 0.95, power: 0.28, answers: 0.032) {{\n      Joint(about: [-0.26, -0.02], angle: 0.32, set: 0.08, late: 0.14, soft: 0.12)\n    }}\n    Bone(part: \"right_wing\", about: [0.04, 0], hinge: [0, 1], angle: -0.68, duration: 0.95, power: 0.28) {{\n      Joint(about: [0.26, -0.02], angle: -0.32, set: -0.08, late: 0.14, soft: 0.12)\n    }}\n    Flow(kind: \"wander\", duration: 6.5, far: 0.0025)\n  }}\n}}\n\n",
-                        decomp.subject_dots.clamp(2400, 5600)
+                        decomp.subject_dots.clamp(2400, 14000)
                     ));
                 } else {
                     pc_component_defs.push_str(&format!(
@@ -891,9 +891,9 @@ impl EngineSynthesizer for BrushworkSynthesizer {
                         "bg": bg,
                         "paper": if sketch_is_dark { 0.16 } else { 0.24 },
                         "relief": if sketch_is_dark { 0.08 } else { 0.14 },
-                        "wideBy": 0.78,
-                        "dab": 0.40,
-                        "big": 1.00
+                        "wideBy": 1.18,
+                        "dab": 0.34,
+                        "big": 1.15
                     }),
                 );
             } else if let Some(ref bg) = sketch_bg_hex {

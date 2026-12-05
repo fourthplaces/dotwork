@@ -10,6 +10,12 @@ import React, {
 import { createMachine, type Stamped } from '@dotwork/machine';
 import { MachineProvider } from '@dotwork/machine/react';
 import { loadCodeModule } from '@dotwork/code-runtime';
+import { ShortcutsModal } from '@dotwork/ui';
+import {
+  bindStudioKeymap,
+  createStudioCommandRegistry,
+  type CommandListEntry,
+} from './commands/registry.ts';
 import {
   createHtmlStageHost,
   HTML_AI_MANIFEST,
@@ -330,6 +336,10 @@ export interface DotworkStudioHandle {
   capturePreviewPng(): string | null;
   /** Exports the current design as a `.dotwork` bundle via the session endpoint or live host. */
   exportDotwork(): Promise<ExportDotworkResult | null>;
+  /** Executes a registered Studio command by ID (e.g. from native OS menus or command palettes). */
+  executeCommand(commandId: string): boolean;
+  /** Lists all registered Studio commands with active-context flags & formatted shortcuts. */
+  listCommands(): CommandListEntry[];
 }
 
 export interface DotworkStudioProps {
@@ -420,6 +430,12 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
     } = props;
 
     const [isDragging, setIsDragging] = useState(false);
+    const [shortcutsOpen, setShortcutsOpen] = useState(false);
+    const commandRegistry = useMemo(() => createStudioCommandRegistry(), []);
+    const isMacPlatform = useMemo(
+      () => typeof navigator !== 'undefined' && /mac|iphone|ipad/i.test(navigator.platform || navigator.userAgent),
+      [],
+    );
     const [staging, setStaging] = useState<StagingSet>({ proposals: [], previewingId: null });
     const [collaborators, setCollaborators] = useState<ParticipantPresence[]>([]);
     const previewBaselineRef = useRef<PersistedBoardSnapshot | null>(null);
@@ -1296,6 +1312,20 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
       }
     }, [activeTrigger, machine]);
 
+    // Bind context-aware Studio keymap (zoom, undo/redo, hold-to-isolate, comment tool, panels, shortcuts)
+    useEffect(() => {
+      return bindStudioKeymap(commandRegistry, () => ({
+        state: machine.getState(),
+        dispatch: (ev) => {
+          if (ev.type === 'ui/escapePressed') {
+            setShortcutsOpen(false);
+          }
+          machine.dispatch(ev);
+        },
+        toggleShortcuts: () => setShortcutsOpen((open) => !open),
+      }));
+    }, [commandRegistry, machine]);
+
     useImperativeHandle(
       ref,
       () => ({
@@ -1319,8 +1349,21 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
           }
           return null;
         },
+        executeCommand(commandId: string): boolean {
+          return commandRegistry.execute(commandId, {
+            state: machine.getState(),
+            dispatch: (ev) => {
+              if (ev.type === 'ui/escapePressed') setShortcutsOpen(false);
+              machine.dispatch(ev);
+            },
+            toggleShortcuts: () => setShortcutsOpen((open) => !open),
+          });
+        },
+        listCommands(): CommandListEntry[] {
+          return commandRegistry.list(machine.getState(), isMacPlatform);
+        },
       }),
-      [machine, sessionClient],
+      [commandRegistry, isMacPlatform, machine, sessionClient],
     );
 
     const onCanvasMount = useCallback(
@@ -1596,6 +1639,12 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
             <div className="dw-studio-drop-pill">Drop .dotwork file to import into this project</div>
           </div>
         ) : null}
+
+        <ShortcutsModal
+          open={shortcutsOpen}
+          commands={shortcutsOpen ? commandRegistry.list(machine.getState(), isMacPlatform) : []}
+          onClose={() => setShortcutsOpen(false)}
+        />
       </div>
     );
   },

@@ -1,0 +1,6 @@
+target any
+
+// Theme tokens for riso-print
+public token paper #f4efe4
+public token inkprimary #1d3fbb
+public token inksecondary #e8452c
