@@ -27,6 +27,18 @@ export type ToolsLayerProps = {
   pins: StagePinItem[];
   draftPin: StageDraftPin | null;
   onCanvasClick: (point: Point, altKey: boolean) => void;
+  onMoveSelected?: (
+    dxScreen: number,
+    dyScreen: number,
+    phase: 'start' | 'move' | 'end',
+    coalesceKey: string,
+  ) => void;
+  onResizeSelected?: (
+    scaleRatio: number,
+    phase: 'start' | 'move' | 'end',
+    coalesceKey: string,
+  ) => void;
+  onNudgeSelected?: (dxNorm: number, dyNorm: number) => void;
   onPinClick: (pinId: string) => void;
   onDraftPinSubmit: (text: string, isRule: boolean) => void;
   onDraftPinDismiss: () => void;
@@ -64,6 +76,10 @@ export function ToolsLayer(props: ToolsLayerProps) {
           box={props.selected.box}
           transform={props.transform}
           variant="selected"
+          interactive={!props.placingComment && Boolean(props.onMoveSelected || props.onResizeSelected)}
+          onDragMove={props.onMoveSelected}
+          onResize={props.onResizeSelected}
+          onNudge={props.onNudgeSelected}
         />
       ) : null}
 

@@ -69,6 +69,67 @@ function entitiesToLayerNodes(entities: LeftEntityItem[]): LayerNode[] {
   }));
 }
 
+function LayerKindIcon(props: { kind: LayerNode['kind']; color?: string | null; isFrame?: boolean }) {
+  if (props.isFrame) {
+    return (
+      <span className="dw-layer-icon dw-layer-icon--frame" aria-hidden="true">
+        <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+          <rect x="2.5" y="2.5" width="11" height="11" rx="2.5" />
+          <path d="M5.5 2.5v11M2.5 6h11" opacity="0.45" />
+        </svg>
+      </span>
+    );
+  }
+  switch (props.kind) {
+    case 'plane':
+      return (
+        <span className="dw-layer-icon dw-layer-icon--plane" aria-hidden="true">
+          <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+            <rect x="2.2" y="3" width="11.6" height="10" rx="2" />
+            <circle cx="6" cy="6.6" r="1.1" fill="currentColor" stroke="none" />
+            <path d="M3.2 11.4 6.8 8.2l2.4 2.1 1.6-1.4 2.1 2.5" />
+          </svg>
+        </span>
+      );
+    case 'state':
+      return (
+        <span className="dw-layer-icon dw-layer-icon--state" aria-hidden="true">
+          <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M8 2.2 13.5 8 8 13.8 2.5 8 8 2.2Z" />
+          </svg>
+        </span>
+      );
+    case 'pass':
+      return (
+        <span className="dw-layer-icon dw-layer-icon--pass" aria-hidden="true">
+          <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M2.5 6 8 3l5.5 3L8 9 2.5 6Z" />
+            <path d="M2.5 9.8 8 12.8l5.5-3" opacity="0.65" />
+          </svg>
+        </span>
+      );
+    case 'input':
+    case 'mask':
+      return (
+        <span className="dw-layer-icon dw-layer-icon--mask" aria-hidden="true">
+          <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+            <circle cx="8" cy="8" r="5.2" />
+            <path d="M8 2.8A5.2 5.2 0 0 1 8 13.2Z" fill="currentColor" opacity="0.35" stroke="none" />
+          </svg>
+        </span>
+      );
+    default:
+      return (
+        <span className="dw-layer-icon dw-layer-icon--entity" aria-hidden="true">
+          <span
+            className="dw-entity-swatch"
+            style={{ background: props.color || '#e8c47a' }}
+          />
+        </span>
+      );
+  }
+}
+
 export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [engineMenuOpen, setEngineMenuOpen] = useState(false);
@@ -291,8 +352,15 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
         </div>
       ) : null}
 
-      <div className="dw-section-label dw-section-label--action">
-        <span>Layers</span>
+      <div className="dw-section-label dw-section-label--action dw-layers-head">
+        <span className="dw-layers-head-left">
+          <span>Layers</span>
+          {frames.reduce((sum, f) => sum + f.layers.length, 0) > 0 ? (
+            <span className="dw-layers-count">
+              {frames.reduce((sum, f) => sum + f.layers.length, 0)}
+            </span>
+          ) : null}
+        </span>
         {hasRealCanvases && props.onAddCanvas ? (
           <button
             type="button"
@@ -360,8 +428,8 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
                 ) : (
                   <span className="dw-entity-chevron-spacer" aria-hidden="true" />
                 )}
-                <span className="dw-canvas-glyph" aria-hidden="true" />
-                <span className="dw-entity-name">{frame.title}</span>
+                <LayerKindIcon kind="entity" isFrame />
+                <span className="dw-entity-name dw-canvas-name">{frame.title}</span>
                 {frame.isRealCanvas && props.onDuplicateCanvas ? (
                   <button
                     type="button"
@@ -477,17 +545,7 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
                           )
                         ) : null}
 
-                        {isEntityKind ? (
-                          <span
-                            className="dw-entity-dot"
-                            style={{ background: layer.color || '#e8c47a' }}
-                          />
-                        ) : (
-                          <span
-                            className={`dw-layer-glyph dw-layer-glyph--${layer.kind}`}
-                            aria-hidden="true"
-                          />
-                        )}
+                        <LayerKindIcon kind={layer.kind} color={layer.color} />
 
                         <span className="dw-entity-name">{layer.name}</span>
 

@@ -1,3 +1,4 @@
+import { useRef } from 'react';
 import {
   CanvasBoardLayer,
   LayersDrawer,
@@ -14,6 +15,7 @@ import {
   selectActiveProject,
   selectEntityRows,
   selectHighlightedBox,
+  selectInspectorSections,
   selectSelectedBox,
   selectVisiblePins,
 } from '../app/selectors.ts';
@@ -68,9 +70,30 @@ export function Stage(props: {
   const placingComment = useDotwork((s) => s.canvas.placingComment);
   const selected = useDotwork(selectSelectedBox);
   const highlighted = useDotwork(selectHighlightedBox);
+  const inspectorSections = useDotwork(selectInspectorSections);
   const activePinId = useDotwork((s) => s.selection.pinId);
   const draftPin = useDotwork((s) => s.selection.draftPin);
   const visiblePins = useDotwork(selectVisiblePins);
+
+  const moveStartRef = useRef<{ x: number; y: number } | null>(null);
+  const resizeStartRef = useRef<number | null>(null);
+
+  const findNumericControl = (controlId: string): number | null => {
+    for (const sec of inspectorSections) {
+      for (const ctrl of sec.controls) {
+        if (ctrl.id === controlId && ctrl.kind === 'slider') {
+          return ctrl.value;
+        }
+      }
+    }
+    return null;
+  };
+
+  const selectedEntityX = selected ? findNumericControl('entity.x') : null;
+  const selectedEntityY = selected ? findNumericControl('entity.y') : null;
+  const selectedEntitySize = selected ? findNumericControl('entity.size') : null;
+  const canMoveSelected = Boolean(selected && selectedEntityX !== null && selectedEntityY !== null);
+  const canResizeSelected = Boolean(selected && selectedEntitySize !== null);
 
   const manifest = (baseBook as { layeredManifest?: LayeredManifest } | null)?.layeredManifest ?? null;
   const manifestLayers = manifest?.layers ?? [];
@@ -232,6 +255,101 @@ export function Stage(props: {
                 : null
             }
             onCanvasClick={(point, altKey) => send({ type: 'ui/canvasClicked', point, altKey })}
+            onMoveSelected={
+              canMoveSelected && selected
+                ? (dxScreen, dyScreen, phase, coalesceKey) => {
+                    if (phase === 'start') {
+                      moveStartRef.current = {
+                        x: selectedEntityX ?? 0,
+                        y: selectedEntityY ?? 0,
+                      };
+                      return;
+                    }
+                    const base = moveStartRef.current ?? {
+                      x: selectedEntityX ?? 0,
+                      y: selectedEntityY ?? 0,
+                    };
+                    const denomW = Math.max(120, stageSize.width * transform.z);
+                    const denomH = Math.max(120, stageSize.height * transform.z);
+                    const nextX = Math.max(
+                      -0.8,
+                      Math.min(0.8, Number((base.x + dxScreen / denomW).toFixed(3))),
+                    );
+                    const nextY = Math.max(
+                      -0.8,
+                      Math.min(0.8, Number((base.y + dyScreen / denomH).toFixed(3))),
+                    );
+                    send({
+                      type: 'ui/inspectorControlChanged',
+                      targetId: selected.entity.id,
+                      controlId: 'entity.x',
+                      value: nextX,
+                      coalesceKey: `${coalesceKey}:x`,
+                    });
+                    send({
+                      type: 'ui/inspectorControlChanged',
+                      targetId: selected.entity.id,
+                      controlId: 'entity.y',
+                      value: nextY,
+                      coalesceKey: `${coalesceKey}:y`,
+                    });
+                    if (phase === 'end') moveStartRef.current = null;
+                  }
+                : undefined
+            }
+            onResizeSelected={
+              canResizeSelected && selected
+                ? (scaleRatio, phase, coalesceKey) => {
+                    if (phase === 'start') {
+                      resizeStartRef.current = selectedEntitySize ?? 1.0;
+                      return;
+                    }
+                    const baseSize = resizeStartRef.current ?? selectedEntitySize ?? 1.0;
+                    const nextSize = Math.max(
+                      0.05,
+                      Math.min(2.2, Number((baseSize * scaleRatio).toFixed(2))),
+                    );
+                    send({
+                      type: 'ui/inspectorControlChanged',
+                      targetId: selected.entity.id,
+                      controlId: 'entity.size',
+                      value: nextSize,
+                      coalesceKey,
+                    });
+                    if (phase === 'end') resizeStartRef.current = null;
+                  }
+                : undefined
+            }
+            onNudgeSelected={
+              canMoveSelected && selected
+                ? (dxNorm, dyNorm) => {
+                    if (dxNorm !== 0) {
+                      const nextX = Math.max(
+                        -0.8,
+                        Math.min(0.8, Number(((selectedEntityX ?? 0) + dxNorm).toFixed(3))),
+                      );
+                      send({
+                        type: 'ui/inspectorControlChanged',
+                        targetId: selected.entity.id,
+                        controlId: 'entity.x',
+                        value: nextX,
+                      });
+                    }
+                    if (dyNorm !== 0) {
+                      const nextY = Math.max(
+                        -0.8,
+                        Math.min(0.8, Number(((selectedEntityY ?? 0) + dyNorm).toFixed(3))),
+                      );
+                      send({
+                        type: 'ui/inspectorControlChanged',
+                        targetId: selected.entity.id,
+                        controlId: 'entity.y',
+                        value: nextY,
+                      });
+                    }
+                  }
+                : undefined
+            }
             onPinClick={(pinId) => send({ type: 'ui/pinSelected', pinId })}
             onDraftPinDismiss={() => send({ type: 'ui/draftPinDismissed' })}
             onDraftPinSubmit={(text, isRule) => {

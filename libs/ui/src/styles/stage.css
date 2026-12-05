@@ -259,36 +259,112 @@
 .dw-selectable {
   position: absolute;
   pointer-events: none;
-  border: 1px solid rgba(236, 235, 230, 0.85);
-  border-radius: 3px;
-  box-shadow: 0 0 0 1px rgba(11, 12, 15, 0.45);
+  border: 1.5px solid rgba(236, 235, 230, 0.9);
+  border-radius: 4px;
+  box-shadow: 0 0 0 1px rgba(11, 12, 15, 0.5);
+}
+
+.dw-selectable--interactive {
+  pointer-events: auto;
+  cursor: grab;
+  transition: box-shadow 110ms ease;
+}
+
+.dw-selectable--interactive:hover {
+  box-shadow:
+    0 0 0 1px rgba(11, 12, 15, 0.55),
+    0 0 0 3px rgba(236, 235, 230, 0.14);
+}
+
+.dw-selectable--dragging {
+  cursor: grabbing;
 }
 
 .dw-selectable--hover {
   border-style: dashed;
-  border-color: rgba(236, 235, 230, 0.42);
+  border-color: rgba(236, 235, 230, 0.48);
   box-shadow: none;
 }
 
-.dw-selectable-chip {
+.dw-selectable-handle {
   position: absolute;
-  top: -24px;
-  left: -1px;
+  width: 9px;
+  height: 9px;
+  border-radius: 2.5px;
+  background: var(--dw-ivory);
+  border: 1.5px solid #0e1017;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.55);
+  pointer-events: auto;
+  transition: transform 90ms ease;
+}
+
+.dw-selectable-handle:hover {
+  transform: scale(1.25);
+}
+
+.dw-selectable-handle--nw {
+  top: -5px;
+  left: -5px;
+  cursor: nwse-resize;
+}
+
+.dw-selectable-handle--ne {
+  top: -5px;
+  right: -5px;
+  cursor: nesw-resize;
+}
+
+.dw-selectable-handle--sw {
+  bottom: -5px;
+  left: -5px;
+  cursor: nesw-resize;
+}
+
+.dw-selectable-handle--se {
+  bottom: -5px;
+  right: -5px;
+  cursor: nwse-resize;
+}
+
+.dw-selectable-dims {
+  position: absolute;
+  bottom: -24px;
+  left: 50%;
+  transform: translateX(-50%);
   padding: 2px 7px;
   border-radius: 4px;
-  background: rgba(15, 17, 22, 0.88);
-  color: var(--dw-ink);
+  background: rgba(15, 17, 22, 0.9);
+  color: var(--dw-ivory);
   border: 1px solid var(--dw-border-strong);
-  font-size: 10.5px;
+  font-family: var(--dw-font-mono);
+  font-size: 10px;
   font-weight: 500;
   white-space: nowrap;
   pointer-events: none;
 }
 
+.dw-selectable-chip {
+  position: absolute;
+  top: -25px;
+  left: -1px;
+  padding: 2px 8px;
+  border-radius: 4px;
+  background: var(--dw-ivory);
+  color: var(--dw-ivory-ink);
+  border: 1px solid rgba(11, 12, 15, 0.35);
+  font-size: 10.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  pointer-events: none;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+}
+
 .dw-selectable--hover .dw-selectable-chip {
-  background: rgba(15, 17, 22, 0.78);
+  background: rgba(15, 17, 22, 0.82);
   color: var(--dw-muted);
   border: 1px solid var(--dw-border);
+  font-weight: 500;
+  box-shadow: none;
 }
 
 /* Pins Overlay */
