@@ -10,6 +10,8 @@
 #![forbid(unsafe_code)]
 
 pub mod ast;
+pub mod eval;
+pub mod infer;
 pub mod mutate;
 pub mod parser;
 pub mod schema;
@@ -22,6 +24,16 @@ pub use ast::{
     NamespaceDecl, OverrideNode, PcFileKind, PropDecl, PropNamespaceDecl, RefPath, ScriptDecl,
     Span, StyleBlock, TokenDecl, TransitionDecl, TriggerAtom, TriggerDecl, VariantDecl,
     VariantKind,
+};
+pub use eval::{
+    eval_math_expr, evaluate_component, evaluate_node_by_id, EvalContext, EvaluatedNode,
+    EvaluatedValue, PropertyOrigin,
+};
+pub use infer::{
+    infer_component_interface, infer_graph_interface, infer_type_from_expr, ComponentInterface,
+    GraphInterface, InferredDriver, InferredNamedNode, InferredProp, InferredSlot, InferredToken,
+    InferredTransition, InferredType, InferredVariant, PropConstraints, PropUsage, TokenDependent,
+    TypeOrigin,
 };
 pub use mutate::{apply_mutation, apply_mutation_with_inverse, MutationOp};
 pub use parser::{parse_document, ParseError};

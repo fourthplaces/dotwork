@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use axum::body::Bytes;
 use axum::extract::ws::{Message, WebSocket};
-use axum::extract::{DefaultBodyLimit, Path, State, WebSocketUpgrade};
+use axum::extract::{DefaultBodyLimit, Path, Query, State, WebSocketUpgrade};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
@@ -20,6 +20,7 @@ use axum::{Json, Router};
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine as _;
 use futures_util::stream::{self, Stream, StreamExt};
+use serde::Deserialize;
 use serde_json::{json, Value};
 use tokio::sync::broadcast::error::RecvError;
 
@@ -119,6 +120,11 @@ pub fn session_routes_inner(store: Arc<SessionStore>) -> Router {
         )
         .route("/api/dotwork/sessions/{id}/synthesize", post(synthesize_style))
         .route("/api/dotwork/sessions/{id}/pc", get(list_pc_files))
+        .route(
+            "/api/dotwork/sessions/{id}/pc/interface",
+            get(get_pc_interface),
+        )
+        .route("/api/dotwork/sessions/{id}/pc/eval", post(eval_pc_node))
         .route(
             "/api/dotwork/sessions/{id}/pc/canvas",
             post(create_canvas_pc),
@@ -1119,6 +1125,63 @@ async fn list_pc_files(State(store): State<Arc<SessionStore>>, Path(id): Path<St
             }))
         }
         Err(e) => err_json(StatusCode::NOT_FOUND, e),
+    }
+}
+
+#[derive(Deserialize)]
+struct PcInterfaceQuery {
+    entry: Option<String>,
+}
+
+async fn get_pc_interface(
+    State(store): State<Arc<SessionStore>>,
+    Path(id): Path<String>,
+    Query(q): Query<PcInterfaceQuery>,
+) -> Response {
+    match store.pc_interface(&id, q.entry.as_deref()) {
+        Ok(interface) => ok_json(json!({
+            "ok": true,
+            "sessionId": id,
+            "interface": interface,
+        })),
+        Err(e) => err_json(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn eval_pc_node(
+    State(store): State<Arc<SessionStore>>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Response {
+    let val: Value = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(e) => return err_json(StatusCode::BAD_REQUEST, format!("Invalid JSON: {e}")),
+    };
+    let Some(target) = val.get("target").and_then(Value::as_str) else {
+        return err_json(StatusCode::BAD_REQUEST, "Missing \"target\" (component name or AST sourceId).");
+    };
+    let entry = val.get("entry").and_then(Value::as_str);
+    let active_variants: Vec<String> = val
+        .get("activeVariants")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    let instance_args = val
+        .get("instanceArgs")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    match store.pc_eval_node(&id, entry, target, &active_variants, &instance_args) {
+        Ok(evaluated) => ok_json(json!({
+            "ok": true,
+            "sessionId": id,
+            "evaluated": evaluated,
+        })),
+        Err(e) => err_json(StatusCode::BAD_REQUEST, e),
     }
 }
 

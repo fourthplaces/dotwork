@@ -1,0 +1,1012 @@
+//! Target-agnostic static AST evaluator & provenance engine (`paperclip::eval`).
+//!
+//! Evaluates any Paperclip component or AST node under a given [`EvalContext`]
+//! (active variant combinations, call-site instance arguments, and nested `override`
+//! chains) into an [`EvaluatedNode`] with full [`PropertyOrigin`] provenance:
+//! - Base style declarations vs. `style extends` mixins,
+//! - Active DNF variant styles (`style variant dark + hover`) ordered by combo specificity,
+//! - Component `prop` defaults vs. call-site `instance_args`,
+//! - Nested `override path.to.node { ... }` layers,
+//! - Recursive `var(...)` token resolution (preserving `token_ref` for Designer badges),
+//! - Lightweight pure numeric expression evaluation (`calc(...)`, `clamp`, `lerp`, `min`, `max`, `round`).
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::ast::*;
+use crate::semantic::PcGraph;
+
+/// Provenance explaining where an evaluated property value originated.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum PropertyOrigin {
+    BaseStyle { style_id: String },
+    Mixin { mixin_path: String },
+    VariantStyle { combo: Vec<String>, style_id: String },
+    ElementArg { arg_name: String },
+    InstanceArg { arg_name: String },
+    Override { path: Vec<String>, override_id: String },
+    PropDefault { prop_name: String },
+}
+
+/// One computed property value together with its full origin, token binding, and prop binding.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EvaluatedValue {
+    pub value: Value,
+    pub origin: PropertyOrigin,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_ref: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prop_ref: Option<String>,
+}
+
+/// Evaluation inputs supplied by a Designer, host, or call-site instantiation.
+#[derive(Debug, Clone, Default)]
+pub struct EvalContext {
+    pub active_variants: BTreeSet<String>,
+    pub instance_args: BTreeMap<String, Expr>,
+    pub overrides: Vec<OverrideNode>,
+}
+
+/// Evaluated render tree node carrying computed styles, args, text, provenance, and resolved tokens.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EvaluatedNode {
+    pub source_id: String,
+    pub tag: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub args: BTreeMap<String, EvaluatedValue>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub styles: BTreeMap<String, EvaluatedValue>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<EvaluatedValue>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub active_variants: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub resolved_tokens: BTreeMap<String, Value>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub children: Vec<EvaluatedNode>,
+}
+
+#[derive(Debug, Clone)]
+struct PropBinding {
+    expr: Expr,
+    from_instance: bool,
+    prop_name: String,
+}
+
+/// Evaluate a named component in `file` (or `graph.entry` if `file` is `None`).
+pub fn evaluate_component(
+    graph: &PcGraph,
+    file: Option<&str>,
+    component_name: &str,
+    ctx: &EvalContext,
+) -> Result<EvaluatedNode, String> {
+    let target_file = file.unwrap_or(&graph.entry);
+    let doc = graph
+        .documents
+        .get(target_file)
+        .ok_or_else(|| format!("document `{target_file}` not found in PcGraph"))?;
+    let comp = doc
+        .components
+        .iter()
+        .find(|c| c.name == component_name)
+        .ok_or_else(|| format!("component `{component_name}` not found in `{target_file}`"))?;
+    let root = comp
+        .render
+        .as_ref()
+        .ok_or_else(|| format!("component `{component_name}` has no render tree"))?;
+
+    let bindings = build_prop_bindings(comp, &ctx.instance_args);
+    let active_vec: Vec<String> = ctx.active_variants.iter().cloned().collect();
+    let mut resolved_tokens = BTreeMap::new();
+
+    let mut evaluated = eval_element(
+        graph,
+        target_file,
+        root,
+        &ctx.active_variants,
+        &bindings,
+        &ctx.overrides,
+        &[],
+        &mut resolved_tokens,
+        0,
+    );
+    evaluated.active_variants = active_vec;
+    evaluated.resolved_tokens = resolved_tokens;
+    Ok(evaluated)
+}
+
+/// Evaluate a specific AST node by its `source_id` anywhere in `graph.entry` under `ctx`.
+pub fn evaluate_node_by_id(
+    graph: &PcGraph,
+    source_id: &str,
+    ctx: &EvalContext,
+) -> Result<EvaluatedNode, String> {
+    let doc = graph.entry_doc()?;
+    for comp in &doc.components {
+        if comp.render.is_none() {
+            continue;
+        }
+        let tree = evaluate_component(graph, Some(&graph.entry), &comp.name, ctx)?;
+        if let Some(found) = find_evaluated_node(&tree, source_id) {
+            let mut copy = found.clone();
+            copy.active_variants = tree.active_variants;
+            copy.resolved_tokens = tree.resolved_tokens;
+            return Ok(copy);
+        }
+    }
+    for frame in &doc.frames {
+        let mut resolved_tokens = BTreeMap::new();
+        let tree = eval_element(
+            graph,
+            &graph.entry,
+            frame,
+            &ctx.active_variants,
+            &BTreeMap::new(),
+            &ctx.overrides,
+            &[],
+            &mut resolved_tokens,
+            0,
+        );
+        if let Some(found) = find_evaluated_node(&tree, source_id) {
+            let mut copy = found.clone();
+            copy.active_variants = ctx.active_variants.iter().cloned().collect();
+            copy.resolved_tokens = resolved_tokens;
+            return Ok(copy);
+        }
+    }
+    Err(format!("source node `{source_id}` not found in `{}`", graph.entry))
+}
+
+fn find_evaluated_node<'a>(node: &'a EvaluatedNode, source_id: &str) -> Option<&'a EvaluatedNode> {
+    if node.source_id == source_id {
+        return Some(node);
+    }
+    for child in &node.children {
+        if let Some(found) = find_evaluated_node(child, source_id) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn build_prop_bindings(
+    comp: &ComponentDecl,
+    instance_args: &BTreeMap<String, Expr>,
+) -> BTreeMap<String, PropBinding> {
+    let mut bindings = BTreeMap::new();
+    for (ns, p) in comp.all_props() {
+        let qid = match ns {
+            Some(ns_name) => format!("{ns_name}.{}", p.name),
+            None => p.name.clone(),
+        };
+        if let Some(arg_expr) = instance_args.get(&qid).or_else(|| instance_args.get(&p.name)) {
+            let b = PropBinding {
+                expr: arg_expr.clone(),
+                from_instance: true,
+                prop_name: qid.clone(),
+            };
+            bindings.insert(qid.clone(), b.clone());
+            bindings.entry(p.name.clone()).or_insert(b);
+        } else if let Some(ref def) = p.default {
+            let b = PropBinding {
+                expr: def.clone(),
+                from_instance: false,
+                prop_name: qid.clone(),
+            };
+            bindings.insert(qid.clone(), b.clone());
+            bindings.entry(p.name.clone()).or_insert(b);
+        }
+    }
+    bindings
+}
+
+#[allow(clippy::too_many_arguments)]
+fn eval_element(
+    graph: &PcGraph,
+    file: &str,
+    el: &ElementNode,
+    active_variants: &BTreeSet<String>,
+    bindings: &BTreeMap<String, PropBinding>,
+    overrides: &[OverrideNode],
+    name_path: &[String],
+    resolved_tokens: &mut BTreeMap<String, Value>,
+    depth: usize,
+) -> EvaluatedNode {
+    let mut cur_path = name_path.to_vec();
+    if let Some(ref n) = el.name {
+        cur_path.push(n.clone());
+    }
+
+    // 1. Evaluate element args
+    let mut args = BTreeMap::new();
+    for (k, raw) in &el.args {
+        let (val, tok_ref, prop_ref, from_inst) =
+            eval_expr_with_meta(graph, file, raw, bindings, resolved_tokens);
+        let origin = if from_inst {
+            PropertyOrigin::InstanceArg {
+                arg_name: prop_ref.clone().unwrap_or_else(|| k.clone()),
+            }
+        } else if let Some(ref pname) = prop_ref {
+            PropertyOrigin::PropDefault {
+                prop_name: pname.clone(),
+            }
+        } else {
+            PropertyOrigin::ElementArg {
+                arg_name: k.clone(),
+            }
+        };
+        args.insert(
+            k.clone(),
+            EvaluatedValue {
+                value: val,
+                origin,
+                token_ref: tok_ref,
+                prop_ref,
+            },
+        );
+    }
+
+    // 2. Evaluate styles in deterministic specificity order:
+    //    base styles (0) -> matching single-variant styles (1) -> matching multi-variant combos (2+)
+    let mut styles = BTreeMap::new();
+    let mut matched_styles: Vec<(usize, Option<Vec<String>>, &StyleBlock)> = Vec::new();
+    for st in &el.styles {
+        if st.variant_combos.is_empty() {
+            matched_styles.push((0, None, st));
+        } else if let Some(best_combo) = best_matching_combo(&st.variant_combos, active_variants) {
+            matched_styles.push((best_combo.len(), Some(best_combo), st));
+        }
+    }
+    matched_styles.sort_by_key(|(spec, _, _)| *spec);
+
+    for (_spec, combo, st) in matched_styles {
+        apply_style_block_with_provenance(
+            graph,
+            file,
+            st,
+            combo.as_deref(),
+            bindings,
+            &mut styles,
+            resolved_tokens,
+            &mut BTreeSet::new(),
+        );
+    }
+
+    // 3. Apply any matching external `override` nodes targeting this element's named path
+    let mut text_override: Option<EvaluatedValue> = None;
+    for ov in overrides {
+        if !cur_path.is_empty() && ov.path == cur_path {
+            for (k, raw) in &ov.attrs {
+                let (val, tok_ref, prop_ref, _) =
+                    eval_expr_with_meta(graph, file, raw, bindings, resolved_tokens);
+                args.insert(
+                    k.clone(),
+                    EvaluatedValue {
+                        value: val,
+                        origin: PropertyOrigin::Override {
+                            path: ov.path.clone(),
+                            override_id: ov.id.clone(),
+                        },
+                        token_ref: tok_ref,
+                        prop_ref,
+                    },
+                );
+            }
+            for st in &ov.styles {
+                if st.variant_combos.is_empty()
+                    || best_matching_combo(&st.variant_combos, active_variants).is_some()
+                {
+                    for decl in &st.declarations {
+                        let (val, tok_ref, prop_ref, _) =
+                            eval_expr_with_meta(graph, file, &decl.value, bindings, resolved_tokens);
+                        styles.insert(
+                            decl.name.clone(),
+                            EvaluatedValue {
+                                value: val,
+                                origin: PropertyOrigin::Override {
+                                    path: ov.path.clone(),
+                                    override_id: ov.id.clone(),
+                                },
+                                token_ref: tok_ref,
+                                prop_ref,
+                            },
+                        );
+                    }
+                }
+            }
+            if let Some(ref txt) = ov.text {
+                let (val, tok_ref, prop_ref, _) =
+                    eval_expr_with_meta(graph, file, txt, bindings, resolved_tokens);
+                text_override = Some(EvaluatedValue {
+                    value: val,
+                    origin: PropertyOrigin::Override {
+                        path: ov.path.clone(),
+                        override_id: ov.id.clone(),
+                    },
+                    token_ref: tok_ref,
+                    prop_ref,
+                });
+            }
+        }
+    }
+
+    // 4. Evaluate children (or instantiate referenced component when nesting depth allows)
+    let mut children = Vec::new();
+    if depth < 8 {
+        if let Some((target_file, target_comp)) =
+            graph.resolve_component(file, el.namespace.as_deref(), &el.tag)
+        {
+            if let Some(ref target_root) = target_comp.render {
+                let mut child_args = BTreeMap::new();
+                for (k, v) in &el.args {
+                    let subst = substitute_expr(graph, file, v, bindings, 0);
+                    child_args.insert(k.clone(), subst);
+                }
+                let child_bindings = build_prop_bindings(target_comp, &child_args);
+                // Combine own overrides with any nested overrides relative to this instance
+                let child_node = eval_element(
+                    graph,
+                    &target_file,
+                    target_root,
+                    active_variants,
+                    &child_bindings,
+                    &el.overrides,
+                    &[],
+                    resolved_tokens,
+                    depth + 1,
+                );
+                children.push(child_node);
+            }
+        }
+    }
+
+    for child in &el.children {
+        match child {
+            ChildNode::Element(ce) => {
+                children.push(eval_element(
+                    graph,
+                    file,
+                    ce,
+                    active_variants,
+                    bindings,
+                    overrides,
+                    &cur_path,
+                    resolved_tokens,
+                    depth + 1,
+                ));
+            }
+            ChildNode::Text {
+                id,
+                name,
+                value,
+                styles: tstyles,
+                ..
+            } => {
+                let (val, tok_ref, prop_ref, from_inst) =
+                    eval_expr_with_meta(graph, file, value, bindings, resolved_tokens);
+                let origin = if from_inst {
+                    PropertyOrigin::InstanceArg {
+                        arg_name: prop_ref.clone().unwrap_or_else(|| "text".to_string()),
+                    }
+                } else if let Some(ref pname) = prop_ref {
+                    PropertyOrigin::PropDefault {
+                        prop_name: pname.clone(),
+                    }
+                } else {
+                    PropertyOrigin::ElementArg {
+                        arg_name: "text".to_string(),
+                    }
+                };
+                let mut text_styles = BTreeMap::new();
+                for st in tstyles {
+                    if st.variant_combos.is_empty() {
+                        apply_style_block_with_provenance(
+                            graph,
+                            file,
+                            st,
+                            None,
+                            bindings,
+                            &mut text_styles,
+                            resolved_tokens,
+                            &mut BTreeSet::new(),
+                        );
+                    } else if let Some(combo) = best_matching_combo(&st.variant_combos, active_variants) {
+                        apply_style_block_with_provenance(
+                            graph,
+                            file,
+                            st,
+                            Some(&combo),
+                            bindings,
+                            &mut text_styles,
+                            resolved_tokens,
+                            &mut BTreeSet::new(),
+                        );
+                    }
+                }
+                children.push(EvaluatedNode {
+                    source_id: id.clone(),
+                    tag: "text".to_string(),
+                    name: name.clone(),
+                    args: BTreeMap::new(),
+                    styles: text_styles,
+                    text: Some(EvaluatedValue {
+                        value: val,
+                        origin,
+                        token_ref: tok_ref,
+                        prop_ref,
+                    }),
+                    active_variants: Vec::new(),
+                    resolved_tokens: BTreeMap::new(),
+                    children: Vec::new(),
+                });
+            }
+            ChildNode::Slot { children: sc, .. } | ChildNode::Insert { children: sc, .. } => {
+                for sub in sc {
+                    if let ChildNode::Element(ce) = sub {
+                        children.push(eval_element(
+                            graph,
+                            file,
+                            ce,
+                            active_variants,
+                            bindings,
+                            overrides,
+                            &cur_path,
+                            resolved_tokens,
+                            depth + 1,
+                        ));
+                    }
+                }
+            }
+        }
+    }
+
+    EvaluatedNode {
+        source_id: el.id.clone(),
+        tag: el.tag.clone(),
+        name: el.name.clone(),
+        args,
+        styles,
+        text: text_override,
+        active_variants: Vec::new(),
+        resolved_tokens: BTreeMap::new(),
+        children,
+    }
+}
+
+fn best_matching_combo(
+    combos: &[Vec<String>],
+    active_variants: &BTreeSet<String>,
+) -> Option<Vec<String>> {
+    combos
+        .iter()
+        .filter(|combo| !combo.is_empty() && combo.iter().all(|v| active_variants.contains(v)))
+        .max_by_key(|combo| combo.len())
+        .cloned()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_style_block_with_provenance(
+    graph: &PcGraph,
+    file: &str,
+    style: &StyleBlock,
+    variant_combo: Option<&[String]>,
+    bindings: &BTreeMap<String, PropBinding>,
+    out: &mut BTreeMap<String, EvaluatedValue>,
+    resolved_tokens: &mut BTreeMap<String, Value>,
+    visited_mixins: &mut BTreeSet<String>,
+) {
+    for ext in &style.extends {
+        let key = format!("{file}::{}", ext.display());
+        if !visited_mixins.insert(key) {
+            continue;
+        }
+        if let Some((target_file, mixin)) = graph.resolve_style_mixin(file, ext) {
+            apply_mixin_with_provenance(
+                graph,
+                &target_file,
+                &ext.display(),
+                mixin,
+                bindings,
+                out,
+                resolved_tokens,
+                visited_mixins,
+            );
+        }
+    }
+    for decl in &style.declarations {
+        let (val, tok_ref, prop_ref, _) =
+            eval_expr_with_meta(graph, file, &decl.value, bindings, resolved_tokens);
+        let origin = match variant_combo {
+            Some(combo) => PropertyOrigin::VariantStyle {
+                combo: combo.to_vec(),
+                style_id: style.id.clone(),
+            },
+            None => PropertyOrigin::BaseStyle {
+                style_id: style.id.clone(),
+            },
+        };
+        out.insert(
+            decl.name.clone(),
+            EvaluatedValue {
+                value: val,
+                origin,
+                token_ref: tok_ref,
+                prop_ref,
+            },
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_mixin_with_provenance(
+    graph: &PcGraph,
+    file: &str,
+    mixin_path: &str,
+    mixin: &StyleBlock,
+    bindings: &BTreeMap<String, PropBinding>,
+    out: &mut BTreeMap<String, EvaluatedValue>,
+    resolved_tokens: &mut BTreeMap<String, Value>,
+    visited_mixins: &mut BTreeSet<String>,
+) {
+    for ext in &mixin.extends {
+        let key = format!("{file}::{}", ext.display());
+        if !visited_mixins.insert(key) {
+            continue;
+        }
+        if let Some((target_file, parent)) = graph.resolve_style_mixin(file, ext) {
+            apply_mixin_with_provenance(
+                graph,
+                &target_file,
+                &ext.display(),
+                parent,
+                bindings,
+                out,
+                resolved_tokens,
+                visited_mixins,
+            );
+        }
+    }
+    for decl in &mixin.declarations {
+        let (val, tok_ref, prop_ref, _) =
+            eval_expr_with_meta(graph, file, &decl.value, bindings, resolved_tokens);
+        out.insert(
+            decl.name.clone(),
+            EvaluatedValue {
+                value: val,
+                origin: PropertyOrigin::Mixin {
+                    mixin_path: mixin_path.to_string(),
+                },
+                token_ref: tok_ref,
+                prop_ref,
+            },
+        );
+    }
+}
+
+/// Evaluate an [`Expr`] (resolving tokens, prop bindings, and lightweight math functions)
+/// and return `(value, optional_token_ref, optional_prop_ref, prop_from_instance)`.
+fn eval_expr_with_meta(
+    graph: &PcGraph,
+    file: &str,
+    expr: &Expr,
+    bindings: &BTreeMap<String, PropBinding>,
+    resolved_tokens: &mut BTreeMap<String, Value>,
+) -> (Value, Option<String>, Option<String>, bool) {
+    let mut token_ref: Option<String> = None;
+    let mut prop_ref: Option<String> = None;
+    let mut from_instance = false;
+
+    // Record direct prop or token reference before substitution
+    match expr {
+        Expr::Var(path) => {
+            let key = path.display();
+            if let Some(pb) = bindings.get(&key) {
+                prop_ref = Some(pb.prop_name.clone());
+                from_instance = pb.from_instance;
+                if let Expr::Var(inner_tok) = &pb.expr {
+                    token_ref = Some(inner_tok.display());
+                }
+            } else {
+                token_ref = Some(key);
+            }
+        }
+        Expr::Reference(path) => {
+            let key = path.display();
+            if let Some(pb) = bindings.get(&key) {
+                prop_ref = Some(pb.prop_name.clone());
+                from_instance = pb.from_instance;
+                if let Expr::Var(inner_tok) = &pb.expr {
+                    token_ref = Some(inner_tok.display());
+                }
+            } else if graph.resolve_token(file, path).is_some() {
+                token_ref = Some(key);
+            }
+        }
+        Expr::Keyword(word) => {
+            let key = word.strip_prefix('$').unwrap_or(word);
+            if let Some(pb) = bindings.get(key) {
+                prop_ref = Some(pb.prop_name.clone());
+                from_instance = pb.from_instance;
+                if let Expr::Var(inner_tok) = &pb.expr {
+                    token_ref = Some(inner_tok.display());
+                }
+            }
+        }
+        _ => {}
+    }
+
+    let subst = substitute_expr(graph, file, expr, bindings, 0);
+    let evaluated = eval_math_expr(&subst);
+    let json_val = expr_to_json_value(&evaluated);
+
+    if let Some(ref tpath) = token_ref {
+        resolved_tokens.insert(tpath.clone(), json_val.clone());
+    }
+
+    (json_val, token_ref, prop_ref, from_instance)
+}
+
+fn substitute_expr(
+    graph: &PcGraph,
+    file: &str,
+    expr: &Expr,
+    bindings: &BTreeMap<String, PropBinding>,
+    depth: usize,
+) -> Expr {
+    if depth > 16 {
+        return expr.clone();
+    }
+    match expr {
+        Expr::Var(path) => {
+            let key = path.display();
+            if let Some(pb) = bindings.get(&key) {
+                return substitute_expr(graph, file, &pb.expr, bindings, depth + 1);
+            }
+            if let Some((tok_file, tok)) = graph.resolve_token(file, path) {
+                return substitute_expr(graph, &tok_file, &tok.value, bindings, depth + 1);
+            }
+            expr.clone()
+        }
+        Expr::Reference(path) => {
+            let key = path.display();
+            if let Some(pb) = bindings.get(&key) {
+                return substitute_expr(graph, file, &pb.expr, bindings, depth + 1);
+            }
+            if let Some((tok_file, tok)) = graph.resolve_token(file, path) {
+                return substitute_expr(graph, &tok_file, &tok.value, bindings, depth + 1);
+            }
+            expr.clone()
+        }
+        Expr::Keyword(word) => {
+            let key = word.strip_prefix('$').unwrap_or(word);
+            if let Some(pb) = bindings.get(key) {
+                return substitute_expr(graph, file, &pb.expr, bindings, depth + 1);
+            }
+            let path = RefPath::single(key);
+            if let Some((tok_file, tok)) = graph.resolve_token(file, &path) {
+                return substitute_expr(graph, &tok_file, &tok.value, bindings, depth + 1);
+            }
+            expr.clone()
+        }
+        Expr::FunctionCall { name, args } => Expr::FunctionCall {
+            name: name.clone(),
+            args: args
+                .iter()
+                .map(|a| CallArg {
+                    name: a.name.clone(),
+                    value: substitute_expr(graph, file, &a.value, bindings, depth + 1),
+                })
+                .collect(),
+        },
+        Expr::List(items) => Expr::List(
+            items
+                .iter()
+                .map(|i| substitute_expr(graph, file, i, bindings, depth + 1))
+                .collect(),
+        ),
+        Expr::Map(entries) => Expr::Map(
+            entries
+                .iter()
+                .map(|(k, v)| (k.clone(), substitute_expr(graph, file, v, bindings, depth + 1)))
+                .collect(),
+        ),
+        Expr::Spaced(items) => Expr::Spaced(
+            items
+                .iter()
+                .map(|i| substitute_expr(graph, file, i, bindings, depth + 1))
+                .collect(),
+        ),
+        Expr::Comma(items) => Expr::Comma(
+            items
+                .iter()
+                .map(|i| substitute_expr(graph, file, i, bindings, depth + 1))
+                .collect(),
+        ),
+        Expr::Range { min, max } => Expr::Range {
+            min: Box::new(substitute_expr(graph, file, min, bindings, depth + 1)),
+            max: Box::new(substitute_expr(graph, file, max, bindings, depth + 1)),
+        },
+        other => other.clone(),
+    }
+}
+
+/// Evaluate pure math functions (`clamp`, `lerp`, `mix`, `min`, `max`, `round`, `calc`)
+/// on already-resolved [`Expr`] trees. Leaves non-numeric expressions untouched.
+pub fn eval_math_expr(expr: &Expr) -> Expr {
+    match expr {
+        Expr::FunctionCall { name, args } => {
+            let eval_args: Vec<Expr> = args.iter().map(|a| eval_math_expr(&a.value)).collect();
+            let lname = name.to_ascii_lowercase();
+            match lname.as_str() {
+                "clamp" if eval_args.len() == 3 => {
+                    if let (Some(v), Some(lo), Some(hi)) = (
+                        eval_args[0].as_f64(),
+                        eval_args[1].as_f64(),
+                        eval_args[2].as_f64(),
+                    ) {
+                        let out = v.clamp(lo.min(hi), lo.max(hi));
+                        return make_num_with_unit(out, eval_args[0].unit());
+                    }
+                }
+                "lerp" | "mix" if eval_args.len() == 3 => {
+                    if let (Some(a), Some(b), Some(t)) = (
+                        eval_args[0].as_f64(),
+                        eval_args[1].as_f64(),
+                        eval_args[2].as_f64(),
+                    ) {
+                        let out = a + (b - a) * t;
+                        return make_num_with_unit(out, eval_args[0].unit().or_else(|| eval_args[1].unit()));
+                    }
+                }
+                "min" if !eval_args.is_empty() => {
+                    let nums: Option<Vec<f64>> = eval_args.iter().map(Expr::as_f64).collect();
+                    if let Some(ns) = nums {
+                        let m = ns.into_iter().fold(f64::INFINITY, f64::min);
+                        return make_num_with_unit(m, eval_args[0].unit());
+                    }
+                }
+                "max" if !eval_args.is_empty() => {
+                    let nums: Option<Vec<f64>> = eval_args.iter().map(Expr::as_f64).collect();
+                    if let Some(ns) = nums {
+                        let m = ns.into_iter().fold(f64::NEG_INFINITY, f64::max);
+                        return make_num_with_unit(m, eval_args[0].unit());
+                    }
+                }
+                "round" if eval_args.len() == 1 => {
+                    if let Some(v) = eval_args[0].as_f64() {
+                        return make_num_with_unit(v.round(), eval_args[0].unit());
+                    }
+                }
+                "calc" if eval_args.len() == 1 => {
+                    if let Some(res) = eval_calc_arg(&eval_args[0]) {
+                        return res;
+                    }
+                }
+                _ => {}
+            }
+            Expr::FunctionCall {
+                name: name.clone(),
+                args: args
+                    .iter()
+                    .zip(eval_args)
+                    .map(|(orig, val)| CallArg {
+                        name: orig.name.clone(),
+                        value: val,
+                    })
+                    .collect(),
+            }
+        }
+        Expr::List(items) => Expr::List(items.iter().map(eval_math_expr).collect()),
+        Expr::Map(entries) => Expr::Map(
+            entries
+                .iter()
+                .map(|(k, v)| (k.clone(), eval_math_expr(v)))
+                .collect(),
+        ),
+        Expr::Raw(raw) if raw.trim_start().starts_with("calc(") && raw.trim_end().ends_with(')') => {
+            let trimmed = raw.trim();
+            let inner = &trimmed[5..trimmed.len() - 1];
+            if let Some((val, unit)) = eval_simple_arith_str(inner) {
+                return make_num_with_unit(val, unit.as_deref());
+            }
+            expr.clone()
+        }
+        other => other.clone(),
+    }
+}
+
+fn make_num_with_unit(value: f64, unit: Option<&str>) -> Expr {
+    match unit {
+        Some(u) if !u.is_empty() => Expr::Measurement {
+            value,
+            unit: u.to_string(),
+        },
+        _ => Expr::Number(value),
+    }
+}
+
+fn eval_calc_arg(arg: &Expr) -> Option<Expr> {
+    match arg {
+        Expr::Spaced(items) => {
+            let parts: Vec<String> = items
+                .iter()
+                .map(|e| match e {
+                    Expr::Number(n) => n.to_string(),
+                    Expr::Measurement { value, unit } => format!("{value}{unit}"),
+                    Expr::Keyword(k) | Expr::Str(k) | Expr::Raw(k) => k.clone(),
+                    _ => String::new(),
+                })
+                .collect();
+            let joined = parts.join(" ");
+            let (val, unit) = eval_simple_arith_str(&joined)?;
+            Some(make_num_with_unit(val, unit.as_deref()))
+        }
+        Expr::Str(s) | Expr::Raw(s) => {
+            let (val, unit) = eval_simple_arith_str(s)?;
+            Some(make_num_with_unit(val, unit.as_deref()))
+        }
+        Expr::Number(_) | Expr::Measurement { .. } => Some(arg.clone()),
+        _ => None,
+    }
+}
+
+/// Pure, safe recursive-descent arithmetic evaluator for `a + b * c` with optional uniform CSS units.
+fn eval_simple_arith_str(input: &str) -> Option<(f64, Option<String>)> {
+    #[derive(Debug, Clone)]
+    enum Tok {
+        Num(f64, Option<String>),
+        Op(char),
+        LParen,
+        RParen,
+    }
+
+    let mut toks = Vec::new();
+    let bytes = input.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let ch = bytes[i] as char;
+        if ch.is_ascii_whitespace() {
+            i += 1;
+            continue;
+        }
+        if matches!(ch, '+' | '*' | '/') {
+            toks.push(Tok::Op(ch));
+            i += 1;
+            continue;
+        }
+        if ch == '-' {
+            let is_unary = toks.is_empty()
+                || matches!(toks.last(), Some(Tok::Op(_)) | Some(Tok::LParen));
+            if !is_unary {
+                toks.push(Tok::Op('-'));
+                i += 1;
+                continue;
+            }
+        }
+        if ch == '(' {
+            toks.push(Tok::LParen);
+            i += 1;
+            continue;
+        }
+        if ch == ')' {
+            toks.push(Tok::RParen);
+            i += 1;
+            continue;
+        }
+        if ch.is_ascii_digit() || ch == '.' || ch == '-' {
+            let start = i;
+            if ch == '-' {
+                i += 1;
+            }
+            while i < bytes.len() && ((bytes[i] as char).is_ascii_digit() || bytes[i] == b'.') {
+                i += 1;
+            }
+            let num: f64 = input[start..i].parse().ok()?;
+            let ustart = i;
+            while i < bytes.len()
+                && ((bytes[i] as char).is_ascii_alphabetic() || bytes[i] == b'%')
+            {
+                i += 1;
+            }
+            let unit = if i > ustart {
+                Some(input[ustart..i].to_string())
+            } else {
+                None
+            };
+            toks.push(Tok::Num(num, unit));
+            continue;
+        }
+        return None;
+    }
+
+    struct Parser<'a> {
+        toks: &'a [Tok],
+        pos: usize,
+    }
+
+    impl<'a> Parser<'a> {
+        fn parse_add(&mut self) -> Option<(f64, Option<String>)> {
+            let (mut acc, mut unit) = self.parse_mul()?;
+            while let Some(Tok::Op(op @ ('+' | '-'))) = self.toks.get(self.pos) {
+                let op = *op;
+                self.pos += 1;
+                let (rhs, runit) = self.parse_mul()?;
+                // Reject incompatible units (e.g. `100% - 16px` stays symbolic!)
+                if let (Some(u1), Some(u2)) = (&unit, &runit) {
+                    if u1 != u2 {
+                        return None;
+                    }
+                }
+                if unit.is_none() {
+                    unit = runit;
+                }
+                if op == '+' {
+                    acc += rhs;
+                } else {
+                    acc -= rhs;
+                }
+            }
+            Some((acc, unit))
+        }
+
+        fn parse_mul(&mut self) -> Option<(f64, Option<String>)> {
+            let (mut acc, mut unit) = self.parse_primary()?;
+            while let Some(Tok::Op(op @ ('*' | '/'))) = self.toks.get(self.pos) {
+                let op = *op;
+                self.pos += 1;
+                let (rhs, runit) = self.parse_primary()?;
+                if op == '*' {
+                    acc *= rhs;
+                    if unit.is_none() {
+                        unit = runit;
+                    }
+                } else {
+                    if rhs.abs() < 1e-12 {
+                        return None;
+                    }
+                    acc /= rhs;
+                    if unit == runit {
+                        unit = None;
+                    }
+                }
+            }
+            Some((acc, unit))
+        }
+
+        fn parse_primary(&mut self) -> Option<(f64, Option<String>)> {
+            match self.toks.get(self.pos)? {
+                Tok::Num(n, u) => {
+                    self.pos += 1;
+                    Some((*n, u.clone()))
+                }
+                Tok::LParen => {
+                    self.pos += 1;
+                    let inner = self.parse_add()?;
+                    if !matches!(self.toks.get(self.pos), Some(Tok::RParen)) {
+                        return None;
+                    }
+                    self.pos += 1;
+                    Some(inner)
+                }
+                _ => None,
+            }
+        }
+    }
+
+    let mut p = Parser {
+        toks: &toks,
+        pos: 0,
+    };
+    let result = p.parse_add()?;
+    if p.pos != toks.len() {
+        return None;
+    }
+    Some(result)
+}

@@ -61,12 +61,16 @@ pub fn lower_generic_json(graph: &PcGraph) -> Result<EngineCompileOutput, String
         nodes.push(build_generic_node(&format!("frame:{fi}"), frame));
     }
 
+    let iface = paperclip::infer_graph_interface(graph)?;
+    let has_drivers = iface.components.iter().any(|c| !c.drivers.is_empty());
+
     let capabilities = EngineCapabilities {
         target_id: target_id.clone(),
         label: target_id.clone(),
         supports_node_rects: true,
         supports_computed_props: true,
         supports_variants: true,
+        supports_drivers: has_drivers,
         supports_multi_surface: true,
         ..EngineCapabilities::default()
     };
@@ -81,6 +85,7 @@ pub fn lower_generic_json(graph: &PcGraph) -> Result<EngineCompileOutput, String
             "tokens": tokens,
             "components": components_json,
             "frames": frames_json,
+            "interface": iface,
         }),
     })
 }

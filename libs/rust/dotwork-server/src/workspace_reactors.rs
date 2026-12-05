@@ -441,6 +441,17 @@ impl WorkspaceReactor for SkinTokenReactor {
         }
         let rels = changed_pc_rel_paths(changed_paths);
         let mem = pc_loader_from_workspace(ctx.workspace);
+        let active_entry = ctx
+            .pc_entries
+            .iter()
+            .find(|e| e.active && e.target != "any")
+            .or_else(|| ctx.pc_entries.iter().find(|e| e.target != "any"))
+            .map(|e| e.path.clone());
+        let active_iface = active_entry
+            .as_deref()
+            .and_then(|ep| paperclip::PcGraph::load(ep, &mem).ok())
+            .and_then(|g| paperclip::infer_graph_interface(&g).ok());
+
         for rel in rels {
             let target = ctx
                 .pc_entries
@@ -454,16 +465,41 @@ impl WorkspaceReactor for SkinTokenReactor {
             if let Ok(graph) = paperclip::PcGraph::load(&rel, &mem) {
                 let tokens = graph.collect_visible_tokens(&rel);
                 for (k, expr) in tokens {
-                    if matches!(
-                        k.as_str(),
-                        "gap" | "deep" | "far" | "ink" | "hot1" | "hot2" | "hot3"
-                    ) {
-                        if let Some(hex) = expr.as_str_like() {
-                            report
-                                .skin_param_updates
-                                .insert(k, Value::String(hex.to_string()));
-                            report.hot_reloaded = true;
+                    let resolved_val = paperclip::expr_to_json_value(&expr);
+                    let leaf = k.rsplit('-').next().unwrap_or(k.as_str());
+                    if let Some(ref iface) = active_iface {
+                        let mut matched = false;
+                        for lookup in [k.as_str(), leaf] {
+                            if let Some(deps) = iface.token_dependents.get(lookup) {
+                                for dep in deps {
+                                    if dep.target_kind == "prop" {
+                                        report
+                                            .skin_param_updates
+                                            .insert(dep.target_name.clone(), resolved_val.clone());
+                                        report.hot_reloaded = true;
+                                        matched = true;
+                                    }
+                                }
+                            }
                         }
+                        if !matched {
+                            // Also match any component prop whose bare name equals the token leaf
+                            for comp in &iface.components {
+                                for prop in &comp.props {
+                                    if prop.name == leaf || prop.id == k {
+                                        report
+                                            .skin_param_updates
+                                            .insert(prop.id.clone(), resolved_val.clone());
+                                        report.hot_reloaded = true;
+                                    }
+                                }
+                            }
+                        }
+                    } else if let Some(hex) = expr.as_str_like() {
+                        report
+                            .skin_param_updates
+                            .insert(leaf.to_string(), Value::String(hex.to_string()));
+                        report.hot_reloaded = true;
                     }
                 }
             }

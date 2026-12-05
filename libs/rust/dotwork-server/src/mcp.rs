@@ -182,6 +182,35 @@ pub fn tools_list() -> Value {
             "annotations": { "readOnlyHint": true }
         }),
         json!({
+            "name": "session_pc_interface",
+            "description": "Infer the complete target-agnostic Paperclip GraphInterface for a session: every local & imported component's props (with usage-inferred types, constraints, TS types, default tokens), variants, slots, named override nodes, drivers, visible tokens, and token dependents.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "sessionId": { "type": "string" },
+                    "entry": { "type": "string", "description": "Optional relative .pc entrypoint path (defaults to the active entry)." }
+                },
+                "required": ["sessionId"]
+            },
+            "annotations": { "readOnlyHint": true }
+        }),
+        json!({
+            "name": "session_pc_eval",
+            "description": "Statically evaluate a Paperclip component (by name) or AST node (by sourceId) under active variant combinations and optional call-site instance arguments, returning computed styles/args/math with full provenance (BaseStyle, Mixin, VariantStyle, InstanceArg, Override, Token).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "sessionId": { "type": "string" },
+                    "target": { "type": "string", "description": "Component name or AST sourceId to evaluate." },
+                    "entry": { "type": "string" },
+                    "activeVariants": { "type": "array", "items": { "type": "string" } },
+                    "instanceArgs": { "type": "object" }
+                },
+                "required": ["sessionId", "target"]
+            },
+            "annotations": { "readOnlyHint": true }
+        }),
+        json!({
             "name": "session_mutate",
             "description": "Submit an atomic batch of addressable StateOps (Paperclip AST mutations or design params/roles) through the unified multiplayer reconciler. Disjoint edits auto-merge over concurrent peer commits; hard locks and active drag leases return structured Deferred/Blocked outcomes instead of clobbering.",
             "inputSchema": {
@@ -999,6 +1028,33 @@ async fn call_tool(store: Arc<SessionStore>, name: &str, args: Value) -> Result<
             let sid = str_arg("sessionId")?;
             let (_, snap) = store.snapshot(&sid)?;
             Ok(ToolReply::json(&snap))
+        }
+        "session_pc_interface" => {
+            let sid = str_arg("sessionId")?;
+            let entry = args.get("entry").and_then(Value::as_str);
+            let iface = store.pc_interface(&sid, entry)?;
+            Ok(ToolReply::json(&json!(iface)))
+        }
+        "session_pc_eval" => {
+            let sid = str_arg("sessionId")?;
+            let target = str_arg("target")?;
+            let entry = args.get("entry").and_then(Value::as_str);
+            let active_variants: Vec<String> = args
+                .get("activeVariants")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let instance_args = args
+                .get("instanceArgs")
+                .and_then(Value::as_object)
+                .cloned()
+                .unwrap_or_default();
+            let evaluated = store.pc_eval_node(&sid, entry, &target, &active_variants, &instance_args)?;
+            Ok(ToolReply::json(&json!(evaluated)))
         }
         "session_mutate" => {
             let sid = str_arg("sessionId")?;

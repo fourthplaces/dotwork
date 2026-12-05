@@ -2933,6 +2933,56 @@ public component {comp_name} {{\n\
         Ok((s.pc_entries.clone(), s.workspace.text_map_under("pc/")))
     }
 
+    /// Infer the complete target-agnostic [`paperclip::GraphInterface`] (components, usage-inferred
+    /// prop types & constraints, variants, slots, named nodes, drivers, visible tokens, and
+    /// reverse token dependents) for the session's active (or specified) `.pc` entrypoint.
+    pub fn pc_interface(
+        &self,
+        session_id: &str,
+        entry_path: Option<&str>,
+    ) -> Result<paperclip::GraphInterface, String> {
+        let (entries, files) = self.list_pc_files(session_id)?;
+        let entry = resolve_pc_entry_path(&entries, &files, entry_path)?;
+        let mut loader = paperclip::MemoryFileLoader::default();
+        for (k, v) in files {
+            loader = loader.with_file(k, v);
+        }
+        let graph = paperclip::PcGraph::load(&entry, &loader)?;
+        paperclip::infer_graph_interface(&graph)
+    }
+
+    /// Evaluate a component (by name) or AST node (by `source_id`) under active variant combos
+    /// and optional instance arguments, returning computed styles/args with full provenance.
+    pub fn pc_eval_node(
+        &self,
+        session_id: &str,
+        entry_path: Option<&str>,
+        target: &str,
+        active_variants: &[String],
+        instance_args: &Map<String, Value>,
+    ) -> Result<paperclip::EvaluatedNode, String> {
+        let (entries, files) = self.list_pc_files(session_id)?;
+        let entry = resolve_pc_entry_path(&entries, &files, entry_path)?;
+        let mut loader = paperclip::MemoryFileLoader::default();
+        for (k, v) in files {
+            loader = loader.with_file(k, v);
+        }
+        let graph = paperclip::PcGraph::load(&entry, &loader)?;
+        let mut args_map = BTreeMap::new();
+        for (k, v) in instance_args {
+            args_map.insert(k.clone(), json_value_to_pc_expr(v));
+        }
+        let ctx = paperclip::EvalContext {
+            active_variants: active_variants.iter().cloned().collect(),
+            instance_args: args_map,
+            overrides: Vec::new(),
+        };
+        if let Ok(comp_eval) = paperclip::evaluate_component(&graph, None, target, &ctx) {
+            return Ok(comp_eval);
+        }
+        paperclip::evaluate_node_by_id(&graph, target, &ctx)
+    }
+
     pub fn list_code_files(&self, session_id: &str) -> Result<BTreeMap<String, String>, String> {
         let guard = self.sessions.read().expect("session lock");
         let s = guard
@@ -5406,4 +5456,31 @@ fn apply_design_op_with_inverse(
             Some(DesignFieldOp::SetTrigger { trigger: old })
         }
     }
+}
+
+fn resolve_pc_entry_path(
+    entries: &[PcEntrypoint],
+    files: &BTreeMap<String, String>,
+    requested: Option<&str>,
+) -> Result<String, String> {
+    if let Some(req) = requested {
+        let clean = req.trim().trim_start_matches('/').trim_start_matches("pc/");
+        if files.contains_key(clean) {
+            return Ok(clean.to_string());
+        }
+        return Err(format!("Paperclip entry `{clean}` not found in session."));
+    }
+    if let Some(ep) = entries
+        .iter()
+        .find(|e| e.active && e.target != "any" && files.contains_key(&e.path))
+        .or_else(|| entries.iter().find(|e| e.target != "any" && files.contains_key(&e.path)))
+        .or_else(|| entries.iter().find(|e| files.contains_key(&e.path)))
+    {
+        return Ok(ep.path.clone());
+    }
+    files
+        .keys()
+        .next()
+        .cloned()
+        .ok_or_else(|| "Session has no `.pc` files.".to_string())
 }

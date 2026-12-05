@@ -1,0 +1,1271 @@
+//! Target-agnostic AST inference engine (`paperclip::infer`).
+//!
+//! Walks any multi-file [`PcGraph`] to extract a canonical [`GraphInterface`]:
+//! - Every component's `props` with explicit, default-derived, constraint-derived, AND
+//!   **usage-based** inferred types + ranges/swatches/options (`min`, `max`, `step`, `sweet`, `options`),
+//! - Declared `variants` (boolean flags & exclusive groups + triggers),
+//! - `slots` and `named_nodes` (override targets),
+//! - Inferred `drivers` (from `blend` declarations and comparison triggers) and `transitions`,
+//! - Visible design `tokens` and the reverse `token_dependents` map showing which props/styles
+//!   consume each token.
+//!
+//! One source of truth feeds:
+//! 1. The Designer's dynamic Inspector, Token Swatches, and Component Instantiation palette,
+//! 2. Generated TypeScript / Swift / Rust type definitions,
+//! 3. AI / Voice-LLM introspection (MCP) without per-engine hardcoding.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::ast::*;
+use crate::semantic::PcGraph;
+
+/// Structured, target-agnostic inferred value type.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum InferredType {
+    Number {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        unit: Option<String>,
+    },
+    Angle {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        unit: Option<String>,
+    },
+    Color,
+    Bool,
+    String,
+    Enum {
+        options: Vec<String>,
+    },
+    Vec2,
+    Vec3,
+    List,
+    Object,
+    Unknown,
+}
+
+impl InferredType {
+    /// Canonical short type name matching `PcGraph::infer_prop_type` and `DotworkParam.kind`.
+    pub fn as_type_name(&self) -> &'static str {
+        match self {
+            InferredType::Number { .. } => "number",
+            InferredType::Angle { .. } => "angle",
+            InferredType::Color => "color",
+            InferredType::Bool => "bool",
+            InferredType::String => "string",
+            InferredType::Enum { .. } => "enum",
+            InferredType::Vec2 => "vec2",
+            InferredType::Vec3 => "vec3",
+            InferredType::List => "list",
+            InferredType::Object => "object",
+            InferredType::Unknown => "unknown",
+        }
+    }
+
+    /// TypeScript type expression for generated `.d.ts` / React prop interfaces.
+    pub fn to_ts_type(&self) -> String {
+        match self {
+            InferredType::Number { .. } | InferredType::Angle { .. } => "number".to_string(),
+            InferredType::Bool => "boolean".to_string(),
+            InferredType::Enum { options } if !options.is_empty() => options
+                .iter()
+                .map(|o| format!("\"{}\"", o.replace('"', "\\\"")))
+                .collect::<Vec<_>>()
+                .join(" | "),
+            InferredType::Vec2 => "[number, number]".to_string(),
+            InferredType::Vec3 => "[number, number, number]".to_string(),
+            InferredType::List => "unknown[]".to_string(),
+            InferredType::Object => "Record<string, unknown>".to_string(),
+            InferredType::Color | InferredType::String | InferredType::Enum { .. } | InferredType::Unknown => {
+                "string".to_string()
+            }
+        }
+    }
+}
+
+/// How a prop's type was determined (useful for diagnostics & UI confidence).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TypeOrigin {
+    Explicit,
+    Constraint,
+    DefaultValue,
+    UsageSite,
+    Fallback,
+}
+
+/// Constraints and UI metadata declared on or inferred for a component prop.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PropConstraints {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sweet: Option<[f64; 2]>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
+    #[serde(default)]
+    pub hidden: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+}
+
+/// Where in a component's render AST a prop is consumed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum PropUsage {
+    StyleDecl { property: String, element_id: String },
+    ElementArg { tag: String, arg: String, element_id: String },
+    ComponentArg { component: String, arg: String, element_id: String },
+    TextContent { node_id: String },
+}
+
+/// Complete inferred metadata for one component prop.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InferredProp {
+    pub id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub namespace: Option<String>,
+    pub source_id: String,
+    pub inferred_type: InferredType,
+    pub type_name: String,
+    pub ts_type: String,
+    pub type_origin: TypeOrigin,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_value: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_token: Option<String>,
+    pub required: bool,
+    pub constraints: PropConstraints,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub used_in: Vec<PropUsage>,
+}
+
+/// Inferred component variant (boolean flag or exclusive enum group).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum InferredVariant {
+    Boolean {
+        id: String,
+        name: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        triggers: Vec<String>,
+    },
+    Exclusive {
+        id: String,
+        group: String,
+        states: Vec<String>,
+        initial: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        triggers: Vec<String>,
+    },
+}
+
+/// Inferred child insertion slot (`slot header { ... }`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InferredSlot {
+    pub name: String,
+    pub source_id: String,
+    pub has_fallback: bool,
+}
+
+/// Named inner element inside a component that callers can customize via `override`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InferredNamedNode {
+    pub name: String,
+    pub source_id: String,
+    pub tag: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub component_ref: Option<String>,
+}
+
+/// Continuous external driver inferred from `blend` or threshold `trigger` clauses.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InferredDriver {
+    pub id: String,
+    pub source: String,
+}
+
+/// Transition declared between states/variants on a component.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InferredTransition {
+    pub from: String,
+    pub to: String,
+    pub bidirectional: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_trigger: Option<String>,
+}
+
+/// Complete inferred interface of a single Paperclip component.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ComponentInterface {
+    pub file: String,
+    pub id: String,
+    pub name: String,
+    pub is_public: bool,
+    pub target: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub import_alias: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub doc_text: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub props: Vec<InferredProp>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub variants: Vec<InferredVariant>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub slots: Vec<InferredSlot>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub named_nodes: Vec<InferredNamedNode>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub drivers: Vec<InferredDriver>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub transitions: Vec<InferredTransition>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub referenced_tokens: Vec<String>,
+}
+
+/// Visible resolved design token ready for Designer swatches & token pickers.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InferredToken {
+    pub name: String,
+    pub inferred_type: InferredType,
+    pub type_name: String,
+    pub value: Value,
+}
+
+/// Reverse dependency link showing which component prop or style consumes a token.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TokenDependent {
+    pub file: String,
+    pub component: String,
+    pub target_kind: String,
+    pub target_name: String,
+}
+
+/// Complete inferred interface for an entire multi-file [`PcGraph`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GraphInterface {
+    pub entry: String,
+    pub target: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tokens: Vec<InferredToken>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub components: Vec<ComponentInterface>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub named_transitions: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub token_dependents: BTreeMap<String, Vec<TokenDependent>>,
+}
+
+/// Infer the complete [`GraphInterface`] for `graph`'s entry document and its visible imports.
+pub fn infer_graph_interface(graph: &PcGraph) -> Result<GraphInterface, String> {
+    let entry_doc = graph.entry_doc()?;
+    let target = entry_doc.effective_target().to_string();
+
+    // 1. Collect all visible tokens with inferred types & resolved JSON values
+    let mut tokens = Vec::new();
+    for (name, expr) in graph.collect_visible_tokens(&graph.entry) {
+        let inferred_type = infer_type_from_expr(&expr);
+        let type_name = inferred_type.as_type_name().to_string();
+        tokens.push(InferredToken {
+            name,
+            inferred_type,
+            type_name,
+            value: expr_to_json_value(&expr),
+        });
+    }
+
+    // 2. Collect local components + public imported components (for Designer instantiation palette!)
+    let mut components = Vec::new();
+    let mut token_dependents: BTreeMap<String, Vec<TokenDependent>> = BTreeMap::new();
+
+    for comp in &entry_doc.components {
+        let ci = infer_component_interface(graph, &graph.entry, comp, None, &mut token_dependents, 0);
+        components.push(ci);
+    }
+    for imp in &entry_doc.imports {
+        if let Some((imp_file, imp_doc)) = graph.resolve_import_doc(&graph.entry, &imp.namespace) {
+            for comp in &imp_doc.components {
+                if comp.is_public {
+                    let ci = infer_component_interface(
+                        graph,
+                        &imp_file,
+                        comp,
+                        Some(imp.namespace.clone()),
+                        &mut token_dependents,
+                        0,
+                    );
+                    components.push(ci);
+                }
+            }
+        }
+    }
+
+    let named_transitions = graph
+        .collect_local_transitions(&graph.entry)
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect();
+
+    Ok(GraphInterface {
+        entry: graph.entry.clone(),
+        target,
+        tokens,
+        components,
+        named_transitions,
+        token_dependents,
+    })
+}
+
+/// Infer a single component's full [`ComponentInterface`].
+pub fn infer_component_interface(
+    graph: &PcGraph,
+    file: &str,
+    comp: &ComponentDecl,
+    import_alias: Option<String>,
+    token_dependents: &mut BTreeMap<String, Vec<TokenDependent>>,
+    depth: usize,
+) -> ComponentInterface {
+    let target = graph
+        .documents
+        .get(file)
+        .map(|d| d.effective_target().to_string())
+        .unwrap_or_else(|| "any".to_string());
+
+    // Build lookup set of declared prop identifiers (both bare and qualified `ns.prop`)
+    let mut prop_keys: BTreeSet<String> = BTreeSet::new();
+    let mut alias_to_id: BTreeMap<String, String> = BTreeMap::new();
+    for (ns, p) in comp.all_props() {
+        let qid = match ns {
+            Some(ns_name) => format!("{ns_name}.{}", p.name),
+            None => p.name.clone(),
+        };
+        prop_keys.insert(qid.clone());
+        alias_to_id.insert(qid.clone(), qid.clone());
+        alias_to_id.entry(p.name.clone()).or_insert(qid);
+    }
+
+    let mut usages_by_prop: BTreeMap<String, Vec<PropUsage>> = BTreeMap::new();
+    let mut slots: Vec<InferredSlot> = Vec::new();
+    let mut named_nodes: Vec<InferredNamedNode> = Vec::new();
+    let mut referenced_tokens: BTreeSet<String> = BTreeSet::new();
+
+    if let Some(ref root) = comp.render {
+        walk_element_for_inference(
+            graph,
+            file,
+            &comp.name,
+            root,
+            &alias_to_id,
+            &mut usages_by_prop,
+            &mut slots,
+            &mut named_nodes,
+            &mut referenced_tokens,
+            token_dependents,
+        );
+    }
+
+    let mut props = Vec::new();
+    for (ns, p) in comp.all_props() {
+        let qid = match ns {
+            Some(ns_name) => format!("{ns_name}.{}", p.name),
+            None => p.name.clone(),
+        };
+        let used_in = usages_by_prop.remove(&qid).unwrap_or_default();
+        let mut constraints = extract_prop_constraints(graph, file, p, ns);
+
+        // Track if prop default directly references a design token (e.g. `prop accent = var(theme.accent)`)
+        let default_token = p.default.as_ref().and_then(extract_token_ref_path);
+        if let Some(ref tok_path) = default_token {
+            referenced_tokens.insert(tok_path.clone());
+            record_token_dependent(
+                token_dependents,
+                tok_path,
+                TokenDependent {
+                    file: file.to_string(),
+                    component: comp.name.clone(),
+                    target_kind: "prop".to_string(),
+                    target_name: qid.clone(),
+                },
+            );
+        }
+
+        let resolved_default = p.default.as_ref().map(|e| graph.resolve_expr(file, e));
+        let default_value = resolved_default.as_ref().map(expr_to_json_value);
+
+        let (inferred_type, type_origin) = resolve_prop_inferred_type(
+            graph,
+            file,
+            p,
+            resolved_default.as_ref(),
+            &constraints,
+            &used_in,
+            depth,
+        );
+
+        // Apply gentle default numeric bounds when inferred purely from an opacity/ratio usage site
+        if matches!(inferred_type, InferredType::Number { .. })
+            && constraints.min.is_none()
+            && constraints.max.is_none()
+            && used_in.iter().any(is_normalized_ratio_usage)
+        {
+            constraints.min = Some(0.0);
+            constraints.max = Some(1.0);
+        }
+
+        let type_name = inferred_type.as_type_name().to_string();
+        let ts_type = inferred_type.to_ts_type();
+        props.push(InferredProp {
+            id: qid,
+            name: p.name.clone(),
+            namespace: ns.map(str::to_string),
+            source_id: p.id.clone(),
+            inferred_type,
+            type_name,
+            ts_type,
+            type_origin,
+            default_value,
+            default_token,
+            required: p.default.is_none(),
+            constraints,
+            used_in,
+        });
+    }
+
+    let mut drivers_map: BTreeMap<String, InferredDriver> = BTreeMap::new();
+    let mut variants = Vec::new();
+    for v in &comp.variants {
+        match &v.kind {
+            VariantKind::Boolean { name, triggers } => {
+                collect_drivers_from_triggers(triggers, &mut drivers_map);
+                variants.push(InferredVariant::Boolean {
+                    id: v.id.clone(),
+                    name: name.clone(),
+                    triggers: format_trigger_combos(triggers),
+                });
+            }
+            VariantKind::Exclusive {
+                group,
+                states,
+                initial,
+                triggers,
+            } => {
+                collect_drivers_from_triggers(triggers, &mut drivers_map);
+                variants.push(InferredVariant::Exclusive {
+                    id: v.id.clone(),
+                    group: group.clone(),
+                    states: states.clone(),
+                    initial: initial.clone(),
+                    triggers: format_trigger_combos(triggers),
+                });
+            }
+        }
+    }
+
+    for blend in &comp.blends {
+        drivers_map
+            .entry(blend.driver.clone())
+            .or_insert_with(|| InferredDriver {
+                id: blend.driver.clone(),
+                source: "blend".to_string(),
+            });
+    }
+
+    let transitions = comp
+        .transitions
+        .iter()
+        .map(|tr| InferredTransition {
+            from: tr.from.clone(),
+            to: tr.to.clone(),
+            bidirectional: tr.bidirectional,
+            on_trigger: tr.on_trigger.clone(),
+        })
+        .collect();
+
+    let doc_text = comp
+        .doc
+        .as_ref()
+        .map(|d| d.text.trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    ComponentInterface {
+        file: file.to_string(),
+        id: comp.id.clone(),
+        name: comp.name.clone(),
+        is_public: comp.is_public,
+        target,
+        import_alias,
+        doc_text,
+        props,
+        variants,
+        slots,
+        named_nodes,
+        drivers: drivers_map.into_values().collect(),
+        transitions,
+        referenced_tokens: referenced_tokens.into_iter().collect(),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn walk_element_for_inference(
+    graph: &PcGraph,
+    file: &str,
+    component_name: &str,
+    el: &ElementNode,
+    alias_to_id: &BTreeMap<String, String>,
+    usages_by_prop: &mut BTreeMap<String, Vec<PropUsage>>,
+    slots: &mut Vec<InferredSlot>,
+    named_nodes: &mut Vec<InferredNamedNode>,
+    referenced_tokens: &mut BTreeSet<String>,
+    token_dependents: &mut BTreeMap<String, Vec<TokenDependent>>,
+) {
+    let is_component_ref = graph
+        .resolve_component(file, el.namespace.as_deref(), &el.tag)
+        .is_some();
+
+    if let Some(ref node_name) = el.name {
+        let comp_ref = if is_component_ref {
+            Some(match &el.namespace {
+                Some(ns) => format!("{ns}.{}", el.tag),
+                None => el.tag.clone(),
+            })
+        } else {
+            None
+        };
+        named_nodes.push(InferredNamedNode {
+            name: node_name.clone(),
+            source_id: el.id.clone(),
+            tag: el.tag.clone(),
+            component_ref: comp_ref,
+        });
+    }
+
+    for (arg_name, expr) in &el.args {
+        collect_tokens_in_expr(expr, file, component_name, "arg", arg_name, referenced_tokens, token_dependents);
+        for prop_id in find_prop_refs_in_expr(expr, alias_to_id) {
+            let usage = if is_component_ref {
+                let comp_label = match &el.namespace {
+                    Some(ns) => format!("{ns}.{}", el.tag),
+                    None => el.tag.clone(),
+                };
+                PropUsage::ComponentArg {
+                    component: comp_label,
+                    arg: arg_name.clone(),
+                    element_id: el.id.clone(),
+                }
+            } else {
+                PropUsage::ElementArg {
+                    tag: el.tag.clone(),
+                    arg: arg_name.clone(),
+                    element_id: el.id.clone(),
+                }
+            };
+            usages_by_prop.entry(prop_id).or_default().push(usage);
+        }
+    }
+
+    for st in &el.styles {
+        for decl in &st.declarations {
+            collect_tokens_in_expr(
+                &decl.value,
+                file,
+                component_name,
+                "style",
+                &decl.name,
+                referenced_tokens,
+                token_dependents,
+            );
+            for prop_id in find_prop_refs_in_expr(&decl.value, alias_to_id) {
+                usages_by_prop
+                    .entry(prop_id)
+                    .or_default()
+                    .push(PropUsage::StyleDecl {
+                        property: decl.name.clone(),
+                        element_id: el.id.clone(),
+                    });
+            }
+        }
+    }
+
+    for ov in &el.overrides {
+        for (arg_name, expr) in &ov.attrs {
+            collect_tokens_in_expr(expr, file, component_name, "override", arg_name, referenced_tokens, token_dependents);
+            for prop_id in find_prop_refs_in_expr(expr, alias_to_id) {
+                usages_by_prop
+                    .entry(prop_id)
+                    .or_default()
+                    .push(PropUsage::ElementArg {
+                        tag: el.tag.clone(),
+                        arg: arg_name.clone(),
+                        element_id: ov.id.clone(),
+                    });
+            }
+        }
+        for st in &ov.styles {
+            for decl in &st.declarations {
+                collect_tokens_in_expr(
+                    &decl.value,
+                    file,
+                    component_name,
+                    "override-style",
+                    &decl.name,
+                    referenced_tokens,
+                    token_dependents,
+                );
+                for prop_id in find_prop_refs_in_expr(&decl.value, alias_to_id) {
+                    usages_by_prop
+                        .entry(prop_id)
+                        .or_default()
+                        .push(PropUsage::StyleDecl {
+                            property: decl.name.clone(),
+                            element_id: ov.id.clone(),
+                        });
+                }
+            }
+        }
+        if let Some(ref txt) = ov.text {
+            for prop_id in find_prop_refs_in_expr(txt, alias_to_id) {
+                usages_by_prop
+                    .entry(prop_id)
+                    .or_default()
+                    .push(PropUsage::TextContent {
+                        node_id: ov.id.clone(),
+                    });
+            }
+        }
+    }
+
+    for child in &el.children {
+        walk_child_for_inference(
+            graph,
+            file,
+            component_name,
+            child,
+            alias_to_id,
+            usages_by_prop,
+            slots,
+            named_nodes,
+            referenced_tokens,
+            token_dependents,
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn walk_child_for_inference(
+    graph: &PcGraph,
+    file: &str,
+    component_name: &str,
+    child: &ChildNode,
+    alias_to_id: &BTreeMap<String, String>,
+    usages_by_prop: &mut BTreeMap<String, Vec<PropUsage>>,
+    slots: &mut Vec<InferredSlot>,
+    named_nodes: &mut Vec<InferredNamedNode>,
+    referenced_tokens: &mut BTreeSet<String>,
+    token_dependents: &mut BTreeMap<String, Vec<TokenDependent>>,
+) {
+    match child {
+        ChildNode::Element(el) => walk_element_for_inference(
+            graph,
+            file,
+            component_name,
+            el,
+            alias_to_id,
+            usages_by_prop,
+            slots,
+            named_nodes,
+            referenced_tokens,
+            token_dependents,
+        ),
+        ChildNode::Text {
+            id, value, styles, ..
+        } => {
+            for prop_id in find_prop_refs_in_expr(value, alias_to_id) {
+                usages_by_prop
+                    .entry(prop_id)
+                    .or_default()
+                    .push(PropUsage::TextContent {
+                        node_id: id.clone(),
+                    });
+            }
+            for st in styles {
+                for decl in &st.declarations {
+                    collect_tokens_in_expr(
+                        &decl.value,
+                        file,
+                        component_name,
+                        "text-style",
+                        &decl.name,
+                        referenced_tokens,
+                        token_dependents,
+                    );
+                    for prop_id in find_prop_refs_in_expr(&decl.value, alias_to_id) {
+                        usages_by_prop
+                            .entry(prop_id)
+                            .or_default()
+                            .push(PropUsage::StyleDecl {
+                                property: decl.name.clone(),
+                                element_id: id.clone(),
+                            });
+                    }
+                }
+            }
+        }
+        ChildNode::Slot { id, name, children, .. } => {
+            if !slots.iter().any(|s| s.name == *name) {
+                slots.push(InferredSlot {
+                    name: name.clone(),
+                    source_id: id.clone(),
+                    has_fallback: !children.is_empty(),
+                });
+            }
+            for c in children {
+                walk_child_for_inference(
+                    graph,
+                    file,
+                    component_name,
+                    c,
+                    alias_to_id,
+                    usages_by_prop,
+                    slots,
+                    named_nodes,
+                    referenced_tokens,
+                    token_dependents,
+                );
+            }
+        }
+        ChildNode::Insert { children, .. } => {
+            for c in children {
+                walk_child_for_inference(
+                    graph,
+                    file,
+                    component_name,
+                    c,
+                    alias_to_id,
+                    usages_by_prop,
+                    slots,
+                    named_nodes,
+                    referenced_tokens,
+                    token_dependents,
+                );
+            }
+        }
+    }
+}
+
+fn extract_token_ref_path(expr: &Expr) -> Option<String> {
+    match expr {
+        Expr::Var(path) => Some(path.display()),
+        _ => None,
+    }
+}
+
+fn record_token_dependent(
+    map: &mut BTreeMap<String, Vec<TokenDependent>>,
+    tok_path: &str,
+    dep: TokenDependent,
+) {
+    // Index by both full path (`theme.accent`) and leaf token name (`accent`) so
+    // hot-reload reactors find dependents regardless of import alias.
+    let keys = if let Some(leaf) = tok_path.rsplit('.').next() {
+        if leaf != tok_path {
+            vec![tok_path.to_string(), leaf.to_string()]
+        } else {
+            vec![tok_path.to_string()]
+        }
+    } else {
+        vec![tok_path.to_string()]
+    };
+    for key in keys {
+        let list = map.entry(key).or_default();
+        if !list.contains(&dep) {
+            list.push(dep.clone());
+        }
+    }
+}
+
+fn collect_tokens_in_expr(
+    expr: &Expr,
+    file: &str,
+    component: &str,
+    target_kind: &str,
+    target_name: &str,
+    referenced_tokens: &mut BTreeSet<String>,
+    token_dependents: &mut BTreeMap<String, Vec<TokenDependent>>,
+) {
+    match expr {
+        Expr::Var(path) => {
+            let p = path.display();
+            referenced_tokens.insert(p.clone());
+            record_token_dependent(
+                token_dependents,
+                &p,
+                TokenDependent {
+                    file: file.to_string(),
+                    component: component.to_string(),
+                    target_kind: target_kind.to_string(),
+                    target_name: target_name.to_string(),
+                },
+            );
+        }
+        Expr::FunctionCall { args, .. } => {
+            for a in args {
+                collect_tokens_in_expr(
+                    &a.value,
+                    file,
+                    component,
+                    target_kind,
+                    target_name,
+                    referenced_tokens,
+                    token_dependents,
+                );
+            }
+        }
+        Expr::List(items) | Expr::Spaced(items) | Expr::Comma(items) => {
+            for i in items {
+                collect_tokens_in_expr(
+                    i,
+                    file,
+                    component,
+                    target_kind,
+                    target_name,
+                    referenced_tokens,
+                    token_dependents,
+                );
+            }
+        }
+        Expr::Map(entries) => {
+            for (_, v) in entries {
+                collect_tokens_in_expr(
+                    v,
+                    file,
+                    component,
+                    target_kind,
+                    target_name,
+                    referenced_tokens,
+                    token_dependents,
+                );
+            }
+        }
+        Expr::Range { min, max } => {
+            collect_tokens_in_expr(min, file, component, target_kind, target_name, referenced_tokens, token_dependents);
+            collect_tokens_in_expr(max, file, component, target_kind, target_name, referenced_tokens, token_dependents);
+        }
+        _ => {}
+    }
+}
+
+fn find_prop_refs_in_expr(expr: &Expr, alias_to_id: &BTreeMap<String, String>) -> Vec<String> {
+    let mut found = Vec::new();
+    collect_prop_refs_rec(expr, alias_to_id, &mut found);
+    found
+}
+
+fn collect_prop_refs_rec(expr: &Expr, alias_to_id: &BTreeMap<String, String>, out: &mut Vec<String>) {
+    match expr {
+        Expr::Reference(path) => {
+            let key = path.display();
+            if let Some(pid) = alias_to_id.get(&key) {
+                if !out.contains(pid) {
+                    out.push(pid.clone());
+                }
+            }
+        }
+        Expr::Keyword(word) => {
+            let trimmed = word.strip_prefix('$').unwrap_or(word);
+            if let Some(pid) = alias_to_id.get(trimmed) {
+                if !out.contains(pid) {
+                    out.push(pid.clone());
+                }
+            }
+        }
+        Expr::Var(path) => {
+            let key = path.display();
+            if let Some(pid) = alias_to_id.get(&key) {
+                if !out.contains(pid) {
+                    out.push(pid.clone());
+                }
+            }
+        }
+        Expr::FunctionCall { args, .. } => {
+            for a in args {
+                collect_prop_refs_rec(&a.value, alias_to_id, out);
+            }
+        }
+        Expr::List(items) | Expr::Spaced(items) | Expr::Comma(items) => {
+            for i in items {
+                collect_prop_refs_rec(i, alias_to_id, out);
+            }
+        }
+        Expr::Map(entries) => {
+            for (_, v) in entries {
+                collect_prop_refs_rec(v, alias_to_id, out);
+            }
+        }
+        Expr::Range { min, max } => {
+            collect_prop_refs_rec(min, alias_to_id, out);
+            collect_prop_refs_rec(max, alias_to_id, out);
+        }
+        _ => {}
+    }
+}
+
+fn extract_prop_constraints(
+    graph: &PcGraph,
+    file: &str,
+    prop: &PropDecl,
+    ns: Option<&str>,
+) -> PropConstraints {
+    let mut c = PropConstraints::default();
+    if let Some(v) = prop.constraint("min").map(|e| graph.resolve_expr(file, e)) {
+        c.min = v.as_f64();
+    }
+    if let Some(v) = prop.constraint("max").map(|e| graph.resolve_expr(file, e)) {
+        c.max = v.as_f64();
+    }
+    if let Some(v) = prop.constraint("step").map(|e| graph.resolve_expr(file, e)) {
+        c.step = v.as_f64();
+    }
+    if let Some(v) = prop.constraint("sweet").map(|e| graph.resolve_expr(file, e)) {
+        c.sweet = match v {
+            Expr::Range { min, max } => match (min.as_f64(), max.as_f64()) {
+                (Some(a), Some(b)) => Some([a, b]),
+                _ => None,
+            },
+            Expr::List(items) if items.len() == 2 => match (items[0].as_f64(), items[1].as_f64()) {
+                (Some(a), Some(b)) => Some([a, b]),
+                _ => None,
+            },
+            _ => None,
+        };
+    }
+    if let Some(Expr::List(items)) = prop.constraint("options").map(|e| graph.resolve_expr(file, e)) {
+        for item in items {
+            if let Some(s) = item.as_str_like() {
+                c.options.push(s.to_string());
+            }
+        }
+    }
+    if let Some(v) = prop.constraint("label").map(|e| graph.resolve_expr(file, e)) {
+        c.label = v.as_str_like().map(str::to_string);
+    }
+    if let Some(v) = prop.constraint("group").map(|e| graph.resolve_expr(file, e)) {
+        c.group = v.as_str_like().map(str::to_string);
+    }
+    if let Some(v) = prop.constraint("role").map(|e| graph.resolve_expr(file, e)) {
+        c.role = v.as_str_like().map(str::to_string);
+    }
+    if let Some(Expr::Bool(b)) = prop.constraint("hidden").map(|e| graph.resolve_expr(file, e)) {
+        c.hidden = b;
+    }
+    if let Some(ref doc) = prop.doc {
+        if c.label.is_none() {
+            c.label = doc.string_annotation("label");
+        }
+        if c.group.is_none() {
+            c.group = doc.string_annotation("group");
+        }
+        if c.role.is_none() {
+            c.role = doc.string_annotation("role");
+        }
+        if !c.hidden && doc.bool_annotation("hidden") == Some(true) {
+            c.hidden = true;
+        }
+    }
+    if c.group.is_none() {
+        c.group = ns.map(str::to_string);
+    }
+    c
+}
+
+fn parse_explicit_type(explicit: &str, options: &[String]) -> InferredType {
+    match explicit.trim().to_ascii_lowercase().as_str() {
+        "number" | "float" | "int" | "f32" | "f64" | "length" | "size" => {
+            InferredType::Number { unit: None }
+        }
+        "angle" | "deg" | "rad" => InferredType::Angle { unit: None },
+        "color" | "colour" | "hex" => InferredType::Color,
+        "bool" | "boolean" => InferredType::Bool,
+        "enum" => InferredType::Enum {
+            options: options.to_vec(),
+        },
+        "vec2" => InferredType::Vec2,
+        "vec3" => InferredType::Vec3,
+        "list" | "array" => InferredType::List,
+        "object" | "map" => InferredType::Object,
+        "string" | "str" | "text" | "seed" => InferredType::String,
+        _ => InferredType::String,
+    }
+}
+
+/// Infer an [`InferredType`] directly from a resolved [`Expr`].
+pub fn infer_type_from_expr(expr: &Expr) -> InferredType {
+    match expr {
+        Expr::HexColor(_) => InferredType::Color,
+        Expr::Bool(_) => InferredType::Bool,
+        Expr::Number(_) => InferredType::Number { unit: None },
+        Expr::Measurement { unit, .. } => {
+            if unit == "deg" || unit == "rad" || unit == "turn" {
+                InferredType::Angle {
+                    unit: Some(unit.clone()),
+                }
+            } else {
+                InferredType::Number {
+                    unit: Some(unit.clone()),
+                }
+            }
+        }
+        Expr::List(items) if !items.is_empty() && items.iter().all(|i| i.as_f64().is_some()) => {
+            match items.len() {
+                2 => InferredType::Vec2,
+                3 => InferredType::Vec3,
+                _ => InferredType::List,
+            }
+        }
+        Expr::List(_) => InferredType::List,
+        Expr::Map(_) => InferredType::Object,
+        Expr::FunctionCall { name, .. }
+            if matches!(
+                name.as_str(),
+                "rgb" | "rgba" | "hsl" | "hsla" | "oklch" | "color-mix"
+            ) =>
+        {
+            InferredType::Color
+        }
+        Expr::Str(_) | Expr::Keyword(_) | Expr::Raw(_) => InferredType::String,
+        _ => InferredType::Unknown,
+    }
+}
+
+fn resolve_prop_inferred_type(
+    graph: &PcGraph,
+    file: &str,
+    prop: &PropDecl,
+    resolved_default: Option<&Expr>,
+    constraints: &PropConstraints,
+    used_in: &[PropUsage],
+    depth: usize,
+) -> (InferredType, TypeOrigin) {
+    if let Some(ref explicit) = prop.prop_type {
+        return (
+            parse_explicit_type(explicit, &constraints.options),
+            TypeOrigin::Explicit,
+        );
+    }
+    if !constraints.options.is_empty() {
+        return (
+            InferredType::Enum {
+                options: constraints.options.clone(),
+            },
+            TypeOrigin::Constraint,
+        );
+    }
+    if let Some(def) = resolved_default {
+        let from_def = infer_type_from_expr(def);
+        if from_def != InferredType::Unknown {
+            return (from_def, TypeOrigin::DefaultValue);
+        }
+    }
+    // Usage-based AST inference when default/type is omitted!
+    for usage in used_in {
+        if let Some(ty) = infer_type_from_usage(graph, file, usage, depth) {
+            return (ty, TypeOrigin::UsageSite);
+        }
+    }
+    if constraints.min.is_some() || constraints.max.is_some() || constraints.step.is_some() {
+        return (InferredType::Number { unit: None }, TypeOrigin::Constraint);
+    }
+    (InferredType::String, TypeOrigin::Fallback)
+}
+
+fn infer_type_from_usage(
+    graph: &PcGraph,
+    file: &str,
+    usage: &PropUsage,
+    depth: usize,
+) -> Option<InferredType> {
+    match usage {
+        PropUsage::TextContent { .. } => Some(InferredType::String),
+        PropUsage::ComponentArg { component, arg, .. } if depth < 4 => {
+            let (ns, name) = match component.split_once('.') {
+                Some((a, b)) => (Some(a), b),
+                None => (None, component.as_str()),
+            };
+            let (target_file, target_comp) = graph.resolve_component(file, ns, name)?;
+            let mut dummy_deps = BTreeMap::new();
+            let target_iface = infer_component_interface(
+                graph,
+                &target_file,
+                target_comp,
+                None,
+                &mut dummy_deps,
+                depth + 1,
+            );
+            target_iface
+                .props
+                .into_iter()
+                .find(|p| p.name == *arg || p.id == *arg)
+                .map(|p| p.inferred_type)
+        }
+        PropUsage::StyleDecl { property, .. } | PropUsage::ElementArg { arg: property, .. } => {
+            infer_type_from_property_name(property)
+        }
+        _ => None,
+    }
+}
+
+fn infer_type_from_property_name(raw: &str) -> Option<InferredType> {
+    let key = raw.trim().to_ascii_lowercase();
+    if matches!(
+        key.as_str(),
+        "color"
+            | "colour"
+            | "background"
+            | "background-color"
+            | "border-color"
+            | "outline-color"
+            | "fill"
+            | "stroke"
+            | "tint"
+            | "bg"
+            | "ground"
+            | "accent"
+    ) || key.ends_with("-color")
+        || key.ends_with("color")
+    {
+        return Some(InferredType::Color);
+    }
+    if matches!(key.as_str(), "angle" | "rotate" | "rotation" | "hue") {
+        return Some(InferredType::Angle { unit: None });
+    }
+    if matches!(key.as_str(), "at" | "offset" | "parallax" | "drift") {
+        return Some(InferredType::Vec2);
+    }
+    if matches!(key.as_str(), "axis" | "move") {
+        return Some(InferredType::Vec3);
+    }
+    if matches!(
+        key.as_str(),
+        "solid" | "returns" | "loop" | "reverse" | "visible" | "disabled" | "checked" | "hidden"
+    ) {
+        return Some(InferredType::Bool);
+    }
+    if matches!(
+        key.as_str(),
+        "opacity"
+            | "alpha"
+            | "width"
+            | "height"
+            | "size"
+            | "padding"
+            | "margin"
+            | "gap"
+            | "radius"
+            | "border-radius"
+            | "font-size"
+            | "line-height"
+            | "z-index"
+            | "duration"
+            | "speed"
+            | "dots"
+            | "brush"
+            | "depth"
+            | "scale"
+            | "far"
+            | "waves"
+            | "paper"
+            | "relief"
+            | "dab"
+            | "grain"
+            | "dry"
+            | "twinkle"
+            | "glow"
+            | "vivid"
+    ) {
+        return Some(InferredType::Number { unit: None });
+    }
+    if matches!(
+        key.as_str(),
+        "label" | "title" | "name" | "src" | "href" | "alt" | "placeholder" | "text"
+    ) {
+        return Some(InferredType::String);
+    }
+    None
+}
+
+fn is_normalized_ratio_usage(usage: &PropUsage) -> bool {
+    match usage {
+        PropUsage::StyleDecl { property, .. } | PropUsage::ElementArg { arg: property, .. } => {
+            matches!(
+                property.to_ascii_lowercase().as_str(),
+                "opacity" | "alpha" | "paper" | "relief" | "dab" | "grain" | "dry" | "twinkle"
+            )
+        }
+        _ => false,
+    }
+}
+
+fn collect_drivers_from_triggers(
+    combos: &[Vec<TriggerAtom>],
+    out: &mut BTreeMap<String, InferredDriver>,
+) {
+    for combo in combos {
+        for atom in combo {
+            if let TriggerAtom::Compare { left, .. } = atom {
+                let id = left.display();
+                out.entry(id.clone()).or_insert_with(|| InferredDriver {
+                    id,
+                    source: "trigger".to_string(),
+                });
+            }
+        }
+    }
+}
+
+fn format_trigger_combos(combos: &[Vec<TriggerAtom>]) -> Vec<String> {
+    combos
+        .iter()
+        .map(|combo| {
+            combo
+                .iter()
+                .map(|atom| match atom {
+                    TriggerAtom::Str(s) => s.clone(),
+                    TriggerAtom::Reference(r) => r.display(),
+                    TriggerAtom::Bool(b) => b.to_string(),
+                    TriggerAtom::Call { name, args } => {
+                        let rendered_args: Vec<String> = args
+                            .iter()
+                            .map(|a| expr_to_json_value(&a.value).to_string())
+                            .collect();
+                        format!("{name}({})", rendered_args.join(", "))
+                    }
+                    TriggerAtom::Compare { left, op, right } => {
+                        format!("{} {op} {}", left.display(), expr_to_json_value(right))
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(" + ")
+        })
+        .collect()
+}

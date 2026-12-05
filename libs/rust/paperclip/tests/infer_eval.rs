@@ -1,0 +1,212 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use paperclip::{
+    evaluate_component, infer_graph_interface, EvalContext, Expr, InferredType, MemoryFileLoader,
+    PcGraph, PropertyOrigin, TypeOrigin,
+};
+
+#[test]
+fn infer_extracts_usage_types_tokens_variants_slots_and_dependents() {
+    let loader = MemoryFileLoader::default()
+        .with_file(
+            "theme.pc",
+            r#"
+target any
+public namespace palette {
+  token ink = #1e1d1b
+  token accent = #e8c45a
+  token spacing = 16px
+}
+"#,
+        )
+        .with_file(
+            "card.pc",
+            r#"
+target html
+import "./theme.pc" as theme
+
+public component Card {
+  prop tint = var(theme.palette.accent)
+  prop fade
+  prop label
+  prop pad {
+    min: 4
+    max: 48
+    step: 2
+    sweet: 12..24
+  }
+  prop mood {
+    options: ["calm", "storm"]
+  }
+  variant dark
+  variant hover trigger { ":hover" }
+  blend scroll { 0 -> calm, 1 -> storm }
+
+  render div root {
+    style {
+      background: tint
+      opacity: fade
+      padding: pad
+    }
+    style variant dark {
+      background: var(theme.palette.ink)
+    }
+    style variant dark + hover {
+      opacity: 0.95
+    }
+    span heading {
+      text label
+    }
+    slot body {
+      text "Empty"
+    }
+  }
+}
+"#,
+        );
+
+    let graph = PcGraph::load("card.pc", &loader).expect("graph loads");
+    let iface = infer_graph_interface(&graph).expect("infer succeeds");
+
+    assert_eq!(iface.target, "html");
+    assert!(iface.tokens.iter().any(|t| t.name == "theme-palette-accent" && t.type_name == "color"));
+    assert!(iface.tokens.iter().any(|t| t.name == "theme-palette-spacing" && t.type_name == "number"));
+
+    let card = iface.components.iter().find(|c| c.name == "Card").expect("Card present");
+
+    // 1. Default token -> Color + default_token recorded
+    let tint = card.props.iter().find(|p| p.name == "tint").expect("tint");
+    assert_eq!(tint.inferred_type, InferredType::Color);
+    assert_eq!(tint.type_origin, TypeOrigin::DefaultValue);
+    assert_eq!(tint.default_token.as_deref(), Some("theme.palette.accent"));
+
+    // 2. Usage-based inference: `opacity: fade` -> Number with auto [0, 1] bounds!
+    let fade = card.props.iter().find(|p| p.name == "fade").expect("fade");
+    assert_eq!(fade.type_name, "number");
+    assert_eq!(fade.type_origin, TypeOrigin::UsageSite);
+    assert_eq!(fade.constraints.min, Some(0.0));
+    assert_eq!(fade.constraints.max, Some(1.0));
+    assert!(fade.required);
+
+    // 3. Usage-based inference: `text label` -> String!
+    let label = card.props.iter().find(|p| p.name == "label").expect("label");
+    assert_eq!(label.inferred_type, InferredType::String);
+    assert_eq!(label.type_origin, TypeOrigin::UsageSite);
+
+    // 4. Constraints extracted cleanly
+    let pad = card.props.iter().find(|p| p.name == "pad").expect("pad");
+    assert_eq!(pad.type_name, "number");
+    assert_eq!(pad.constraints.min, Some(4.0));
+    assert_eq!(pad.constraints.max, Some(48.0));
+    assert_eq!(pad.constraints.sweet, Some([12.0, 24.0]));
+
+    // 5. Enum options + TS union
+    let mood = card.props.iter().find(|p| p.name == "mood").expect("mood");
+    assert_eq!(mood.type_name, "enum");
+    assert_eq!(mood.ts_type, "\"calm\" | \"storm\"");
+
+    // 6. Slots, named nodes, variants, drivers, and token dependents
+    assert_eq!(card.variants.len(), 2);
+    assert!(card.slots.iter().any(|s| s.name == "body" && s.has_fallback));
+    assert!(card.named_nodes.iter().any(|n| n.name == "heading" && n.tag == "span"));
+    assert!(card.drivers.iter().any(|d| d.id == "scroll"));
+    assert!(iface.token_dependents.contains_key("accent"));
+    assert!(iface.token_dependents.contains_key("ink"));
+}
+
+#[test]
+fn eval_computes_styles_variants_instance_args_mixins_and_math_with_provenance() {
+    let loader = MemoryFileLoader::default()
+        .with_file(
+            "tokens.pc",
+            r#"
+target any
+public token gold = #e8c45a
+public token slate = #2b2a29
+"#,
+        )
+        .with_file(
+            "orb.pc",
+            r#"
+target dotwork/brushwork
+import "./tokens.pc" as tokens
+
+style baseOrb {
+  brush: 0.2
+  opacity: 0.85
+}
+
+public component Orb {
+  prop tint = var(tokens.gold)
+  prop energy = 0.5
+  variant dark
+  variant hover
+
+  render Entity core(label: "orb", dots: 1200) {
+    style extends baseOrb {
+      color: tint
+      size: clamp(energy, 0.1, 1.0)
+      radius: lerp(10, 30, energy)
+      width: calc(100px - 16px)
+      fluid: calc(100% - 16px)
+    }
+    style variant dark {
+      color: var(tokens.slate)
+      opacity: 0.65
+    }
+    style variant dark + hover {
+      opacity: 0.98
+    }
+  }
+}
+"#,
+        );
+
+    let graph = PcGraph::load("orb.pc", &loader).expect("loads");
+
+    // Base evaluation with overridden instance_args (`energy: 1.5` clamped to 1.0!)
+    let mut args = BTreeMap::new();
+    args.insert("energy".to_string(), Expr::Number(1.5));
+    let ctx_base = EvalContext {
+        active_variants: BTreeSet::new(),
+        instance_args: args.clone(),
+        overrides: Vec::new(),
+    };
+    let base = evaluate_component(&graph, None, "Orb", &ctx_base).expect("eval base");
+
+    // Mixin provenance
+    assert_eq!(base.styles["brush"].value, serde_json::json!(0.2));
+    assert!(matches!(base.styles["brush"].origin, PropertyOrigin::Mixin { .. }));
+
+    // Token + prop provenance
+    assert_eq!(base.styles["color"].value, serde_json::json!("#e8c45a"));
+    assert_eq!(base.styles["color"].prop_ref.as_deref(), Some("tint"));
+    assert_eq!(base.styles["color"].token_ref.as_deref(), Some("tokens.gold"));
+
+    // Math evaluation: clamp(1.5, 0.1, 1.0) -> 1, lerp(10, 30, 1.5) -> 40, calc(100px - 16px) -> 84
+    assert_eq!(base.styles["size"].value, serde_json::json!(1));
+    assert_eq!(base.styles["radius"].value, serde_json::json!(40));
+    assert_eq!(base.styles["width"].value, serde_json::json!(84));
+    // Mixed units stay symbolic!
+    assert_eq!(base.styles["fluid"].value, serde_json::json!("calc(100% - 16px)"));
+
+    // Active combo evaluation: `dark + hover` beats single `dark` beats base mixin!
+    let mut variants = BTreeSet::new();
+    variants.insert("dark".to_string());
+    variants.insert("hover".to_string());
+    let ctx_combo = EvalContext {
+        active_variants: variants,
+        instance_args: args,
+        overrides: Vec::new(),
+    };
+    let combo = evaluate_component(&graph, None, "Orb", &ctx_combo).expect("eval combo");
+    assert_eq!(combo.styles["color"].value, serde_json::json!("#2b2a29"));
+    assert_eq!(combo.styles["color"].token_ref.as_deref(), Some("tokens.slate"));
+    assert_eq!(combo.styles["opacity"].value, serde_json::json!(0.98));
+    match &combo.styles["opacity"].origin {
+        PropertyOrigin::VariantStyle { combo: c, .. } => {
+            assert_eq!(c, &vec!["dark".to_string(), "hover".to_string()]);
+        }
+        other => panic!("expected VariantStyle origin, got {other:?}"),
+    }
+}

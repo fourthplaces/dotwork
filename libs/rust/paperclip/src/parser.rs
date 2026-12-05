@@ -807,11 +807,6 @@ impl<'a> Parser<'a> {
         } else {
             None
         };
-        if prop_type.is_none() && default.is_none() {
-            return Err(self.err(format!(
-                "prop `{name}` requires either a default value (`= ...`) or an explicit type (`: type`)"
-            )));
-        }
         self.skip_horizontal_ws();
         let mut constraints = Vec::new();
         if self.peek() == Some('{') {
