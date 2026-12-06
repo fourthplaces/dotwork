@@ -24,6 +24,11 @@ import {
   SidebarTabBar,
 } from '../../studio-ui.dotproj/pc/left-sidebar.pc.tsx';
 import { ComponentPreviewTile } from './ComponentPreviewTile.tsx';
+import {
+  LeftFilesNavigator,
+  type LeftPcPageEntry,
+  type LeftPcSearchSymbol,
+} from './LeftFilesNavigator.tsx';
 
 export type LeftEngineOption = {
   id: string;
@@ -144,6 +149,12 @@ export type LeftEntitiesPanelProps = {
   onSelectEngine?: (engineId: string) => void;
   /** Engine-exposed navigable sections rendered agnostically above Layers. */
   sections?: LeftSidebarSection[];
+  /** Multi-file Paperclip Pages / Files drawer entries & symbols. */
+  pcPages?: LeftPcPageEntry[];
+  activePcPagePath?: string | null;
+  pcSearchSymbols?: LeftPcSearchSymbol[];
+  onSelectPcPage?: (path: string, focusComponent?: string) => void;
+  onCreatePcPage?: (relPath: string) => void;
   canvases?: BoardCanvasItem[];
   activeCanvasId?: string | null;
   onAddCanvas?: () => void;
@@ -978,6 +989,17 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
             </section>
           );
         })}
+
+      {/* Multi-file Paperclip Pages / Files Navigator (nested folders + global fuzzy search) */}
+      {props.pcPages && props.pcPages.length > 0 && props.onSelectPcPage ? (
+        <LeftFilesNavigator
+          entries={props.pcPages}
+          activePath={props.activePcPagePath ?? null}
+          symbols={props.pcSearchSymbols}
+          onSelectFile={props.onSelectPcPage}
+          onCreateFile={props.onCreatePcPage}
+        />
+      ) : null}
 
       {/* Framer-style Layers | Components segmented bar + Add action */}
       {showSegmentedTabs ? (

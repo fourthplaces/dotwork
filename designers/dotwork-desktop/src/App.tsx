@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef } from 'react';
 import { createMachine } from '@fourthplaces/machine';
 import { MachineProvider } from '@fourthplaces/machine/react';
 import { DotworkStudio, type DotworkStudioHandle } from '@dotwork/studio';
+import { DesktopWindow } from '@dotwork/ui';
 import { DesktopOverlays } from './components/DesktopOverlays';
 import { ExportPopover } from './components/ExportPopover';
 import { GalleryView } from './components/GalleryView';
@@ -282,12 +283,13 @@ export function App(): React.ReactElement {
 
   return (
     <MachineProvider machine={machine}>
-      <div className="desk-root">
-        <TabBar />
-        <ExportPopover />
-        <WorkspacePanes isTauriEnv={tauriEnv} studioRefs={studioRefs} />
-        <DesktopOverlays />
-      </div>
+      <DesktopWindow
+        root={{ className: 'desk-root' }}
+        tabBar={<TabBar />}
+        popovers={<ExportPopover />}
+        workspace={<WorkspacePanes isTauriEnv={tauriEnv} studioRefs={studioRefs} />}
+        overlays={<DesktopOverlays />}
+      />
     </MachineProvider>
   );
 }

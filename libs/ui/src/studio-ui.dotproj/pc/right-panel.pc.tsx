@@ -177,3 +177,113 @@ const _CollapsibleSection = React.forwardRef<HTMLElement, BaseCollapsibleSection
 export type CollapsibleSectionProps = BaseCollapsibleSectionProps;
 export const CollapsibleSection = React.memo(_CollapsibleSection);
 
+export type BasePcPropSectionProps = {
+  actions?: React.ReactNode;
+  title?: React.ReactNode;
+  content?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  head?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  root?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  className?: string;
+  style?: React.CSSProperties;
+  $$scopeClassName?: string;
+  children?: React.ReactNode;
+};
+
+const _PcPropSection = React.forwardRef<HTMLElement, BasePcPropSectionProps>(function _PcPropSection(props, ref) {
+  const _contentTag = (props.content?.as ?? "div") as React.ElementType;
+  const _headTag = (props.head?.as ?? "div") as React.ElementType;
+  const _rootTag = (props.root?.as ?? "section") as React.ElementType;
+  const rootClasses = ["_pc_PcPropSection_section_343d5cb2_0", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  return (
+    <_rootTag ref={ref as React.Ref<never>} {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
+      <_headTag {..._omit(props.head as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_PcPropSection_div_451d340a_0", props.head?.className].filter(Boolean).join(" ")}>
+        <span className="_pc_PcPropSection_span_58104021_0">
+          {props.title}
+        </span>
+        <div className="_pc_PcPropSection_div_c36dbcd7_0">
+          {props.actions}
+        </div>
+      </_headTag>
+      <_contentTag {..._omit(props.content as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_PcPropSection_div_7df9d57d_0", props.content?.className].filter(Boolean).join(" ")}>
+        {props.children}
+      </_contentTag>
+    </_rootTag>
+  );
+});
+
+export type PcPropSectionProps = BasePcPropSectionProps;
+export const PcPropSection = React.memo(_PcPropSection);
+
+export type BaseDeclProvenancePillProps = {
+  origin?: "local" | "inherited" | "overridden" | "token";
+  hovered?: boolean;
+  root?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.ButtonHTMLAttributes<HTMLButtonElement>;
+  className?: string;
+  style?: React.CSSProperties;
+  $$scopeClassName?: string;
+  children?: React.ReactNode;
+};
+
+const _DeclProvenancePill = React.forwardRef<HTMLElement, BaseDeclProvenancePillProps>(function _DeclProvenancePill(props, ref) {
+  const _rootTag = (props.root?.as ?? "button") as React.ElementType;
+  const rootClasses = ["_pc_DeclProvenancePill_button_a0756552_0", `v-${props.origin ?? "local"}`, props.hovered ? "v-hovered" : "", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  return (
+    <_rootTag ref={ref as React.Ref<never>} type="button" {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
+      {props.children}
+    </_rootTag>
+  );
+});
+
+export type DeclProvenancePillProps = BaseDeclProvenancePillProps;
+export const DeclProvenancePill = React.memo(_DeclProvenancePill);
+
+export type BaseDeclOriginCardProps = {
+  root?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  className?: string;
+  style?: React.CSSProperties;
+  $$scopeClassName?: string;
+  children?: React.ReactNode;
+};
+
+const _DeclOriginCard = React.forwardRef<HTMLElement, BaseDeclOriginCardProps>(function _DeclOriginCard(props, ref) {
+  const _rootTag = (props.root?.as ?? "div") as React.ElementType;
+  const rootClasses = ["_pc_DeclOriginCard_div_f77ae351_0", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  return (
+    <_rootTag ref={ref as React.Ref<never>} {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
+      {props.children}
+    </_rootTag>
+  );
+});
+
+export type DeclOriginCardProps = BaseDeclOriginCardProps;
+export const DeclOriginCard = React.memo(_DeclOriginCard);
+
+export type BaseUsedByRowProps = {
+  hovered?: boolean;
+  left?: React.ReactNode;
+  right?: React.ReactNode;
+  root?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.ButtonHTMLAttributes<HTMLButtonElement>;
+  className?: string;
+  style?: React.CSSProperties;
+  $$scopeClassName?: string;
+  children?: React.ReactNode;
+};
+
+const _UsedByRow = React.forwardRef<HTMLElement, BaseUsedByRowProps>(function _UsedByRow(props, ref) {
+  const _rootTag = (props.root?.as ?? "button") as React.ElementType;
+  const rootClasses = ["_pc_UsedByRow_button_931b5722_0", props.hovered ? "v-hovered" : "", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  return (
+    <_rootTag ref={ref as React.Ref<never>} type="button" {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
+      <span className="_pc_UsedByRow_span_fab2171e_0">
+        {props.left}
+      </span>
+      <span className="_pc_UsedByRow_span_eff70973_0">
+        {props.right}
+      </span>
+    </_rootTag>
+  );
+});
+
+export type UsedByRowProps = BaseUsedByRowProps;
+export const UsedByRow = React.memo(_UsedByRow);
+

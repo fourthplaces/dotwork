@@ -461,3 +461,146 @@
   flex-shrink: 0;
   gap: 2px;
 }
+
+._pc_FileNavDrawer_div_b700ca9a_0 {
+  background: rgba(0, 0, 0, 0.14);
+  border-bottom: 1px solid var(--border, #24242c);
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+}
+
+:host([data-pc-variant~="light"]) ._pc_FileNavDrawer_div_b700ca9a_0, [data-pc-variant~="light"] ._pc_FileNavDrawer_div_b700ca9a_0 {
+  background: rgba(15, 23, 42, 0.025);
+}
+
+._pc_FileNavDrawer_div_0583ee8c_0 {
+  align-items: center;
+  display: flex;
+  gap: var(--space02, 4px);
+  min-height: 32px;
+  padding: var(--space02, 4px) var(--space03, 8px) var(--space02, 4px) var(--space03, 8px);
+}
+
+._pc_FileNavDrawer_div_d8279ec9_0 {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 204px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  padding: 2px var(--space02, 4px) var(--space03, 8px) var(--space02, 4px);
+}
+
+._pc_FileNavDrawer_div_b700ca9a_0.v-collapsed ._pc_FileNavDrawer_div_d8279ec9_0 {
+  display: none;
+}
+
+._pc_FileNavSearch_input_4906b73e_0 {
+  background: rgba(0, 0, 0, 0.24);
+  border: 1px solid var(--border, #24242c);
+  color: var(--ink, #f3f2ed);
+  flex: 1;
+  font-family: "inherit";
+  font-size: 11px;
+  font-weight: 450;
+  height: 22px;
+  min-width: 0;
+  outline: none;
+  padding: 0 7px 0 7px;
+  border-radius: var(--radiusSm, 5px);
+  transition: border-color 110ms ease, background 110ms ease;
+}
+
+._pc_FileNavSearch_input_4906b73e_0.v-focused, ._pc_FileNavSearch_input_4906b73e_0:focus {
+  background: rgba(0, 0, 0, 0.34);
+  border-color: rgba(125, 211, 252, 0.45);
+}
+
+:host([data-pc-variant~="light"]) ._pc_FileNavSearch_input_4906b73e_0, [data-pc-variant~="light"] ._pc_FileNavSearch_input_4906b73e_0 {
+  background: rgba(255, 255, 255, 0.85);
+}
+
+:host([data-pc-variant~="light"]) ._pc_FileNavSearch_input_4906b73e_0.v-focused, :host([data-pc-variant~="light"]) ._pc_FileNavSearch_input_4906b73e_0:focus, [data-pc-variant~="light"] ._pc_FileNavSearch_input_4906b73e_0.v-focused, [data-pc-variant~="light"] ._pc_FileNavSearch_input_4906b73e_0:focus {
+  background: #ffffff;
+  border-color: rgba(37, 99, 235, 0.45);
+}
+
+._pc_FileNavRow_div_9ddf544f_0 {
+  align-items: center;
+  color: var(--theme-inkDim);
+  cursor: pointer;
+  display: flex;
+  font-size: 11.5px;
+  font-weight: 480;
+  gap: 6px;
+  min-height: 24px;
+  padding: 2px 7px 2px calc(8px + var(--depth, 0) * 14px);
+  border-radius: var(--radiusSm, 5px);
+  transition: background 90ms ease, color 90ms ease;
+  user-select: none;
+}
+
+._pc_FileNavRow_div_9ddf544f_0.v-hovered, ._pc_FileNavRow_div_9ddf544f_0:hover {
+  background: rgba(236, 235, 230, 0.06);
+  color: var(--ink, #f3f2ed);
+}
+
+._pc_FileNavRow_div_9ddf544f_0.v-preselected {
+  background: rgba(236, 235, 230, 0.09);
+  color: var(--ink, #f3f2ed);
+}
+
+._pc_FileNavRow_div_9ddf544f_0.v-active {
+  background: rgba(125, 211, 252, 0.14);
+  color: var(--ink, #f3f2ed);
+  font-weight: 580;
+}
+
+._pc_FileNavRow_div_9ddf544f_0.v-component {
+  color: var(--componentInk, #e9d5ff);
+}
+
+._pc_FileNavRow_div_9ddf544f_0.v-token {
+  color: #86efac;
+}
+
+._pc_FileNavRow_div_9ddf544f_0.v-mixin {
+  color: #93c5fd;
+}
+
+:host([data-pc-variant~="light"]) ._pc_FileNavRow_div_9ddf544f_0.v-hovered, :host([data-pc-variant~="light"]) ._pc_FileNavRow_div_9ddf544f_0:hover, [data-pc-variant~="light"] ._pc_FileNavRow_div_9ddf544f_0.v-hovered, [data-pc-variant~="light"] ._pc_FileNavRow_div_9ddf544f_0:hover {
+  background: rgba(15, 23, 42, 0.05);
+}
+
+:host([data-pc-variant~="light"]) ._pc_FileNavRow_div_9ddf544f_0.v-active, [data-pc-variant~="light"] ._pc_FileNavRow_div_9ddf544f_0.v-active {
+  background: rgba(37, 99, 235, 0.1);
+  color: #1e3a8a;
+}
+
+:host([data-pc-variant~="light"]) ._pc_FileNavRow_div_9ddf544f_0.v-token, [data-pc-variant~="light"] ._pc_FileNavRow_div_9ddf544f_0.v-token {
+  color: #15803d;
+}
+
+:host([data-pc-variant~="light"]) ._pc_FileNavRow_div_9ddf544f_0.v-mixin, [data-pc-variant~="light"] ._pc_FileNavRow_div_9ddf544f_0.v-mixin {
+  color: #1d4ed8;
+}
+
+._pc_FileNavRow_span_1dbd89de_0 {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+._pc_FileNavRow_span_8440ea65_0 {
+  color: var(--muted, #8d8c88);
+  flex-shrink: 0;
+  font-size: 10px;
+  font-weight: 450;
+  max-width: 96px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

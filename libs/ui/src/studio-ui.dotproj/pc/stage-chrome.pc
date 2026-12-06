@@ -16,7 +16,7 @@ public component FloatingPanelCard {
 
   render aside root {
     style {
-      position: fixed
+      position: absolute
       top: theme.space04
       bottom: theme.space04
       zIndex: 20

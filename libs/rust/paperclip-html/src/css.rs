@@ -354,6 +354,202 @@ pub fn lower_html_css(graph: &PcGraph) -> Result<HtmlCssOutput, String> {
         }
     }
 
+    if components.is_empty() && frames.is_empty() && (!doc.tokens.is_empty() || doc.namespaces.iter().any(|ns| !ns.tokens.is_empty())) {
+        let mut swatch_nodes: Vec<HtmlNode> = Vec::new();
+        let mut collect_tok_card = |display_name: String, var_name: String, val: &Expr, tok_id: &str| {
+            let formatted = format_css_value(val);
+            let is_color = matches!(val, Expr::HexColor(_))
+                || formatted.starts_with('#')
+                || formatted.starts_with("rgb")
+                || formatted.starts_with("hsl")
+                || formatted.starts_with("oklch");
+            let mut preview_attrs = BTreeMap::new();
+            if is_color {
+                preview_attrs.insert(
+                    "style".to_string(),
+                    format!(
+                        "width:36px;height:36px;border-radius:8px;flex-shrink:0;background:var(--{var_name});border:1px solid rgba(148,163,184,0.28);"
+                    ),
+                );
+            } else {
+                preview_attrs.insert(
+                    "style".to_string(),
+                    "min-width:36px;height:36px;padding:0 8px;border-radius:8px;flex-shrink:0;display:flex;align-items:center;justify-content:center;background:rgba(148,163,184,0.12);border:1px solid rgba(148,163,184,0.22);font-family:ui-monospace,SFMono-Regular,monospace;font-size:11px;color:#cbd5e1;".to_string(),
+                );
+            }
+            let preview_el = HtmlNode::Element {
+                source_id: format!("{tok_id}:swatch"),
+                tag: "div".to_string(),
+                class_name: String::new(),
+                name: None,
+                attrs: preview_attrs,
+                attr_props: BTreeMap::new(),
+                react_instance: None,
+                children: if is_color {
+                    Vec::new()
+                } else {
+                    vec![HtmlNode::Text {
+                        source_id: format!("{tok_id}:preview-text"),
+                        value: formatted.clone(),
+                        prop_name: None,
+                        class_name: None,
+                    }]
+                },
+            };
+            let mut label_attrs = BTreeMap::new();
+            label_attrs.insert(
+                "style".to_string(),
+                "display:flex;flex-direction:column;gap:2px;min-width:0;".to_string(),
+            );
+            let mut name_attrs = BTreeMap::new();
+            name_attrs.insert(
+                "style".to_string(),
+                "font-size:12px;font-weight:600;color:var(--ink, #e5e7eb);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;".to_string(),
+            );
+            let mut val_attrs = BTreeMap::new();
+            val_attrs.insert(
+                "style".to_string(),
+                "font-size:11px;font-family:ui-monospace,SFMono-Regular,monospace;color:var(--muted, #94a3b8);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;".to_string(),
+            );
+            let meta_el = HtmlNode::Element {
+                source_id: format!("{tok_id}:meta"),
+                tag: "div".to_string(),
+                class_name: String::new(),
+                name: None,
+                attrs: label_attrs,
+                attr_props: BTreeMap::new(),
+                react_instance: None,
+                children: vec![
+                    HtmlNode::Element {
+                        source_id: format!("{tok_id}:name"),
+                        tag: "div".to_string(),
+                        class_name: String::new(),
+                        name: None,
+                        attrs: name_attrs,
+                        attr_props: BTreeMap::new(),
+                        react_instance: None,
+                        children: vec![HtmlNode::Text {
+                            source_id: format!("{tok_id}:name-txt"),
+                            value: display_name,
+                            prop_name: None,
+                            class_name: None,
+                        }],
+                    },
+                    HtmlNode::Element {
+                        source_id: format!("{tok_id}:val"),
+                        tag: "div".to_string(),
+                        class_name: String::new(),
+                        name: None,
+                        attrs: val_attrs,
+                        attr_props: BTreeMap::new(),
+                        react_instance: None,
+                        children: vec![HtmlNode::Text {
+                            source_id: format!("{tok_id}:val-txt"),
+                            value: formatted,
+                            prop_name: None,
+                            class_name: None,
+                        }],
+                    },
+                ],
+            };
+            let mut card_attrs = BTreeMap::new();
+            card_attrs.insert(
+                "style".to_string(),
+                "display:flex;align-items:center;gap:12px;padding:10px 12px;border-radius:10px;background:var(--surface, rgba(24,24,27,0.86));border:1px solid var(--border, rgba(255,255,255,0.1));min-width:0;".to_string(),
+            );
+            swatch_nodes.push(HtmlNode::Element {
+                source_id: tok_id.to_string(),
+                tag: "div".to_string(),
+                class_name: String::new(),
+                name: None,
+                attrs: card_attrs,
+                attr_props: BTreeMap::new(),
+                react_instance: None,
+                children: vec![preview_el, meta_el],
+            });
+        };
+
+        for tok in &doc.tokens {
+            collect_tok_card(
+                tok.name.clone(),
+                sanitize_css_var(&tok.name),
+                &tok.value,
+                &tok.id,
+            );
+        }
+        for ns in &doc.namespaces {
+            for tok in &ns.tokens {
+                collect_tok_card(
+                    format!("{}.{}", ns.name, tok.name),
+                    sanitize_css_var(&format!("{}-{}", ns.name, tok.name)),
+                    &tok.value,
+                    &tok.id,
+                );
+            }
+        }
+
+        let mut header_attrs = BTreeMap::new();
+        header_attrs.insert(
+            "style".to_string(),
+            "font-size:15px;font-weight:600;letter-spacing:-0.01em;color:var(--ink, #f8fafc);margin-bottom:14px;".to_string(),
+        );
+        let mut grid_attrs = BTreeMap::new();
+        grid_attrs.insert(
+            "style".to_string(),
+            "display:grid;grid-template-columns:repeat(3, minmax(0, 1fr));gap:10px;".to_string(),
+        );
+        let mut board_attrs = BTreeMap::new();
+        board_attrs.insert(
+            "style".to_string(),
+            "padding:24px;border-radius:14px;background:var(--bg, #0b0c10);border:1px solid var(--border, rgba(255,255,255,0.1));font-family:Inter,-apple-system,sans-serif;box-sizing:border-box;width:100%;".to_string(),
+        );
+        let board_node = HtmlNode::Element {
+            source_id: format!("tokens-board:{}", graph.entry),
+            tag: "div".to_string(),
+            class_name: String::new(),
+            name: Some("TokensBoard".to_string()),
+            attrs: board_attrs,
+            attr_props: BTreeMap::new(),
+            react_instance: None,
+            children: vec![
+                HtmlNode::Element {
+                    source_id: format!("tokens-board-title:{}", graph.entry),
+                    tag: "div".to_string(),
+                    class_name: String::new(),
+                    name: None,
+                    attrs: header_attrs,
+                    attr_props: BTreeMap::new(),
+                    react_instance: None,
+                    children: vec![HtmlNode::Text {
+                        source_id: format!("tokens-board-title-txt:{}", graph.entry),
+                        value: format!("Design Tokens · {}", graph.entry),
+                        prop_name: None,
+                        class_name: None,
+                    }],
+                },
+                HtmlNode::Element {
+                    source_id: format!("tokens-board-grid:{}", graph.entry),
+                    tag: "div".to_string(),
+                    class_name: String::new(),
+                    name: None,
+                    attrs: grid_attrs,
+                    attr_props: BTreeMap::new(),
+                    react_instance: None,
+                    children: swatch_nodes,
+                },
+            ],
+        };
+        frames.push((
+            Some(FrameBounds {
+                x: 32.0,
+                y: 32.0,
+                width: 820.0,
+                height: 480.0,
+            }),
+            board_node,
+        ));
+    }
+
     let css = render_css(&ctx.rules, &ctx.keyframes);
     Ok(HtmlCssOutput {
         imports,

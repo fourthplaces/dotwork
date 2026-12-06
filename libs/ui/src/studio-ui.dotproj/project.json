@@ -7,11 +7,32 @@
   "designs": [],
   "pcEntries": [
     {
+      "id": "desktop-window",
+      "path": "desktop-window.pc",
+      "target": "html",
+      "label": "Desktop App (Full Designer)",
+      "active": true
+    },
+    {
+      "id": "studio-workspace",
+      "path": "studio-workspace.pc",
+      "target": "html",
+      "label": "Studio Workspace",
+      "active": false
+    },
+    {
       "id": "studio-showcase",
       "path": "studio-showcase.pc",
       "target": "html",
       "label": "Studio UI Showcase",
-      "active": true
+      "active": false
+    },
+    {
+      "id": "desktop-chrome",
+      "path": "desktop-chrome.pc",
+      "target": "html",
+      "label": "Desktop Chrome",
+      "active": false
     },
     {
       "id": "left-sidebar",

@@ -282,3 +282,90 @@ const _ComponentPreviewCard = React.forwardRef<HTMLElement, BaseComponentPreview
 export type ComponentPreviewCardProps = BaseComponentPreviewCardProps;
 export const ComponentPreviewCard = React.memo(_ComponentPreviewCard);
 
+export type BaseFileNavDrawerProps = {
+  collapsed?: boolean;
+  body?: React.ReactNode;
+  header?: React.ReactNode;
+  root?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  className?: string;
+  style?: React.CSSProperties;
+  $$scopeClassName?: string;
+  children?: React.ReactNode;
+};
+
+const _FileNavDrawer = React.forwardRef<HTMLElement, BaseFileNavDrawerProps>(function _FileNavDrawer(props, ref) {
+  const _rootTag = (props.root?.as ?? "div") as React.ElementType;
+  const rootClasses = ["_pc_FileNavDrawer_div_b700ca9a_0", props.collapsed ? "v-collapsed" : "", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  return (
+    <_rootTag ref={ref as React.Ref<never>} {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
+      <div className="_pc_FileNavDrawer_div_0583ee8c_0">
+        {props.header}
+      </div>
+      <div className="_pc_FileNavDrawer_div_d8279ec9_0">
+        {props.body}
+      </div>
+    </_rootTag>
+  );
+});
+
+export type FileNavDrawerProps = BaseFileNavDrawerProps;
+export const FileNavDrawer = React.memo(_FileNavDrawer);
+
+export type BaseFileNavSearchProps = {
+  focused?: boolean;
+  root?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.InputHTMLAttributes<HTMLInputElement>;
+  className?: string;
+  style?: React.CSSProperties;
+  $$scopeClassName?: string;
+  children?: React.ReactNode;
+};
+
+const _FileNavSearch = React.forwardRef<HTMLElement, BaseFileNavSearchProps>(function _FileNavSearch(props, ref) {
+  const _rootTag = (props.root?.as ?? "input") as React.ElementType;
+  const rootClasses = ["_pc_FileNavSearch_input_4906b73e_0", props.focused ? "v-focused" : "", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  return (
+    <_rootTag ref={ref as React.Ref<never>} type="text" {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }} />
+  );
+});
+
+export type FileNavSearchProps = BaseFileNavSearchProps;
+export const FileNavSearch = React.memo(_FileNavSearch);
+
+export type BaseFileNavRowProps = {
+  depth?: number;
+  kind?: "folder" | "file" | "component" | "token" | "mixin";
+  active?: boolean;
+  preselected?: boolean;
+  hovered?: boolean;
+  chevron?: React.ReactNode;
+  icon?: React.ReactNode;
+  meta?: React.ReactNode;
+  label?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  root?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  className?: string;
+  style?: React.CSSProperties;
+  $$scopeClassName?: string;
+  children?: React.ReactNode;
+};
+
+const _FileNavRow = React.forwardRef<HTMLElement, BaseFileNavRowProps>(function _FileNavRow(props, ref) {
+  const _labelTag = (props.label?.as ?? "span") as React.ElementType;
+  const _rootTag = (props.root?.as ?? "div") as React.ElementType;
+  const rootClasses = ["_pc_FileNavRow_div_9ddf544f_0", `v-${props.kind ?? "folder"}`, props.active ? "v-active" : "", props.preselected ? "v-preselected" : "", props.hovered ? "v-hovered" : "", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  return (
+    <_rootTag ref={ref as React.Ref<never>} {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
+      {props.chevron}
+      {props.icon}
+      <_labelTag {..._omit(props.label as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_FileNavRow_span_1dbd89de_0", props.label?.className].filter(Boolean).join(" ")}>
+        {props.children}
+      </_labelTag>
+      <span className="_pc_FileNavRow_span_8440ea65_0">
+        {props.meta}
+      </span>
+    </_rootTag>
+  );
+});
+
+export type FileNavRowProps = BaseFileNavRowProps;
+export const FileNavRow = React.memo(_FileNavRow);
+

@@ -8,6 +8,8 @@ import {
   LeftEntitiesPanel,
   type LeftEngineOption,
   type LeftLayerTreeActions,
+  type LeftPcPageEntry,
+  type LeftPcSearchSymbol,
 } from '@dotwork/ui';
 import { useDotwork, useSend } from '../app/hooks.ts';
 import {
@@ -39,6 +41,11 @@ export function LeftPanel(
     onComponentDragEnd?: () => void;
     onSelectEngine?: (engineId: string) => void;
     onPcLayerMutate?: (op: PcMutationOp, label?: string) => void;
+    pcPages?: LeftPcPageEntry[];
+    activePcPagePath?: string | null;
+    pcSearchSymbols?: LeftPcSearchSymbol[];
+    onSelectPcPage?: (path: string, focusComponent?: string) => void;
+    onCreatePcPage?: (relPath: string) => void;
   } = {},
 ) {
   const send = useSend();
@@ -247,6 +254,11 @@ export function LeftPanel(
       engines={props.engines}
       activeEngineId={props.activeEngineId}
       onSelectEngine={props.onSelectEngine}
+      pcPages={props.pcPages}
+      activePcPagePath={props.activePcPagePath}
+      pcSearchSymbols={props.pcSearchSymbols}
+      onSelectPcPage={props.onSelectPcPage}
+      onCreatePcPage={props.onCreatePcPage}
       canvases={canvases}
       activeCanvasId={activeCanvasId}
       onAddCanvas={() => send({ type: 'ui/canvasAdded' })}

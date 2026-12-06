@@ -1,0 +1,337 @@
+target html
+
+import "./tokens.pc" as theme
+import "./primitives.pc" as ui
+import "./left-sidebar.pc" as sidebar
+import "./right-panel.pc" as rightPanel
+import "./stage-chrome.pc" as chrome
+import "./inspector-board.pc" as insp
+import "./preview-hud.pc" as preview
+
+/**
+ * Full-Viewport Dotwork Studio Workspace Shell (1:1 self-hosted shell rendered by `@dotwork/studio`).
+ * Pure presentation: code owns conditional mounting via slots (`leftPanel`, `rightPanel`, `stage`, `overlays`),
+ * while Paperclip owns the outer layout geometry, floating rails, chrome positioning, and tokens.
+ * @frame(x: 32, y: 32, width: 1440, height: 900)
+ * @aka("studio workspace", "full studio", "editor layout", "workspace shell")
+ */
+public component StudioWorkspace {
+  variant previewMode
+
+  render div root {
+    style {
+      position: relative
+      width: 100%
+      height: 100%
+      minHeight: 100%
+      background: theme.bg
+      color: theme.ink
+      font: { family: "Inter, -apple-system, sans-serif", size: theme.textSm }
+      overflow: hidden
+    }
+
+    div stageLayer {
+      style {
+        position: absolute
+        inset: 0
+        display: flex
+        alignItems: center
+        justifyContent: center
+        background: theme.bg
+      }
+
+      slot stage {
+        div canvasMock {
+          style {
+            width: 560px
+            height: 360px
+            radius: 14px
+            background: theme.surface
+            border: { width: 1px, style: solid, color: theme.borderStrong }
+            boxShadow: "0 24px 64px rgba(0, 0, 0, 0.45)"
+            display: flex
+            flexDirection: column
+            gap: theme.space04
+            padding: theme.space06
+          }
+          style variant theme.light {
+            boxShadow: "0 18px 48px rgba(15, 23, 42, 0.12)"
+          }
+
+          div mockHeader {
+            style {
+              display: flex
+              alignItems: center
+              justifyContent: space-between
+            }
+            span mockTitle {
+              style {
+                font: { size: 15px, weight: 600 }
+                color: theme.ink
+              }
+              text "HeroCard · Design Artboard"
+            }
+            ui.BadgePill(tone: "active") {
+              text "1440 × 900"
+            }
+          }
+
+          div mockHero {
+            style {
+              flex: 1
+              radius: 10px
+              background: "linear-gradient(135deg, rgba(125, 211, 252, 0.16), rgba(167, 139, 250, 0.18))"
+              border: { width: 1px, style: solid, color: theme.border }
+              display: flex
+              alignItems: center
+              justifyContent: center
+              color: theme.muted
+              font: { size: theme.textXs, weight: 500 }
+            }
+            text "Live Stage Surface · Drag Components Here"
+          }
+        }
+      }
+    }
+
+    div topChrome {
+      style {
+        position: absolute
+        top: theme.space04
+        left: 50%
+        transform: translateX(-50%)
+        zIndex: 30
+        display: inline-flex
+        alignItems: center
+        gap: theme.space03
+        pointerEvents: none
+      }
+      style variant previewMode {
+        display: none
+      }
+
+      slot topBar {
+        chrome.StageModeSegmented {
+          chrome.StageModeBtn(active: true) {
+            text "Design"
+          }
+          chrome.StageModeBtn {
+            text "Preview"
+          }
+        }
+      }
+    }
+
+    slot leftPanel {
+      chrome.FloatingPanelCard(side: "left") {
+        sidebar.FileNavDrawer {
+          insert header {
+            span navTitle {
+              style {
+                font: { size: 11px, weight: 600 }
+                color: theme.ink
+              }
+              text "Pages"
+            }
+            ui.BadgePill {
+              text "13"
+            }
+          }
+          insert body {
+            sidebar.FileNavRow(kind: "file", active: true) {
+              text "desktop-window.pc"
+            }
+            sidebar.FileNavRow(kind: "file") {
+              text "studio-workspace.pc"
+            }
+            sidebar.FileNavRow(kind: "file") {
+              text "left-sidebar.pc"
+            }
+            sidebar.FileNavRow(kind: "token") {
+              text "tokens.pc"
+              insert meta {
+                ui.BadgePill {
+                  text "tokens"
+                }
+              }
+            }
+          }
+        }
+
+        sidebar.SidebarTabBar {
+          insert tabs {
+            sidebar.SidebarTab(active: true) {
+              text "Layers"
+            }
+            sidebar.SidebarTab {
+              text "Components"
+              insert count {
+                ui.BadgePill {
+                  text "36"
+                }
+              }
+            }
+          }
+        }
+
+        div layersPreview {
+          style {
+            display: flex
+            flexDirection: column
+            gap: theme.space01
+            padding: { x: theme.space02, y: theme.space02 }
+          }
+
+          sidebar.LayerRow(kind: "canvas", depth: 0, activeCanvas: true) {
+            text "DesktopWindow"
+            insert badge {
+              ui.BadgePill(tone: "active") {
+                text "Active"
+              }
+            }
+          }
+          sidebar.LayerRow(kind: "instance", depth: 1, selected: true) {
+            text "StudioWorkspace"
+          }
+          sidebar.LayerRow(kind: "slot", depth: 2) {
+            text "leftPanel"
+          }
+          sidebar.LayerRow(kind: "slot", depth: 2) {
+            text "stage"
+          }
+          sidebar.LayerRow(kind: "slot", depth: 2) {
+            text "rightPanel"
+          }
+        }
+      }
+    }
+
+    slot rightPanel {
+      chrome.FloatingPanelCard(side: "right") {
+        rightPanel.PanelTabsHead {
+          insert tabs {
+            rightPanel.PanelUnderlineTab(active: true) {
+              text "Design"
+            }
+            rightPanel.PanelUnderlineTab {
+              text "Chat"
+            }
+          }
+        }
+
+        div inspectorPreview {
+          style {
+            display: flex
+            flexDirection: column
+            gap: theme.space03
+            padding: theme.space04
+          }
+
+          insp.InspectorSectionHeader {
+            insert title {
+              text "Layout & Frame"
+            }
+          }
+          insp.InspectorControlRow {
+            insert label {
+              text "Width"
+            }
+            insert value {
+              text "1440px"
+            }
+          }
+          insp.InspectorControlRow {
+            insert label {
+              text "Height"
+            }
+            insert value {
+              text "900px"
+            }
+          }
+          insp.InspectorSectionHeader {
+            insert title {
+              text "Style"
+            }
+          }
+          insp.InspectorControlRow {
+            insert label {
+              text "Background"
+            }
+            insert value {
+              text "theme.bg"
+            }
+          }
+        }
+      }
+    }
+
+    div bottomChrome {
+      style {
+        position: absolute
+        bottom: theme.space05
+        left: 50%
+        transform: translateX(-50%)
+        zIndex: 25
+        pointerEvents: none
+      }
+      style variant previewMode {
+        display: none
+      }
+
+      slot bottomDock {
+        chrome.StageToolbarPill {
+          chrome.StageToolBtn(active: true) {
+            text "↖"
+          }
+          chrome.StageToolBtn {
+            text "💬"
+          }
+          chrome.StageToolBtn {
+            text "✎"
+          }
+          chrome.StageToolBtn(compact: true) {
+            text "100%"
+          }
+        }
+      }
+    }
+
+    slot overlays
+  }
+}
+
+/**
+ * Interactive Preview Mode state of the exact same `StudioWorkspace` shell.
+ * @frame(x: 1520, y: 32, width: 1440, height: 900)
+ */
+public component StudioPreviewArtboard {
+  render StudioWorkspace(previewMode: true) {
+    insert leftPanel {}
+    insert rightPanel {}
+    insert overlays {
+      div previewHudWrap {
+        style {
+          position: absolute
+          top: theme.space04
+          left: 50%
+          transform: translateX(-50%)
+          zIndex: 40
+        }
+        preview.PreviewHudBar {
+          preview.PreviewViewportGroup {
+            preview.PreviewViewportPill(active: true) {
+              text "Desktop"
+            }
+            preview.PreviewViewportPill {
+              text "Mobile"
+            }
+          }
+          preview.PreviewSep
+          preview.PreviewExitBtn {
+            text "Exit Preview"
+          }
+        }
+      }
+    }
+  }
+}

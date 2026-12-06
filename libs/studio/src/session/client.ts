@@ -18,9 +18,12 @@ import type {
   DesignerTurnResult,
   ExportDotworkResult,
   ParticipantPresence,
+  PcEntryInfo,
   PcEvaluatedNode,
+  PcFilesListing,
   PcGraphInterface,
   PcMutationOp,
+  PcProjectIndex,
   RoomMessage,
   RoomThread,
   SessionConversationMessage,
@@ -792,7 +795,12 @@ export class DotworkSessionClient {
       const res = await this.http(`${this.endpoint}/pc/eval`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(req),
+        body: JSON.stringify({
+          entry: req.file,
+          target: req.nodeId ?? req.component,
+          activeVariants: req.activeVariants,
+          instanceArgs: req.instanceArgs,
+        }),
       });
       if (!res.ok) return null;
       const body = (await res.json()) as { ok?: boolean; evaluated?: PcEvaluatedNode };
@@ -800,6 +808,47 @@ export class DotworkSessionClient {
     } catch {
       return null;
     }
+  }
+
+  /** List all `.pc` files, entrypoints, and the Project Graph Index (components, mixins, tokens, usedBy). */
+  async listPcFiles(): Promise<PcFilesListing | null> {
+    try {
+      const res = await this.http(`${this.endpoint}/pc`, { method: 'GET' });
+      if (!res.ok) return null;
+      const body = (await res.json()) as {
+        ok?: boolean;
+        entries?: PcEntryInfo[];
+        files?: Record<string, string>;
+        index?: PcProjectIndex;
+      };
+      if (!body.ok) return null;
+      return {
+        entries: Array.isArray(body.entries) ? body.entries : [],
+        files: body.files ?? {},
+        index: body.index,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  /** Switch the session's active Paperclip `.pc` page/entry. */
+  async selectPcEntry(
+    path: string,
+    origin: 'designer' | 'host' = 'designer',
+  ): Promise<StudioSessionSnapshot> {
+    return this.dispatch('pc.selectEntry', { path }, origin);
+  }
+
+  /** Create or overwrite a `.pc` source file under `pc/` (supports nested folders). */
+  async writePcFile(path: string, content: string): Promise<boolean> {
+    const clean = path.replace(/^\/+/, '').replace(/^pc\//, '');
+    const res = await this.http(`${this.endpoint}/pc/${encodeURI(clean)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ content }),
+    });
+    return res.ok;
   }
 
   /** Apply one or more invertible Paperclip AST mutations through the session Reconciler. */

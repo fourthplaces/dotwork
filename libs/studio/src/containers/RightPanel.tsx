@@ -1,15 +1,73 @@
 import {
   DesignPopover,
   InspectorView,
+  PcPropertiesPanel,
   RightDesignerPanel,
   StatesSection,
   TransitionSection,
   type EntityStatesScope,
   type LiveChatOptionsProps,
+  type PcInspectorAttrItem,
+  type PcInspectorStyleItem,
+  type PcInspectorUsedByItem,
 } from '@dotwork/ui';
 import { summarizeVariationChanges } from '../session/agentUi.ts';
 import { MOTION_FEEL_PRESETS, type MotionFeelPreset } from '../session/motionChoreography.ts';
+import type { PcEvaluatedValue, PcExpr, PcMutationOp, PcProjectIndex } from '../session/types.ts';
 import { useDotwork, useSend } from '../app/hooks.ts';
+
+function formatPcValue(val: PcEvaluatedValue): string {
+  if (val.tokenRef) return val.tokenRef;
+  if (val.propRef) return val.propRef;
+  const v = val.value;
+  if (v === null || v === undefined) return '';
+  if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') return String(v);
+  try {
+    return JSON.stringify(v);
+  } catch {
+    return String(v);
+  }
+}
+
+function classifyPcOrigin(val: PcEvaluatedValue): {
+  kind: 'local' | 'inherited' | 'overridden' | 'token';
+  summary: string;
+} {
+  if (val.tokenRef) {
+    return { kind: 'token', summary: `Token ${val.tokenRef}` };
+  }
+  const o = val.origin;
+  switch (o.kind) {
+    case 'mixin':
+      return { kind: 'inherited', summary: `Inherited from mixin ${o.mixinPath}` };
+    case 'propDefault':
+      return { kind: 'inherited', summary: `Prop default "${o.propName}"` };
+    case 'variantStyle':
+      return {
+        kind: 'overridden',
+        summary: `Overridden in variant ${o.combo.join(' + ') || 'active'}`,
+      };
+    case 'override':
+      return { kind: 'overridden', summary: `Override at ${o.path.join('.')}` };
+    case 'instanceArg':
+      return { kind: 'overridden', summary: `Instance arg "${o.argName}"` };
+    case 'elementArg':
+      return { kind: 'local', summary: `Element attr "${o.argName}"` };
+    default:
+      return { kind: 'local', summary: 'Local base style' };
+  }
+}
+
+function parseRawToPcExpr(raw: string): PcExpr {
+  const s = raw.trim();
+  if (/^#[0-9a-fA-F]{3,8}$/.test(s)) return { kind: 'hexColor', value: s };
+  if (s === 'true' || s === 'false') return { kind: 'bool', value: s === 'true' };
+  if (/^-?\d+(?:\.\d+)?$/.test(s)) return { kind: 'number', value: Number(s) };
+  if (/^[a-zA-Z_][a-zA-Z0-9_]*(\.[a-zA-Z_][a-zA-Z0-9_]*)+$/.test(s)) {
+    return { kind: 'var', value: { segments: s.split('.') } };
+  }
+  return { kind: 'str', value: s };
+}
 import {
   selectActiveBranch,
   selectActiveProject,
@@ -24,6 +82,10 @@ export function RightPanel(props: {
   onKeepVariation?: (variationId: string, label: string) => void;
   onDismissVariations?: () => void;
   onApplyMotionPreset?: (preset: MotionFeelPreset) => void;
+  onPcLayerMutate?: (op: PcMutationOp, label?: string) => void;
+  pcProjectIndex?: PcProjectIndex | null;
+  activePcPagePath?: string | null;
+  onSelectPcPage?: (path: string, focusComponent?: string) => void;
   onSendFeedback?: (
     message: string,
     options?: { category?: string; fileGithubIssue?: boolean; contextText?: string },
@@ -53,6 +115,11 @@ export function RightPanel(props: {
   const morphAlpha = useDotwork((s) => s.stage.morphAlpha);
   const coreMLAvailable = useDotwork((s) => s.stage.coreMLAvailable);
   const cutoutBusy = useDotwork((s) => s.stage.cutoutBusy);
+  const pcEvaluatedNode = useDotwork((s) => s.stage.pcEvaluatedNode);
+  const pcInterface = useDotwork((s) => s.stage.pcInterface);
+  const pcTree = useDotwork((s) => s.session.pcTree);
+  const stageRects = useDotwork((s) => s.stage.rects);
+  const activeDocVariants = useDotwork((s) => s.stage.activeDocVariants);
 
   if (!project || !scope || previewMode) return null;
 
@@ -394,6 +461,166 @@ export function RightPanel(props: {
         }
       : null;
 
+  const activeEntryFile = props.activePcPagePath ?? pcTree?.entry ?? pcInterface?.entry ?? null;
+  const activeStyleVariantCombo = (playtest?.variants ?? [])
+    .filter((v) => v.active && v.kind === 'flag')
+    .map((v) => v.id);
+  const variantComboForEdit =
+    activeStyleVariantCombo.length > 0 ? activeStyleVariantCombo : activeDocVariants;
+
+  const pcStyles: PcInspectorStyleItem[] = pcEvaluatedNode
+    ? Object.entries(pcEvaluatedNode.styles ?? {}).map(([property, val]) => {
+        const cls = classifyPcOrigin(val);
+        return {
+          property,
+          displayValue: formatPcValue(val),
+          originKind: cls.kind,
+          originSummary: cls.summary,
+          removable: val.origin.kind === 'baseStyle' || val.origin.kind === 'variantStyle',
+        };
+      })
+    : [];
+
+  const pcAttrs: PcInspectorAttrItem[] = pcEvaluatedNode
+    ? Object.entries(pcEvaluatedNode.args ?? {}).map(([name, val]) => {
+        const cls = classifyPcOrigin(val);
+        return {
+          name,
+          displayValue: formatPcValue(val),
+          originSummary: cls.summary,
+        };
+      })
+    : [];
+
+  const selectedFrameRect =
+    targetEntityId && stageRects[targetEntityId] ? stageRects[targetEntityId] : null;
+  const isRootFrameSelection = Boolean(targetEntityId && /^frame:\d+$/.test(targetEntityId));
+
+  const pcUsedBy: PcInspectorUsedByItem[] = (() => {
+    const out: PcInspectorUsedByItem[] = [];
+    if (!activeEntryFile) return out;
+    const selectedCompName =
+      pcTree?.nodes.find((n) => n.sourceId === pcEvaluatedNode?.sourceId)?.label ??
+      (pcEvaluatedNode?.tag && /^[A-Z]/.test(pcEvaluatedNode.tag) ? pcEvaluatedNode.tag : null);
+
+    if (selectedCompName && props.pcProjectIndex?.componentUsedBy) {
+      const hits = props.pcProjectIndex.componentUsedBy[`${activeEntryFile}::${selectedCompName}`];
+      for (const h of hits ?? []) {
+        out.push({ file: h.file, component: h.component });
+      }
+    }
+    if (out.length === 0 && props.pcProjectIndex?.importersByFile) {
+      for (const importer of props.pcProjectIndex.importersByFile[activeEntryFile] ?? []) {
+        out.push({ file: importer, component: null });
+      }
+    }
+    return out;
+  })();
+
+  const pcTokenSuggestions = (pcInterface?.tokens ?? []).map((t) => t.name);
+
+  const pcPropertiesNode =
+    (pcEvaluatedNode || pcUsedBy.length > 0) ? (
+      <PcPropertiesPanel
+        nodeId={pcEvaluatedNode?.sourceId ?? null}
+        nodeName={pcEvaluatedNode?.name ?? ''}
+        nodeTag={pcEvaluatedNode?.tag ?? null}
+        activeVariantCombo={variantComboForEdit}
+        frameBounds={isRootFrameSelection ? selectedFrameRect : null}
+        styles={pcStyles}
+        attributes={pcAttrs}
+        usedBy={pcUsedBy}
+        tokenSuggestions={pcTokenSuggestions}
+        onRenameNode={
+          props.onPcLayerMutate
+            ? (nodeId, nextName) =>
+                props.onPcLayerMutate!({ op: 'renameNode', nodeId, name: nextName }, `Rename to ${nextName}`)
+            : undefined
+        }
+        onSetFrameBounds={
+          props.onPcLayerMutate
+            ? (nodeId, bounds) =>
+                props.onPcLayerMutate!(
+                  {
+                    op: 'setFrameBounds',
+                    targetId: nodeId,
+                    x: bounds.x,
+                    y: bounds.y,
+                    width: bounds.width,
+                    height: bounds.height,
+                  },
+                  'Resize frame',
+                )
+            : undefined
+        }
+        onSetStyleDecl={
+          props.onPcLayerMutate
+            ? (elementId, property, rawValue) =>
+                props.onPcLayerMutate!(
+                  {
+                    op: 'setElementStyleDecl',
+                    elementId,
+                    ...(variantComboForEdit.length > 0 ? { variantCombo: variantComboForEdit } : {}),
+                    property,
+                    value: parseRawToPcExpr(rawValue),
+                  },
+                  `Set ${property}`,
+                )
+            : undefined
+        }
+        onRemoveStyleDecl={
+          props.onPcLayerMutate
+            ? (elementId, property) =>
+                props.onPcLayerMutate!(
+                  {
+                    op: 'removeElementStyleDecl',
+                    elementId,
+                    ...(variantComboForEdit.length > 0 ? { variantCombo: variantComboForEdit } : {}),
+                    property,
+                  },
+                  `Remove ${property}`,
+                )
+            : undefined
+        }
+        onSetAttr={
+          props.onPcLayerMutate
+            ? (elementId, arg, rawValue) =>
+                props.onPcLayerMutate!(
+                  {
+                    op: 'setElementArg',
+                    elementId,
+                    arg,
+                    value: parseRawToPcExpr(rawValue),
+                  },
+                  `Set ${arg}`,
+                )
+            : undefined
+        }
+        onRemoveAttr={
+          props.onPcLayerMutate
+            ? (elementId, arg) =>
+                props.onPcLayerMutate!(
+                  { op: 'removeElementArg', elementId, arg },
+                  `Remove ${arg}`,
+                )
+            : undefined
+        }
+        onJumpToUsage={
+          props.onSelectPcPage
+            ? (file, comp) => props.onSelectPcPage!(file, comp ?? undefined)
+            : undefined
+        }
+      />
+    ) : null;
+
+  const combinedDialsFooter =
+    pcPropertiesNode || dialsFooter ? (
+      <>
+        {pcPropertiesNode}
+        {dialsFooter}
+      </>
+    ) : undefined;
+
   return (
     <RightDesignerPanel
       open={open}
@@ -453,7 +680,7 @@ export function RightPanel(props: {
       statesSection={statesSection}
       transitionSection={transitionSection}
       designPopover={activePopoverNode}
-      dialsFooter={dialsFooter}
+      dialsFooter={combinedDialsFooter}
       onSelectTab={(tab) => send({ type: 'ui/rightTabSelected', tab })}
       onInspectorChange={handleInspectorChange}
       onInspectorReset={(targetId, controlId) =>

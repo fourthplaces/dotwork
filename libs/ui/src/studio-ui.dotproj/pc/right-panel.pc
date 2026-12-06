@@ -234,3 +234,185 @@ public component CollapsibleSection {
     }
   }
 }
+
+public component PcPropSection {
+  render section root {
+    style {
+      display: flex
+      flexDirection: column
+      borderTop: { width: 1px, style: solid, color: theme.border }
+      padding: { top: theme.space03, right: theme.space04, bottom: theme.space04, left: theme.space04 }
+      gap: theme.space03
+    }
+
+    div head {
+      style {
+        display: flex
+        alignItems: center
+        justifyContent: space-between
+        gap: theme.space02
+      }
+
+      span title {
+        style {
+          font: { size: theme.text2xs, weight: 600, letterSpacing: 0.05em }
+          textTransform: uppercase
+          color: theme.muted
+        }
+        slot title {
+          text "Properties"
+        }
+      }
+
+      div actions {
+        style {
+          display: inline-flex
+          alignItems: center
+          gap: theme.space02
+        }
+        slot actions
+      }
+    }
+
+    div content {
+      style {
+        display: flex
+        flexDirection: column
+        gap: theme.space02
+      }
+      slot children
+    }
+  }
+}
+
+public component DeclProvenancePill {
+  variant origin = local | inherited | overridden | token
+  variant hovered trigger { hover }
+
+  render button root(type: "button") {
+    style {
+      display: inline-flex
+      alignItems: center
+      gap: 4px
+      maxWidth: 112px
+      padding: { top: 2px, right: 6px, bottom: 2px, left: 6px }
+      border: none
+      radius: 4px
+      background: transparent
+      color: theme.muted
+      font: { family: "ui-monospace, SFMono-Regular, monospace", size: 10.5px, weight: 500 }
+      textAlign: left
+      overflow: hidden
+      textOverflow: ellipsis
+      whiteSpace: nowrap
+      cursor: pointer
+      transition: background 100ms ease, color 100ms ease
+    }
+    style variant hovered {
+      background: theme.surfaceHover
+      color: theme.ink
+    }
+    style variant inherited {
+      background: rgba(147, 51, 234, 0.24)
+      color: #e9d5ff
+    }
+    style variant overridden {
+      background: rgba(37, 99, 235, 0.26)
+      color: #bfdbfe
+    }
+    style variant token {
+      background: rgba(16, 185, 129, 0.2)
+      color: #a7f3d0
+    }
+    style variant theme.light + inherited {
+      background: rgba(147, 51, 234, 0.12)
+      color: #6b21a8
+    }
+    style variant theme.light + overridden {
+      background: rgba(37, 99, 235, 0.12)
+      color: #1d4ed8
+    }
+    style variant theme.light + token {
+      background: rgba(16, 185, 129, 0.14)
+      color: #047857
+    }
+
+    slot children {
+      text "padding"
+    }
+  }
+}
+
+public component DeclOriginCard {
+  render div root {
+    style {
+      display: flex
+      alignItems: center
+      justifyContent: space-between
+      gap: theme.space03
+      padding: { top: theme.space02, right: theme.space03, bottom: theme.space02, left: theme.space03 }
+      radius: theme.radiusSm
+      background: rgba(0, 0, 0, 0.28)
+      border: { width: 1px, style: solid, color: theme.border }
+      font: { size: 10.5px }
+      color: theme.inkDim
+    }
+    style variant theme.light {
+      background: rgba(15, 23, 42, 0.04)
+    }
+
+    slot children
+  }
+}
+
+public component UsedByRow {
+  variant hovered trigger { hover }
+
+  render button root(type: "button") {
+    style {
+      display: flex
+      alignItems: center
+      justifyContent: space-between
+      gap: theme.space03
+      width: 100%
+      padding: { top: 5px, right: theme.space03, bottom: 5px, left: theme.space03 }
+      border: none
+      radius: theme.radiusSm
+      background: transparent
+      color: theme.inkDim
+      font: { family: inherit, size: 11px, weight: 500 }
+      cursor: pointer
+      textAlign: left
+      transition: background 100ms ease, color 100ms ease
+    }
+    style variant hovered {
+      background: theme.surfaceHover
+      color: theme.ink
+    }
+
+    span left {
+      style {
+        whiteSpace: nowrap
+        overflow: hidden
+        textOverflow: ellipsis
+        color: theme.ink
+      }
+      slot left {
+        text "studio-workspace.pc"
+      }
+    }
+
+    span right {
+      style {
+        font: { size: 10px, weight: 450 }
+        color: theme.muted
+        whiteSpace: nowrap
+        overflow: hidden
+        textOverflow: ellipsis
+      }
+      slot right {
+        text "StudioWorkspace"
+      }
+    }
+  }
+}

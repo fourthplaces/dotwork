@@ -1290,10 +1290,18 @@ async fn eval_pc_node(
         Ok(v) => v,
         Err(e) => return err_json(StatusCode::BAD_REQUEST, format!("Invalid JSON: {e}")),
     };
-    let Some(target) = val.get("target").and_then(Value::as_str) else {
+    let Some(target) = val
+        .get("target")
+        .or_else(|| val.get("nodeId"))
+        .or_else(|| val.get("component"))
+        .and_then(Value::as_str)
+    else {
         return err_json(StatusCode::BAD_REQUEST, "Missing \"target\" (component name or AST sourceId).");
     };
-    let entry = val.get("entry").and_then(Value::as_str);
+    let entry = val
+        .get("entry")
+        .or_else(|| val.get("file"))
+        .and_then(Value::as_str);
     let active_variants: Vec<String> = val
         .get("activeVariants")
         .and_then(Value::as_array)

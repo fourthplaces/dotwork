@@ -1,7 +1,10 @@
 import {
   HomeLibrary,
   StatusToast,
+  StudioWorkspace,
   type LeftEngineOption,
+  type LeftPcPageEntry,
+  type LeftPcSearchSymbol,
 } from '@dotwork/ui';
 import type {
   ComponentPreviewProvider,
@@ -11,7 +14,7 @@ import type {
   StageHost,
 } from '@dotwork/stage-protocol';
 import type { MotionFeelPreset } from '../session/motionChoreography.ts';
-import type { PcMutationOp } from '../session/types.ts';
+import type { PcMutationOp, PcProjectIndex } from '../session/types.ts';
 import { useDotwork, useSend } from '../app/hooks.ts';
 import { workspaceCards } from '../domains/board/view.ts';
 import { LeftPanel } from './LeftPanel.tsx';
@@ -48,6 +51,12 @@ export function App(props: {
   onScrubFilmstripTime?: (timeSecs: number) => void;
   onApplyMotionPreset?: (preset: MotionFeelPreset) => void;
   onPcLayerMutate?: (op: PcMutationOp, label?: string) => void;
+  pcPages?: LeftPcPageEntry[];
+  activePcPagePath?: string | null;
+  pcSearchSymbols?: LeftPcSearchSymbol[];
+  pcProjectIndex?: PcProjectIndex | null;
+  onSelectPcPage?: (path: string, focusComponent?: string) => void;
+  onCreatePcPage?: (relPath: string) => void;
   onSendFeedback?: (
     message: string,
     options?: { category?: string; fileGithubIssue?: boolean; contextText?: string },
@@ -55,6 +64,7 @@ export function App(props: {
 }) {
   const send = useSend();
   const screen = useDotwork((s) => s.workspace.screen);
+  const previewMode = useDotwork((s) => s.workspace.previewMode);
   const projects = useDotwork((s) => s.workspace.projects);
   const thumbnails = useDotwork((s) => s.workspace.thumbnails);
   const gallery = useDotwork((s) => s.board.gallery);
@@ -91,42 +101,58 @@ export function App(props: {
       ) : screen === 'board' ? (
         <BoardScreen onStageElement={props.onBoardStageElement} onArtworkElement={props.onArtworkElement} />
       ) : (
-        <>
-          <Stage
-            onCanvasMount={props.onCanvasMount}
-            onSurfaceMount={props.onSurfaceMount}
-            onBoardCanvasElement={props.onBoardCanvasElement}
-            onCaptureFilmstrip={props.onCaptureFilmstrip}
-            onScrubFilmstripTime={props.onScrubFilmstripTime}
-            onPcLayerMutate={props.onPcLayerMutate}
-            engineRegistry={props.engineRegistry}
-            stageHost={props.stageHost}
-            activeDragSource={props.activeDragSource}
-            onDragActiveChange={props.onDragActiveChange}
-            onDropTargetCommit={props.onDropTargetCommit}
-          />
-          <LeftPanel
-            onBackHome={props.onBackHome}
-            hideHome={props.hideHome}
-            engines={props.engines}
-            activeEngineId={props.activeEngineId}
-            engineRegistry={props.engineRegistry}
-            previewProvider={props.previewProvider}
-            previewRevision={props.previewRevision}
-            onComponentDragStart={props.onComponentDragStart}
-            onComponentDragEnd={props.onComponentDragEnd}
-            onSelectEngine={props.onSelectEngine}
-            onPcLayerMutate={props.onPcLayerMutate}
-          />
-          <RightPanel
-            onControlDragStateChange={props.onControlDragStateChange}
-            onPreviewVariation={props.onPreviewVariation}
-            onKeepVariation={props.onKeepVariation}
-            onDismissVariations={props.onDismissVariations}
-            onApplyMotionPreset={props.onApplyMotionPreset}
-            onSendFeedback={props.onSendFeedback}
-          />
-        </>
+        <StudioWorkspace
+          previewMode={previewMode}
+          stage={
+            <Stage
+              onCanvasMount={props.onCanvasMount}
+              onSurfaceMount={props.onSurfaceMount}
+              onBoardCanvasElement={props.onBoardCanvasElement}
+              onCaptureFilmstrip={props.onCaptureFilmstrip}
+              onScrubFilmstripTime={props.onScrubFilmstripTime}
+              onPcLayerMutate={props.onPcLayerMutate}
+              engineRegistry={props.engineRegistry}
+              stageHost={props.stageHost}
+              activeDragSource={props.activeDragSource}
+              onDragActiveChange={props.onDragActiveChange}
+              onDropTargetCommit={props.onDropTargetCommit}
+            />
+          }
+          leftPanel={
+            <LeftPanel
+              onBackHome={props.onBackHome}
+              hideHome={props.hideHome}
+              engines={props.engines}
+              activeEngineId={props.activeEngineId}
+              engineRegistry={props.engineRegistry}
+              previewProvider={props.previewProvider}
+              previewRevision={props.previewRevision}
+              onComponentDragStart={props.onComponentDragStart}
+              onComponentDragEnd={props.onComponentDragEnd}
+              onSelectEngine={props.onSelectEngine}
+              onPcLayerMutate={props.onPcLayerMutate}
+              pcPages={props.pcPages}
+              activePcPagePath={props.activePcPagePath}
+              pcSearchSymbols={props.pcSearchSymbols}
+              onSelectPcPage={props.onSelectPcPage}
+              onCreatePcPage={props.onCreatePcPage}
+            />
+          }
+          rightPanel={
+            <RightPanel
+              onControlDragStateChange={props.onControlDragStateChange}
+              onPreviewVariation={props.onPreviewVariation}
+              onKeepVariation={props.onKeepVariation}
+              onDismissVariations={props.onDismissVariations}
+              onApplyMotionPreset={props.onApplyMotionPreset}
+              onPcLayerMutate={props.onPcLayerMutate}
+              pcProjectIndex={props.pcProjectIndex}
+              activePcPagePath={props.activePcPagePath}
+              onSelectPcPage={props.onSelectPcPage}
+              onSendFeedback={props.onSendFeedback}
+            />
+          }
+        />
       )}
 
       <Modals />

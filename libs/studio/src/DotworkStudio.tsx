@@ -10,7 +10,11 @@ import React, {
 import { createMachine, type Stamped } from '@fourthplaces/machine';
 import { MachineProvider } from '@fourthplaces/machine/react';
 import { loadCodeModule } from '@dotwork/code-runtime';
-import { ShortcutsModal } from '@dotwork/ui';
+import {
+  ShortcutsModal,
+  type LeftPcPageEntry,
+  type LeftPcSearchSymbol,
+} from '@dotwork/ui';
 import { formatAgentStepBadge } from './session/agentUi.ts';
 import {
   captureLivePcScreenMap,
@@ -92,6 +96,7 @@ import type {
   ParticipantPresence,
   PcLayerNode,
   PcMutationOp,
+  PcProjectIndex,
   RoomMessage,
   RoomThread,
   StudioExportProgress,
@@ -643,9 +648,10 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
               ? () => {
                   const state = machineRef.current?.getState();
                   const activeProj = (state ? selectActiveProject(state) : null) ?? projectRef.current;
-                  if (!activeProj.pcPath) return;
+                  const targetPcPath = activePcPathRef.current ?? activeProj.pcPath;
+                  if (!targetPcPath) return;
                   void sessionClient
-                    .compilePcFile(activeProj.pcPath)
+                    .compilePcFile(targetPcPath)
                     .then((compiled) => {
                       if (compiled?.payload) {
                         hostRef.current?.send({ kind: 'applyPayload', payload: compiled.payload });
@@ -673,6 +679,11 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
     const [activeHost, setActiveHost] = useState<StageHost | null>(null);
     const [activeDragSource, setActiveDragSource] = useState<DropSource | null>(null);
     const [previewRevision, setPreviewRevision] = useState(0);
+    const [activePcPath, setActivePcPath] = useState<string | null>(project.pcPath ?? null);
+    const activePcPathRef = useRef<string | null>(project.pcPath ?? null);
+    activePcPathRef.current = activePcPath;
+    const [pcPages, setPcPages] = useState<LeftPcPageEntry[]>([]);
+    const [pcProjectIndex, setPcProjectIndex] = useState<PcProjectIndex | null>(null);
     const dragLockedRef = useRef(false);
     const bufferedHostCommandsRef = useRef<RendererCommand[]>([]);
     const compiledOutputCacheRef = useRef(new Map<string, HtmlCssOutput>());
@@ -1079,8 +1090,9 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
         return;
       }
       let cancelled = false;
+      const targetEntry = activePcPath ?? project.pcPath;
       void sessionClient
-        .getPcInterface(project.pcPath)
+        .getPcInterface(targetEntry ?? undefined)
         .then((iface) => {
           if (!cancelled) {
             machine.dispatch({ type: 'stage/pcInterfaceSynced', pcInterface: iface });
@@ -1092,13 +1104,26 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
       const unsub = machine.subscribe(() => {
         const s = machine.getState();
         const iface = s.stage.pcInterface;
-        const selectedId = s.selection.focusedEntityId ?? s.selection.entityId ?? null;
-        if (!iface || !selectedId) {
+        const rawSelectedId = s.selection.focusedEntityId ?? s.selection.entityId ?? null;
+        if (!iface || !rawSelectedId) {
           if (lastEvalKey !== '') {
             lastEvalKey = '';
             machine.dispatch({ type: 'stage/pcEvaluatedSynced', pcEvaluatedNode: null });
           }
           return;
+        }
+        let selectedId = rawSelectedId;
+        const frameMatch = /^frame:(\d+)(?:\/([\d.]+))?$/.exec(rawSelectedId);
+        if (frameMatch && s.session.pcTree?.nodes) {
+          const frameIdx = Number(frameMatch[1]);
+          let cur: PcLayerNode | undefined = s.session.pcTree.nodes[frameIdx];
+          if (cur && frameMatch[2]) {
+            for (const seg of frameMatch[2].split('.')) {
+              const childIdx = Number(seg);
+              cur = cur?.children?.[childIdx];
+            }
+          }
+          if (cur?.sourceId) selectedId = cur.sourceId;
         }
         const activeVariants = (s.stage.playtest?.variants ?? [])
           .filter((v) => v.active)
@@ -1125,7 +1150,60 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
         cancelled = true;
         unsub();
       };
-    }, [sessionClient, machine, project.pcPath]);
+    }, [sessionClient, machine, project.pcPath, activePcPath]);
+
+    // Sync active `.pc` path whenever project switches externally.
+    useEffect(() => {
+      if (project.pcPath && project.pcPath !== activePcPathRef.current) {
+        activePcPathRef.current = project.pcPath;
+        setActivePcPath(project.pcPath);
+      }
+    }, [project.pcPath]);
+
+    // Fetch multi-file `.pc` pages list & project index (files, components, mixins, tokens, usedBy).
+    const refreshPcPages = useCallback(async () => {
+      if (!sessionClient) {
+        setPcPages([]);
+        setPcProjectIndex(null);
+        return;
+      }
+      const listing = await sessionClient.listPcFiles();
+      if (!listing) return;
+      setPcPages(listing.entries);
+      setPcProjectIndex(listing.index ?? null);
+      if (!activePcPathRef.current) {
+        const activeEntry = listing.entries.find((e) => e.active) ?? listing.entries[0];
+        if (activeEntry) {
+          activePcPathRef.current = activeEntry.path;
+          setActivePcPath(activeEntry.path);
+        }
+      }
+    }, [sessionClient]);
+
+    useEffect(() => {
+      void refreshPcPages();
+    }, [refreshPcPages, previewRevision]);
+
+    const pcSearchSymbols = useMemo<LeftPcSearchSymbol[]>(() => {
+      if (!pcProjectIndex) return [];
+      const out: LeftPcSearchSymbol[] = [];
+      for (const c of pcProjectIndex.canvases ?? []) {
+        for (const compName of c.components ?? []) {
+          out.push({ kind: 'component', name: compName, path: c.path, target: c.target });
+        }
+      }
+      for (const sl of pcProjectIndex.styleLibraries ?? []) {
+        for (const styleName of sl.styles ?? []) {
+          out.push({ kind: 'mixin', name: styleName, path: sl.path, target: sl.target });
+        }
+      }
+      for (const tf of pcProjectIndex.tokenFiles ?? []) {
+        for (const tokName of Object.keys(tf.tokens ?? {})) {
+          out.push({ kind: 'token', name: tokName, path: tf.path, target: 'any' });
+        }
+      }
+      return out;
+    }, [pcProjectIndex]);
 
     // Sync server session history, immutable sources, and persisted Chat log into Studio machine.
     const syncSnapshotIntoMachine = useCallback(
@@ -1239,7 +1317,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
         machine.dispatch({ type: 'session/pcTreeUpdated', tree: null });
         return;
       }
-      const entry = project.pcPath;
+      const entry = activePcPath ?? project.pcPath;
       return watchLiveView(
         sessionClient.pcTreeLiveView(),
         entry ? { entry } : {},
@@ -1252,7 +1330,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
           },
         },
       );
-    }, [machine, sessionClient, project.pcPath]);
+    }, [machine, sessionClient, project.pcPath, activePcPath]);
 
     // Boot machine on mount (opens the single active project directly — never Home).
     // Depends ONLY on `machine` so host re-renders never tear down the active GPU stage.
@@ -1705,13 +1783,14 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
               });
             }
             const activeProj = selectActiveProject(machine.getState()) ?? projectRef.current;
+            const activeEntryPath = activePcPathRef.current ?? activeProj.pcPath;
             // Skip expensive interface re-inference during rapid mid-stream token chunks;
             // refresh on commit/abort when AST structure stabilizes.
             if (payload.streaming !== true) {
               compiledOutputCacheRef.current.clear();
               setPreviewRevision((r) => r + 1);
               void sessionClient
-                .getPcInterface(activeProj.pcPath)
+                .getPcInterface(activeEntryPath)
                 .then((iface) => {
                   if (iface) machine.dispatch({ type: 'stage/pcInterfaceSynced', pcInterface: iface });
                 })
@@ -1722,7 +1801,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
               ? engineRegistry.get(activeProj.targetId)?.capabilities
               : undefined;
             if (host && (projCaps?.surfaceKind === 'dom' || activeProj.surfaceKind === 'dom')) {
-              const cmd = selectHtmlCanvasCommand(payload, activeProj.pcPath);
+              const cmd = selectHtmlCanvasCommand(payload, activeEntryPath);
               if (cmd) {
                 if (dragLockedRef.current) {
                   bufferedHostCommandsRef.current.push(cmd);
@@ -2212,8 +2291,9 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
 
         // Hydrate initial compiled `.pc` payload for DOM surface hosts when bound to a live session
         const targetCaps = engineRegistry.get(targetId)?.capabilities;
-        if (sessionClient && targetCaps?.surfaceKind === 'dom' && activeProject.pcPath) {
-          void sessionClient.compilePcFile(activeProject.pcPath).then((compiled) => {
+        const initialPcPath = activePcPathRef.current ?? activeProject.pcPath;
+        if (sessionClient && targetCaps?.surfaceKind === 'dom' && initialPcPath) {
+          void sessionClient.compilePcFile(initialPcPath).then((compiled) => {
             if (compiled && hostRef.current === created) {
               created.send({ kind: 'applyPayload', payload: compiled.payload });
               if (Array.isArray(compiled.diagnostics)) {
@@ -2375,6 +2455,90 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
       [machine, sessionClient, recordRecentEdit],
     );
 
+    const handleSelectPcPage = useCallback(
+      (path: string, focusComponent?: string) => {
+        if (!sessionClient) return;
+        const clean = path.replace(/^\/+/, '').replace(/^pc\//, '');
+        activePcPathRef.current = clean;
+        setActivePcPath(clean);
+        setPcPages((prev) => prev.map((e) => ({ ...e, active: e.path === clean })));
+        machine.dispatch({ type: 'ui/entitySelected', entityId: null });
+
+        const targetEntry = pcPages.find((e) => e.path === clean);
+        const st = machine.getState();
+        const activeProj = selectActiveProject(st) ?? projectRef.current;
+        const currentTarget = activeProj.targetId ?? activeEngineId ?? null;
+
+        void sessionClient
+          .selectPcEntry(clean)
+          .then((snap) => syncSnapshotRef.current?.(snap))
+          .catch(() => {});
+
+        if (
+          targetEntry &&
+          targetEntry.target &&
+          targetEntry.target !== 'any' &&
+          currentTarget &&
+          targetEntry.target !== currentTarget &&
+          onSelectEngine
+        ) {
+          onSelectEngine(targetEntry.target);
+          return;
+        }
+
+        void sessionClient
+          .compilePcFile(clean)
+          .then((compiled) => {
+            if (compiled?.payload && activePcPathRef.current === clean) {
+              hostRef.current?.send({ kind: 'applyPayload', payload: compiled.payload });
+              if (Array.isArray(compiled.diagnostics)) {
+                machine.dispatch({
+                  type: 'stage/pcDiagnosticsSynced',
+                  diagnostics:
+                    compiled.diagnostics as import('./session/types.ts').PcDiagnosticItem[],
+                });
+              }
+              if (focusComponent) {
+                const payloadObj = compiled.payload as { components?: Array<{ name: string }> };
+                const compIdx = (payloadObj.components ?? []).findIndex(
+                  (c) => c.name === focusComponent,
+                );
+                if (compIdx >= 0) {
+                  machine.dispatch({ type: 'ui/entitySelected', entityId: `frame:${compIdx}` });
+                }
+              }
+            }
+          })
+          .catch(() => {});
+      },
+      [sessionClient, machine, pcPages, activeEngineId, onSelectEngine],
+    );
+
+    const handleCreatePcPage = useCallback(
+      (relPath: string) => {
+        if (!sessionClient) return;
+        const clean = relPath.replace(/^\/+/, '').replace(/^pc\//, '');
+        const stem = (clean.split('/').pop() ?? 'Page').replace(/\.pc$/i, '');
+        const compName =
+          stem
+            .replace(/[^a-zA-Z0-9]+/g, ' ')
+            .trim()
+            .split(/\s+/)
+            .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+            .join('') || 'NewPage';
+        const starter = `target html\n\n/**\n * @frame(x: 40, y: 40, width: 640, height: 420)\n */\npublic component ${compName} {\n  render div root {\n    style {\n      display: flex\n      flexDirection: column\n      gap: 12px\n      padding: 24px\n      background: #14161d\n      color: #f4f4f6\n      borderRadius: 12px\n    }\n    div title {\n      style {\n        fontSize: 18px\n        fontWeight: 600\n      }\n      text "${compName}"\n    }\n  }\n}\n`;
+        void sessionClient
+          .writePcFile(clean, starter)
+          .then(async (ok) => {
+            if (!ok) return;
+            await refreshPcPages();
+            handleSelectPcPage(clean);
+          })
+          .catch(() => {});
+      },
+      [sessionClient, refreshPcPages, handleSelectPcPage],
+    );
+
     const handleSendFeedback = useCallback(
       async (
         message: string,
@@ -2441,6 +2605,12 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
             onScrubFilmstripTime={handleScrubFilmstripTime}
             onApplyMotionPreset={handleApplyMotionPreset}
             onPcLayerMutate={sessionClient ? handlePcLayerMutate : undefined}
+            pcPages={pcPages}
+            activePcPagePath={activePcPath}
+            pcSearchSymbols={pcSearchSymbols}
+            pcProjectIndex={pcProjectIndex}
+            onSelectPcPage={sessionClient ? handleSelectPcPage : undefined}
+            onCreatePcPage={sessionClient ? handleCreatePcPage : undefined}
             onSendFeedback={sessionClient ? handleSendFeedback : undefined}
             onPreviewVariation={(id) => {
               void sessionClient?.previewVariation(id).catch(() => {});

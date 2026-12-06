@@ -630,3 +630,33 @@ export interface PcLayerTree {
   target: string;
   nodes: PcLayerNode[];
 }
+
+export interface PcEntryInfo {
+  id: string;
+  path: string;
+  target: string;
+  label: string;
+  active: boolean;
+}
+
+export interface PcComponentUsageHit {
+  file: string;
+  component: string;
+  nodeId: string;
+}
+
+export interface PcProjectIndex {
+  tokenFiles?: Array<{ path: string; tokens: Record<string, unknown> }>;
+  styleLibraries?: Array<{ path: string; target: string; styles: string[]; triggers: string[] }>;
+  canvases?: Array<{ path: string; target: string; label: string; components: string[] }>;
+  embeddableWidgets?: Array<{ path: string; target: string; component: string }>;
+  allTokens?: Record<string, unknown>;
+  importersByFile?: Record<string, string[]>;
+  componentUsedBy?: Record<string, PcComponentUsageHit[]>;
+}
+
+export interface PcFilesListing {
+  entries: PcEntryInfo[];
+  files: Record<string, string>;
+  index?: PcProjectIndex;
+}

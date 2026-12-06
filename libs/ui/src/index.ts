@@ -47,6 +47,12 @@ export {
 } from './views/stage/LayersDrawer.tsx';
 
 export {
+  LeftFilesNavigator,
+  type LeftFilesNavigatorProps,
+  type LeftPcPageEntry,
+  type LeftPcSearchSymbol,
+} from './views/panels/LeftFilesNavigator.tsx';
+export {
   LeftEntitiesPanel,
   type LeftAvailableComponent,
   type LeftComponentDefinition,
@@ -70,6 +76,14 @@ export {
   type QueuedMessageItem,
 } from './views/panels/RightDesignerPanel.tsx';
 export { InspectorView, type InspectorViewProps } from './views/panels/InspectorView.tsx';
+export {
+  PcPropertiesPanel,
+  type PcPropertiesPanelProps,
+  type PcInspectorStyleItem,
+  type PcInspectorAttrItem,
+  type PcInspectorUsedByItem,
+  type PcInspectorFrameBounds,
+} from './views/panels/PcPropertiesPanel.tsx';
 export {
   StatesSection,
   StatesSection as VariantsSection,
@@ -169,6 +183,14 @@ export {
   type ExportPopoverCardProps,
   type ExportFormatChipProps,
 } from './studio-ui.dotproj/pc/desktop-chrome.pc.tsx';
+export {
+  StudioWorkspace,
+  type StudioWorkspaceProps,
+} from './studio-ui.dotproj/pc/studio-workspace.pc.tsx';
+export {
+  DesktopWindow,
+  type DesktopWindowProps,
+} from './studio-ui.dotproj/pc/desktop-window.pc.tsx';
 export {
   StageModeSegmented,
   StageModeBtn,

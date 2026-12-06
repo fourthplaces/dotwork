@@ -1,0 +1,148 @@
+target html
+
+import "./tokens.pc" as theme
+import "./primitives.pc" as ui
+import "./desktop-chrome.pc" as desktop
+import "./studio-workspace.pc" as studio
+import "./board-home.pc" as gallery
+
+/**
+ * Full-Viewport Dotwork Desktop Application Shell (1:1 self-hosted shell rendered by `designers/dotwork-desktop`).
+ * Composes the top Desktop Tab Bar + active Workspace pane (Studio or Home Gallery) + overlays.
+ * @frame(x: 32, y: 32, width: 1440, height: 900)
+ * @aka("desktop window", "full designer", "dotwork desktop", "app shell")
+ */
+public component DesktopWindow {
+  render div root {
+    style {
+      display: flex
+      flexDirection: column
+      width: 100%
+      height: 100%
+      background: theme.bg
+      color: theme.ink
+      overflow: hidden
+    }
+
+    slot tabBar {
+      desktop.DesktopTabBar {
+        div trafficSpacer {
+          style {
+            width: 68px
+            flexShrink: 0
+          }
+        }
+        desktop.DesktopTab(active: true) {
+          text "Dotwork Studio UI"
+        }
+        desktop.DesktopTab {
+          text "Twin Orbs"
+        }
+        desktop.DesktopActionBtn {
+          text "+"
+        }
+        div spacer {
+          style {
+            flex: 1
+          }
+        }
+        div profileIcon {
+          style {
+            width: 24px
+            height: 24px
+            radius: 999px
+            border: { width: 1px, style: solid, color: theme.borderStrong }
+            background: theme.surfaceHover
+            display: inline-flex
+            alignItems: center
+            justifyContent: center
+            font: { size: 10px, weight: 600 }
+            color: theme.ink
+          }
+          text "C"
+        }
+      }
+    }
+
+    slot popovers
+
+    div body {
+      style {
+        position: relative
+        flex: 1
+        minHeight: 0
+        display: flex
+        flexDirection: column
+        overflow: hidden
+      }
+
+      slot workspace {
+        studio.StudioWorkspace
+      }
+    }
+
+    slot overlays
+  }
+}
+
+/**
+ * Full Dotwork Desktop — Interactive Preview Mode Artboard.
+ * @frame(x: 1520, y: 32, width: 1440, height: 900)
+ */
+public component DesktopPreviewArtboard {
+  render DesktopWindow {
+    insert workspace {
+      studio.StudioPreviewArtboard
+    }
+  }
+}
+
+/**
+ * Full Dotwork Desktop — Home Library & Gallery Artboard.
+ * @frame(x: 3008, y: 32, width: 1440, height: 900)
+ */
+public component DesktopHomeArtboard {
+  render DesktopWindow {
+    insert workspace {
+      div homeWrap {
+        style {
+          flex: 1
+          padding: theme.space07
+          background: theme.bg
+          display: flex
+          flexDirection: column
+          gap: theme.space05
+        }
+        div homeTitle {
+          style {
+            font: { size: 20px, weight: 600 }
+            color: theme.ink
+          }
+          text "Dotwork Projects"
+        }
+        div homeGrid {
+          style {
+            display: grid
+            gridTemplateColumns: "repeat(3, minmax(0, 1fr))"
+            gap: theme.space05
+          }
+          gallery.ProjectCard {
+            insert title {
+              text "Dotwork Studio UI"
+            }
+          }
+          gallery.ProjectCard {
+            insert title {
+              text "Twin Orbs"
+            }
+          }
+          gallery.ProjectCard {
+            insert title {
+              text "Landing Hero"
+            }
+          }
+        }
+      }
+    }
+  }
+}

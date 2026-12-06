@@ -3078,11 +3078,80 @@ impl SessionStore {
         let mut canvases = Vec::new();
         let mut embeddable_widgets = Vec::new();
         let mut all_tokens = Map::new();
+        let mut importers_by_file: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        let mut component_used_by: BTreeMap<String, Vec<Value>> = BTreeMap::new();
 
         for (path, src) in &pc_files {
+            if !path.ends_with(".pc") {
+                continue;
+            }
             let Ok(doc) = paperclip::parse_document(src, path) else {
                 continue;
             };
+            let mut ns_to_file: BTreeMap<String, String> = BTreeMap::new();
+            for imp in &doc.imports {
+                let resolved = paperclip::semantic::normalize_path(
+                    &paperclip::semantic::resolve_relative_path(path, &imp.path),
+                );
+                ns_to_file.insert(imp.namespace.clone(), resolved.clone());
+                let list = importers_by_file.entry(resolved).or_default();
+                if !list.contains(path) {
+                    list.push(path.clone());
+                }
+            }
+            fn walk_used_components(
+                owner_file: &str,
+                owner_comp: &str,
+                el: &paperclip::ElementNode,
+                ns_to_file: &BTreeMap<String, String>,
+                out: &mut BTreeMap<String, Vec<Value>>,
+            ) {
+                let target_file = match el.namespace.as_deref() {
+                    Some(ns) => ns_to_file.get(ns).cloned(),
+                    None => Some(owner_file.to_string()),
+                };
+                if let Some(tf) = target_file {
+                    if el.tag.chars().next().is_some_and(|c| c.is_ascii_uppercase()) {
+                        let key = format!("{tf}::{}", el.tag);
+                        let list = out.entry(key).or_default();
+                        let entry = json!({
+                            "file": owner_file,
+                            "component": owner_comp,
+                            "nodeId": el.id,
+                        });
+                        if !list.iter().any(|v| {
+                            v.get("file").and_then(Value::as_str) == Some(owner_file)
+                                && v.get("component").and_then(Value::as_str) == Some(owner_comp)
+                        }) {
+                            list.push(entry);
+                        }
+                    }
+                }
+                for child in &el.children {
+                    match child {
+                        paperclip::ChildNode::Element(c) => {
+                            walk_used_components(owner_file, owner_comp, c, ns_to_file, out);
+                        }
+                        paperclip::ChildNode::Slot { children, .. }
+                        | paperclip::ChildNode::Insert { children, .. } => {
+                            for sc in children {
+                                if let paperclip::ChildNode::Element(c) = sc {
+                                    walk_used_components(owner_file, owner_comp, c, ns_to_file, out);
+                                }
+                            }
+                        }
+                        paperclip::ChildNode::Text { .. } => {}
+                    }
+                }
+            }
+            for comp in &doc.components {
+                if let Some(ref root) = comp.render {
+                    walk_used_components(path, &comp.name, root, &ns_to_file, &mut component_used_by);
+                }
+            }
+            for frame in &doc.frames {
+                walk_used_components(path, "Frame", frame, &ns_to_file, &mut component_used_by);
+            }
             match doc.classify_kind() {
                 paperclip::PcFileKind::TokenFile => {
                     let mut file_tokens = Map::new();
@@ -3155,6 +3224,8 @@ impl SessionStore {
             "canvases": canvases,
             "embeddableWidgets": embeddable_widgets,
             "allTokens": all_tokens,
+            "importersByFile": importers_by_file,
+            "componentUsedBy": component_used_by,
         }))
     }
 
@@ -3366,7 +3437,37 @@ public component {comp_name} {{\n\
         let s = guard
             .get(session_id)
             .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
-        Ok((s.pc_entries.clone(), s.workspace.text_map_under("pc/")))
+        let raw_files = s.workspace.text_map_under("pc/");
+        let pc_only: BTreeMap<String, String> = raw_files
+            .into_iter()
+            .filter(|(k, _)| k.ends_with(".pc"))
+            .collect();
+        let mut entries: Vec<PcEntrypoint> = s
+            .pc_entries
+            .iter()
+            .filter(|e| pc_only.contains_key(&e.path))
+            .cloned()
+            .collect();
+        for (rel, src) in &pc_only {
+            if !entries.iter().any(|e| e.path == *rel) {
+                let target = paperclip::parse_document(src, rel)
+                    .map(|d| d.effective_target().to_string())
+                    .unwrap_or_else(|_| "any".to_string());
+                let stem = Path::new(rel)
+                    .file_stem()
+                    .and_then(|st| st.to_str())
+                    .unwrap_or("main")
+                    .to_string();
+                entries.push(PcEntrypoint {
+                    id: rel.trim_end_matches(".pc").replace('/', "-"),
+                    path: rel.clone(),
+                    target,
+                    label: stem,
+                    active: false,
+                });
+            }
+        }
+        Ok((entries, pc_only))
     }
 
     /// Produce a compressed, addressable Paperclip AST outline (with `#source_id` handles and
@@ -5669,6 +5770,39 @@ public component {comp_name} {{\n\
                         false,
                     )?;
                     return finish_reconciled_command(self, session_id, command, origin, params, outcome);
+                }
+                "pc.selectEntry" => {
+                    let raw_path = params
+                        .get("path")
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| "pc.selectEntry requires \"path\".".to_string())?;
+                    let clean = raw_path
+                        .trim_start_matches('/')
+                        .trim_start_matches("pc/")
+                        .to_string();
+                    let Some(src) = s.workspace.read_text(&format!("pc/{clean}")) else {
+                        return Err(format!("Paperclip file \"pc/{clean}\" not found."));
+                    };
+                    if !s.pc_entries.iter().any(|e| e.path == clean) {
+                        let target = paperclip::parse_document(&src, &clean)
+                            .map(|d| d.effective_target().to_string())
+                            .unwrap_or_else(|_| "any".to_string());
+                        let stem = Path::new(&clean)
+                            .file_stem()
+                            .and_then(|st| st.to_str())
+                            .unwrap_or("main")
+                            .to_string();
+                        s.pc_entries.push(PcEntrypoint {
+                            id: clean.trim_end_matches(".pc").replace('/', "-"),
+                            path: clean.clone(),
+                            target,
+                            label: stem,
+                            active: false,
+                        });
+                    }
+                    for entry in &mut s.pc_entries {
+                        entry.active = entry.path == clean;
+                    }
                 }
                 "pc.mutate" => {
                     let path = params

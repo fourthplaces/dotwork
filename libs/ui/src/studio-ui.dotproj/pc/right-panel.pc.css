@@ -239,3 +239,151 @@
 ._pc_CollapsibleSection_div_ec6f9c56_0 {
   padding: var(--space02, 4px) var(--space04, 12px) var(--space04, 12px) var(--space04, 12px);
 }
+
+._pc_PcPropSection_section_343d5cb2_0 {
+  border-top: 1px solid var(--border, #24242c);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space03, 8px);
+  padding: var(--space03, 8px) var(--space04, 12px) var(--space04, 12px) var(--space04, 12px);
+}
+
+._pc_PcPropSection_div_451d340a_0 {
+  align-items: center;
+  display: flex;
+  gap: var(--space02, 4px);
+  justify-content: space-between;
+}
+
+._pc_PcPropSection_span_58104021_0 {
+  color: var(--muted, #8d8c88);
+  font-size: var(--text2xs, 10px);
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+._pc_PcPropSection_div_c36dbcd7_0 {
+  align-items: center;
+  display: inline-flex;
+  gap: var(--space02, 4px);
+}
+
+._pc_PcPropSection_div_7df9d57d_0 {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space02, 4px);
+}
+
+._pc_DeclProvenancePill_button_a0756552_0 {
+  align-items: center;
+  background: transparent;
+  border: none;
+  color: var(--muted, #8d8c88);
+  cursor: pointer;
+  display: inline-flex;
+  font-family: ui-monospace, SFMono-Regular, monospace;
+  font-size: 10.5px;
+  font-weight: 500;
+  gap: 4px;
+  max-width: 112px;
+  overflow: hidden;
+  padding: 2px 6px 2px 6px;
+  border-radius: 4px;
+  text-align: left;
+  text-overflow: ellipsis;
+  transition: background 100ms ease, color 100ms ease;
+  white-space: nowrap;
+}
+
+._pc_DeclProvenancePill_button_a0756552_0.v-hovered, ._pc_DeclProvenancePill_button_a0756552_0:hover {
+  background: var(--surfaceHover, #1c1c22);
+  color: var(--ink, #f3f2ed);
+}
+
+._pc_DeclProvenancePill_button_a0756552_0.v-inherited {
+  background: rgba(147, 51, 234, 0.24);
+  color: #e9d5ff;
+}
+
+._pc_DeclProvenancePill_button_a0756552_0.v-overridden {
+  background: rgba(37, 99, 235, 0.26);
+  color: #bfdbfe;
+}
+
+._pc_DeclProvenancePill_button_a0756552_0.v-token {
+  background: rgba(16, 185, 129, 0.2);
+  color: #a7f3d0;
+}
+
+:host([data-pc-variant~="light"]) ._pc_DeclProvenancePill_button_a0756552_0.v-inherited, [data-pc-variant~="light"] ._pc_DeclProvenancePill_button_a0756552_0.v-inherited {
+  background: rgba(147, 51, 234, 0.12);
+  color: #6b21a8;
+}
+
+:host([data-pc-variant~="light"]) ._pc_DeclProvenancePill_button_a0756552_0.v-overridden, [data-pc-variant~="light"] ._pc_DeclProvenancePill_button_a0756552_0.v-overridden {
+  background: rgba(37, 99, 235, 0.12);
+  color: #1d4ed8;
+}
+
+:host([data-pc-variant~="light"]) ._pc_DeclProvenancePill_button_a0756552_0.v-token, [data-pc-variant~="light"] ._pc_DeclProvenancePill_button_a0756552_0.v-token {
+  background: rgba(16, 185, 129, 0.14);
+  color: #047857;
+}
+
+._pc_DeclOriginCard_div_f77ae351_0 {
+  align-items: center;
+  background: rgba(0, 0, 0, 0.28);
+  border: 1px solid var(--border, #24242c);
+  color: var(--theme-inkDim);
+  display: flex;
+  font-size: 10.5px;
+  gap: var(--space03, 8px);
+  justify-content: space-between;
+  padding: var(--space02, 4px) var(--space03, 8px) var(--space02, 4px) var(--space03, 8px);
+  border-radius: var(--radiusSm, 5px);
+}
+
+:host([data-pc-variant~="light"]) ._pc_DeclOriginCard_div_f77ae351_0, [data-pc-variant~="light"] ._pc_DeclOriginCard_div_f77ae351_0 {
+  background: rgba(15, 23, 42, 0.04);
+}
+
+._pc_UsedByRow_button_931b5722_0 {
+  align-items: center;
+  background: transparent;
+  border: none;
+  color: var(--theme-inkDim);
+  cursor: pointer;
+  display: flex;
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  gap: var(--space03, 8px);
+  justify-content: space-between;
+  padding: 5px var(--space03, 8px) 5px var(--space03, 8px);
+  border-radius: var(--radiusSm, 5px);
+  text-align: left;
+  transition: background 100ms ease, color 100ms ease;
+  width: 100%;
+}
+
+._pc_UsedByRow_button_931b5722_0.v-hovered, ._pc_UsedByRow_button_931b5722_0:hover {
+  background: var(--surfaceHover, #1c1c22);
+  color: var(--ink, #f3f2ed);
+}
+
+._pc_UsedByRow_span_fab2171e_0 {
+  color: var(--ink, #f3f2ed);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+._pc_UsedByRow_span_eff70973_0 {
+  color: var(--muted, #8d8c88);
+  font-size: 10px;
+  font-weight: 450;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
