@@ -89,6 +89,7 @@ impl Server {
     /// routes; otherwise call [`serve`](Self::serve) or [`run`](Self::run).
     pub fn router(&self) -> axum::Router {
         let app = App::new(self.config.clone(), self.host.clone(), self.ticks.clone());
+        app.sessions().set_http_base(format!("http://{}", self.local_addr()));
         routes::router(app)
     }
 

@@ -239,7 +239,7 @@ pub struct ExportedDotwork {
     pub bytes: Vec<u8>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ServerCapabilities {
     pub server: String,
@@ -295,6 +295,11 @@ pub struct SessionStore {
     feedback: Arc<crate::feedback::FeedbackStore>,
     live_host: live_view::Host,
     grpc_enabled: bool,
+    allowed_roots: RwLock<Option<Vec<PathBuf>>>,
+    http_base: RwLock<Option<String>>,
+    server_mode: RwLock<String>,
+    studio_ui_dir: RwLock<Option<PathBuf>>,
+    mcp_clients: std::sync::Mutex<HashMap<String, String>>,
 }
 
 impl SessionStore {
@@ -331,7 +336,133 @@ impl SessionStore {
             feedback: Arc::new(crate::feedback::FeedbackStore::from_env()),
             live_host: crate::live_views::build_live_host(),
             grpc_enabled,
+            allowed_roots: RwLock::new(None),
+            http_base: RwLock::new(None),
+            server_mode: RwLock::new("standalone".to_string()),
+            studio_ui_dir: RwLock::new(None),
+            mcp_clients: std::sync::Mutex::new(HashMap::new()),
         })
+    }
+
+    /// Configure workspace access roots enforced when opening sessions by filesystem path.
+    pub fn set_allowed_roots(&self, roots: Vec<PathBuf>) {
+        let mut guard = self.allowed_roots.write().expect("allowed_roots lock");
+        *guard = if roots.is_empty() { None } else { Some(roots) };
+    }
+
+    /// Configured workspace access roots (empty if unrestricted, e.g. native desktop file picker).
+    pub fn allowed_roots(&self) -> Vec<PathBuf> {
+        self.allowed_roots
+            .read()
+            .expect("allowed_roots lock")
+            .clone()
+            .unwrap_or_default()
+    }
+
+    /// Record the server's bound loopback HTTP base URL (e.g. `http://127.0.0.1:8651`).
+    pub fn set_http_base(&self, base: impl Into<String>) {
+        let clean = base.into().trim_end_matches('/').to_string();
+        let mut guard = self.http_base.write().expect("http_base lock");
+        *guard = if clean.is_empty() { None } else { Some(clean) };
+    }
+
+    /// Bound HTTP base URL, if known.
+    pub fn http_base(&self) -> Option<String> {
+        self.http_base.read().expect("http_base lock").clone()
+    }
+
+    /// Record server mode (`"standalone"` or `"embedded"`).
+    pub fn set_server_mode(&self, mode: impl Into<String>) {
+        let mut guard = self.server_mode.write().expect("server_mode lock");
+        *guard = mode.into();
+    }
+
+    /// Server mode (`"standalone"` or `"embedded"`).
+    pub fn server_mode(&self) -> String {
+        self.server_mode.read().expect("server_mode lock").clone()
+    }
+
+    /// Override the built Studio UI directory served at `/studio`.
+    pub fn set_studio_ui_dir(&self, dir: Option<PathBuf>) {
+        let mut guard = self.studio_ui_dir.write().expect("studio_ui_dir lock");
+        *guard = dir;
+    }
+
+    /// Resolve the built Studio UI directory served at `/studio`.
+    pub fn studio_ui_dir(&self) -> Option<PathBuf> {
+        self.studio_ui_dir
+            .read()
+            .expect("studio_ui_dir lock")
+            .clone()
+            .or_else(crate::config::resolve_default_studio_ui_dir)
+    }
+
+    /// Build the full per-session HTTP endpoint URL when [`Self::http_base`] is known.
+    pub fn session_endpoint_for(&self, session_id: &str) -> Option<String> {
+        self.http_base()
+            .map(|base| format!("{base}/api/dotwork/sessions/{session_id}"))
+    }
+
+    /// Build a plain browser Studio URL for an open session when [`Self::http_base`] is known.
+    pub fn studio_url_for(&self, session_id: &str) -> Option<String> {
+        self.http_base()
+            .map(|base| format!("{base}/studio/?session={session_id}&layout=slim"))
+    }
+
+    /// Register a Streamable HTTP MCP session's client display name (from `initialize.params.clientInfo.name`).
+    pub fn register_mcp_client(&self, mcp_session_id: String, client_name: String) {
+        if let Ok(mut guard) = self.mcp_clients.lock() {
+            guard.insert(mcp_session_id, client_name);
+        }
+    }
+
+    /// Look up the client display name registered for a Streamable HTTP `Mcp-Session-Id`.
+    pub fn mcp_client_name(&self, mcp_session_id: &str) -> Option<String> {
+        self.mcp_clients
+            .lock()
+            .ok()
+            .and_then(|guard| guard.get(mcp_session_id).cloned())
+    }
+
+    fn canonical_or_absolute(path: &Path) -> PathBuf {
+        std::fs::canonicalize(path)
+            .or_else(|_| std::path::absolute(path))
+            .unwrap_or_else(|_| path.to_path_buf())
+    }
+
+    /// Enforce configured `allowed_roots` for path-based session opens.
+    pub fn check_path_allowed(&self, path: &Path) -> Result<PathBuf, String> {
+        let resolved = Self::canonical_or_absolute(path);
+        let guard = self.allowed_roots.read().expect("allowed_roots lock");
+        if let Some(ref roots) = *guard {
+            if !roots.is_empty() {
+                let allowed = roots.iter().any(|root| {
+                    let resolved_root = Self::canonical_or_absolute(root);
+                    resolved.starts_with(&resolved_root)
+                });
+                if !allowed {
+                    return Err(format!(
+                        "Path \"{}\" is outside allowed workspace roots.",
+                        path.display()
+                    ));
+                }
+            }
+        }
+        Ok(resolved)
+    }
+
+    /// Find an already-open session matching `path` (by canonicalized path comparison).
+    pub fn find_session_by_source_path(&self, path: &Path) -> Option<(String, u64, Value)> {
+        let target = Self::canonical_or_absolute(path);
+        let guard = self.sessions.read().expect("session lock");
+        for session in guard.values() {
+            if let Some(ref sp) = session.source_path {
+                if Self::canonical_or_absolute(sp) == target {
+                    return Some((session.id.clone(), session.rev, session.snapshot_json()));
+                }
+            }
+        }
+        None
     }
 
     pub fn feedback(&self) -> &Arc<crate::feedback::FeedbackStore> {
@@ -792,17 +923,43 @@ impl SessionStore {
     }
 
     pub fn open_session(&self, input: OpenSessionInput) -> Result<(String, u64, Value), String> {
+        let has_inline_bytes = input
+            .dotproj_bytes
+            .as_ref()
+            .is_some_and(|b| !b.is_empty())
+            || input
+                .dotwork_bytes
+                .as_ref()
+                .is_some_and(|b| !b.is_empty());
+
         let id = match input.session_id.clone() {
             Some(want) => {
                 if !valid_session_id(&want) {
-                    return Err(format!("Invalid session id \"{want}\": use 1-64 letters, digits, '-', '_' or '.'."));
+                    return Err(format!(
+                        "Invalid session id \"{want}\": use 1-64 letters, digits, '-', '_' or '.'."
+                    ));
                 }
                 if let Ok((rev, snap)) = self.snapshot(&want) {
                     return Ok((want, rev, snap));
                 }
+                if !has_inline_bytes {
+                    if let Some(ref src_path) = input.source_path {
+                        self.check_path_allowed(src_path)?;
+                    }
+                }
                 want
             }
-            None => format!("sess-{}", self.next_id.fetch_add(1, Ordering::Relaxed)),
+            None => {
+                if !has_inline_bytes {
+                    if let Some(ref src_path) = input.source_path {
+                        self.check_path_allowed(src_path)?;
+                        if let Some(existing) = self.find_session_by_source_path(src_path) {
+                            return Ok(existing);
+                        }
+                    }
+                }
+                format!("sess-{}", self.next_id.fetch_add(1, Ordering::Relaxed))
+            }
         };
 
         let mut designs = Vec::new();
@@ -830,6 +987,12 @@ impl SessionStore {
         } else if let Some(ref src_path) = input.source_path {
             if src_path.is_dir() && src_path.join("project.json").is_file() {
                 Some(DotprojArchive::from_dir(src_path)?)
+            } else if src_path.is_file()
+                && src_path.extension().and_then(OsStr::to_str) == Some("dotproj")
+            {
+                let bytes = std::fs::read(src_path)
+                    .map_err(|e| format!("read {}: {e}", src_path.display()))?;
+                Some(DotprojArchive::from_bytes(&bytes)?)
             } else {
                 None
             }
@@ -882,15 +1045,6 @@ impl SessionStore {
             active_design_id = design.id.clone();
             designs.push(design);
         } else if let Some(ref src_path) = input.source_path {
-            if src_path.is_file() && src_path.extension().and_then(OsStr::to_str) == Some("dotproj") {
-                let bytes = std::fs::read(src_path).map_err(|e| format!("read {}: {e}", src_path.display()))?;
-                return self.open_session(OpenSessionInput {
-                    title: input.title,
-                    dotproj_bytes: Some(bytes),
-                    session_id: input.session_id,
-                    ..Default::default()
-                });
-            }
             if src_path.is_file() && src_path.extension().and_then(OsStr::to_str) == Some("pc") {
                 let graph = paperclip::PcGraph::load_fs(src_path)?;
                 let target_str = graph.entry_doc()?.effective_target().to_string();

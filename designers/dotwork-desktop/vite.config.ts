@@ -6,6 +6,7 @@ import { paperclipHmrPlugin } from '../../scripts/vite-paperclip-hmr.mjs';
 const REPO_ROOT = resolve(__dirname, '../..');
 
 export default defineConfig({
+  base: './',
   plugins: [react(), paperclipHmrPlugin({ repoRoot: REPO_ROOT })],
   clearScreen: false,
   server: {

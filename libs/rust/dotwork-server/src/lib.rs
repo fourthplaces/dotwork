@@ -88,7 +88,7 @@ pub use dotproj::{
     ConversationMessage, DerivedArtifact, DotprojArchive, DotprojDesignEntry, DotprojManifest,
     DotprojSummary, PcEntrypoint, ProjectSourceItem, SourceRole, SourceStorage, DOTPROJ_EXTENSION,
 };
-pub use embedded::EmbeddedSessionServer;
+pub use embedded::{EmbeddedSessionServer, SessionBackend};
 pub use events::{Hub, Subscription};
 pub use feedback::{FeedbackEvent, FeedbackItem, FeedbackStatus, FeedbackStore, SubmitFeedbackInput};
 pub use filmstrip::{stitch_contact_sheet, CapturedFrame, MotionMetrics};

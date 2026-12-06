@@ -31,6 +31,7 @@ use crate::sessions::{OpenSessionInput, SessionStore};
 use crate::vision::VisionOp;
 
 pub const MAX_SESSION_BODY: usize = 64 * 1024 * 1024;
+static NEXT_MCP_SESSION_ID: AtomicU64 = AtomicU64::new(1);
 
 /// Configuration for mounting [`session_router_with_config`] in local or remote environments.
 #[derive(Debug, Clone, Default)]
@@ -70,7 +71,12 @@ pub fn standalone_session_router(store: Arc<SessionStore>) -> Router {
 pub fn session_router_with_config(store: Arc<SessionStore>, config: SessionRouterConfig) -> Router {
     let limit = config.max_body_bytes.unwrap_or(MAX_SESSION_BODY);
     let extra_origins = Arc::new(config.allowed_origins);
+    let health_store = store.clone();
+    let health_route = Router::new()
+        .route("/api/dotwork/health", get(standalone_health))
+        .with_state(health_store);
     session_routes_inner(store)
+        .merge(health_route)
         .layer(DefaultBodyLimit::max(limit))
         .layer(axum::middleware::from_fn(move |req, next| {
             let extra = extra_origins.clone();
@@ -225,6 +231,9 @@ pub fn session_routes_inner(store: Arc<SessionStore>) -> Router {
         .route("/api/dotwork/live/feedback", get(live_feedback_queue))
         .route("/api/dotwork/mcp", post(mcp_rpc))
         .route("/mcp", post(mcp_rpc))
+        .route("/studio", get(studio_redirect))
+        .route("/studio/", get(studio_index))
+        .route("/studio/{*path}", get(studio_asset))
         .with_state(store)
 }
 
@@ -287,7 +296,11 @@ pub fn attach_cors(headers: &mut HeaderMap, origin: Option<&str>) {
             );
             headers.insert(
                 header::ACCESS_CONTROL_ALLOW_HEADERS,
-                HeaderValue::from_static("Content-Type, Authorization, X-Dotwork-Filename"),
+                HeaderValue::from_static("Content-Type, Authorization, X-Dotwork-Filename, Mcp-Session-Id"),
+            );
+            headers.insert(
+                header::ACCESS_CONTROL_EXPOSE_HEADERS,
+                HeaderValue::from_static("Mcp-Session-Id"),
             );
         }
     }
@@ -299,6 +312,118 @@ fn ok_json(val: Value) -> Response {
 
 fn err_json(status: StatusCode, msg: impl Into<String>) -> Response {
     (status, Json(json!({ "ok": false, "error": msg.into() }))).into_response()
+}
+
+async fn standalone_health(State(store): State<Arc<SessionStore>>) -> Response {
+    let http_base = store.http_base();
+    let mcp_url = http_base.as_ref().map(|b| format!("{b}/mcp"));
+    let studio_url = http_base.as_ref().map(|b| format!("{b}/studio/"));
+    let roots: Vec<String> = store
+        .allowed_roots()
+        .iter()
+        .map(|r| r.display().to_string())
+        .collect();
+    ok_json(json!({
+        "ok": true,
+        "result": {
+            "server": "dotwork-server",
+            "version": env!("CARGO_PKG_VERSION"),
+            "mode": store.server_mode(),
+            "address": http_base,
+            "mcpUrl": mcp_url,
+            "studioUrl": studio_url,
+            "roots": roots,
+            "sessions": store.list_sessions().len(),
+        }
+    }))
+}
+
+fn studio_asset_content_type(path: &std::path::Path) -> &'static str {
+    match path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("html") | Some("htm") => "text/html; charset=utf-8",
+        Some("js") | Some("mjs") => "application/javascript; charset=utf-8",
+        Some("css") => "text/css; charset=utf-8",
+        Some("json") | Some("map") => "application/json; charset=utf-8",
+        Some("wasm") => "application/wasm",
+        Some("svg") => "image/svg+xml",
+        Some("png") => "image/png",
+        Some("jpg") | Some("jpeg") => "image/jpeg",
+        Some("webp") => "image/webp",
+        Some("gif") => "image/gif",
+        Some("ico") => "image/x-icon",
+        Some("woff") => "font/woff",
+        Some("woff2") => "font/woff2",
+        Some("ttf") => "font/ttf",
+        Some("otf") => "font/otf",
+        _ => "application/octet-stream",
+    }
+}
+
+async fn studio_redirect(uri: axum::http::Uri) -> Response {
+    let target = match uri.query() {
+        Some(q) if !q.is_empty() => format!("/studio/?{q}"),
+        _ => "/studio/".to_string(),
+    };
+    let mut resp = StatusCode::TEMPORARY_REDIRECT.into_response();
+    if let Ok(loc) = HeaderValue::from_str(&target) {
+        resp.headers_mut().insert(header::LOCATION, loc);
+    }
+    resp
+}
+
+fn serve_studio_file(store: &SessionStore, rel: &str) -> Response {
+    let Some(root) = store.studio_ui_dir() else {
+        return err_json(
+            StatusCode::NOT_FOUND,
+            "Built Studio UI assets not found. Run `pnpm --filter @dotwork/desktop build:embed` (or `build`) or pass --studio DIR.",
+        );
+    };
+    let root_canon = std::fs::canonicalize(&root).unwrap_or(root);
+    let clean = rel.trim_start_matches('/');
+    let rel_path = if clean.is_empty() {
+        if root_canon.join("embed.html").is_file() {
+            "embed.html"
+        } else {
+            "index.html"
+        }
+    } else {
+        clean
+    };
+    if rel_path.contains("..") || rel_path.contains('\\') {
+        return err_json(StatusCode::BAD_REQUEST, "Invalid asset path.");
+    }
+    let candidate = root_canon.join(rel_path);
+    let target = match std::fs::canonicalize(&candidate) {
+        Ok(p) if p.starts_with(&root_canon) && p.is_file() => p,
+        _ => return err_json(StatusCode::NOT_FOUND, format!("Studio asset not found: {rel_path}")),
+    };
+    match std::fs::read(&target) {
+        Ok(bytes) => {
+            let mut resp = axum::body::Body::from(bytes).into_response();
+            resp.headers_mut().insert(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static(studio_asset_content_type(&target)),
+            );
+            resp
+        }
+        Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("read asset: {e}")),
+    }
+}
+
+async fn studio_index(State(store): State<Arc<SessionStore>>) -> Response {
+    serve_studio_file(&store, "")
+}
+
+async fn studio_asset(
+    State(store): State<Arc<SessionStore>>,
+    Path(path): Path<String>,
+) -> Response {
+    serve_studio_file(&store, &path)
 }
 
 async fn capabilities(State(store): State<Arc<SessionStore>>) -> Response {
@@ -355,15 +480,33 @@ async fn open_session(State(store): State<Arc<SessionStore>>, body: Bytes) -> Re
         source_path: val.get("sourcePath").and_then(Value::as_str).map(PathBuf::from),
         session_id: val.get("sessionId").and_then(Value::as_str).map(str::to_string),
     };
-    let res = tokio::task::spawn_blocking(move || store.open_session(input)).await;
+    let store_bg = store.clone();
+    let res = tokio::task::spawn_blocking(move || store_bg.open_session(input)).await;
     match res {
-        Ok(Ok((session_id, rev, snapshot))) => ok_json(json!({
-            "ok": true,
-            "sessionId": session_id,
-            "rev": rev,
-            "snapshot": snapshot,
-        })),
-        Ok(Err(e)) => err_json(StatusCode::BAD_REQUEST, e),
+        Ok(Ok((session_id, rev, snapshot))) => {
+            let endpoint = store
+                .session_endpoint_for(&session_id)
+                .unwrap_or_else(|| format!("/api/dotwork/sessions/{session_id}"));
+            let studio_url = store
+                .studio_url_for(&session_id)
+                .unwrap_or_else(|| format!("/studio/?session={session_id}&layout=slim"));
+            ok_json(json!({
+                "ok": true,
+                "sessionId": session_id,
+                "rev": rev,
+                "endpoint": endpoint,
+                "studioUrl": studio_url,
+                "snapshot": snapshot,
+            }))
+        }
+        Ok(Err(e)) => {
+            let status = if e.contains("outside allowed workspace roots") {
+                StatusCode::FORBIDDEN
+            } else {
+                StatusCode::BAD_REQUEST
+            };
+            err_json(status, e)
+        }
         Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
 }
@@ -1000,7 +1143,11 @@ async fn drive_session_ws(mut socket: WebSocket, store: Arc<SessionStore>, sessi
     store.remove_presence(&session_id, &participant_id);
 }
 
-async fn mcp_rpc(State(store): State<Arc<SessionStore>>, body: Bytes) -> Response {
+async fn mcp_rpc(
+    State(store): State<Arc<SessionStore>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
     let val: Value = match serde_json::from_slice(&body) {
         Ok(v) => v,
         Err(e) => {
@@ -1011,8 +1158,55 @@ async fn mcp_rpc(State(store): State<Arc<SessionStore>>, body: Bytes) -> Respons
                 .into_response()
         }
     };
-    let reply = mcp::handle_rpc(store, val).await;
-    ok_json(reply)
+
+    // Streamable HTTP MCP spec: JSON-RPC notifications (requests omitting "id")
+    // receive 202 Accepted with an empty body.
+    if val.get("id").is_none() {
+        return StatusCode::ACCEPTED.into_response();
+    }
+
+    let method = val.get("method").and_then(Value::as_str).unwrap_or("");
+    let incoming_sid = headers
+        .get("mcp-session-id")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
+    let mut issued_sid: Option<String> = None;
+    let session_client_name = if method == "initialize" {
+        let client_name = val
+            .get("params")
+            .and_then(|p| p.get("clientInfo"))
+            .and_then(|c| c.get("name"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let sid = incoming_sid.unwrap_or_else(|| {
+            let n = NEXT_MCP_SESSION_ID.fetch_add(1, Ordering::Relaxed);
+            format!("mcp-sess-{n}")
+        });
+        if let Some(ref name) = client_name {
+            store.register_mcp_client(sid.clone(), name.clone());
+        }
+        issued_sid = Some(sid);
+        client_name
+    } else {
+        incoming_sid
+            .as_deref()
+            .and_then(|sid| store.mcp_client_name(sid))
+    };
+
+    let reply = mcp::handle_rpc_with_client(store, session_client_name.as_deref(), val).await;
+    let mut resp = ok_json(reply);
+    if let Some(sid) = issued_sid {
+        if let Ok(hdr) = HeaderValue::from_str(&sid) {
+            resp.headers_mut()
+                .insert(header::HeaderName::from_static("mcp-session-id"), hdr);
+        }
+    }
+    resp
 }
 
 async fn list_sources(State(store): State<Arc<SessionStore>>, Path(id): Path<String>) -> Response {

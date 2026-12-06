@@ -511,17 +511,17 @@ export function RightDesignerPanel(props: RightDesignerPanelProps) {
                 Design
               </PanelUnderlineTab>
               {props.hideChat ? null : (
-              <PanelUnderlineTab
-                active={activeTab === 'chat'}
-                root={{
-                  role: 'tab',
-                  'aria-selected': activeTab === 'chat',
-                  'data-testid': 'tab-chat',
-                  onClick: () => props.onSelectTab('chat'),
-                }}
-              >
-                Chat
-              </PanelUnderlineTab>
+                <PanelUnderlineTab
+                  active={activeTab === 'chat'}
+                  root={{
+                    role: 'tab',
+                    'aria-selected': activeTab === 'chat',
+                    'data-testid': 'tab-chat',
+                    onClick: () => props.onSelectTab('chat'),
+                  }}
+                >
+                  Chat
+                </PanelUnderlineTab>
               )}
             </>
           }

@@ -9,13 +9,13 @@ use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine as _;
 use dotwork_server::{
-    AttachmentInput, DotprojArchive, EmbeddedSessionServer, ExportProgress, ExportRequest,
-    OpenSessionInput, ProjectSourceItem, ServerCapabilities, SessionStore, SourceRole,
+    AttachmentInput, DotprojArchive, ExportProgress, ExportRequest, OpenSessionInput,
+    ProjectSourceItem, ServerCapabilities, SessionBackend, SessionStore, SourceRole,
     StyleSuggestionSet, DOTPROJ_EXTENSION,
 };
 use serde::{Deserialize, Serialize};
@@ -23,7 +23,7 @@ use tauri::menu::{MenuBuilder, MenuItemBuilder, PredefinedMenuItem, SubmenuBuild
 use tauri::{Emitter, State};
 
 struct DesktopState {
-    server: EmbeddedSessionServer,
+    server: SessionBackend,
     projects_dir: PathBuf,
     recents_file: PathBuf,
     recents: Mutex<Vec<String>>,
@@ -451,14 +451,15 @@ fn gallery_open(state: State<'_, DesktopState>, path: String) -> Result<OpenedSe
     let file = PathBuf::from(&path);
     let is_pc = file.extension().and_then(OsStr::to_str) == Some("pc");
     let (session_id, _, snap) = if is_pc || file.is_dir() {
-        state.server.store().open_session(OpenSessionInput {
+        state.server.open_session(OpenSessionInput {
             source_path: Some(file),
             ..Default::default()
         })?
     } else {
         let bytes = std::fs::read(&file).map_err(|e| format!("read {path}: {e}"))?;
-        state.server.store().open_session(OpenSessionInput {
+        state.server.open_session(OpenSessionInput {
             dotproj_bytes: Some(bytes),
+            source_path: Some(file),
             ..Default::default()
         })?
     };
@@ -561,7 +562,7 @@ fn gallery_create(
     } else {
         "particle".to_string()
     };
-    let (session_id, _, snap) = state.server.store().open_session(OpenSessionInput {
+    let (session_id, _, snap) = state.server.open_session(OpenSessionInput {
         title: Some(title.clone()),
         engine: Some(engine.clone()),
         render_module_id: render_module_id.clone(),
@@ -569,7 +570,7 @@ fn gallery_create(
         ..Default::default()
     })?;
     let proj_path = unique_dotproj_path(&state.projects_dir, &title);
-    let bytes = state.server.store().export_dotproj(&session_id, None)?;
+    let bytes = state.server.export_dotproj(&session_id, None)?;
     std::fs::write(&proj_path, bytes).map_err(|e| format!("write {}: {e}", proj_path.display()))?;
     let path_str = proj_path.display().to_string();
     record_recent(&state, &path_str);
@@ -600,14 +601,14 @@ fn gallery_create_from_dotwork(
         .and_then(OsStr::to_str)
         .unwrap_or("Imported Design")
         .to_string();
-    let (session_id, _, snap) = state.server.store().open_session(OpenSessionInput {
+    let (session_id, _, snap) = state.server.open_session(OpenSessionInput {
         title: Some(title.clone()),
         dotwork_bytes: Some(raw),
         filename: Some(filename),
         ..Default::default()
     })?;
     let proj_path = unique_dotproj_path(&state.projects_dir, &title);
-    let bytes = state.server.store().export_dotproj(&session_id, None)?;
+    let bytes = state.server.export_dotproj(&session_id, None)?;
     std::fs::write(&proj_path, bytes).map_err(|e| format!("write {}: {e}", proj_path.display()))?;
     let path_str = proj_path.display().to_string();
     record_recent(&state, &path_str);
@@ -652,7 +653,7 @@ fn create_from_attachment_inputs(
         })
         .unwrap_or_else(|| "Media Study".to_string());
 
-    let (session_id, _, _) = state.server.store().open_session(OpenSessionInput {
+    let (session_id, _, _) = state.server.open_session(OpenSessionInput {
         title: Some(title.clone()),
         engine: Some("particle".to_string()),
         ..Default::default()
@@ -660,11 +661,10 @@ fn create_from_attachment_inputs(
     let (sources, style_suggestions, snap) =
         state
             .server
-            .store()
             .ingest_attachments(&session_id, inputs, "designer")?;
 
     let proj_path = unique_dotproj_path(&state.projects_dir, &title);
-    let bytes = state.server.store().export_dotproj(&session_id, None)?;
+    let bytes = state.server.export_dotproj(&session_id, None)?;
     std::fs::write(&proj_path, bytes).map_err(|e| format!("write {}: {e}", proj_path.display()))?;
     let path_str = proj_path.display().to_string();
     record_recent(state, &path_str);
@@ -696,8 +696,8 @@ fn create_from_attachment_inputs(
     })
 }
 
-fn write_dotproj_atomic(store: &SessionStore, session_id: &str, path: &str) -> Result<(), String> {
-    let bytes = store.export_dotproj(session_id, None)?;
+fn write_dotproj_atomic(server: &SessionBackend, session_id: &str, path: &str) -> Result<(), String> {
+    let bytes = server.export_dotproj(session_id, None)?;
     let dst = PathBuf::from(path);
     if let Some(parent) = dst.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
@@ -823,10 +823,9 @@ async fn pick_add_media_to_session(
     let (added, suggestions, snap) =
         state
             .server
-            .store()
             .ingest_attachments(&session_id, inputs, "designer")?;
     if path.ends_with(".dotproj") {
-        let _ = write_dotproj_atomic(state.server.store(), &session_id, &path);
+        let _ = write_dotproj_atomic(&state.server, &session_id, &path);
     }
     Ok(Some(serde_json::json!({
         "added": added,
@@ -845,11 +844,10 @@ async fn project_apply_style_and_save(
 ) -> Result<OpenedSession, String> {
     let (synth, snap) = state
         .server
-        .store()
         .synthesize_style_with_options(&session_id, &style_id, "designer", art_direction)
         .await?;
     if path.ends_with(".dotproj") {
-        write_dotproj_atomic(state.server.store(), &session_id, &path)?;
+        write_dotproj_atomic(&state.server, &session_id, &path)?;
         record_recent(&state, &path);
     }
     let title = snap
@@ -881,7 +879,7 @@ fn gallery_save(
         let clean = b64.split(',').next_back().unwrap_or(&b64);
         B64.decode(clean).ok()
     });
-    let bytes = state.server.store().export_dotproj(&session_id, preview)?;
+    let bytes = state.server.export_dotproj(&session_id, preview)?;
     let dst = PathBuf::from(&path);
     if dst.extension().and_then(OsStr::to_str) != Some(DOTPROJ_EXTENSION) {
         return Err(format!("Refusing to save non-.dotproj path: {path}"));
@@ -906,7 +904,7 @@ fn gallery_save(
 
 #[tauri::command]
 fn gallery_close(state: State<'_, DesktopState>, session_id: String) -> Result<(), String> {
-    state.server.store().close_session(&session_id)
+    state.server.close_session(&session_id)
 }
 
 static NEXT_EXPORT_ID: AtomicU64 = AtomicU64::new(1);
@@ -925,9 +923,13 @@ async fn export_session_artifact(
     session_id: String,
     request: ExportRequest,
 ) -> Result<Option<StartedExportReply>, String> {
-    let store = Arc::clone(state.server.store());
-    let suggested = store.suggested_export_filename(&session_id, request.format)?;
+    let embedded_store = state.server.embedded_store();
+    let remote_base = state.server.http_base();
     let ext = request.format.extension();
+    let suggested = match embedded_store.as_ref() {
+        Some(store) => store.suggested_export_filename(&session_id, request.format)?,
+        None => format!("export.{ext}"),
+    };
     let label = match request.format {
         dotwork_server::ExportFormat::Dotwork => "Dotwork Bundle",
         dotwork_server::ExportFormat::PortableHtml => "Portable HTML",
@@ -969,6 +971,17 @@ async fn export_session_artifact(
     let bg_path = path_str.clone();
     let bg_format = request.format;
     tauri::async_runtime::spawn(async move {
+        let Some(store) = embedded_store else {
+            if let Ok(artifact) =
+                SessionBackend::export_media_remote(&remote_base, &session_id, &request).await
+            {
+                let _ = tauri::async_runtime::spawn_blocking(move || {
+                    std::fs::write(&dst, &artifact.bytes)
+                })
+                .await;
+            }
+            return;
+        };
         match store
             .export_media_with_id(&session_id, request, Some(&bg_export_id))
             .await
@@ -1095,13 +1108,16 @@ fn save_exported_dotwork(
 }
 
 pub fn run() {
-    let server = EmbeddedSessionServer::from_env().expect("embedded dotwork-server started");
+    let server = SessionBackend::connect_or_spawn_from_env()
+        .expect("dotwork-server backend initialized");
     let projects_dir = default_projects_dir();
     let recents_file = default_recents_file();
     let saved_state = load_gallery_state(&recents_file);
     let starter_modules_dir = find_starter_modules_dir();
     if saved_state.archived.is_empty() {
-        ensure_starter_projects(&projects_dir, server.store(), starter_modules_dir.as_deref());
+        if let Some(store) = server.embedded_store() {
+            ensure_starter_projects(&projects_dir, &store, starter_modules_dir.as_deref());
+        }
     }
 
     let initial_open_path = std::env::var("DOTWORK_OPEN_PROJECT")

@@ -2292,3 +2292,110 @@ body,
   color: var(--dw-muted);
   flex-shrink: 0;
 }
+
+.desk-embed-root {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--dw-bg, #111214);
+}
+
+.desk-embed-status {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 24px;
+  background: var(--dw-bg, #111214);
+  color: var(--dw-fg, #e6e7eb);
+  text-align: center;
+}
+
+.desk-embed-status-title {
+  font-size: 14px;
+  font-weight: 500;
+}
+
+.desk-embed-status-sub {
+  font-size: 12px;
+  color: var(--dw-muted, #8e939e);
+  max-width: 520px;
+  word-break: break-word;
+}
+
+.desk-embed-status-error {
+  font-size: 12px;
+  color: #f87171;
+  max-width: 520px;
+  word-break: break-word;
+}
+
+.desk-embed-launcher {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 12px;
+  width: min(480px, 100%);
+  text-align: left;
+}
+
+.desk-embed-launcher h1 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.desk-embed-form {
+  display: flex;
+  gap: 8px;
+}
+
+.desk-embed-input {
+  flex: 1;
+  min-width: 0;
+  padding: 7px 10px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.04);
+  color: inherit;
+  font-family: var(--dw-font-mono);
+  font-size: 12px;
+}
+
+.desk-embed-sessions {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.desk-embed-sessions-label {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--dw-muted, #8e939e);
+}
+
+.desk-embed-session-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.03);
+  color: inherit;
+  cursor: pointer;
+  font-size: 12px;
+}
+
+.desk-embed-session-row:hover {
+  border-color: rgba(255, 255, 255, 0.24);
+  background: rgba(255, 255, 255, 0.07);
+}

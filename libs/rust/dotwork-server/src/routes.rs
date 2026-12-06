@@ -46,6 +46,12 @@ pub struct App {
 impl App {
     pub fn new(config: Arc<ServerConfig>, host: StudioHost, ticks: Arc<AtomicU64>) -> App {
         let sessions = SessionStore::new(LlmDesignerProvider::from_env(), AutoVisionProvider::from_env(), false);
+        sessions.set_allowed_roots(config.roots.clone());
+        sessions.set_server_mode("standalone");
+        sessions.set_studio_ui_dir(config.resolved_ui_dir());
+        if config.bind.port() != 0 {
+            sessions.set_http_base(format!("http://{}", config.bind));
+        }
         App::with_sessions(config, host, ticks, sessions)
     }
 
@@ -86,9 +92,6 @@ pub fn router(app: App) -> Router {
         .route("/api/dotwork/file", get(file))
         .route("/api/dotwork/commands", get(commands))
         .route("/api/dotwork/health", get(health))
-        .route("/studio", get(|uri: Uri| async move { studio_redirect(&uri) }))
-        .route("/studio/", get(studio_file))
-        .route("/studio/{*path}", get(studio_file))
         .with_state(app.clone())
         .merge(session_routes_inner(sessions))
         .fallback(not_found)
@@ -305,6 +308,9 @@ async fn commands() -> Response {
 
 async fn health(State(app): State<App>) -> Response {
     let roots: Vec<String> = app.host.roots().iter().map(|root| root.display().to_string()).collect();
+    let address = app.sessions.http_base();
+    let mcp_url = address.as_ref().map(|b| format!("{b}/mcp"));
+    let studio_url = address.as_ref().map(|b| format!("{b}/studio/"));
     json_response(
         StatusCode::OK,
         json!({
@@ -312,6 +318,11 @@ async fn health(State(app): State<App>) -> Response {
             "result": {
                 "server": "dotwork-server",
                 "version": env!("CARGO_PKG_VERSION"),
+                "mode": app.sessions.server_mode(),
+                "address": address,
+                "mcpUrl": mcp_url,
+                "studioUrl": studio_url,
+                "sessions": app.sessions.list_sessions().len(),
                 "policy": "roots_only",
                 "roots": roots,
                 "routes": crate::ROUTES,
@@ -321,53 +332,6 @@ async fn health(State(app): State<App>) -> Response {
             }
         }),
     )
-}
-
-// MARK: - Studio page
-
-fn studio_redirect(uri: &Uri) -> Response {
-    let target = match uri.query() {
-        Some(q) => format!("/studio/?{q}"),
-        None => "/studio/".to_string(),
-    };
-    (StatusCode::PERMANENT_REDIRECT, [(header::LOCATION, target)]).into_response()
-}
-
-/// The built single-session Studio page (`--studio DIR`). `/studio/` is its `embed.html`.
-async fn studio_file(State(app): State<App>, uri: Uri, path: Option<axum::extract::Path<String>>) -> Response {
-    let Some(dir) = app.config.studio_dir.clone() else {
-        return json_response(
-            StatusCode::NOT_FOUND,
-            json!({ "ok": false, "error": "No Studio page here: start dotwork-serve with --studio DIR." }),
-        );
-    };
-    let rel = path.map(|p| p.0).filter(|p| !p.is_empty()).unwrap_or_else(|| "embed.html".into());
-    let Some(file) = studio_path(&dir, &rel) else {
-        return not_found(uri).await;
-    };
-    match tokio::fs::read(&file).await {
-        Ok(bytes) => {
-            let kind = match file.extension().and_then(|e| e.to_str()).unwrap_or("") {
-                "html" => "text/html; charset=utf-8",
-                "js" | "mjs" => "text/javascript; charset=utf-8",
-                "css" => "text/css; charset=utf-8",
-                "wasm" => "application/wasm",
-                _ => content_type(&file, &bytes),
-            };
-            ([(header::CONTENT_TYPE, kind)], bytes).into_response()
-        }
-        Err(_) => not_found(uri).await,
-    }
-}
-
-/// `rel` inside `dir`, refusing anything that climbs out of it.
-fn studio_path(dir: &Path, rel: &str) -> Option<std::path::PathBuf> {
-    let rel = Path::new(rel);
-    if rel.components().any(|c| !matches!(c, std::path::Component::Normal(_))) {
-        return None;
-    }
-    let path = dir.join(rel);
-    path.is_file().then_some(path)
 }
 
 // MARK: - Files
