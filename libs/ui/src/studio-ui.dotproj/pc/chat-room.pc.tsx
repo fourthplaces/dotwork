@@ -174,9 +174,12 @@ export type CanvasPinMarkerProps = BaseCanvasPinMarkerProps;
 export const CanvasPinMarker = React.memo(_CanvasPinMarker);
 
 export type BaseCanvasPinComposerProps = {
+  responded?: boolean;
   body?: React.ReactNode;
   footer?: React.ReactNode;
   header?: React.ReactNode;
+  anchorDot?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  pointerBeak?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
   root?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
   className?: string;
   style?: React.CSSProperties;
@@ -185,10 +188,14 @@ export type BaseCanvasPinComposerProps = {
 };
 
 const _CanvasPinComposer = React.forwardRef<HTMLElement, BaseCanvasPinComposerProps>(function _CanvasPinComposer(props, ref) {
+  const _anchorDotTag = (props.anchorDot?.as ?? "span") as React.ElementType;
+  const _pointerBeakTag = (props.pointerBeak?.as ?? "span") as React.ElementType;
   const _rootTag = (props.root?.as ?? "div") as React.ElementType;
-  const rootClasses = ["_pc_CanvasPinComposer_div_846b2103_0", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  const rootClasses = ["_pc_CanvasPinComposer_div_846b2103_0", props.responded ? "v-responded" : "", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
   return (
     <_rootTag ref={ref as React.Ref<never>} {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
+      <_anchorDotTag {..._omit(props.anchorDot as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_CanvasPinComposer_span_34c70dc8_0", props.anchorDot?.className].filter(Boolean).join(" ")} />
+      <_pointerBeakTag {..._omit(props.pointerBeak as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_CanvasPinComposer_span_32033d08_0", props.pointerBeak?.className].filter(Boolean).join(" ")} />
       <div className="_pc_CanvasPinComposer_div_1a7bca16_0">
         {props.header}
       </div>
@@ -202,6 +209,55 @@ const _CanvasPinComposer = React.forwardRef<HTMLElement, BaseCanvasPinComposerPr
 
 export type CanvasPinComposerProps = BaseCanvasPinComposerProps;
 export const CanvasPinComposer = React.memo(_CanvasPinComposer);
+
+export type BaseCanvasPinReplyProps = {
+  author?: React.ReactNode;
+  avatar?: React.ReactNode;
+  status?: React.ReactNode;
+  actorLeft?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  actorRow?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  badge?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  message?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  name?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  root?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  className?: string;
+  style?: React.CSSProperties;
+  $$scopeClassName?: string;
+  children?: React.ReactNode;
+};
+
+const _CanvasPinReply = React.forwardRef<HTMLElement, BaseCanvasPinReplyProps>(function _CanvasPinReply(props, ref) {
+  const _actorLeftTag = (props.actorLeft?.as ?? "div") as React.ElementType;
+  const _actorRowTag = (props.actorRow?.as ?? "div") as React.ElementType;
+  const _badgeTag = (props.badge?.as ?? "span") as React.ElementType;
+  const _messageTag = (props.message?.as ?? "div") as React.ElementType;
+  const _nameTag = (props.name?.as ?? "span") as React.ElementType;
+  const _rootTag = (props.root?.as ?? "div") as React.ElementType;
+  const rootClasses = ["_pc_CanvasPinReply_div_cef22865_0", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  return (
+    <_rootTag ref={ref as React.Ref<never>} {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
+      <_actorRowTag {..._omit(props.actorRow as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_CanvasPinReply_div_b9adf305_0", props.actorRow?.className].filter(Boolean).join(" ")}>
+        <_actorLeftTag {..._omit(props.actorLeft as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_CanvasPinReply_div_2b2bc220_0", props.actorLeft?.className].filter(Boolean).join(" ")}>
+          <_badgeTag {..._omit(props.badge as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_CanvasPinReply_span_0a244255_0", props.badge?.className].filter(Boolean).join(" ")}>
+            {props.avatar}
+          </_badgeTag>
+          <_nameTag {..._omit(props.name as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_CanvasPinReply_span_0962bbed_0", props.name?.className].filter(Boolean).join(" ")}>
+            {props.author}
+          </_nameTag>
+        </_actorLeftTag>
+        <span className="_pc_CanvasPinReply_span_e60bff27_0">
+          {props.status}
+        </span>
+      </_actorRowTag>
+      <_messageTag {..._omit(props.message as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_CanvasPinReply_div_31d08f2d_0", props.message?.className].filter(Boolean).join(" ")}>
+        {props.children}
+      </_messageTag>
+    </_rootTag>
+  );
+});
+
+export type CanvasPinReplyProps = BaseCanvasPinReplyProps;
+export const CanvasPinReply = React.memo(_CanvasPinReply);
 
 export type BasePresenceClusterProps = {
   root?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;

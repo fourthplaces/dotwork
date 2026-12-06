@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { MouseEvent as ReactMouseEvent } from 'react';
 import type { Box, Point, Size, Transform } from '@dotwork/stage-protocol';
 import { Selectable, type SelectableAccentColor } from './Selectable.tsx';
@@ -61,6 +61,15 @@ export type ToolsLayerProps = {
 
 export function ToolsLayer(props: ToolsLayerProps) {
   const [pinText, setPinText] = useState('');
+  const pinInputRef = useRef<HTMLTextAreaElement | null>(null);
+
+  useEffect(() => {
+    if (!props.draftPin) return;
+    const id = requestAnimationFrame(() => {
+      pinInputRef.current?.focus();
+    });
+    return () => cancelAnimationFrame(id);
+  }, [props.draftPin]);
 
   const handleClick = (ev: ReactMouseEvent<HTMLDivElement>) => {
     const rect = ev.currentTarget.getBoundingClientRect();
@@ -167,6 +176,7 @@ export function ToolsLayer(props: ToolsLayerProps) {
                 ? props.draftPin.worldY * props.transform.z + props.transform.y
                 : props.draftPin.y * props.stageSize.height * props.transform.z + props.transform.y
             }px`,
+            transform: 'translate(10px, 10px)',
             pointerEvents: 'auto',
             zIndex: 28,
           }}
@@ -183,6 +193,8 @@ export function ToolsLayer(props: ToolsLayerProps) {
           }
           body={
             <textarea
+              ref={pinInputRef}
+              autoFocus
               value={pinText}
               placeholder="Describe a note or change here…"
               onChange={(e) => setPinText(e.target.value)}

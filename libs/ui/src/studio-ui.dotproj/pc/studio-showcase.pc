@@ -755,7 +755,7 @@ public component ChatRoomCanvas {
       style {
         display: flex
         flexDirection: column
-        gap: theme.space05
+        gap: theme.space06
       }
 
       room.ChatUserBubble {
@@ -833,24 +833,25 @@ public component ChatRoomCanvas {
     div composerRow {
       style {
         display: flex
-        justifyContent: flex-end
-        padding: { top: theme.space03 }
+        flexDirection: column
+        gap: theme.space06
+        padding: { top: theme.space04, left: theme.space03 }
       }
       room.CanvasPinComposer {
         insert header {
-          text "Pin on StageChromeCanvas"
+          text "Pin on StageChromeCanvas · focused"
         }
         insert body {
           div draftInput {
             style {
-              padding: { x: theme.space03, y: theme.space03 }
+              padding: { x: theme.space04, y: theme.space03 }
               radius: theme.radiusMd
-              border: { width: 1px, style: solid, color: theme.border }
-              background: theme.surface
-              color: theme.muted
+              border: { width: 1.5px, style: solid, color: theme.slotBlue }
+              background: theme.bg
+              color: theme.ink
               font: { size: theme.textXs }
             }
-            text "Describe a note or change here…"
+            text "Make this bubble point to the target|"
           }
         }
         insert footer {
@@ -859,10 +860,50 @@ public component ChatRoomCanvas {
               font: { size: theme.text2xs }
               color: theme.faint
             }
-            text "Enter to pin"
+            text "Auto-focused · Enter to pin"
           }
           modals.PillButton(tone: "primary") {
             text "Pin"
+          }
+        }
+      }
+
+      room.CanvasPinComposer(responded: true) {
+        insert header {
+          text "Pin #2 · Agent responded"
+        }
+        insert body {
+          div threadStack {
+            style {
+              display: flex
+              flexDirection: column
+              gap: theme.space03
+            }
+            div userNote {
+              style {
+                font: { size: theme.textXs, weight: 500 }
+                color: theme.ink
+                lineHeight: 1.45
+              }
+              text "More spacing here and show an agent reply."
+            }
+            room.CanvasPinReply {
+              insert author {
+                text "Antigravity"
+              }
+              insert status {
+                text "Applied live"
+              }
+              text "Opened spacing to `theme.space06` and added the pointer tail pointing right at your target."
+            }
+          }
+        }
+        insert footer {
+          room.RoomActionBtn {
+            text "Reply"
+          }
+          room.RoomActionBtn(accent: true) {
+            text "Resolve"
           }
         }
       }

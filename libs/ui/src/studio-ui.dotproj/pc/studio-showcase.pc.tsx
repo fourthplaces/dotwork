@@ -495,7 +495,9 @@ export type BaseChatRoomCanvasProps = {
   pinRow?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
   quickRow?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
   threadBody?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  threadStack?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
   topRow?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  userNote?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
   className?: string;
   style?: React.CSSProperties;
   $$scopeClassName?: string;
@@ -513,7 +515,9 @@ const _ChatRoomCanvas = React.forwardRef<HTMLElement, BaseChatRoomCanvasProps>(f
   const _pinRowTag = (props.pinRow?.as ?? "div") as React.ElementType;
   const _quickRowTag = (props.quickRow?.as ?? "div") as React.ElementType;
   const _threadBodyTag = (props.threadBody?.as ?? "div") as React.ElementType;
+  const _threadStackTag = (props.threadStack?.as ?? "div") as React.ElementType;
   const _topRowTag = (props.topRow?.as ?? "div") as React.ElementType;
+  const _userNoteTag = (props.userNote?.as ?? "div") as React.ElementType;
   const rootClasses = ["_pc_ChatRoomCanvas_div_1fc9a9a1_0", props.$$scopeClassName, props.className, props.card?.className].filter(Boolean).join(" ");
   return (
     <_cardTag ref={ref as React.Ref<never>} {..._omit(props.card as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.card?.style, ...props.style }}>
@@ -573,15 +577,33 @@ const _ChatRoomCanvas = React.forwardRef<HTMLElement, BaseChatRoomCanvasProps>(f
       </_pinRowTag>
       <_composerRowTag {..._omit(props.composerRow as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_ChatRoomCanvas_div_aaa380c2_0", props.composerRow?.className].filter(Boolean).join(" ")}>
         <room.CanvasPinComposer $$scopeClassName="_pc_inst_f8944679_0" body={<><_draftInputTag {..._omit(props.draftInput as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_ChatRoomCanvas_div_83851981_0", props.draftInput?.className].filter(Boolean).join(" ")}>
-  Describe a note or change here…
+  Make this bubble point to the target|
 </_draftInputTag>
 </>} footer={<><_hintTag {..._omit(props.hint as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_ChatRoomCanvas_span_e1a3f7d4_0", props.hint?.className].filter(Boolean).join(" ")}>
-  Enter to pin
+  Auto-focused · Enter to pin
 </_hintTag>
 <modals.PillButton $$scopeClassName="_pc_inst_c42d1efb_0" tone="primary">
   Pin
 </modals.PillButton>
-</>} header={<>Pin on StageChromeCanvas
+</>} header={<>Pin on StageChromeCanvas · focused
+</>} />
+        <room.CanvasPinComposer $$scopeClassName="_pc_inst_f8944679_1" responded={true} body={<><_threadStackTag {..._omit(props.threadStack as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_ChatRoomCanvas_div_7280d35d_0", props.threadStack?.className].filter(Boolean).join(" ")}>
+  <_userNoteTag {..._omit(props.userNote as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_ChatRoomCanvas_div_30d3b4f5_0", props.userNote?.className].filter(Boolean).join(" ")}>
+    More spacing here and show an agent reply.
+  </_userNoteTag>
+  <room.CanvasPinReply $$scopeClassName="_pc_inst_32c59564_0" author={<>Antigravity
+</>} status={<>Applied live
+</>}>
+    Opened spacing to `theme.space06` and added the pointer tail pointing right at your target.
+  </room.CanvasPinReply>
+</_threadStackTag>
+</>} footer={<><room.RoomActionBtn $$scopeClassName="_pc_inst_9e837469_0">
+  Reply
+</room.RoomActionBtn>
+<room.RoomActionBtn $$scopeClassName="_pc_inst_9e837469_1" accent={true}>
+  Resolve
+</room.RoomActionBtn>
+</>} header={<>Pin #2 · Agent responded
 </>} />
       </_composerRowTag>
     </_cardTag>
