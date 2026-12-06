@@ -129,6 +129,23 @@ impl ParsedDocCache {
         candidate_entries: &[String],
         loader: &dyn FileLoader,
     ) -> Vec<String> {
+        self.affected_entries_with_overlays(
+            changed_files,
+            candidate_entries,
+            loader,
+            &BTreeMap::new(),
+        )
+    }
+
+    /// Dependency-pruned affected entry lookup honoring already-parsed ephemeral [`Document`]
+    /// overlays (zero re-parse / zero re-serialize during live streaming!).
+    pub fn affected_entries_with_overlays(
+        &mut self,
+        changed_files: &[String],
+        candidate_entries: &[String],
+        loader: &dyn FileLoader,
+        overlays: &BTreeMap<String, Document>,
+    ) -> Vec<String> {
         if changed_files.is_empty() || candidate_entries.is_empty() {
             return Vec::new();
         }
@@ -138,7 +155,7 @@ impl ParsedDocCache {
         for cand in candidate_entries {
             let norm = normalize_path(cand);
             if changed_set.contains(&norm)
-                || self.transitively_imports_any(&norm, &changed_set, loader)
+                || self.transitively_imports_any(&norm, &changed_set, loader, overlays)
             {
                 out.push(cand.clone());
             }
@@ -151,6 +168,7 @@ impl ParsedDocCache {
         start: &str,
         targets: &BTreeSet<String>,
         loader: &dyn FileLoader,
+        overlays: &BTreeMap<String, Document>,
     ) -> bool {
         let mut visited = BTreeSet::new();
         let mut stack = vec![normalize_path(start)];
@@ -160,6 +178,15 @@ impl ParsedDocCache {
             }
             if targets.contains(&cur) {
                 return true;
+            }
+            if let Some(ov_doc) = overlays.get(&cur) {
+                for imp in &ov_doc.imports {
+                    let resolved = normalize_path(&loader.resolve_import(&cur, &imp.path));
+                    if !visited.contains(&resolved) {
+                        stack.push(resolved);
+                    }
+                }
+                continue;
             }
             let Ok(source) = loader.load_source(&cur) else {
                 continue;
@@ -204,13 +231,24 @@ impl PcGraph {
         loader: &dyn FileLoader,
         cache: &mut ParsedDocCache,
     ) -> Result<Self, String> {
+        Self::load_cached_with_overlays(entry, loader, cache, &BTreeMap::new())
+    }
+
+    /// Load a multi-file dependency graph using pre-parsed in-memory [`Document`] overlays when
+    /// present (single-parse streaming path — never re-serializes or re-parses streaming buffers).
+    pub fn load_cached_with_overlays(
+        entry: &str,
+        loader: &dyn FileLoader,
+        cache: &mut ParsedDocCache,
+        overlays: &BTreeMap<String, Document>,
+    ) -> Result<Self, String> {
         let entry_norm = normalize_path(entry);
         let mut graph = PcGraph {
             entry: entry_norm.clone(),
             documents: BTreeMap::new(),
         };
         let mut visiting = BTreeSet::new();
-        graph.load_recursive_cached(&entry_norm, loader, cache, &mut visiting)?;
+        graph.load_recursive_cached(&entry_norm, loader, cache, overlays, &mut visiting)?;
         Ok(graph)
     }
 
@@ -219,6 +257,7 @@ impl PcGraph {
         file_path: &str,
         loader: &dyn FileLoader,
         cache: &mut ParsedDocCache,
+        overlays: &BTreeMap<String, Document>,
         visiting: &mut BTreeSet<String>,
     ) -> Result<(), String> {
         let key = normalize_path(file_path);
@@ -228,8 +267,12 @@ impl PcGraph {
         if !visiting.insert(key.clone()) {
             return Err(format!("circular `.pc` import involving `{key}`"));
         }
-        let source = loader.load_source(&key)?;
-        let doc = cache.parse_cached(&key, &source, loader)?.clone();
+        let doc = if let Some(ov) = overlays.get(&key) {
+            ov.clone()
+        } else {
+            let source = loader.load_source(&key)?;
+            cache.parse_cached(&key, &source, loader)?.clone()
+        };
         let imports: Vec<String> = doc
             .imports
             .iter()
@@ -237,7 +280,7 @@ impl PcGraph {
             .collect();
         self.documents.insert(key.clone(), doc);
         for target in imports {
-            self.load_recursive_cached(&target, loader, cache, visiting)?;
+            self.load_recursive_cached(&target, loader, cache, overlays, visiting)?;
         }
         visiting.remove(&key);
         Ok(())

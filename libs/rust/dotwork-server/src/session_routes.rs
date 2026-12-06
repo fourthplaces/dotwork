@@ -141,6 +141,10 @@ pub fn session_routes_inner(store: Arc<SessionStore>) -> Router {
             post(stream_pc_chunk),
         )
         .route(
+            "/api/dotwork/sessions/{id}/pc/refactor",
+            post(refactor_pc_graph),
+        )
+        .route(
             "/api/dotwork/sessions/{id}/pc/{*path}",
             get(read_pc_file).put(write_pc_file),
         )
@@ -1404,6 +1408,7 @@ async fn write_pc_file(
             "htmlPatches": outcome.html_patches,
             "htmlPatchesByCanvas": outcome.html_patches_by_canvas,
             "nodes": outcome.nodes,
+            "refactorSuggestions": outcome.refactor_suggestions,
             "snapshot": outcome.snapshot,
         })),
         Err(e) => err_json(StatusCode::BAD_REQUEST, e),
@@ -1444,6 +1449,38 @@ async fn stream_pc_chunk(
     let chunk = val.get("chunk").and_then(Value::as_str).unwrap_or("");
     let author = val.get("author").and_then(Value::as_str).unwrap_or("stream");
     match store.stream_pc_chunk(&id, path, mode, chunk, author) {
+        Ok(result) => ok_json(result),
+        Err(e) => err_json(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn refactor_pc_graph(
+    State(store): State<Arc<SessionStore>>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Response {
+    let val: Value = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(e) => return err_json(StatusCode::BAD_REQUEST, format!("Invalid JSON: {e}")),
+    };
+    let op_val = val.get("op").and_then(|v| if v.is_object() { Some(v) } else { None }).unwrap_or(&val);
+    let op: paperclip::GraphMutationOp = match serde_json::from_value(op_val.clone()) {
+        Ok(o) => o,
+        Err(e) => return err_json(StatusCode::BAD_REQUEST, format!("Invalid GraphMutationOp: {e}")),
+    };
+    let author = val.get("author").and_then(Value::as_str).unwrap_or("designer");
+    let base_rev = val.get("baseRev").and_then(Value::as_u64);
+    let policy = val
+        .get("policy")
+        .and_then(|v| serde_json::from_value::<crate::reconciler::ConflictPolicy>(v.clone()).ok())
+        .unwrap_or(crate::reconciler::ConflictPolicy::LastWriteWins);
+    match store.apply_pc_graph_op(
+        &id,
+        op,
+        crate::reconciler::Actor::from_origin(author),
+        base_rev,
+        policy,
+    ) {
         Ok(result) => ok_json(result),
         Err(e) => err_json(StatusCode::BAD_REQUEST, e),
     }

@@ -28,12 +28,13 @@ pub fn parse_document(source: &str, file_id: &str) -> Result<Document, ParseErro
     parser.parse_document()
 }
 
-/// Close any unclosed string literal, block comment, or `(` / `[` / `{` delimiters on a partial
-/// `.pc` buffer so streaming LLM tokens or mid-keystroke IDE edits produce a parseable AST prefix.
+/// Close any unclosed string literal (`"..."` or `'...'`), block comment, or `(` / `[` / `{`
+/// delimiters on a partial `.pc` buffer so streaming LLM tokens or mid-keystroke IDE edits
+/// produce a parseable AST prefix.
 fn close_streaming_delimiters(partial: &str) -> String {
     let mut out = String::with_capacity(partial.len() + 16);
     let mut stack: Vec<char> = Vec::new();
-    let mut in_str = false;
+    let mut str_quote: Option<char> = None;
     let mut escape = false;
     let mut in_line_comment = false;
     let mut in_block_comment = false;
@@ -62,13 +63,13 @@ fn close_streaming_delimiters(partial: &str) -> String {
             i += 1;
             continue;
         }
-        if in_str {
+        if let Some(q) = str_quote {
             if escape {
                 escape = false;
             } else if ch == '\\' {
                 escape = true;
-            } else if ch == '"' {
-                in_str = false;
+            } else if ch == q {
+                str_quote = None;
             }
             i += 1;
             continue;
@@ -86,8 +87,8 @@ fn close_streaming_delimiters(partial: &str) -> String {
             i += 2;
             continue;
         }
-        if ch == '"' {
-            in_str = true;
+        if ch == '"' || ch == '\'' {
+            str_quote = Some(ch);
         } else if ch == '{' {
             stack.push('}');
         } else if ch == '(' {
@@ -103,8 +104,12 @@ fn close_streaming_delimiters(partial: &str) -> String {
     if in_block_comment {
         out.push_str(" */");
     }
-    if in_str {
-        out.push('"');
+    if let Some(q) = str_quote {
+        if escape {
+            // Avoid escaping the synthetic closing quote when stream ends right after `\`
+            out.push(q);
+        }
+        out.push(q);
     }
     while let Some(close) = stack.pop() {
         if close == '}' {

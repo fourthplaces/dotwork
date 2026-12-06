@@ -465,7 +465,11 @@ fn write_style(out: &mut String, style: &StyleBlock, level: usize) {
         );
     }
     if style.declarations.is_empty() {
-        out.push('\n');
+        if style.extends.is_empty() {
+            out.push_str(" {}\n");
+        } else {
+            out.push('\n');
+        }
         return;
     }
     out.push_str(" {\n");

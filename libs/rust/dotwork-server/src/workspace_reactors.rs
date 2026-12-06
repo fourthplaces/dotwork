@@ -219,9 +219,33 @@ pub fn lower_and_diff_html_entries(
     html_cache: &mut BTreeMap<String, paperclip_html::HtmlCssOutput>,
     pc_ast_cache: &mut paperclip::ParsedDocCache,
 ) -> HtmlDiffBatch {
+    lower_and_diff_html_entries_with_overlays(
+        mem,
+        html_entries,
+        html_cache,
+        pc_ast_cache,
+        &BTreeMap::new(),
+    )
+}
+
+/// Single-parse lowering + incremental `HtmlPatch` diffing kernel that consumes pre-parsed
+/// ephemeral streaming [`paperclip::Document`] overlays directly without re-serializing or
+/// re-parsing streaming buffers.
+pub fn lower_and_diff_html_entries_with_overlays(
+    mem: &paperclip::MemoryFileLoader,
+    html_entries: &[String],
+    html_cache: &mut BTreeMap<String, paperclip_html::HtmlCssOutput>,
+    pc_ast_cache: &mut paperclip::ParsedDocCache,
+    overlays: &BTreeMap<String, paperclip::Document>,
+) -> HtmlDiffBatch {
     let mut batch = HtmlDiffBatch::default();
     for html_path in html_entries {
-        if let Ok(graph) = paperclip::PcGraph::load_cached(html_path, mem, pc_ast_cache) {
+        if let Ok(graph) = paperclip::PcGraph::load_cached_with_overlays(
+            html_path,
+            mem,
+            pc_ast_cache,
+            overlays,
+        ) {
             if let Ok(next_out) = paperclip_html::lower_html_css(&graph) {
                 let file_name = Path::new(html_path)
                     .file_name()

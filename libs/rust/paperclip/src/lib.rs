@@ -10,7 +10,9 @@
 #![forbid(unsafe_code)]
 
 pub mod ast;
+pub mod doc_diff;
 pub mod eval;
+pub mod graph_mutate;
 pub mod index;
 pub mod infer;
 pub mod mutate;
@@ -29,9 +31,18 @@ pub use ast::{
     ScriptDecl, Span, StyleBlock, TokenDecl, TokenVariantBlock, TokenVariantOverride,
     TransitionDecl, TriggerAtom, TriggerDecl, VariantDecl, VariantKind,
 };
+pub use doc_diff::{
+    apply_refactor_after_raw_edit, diff_documents, suggest_graph_refactors, RefactorSuggestion,
+    SemanticChange,
+};
 pub use eval::{
     eval_expr_with_props, eval_math_expr, evaluate_component, evaluate_node_by_id,
     shaded_palette_hex, EvalContext, EvaluatedNode, EvaluatedValue, PropertyOrigin,
+};
+pub use graph_mutate::{
+    apply_graph_inverse, apply_graph_op, check_acyclic, compute_relative_import, AnchorRewrite,
+    DeletePolicy, ExternalApiImpact, GraphInverse, GraphMutationError, GraphMutationOp,
+    GraphMutationOutcome, ImpactReport, ImpactSite,
 };
 pub use index::{
     extract_component_slice, format_live_screen_map, ComponentSlice, IndexedComponent,

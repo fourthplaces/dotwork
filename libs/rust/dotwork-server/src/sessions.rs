@@ -108,6 +108,10 @@ pub struct ChatTurnOutcome {
     pub agent_steps: Vec<Value>,
 }
 
+/// Idle streaming buffers older than 30 seconds are automatically evicted so a crashed AI or
+/// external editor never leaves stale ephemeral state pinned in memory.
+const STREAM_IDLE_TTL_MS: u64 = 30_000;
+
 #[derive(Debug, Clone)]
 pub struct StreamPcBuffer {
     pub stream_id: String,
@@ -115,6 +119,8 @@ pub struct StreamPcBuffer {
     pub actor_id: String,
     pub base_rev: Option<u64>,
     pub content: String,
+    /// Pre-parsed tolerant AST cached on ingest so streaming never re-parses or re-serializes.
+    pub parsed: Option<paperclip::Document>,
     pub updated_at_ms: u64,
 }
 
@@ -131,7 +137,11 @@ pub struct Session {
     pub sources: Vec<ProjectSourceItem>,
     pub pc_entries: Vec<PcEntrypoint>,
     pub workspace: WorkspaceDocumentStore,
+    /// Committed HTML lowering baseline (never mutated by ephemeral streaming chunks!).
     pub html_cache: BTreeMap<String, paperclip_html::HtmlCssOutput>,
+    /// Ephemeral HTML lowering cache active ONLY while live streaming buffers exist.
+    /// Dropped cleanly on `abort`, idle TTL expiry, or final `commit` so `html_cache` stays pure.
+    pub live_html_cache: Option<BTreeMap<String, paperclip_html::HtmlCssOutput>>,
     pub pc_ast_cache: paperclip::ParsedDocCache,
     /// Ephemeral live-streaming `.pc` buffers keyed by `stream_id` so concurrent agents streaming
     /// the same file never overwrite or commit each other's partial buffers.
@@ -182,6 +192,7 @@ pub struct WritePcOutcome {
     pub html_patches: Option<Vec<paperclip_html::HtmlPatch>>,
     pub html_patches_by_canvas: BTreeMap<String, Vec<paperclip_html::HtmlPatch>>,
     pub nodes: Option<Vec<paperclip_engine::RenderedNode>>,
+    pub refactor_suggestions: Vec<paperclip::RefactorSuggestion>,
 }
 
 /// Structured status returned by [`SessionStore::reconcile_batch`].
@@ -976,6 +987,7 @@ impl SessionStore {
             pc_entries,
             workspace,
             html_cache: BTreeMap::new(),
+            live_html_cache: None,
             pc_ast_cache: paperclip::ParsedDocCache::new(),
             streaming_pc_buffers: BTreeMap::new(),
             conversations,
@@ -2371,7 +2383,29 @@ impl SessionStore {
             return Err(format!("Invalid .pc path \"{rel_path}\"."));
         }
         // Validate syntax up-front before touching the reconciler.
-        let _ = paperclip::parse_document(content, clean).map_err(|e| e.to_string())?;
+        let new_doc = paperclip::parse_document(content, clean).map_err(|e| e.to_string())?;
+        // Compute non-destructive cross-file refactor suggestions from Old AST <-> New AST diff
+        // before committing the raw file replace (never silently rewrites other files!).
+        let refactor_suggestions = {
+            let guard = self.sessions.read().expect("session lock");
+            guard
+                .get(session_id)
+                .map(|s| {
+                    let pc_files = s.workspace.text_map_under("pc/");
+                    let mut docs = BTreeMap::new();
+                    for (rel, src) in &pc_files {
+                        if let Ok(d) = paperclip::parse_document(src, rel) {
+                            docs.insert(paperclip::semantic::normalize_path(rel), d);
+                        }
+                    }
+                    let graph_before = paperclip::PcGraph {
+                        entry: paperclip::semantic::normalize_path(clean),
+                        documents: docs,
+                    };
+                    paperclip::suggest_graph_refactors(&graph_before, clean, &new_doc)
+                })
+                .unwrap_or_default()
+        };
         let label = format!("Edited pc/{clean}");
         let outcome = self.reconcile_batch(
             session_id,
@@ -2385,9 +2419,13 @@ impl SessionStore {
             policy,
         )?;
         match outcome.status {
-            ReconcileStatus::Committed { .. } => outcome
-                .write_outcome
-                .ok_or_else(|| format!("Reconciler did not produce WritePcOutcome for pc/{clean}.")),
+            ReconcileStatus::Committed { .. } => {
+                let mut write_out = outcome.write_outcome.ok_or_else(|| {
+                    format!("Reconciler did not produce WritePcOutcome for pc/{clean}.")
+                })?;
+                write_out.refactor_suggestions = refactor_suggestions;
+                Ok(write_out)
+            }
             ReconcileStatus::Blocked { conflicts } => {
                 let first = conflicts
                     .first()
@@ -2397,6 +2435,182 @@ impl SessionStore {
             }
             ReconcileStatus::Deferred { holder, lease_id, .. } => Err(format!(
                 "Write deferred: path pc/{clean} is currently leased by {holder} ({lease_id})."
+            )),
+        }
+    }
+
+    /// Ingest an external disk edit to `pc/<rel_path>` (VS Code save, `git checkout`, etc.)
+    /// into the authoritative Studio session with SHA-256 self-echo suppression.
+    /// Returns `Ok(None)` when disk content matches Studio's current committed content.
+    pub fn ingest_external_pc_change(
+        &self,
+        session_id: &str,
+        rel_path: &str,
+        content: &str,
+    ) -> Result<Option<WritePcOutcome>, String> {
+        let clean = rel_path.trim_start_matches('/').trim_start_matches("pc/");
+        if clean.is_empty() || clean.contains("..") {
+            return Err(format!("Invalid .pc path \"{rel_path}\"."));
+        }
+        let is_same = {
+            let guard = self.sessions.read().expect("session lock");
+            let s = guard
+                .get(session_id)
+                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            s.workspace
+                .read_text(&format!("pc/{clean}"))
+                .is_some_and(|existing| {
+                    crate::dotproj::sha256_hex(existing.as_bytes())
+                        == crate::dotproj::sha256_hex(content.as_bytes())
+                })
+        };
+        if is_same {
+            return Ok(None);
+        }
+        let outcome = self.write_pc_file_reconciled(
+            session_id,
+            clean,
+            content,
+            Actor::from_origin("tool:fs-watch"),
+            None,
+            ConflictPolicy::LastWriteWins,
+        )?;
+        Ok(Some(outcome))
+    }
+
+    /// Apply a cross-file [`paperclip::GraphMutationOp`] atomically through the unified
+    /// [`SessionReconciler`] — updating all affected `.pc` files, Room comment anchors,
+    /// and `pc_entries` in a single per-actor undoable transaction!
+    pub fn apply_pc_graph_op(
+        &self,
+        session_id: &str,
+        op: paperclip::GraphMutationOp,
+        actor: Actor,
+        base_rev: Option<u64>,
+        policy: ConflictPolicy,
+    ) -> Result<Value, String> {
+        let mut graph = {
+            let guard = self.sessions.read().expect("session lock");
+            let s = guard
+                .get(session_id)
+                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let pc_files = s.workspace.text_map_under("pc/");
+            let mut docs = BTreeMap::new();
+            for (rel, src) in &pc_files {
+                let doc = paperclip::parse_document(src, rel)
+                    .map_err(|e| format!("Failed to parse `{rel}`: {e}"))?;
+                docs.insert(paperclip::semantic::normalize_path(rel), doc);
+            }
+            let entry = s
+                .pc_entries
+                .iter()
+                .find(|e| e.active)
+                .map(|e| paperclip::semantic::normalize_path(&e.path))
+                .unwrap_or_else(|| op.primary_file());
+            paperclip::PcGraph {
+                entry,
+                documents: docs,
+            }
+        };
+
+        let graph_outcome =
+            paperclip::apply_graph_op(&mut graph, &op).map_err(|e| e.to_string())?;
+
+        // Translate the multi-file graph diff into ONE atomic StateOp batch for SessionReconciler
+        let mut state_ops: Vec<StateOp> = Vec::new();
+        for p in graph_outcome
+            .changed_files
+            .iter()
+            .chain(graph_outcome.added_files.iter())
+        {
+            if let Some(doc) = graph.documents.get(p) {
+                state_ops.push(StateOp::PcReplace {
+                    path: p.clone(),
+                    content: paperclip::serialize_document(doc),
+                });
+            }
+        }
+        for p in &graph_outcome.removed_files {
+            state_ops.push(StateOp::PcRemove { path: p.clone() });
+        }
+
+        if state_ops.is_empty() {
+            let rev = self
+                .sessions
+                .read()
+                .expect("session lock")
+                .get(session_id)
+                .map(|s| s.rev)
+                .unwrap_or(0);
+            return Ok(json!({
+                "ok": true,
+                "rev": rev,
+                "changedFiles": [],
+                "addedFiles": [],
+                "removedFiles": [],
+                "impact": graph_outcome.impact,
+                "externalApiImpacts": graph_outcome.external_api_impacts,
+                "anchorRewrites": graph_outcome.anchor_rewrites,
+            }));
+        }
+
+        let label = format!("Graph refactor ({})", op.primary_file());
+        let rec = self.reconcile_batch(session_id, actor, &label, base_rev, state_ops, policy)?;
+        match rec.status {
+            ReconcileStatus::Committed { .. } => {
+                // Rewrite Room comment anchors atomically so pins survive file/component renames
+                if !graph_outcome.anchor_rewrites.is_empty() {
+                    let mut guard = self.sessions.write().expect("session lock");
+                    if let Some(s) = guard.get_mut(session_id) {
+                        for rw in &graph_outcome.anchor_rewrites {
+                            for thread in s.room.threads.values_mut() {
+                                if let Some(ThreadAnchor::Html {
+                                    file,
+                                    component,
+                                    orphaned,
+                                    ..
+                                }) = &mut thread.anchor
+                                {
+                                    let norm_file = paperclip::semantic::normalize_path(file);
+                                    if norm_file == rw.old_file {
+                                        let comp_matches = match &rw.old_component {
+                                            None => true,
+                                            Some(old_c) => component.as_str() == old_c.as_str(),
+                                        };
+                                        if comp_matches {
+                                            *file = rw.new_file.clone();
+                                            if let Some(ref new_c) = rw.new_component {
+                                                *component = new_c.clone();
+                                            }
+                                            *orphaned = false;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                let wo = rec.write_outcome;
+                Ok(json!({
+                    "ok": true,
+                    "rev": rec.rev,
+                    "changedFiles": graph_outcome.changed_files,
+                    "addedFiles": graph_outcome.added_files,
+                    "removedFiles": graph_outcome.removed_files,
+                    "impact": graph_outcome.impact,
+                    "externalApiImpacts": graph_outcome.external_api_impacts,
+                    "anchorRewrites": graph_outcome.anchor_rewrites,
+                    "hotReloaded": wo.as_ref().map(|w| w.hot_reloaded).unwrap_or(false),
+                    "diagnostics": wo.as_ref().map(|w| &w.diagnostics),
+                    "htmlPatchesByCanvas": wo.as_ref().map(|w| &w.html_patches_by_canvas),
+                    "snapshot": rec.snapshot,
+                }))
+            }
+            ReconcileStatus::Blocked { conflicts } => Err(format!(
+                "Graph refactor blocked by reconciler conflicts: {conflicts:?}"
+            )),
+            ReconcileStatus::Deferred { holder, lease_id, .. } => Err(format!(
+                "Graph refactor deferred while \"{holder}\" holds lease \"{lease_id}\"."
             )),
         }
     }
@@ -2739,6 +2953,7 @@ impl SessionStore {
                             html_patches: report.html_patches,
                             html_patches_by_canvas: report.html_patches_by_canvas,
                             nodes: report.nodes,
+                            refactor_suggestions: Vec::new(),
                         })
                     };
                     let mut all_events = report.events;
@@ -3039,6 +3254,7 @@ impl SessionStore {
                     html_patches: None,
                     html_patches_by_canvas: BTreeMap::new(),
                     nodes: None,
+                    refactor_suggestions: Vec::new(),
                 }),
             )),
             ReconcileStatus::Deferred {
@@ -3718,6 +3934,9 @@ public component {comp_name} {{\n\
                     .get_mut(session_id)
                     .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
                 let buffered = s.streaming_pc_buffers.remove(&sid_key);
+                if s.streaming_pc_buffers.is_empty() {
+                    s.live_html_cache = None;
+                }
                 let buffered_base = buffered.as_ref().and_then(|b| b.base_rev);
                 let content = if chunk.is_empty() {
                     buffered.map(|b| b.content).unwrap_or_default()
@@ -3760,6 +3979,7 @@ public component {comp_name} {{\n\
                 "patchCount": patch_count,
                 "diagnostics": outcome.diagnostics,
                 "htmlPatchesByCanvas": outcome.html_patches_by_canvas,
+                "refactorSuggestions": outcome.refactor_suggestions,
             });
             if include_snapshot {
                 resp["snapshot"] = outcome.snapshot;
@@ -3774,17 +3994,49 @@ public component {comp_name} {{\n\
                     .get_mut(session_id)
                     .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
                 s.streaming_pc_buffers.remove(&sid_key);
-                let report = s.run_reactors(
-                    &self.reactors,
-                    &[format!("pc/{clean}")],
-                    WorkspaceChangeReason::Restore,
-                );
-                let payload = report
-                    .events
-                    .into_iter()
-                    .find(|e| e.event_type == "pc_updated")
-                    .map(|e| e.payload)
-                    .unwrap_or_else(|| json!({ "path": clean, "aborted": true }));
+                // Revert connected clients cleanly from the ephemeral `live_html_cache` back to
+                // the untouched committed `html_cache`, then drop `live_html_cache` if idle.
+                let mut revert_patches_by_canvas: BTreeMap<String, Vec<paperclip_html::HtmlPatch>> =
+                    BTreeMap::new();
+                let mut first_revert_patches: Option<Vec<paperclip_html::HtmlPatch>> = None;
+                if let Some(live_cache) = s.live_html_cache.as_mut() {
+                    for (canvas, committed_out) in &s.html_cache {
+                        if let Some(ephemeral_out) = live_cache.get(canvas) {
+                            let patches = paperclip_html::diff_html(ephemeral_out, committed_out);
+                            if !patches.is_empty() {
+                                if first_revert_patches.is_none() {
+                                    first_revert_patches = Some(patches.clone());
+                                }
+                                revert_patches_by_canvas.insert(canvas.clone(), patches);
+                            }
+                        }
+                    }
+                }
+                if s.streaming_pc_buffers.is_empty() {
+                    s.live_html_cache = None;
+                }
+                let payload = if !revert_patches_by_canvas.is_empty() {
+                    json!({
+                        "path": clean,
+                        "aborted": true,
+                        "hotReloaded": true,
+                        "htmlPatches": first_revert_patches,
+                        "htmlPatchesByCanvas": revert_patches_by_canvas,
+                        "rev": s.rev,
+                    })
+                } else {
+                    let report = s.run_reactors(
+                        &self.reactors,
+                        &[format!("pc/{clean}")],
+                        WorkspaceChangeReason::Restore,
+                    );
+                    report
+                        .events
+                        .into_iter()
+                        .find(|e| e.event_type == "pc_updated")
+                        .map(|e| e.payload)
+                        .unwrap_or_else(|| json!({ "path": clean, "aborted": true }))
+                };
                 (s.rev, payload)
             };
             self.emit(session_id, "pc_updated", rev, payload);
@@ -3798,6 +4050,7 @@ public component {comp_name} {{\n\
                 .get_mut(session_id)
                 .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
             let now = now_epoch_ms();
+            s.evict_expired_streams(now);
             let buf = match mode {
                 "append" => {
                     let entry = s
@@ -3812,6 +4065,7 @@ public component {comp_name} {{\n\
                                 .workspace
                                 .read_text(&format!("pc/{clean}"))
                                 .unwrap_or_default(),
+                            parsed: None,
                             updated_at_ms: now,
                         });
                     entry.content.push_str(chunk);
@@ -3831,6 +4085,7 @@ public component {comp_name} {{\n\
                             actor_id: actor.id.clone(),
                             base_rev: base_rev.or(prev_base),
                             content: chunk.to_string(),
+                            parsed: None,
                             updated_at_ms: now,
                         },
                     );
@@ -3863,17 +4118,29 @@ public component {comp_name} {{\n\
                 }
             };
 
+            // Cache the parsed Document directly on the stream buffer so we NEVER re-parse or
+            // re-serialize it downstream!
+            if let Some(entry) = s.streaming_pc_buffers.get_mut(&sid_key) {
+                entry.parsed = Some(parsed_doc.clone());
+            }
+
             let target = parsed_doc.effective_target().to_string();
             let mut mem = paperclip::MemoryFileLoader::default();
-            for (k, v) in s.effective_pc_files() {
+            for (k, v) in s.workspace.text_map_under("pc/") {
                 mem = mem.with_file(k, v);
             }
+            let overlays = s.active_streaming_overlays(now);
 
             let engine_files = s.workspace.text_map_under("engines/");
             let reg = session_engine_registry(&engine_files);
-            let diagnostics = paperclip::PcGraph::load_cached(clean, &mem, &mut s.pc_ast_cache)
-                .map(|g| paperclip::validate_graph(&g, &reg.schema_registry()))
-                .unwrap_or_default();
+            let diagnostics = paperclip::PcGraph::load_cached_with_overlays(
+                clean,
+                &mem,
+                &mut s.pc_ast_cache,
+                &overlays,
+            )
+            .map(|g| paperclip::validate_graph(&g, &reg.schema_registry()))
+            .unwrap_or_default();
 
             let mut candidate_html_entries = Vec::new();
             for entry in s.pc_entries.iter().filter(|e| e.active && e.target == "html") {
@@ -3889,17 +4156,25 @@ public component {comp_name} {{\n\
                     candidate_html_entries.push(entry.path.clone());
                 }
             }
-            let html_entries = s.pc_ast_cache.affected_entries(
+            let html_entries = s.pc_ast_cache.affected_entries_with_overlays(
                 &[clean.to_string()],
                 &candidate_html_entries,
                 &mem,
+                &overlays,
             );
 
-            let batch = crate::workspace_reactors::lower_and_diff_html_entries(
+            // Seed isolated `live_html_cache` lazily from committed `s.html_cache` so streaming
+            // never contaminates the committed baseline!
+            if s.live_html_cache.is_none() {
+                s.live_html_cache = Some(s.html_cache.clone());
+            }
+            let live_cache = s.live_html_cache.as_mut().expect("live_html_cache seeded");
+            let batch = crate::workspace_reactors::lower_and_diff_html_entries_with_overlays(
                 &mem,
                 &html_entries,
-                &mut s.html_cache,
+                live_cache,
                 &mut s.pc_ast_cache,
+                &overlays,
             );
 
             let payload = json!({
@@ -7266,6 +7541,34 @@ impl Session {
         }
     }
 
+    /// Evict abandoned live-streaming buffers past `STREAM_IDLE_TTL_MS` and drop `live_html_cache`
+    /// once no active streams remain.
+    pub(crate) fn evict_expired_streams(&mut self, now_ms: u64) {
+        self.streaming_pc_buffers
+            .retain(|_, b| now_ms.saturating_sub(b.updated_at_ms) <= STREAM_IDLE_TTL_MS);
+        if self.streaming_pc_buffers.is_empty() {
+            self.live_html_cache = None;
+        }
+    }
+
+    /// Pre-parsed [`paperclip::Document`] overlays for all active non-expired live streams,
+    /// ordered by recency (single-parse: zero re-serialization or redundant parsing).
+    pub(crate) fn active_streaming_overlays(
+        &mut self,
+        now_ms: u64,
+    ) -> BTreeMap<String, paperclip::Document> {
+        self.evict_expired_streams(now_ms);
+        let mut buffers: Vec<&StreamPcBuffer> = self.streaming_pc_buffers.values().collect();
+        buffers.sort_by_key(|b| b.updated_at_ms);
+        let mut overlays = BTreeMap::new();
+        for buf in buffers {
+            if let Some(ref doc) = buf.parsed {
+                overlays.insert(paperclip::semantic::normalize_path(&buf.path), doc.clone());
+            }
+        }
+        overlays
+    }
+
     /// Committed `pc/` files overlaid with any active tolerant-parsed live-streaming buffers
     /// (applied in recency order so distinct `stream_id`s never overwrite each other in storage).
     pub(crate) fn effective_pc_files(&self) -> BTreeMap<String, String> {
@@ -7273,7 +7576,9 @@ impl Session {
         let mut buffers: Vec<&StreamPcBuffer> = self.streaming_pc_buffers.values().collect();
         buffers.sort_by_key(|b| b.updated_at_ms);
         for buf in buffers {
-            if let Ok((doc, _)) = paperclip::parse_document_streaming(&buf.content, &buf.path) {
+            if let Some(ref doc) = buf.parsed {
+                files.insert(buf.path.clone(), paperclip::serialize_document(doc));
+            } else if let Ok((doc, _)) = paperclip::parse_document_streaming(&buf.content, &buf.path) {
                 files.insert(buf.path.clone(), paperclip::serialize_document(&doc));
             }
         }
@@ -8544,5 +8849,150 @@ mod brushwork_bundle_tests {
         assert!(archive.by_name("book.json").is_ok());
         assert!(archive.by_name("poster.png").is_ok());
         assert!(archive.by_name("behavior.js").is_ok());
+    }
+
+    fn test_session_store() -> Arc<SessionStore> {
+        SessionStore::new(
+            crate::designer::LlmDesignerProvider::from_env(),
+            crate::vision::AutoVisionProvider::from_env(),
+            false,
+        )
+    }
+
+    #[test]
+    fn stream_abort_leaves_committed_html_cache_untouched() {
+        let store = test_session_store();
+        let (sid, _, _) = store
+            .open_session(OpenSessionInput {
+                title: Some("Stream Purity Test".into()),
+                engine: Some("html".into()),
+                ..OpenSessionInput::default()
+            })
+            .expect("open session");
+
+        let initial_pc = "target html\npublic component Hero {\n  render div {\n    text \"Original\"\n  }\n}\n";
+        let _ = store
+            .write_pc_file(&sid, "hero.pc", initial_pc, "designer")
+            .expect("seed hero.pc");
+
+        let committed_before = {
+            let g = store.sessions.read().unwrap();
+            g.get(&sid).unwrap().html_cache.clone()
+        };
+        assert!(!committed_before.is_empty(), "html_cache must be seeded");
+
+        // Stream several incomplete / partial chunks
+        let _ = store
+            .stream_pc_chunk(
+                &sid,
+                "hero.pc",
+                "replace",
+                "target html\npublic component Hero {\n  render div {\n    text \"Streaming...",
+                "agent:claude",
+            )
+            .expect("stream partial chunk");
+
+        {
+            let g = store.sessions.read().unwrap();
+            let s = g.get(&sid).unwrap();
+            // Committed html_cache MUST remain untouched during ephemeral streaming!
+            assert_eq!(s.html_cache, committed_before);
+            assert!(s.live_html_cache.is_some());
+        }
+
+        // Abort stream -> drops live_html_cache cleanly and leaves committed state identical
+        let _ = store
+            .stream_pc_chunk(&sid, "hero.pc", "abort", "", "agent:claude")
+            .expect("abort stream");
+
+        {
+            let g = store.sessions.read().unwrap();
+            let s = g.get(&sid).unwrap();
+            assert!(s.live_html_cache.is_none());
+            assert!(s.streaming_pc_buffers.is_empty());
+            assert_eq!(s.html_cache, committed_before);
+        }
+    }
+
+    #[test]
+    fn graph_refactor_updates_multiple_files_and_supports_atomic_per_actor_undo() {
+        let store = test_session_store();
+        let (sid, _, _) = store
+            .open_session(OpenSessionInput {
+                title: Some("Graph Refactor Test".into()),
+                engine: Some("html".into()),
+                ..OpenSessionInput::default()
+            })
+            .expect("open session");
+
+        let tok_pc = "public token accent = #38bdf8\n";
+        let ui_pc = "target html\nimport \"./tokens.pc\" as t\npublic component Card {\n  render article {\n    style {\n      color: var(t.accent)\n    }\n    slot body\n  }\n}\n";
+        let page_pc = "target html\nimport \"./ui.pc\" as ui\npublic component Page {\n  render main {\n    ui.Card {\n      insert body {\n        span {\n          text \"Hi\"\n        }\n      }\n    }\n  }\n}\n";
+
+        store.write_pc_file(&sid, "tokens.pc", tok_pc, "designer").unwrap();
+        store.write_pc_file(&sid, "ui.pc", ui_pc, "designer").unwrap();
+        store.write_pc_file(&sid, "page.pc", page_pc, "designer").unwrap();
+
+        // Rename Card -> PanelCard atomically across ui.pc and page.pc via SessionReconciler
+        let actor = Actor::from_origin("human:craig");
+        let res = store
+            .apply_pc_graph_op(
+                &sid,
+                paperclip::GraphMutationOp::RenameComponent {
+                    file: "ui.pc".into(),
+                    old_name: "Card".into(),
+                    new_name: "PanelCard".into(),
+                },
+                actor.clone(),
+                None,
+                ConflictPolicy::LastWriteWins,
+            )
+            .expect("apply graph refactor");
+        assert_eq!(res["ok"], json!(true));
+        let page_after = store.read_pc_file(&sid, "page.pc").unwrap().unwrap();
+        assert!(page_after.contains("ui.PanelCard"), "page.pc updated:\n{page_after}");
+
+        // Single per-actor Undo reverts BOTH ui.pc AND page.pc atomically!
+        store.undo_actor(&sid, actor).expect("atomic multi-file undo");
+        let page_undone = store.read_pc_file(&sid, "page.pc").unwrap().unwrap();
+        let ui_undone = store.read_pc_file(&sid, "ui.pc").unwrap().unwrap();
+        assert!(page_undone.contains("ui.Card"), "page.pc undone:\n{page_undone}");
+        assert!(ui_undone.contains("component Card"), "ui.pc undone:\n{ui_undone}");
+    }
+
+    #[test]
+    fn raw_pc_write_emits_refactor_suggestions_and_suppresses_external_self_echo() {
+        let store = test_session_store();
+        let (sid, _, _) = store
+            .open_session(OpenSessionInput {
+                title: Some("Raw Diff Test".into()),
+                engine: Some("html".into()),
+                ..OpenSessionInput::default()
+            })
+            .expect("open session");
+
+        let ui_v1 = "target html\npublic component Card {\n  render article {\n    text \"V1\"\n  }\n}\n";
+        let ui_v2 = "target html\npublic component PanelCard {\n  render article {\n    text \"V1\"\n  }\n}\n";
+        let page_pc = "target html\nimport \"./ui.pc\" as ui\npublic component Page {\n  render main {\n    ui.Card\n  }\n}\n";
+
+        store.write_pc_file(&sid, "ui.pc", ui_v1, "designer").unwrap();
+        store.write_pc_file(&sid, "page.pc", page_pc, "designer").unwrap();
+
+        // Self-echo ingest returns Ok(None) (zero churn!)
+        let echo = store.ingest_external_pc_change(&sid, "ui.pc", ui_v1).unwrap();
+        assert!(echo.is_none(), "identical disk bytes must be suppressed as self-echo");
+
+        // External raw rename emits non-empty refactor_suggestions without silently mutating page.pc!
+        let ingested = store
+            .ingest_external_pc_change(&sid, "ui.pc", ui_v2)
+            .unwrap()
+            .expect("changed disk bytes should ingest");
+        assert!(
+            !ingested.refactor_suggestions.is_empty(),
+            "expected refactor suggestions for Card -> PanelCard"
+        );
+        // page.pc was NOT silently mutated mid-typing
+        let page_still = store.read_pc_file(&sid, "page.pc").unwrap().unwrap();
+        assert!(page_still.contains("ui.Card"));
     }
 }
