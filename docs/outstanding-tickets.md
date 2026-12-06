@@ -235,3 +235,31 @@ Explore packaging Dotwork's live session renderer and gRPC client (`DotworkSessi
 
 ### Done when
 A prototype SwiftUI iOS/macOS view connects to a remote `dotwork-server` over Tailscale via gRPC, renders a live Dotwork session natively with zero VNC/video, syncs live selection & agent mutations in real time, and produces a clear go/no-go memo comparing native gRPC vs. T12 `WKWebView`.
+
+---
+
+## T14 — Paperclip Gaps Found Converting Real HTML Designs (Fonts, Pseudo-Elements, SVG `text`, CSS Values)
+**Priority:** P1  
+**Scope:** `libs/rust/paperclip` (parser, `pc-spec`), `libs/rust/paperclip-html`, `designers/dotwork-desktop` (embed Studio)
+
+### Goal
+Let a designer's static HTML/CSS mockup round-trip through Paperclip (`.pc` → `paperclip-html` → browser) with nothing lost and no workarounds in the converter.
+
+### Background
+The 23 Mothership macOS app mockups were converted from HTML to `.pc` (`fourthplaces/mothership` `design/mothership.dotproj`, converter and `compare.sh` in `design/tools/`) and compiled back with `paperclip-html` (`cargo run -p paperclip-html --example pc_preview`). After the preview-emitter fixes in `48071ab` (no stray whitespace, void elements written once), 16 boards are pixel-identical and the rest are within 0.13% of pixels. What remains are gaps in the language itself, worked around in the converter today:
+
+1. **Web fonts can't be declared.** There is no `font` / `@font-face` / stylesheet-link declaration, so compiled HTML falls back to system fonts unless the host page loads Manrope, Inter or JetBrains Mono. The converter can only leave the Google Fonts URLs in a doc comment.
+2. **No element-level pseudo-elements.** A trigger like `"::placeholder"` (or `":hover"`) applies to the component root (`.root::placeholder .input`), so an input's placeholder colour can't be styled. The mockups' `input::placeholder`, `.nav:hover` and `.card:hover` rules are dropped.
+3. **SVG `<text>` is unreachable.** `text` is a keyword, so `text(x: "4", y: "8") { ... }` fails to parse ("unexpected character `(`"). Chart labels become absolutely positioned HTML spans over the SVG instead.
+4. **Ordinary CSS values are rejected:** `/` inside a value (`font: 600 12.5px/1.4 Manrope`, `aspect-ratio: 860 / 230`, `grid-area: 1 / 3`), and leading-dot decimals (`rgba(0,0,0,.25)`, `letter-spacing: .06em`). The converter expands the font shorthand, computes aspect ratios and adds the zeros.
+5. **The embed Studio shows an empty canvas for HTML-target projects.** In headless Chromium, `/studio/?session=<id>` on the opened `mothership.dotproj`, and on `libs/ui/src/studio-ui.dotproj` (which reports "5 err · 1 warn"), loads the workspace (all docs listed by `dotwork_workspace_docs`) but draws no artboards. Not checked in a headed browser.
+
+### Requirements
+- A portable font declaration (e.g. `public font manrope { src: "https://fonts.googleapis.com/css2?family=Manrope:wght@400;600;700" }`, or `@font-face` fields) that `paperclip-html` emits as a `<link>`/`@font-face` in previews and React output, and that the native targets can map to bundled fonts.
+- Element-scoped state and pseudo-element styles, e.g. `style "::placeholder" { color: ... }` or `style variant hovered` on any named descendant, lowered to `.el::placeholder` / `.el:hover`.
+- A way to write the SVG `text` element (an escape such as `` `text`(x: ...) `` or `svg.text`), without changing what `text "..."` means.
+- Parse `/` in CSS values and `.5`-style numbers as CSS does; keep them verbatim in the lowered CSS.
+- Find why the embed Studio draws nothing for these sessions, and fix it or document what a project needs to show its artboards.
+
+### Done when
+The Mothership converter drops its workarounds for items 1–4, `design/tools/compare.sh` still reports every board within 0.15% with fonts loaded by the `.pc` files themselves, and `mothership.dotproj` shows its 23 artboards in the embed Studio.
