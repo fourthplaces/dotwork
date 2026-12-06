@@ -20,7 +20,7 @@ public component PreviewHudBar {
       display: inline-flex
       alignItems: center
       gap: 6px
-      padding: { x: 8px, y: 5px }
+      padding: { x: theme.space03, y: 5px }
       radius: theme.radiusPill
       border: { width: 1px, style: solid, color: rgba(255, 255, 255, 0.13) }
       background: rgba(15, 15, 18, 0.88)
@@ -42,7 +42,7 @@ public component PreviewHudBar {
         display: inline-flex
         alignItems: center
         gap: 5px
-        padding: { right: 4px, left: 3px }
+        padding: { right: theme.space02, left: 3px }
         font: { size: 11px, weight: 550 }
         color: #a7f3d0
       }
@@ -115,7 +115,7 @@ public component PreviewCanvasTrigger {
       alignItems: center
       gap: 6px
       height: 24px
-      padding: { x: 8px, y: 0 }
+      padding: { x: theme.space03, y: 0 }
       radius: theme.radiusPill
       border: none
       background: rgba(255, 255, 255, 0.06)
@@ -149,8 +149,8 @@ public component PreviewViewportGroup {
     style {
       display: inline-flex
       alignItems: center
-      gap: 2px
-      padding: 2px
+      gap: theme.space01
+      padding: theme.space01
       radius: theme.radiusPill
       background: rgba(255, 255, 255, 0.05)
     }

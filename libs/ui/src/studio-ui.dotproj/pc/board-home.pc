@@ -29,7 +29,7 @@ public component HomeLibraryHead {
       justifyContent: space-between
       margin: { bottom: 28px }
       borderBottom: { width: 1px, style: solid, color: theme.border }
-      padding: { bottom: 16px }
+      padding: { bottom: theme.space05 }
     }
 
     h1 title {
@@ -47,7 +47,7 @@ public component HomeLibraryHead {
       style {
         display: inline-flex
         alignItems: center
-        gap: 8px
+        gap: theme.space03
       }
       slot actions
     }
@@ -59,8 +59,8 @@ public component FilterPillGroup {
     style {
       display: inline-flex
       alignItems: center
-      gap: 2px
-      padding: 4px
+      gap: theme.space01
+      padding: theme.space02
       radius: theme.radiusPill
       background: theme.surface
       backdropFilter: blur(18px)
@@ -163,7 +163,7 @@ public component ProjectCard {
 
     div body {
       style {
-        padding: { top: 11px, right: 13px, bottom: 12px, left: 13px }
+        padding: { top: 11px, right: 13px, bottom: theme.space04, left: 13px }
         display: flex
         flexDirection: column
         gap: 3px
@@ -198,9 +198,9 @@ public component ProjectCard {
       div tags {
         style {
           display: flex
-          gap: 4px
+          gap: theme.space02
           flexWrap: wrap
-          margin: { top: 4px }
+          margin: { top: theme.space02 }
         }
         slot tags
       }

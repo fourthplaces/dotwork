@@ -135,3 +135,15 @@ export {
   type DiagnosticsPopoverProps,
   type DiagnosticRowProps,
 } from './studio-ui.dotproj/pc/chat-room.pc.tsx';
+export {
+  InspectorControlRow,
+  InspectorSliderBar,
+  InspectorSwatchChip,
+  BoardNodeCard,
+  ActivityRow,
+  type InspectorControlRowProps,
+  type InspectorSliderBarProps,
+  type InspectorSwatchChipProps,
+  type BoardNodeCardProps,
+  type ActivityRowProps,
+} from './studio-ui.dotproj/pc/inspector-board.pc.tsx';

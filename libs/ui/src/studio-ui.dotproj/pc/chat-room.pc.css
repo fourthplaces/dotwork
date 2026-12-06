@@ -74,6 +74,7 @@
   color: var(--theme-ink, #f3f2ed);
   cursor: pointer;
   display: inline-flex;
+  flex-shrink: 0;
   font-family: inherit;
   font-size: var(--theme-textXs, 11.5px);
   font-weight: 550;
@@ -81,6 +82,7 @@
   padding: 5px var(--theme-space04, 12px);
   border-radius: var(--theme-radiusPill, 999px);
   transition: background 110ms ease, color 110ms ease, border-color 110ms ease;
+  white-space: nowrap;
 }
 
 ._pc_RoomActionBtn_button_c1e9dfa1_0.v-hovered, ._pc_RoomActionBtn_button_c1e9dfa1_0:hover {
@@ -310,6 +312,7 @@
   color: var(--theme-prose, #d4d3ce);
   cursor: pointer;
   display: inline-flex;
+  flex-shrink: 0;
   font-family: inherit;
   font-size: var(--theme-textXs, 11.5px);
   font-weight: 550;
@@ -317,6 +320,7 @@
   padding: 5px var(--theme-space04, 12px);
   border-radius: var(--theme-radiusPill, 999px);
   transition: background 110ms ease, border-color 110ms ease, color 110ms ease;
+  white-space: nowrap;
 }
 
 ._pc_DiagnosticsBadge_button_7db7b12b_1.v-hovered, ._pc_DiagnosticsBadge_button_7db7b12b_1:hover {

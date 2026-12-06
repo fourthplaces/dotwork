@@ -1,7 +1,6 @@
 target html
 
 import "./tokens.pc" as theme
-import "./primitives.pc" as ui
 
 /**
  * Framer-grade Left Sidebar (`Layers | Components | Slots`) authored in 100% Paperclip.
@@ -14,7 +13,7 @@ public component SidebarTabBar {
       alignItems: center
       justifyContent: space-between
       gap: 6px
-      padding: { top: 6px, right: 8px, bottom: 5px, left: 8px }
+      padding: { top: 6px, right: theme.space03, bottom: 5px, left: theme.space03 }
       borderBottom: { width: 1px, style: solid, color: theme.border }
     }
 
@@ -22,8 +21,8 @@ public component SidebarTabBar {
       style {
         display: inline-flex
         alignItems: center
-        gap: 2px
-        padding: 2px
+        gap: theme.space01
+        padding: theme.space01
         radius: 7px
         background: rgba(255, 255, 255, 0.04)
       }
@@ -49,9 +48,9 @@ public component SidebarTab {
     style {
       display: inline-flex
       alignItems: center
-      gap: 4px
+      gap: theme.space02
       height: 22px
-      padding: { x: 8px, y: 0 }
+      padding: { x: theme.space03, y: 0 }
       radius: theme.radiusSm
       border: none
       background: transparent
@@ -83,7 +82,7 @@ public component ComponentDrillBar {
       alignItems: center
       gap: 5px
       padding: { x: 7px, y: 5px }
-      margin: { top: 4px, right: 5px, bottom: 2px, left: 5px }
+      margin: { top: theme.space02, right: 5px, bottom: theme.space01, left: 5px }
       radius: 6px
       border: { width: 1px, style: solid, color: rgba(192, 132, 252, 0.28) }
       background: rgba(192, 132, 252, 0.09)
@@ -127,7 +126,7 @@ public component LayerRow {
       alignItems: center
       gap: theme.space1
       minHeight: 25px
-      padding: { top: 2px, right: 5px, bottom: 2px, left: calc(4px + depth * 12px) }
+      padding: { top: theme.space01, right: 5px, bottom: theme.space01, left: calc(4px + depth * 12px) }
       radius: theme.radiusSm
       border: { width: 1px, style: solid, color: transparent }
       color: theme.prose
@@ -271,7 +270,7 @@ public component ComponentDefRow {
       alignItems: center
       gap: 5px
       minHeight: 26px
-      padding: { top: 2px, right: 6px, bottom: 2px, left: 6px }
+      padding: { top: theme.space01, right: 6px, bottom: theme.space01, left: 6px }
       radius: theme.radiusSm
       color: theme.componentInk
       font: { size: theme.textXs, weight: 500 }
@@ -302,7 +301,7 @@ public component ComponentDefRow {
       style {
         display: inline-flex
         alignItems: center
-        gap: 2px
+        gap: theme.space01
         flexShrink: 0
         opacity: 0
         pointerEvents: none

@@ -69,7 +69,7 @@
   border: 1px solid var(--theme-borderStrong, #343440);
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: var(--theme-space01, 2px);
   padding: 5px;
   position: absolute;
   border-radius: var(--theme-radiusMd, 8px);
@@ -110,7 +110,7 @@
   font-size: var(--theme-textSm, 12px);
   font-weight: 450;
   gap: 7px;
-  padding: 5px 8px;
+  padding: 5px var(--theme-space03, 8px);
   border-radius: 6px;
   text-align: left;
   transition: background 90ms ease, color 90ms ease;
@@ -147,7 +147,7 @@
 ._pc_MenuDivider_div_2050fb04_0 {
   background: var(--theme-border, #24242c);
   height: 1px;
-  margin: 4px 6px;
+  margin: var(--theme-space02, 4px) 6px;
 }
 
 ._pc_MenuHeading_div_c5a1d4e9_0 {
@@ -155,6 +155,6 @@
   font-size: var(--theme-text2xs, 10px);
   font-weight: 560;
   letter-spacing: 0.04em;
-  padding: 3px 8px 2px 8px;
+  padding: 3px var(--theme-space03, 8px) var(--theme-space01, 2px) var(--theme-space03, 8px);
   text-transform: uppercase;
 }

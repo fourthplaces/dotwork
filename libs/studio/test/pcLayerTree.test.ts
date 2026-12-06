@@ -223,15 +223,24 @@ describe('Paperclip Figma-style Layers AST projection', () => {
       { kind: 'applyPatches', patches: [patch], fallbackPayload: out },
     );
 
-    // Fallback to first canvas when preferred entry isn't in the map
-    assert.deepEqual(
+    // Never clobber an active preferred canvas with an unrelated sibling canvas update
+    assert.equal(
       selectHtmlCanvasCommand(
         {
-          path: 'studio-showcase.pc',
-          htmlOutputsByCanvas: { 'studio-showcase.pc': out },
+          path: 'inspector-board.pc',
+          htmlOutputsByCanvas: { 'inspector-board.pc': out },
         },
-        'card.pc',
+        'studio-showcase.pc',
       ),
+      null,
+    );
+
+    // Fallback to first canvas only when no explicit preferred canvas is bound
+    assert.deepEqual(
+      selectHtmlCanvasCommand({
+        path: 'studio-showcase.pc',
+        htmlOutputsByCanvas: { 'studio-showcase.pc': out },
+      }),
       { kind: 'applyPayload', payload: out },
     );
   });

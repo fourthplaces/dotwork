@@ -45,7 +45,7 @@ public component ModalCard {
         display: flex
         alignItems: center
         justifyContent: space-between
-        gap: 12px
+        gap: theme.space04
       }
 
       strong title {
@@ -89,7 +89,7 @@ public component PillButton {
       alignItems: center
       justifyContent: center
       gap: 5px
-      padding: { x: 12px, y: 6px }
+      padding: { x: theme.space04, y: 6px }
       radius: theme.radiusPill
       border: { width: 1px, style: solid, color: theme.border }
       font: { family: inherit, size: theme.textSm, weight: 500 }
@@ -181,7 +181,7 @@ public component ShortcutRow {
       alignItems: center
       justifyContent: space-between
       gap: 10px
-      padding: { x: 8px, y: 6px }
+      padding: { x: theme.space03, y: 6px }
       radius: 6px
       background: rgba(255, 255, 255, 0.025)
       font: { size: theme.textXs }
@@ -216,7 +216,7 @@ public component ShortcutRow {
 
     kbd shortcutKey {
       style {
-        padding: { x: 6px, y: 2px }
+        padding: { x: 6px, y: theme.space01 }
         radius: theme.radiusSm
         border: { width: 1px, style: solid, color: theme.borderStrong }
         background: rgba(255, 255, 255, 0.05)
@@ -234,8 +234,8 @@ public component ShortcutRow {
 public component JsonPreBox {
   render pre root {
     style {
-      margin: { top: 4px, right: 0, bottom: 0, left: 0 }
-      padding: 12px
+      margin: { top: theme.space02, right: 0, bottom: 0, left: 0 }
+      padding: theme.space04
       radius: theme.radiusMd
       background: rgba(0, 0, 0, 0.45)
       border: { width: 1px, style: solid, color: theme.border }

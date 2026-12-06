@@ -67,6 +67,8 @@ public component RoomActionBtn {
       background: rgba(255, 255, 255, 0.05)
       color: theme.ink
       font: { family: inherit, size: theme.textXs, weight: 550 }
+      whiteSpace: nowrap
+      flexShrink: 0
       cursor: pointer
       transition: background 110ms ease, color 110ms ease, border-color 110ms ease
     }
@@ -380,6 +382,8 @@ public component DiagnosticsBadge {
       backdropFilter: blur(14px)
       color: theme.prose
       font: { family: inherit, size: theme.textXs, weight: 550 }
+      whiteSpace: nowrap
+      flexShrink: 0
       cursor: pointer
       transition: background 110ms ease, border-color 110ms ease, color 110ms ease
     }

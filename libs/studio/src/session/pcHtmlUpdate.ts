@@ -11,11 +11,12 @@ export function selectHtmlCanvasCommand(
 ): RendererCommand | null {
   const byCanvas = payload.htmlPatchesByCanvas as Record<string, unknown[]> | undefined;
   const outputsByCanvas = payload.htmlOutputsByCanvas as Record<string, unknown> | undefined;
-  const targetPc =
-    preferredPc &&
-    ((byCanvas && preferredPc in byCanvas) || (outputsByCanvas && preferredPc in outputsByCanvas))
-      ? preferredPc
-      : Object.keys(outputsByCanvas ?? {})[0] ?? Object.keys(byCanvas ?? {})[0] ?? preferredPc;
+  // When the stage is bound to an explicit `preferredPc` (e.g. `studio-showcase.pc`), NEVER
+  // fall back to an unrelated sibling canvas (e.g. a newly created `inspector-board.pc`) —
+  // doing so would clobber the active stage DOM and break subsequent patch-only updates!
+  const targetPc = preferredPc
+    ? preferredPc
+    : Object.keys(outputsByCanvas ?? {})[0] ?? Object.keys(byCanvas ?? {})[0];
   if (!targetPc) return null;
 
   const canvasPatches = byCanvas?.[targetPc];

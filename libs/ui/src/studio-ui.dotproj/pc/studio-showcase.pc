@@ -9,6 +9,7 @@ import "./stage-chrome.pc" as chrome
 import "./modals.pc" as modals
 import "./board-home.pc" as gallery
 import "./chat-room.pc" as room
+import "./inspector-board.pc" as insp
 
 /**
  * Artboard 1: Left Sidebar — Layers & Components Tree
@@ -58,8 +59,8 @@ public component LeftSidebarCanvas {
       style {
         display: flex
         flexDirection: column
-        gap: 2px
-        padding: { x: 4px, y: 6px }
+        gap: theme.space01
+        padding: { x: theme.space02, y: 6px }
       }
 
       sidebar.LayerRow(kind: "canvas", depth: 0, activeCanvas: true) {
@@ -170,11 +171,11 @@ public component RightPanelCanvas {
 
     div formBlock {
       style {
-        padding: { x: 14px, y: 12px }
+        padding: { x: 14px, y: theme.space04 }
         borderBottom: { width: 1px, style: solid, color: theme.border }
         display: flex
         flexDirection: column
-        gap: 8px
+        gap: theme.space03
       }
 
       div formHead {
@@ -222,10 +223,10 @@ public component RightPanelCanvas {
       insert body {
         div transPreview {
           style {
-            padding: { top: 4px, right: 14px, bottom: 12px, left: 14px }
+            padding: { top: theme.space02, right: 14px, bottom: theme.space04, left: 14px }
             display: flex
             flexDirection: column
-            gap: 8px
+            gap: theme.space03
           }
           rightPanel.SegmentedPillGroup {
             rightPanel.SegmentedPillBtn(active: true) {
@@ -273,7 +274,7 @@ public component StageChromeCanvas {
       display: flex
       flexDirection: column
       alignItems: flex-start
-      gap: 16px
+      gap: theme.space05
       shadow: { x: 0, y: 18px, blur: 48px, color: rgba(0, 0, 0, 0.55) }
     }
 
@@ -359,7 +360,7 @@ public component StageChromeCanvas {
       style {
         display: flex
         alignItems: center
-        gap: 8px
+        gap: theme.space03
         flexWrap: wrap
       }
       preview.PreviewCanvasTrigger {
@@ -388,14 +389,14 @@ public component PrimitivesCanvas {
   render div card {
     style {
       width: 472px
-      padding: 16px
+      padding: theme.space05
       radius: 12px
       border: { width: 1px, style: solid, color: theme.border }
       background: theme.surface
       color: theme.ink
       font: { family: "Inter, -apple-system, sans-serif", size: theme.textSm }
       display: flex
-      gap: 16px
+      gap: theme.space05
       alignItems: flex-start
       shadow: { x: 0, y: 18px, blur: 48px, color: rgba(0, 0, 0, 0.55) }
     }
@@ -409,7 +410,7 @@ public component PrimitivesCanvas {
         background: rgba(18, 18, 22, 0.96)
         display: flex
         flexDirection: column
-        gap: 2px
+        gap: theme.space01
       }
       ui.MenuHeading {
         text "Layer Actions"
@@ -485,7 +486,7 @@ public component HomeGalleryCanvas {
       font: { family: "Inter, -apple-system, sans-serif", size: theme.textSm }
       display: flex
       flexDirection: column
-      gap: 16px
+      gap: theme.space05
       shadow: { x: 0, y: 18px, blur: 48px, color: rgba(0, 0, 0, 0.55) }
     }
 
@@ -494,8 +495,8 @@ public component HomeGalleryCanvas {
         display: flex
         alignItems: center
         justifyContent: space-between
-        gap: 12px
-        padding: { bottom: 12px }
+        gap: theme.space04
+        padding: { bottom: theme.space04 }
         borderBottom: { width: 1px, style: solid, color: theme.border }
       }
 
@@ -511,7 +512,7 @@ public component HomeGalleryCanvas {
         style {
           display: inline-flex
           alignItems: center
-          gap: 8px
+          gap: theme.space03
         }
         gallery.FilterPillGroup {
           gallery.FilterPillBtn(active: true) {
@@ -554,7 +555,7 @@ public component HomeGalleryCanvas {
         }
         insert tags {
           ui.BadgePill(tone: "component") {
-            text "7 artboards"
+            text "8 artboards"
           }
           ui.BadgePill(tone: "slot") {
             text "pc-react"
@@ -639,7 +640,7 @@ public component ModalDialogCanvas {
           alignItems: center
           justifyContent: space-between
           gap: 10px
-          padding: { top: 8px }
+          padding: { top: theme.space03 }
           borderTop: { width: 1px, style: solid, color: theme.border }
         }
 
@@ -647,7 +648,7 @@ public component ModalDialogCanvas {
           style {
             display: inline-flex
             alignItems: center
-            gap: 8px
+            gap: theme.space03
           }
           modals.IconCircleBtn(size: "sm") {
             text "⌘"
@@ -805,6 +806,170 @@ public component ChatRoomCanvas {
           color: theme.muted
         }
         text "Open · Claimed · Active · Orphaned"
+      }
+    }
+  }
+}
+
+/**
+ * Artboard 8: Inspector Controls, Board Nodes & Live Activity (`inspector-board.pc`)
+ * @frame(x: 544, y: 864, width: 608, height: 520)
+ */
+public component InspectorBoardCanvas {
+  render div card {
+    style {
+      width: 608px
+      padding: theme.space06
+      radius: 12px
+      border: { width: 1px, style: solid, color: theme.border }
+      background: theme.surface
+      color: theme.ink
+      font: { family: "Inter, -apple-system, sans-serif", size: theme.textSm }
+      display: flex
+      flexDirection: column
+      gap: theme.space05
+      shadow: { x: 0, y: 18px, blur: 48px, color: rgba(0, 0, 0, 0.55) }
+    }
+
+    div topRow {
+      style {
+        display: flex
+        alignItems: center
+        justifyContent: space-between
+        gap: theme.space03
+      }
+      span heading {
+        style {
+          font: { size: theme.text2xs, weight: 600, letterSpacing: 0.06em }
+          textTransform: uppercase
+          color: theme.faint
+        }
+        text "Inspector Dials, Board Nodes & Live Activity"
+      }
+      ui.BadgePill(tone: "component") {
+        text "IBM 2× Grid"
+      }
+    }
+
+    div twoCol {
+      style {
+        display: grid
+        gridTemplateColumns: "1fr 1fr"
+        gap: theme.space04
+      }
+
+      div dialsCol {
+        style {
+          display: flex
+          flexDirection: column
+          gap: theme.space03
+        }
+        insp.InspectorControlRow(overridden: true) {
+          insert label {
+            text "Spring Damping"
+          }
+          insert value {
+            text "0.64"
+          }
+          insert control {
+            insp.InspectorSliderBar
+          }
+        }
+        insp.InspectorControlRow(tokenized: true) {
+          insert label {
+            text "Card Padding"
+          }
+          insert value {
+            text "theme.space06"
+          }
+          insert control {
+            div swatchRow {
+              style {
+                display: flex
+                gap: theme.space02
+                flexWrap: wrap
+              }
+              insp.InspectorSwatchChip(active: true) {
+                text "space05 · 16px"
+              }
+              insp.InspectorSwatchChip {
+                text "space06 · 24px"
+              }
+            }
+          }
+        }
+      }
+
+      div boardCol {
+        style {
+          display: flex
+          flexDirection: column
+          gap: theme.space03
+        }
+        insp.BoardNodeCard(active: true) {
+          insert title {
+            text "Dotwork Studio UI"
+          }
+          insert badge {
+            ui.BadgePill(tone: "active") {
+              text "5.2 ms"
+            }
+          }
+          insert subtitle {
+            text "11 .pc files · 8 artboards · 0 diagnostics"
+          }
+          insert footer {
+            text "HTML Shadow DOM · pc-react"
+          }
+        }
+        insp.BoardNodeCard {
+          insert title {
+            text "Currents · Shader Skin"
+          }
+          insert badge {
+            ui.BadgePill {
+              text "WGSL"
+            }
+          }
+          insert subtitle {
+            text "Write-once WebGPU / Metal shader"
+          }
+          insert footer {
+            text "60 fps · Swift 6 FFI ready"
+          }
+        }
+      }
+    }
+
+    div activityList {
+      style {
+        display: flex
+        flexDirection: column
+        gap: theme.space02
+        padding: { top: theme.space04 }
+        borderTop: { width: 1px, style: solid, color: theme.border }
+      }
+      insp.ActivityRow(agent: true) {
+        insert actor {
+          ui.BadgePill(tone: "active") {
+            text "AG"
+          }
+        }
+        text "Upgraded all 8 artboards to IBM Carbon spacing (0 lints)"
+        insert time {
+          text "just now"
+        }
+      }
+      insp.ActivityRow {
+        insert actor {
+          ui.BadgePill {
+            text "You"
+          }
+        }
+        text "Resolved 3 live canvas comment pins on ChatRoomCanvas"
+        insert time {
+          text "2m ago"
+        }
       }
     }
   }

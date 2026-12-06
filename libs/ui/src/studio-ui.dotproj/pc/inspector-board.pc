@@ -1,0 +1,291 @@
+target html
+
+import "./tokens.pc" as theme
+
+/**
+ * Inspector Controls (with Webflow-style provenance dots & token swatches),
+ * Board Canvas Node Cards, and Activity Feed Rows for Dotwork Studio.
+ * 100% IBM Carbon 2x spacing tokens (`theme.space01`..`theme.space09`).
+ */
+public component InspectorControlRow {
+  variant overridden
+  variant tokenized
+  variant locked
+
+  render div root {
+    style {
+      display: flex
+      flexDirection: column
+      gap: theme.space02
+      padding: { x: theme.space04, y: theme.space03 }
+      radius: theme.radiusMd
+      border: { width: 1px, style: solid, color: theme.border }
+      background: rgba(255, 255, 255, 0.025)
+    }
+    style variant overridden {
+      borderColor: rgba(96, 149, 255, 0.36)
+      background: rgba(96, 149, 255, 0.06)
+    }
+    style variant tokenized {
+      borderColor: rgba(233, 213, 255, 0.34)
+      background: rgba(233, 213, 255, 0.05)
+    }
+    style variant locked {
+      opacity: 0.72
+      borderStyle: dashed
+    }
+
+    div top {
+      style {
+        display: flex
+        alignItems: center
+        justifyContent: space-between
+        gap: theme.space03
+      }
+      div labelGroup {
+        style {
+          display: inline-flex
+          alignItems: center
+          gap: theme.space02
+          minWidth: 0
+        }
+        span originDot {
+          style {
+            width: 6px
+            height: 6px
+            radius: theme.radiusPill
+            background: theme.faint
+            flexShrink: 0
+          }
+          style variant overridden {
+            background: theme.slotBlue
+          }
+          style variant tokenized {
+            background: theme.componentInk
+          }
+        }
+        span label {
+          style {
+            font: { size: theme.textXs, weight: 520 }
+            color: theme.prose
+          }
+          slot label {
+            text "Spacing"
+          }
+        }
+      }
+      span value {
+        style {
+          font: { size: theme.textXs, weight: 600 }
+          color: theme.ink
+        }
+        slot value {
+          text "16px"
+        }
+      }
+    }
+
+    slot control
+  }
+}
+
+public component InspectorSliderBar {
+  render div track {
+    style {
+      position: relative
+      width: 100%
+      height: 6px
+      radius: theme.radiusPill
+      background: rgba(255, 255, 255, 0.09)
+      display: flex
+      alignItems: center
+    }
+    div fill {
+      style {
+        width: 64%
+        height: 100%
+        radius: theme.radiusPill
+        background: theme.slotBlue
+      }
+    }
+    div thumb {
+      style {
+        width: 12px
+        height: 12px
+        radius: theme.radiusPill
+        background: theme.ink
+        border: { width: 2px, style: solid, color: theme.surface }
+        marginLeft: -6px
+        shadow: { x: 0, y: 2px, blur: 6px, color: rgba(0, 0, 0, 0.45) }
+      }
+    }
+  }
+}
+
+public component InspectorSwatchChip {
+  variant active
+  variant hovered trigger { hover }
+
+  render button root(type: "button") {
+    style {
+      display: inline-flex
+      alignItems: center
+      gap: theme.space02
+      padding: { x: theme.space03, y: theme.space01 }
+      radius: theme.radiusPill
+      border: { width: 1px, style: solid, color: theme.borderStrong }
+      background: rgba(255, 255, 255, 0.04)
+      color: theme.prose
+      font: { family: inherit, size: theme.text2xs, weight: 550 }
+      whiteSpace: nowrap
+      cursor: pointer
+      transition: background 110ms ease, border-color 110ms ease, color 110ms ease
+    }
+    style variant hovered {
+      background: theme.surfaceHover
+      borderColor: theme.ink
+      color: theme.ink
+    }
+    style variant active {
+      borderColor: theme.canvasGreen
+      background: rgba(110, 231, 183, 0.14)
+      color: theme.canvasGreen
+    }
+
+    slot swatch
+    slot children {
+      text "theme.surface"
+    }
+  }
+}
+
+public component BoardNodeCard {
+  variant active
+  variant hovered trigger { hover }
+
+  render div root {
+    style {
+      padding: theme.space04
+      radius: 10px
+      border: { width: 1px, style: solid, color: theme.borderStrong }
+      background: theme.bg
+      display: flex
+      flexDirection: column
+      gap: theme.space03
+      transition: border-color 120ms ease, background 120ms ease
+    }
+    style variant hovered {
+      borderColor: rgba(255, 255, 255, 0.32)
+      background: theme.surfaceHover
+    }
+    style variant active {
+      borderColor: theme.canvasGreen
+      background: rgba(110, 231, 183, 0.06)
+    }
+
+    div head {
+      style {
+        display: flex
+        alignItems: center
+        justifyContent: space-between
+        gap: theme.space03
+      }
+      span title {
+        style {
+          font: { size: theme.textSm, weight: 600 }
+          color: theme.ink
+        }
+        slot title {
+          text "Currents · Shader"
+        }
+      }
+      slot badge
+    }
+
+    div subtitle {
+      style {
+        font: { size: theme.textXs }
+        color: theme.muted
+        lineHeight: 1.4
+      }
+      slot subtitle {
+        text "WGSL + Metal · 31 live dials"
+      }
+    }
+
+    div footer {
+      style {
+        display: flex
+        alignItems: center
+        justifyContent: space-between
+        gap: theme.space02
+        padding: { top: theme.space02 }
+        borderTop: { width: 1px, style: solid, color: theme.border }
+        font: { size: theme.text2xs }
+        color: theme.faint
+      }
+      slot footer {
+        text "60 fps · synced"
+      }
+    }
+  }
+}
+
+public component ActivityRow {
+  variant agent
+  variant hovered trigger { hover }
+
+  render div root {
+    style {
+      display: flex
+      alignItems: center
+      justifyContent: space-between
+      gap: theme.space03
+      padding: { x: theme.space03, y: theme.space02 }
+      radius: theme.radiusMd
+      border: { width: 1px, style: solid, color: theme.border }
+      background: rgba(255, 255, 255, 0.025)
+      transition: background 110ms ease
+    }
+    style variant agent {
+      borderColor: rgba(110, 231, 183, 0.24)
+      background: rgba(110, 231, 183, 0.04)
+    }
+    style variant hovered {
+      background: theme.surfaceHover
+    }
+
+    div left {
+      style {
+        display: inline-flex
+        alignItems: center
+        gap: theme.space02
+        minWidth: 0
+      }
+      slot actor
+      span summary {
+        style {
+          font: { size: theme.textXs, weight: 460 }
+          color: theme.prose
+          whiteSpace: nowrap
+          overflow: hidden
+          textOverflow: ellipsis
+        }
+        slot children {
+          text "Streamed IBM Carbon spacing tokens (5.2 ms)"
+        }
+      }
+    }
+
+    span clock {
+      style {
+        font: { size: theme.text2xs }
+        color: theme.faint
+        flexShrink: 0
+      }
+      slot time {
+        text "just now"
+      }
+    }
+  }
+}

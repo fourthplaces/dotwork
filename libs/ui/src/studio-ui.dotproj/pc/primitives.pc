@@ -59,7 +59,7 @@ public component PopoverSurface {
       zIndex: 60
       display: flex
       flexDirection: column
-      gap: 2px
+      gap: theme.space01
     }
     style variant fixed {
       position: fixed
@@ -96,7 +96,7 @@ public component MenuRow {
       display: flex
       alignItems: center
       gap: 7px
-      padding: { x: 8px, y: 5px }
+      padding: { x: theme.space03, y: 5px }
       border: none
       radius: 6px
       background: transparent
@@ -143,7 +143,7 @@ public component MenuDivider {
   render div root {
     style {
       height: 1px
-      margin: { x: 6px, y: 4px }
+      margin: { x: 6px, y: theme.space02 }
       background: theme.border
     }
   }
@@ -152,7 +152,7 @@ public component MenuDivider {
 public component MenuHeading {
   render div root {
     style {
-      padding: { top: 3px, right: 8px, bottom: 2px, left: 8px }
+      padding: { top: 3px, right: theme.space03, bottom: theme.space01, left: theme.space03 }
       font: { size: theme.text2xs, weight: 560, letterSpacing: 0.04em }
       textTransform: uppercase
       color: theme.faint

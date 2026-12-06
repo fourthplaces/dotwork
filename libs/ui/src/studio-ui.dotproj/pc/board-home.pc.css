@@ -49,7 +49,7 @@
   display: flex;
   justify-content: space-between;
   margin-bottom: 28px;
-  padding-bottom: 16px;
+  padding-bottom: var(--theme-space05, 16px);
 }
 
 ._pc_HomeLibraryHead_h1_a43e93b2_0 {
@@ -63,7 +63,7 @@
 ._pc_HomeLibraryHead_div_a43e93b2_1 {
   align-items: center;
   display: inline-flex;
-  gap: 8px;
+  gap: var(--theme-space03, 8px);
 }
 
 ._pc_FilterPillGroup_div_67a63b0a_0 {
@@ -72,8 +72,8 @@
   background: var(--theme-surface, #121216);
   border: 1px solid var(--theme-border, #24242c);
   display: inline-flex;
-  gap: 2px;
-  padding: 4px;
+  gap: var(--theme-space01, 2px);
+  padding: var(--theme-space02, 4px);
   border-radius: var(--theme-radiusPill, 999px);
 }
 
@@ -154,7 +154,7 @@
   display: flex;
   flex-direction: column;
   gap: 3px;
-  padding: 11px 13px 12px 13px;
+  padding: 11px 13px var(--theme-space04, 12px) 13px;
 }
 
 ._pc_ProjectCard_span_47205fb7_2 {
@@ -178,8 +178,8 @@
 ._pc_ProjectCard_div_47205fb7_4 {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px;
-  margin-top: 4px;
+  gap: var(--theme-space02, 4px);
+  margin-top: var(--theme-space02, 4px);
 }
 
 ._pc_PaletteTile_button_bd87559f_2 {

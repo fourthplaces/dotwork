@@ -73,7 +73,14 @@
       "id": "chat-room",
       "path": "chat-room.pc",
       "target": "html",
-      "label": "chat-room",
+      "label": "Room & Presence",
+      "active": false
+    },
+    {
+      "id": "inspector-board",
+      "path": "inspector-board.pc",
+      "target": "html",
+      "label": "Inspector & Board",
       "active": false
     }
   ],

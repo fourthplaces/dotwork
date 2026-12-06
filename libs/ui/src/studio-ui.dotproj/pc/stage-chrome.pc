@@ -41,9 +41,9 @@ public component StageToolbarPill {
     style {
       display: inline-flex
       alignItems: center
-      gap: 2px
+      gap: theme.space01
       height: 38px
-      padding: 4px
+      padding: theme.space02
       radius: 10px
       background: rgba(15, 15, 19, 0.92)
       backdropFilter: blur(24px)
@@ -101,7 +101,7 @@ public component StageToolSep {
     style {
       width: 1px
       height: 18px
-      margin: { x: 4px, y: 0 }
+      margin: { x: theme.space02, y: 0 }
       background: theme.border
       flexShrink: 0
     }
@@ -114,8 +114,8 @@ public component PipelinePillBar {
       pointerEvents: auto
       display: inline-flex
       alignItems: center
-      gap: 2px
-      padding: { x: 8px, y: 4px }
+      gap: theme.space01
+      padding: { x: theme.space03, y: theme.space02 }
       radius: theme.radiusPill
       background: rgba(16, 18, 24, 0.84)
       border: { width: 1px, style: solid, color: theme.borderStrong }
@@ -136,8 +136,8 @@ public component PipelineStageBtn {
     style {
       display: inline-flex
       alignItems: center
-      gap: 4px
-      padding: { x: 10px, y: 4px }
+      gap: theme.space02
+      padding: { x: 10px, y: theme.space02 }
       radius: theme.radiusPill
       border: { width: 1px, style: solid, color: transparent }
       background: transparent

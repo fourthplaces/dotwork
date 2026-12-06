@@ -10,12 +10,12 @@ public component PanelTabsHead {
   render header root {
     style {
       height: 40px
-      padding: { top: 0, right: 8px, bottom: 0, left: 12px }
+      padding: { top: 0, right: theme.space03, bottom: 0, left: theme.space04 }
       borderBottom: { width: 1px, style: solid, color: theme.border }
       display: flex
       alignItems: center
       justifyContent: space-between
-      gap: 8px
+      gap: theme.space03
       flexShrink: 0
     }
 
@@ -23,7 +23,7 @@ public component PanelTabsHead {
       style {
         display: flex
         alignItems: stretch
-        gap: 16px
+        gap: theme.space05
         height: 100%
         minWidth: 0
       }
@@ -34,7 +34,7 @@ public component PanelTabsHead {
       style {
         display: inline-flex
         alignItems: center
-        gap: 4px
+        gap: theme.space02
         flexShrink: 0
       }
       slot actions
@@ -50,7 +50,7 @@ public component PanelUnderlineTab {
     style {
       position: relative
       height: 100%
-      padding: { x: 2px, y: 0 }
+      padding: { x: theme.space01, y: 0 }
       background: transparent
       border: none
       borderBottom: { width: 2px, style: solid, color: transparent }
@@ -78,7 +78,7 @@ public component PanelUnderlineTab {
 public component ScopeSubhead {
   render div root {
     style {
-      padding: { x: 12px, y: 7px }
+      padding: { x: theme.space04, y: 7px }
       borderBottom: { width: 1px, style: solid, color: theme.border }
       display: flex
       alignItems: center
@@ -98,8 +98,8 @@ public component SegmentedPillGroup {
     style {
       display: flex
       alignItems: center
-      gap: 2px
-      padding: 2px
+      gap: theme.space01
+      padding: theme.space01
       radius: 7px
       background: rgba(255, 255, 255, 0.04)
       border: { width: 1px, style: solid, color: rgba(255, 255, 255, 0.07) }
@@ -168,7 +168,7 @@ public component CollapsibleSection {
         display: flex
         alignItems: center
         justifyContent: space-between
-        gap: 8px
+        gap: theme.space03
         textAlign: left
         color: theme.prose
         font: { family: inherit, size: theme.textXs, weight: 550 }
@@ -228,7 +228,7 @@ public component CollapsibleSection {
 
     div body {
       style {
-        padding: { top: 0, right: 0, bottom: 2px, left: 0 }
+        padding: { top: 0, right: 0, bottom: theme.space01, left: 0 }
       }
       slot body
     }

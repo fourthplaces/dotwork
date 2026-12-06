@@ -8,6 +8,7 @@ import * as chrome from "./stage-chrome.pc.tsx";
 import * as modals from "./modals.pc.tsx";
 import * as gallery from "./board-home.pc.tsx";
 import * as room from "./chat-room.pc.tsx";
+import * as insp from "./inspector-board.pc.tsx";
 
 function _omit<T extends Record<string, unknown>>(obj: T | undefined, keys: readonly string[]): Record<string, unknown> {
 if (!obj) return {};
@@ -393,7 +394,7 @@ const _HomeGalleryCanvas = React.forwardRef<HTMLElement, BaseHomeGalleryCanvasPr
 </ui.BadgePill>
 </>} subtitle={<>Self-hosted Paperclip design system
 </>} tags={<><ui.BadgePill $$scopeClassName="_pc_inst_b9270c6f_10" tone="component">
-  7 artboards
+  8 artboards
 </ui.BadgePill>
 <ui.BadgePill $$scopeClassName="_pc_inst_b9270c6f_11" tone="slot">
   pc-react
@@ -567,4 +568,97 @@ const _ChatRoomCanvas = React.forwardRef<HTMLElement, BaseChatRoomCanvasProps>(f
 
 export type ChatRoomCanvasProps = BaseChatRoomCanvasProps;
 export const ChatRoomCanvas = React.memo(_ChatRoomCanvas);
+
+export type BaseInspectorBoardCanvasProps = {
+  activityList?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  boardCol?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  card?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  dialsCol?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  heading?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  swatchRow?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  topRow?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  twoCol?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  className?: string;
+  style?: React.CSSProperties;
+  $$scopeClassName?: string;
+  children?: React.ReactNode;
+};
+
+const _InspectorBoardCanvas = React.forwardRef<HTMLElement, BaseInspectorBoardCanvasProps>(function _InspectorBoardCanvas(props, ref) {
+  const _activityListTag = (props.activityList?.as ?? "div") as React.ElementType;
+  const _boardColTag = (props.boardCol?.as ?? "div") as React.ElementType;
+  const _cardTag = (props.card?.as ?? "div") as React.ElementType;
+  const _dialsColTag = (props.dialsCol?.as ?? "div") as React.ElementType;
+  const _headingTag = (props.heading?.as ?? "span") as React.ElementType;
+  const _swatchRowTag = (props.swatchRow?.as ?? "div") as React.ElementType;
+  const _topRowTag = (props.topRow?.as ?? "div") as React.ElementType;
+  const _twoColTag = (props.twoCol?.as ?? "div") as React.ElementType;
+  const rootClasses = ["_pc_InspectorBoardCanvas_div_6e791f3d_21", props.$$scopeClassName, props.className, props.card?.className].filter(Boolean).join(" ");
+  return (
+    <_cardTag ref={ref as React.Ref<never>} {..._omit(props.card as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.card?.style, ...props.style }}>
+      <_topRowTag {..._omit(props.topRow as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_InspectorBoardCanvas_div_6e791f3d_2", props.topRow?.className].filter(Boolean).join(" ")}>
+        <_headingTag {..._omit(props.heading as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_InspectorBoardCanvas_span_6e791f3d_0", props.heading?.className].filter(Boolean).join(" ")}>
+          Inspector Dials, Board Nodes &amp; Live Activity
+        </_headingTag>
+        <ui.BadgePill $$scopeClassName="_pc_inst_6e791f3d_1" tone="component">
+          IBM 2× Grid
+        </ui.BadgePill>
+      </_topRowTag>
+      <_twoColTag {..._omit(props.twoCol as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_InspectorBoardCanvas_div_6e791f3d_15", props.twoCol?.className].filter(Boolean).join(" ")}>
+        <_dialsColTag {..._omit(props.dialsCol as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_InspectorBoardCanvas_div_6e791f3d_9", props.dialsCol?.className].filter(Boolean).join(" ")}>
+          <insp.InspectorControlRow $$scopeClassName="_pc_inst_6e791f3d_4" overridden={true} control={<><insp.InspectorSliderBar $$scopeClassName="_pc_inst_6e791f3d_3" />
+</>} label={<>Spring Damping
+</>} value={<>0.64
+</>} />
+          <insp.InspectorControlRow $$scopeClassName="_pc_inst_6e791f3d_8" tokenized={true} control={<><_swatchRowTag {..._omit(props.swatchRow as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_InspectorBoardCanvas_div_6e791f3d_7", props.swatchRow?.className].filter(Boolean).join(" ")}>
+  <insp.InspectorSwatchChip $$scopeClassName="_pc_inst_6e791f3d_5" active={true}>
+    space05 · 16px
+  </insp.InspectorSwatchChip>
+  <insp.InspectorSwatchChip $$scopeClassName="_pc_inst_6e791f3d_6">
+    space06 · 24px
+  </insp.InspectorSwatchChip>
+</_swatchRowTag>
+</>} label={<>Card Padding
+</>} value={<>theme.space06
+</>} />
+        </_dialsColTag>
+        <_boardColTag {..._omit(props.boardCol as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_InspectorBoardCanvas_div_6e791f3d_14", props.boardCol?.className].filter(Boolean).join(" ")}>
+          <insp.BoardNodeCard $$scopeClassName="_pc_inst_6e791f3d_11" active={true} badge={<><ui.BadgePill $$scopeClassName="_pc_inst_6e791f3d_10" tone="active">
+  5.2 ms
+</ui.BadgePill>
+</>} footer={<>HTML Shadow DOM · pc-react
+</>} subtitle={<>11 .pc files · 8 artboards · 0 diagnostics
+</>} title={<>Dotwork Studio UI
+</>} />
+          <insp.BoardNodeCard $$scopeClassName="_pc_inst_6e791f3d_13" badge={<><ui.BadgePill $$scopeClassName="_pc_inst_6e791f3d_12">
+  WGSL
+</ui.BadgePill>
+</>} footer={<>60 fps · Swift 6 FFI ready
+</>} subtitle={<>Write-once WebGPU / Metal shader
+</>} title={<>Currents · Shader Skin
+</>} />
+        </_boardColTag>
+      </_twoColTag>
+      <_activityListTag {..._omit(props.activityList as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_InspectorBoardCanvas_div_6e791f3d_20", props.activityList?.className].filter(Boolean).join(" ")}>
+        <insp.ActivityRow $$scopeClassName="_pc_inst_6e791f3d_17" agent={true} actor={<><ui.BadgePill $$scopeClassName="_pc_inst_6e791f3d_16" tone="active">
+  AG
+</ui.BadgePill>
+</>} time={<>just now
+</>}>
+          Upgraded all 8 artboards to IBM Carbon spacing (0 lints)
+        </insp.ActivityRow>
+        <insp.ActivityRow $$scopeClassName="_pc_inst_6e791f3d_19" actor={<><ui.BadgePill $$scopeClassName="_pc_inst_6e791f3d_18">
+  You
+</ui.BadgePill>
+</>} time={<>2m ago
+</>}>
+          Resolved 3 live canvas comment pins on ChatRoomCanvas
+        </insp.ActivityRow>
+      </_activityListTag>
+    </_cardTag>
+  );
+});
+
+export type InspectorBoardCanvasProps = BaseInspectorBoardCanvasProps;
+export const InspectorBoardCanvas = React.memo(_InspectorBoardCanvas);
 
