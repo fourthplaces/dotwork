@@ -18,6 +18,10 @@ import {
   IconPlus,
 } from '../../primitives/Icons.tsx';
 import { InspectorView } from './InspectorView.tsx';
+import {
+  PanelTabsHead,
+  PanelUnderlineTab,
+} from '../../studio-ui.dotproj/pc/right-panel.pc.tsx';
 
 export type ChatAttachmentItem = {
   id: string;
@@ -461,39 +465,45 @@ export function RightDesignerPanel(props: RightDesignerPanelProps) {
   return (
     <>
       <FloatingPanel side="right" ariaLabel={props.activeTab === 'design' ? 'Design' : 'Chat'}>
-        <div className="dw-panel-tabs-head">
-          <div className="dw-panel-tabs" role="tablist" aria-label="Right sidebar mode">
+        <PanelTabsHead
+          tabs={
+            <>
+              <PanelUnderlineTab
+                active={props.activeTab === 'design'}
+                root={{
+                  role: 'tab',
+                  'aria-selected': props.activeTab === 'design',
+                  'data-testid': 'tab-design',
+                  onClick: () => props.onSelectTab('design'),
+                }}
+              >
+                Design
+              </PanelUnderlineTab>
+              <PanelUnderlineTab
+                active={props.activeTab === 'chat'}
+                root={{
+                  role: 'tab',
+                  'aria-selected': props.activeTab === 'chat',
+                  'data-testid': 'tab-chat',
+                  onClick: () => props.onSelectTab('chat'),
+                }}
+              >
+                Chat
+              </PanelUnderlineTab>
+            </>
+          }
+          actions={
             <button
               type="button"
-              role="tab"
-              aria-selected={props.activeTab === 'design'}
-              data-testid="tab-design"
-              className={`dw-panel-tab${props.activeTab === 'design' ? ' dw-panel-tab--active' : ''}`}
-              onClick={() => props.onSelectTab('design')}
+              className="dw-panel-collapse"
+              title="Hide panel (⌘])"
+              data-testid="toggle-right-panel"
+              onClick={props.onToggleOpen}
             >
-              Design
+              <IconPanelRight />
             </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={props.activeTab === 'chat'}
-              data-testid="tab-chat"
-              className={`dw-panel-tab${props.activeTab === 'chat' ? ' dw-panel-tab--active' : ''}`}
-              onClick={() => props.onSelectTab('chat')}
-            >
-              Chat
-            </button>
-          </div>
-          <button
-            type="button"
-            className="dw-panel-collapse"
-            title="Hide panel (⌘])"
-            data-testid="toggle-right-panel"
-            onClick={props.onToggleOpen}
-          >
-            <IconPanelRight />
-          </button>
-        </div>
+          }
+        />
 
         {props.activeTab === 'design' ? (
           <div className="dw-design-body">

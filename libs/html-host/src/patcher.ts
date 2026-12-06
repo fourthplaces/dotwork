@@ -360,6 +360,105 @@ export class HtmlPatchSurface {
     return { ...this.currentRootTokens };
   }
 
+  /**
+   * Render the live mounted Shadow DOM + scoped CSS rules offscreen into a crisp PNG data URL
+   * (used by Dotwork Live Eyes / `session_observe` so AI & tools literally see the HTML canvas).
+   */
+  async capturePng(opts?: {
+    width?: number;
+    height?: number;
+  }): Promise<{ dataUrl: string; width: number; height: number; format: 'png' | 'svg' } | null> {
+    if (!this.lastOutput || this.frameEls.length === 0) return null;
+
+    const rootRect =
+      typeof this.rootEl.getBoundingClientRect === 'function'
+        ? this.rootEl.getBoundingClientRect()
+        : { left: 0, top: 0, width: 960, height: 680 };
+
+    let maxRight = 0;
+    let maxBottom = 0;
+    for (const frameEl of this.frameEls) {
+      if (typeof frameEl.getBoundingClientRect === 'function') {
+        const r = frameEl.getBoundingClientRect();
+        maxRight = Math.max(maxRight, r.right - rootRect.left);
+        maxBottom = Math.max(maxBottom, r.bottom - rootRect.top);
+      }
+    }
+
+    const width = Math.max(
+      320,
+      Math.min(1440, Math.ceil(opts?.width ?? (maxRight > 32 ? maxRight + 32 : 1024))),
+    );
+    const height = Math.max(
+      240,
+      Math.min(1200, Math.ceil(opts?.height ?? (maxBottom > 32 ? maxBottom + 32 : 760))),
+    );
+
+    const tokenDecls = Object.entries(this.currentRootTokens)
+      .map(([k, v]) => `${k}: ${v};`)
+      .join(' ');
+    const cssText = [
+      ':root { ' + tokenDecls + ' }',
+      '*, *::before, *::after { box-sizing: border-box; }',
+      ...this.currentRulesText,
+    ]
+      .join('\n')
+      .replace(/<\/style/gi, '<\\/style');
+
+    let xhtml = '';
+    if (typeof XMLSerializer === 'function') {
+      try {
+        xhtml = new XMLSerializer().serializeToString(this.rootEl);
+      } catch {
+        xhtml = '';
+      }
+    }
+    if (!xhtml) {
+      xhtml = `<div xmlns="http://www.w3.org/1999/xhtml">${this.lastOutput.components.map((c) => c.name).join(', ')}</div>`;
+    }
+
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"><foreignObject x="0" y="0" width="100%" height="100%"><div xmlns="http://www.w3.org/1999/xhtml" style="width:${width}px;height:${height}px;background:#0a0a0d;color:#f3f2ed;font-family:Inter,-apple-system,BlinkMacSystemFont,sans-serif;overflow:hidden;position:relative;"><style><![CDATA[\n${cssText}\n]]></style>${xhtml}</div></foreignObject></svg>`;
+    const svgDataUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+
+    const win = this.doc.defaultView;
+    const ImageCtor = win?.Image ?? (typeof Image === 'function' ? Image : null);
+    if (!ImageCtor || typeof this.doc.createElement !== 'function') {
+      return { dataUrl: svgDataUrl, width, height, format: 'svg' };
+    }
+
+    const canvas = this.doc.createElement('canvas');
+    if (!canvas || typeof canvas.getContext !== 'function') {
+      return { dataUrl: svgDataUrl, width, height, format: 'svg' };
+    }
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      return { dataUrl: svgDataUrl, width, height, format: 'svg' };
+    }
+
+    const pngUrl = await new Promise<string | null>((resolve) => {
+      const img = new ImageCtor();
+      img.onload = () => {
+        try {
+          ctx.fillStyle = '#0a0a0d';
+          ctx.fillRect(0, 0, width, height);
+          ctx.drawImage(img, 0, 0, width, height);
+          resolve(canvas.toDataURL('image/png'));
+        } catch {
+          resolve(null);
+        }
+      };
+      img.onerror = () => resolve(null);
+      img.src = svgDataUrl;
+    });
+
+    if (pngUrl) {
+      return { dataUrl: pngUrl, width, height, format: 'png' };
+    }
+    return { dataUrl: svgDataUrl, width, height, format: 'svg' };
+  }
+
   measureNodeRects(): { nodeRects: Record<string, NodeRect>; boxes: Record<string, Box> } {
     const nodeRects: Record<string, NodeRect> = {};
     const boxes: Record<string, Box> = {};
@@ -843,6 +942,7 @@ export class HtmlPatchSurface {
         const el = this.doc.createElement('div');
         el.setAttribute('data-pc-node-id', nodeId);
         el.setAttribute('data-pc-slot', node.name);
+        el.style.display = 'contents';
         (node.fallback ?? []).forEach((ch, idx) => {
           el.appendChild(this.buildDomNode(frameIndex, [...path, idx], ch));
         });

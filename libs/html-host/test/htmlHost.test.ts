@@ -534,3 +534,48 @@ test('HtmlPatchSurface renders components and bare root frames side-by-side with
 
   surface.dispose();
 });
+
+test('createHtmlStageHost handles captureFrame and captureFrames commands', async () => {
+  const doc = new MockDocument();
+  const container = doc.createElement('div') as unknown as HTMLElement;
+  const registry = new RenderEngineRegistry();
+  const payload: HtmlCssOutput = {
+    components: [
+      {
+        name: 'Card',
+        isPublic: true,
+        variants: [],
+        rootClass: '_pc_Card',
+        root: {
+          kind: 'element',
+          sourceId: 'root',
+          tag: 'div',
+          className: '_pc_Card',
+          children: [{ kind: 'text', sourceId: 't', value: 'Hello' }],
+        },
+      },
+    ],
+    frames: [],
+    rules: [{ selector: '._pc_Card', declarations: [['color', '#f3f2ed']] }],
+    keyframes: [],
+    css: '._pc_Card { color: #f3f2ed; }',
+  };
+  const host = createHtmlStageHost({ registry, initialPayload: payload }, { useShadowDom: false });
+  host.authoring?.attachSurfaceElement?.('main', container);
+
+  const single = await host.captureFrame?.({ width: 640, height: 400, format: 'png' });
+  assert.ok(single && single.dataUrl.length > 32, 'captureFrame must return rendered payload');
+
+  const capturedFrames = await new Promise<string[]>((resolve) => {
+    host.subscribe((fact) => {
+      if (fact.kind === 'framesCaptured' && fact.requestId === 'req-1') {
+        resolve(fact.frames);
+      }
+    });
+    host.send({ kind: 'captureFrames', requestId: 'req-1', times: [0] });
+  });
+  assert.equal(capturedFrames.length, 1);
+  assert.ok(capturedFrames[0]!.startsWith('data:image/'));
+
+  host.dispose();
+});

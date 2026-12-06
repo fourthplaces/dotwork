@@ -19,6 +19,14 @@ export const sessionReducer: Recipe<DotworkState, DotworkEvent> = (draft, event)
     }
     case 'session/collaboratorsUpdated': {
       ss.collaborators = event.collaborators;
+      if (ss.followingPeerId && !event.collaborators.some((p) => p.id === ss.followingPeerId)) {
+        ss.followingPeerId = null;
+      }
+      return;
+    }
+    case 'session/followPeerToggled': {
+      ss.followingPeerId =
+        event.peerId === null || ss.followingPeerId === event.peerId ? null : event.peerId;
       return;
     }
     case 'session/agentStepReceived': {

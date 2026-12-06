@@ -854,43 +854,7 @@
   color: var(--dw-ink);
 }
 
-.dw-form-segmented {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  padding: 2px;
-  border-radius: 7px;
-  background: rgba(255, 255, 255, 0.04);
-  border: 1px solid rgba(255, 255, 255, 0.07);
-}
-
-.dw-form-seg-btn {
-  flex: 1;
-  min-width: 0;
-  height: 23px;
-  padding: 0 7px;
-  border: none;
-  border-radius: 5px;
-  background: transparent;
-  color: var(--dw-muted);
-  font-size: 11px;
-  font-weight: 500;
-  cursor: pointer;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  transition: background 100ms ease, color 100ms ease;
-}
-
-.dw-form-seg-btn:hover {
-  color: var(--dw-ink);
-}
-
-.dw-form-seg-btn--active {
-  background: rgba(236, 235, 230, 0.14);
-  color: var(--dw-ivory);
-  font-weight: 560;
-}
+/* Segmented form switcher migrated to studio-ui.dotproj/pc/right-panel.pc */
 
 .dw-variant-list {
   display: flex;
@@ -1310,69 +1274,7 @@
   outline: none;
 }
 
-/* Collapsible Inspector Section (e.g. Transition) */
-.dw-collapsible-section {
-  padding: 0;
-  gap: 0;
-}
-
-.dw-collapsible-head {
-  width: 100%;
-  padding: 11px 14px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  text-align: left;
-  color: var(--dw-prose);
-  transition: background 110ms ease, color 110ms ease;
-}
-
-.dw-collapsible-head:hover {
-  background: rgba(236, 235, 230, 0.035);
-}
-
-.dw-collapsible-head-left {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-}
-
-.dw-collapsible-chevron {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--dw-faint);
-  flex-shrink: 0;
-}
-
-.dw-collapsible-head:hover .dw-collapsible-chevron {
-  color: var(--dw-prose);
-}
-
-.dw-collapsible-summary {
-  font-size: 10.5px;
-  font-family: var(--dw-font-mono);
-  color: var(--dw-muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  max-width: 120px;
-}
-
-.dw-collapsible-summary--inherited {
-  color: var(--dw-faint);
-}
-
-.dw-collapsible-body {
-  padding: 0 0 2px;
-}
-
-.dw-collapsible-body .dw-insp-section {
-  padding-top: 2px;
-  border-bottom: none;
-}
+/* Collapsible Inspector Section migrated to studio-ui.dotproj/pc/right-panel.pc */
 
 /* Figma-style floating popover docked left of Right Panel */
 .dw-design-popover {

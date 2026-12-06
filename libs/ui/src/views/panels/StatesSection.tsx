@@ -1,6 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import type { VariantComboItem, VariantItem } from '@dotwork/stage-protocol';
 import { IconCheck, IconPlus, IconTrash } from '../../primitives/Icons.tsx';
+import {
+  SegmentedPillBtn,
+  SegmentedPillGroup,
+} from '../../studio-ui.dotproj/pc/right-panel.pc.tsx';
 
 export type EntityStateOption = {
   value: string;
@@ -136,24 +140,31 @@ export function StatesSection(props: StatesSectionProps) {
         </div>
 
         {options.length <= 3 ? (
-          <div className="dw-form-segmented" role="radiogroup" aria-label={`${scopeLabel} form`} data-testid="entity-states-list">
+          <SegmentedPillGroup
+            root={{
+              role: 'radiogroup',
+              'aria-label': `${scopeLabel} form`,
+              'data-testid': 'entity-states-list',
+            }}
+          >
             {options.map((opt) => {
               const active = opt.value === activeValue;
               return (
-                <button
+                <SegmentedPillBtn
                   key={opt.value}
-                  type="button"
-                  role="radio"
-                  aria-checked={active}
-                  className={`dw-form-seg-btn${active ? ' dw-form-seg-btn--active' : ''}`}
-                  data-testid={`entity-state-${opt.value}`}
-                  onClick={() => onSelect(opt.value)}
+                  active={active}
+                  root={{
+                    role: 'radio',
+                    'aria-checked': active,
+                    'data-testid': `entity-state-${opt.value}`,
+                    onClick: () => onSelect(opt.value),
+                  }}
                 >
                   {opt.label}
-                </button>
+                </SegmentedPillBtn>
               );
             })}
-          </div>
+          </SegmentedPillGroup>
         ) : (
           <div className="dw-states-dropdown" ref={wrapRef}>
             <button
@@ -360,24 +371,25 @@ export function StatesSection(props: StatesSectionProps) {
           {Array.from(groupedVariants.entries()).map(([groupName, items]) => (
             <div key={groupName} className="dw-variant-group-row" data-testid={`variant-group-${groupName}`}>
               <span className="dw-variant-group-label">{groupName}</span>
-              <div className="dw-form-segmented" role="radiogroup" aria-label={groupName}>
+              <SegmentedPillGroup root={{ role: 'radiogroup', 'aria-label': groupName }}>
                 {items.map((item) => {
                   const active = Boolean(item.active);
                   return (
-                    <button
+                    <SegmentedPillBtn
                       key={item.id}
-                      type="button"
-                      role="radio"
-                      aria-checked={active}
-                      className={`dw-form-seg-btn${active ? ' dw-form-seg-btn--active' : ''}`}
-                      data-testid={`variant-group-option-${item.id}`}
-                      onClick={() => props.onToggleVariant?.(item.id, true, groupName)}
+                      active={active}
+                      root={{
+                        role: 'radio',
+                        'aria-checked': active,
+                        'data-testid': `variant-group-option-${item.id}`,
+                        onClick: () => props.onToggleVariant?.(item.id, true, groupName),
+                      }}
                     >
                       {item.label}
-                    </button>
+                    </SegmentedPillBtn>
                   );
                 })}
-              </div>
+              </SegmentedPillGroup>
             </div>
           ))}
         </div>

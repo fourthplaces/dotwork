@@ -1,5 +1,6 @@
 import type { Recipe } from '@fourthplaces/machine';
-import { centerTransformZoom, DEFAULT_TRANSFORM } from '@dotwork/stage-protocol';
+import { centerTransformZoom, DEFAULT_TRANSFORM, type Box } from '@dotwork/stage-protocol';
+import { resolvePeerSelectionBoxes } from '../../session/peerSelection.ts';
 import type { DotworkState } from '../../app/state.ts';
 import type { DotworkEvent } from '../../app/events.ts';
 
@@ -9,6 +10,19 @@ const ZOOM_SENSITIVITY = 100;
 const ZOOM_STEP = 1.25;
 
 const clampZoom = (z: number) => Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, z));
+
+function frameBoxIntoCanvas(cv: DotworkState['canvas'], box: Box): void {
+  const w = Math.max(200, cv.size.width || 1000);
+  const h = Math.max(200, cv.size.height || 700);
+  const z = cv.transform.z || 1;
+  const centerX = box.x + box.width / 2;
+  const centerY = box.y + box.height / 2;
+  cv.transform = {
+    ...cv.transform,
+    x: Math.round(w / 2 - centerX * z),
+    y: Math.round(h / 2 - centerY * z),
+  };
+}
 
 export const canvasReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) => {
   const cv = draft.canvas;
@@ -83,6 +97,43 @@ export const canvasReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) 
     }
     case 'ui/canvasZoomReset': {
       cv.transform = { ...DEFAULT_TRANSFORM };
+      return;
+    }
+    case 'session/followPeerToggled': {
+      const nextFollowId =
+        event.peerId === null || draft.session.followingPeerId === event.peerId
+          ? null
+          : event.peerId;
+      if (!nextFollowId) return;
+      const proj = draft.workspace.projects.find((p) => p.id === draft.workspace.openProjectId);
+      const isSurfaceEngine =
+        proj?.surfaceKind === 'dom' || (proj?.surfaceKind === undefined && proj?.engine === 'html');
+      const resolved = resolvePeerSelectionBoxes({
+        collaborators: draft.session.collaborators,
+        rects: draft.stage.rects,
+        pcInterface: draft.stage.pcInterface,
+        entities: draft.stage.entities,
+        isSurfaceEngine,
+        stageSize: cv.size,
+      }).find((p) => p.peerId === nextFollowId);
+      if (resolved) frameBoxIntoCanvas(cv, resolved.box);
+      return;
+    }
+    case 'session/collaboratorsUpdated': {
+      const followId = draft.session.followingPeerId;
+      if (!followId) return;
+      const proj = draft.workspace.projects.find((p) => p.id === draft.workspace.openProjectId);
+      const isSurfaceEngine =
+        proj?.surfaceKind === 'dom' || (proj?.surfaceKind === undefined && proj?.engine === 'html');
+      const resolved = resolvePeerSelectionBoxes({
+        collaborators: event.collaborators,
+        rects: draft.stage.rects,
+        pcInterface: draft.stage.pcInterface,
+        entities: draft.stage.entities,
+        isSurfaceEngine,
+        stageSize: cv.size,
+      }).find((p) => p.peerId === followId);
+      if (resolved) frameBoxIntoCanvas(cv, resolved.box);
       return;
     }
     case 'ui/commentModeToggled': {

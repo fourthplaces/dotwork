@@ -1,4 +1,9 @@
 import { IconMinus, IconPlus } from '../../primitives/Icons.tsx';
+import {
+  StageToolbarPill,
+  StageToolBtn,
+  StageToolSep,
+} from '../../studio-ui.dotproj/pc/stage-chrome.pc.tsx';
 
 export type BoardChromeProps = {
   view: 'board' | 'graph';
@@ -27,7 +32,7 @@ export function BoardChrome(props: BoardChromeProps) {
           {props.externalNote}
         </div>
       ) : null}
-      <div className="dw-toolbar" role="toolbar" aria-label="Board tools" data-testid="board-toolbar">
+      <StageToolbarPill root={{ role: 'toolbar', 'aria-label': 'Board tools', 'data-testid': 'board-toolbar' }}>
         <div className="dw-seg dw-lt-seg" role="tablist" aria-label="View">
           <button
             type="button"
@@ -52,7 +57,7 @@ export function BoardChrome(props: BoardChromeProps) {
             Graph
           </button>
         </div>
-        <span className="dw-tool-sep" aria-hidden="true" />
+        <StageToolSep root={{ 'aria-hidden': true }} />
         {props.view === 'board' ? (
           <>
             <div className="dw-zoom-group">
@@ -72,42 +77,48 @@ export function BoardChrome(props: BoardChromeProps) {
                 <IconPlus />
               </button>
             </div>
-            <span className="dw-tool-sep" aria-hidden="true" />
+            <StageToolSep root={{ 'aria-hidden': true }} />
           </>
         ) : null}
-        <button
-          type="button"
-          className={`dw-tool-btn dw-lt-text-btn${props.drawerOpen ? ' dw-tool-btn--active' : ''}`}
-          title="Activity and log (⇧⌘Y)"
-          aria-pressed={props.drawerOpen}
-          data-testid="drawer-toggle"
-          onClick={props.onToggleDrawer}
+        <StageToolBtn
+          active={props.drawerOpen}
+          className="dw-lt-text-btn"
+          root={{
+            title: 'Activity and log (⇧⌘Y)',
+            'aria-pressed': props.drawerOpen,
+            'data-testid': 'drawer-toggle',
+            onClick: props.onToggleDrawer,
+          }}
         >
           Activity
-        </button>
-        <span className="dw-tool-sep" aria-hidden="true" />
-        <button
-          type="button"
-          className="dw-tool-btn dw-lt-text-btn"
-          title="Reload from disk"
-          data-testid="board-reload"
-          onClick={props.onReload}
+        </StageToolBtn>
+        <StageToolSep root={{ 'aria-hidden': true }} />
+        <StageToolBtn
+          className="dw-lt-text-btn"
+          root={{
+            title: 'Reload from disk',
+            'data-testid': 'board-reload',
+            onClick: props.onReload,
+          }}
         >
           Reload
-        </button>
+        </StageToolBtn>
         {props.live ? (
-          <button
-            type="button"
-            className={`dw-tool-btn dw-lt-text-btn${props.dirty ? ' dw-tool-btn--active' : ''}`}
-            title="Save the board (⌘S)"
-            data-testid="board-save"
+          <StageToolBtn
+            active={props.dirty}
             disabled={props.saving}
-            onClick={props.onSave}
+            className="dw-lt-text-btn"
+            root={{
+              title: 'Save the board (⌘S)',
+              'data-testid': 'board-save',
+              disabled: props.saving,
+              onClick: props.onSave,
+            }}
           >
             {props.saving ? 'Saving…' : props.dirty ? 'Save' : 'Saved'}
-          </button>
+          </StageToolBtn>
         ) : null}
-      </div>
+      </StageToolbarPill>
     </div>
   );
 }

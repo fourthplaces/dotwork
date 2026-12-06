@@ -1,3 +1,8 @@
+import {
+  PipelinePillBar,
+  PipelineStageBtn,
+} from '../../studio-ui.dotproj/pc/stage-chrome.pc.tsx';
+
 export type PipelineStageId = 'doodle' | 'study' | 'layers' | 'canvas';
 
 export type PipelineStudyOption = {
@@ -31,7 +36,7 @@ const STAGES: Array<{ id: PipelineStageId; label: string }> = [
 export function PipelineStrip(props: PipelineStripProps) {
   return (
     <div className="dw-pipeline-wrap" data-testid="pipeline-strip">
-      <div className="dw-pipeline-pill" role="tablist" aria-label="Creation pipeline stages">
+      <PipelinePillBar root={{ role: 'tablist', 'aria-label': 'Creation pipeline stages' }}>
         {STAGES.map((st, idx) => {
           const isActive = props.activeStage === st.id;
           const disabled =
@@ -41,22 +46,20 @@ export function PipelineStrip(props: PipelineStripProps) {
           return (
             <span key={st.id} className="dw-pipeline-step">
               {idx > 0 ? <span className="dw-pipeline-sep" aria-hidden="true">›</span> : null}
-              <button
-                type="button"
-                role="tab"
-                aria-selected={isActive}
+              <PipelineStageBtn
+                active={isActive}
                 disabled={disabled}
-                data-testid={`pipeline-stage-${st.id}`}
-                className={
-                  'dw-pipeline-btn' +
-                  (isActive ? ' dw-pipeline-btn--active' : '') +
-                  (disabled ? ' dw-pipeline-btn--disabled' : '')
-                }
-                onClick={() => props.onSelectStage(st.id)}
+                root={{
+                  role: 'tab',
+                  'aria-selected': isActive,
+                  disabled,
+                  'data-testid': `pipeline-stage-${st.id}`,
+                  onClick: () => props.onSelectStage(st.id),
+                }}
               >
                 <span>{st.label}</span>
                 {countBadge ? <span className="dw-pipeline-count">{countBadge}</span> : null}
-              </button>
+              </PipelineStageBtn>
             </span>
           );
         })}
@@ -66,7 +69,7 @@ export function PipelineStrip(props: PipelineStripProps) {
             {props.playbookCount > 0 ? ` · ${props.playbookCount} ★` : ''}
           </span>
         ) : null}
-      </div>
+      </PipelinePillBar>
 
       {props.activeStage === 'doodle' ? (
         <div className="dw-pipeline-card" data-testid="pipeline-doodle-card">

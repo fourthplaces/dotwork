@@ -1252,8 +1252,12 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
 
       const captureCurrentPngAsync = async (): Promise<string | null> => {
         const candidate = findActiveCanvas();
-        if (!candidate) return null;
-        return captureCanvasPngAsync(candidate);
+        if (candidate) return captureCanvasPngAsync(candidate);
+        const captured = await hostRef.current?.captureFrame?.({ format: 'png' });
+        if (captured?.dataUrl && captured.dataUrl.startsWith('data:image/png')) {
+          return captured.dataUrl;
+        }
+        return null;
       };
 
       const restoreBaseline = () => {

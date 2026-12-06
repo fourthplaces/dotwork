@@ -21,6 +21,20 @@
       "active": false
     },
     {
+      "id": "right-panel",
+      "path": "right-panel.pc",
+      "target": "html",
+      "label": "Right Panel",
+      "active": false
+    },
+    {
+      "id": "stage-chrome",
+      "path": "stage-chrome.pc",
+      "target": "html",
+      "label": "Stage Chrome",
+      "active": false
+    },
+    {
       "id": "preview-hud",
       "path": "preview-hud.pc",
       "target": "html",

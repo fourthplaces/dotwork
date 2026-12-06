@@ -1,0 +1,236 @@
+target html
+
+import "./tokens.pc" as theme
+
+/**
+ * Right Sidebar & Design Inspector components for Dotwork Studio.
+ * Compiled via `pc-react` into `right-panel.pc.tsx` + hash-scoped `right-panel.pc.css`.
+ */
+public component PanelTabsHead {
+  render header root {
+    style {
+      height: 40px
+      padding: { top: 0, right: 8px, bottom: 0, left: 12px }
+      borderBottom: { width: 1px, style: solid, color: theme.border }
+      display: flex
+      alignItems: center
+      justifyContent: space-between
+      gap: 8px
+      flexShrink: 0
+    }
+
+    div tabs {
+      style {
+        display: flex
+        alignItems: stretch
+        gap: 16px
+        height: 100%
+        minWidth: 0
+      }
+      slot tabs
+    }
+
+    div actions {
+      style {
+        display: inline-flex
+        alignItems: center
+        gap: 4px
+        flexShrink: 0
+      }
+      slot actions
+    }
+  }
+}
+
+public component PanelUnderlineTab {
+  variant active
+  variant hovered trigger { hovered }
+
+  render button root(type: "button") {
+    style {
+      position: relative
+      height: 100%
+      padding: { x: 2px, y: 0 }
+      background: transparent
+      border: none
+      borderBottom: { width: 2px, style: solid, color: transparent }
+      font: { family: inherit, size: theme.textSm, weight: 500, letterSpacing: -0.01em }
+      color: theme.muted
+      display: inline-flex
+      alignItems: center
+      cursor: pointer
+      transition: color 120ms ease, border-color 120ms ease
+    }
+    style variant hovered {
+      color: theme.prose
+    }
+    style variant active {
+      color: theme.ink
+      borderBottom: { width: 2px, style: solid, color: theme.ink }
+    }
+
+    slot children {
+      text "Design"
+    }
+  }
+}
+
+public component ScopeSubhead {
+  render div root {
+    style {
+      padding: { x: 12px, y: 7px }
+      borderBottom: { width: 1px, style: solid, color: theme.border }
+      display: flex
+      alignItems: center
+      gap: 6px
+      background: rgba(236, 235, 230, 0.02)
+      flexShrink: 0
+    }
+
+    slot children {
+      text "Selection Scope"
+    }
+  }
+}
+
+public component SegmentedPillGroup {
+  render div root {
+    style {
+      display: flex
+      alignItems: center
+      gap: 2px
+      padding: 2px
+      radius: 7px
+      background: rgba(255, 255, 255, 0.04)
+      border: { width: 1px, style: solid, color: rgba(255, 255, 255, 0.07) }
+    }
+
+    slot children
+  }
+}
+
+public component SegmentedPillBtn {
+  variant active
+  variant hovered trigger { hovered }
+
+  render button root(type: "button") {
+    style {
+      flex: 1
+      minWidth: 0
+      height: 23px
+      padding: { x: 7px, y: 0 }
+      border: none
+      radius: theme.radiusSm
+      background: transparent
+      color: theme.muted
+      font: { family: inherit, size: 11px, weight: 500 }
+      cursor: pointer
+      overflow: hidden
+      textOverflow: ellipsis
+      whiteSpace: nowrap
+      transition: background 100ms ease, color 100ms ease
+    }
+    style variant hovered {
+      color: theme.ink
+    }
+    style variant active {
+      background: rgba(236, 235, 230, 0.14)
+      color: theme.ink
+      font: { weight: 560 }
+    }
+
+    slot children {
+      text "Option"
+    }
+  }
+}
+
+public component CollapsibleSection {
+  variant open
+  variant inherited
+  variant headHovered trigger { hovered }
+
+  render section root {
+    style {
+      borderBottom: { width: 1px, style: solid, color: theme.border }
+      display: flex
+      flexDirection: column
+      padding: 0
+      gap: 0
+    }
+
+    button head(type: "button") {
+      style {
+        width: 100%
+        padding: { x: 14px, y: 11px }
+        border: none
+        background: transparent
+        display: flex
+        alignItems: center
+        justifyContent: space-between
+        gap: 8px
+        textAlign: left
+        color: theme.prose
+        font: { family: inherit, size: theme.textXs, weight: 550 }
+        cursor: pointer
+        transition: background 110ms ease, color 110ms ease
+      }
+      style variant headHovered {
+        background: rgba(236, 235, 230, 0.035)
+      }
+
+      span headLeft {
+        style {
+          display: inline-flex
+          alignItems: center
+          gap: 6px
+          minWidth: 0
+        }
+
+        span chevron {
+          style {
+            display: inline-flex
+            alignItems: center
+            justifyContent: center
+            color: theme.faint
+            flexShrink: 0
+          }
+          slot chevron
+        }
+
+        span titleText {
+          style {
+            font: { size: theme.text2xs, weight: 600, letterSpacing: 0.05em }
+            textTransform: uppercase
+            color: theme.muted
+          }
+          slot title {
+            text "Transition"
+          }
+        }
+      }
+
+      span summaryText {
+        style {
+          font: { size: 10.5px }
+          color: theme.muted
+          overflow: hidden
+          textOverflow: ellipsis
+          whiteSpace: nowrap
+          maxWidth: 120px
+        }
+        style variant inherited {
+          color: theme.faint
+        }
+        slot summary
+      }
+    }
+
+    div body {
+      style {
+        padding: { top: 0, right: 0, bottom: 2px, left: 0 }
+      }
+      slot body
+    }
+  }
+}

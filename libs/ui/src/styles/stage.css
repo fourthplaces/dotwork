@@ -48,6 +48,8 @@
 }
 
 .dw-presence-chip {
+  pointer-events: auto;
+  cursor: pointer;
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -64,6 +66,32 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  transition: border-color 120ms ease, background 120ms ease;
+}
+
+.dw-presence-chip:hover {
+  border-color: rgba(110, 231, 183, 0.55);
+}
+
+.dw-presence-chip--following {
+  border-color: rgba(110, 231, 183, 0.85);
+  background: rgba(16, 36, 30, 0.92);
+}
+
+.dw-presence-follow {
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.07);
+  color: var(--dw-muted);
+}
+
+.dw-presence-chip--following .dw-presence-follow {
+  background: rgba(110, 231, 183, 0.2);
+  color: #6ee7b7;
 }
 
 .dw-presence-dot {
@@ -404,6 +432,21 @@
   box-shadow: none;
 }
 
+.dw-selectable--peer {
+  border: 1.5px solid #6ee7b7;
+  box-shadow:
+    0 0 0 1px rgba(10, 12, 16, 0.6),
+    0 0 18px rgba(110, 231, 183, 0.25);
+  transition: left 140ms ease, top 140ms ease, width 140ms ease, height 140ms ease;
+}
+
+.dw-selectable--peer .dw-selectable-chip {
+  background: #6ee7b7;
+  color: #062119;
+  border: 1px solid rgba(6, 33, 25, 0.35);
+  font-weight: 600;
+}
+
 /* Pins Overlay */
 .dw-pin-marker {
   position: absolute;
@@ -593,56 +636,7 @@
   color: var(--dw-prose);
 }
 
-/* Unified Figma-style floating toolbar */
-.dw-toolbar {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  height: 38px;
-  padding: 4px;
-  border-radius: 10px;
-  background: var(--dw-panel-strong);
-  backdrop-filter: blur(24px) saturate(1.15);
-  -webkit-backdrop-filter: blur(24px) saturate(1.15);
-  border: 1px solid var(--dw-border);
-  box-shadow:
-    0 12px 32px rgba(0, 0, 0, 0.48),
-    inset 0 1px 0 rgba(255, 255, 255, 0.04);
-}
-
-.dw-tool-btn {
-  width: 30px;
-  height: 30px;
-  border-radius: 7px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--dw-prose);
-  transition: background 110ms ease, color 110ms ease;
-}
-
-.dw-tool-btn:hover {
-  background: rgba(236, 235, 230, 0.09);
-  color: var(--dw-ink);
-}
-
-.dw-tool-btn--active {
-  background: var(--dw-ivory);
-  color: var(--dw-ivory-ink);
-}
-
-.dw-tool-btn--active:hover {
-  background: var(--dw-ivory);
-  color: var(--dw-ivory-ink);
-}
-
-.dw-tool-sep {
-  width: 1px;
-  height: 18px;
-  margin: 0 4px;
-  background: var(--dw-border);
-  flex-shrink: 0;
-}
+/* Unified floating toolbar & separators migrated to studio-ui.dotproj/pc/stage-chrome.pc */
 
 .dw-zoom-group {
   display: inline-flex;

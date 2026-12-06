@@ -13,6 +13,7 @@ import {
 } from '@dotwork/ui';
 import { gesturePathToSvgD, simplifyGesturePath } from '../session/agentUi.ts';
 import { splitPcLayerTree } from '../session/pcLayerTree.ts';
+import type { PcMutationOp } from '../session/types.ts';
 import { useDotwork, useSend } from '../app/hooks.ts';
 import {
   selectActiveBranch,
@@ -20,6 +21,7 @@ import {
   selectEntityRows,
   selectHighlightedBox,
   selectInspectorSections,
+  selectPeerSelectionBoxes,
   selectSelectedBox,
   selectVisiblePins,
 } from '../app/selectors.ts';
@@ -41,6 +43,7 @@ export function Stage(props: {
   onBoardCanvasElement: (canvasId: string, el: HTMLCanvasElement | null) => void;
   onCaptureFilmstrip?: () => void;
   onScrubFilmstripTime?: (timeSecs: number) => void;
+  onPcLayerMutate?: (op: PcMutationOp, label?: string) => void;
 }) {
   const send = useSend();
   const project = useDotwork(selectActiveProject);
@@ -57,6 +60,7 @@ export function Stage(props: {
   const previewMode = useDotwork((s) => s.workspace.previewMode);
   const previewViewport = useDotwork((s) => s.workspace.previewViewport);
   const pcTree = useDotwork((s) => s.session.pcTree);
+  const peerSelections = useDotwork(selectPeerSelectionBoxes);
   const pcInterface = useDotwork((s) => s.stage.pcInterface);
   const activeSceneIndex = useDotwork((s) => s.stage.sceneIndex);
   const playing = useDotwork((s) => s.stage.playing);
@@ -92,6 +96,9 @@ export function Stage(props: {
 
   const moveStartRef = useRef<{ x: number; y: number } | null>(null);
   const resizeStartRef = useRef<number | null>(null);
+  const frameStartBoxRef = useRef<{ x: number; y: number; width: number; height: number } | null>(
+    null,
+  );
   const [liveStroke, setLiveStroke] = useState<Array<[number, number]> | null>(null);
   const strokeRef = useRef<Array<[number, number]>>([]);
   const drawingRef = useRef(false);
@@ -119,6 +126,20 @@ export function Stage(props: {
   const selectedEntitySize = selected ? findNumericControl('entity.size') : null;
   const canMoveSelected = Boolean(selected && selectedEntityX !== null && selectedEntityY !== null);
   const canResizeSelected = Boolean(selected && selectedEntitySize !== null);
+
+  const isSurfaceEngine =
+    project?.surfaceKind === 'dom' ||
+    (project?.surfaceKind === undefined && project?.engine === 'html');
+  const selectedHtmlFrameTargetId = (() => {
+    if (!isSurfaceEngine || !selected || !props.onPcLayerMutate) return null;
+    const match = /^frame:(\d+)$/.exec(selected.entity.id);
+    if (!match) return null;
+    const frameIdx = Number(match[1]);
+    const comp = pcInterface?.components?.[frameIdx];
+    if (comp) return comp.rootSourceId || comp.name;
+    const topNode = pcTree?.nodes?.[frameIdx];
+    return topNode?.sourceId ?? null;
+  })();
 
   const manifest = (baseBook as { layeredManifest?: LayeredManifest } | null)?.layeredManifest ?? null;
   const manifestLayers = manifest?.layers ?? [];
@@ -189,9 +210,6 @@ export function Stage(props: {
     label: n.text,
   }));
 
-  const isSurfaceEngine =
-    project?.surfaceKind === 'dom' ||
-    (project?.surfaceKind === undefined && project?.engine === 'html');
   const canvasEngineKey = isSurfaceEngine
     ? `surface:${project?.targetId ?? project?.engine ?? 'dom'}:${project?.pcPath ?? project?.id ?? 'main'}`
     : project?.renderModuleId
@@ -300,6 +318,7 @@ export function Stage(props: {
           !placingComment &&
           !draftPin &&
           pinItems.length === 0 &&
+          peerSelections.length === 0 &&
           !selected &&
           !highlighted) ? null : (
           <ToolsLayer
@@ -324,6 +343,7 @@ export function Stage(props: {
                   }
                 : null
             }
+            peerSelections={peerSelections}
             pins={pinItems}
             draftPin={
               draftPin
@@ -332,7 +352,29 @@ export function Stage(props: {
             }
             onCanvasClick={(point, altKey) => send({ type: 'ui/canvasClicked', point, altKey })}
             onMoveSelected={
-              canMoveSelected && selected
+              selectedHtmlFrameTargetId && selected && props.onPcLayerMutate
+                ? (dxScreen, dyScreen, phase) => {
+                    if (phase === 'start') {
+                      frameStartBoxRef.current = { ...selected.box };
+                      return;
+                    }
+                    if (phase !== 'end') return;
+                    const base = frameStartBoxRef.current ?? selected.box;
+                    frameStartBoxRef.current = null;
+                    const scale = Math.max(0.1, transform.z || 1);
+                    props.onPcLayerMutate?.(
+                      {
+                        op: 'setFrameBounds',
+                        targetId: selectedHtmlFrameTargetId,
+                        x: Math.round(base.x + dxScreen / scale),
+                        y: Math.round(base.y + dyScreen / scale),
+                        width: Math.max(80, Math.round(base.width)),
+                        height: Math.max(40, Math.round(base.height)),
+                      },
+                      `Move frame ${selected.entity.name}`,
+                    );
+                  }
+                : canMoveSelected && selected
                 ? (dxScreen, dyScreen, phase, coalesceKey) => {
                     if (phase === 'start') {
                       moveStartRef.current = {
@@ -374,7 +416,28 @@ export function Stage(props: {
                 : undefined
             }
             onResizeSelected={
-              canResizeSelected && selected
+              selectedHtmlFrameTargetId && selected && props.onPcLayerMutate
+                ? (scaleRatio, phase) => {
+                    if (phase === 'start') {
+                      frameStartBoxRef.current = { ...selected.box };
+                      return;
+                    }
+                    if (phase !== 'end') return;
+                    const base = frameStartBoxRef.current ?? selected.box;
+                    frameStartBoxRef.current = null;
+                    props.onPcLayerMutate?.(
+                      {
+                        op: 'setFrameBounds',
+                        targetId: selectedHtmlFrameTargetId,
+                        x: Math.round(base.x),
+                        y: Math.round(base.y),
+                        width: Math.max(80, Math.round(base.width * scaleRatio)),
+                        height: Math.max(40, Math.round(base.height * scaleRatio)),
+                      },
+                      `Resize frame ${selected.entity.name}`,
+                    );
+                  }
+                : canResizeSelected && selected
                 ? (scaleRatio, phase, coalesceKey) => {
                     if (phase === 'start') {
                       resizeStartRef.current = selectedEntitySize ?? 1.0;
@@ -397,7 +460,21 @@ export function Stage(props: {
                 : undefined
             }
             onNudgeSelected={
-              canMoveSelected && selected
+              selectedHtmlFrameTargetId && selected && props.onPcLayerMutate
+                ? (dxNorm, dyNorm) => {
+                    props.onPcLayerMutate?.(
+                      {
+                        op: 'setFrameBounds',
+                        targetId: selectedHtmlFrameTargetId,
+                        x: Math.round(selected.box.x + dxNorm * 200),
+                        y: Math.round(selected.box.y + dyNorm * 200),
+                        width: Math.max(80, Math.round(selected.box.width)),
+                        height: Math.max(40, Math.round(selected.box.height)),
+                      },
+                      `Nudge frame ${selected.entity.name}`,
+                    );
+                  }
+                : canMoveSelected && selected
                 ? (dxNorm, dyNorm) => {
                     if (dxNorm !== 0) {
                       const nextX = Math.max(

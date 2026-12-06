@@ -24,18 +24,7 @@
   pointer-events: none;
 }
 
-.dw-pipeline-pill {
-  pointer-events: auto;
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  padding: 4px 8px;
-  border-radius: 999px;
-  background: rgba(16, 18, 24, 0.78);
-  border: 1px solid var(--dw-border-strong);
-  backdrop-filter: blur(16px);
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
-}
+/* Pipeline pill & stage buttons migrated to studio-ui.dotproj/pc/stage-chrome.pc */
 
 .dw-pipeline-step {
   display: inline-flex;
@@ -48,37 +37,6 @@
   font-size: 11px;
   padding: 0 2px;
   user-select: none;
-}
-
-.dw-pipeline-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 4px 10px;
-  border-radius: 999px;
-  border: 1px solid transparent;
-  background: transparent;
-  color: var(--dw-muted);
-  font-size: 11.5px;
-  font-weight: 500;
-  cursor: pointer;
-  transition: background 140ms ease, color 140ms ease, border-color 140ms ease;
-}
-
-.dw-pipeline-btn:hover:not(:disabled) {
-  color: var(--dw-ink);
-  background: rgba(255, 255, 255, 0.06);
-}
-
-.dw-pipeline-btn--active {
-  color: var(--dw-ivory-ink);
-  background: var(--dw-ivory);
-  border-color: var(--dw-ivory);
-}
-
-.dw-pipeline-btn--disabled {
-  opacity: 0.35;
-  cursor: not-allowed;
 }
 
 .dw-pipeline-count {

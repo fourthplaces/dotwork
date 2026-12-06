@@ -82,6 +82,7 @@ export function App(props: {
             onBoardCanvasElement={props.onBoardCanvasElement}
             onCaptureFilmstrip={props.onCaptureFilmstrip}
             onScrubFilmstripTime={props.onScrubFilmstripTime}
+            onPcLayerMutate={props.onPcLayerMutate}
           />
           <LeftPanel
             onBackHome={props.onBackHome}

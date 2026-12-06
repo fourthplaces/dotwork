@@ -1,0 +1,150 @@
+:root {
+  --theme-bg: #0a0a0d;
+  --theme-surface: #121216;
+  --theme-surfaceHover: #1c1c22;
+  --theme-border: #24242c;
+  --theme-borderStrong: #343440;
+  --theme-ink: #f3f2ed;
+  --theme-prose: #d4d3ce;
+  --theme-muted: #8d8c88;
+  --theme-faint: #5f5e5a;
+  --theme-componentInk: #e9d5ff;
+  --theme-instanceInk: #dfc3ff;
+  --theme-slotBlue: #6095ff;
+  --theme-slotText: #bfdbfe;
+  --theme-canvasGreen: #6ee7b7;
+  --theme-dangerInk: #fca5a5;
+  --theme-space1: 4px;
+  --theme-space2: 8px;
+  --theme-space3: 12px;
+  --theme-radiusSm: 5px;
+  --theme-radiusMd: 8px;
+  --theme-radiusPill: 999px;
+  --theme-text2xs: 10px;
+  --theme-textXs: 11.5px;
+  --theme-textSm: 12px;
+}
+
+._pc_FloatingPanelCard_aside_33b24ef7_23 {
+  background: var(--theme-surface, #121216);
+  border: none;
+  bottom: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  position: fixed;
+  top: 0;
+  z-index: 20;
+}
+
+._pc_FloatingPanelCard_aside_33b24ef7_23.v-left {
+  border-right: 1px solid var(--theme-border, #24242c);
+  left: 0;
+  width: 248px;
+}
+
+._pc_FloatingPanelCard_aside_33b24ef7_23.v-right {
+  border-left: 1px solid var(--theme-border, #24242c);
+  right: 0;
+  width: 300px;
+}
+
+._pc_StageToolbarPill_div_33b24ef7_37 {
+  align-items: center;
+  backdrop-filter: blur(24px);
+  background: rgba(15, 15, 19, 0.92);
+  border: 1px solid var(--theme-border, #24242c);
+  display: inline-flex;
+  gap: 2px;
+  height: 38px;
+  padding: 4px;
+  border-radius: 10px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.48);
+}
+
+._pc_StageToolBtn_button_33b24ef7_68 {
+  align-items: center;
+  background: transparent;
+  border: none;
+  color: var(--theme-prose, #d4d3ce);
+  cursor: pointer;
+  display: inline-flex;
+  height: 30px;
+  justify-content: center;
+  border-radius: 7px;
+  transition: background 110ms ease, color 110ms ease;
+  width: 30px;
+}
+
+._pc_StageToolBtn_button_33b24ef7_68.v-compact {
+  height: 26px;
+  width: 26px;
+}
+
+._pc_StageToolBtn_button_33b24ef7_68.v-hovered {
+  background: rgba(236, 235, 230, 0.09);
+  color: var(--theme-ink, #f3f2ed);
+}
+
+._pc_StageToolBtn_button_33b24ef7_68.v-active {
+  background: var(--theme-ink, #f3f2ed);
+  color: var(--theme-bg, #0a0a0d);
+}
+
+._pc_StageToolBtn_button_33b24ef7_68.v-disabled {
+  cursor: default;
+  opacity: 0.28;
+}
+
+._pc_StageToolSep_span_33b24ef7_76 {
+  background: var(--theme-border, #24242c);
+  flex-shrink: 0;
+  height: 18px;
+  margin: 0 4px;
+  width: 1px;
+}
+
+._pc_PipelinePillBar_div_33b24ef7_90 {
+  align-items: center;
+  backdrop-filter: blur(16px);
+  background: rgba(16, 18, 24, 0.84);
+  border: 1px solid var(--theme-borderStrong, #343440);
+  display: inline-flex;
+  gap: 2px;
+  padding: 4px 8px;
+  pointer-events: auto;
+  border-radius: var(--theme-radiusPill, 999px);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+}
+
+._pc_PipelineStageBtn_button_33b24ef7_119 {
+  align-items: center;
+  background: transparent;
+  border: 1px solid transparent;
+  color: var(--theme-muted, #8d8c88);
+  cursor: pointer;
+  display: inline-flex;
+  font-family: inherit;
+  font-size: var(--theme-textXs, 11.5px);
+  font-weight: 500;
+  gap: 4px;
+  padding: 4px 10px;
+  border-radius: var(--theme-radiusPill, 999px);
+  transition: background 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+
+._pc_PipelineStageBtn_button_33b24ef7_119.v-hovered {
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--theme-ink, #f3f2ed);
+}
+
+._pc_PipelineStageBtn_button_33b24ef7_119.v-active {
+  background: var(--theme-ink, #f3f2ed);
+  border: 1px solid var(--theme-ink, #f3f2ed);
+  color: var(--theme-bg, #0a0a0d);
+}
+
+._pc_PipelineStageBtn_button_33b24ef7_119.v-disabled {
+  cursor: not-allowed;
+  opacity: 0.35;
+}

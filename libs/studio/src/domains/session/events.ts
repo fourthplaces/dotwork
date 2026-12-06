@@ -7,6 +7,7 @@ export type SessionDomainEvent =
   | { type: 'session/stagingCleared' }
   | { type: 'session/pcTreeUpdated'; tree: PcLayerTree | null }
   | { type: 'session/collaboratorsUpdated'; collaborators: ParticipantPresence[] }
+  | { type: 'session/followPeerToggled'; peerId: string | null }
   | { type: 'session/agentStepReceived'; step: SessionAgentStepItem }
   | { type: 'session/agentStepsCleared' }
   | { type: 'ui/sketchPathToggled' }

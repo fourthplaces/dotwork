@@ -8,6 +8,7 @@ export function SessionOverlays(props: {
 }) {
   const send = useSend();
   const collaborators = useDotwork((s) => s.session.collaborators);
+  const followingPeerId = useDotwork((s) => s.session.followingPeerId);
   const staging = useDotwork((s) => s.session.staging);
   const { sessionClient, onRecordRecentEdit } = props;
 
@@ -22,11 +23,20 @@ export function SessionOverlays(props: {
               peer.focus?.activeStateLabel ||
               null;
             const statusText = peer.activity?.label || peer.activity?.status || null;
+            const isFollowing = followingPeerId === peer.id;
             return (
-              <div
+              <button
                 key={peer.id}
-                className={`dw-presence-chip dw-presence-chip--${peer.kind}`}
-                title={[peer.name, statusText, scopeLabel].filter(Boolean).join(' · ')}
+                type="button"
+                className={`dw-presence-chip dw-presence-chip--${peer.kind}${isFollowing ? ' dw-presence-chip--following' : ''}`}
+                aria-pressed={isFollowing}
+                data-testid={`presence-chip-${peer.id}`}
+                title={
+                  isFollowing
+                    ? `Following ${peer.name} (click to unfollow)`
+                    : `Click to follow ${peer.name}'s live selection on canvas`
+                }
+                onClick={() => send({ type: 'session/followPeerToggled', peerId: peer.id })}
               >
                 <span
                   className={`dw-presence-dot${peer.kind === 'agent' ? ' dw-presence-dot--pulse' : ''}`}
@@ -34,7 +44,8 @@ export function SessionOverlays(props: {
                 <span className="dw-presence-name">{peer.name}</span>
                 {statusText ? <span className="dw-presence-meta">{statusText}</span> : null}
                 {scopeLabel ? <span className="dw-presence-scope">{scopeLabel}</span> : null}
-              </div>
+                <span className="dw-presence-follow">{isFollowing ? 'Following' : 'Follow'}</span>
+              </button>
             );
           })}
         </div>

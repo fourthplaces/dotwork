@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react';
+import { FloatingPanelCard } from '../studio-ui.dotproj/pc/stage-chrome.pc.tsx';
 
 export type FloatingPanelProps = {
   side: 'left' | 'right';
@@ -9,11 +10,12 @@ export type FloatingPanelProps = {
 /** Shared floating translucent card used by BOTH Left & Right sidebars (Rule U2). */
 export function FloatingPanel({ side, children, ariaLabel }: FloatingPanelProps) {
   return (
-    <aside
-      className={`dw-floating-panel dw-floating-panel--${side}`}
-      aria-label={ariaLabel}
+    <FloatingPanelCard
+      side={side}
+      className="dw-floating-panel"
+      root={{ 'aria-label': ariaLabel }}
     >
       {children}
-    </aside>
+    </FloatingPanelCard>
   );
 }

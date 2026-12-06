@@ -464,11 +464,33 @@ impl SessionStore {
         activity: ParticipantActivity,
         ttl_ms: Option<u64>,
     ) {
+        self.set_agent_selection(session_id, agent_id, name, None, None, activity, ttl_ms);
+    }
+
+    /// Unified multiplayer selection + activity publisher for AI agents — uses the EXACT same
+    /// `ParticipantPresence` + `StudioFocus` + `presence_changed` seam as human collaborators.
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_agent_selection(
+        &self,
+        session_id: &str,
+        agent_id: &str,
+        name: &str,
+        target_id: Option<String>,
+        target_label: Option<String>,
+        activity: ParticipantActivity,
+        ttl_ms: Option<u64>,
+    ) {
+        let focus = target_id.as_ref().map(|tid| StudioFocus {
+            selected_layer_id: Some(tid.clone()),
+            selected_entity_id: Some(tid.clone()),
+            selected_layer_name: target_label.clone().or_else(|| Some(tid.clone())),
+            ..StudioFocus::default()
+        });
         let presence = ParticipantPresence {
             id: agent_id.to_string(),
             kind: ParticipantKind::Agent,
             name: name.to_string(),
-            focus: None,
+            focus,
             activity: Some(activity),
             updated_at_ms: now_epoch_ms(),
             ttl_ms,

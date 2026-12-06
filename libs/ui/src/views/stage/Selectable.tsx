@@ -6,7 +6,7 @@ export type SelectableProps = {
   label: string;
   box: Box;
   transform: Transform;
-  variant: 'selected' | 'hover';
+  variant: 'selected' | 'hover' | 'peer';
   interactive?: boolean;
   onDragMove?: (
     dxScreen: number,
@@ -87,6 +87,7 @@ export function Selectable({
   const cls = [
     'dw-selectable',
     variant === 'hover' ? 'dw-selectable--hover' : '',
+    variant === 'peer' ? 'dw-selectable--peer' : '',
     canInteract ? 'dw-selectable--interactive' : '',
     isDragging ? 'dw-selectable--dragging' : '',
   ]
@@ -203,7 +204,13 @@ export function Selectable({
   return (
     <div
       className={cls}
-      data-testid={variant === 'selected' ? 'selected-frame' : 'hover-frame'}
+      data-testid={
+        variant === 'selected'
+          ? 'selected-frame'
+          : variant === 'peer'
+            ? 'peer-selected-frame'
+            : 'hover-frame'
+      }
       style={{
         left: `${screenLeft}px`,
         top: `${screenTop}px`,

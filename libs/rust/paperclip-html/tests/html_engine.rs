@@ -434,3 +434,84 @@ public component Card {
     assert!(insert_child.get("parent_path").is_none(), "unexpected parent_path: {insert_child}");
     assert!(insert_child["node"].get("className").is_some(), "missing node.className: {insert_child}");
 }
+
+#[test]
+fn imported_component_instances_emit_base_css_exclusive_variants_dynamic_vars_and_unquoted_font_stack() {
+    let ui_pc = r#"
+target html
+
+public component Pill {
+  prop depth = 0
+  variant tone = default | active
+  render span root {
+    style {
+      display: inline-flex
+      paddingLeft: calc(4px + depth * 12px)
+      color: #cccccc
+    }
+    style variant active {
+      color: #6ee7b7
+    }
+    slot children
+  }
+}
+"#;
+    let page_pc = r#"
+target html
+import "./ui.pc" as ui
+
+public component Page {
+  render div stage {
+    style {
+      font: { family: "Inter, -apple-system, sans-serif", size: 12px }
+    }
+    ui.Pill(tone: "active", depth: 2) {
+      text "Live"
+    }
+    ui.Pill(tone: "default", depth: 1) {
+      text "Second"
+    }
+  }
+}
+"#;
+    let mem = MemoryFileLoader::default()
+        .with_file("ui.pc", ui_pc)
+        .with_file("page.pc", page_pc);
+    let graph = PcGraph::load("page.pc", &mem).unwrap();
+    let out = lower_html_css(&graph).unwrap();
+
+    // Imported component base CSS and variant rules must be emitted exactly once
+    let pill_rule_count = out
+        .rules
+        .iter()
+        .filter(|r| r.selector.contains("_pc_Pill_span_") && !r.selector.contains(".v-active"))
+        .count();
+    assert_eq!(pill_rule_count, 1, "imported Pill base CSS must be emitted once:\n{}", out.css);
+    assert!(
+        out.css.contains(".v-active") && out.css.contains("#6ee7b7"),
+        "imported Pill exclusive variant CSS missing:\n{}",
+        out.css
+    );
+    assert!(
+        out.css.contains("font-family: Inter, -apple-system, sans-serif;"),
+        "comma-separated font stack must be unquoted:\n{}",
+        out.css
+    );
+
+    // Instance root node carries exclusive variant class `v-active` AND inline `--pc-depth: 2`
+    let root_json = serde_json::to_value(&out.components[0].root).unwrap();
+    let first_pill = &root_json["children"][0];
+    let first_cls = first_pill["className"].as_str().unwrap_or("");
+    assert!(first_cls.contains("v-active"), "expected v-active on first Pill: {first_cls}");
+    assert_eq!(
+        first_pill["attrs"]["style"].as_str().unwrap_or(""),
+        "--pc-depth: 2",
+        "expected inline dynamic CSS var on first Pill: {first_pill}"
+    );
+    let second_pill = &root_json["children"][1];
+    assert_eq!(
+        second_pill["attrs"]["style"].as_str().unwrap_or(""),
+        "--pc-depth: 1",
+        "expected inline dynamic CSS var on second Pill: {second_pill}"
+    );
+}

@@ -175,6 +175,8 @@ pub fn lower_html_css(graph: &PcGraph) -> Result<HtmlCssOutput, String> {
         keyframes: Vec::new(),
         current_dynamic_vars: BTreeMap::new(),
         active_components: BTreeSet::new(),
+        emitted_component_css: BTreeSet::new(),
+        component_dynamic_vars: BTreeMap::new(),
     };
 
     // Emit `:root` CSS custom properties for all visible tokens so runtime theming works seamlessly
@@ -216,18 +218,23 @@ pub fn lower_html_css(graph: &PcGraph) -> Result<HtmlCssOutput, String> {
                 }
             }
         }
+        let emit_base = ctx
+            .emitted_component_css
+            .insert((graph.entry.clone(), comp.name.clone()));
         let root = ctx.lower_element(
             &graph.entry,
             comp,
             render,
             &root_class,
-            None,
+            emit_base,
             &default_props,
             &BTreeMap::new(),
             &[],
         );
-        ctx.emit_component_transitions(&graph.entry, comp, &root_class);
-        ctx.emit_component_blends(&graph.entry, comp, &root_class);
+        if emit_base {
+            ctx.emit_component_transitions(&graph.entry, comp, &root_class);
+            ctx.emit_component_blends(&graph.entry, comp, &root_class);
+        }
 
         let typed_props: Vec<(Option<String>, PropDecl, String)> = comp
             .all_props()
@@ -248,6 +255,10 @@ pub fn lower_html_css(graph: &PcGraph) -> Result<HtmlCssOutput, String> {
             std::mem::take(&mut ctx.current_dynamic_vars)
                 .into_iter()
                 .collect();
+        ctx.component_dynamic_vars.insert(
+            (graph.entry.clone(), comp.name.clone()),
+            dynamic_css_vars.clone(),
+        );
 
         components.push(LoweredComponent {
             name: comp.name.clone(),
@@ -285,7 +296,7 @@ pub fn lower_html_css(graph: &PcGraph) -> Result<HtmlCssOutput, String> {
             &dummy_comp,
             frame_el,
             &cls,
-            None,
+            true,
             &BTreeMap::new(),
             &BTreeMap::new(),
             &[],
@@ -415,6 +426,8 @@ struct CssLowerCtx<'a> {
     keyframes: Vec<String>,
     current_dynamic_vars: BTreeMap<String, String>,
     active_components: BTreeSet<(String, String)>,
+    emitted_component_css: BTreeSet<(String, String)>,
+    component_dynamic_vars: BTreeMap<(String, String), Vec<(String, String)>>,
 }
 
 fn extract_lowered_script(graph: &PcGraph, file: &str, decl: &ScriptDecl) -> Option<LoweredScript> {
@@ -465,7 +478,7 @@ impl<'a> CssLowerCtx<'a> {
         owner_comp: &ComponentDecl,
         el: &ElementNode,
         root_class: &str,
-        instance_scope_class: Option<&str>,
+        emit_base_css: bool,
         prop_bindings: &BTreeMap<String, String>,
         slot_inserts: &BTreeMap<String, Vec<HtmlNode>>,
         incoming_overrides: &[IncomingOverride],
@@ -584,7 +597,7 @@ impl<'a> CssLowerCtx<'a> {
                                         owner_comp,
                                         c,
                                         root_class,
-                                        instance_scope_class,
+                                        emit_base_css,
                                         prop_bindings,
                                         slot_inserts,
                                         &[],
@@ -599,7 +612,7 @@ impl<'a> CssLowerCtx<'a> {
                                 owner_comp,
                                 other,
                                 root_class,
-                                instance_scope_class,
+                                emit_base_css,
                                 prop_bindings,
                                 slot_inserts,
                                 &[],
@@ -639,21 +652,37 @@ impl<'a> CssLowerCtx<'a> {
                     });
                 }
 
+                // Emit the target component's base CSS rules exactly ONCE per compiled graph,
+                // even when the component is imported from another `.pc` file!
+                let need_target_base_css = self.emitted_component_css.insert(comp_key.clone());
+                let saved_dynamic_vars = std::mem::take(&mut self.current_dynamic_vars);
                 let mut node = self.lower_element(
                     &target_file,
                     target_comp,
                     target_render,
                     &base_target_root,
-                    Some(&inst_scope),
+                    need_target_base_css,
                     &child_props,
                     &child_slots,
                     &child_overrides,
                 );
+                if need_target_base_css {
+                    self.emit_component_transitions(&target_file, target_comp, &base_target_root);
+                    self.emit_component_blends(&target_file, target_comp, &base_target_root);
+                    let child_dyn: Vec<(String, String)> =
+                        std::mem::take(&mut self.current_dynamic_vars)
+                            .into_iter()
+                            .collect();
+                    self.component_dynamic_vars
+                        .insert(comp_key.clone(), child_dyn);
+                }
+                self.current_dynamic_vars = saved_dynamic_vars;
                 self.active_components.remove(&comp_key);
-                // Attach instance scope class + any explicit boolean variant classes to the mounted root,
-                // and preserve same-file React component call metadata for TSX codegen.
+                // Attach instance scope class + explicit boolean & exclusive variant classes + dynamic CSS vars
+                // to the mounted root, and preserve React component call metadata for TSX codegen.
                 if let HtmlNode::Element {
                     ref mut class_name,
+                    ref mut attrs,
                     ref mut react_instance,
                     ..
                 } = node
@@ -661,19 +690,60 @@ impl<'a> CssLowerCtx<'a> {
                     let mut extra = vec![inst_scope.clone()];
                     let mut bool_variants = BTreeMap::new();
                     for v in &target_comp.variants {
-                        if let VariantKind::Boolean { name, .. } = &v.kind {
-                            if let Some((_, val)) = el.args.iter().find(|(k, _)| k == name) {
-                                let is_on =
-                                    matches!(self.graph.resolve_expr(file, val), Expr::Bool(true));
-                                bool_variants.insert(name.clone(), is_on);
-                                if is_on {
-                                    extra.push(format!("v-{}", sanitize_ident(name)));
+                        match &v.kind {
+                            VariantKind::Boolean { name, .. } => {
+                                if let Some((_, val)) = el.args.iter().find(|(k, _)| k == name) {
+                                    let is_on = matches!(
+                                        self.graph.resolve_expr(file, val),
+                                        Expr::Bool(true)
+                                    );
+                                    bool_variants.insert(name.clone(), is_on);
+                                    if is_on {
+                                        extra.push(format!("v-{}", sanitize_ident(name)));
+                                    }
+                                }
+                            }
+                            VariantKind::Exclusive { group, states, .. } => {
+                                if let Some((_, val)) = el.args.iter().find(|(k, _)| k == group) {
+                                    let resolved = self.graph.resolve_expr(file, val);
+                                    let chosen = expr_to_plain_text(&resolved);
+                                    if states.iter().any(|s| s == &chosen) {
+                                        extra.push(format!("v-{}", sanitize_ident(&chosen)));
+                                    }
+                                }
+                                for st in states {
+                                    if let Some((_, val)) = el.args.iter().find(|(k, _)| k == st) {
+                                        if matches!(
+                                            self.graph.resolve_expr(file, val),
+                                            Expr::Bool(true)
+                                        ) {
+                                            extra.push(format!("v-{}", sanitize_ident(st)));
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
                     class_name.push(' ');
                     class_name.push_str(&extra.join(" "));
+
+                    // Propagate dynamic `--pc-*` CSS vars from instance props onto the live canvas element
+                    if let Some(dyn_vars) = self.component_dynamic_vars.get(&comp_key) {
+                        let mut style_parts = Vec::new();
+                        if let Some(existing) = attrs.get("style") {
+                            if !existing.trim().is_empty() {
+                                style_parts.push(existing.trim().trim_end_matches(';').to_string());
+                            }
+                        }
+                        for (prop_name, css_var) in dyn_vars {
+                            if let Some(val) = child_props.get(prop_name) {
+                                style_parts.push(format!("{css_var}: {val}"));
+                            }
+                        }
+                        if !style_parts.is_empty() {
+                            attrs.insert("style".to_string(), style_parts.join("; "));
+                        }
+                    }
 
                     let import_namespace = if target_file == self.graph.entry {
                         None
@@ -728,7 +798,7 @@ impl<'a> CssLowerCtx<'a> {
         };
 
         // Emit explicit styles on this element (skip duplicating base rules when rendering a secondary instance)
-        if instance_scope_class.is_none() {
+        if emit_base_css {
             for style in &el.styles {
                 self.emit_style_rule(file, owner_comp, root_class, &class_name, None, style);
             }
@@ -821,7 +891,7 @@ impl<'a> CssLowerCtx<'a> {
                     owner_comp,
                     ch,
                     root_class,
-                    instance_scope_class,
+                    emit_base_css,
                     prop_bindings,
                     slot_inserts,
                     &child_overrides,
@@ -848,7 +918,7 @@ impl<'a> CssLowerCtx<'a> {
         owner_comp: &ComponentDecl,
         child: &ChildNode,
         root_class: &str,
-        instance_scope_class: Option<&str>,
+        emit_base_css: bool,
         prop_bindings: &BTreeMap<String, String>,
         slot_inserts: &BTreeMap<String, Vec<HtmlNode>>,
         incoming_overrides: &[IncomingOverride],
@@ -859,7 +929,7 @@ impl<'a> CssLowerCtx<'a> {
                 owner_comp,
                 el,
                 root_class,
-                instance_scope_class,
+                emit_base_css,
                 prop_bindings,
                 slot_inserts,
                 incoming_overrides,
@@ -886,7 +956,7 @@ impl<'a> CssLowerCtx<'a> {
                     None
                 } else {
                     let cls = scoped_class(&owner_comp.name, "text", id);
-                    if instance_scope_class.is_none() {
+                    if emit_base_css {
                         for s in styles {
                             self.emit_style_rule(file, owner_comp, root_class, &cls, None, s);
                         }
@@ -918,7 +988,7 @@ impl<'a> CssLowerCtx<'a> {
                             owner_comp,
                             c,
                             root_class,
-                            instance_scope_class,
+                            emit_base_css,
                             prop_bindings,
                             slot_inserts,
                             incoming_overrides,
@@ -939,7 +1009,7 @@ impl<'a> CssLowerCtx<'a> {
                             owner_comp,
                             c,
                             root_class,
-                            instance_scope_class,
+                            emit_base_css,
                             prop_bindings,
                             slot_inserts,
                             incoming_overrides,
@@ -1746,9 +1816,19 @@ fn css_atom_unquoted(expr: &Expr) -> String {
     }
 }
 
+fn format_font_family(expr: &Expr) -> String {
+    match expr {
+        Expr::Str(s) if s.contains(',') => s.clone(),
+        other => format_css_value(other),
+    }
+}
+
 fn format_css_prop_value(prop: &str, expr: &Expr) -> String {
     let css_prop = canonical_css_prop(prop);
-    if matches!(css_prop.as_str(), "content" | "font-family") {
+    if css_prop == "font-family" {
+        return format_font_family(expr);
+    }
+    if css_prop == "content" {
         return format_css_value(expr);
     }
     match expr {
@@ -1889,7 +1969,7 @@ fn expand_structured_css_decl(prop: &str, expr: &Expr, out: &mut Vec<(String, St
         }
         ("font", Expr::Map(entries)) => {
             if let Some(v) = map_lookup(entries, "family") {
-                out.push(("font-family".to_string(), format_css_value(v)));
+                out.push(("font-family".to_string(), format_font_family(v)));
             }
             if let Some(v) = map_lookup(entries, "size") {
                 out.push(("font-size".to_string(), css_atom_unquoted(v)));

@@ -4,268 +4,435 @@ import "./tokens.pc" as theme
 import "./primitives.pc" as ui
 import "./left-sidebar.pc" as sidebar
 import "./preview-hud.pc" as preview
+import "./right-panel.pc" as rightPanel
+import "./stage-chrome.pc" as chrome
 
 /**
- * Self-hosted Dotwork Studio UI Showcase — every component below is real `.pc`
- * compiled straight into `@dotwork/ui` via `pc-react`!
- * @frame(x: 32, y: 32, width: 960, height: 680)
+ * Artboard 1: Left Sidebar — Layers & Components Tree
+ * @frame(x: 32, y: 32, width: 276, height: 396)
  */
-public component StudioShowcase {
-  render div stage {
+public component LeftSidebarCanvas {
+  render div card {
     style {
-      display: flex
-      flexDirection: column
-      gap: 20px
-      padding: { x: 24px, y: 24px }
-      background: theme.bg
+      width: 276px
+      radius: 12px
+      border: { width: 1px, style: solid, color: theme.border }
+      background: theme.surface
       color: theme.ink
       font: { family: "Inter, -apple-system, sans-serif", size: theme.textSm }
-      minHeight: 640px
+      overflow: hidden
+      shadow: { x: 0, y: 18px, blur: 48px, color: rgba(0, 0, 0, 0.55) }
     }
 
-    div header {
+    sidebar.SidebarTabBar {
+      insert tabs {
+        sidebar.SidebarTab(active: true) {
+          text "Layers"
+        }
+        sidebar.SidebarTab {
+          text "Components"
+          insert count {
+            ui.BadgePill {
+              text "33"
+            }
+          }
+        }
+      }
+    }
+
+    sidebar.ComponentDrillBar {
+      insert title {
+        text "GlowOrb · Component"
+      }
+      insert action {
+        ui.BadgePill(tone: "slot") {
+          text "+ Slot"
+        }
+      }
+    }
+
+    div treeBody {
+      style {
+        display: flex
+        flexDirection: column
+        gap: 2px
+        padding: { x: 4px, y: 6px }
+      }
+
+      sidebar.LayerRow(kind: "canvas", depth: 0, activeCanvas: true) {
+        insert icon {
+          text "◰"
+        }
+        text "Zero · Brilliant Nothing"
+        insert badge {
+          ui.BadgePill(tone: "active") {
+            text "Active"
+          }
+        }
+      }
+
+      sidebar.LayerRow(kind: "instance", depth: 1, selected: true) {
+        insert icon {
+          text "◇"
+        }
+        text "stillness_ripples"
+        insert badge {
+          ui.BadgePill(tone: "slot") {
+            text "1 slot"
+          }
+        }
+      }
+
+      sidebar.LayerRow(kind: "insert", depth: 2, emptySlot: true) {
+        insert icon {
+          text "↳"
+        }
+        text "children"
+        insert badge {
+          ui.BadgePill(tone: "slot") {
+            text "+ Fill"
+          }
+        }
+      }
+
+      sidebar.LayerRow(kind: "instance", depth: 1, drop: "inside") {
+        insert icon {
+          text "◇"
+        }
+        text "bindu_core"
+      }
+
+      sidebar.LayerRow(kind: "canvas", depth: 0) {
+        insert icon {
+          text "◰"
+        }
+        text "Resistance · The Figure-8"
+      }
+
+      sidebar.LayerRow(kind: "canvas", depth: 0) {
+        insert icon {
+          text "◰"
+        }
+        text "The Door · Neither Holding"
+      }
+    }
+  }
+}
+
+/**
+ * Artboard 2: Right Panel — Inspector Tabs, Form Switcher & Transition
+ * @frame(x: 344, y: 32, width: 300, height: 396)
+ */
+public component RightPanelCanvas {
+  render div card {
+    style {
+      width: 300px
+      radius: 12px
+      border: { width: 1px, style: solid, color: theme.border }
+      background: theme.surface
+      color: theme.ink
+      font: { family: "Inter, -apple-system, sans-serif", size: theme.textSm }
+      overflow: hidden
+      shadow: { x: 0, y: 18px, blur: 48px, color: rgba(0, 0, 0, 0.55) }
+    }
+
+    rightPanel.PanelTabsHead {
+      insert tabs {
+        rightPanel.PanelUnderlineTab(active: true) {
+          text "Design"
+        }
+        rightPanel.PanelUnderlineTab {
+          text "Chat"
+        }
+      }
+      insert actions {
+        ui.BadgePill(tone: "active") {
+          text "Live"
+        }
+      }
+    }
+
+    rightPanel.ScopeSubhead {
+      ui.BadgePill(tone: "component") {
+        text "GlowOrb"
+      }
+      span scopeLabel {
+        style {
+          font: { size: theme.textXs }
+          color: theme.muted
+        }
+        text "Selected Component"
+      }
+    }
+
+    div formBlock {
+      style {
+        padding: { x: 14px, y: 12px }
+        borderBottom: { width: 1px, style: solid, color: theme.border }
+        display: flex
+        flexDirection: column
+        gap: 8px
+      }
+
+      div formHead {
+        style {
+          display: flex
+          alignItems: center
+          justifyContent: space-between
+        }
+        span formTitle {
+          style {
+            font: { size: theme.text2xs, weight: 600, letterSpacing: 0.05em }
+            textTransform: uppercase
+            color: theme.muted
+          }
+          text "Form"
+        }
+        ui.BadgePill {
+          text "3 states"
+        }
+      }
+
+      rightPanel.SegmentedPillGroup {
+        rightPanel.SegmentedPillBtn(active: true) {
+          text "Perched"
+        }
+        rightPanel.SegmentedPillBtn {
+          text "Gliding"
+        }
+        rightPanel.SegmentedPillBtn {
+          text "Lifting"
+        }
+      }
+    }
+
+    rightPanel.CollapsibleSection(open: true) {
+      insert chevron {
+        text "▾"
+      }
+      insert title {
+        text "Transition"
+      }
+      insert summary {
+        text "Spring · 0.42s"
+      }
+      insert body {
+        div transPreview {
+          style {
+            padding: { top: 4px, right: 14px, bottom: 12px, left: 14px }
+            display: flex
+            flexDirection: column
+            gap: 8px
+          }
+          rightPanel.SegmentedPillGroup {
+            rightPanel.SegmentedPillBtn(active: true) {
+              text "Spring"
+            }
+            rightPanel.SegmentedPillBtn {
+              text "Ease"
+            }
+            rightPanel.SegmentedPillBtn {
+              text "Instant"
+            }
+          }
+        }
+      }
+    }
+
+    rightPanel.CollapsibleSection(inherited: true) {
+      insert chevron {
+        text "▸"
+      }
+      insert title {
+        text "Variants"
+      }
+      insert summary {
+        text "Inherit Base"
+      }
+    }
+  }
+}
+
+/**
+ * Artboard 3: Stage Chrome — Toolbar, Pipeline Strip & Preview HUD
+ * @frame(x: 680, y: 32, width: 472, height: 224)
+ */
+public component StageChromeCanvas {
+  render div card {
+    style {
+      width: 472px
+      padding: 18px
+      radius: 12px
+      border: { width: 1px, style: solid, color: theme.border }
+      background: theme.surface
+      color: theme.ink
+      font: { family: "Inter, -apple-system, sans-serif", size: theme.textSm }
+      display: flex
+      flexDirection: column
+      alignItems: flex-start
+      gap: 16px
+      shadow: { x: 0, y: 18px, blur: 48px, color: rgba(0, 0, 0, 0.55) }
+    }
+
+    span sectionTitle {
+      style {
+        font: { size: theme.text2xs, weight: 600, letterSpacing: 0.06em }
+        textTransform: uppercase
+        color: theme.faint
+      }
+      text "Stage Chrome · Pipeline, Toolbar & Preview HUD"
+    }
+
+    chrome.PipelinePillBar {
+      chrome.PipelineStageBtn {
+        text "Doodle"
+      }
+      chrome.PipelineStageBtn {
+        text "Study"
+      }
+      chrome.PipelineStageBtn {
+        text "Layers · 4"
+      }
+      chrome.PipelineStageBtn(active: true) {
+        text "Canvas"
+      }
+    }
+
+    chrome.StageToolbarPill {
+      chrome.StageToolBtn(active: true) {
+        text "▶"
+      }
+      chrome.StageToolBtn {
+        text "↺"
+      }
+      chrome.StageToolSep
+      chrome.StageToolBtn {
+        text "⬚"
+      }
+      chrome.StageToolBtn {
+        text "✎"
+      }
+      chrome.StageToolSep
+      chrome.StageToolBtn(compact: true) {
+        text "−"
+      }
+      chrome.StageToolBtn(compact: true) {
+        text "+"
+      }
+      chrome.StageToolSep
+      preview.PreviewLaunchBtn {
+        text "Preview"
+      }
+    }
+
+    div previewRow {
       style {
         display: flex
         alignItems: center
-        justifyContent: space-between
-        padding: { bottom: 12px }
-        borderBottom: { width: 1px, style: solid, color: theme.border }
+        gap: 8px
+        flexWrap: wrap
       }
-      span title {
-        style {
-          font: { size: 14px, weight: 600 }
-          color: theme.ink
+      preview.PreviewCanvasTrigger {
+        insert index {
+          ui.BadgePill {
+            text "2/6"
+          }
         }
-        text "Dotwork Studio UI · 100% Paperclip Self-Hosted"
+        insert label {
+          text "Resistance · The Figure-8"
+        }
       }
-      ui.BadgePill(tone: "active") {
-        text "Live MCP Streamed"
+      preview.PreviewViewportGroup
+      preview.PreviewExitBtn {
+        text "Edit · Esc"
+      }
+    }
+  }
+}
+
+/**
+ * Artboard 4: Tokens & Context Menu Primitives
+ * @frame(x: 680, y: 280, width: 472, height: 148)
+ */
+public component PrimitivesCanvas {
+  render div card {
+    style {
+      width: 472px
+      padding: 16px
+      radius: 12px
+      border: { width: 1px, style: solid, color: theme.border }
+      background: theme.surface
+      color: theme.ink
+      font: { family: "Inter, -apple-system, sans-serif", size: theme.textSm }
+      display: flex
+      gap: 16px
+      alignItems: flex-start
+      shadow: { x: 0, y: 18px, blur: 48px, color: rgba(0, 0, 0, 0.55) }
+    }
+
+    div menuBox {
+      style {
+        width: 212px
+        padding: 5px
+        radius: 10px
+        border: { width: 1px, style: solid, color: theme.borderStrong }
+        background: rgba(18, 18, 22, 0.96)
+        display: flex
+        flexDirection: column
+        gap: 2px
+      }
+      ui.MenuHeading {
+        text "Layer Actions"
+      }
+      ui.MenuRow {
+        text "Create Component"
+        insert meta {
+          ui.BadgePill {
+            text "⌥⌘K"
+          }
+        }
+      }
+      ui.MenuRow {
+        text "Convert to Slot"
+      }
+      ui.MenuDivider
+      ui.MenuRow(danger: true) {
+        text "Delete Layer"
       }
     }
 
-    div grid {
+    div tokenColumn {
       style {
+        flex: 1
         display: flex
-        gap: 20px
-        alignItems: flex-start
-        flexWrap: wrap
+        flexDirection: column
+        gap: 10px
       }
-
-      div leftPanelCard {
+      span tokLabel {
         style {
-          width: 268px
-          radius: 12px
-          border: { width: 1px, style: solid, color: theme.border }
-          background: theme.surface
-          overflow: hidden
-          shadow: { x: 0, y: 18px, blur: 48px, color: rgba(0, 0, 0, 0.55) }
+          font: { size: theme.text2xs, weight: 600, letterSpacing: 0.06em }
+          textTransform: uppercase
+          color: theme.faint
         }
-
-        sidebar.SidebarTabBar {
-          insert tabs {
-            sidebar.SidebarTab(active: true) {
-              text "Layers"
-            }
-            sidebar.SidebarTab {
-              text "Components"
-              insert count {
-                ui.BadgePill {
-                  text "33"
-                }
-              }
-            }
-          }
-        }
-
-        sidebar.ComponentDrillBar {
-          insert title {
-            text "GlowOrb · Component"
-          }
-          insert action {
-            ui.BadgePill(tone: "slot") {
-              text "+ Slot"
-            }
-          }
-        }
-
-        div treeBody {
-          style {
-            display: flex
-            flexDirection: column
-            gap: 2px
-            padding: { x: 4px, y: 6px }
-          }
-
-          sidebar.LayerRow(kind: "canvas", depth: 0, activeCanvas: true) {
-            text "Zero · Brilliant Nothing"
-            insert badge {
-              ui.BadgePill(tone: "active") {
-                text "Active"
-              }
-            }
-          }
-
-          sidebar.LayerRow(kind: "instance", depth: 1, selected: true) {
-            text "stillness_ripples"
-            insert badge {
-              ui.BadgePill(tone: "slot") {
-                text "1 slot"
-              }
-            }
-          }
-
-          sidebar.LayerRow(kind: "insert", depth: 2, emptySlot: true) {
-            text "children"
-            insert badge {
-              ui.BadgePill(tone: "slot") {
-                text "+ Fill"
-              }
-            }
-          }
-
-          sidebar.LayerRow(kind: "instance", depth: 1, drop: "inside") {
-            text "bindu_core"
-          }
-
-          sidebar.LayerRow(kind: "canvas", depth: 0) {
-            text "Resistance · The Figure-8"
-          }
-
-          sidebar.LayerRow(kind: "canvas", depth: 0) {
-            text "The Door · Neither Holding"
-          }
-        }
+        text "Tokens · tokens.pc"
       }
-
-      div rightColumn {
+      div swatchWrap {
         style {
-          flex: 1
-          minWidth: 340px
           display: flex
-          flexDirection: column
-          gap: 18px
+          gap: 6px
+          flexWrap: wrap
         }
-
-        div previewSection {
-          style {
-            display: flex
-            flexDirection: column
-            gap: 10px
-            padding: 16px
-            radius: 12px
-            border: { width: 1px, style: solid, color: theme.border }
-            background: theme.surface
-          }
-
-          span previewLabel {
-            style {
-              font: { size: theme.text2xs, weight: 600, letterSpacing: 0.06em }
-              textTransform: uppercase
-              color: theme.faint
-            }
-            text "Universal Interactive Preview HUD (⌘P)"
-          }
-
-          div hudInlineWrap {
-            style {
-              display: flex
-              alignItems: center
-              gap: 8px
-              flexWrap: wrap
-            }
-            preview.PreviewLaunchBtn {
-              text "Preview"
-            }
-            preview.PreviewCanvasTrigger {
-              insert index {
-                ui.BadgePill {
-                  text "2/6"
-                }
-              }
-              insert label {
-                text "Resistance · The Figure-8"
-              }
-            }
-            preview.PreviewViewportGroup
-            preview.PreviewExitBtn {
-              text "Edit · Esc"
-            }
-          }
+        ui.BadgePill(tone: "component") {
+          text "componentInk"
         }
-
-        div tokensSection {
-          style {
-            display: flex
-            flexDirection: column
-            gap: 10px
-            padding: 16px
-            radius: 12px
-            border: { width: 1px, style: solid, color: theme.border }
-            background: theme.surface
-          }
-
-          span tokensLabel {
-            style {
-              font: { size: theme.text2xs, weight: 600, letterSpacing: 0.06em }
-              textTransform: uppercase
-              color: theme.faint
-            }
-            text "Shared Paperclip Tokens (tokens.pc · target any)"
-          }
-
-          div swatchRow {
-            style {
-              display: flex
-              gap: 8px
-              flexWrap: wrap
-            }
-            ui.BadgePill(tone: "component") {
-              text "componentInk"
-            }
-            ui.BadgePill(tone: "slot") {
-              text "slotBlue"
-            }
-            ui.BadgePill(tone: "active") {
-              text "canvasGreen"
-            }
-            ui.BadgePill {
-              text "monochrome Geist"
-            }
-          }
+        ui.BadgePill(tone: "slot") {
+          text "slotBlue"
         }
-
-        div contextMenuSection {
-          style {
-            width: 224px
-            padding: 6px
-            radius: 10px
-            border: { width: 1px, style: solid, color: theme.borderStrong }
-            background: rgba(18, 18, 22, 0.96)
-            display: flex
-            flexDirection: column
-            gap: 2px
-          }
-          ui.MenuHeading {
-            text "Layer Actions"
-          }
-          ui.MenuRow {
-            text "Create Component"
-            insert meta {
-              ui.BadgePill {
-                text "⌥⌘K"
-              }
-            }
-          }
-          ui.MenuRow {
-            text "Convert to Slot"
-          }
-          ui.MenuRow {
-            text "Edit Main Component"
-          }
-          ui.MenuDivider
-          ui.MenuRow(danger: true) {
-            text "Delete Layer"
-          }
+        ui.BadgePill(tone: "active") {
+          text "canvasGreen"
+        }
+        ui.BadgePill {
+          text "monochrome Geist"
         }
       }
     }

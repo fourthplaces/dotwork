@@ -1,0 +1,167 @@
+target html
+
+import "./tokens.pc" as theme
+
+/**
+ * Floating Panel Shell, Stage Bottom Toolbar, and Creation Pipeline Strip.
+ * Compiled via `pc-react` into `stage-chrome.pc.tsx` + hash-scoped `stage-chrome.pc.css`.
+ */
+public component FloatingPanelCard {
+  variant side = left | right
+
+  render aside root {
+    style {
+      position: fixed
+      top: 0
+      bottom: 0
+      zIndex: 20
+      display: flex
+      flexDirection: column
+      background: theme.surface
+      border: none
+      overflow: hidden
+    }
+    style variant left {
+      left: 0
+      width: 248px
+      borderRight: { width: 1px, style: solid, color: theme.border }
+    }
+    style variant right {
+      right: 0
+      width: 300px
+      borderLeft: { width: 1px, style: solid, color: theme.border }
+    }
+
+    slot children
+  }
+}
+
+public component StageToolbarPill {
+  render div root {
+    style {
+      display: inline-flex
+      alignItems: center
+      gap: 2px
+      height: 38px
+      padding: 4px
+      radius: 10px
+      background: rgba(15, 15, 19, 0.92)
+      backdropFilter: blur(24px)
+      border: { width: 1px, style: solid, color: theme.border }
+      shadow: { x: 0, y: 12px, blur: 32px, color: rgba(0, 0, 0, 0.48) }
+    }
+
+    slot children
+  }
+}
+
+public component StageToolBtn {
+  variant active
+  variant compact
+  variant disabled
+  variant hovered trigger { hovered }
+
+  render button root(type: "button") {
+    style {
+      width: 30px
+      height: 30px
+      radius: 7px
+      border: none
+      background: transparent
+      display: inline-flex
+      alignItems: center
+      justifyContent: center
+      color: theme.prose
+      cursor: pointer
+      transition: background 110ms ease, color 110ms ease
+    }
+    style variant compact {
+      width: 26px
+      height: 26px
+    }
+    style variant hovered {
+      background: rgba(236, 235, 230, 0.09)
+      color: theme.ink
+    }
+    style variant active {
+      background: theme.ink
+      color: theme.bg
+    }
+    style variant disabled {
+      opacity: 0.28
+      cursor: default
+    }
+
+    slot children
+  }
+}
+
+public component StageToolSep {
+  render span root {
+    style {
+      width: 1px
+      height: 18px
+      margin: { x: 4px, y: 0 }
+      background: theme.border
+      flexShrink: 0
+    }
+  }
+}
+
+public component PipelinePillBar {
+  render div root {
+    style {
+      pointerEvents: auto
+      display: inline-flex
+      alignItems: center
+      gap: 2px
+      padding: { x: 8px, y: 4px }
+      radius: theme.radiusPill
+      background: rgba(16, 18, 24, 0.84)
+      border: { width: 1px, style: solid, color: theme.borderStrong }
+      backdropFilter: blur(16px)
+      shadow: { x: 0, y: 10px, blur: 30px, color: rgba(0, 0, 0, 0.45) }
+    }
+
+    slot children
+  }
+}
+
+public component PipelineStageBtn {
+  variant active
+  variant disabled
+  variant hovered trigger { hovered }
+
+  render button root(type: "button") {
+    style {
+      display: inline-flex
+      alignItems: center
+      gap: 4px
+      padding: { x: 10px, y: 4px }
+      radius: theme.radiusPill
+      border: { width: 1px, style: solid, color: transparent }
+      background: transparent
+      color: theme.muted
+      font: { family: inherit, size: theme.textXs, weight: 500 }
+      cursor: pointer
+      transition: background 140ms ease, color 140ms ease, border-color 140ms ease
+    }
+    style variant hovered {
+      color: theme.ink
+      background: rgba(255, 255, 255, 0.06)
+    }
+    style variant active {
+      color: theme.bg
+      background: theme.ink
+      border: { width: 1px, style: solid, color: theme.ink }
+    }
+    style variant disabled {
+      opacity: 0.35
+      cursor: not-allowed
+    }
+
+    slot children {
+      text "Canvas"
+    }
+  }
+}

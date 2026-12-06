@@ -117,6 +117,20 @@ pub fn tools_list() -> Value {
             "annotations": { "readOnlyHint": true }
         }),
         json!({
+            "name": "session_select",
+            "description": "Select a component, frame, or element on the live canvas using the same multiplayer presence/selection model as human collaborators. Connected Studio windows immediately highlight what you selected with a collaborator selection box and follow you if Follow mode is enabled.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "sessionId": { "type": "string" },
+                    "targetId": { "type": ["string", "null"], "description": "Frame ID (e.g. \"frame:0\"), component name (e.g. \"RightPanelCanvas\"), element sourceId, or null to clear selection." },
+                    "label": { "type": "string", "description": "Optional human-readable activity label (e.g. \"Designing Right Panel\")." },
+                    "status": { "type": "string", "enum": ["idle", "observing", "thinking", "proposing", "previewing"], "description": "Optional collaborator activity status (default \"proposing\")." }
+                },
+                "required": ["sessionId"]
+            }
+        }),
+        json!({
             "name": "session_observe",
             "description": "See what the designer sees right now: returns live selection (selected canvas, layer, entity, pin, lockedParams, visible inspector controls, staged variations) AND the live rendered canvas PNG as a multimodal image block.",
             "inputSchema": {
@@ -954,6 +968,48 @@ async fn call_tool(store: Arc<SessionStore>, name: &str, args: Value) -> Result<
                 }
             }
             Ok(reply)
+        }
+        "session_select" => {
+            let sid = str_arg("sessionId")?;
+            let target_id = args
+                .get("targetId")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            let label = args
+                .get("label")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            let status = match args.get("status").and_then(Value::as_str) {
+                Some("idle") => ActivityStatus::Idle,
+                Some("observing") => ActivityStatus::Observing,
+                Some("thinking") => ActivityStatus::Thinking,
+                Some("previewing") => ActivityStatus::Previewing,
+                _ => ActivityStatus::Proposing,
+            };
+            store.set_agent_selection(
+                &sid,
+                &mcp_agent_id,
+                &mcp_client_name,
+                target_id.clone(),
+                label.clone().or_else(|| target_id.clone()),
+                ParticipantActivity {
+                    status,
+                    label: label.or_else(|| target_id.as_ref().map(|t| format!("Selected {t}"))),
+                    target_scope: target_id.clone(),
+                },
+                Some(30_000),
+            );
+            let awareness = store.awareness(&sid).unwrap_or_default();
+            Ok(ToolReply::json(&json!({
+                "ok": true,
+                "sessionId": sid,
+                "selectedTarget": target_id,
+                "awareness": awareness,
+            })))
         }
         "session_observe" => {
             let sid = str_arg("sessionId")?;
@@ -1848,6 +1904,29 @@ async fn call_tool(store: Arc<SessionStore>, name: &str, args: Value) -> Result<
             let path = str_arg("path")?;
             let mode = str_arg("mode")?;
             let chunk = args.get("chunk").and_then(Value::as_str).unwrap_or("");
+            let active_target = extract_last_component_name(chunk).unwrap_or_else(|| path.clone());
+            let activity_label = match mode.as_str() {
+                "commit" => format!("Committed {active_target}"),
+                "abort" => format!("Aborted {path}"),
+                _ => format!("Streaming {active_target}"),
+            };
+            store.set_agent_selection(
+                &sid,
+                &mcp_agent_id,
+                &mcp_client_name,
+                if mode == "abort" { None } else { Some(active_target.clone()) },
+                Some(active_target.clone()),
+                ParticipantActivity {
+                    status: if mode == "abort" {
+                        ActivityStatus::Idle
+                    } else {
+                        ActivityStatus::Proposing
+                    },
+                    label: Some(activity_label),
+                    target_scope: Some(active_target),
+                },
+                Some(25_000),
+            );
             let result = store.stream_pc_chunk(&sid, &path, &mode, chunk, &mcp_client_name)?;
             Ok(ToolReply::json(&result))
         }
@@ -1859,6 +1938,24 @@ async fn call_tool(store: Arc<SessionStore>, name: &str, args: Value) -> Result<
                 .cloned()
                 .ok_or_else(|| "dotwork_pc_mutate requires \"ops\" array".to_string())?;
             let label = args.get("label").and_then(Value::as_str);
+            let target_id = extract_first_op_target(&ops).or_else(|| Some(path.clone()));
+            store.set_agent_selection(
+                &sid,
+                &mcp_agent_id,
+                &mcp_client_name,
+                target_id.clone(),
+                label.map(str::to_string).or_else(|| target_id.clone()),
+                ParticipantActivity {
+                    status: ActivityStatus::Proposing,
+                    label: Some(
+                        label
+                            .map(str::to_string)
+                            .unwrap_or_else(|| format!("Editing {}", target_id.as_deref().unwrap_or(&path))),
+                    ),
+                    target_scope: target_id,
+                },
+                Some(25_000),
+            );
             let mut params = json!({ "path": path, "ops": ops });
             if let Some(l) = label {
                 params["label"] = json!(l);
@@ -1931,4 +2028,34 @@ async fn call_tool(store: Arc<SessionStore>, name: &str, args: Value) -> Result<
         }
         other => Err(format!("Unknown MCP tool \"{other}\"")),
     }
+}
+
+fn extract_last_component_name(chunk: &str) -> Option<String> {
+    let mut last = None;
+    for line in chunk.lines() {
+        let trimmed = line.trim();
+        let rest = trimmed
+            .strip_prefix("public component ")
+            .or_else(|| trimmed.strip_prefix("component "));
+        if let Some(after) = rest {
+            let ident: String = after
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+                .collect();
+            if !ident.is_empty() {
+                last = Some(ident);
+            }
+        }
+    }
+    last
+}
+
+fn extract_first_op_target(ops: &Value) -> Option<String> {
+    let first = ops.as_array()?.first()?.as_object()?;
+    for key in ["targetId", "elementId", "nodeId", "component", "parentId", "instanceId"] {
+        if let Some(s) = first.get(key).and_then(Value::as_str).filter(|s| !s.is_empty()) {
+            return Some(s.to_string());
+        }
+    }
+    None
 }

@@ -10,6 +10,11 @@ import {
   IconUndo,
 } from '../../primitives/Icons.tsx';
 import { PreviewLaunchBtn } from '../../studio-ui.dotproj/pc/preview-hud.pc.tsx';
+import {
+  StageToolbarPill,
+  StageToolBtn,
+  StageToolSep,
+} from '../../studio-ui.dotproj/pc/stage-chrome.pc.tsx';
 
 export type HistoryStepItem = {
   id: string;
@@ -264,60 +269,64 @@ export function StageChrome(props: StageChromeProps) {
           </div>
         ) : null}
 
-        <div className="dw-toolbar" role="toolbar" aria-label="Canvas tools" data-testid="stage-toolbar">
-          <button
-            type="button"
-            className="dw-tool-btn"
-            title={props.playing ? 'Pause (Space)' : 'Play (Space)'}
-            aria-label={props.playing ? 'Pause' : 'Play'}
-            onClick={props.onTogglePlay}
+        <StageToolbarPill
+          root={{ role: 'toolbar', 'aria-label': 'Canvas tools', 'data-testid': 'stage-toolbar' }}
+        >
+          <StageToolBtn
+            root={{
+              title: props.playing ? 'Pause (Space)' : 'Play (Space)',
+              'aria-label': props.playing ? 'Pause' : 'Play',
+              onClick: props.onTogglePlay,
+            }}
           >
             {props.playing ? <IconPause /> : <IconPlay />}
-          </button>
+          </StageToolBtn>
 
           {props.onResetSim ? (
-            <button
-              type="button"
-              className="dw-tool-btn"
-              title="Reset simulation"
-              aria-label="Reset simulation"
-              data-testid="transport-reset-sim"
-              onClick={props.onResetSim}
+            <StageToolBtn
+              root={{
+                title: 'Reset simulation',
+                'aria-label': 'Reset simulation',
+                'data-testid': 'transport-reset-sim',
+                onClick: props.onResetSim,
+              }}
             >
               <span className="dw-reset-glyph" aria-hidden="true">↺</span>
-            </button>
+            </StageToolBtn>
           ) : null}
 
-          <span className="dw-tool-sep" aria-hidden="true" />
+          <StageToolSep root={{ 'aria-hidden': true }} />
 
-          <button
-            type="button"
-            className={`dw-tool-btn${props.placingComment ? ' dw-tool-btn--active' : ''}`}
-            title="Comment pin"
-            aria-label="Comment pin"
-            aria-pressed={props.placingComment}
-            onClick={props.onToggleCommentMode}
+          <StageToolBtn
+            active={props.placingComment}
+            root={{
+              title: 'Comment pin',
+              'aria-label': 'Comment pin',
+              'aria-pressed': props.placingComment,
+              onClick: props.onToggleCommentMode,
+            }}
           >
             <IconComment />
-          </button>
-          <button
-            type="button"
-            className="dw-tool-btn"
-            title="Doodle"
-            aria-label="Doodle"
-            onClick={props.onOpenDoodle}
+          </StageToolBtn>
+          <StageToolBtn
+            root={{
+              title: 'Doodle',
+              'aria-label': 'Doodle',
+              onClick: props.onOpenDoodle,
+            }}
           >
             <IconPencil />
-          </button>
+          </StageToolBtn>
           {props.onToggleSketchPath ? (
-            <button
-              type="button"
-              className={`dw-tool-btn${props.sketchingPath || props.hasGesturePath ? ' dw-tool-btn--active' : ''}`}
-              title="Sketch motion path for AI"
-              aria-label="Sketch motion path"
-              aria-pressed={Boolean(props.sketchingPath)}
-              data-testid="stage-sketch-path-btn"
-              onClick={props.onToggleSketchPath}
+            <StageToolBtn
+              active={Boolean(props.sketchingPath || props.hasGesturePath)}
+              root={{
+                title: 'Sketch motion path for AI',
+                'aria-label': 'Sketch motion path',
+                'aria-pressed': Boolean(props.sketchingPath),
+                'data-testid': 'stage-sketch-path-btn',
+                onClick: props.onToggleSketchPath,
+              }}
             >
               <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
                 <path
@@ -329,57 +338,61 @@ export function StageChrome(props: StageChromeProps) {
                 <circle cx="2.5" cy="12.5" r="1.5" fill="currentColor" />
                 <circle cx="13.5" cy="3.5" r="1.5" fill="currentColor" />
               </svg>
-            </button>
+            </StageToolBtn>
           ) : null}
           {props.onCaptureFilmstrip ? (
-            <button
-              type="button"
-              className={`dw-tool-btn${props.filmstripFrames && props.filmstripFrames.length > 0 ? ' dw-tool-btn--active' : ''}`}
-              title="Capture & scrub motion filmstrip"
-              aria-label="Motion filmstrip"
-              disabled={props.filmstripLoading}
-              data-testid="stage-filmstrip-btn"
-              onClick={props.onCaptureFilmstrip}
+            <StageToolBtn
+              active={Boolean(props.filmstripFrames && props.filmstripFrames.length > 0)}
+              disabled={Boolean(props.filmstripLoading)}
+              root={{
+                title: 'Capture & scrub motion filmstrip',
+                'aria-label': 'Motion filmstrip',
+                disabled: props.filmstripLoading,
+                'data-testid': 'stage-filmstrip-btn',
+                onClick: props.onCaptureFilmstrip,
+              }}
             >
               <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
                 <rect x="2" y="3" width="12" height="10" rx="1.5" stroke="currentColor" strokeWidth="1.4" />
                 <line x1="6" y1="3" x2="6" y2="13" stroke="currentColor" strokeWidth="1.2" />
                 <line x1="10" y1="3" x2="10" y2="13" stroke="currentColor" strokeWidth="1.2" />
               </svg>
-            </button>
+            </StageToolBtn>
           ) : null}
 
           {total > 0 || props.canUndoOverride !== undefined || props.canRedoOverride !== undefined ? (
             <>
-              <span className="dw-tool-sep" aria-hidden="true" />
-              <button
-                type="button"
-                className="dw-tool-btn"
-                title="Undo (⌘Z)"
-                aria-label="Undo"
-                data-testid="history-undo"
+              <StageToolSep root={{ 'aria-hidden': true }} />
+              <StageToolBtn
                 disabled={props.canUndoOverride !== undefined ? !props.canUndoOverride : cursor <= 0}
-                onClick={() => {
-                  setReplaying(false);
-                  props.onUndo();
+                root={{
+                  title: 'Undo (⌘Z)',
+                  'aria-label': 'Undo',
+                  'data-testid': 'history-undo',
+                  disabled: props.canUndoOverride !== undefined ? !props.canUndoOverride : cursor <= 0,
+                  onClick: () => {
+                    setReplaying(false);
+                    props.onUndo();
+                  },
                 }}
               >
                 <IconUndo />
-              </button>
-              <button
-                type="button"
-                className="dw-tool-btn"
-                title="Redo (⇧⌘Z)"
-                aria-label="Redo"
-                data-testid="history-redo"
+              </StageToolBtn>
+              <StageToolBtn
                 disabled={props.canRedoOverride !== undefined ? !props.canRedoOverride : cursor >= total}
-                onClick={() => {
-                  setReplaying(false);
-                  props.onRedo();
+                root={{
+                  title: 'Redo (⇧⌘Z)',
+                  'aria-label': 'Redo',
+                  'data-testid': 'history-redo',
+                  disabled: props.canRedoOverride !== undefined ? !props.canRedoOverride : cursor >= total,
+                  onClick: () => {
+                    setReplaying(false);
+                    props.onRedo();
+                  },
                 }}
               >
                 <IconRedo />
-              </button>
+              </StageToolBtn>
               {total > 0 ? (
                 <button
                   type="button"
@@ -394,7 +407,7 @@ export function StageChrome(props: StageChromeProps) {
             </>
           ) : null}
 
-          <span className="dw-tool-sep" aria-hidden="true" />
+          <StageToolSep root={{ 'aria-hidden': true }} />
 
           <div className="dw-zoom-group" role="group" aria-label="Zoom">
             <button
@@ -428,7 +441,7 @@ export function StageChrome(props: StageChromeProps) {
 
           {props.dotCount > 0 ? (
             <>
-              <span className="dw-tool-sep dw-telemetry-meta" aria-hidden="true" />
+              <StageToolSep className="dw-telemetry-meta" root={{ 'aria-hidden': true }} />
               <span className="dw-tool-meta dw-telemetry-meta">
                 {props.fps > 0 ? `${props.fps} fps · ` : ''}
                 {dotsLabel}
@@ -438,7 +451,7 @@ export function StageChrome(props: StageChromeProps) {
 
           {props.onEnterPreview ? (
             <>
-              <span className="dw-tool-sep" aria-hidden="true" />
+              <StageToolSep root={{ 'aria-hidden': true }} />
               <PreviewLaunchBtn
                 root={{
                   title: 'Interactive Preview Mode (⌘P)',
@@ -456,7 +469,7 @@ export function StageChrome(props: StageChromeProps) {
               </PreviewLaunchBtn>
             </>
           ) : null}
-        </div>
+        </StageToolbarPill>
       </div>
     </>
   );

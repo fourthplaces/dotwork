@@ -1390,11 +1390,11 @@ fn find_frame_doc_slot_mut<'a>(
     doc: &'a mut Document,
     target_id: &str,
 ) -> Option<&'a mut Option<DocComment>> {
-    if let Some(idx) = doc
-        .components
-        .iter()
-        .position(|c| c.id == target_id || c.name == target_id)
-    {
+    if let Some(idx) = doc.components.iter().position(|c| {
+        c.id == target_id
+            || c.name == target_id
+            || c.render.as_ref().is_some_and(|r| r.id == target_id)
+    }) {
         return Some(&mut doc.components[idx].doc);
     }
     find_element_mut(doc, target_id).map(|el| &mut el.doc)

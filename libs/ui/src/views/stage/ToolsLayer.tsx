@@ -24,6 +24,7 @@ export type ToolsLayerProps = {
   placingComment: boolean;
   selected: { id: string; label: string; box: Box } | null;
   highlighted: { id: string; label: string; box: Box } | null;
+  peerSelections?: Array<{ id: string; label: string; box: Box }>;
   pins: StagePinItem[];
   draftPin: StageDraftPin | null;
   onCanvasClick: (point: Point, altKey: boolean) => void;
@@ -69,6 +70,16 @@ export function ToolsLayer(props: ToolsLayerProps) {
           variant="hover"
         />
       ) : null}
+
+      {(props.peerSelections ?? []).map((peer) => (
+        <Selectable
+          key={peer.id}
+          label={peer.label}
+          box={peer.box}
+          transform={props.transform}
+          variant="peer"
+        />
+      ))}
 
       {props.selected ? (
         <Selectable

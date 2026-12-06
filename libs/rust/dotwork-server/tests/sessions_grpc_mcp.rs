@@ -3449,7 +3449,10 @@ public component StudioShowcase {
         .expect("restored compile");
     let restored_json = serde_json::to_string(&restored["payload"]).unwrap();
     assert!(
-        restored_json.contains("Dotwork Studio UI"),
-        "abort must restore original studio-showcase.pc"
+        restored_json.contains("LeftSidebarCanvas")
+            && restored_json.contains("RightPanelCanvas")
+            && restored_json.contains("StageChromeCanvas")
+            && restored_json.contains("PrimitivesCanvas"),
+        "abort must restore original 4-artboard studio-showcase.pc"
     );
 }

@@ -51,6 +51,40 @@ describe('Studio session domain reducer (pure @fourthplaces/machine slice)', () 
     assert.equal(m.getState().session.collaborators.length, 1);
     assert.equal(m.getState().session.collaborators[0]?.name, 'Claude');
 
+    // Unified Follow Collaborator toggle + pure canvas framing + automatic clear on peer disconnect
+    m.dispatch({
+      type: 'ui/canvasResized',
+      size: { width: 1000, height: 700 },
+    });
+    m.dispatch({
+      type: 'stage/rectsCaptured',
+      rects: { 'frame:1': { x: 344, y: 32, width: 300, height: 396 } },
+    });
+    m.dispatch({
+      type: 'session/collaboratorsUpdated',
+      collaborators: [
+        {
+          id: 'agent:claude',
+          name: 'Claude',
+          kind: 'agent',
+          focus: {
+            selectedLayerId: 'frame:1',
+            selectedLayerName: 'RightPanelCanvas',
+            lockedParams: [],
+            layers: [],
+            controls: [],
+          },
+          activity: { status: 'proposing', label: 'Editing RightPanelCanvas', targetScope: 'frame:1' },
+        },
+      ],
+    });
+    m.dispatch({ type: 'session/followPeerToggled', peerId: 'agent:claude' });
+    assert.equal(m.getState().session.followingPeerId, 'agent:claude');
+
+    // Peer disconnects → followingPeerId clears automatically
+    m.dispatch({ type: 'session/collaboratorsUpdated', collaborators: [] });
+    assert.equal(m.getState().session.followingPeerId, null);
+
     m.dispatch({
       type: 'session/agentStepReceived',
       step: { step: 2, action: 'pc_mutate', label: 'Updated Paperclip', ok: true },

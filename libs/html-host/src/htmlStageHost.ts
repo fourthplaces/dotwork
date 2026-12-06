@@ -296,6 +296,16 @@ export function createHtmlStageHost(
         authoring.setControl?.(command.controlId, command.value);
         break;
       }
+      case 'captureFrames': {
+        void captureFrame({ format: 'png' }).then((captured) => {
+          emit({
+            kind: 'framesCaptured',
+            requestId: command.requestId,
+            frames: captured ? [captured.dataUrl] : [],
+          });
+        });
+        break;
+      }
       case 'dispose': {
         dispose();
         break;
@@ -320,12 +330,20 @@ export function createHtmlStageHost(
     height?: number;
     format?: 'png' | 'webp' | 'svg';
   }): Promise<CapturedFrameResult | null> => {
+    const primary = surfaces.values().next().value;
+    if (primary) {
+      const captured = await primary.capturePng({
+        width: opts?.width,
+        height: opts?.height,
+      });
+      if (captured) return captured;
+    }
     if (!latestPayload) return null;
     const width = Math.max(64, Math.round(opts?.width ?? 640));
     const height = Math.max(64, Math.round(opts?.height ?? 400));
     const css = (latestPayload.css ?? '').replace(/</g, '&lt;');
     const title = latestPayload.components[0]?.name ?? 'HTML Canvas';
-    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"><foreignObject width="100%" height="100%"><div xmlns="http://www.w3.org/1999/xhtml" style="width:100%;height:100%;background:#0e1018;color:#f4f5f7;font-family:system-ui,sans-serif;padding:16px;box-sizing:border-box;"><style>${css}</style><div>${title}</div></div></foreignObject></svg>`;
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"><foreignObject width="100%" height="100%"><div xmlns="http://www.w3.org/1999/xhtml" style="width:100%;height:100%;background:#0a0a0d;color:#f3f2ed;font-family:Inter,-apple-system,sans-serif;padding:16px;box-sizing:border-box;"><style>${css}</style><div>${title}</div></div></foreignObject></svg>`;
     const dataUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
     return { dataUrl, width, height, format: 'svg' };
   };

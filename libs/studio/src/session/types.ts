@@ -497,7 +497,9 @@ export type PcMutationOp =
     }
   | { op: 'moveNode'; nodeId: string; targetId: string; position: 'before' | 'inside' | 'after' }
   | { op: 'renameNode'; nodeId: string; name: string }
-  | { op: 'deleteNode'; nodeId: string };
+  | { op: 'deleteNode'; nodeId: string }
+  | { op: 'setFrameBounds'; targetId: string; x: number; y: number; width: number; height: number }
+  | { op: 'removeFrameBounds'; targetId: string };
 
 export type PcLayerKind =
   | 'component'

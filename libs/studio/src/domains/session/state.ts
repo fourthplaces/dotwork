@@ -17,6 +17,7 @@ export type SessionSliceState = {
   staging: StagingSet;
   pcTree: PcLayerTree | null;
   collaborators: ParticipantPresence[];
+  followingPeerId: string | null;
   liveAgentSteps: SessionAgentStepItem[];
   sketchingPath: boolean;
   gesturePath: Array<[number, number]>;
@@ -28,6 +29,7 @@ export const initialSessionState: SessionSliceState = {
   staging: { proposals: [], previewingId: null },
   pcTree: null,
   collaborators: [],
+  followingPeerId: null,
   liveAgentSteps: [],
   sketchingPath: false,
   gesturePath: [],

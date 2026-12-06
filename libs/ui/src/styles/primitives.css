@@ -23,21 +23,7 @@ button {
   cursor: pointer;
 }
 
-/* Shared Docked Studio Sidebar primitive (flush edge-to-edge, zero background bleed) */
-.dw-floating-panel {
-  position: fixed;
-  top: 0;
-  bottom: 0;
-  z-index: var(--z-panels);
-  display: flex;
-  flex-direction: column;
-  background: var(--dw-panel);
-  border: none;
-  border-radius: 0;
-  box-shadow: none;
-  overflow: hidden;
-}
-
+/* Docked Studio Sidebar layout migrated to studio-ui.dotproj/pc/stage-chrome.pc (FloatingPanelCard) */
 .dw-floating-panel ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
@@ -54,18 +40,6 @@ button {
 
 .dw-floating-panel ::-webkit-scrollbar-thumb:hover {
   background: rgba(236, 235, 230, 0.22);
-}
-
-.dw-floating-panel--left {
-  left: 0;
-  width: var(--dw-left-width);
-  border-right: 1px solid var(--dw-border);
-}
-
-.dw-floating-panel--right {
-  right: 0;
-  width: var(--dw-right-width);
-  border-left: 1px solid var(--dw-border);
 }
 
 /* Circular .ico button primitive */
