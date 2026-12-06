@@ -163,9 +163,13 @@ for (const f of all) {
       }
     }
   }
-  // Wall 18: libs/rust/paperclip and libs/rust/paperclip-engine stay 100% target-agnostic
+  // Wall 18: libs/rust/paperclip, libs/rust/paperclip-engine, and libs/rust/paperclip-live stay 100% target-agnostic
   // (zero Dotwork dependencies AND zero HTML/CSS output types like CssRule/HtmlNode/HtmlPatch/DotworkCanvas).
-  if (f.rel.startsWith('libs/rust/paperclip/') || f.rel.startsWith('libs/rust/paperclip-engine/')) {
+  if (
+    f.rel.startsWith('libs/rust/paperclip/') ||
+    f.rel.startsWith('libs/rust/paperclip-engine/') ||
+    f.rel.startsWith('libs/rust/paperclip-live/')
+  ) {
     if (f.rel.endsWith('Cargo.toml')) {
       for (const bad of ['dotwork-', 'paperclip-html', 'wgpu', 'winit', 'tokio']) {
         if (new RegExp(`^\\s*${bad}[a-z-]*\\s*=`, 'm').test(f.text)) {

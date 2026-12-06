@@ -15,6 +15,12 @@ import { tauriDesktopEngine, type DesktopEngineDeps } from './machine/tauriEngin
 
 const isTauri = (): boolean => typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 
+function isStudioSelfHostPath(projectPath: string | null | undefined): boolean {
+  if (!projectPath) return false;
+  const norm = projectPath.replace(/\\/g, '/').replace(/\/+$/, '');
+  return norm.endsWith('/libs/ui/src/studio-ui.dotproj');
+}
+
 function WorkspacePanes(props: {
   isTauriEnv: boolean;
   studioRefs: React.MutableRefObject<Record<string, DotworkStudioHandle | null>>;
@@ -149,6 +155,7 @@ function WorkspacePanes(props: {
                       }
                     }}
                     initialRightTab={rightTabByTab[tab.sessionId]}
+                    enableSelfHostHmr={isStudioSelfHostPath(tab.path)}
                     onRightTabChange={(nextTab) =>
                       send({ type: 'ui/tabRightTabChanged', sessionId: tab.sessionId, tab: nextTab })
                     }

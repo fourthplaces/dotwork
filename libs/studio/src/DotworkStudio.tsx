@@ -13,6 +13,11 @@ import { loadCodeModule } from '@dotwork/code-runtime';
 import { ShortcutsModal } from '@dotwork/ui';
 import { formatAgentStepBadge } from './session/agentUi.ts';
 import {
+  createLiveCssOverlayController,
+  type LiveCssEnvelope,
+  type LiveCssOverlayController,
+} from './session/pcSelfHostHmr.ts';
+import {
   buildFilmstripTimes,
   buildInsertMotionFlowOp,
   type MotionFeelPreset,
@@ -466,6 +471,11 @@ export interface DotworkStudioProps {
   initialRightTab?: 'chat' | 'design';
   /** Called whenever the user switches the right sidebar tab (`'design'` <-> `'chat'`). */
   onRightTabChange?: (tab: 'chat' | 'design') => void;
+  /**
+   * Explicit opt-in for live Paperclip self-host CSS HMR (e.g. when the host verifies the open
+   * workspace is Dotwork Studio's own `libs/ui/src/studio-ui.dotproj`). Defaults to `false`.
+   */
+  enableSelfHostHmr?: boolean;
 }
 
 /**
@@ -499,7 +509,46 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
       onSelectEngine,
       initialRightTab,
       onRightTabChange,
+      enableSelfHostHmr = false,
     } = props;
+
+    const liveCssOverlayRef = useRef<LiveCssOverlayController | null>(null);
+    useEffect(() => {
+      if (!enableSelfHostHmr) {
+        liveCssOverlayRef.current?.dispose();
+        liveCssOverlayRef.current = null;
+        return;
+      }
+      const ctrl = createLiveCssOverlayController();
+      liveCssOverlayRef.current = ctrl;
+
+      // Reconcile per-file live overlays cleanly when Vite's Paperclip HMR plugin confirms disk CSS.
+      const hot = (
+        import.meta as unknown as {
+          hot?: {
+            on?: (ev: string, cb: (data: { compiled?: Array<{ file: string; styleHash: string }> }) => void) => void;
+            off?: (ev: string, cb: (data: { compiled?: Array<{ file: string; styleHash: string }> }) => void) => void;
+          };
+        }
+      ).hot;
+      const onBundlerConfirm = (data: { compiled?: Array<{ file: string; styleHash: string }> }) => {
+        for (const item of data?.compiled ?? []) {
+          const baseName = item.file.split('/').pop() ?? item.file;
+          ctrl.confirmBundlerHash(item.file, item.styleHash) ||
+            ctrl.confirmBundlerHash(baseName, item.styleHash);
+        }
+      };
+      hot?.on?.('paperclip:bundler-confirm', onBundlerConfirm);
+
+      return () => {
+        hot?.off?.('paperclip:bundler-confirm', onBundlerConfirm);
+        ctrl.dispose();
+        liveCssOverlayRef.current = null;
+        if (typeof document !== 'undefined') {
+          document.documentElement.removeAttribute('data-pc-variant');
+        }
+      };
+    }, [enableSelfHostHmr]);
 
     const [isDragging, setIsDragging] = useState(false);
     const [shortcutsOpen, setShortcutsOpen] = useState(false);
@@ -920,6 +969,24 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
     const projectRef = useRef(project);
     projectRef.current = project;
     machineRef.current = machine;
+
+    // When explicit self-host HMR is enabled (editing Studio's own UI), mirror active global
+    // theme/mode variants onto `document.documentElement` so Studio chrome flips live with the canvas.
+    useEffect(() => {
+      if (!enableSelfHostHmr || typeof document === 'undefined') return;
+      const sync = () => {
+        const modes = machine.getState().stage.activeDocVariants;
+        const val = modes.join(' ');
+        if (val) document.documentElement.setAttribute('data-pc-variant', val);
+        else document.documentElement.removeAttribute('data-pc-variant');
+      };
+      sync();
+      const unsub = machine.subscribe(sync);
+      return () => {
+        unsub();
+        document.documentElement.removeAttribute('data-pc-variant');
+      };
+    }, [enableSelfHostHmr, machine]);
 
     // Hydrate Paperclip inferred interface (`GET /pc/interface`) and live selected-node evaluation (`POST /pc/eval`)
     useEffect(() => {
@@ -1569,6 +1636,15 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
             if (host && (activeProj.engine === 'html' || activeProj.targetId === 'html')) {
               const cmd = selectHtmlCanvasCommand(payload, activeProj.pcPath);
               if (cmd) host.send(cmd);
+            }
+            // Apply sanitized per-file whole-sheet live CSS envelopes when explicit self-host HMR is enabled.
+            const liveOverlay = liveCssOverlayRef.current;
+            if (liveOverlay && Array.isArray(payload.liveEnvelopes)) {
+              for (const rawEnv of payload.liveEnvelopes) {
+                if (rawEnv && typeof rawEnv === 'object') {
+                  liveOverlay.applyEnvelope(rawEnv as LiveCssEnvelope);
+                }
+              }
             }
             return;
           }

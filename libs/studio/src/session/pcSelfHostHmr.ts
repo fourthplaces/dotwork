@@ -1,0 +1,243 @@
+// Hardened Paperclip Live CSS Overlay Controller (per-file atomic whole-sheet replacement).
+//
+// Design invariants (hardened against Claude + Codex adversarial review):
+// 1. Whole-sheet per-file replacement (never additive/indexed overlays) — deletions always work.
+// 2. Disables matching Vite `<style data-vite-dev-id>` while the live overlay owns `file`,
+//    and drops the overlay once Vite confirms matching `styleHash`.
+// 3. Monotonic `{ baseRev, rev, styleHash }` checks: returns `needsResync: true` on drift.
+// 4. Last-known-good retention: `ok: false` envelopes keep the last valid sheet mounted.
+// 5. External Safe Mode: `?pcSafe=1` + capture-phase `⌘⇧.` key chord on `document` +
+//    Shadow DOM inline-styled reset pill (immune to broken host CSS). Never persists across reloads.
+
+export interface LiveCssEnvelope {
+  protocolVersion: number;
+  target: string;
+  file: string;
+  baseRev: number;
+  rev: number;
+  actorId?: string | null;
+  tier: 'noOp' | 'styleOnly' | 'structural';
+  structuralFingerprint: string;
+  styleHash: string;
+  stylePayload?: string | null;
+  ok: boolean;
+  error?: string | null;
+}
+
+export interface LiveApplyResult {
+  applied: boolean;
+  needsResync?: boolean;
+  reason?: 'safe_mode' | 'compile_error' | 'noop' | 'base_rev_mismatch' | 'no_payload' | 'no_dom';
+}
+
+interface MountedFileOverlay {
+  file: string;
+  rev: number;
+  styleHash: string;
+  styleEl: HTMLStyleElement;
+  disabledViteEls: HTMLStyleElement[];
+}
+
+export interface LiveCssOverlayController {
+  /** Apply a per-file whole-sheet envelope from `paperclip-live`. */
+  applyEnvelope(env: LiveCssEnvelope): LiveApplyResult;
+  /** Drop the live overlay for `file` once the bundler confirms it applied `styleHash`. */
+  confirmBundlerHash(file: string, styleHash: string): boolean;
+  /** Immediately clear all live overlays and re-enable Vite sheets; suppresses further overlays. */
+  enterSafeMode(): void;
+  /** Re-enable live overlays after exiting Safe Mode. */
+  exitSafeMode(): void;
+  isSafeMode(): boolean;
+  activeFileCount(): number;
+  /** Remove all overlays, restore Vite sheets, and detach listeners. */
+  dispose(): void;
+}
+
+function normalizeFileSuffix(file: string): string {
+  const clean = file.replace(/\\/g, '/').replace(/^\.\//, '');
+  return clean.endsWith('.css') ? clean : `${clean}.css`;
+}
+
+function queryViteStyleElements(doc: Document, file: string): HTMLStyleElement[] {
+  if (typeof doc.querySelectorAll !== 'function') return [];
+  const suffix = normalizeFileSuffix(file);
+  const found: HTMLStyleElement[] = [];
+  const styles = doc.querySelectorAll('style[data-vite-dev-id]');
+  for (let i = 0; i < styles.length; i += 1) {
+    const el = styles[i] as HTMLStyleElement;
+    const devId = (el.getAttribute('data-vite-dev-id') ?? '').replace(/\\/g, '/');
+    if (devId.endsWith(`/${suffix}`) || devId === suffix || devId.endsWith(suffix)) {
+      found.push(el);
+    }
+  }
+  return found;
+}
+
+function isUrlSafeModeEnabled(): boolean {
+  if (typeof window === 'undefined' || !window.location?.search) return false;
+  try {
+    const params = new URLSearchParams(window.location.search);
+    return params.get('pcSafe') === '1' || params.get('pcSafe') === 'true';
+  } catch {
+    return false;
+  }
+}
+
+export function createLiveCssOverlayController(options?: {
+  doc?: Document;
+  initialSafeMode?: boolean;
+  showSafeModePill?: boolean;
+  onSafeModeChanged?: (safe: boolean) => void;
+}): LiveCssOverlayController {
+  const doc = options?.doc ?? (typeof document !== 'undefined' ? document : null);
+  let safeMode = options?.initialSafeMode ?? isUrlSafeModeEnabled();
+  const overlays = new Map<string, MountedFileOverlay>();
+  let pillHost: HTMLElement | null = null;
+  let disposed = false;
+
+  const updateSafePill = () => {
+    if (!doc?.body || options?.showSafeModePill === false) return;
+    const count = overlays.size;
+    if (count === 0) {
+      pillHost?.remove();
+      pillHost = null;
+      return;
+    }
+    if (!pillHost) {
+      pillHost = doc.createElement('div');
+      pillHost.setAttribute('data-pc-live-safe-pill', 'true');
+      pillHost.style.position = 'fixed';
+      pillHost.style.left = '12px';
+      pillHost.style.bottom = '12px';
+      pillHost.style.zIndex = '2147483647';
+      pillHost.style.pointerEvents = 'auto';
+
+      const container: ShadowRoot | HTMLElement =
+        typeof pillHost.attachShadow === 'function'
+          ? pillHost.attachShadow({ mode: 'open' })
+          : pillHost;
+      const btn = doc.createElement('button');
+      btn.type = 'button';
+      btn.setAttribute('data-testid', 'pc-live-safe-reset');
+      btn.setAttribute(
+        'style',
+        'all:initial;font-family:-apple-system,BlinkMacSystemFont,Inter,sans-serif;font-size:11px;font-weight:600;color:#f3f2ed;background:rgba(15,15,20,0.92);border:1px solid rgba(110,231,183,0.45);border-radius:999px;padding:5px 10px;cursor:pointer;box-shadow:0 4px 16px rgba(0,0,0,0.4);display:inline-flex;align-items:center;gap:6px;',
+      );
+      btn.textContent = `Paperclip Live (${count}) · Reset ⌘⇧.`;
+      btn.addEventListener('click', () => enterSafeMode());
+      container.appendChild(btn);
+      doc.body.appendChild(pillHost);
+    } else {
+      const root = pillHost.shadowRoot ?? pillHost;
+      const btn = root.querySelector('button');
+      if (btn) btn.textContent = `Paperclip Live (${count}) · Reset ⌘⇧.`;
+    }
+  };
+
+  const dropFileOverlay = (file: string) => {
+    const existing = overlays.get(file);
+    if (!existing) return;
+    for (const el of existing.disabledViteEls) {
+      el.disabled = false;
+    }
+    existing.styleEl.remove();
+    overlays.delete(file);
+    updateSafePill();
+  };
+
+  const clearAllOverlays = () => {
+    for (const key of Array.from(overlays.keys())) {
+      dropFileOverlay(key);
+    }
+  };
+
+  const enterSafeMode = () => {
+    safeMode = true;
+    clearAllOverlays();
+    options?.onSafeModeChanged?.(true);
+  };
+
+  const exitSafeMode = () => {
+    safeMode = false;
+    options?.onSafeModeChanged?.(false);
+  };
+
+  // Capture-phase escape hatch on `document`: works even if broken CSS hides all panels.
+  const onKeyDown = (e: KeyboardEvent) => {
+    if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key === '.') {
+      e.preventDefault();
+      e.stopPropagation();
+      enterSafeMode();
+    }
+  };
+  if (doc && typeof doc.addEventListener === 'function') {
+    doc.addEventListener('keydown', onKeyDown, true);
+  }
+
+  return {
+    applyEnvelope(env: LiveCssEnvelope): LiveApplyResult {
+      if (disposed || !doc?.head) return { applied: false, reason: 'no_dom' };
+      if (safeMode) return { applied: false, reason: 'safe_mode' };
+      if (!env.ok) {
+        // Keep last-known-good sheet mounted — never blank the UI on parse/compile error.
+        return { applied: false, reason: 'compile_error' };
+      }
+      if (env.tier === 'noOp') return { applied: false, reason: 'noop' };
+      if (env.stylePayload == null) return { applied: false, reason: 'no_payload' };
+
+      const existing = overlays.get(env.file);
+      if (env.baseRev !== 0 && existing && existing.rev !== env.baseRev) {
+        return { applied: false, needsResync: true, reason: 'base_rev_mismatch' };
+      }
+
+      if (existing) {
+        existing.styleEl.textContent = env.stylePayload;
+        existing.rev = env.rev;
+        existing.styleHash = env.styleHash;
+        return { applied: true };
+      }
+
+      const viteEls = queryViteStyleElements(doc, env.file);
+      for (const el of viteEls) {
+        el.disabled = true;
+      }
+
+      const styleEl = doc.createElement('style');
+      styleEl.setAttribute('data-pc-live-file', env.file);
+      styleEl.setAttribute('data-pc-live-rev', String(env.rev));
+      styleEl.textContent = env.stylePayload;
+      doc.head.appendChild(styleEl);
+
+      overlays.set(env.file, {
+        file: env.file,
+        rev: env.rev,
+        styleHash: env.styleHash,
+        styleEl,
+        disabledViteEls: viteEls,
+      });
+      updateSafePill();
+      return { applied: true };
+    },
+
+    confirmBundlerHash(file: string, styleHash: string): boolean {
+      const existing = overlays.get(file);
+      if (!existing || existing.styleHash !== styleHash) return false;
+      dropFileOverlay(file);
+      return true;
+    },
+
+    enterSafeMode,
+    exitSafeMode,
+    isSafeMode: () => safeMode,
+    activeFileCount: () => overlays.size,
+
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      clearAllOverlays();
+      if (doc && typeof doc.removeEventListener === 'function') {
+        doc.removeEventListener('keydown', onKeyDown, true);
+      }
+    },
+  };
+}

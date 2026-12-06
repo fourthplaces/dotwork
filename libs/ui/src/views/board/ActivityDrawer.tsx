@@ -1,3 +1,6 @@
+import { ActivityRow } from '../../studio-ui.dotproj/pc/inspector-board.pc.tsx';
+import { BadgePill } from '../../studio-ui.dotproj/pc/primitives.pc.tsx';
+
 export type ActivityRowItem = {
   id: string;
   time: string | null;
@@ -89,25 +92,36 @@ export function ActivityDrawer(props: ActivityDrawerProps) {
                   className={`dw-lt-row${e.reverted ? ' dw-lt-row--reverted' : ''}`}
                   data-testid={`activity-${e.id}`}
                   data-who={e.who ?? 'system'}
+                  style={{ listStyle: 'none', padding: 0 }}
                 >
-                  <span className="dw-lt-time">{formatClock(e.time)}</span>
-                  <span className={`dw-lt-who dw-lt-who--${e.who ?? 'system'}`}>{e.who ? WHO[e.who] : 'File'}</span>
-                  <span className="dw-lt-row-text">
+                  <ActivityRow
+                    agent={e.who === 'claude'}
+                    actor={
+                      <BadgePill tone={e.who === 'claude' ? 'active' : 'neutral'}>
+                        {e.who ? WHO[e.who] : 'File'}
+                      </BadgePill>
+                    }
+                    time={
+                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                        <span>{formatClock(e.time)}</span>
+                        {e.canRevert && props.live ? (
+                          <button
+                            type="button"
+                            className="dw-wb-mini"
+                            disabled={e.reverted}
+                            data-testid={`revert-${e.id}`}
+                            onClick={() => props.onRevert(e.id)}
+                          >
+                            {e.reverted ? 'Reverted' : 'Revert'}
+                          </button>
+                        ) : null}
+                      </span>
+                    }
+                  >
                     {e.canvasTitle ? <strong>{e.canvasTitle}</strong> : null}
                     {e.canvasTitle ? ' · ' : null}
                     {e.summary}
-                  </span>
-                  {e.canRevert && props.live ? (
-                    <button
-                      type="button"
-                      className="dw-wb-mini"
-                      disabled={e.reverted}
-                      data-testid={`revert-${e.id}`}
-                      onClick={() => props.onRevert(e.id)}
-                    >
-                      {e.reverted ? 'Reverted' : 'Revert'}
-                    </button>
-                  ) : null}
+                  </ActivityRow>
                 </li>
               ))}
             </ol>

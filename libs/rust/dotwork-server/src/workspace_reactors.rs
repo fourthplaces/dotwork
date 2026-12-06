@@ -42,6 +42,7 @@ pub struct ReactorReport {
     pub html_outputs_by_canvas: BTreeMap<String, paperclip_html::HtmlCssOutput>,
     pub html_patches: Option<Vec<paperclip_html::HtmlPatch>>,
     pub html_patches_by_canvas: BTreeMap<String, Vec<paperclip_html::HtmlPatch>>,
+    pub live_envelopes: Vec<paperclip_live::LivePatchEnvelope>,
     pub nodes: Option<Vec<paperclip_engine::RenderedNode>>,
     /// Updated skin params from a Token File edit (`param_id -> Value`).
     pub skin_param_updates: BTreeMap<String, Value>,
@@ -201,6 +202,7 @@ pub struct HtmlDiffBatch {
     pub html_outputs_by_canvas: BTreeMap<String, paperclip_html::HtmlCssOutput>,
     pub html_patches: Option<Vec<paperclip_html::HtmlPatch>>,
     pub html_patches_by_canvas: BTreeMap<String, Vec<paperclip_html::HtmlPatch>>,
+    pub live_envelopes: Vec<paperclip_live::LivePatchEnvelope>,
     pub nodes: Option<Vec<paperclip_engine::RenderedNode>>,
     pub total_patches: usize,
 }
@@ -221,7 +223,31 @@ pub fn lower_and_diff_html_entries(
     for html_path in html_entries {
         if let Ok(graph) = paperclip::PcGraph::load_cached(html_path, mem, pc_ast_cache) {
             if let Ok(next_out) = paperclip_html::lower_html_css(&graph) {
-                let had_cached = if let Some(prev_out) = html_cache.get(html_path) {
+                let file_name = Path::new(html_path)
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("component.pc");
+                let css_import = format!("./{file_name}.css");
+                let next_tsx = paperclip_html::emit_react_tsx(&next_out, &css_import);
+                let next_sf = paperclip_live::content_hash_hex(next_tsx.as_bytes());
+                let live_css = paperclip_html::sanitize_live_css(&next_out.css);
+                let style_hash = paperclip_live::content_hash_hex(live_css.as_bytes());
+
+                let (had_cached, tier) = if let Some(prev_out) = html_cache.get(html_path) {
+                    let prev_tsx = paperclip_html::emit_react_tsx(prev_out, &css_import);
+                    let prev_sf = paperclip_live::content_hash_hex(prev_tsx.as_bytes());
+                    let prev_css = paperclip_html::sanitize_live_css(&prev_out.css);
+                    let prev_sh = paperclip_live::content_hash_hex(prev_css.as_bytes());
+                    let tier = if prev_sf == next_sf {
+                        if prev_sh == style_hash {
+                            paperclip_live::PatchTier::NoOp
+                        } else {
+                            paperclip_live::PatchTier::StyleOnly
+                        }
+                    } else {
+                        paperclip_live::PatchTier::Structural
+                    };
+
                     let patches = paperclip_html::diff_html(prev_out, &next_out);
                     batch.total_patches += patches.len();
                     if batch.html_patches.is_none() {
@@ -230,10 +256,30 @@ pub fn lower_and_diff_html_entries(
                     batch
                         .html_patches_by_canvas
                         .insert(html_path.clone(), patches);
-                    true
+                    (true, tier)
                 } else {
-                    false
+                    (false, paperclip_live::PatchTier::Structural)
                 };
+
+                if tier != paperclip_live::PatchTier::NoOp {
+                    batch.live_envelopes.push(paperclip_live::LivePatchEnvelope {
+                        protocol_version: paperclip_live::LIVE_PROTOCOL_VERSION,
+                        target: "html".to_string(),
+                        file: html_path.clone(),
+                        base_rev: 0,
+                        rev: 1,
+                        actor_id: Some("dotwork-server".to_string()),
+                        tier,
+                        structural_fingerprint: next_sf,
+                        style_hash,
+                        style_payload: Some(live_css),
+                        artifacts: BTreeMap::new(),
+                        ok: true,
+                        error: None,
+                        diagnostics: Vec::new(),
+                    });
+                }
+
                 if batch.nodes.is_none() {
                     batch.nodes = Some(paperclip_html::build_html_rendered_tree(&next_out));
                 }
@@ -336,10 +382,48 @@ impl WorkspaceReactor for HtmlReactor {
             report.html_outputs_by_canvas = batch.html_outputs_by_canvas;
             report.html_patches = batch.html_patches;
             report.html_patches_by_canvas = batch.html_patches_by_canvas;
+            report.live_envelopes = batch.live_envelopes;
             if report.nodes.is_none() {
                 report.nodes = batch.nodes;
             }
             report.hot_reloaded = true;
+        }
+
+        // Also emit a per-file live CSS envelope for any directly edited pure Token File (`target any`),
+        // e.g. `tokens.pc`, so self-hosting Studio & live apps replace `tokens.pc.css` atomically.
+        for rel in &rels {
+            let is_already_emitted = report.live_envelopes.iter().any(|e| e.file == *rel);
+            if !is_already_emitted {
+                if let Ok(graph) = paperclip::PcGraph::load_cached(rel, &mem, ctx.pc_ast_cache) {
+                    if let Ok(tok_out) = paperclip_html::lower_html_css(&graph) {
+                        let live_css = paperclip_html::sanitize_live_css(&tok_out.css);
+                        if !live_css.trim().is_empty() {
+                            let sh = paperclip_live::content_hash_hex(live_css.as_bytes());
+                            report.live_envelopes.push(paperclip_live::LivePatchEnvelope {
+                                protocol_version: paperclip_live::LIVE_PROTOCOL_VERSION,
+                                target: "html".to_string(),
+                                file: rel.clone(),
+                                base_rev: 0,
+                                rev: ctx.rev.max(1),
+                                actor_id: Some("dotwork-server".to_string()),
+                                tier: paperclip_live::PatchTier::StyleOnly,
+                                structural_fingerprint: String::new(),
+                                style_hash: sh,
+                                style_payload: Some(live_css),
+                                artifacts: BTreeMap::new(),
+                                ok: true,
+                                error: None,
+                                diagnostics: Vec::new(),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+
+        // Stamp monotonic session rev on all live envelopes
+        for env in &mut report.live_envelopes {
+            env.rev = ctx.rev.max(1);
         }
 
         if let Some(first_rel) = rels.first() {
@@ -360,6 +444,7 @@ impl WorkspaceReactor for HtmlReactor {
                     "htmlOutputsByCanvas": report.html_outputs_by_canvas,
                     "htmlPatches": report.html_patches,
                     "htmlPatchesByCanvas": report.html_patches_by_canvas,
+                    "liveEnvelopes": report.live_envelopes,
                     "rev": ctx.rev,
                 }),
             });

@@ -9,6 +9,7 @@
 pub mod css;
 pub mod diff;
 pub mod engine;
+pub mod live;
 pub mod schema;
 
 pub use css::{
@@ -21,4 +22,5 @@ pub use diff::{
     extract_root_tokens, format_css_rule, HtmlPatch,
 };
 pub use engine::{html_capabilities, HtmlTargetEngine};
+pub use live::{sanitize_live_css, HtmlLiveTarget};
 pub use schema::html_target_schema;

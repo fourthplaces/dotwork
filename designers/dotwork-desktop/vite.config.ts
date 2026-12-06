@@ -1,8 +1,12 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
+import { resolve } from 'node:path';
+import { paperclipHmrPlugin } from '../../scripts/vite-paperclip-hmr.mjs';
+
+const REPO_ROOT = resolve(__dirname, '../..');
 
 export default defineConfig({
-  plugins: [react()],
+  plugins: [react(), paperclipHmrPlugin({ repoRoot: REPO_ROOT })],
   clearScreen: false,
   server: {
     port: 1420,

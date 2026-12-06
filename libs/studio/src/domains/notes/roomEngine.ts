@@ -26,7 +26,7 @@ export type RoomEngineDeps = {
 };
 
 export const roomEngine: EngineCreator<DotworkState, DotworkEvent, RoomEngineDeps> = (
-  _api,
+  { getState },
   deps,
 ) => {
   return {
@@ -62,14 +62,18 @@ export const roomEngine: EngineCreator<DotworkState, DotworkEvent, RoomEngineDep
         return;
       }
 
-      if (event.type === 'ui/messageSubmitted' && event.pinId && deps.onRoomPostMessage) {
-        void deps
-          .onRoomPostMessage({
-            threadId: event.pinId,
-            text: event.text,
-            messageId: `msg-${event.id}`,
-          })
-          .catch(() => {});
+      if (event.type === 'ui/messageSubmitted' && deps.onRoomPostMessage) {
+        const hasLiveAgent = getState().session.collaborators.some((c) => c.kind === 'agent');
+        const targetThreadId = event.pinId ?? (hasLiveAgent ? 'main' : null);
+        if (targetThreadId) {
+          void deps
+            .onRoomPostMessage({
+              threadId: targetThreadId,
+              text: event.text,
+              messageId: `msg-${event.id}`,
+            })
+            .catch(() => {});
+        }
       }
     },
   };

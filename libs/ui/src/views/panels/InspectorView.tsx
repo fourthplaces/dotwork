@@ -5,6 +5,7 @@ import type {
   InspectorControlValue,
   InspectorSection,
 } from '@dotwork/stage-protocol';
+import { InspectorSwatchChip } from '../../studio-ui.dotproj/pc/inspector-board.pc.tsx';
 
 export type InspectorViewProps = {
   sections: InspectorSection[];
@@ -29,21 +30,14 @@ function ProvenanceChip(props: {
   const { provenance, targetId, controlId, onReset } = props;
   if (!provenance) return null;
   return (
-    <span
-      className={`dw-insp-prov dw-insp-prov--${provenance.kind}`}
-      title={provenance.label}
-      data-testid={`inspector-provenance-${controlId}`}
-      style={{
-        display: 'inline-flex',
-        alignItems: 'center',
-        gap: '4px',
-        marginLeft: '6px',
-        fontSize: '10px',
-        lineHeight: 1,
-        opacity: 0.78,
-        padding: '2px 5px',
-        borderRadius: '999px',
-        background: 'rgba(255, 255, 255, 0.08)',
+    <InspectorSwatchChip
+      active={provenance.kind === 'token' || provenance.kind === 'override'}
+      root={{
+        as: 'span',
+        className: `dw-insp-prov dw-insp-prov--${provenance.kind}`,
+        title: provenance.label,
+        'data-testid': `inspector-provenance-${controlId}`,
+        style: { marginLeft: '6px', cursor: 'default' },
       }}
     >
       <span>{provenance.label}</span>
@@ -70,7 +64,7 @@ function ProvenanceChip(props: {
           ↺
         </button>
       ) : null}
-    </span>
+    </InspectorSwatchChip>
   );
 }
 

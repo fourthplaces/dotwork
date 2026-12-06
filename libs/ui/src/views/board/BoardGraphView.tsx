@@ -1,6 +1,7 @@
 import { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import type { InspectorSection } from '@dotwork/stage-protocol';
+import { BoardNodeCard } from '../../studio-ui.dotproj/pc/inspector-board.pc.tsx';
 import { InspectorView, type InspectorViewProps } from '../panels/InspectorView.tsx';
 
 /** One node of a look's graph, with its dials as an editable inspector section. */
@@ -144,36 +145,42 @@ export function BoardGraphView(props: BoardGraphViewProps) {
               {props.columns.map((col, i) => (
                 <div className="dw-graph-col" key={i}>
                   {col.map((node) => (
-                    <section
+                    <BoardNodeCard
                       key={node.id}
                       ref={nodeRef(node.id)}
-                      className={`dw-graph-node${node.isOutput ? ' dw-graph-node--output' : ''}`}
-                      data-testid={`graph-node-${node.id}`}
-                    >
-                      <header className="dw-graph-node-head">
-                        <span className="dw-graph-node-title">{node.title}</span>
-                      </header>
-                      {node.note ? <p className="dw-graph-node-note">{node.note}</p> : null}
-                      {node.isOutput ? (
-                        <div
-                          className="dw-graph-preview"
-                          style={{ aspectRatio: `${Math.max(0.2, Math.min(5, props.previewAspect))}` }}
-                        >
-                          {previewId ? (
-                            <canvas ref={previewRef} data-testid="graph-preview" />
-                          ) : (
-                            <span className="dw-lt-placeholder-sub">No web renderer for this look yet.</span>
-                          )}
+                      active={node.isOutput}
+                      root={{
+                        as: 'section',
+                        className: `dw-graph-node${node.isOutput ? ' dw-graph-node--output' : ''}`,
+                        'data-testid': `graph-node-${node.id}`,
+                      }}
+                      head={{ as: 'header', className: 'dw-graph-node-head' }}
+                      title={<span className="dw-graph-node-title">{node.title}</span>}
+                      subtitle={node.note ? <p className="dw-graph-node-note">{node.note}</p> : null}
+                      footer={
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 8, width: '100%' }}>
+                          {node.isOutput ? (
+                            <div
+                              className="dw-graph-preview"
+                              style={{ aspectRatio: `${Math.max(0.2, Math.min(5, props.previewAspect))}` }}
+                            >
+                              {previewId ? (
+                                <canvas ref={previewRef} data-testid="graph-preview" />
+                              ) : (
+                                <span className="dw-lt-placeholder-sub">No web renderer for this look yet.</span>
+                              )}
+                            </div>
+                          ) : null}
+                          {node.section && node.section.controls.length > 0 ? (
+                            <InspectorView
+                              sections={[node.section]}
+                              onChange={props.onChange}
+                              onToggleLock={props.onToggleLock}
+                            />
+                          ) : null}
                         </div>
-                      ) : null}
-                      {node.section && node.section.controls.length > 0 ? (
-                        <InspectorView
-                          sections={[node.section]}
-                          onChange={props.onChange}
-                          onToggleLock={props.onToggleLock}
-                        />
-                      ) : null}
-                    </section>
+                      }
+                    />
                   ))}
                 </div>
               ))}

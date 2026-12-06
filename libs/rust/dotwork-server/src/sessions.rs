@@ -3645,6 +3645,7 @@ public component {comp_name} {{\n\
                 "htmlOutputsByCanvas": batch.html_outputs_by_canvas,
                 "htmlPatches": batch.html_patches,
                 "htmlPatchesByCanvas": batch.html_patches_by_canvas,
+                "liveEnvelopes": batch.live_envelopes,
                 "rev": s.rev,
             });
             (s.rev, true, recovered, batch.total_patches, diagnostics, payload)

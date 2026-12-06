@@ -571,6 +571,13 @@ export const designerEngine: EngineCreator<DotworkState, DotworkEvent, DesignerE
         if (event.pinId && !/\B@chat\b/i.test(event.text)) {
           return;
         }
+        // When a live external MCP agent (e.g. Antigravity) is actively connected in the Room,
+        // route main Chat messages to the Room thread instead of colliding with the server-side
+        // built-in LLM designer (users can still explicitly prefix `@chat` to invoke the built-in LLM).
+        const hasLiveAgent = getState().session.collaborators.some((c) => c.kind === 'agent');
+        if (!event.pinId && hasLiveAgent && !/\B@chat\b/i.test(event.text)) {
+          return;
+        }
         void runTurn(event);
       }
     },
