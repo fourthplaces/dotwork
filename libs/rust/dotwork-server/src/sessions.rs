@@ -174,6 +174,17 @@ pub struct OpenSessionInput {
     pub filename: Option<String>,
     pub dotproj_bytes: Option<Vec<u8>>,
     pub source_path: Option<PathBuf>,
+    /// A session id the caller chooses (for example one per agent in a host app), so the
+    /// agent's tools and the page showing it can name the same session before it exists.
+    /// Opening an id that is already open returns that session unchanged.
+    pub session_id: Option<String>,
+}
+
+/// Whether a caller-chosen session id is acceptable: 1-64 ASCII letters, digits, `-`, `_`, `.`.
+pub fn valid_session_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
 }
 
 /// Snapshot of all ingested media sources, computed style suggestions, and embedded/derived bytes.
@@ -781,8 +792,18 @@ impl SessionStore {
     }
 
     pub fn open_session(&self, input: OpenSessionInput) -> Result<(String, u64, Value), String> {
-        let num = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let id = format!("sess-{num}");
+        let id = match input.session_id.clone() {
+            Some(want) => {
+                if !valid_session_id(&want) {
+                    return Err(format!("Invalid session id \"{want}\": use 1-64 letters, digits, '-', '_' or '.'."));
+                }
+                if let Ok((rev, snap)) = self.snapshot(&want) {
+                    return Ok((want, rev, snap));
+                }
+                want
+            }
+            None => format!("sess-{}", self.next_id.fetch_add(1, Ordering::Relaxed)),
+        };
 
         let mut designs = Vec::new();
         let mut title = input.title.clone().unwrap_or_else(|| "Untitled Project".to_string());
@@ -866,6 +887,7 @@ impl SessionStore {
                 return self.open_session(OpenSessionInput {
                     title: input.title,
                     dotproj_bytes: Some(bytes),
+                    session_id: input.session_id,
                     ..Default::default()
                 });
             }
