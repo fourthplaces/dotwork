@@ -466,6 +466,16 @@ export class HtmlPatchSurface {
       typeof this.rootEl.getBoundingClientRect === 'function'
         ? this.rootEl.getBoundingClientRect()
         : { left: 0, top: 0, width: 0, height: 0 };
+    const offsetW =
+      typeof this.rootEl.offsetWidth === 'number' && this.rootEl.offsetWidth > 0
+        ? this.rootEl.offsetWidth
+        : 0;
+    const offsetH =
+      typeof this.rootEl.offsetHeight === 'number' && this.rootEl.offsetHeight > 0
+        ? this.rootEl.offsetHeight
+        : 0;
+    const scaleX = offsetW > 0 && rootRect.width > 0 ? rootRect.width / offsetW : 1;
+    const scaleY = offsetH > 0 && rootRect.height > 0 ? rootRect.height / offsetH : scaleX;
 
     const win = this.doc.defaultView;
     const elements =
@@ -483,10 +493,10 @@ export class HtmlPatchSurface {
           ? el.getBoundingClientRect()
           : { left: 0, top: 0, width: 0, height: 0 };
       const bounds: Box = {
-        x: r.left - rootRect.left,
-        y: r.top - rootRect.top,
-        width: r.width,
-        height: r.height,
+        x: (r.left - rootRect.left) / scaleX,
+        y: (r.top - rootRect.top) / scaleY,
+        width: r.width / scaleX,
+        height: r.height / scaleY,
       };
       let padding;
       let margin;

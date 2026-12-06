@@ -1,0 +1,251 @@
+target html
+
+import "./tokens.pc" as theme
+
+/**
+ * Modals, Pill Buttons, Circular Icon Buttons, Shortcuts, and Code/JSON Viewer.
+ * Compiled via `pc-react` into `modals.pc.tsx` + hash-scoped `modals.pc.css`.
+ */
+public component ModalBackdrop {
+  render div root {
+    style {
+      position: fixed
+      inset: 0
+      zIndex: 80
+      background: rgba(6, 7, 10, 0.62)
+      backdropFilter: blur(8px)
+      display: flex
+      alignItems: center
+      justifyContent: center
+    }
+
+    slot children
+  }
+}
+
+public component ModalCard {
+  render div root {
+    style {
+      width: min(460px, 92vw)
+      maxHeight: 84vh
+      overflowY: auto
+      background: rgba(18, 18, 22, 0.96)
+      border: { width: 1px, style: solid, color: theme.borderStrong }
+      radius: 14px
+      padding: 20px
+      color: theme.ink
+      shadow: { x: 0, y: 28px, blur: 80px, color: rgba(0, 0, 0, 0.7) }
+      display: flex
+      flexDirection: column
+      gap: 14px
+    }
+
+    div header {
+      style {
+        display: flex
+        alignItems: center
+        justifyContent: space-between
+        gap: 12px
+      }
+
+      strong title {
+        style {
+          font: { size: 14px, weight: 550 }
+          color: theme.ink
+        }
+        slot title {
+          text "Modal Title"
+        }
+      }
+
+      div closeAction {
+        style {
+          display: inline-flex
+          alignItems: center
+        }
+        slot closeAction
+      }
+    }
+
+    div body {
+      style {
+        display: flex
+        flexDirection: column
+        gap: 10px
+      }
+      slot children
+    }
+  }
+}
+
+public component PillButton {
+  variant tone = subtle | primary
+  variant disabled
+  variant hovered trigger { hovered }
+
+  render button root(type: "button") {
+    style {
+      display: inline-flex
+      alignItems: center
+      justifyContent: center
+      gap: 5px
+      padding: { x: 12px, y: 6px }
+      radius: theme.radiusPill
+      border: { width: 1px, style: solid, color: theme.border }
+      font: { family: inherit, size: theme.textSm, weight: 500 }
+      color: theme.ink
+      background: rgba(255, 255, 255, 0.04)
+      cursor: pointer
+      transition: border-color 120ms ease, background 120ms ease, opacity 120ms ease
+    }
+    style variant hovered {
+      border: { width: 1px, style: solid, color: theme.ink }
+    }
+    style variant primary {
+      background: theme.ink
+      color: theme.bg
+      border: { width: 1px, style: solid, color: theme.ink }
+      font: { weight: 550 }
+    }
+    style variant disabled {
+      opacity: 0.35
+      cursor: default
+    }
+
+    slot children {
+      text "Action"
+    }
+  }
+}
+
+public component IconCircleBtn {
+  variant tone = subtle | ivory
+  variant size = md | sm
+  variant active
+  variant disabled
+  variant hovered trigger { hovered }
+
+  render button root(type: "button") {
+    style {
+      width: 38px
+      height: 38px
+      radius: theme.radiusPill
+      display: inline-flex
+      alignItems: center
+      justifyContent: center
+      background: theme.surface
+      backdropFilter: blur(18px)
+      border: { width: 1px, style: solid, color: theme.border }
+      color: theme.prose
+      cursor: pointer
+      transition: background 140ms ease, border-color 140ms ease, color 140ms ease, opacity 140ms ease
+    }
+    style variant sm {
+      width: 28px
+      height: 28px
+    }
+    style variant hovered {
+      background: theme.surfaceHover
+      border: { width: 1px, style: solid, color: theme.borderStrong }
+      color: theme.ink
+    }
+    style variant active {
+      background: theme.ink
+      color: theme.bg
+      border: { width: 1px, style: solid, color: theme.ink }
+    }
+    style variant ivory {
+      background: theme.ink
+      color: theme.bg
+      border: { width: 1px, style: solid, color: theme.ink }
+    }
+    style variant ivory + hovered {
+      opacity: 0.9
+      color: theme.bg
+    }
+    style variant disabled {
+      opacity: 0.28
+      cursor: default
+    }
+
+    slot children
+  }
+}
+
+public component ShortcutRow {
+  variant contextual
+
+  render div root {
+    style {
+      display: flex
+      alignItems: center
+      justifyContent: space-between
+      gap: 10px
+      padding: { x: 8px, y: 6px }
+      radius: 6px
+      background: rgba(255, 255, 255, 0.025)
+      font: { size: theme.textXs }
+      color: theme.prose
+    }
+    style variant contextual {
+      opacity: 0.48
+    }
+
+    span labelWrap {
+      style {
+        display: inline-flex
+        alignItems: center
+        gap: 6px
+        minWidth: 0
+      }
+
+      span label {
+        slot label {
+          text "Toggle Preview"
+        }
+      }
+
+      span when {
+        style {
+          font: { size: theme.text2xs }
+          color: theme.faint
+        }
+        slot when
+      }
+    }
+
+    kbd shortcutKey {
+      style {
+        padding: { x: 6px, y: 2px }
+        radius: theme.radiusSm
+        border: { width: 1px, style: solid, color: theme.borderStrong }
+        background: rgba(255, 255, 255, 0.05)
+        color: theme.ink
+        font: { size: 10.5px, weight: 500 }
+        flexShrink: 0
+      }
+      slot shortcut {
+        text "⌘P"
+      }
+    }
+  }
+}
+
+public component JsonPreBox {
+  render pre root {
+    style {
+      margin: { top: 4px, right: 0, bottom: 0, left: 0 }
+      padding: 12px
+      radius: theme.radiusMd
+      background: rgba(0, 0, 0, 0.45)
+      border: { width: 1px, style: solid, color: theme.border }
+      font: { family: "ui-monospace, SFMono-Regular, Menlo, monospace", size: 11px, lineHeight: 1.5 }
+      color: theme.prose
+      maxHeight: 55vh
+      overflow: auto
+      whiteSpace: pre
+    }
+
+    slot children
+  }
+}

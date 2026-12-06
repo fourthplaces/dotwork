@@ -1001,7 +1001,7 @@ async fn call_tool(store: Arc<SessionStore>, name: &str, args: Value) -> Result<
                     label: label.or_else(|| target_id.as_ref().map(|t| format!("Selected {t}"))),
                     target_scope: target_id.clone(),
                 },
-                Some(30_000),
+                Some(120_000),
             );
             let awareness = store.awareness(&sid).unwrap_or_default();
             Ok(ToolReply::json(&json!({

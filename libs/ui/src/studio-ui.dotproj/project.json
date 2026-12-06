@@ -35,6 +35,20 @@
       "active": false
     },
     {
+      "id": "board-home",
+      "path": "board-home.pc",
+      "target": "html",
+      "label": "Home & Board",
+      "active": false
+    },
+    {
+      "id": "modals",
+      "path": "modals.pc",
+      "target": "html",
+      "label": "Modals & Buttons",
+      "active": false
+    },
+    {
       "id": "preview-hud",
       "path": "preview-hud.pc",
       "target": "html",

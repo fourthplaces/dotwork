@@ -1,3 +1,8 @@
+import {
+  FilterPillBtn,
+  FilterPillGroup,
+} from '../studio-ui.dotproj/pc/board-home.pc.tsx';
+
 export type SegmentedOption<T extends string> = {
   value: T;
   label: string;
@@ -9,19 +14,20 @@ export function SegmentedControl<T extends string>(props: {
   onChange: (next: T) => void;
 }) {
   return (
-    <div className="dw-seg" role="tablist">
+    <FilterPillGroup root={{ role: 'tablist' }}>
       {props.options.map((opt) => (
-        <button
+        <FilterPillBtn
           key={opt.value}
-          type="button"
-          role="tab"
-          aria-selected={props.value === opt.value}
-          className={`dw-seg-btn${props.value === opt.value ? ' dw-seg-btn--active' : ''}`}
-          onClick={() => props.onChange(opt.value)}
+          active={props.value === opt.value}
+          root={{
+            role: 'tab',
+            'aria-selected': props.value === opt.value,
+            onClick: () => props.onChange(opt.value),
+          }}
         >
           {opt.label}
-        </button>
+        </FilterPillBtn>
       ))}
-    </div>
+    </FilterPillGroup>
   );
 }

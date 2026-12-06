@@ -1,0 +1,250 @@
+target html
+
+import "./tokens.pc" as theme
+
+/**
+ * Home Library Gallery, Segmented Filter Controls, Project Cards, and Palette Tiles.
+ * Compiled via `pc-react` into `board-home.pc.tsx` + hash-scoped `board-home.pc.css`.
+ */
+public component HomeLibraryShell {
+  render div root {
+    style {
+      position: fixed
+      inset: 0
+      overflowY: auto
+      background: theme.bg
+      color: theme.ink
+      padding: { top: 36px, right: 44px, bottom: 64px, left: 44px }
+    }
+
+    slot children
+  }
+}
+
+public component HomeLibraryHead {
+  render header root {
+    style {
+      display: flex
+      alignItems: center
+      justifyContent: space-between
+      margin: { bottom: 28px }
+      borderBottom: { width: 1px, style: solid, color: theme.border }
+      padding: { bottom: 16px }
+    }
+
+    h1 title {
+      style {
+        font: { size: 20px, weight: 600, letterSpacing: -0.025em }
+        margin: 0
+        color: theme.ink
+      }
+      slot title {
+        text "Dotwork"
+      }
+    }
+
+    div actions {
+      style {
+        display: inline-flex
+        alignItems: center
+        gap: 8px
+      }
+      slot actions
+    }
+  }
+}
+
+public component FilterPillGroup {
+  render div root {
+    style {
+      display: inline-flex
+      alignItems: center
+      gap: 2px
+      padding: 4px
+      radius: theme.radiusPill
+      background: theme.surface
+      backdropFilter: blur(18px)
+      border: { width: 1px, style: solid, color: theme.border }
+    }
+
+    slot children
+  }
+}
+
+public component FilterPillBtn {
+  variant active
+  variant disabled
+  variant hovered trigger { hovered }
+
+  render button root(type: "button") {
+    style {
+      padding: { x: 13px, y: 6px }
+      radius: theme.radiusPill
+      border: none
+      background: transparent
+      font: { family: inherit, size: theme.textSm, weight: 500 }
+      color: theme.muted
+      cursor: pointer
+      transition: background 140ms ease, color 140ms ease
+    }
+    style variant hovered {
+      color: theme.ink
+    }
+    style variant active {
+      background: theme.ink
+      color: theme.bg
+    }
+    style variant disabled {
+      opacity: 0.35
+      cursor: default
+    }
+
+    slot children {
+      text "All"
+    }
+  }
+}
+
+public component ProjectCard {
+  variant opening
+  variant sketch
+  variant hovered trigger { hovered }
+
+  render button root(type: "button") {
+    style {
+      textAlign: left
+      padding: 0
+      radius: 11px
+      background: theme.surface
+      border: { width: 1px, style: solid, color: theme.border }
+      overflow: hidden
+      display: flex
+      flexDirection: column
+      cursor: pointer
+      color: theme.ink
+      font: { family: inherit }
+      transition: border-color 140ms ease, transform 140ms ease, background 140ms ease
+    }
+    style variant hovered {
+      border: { width: 1px, style: solid, color: theme.borderStrong }
+      background: theme.surfaceHover
+      transform: { x: 0, y: -2px }
+    }
+    style variant opening {
+      opacity: 0.65
+      border: { width: 1px, style: solid, color: theme.canvasGreen }
+    }
+
+    div media {
+      style {
+        position: relative
+        width: 100%
+        aspectRatio: "16 / 10"
+        background: rgba(255, 255, 255, 0.03)
+        borderBottom: { width: 1px, style: solid, color: theme.border }
+        overflow: hidden
+      }
+      style variant sketch {
+        background: #f5f4f0
+      }
+
+      slot media
+
+      div badgeSlot {
+        style {
+          position: absolute
+          top: 8px
+          right: 8px
+          display: inline-flex
+        }
+        slot badge
+      }
+    }
+
+    div body {
+      style {
+        padding: { top: 11px, right: 13px, bottom: 12px, left: 13px }
+        display: flex
+        flexDirection: column
+        gap: 3px
+      }
+
+      span title {
+        style {
+          font: { size: 13.5px, weight: 500, letterSpacing: -0.012em }
+          color: theme.ink
+          overflow: hidden
+          textOverflow: ellipsis
+          whiteSpace: nowrap
+        }
+        slot title {
+          text "Untitled Project"
+        }
+      }
+
+      span subtitle {
+        style {
+          font: { size: 11px }
+          color: theme.muted
+          overflow: hidden
+          textOverflow: ellipsis
+          whiteSpace: nowrap
+        }
+        slot subtitle {
+          text "Dotwork Studio"
+        }
+      }
+
+      div tags {
+        style {
+          display: flex
+          gap: 4px
+          flexWrap: wrap
+          margin: { top: 4px }
+        }
+        slot tags
+      }
+    }
+  }
+}
+
+public component PaletteTile {
+  variant hovered trigger { hovered }
+
+  render button root(type: "button") {
+    style {
+      display: flex
+      flexDirection: column
+      alignItems: center
+      gap: 6px
+      padding: { x: 6px, y: 10px }
+      radius: 10px
+      border: { width: 1px, style: solid, color: theme.border }
+      background: transparent
+      font: { family: inherit, size: theme.textXs }
+      color: theme.prose
+      cursor: pointer
+      transition: border-color 120ms ease, background 120ms ease
+    }
+    style variant hovered {
+      border: { width: 1px, style: solid, color: theme.ink }
+      background: rgba(255, 255, 255, 0.03)
+    }
+
+    div swatch {
+      style {
+        width: 28px
+        height: 28px
+        radius: theme.radiusPill
+        border: { width: 1px, style: solid, color: rgba(255, 255, 255, 0.22) }
+      }
+      slot swatch
+    }
+
+    span label {
+      slot label {
+        text "Midnight"
+      }
+    }
+  }
+}

@@ -16,6 +16,7 @@ export function StageShell(props: {
   rightPanelOpen?: boolean;
   previewMode?: boolean;
   previewViewport?: 'fill' | '16:9' | 'desktop' | 'mobile';
+  smoothCamera?: boolean;
   onWheel?: (payload: StageWheelPayload) => void;
   onBackgroundClick?: () => void;
   renderLayer: ReactNode;
@@ -57,6 +58,7 @@ export function StageShell(props: {
       data-right-open={props.rightPanelOpen === false ? 'false' : 'true'}
       data-preview={props.previewMode ? 'true' : 'false'}
       data-preview-viewport={props.previewViewport ?? 'fill'}
+      data-smooth-camera={props.smoothCamera ? 'true' : 'false'}
       onClick={(ev) => {
         const target = ev.target as HTMLElement | null;
         if (

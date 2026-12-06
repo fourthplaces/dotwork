@@ -1,4 +1,12 @@
 import { useState } from 'react';
+import {
+  FilterPillBtn,
+  FilterPillGroup,
+  HomeLibraryHead,
+  HomeLibraryShell,
+  ProjectCard,
+} from '../../studio-ui.dotproj/pc/board-home.pc.tsx';
+import { PillButton } from '../../studio-ui.dotproj/pc/modals.pc.tsx';
 
 export type HomeProjectCard = {
   id: string;
@@ -72,67 +80,75 @@ export function HomeLibrary(props: {
   const shown = activeFilter === 'all' ? workspace : workspace.filter((c) => c.kind === activeFilter);
 
   return (
-    <div className="dw-home">
-      <div className="dw-home-head">
-        <h1 className="dw-home-title">Dotwork</h1>
-        <button type="button" className="dw-pill-btn dw-pill-btn--primary" onClick={props.onNewProject}>
-          + New
-        </button>
-      </div>
+    <HomeLibraryShell className="dw-home">
+      <HomeLibraryHead
+        title="Dotwork"
+        actions={
+          <PillButton tone="primary" root={{ onClick: props.onNewProject }}>
+            + New
+          </PillButton>
+        }
+      />
 
       {workspace.length > 0 ? (
         <section className="dw-home-section" data-testid="workspace-gallery">
           <div className="dw-home-section-head">
             <h2 className="dw-home-section-title">Workspace</h2>
-            <div className="dw-seg" role="tablist" aria-label="Kinds">
+            <FilterPillGroup root={{ role: 'tablist', 'aria-label': 'Kinds' }}>
               {dynamicFilters.map((f) => (
-                <button
+                <FilterPillBtn
                   key={f.value}
-                  type="button"
-                  role="tab"
-                  aria-selected={activeFilter === f.value}
-                  className={`dw-seg-btn${activeFilter === f.value ? ' dw-seg-btn--active' : ''}`}
-                  data-testid={`gallery-filter-${f.value}`}
-                  onClick={() => setFilter(f.value)}
+                  active={activeFilter === f.value}
+                  root={{
+                    role: 'tab',
+                    'aria-selected': activeFilter === f.value,
+                    'data-testid': `gallery-filter-${f.value}`,
+                    onClick: () => setFilter(f.value),
+                  }}
                 >
                   {f.label}
-                </button>
+                </FilterPillBtn>
               ))}
-            </div>
+            </FilterPillGroup>
           </div>
           <div className="dw-home-grid">
             {shown.map((c) => (
-              <button
+              <ProjectCard
                 key={c.path}
-                type="button"
-                className={`dw-project-card${props.workspaceOpening === c.path ? ' dw-project-card--opening' : ''}`}
-                data-workspace-path={c.path}
-                data-kind={c.kind}
-                title={c.path}
-                onClick={() => props.onOpenWorkspaceCard?.(c)}
-              >
-                <div className="dw-project-card-media">
-                  {c.previewUrl ? (
-                    <img src={c.previewUrl} alt={c.title} loading="lazy" />
+                opening={props.workspaceOpening === c.path}
+                root={{
+                  'data-workspace-path': c.path,
+                  'data-kind': c.kind,
+                  title: c.path,
+                  onClick: () => props.onOpenWorkspaceCard?.(c),
+                }}
+                media={
+                  c.previewUrl ? (
+                    <img
+                      src={c.previewUrl}
+                      alt={c.title}
+                      loading="lazy"
+                      style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
+                    />
                   ) : (
                     <span className={`dw-ws-glyph dw-ws-glyph--${c.kind}`} aria-hidden="true" />
-                  )}
-                  <span className="dw-project-card-badge">{formatKindLabel(c.kind, c.kindLabel)}</span>
-                </div>
-                <div className="dw-project-card-body">
-                  <span className="dw-project-card-title">{c.title}</span>
-                  <span className="dw-project-card-sub">{c.subtitle}</span>
-                  {c.tags.length > 0 ? (
-                    <span className="dw-ws-tags">
+                  )
+                }
+                badge={<span className="dw-project-card-badge">{formatKindLabel(c.kind, c.kindLabel)}</span>}
+                title={c.title}
+                subtitle={c.subtitle}
+                tags={
+                  c.tags.length > 0 ? (
+                    <>
                       {c.tags.map((t) => (
                         <span key={t} className="dw-ws-tag">
                           {t}
                         </span>
                       ))}
-                    </span>
-                  ) : null}
-                </div>
-              </button>
+                    </>
+                  ) : null
+                }
+              />
             ))}
           </div>
         </section>
@@ -146,31 +162,37 @@ export function HomeLibrary(props: {
         ) : null}
         <div className="dw-home-grid" data-testid="home-grid">
           {props.projects.map((p) => (
-            <button
+            <ProjectCard
               key={p.id}
-              type="button"
-              className="dw-project-card"
-              data-project-id={p.id}
-              onClick={() => props.onOpenProject(p.id)}
-            >
-              <div className={`dw-project-card-media${p.isSketchPreview ? ' dw-project-card-media--sketch' : ''}`}>
-                {p.previewUrl ? (
-                  <img src={p.previewUrl} alt={p.title} loading="lazy" />
+              sketch={Boolean(p.isSketchPreview)}
+              root={{
+                'data-project-id': p.id,
+                onClick: () => props.onOpenProject(p.id),
+              }}
+              media={
+                p.previewUrl ? (
+                  <img
+                    src={p.previewUrl}
+                    alt={p.title}
+                    style={{
+                      width: '100%',
+                      height: '100%',
+                      objectFit: p.isSketchPreview ? 'contain' : 'cover',
+                      padding: p.isSketchPreview ? 6 : 0,
+                      display: 'block',
+                    }}
+                  />
                 ) : (
                   <span className="dw-project-card-placeholder" aria-hidden="true" />
-                )}
-                {p.engineBadge ? (
-                  <span className="dw-project-card-badge">{p.engineBadge}</span>
-                ) : null}
-              </div>
-              <div className="dw-project-card-body">
-                <span className="dw-project-card-title">{p.title}</span>
-                <span className="dw-project-card-sub">{p.collectionTitle}</span>
-              </div>
-            </button>
+                )
+              }
+              badge={p.engineBadge ? <span className="dw-project-card-badge">{p.engineBadge}</span> : null}
+              title={p.title}
+              subtitle={p.collectionTitle}
+            />
           ))}
         </div>
       </section>
-    </div>
+    </HomeLibraryShell>
   );
 }

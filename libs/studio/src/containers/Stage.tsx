@@ -62,6 +62,7 @@ export function Stage(props: {
   const previewViewport = useDotwork((s) => s.workspace.previewViewport);
   const pcTree = useDotwork((s) => s.session.pcTree);
   const peerSelections = useDotwork(selectPeerSelectionBoxes);
+  const followingPeer = useDotwork((s) => Boolean(s.session.followingPeerId));
   const pcInterface = useDotwork((s) => s.stage.pcInterface);
   const activeSceneIndex = useDotwork((s) => s.stage.sceneIndex);
   const playing = useDotwork((s) => s.stage.playing);
@@ -248,6 +249,7 @@ export function Stage(props: {
       rightPanelOpen={previewMode ? false : rightPanelOpen}
       previewMode={previewMode}
       previewViewport={previewViewport}
+      smoothCamera={followingPeer && !previewMode}
       onWheel={previewMode ? undefined : (payload) => send({ type: 'ui/canvasPanned', ...payload })}
       onBackgroundClick={
         previewMode ? undefined : () => send({ type: 'ui/entitySelected', entityId: null })
@@ -262,7 +264,7 @@ export function Stage(props: {
             style={{
               width: '100%',
               height: '100%',
-              overflow: 'auto',
+              overflow: 'visible',
               display: canvases.length > 0 ? 'none' : 'block',
             }}
           />

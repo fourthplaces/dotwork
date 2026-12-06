@@ -1,4 +1,5 @@
 import { Modal } from '../../primitives/Modal.tsx';
+import { ShortcutRow } from '../../studio-ui.dotproj/pc/modals.pc.tsx';
 
 export type ShortcutDisplayItem = {
   id: string;
@@ -33,18 +34,13 @@ export function ShortcutsModal(props: ShortcutsModalProps) {
             <div className="dw-shortcuts-group-title">{category}</div>
             <div className="dw-shortcuts-list">
               {items.map((item) => (
-                <div
+                <ShortcutRow
                   key={item.id}
-                  className={`dw-shortcut-row${item.activeInContext === false ? ' dw-shortcut-row--contextual' : ''}`}
-                >
-                  <span className="dw-shortcut-label">
-                    <span>{item.label}</span>
-                    {item.whenLabel ? (
-                      <span className="dw-shortcut-when">{item.whenLabel}</span>
-                    ) : null}
-                  </span>
-                  <kbd className="dw-shortcut-kbd">{item.displayShortcut}</kbd>
-                </div>
+                  contextual={item.activeInContext === false}
+                  label={item.label}
+                  when={item.whenLabel ?? null}
+                  shortcut={item.displayShortcut}
+                />
               ))}
             </div>
           </div>

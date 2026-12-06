@@ -1,4 +1,5 @@
 import { Modal } from '../../primitives/Modal.tsx';
+import { JsonPreBox, PillButton } from '../../studio-ui.dotproj/pc/modals.pc.tsx';
 
 export function JsonDrawer(props: {
   jsonText: string;
@@ -11,11 +12,11 @@ export function JsonDrawer(props: {
         <span style={{ fontSize: 11.5, color: 'var(--dw-muted)' }}>
           Live document payload sent to the active render engine.
         </span>
-        <button type="button" className="dw-pill-btn dw-pill-btn--primary" onClick={props.onCopy}>
+        <PillButton tone="primary" root={{ onClick: props.onCopy }}>
           Copy JSON
-        </button>
+        </PillButton>
       </div>
-      <pre className="dw-json-pre">{props.jsonText}</pre>
+      <JsonPreBox>{props.jsonText}</JsonPreBox>
     </Modal>
   );
 }

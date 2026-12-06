@@ -1,4 +1,5 @@
 import { Modal } from '../../primitives/Modal.tsx';
+import { PaletteTile } from '../../studio-ui.dotproj/pc/board-home.pc.tsx';
 
 export function ColoursModal(props: {
   targetLabel: string | null;
@@ -15,16 +16,25 @@ export function ColoursModal(props: {
       </div>
       <div className="dw-palette-grid">
         {props.swatches.map((sw) => (
-          <button
+          <PaletteTile
             key={sw.hex}
-            type="button"
-            className="dw-palette-tile"
-            disabled={!props.targetLabel}
-            onClick={() => props.onPickColour(sw.hex)}
-          >
-            <span className="dw-palette-dot" style={{ background: sw.hex }} />
-            <span>{sw.name || sw.hex}</span>
-          </button>
+            root={{
+              disabled: !props.targetLabel,
+              onClick: () => props.onPickColour(sw.hex),
+            }}
+            swatch={
+              <span
+                style={{
+                  display: 'block',
+                  width: '100%',
+                  height: '100%',
+                  borderRadius: '999px',
+                  background: sw.hex,
+                }}
+              />
+            }
+            label={sw.name || sw.hex}
+          />
         ))}
       </div>
     </Modal>

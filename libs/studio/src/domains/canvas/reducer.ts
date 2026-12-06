@@ -12,15 +12,20 @@ const ZOOM_STEP = 1.25;
 const clampZoom = (z: number) => Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, z));
 
 function frameBoxIntoCanvas(cv: DotworkState['canvas'], box: Box): void {
-  const w = Math.max(200, cv.size.width || 1000);
+  const w = Math.max(240, cv.size.width || 1000);
   const h = Math.max(200, cv.size.height || 700);
-  const z = cv.transform.z || 1;
+  const fitZ = Math.min(
+    1,
+    box.width > 0 ? (w * 0.84) / box.width : 1,
+    box.height > 0 ? (h * 0.8) / box.height : 1,
+  );
+  const z = clampZoom(Math.min(cv.transform.z || 1, Number(fitZ.toFixed(3))));
   const centerX = box.x + box.width / 2;
   const centerY = box.y + box.height / 2;
   cv.transform = {
-    ...cv.transform,
     x: Math.round(w / 2 - centerX * z),
     y: Math.round(h / 2 - centerY * z),
+    z,
   };
 }
 
@@ -28,6 +33,7 @@ function frameFollowedPeer(
   draft: DotworkState,
   collaborators: DotworkState['session']['collaborators'],
   rects: DotworkState['stage']['rects'],
+  pcInterface: DotworkState['stage']['pcInterface'],
   followId: string | null,
 ): void {
   if (!followId) return;
@@ -35,7 +41,7 @@ function frameFollowedPeer(
   const resolved = resolvePeerSelectionBoxes({
     collaborators,
     rects,
-    pcInterface: draft.stage.pcInterface,
+    pcInterface,
     entities: draft.stage.entities,
     isSurfaceEngine: isDomSurfaceProject(proj),
     stageSize: draft.canvas.size,
@@ -123,7 +129,13 @@ export const canvasReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) 
         event.peerId === null || draft.session.followingPeerId === event.peerId
           ? null
           : event.peerId;
-      frameFollowedPeer(draft, draft.session.collaborators, draft.stage.rects, nextFollowId);
+      frameFollowedPeer(
+        draft,
+        draft.session.collaborators,
+        draft.stage.rects,
+        draft.stage.pcInterface,
+        nextFollowId,
+      );
       return;
     }
     case 'session/collaboratorsUpdated': {
@@ -131,6 +143,7 @@ export const canvasReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) 
         draft,
         event.collaborators,
         draft.stage.rects,
+        draft.stage.pcInterface,
         draft.session.followingPeerId,
       );
       return;
@@ -140,6 +153,17 @@ export const canvasReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) 
         draft,
         draft.session.collaborators,
         event.rects,
+        draft.stage.pcInterface,
+        draft.session.followingPeerId,
+      );
+      return;
+    }
+    case 'stage/pcInterfaceSynced': {
+      frameFollowedPeer(
+        draft,
+        draft.session.collaborators,
+        draft.stage.rects,
+        event.pcInterface,
         draft.session.followingPeerId,
       );
       return;

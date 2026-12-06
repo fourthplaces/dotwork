@@ -1,5 +1,9 @@
 import { IconMinus, IconPlus } from '../../primitives/Icons.tsx';
 import {
+  FilterPillBtn,
+  FilterPillGroup,
+} from '../../studio-ui.dotproj/pc/board-home.pc.tsx';
+import {
   StageToolbarPill,
   StageToolBtn,
   StageToolSep,
@@ -33,30 +37,33 @@ export function BoardChrome(props: BoardChromeProps) {
         </div>
       ) : null}
       <StageToolbarPill root={{ role: 'toolbar', 'aria-label': 'Board tools', 'data-testid': 'board-toolbar' }}>
-        <div className="dw-seg dw-lt-seg" role="tablist" aria-label="View">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={props.view === 'board'}
-            className={`dw-seg-btn${props.view === 'board' ? ' dw-seg-btn--active' : ''}`}
-            data-testid="view-board"
-            onClick={() => props.onViewChange('board')}
+        <FilterPillGroup className="dw-lt-seg" root={{ role: 'tablist', 'aria-label': 'View' }}>
+          <FilterPillBtn
+            active={props.view === 'board'}
+            root={{
+              role: 'tab',
+              'aria-selected': props.view === 'board',
+              'data-testid': 'view-board',
+              onClick: () => props.onViewChange('board'),
+            }}
           >
             Board
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={props.view === 'graph'}
-            className={`dw-seg-btn${props.view === 'graph' ? ' dw-seg-btn--active' : ''}`}
-            data-testid="view-graph"
-            title="Node graph (⌥⌘G)"
+          </FilterPillBtn>
+          <FilterPillBtn
+            active={props.view === 'graph'}
             disabled={!props.canGraph}
-            onClick={() => props.onViewChange('graph')}
+            root={{
+              role: 'tab',
+              'aria-selected': props.view === 'graph',
+              'data-testid': 'view-graph',
+              title: 'Node graph (⌥⌘G)',
+              disabled: !props.canGraph,
+              onClick: () => props.onViewChange('graph'),
+            }}
           >
             Graph
-          </button>
-        </div>
+          </FilterPillBtn>
+        </FilterPillGroup>
         <StageToolSep root={{ 'aria-hidden': true }} />
         {props.view === 'board' ? (
           <>

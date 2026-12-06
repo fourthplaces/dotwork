@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react';
+import { IconCircleBtn } from '../studio-ui.dotproj/pc/modals.pc.tsx';
 
 export type IconButtonProps = {
   title: string;
@@ -19,24 +20,20 @@ export function IconButton({
   onClick,
   children,
 }: IconButtonProps) {
-  const cls = [
-    'dw-ico-btn',
-    size === 'sm' ? 'dw-ico-btn--sm' : '',
-    active ? 'dw-ico-btn--active' : '',
-    variant === 'ivory' ? 'dw-ico-btn--ivory' : '',
-  ]
-    .filter(Boolean)
-    .join(' ');
   return (
-    <button
-      type="button"
-      className={cls}
-      title={title}
-      aria-label={title}
-      disabled={disabled}
-      onClick={onClick}
+    <IconCircleBtn
+      tone={variant === 'ivory' ? 'ivory' : 'subtle'}
+      size={size}
+      active={Boolean(active)}
+      disabled={Boolean(disabled)}
+      root={{
+        title,
+        'aria-label': title,
+        disabled,
+        onClick,
+      }}
     >
       {children}
-    </button>
+    </IconCircleBtn>
   );
 }

@@ -1,0 +1,202 @@
+:root {
+  --theme-bg: #0a0a0d;
+  --theme-surface: #121216;
+  --theme-surfaceHover: #1c1c22;
+  --theme-border: #24242c;
+  --theme-borderStrong: #343440;
+  --theme-ink: #f3f2ed;
+  --theme-prose: #d4d3ce;
+  --theme-muted: #8d8c88;
+  --theme-faint: #5f5e5a;
+  --theme-componentInk: #e9d5ff;
+  --theme-instanceInk: #dfc3ff;
+  --theme-slotBlue: #6095ff;
+  --theme-slotText: #bfdbfe;
+  --theme-canvasGreen: #6ee7b7;
+  --theme-dangerInk: #fca5a5;
+  --theme-space1: 4px;
+  --theme-space2: 8px;
+  --theme-space3: 12px;
+  --theme-radiusSm: 5px;
+  --theme-radiusMd: 8px;
+  --theme-radiusPill: 999px;
+  --theme-text2xs: 10px;
+  --theme-textXs: 11.5px;
+  --theme-textSm: 12px;
+}
+
+._pc_HomeLibraryShell_div_90625208_11 {
+  background: var(--theme-bg, #0a0a0d);
+  color: var(--theme-ink, #f3f2ed);
+  inset: 0;
+  overflow-y: auto;
+  padding: 36px 44px 64px 44px;
+  position: fixed;
+}
+
+._pc_HomeLibraryHead_header_90625208_33 {
+  align-items: center;
+  border-bottom: 1px solid var(--theme-border, #24242c);
+  display: flex;
+  justify-content: space-between;
+  margin-bottom: 28px;
+  padding-bottom: 16px;
+}
+
+._pc_HomeLibraryHead_h1_90625208_26 {
+  color: var(--theme-ink, #f3f2ed);
+  font-size: 20px;
+  font-weight: 600;
+  letter-spacing: -0.025em;
+  margin: 0;
+}
+
+._pc_HomeLibraryHead_div_90625208_32 {
+  align-items: center;
+  display: inline-flex;
+  gap: 8px;
+}
+
+._pc_FilterPillGroup_div_90625208_45 {
+  align-items: center;
+  backdrop-filter: blur(18px);
+  background: var(--theme-surface, #121216);
+  border: 1px solid var(--theme-border, #24242c);
+  display: inline-flex;
+  gap: 2px;
+  padding: 4px;
+  border-radius: var(--theme-radiusPill, 999px);
+}
+
+._pc_FilterPillBtn_button_90625208_69 {
+  background: transparent;
+  border: none;
+  color: var(--theme-muted, #8d8c88);
+  cursor: pointer;
+  font-family: inherit;
+  font-size: var(--theme-textSm, 12px);
+  font-weight: 500;
+  padding: 6px 13px;
+  border-radius: var(--theme-radiusPill, 999px);
+  transition: background 140ms ease, color 140ms ease;
+}
+
+._pc_FilterPillBtn_button_90625208_69.v-hovered {
+  color: var(--theme-ink, #f3f2ed);
+}
+
+._pc_FilterPillBtn_button_90625208_69.v-active {
+  background: var(--theme-ink, #f3f2ed);
+  color: var(--theme-bg, #0a0a0d);
+}
+
+._pc_FilterPillBtn_button_90625208_69.v-disabled {
+  cursor: default;
+  opacity: 0.35;
+}
+
+._pc_ProjectCard_button_90625208_143 {
+  background: var(--theme-surface, #121216);
+  border: 1px solid var(--theme-border, #24242c);
+  color: var(--theme-ink, #f3f2ed);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  font-family: inherit;
+  overflow: hidden;
+  padding: 0;
+  border-radius: 11px;
+  text-align: left;
+  transition: border-color 140ms ease, transform 140ms ease, background 140ms ease;
+}
+
+._pc_ProjectCard_button_90625208_143.v-hovered {
+  background: var(--theme-surfaceHover, #1c1c22);
+  border: 1px solid var(--theme-borderStrong, #343440);
+  transform: translate(0, -2px);
+}
+
+._pc_ProjectCard_button_90625208_143.v-opening {
+  border: 1px solid var(--theme-canvasGreen, #6ee7b7);
+  opacity: 0.65;
+}
+
+._pc_ProjectCard_div_90625208_111 {
+  aspect-ratio: 16 / 10;
+  background: rgba(255, 255, 255, 0.03);
+  border-bottom: 1px solid var(--theme-border, #24242c);
+  overflow: hidden;
+  position: relative;
+  width: 100%;
+}
+
+._pc_ProjectCard_button_90625208_143.v-sketch ._pc_ProjectCard_div_90625208_111 {
+  background: #f5f4f0;
+}
+
+._pc_ProjectCard_div_90625208_110 {
+  display: inline-flex;
+  position: absolute;
+  right: 8px;
+  top: 8px;
+}
+
+._pc_ProjectCard_div_90625208_142 {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 11px 13px 12px 13px;
+}
+
+._pc_ProjectCard_span_90625208_125 {
+  color: var(--theme-ink, #f3f2ed);
+  font-size: 13.5px;
+  font-weight: 500;
+  letter-spacing: -0.012em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+._pc_ProjectCard_span_90625208_134 {
+  color: var(--theme-muted, #8d8c88);
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+._pc_ProjectCard_div_90625208_141 {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 4px;
+}
+
+._pc_PaletteTile_button_90625208_172 {
+  align-items: center;
+  background: transparent;
+  border: 1px solid var(--theme-border, #24242c);
+  color: var(--theme-prose, #d4d3ce);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  font-family: inherit;
+  font-size: var(--theme-textXs, 11.5px);
+  gap: 6px;
+  padding: 10px 6px;
+  border-radius: 10px;
+  transition: border-color 120ms ease, background 120ms ease;
+}
+
+._pc_PaletteTile_button_90625208_172.v-hovered {
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--theme-ink, #f3f2ed);
+}
+
+._pc_PaletteTile_div_90625208_168 {
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  height: 28px;
+  border-radius: var(--theme-radiusPill, 999px);
+  width: 28px;
+}

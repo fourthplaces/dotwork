@@ -25,14 +25,20 @@ export function isDomSurfaceProject(
 /** Resolve the AST target ID (`@frame` owner) for a root HTML artboard selection (`frame:N`). */
 export function resolveHtmlFrameTargetId(
   entityId: string | null | undefined,
-  pcInterface: { components?: ReadonlyArray<{ name: string; rootSourceId?: string | null }> } | null,
+  pcInterface: {
+    entry?: string;
+    components?: ReadonlyArray<{ file?: string; name: string; rootSourceId?: string | null }>;
+  } | null,
   pcTree: PcLayerTree | null,
 ): string | null {
   if (!entityId) return null;
   const match = /^frame:(\d+)$/.exec(entityId);
   if (!match) return null;
   const frameIdx = Number(match[1]);
-  const comp = pcInterface?.components?.[frameIdx];
+  const entryComps = (pcInterface?.components ?? []).filter(
+    (c) => !c.file || !pcInterface?.entry || c.file === pcInterface.entry,
+  );
+  const comp = entryComps[frameIdx];
   if (comp) return comp.rootSourceId || comp.name;
   return pcTree?.nodes?.[frameIdx]?.sourceId ?? null;
 }
@@ -60,12 +66,18 @@ export type ResolvedPeerSelection = {
 export function resolvePeerSelectionBoxes(params: {
   collaborators: readonly ParticipantPresence[];
   rects: Record<string, Box>;
-  pcInterface: { components?: ReadonlyArray<{ name: string; rootSourceId?: string | null }> } | null;
+  pcInterface: {
+    entry?: string;
+    components?: ReadonlyArray<{ file?: string; name: string; rootSourceId?: string | null }>;
+  } | null;
   entities: ReadonlyArray<{ id: string; name: string }>;
   isSurfaceEngine: boolean;
   stageSize: Size;
 }): ResolvedPeerSelection[] {
   const { collaborators, rects, pcInterface, entities, isSurfaceEngine, stageSize } = params;
+  const entryComps = (pcInterface?.components ?? []).filter(
+    (c) => !c.file || !pcInterface?.entry || c.file === pcInterface.entry,
+  );
   const out: ResolvedPeerSelection[] = [];
 
   for (const peer of collaborators) {
@@ -83,8 +95,8 @@ export function resolvePeerSelectionBoxes(params: {
     if (rects[rawTarget]) {
       rectKey = rawTarget;
       if (entities.some((e) => e.id === rawTarget)) matchedEntityId = rawTarget;
-    } else if (pcInterface?.components) {
-      const idx = pcInterface.components.findIndex(
+    } else if (entryComps.length > 0) {
+      const idx = entryComps.findIndex(
         (c) =>
           c.name === rawTarget ||
           c.rootSourceId === rawTarget ||
@@ -94,7 +106,7 @@ export function resolvePeerSelectionBoxes(params: {
         const fk = `frame:${idx}`;
         if (rects[fk]) {
           rectKey = fk;
-          displayTarget = pcInterface.components[idx]!.name;
+          displayTarget = entryComps[idx]!.name;
         }
       }
     }

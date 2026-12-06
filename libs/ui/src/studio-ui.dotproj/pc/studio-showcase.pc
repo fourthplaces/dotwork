@@ -6,6 +6,8 @@ import "./left-sidebar.pc" as sidebar
 import "./preview-hud.pc" as preview
 import "./right-panel.pc" as rightPanel
 import "./stage-chrome.pc" as chrome
+import "./modals.pc" as modals
+import "./board-home.pc" as gallery
 
 /**
  * Artboard 1: Left Sidebar — Layers & Components Tree
@@ -433,6 +435,215 @@ public component PrimitivesCanvas {
         }
         ui.BadgePill {
           text "monochrome Geist"
+        }
+      }
+    }
+  }
+}
+
+/**
+ * Artboard 5: Home Gallery — Workspace Header, Filter Pills & Project Cards
+ * @frame(x: 32, y: 460, width: 612, height: 320)
+ */
+public component HomeGalleryCanvas {
+  render div card {
+    style {
+      width: 612px
+      padding: 20px
+      radius: 12px
+      border: { width: 1px, style: solid, color: theme.border }
+      background: theme.surface
+      color: theme.ink
+      font: { family: "Inter, -apple-system, sans-serif", size: theme.textSm }
+      display: flex
+      flexDirection: column
+      gap: 16px
+      shadow: { x: 0, y: 18px, blur: 48px, color: rgba(0, 0, 0, 0.55) }
+    }
+
+    div topBar {
+      style {
+        display: flex
+        alignItems: center
+        justifyContent: space-between
+        gap: 12px
+        padding: { bottom: 12px }
+        borderBottom: { width: 1px, style: solid, color: theme.border }
+      }
+
+      span brand {
+        style {
+          font: { size: 16px, weight: 600, letterSpacing: -0.02em }
+          color: theme.ink
+        }
+        text "Dotwork · Workspace Gallery"
+      }
+
+      div topActions {
+        style {
+          display: inline-flex
+          alignItems: center
+          gap: 8px
+        }
+        gallery.FilterPillGroup {
+          gallery.FilterPillBtn(active: true) {
+            text "All"
+          }
+          gallery.FilterPillBtn {
+            text "Boards"
+          }
+          gallery.FilterPillBtn {
+            text "HTML"
+          }
+          gallery.FilterPillBtn {
+            text "Skins"
+          }
+        }
+        modals.PillButton(tone: "primary") {
+          text "+ New"
+        }
+      }
+    }
+
+    div cardsRow {
+      style {
+        display: grid
+        gridTemplateColumns: 1fr 1fr
+        gap: 14px
+      }
+
+      gallery.ProjectCard {
+        insert badge {
+          ui.BadgePill(tone: "active") {
+            text "HTML"
+          }
+        }
+        insert title {
+          text "Dotwork Studio UI"
+        }
+        insert subtitle {
+          text "Self-hosted Paperclip design system"
+        }
+        insert tags {
+          ui.BadgePill(tone: "component") {
+            text "6 artboards"
+          }
+          ui.BadgePill(tone: "slot") {
+            text "pc-react"
+          }
+        }
+      }
+
+      gallery.ProjectCard(opening: true) {
+        insert badge {
+          ui.BadgePill(tone: "component") {
+            text "WGSL"
+          }
+        }
+        insert title {
+          text "Currents · Shader Skin"
+        }
+        insert subtitle {
+          text "Write-once WebGPU / Metal shader"
+        }
+        insert tags {
+          ui.BadgePill {
+            text "60 fps"
+          }
+        }
+      }
+    }
+  }
+}
+
+/**
+ * Artboard 6: Modals, Shortcuts, Pill Buttons & Palette Tiles
+ * @frame(x: 680, y: 460, width: 472, height: 320)
+ */
+public component ModalDialogCanvas {
+  render div wrap {
+    style {
+      width: 472px
+      font: { family: "Inter, -apple-system, sans-serif", size: theme.textSm }
+    }
+
+    modals.ModalCard {
+      insert title {
+        text "Keyboard Shortcuts & Actions"
+      }
+      insert closeAction {
+        modals.PillButton {
+          text "Close"
+        }
+      }
+
+      modals.ShortcutRow {
+        insert label {
+          text "Interactive Preview Mode"
+        }
+        insert shortcut {
+          text "⌘P"
+        }
+      }
+      modals.ShortcutRow {
+        insert label {
+          text "Create Component"
+        }
+        insert when {
+          text "Canvas"
+        }
+        insert shortcut {
+          text "⌥⌘K"
+        }
+      }
+      modals.ShortcutRow(contextual: true) {
+        insert label {
+          text "Zoom to Fit"
+        }
+        insert shortcut {
+          text "⌘0"
+        }
+      }
+
+      div actionBar {
+        style {
+          display: flex
+          alignItems: center
+          justifyContent: space-between
+          gap: 10px
+          padding: { top: 8px }
+          borderTop: { width: 1px, style: solid, color: theme.border }
+        }
+
+        div circleBtns {
+          style {
+            display: inline-flex
+            alignItems: center
+            gap: 8px
+          }
+          modals.IconCircleBtn(size: "sm") {
+            text "⌘"
+          }
+          modals.IconCircleBtn(size: "sm", active: true) {
+            text "▶"
+          }
+          modals.IconCircleBtn(size: "sm", tone: "ivory") {
+            text "+"
+          }
+        }
+
+        div pillBtns {
+          style {
+            display: inline-flex
+            alignItems: center
+            gap: 6px
+          }
+          modals.PillButton {
+            text "Cancel"
+          }
+          modals.PillButton(tone: "primary") {
+            text "Apply"
+          }
         }
       }
     }
