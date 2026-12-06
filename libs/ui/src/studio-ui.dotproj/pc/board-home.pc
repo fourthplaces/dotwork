@@ -163,10 +163,10 @@ public component ProjectCard {
 
     div body {
       style {
-        padding: { top: 11px, right: 13px, bottom: theme.space04, left: 13px }
+        padding: theme.space05
         display: flex
         flexDirection: column
-        gap: 3px
+        gap: theme.space02
       }
 
       span title {

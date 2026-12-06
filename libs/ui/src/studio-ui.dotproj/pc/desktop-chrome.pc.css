@@ -74,7 +74,8 @@
   border-bottom: 1px solid var(--border, #24242c);
   color: var(--ink, #f3f2ed);
   display: flex;
-  gap: var(--space02, 4px);
+  gap: var(--space03, 8px);
+  padding: var(--space02, 4px) var(--space04, 12px);
 }
 
 ._pc_DesktopTab_div_34f082c2_0 {
@@ -86,8 +87,8 @@
   font-family: inherit;
   font-size: var(--textXs, 11.5px);
   font-weight: 500;
-  gap: var(--space02, 4px);
-  padding: var(--space02, 4px) var(--space03, 8px);
+  gap: var(--space03, 8px);
+  padding: var(--space03, 8px) var(--space04, 12px);
   border-radius: var(--radiusMd, 8px);
   transition: background 110ms ease, color 110ms ease;
 }
@@ -117,7 +118,7 @@
   font-size: var(--textXs, 11.5px);
   font-weight: 520;
   gap: var(--space02, 4px);
-  padding: var(--space02, 4px) var(--space03, 8px);
+  padding: var(--space03, 8px) var(--space04, 12px);
   border-radius: var(--radiusSm, 5px);
   transition: background 110ms ease, border-color 110ms ease, color 110ms ease;
   white-space: nowrap;
@@ -149,8 +150,8 @@
   color: var(--ink, #f3f2ed);
   display: flex;
   flex-direction: column;
-  gap: var(--space04, 12px);
-  padding: var(--space05, 16px);
+  gap: var(--space05, 16px);
+  padding: var(--space06, 24px);
   border-radius: 12px;
   box-shadow: 0 20px 56px rgba(0, 0, 0, 0.58);
 }
@@ -170,7 +171,7 @@
   font-size: var(--textXs, 11.5px);
   font-weight: 520;
   justify-content: center;
-  padding: var(--space02, 4px) var(--space03, 8px);
+  padding: var(--space03, 8px) var(--space04, 12px);
   border-radius: var(--radiusSm, 5px);
   transition: background 100ms ease, border-color 100ms ease, color 100ms ease;
 }

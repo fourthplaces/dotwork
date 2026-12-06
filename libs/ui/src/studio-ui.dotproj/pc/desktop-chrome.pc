@@ -12,7 +12,8 @@ public component DesktopTabBar {
     style {
       display: flex
       alignItems: center
-      gap: theme.space02
+      gap: theme.space03
+      padding: { x: theme.space04, y: theme.space02 }
       background: theme.surface
       borderBottom: { width: 1px, style: solid, color: theme.border }
       color: theme.ink
@@ -30,8 +31,8 @@ public component DesktopTab {
     style {
       display: inline-flex
       alignItems: center
-      gap: theme.space02
-      padding: { x: theme.space03, y: theme.space02 }
+      gap: theme.space03
+      padding: { x: theme.space04, y: theme.space03 }
       radius: theme.radiusMd
       background: transparent
       color: theme.muted
@@ -67,7 +68,7 @@ public component DesktopActionBtn {
       display: inline-flex
       alignItems: center
       gap: theme.space02
-      padding: { x: theme.space03, y: theme.space02 }
+      padding: { x: theme.space04, y: theme.space03 }
       radius: theme.radiusSm
       border: { width: 1px, style: solid, color: theme.border }
       background: transparent
@@ -104,13 +105,13 @@ public component ExportPopoverCard {
       background: theme.glass
       border: { width: 1px, style: solid, color: theme.borderStrong }
       radius: 12px
-      padding: theme.space05
+      padding: theme.space06
       color: theme.ink
       backdropFilter: blur(20px)
       shadow: { x: 0, y: 20px, blur: 56px, color: rgba(0, 0, 0, 0.58) }
       display: flex
       flexDirection: column
-      gap: theme.space04
+      gap: theme.space05
     }
     style variant theme.light {
       shadow: { x: 0, y: 14px, blur: 40px, color: rgba(15, 23, 42, 0.14) }
@@ -128,7 +129,7 @@ public component ExportFormatChip {
       display: inline-flex
       alignItems: center
       justifyContent: center
-      padding: { x: theme.space03, y: theme.space02 }
+      padding: { x: theme.space04, y: theme.space03 }
       radius: theme.radiusSm
       border: { width: 1px, style: solid, color: theme.border }
       background: theme.surface

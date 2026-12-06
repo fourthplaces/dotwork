@@ -32,12 +32,12 @@ public component ModalCard {
       background: theme.glass
       border: { width: 1px, style: solid, color: theme.borderStrong }
       radius: 14px
-      padding: 20px
+      padding: theme.space06
       color: theme.ink
       shadow: { x: 0, y: 28px, blur: 80px, color: rgba(0, 0, 0, 0.7) }
       display: flex
       flexDirection: column
-      gap: 14px
+      gap: theme.space05
     }
     style variant theme.light {
       shadow: { x: 0, y: 20px, blur: 50px, color: rgba(15, 23, 42, 0.14) }
@@ -74,7 +74,7 @@ public component ModalCard {
       style {
         display: flex
         flexDirection: column
-        gap: 10px
+        gap: theme.space04
       }
       slot children
     }
@@ -91,8 +91,8 @@ public component PillButton {
       display: inline-flex
       alignItems: center
       justifyContent: center
-      gap: 5px
-      padding: { x: theme.space04, y: 6px }
+      gap: theme.space02
+      padding: { x: theme.space05, y: theme.space03 }
       radius: theme.radiusPill
       border: { width: 1px, style: solid, color: theme.border }
       font: { family: inherit, size: theme.textSm, weight: 500 }
@@ -183,9 +183,9 @@ public component ShortcutRow {
       display: flex
       alignItems: center
       justifyContent: space-between
-      gap: 10px
-      padding: { x: theme.space03, y: 6px }
-      radius: 6px
+      gap: theme.space04
+      padding: { x: theme.space04, y: theme.space03 }
+      radius: 7px
       background: rgba(255, 255, 255, 0.025)
       font: { size: theme.textXs }
       color: theme.prose

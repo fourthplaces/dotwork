@@ -131,7 +131,7 @@ public component InspectorSwatchChip {
       display: inline-flex
       alignItems: center
       gap: theme.space02
-      padding: { x: theme.space03, y: theme.space01 }
+      padding: { x: theme.space03, y: theme.space02 }
       radius: theme.radiusPill
       border: { width: 1px, style: solid, color: theme.borderStrong }
       background: rgba(255, 255, 255, 0.04)
@@ -165,13 +165,13 @@ public component BoardNodeCard {
 
   render div root {
     style {
-      padding: theme.space04
+      padding: theme.space05
       radius: 10px
       border: { width: 1px, style: solid, color: theme.borderStrong }
       background: theme.bg
       display: flex
       flexDirection: column
-      gap: theme.space03
+      gap: theme.space04
       transition: border-color 120ms ease, background 120ms ease
     }
     style variant hovered {
@@ -240,8 +240,8 @@ public component ActivityRow {
       display: flex
       alignItems: center
       justifyContent: space-between
-      gap: theme.space03
-      padding: { x: theme.space03, y: theme.space02 }
+      gap: theme.space04
+      padding: { x: theme.space04, y: theme.space03 }
       radius: theme.radiusMd
       border: { width: 1px, style: solid, color: theme.border }
       background: rgba(255, 255, 255, 0.025)

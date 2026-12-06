@@ -55,10 +55,10 @@ public component StageToolbarPill {
     style {
       display: inline-flex
       alignItems: center
-      gap: theme.space01
-      height: 38px
-      padding: theme.space02
-      radius: 10px
+      gap: theme.space02
+      height: 42px
+      padding: { x: theme.space03, y: theme.space02 }
+      radius: 12px
       background: theme.glass
       backdropFilter: blur(24px)
       border: { width: 1px, style: solid, color: theme.border }
@@ -142,9 +142,9 @@ public component StageModeSegmented {
       pointerEvents: auto
       display: inline-flex
       alignItems: center
-      gap: 2px
-      height: 28px
-      padding: 2px
+      gap: 3px
+      height: 32px
+      padding: 3px
       radius: theme.radiusPill
       background: theme.panelGlass
       backdropFilter: "blur(24px) saturate(1.35)"
@@ -168,8 +168,8 @@ public component StageModeBtn {
       display: inline-flex
       alignItems: center
       gap: 5px
-      height: 22px
-      padding: { x: 10px, y: 0 }
+      height: 24px
+      padding: { x: theme.space04, y: 0 }
       radius: theme.radiusPill
       border: none
       background: transparent

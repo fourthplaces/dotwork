@@ -72,18 +72,18 @@
   align-items: center;
   border-bottom: 1px solid var(--border, #24242c);
   display: flex;
-  gap: 6px;
+  gap: var(--space03, 8px);
   justify-content: space-between;
-  padding: 6px var(--space03, 8px) 5px var(--space03, 8px);
+  padding: var(--space03, 8px) var(--space04, 12px) var(--space03, 8px) var(--space04, 12px);
 }
 
 ._pc_SidebarTabBar_div_fc7be859_0 {
   align-items: center;
   background: rgba(255, 255, 255, 0.04);
   display: inline-flex;
-  gap: var(--space01, 2px);
-  padding: var(--space01, 2px);
-  border-radius: 7px;
+  gap: var(--space02, 4px);
+  padding: var(--space02, 4px);
+  border-radius: 8px;
 }
 
 ._pc_SidebarTab_button_f58cfcd2_0 {
@@ -97,8 +97,8 @@
   font-size: 11px;
   font-weight: 500;
   gap: var(--space02, 4px);
-  height: 22px;
-  padding: 0 var(--space03, 8px);
+  height: 26px;
+  padding: 0 var(--space04, 12px);
   border-radius: var(--radiusSm, 5px);
   transition: background 110ms ease, color 110ms ease;
 }
@@ -118,10 +118,10 @@
   background: rgba(192, 132, 252, 0.09);
   border: 1px solid rgba(192, 132, 252, 0.28);
   display: flex;
-  gap: 5px;
-  margin: var(--space02, 4px) 5px var(--space01, 2px) 5px;
-  padding: 5px 7px;
-  border-radius: 6px;
+  gap: var(--space03, 8px);
+  margin: var(--space03, 8px) var(--space03, 8px) var(--space02, 4px) var(--space03, 8px);
+  padding: var(--space03, 8px) var(--space04, 12px);
+  border-radius: 7px;
 }
 
 ._pc_ComponentDrillBar_span_7c7913e8_0 {
@@ -143,9 +143,9 @@
   display: flex;
   font-size: var(--textXs, 11.5px);
   font-weight: 430;
-  gap: var(--space1, 4px);
-  min-height: 25px;
-  padding: var(--space01, 2px) 5px var(--space01, 2px) calc(4px + var(--pc-depth, 0) * 12px);
+  gap: var(--space02, 4px);
+  min-height: 28px;
+  padding: var(--space02, 4px) var(--space03, 8px) var(--space02, 4px) calc(8px + var(--pc-depth, 0) * 14px);
   position: relative;
   border-radius: var(--radiusSm, 5px);
   transition: background 90ms ease, color 90ms ease, border-color 90ms ease;
@@ -422,8 +422,8 @@
 ._pc_ComponentPreviewCard_div_87a347ca_0 {
   align-items: center;
   display: flex;
-  gap: 6px;
-  padding: 6px 7px 6px 8px;
+  gap: var(--space03, 8px);
+  padding: var(--space03, 8px) var(--space04, 12px) var(--space03, 8px) var(--space04, 12px);
 }
 
 ._pc_ComponentPreviewCard_div_ab236455_0 {

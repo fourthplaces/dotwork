@@ -188,8 +188,8 @@
 ._pc_ProjectCard_div_5684fb28_0 {
   display: flex;
   flex-direction: column;
-  gap: 3px;
-  padding: 11px 13px var(--space04, 12px) 13px;
+  gap: var(--space02, 4px);
+  padding: var(--space05, 16px);
 }
 
 ._pc_ProjectCard_span_5f7a3eaa_0 {

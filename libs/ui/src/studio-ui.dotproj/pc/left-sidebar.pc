@@ -12,8 +12,8 @@ public component SidebarTabBar {
       display: flex
       alignItems: center
       justifyContent: space-between
-      gap: 6px
-      padding: { top: 6px, right: theme.space03, bottom: 5px, left: theme.space03 }
+      gap: theme.space03
+      padding: { top: theme.space03, right: theme.space04, bottom: theme.space03, left: theme.space04 }
       borderBottom: { width: 1px, style: solid, color: theme.border }
     }
 
@@ -21,9 +21,9 @@ public component SidebarTabBar {
       style {
         display: inline-flex
         alignItems: center
-        gap: theme.space01
-        padding: theme.space01
-        radius: 7px
+        gap: theme.space02
+        padding: theme.space02
+        radius: 8px
         background: rgba(255, 255, 255, 0.04)
       }
       slot tabs {
@@ -49,8 +49,8 @@ public component SidebarTab {
       display: inline-flex
       alignItems: center
       gap: theme.space02
-      height: 22px
-      padding: { x: theme.space03, y: 0 }
+      height: 26px
+      padding: { x: theme.space04, y: 0 }
       radius: theme.radiusSm
       border: none
       background: transparent
@@ -80,10 +80,10 @@ public component ComponentDrillBar {
     style {
       display: flex
       alignItems: center
-      gap: 5px
-      padding: { x: 7px, y: 5px }
-      margin: { top: theme.space02, right: 5px, bottom: theme.space01, left: 5px }
-      radius: 6px
+      gap: theme.space03
+      padding: { x: theme.space04, y: theme.space03 }
+      margin: { top: theme.space03, right: theme.space03, bottom: theme.space02, left: theme.space03 }
+      radius: 7px
       border: { width: 1px, style: solid, color: rgba(192, 132, 252, 0.28) }
       background: rgba(192, 132, 252, 0.09)
     }
@@ -124,9 +124,9 @@ public component LayerRow {
       position: relative
       display: flex
       alignItems: center
-      gap: theme.space1
-      minHeight: 25px
-      padding: { top: theme.space01, right: 5px, bottom: theme.space01, left: calc(4px + depth * 12px) }
+      gap: theme.space02
+      minHeight: 28px
+      padding: { top: theme.space02, right: theme.space03, bottom: theme.space02, left: calc(8px + depth * 14px) }
       radius: theme.radiusSm
       border: { width: 1px, style: solid, color: transparent }
       color: theme.prose
@@ -449,8 +449,8 @@ public component ComponentPreviewCard {
       style {
         display: flex
         alignItems: center
-        gap: 6px
-        padding: { top: 6px, right: 7px, bottom: 6px, left: 8px }
+        gap: theme.space03
+        padding: { top: theme.space03, right: theme.space04, bottom: theme.space03, left: theme.space04 }
       }
 
       slot icon

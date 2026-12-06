@@ -13,8 +13,8 @@ public component BadgePill {
     style {
       display: inline-flex
       alignItems: center
-      gap: 3px
-      padding: { x: 5px, y: 1px }
+      gap: theme.space02
+      padding: { x: 7px, y: 2px }
       radius: theme.radiusSm
       font: { size: theme.text2xs, weight: 500 }
       background: rgba(255, 255, 255, 0.06)
@@ -49,8 +49,8 @@ public component PopoverSurface {
       position: absolute
       top: calc(100% + 6px)
       right: 0
-      width: 212px
-      padding: 5px
+      width: 224px
+      padding: theme.space03
       radius: theme.radiusMd
       border: { width: 1px, style: solid, color: theme.borderStrong }
       background: theme.glass
@@ -59,7 +59,7 @@ public component PopoverSurface {
       zIndex: 60
       display: flex
       flexDirection: column
-      gap: theme.space01
+      gap: theme.space02
     }
     style variant theme.light {
       shadow: { x: 0, y: 10px, blur: 26px, color: rgba(15, 23, 42, 0.12) }
@@ -98,8 +98,8 @@ public component MenuRow {
       width: 100%
       display: flex
       alignItems: center
-      gap: 7px
-      padding: { x: theme.space03, y: 5px }
+      gap: theme.space03
+      padding: { x: theme.space04, y: theme.space03 }
       border: none
       radius: 6px
       background: transparent

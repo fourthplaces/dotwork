@@ -9,13 +9,13 @@ import "./tokens.pc" as theme
 public component PanelTabsHead {
   render header root {
     style {
-      height: 40px
-      padding: { top: 0, right: theme.space03, bottom: 0, left: theme.space04 }
+      height: 44px
+      padding: { top: 0, right: theme.space04, bottom: 0, left: theme.space05 }
       borderBottom: { width: 1px, style: solid, color: theme.border }
       display: flex
       alignItems: center
       justifyContent: space-between
-      gap: theme.space03
+      gap: theme.space04
       flexShrink: 0
     }
 
@@ -78,11 +78,11 @@ public component PanelUnderlineTab {
 public component ScopeSubhead {
   render div root {
     style {
-      padding: { x: theme.space04, y: 7px }
+      padding: { x: theme.space05, y: theme.space03 }
       borderBottom: { width: 1px, style: solid, color: theme.border }
       display: flex
       alignItems: center
-      gap: 6px
+      gap: theme.space03
       background: rgba(236, 235, 230, 0.02)
       flexShrink: 0
     }
@@ -98,9 +98,9 @@ public component SegmentedPillGroup {
     style {
       display: flex
       alignItems: center
-      gap: theme.space01
-      padding: theme.space01
-      radius: 7px
+      gap: theme.space02
+      padding: theme.space02
+      radius: 8px
       background: rgba(255, 255, 255, 0.04)
       border: { width: 1px, style: solid, color: rgba(255, 255, 255, 0.07) }
     }
@@ -117,8 +117,8 @@ public component SegmentedPillBtn {
     style {
       flex: 1
       minWidth: 0
-      height: 23px
-      padding: { x: 7px, y: 0 }
+      height: 26px
+      padding: { x: theme.space03, y: 0 }
       border: none
       radius: theme.radiusSm
       background: transparent
@@ -162,7 +162,7 @@ public component CollapsibleSection {
     button head(type: "button") {
       style {
         width: 100%
-        padding: { x: 14px, y: 11px }
+        padding: { x: theme.space05, y: theme.space04 }
         border: none
         background: transparent
         display: flex
@@ -228,7 +228,7 @@ public component CollapsibleSection {
 
     div body {
       style {
-        padding: { top: 0, right: 0, bottom: theme.space01, left: 0 }
+        padding: { top: theme.space02, right: theme.space04, bottom: theme.space04, left: theme.space04 }
       }
       slot body
     }

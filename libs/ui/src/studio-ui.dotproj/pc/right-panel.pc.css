@@ -73,10 +73,10 @@
   border-bottom: 1px solid var(--border, #24242c);
   display: flex;
   flex-shrink: 0;
-  gap: var(--space03, 8px);
-  height: 40px;
+  gap: var(--space04, 12px);
+  height: 44px;
   justify-content: space-between;
-  padding: 0 var(--space03, 8px) 0 var(--space04, 12px);
+  padding: 0 var(--space04, 12px) 0 var(--space05, 16px);
 }
 
 ._pc_PanelTabsHead_div_37944f2b_0 {
@@ -127,8 +127,8 @@
   border-bottom: 1px solid var(--border, #24242c);
   display: flex;
   flex-shrink: 0;
-  gap: 6px;
-  padding: 7px var(--space04, 12px);
+  gap: var(--space03, 8px);
+  padding: var(--space03, 8px) var(--space05, 16px);
 }
 
 ._pc_SegmentedPillGroup_div_cea903df_0 {
@@ -136,9 +136,9 @@
   background: rgba(255, 255, 255, 0.04);
   border: 1px solid rgba(255, 255, 255, 0.07);
   display: flex;
-  gap: var(--space01, 2px);
-  padding: var(--space01, 2px);
-  border-radius: 7px;
+  gap: var(--space02, 4px);
+  padding: var(--space02, 4px);
+  border-radius: 8px;
 }
 
 ._pc_SegmentedPillBtn_button_b41e118d_0 {
@@ -150,10 +150,10 @@
   font-family: inherit;
   font-size: 11px;
   font-weight: 500;
-  height: 23px;
+  height: 26px;
   min-width: 0;
   overflow: hidden;
-  padding: 0 7px;
+  padding: 0 var(--space03, 8px);
   border-radius: var(--radiusSm, 5px);
   text-overflow: ellipsis;
   transition: background 100ms ease, color 100ms ease;
@@ -190,7 +190,7 @@
   font-weight: 550;
   gap: var(--space03, 8px);
   justify-content: space-between;
-  padding: 11px 14px;
+  padding: var(--space04, 12px) var(--space05, 16px);
   text-align: left;
   transition: background 110ms ease, color 110ms ease;
   width: 100%;
@@ -237,5 +237,5 @@
 }
 
 ._pc_CollapsibleSection_div_ec6f9c56_0 {
-  padding: 0 0 var(--space01, 2px) 0;
+  padding: var(--space02, 4px) var(--space04, 12px) var(--space04, 12px) var(--space04, 12px);
 }
