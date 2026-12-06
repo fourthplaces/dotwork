@@ -65,6 +65,12 @@ export type LeftAvailableComponent = {
   sourceId?: string;
 };
 
+export type LeftComponentUsage = {
+  file: string;
+  inComponent?: string | null;
+  line: number;
+};
+
 export type LeftComponentDefinition = {
   id: string;
   name: string;
@@ -74,6 +80,9 @@ export type LeftComponentDefinition = {
   usageCount: number;
   hasScript?: boolean;
   isPublic?: boolean;
+  docText?: string;
+  file?: string;
+  usedIn?: LeftComponentUsage[];
   layers: LayerNode[];
 };
 
@@ -725,9 +734,14 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
   };
 
   const filteredComponents = componentSearch.trim()
-    ? componentDefs.filter((c) =>
-        c.name.toLowerCase().includes(componentSearch.trim().toLowerCase()),
-      )
+    ? componentDefs.filter((c) => {
+        const q = componentSearch.trim().toLowerCase();
+        return (
+          c.name.toLowerCase().includes(q) ||
+          Boolean(c.docText?.toLowerCase().includes(q)) ||
+          Boolean(c.file?.toLowerCase().includes(q))
+        );
+      })
     : componentDefs;
 
   const totalLayerCount = frames.reduce((sum, f) => sum + f.layers.length, 0);
@@ -1214,34 +1228,76 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
 
       {/* Framer-style Component Isolation Drill-In Breadcrumb */}
       {editingComponent && sidebarTab === 'layers' ? (
-        <ComponentDrillBar
-          root={{ 'data-testid': 'component-drill-bar' }}
-          back={
-            <RowIconAction
-              root={{
-                title: 'Back to Canvases',
-                onClick: () => setEditingComponentId(null),
+        <>
+          <ComponentDrillBar
+            root={{ 'data-testid': 'component-drill-bar' }}
+            back={
+              <RowIconAction
+                root={{
+                  title: 'Back to Canvases',
+                  onClick: () => setEditingComponentId(null),
+                }}
+              >
+                ←
+              </RowIconAction>
+            }
+            icon={<LayerKindIcon kind="component" />}
+            title={editingComponent.name}
+            action={
+              actions?.onAddSlot ? (
+                <button
+                  type="button"
+                  className="dw-comp-drill-slot-btn"
+                  title="Add a Slot to this Component"
+                  data-testid="drill-add-slot-btn"
+                  onClick={() => actions.onAddSlot!(editingComponent.id, 'children')}
+                >
+                  + Slot
+                </button>
+              ) : null
+            }
+          />
+          {editingComponent.docText || (editingComponent.usedIn && editingComponent.usedIn.length > 0) ? (
+            <div
+              data-testid="component-doc-card"
+              style={{
+                margin: '6px 10px 8px',
+                padding: '8px 10px',
+                borderRadius: 8,
+                border: '1px solid var(--border, #24242c)',
+                background: 'rgba(255, 255, 255, 0.025)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 6,
+                fontSize: 11,
+                lineHeight: 1.45,
+                color: 'var(--muted, #8d8c88)',
               }}
             >
-              ←
-            </RowIconAction>
-          }
-          icon={<LayerKindIcon kind="component" />}
-          title={editingComponent.name}
-          action={
-            actions?.onAddSlot ? (
-              <button
-                type="button"
-                className="dw-comp-drill-slot-btn"
-                title="Add a Slot to this Component"
-                data-testid="drill-add-slot-btn"
-                onClick={() => actions.onAddSlot!(editingComponent.id, 'children')}
-              >
-                + Slot
-              </button>
-            ) : null
-          }
-        />
+              {editingComponent.docText ? (
+                <div style={{ color: 'var(--prose, #d4d3ce)' }}>{editingComponent.docText}</div>
+              ) : null}
+              {editingComponent.usedIn && editingComponent.usedIn.length > 0 ? (
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, alignItems: 'center' }}>
+                  <span style={{ fontSize: 10, opacity: 0.75 }}>Used in:</span>
+                  {editingComponent.usedIn.slice(0, 6).map((u, idx) => (
+                    <BadgePill
+                      key={`${u.file}:${u.line}:${idx}`}
+                      root={{ title: `${u.file}:${u.line}` }}
+                    >
+                      {u.inComponent || u.file}:{u.line}
+                    </BadgePill>
+                  ))}
+                  {editingComponent.usedIn.length > 6 ? (
+                    <span style={{ fontSize: 10, opacity: 0.7 }}>
+                      +{editingComponent.usedIn.length - 6} more
+                    </span>
+                  ) : null}
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+        </>
       ) : null}
 
       {/* Framer-style Components Tab */}
@@ -1268,14 +1324,30 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
                   : 'No components match that filter.'}
               </div>
             ) : (
-              filteredComponents.map((comp) => (
+              filteredComponents.map((comp) => {
+                const usedInSummary =
+                  comp.usedIn && comp.usedIn.length > 0
+                    ? `Used in: ${comp.usedIn
+                        .slice(0, 4)
+                        .map((u) => `${u.inComponent || u.file}:${u.line}`)
+                        .join(', ')}${comp.usedIn.length > 4 ? ` (+${comp.usedIn.length - 4})` : ''}`
+                    : null;
+                const tooltip = [
+                  comp.name,
+                  comp.docText,
+                  usedInSummary,
+                  'Click to inspect & edit slots',
+                ]
+                  .filter(Boolean)
+                  .join(' · ');
+                return (
                 <ComponentDefRow
                   key={comp.id}
                   root={{
                     role: 'button',
                     tabIndex: 0,
                     'data-testid': `component-def-${comp.name}`,
-                    title: `${comp.name} · Click to inspect & edit slots`,
+                    title: tooltip,
                     onClick: () => drillIntoComponent(comp.id, comp.name),
                     onKeyDown: (e) => {
                       if (e.key === 'Enter' || e.key === ' ') {
@@ -1296,7 +1368,7 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
                         </BadgePill>
                       ) : null}
                       {comp.usageCount > 0 ? (
-                        <BadgePill root={{ title: `Used ${comp.usageCount}×` }}>
+                        <BadgePill root={{ title: usedInSummary ?? `Used ${comp.usageCount}×` }}>
                           {comp.usageCount}×
                         </BadgePill>
                       ) : null}
@@ -1323,7 +1395,8 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
                 >
                   {comp.name}
                 </ComponentDefRow>
-              ))
+                );
+              })
             )}
           </div>
         </div>

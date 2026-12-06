@@ -18,6 +18,7 @@ pub mod parser;
 pub mod schema;
 pub mod semantic;
 pub mod serialize;
+pub mod tokens_export;
 pub mod tree;
 
 pub use ast::{
@@ -33,9 +34,9 @@ pub use eval::{
 };
 pub use infer::{
     infer_component_interface, infer_graph_interface, infer_type_from_expr, ComponentInterface,
-    GraphInterface, InferredDriver, InferredNamedNode, InferredProp, InferredSlot, InferredToken,
-    InferredTransition, InferredType, InferredVariant, PropConstraints, PropUsage, TokenDependent,
-    TypeOrigin,
+    ComponentUsage, GraphInterface, InferredDriver, InferredNamedNode, InferredProp, InferredSlot,
+    InferredToken, InferredTransition, InferredType, InferredVariant, PropConstraints, PropUsage,
+    TokenDependent, TypeOrigin,
 };
 pub use mutate::{apply_mutation, apply_mutation_with_inverse, MovePosition, MutationOp};
 pub use outline::{outline_graph, AstOutline, OutlineOptions};
@@ -46,4 +47,8 @@ pub use schema::{
 };
 pub use semantic::{FileLoader, FsFileLoader, MemoryFileLoader, ParsedDocCache, PcGraph};
 pub use serialize::{format_source, serialize_document};
+pub use tokens_export::{
+    collect_exported_tokens, export_tokens, format_exported_tokens, ResolvedToken,
+    TokenExportFormat, TokenKind,
+};
 pub use tree::{project_layer_tree, PcLayerKind, PcLayerNode, PcLayerTree};

@@ -440,11 +440,19 @@ export interface PcInferredToken {
   resolvedValue?: unknown;
 }
 
+export interface PcComponentUsage {
+  file: string;
+  inComponent?: string | null;
+  elementId: string;
+  line: number;
+}
+
 export interface PcComponentInterface {
   file: string;
   name: string;
   isPublic: boolean;
   label?: string;
+  docText?: string;
   rootTag?: string;
   rootSourceId?: string;
   props?: PcInferredProp[];
@@ -470,6 +478,7 @@ export interface PcGraphInterface {
   tokens?: PcInferredToken[];
   components?: PcComponentInterface[];
   tokenDependents?: Record<string, Array<{ file: string; component: string; targetKind: string; targetName: string }>>;
+  componentUsages?: Record<string, PcComponentUsage[]>;
 }
 
 export type PcPropertyOrigin =

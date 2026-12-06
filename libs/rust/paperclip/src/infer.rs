@@ -266,6 +266,17 @@ pub struct TokenDependent {
     pub target_name: String,
 }
 
+/// Reverse reference showing where a component is instantiated across the workspace graph.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ComponentUsage {
+    pub file: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub in_component: Option<String>,
+    pub element_id: String,
+    pub line: usize,
+}
+
 /// Complete inferred interface for an entire multi-file [`PcGraph`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -280,6 +291,8 @@ pub struct GraphInterface {
     pub named_transitions: Vec<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub token_dependents: BTreeMap<String, Vec<TokenDependent>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub component_usages: BTreeMap<String, Vec<ComponentUsage>>,
 }
 
 /// Infer the complete [`GraphInterface`] for `graph`'s entry document and its visible imports.
@@ -332,6 +345,25 @@ pub fn infer_graph_interface(graph: &PcGraph) -> Result<GraphInterface, String> 
         .map(|(name, _)| name)
         .collect();
 
+    // 3. Collect where-used reverse references for every component across all loaded files
+    let mut component_usages: BTreeMap<String, Vec<ComponentUsage>> = BTreeMap::new();
+    for (doc_file, doc) in &graph.documents {
+        for comp in &doc.components {
+            if let Some(ref render) = comp.render {
+                collect_component_usages_in_el(
+                    graph,
+                    doc_file,
+                    Some(&comp.name),
+                    render,
+                    &mut component_usages,
+                );
+            }
+        }
+        for frame in &doc.frames {
+            collect_component_usages_in_el(graph, doc_file, None, frame, &mut component_usages);
+        }
+    }
+
     Ok(GraphInterface {
         entry: graph.entry.clone(),
         target,
@@ -339,7 +371,42 @@ pub fn infer_graph_interface(graph: &PcGraph) -> Result<GraphInterface, String> 
         components,
         named_transitions,
         token_dependents,
+        component_usages,
     })
+}
+
+fn collect_component_usages_in_el(
+    graph: &PcGraph,
+    file: &str,
+    in_component: Option<&str>,
+    el: &ElementNode,
+    out: &mut BTreeMap<String, Vec<ComponentUsage>>,
+) {
+    if let Some((_, target_comp)) =
+        graph.resolve_component(file, el.namespace.as_deref(), &el.tag)
+    {
+        out.entry(target_comp.name.clone()).or_default().push(ComponentUsage {
+            file: file.to_string(),
+            in_component: in_component.map(str::to_string),
+            element_id: el.id.clone(),
+            line: el.span.line,
+        });
+    }
+    for ch in &el.children {
+        match ch {
+            ChildNode::Element(cel) => {
+                collect_component_usages_in_el(graph, file, in_component, cel, out);
+            }
+            ChildNode::Slot { children, .. } | ChildNode::Insert { children, .. } => {
+                for nested in children {
+                    if let ChildNode::Element(nel) = nested {
+                        collect_component_usages_in_el(graph, file, in_component, nel, out);
+                    }
+                }
+            }
+            ChildNode::Text { .. } => {}
+        }
+    }
 }
 
 /// Infer a single component's full [`ComponentInterface`].

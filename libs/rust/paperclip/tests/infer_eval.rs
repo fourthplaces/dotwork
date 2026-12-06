@@ -346,3 +346,47 @@ public component Swatch {
     assert_eq!(blend, "#b39caa");
 }
 
+#[test]
+fn infer_collects_component_doc_comments_and_where_used_references() {
+    let prims = r#"
+target html
+
+/** Compact status pill shared across Studio headers and cards. */
+public component Badge {
+  render span root { text "ok" }
+}
+"#;
+    let page = r#"
+target html
+import "./prims.pc" as ui
+
+public component Header {
+  render div root {
+    ui.Badge
+    ui.Badge
+  }
+}
+"#;
+    let loader = MemoryFileLoader::default()
+        .with_file("prims.pc", prims)
+        .with_file("page.pc", page);
+    let graph = PcGraph::load("page.pc", &loader).expect("load");
+    let iface = infer_graph_interface(&graph).expect("infer");
+    let badge = iface
+        .components
+        .iter()
+        .find(|c| c.name == "Badge")
+        .expect("Badge interface");
+    assert_eq!(
+        badge.doc_text.as_deref(),
+        Some("Compact status pill shared across Studio headers and cards.")
+    );
+    let usages = iface
+        .component_usages
+        .get("Badge")
+        .expect("Badge component_usages");
+    assert_eq!(usages.len(), 2);
+    assert_eq!(usages[0].file, "page.pc");
+    assert_eq!(usages[0].in_component.as_deref(), Some("Header"));
+}
+

@@ -297,15 +297,24 @@ export function splitPcLayerTree(
     const slotNames = collectSlotNames(comp);
     const compLayers: LayerNode[] = [];
     projectNodes([comp], 0, null, options, byId, byNameLower, compLayers);
+    const graphUsages = pcInterface?.componentUsages?.[comp.label] ?? [];
+    const localCount = usages.get(comp.label) ?? 0;
     return {
       id: comp.sourceId,
       name: comp.label,
       tagType: comp.tagType ?? null,
       propCount: iface?.props?.length ?? 0,
       slotNames,
-      usageCount: usages.get(comp.label) ?? 0,
+      usageCount: Math.max(localCount, graphUsages.length),
       hasScript: Boolean(comp.hasScript),
       isPublic: Boolean(comp.isPublic),
+      docText: iface?.docText,
+      file: iface?.file,
+      usedIn: graphUsages.map((u) => ({
+        file: u.file,
+        inComponent: u.inComponent ?? null,
+        line: u.line,
+      })),
       layers: compLayers,
     };
   });

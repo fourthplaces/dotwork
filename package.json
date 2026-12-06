@@ -17,7 +17,8 @@
     "pc:build": "RUSTC_WRAPPER= cargo run --quiet --manifest-path libs/rust/Cargo.toml --bin pc-react -- --dir libs/ui/src/studio-ui.dotproj/pc libs/ui/src/primitives/StatusToast.pc",
     "pc:check": "RUSTC_WRAPPER= cargo run --quiet --manifest-path libs/rust/Cargo.toml --bin pc-react -- --check --dir libs/ui/src/studio-ui.dotproj/pc libs/ui/src/primitives/StatusToast.pc",
     "pc:fmt": "RUSTC_WRAPPER= cargo run --quiet --manifest-path libs/rust/Cargo.toml --bin pc-fmt -- libs/ui/src/studio-ui.dotproj/pc libs/ui/src/primitives/StatusToast.pc",
-    "pc:fmt:check": "RUSTC_WRAPPER= cargo run --quiet --manifest-path libs/rust/Cargo.toml --bin pc-fmt -- --check libs/ui/src/studio-ui.dotproj/pc libs/ui/src/primitives/StatusToast.pc"
+    "pc:fmt:check": "RUSTC_WRAPPER= cargo run --quiet --manifest-path libs/rust/Cargo.toml --bin pc-fmt -- --check libs/ui/src/studio-ui.dotproj/pc libs/ui/src/primitives/StatusToast.pc",
+    "pc:tokens": "RUSTC_WRAPPER= cargo run --quiet --manifest-path libs/rust/Cargo.toml --bin pc-tokens --"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",

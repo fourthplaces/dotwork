@@ -43,6 +43,7 @@ export {
   LeftEntitiesPanel,
   type LeftAvailableComponent,
   type LeftComponentDefinition,
+  type LeftComponentUsage,
   type LeftEntitiesPanelProps,
   type LeftEntityItem,
   type LeftEngineOption,
