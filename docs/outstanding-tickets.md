@@ -1,6 +1,6 @@
 # Dotwork — Outstanding Engineering Tickets
 
-Captured at commit `8756286` (T1–T7; T8–T12 added later for embedding and responsive/mobile viewing of the live Studio in other hosts) (after shipping bidirectional AST ↔ Virtual DOM provenance, hardened single-parse live streaming, 22-op cross-file `graph_mutate` + `doc_diff` + 8-invariant fuzz suite, and unified gRPC / WebSocket / MCP / `dispatch_command` transport).
+Captured at commit `8756286` (T1–T7; T8–T13 added later for embedding, responsive mobile viewing, and native gRPC UI streaming of the live Studio in other hosts) (after shipping bidirectional AST ↔ Virtual DOM provenance, hardened single-parse live streaming, 22-op cross-file `graph_mutate` + `doc_diff` + 8-invariant fuzz suite, and unified gRPC / WebSocket / MCP / `dispatch_command` transport).
 
 ---
 
@@ -212,3 +212,26 @@ With T8–T11 shipped, Dotwork Studio runs as a single-session web page inside e
 
 ### Done when
 Opening the T8 single-session Studio URL on an iOS Simulator / physical iPhone (over Tailscale HTTPS proxy) and in a narrow `390px` desktop pane both render a full-bleed touch canvas with a collapsible bottom-sheet Inspector; tapping an element selects it and lets an MCP agent mutate it live on screen at 60fps; and desktop wide viewports remain unchanged.
+
+---
+
+## T13 — Explore Embeddable Native SwiftUI/Metal Studio Surface Over gRPC (No WebView / No Video) `[experiment]`
+**Priority:** P2 (Experiment)  
+**Scope:** `libs/swift`, `libs/rust/dotwork-player-ffi`, `libs/rust/dotwork-server` (`proto/dotwork_session.proto`)
+
+### Goal
+Explore packaging Dotwork's live session renderer and gRPC client (`DotworkSessionService`) as a clean, host-agnostic Swift Package so macOS and iOS apps can embed a live, directly-editable Dotwork surface natively in SwiftUI/Metal over Tailscale — piping structured UI state over the wire instead of a video stream or `WKWebView`.
+
+### Background & Rationale
+`dotwork-server` already streams live session state, AST diffs, and commands over HTTP/2 gRPC (`DotworkSessionService`), and Dotwork already maintains `libs/swift` and `dotwork-player-ffi`. While T8 + T12 deliver a responsive web Studio inside `WKWebView` right away, a native SwiftUI/Metal embed unlocks:
+- Vector-crisp rendering and true 120 Hz ProMotion touch gestures on iPhone/iPad with lower memory overhead than mounting multiple `WKWebView` instances.
+- Tiny WAN/cellular bandwidth (kilobytes of protobuf session/AST deltas instead of megabits of compressed video or VNC).
+- Clean host-agnostic embedding (Wall 16): any SwiftUI host simply instantiates `DotworkSessionView(endpoint:sessionId:token:)` with zero Dotwork domain code in the host.
+
+### Requirements (Exploratory Spike)
+- Evaluate exposing a minimal `DotworkEmbedKit` Swift Package wrapping the gRPC `DotworkSessionService` client + `dotwork-player-ffi` renderer for both macOS and iOS targets.
+- Verify bidirectional live co-editing over Tailscale: native touch selection + dial scrubbing sending commands over gRPC while an MCP agent mutates the same session on the host `dotwork-server`.
+- Compare latency, memory footprint, Paperclip HTML/DOM fidelity (deciding what stays Web-rendered vs. Metal/native-rendered), and cellular bandwidth against the T8/T12 `WKWebView` baseline before committing to full parity.
+
+### Done when
+A prototype SwiftUI iOS/macOS view connects to a remote `dotwork-server` over Tailscale via gRPC, renders a live Dotwork session natively with zero VNC/video, syncs live selection & agent mutations in real time, and produces a clear go/no-go memo comparing native gRPC vs. T12 `WKWebView`.
