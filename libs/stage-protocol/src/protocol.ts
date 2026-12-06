@@ -279,16 +279,51 @@ export type PlaytestCandidateItem = {
   patches?: PlaytestCandidatePatchItem[];
 };
 
-export type LayerNodeKind = 'pass' | 'input' | 'mask' | 'state' | 'entity' | 'plane';
+export type LayerNodeKind =
+  | 'pass'
+  | 'input'
+  | 'mask'
+  | 'state'
+  | 'entity'
+  | 'plane'
+  | 'component'
+  | 'instance'
+  | 'slot'
+  | 'insert'
+  | 'scene'
+  | 'element'
+  | 'text';
 export type CanvasLayerKind = LayerNodeKind;
 
-/** Unified engine-emitted node inside a Surface (passes, inputs, masks, live states, planes, entities). */
+/** Unified engine-emitted or Paperclip AST node inside the Layers tree. */
 export type LayerNode = {
   id: string;
+  /** Stable virtual ID for Paperclip AST layers (e.g. `{instanceId}.{slotId}` for Instance Insert rows). */
+  virtId?: string;
+  /** Underlying AST `source_id` when projected from a `.pc` document. */
+  sourceId?: string;
   parentId?: string | null;
   name: string;
   kind: LayerNodeKind;
   badge?: string | null;
+  /** Secondary muted type label (e.g. root tag on Component, component name on Instance, tag on Element). */
+  tagType?: string | null;
+  /** For `scene` layers: zero-based scene index within the active Book/Skin. */
+  sceneIndex?: number | null;
+  /** For `instance` layers: defining component name (powers "Go to Main" & "Detach Instance"). */
+  componentRef?: string | null;
+  /** For `instance` layers: defining component's AST `source_id`. */
+  componentSourceId?: string | null;
+  /** For `insert` layers: owning instance's AST `source_id`. */
+  instanceId?: string | null;
+  /** For `slot` and `insert` layers: declared slot name (`children`, `header`, etc.). */
+  slotName?: string | null;
+  /** True when inside a Component definition (enables "Convert to Slot"). */
+  inComponent?: boolean;
+  /** True when a Component attaches a `script(...)`. */
+  hasScript?: boolean;
+  /** True when a Component is exported (`public component`). */
+  isPublic?: boolean;
   color?: string | null;
   indent?: number;
   hasChildren?: boolean;

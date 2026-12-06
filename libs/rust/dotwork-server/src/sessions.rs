@@ -3108,6 +3108,34 @@ public component {comp_name} {{\n\
         paperclip::infer_graph_interface(&graph)
     }
 
+    /// Project the session's active (or specified) `.pc` entrypoint into a Figma/Paperclip
+    /// Layers tree (`Component`, `Instance` with virtual `Insert` slot rows, `Slot`, `Scene`, `Element`, `Text`).
+    pub fn pc_layer_tree(
+        &self,
+        session_id: &str,
+        entry_path: Option<&str>,
+    ) -> Result<paperclip::PcLayerTree, String> {
+        let (entries, files) = self.list_pc_files(session_id)?;
+        if files.is_empty() {
+            return Ok(paperclip::PcLayerTree::default());
+        }
+        let Ok(entry) = resolve_pc_entry_path(&entries, &files, entry_path) else {
+            return Ok(paperclip::PcLayerTree::default());
+        };
+        let mut loader = paperclip::MemoryFileLoader::default();
+        for (k, v) in files {
+            loader = loader.with_file(k, v);
+        }
+        match paperclip::PcGraph::load(&entry, &loader) {
+            Ok(graph) => Ok(paperclip::project_layer_tree(&graph)),
+            Err(_) => Ok(paperclip::PcLayerTree {
+                entry,
+                target: String::new(),
+                nodes: Vec::new(),
+            }),
+        }
+    }
+
     /// One-shot cold-start agent briefing combining live Studio focus (`perf`, `rects`,
     /// `runtimeErrors`, `lockedParams`, `pin`, `gesturePath`), a focused `#source_id`-annotated
     /// Paperclip AST outline, visible tokens & reusable public components, code files, and

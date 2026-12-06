@@ -71,6 +71,13 @@ pub struct StagingQuery {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct PcTreeQuery {
+    pub session_id: String,
+    pub entry: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct FeedbackQuery {
     pub status: Option<FeedbackStatus>,
     pub limit: usize,
@@ -150,6 +157,31 @@ pub fn staging_live_view(store: Arc<SessionStore>) -> Defined<StagingQuery, Stag
             })
         },
         move |q: &StagingQuery| session_wakeups(topic_store.clone(), q.session_id.clone()),
+        None,
+    )
+}
+
+/// Cursor-resumable LiveView of a session's Paperclip Layers tree (Components, Instances, Slots, Inserts, Scenes).
+pub fn pc_tree_live_view(
+    store: Arc<SessionStore>,
+) -> Defined<PcTreeQuery, paperclip::PcLayerTree, Never> {
+    let host = store.live_host().clone();
+    let read_store = store.clone();
+    let topic_store = store;
+    host.define(
+        Binding {
+            reader: "dotwork-local".to_string(),
+            authority_scope: "session".to_string(),
+            representation: "dotwork/pc-tree/v1".to_string(),
+        },
+        move |q: PcTreeQuery| {
+            let st = read_store.clone();
+            Box::pin(async move {
+                st.pc_layer_tree(&q.session_id, q.entry.as_deref())
+                    .map_err(|_| ReadError::Revoked)
+            })
+        },
+        move |q: &PcTreeQuery| session_wakeups(topic_store.clone(), q.session_id.clone()),
         None,
     )
 }

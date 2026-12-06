@@ -76,6 +76,8 @@ import type {
   DesignerPatch,
   ExportDotworkResult,
   ParticipantPresence,
+  PcLayerNode,
+  PcMutationOp,
   StudioExportProgress,
   StudioFocus,
   StudioRecentEdit,
@@ -1065,6 +1067,28 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
       });
     }, [machine, sessionClient]);
 
+    // Subscribe to cursor-resumable `@fourthplaces/live-view` Paperclip Layers tree so Components,
+    // Instances, Slots, Inserts, Scenes, and Elements stream live into the Left Layers panel.
+    useEffect(() => {
+      if (!sessionClient) {
+        machine.dispatch({ type: 'session/pcTreeUpdated', tree: null });
+        return;
+      }
+      const entry = project.pcPath;
+      return watchLiveView(
+        sessionClient.pcTreeLiveView(),
+        entry ? { entry } : {},
+        {
+          onSnapshot: (snap) => {
+            machine.dispatch({
+              type: 'session/pcTreeUpdated',
+              tree: snap.value ?? null,
+            });
+          },
+        },
+      );
+    }, [machine, sessionClient, project.pcPath]);
+
     // Boot machine on mount (opens the single active project directly — never Home).
     // Depends ONLY on `machine` so host re-renders never tear down the active GPU stage.
     useEffect(() => {
@@ -1638,6 +1662,80 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
       }
     }, [activeTrigger, machine]);
 
+    const handlePcLayerMutate = useCallback(
+      (op: PcMutationOp, label?: string) => {
+        if (!sessionClient) return;
+        const st = machine.getState();
+        const activeProj = selectActiveProject(st) ?? projectRef.current;
+        const pcPath =
+          st.session.pcTree?.entry ??
+          st.stage.pcInterface?.entry ??
+          activeProj.pcPath ??
+          'scene.pc';
+        void sessionClient
+          .mutatePc(pcPath, [op], 'designer', label)
+          .then((snap) => {
+            syncSnapshotRef.current?.(snap);
+            recordRecentEdit({ kind: 'dial', target: label ?? op.op });
+            void sessionClient
+              .getPcInterface(pcPath)
+              .then((iface) => {
+                if (iface) {
+                  machine.dispatch({ type: 'stage/pcInterfaceSynced', pcInterface: iface });
+                }
+              })
+              .catch(() => {});
+          })
+          .catch(() => {});
+      },
+      [machine, sessionClient, recordRecentEdit],
+    );
+
+    const createComponentFromSelection = useCallback((): boolean => {
+      if (!sessionClient) return false;
+      const st = machine.getState();
+      const selectedId = st.selection.entityId;
+      const tree = st.session.pcTree;
+      if (!selectedId || !tree) return false;
+
+      const findNode = (nodes: PcLayerNode[]): PcLayerNode | null => {
+        for (const n of nodes) {
+          if (
+            n.virtId === selectedId ||
+            n.sourceId === selectedId ||
+            n.label.toLowerCase() === selectedId.toLowerCase()
+          ) {
+            return n;
+          }
+          if (n.children && n.children.length > 0) {
+            const hit = findNode(n.children);
+            if (hit) return hit;
+          }
+        }
+        return null;
+      };
+
+      const target = findNode(tree.nodes);
+      if (
+        !target ||
+        (target.kind !== 'element' && target.kind !== 'instance' && target.kind !== 'scene')
+      ) {
+        return false;
+      }
+      const rawName = (target.label || 'Component')
+        .replace(/[^A-Za-z0-9]+/g, ' ')
+        .trim()
+        .split(/\s+/)
+        .map((w) => (w ? w[0]!.toUpperCase() + w.slice(1) : ''))
+        .join('');
+      const componentName = rawName || 'NewComponent';
+      handlePcLayerMutate(
+        { op: 'convertToComponent', elementId: target.sourceId, name: componentName },
+        `Create component ${componentName}`,
+      );
+      return true;
+    }, [sessionClient, machine, handlePcLayerMutate]);
+
     // Bind context-aware Studio keymap (zoom, undo/redo, hold-to-isolate, comment tool, panels, shortcuts)
     useEffect(() => {
       return bindStudioKeymap(commandRegistry, () => ({
@@ -1649,8 +1747,9 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
           machine.dispatch(ev);
         },
         toggleShortcuts: () => setShortcutsOpen((open) => !open),
+        createComponentFromSelection,
       }));
-    }, [commandRegistry, machine]);
+    }, [commandRegistry, machine, createComponentFromSelection]);
 
     useImperativeHandle(
       ref,
@@ -1683,13 +1782,14 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
               machine.dispatch(ev);
             },
             toggleShortcuts: () => setShortcutsOpen((open) => !open),
+            createComponentFromSelection,
           });
         },
         listCommands(): CommandListEntry[] {
           return commandRegistry.list(machine.getState(), isMacPlatform);
         },
       }),
-      [commandRegistry, isMacPlatform, machine, sessionClient],
+      [commandRegistry, createComponentFromSelection, isMacPlatform, machine, sessionClient],
     );
 
     const onCanvasMount = useCallback(
@@ -1977,6 +2077,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
             onCaptureFilmstrip={handleCaptureFilmstrip}
             onScrubFilmstripTime={handleScrubFilmstripTime}
             onApplyMotionPreset={handleApplyMotionPreset}
+            onPcLayerMutate={sessionClient ? handlePcLayerMutate : undefined}
             onSendFeedback={sessionClient ? handleSendFeedback : undefined}
             onPreviewVariation={(id) => {
               void sessionClient?.previewVariation(id).catch(() => {});

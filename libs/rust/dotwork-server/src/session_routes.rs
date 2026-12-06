@@ -188,6 +188,10 @@ pub fn session_routes_inner(store: Arc<SessionStore>) -> Router {
             "/api/dotwork/live/sessions/{id}/staging",
             get(live_session_staging),
         )
+        .route(
+            "/api/dotwork/live/sessions/{id}/pc-tree",
+            get(live_session_pc_tree),
+        )
         .route("/api/dotwork/live/feedback", get(live_feedback_queue))
         .route("/api/dotwork/mcp", post(mcp_rpc))
         .route("/mcp", post(mcp_rpc))
@@ -1873,6 +1877,43 @@ async fn live_session_staging(
     crate::live_views::deliver_live_view(
         view,
         crate::live_views::StagingQuery { session_id: id },
+        since,
+        &headers,
+    )
+    .await
+}
+
+#[derive(Deserialize)]
+struct LivePcTreeParams {
+    #[serde(default)]
+    entry: Option<String>,
+    #[serde(default)]
+    since: Option<String>,
+}
+
+async fn live_session_pc_tree(
+    State(store): State<Arc<SessionStore>>,
+    Path(id): Path<String>,
+    Query(params): Query<LivePcTreeParams>,
+    headers: HeaderMap,
+) -> Response {
+    let entry = params
+        .entry
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let since = params
+        .since
+        .filter(|s| !s.trim().is_empty())
+        .map(live_view::Cursor);
+    let view = crate::live_views::pc_tree_live_view(store);
+    crate::live_views::deliver_live_view(
+        view,
+        crate::live_views::PcTreeQuery {
+            session_id: id,
+            entry,
+        },
         since,
         &headers,
     )

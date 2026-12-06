@@ -3228,5 +3228,78 @@ async fn live_view_streams_conversation_staging_and_feedback_with_cursor_resume(
         "expected unchanged SSE frame, got: {text}"
     );
 
+    // 5. pc-tree LiveView streams live updates on ConvertToComponent & ConvertToSlot via pc.mutate
+    let pc_source = r#"
+target dotwork/brushwork
+
+public component Main {
+  render Book {
+    Scene dusk(title: "Dusk") {
+      Entity lantern
+      Entity hill
+    }
+  }
+}
+"#;
+    store
+        .write_pc_file(&sid, "brushwork.pc", pc_source, "designer")
+        .expect("write brushwork.pc");
+
+    let tree_snap: Value = client
+        .get(format!(
+            "http://{addr}/api/dotwork/live/sessions/{sid}/pc-tree?entry=brushwork.pc"
+        ))
+        .header("Accept", "application/json")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let tree_c1 = tree_snap["cursor"].as_str().expect("pc-tree cursor").to_string();
+    assert_eq!(tree_snap["value"]["nodes"][0]["kind"], json!("component"));
+    assert_eq!(tree_snap["value"]["nodes"][0]["children"][0]["kind"], json!("scene"));
+    assert_eq!(tree_snap["value"]["nodes"][0]["children"][0]["sceneIndex"], json!(0));
+
+    // Mutate: convert `lantern` into a reusable component via pc.mutate
+    store
+        .dispatch_command(
+            &sid,
+            "pc.mutate",
+            &json!({
+                "path": "brushwork.pc",
+                "ops": [
+                    { "op": "convertToComponent", "element_id": "lantern", "name": "Lantern" }
+                ]
+            }),
+            "designer",
+            None,
+        )
+        .expect("convertToComponent via pc.mutate");
+
+    let tree_snap2: Value = client
+        .get(format!(
+            "http://{addr}/api/dotwork/live/sessions/{sid}/pc-tree?entry=brushwork.pc"
+        ))
+        .header("Accept", "application/json")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_ne!(tree_snap2["cursor"].as_str().unwrap(), tree_c1);
+    assert_eq!(tree_snap2["value"]["nodes"][0]["label"], json!("Lantern"));
+    assert_eq!(tree_snap2["value"]["nodes"][0]["kind"], json!("component"));
+    // Inside Main -> Dusk scene, `lantern` is now an Instance referencing Lantern!
+    assert_eq!(
+        tree_snap2["value"]["nodes"][1]["children"][0]["children"][0]["kind"],
+        json!("instance")
+    );
+    assert_eq!(
+        tree_snap2["value"]["nodes"][1]["children"][0]["children"][0]["componentRef"],
+        json!("Lantern")
+    );
+
     srv.abort();
 }

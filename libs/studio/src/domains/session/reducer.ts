@@ -60,6 +60,10 @@ export const sessionReducer: Recipe<DotworkState, DotworkEvent> = (draft, event)
       ss.filmstripLoading = false;
       return;
     }
+    case 'session/pcTreeUpdated': {
+      ss.pcTree = event.tree;
+      return;
+    }
     default:
       return;
   }

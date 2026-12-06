@@ -473,4 +473,60 @@ export type PcMutationOp =
         children: unknown[];
       };
     }
-  | { op: 'removeChildElement'; parentId: string; childId: string };
+  | { op: 'removeChildElement'; parentId: string; childId: string }
+  | { op: 'createComponent'; name: string; isPublic?: boolean; rootTag?: string }
+  | { op: 'convertToComponent'; elementId: string; name: string }
+  | { op: 'detachInstance'; instanceId: string }
+  | { op: 'convertToSlot'; elementId: string; name: string }
+  | { op: 'unwrapSlot'; slotId: string }
+  | { op: 'addSlot'; parentId: string; name: string; index?: number }
+  | {
+      op: 'insertIntoSlot';
+      instanceId: string;
+      slotName: string;
+      index?: number;
+      element: {
+        id: string;
+        tag: string;
+        name?: string | null;
+        args: Array<[string, PcExpr]>;
+        styles: unknown[];
+        overrides: unknown[];
+        children: unknown[];
+      };
+    }
+  | { op: 'moveNode'; nodeId: string; targetId: string; position: 'before' | 'inside' | 'after' }
+  | { op: 'renameNode'; nodeId: string; name: string }
+  | { op: 'deleteNode'; nodeId: string };
+
+export type PcLayerKind =
+  | 'component'
+  | 'instance'
+  | 'slot'
+  | 'insert'
+  | 'scene'
+  | 'element'
+  | 'text';
+
+export interface PcLayerNode {
+  virtId: string;
+  sourceId: string;
+  kind: PcLayerKind;
+  label: string;
+  tagType?: string | null;
+  sceneIndex?: number | null;
+  componentRef?: string | null;
+  componentSourceId?: string | null;
+  instanceId?: string | null;
+  slotName?: string | null;
+  inComponent?: boolean;
+  hasScript?: boolean;
+  isPublic?: boolean;
+  children?: PcLayerNode[];
+}
+
+export interface PcLayerTree {
+  entry: string;
+  target: string;
+  nodes: PcLayerNode[];
+}

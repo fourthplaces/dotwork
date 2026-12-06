@@ -9,7 +9,7 @@ import {
   type Snapshot,
   type Splice,
 } from '@fourthplaces/live-view';
-import type { SessionConversationMessage, StagingSet } from './types.ts';
+import type { PcLayerTree, SessionConversationMessage, StagingSet } from './types.ts';
 
 export { orderedList, reduceFrame, LiveViewError };
 export type { Codec, Cursor, Frame, LiveView, Snapshot, Splice };
@@ -247,6 +247,8 @@ export type ConversationLiveView = LiveView<
 
 export type StagingLiveView = LiveView<Record<string, never>, StagingSet, never>;
 
+export type PcTreeLiveView = LiveView<{ entry?: string }, PcLayerTree, never>;
+
 export interface FeedbackLiveItem {
   id: string;
   atMs: number;
@@ -281,6 +283,13 @@ export function createStagingLiveView(
   url: string,
   fetchImpl?: typeof globalThis.fetch,
 ): StagingLiveView {
+  return httpLiveView(url, undefined, fetchImpl);
+}
+
+export function createPcTreeLiveView(
+  url: string,
+  fetchImpl?: typeof globalThis.fetch,
+): PcTreeLiveView {
   return httpLiveView(url, undefined, fetchImpl);
 }
 

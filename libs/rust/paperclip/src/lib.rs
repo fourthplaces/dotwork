@@ -18,6 +18,7 @@ pub mod parser;
 pub mod schema;
 pub mod semantic;
 pub mod serialize;
+pub mod tree;
 
 pub use ast::{
     expr_to_json_value, expr_to_seconds, BlendDecl, BlendStopDecl, CallArg, ChildNode,
@@ -36,7 +37,7 @@ pub use infer::{
     InferredTransition, InferredType, InferredVariant, PropConstraints, PropUsage, TokenDependent,
     TypeOrigin,
 };
-pub use mutate::{apply_mutation, apply_mutation_with_inverse, MutationOp};
+pub use mutate::{apply_mutation, apply_mutation_with_inverse, MovePosition, MutationOp};
 pub use outline::{outline_graph, AstOutline, OutlineOptions};
 pub use parser::{parse_document, ParseError};
 pub use schema::{
@@ -45,3 +46,4 @@ pub use schema::{
 };
 pub use semantic::{FileLoader, FsFileLoader, MemoryFileLoader, PcGraph};
 pub use serialize::serialize_document;
+pub use tree::{project_layer_tree, PcLayerKind, PcLayerNode, PcLayerTree};

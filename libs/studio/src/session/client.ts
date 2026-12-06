@@ -1,9 +1,11 @@
 import {
   createConversationLiveView,
   createFeedbackLiveView,
+  createPcTreeLiveView,
   createStagingLiveView,
   type ConversationLiveView,
   type FeedbackLiveView,
+  type PcTreeLiveView,
   type StagingLiveView,
 } from './liveViews.ts';
 import type {
@@ -783,6 +785,15 @@ export class DotworkSessionClient {
     const sid = this.endpoint.split('/').pop() ?? '';
     return createStagingLiveView(
       `${this.liveEndpoint}/sessions/${encodeURIComponent(sid)}/staging`,
+      this.http,
+    );
+  }
+
+  /** Cursor-resumable `@fourthplaces/live-view` stream for this session's Figma/Paperclip Layers tree. */
+  pcTreeLiveView(): PcTreeLiveView {
+    const sid = this.endpoint.split('/').pop() ?? '';
+    return createPcTreeLiveView(
+      `${this.liveEndpoint}/sessions/${encodeURIComponent(sid)}/pc-tree`,
       this.http,
     );
   }

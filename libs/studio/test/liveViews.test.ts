@@ -129,6 +129,7 @@ describe('Studio @fourthplaces/live-view client', () => {
 
     await client.conversationLiveView().read({ thread: 'main' });
     await client.stagingLiveView().read({});
+    await client.pcTreeLiveView().read({ entry: 'scene.pc' });
     await client.feedbackLiveView().read({ status: 'open', limit: 25 });
 
     assert.equal(
@@ -141,6 +142,10 @@ describe('Studio @fourthplaces/live-view client', () => {
     );
     assert.equal(
       requested[2],
+      'http://127.0.0.1:45555/api/dotwork/live/sessions/sess-9/pc-tree?entry=scene.pc',
+    );
+    assert.equal(
+      requested[3],
       'http://127.0.0.1:45555/api/dotwork/live/feedback?status=open&limit=25',
     );
 

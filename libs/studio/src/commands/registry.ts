@@ -27,6 +27,7 @@ export type StudioCommandContext = {
   state: DotworkState;
   dispatch: (event: DotworkEvent) => void;
   toggleShortcuts?: () => void;
+  createComponentFromSelection?: () => boolean | void;
 };
 
 export type StudioCommandDescriptor = {
@@ -363,6 +364,18 @@ export function createBuiltInStudioCommands(): StudioCommand[] {
         if (!state.selection.entityId) return false;
         dispatch({ type: 'ui/entityVisibilityToggled', entityId: state.selection.entityId });
         return true;
+      },
+    },
+    {
+      id: 'layer.create_component',
+      label: 'Create Component from Selection',
+      category: 'Selection & Layers',
+      shortcut: 'Mod+Alt+K',
+      when: 'selection.entity',
+      whenLabel: 'Layer selected',
+      run: ({ state, createComponentFromSelection }) => {
+        if (!state.selection.entityId || !createComponentFromSelection) return false;
+        return createComponentFromSelection() !== false;
       },
     },
     {

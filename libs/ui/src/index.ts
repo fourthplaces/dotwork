@@ -31,9 +31,11 @@ export {
 
 export {
   LeftEntitiesPanel,
+  type LeftAvailableComponent,
   type LeftEntitiesPanelProps,
   type LeftEntityItem,
   type LeftEngineOption,
+  type LeftLayerTreeActions,
   type LeftSidebarSection,
   type LeftSidebarSectionItem,
 } from './views/panels/LeftEntitiesPanel.tsx';

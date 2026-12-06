@@ -112,4 +112,33 @@ describe('Studio session domain reducer (pure @fourthplaces/machine slice)', () 
     assert.deepEqual(m.getState().session.filmstripFrames, []);
     assert.equal(m.getState().session.filmstripLoading, false);
   });
+
+  it('reduces Paperclip Layer Tree LiveView updates cleanly', () => {
+    const m = makeMachine();
+    assert.equal(m.getState().session.pcTree, null);
+
+    m.dispatch({
+      type: 'session/pcTreeUpdated',
+      tree: {
+        entry: 'scene.pc',
+        target: 'dotwork/brushwork',
+        nodes: [
+          {
+            virtId: 'c1',
+            sourceId: 'c1',
+            kind: 'component',
+            label: 'GlowOrb',
+            tagType: 'Entity',
+            isPublic: true,
+            children: [],
+          },
+        ],
+      },
+    });
+    assert.equal(m.getState().session.pcTree?.entry, 'scene.pc');
+    assert.equal(m.getState().session.pcTree?.nodes[0]?.kind, 'component');
+
+    m.dispatch({ type: 'session/pcTreeUpdated', tree: null });
+    assert.equal(m.getState().session.pcTree, null);
+  });
 });

@@ -4,6 +4,7 @@ import {
   type LeftEngineOption,
 } from '@dotwork/ui';
 import type { MotionFeelPreset } from '../session/motionChoreography.ts';
+import type { PcMutationOp } from '../session/types.ts';
 import { useDotwork, useSend } from '../app/hooks.ts';
 import { workspaceCards } from '../domains/board/view.ts';
 import { LeftPanel } from './LeftPanel.tsx';
@@ -30,6 +31,7 @@ export function App(props: {
   onCaptureFilmstrip?: () => void;
   onScrubFilmstripTime?: (timeSecs: number) => void;
   onApplyMotionPreset?: (preset: MotionFeelPreset) => void;
+  onPcLayerMutate?: (op: PcMutationOp, label?: string) => void;
   onSendFeedback?: (
     message: string,
     options?: { category?: string; fileGithubIssue?: boolean; contextText?: string },
@@ -87,6 +89,7 @@ export function App(props: {
             engines={props.engines}
             activeEngineId={props.activeEngineId}
             onSelectEngine={props.onSelectEngine}
+            onPcLayerMutate={props.onPcLayerMutate}
           />
           <RightPanel
             onControlDragStateChange={props.onControlDragStateChange}
