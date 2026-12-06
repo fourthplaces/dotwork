@@ -1,0 +1,59 @@
+/**
+ * What the single-session Studio page (`embed.html`) shows, read from its query string:
+ *
+ * - `?session=<id>`: mount the Studio on that session (waiting until something opens it).
+ * - `?open=<absolute path>`: open that project first (under `session` when given).
+ * - `?server=<http base>`: the dotwork-server to talk to (default: this page's origin when
+ *   the server itself serves the page, else `http://127.0.0.1:8651`).
+ * - `?layout=slim|full` (default `slim`).
+ * - `?embed=<host>` or `?chat=hidden`: hide the Studio's own Chat tab, because the host's
+ *   agent drives the session over MCP. Selections are posted to the host as
+ *   `{ type: "context", label, data }`: to `window.webkit.messageHandlers[<host>]` when
+ *   that handler exists, and to `window.parent` when the page is in a frame.
+ *
+ * Nothing here names or special-cases a particular host.
+ */
+export interface EmbedTarget {
+  server: string;
+  sessionId: string | null;
+  openPath: string | null;
+  layout: 'slim' | 'full';
+  hideChat: boolean;
+  hostHandler: string | null;
+}
+
+const DEFAULT_SERVER = 'http://127.0.0.1:8651';
+
+export function readEmbedTarget(search: string, origin: string, pathname: string): EmbedTarget {
+  const q = new URLSearchParams(search);
+  const text = (key: string): string | null => {
+    const v = q.get(key)?.trim();
+    return v ? v : null;
+  };
+  const servedByServer = /^https?:/.test(origin) && pathname.startsWith('/studio');
+  const server = (text('server') ?? (servedByServer ? origin : DEFAULT_SERVER)).replace(/\/+$/, '');
+  const embed = text('embed');
+  return {
+    server,
+    sessionId: text('session'),
+    openPath: text('open'),
+    layout: text('layout') === 'full' ? 'full' : 'slim',
+    hideChat: embed !== null || text('chat') === 'hidden',
+    hostHandler: embed && /^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(embed) ? embed : null,
+  };
+}
+
+export interface ContextMessage {
+  type: 'context';
+  label: string;
+  data: unknown;
+}
+
+/** Posts a selection to whichever host is listening; a no-op on a plain page. */
+export function postContext(target: EmbedTarget, label: string, data: unknown, win: Window = window): void {
+  const message: ContextMessage = { type: 'context', label, data };
+  const handlers = (win as unknown as { webkit?: { messageHandlers?: Record<string, { postMessage(m: unknown): void }> } })
+    .webkit?.messageHandlers;
+  if (target.hostHandler) handlers?.[target.hostHandler]?.postMessage(message);
+  if (win.parent && win.parent !== win) win.parent.postMessage({ source: 'dotwork', ...message }, '*');
+}

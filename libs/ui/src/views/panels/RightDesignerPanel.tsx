@@ -102,6 +102,8 @@ export type LiveChatOptionsProps = {
 export type RightDesignerPanelProps = {
   open: boolean;
   activeTab: 'chat' | 'design';
+  /** Hide the Chat tab (a host app supplies its own agent chat); the panel stays on Design. */
+  hideChat?: boolean;
   scopeTitle: string;
   canStepBack: boolean;
   messages: ThreadMessage[];
@@ -259,6 +261,7 @@ const CHAT_STARTER_PROMPTS: ReadonlyArray<{ label: string; prompt: string }> = [
 ];
 
 export function RightDesignerPanel(props: RightDesignerPanelProps) {
+  const activeTab: 'chat' | 'design' = props.hideChat ? 'design' : props.activeTab;
   const [draft, setDraft] = useState('');
   const [dragOver, setDragOver] = useState(false);
   const [lightbox, setLightbox] = useState<LightboxState | null>(null);
@@ -271,10 +274,10 @@ export function RightDesignerPanel(props: RightDesignerPanelProps) {
   const composerInputRef = useRef<HTMLTextAreaElement | null>(null);
 
   useEffect(() => {
-    if (props.activeTab === 'chat') {
+    if (activeTab === 'chat') {
       threadEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
     }
-  }, [props.activeTab, props.messages.length, props.workingPhase]);
+  }, [activeTab, props.messages.length, props.workingPhase]);
 
   useEffect(() => {
     if (!lightbox) return;
@@ -492,32 +495,34 @@ export function RightDesignerPanel(props: RightDesignerPanelProps) {
 
   return (
     <>
-      <FloatingPanel side="right" ariaLabel={props.activeTab === 'design' ? 'Design' : 'Chat'}>
+      <FloatingPanel side="right" ariaLabel={activeTab === 'design' ? 'Design' : 'Chat'}>
         <PanelTabsHead
           tabs={
             <>
               <PanelUnderlineTab
-                active={props.activeTab === 'design'}
+                active={activeTab === 'design'}
                 root={{
                   role: 'tab',
-                  'aria-selected': props.activeTab === 'design',
+                  'aria-selected': activeTab === 'design',
                   'data-testid': 'tab-design',
                   onClick: () => props.onSelectTab('design'),
                 }}
               >
                 Design
               </PanelUnderlineTab>
+              {props.hideChat ? null : (
               <PanelUnderlineTab
-                active={props.activeTab === 'chat'}
+                active={activeTab === 'chat'}
                 root={{
                   role: 'tab',
-                  'aria-selected': props.activeTab === 'chat',
+                  'aria-selected': activeTab === 'chat',
                   'data-testid': 'tab-chat',
                   onClick: () => props.onSelectTab('chat'),
                 }}
               >
                 Chat
               </PanelUnderlineTab>
+              )}
             </>
           }
           actions={
@@ -533,7 +538,7 @@ export function RightDesignerPanel(props: RightDesignerPanelProps) {
           }
         />
 
-        {props.activeTab === 'design' ? (
+        {activeTab === 'design' ? (
           <div className="dw-design-body">
             <div className="dw-design-scroll">
               {props.statesSection}
@@ -1214,7 +1219,7 @@ export function RightDesignerPanel(props: RightDesignerPanelProps) {
           </>
         )}
       </FloatingPanel>
-      {props.activeTab === 'design' ? props.designPopover : null}
+      {activeTab === 'design' ? props.designPopover : null}
       {lightboxModal}
     </>
   );

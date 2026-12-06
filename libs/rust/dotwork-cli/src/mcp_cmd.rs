@@ -5,6 +5,10 @@
 //! - When `--url`, `DOTWORK_SERVER_URL`, or `dotwork.toml` `[mcp].url` is configured,
 //!   bridges transparently to `dotwork-server`'s HTTP `/mcp` endpoint (merging remote
 //!   tools/resources/prompts with local CLI tools) over a zero-dependency `TcpStream` HTTP client.
+//! - `--session <id>` (or `DOTWORK_SESSION_ID`) binds this bridge to one session: every remote
+//!   call without a `sessionId` gets that id, so several agents can share one server without
+//!   touching each other's sessions. `--worktree <path>` is where local tools and relative
+//!   paths resolve (defaults to the current directory).
 
 #![forbid(unsafe_code)]
 
@@ -43,6 +47,44 @@ pub struct McpBridgeConfig {
     pub remote_url: Option<String>,
     pub bearer_token: Option<String>,
     pub cwd: PathBuf,
+    /// The session this bridge is bound to, injected into remote calls that name none.
+    pub session_id: Option<String>,
+}
+
+/// A remote `tools/call` with the bound session filled in where the caller named none.
+pub fn bind_session(body: &Value, session_id: Option<&str>) -> Value {
+    let mut out = body.clone();
+    let Some(sid) = session_id else { return out };
+    if let Some(params) = out.get_mut("params").and_then(Value::as_object_mut) {
+        let args = params.entry("arguments").or_insert_with(|| json!({}));
+        if let Some(args) = args.as_object_mut() {
+            let missing = args.get("sessionId").and_then(Value::as_str).map(str::trim).is_none_or(str::is_empty);
+            if missing {
+                args.insert("sessionId".into(), json!(sid));
+            }
+        }
+    }
+    out
+}
+
+/// `session_open`'s `path` is resolved here, where the agent works, not on the server.
+fn absolutize_open_path(body: &mut Value, cwd: &Path) {
+    let is_open = body.pointer("/params/name").and_then(Value::as_str) == Some("session_open");
+    if let Some(path) = body.pointer_mut("/params/arguments/path").filter(|_| is_open) {
+        if let Some(rel) = path.as_str().filter(|p| !p.is_empty() && !Path::new(p).is_absolute()) {
+            *path = json!(cwd.join(rel).display().to_string());
+        }
+    }
+}
+
+/// With a bound session, `sessionId` is optional in every remote tool's schema.
+fn relax_session_requirement(tool: &mut Value, session_id: &str) {
+    if let Some(req) = tool.pointer_mut("/inputSchema/required").and_then(Value::as_array_mut) {
+        req.retain(|r| r.as_str() != Some("sessionId"));
+    }
+    if let Some(prop) = tool.pointer_mut("/inputSchema/properties/sessionId").and_then(Value::as_object_mut) {
+        prop.insert("description".into(), json!(format!("Defaults to this agent's session \"{session_id}\".")));
+    }
 }
 
 /// Normalize a user-supplied server URL to its `/mcp` endpoint.
@@ -216,7 +258,11 @@ pub fn handle_rpc(cfg: &McpBridgeConfig, body: &Value) -> Option<Value> {
                                 if let Some(n) = t.get("name").and_then(Value::as_str) {
                                     seen.insert(n.to_string());
                                 }
-                                merged.push(t.clone());
+                                let mut t = t.clone();
+                                if let Some(ref sid) = cfg.session_id {
+                                    relax_session_requirement(&mut t, sid);
+                                }
+                                merged.push(t);
                             }
                         }
                     }
@@ -261,7 +307,11 @@ pub fn handle_rpc(cfg: &McpBridgeConfig, body: &Value) -> Option<Value> {
                     }),
                 }
             } else if let Some(ref url) = cfg.remote_url {
-                match http_post_json(url, cfg.bearer_token.as_deref(), body) {
+                match http_post_json(url, cfg.bearer_token.as_deref(), &{
+                    let mut b = bind_session(body, cfg.session_id.as_deref());
+                    absolutize_open_path(&mut b, &cfg.cwd);
+                    b
+                }) {
                     Ok(mut remote) => {
                         if let Some(obj) = remote.as_object_mut() {
                             obj.insert("id".to_string(), id);
@@ -713,6 +763,8 @@ fn read_next_message<R: BufRead>(reader: &mut R) -> io::Result<Option<String>> {
 
 pub fn run_mcp_cli(arguments: &[String]) -> u8 {
     let mut url_arg: Option<String> = None;
+    let mut session_arg: Option<String> = None;
+    let mut worktree_arg: Option<PathBuf> = None;
     let mut standalone = false;
 
     let mut i = 0;
@@ -726,10 +778,23 @@ pub fn run_mcp_cli(arguments: &[String]) -> u8 {
                 };
                 url_arg = Some(val.clone());
             }
+            "--session" | "--worktree" => {
+                let flag = arguments[i].clone();
+                i += 1;
+                let Some(val) = arguments.get(i).filter(|v| !v.trim().is_empty()) else {
+                    eprintln!("{flag} requires a value.");
+                    return 2;
+                };
+                if flag == "--session" {
+                    session_arg = Some(val.trim().to_string());
+                } else {
+                    worktree_arg = Some(PathBuf::from(val));
+                }
+            }
             "--standalone" => standalone = true,
             "-h" | "--help" => {
                 println!(
-                    "Usage: dotwork mcp [--url <http://127.0.0.1:8651/mcp>] [--standalone]\n\
+                    "Usage: dotwork mcp [--url <http://127.0.0.1:8651/mcp>] [--session <id>] [--worktree <path>] [--standalone]\n\
                      Serve JSON-RPC 2.0 MCP over stdin/stdout (standalone CLI tools + optional dotwork-server HTTP bridge)."
                 );
                 return 0;
@@ -742,7 +807,14 @@ pub fn run_mcp_cli(arguments: &[String]) -> u8 {
         i += 1;
     }
 
-    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let cwd = worktree_arg.unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+    if let Err(e) = std::env::set_current_dir(&cwd) {
+        eprintln!("--worktree {}: {e}", cwd.display());
+        return 2;
+    }
+    let session_id = session_arg.or_else(|| {
+        std::env::var("DOTWORK_SESSION_ID").ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+    });
     let project_cfg = DotworkConfig::load(&cwd);
 
     let remote_url = if standalone {
@@ -766,6 +838,7 @@ pub fn run_mcp_cli(arguments: &[String]) -> u8 {
         remote_url,
         bearer_token,
         cwd,
+        session_id,
     };
 
     let stdin = io::stdin();
@@ -807,4 +880,38 @@ pub fn run_mcp_cli(arguments: &[String]) -> u8 {
     }
 
     0
+}
+
+#[cfg(test)]
+mod session_binding_tests {
+    use super::*;
+
+    #[test]
+    fn a_bound_session_fills_in_only_missing_ids() {
+        let call = json!({"method": "tools/call", "params": {"name": "session_brief", "arguments": {}}});
+        assert_eq!(bind_session(&call, Some("node-7"))["params"]["arguments"]["sessionId"], "node-7");
+        let named = json!({"method": "tools/call", "params": {"name": "session_brief", "arguments": {"sessionId": "other"}}});
+        assert_eq!(bind_session(&named, Some("node-7"))["params"]["arguments"]["sessionId"], "other");
+        let bare = json!({"method": "tools/call", "params": {"name": "session_brief"}});
+        assert_eq!(bind_session(&bare, Some("node-7"))["params"]["arguments"]["sessionId"], "node-7");
+        assert_eq!(bind_session(&call, None), call);
+    }
+
+    #[test]
+    fn a_bound_session_makes_session_id_optional_in_schemas() {
+        let mut tool = json!({"name": "session_brief", "inputSchema": {"properties": {"sessionId": {"type": "string"}}, "required": ["sessionId", "focus"]}});
+        relax_session_requirement(&mut tool, "node-7");
+        assert_eq!(tool["inputSchema"]["required"], json!(["focus"]));
+        assert!(tool["inputSchema"]["properties"]["sessionId"]["description"].as_str().unwrap().contains("node-7"));
+    }
+
+    #[test]
+    fn session_open_paths_resolve_in_the_worktree() {
+        let mut call = json!({"params": {"name": "session_open", "arguments": {"path": "design/app.dotproj"}}});
+        absolutize_open_path(&mut call, Path::new("/work/tree"));
+        assert_eq!(call["params"]["arguments"]["path"], "/work/tree/design/app.dotproj");
+        let mut other = json!({"params": {"name": "dotwork_check", "arguments": {"path": "x.pc"}}});
+        absolutize_open_path(&mut other, Path::new("/work/tree"));
+        assert_eq!(other["params"]["arguments"]["path"], "x.pc");
+    }
 }

@@ -120,6 +120,18 @@ pub fn tools_list() -> Value {
             }
         }),
         json!({
+            "name": "session_open",
+            "description": "Open a project (.dotproj folder or file, .pc file, skin folder) as a live session, or reopen one. Pass sessionId to choose the id (reopening an open id returns it unchanged); omit path for an empty project. Returns { sessionId, rev, title }.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "sessionId": { "type": "string", "description": "Optional id to open under: 1-64 letters, digits, '-', '_' or '.'." },
+                    "path": { "type": "string", "description": "Optional absolute path of the project to open." },
+                    "title": { "type": "string" }
+                }
+            }
+        }),
+        json!({
             "name": "session_brief",
             "description": "One-shot cold-start agent briefing: returns live Studio focus (selection, pin, gesturePath, lockedParams, FPS/dotCount perf telemetry, live entity rects, runtimeErrors), a focused #source_id Paperclip AST outline, visible tokens, reusable public components, code files, and an optional live canvas PNG in a SINGLE call. Prefer this first before calling multiple inspection tools.",
             "inputSchema": {
@@ -1179,6 +1191,17 @@ pub async fn dispatch_session_tool(
             Ok(ToolReply::json(&val))
         }
         "sessions_list" => Ok(ToolReply::json(&json!({ "sessions": store.list_sessions() }))),
+        "session_open" => {
+            let text = |key: &str| args.get(key).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+            let (sid, rev, snap) = store.open_session(OpenSessionInput {
+                title: text("title"),
+                source_path: text("path").map(std::path::PathBuf::from),
+                session_id: text("sessionId"),
+                ..Default::default()
+            })?;
+            let title = snap.get("title").cloned().unwrap_or(Value::Null);
+            Ok(ToolReply::json(&json!({ "sessionId": sid, "rev": rev, "title": title })))
+        }
         "session_brief" => {
             let sid = str_arg("sessionId")?;
             let focus = args.get("focus").and_then(Value::as_str);

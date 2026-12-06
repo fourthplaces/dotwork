@@ -353,6 +353,7 @@ async fn open_session(State(store): State<Arc<SessionStore>>, body: Bytes) -> Re
         filename: val.get("filename").and_then(Value::as_str).map(str::to_string),
         dotproj_bytes,
         source_path: val.get("sourcePath").and_then(Value::as_str).map(PathBuf::from),
+        session_id: val.get("sessionId").and_then(Value::as_str).map(str::to_string),
     };
     let res = tokio::task::spawn_blocking(move || store.open_session(input)).await;
     match res {

@@ -67,7 +67,7 @@ import { initialState, type DotworkState } from './app/state.ts';
 import type { DotworkEvent } from './app/events.ts';
 import { registerInspectorAdapter } from './app/inspector.ts';
 import { rootReducer } from './app/reducer.ts';
-import { selectActiveProject, selectInspectorSections } from './app/selectors.ts';
+import { selectActiveProject, selectInspectorSections, selectSelectedEntity } from './app/selectors.ts';
 import type { ProjectSummary } from './domains/workspace/state.ts';
 import { catalogEngine, type CatalogEngineDeps } from './domains/catalog/engine.ts';
 import { stageEngine, type StageEngineDeps } from './domains/stage/engine.ts';
@@ -493,6 +493,17 @@ export interface DotworkStudioProps {
    * workspace is Dotwork Studio's own `libs/ui/src/studio-ui.dotproj`). Defaults to `false`.
    */
   enableSelfHostHmr?: boolean;
+  /** Hide the built-in Chat tab, for hosts whose own agent drives the session over MCP. */
+  hideChat?: boolean;
+  /** Called when the person selects (or clears) something on the canvas, so a host can show it
+   *  to its agent. `data` is `null` when the selection is cleared. */
+  onSelectionContext?: (context: StudioSelectionContext) => void;
+}
+
+/** What the person has selected on the canvas, as a host shows it to its agent. */
+export interface StudioSelectionContext {
+  label: string;
+  data: { sessionId: string | null; entityId: string; name: string; parentId: string | null } | null;
 }
 
 /**
@@ -526,6 +537,8 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
       onSelectEngine,
       initialRightTab,
       onRightTabChange,
+      hideChat = false,
+      onSelectionContext,
       enableSelfHostHmr = false,
     } = props;
 
@@ -763,6 +776,8 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
     initialRightTabRef.current = initialRightTab;
     const onRightTabChangeRef = useRef(onRightTabChange);
     onRightTabChangeRef.current = onRightTabChange;
+    const onSelectionContextRef = useRef(onSelectionContext);
+    onSelectionContextRef.current = onSelectionContext;
     const lastMutatedRevRef = useRef<number>(0);
     const notifySessionMutated = useCallback(
       (snap: StudioSessionSnapshot, reason: 'resynthesized' | 'restored' | 'turn') => {
@@ -1352,6 +1367,33 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
         hostRef.current = null;
       };
     }, [machine]);
+
+    // Tell the host what the person selected, once per change (hosts show it to their agent).
+    useEffect(() => {
+      let last: string | null = null;
+      const sync = () => {
+        const state = machine.getState();
+        const id = state.selection.entityId;
+        if (id === last) return;
+        last = id;
+        const entity = id ? selectSelectedEntity(state) : null;
+        onSelectionContextRef.current?.(
+          entity
+            ? {
+                label: entity.name || entity.id,
+                data: {
+                  sessionId: props.sessionId ?? null,
+                  entityId: entity.id,
+                  name: entity.name,
+                  parentId: entity.parentId ?? null,
+                },
+              }
+            : { label: '', data: null },
+        );
+      };
+      const unsub = machine.subscribe(sync);
+      return unsub;
+    }, [machine, props.sessionId]);
 
     // Sync `initialRightTab` if host requests a tab switch after mount (e.g. post-drop chat focus).
     useEffect(() => {
@@ -2653,6 +2695,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
             onArtworkElement={onArtworkElement}
             onBackHome={onBackHome}
             hideHome
+            hideChat={hideChat}
             engines={engines}
             activeEngineId={activeEngineId}
             engineRegistry={engineRegistry}

@@ -3998,3 +3998,34 @@ async fn grpc_bidirectional_stream_pc_and_mcp_pc_refactor() {
 
     server_task.abort();
 }
+
+#[tokio::test]
+async fn session_open_takes_a_chosen_id_and_reopens_it_unchanged() {
+    let store = SessionStore::new(LlmDesignerProvider::from_env(), AutoVisionProvider::from_env(), true);
+    let open = |id: u64, args: Value| {
+        let store = store.clone();
+        async move {
+            mcp::handle_rpc(
+                store,
+                json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": "session_open", "arguments": args}}),
+            )
+            .await
+        }
+    };
+    let first = open(1, json!({"sessionId": "agent-a", "path": currents_dir().display().to_string()})).await;
+    assert_eq!(first["result"]["isError"], false, "{first}");
+    let (rev, _) = store.snapshot("agent-a").expect("opened under the chosen id");
+
+    // Reopening (even with no path) returns the same live session, untouched.
+    let again = open(2, json!({"sessionId": "agent-a"})).await;
+    assert_eq!(again["result"]["isError"], false, "{again}");
+    assert_eq!(store.snapshot("agent-a").unwrap().0, rev);
+
+    // A second agent gets its own session beside it.
+    let other = open(3, json!({"sessionId": "agent-b"})).await;
+    assert_eq!(other["result"]["isError"], false, "{other}");
+    assert!(store.snapshot("agent-b").is_ok());
+
+    let bad = open(4, json!({"sessionId": "../escape"})).await;
+    assert_eq!(bad["result"]["isError"], true, "{bad}");
+}
