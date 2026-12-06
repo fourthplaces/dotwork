@@ -164,6 +164,15 @@ pub fn session_routes_inner(store: Arc<SessionStore>) -> Router {
             "/api/dotwork/sessions/{id}/conversations/{thread}",
             get(read_conversation).post(append_conversation),
         )
+        .route("/api/dotwork/sessions/{id}/brief", get(get_session_brief))
+        .route(
+            "/api/dotwork/sessions/{id}/simulate-input",
+            post(simulate_session_input),
+        )
+        .route(
+            "/api/dotwork/sessions/{id}/paint-asset",
+            post(paint_session_asset),
+        )
         .route("/api/dotwork/mcp", post(mcp_rpc))
         .route("/mcp", post(mcp_rpc))
         .with_state(store)
@@ -549,6 +558,7 @@ async fn designer_turn(
             "renderModuleId": out.render_module_id,
             "checkpointId": out.checkpoint_id,
             "quickReplies": out.quick_replies,
+            "agentSteps": out.agent_steps,
             "snapshot": snapshot,
         })),
         Err(e) => err_json(StatusCode::OK, e),
@@ -1578,6 +1588,102 @@ async fn append_conversation(
             "sessionId": id,
             "thread": thread,
             "message": saved,
+        })),
+        Err(e) => err_json(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BriefQuery {
+    #[serde(default)]
+    focus: Option<String>,
+    #[serde(default)]
+    max_chars: Option<usize>,
+    #[serde(default)]
+    include_preview: Option<bool>,
+}
+
+async fn get_session_brief(
+    State(store): State<Arc<SessionStore>>,
+    Path(id): Path<String>,
+    Query(query): Query<BriefQuery>,
+) -> Response {
+    match store.brief_session(&id, query.focus.as_deref(), query.max_chars) {
+        Ok((brief, preview_png)) => {
+            let include_preview = query.include_preview.unwrap_or(false);
+            let preview_b64 = if include_preview {
+                preview_png.map(|bytes| B64.encode(bytes))
+            } else {
+                None
+            };
+            ok_json(json!({
+                "ok": true,
+                "brief": brief,
+                "previewPngBase64": preview_b64,
+            }))
+        }
+        Err(e) => err_json(StatusCode::NOT_FOUND, e),
+    }
+}
+
+async fn simulate_session_input(
+    State(store): State<Arc<SessionStore>>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Response {
+    let val: Value = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(e) => return err_json(StatusCode::BAD_REQUEST, format!("Invalid JSON: {e}")),
+    };
+    let steps_val = match val.get("steps").cloned() {
+        Some(v) => v,
+        None => return err_json(StatusCode::BAD_REQUEST, "Missing \"steps\" array."),
+    };
+    let steps: Vec<crate::observe::SimulatedInputStep> = match serde_json::from_value(steps_val) {
+        Ok(s) => s,
+        Err(e) => return err_json(StatusCode::BAD_REQUEST, format!("Invalid steps: {e}")),
+    };
+    let capture_after_each = val
+        .get("captureAfterEach")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let preview_patch = val
+        .get("previewPatch")
+        .cloned()
+        .and_then(|v| serde_json::from_value::<crate::designer::DesignerPatch>(v).ok());
+    let plan = crate::observe::CapturePlan::SimulateInput {
+        steps: steps.clone(),
+        capture_after_each,
+        preview_patch,
+    };
+    match store.capture_visual(&id, &plan).await {
+        Ok(cap) => ok_json(json!({
+            "ok": true,
+            "sessionId": id,
+            "source": cap.source,
+            "stepCount": steps.len(),
+            "frameCount": cap.frames.len(),
+            "metrics": cap.metrics,
+            "contactSheetPngBase64": cap.contact_sheet_png.map(|b| B64.encode(b)),
+        })),
+        Err(e) => err_json(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn paint_session_asset(
+    State(store): State<Arc<SessionStore>>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Response {
+    let req: crate::sessions::PaintAssetRequest = match serde_json::from_slice(&body) {
+        Ok(r) => r,
+        Err(e) => return err_json(StatusCode::BAD_REQUEST, format!("Invalid JSON: {e}")),
+    };
+    match store.paint_asset(&id, req).await {
+        Ok(result) => ok_json(json!({
+            "ok": true,
+            "result": result,
         })),
         Err(e) => err_json(StatusCode::BAD_REQUEST, e),
     }

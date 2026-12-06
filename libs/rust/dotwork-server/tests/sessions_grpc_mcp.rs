@@ -2420,3 +2420,455 @@ public component Story {
     assert_eq!(ribbon_w_after, &json!(0.012), "Claude's ribbon edit reverted cleanly");
     assert_eq!(book_after_revert["scenes"][0]["holds"]["orb_b"]["at"], json!([0.82, 0.45]), "orb_b untouched");
 }
+
+#[tokio::test]
+async fn ai_interactivity_brief_simulate_input_and_paint_asset_roundtrip() {
+    use dotwork_server::designer::{
+        DesignerCapabilities, DesignerFuture, DesignerPatch, DesignerProvider, DesignerTurnInput,
+        DesignerTurnOutput, GenerateImageFuture, VisionImageInput,
+    };
+    use dotwork_server::observe::{
+        ParticipantKind, ParticipantPresence, PerfFocus, SimulatedInputStep, StudioFocus,
+    };
+
+    // Build a valid 16x16 colorful PNG in-memory for the mock image generator.
+    let mut img = image::RgbaImage::new(16, 16);
+    for y in 0..16 {
+        for x in 0..16 {
+            let inside = (x as i32 - 8).pow(2) + (y as i32 - 8).pow(2) <= 36;
+            let px = if inside {
+                image::Rgba([235, 164, 52, 255])
+            } else {
+                image::Rgba([248, 245, 238, 255])
+            };
+            img.put_pixel(x, y, px);
+        }
+    }
+    let mut sample_png = Vec::new();
+    {
+        let mut cursor = std::io::Cursor::new(&mut sample_png);
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(&mut cursor, image::ImageFormat::Png)
+            .expect("encode mock png");
+    }
+
+    struct MockPainterProvider {
+        png: Vec<u8>,
+    }
+    impl DesignerProvider for MockPainterProvider {
+        fn capabilities(&self) -> DesignerCapabilities {
+            DesignerCapabilities {
+                ready: true,
+                provider: "mock".to_string(),
+                model: "mock-painter".to_string(),
+                has_gemini: false,
+                has_anthropic: false,
+            }
+        }
+        fn turn<'a>(&'a self, _input: &'a DesignerTurnInput) -> DesignerFuture<'a> {
+            Box::pin(async {
+                Ok(DesignerTurnOutput {
+                    provider: "mock".to_string(),
+                    model: "mock-painter".to_string(),
+                    reply: "ok".to_string(),
+                    patch: DesignerPatch::default(),
+                })
+            })
+        }
+        fn generate_image<'a>(
+            &'a self,
+            _prompt: &'a str,
+            _reference_images: &'a [VisionImageInput],
+        ) -> GenerateImageFuture<'a> {
+            let out = self.png.clone();
+            Box::pin(async move { Ok(out) })
+        }
+    }
+
+    let store = SessionStore::new(
+        std::sync::Arc::new(MockPainterProvider {
+            png: sample_png.clone(),
+        }),
+        AutoVisionProvider::from_env(),
+        true,
+    );
+    let (sid, _, _) = store
+        .open_session(OpenSessionInput {
+            title: Some("AI Brief & Paint".to_string()),
+            ..Default::default()
+        })
+        .expect("open session");
+
+    let theme_pc = r#"
+public token warmAmber #eba434
+public token inkDark #1d2330
+"#;
+    store
+        .write_pc_file(&sid, "theme.pc", theme_pc, "human:craig")
+        .expect("write theme.pc");
+
+    let brushwork_pc = r#"
+target dotwork/brushwork
+import "./theme.pc" as theme
+
+public component Lantern {
+  render Entity(label: "Lantern", dots: 500) {
+    style {
+      color: theme.warmAmber
+    }
+    Flow(kind: "breathe", speed: 1.0, far: 0.01)
+  }
+}
+
+public component StoryBook {
+  render Book(title: "Lantern Night") {
+    Scene opening(name: "Opening") {
+      Lantern lantern_a(at: [0.25, 0.5], size: 0.2)
+    }
+  }
+}
+"#;
+    store
+        .write_pc_file(&sid, "brushwork.pc", brushwork_pc, "human:craig")
+        .expect("write brushwork.pc");
+
+    // 1. Report live Studio telemetry (perf, rects, runtimeErrors, gesturePath) via presence.
+    let mut rects = std::collections::BTreeMap::new();
+    rects.insert(
+        "lantern_a".to_string(),
+        json!({ "x": 0.15, "y": 0.4, "w": 0.2, "h": 0.2 }),
+    );
+    let presence = ParticipantPresence {
+        id: "ws:human-1".to_string(),
+        kind: ParticipantKind::Human,
+        name: "Craig".to_string(),
+        focus: Some(StudioFocus {
+            selected_entity_id: Some("lantern_a".to_string()),
+            perf: Some(PerfFocus {
+                fps: 59.8,
+                dot_count: 1240,
+                entity_count: 2,
+                scene_index: Some(0),
+            }),
+            rects,
+            runtime_errors: vec!["behavior.js:3 warning".to_string()],
+            gesture_path: vec![[0.2, 0.5], [0.4, 0.5]],
+            ..Default::default()
+        }),
+        activity: None,
+        updated_at_ms: dotwork_server::observe::now_epoch_ms(),
+        ttl_ms: None,
+    };
+    store
+        .update_presence(&sid, presence, Some(sample_png.clone()))
+        .expect("update presence");
+
+    // 2. Call MCP `session_brief` -> single-shot context with telemetry + AST outline + tokens + components.
+    let brief_rpc = mcp::handle_rpc(
+        store.clone(),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 201,
+            "method": "tools/call",
+            "params": {
+                "name": "session_brief",
+                "arguments": { "sessionId": sid, "includePreview": true }
+            }
+        }),
+    )
+    .await;
+    assert_eq!(brief_rpc["result"]["isError"], false, "{brief_rpc}");
+    let brief_content = brief_rpc["result"]["content"].as_array().unwrap();
+    assert!(
+        brief_content.iter().any(|c| c["type"] == "image"),
+        "expected cached preview image in session_brief"
+    );
+    let brief_json: Value =
+        serde_json::from_str(brief_content[0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(brief_json["focus"]["perf"]["fps"], json!(59.8));
+    assert_eq!(brief_json["focus"]["perf"]["dotCount"], json!(1240));
+    assert_eq!(
+        brief_json["focus"]["rects"]["lantern_a"],
+        json!({ "x": 0.15, "y": 0.4, "w": 0.2, "h": 0.2 })
+    );
+    assert_eq!(brief_json["focus"]["runtimeErrors"], json!(["behavior.js:3 warning"]));
+    assert!(brief_json["pcOutline"].as_str().unwrap().contains("Lantern"));
+    let comps = brief_json["components"].as_array().unwrap();
+    let lantern = comps.iter().find(|c| c["name"] == "Lantern").expect("Lantern component");
+    assert_eq!(lantern["rootTag"], json!("Entity"));
+    assert!(lantern["rootSourceId"].as_str().is_some());
+
+    // 3. Verify SimulatedInputStep JSON schema round-trip.
+    let sim_steps: Vec<SimulatedInputStep> = serde_json::from_value(json!([
+        { "action": "pointerMove", "x": 0.3, "y": 0.5 },
+        { "action": "click", "x": 0.3, "y": 0.5 },
+        { "action": "drag", "fromX": 0.3, "fromY": 0.5, "toX": 0.7, "toY": 0.5, "steps": 4 },
+        { "action": "setDriver", "name": "scroll", "value": 0.6 },
+        { "action": "fireCue", "id": "bloom" },
+        { "action": "wait", "ms": 120 }
+    ]))
+    .expect("deserialize SimulatedInputStep");
+    assert_eq!(sim_steps.len(), 6);
+
+    // 4. Call MCP `session_paint_asset` -> generates PNG, samples dots, persists asset+painting,
+    //    emits `public component GoldenFirefly`, inserts instance into `opening`, and supports atomic undo!
+    let paint_rpc = mcp::handle_rpc(
+        store.clone(),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 202,
+            "method": "tools/call",
+            "params": {
+                "name": "session_paint_asset",
+                "arguments": {
+                    "sessionId": sid,
+                    "name": "Golden Firefly",
+                    "prompt": "A glowing firefly in warm watercolor strokes",
+                    "matchCanvasStyle": true,
+                    "cutout": false,
+                    "maxDots": 600,
+                    "insertIntoScene": "opening",
+                    "at": [0.68, 0.32],
+                    "size": 0.22
+                }
+            }
+        }),
+    )
+    .await;
+    assert_eq!(paint_rpc["result"]["isError"], false, "{paint_rpc}");
+    let paint_content = paint_rpc["result"]["content"].as_array().unwrap();
+    assert!(
+        paint_content.iter().any(|c| c["type"] == "image"),
+        "expected generated PNG preview in session_paint_asset"
+    );
+    let paint_json: Value =
+        serde_json::from_str(paint_content[0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(paint_json["componentName"], json!("GoldenFirefly"));
+    assert_eq!(paint_json["assetPath"], json!("assets/generated/golden_firefly.png"));
+    assert_eq!(paint_json["paintingPath"], json!("assets/paintings/gen.golden_firefly.json"));
+    assert!(paint_json["dotCount"].as_u64().unwrap() > 0);
+    assert!(paint_json["insertedIntoScene"].as_str().is_some());
+
+    // Confirm brushwork.pc now declares `public component GoldenFirefly` and places an instance in `opening`.
+    let pc_after = store
+        .read_pc_file(&sid, "brushwork.pc")
+        .expect("read brushwork.pc after paint")
+        .expect("brushwork.pc exists");
+    assert!(pc_after.contains("public component GoldenFirefly"), "{pc_after}");
+    assert!(pc_after.contains("GoldenFirefly golden_firefly"), "{pc_after}");
+
+    // Atomic undo removes the painted component & instance cleanly.
+    store.undo(&sid).expect("undo paint_asset");
+    let pc_undone = store
+        .read_pc_file(&sid, "brushwork.pc")
+        .expect("read brushwork.pc after undo")
+        .expect("brushwork.pc exists after undo");
+    assert!(!pc_undone.contains("GoldenFirefly"), "undo should revert painted component");
+}
+
+#[tokio::test]
+async fn structural_variations_and_multistep_chat_agent_loop_roundtrip() {
+    use dotwork_server::designer::{
+        DesignerCapabilities, DesignerFuture, DesignerPatch, DesignerProvider, DesignerTurnInput,
+        DesignerTurnOutput, VisionImageInput, VisionJsonFuture,
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct ScriptedChatAgent {
+        step: AtomicUsize,
+    }
+    impl DesignerProvider for ScriptedChatAgent {
+        fn capabilities(&self) -> DesignerCapabilities {
+            DesignerCapabilities {
+                ready: true,
+                provider: "mock".to_string(),
+                model: "scripted-agent".to_string(),
+                has_gemini: false,
+                has_anthropic: false,
+            }
+        }
+        fn turn<'a>(&'a self, _input: &'a DesignerTurnInput) -> DesignerFuture<'a> {
+            Box::pin(async {
+                Ok(DesignerTurnOutput {
+                    provider: "mock".to_string(),
+                    model: "scripted-agent".to_string(),
+                    reply: "fallback".to_string(),
+                    patch: DesignerPatch::default(),
+                })
+            })
+        }
+        fn vision_json<'a>(
+            &'a self,
+            _system_prompt: &'a str,
+            _user_prompt: &'a str,
+            _images: &'a [VisionImageInput],
+        ) -> VisionJsonFuture<'a> {
+            let n = self.step.fetch_add(1, Ordering::SeqCst);
+            let payload = match n {
+                0 => json!({
+                    "thought": "Move lantern_a to the upper-right focal point",
+                    "action": "pc_mutate",
+                    "args": {
+                        "path": "brushwork.pc",
+                        "label": "Move lantern_a",
+                        "ops": [{
+                            "op": "setElementArg",
+                            "element_id": "opening/lantern_a",
+                            "arg": "at",
+                            "path": [],
+                            "value": { "kind": "list", "value": [{ "kind": "number", "value": 0.72 }, { "kind": "number", "value": 0.38 }] }
+                        }]
+                    }
+                }),
+                1 => json!({
+                    "thought": "Add subtle pointer glow in behavior.js",
+                    "action": "write_code",
+                    "args": {
+                        "path": "behavior.js",
+                        "content": "export default { onPointerMove() { return { glow: 1 }; } };"
+                    }
+                }),
+                _ => json!({
+                    "done": true,
+                    "reply": "Moved the lantern to [0.72, 0.38] and wired pointer glow in behavior.js.",
+                    "quickReplies": [{ "label": "Make it warmer", "prompt": "Warm up the lantern color" }]
+                }),
+            };
+            Box::pin(async move { Ok(payload) })
+        }
+    }
+
+    let store = SessionStore::new(
+        std::sync::Arc::new(ScriptedChatAgent {
+            step: AtomicUsize::new(0),
+        }),
+        AutoVisionProvider::from_env(),
+        true,
+    );
+    let (sid, _, _) = store
+        .open_session(OpenSessionInput {
+            title: Some("Agent & Structural Variations".to_string()),
+            ..Default::default()
+        })
+        .expect("open session");
+
+    let brushwork_pc = r#"
+target dotwork/brushwork
+
+public component Lantern {
+  render Entity(label: "Lantern", dots: 400) {
+    Flow(kind: "breathe", speed: 1.0, far: 0.01)
+  }
+}
+
+public component StoryBook {
+  render Book(title: "Agent Test") {
+    Scene opening(name: "Opening") {
+      Lantern lantern_a(at: [0.25, 0.5], size: 0.2)
+    }
+  }
+}
+"#;
+    store
+        .write_pc_file(&sid, "brushwork.pc", brushwork_pc, "human:craig")
+        .expect("write brushwork.pc");
+
+    // 1. Structural Staged Variation (`pcOps` + `codeWrites`) is non-destructive until applied,
+    //    commits atomically on `variations.apply`, and reverts cleanly on `undo`.
+    store
+        .dispatch_command(
+            &sid,
+            "variations.propose",
+            &json!({
+                "variations": [{
+                    "id": "branch-wide",
+                    "label": "Wide Composition",
+                    "rationale": "Bigger hero lantern + gentle breeze behavior",
+                    "patch": {},
+                    "pcOps": [{
+                        "domain": "pc",
+                        "path": "brushwork.pc",
+                        "op": "setElementArg",
+                        "element_id": "opening/lantern_a",
+                        "arg": "size",
+                        "value": { "kind": "number", "value": 0.42 }
+                    }],
+                    "codeWrites": {
+                        "behavior.js": "export default { breeze: 0.6 };"
+                    }
+                }]
+            }),
+            "mcp",
+            None,
+        )
+        .expect("propose structural variation");
+
+    // Still untouched while staged!
+    let pc_staged = store.read_pc_file(&sid, "brushwork.pc").unwrap().unwrap();
+    assert!(pc_staged.contains("0.2"), "staged variation must not mutate before apply");
+    assert!(
+        store.read_code_file(&sid, "behavior.js").unwrap().is_none(),
+        "behavior.js not written yet"
+    );
+
+    // Apply structural variation atomically.
+    store
+        .dispatch_command(
+            &sid,
+            "variations.apply",
+            &json!({ "variationId": "branch-wide" }),
+            "designer",
+            None,
+        )
+        .expect("apply structural variation");
+
+    let pc_applied = store.read_pc_file(&sid, "brushwork.pc").unwrap().unwrap();
+    assert!(pc_applied.contains("0.42"), "pcOps applied: {pc_applied}");
+    let js_applied = store
+        .read_code_file(&sid, "behavior.js")
+        .expect("read behavior.js")
+        .expect("behavior.js written");
+    assert!(js_applied.contains("breeze: 0.6"), "{js_applied}");
+
+    // Single Undo reverts BOTH `.pc` and `behavior.js`!
+    store.undo(&sid).expect("undo structural variation");
+    let pc_after_undo = store.read_pc_file(&sid, "brushwork.pc").unwrap().unwrap();
+    assert!(!pc_after_undo.contains("0.42"), "undo should restore original size");
+    assert!(
+        store.read_code_file(&sid, "behavior.js").unwrap().is_none(),
+        "undo should remove behavior.js"
+    );
+
+    // 2. Built-in Studio Chat runs the multi-step tool-calling agent loop on `.pc` sessions!
+    let (outcome, _snap) = store
+        .designer_turn_with_options(
+            &sid,
+            "Move the lantern upper-right and add hover glow".to_string(),
+            Vec::new(),
+            None,
+            None,
+        )
+        .await
+        .expect("chat agent loop");
+
+    assert_eq!(outcome.agent_steps.len(), 2, "expected 2 tool steps before done");
+    assert_eq!(outcome.agent_steps[0]["action"], json!("pc_mutate"));
+    assert_eq!(outcome.agent_steps[0]["ok"], json!(true));
+    assert_eq!(outcome.agent_steps[1]["action"], json!("write_code"));
+    assert_eq!(outcome.agent_steps[1]["ok"], json!(true));
+    assert!(outcome.reply.contains("0.72"));
+    assert_eq!(outcome.quick_replies.len(), 1);
+
+    let pc_final = store.read_pc_file(&sid, "brushwork.pc").unwrap().unwrap();
+    assert!(pc_final.contains("0.72") && pc_final.contains("0.38"), "{pc_final}");
+    let js_final = store
+        .read_code_file(&sid, "behavior.js")
+        .expect("read behavior.js after chat")
+        .expect("behavior.js created by chat agent");
+    assert!(js_final.contains("onPointerMove"), "{js_final}");
+
+    // Conversation log captured the touched `.pc` file!
+    let conv = store.read_conversation(&sid, "main").expect("read conversation");
+    let last_ai = conv.iter().rev().find(|m| m.role == "assistant").expect("assistant msg");
+    assert!(last_ai.pc_files_touched.contains(&"brushwork.pc".to_string()));
+}

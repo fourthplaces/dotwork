@@ -62,8 +62,9 @@ export function extractColorTokenSwatches(iface: PcGraphInterface | null): Inspe
   const out: InspectorTokenSwatch[] = [];
   const seen = new Set<string>();
   for (const tok of iface.tokens) {
-    if (tok.inferredType?.kind !== 'color') continue;
-    const hex = typeof tok.resolvedValue === 'string' ? tok.resolvedValue.trim() : '';
+    if (tok.inferredType?.kind !== 'color' && tok.typeName !== 'color') continue;
+    const raw = tok.value ?? tok.resolvedValue;
+    const hex = typeof raw === 'string' ? raw.trim() : '';
     if (!HEX_RE.test(hex)) continue;
     const key = `${tok.name}:${hex.toLowerCase()}`;
     if (seen.has(key)) continue;

@@ -201,6 +201,14 @@ function buildStudioFocus(
       height: s.canvas.size.height,
       zoom: s.canvas.transform.z,
     },
+    perf: {
+      fps: s.stage.fps,
+      dotCount: s.stage.dotCount,
+      entityCount: s.stage.entities.length,
+      sceneIndex: s.stage.sceneIndex,
+    },
+    ...(Object.keys(s.stage.rects).length > 0 ? { rects: s.stage.rects } : {}),
+    ...(s.stage.progressText && !s.stage.loading ? { runtimeErrors: [s.stage.progressText] } : {}),
     ...(recentEdits.length > 0 ? { recentEdits: recentEdits.slice(-12) } : {}),
   };
 }
@@ -1270,6 +1278,108 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
                 frames.push({ label: `${plan.driver}=${val.toFixed(2)}`, pngBase64: png });
               }
               reportProgress(i + 1, samples.length);
+            }
+          } else if (plan.kind === 'simulateInput') {
+            const steps = (plan.steps ?? []).slice(0, 24);
+            const captureEach = plan.captureAfterEach !== false;
+            const canvasEl = findActiveCanvas();
+            const emitPointer = (
+              type: 'pointermove' | 'pointerdown' | 'pointerup',
+              nx: number,
+              ny: number,
+            ) => {
+              host.send({ kind: 'setDriver', driver: 'pointerX', value: nx });
+              host.send({ kind: 'setDriver', driver: 'pointerY', value: ny });
+              if (type === 'pointerdown' || type === 'pointerup') {
+                host.send({
+                  kind: 'setDriver',
+                  driver: 'pointerDown',
+                  value: type === 'pointerdown',
+                });
+              }
+              if (canvasEl && typeof PointerEvent !== 'undefined') {
+                const rect = canvasEl.getBoundingClientRect();
+                canvasEl.dispatchEvent(
+                  new PointerEvent(type, {
+                    bubbles: true,
+                    clientX: rect.left + nx * rect.width,
+                    clientY: rect.top + ny * rect.height,
+                    buttons: type === 'pointerdown' ? 1 : 0,
+                  }),
+                );
+              }
+            };
+            const waitMs = (ms: number) =>
+              new Promise<void>((resolve) => setTimeout(resolve, Math.min(2000, Math.max(0, ms))));
+
+            for (let i = 0; i < steps.length; i += 1) {
+              const step = steps[i]!;
+              let label: string = step.action;
+              switch (step.action) {
+                case 'pointerMove':
+                  emitPointer('pointermove', step.x, step.y);
+                  label = `move(${step.x.toFixed(2)},${step.y.toFixed(2)})`;
+                  break;
+                case 'pointerDown':
+                  emitPointer('pointerdown', step.x, step.y);
+                  label = `down(${step.x.toFixed(2)},${step.y.toFixed(2)})`;
+                  break;
+                case 'pointerUp':
+                  emitPointer('pointerup', step.x, step.y);
+                  label = `up(${step.x.toFixed(2)},${step.y.toFixed(2)})`;
+                  break;
+                case 'click':
+                  emitPointer('pointerdown', step.x, step.y);
+                  await waitAnimationFrames(2);
+                  emitPointer('pointerup', step.x, step.y);
+                  label = `click(${step.x.toFixed(2)},${step.y.toFixed(2)})`;
+                  break;
+                case 'drag': {
+                  const n = Math.max(2, Math.min(16, step.steps ?? 5));
+                  emitPointer('pointerdown', step.fromX, step.fromY);
+                  for (let k = 1; k <= n; k += 1) {
+                    const t = k / n;
+                    emitPointer(
+                      'pointermove',
+                      step.fromX + (step.toX - step.fromX) * t,
+                      step.fromY + (step.toY - step.fromY) * t,
+                    );
+                    await waitAnimationFrames(1);
+                  }
+                  emitPointer('pointerup', step.toX, step.toY);
+                  label = `drag→(${step.toX.toFixed(2)},${step.toY.toFixed(2)})`;
+                  break;
+                }
+                case 'keyPress':
+                  if (typeof window !== 'undefined' && typeof KeyboardEvent !== 'undefined') {
+                    window.dispatchEvent(new KeyboardEvent('keydown', { key: step.key, bubbles: true }));
+                    await waitAnimationFrames(2);
+                    window.dispatchEvent(new KeyboardEvent('keyup', { key: step.key, bubbles: true }));
+                  }
+                  label = `key:${step.key}`;
+                  break;
+                case 'setDriver':
+                  host.send({ kind: 'setDriver', driver: step.driver, value: step.value });
+                  label = `${step.driver}=${step.value.toFixed(2)}`;
+                  break;
+                case 'fireCue':
+                  host.send({ kind: 'fireCue', cueId: step.cueId });
+                  label = `cue:${step.cueId}`;
+                  break;
+                case 'wait':
+                  await waitMs(step.ms);
+                  label = `wait:${step.ms}ms`;
+                  break;
+              }
+              if ('holdMs' in step && typeof step.holdMs === 'number' && step.holdMs > 0) {
+                await waitMs(step.holdMs);
+              }
+              await waitAnimationFrames(2);
+              if (captureEach || i === steps.length - 1) {
+                const png = await captureCurrentPngAsync();
+                if (png) frames.push({ label, pngBase64: png });
+              }
+              reportProgress(i + 1, steps.length);
             }
           }
         } finally {

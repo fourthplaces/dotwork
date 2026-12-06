@@ -163,7 +163,7 @@ export class DotworkSessionClient {
   async designerTurn(
     prompt: string,
     framesBase64: string[] = [],
-    options?: { mode?: 'auto' | 'resynthesize' | 'refine'; styleId?: string },
+    options?: { mode?: 'auto' | 'resynthesize' | 'refine' | 'agent' | 'patch'; styleId?: string },
   ): Promise<DesignerTurnResult> {
     const res = await this.http(`${this.endpoint}/designer/turn`, {
       method: 'POST',
@@ -188,6 +188,13 @@ export class DotworkSessionClient {
       renderModuleId?: string | null;
       checkpointId?: string | null;
       quickReplies?: Array<{ label: string; prompt: string }>;
+      agentSteps?: Array<{
+        step: number;
+        action: string;
+        thought?: string;
+        ok: boolean;
+        result?: unknown;
+      }>;
       snapshot?: StudioSessionSnapshot;
     };
     if (!body.ok || !body.snapshot) {
@@ -204,8 +211,100 @@ export class DotworkSessionClient {
       renderModuleId: body.renderModuleId ?? null,
       checkpointId: body.checkpointId ?? null,
       quickReplies: Array.isArray(body.quickReplies) ? body.quickReplies : undefined,
+      agentSteps: Array.isArray(body.agentSteps) ? body.agentSteps : undefined,
       snapshot: body.snapshot,
     };
+  }
+
+  async getBrief(options?: {
+    focus?: string;
+    maxChars?: number;
+    includePreview?: boolean;
+  }): Promise<{ brief: Record<string, unknown>; previewPngBase64?: string | null }> {
+    const qs = new URLSearchParams();
+    if (options?.focus) qs.set('focus', options.focus);
+    if (options?.maxChars != null) qs.set('maxChars', String(options.maxChars));
+    if (options?.includePreview) qs.set('includePreview', 'true');
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    const res = await this.http(`${this.endpoint}/brief${suffix}`, { method: 'GET' });
+    const body = (await res.json()) as {
+      ok?: boolean;
+      error?: string;
+      brief?: Record<string, unknown>;
+      previewPngBase64?: string | null;
+    };
+    if (!body.ok || !body.brief) {
+      throw new Error(body.error ?? 'Failed to fetch session brief');
+    }
+    return { brief: body.brief, previewPngBase64: body.previewPngBase64 ?? null };
+  }
+
+  async simulateInput(
+    steps: Array<Record<string, unknown>>,
+    options?: { captureAfterEach?: boolean; previewPatch?: Record<string, unknown> },
+  ): Promise<{
+    source: string;
+    stepCount: number;
+    frameCount: number;
+    metrics?: Record<string, unknown>;
+    contactSheetPngBase64?: string | null;
+  }> {
+    const res = await this.http(`${this.endpoint}/simulate-input`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        steps,
+        ...(options?.captureAfterEach != null
+          ? { captureAfterEach: options.captureAfterEach }
+          : {}),
+        ...(options?.previewPatch ? { previewPatch: options.previewPatch } : {}),
+      }),
+    });
+    const body = (await res.json()) as {
+      ok?: boolean;
+      error?: string;
+      source?: string;
+      stepCount?: number;
+      frameCount?: number;
+      metrics?: Record<string, unknown>;
+      contactSheetPngBase64?: string | null;
+    };
+    if (!body.ok) {
+      throw new Error(body.error ?? 'Failed to simulate input');
+    }
+    return {
+      source: body.source ?? 'live-studio',
+      stepCount: body.stepCount ?? steps.length,
+      frameCount: body.frameCount ?? 0,
+      metrics: body.metrics,
+      contactSheetPngBase64: body.contactSheetPngBase64 ?? null,
+    };
+  }
+
+  async paintAsset(req: {
+    name: string;
+    prompt: string;
+    matchCanvasStyle?: boolean;
+    cutout?: boolean;
+    maxDots?: number;
+    insertIntoScene?: string | null;
+    at?: [number, number];
+    size?: number;
+  }): Promise<Record<string, unknown>> {
+    const res = await this.http(`${this.endpoint}/paint-asset`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(req),
+    });
+    const body = (await res.json()) as {
+      ok?: boolean;
+      error?: string;
+      result?: Record<string, unknown>;
+    };
+    if (!body.ok || !body.result) {
+      throw new Error(body.error ?? 'Failed to paint asset');
+    }
+    return body.result;
   }
 
   async getHistory(): Promise<{

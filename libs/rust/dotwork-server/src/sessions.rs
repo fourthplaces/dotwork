@@ -102,6 +102,7 @@ pub struct ChatTurnOutcome {
     pub render_module_id: Option<String>,
     pub checkpoint_id: Option<String>,
     pub quick_replies: Vec<crate::dotproj::QuickReplyOption>,
+    pub agent_steps: Vec<Value>,
 }
 
 #[derive(Debug, Clone)]
@@ -3000,6 +3001,421 @@ public component {comp_name} {{\n\
         paperclip::infer_graph_interface(&graph)
     }
 
+    /// One-shot cold-start agent briefing combining live Studio focus (`perf`, `rects`,
+    /// `runtimeErrors`, `lockedParams`, `pin`, `gesturePath`), a focused `#source_id`-annotated
+    /// Paperclip AST outline, visible tokens & reusable public components, code files, and
+    /// staging state in a single round-trip.
+    pub fn brief_session(
+        &self,
+        session_id: &str,
+        focus_override: Option<&str>,
+        max_chars: Option<usize>,
+    ) -> Result<(Value, Option<Vec<u8>>), String> {
+        let obs = self.observe(session_id)?;
+        let auto_focus = focus_override
+            .map(str::to_string)
+            .or_else(|| obs.focus.selected_entity_id.clone())
+            .or_else(|| obs.focus.selected_layer_name.clone());
+
+        let outline = self
+            .pc_outline(
+                session_id,
+                None,
+                &paperclip::OutlineOptions {
+                    focus: auto_focus.clone(),
+                    ..paperclip::OutlineOptions::default()
+                },
+            )
+            .ok();
+        let outline_text = outline.as_ref().map(|o| {
+            let cap = max_chars.unwrap_or(6_000);
+            if o.text.chars().count() > cap {
+                let mut s: String = o.text.chars().take(cap).collect();
+                s.push_str("\n…[truncated; pass focus=\"<name>\" to zoom]");
+                s
+            } else {
+                o.text.clone()
+            }
+        });
+
+        let iface = self.pc_interface(session_id, None).ok();
+        let tokens_compact: Vec<Value> = iface
+            .as_ref()
+            .map(|i| {
+                i.tokens
+                    .iter()
+                    .map(|t| {
+                        json!({
+                            "name": t.name,
+                            "type": t.type_name,
+                            "value": t.value,
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let components_compact: Vec<Value> = iface
+            .as_ref()
+            .map(|i| {
+                i.components
+                    .iter()
+                    .map(|c| {
+                        let variant_names: Vec<String> = c
+                            .variants
+                            .iter()
+                            .map(|v| match v {
+                                paperclip::InferredVariant::Boolean { name, .. } => name.clone(),
+                                paperclip::InferredVariant::Exclusive { group, states, .. } => {
+                                    format!("{group}={}", states.join("|"))
+                                }
+                            })
+                            .collect();
+                        json!({
+                            "name": c.name,
+                            "isPublic": c.is_public,
+                            "rootTag": c.root_tag,
+                            "rootSourceId": c.root_source_id,
+                            "props": c.props.iter().map(|p| json!({
+                                "name": p.name,
+                                "type": p.inferred_type.as_type_name(),
+                                "default": p.default_value,
+                            })).collect::<Vec<_>>(),
+                            "variants": variant_names,
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let code_files: Vec<String> = self
+            .list_code_files(session_id)
+            .map(|m| m.keys().cloned().collect())
+            .unwrap_or_default();
+
+        let brief = json!({
+            "sessionId": session_id,
+            "title": obs.snapshot.get("title").cloned().unwrap_or(Value::Null),
+            "engine": obs.snapshot.get("engine").cloned().unwrap_or(Value::Null),
+            "rev": obs.snapshot.get("rev").cloned().unwrap_or(Value::Null),
+            "liveStudioAttached": obs.live_studio_attached,
+            "focus": obs.focus,
+            "autoFocusQuery": auto_focus,
+            "pcOutline": outline_text,
+            "pcEntry": iface.as_ref().map(|i| &i.entry),
+            "target": iface.as_ref().map(|i| &i.target),
+            "tokens": tokens_compact,
+            "components": components_compact,
+            "codeFiles": code_files,
+            "staging": obs.staging,
+            "canUndo": obs.snapshot.get("canUndo").cloned().unwrap_or(Value::Bool(false)),
+            "canRedo": obs.snapshot.get("canRedo").cloned().unwrap_or(Value::Bool(false)),
+        });
+        Ok((brief, obs.preview_png))
+    }
+
+    /// Generate a style-matched illustration/asset via the configured image-gen provider,
+    /// optionally run foreground cutout (`VisionOp::Cutout`), sample it into a Brushwork
+    /// dot painting (`assets/paintings/gen.<slug>.json`), persist the PNG under
+    /// `assets/generated/<slug>.png`, and optionally insert a reusable `public component`
+    /// + live instance into the active Brushwork `.pc` scene as one atomic undoable tx.
+    pub async fn paint_asset(
+        &self,
+        session_id: &str,
+        req: PaintAssetRequest,
+    ) -> Result<PaintAssetResult, String> {
+        let slug: String = req
+            .name
+            .to_lowercase()
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+            .collect::<String>()
+            .trim_matches('_')
+            .to_string();
+        let slug = if slug.is_empty() {
+            "painted_asset".to_string()
+        } else {
+            slug
+        };
+        let pascal_name: String = slug
+            .split('_')
+            .filter(|p| !p.is_empty())
+            .map(|p| {
+                let mut ch = p.chars();
+                match ch.next() {
+                    Some(c) => format!("{}{}", c.to_ascii_uppercase(), ch.as_str()),
+                    None => String::new(),
+                }
+            })
+            .collect();
+        let component_name = if pascal_name.is_empty() {
+            "PaintedAsset".to_string()
+        } else {
+            pascal_name
+        };
+
+        // Gather style context (live canvas PNG + theme.pc color tokens) when `match_canvas_style` is true.
+        let mut ref_images: Vec<crate::designer::VisionImageInput> = Vec::new();
+        let mut style_hints: Vec<String> = Vec::new();
+        if req.match_canvas_style {
+            if let Ok(obs) = self.observe(session_id) {
+                if let Some(png) = obs.preview_png {
+                    ref_images.push(crate::designer::VisionImageInput {
+                        mime_type: "image/png".to_string(),
+                        data_base64: B64.encode(&png),
+                    });
+                }
+            }
+            if let Ok(iface) = self.pc_interface(session_id, None) {
+                let colors: Vec<String> = iface
+                    .tokens
+                    .iter()
+                    .filter(|t| t.type_name == "color")
+                    .filter_map(|t| t.value.as_str().map(str::to_string))
+                    .take(8)
+                    .collect();
+                if !colors.is_empty() {
+                    style_hints.push(format!("Match palette: {}.", colors.join(", ")));
+                }
+            }
+        }
+
+        let full_prompt = if style_hints.is_empty() {
+            format!(
+                "{}. Isolated single subject centered on a clean uniform background, rich painterly brushwork texture, no text or watermarks.",
+                req.prompt.trim()
+            )
+        } else {
+            format!(
+                "{}. {} Match the visual medium and brushwork texture of the reference canvas. Isolated single subject centered on a clean uniform background, no text or watermarks.",
+                req.prompt.trim(),
+                style_hints.join(" ")
+            )
+        };
+
+        let raw_png = self
+            .designer
+            .generate_image(&full_prompt, &ref_images)
+            .await?;
+
+        // Optional foreground cutout (falls back gracefully to raw_png if Vision provider is unavailable).
+        let (final_png, cutout_applied) = if req.cutout {
+            match self.vision.run(crate::vision::VisionOp::Cutout, &raw_png).await {
+                Ok(vr) if vr.cutout_png.is_some() => (vr.cutout_png.unwrap(), true),
+                _ => (raw_png.clone(), false),
+            }
+        } else {
+            (raw_png.clone(), false)
+        };
+
+        let painting_key = format!("gen.{slug}");
+        let asset_path = format!("assets/generated/{slug}.png");
+        let painting_path = format!("assets/paintings/{painting_key}.json");
+        let max_dots = req.max_dots.unwrap_or(3200).clamp(250, 24_000);
+        let painting_val = ingest::image_to_brushwork_painting(&final_png, &painting_key, max_dots)?;
+        let dot_count = painting_val
+            .get("x")
+            .and_then(Value::as_array)
+            .map(Vec::len)
+            .unwrap_or(0);
+        let palette: Vec<String> = painting_val
+            .get("palette")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let painting_bytes = serde_json::to_vec(&painting_val)
+            .map_err(|e| format!("serialize painting JSON: {e}"))?;
+
+        let mut inserted_into_scene: Option<String> = None;
+        let rev = {
+            let mut guard = self.sessions.write().expect("session lock");
+            let s = guard
+                .get_mut(session_id)
+                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let mut tx = WorkspaceTransaction::new(
+                "agent",
+                "ai",
+                format!("Painted asset {component_name}"),
+            );
+            tx.ops.push(DocOp::PutBlob {
+                path: asset_path.clone(),
+                bytes: final_png.clone(),
+                media_type: Some("image/png".to_string()),
+                retention: Some(RetentionPolicy::Versioned),
+            });
+            tx.ops.push(DocOp::PutBlob {
+                path: painting_path.clone(),
+                bytes: painting_bytes,
+                media_type: Some("application/json".to_string()),
+                retention: Some(RetentionPolicy::Versioned),
+            });
+
+            // Also inject painting into `assets/book.json` if present so live Brushwork sees it immediately.
+            if let Some(book_raw) = s.workspace.read_bytes("assets/book.json") {
+                if let Ok(mut book_val) = serde_json::from_slice::<Value>(&book_raw) {
+                    if let Some(obj) = book_val.as_object_mut() {
+                        let paints = obj
+                            .entry("paintings".to_string())
+                            .or_insert_with(|| Value::Object(Map::new()));
+                        if let Some(pmap) = paints.as_object_mut() {
+                            pmap.insert(painting_key.clone(), painting_val.clone());
+                        }
+                        if let Ok(updated_book) = serde_json::to_vec(&book_val) {
+                            tx.ops.push(DocOp::PutBlob {
+                                path: "assets/book.json".to_string(),
+                                bytes: updated_book,
+                                media_type: Some("application/json".to_string()),
+                                retention: Some(RetentionPolicy::Versioned),
+                            });
+                        }
+                    }
+                }
+            }
+
+            // Optionally define `public component <ComponentName>` & place it inside a Brushwork `.pc` Scene.
+            if let Some(ref target_scene) = req.insert_into_scene {
+                let pc_entry = s
+                    .pc_entries
+                    .iter()
+                    .find(|e| e.target == "dotwork/brushwork")
+                    .map(|e| e.path.clone());
+                if let Some(rel_pc) = pc_entry {
+                    let full_pc = format!("pc/{rel_pc}");
+                    if let Some(src) = s.workspace.read_text(&full_pc) {
+                        let mut updated = src.clone();
+                        let comp_header = format!("component {component_name}");
+                        if !updated.contains(&comp_header) {
+                            let comp_def = format!(
+                                "\npublic component {component_name} {{\n  render Entity(label: \"{label}\", dots: {dots}) {{\n    style {{\n      painting: asset(\"paintings/{pkey}.json\")\n    }}\n    Flow(kind: \"wander\", far: 0.012, duration: 4.5)\n  }}\n}}\n",
+                                label = req.name.replace('"', ""),
+                                dots = dot_count.max(600),
+                                pkey = painting_key,
+                            );
+                            updated.push_str(&comp_def);
+                        }
+                        // Insert an instance into the requested (or first) `Scene` via AST mutation!
+                        if let Ok(mut doc) = paperclip::parse_document(&updated, &rel_pc) {
+                            let target_scene_id = doc
+                                .components
+                                .iter()
+                                .filter_map(|c| c.render.as_ref())
+                                .filter(|r| r.tag == "Book")
+                                .flat_map(|book_el| book_el.children.iter())
+                                .filter_map(|ch| match ch {
+                                    paperclip::ChildNode::Element(el) if el.tag == "Scene" => Some(el),
+                                    _ => None,
+                                })
+                                .find(|sc| {
+                                    if target_scene == "active" || target_scene == "*" {
+                                        return true;
+                                    }
+                                    let alias_match = sc
+                                        .name
+                                        .as_deref()
+                                        .is_some_and(|n| n.eq_ignore_ascii_case(target_scene));
+                                    let name_arg_match = sc
+                                        .args
+                                        .iter()
+                                        .find(|(k, _)| k == "name")
+                                        .and_then(|(_, v)| v.as_str_like())
+                                        .is_some_and(|n| n.eq_ignore_ascii_case(target_scene));
+                                    alias_match || name_arg_match
+                                })
+                                .map(|sc| sc.id.clone());
+
+                            if let Some(scene_id) = target_scene_id {
+                                let at = req.at.unwrap_or([0.0, 0.0]);
+                                let size = req.size.unwrap_or(0.26);
+                                let new_el = paperclip::ElementNode {
+                                    id: String::new(),
+                                    namespace: None,
+                                    tag: component_name.clone(),
+                                    name: Some(slug.clone()),
+                                    extends: None,
+                                    args: vec![
+                                        (
+                                            "at".to_string(),
+                                            paperclip::Expr::List(vec![
+                                                paperclip::Expr::Number(at[0]),
+                                                paperclip::Expr::Number(at[1]),
+                                            ]),
+                                        ),
+                                        ("size".to_string(), paperclip::Expr::Number(size)),
+                                    ],
+                                    styles: Vec::new(),
+                                    overrides: Vec::new(),
+                                    children: Vec::new(),
+                                    doc: None,
+                                    span: paperclip::Span::default(),
+                                };
+                                if paperclip::apply_mutation(
+                                    &mut doc,
+                                    &paperclip::MutationOp::InsertChildElement {
+                                        parent_id: scene_id.clone(),
+                                        index: None,
+                                        element: Box::new(new_el),
+                                    },
+                                ) {
+                                    updated = paperclip::serialize_document(&doc);
+                                    inserted_into_scene = Some(scene_id);
+                                }
+                            }
+                        }
+                        tx.ops.push(DocOp::PutText {
+                            path: full_pc,
+                            content: updated,
+                            media_type: Some("text/plain".to_string()),
+                            retention: Some(RetentionPolicy::Versioned),
+                        });
+                    }
+                }
+            }
+
+            tx.next_meta = Some(s.capture_meta());
+            let commit = s.workspace.commit(tx)?;
+            s.rev = commit.rev;
+            let report = s.run_reactors(
+                &self.reactors,
+                &commit.changed_paths,
+                WorkspaceChangeReason::Commit,
+            );
+            (s.rev, s.snapshot_json(), report.events)
+        };
+
+        let (rev, snapshot, reactor_events) = rev;
+        for ev in reactor_events {
+            self.emit(session_id, &ev.event_type, rev, ev.payload);
+        }
+        self.emit(
+            session_id,
+            "session_updated",
+            rev,
+            json!({
+                "origin": "agent",
+                "command": "paint_asset",
+                "snapshot": snapshot,
+            }),
+        );
+
+        Ok(PaintAssetResult {
+            asset_path,
+            painting_key,
+            painting_path,
+            component_name,
+            slug,
+            dot_count,
+            cutout_applied,
+            palette,
+            inserted_into_scene,
+            rev,
+            png_bytes: final_png,
+        })
+    }
+
     /// Evaluate a component (by name) or AST node (by `source_id`) under active variant combos
     /// and optional instance arguments, returning computed styles/args with full provenance.
     pub fn pc_eval_node(
@@ -3820,6 +4236,86 @@ public component {comp_name} {{\n\
                     } else {
                         format!("Variation: {}", proposal.label.trim())
                     };
+                    if !proposal.pc_ops.is_empty() || !proposal.code_writes.is_empty() {
+                        let mut tx = WorkspaceTransaction::new(origin, "ai", lbl);
+                        // Group Paperclip mutations by `.pc` path so multiple ops on one file compose cleanly.
+                        let mut pc_docs: BTreeMap<String, paperclip::Document> = BTreeMap::new();
+                        for sop in &proposal.pc_ops {
+                            match sop {
+                                StateOp::Pc { path, op } => {
+                                    let rel = path
+                                        .trim_start_matches('/')
+                                        .trim_start_matches("pc/")
+                                        .to_string();
+                                    if rel.is_empty() || rel.contains("..") {
+                                        return Err(format!("Invalid .pc path \"{path}\"."));
+                                    }
+                                    let full = format!("pc/{rel}");
+                                    let doc = if let Some(existing) = pc_docs.get_mut(&rel) {
+                                        existing
+                                    } else {
+                                        let src = s
+                                            .workspace
+                                            .read_text(&full)
+                                            .ok_or_else(|| format!("Paperclip file \"{rel}\" not found."))?;
+                                        let parsed = paperclip::parse_document(&src, &rel)
+                                            .map_err(|e| format!("Parse error in {rel}: {e}"))?;
+                                        pc_docs.insert(rel.clone(), parsed);
+                                        pc_docs.get_mut(&rel).unwrap()
+                                    };
+                                    if !paperclip::apply_mutation(doc, op) {
+                                        return Err(format!(
+                                            "Variation AST mutation failed on \"{rel}\"."
+                                        ));
+                                    }
+                                }
+                                StateOp::Design { .. } => {}
+                            }
+                        }
+                        for (rel, doc) in pc_docs {
+                            tx.ops.push(DocOp::PutText {
+                                path: format!("pc/{rel}"),
+                                content: paperclip::serialize_document(&doc),
+                                media_type: Some("text/plain".to_string()),
+                                retention: Some(RetentionPolicy::Versioned),
+                            });
+                        }
+                        for (raw_code_path, content) in &proposal.code_writes {
+                            let rel = crate::code_bundler::normalize_code_path(raw_code_path)?;
+                            tx.ops.push(DocOp::PutText {
+                                path: format!("code/{rel}"),
+                                content: content.clone(),
+                                media_type: Some("text/javascript".to_string()),
+                                retention: Some(RetentionPolicy::Versioned),
+                            });
+                        }
+                        tx.next_meta = Some(s.capture_meta());
+                        let commit = s.workspace.commit(tx)?;
+                        s.rev = commit.rev;
+                        let report = s.run_reactors(
+                            &self.reactors,
+                            &commit.changed_paths,
+                            WorkspaceChangeReason::Commit,
+                        );
+                        let rev = s.rev;
+                        let snap = s.snapshot_json();
+                        let reactor_events = report.events;
+                        drop(guard);
+                        for ev in reactor_events {
+                            self.emit(session_id, &ev.event_type, rev, ev.payload);
+                        }
+                        self.emit(
+                            session_id,
+                            "session_updated",
+                            rev,
+                            json!({
+                                "origin": origin,
+                                "command": command,
+                                "snapshot": snap,
+                            }),
+                        );
+                        return Ok((rev, snap));
+                    }
                     post_checkpoint = Some((lbl, "ai"));
                 }
                 "variations.discard" => {
@@ -4273,6 +4769,7 @@ public component {comp_name} {{\n\
         let now = now_epoch_ms();
         let (
             has_design,
+            has_pc_files,
             has_sources,
             has_illustrated_sketch,
             last_assistant_invited_style,
@@ -4302,6 +4799,7 @@ public component {comp_name} {{\n\
                 .is_some_and(|m| !m.quick_replies.is_empty() || m.text.trim_end().ends_with('?'));
             (
                 s.active_design().is_some(),
+                !s.pc_entries.is_empty(),
                 !s.sources.is_empty(),
                 has_ill,
                 invited,
@@ -4320,6 +4818,7 @@ public component {comp_name} {{\n\
             || (has_sources && !is_pure_dial && prompt_requests_resynthesis(&prompt))
             || sketch_style_reply
             || (!has_design
+                && !has_pc_files
                 && last_style.is_none()
                 && !is_pure_dial
                 && (has_sources || prompt_mentions_target_style(&prompt).is_some()));
@@ -4421,9 +4920,35 @@ public component {comp_name} {{\n\
                     render_module_id: synth.render_module_id,
                     checkpoint_id: Some(cp_id),
                     quick_replies: synth.quick_replies,
+                    agent_steps: Vec::new(),
                 },
                 snap,
             ));
+        }
+
+        // Multi-step tool-calling Chat Agent loop (full parity with MCP: AST outline/mutate,
+        // behavior.js read/write, style-matched paint_asset, live simulate_input / watch_motion,
+        // structural staged variations, and knob patches).
+        let use_agent_loop =
+            mode == Some("agent") || (has_pc_files && mode != Some("patch"));
+        if use_agent_loop {
+            match self
+                .run_chat_agent_loop(
+                    session_id,
+                    &prompt,
+                    &frames_base64,
+                    target_scope.clone(),
+                    current_engine.clone(),
+                )
+                .await
+            {
+                Ok(res) => return Ok(res),
+                Err(err) if !has_design => return Err(err),
+                Err(_) => {
+                    // Graceful fallback to legacy single-shot DesignerPatch for providers
+                    // that don't implement `vision_json` on GPU Skin sessions.
+                }
+            }
         }
 
         let input = {
@@ -4533,6 +5058,555 @@ public component {comp_name} {{\n\
                     .map(str::to_string),
                 checkpoint_id: cp_id,
                 quick_replies: Vec::new(),
+                agent_steps: Vec::new(),
+            },
+            snap,
+        ))
+    }
+
+    /// Bounded multi-step tool-calling loop for the built-in Studio Chat Designer.
+    /// Executes the exact same session primitives as MCP (`pc_outline`, `pc_mutate`, `read_code`,
+    /// `write_code`, `paint_asset`, `simulate_input`, `watch_motion`, `propose_variations`,
+    /// `set_patch`) and streams live `agent_step` events back into Studio.
+    async fn run_chat_agent_loop(
+        &self,
+        session_id: &str,
+        prompt: &str,
+        frames_base64: &[String],
+        target_scope: Option<String>,
+        current_engine: Option<String>,
+    ) -> Result<(ChatTurnOutcome, Value), String> {
+        const MAX_AGENT_STEPS: usize = 5;
+        const AGENT_SYSTEM_PROMPT: &str = r#"You are Dotwork Studio's interactive Design & Motion Agent.
+You receive a cold-start brief of the active project (live Studio telemetry, focused Paperclip AST outline with `#source_id`s, tokens, reusable components, code files, and canvas preview image) plus the user's request.
+Respond with STRICT JSON ONLY (no markdown fences) choosing EITHER a tool call OR finishing:
+
+1. Tool call:
+{ "thought": "brief reason", "action": "<tool>", "args": { ... } }
+
+Available tools:
+- "pc_outline": { "path"?: string, "focus"?: string } — inspect/zoom into a Paperclip `.pc` AST with `#source_id`s
+- "pc_mutate": { "path": string, "label"?: string, "ops": [ Paperclip MutationOp... ] } — surgical AST edit (setElementArg, setElementStyleDecl, setToken, insertChildElement, removeElement, etc.)
+- "read_code": { "path": string } — read `behavior.js` or engine code
+- "write_code": { "path": string, "content": string } — update `behavior.js` or code file
+- "paint_asset": { "name": string, "prompt": string, "insertIntoScene"?: string, "at"?: [x,y], "size"?: number, "cutout"?: boolean, "maxDots"?: number } — generate style-matched dot illustration & drop into scene
+- "simulate_input": { "steps": [ SimulatedInputStep... ], "captureAfterEach"?: boolean } — drive pointer/click/drag/driver/cue on live canvas and inspect contact sheet
+- "watch_motion": { "times"?: [number...], "cue"?: string, "driver"?: string, "samples"?: [number...] } — capture motion filmstrip or driver sweep
+- "propose_variations": { "variations": [{ "id"?: string, "label": string, "rationale"?: string, "patch"?: DesignerPatch, "pcOps"?: StateOp[], "codeWrites"?: { [path]: content } }] } — stage 2-4 non-destructive options
+- "set_patch": { "setParams"?: object, "setRoles"?: object, "setScene"?: string, "fireCue"?: string } — tweak live knobs/roles/scene/cue
+
+2. Finish & reply to user:
+{ "done": true, "reply": "Concise, warm summary of what you changed or observed.", "quickReplies"?: [{ "label": "Short follow-up", "prompt": "Actionable prompt" }] }
+
+Prefer surgical `pc_mutate` over full rewrites, respect `focus.lockedParams`, and finish as soon as the user's request is satisfied."#;
+
+        let caps = self.designer.capabilities();
+        let (brief, cached_preview) = self.brief_session(session_id, None, Some(5_000))?;
+        let mut current_images: Vec<crate::designer::VisionImageInput> = Vec::new();
+        for raw in frames_base64.iter().take(2) {
+            let clean = raw.split(',').next_back().unwrap_or(raw).trim();
+            if !clean.is_empty() {
+                current_images.push(crate::designer::VisionImageInput {
+                    mime_type: "image/png".to_string(),
+                    data_base64: clean.to_string(),
+                });
+            }
+        }
+        if current_images.is_empty() {
+            if let Some(png) = cached_preview {
+                current_images.push(crate::designer::VisionImageInput {
+                    mime_type: "image/png".to_string(),
+                    data_base64: B64.encode(png),
+                });
+            }
+        }
+
+        let short_label = truncate_label(prompt, 42);
+        self.set_agent_activity(
+            session_id,
+            "agent:chat",
+            "Chat Designer",
+            ParticipantActivity {
+                status: ActivityStatus::Thinking,
+                label: Some(short_label),
+                target_scope: target_scope.clone(),
+            },
+            Some(90_000),
+        );
+
+        let mut agent_steps: Vec<Value> = Vec::new();
+        let mut touched_pc: Vec<String> = Vec::new();
+        let mut applied_patch = DesignerPatch::default();
+        let mut last_checkpoint_id: Option<String> = None;
+        let mut final_reply: Option<String> = None;
+        let mut quick_replies: Vec<crate::dotproj::QuickReplyOption> = Vec::new();
+
+        for step_idx in 0..MAX_AGENT_STEPS {
+            let user_prompt = format!(
+                "USER REQUEST:\n{}\n\nSESSION BRIEF:\n{}\n\nPREVIOUS STEPS ({}/{}):\n{}\n\nReturn strict JSON for the next tool call or `{{\"done\":true,\"reply\":\"...\"}}`.",
+                prompt,
+                serde_json::to_string(&brief).unwrap_or_default(),
+                step_idx,
+                MAX_AGENT_STEPS,
+                serde_json::to_string(&agent_steps).unwrap_or_else(|_| "[]".to_string()),
+            );
+
+            let decision = match self
+                .designer
+                .vision_json(AGENT_SYSTEM_PROMPT, &user_prompt, &current_images)
+                .await
+            {
+                Ok(v) => v,
+                Err(e) => {
+                    self.remove_presence(session_id, "agent:chat");
+                    if agent_steps.is_empty() {
+                        return Err(e);
+                    }
+                    final_reply = Some(format!(
+                        "Completed {} step(s), then paused because the model returned an error: {e}",
+                        agent_steps.len()
+                    ));
+                    break;
+                }
+            };
+
+            let is_done = decision
+                .get("done")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+                || decision
+                    .get("action")
+                    .and_then(Value::as_str)
+                    .is_some_and(|a| a.eq_ignore_ascii_case("done"));
+
+            if is_done {
+                final_reply = decision
+                    .get("reply")
+                    .or_else(|| decision.get("message"))
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .or_else(|| Some("Done.".to_string()));
+                if let Some(qrs) = decision.get("quickReplies") {
+                    if let Ok(parsed) =
+                        serde_json::from_value::<Vec<crate::dotproj::QuickReplyOption>>(qrs.clone())
+                    {
+                        quick_replies = parsed;
+                    }
+                }
+                break;
+            }
+
+            let action = decision
+                .get("action")
+                .or_else(|| decision.get("tool"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let args = decision
+                .get("args")
+                .or_else(|| decision.get("arguments"))
+                .cloned()
+                .unwrap_or_else(|| json!({}));
+            let thought = decision
+                .get("thought")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+
+            if action.is_empty() {
+                final_reply = decision
+                    .get("reply")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .or_else(|| Some("Finished reviewing the project.".to_string()));
+                break;
+            }
+
+            let activity_status = match action.as_str() {
+                "pc_outline" | "read_code" | "simulate_input" | "watch_motion" => {
+                    ActivityStatus::Observing
+                }
+                "propose_variations" => ActivityStatus::Proposing,
+                _ => ActivityStatus::Thinking,
+            };
+            self.set_agent_activity(
+                session_id,
+                "agent:chat",
+                "Chat Designer",
+                ParticipantActivity {
+                    status: activity_status,
+                    label: Some(if thought.is_empty() {
+                        format!("Running {action}")
+                    } else {
+                        truncate_label(&thought, 42)
+                    }),
+                    target_scope: target_scope.clone(),
+                },
+                Some(90_000),
+            );
+
+            let step_result: Result<(Value, Option<Vec<u8>>), String> = match action.as_str() {
+                "pc_outline" => {
+                    let path = args.get("path").and_then(Value::as_str);
+                    let focus = args.get("focus").and_then(Value::as_str).map(str::to_string);
+                    self.pc_outline(
+                        session_id,
+                        path,
+                        &paperclip::OutlineOptions {
+                            focus,
+                            ..paperclip::OutlineOptions::default()
+                        },
+                    )
+                    .map(|o| (json!({ "text": o.text }), None))
+                }
+                "pc_mutate" => {
+                    let path = args
+                        .get("path")
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                        .or_else(|| {
+                            brief
+                                .get("pcEntry")
+                                .and_then(Value::as_str)
+                                .map(str::to_string)
+                        })
+                        .unwrap_or_else(|| "brushwork.pc".to_string());
+                    let raw_ops = args.get("ops").cloned().unwrap_or_else(|| json!([]));
+                    let parsed_ops: Result<Vec<StateOp>, String> =
+                        if let Ok(state_ops) = serde_json::from_value::<Vec<StateOp>>(raw_ops.clone()) {
+                            Ok(state_ops)
+                        } else {
+                            serde_json::from_value::<Vec<paperclip::MutationOp>>(raw_ops)
+                                .map(|mops| {
+                                    mops.into_iter()
+                                        .map(|op| StateOp::Pc {
+                                            path: path.clone(),
+                                            op,
+                                        })
+                                        .collect()
+                                })
+                                .map_err(|e| format!("Invalid pc_mutate ops: {e}"))
+                        };
+                    match parsed_ops {
+                        Ok(ops) => {
+                            let lbl = args
+                                .get("label")
+                                .and_then(Value::as_str)
+                                .map(str::to_string)
+                                .unwrap_or_else(|| format!("Chat: {}", truncate_label(prompt, 32)));
+                            match self.reconcile_batch(
+                                session_id,
+                                Actor::from_origin("agent:chat"),
+                                &lbl,
+                                None,
+                                ops,
+                                ConflictPolicy::RejectOnConflict,
+                            ) {
+                                Ok(outcome) => {
+                                    if !touched_pc.contains(&path) {
+                                        touched_pc.push(path.clone());
+                                    }
+                                    if let ReconcileStatus::Committed { ref tx, .. } = outcome.status {
+                                        last_checkpoint_id = Some(tx.id.clone());
+                                    }
+                                    Ok((
+                                        json!({
+                                            "rev": outcome.rev,
+                                            "status": outcome.status,
+                                        }),
+                                        None,
+                                    ))
+                                }
+                                Err(e) => Err(e),
+                            }
+                        }
+                        Err(e) => Err(e),
+                    }
+                }
+                "read_code" => {
+                    let path = args
+                        .get("path")
+                        .and_then(Value::as_str)
+                        .unwrap_or("behavior.js");
+                    self.read_code_file(session_id, path)
+                        .map(|txt| (json!({ "path": path, "content": txt }), None))
+                }
+                "write_code" => {
+                    let path = args
+                        .get("path")
+                        .and_then(Value::as_str)
+                        .unwrap_or("behavior.js");
+                    let content = args.get("content").and_then(Value::as_str).unwrap_or("");
+                    self.write_code_file(session_id, path, content).map(|v| {
+                        if let Some(cp) = v.get("checkpointId").and_then(Value::as_str) {
+                            last_checkpoint_id = Some(cp.to_string());
+                        }
+                        (v, None)
+                    })
+                }
+                "paint_asset" => {
+                    match serde_json::from_value::<PaintAssetRequest>(args.clone()) {
+                        Ok(req) => self.paint_asset(session_id, req).await.map(|r| {
+                            let png = r.png_bytes.clone();
+                            (
+                                json!({
+                                    "assetPath": r.asset_path,
+                                    "paintingKey": r.painting_key,
+                                    "componentName": r.component_name,
+                                    "dotCount": r.dot_count,
+                                    "insertedIntoScene": r.inserted_into_scene,
+                                    "rev": r.rev,
+                                }),
+                                Some(png),
+                            )
+                        }),
+                        Err(e) => Err(format!("Invalid paint_asset args: {e}")),
+                    }
+                }
+                "simulate_input" => {
+                    let steps_res = args
+                        .get("steps")
+                        .cloned()
+                        .ok_or_else(|| "simulate_input requires \"steps\"".to_string())
+                        .and_then(|v| {
+                            serde_json::from_value::<Vec<crate::observe::SimulatedInputStep>>(v)
+                                .map_err(|e| format!("Invalid steps: {e}"))
+                        });
+                    match steps_res {
+                        Ok(steps) => {
+                            let capture_after_each = args
+                                .get("captureAfterEach")
+                                .and_then(Value::as_bool)
+                                .unwrap_or(true);
+                            let preview_patch = args
+                                .get("previewPatch")
+                                .cloned()
+                                .and_then(|v| serde_json::from_value::<DesignerPatch>(v).ok());
+                            let plan = CapturePlan::SimulateInput {
+                                steps,
+                                capture_after_each,
+                                preview_patch,
+                            };
+                            self.capture_visual(session_id, &plan).await.map(|cap| {
+                                (
+                                    json!({
+                                        "source": cap.source,
+                                        "frameCount": cap.frames.len(),
+                                        "metrics": cap.metrics,
+                                    }),
+                                    cap.contact_sheet_png,
+                                )
+                            })
+                        }
+                        Err(e) => Err(e),
+                    }
+                }
+                "watch_motion" => {
+                    let preview_patch = args
+                        .get("previewPatch")
+                        .cloned()
+                        .and_then(|v| serde_json::from_value::<DesignerPatch>(v).ok());
+                    let plan = if let Some(driver) = args.get("driver").and_then(Value::as_str) {
+                        let samples: Vec<f32> = args
+                            .get("samples")
+                            .and_then(Value::as_array)
+                            .map(|a| {
+                                a.iter()
+                                    .filter_map(|v| v.as_f64().map(|f| f as f32))
+                                    .collect()
+                            })
+                            .filter(|v: &Vec<f32>| !v.is_empty())
+                            .unwrap_or_else(|| vec![0.0, 0.25, 0.5, 0.75, 1.0]);
+                        CapturePlan::DriverSweep {
+                            driver: driver.to_string(),
+                            samples,
+                            preview_patch,
+                        }
+                    } else {
+                        let times: Vec<f32> = args
+                            .get("times")
+                            .and_then(Value::as_array)
+                            .map(|a| {
+                                a.iter()
+                                    .filter_map(|v| v.as_f64().map(|f| f as f32))
+                                    .collect()
+                            })
+                            .filter(|v: &Vec<f32>| !v.is_empty())
+                            .unwrap_or_else(|| vec![0.0, 0.5, 1.0, 1.5]);
+                        CapturePlan::Filmstrip {
+                            times,
+                            cue: args.get("cue").and_then(Value::as_str).map(str::to_string),
+                            from_state: None,
+                            to_state: None,
+                            loop_period_secs: None,
+                            preview_patch,
+                        }
+                    };
+                    self.capture_visual(session_id, &plan).await.map(|cap| {
+                        (
+                            json!({
+                                "source": cap.source,
+                                "frameCount": cap.frames.len(),
+                                "metrics": cap.metrics,
+                            }),
+                            cap.contact_sheet_png,
+                        )
+                    })
+                }
+                "propose_variations" => {
+                    let vars = args.get("variations").cloned().unwrap_or_else(|| json!([]));
+                    self.dispatch_command(
+                        session_id,
+                        "variations.propose",
+                        &json!({ "variations": vars }),
+                        "agent:chat",
+                        None,
+                    )
+                    .map(|(_, snap)| {
+                        (
+                            json!({
+                                "ok": true,
+                                "staging": snap.get("staging").cloned().unwrap_or(Value::Null),
+                            }),
+                            None,
+                        )
+                    })
+                }
+                "set_patch" => {
+                    match serde_json::from_value::<DesignerPatch>(args.clone()) {
+                        Ok(patch) => {
+                            let lbl = format!("Chat: {}", truncate_label(prompt, 36));
+                            self.apply_designer_patch_with_label(
+                                session_id,
+                                &patch,
+                                &lbl,
+                                &format!("{}:{}", caps.provider, caps.model),
+                            )
+                            .map(|(rev, _, cp)| {
+                                applied_patch = patch;
+                                if cp.is_some() {
+                                    last_checkpoint_id = cp;
+                                }
+                                (json!({ "ok": true, "rev": rev }), None)
+                            })
+                        }
+                        Err(e) => Err(format!("Invalid set_patch args: {e}")),
+                    }
+                }
+                other => Err(format!("Unknown agent tool \"{other}\".")),
+            };
+
+            let (ok, result_val) = match step_result {
+                Ok((val, maybe_png)) => {
+                    if let Some(png) = maybe_png {
+                        // Keep the latest generated/captured visual at the front for next-step review.
+                        current_images.truncate(1);
+                        current_images.push(crate::designer::VisionImageInput {
+                            mime_type: "image/png".to_string(),
+                            data_base64: B64.encode(png),
+                        });
+                    }
+                    (true, val)
+                }
+                Err(e) => (false, json!({ "error": e })),
+            };
+
+            let step_record = json!({
+                "step": step_idx + 1,
+                "action": action,
+                "thought": thought,
+                "ok": ok,
+                "result": result_val,
+            });
+            agent_steps.push(step_record.clone());
+
+            let cur_rev = self
+                .sessions
+                .read()
+                .ok()
+                .and_then(|g| g.get(session_id).map(|s| s.rev))
+                .unwrap_or(0);
+            self.emit(session_id, "agent_step", cur_rev, step_record);
+        }
+
+        self.remove_presence(session_id, "agent:chat");
+
+        let reply = final_reply.unwrap_or_else(|| {
+            if agent_steps.is_empty() {
+                "Reviewed the project.".to_string()
+            } else {
+                format!("Completed {} step(s) on the project.", agent_steps.len())
+            }
+        });
+        let (rev, snap) = self.snapshot(session_id)?;
+
+        // Persist user + assistant messages in the conversation log.
+        let _ = self.append_conversation(
+            session_id,
+            "main",
+            ConversationMessage {
+                id: format!("msg-u-{}", now_epoch_ms()),
+                at_ms: now_epoch_ms(),
+                role: "user".to_string(),
+                author: "designer".to_string(),
+                text: prompt.to_string(),
+                source_ids: Vec::new(),
+                pc_files_touched: Vec::new(),
+                rev: Some(rev),
+                style_id: None,
+                quick_replies: Vec::new(),
+            },
+        );
+        let _ = self.append_conversation(
+            session_id,
+            "main",
+            ConversationMessage {
+                id: format!("msg-a-{}", now_epoch_ms()),
+                at_ms: now_epoch_ms(),
+                role: "assistant".to_string(),
+                author: format!("{}:{}", caps.provider, caps.model),
+                text: reply.clone(),
+                source_ids: Vec::new(),
+                pc_files_touched: touched_pc,
+                rev: Some(rev),
+                style_id: None,
+                quick_replies: quick_replies.clone(),
+            },
+        );
+
+        self.emit(
+            session_id,
+            "designer_turn",
+            rev,
+            json!({
+                "provider": caps.provider,
+                "model": caps.model,
+                "reply": reply,
+                "patch": applied_patch,
+                "resynthesized": false,
+                "checkpointId": last_checkpoint_id,
+                "quickReplies": quick_replies,
+                "agentSteps": agent_steps,
+            }),
+        );
+
+        Ok((
+            ChatTurnOutcome {
+                provider: caps.provider,
+                model: caps.model,
+                reply,
+                patch: applied_patch,
+                resynthesized: false,
+                style_id: None,
+                engine: current_engine,
+                render_module_id: snap
+                    .get("renderModuleId")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+                checkpoint_id: last_checkpoint_id,
+                quick_replies,
+                agent_steps,
             },
             snap,
         ))
@@ -5532,6 +6606,46 @@ fn resolve_pc_entry_path(
         .next()
         .cloned()
         .ok_or_else(|| "Session has no `.pc` files.".to_string())
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PaintAssetRequest {
+    pub name: String,
+    pub prompt: String,
+    #[serde(default = "default_true_flag")]
+    pub match_canvas_style: bool,
+    #[serde(default = "default_true_flag")]
+    pub cutout: bool,
+    #[serde(default)]
+    pub max_dots: Option<usize>,
+    #[serde(default)]
+    pub insert_into_scene: Option<String>,
+    #[serde(default)]
+    pub at: Option<[f64; 2]>,
+    #[serde(default)]
+    pub size: Option<f64>,
+}
+
+fn default_true_flag() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PaintAssetResult {
+    pub asset_path: String,
+    pub painting_key: String,
+    pub painting_path: String,
+    pub component_name: String,
+    pub slug: String,
+    pub dot_count: usize,
+    pub cutout_applied: bool,
+    pub palette: Vec<String>,
+    pub inserted_into_scene: Option<String>,
+    pub rev: u64,
+    #[serde(skip_serializing)]
+    pub png_bytes: Vec<u8>,
 }
 
 /// Pack a `target dotwork/brushwork` project into a canonical deterministic ZIP `.dotwork` bundle

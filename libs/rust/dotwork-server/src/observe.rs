@@ -26,6 +26,17 @@ pub struct PlaybackFocus {
     pub time_secs: Option<f64>,
 }
 
+/// Live performance & scene budget telemetry reported by `<DotworkStudio />`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PerfFocus {
+    pub fps: f64,
+    pub dot_count: u64,
+    pub entity_count: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scene_index: Option<usize>,
+}
+
 /// Live focus & selection context continuously synced from `<DotworkStudio />`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -50,6 +61,9 @@ pub struct StudioFocus {
     pub playback: Option<PlaybackFocus>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pin: Option<Value>,
+    /// Optional normalized spatial gesture polyline (`[[x, y], ...]`) drawn by the user as prompt context.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gesture_path: Vec<[f64; 2]>,
     /// Parameters explicitly locked by the user — mechanically protected from AI overwrites.
     #[serde(default)]
     pub locked_params: Vec<String>,
@@ -62,6 +76,18 @@ pub struct StudioFocus {
     /// Live viewport metadata (`{ width, height, zoom }`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub viewport: Option<Value>,
+    /// Live normalized bounding boxes (`id -> { x, y, width, height }`) for spatial & overlap reasoning.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub rects: BTreeMap<String, Value>,
+    /// Live FPS, dot budget, and active entity count telemetry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub perf: Option<PerfFocus>,
+    /// Recent runtime errors from `behavior.js`, WebGL/WGSL shaders, or custom engine plugins.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub runtime_errors: Vec<String>,
+    /// Recent human dial/variant edits so agents infer taste without overwriting fresh work.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recent_edits: Vec<Value>,
 }
 
 /// Role of a live participant in a Dotwork session's ephemeral Awareness plane.
@@ -187,6 +213,12 @@ pub struct VariationProposal {
     pub target_scope: Option<String>,
     #[serde(default)]
     pub patch: DesignerPatch,
+    /// Optional structural Paperclip AST / design mutations applied atomically on approval.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pc_ops: Vec<crate::reconciler::StateOp>,
+    /// Optional code file writes (e.g. `behavior.js`) applied atomically on approval.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub code_writes: BTreeMap<String, String>,
     #[serde(default = "default_status_pending")]
     pub status: String,
     #[serde(default = "default_origin_mcp")]
@@ -223,6 +255,68 @@ impl StagingSet {
     }
 }
 
+/// One interactive input action executed on a live Studio canvas to verify `behavior.js`,
+/// hover/click states, pointer physics, drivers, and cues.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum SimulatedInputStep {
+    PointerMove {
+        x: f32,
+        y: f32,
+        #[serde(default)]
+        hold_ms: Option<u64>,
+    },
+    PointerDown {
+        x: f32,
+        y: f32,
+        #[serde(default)]
+        hold_ms: Option<u64>,
+    },
+    PointerUp {
+        x: f32,
+        y: f32,
+        #[serde(default)]
+        hold_ms: Option<u64>,
+    },
+    Click {
+        x: f32,
+        y: f32,
+        #[serde(default)]
+        hold_ms: Option<u64>,
+    },
+    Drag {
+        from_x: f32,
+        from_y: f32,
+        to_x: f32,
+        to_y: f32,
+        #[serde(default)]
+        steps: Option<u32>,
+        #[serde(default)]
+        hold_ms: Option<u64>,
+    },
+    KeyPress {
+        key: String,
+        #[serde(default)]
+        hold_ms: Option<u64>,
+    },
+    SetDriver {
+        #[serde(alias = "name")]
+        driver: String,
+        value: f32,
+        #[serde(default)]
+        hold_ms: Option<u64>,
+    },
+    FireCue {
+        #[serde(alias = "id")]
+        cue_id: String,
+        #[serde(default)]
+        hold_ms: Option<u64>,
+    },
+    Wait {
+        ms: u64,
+    },
+}
+
 /// Declarative visual & motion capture request executed by any [`FrameRenderer`].
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
@@ -253,6 +347,17 @@ pub enum CapturePlan {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         preview_patch: Option<DesignerPatch>,
     },
+    SimulateInput {
+        steps: Vec<SimulatedInputStep>,
+        #[serde(rename = "captureAfterEach", alias = "capture_after_each", default = "default_capture_each")]
+        capture_after_each: bool,
+        #[serde(rename = "previewPatch", alias = "preview_patch", default, skip_serializing_if = "Option::is_none")]
+        preview_patch: Option<DesignerPatch>,
+    },
+}
+
+fn default_capture_each() -> bool {
+    true
 }
 
 /// Result returned by [`FrameRenderer::capture`].

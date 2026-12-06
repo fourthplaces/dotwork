@@ -50,7 +50,7 @@ pub enum MutationOp {
     SetElementArg {
         element_id: String,
         arg: String,
-        #[serde(default)]
+        #[serde(default, alias = "argPath", alias = "arg_path")]
         path: Vec<String>,
         value: Expr,
     },
@@ -58,7 +58,7 @@ pub enum MutationOp {
     RemoveElementArg {
         element_id: String,
         arg: String,
-        #[serde(default)]
+        #[serde(default, alias = "argPath", alias = "arg_path")]
         path: Vec<String>,
     },
     /// Remove a declaration inside an element's base or variant `style` block.

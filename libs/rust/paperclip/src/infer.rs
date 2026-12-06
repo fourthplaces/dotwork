@@ -223,6 +223,10 @@ pub struct ComponentInterface {
     pub is_public: bool,
     pub target: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_tag: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_source_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub import_alias: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub doc_text: Option<String>,
@@ -515,6 +519,8 @@ pub fn infer_component_interface(
         name: comp.name.clone(),
         is_public: comp.is_public,
         target,
+        root_tag: comp.render.as_ref().map(|r| r.tag.clone()),
+        root_source_id: comp.render.as_ref().map(|r| r.id.clone()),
         import_alias,
         doc_text,
         props,

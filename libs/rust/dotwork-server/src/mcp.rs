@@ -60,6 +60,21 @@ pub fn tools_list() -> Value {
             "annotations": { "readOnlyHint": true }
         }),
         json!({
+            "name": "session_brief",
+            "description": "One-shot cold-start agent briefing: returns live Studio focus (selection, pin, gesturePath, lockedParams, FPS/dotCount perf telemetry, live entity rects, runtimeErrors), a focused #source_id Paperclip AST outline, visible tokens, reusable public components, code files, and an optional live canvas PNG in a SINGLE call. Prefer this first before calling multiple inspection tools.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "sessionId": { "type": "string" },
+                    "focus": { "type": "string", "description": "Optional component/scene/entity focus filter (defaults to currently selected entity)." },
+                    "includeImage": { "type": "boolean", "description": "Default true. Include latest canvas PNG as a multimodal image block." },
+                    "maxChars": { "type": "integer", "description": "Optional character cap on the compressed AST outline (default 6000)." }
+                },
+                "required": ["sessionId"]
+            },
+            "annotations": { "readOnlyHint": true }
+        }),
+        json!({
             "name": "session_observe",
             "description": "See what the designer sees right now: returns live selection (selected canvas, layer, entity, pin, lockedParams, visible inspector controls, staged variations) AND the live rendered canvas PNG as a multimodal image block.",
             "inputSchema": {
@@ -105,6 +120,25 @@ pub fn tools_list() -> Value {
             "annotations": { "readOnlyHint": true }
         }),
         json!({
+            "name": "session_simulate_input",
+            "description": "Simulate real user pointer, click, drag, keyboard, driver, and cue interactions on the live Studio canvas to verify interactive behavior.js physics, hover/click states, and responsiveness. Returns a labeled contact-sheet PNG + motion metrics.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "sessionId": { "type": "string" },
+                    "steps": {
+                        "type": "array",
+                        "description": "Ordered sequence of interactive steps: { action: 'pointerMove'|'pointerDown'|'pointerUp'|'click'|'drag'|'keyPress'|'setDriver'|'fireCue'|'wait', ... }.",
+                        "items": { "type": "object" }
+                    },
+                    "captureAfterEach": { "type": "boolean", "description": "Default true. Capture a frame after each step." },
+                    "previewPatch": { "type": "object" }
+                },
+                "required": ["sessionId", "steps"]
+            },
+            "annotations": { "readOnlyHint": true }
+        }),
+        json!({
             "name": "session_propose_variations",
             "description": "Stage 2-6 named variations for the user to inspect, hover-preview on their live Studio canvas, and approve BEFORE mutating anything. Respects user-locked parameters mechanically.",
             "inputSchema": {
@@ -128,9 +162,17 @@ pub fn tools_list() -> Value {
                                         "setScene": { "type": "string" },
                                         "fireCue": { "type": "string" }
                                     }
+                                },
+                                "pcOps": {
+                                    "type": "array",
+                                    "description": "Optional structural Paperclip AST StateOp[] mutations applied atomically on approval (with 1-click undo)."
+                                },
+                                "codeWrites": {
+                                    "type": "object",
+                                    "description": "Optional map of relative code paths (e.g. 'behavior.js') to new contents applied atomically on approval."
                                 }
                             },
-                            "required": ["label", "patch"]
+                            "required": ["label"]
                         }
                     },
                     "renderPreviews": { "type": "boolean", "description": "If true and a live Studio is attached, captures a side-by-side contact sheet of all proposed variations." }
@@ -362,6 +404,25 @@ pub fn tools_list() -> Value {
                     "targets": { "type": "array", "items": { "type": "string" } }
                 },
                 "required": ["sessionId"]
+            }
+        }),
+        json!({
+            "name": "session_paint_asset",
+            "description": "Generate a new style-matched illustration/prop/character matching the active canvas & theme.pc palette, optionally isolate foreground alpha via Vision cutout, sample it into a live Brushwork painting, save the PNG under assets/generated/, and optionally define a reusable public component + insert it into a Scene in one atomic undoable transaction. Returns metadata AND the painted PNG.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "sessionId": { "type": "string" },
+                    "name": { "type": "string", "description": "Short identifier for the asset/component (e.g. 'lantern', 'golden_moth')." },
+                    "prompt": { "type": "string", "description": "Visual description of what to paint." },
+                    "matchCanvasStyle": { "type": "boolean", "description": "Default true. Condition generation on the live canvas frame and theme.pc color tokens." },
+                    "cutout": { "type": "boolean", "description": "Default true. Run Vision foreground cutout to isolate transparent alpha." },
+                    "maxDots": { "type": "integer", "description": "Dot budget for Brushwork painting sampling (default 3200)." },
+                    "insertIntoScene": { "type": "string", "description": "Optional scene name/alias (or 'active') to insert the new public component into immediately." },
+                    "at": { "type": "array", "items": { "type": "number" }, "description": "Normalized [x, y] placement when inserting into a scene (default [0, 0])." },
+                    "size": { "type": "number", "description": "Normalized scale when inserting into a scene (default 0.26)." }
+                },
+                "required": ["sessionId", "name", "prompt"]
             }
         }),
         json!({
@@ -798,6 +859,32 @@ async fn call_tool(store: Arc<SessionStore>, name: &str, args: Value) -> Result<
             Ok(ToolReply::json(&val))
         }
         "sessions_list" => Ok(ToolReply::json(&json!({ "sessions": store.list_sessions() }))),
+        "session_brief" => {
+            let sid = str_arg("sessionId")?;
+            let focus = args.get("focus").and_then(Value::as_str);
+            let include_image = args.get("includeImage").and_then(Value::as_bool).unwrap_or(true);
+            let max_chars = args.get("maxChars").and_then(Value::as_u64).map(|n| n as usize);
+            let (brief, cached_png) = store.brief_session(&sid, focus, max_chars)?;
+            let mut png_out = cached_png;
+            if include_image && brief.get("liveStudioAttached").and_then(Value::as_bool) == Some(true) {
+                let plan = CapturePlan::Single {
+                    at_secs: None,
+                    preview_patch: None,
+                };
+                if let Ok(cap) = store.capture_visual(&sid, &plan).await {
+                    if let Some(png) = cap.contact_sheet_png {
+                        png_out = Some(png);
+                    }
+                }
+            }
+            let mut reply = ToolReply::json(&brief);
+            if include_image {
+                if let Some(ref png) = png_out {
+                    reply = reply.with_png(png);
+                }
+            }
+            Ok(reply)
+        }
         "session_observe" => {
             let sid = str_arg("sessionId")?;
             let include_image = args.get("includeImage").and_then(Value::as_bool).unwrap_or(true);
@@ -932,6 +1019,52 @@ async fn call_tool(store: Arc<SessionStore>, name: &str, args: Value) -> Result<
                 "driver": driver,
                 "samples": samples,
                 "source": cap.source,
+                "metrics": cap.metrics,
+            });
+            let mut reply = ToolReply::json(&meta);
+            if let Some(ref png) = cap.contact_sheet_png {
+                reply = reply.with_png(png);
+            }
+            Ok(reply)
+        }
+        "session_simulate_input" => {
+            let sid = str_arg("sessionId")?;
+            let steps_val = args
+                .get("steps")
+                .cloned()
+                .ok_or_else(|| "Missing \"steps\" array.".to_string())?;
+            let steps: Vec<crate::observe::SimulatedInputStep> = serde_json::from_value(steps_val)
+                .map_err(|e| format!("Invalid simulated input steps: {e}"))?;
+            let capture_after_each = args
+                .get("captureAfterEach")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let preview_patch = args
+                .get("previewPatch")
+                .cloned()
+                .and_then(|v| serde_json::from_value::<DesignerPatch>(v).ok());
+            store.set_agent_activity(
+                &sid,
+                &mcp_agent_id,
+                &mcp_client_name,
+                ParticipantActivity {
+                    status: ActivityStatus::Observing,
+                    label: Some(format!("Simulating {} interactive steps", steps.len())),
+                    target_scope: None,
+                },
+                Some(25_000),
+            );
+            let plan = CapturePlan::SimulateInput {
+                steps: steps.clone(),
+                capture_after_each,
+                preview_patch,
+            };
+            let cap = store.capture_visual(&sid, &plan).await?;
+            let meta = json!({
+                "sessionId": sid,
+                "source": cap.source,
+                "stepCount": steps.len(),
+                "frameCount": cap.frames.len(),
                 "metrics": cap.metrics,
             });
             let mut reply = ToolReply::json(&meta);
@@ -1245,6 +1378,26 @@ async fn call_tool(store: Arc<SessionStore>, name: &str, args: Value) -> Result<
                 "bytes": exported.bytes.len(),
                 "dotworkBase64": B64.encode(&exported.bytes),
             })))
+        }
+        "session_paint_asset" => {
+            let sid = str_arg("sessionId")?;
+            let req: crate::sessions::PaintAssetRequest = serde_json::from_value(args.clone())
+                .map_err(|e| format!("Invalid session_paint_asset args: {e}"))?;
+            store.set_agent_activity(
+                &sid,
+                &mcp_agent_id,
+                &mcp_client_name,
+                ParticipantActivity {
+                    status: ActivityStatus::Thinking,
+                    label: Some(format!("Painting \"{}\"", req.name)),
+                    target_scope: req.insert_into_scene.clone(),
+                },
+                Some(45_000),
+            );
+            let res = store.paint_asset(&sid, req).await?;
+            let mut reply = ToolReply::json(&json!(res));
+            reply = reply.with_png(&res.png_bytes);
+            Ok(reply)
         }
         "session_vision" => {
             let sid = str_arg("sessionId")?;

@@ -162,6 +162,14 @@ export interface ExportDotworkResult {
   bytes: Uint8Array;
 }
 
+export interface DesignerAgentStep {
+  step: number;
+  action: string;
+  thought?: string;
+  ok: boolean;
+  result?: unknown;
+}
+
 export interface DesignerTurnResult {
   provider: string;
   model: string;
@@ -173,6 +181,7 @@ export interface DesignerTurnResult {
   renderModuleId?: string | null;
   checkpointId?: string | null;
   quickReplies?: SessionQuickReplyOption[];
+  agentSteps?: DesignerAgentStep[];
   snapshot: StudioSessionSnapshot;
 }
 
@@ -202,6 +211,13 @@ export interface StudioRecentEdit {
   at: number;
 }
 
+export interface StudioPerfFocus {
+  fps: number;
+  dotCount: number;
+  entityCount: number;
+  sceneIndex?: number;
+}
+
 export interface StudioFocus {
   activeCanvasId?: string | null;
   activeCanvasTitle?: string | null;
@@ -213,10 +229,14 @@ export interface StudioFocus {
   activeStateLabel?: string | null;
   playback?: PlaybackFocus | null;
   pin?: { x: number; y: number; note?: string } | null;
+  gesturePath?: Array<[number, number]>;
   lockedParams: string[];
   layers: Array<Record<string, unknown>>;
   controls: Array<Record<string, unknown>>;
   viewport?: { width: number; height: number; zoom: number } | null;
+  rects?: Record<string, { x: number; y: number; width: number; height: number }>;
+  perf?: StudioPerfFocus | null;
+  runtimeErrors?: string[];
   recentEdits?: StudioRecentEdit[];
 }
 
@@ -246,6 +266,8 @@ export interface VariationProposal {
   rationale?: string;
   targetScope?: string | null;
   patch: DesignerPatch;
+  pcOps?: unknown[];
+  codeWrites?: Record<string, string>;
   status?: string;
   origin?: string;
   previewDataUrl?: string | null;
@@ -255,6 +277,17 @@ export interface StagingSet {
   proposals: VariationProposal[];
   previewingId?: string | null;
 }
+
+export type SimulatedInputStep =
+  | { action: 'pointerMove'; x: number; y: number; holdMs?: number }
+  | { action: 'pointerDown'; x: number; y: number; holdMs?: number }
+  | { action: 'pointerUp'; x: number; y: number; holdMs?: number }
+  | { action: 'click'; x: number; y: number; holdMs?: number }
+  | { action: 'drag'; fromX: number; fromY: number; toX: number; toY: number; steps?: number; holdMs?: number }
+  | { action: 'keyPress'; key: string; holdMs?: number }
+  | { action: 'setDriver'; driver: string; value: number; holdMs?: number }
+  | { action: 'fireCue'; cueId: string; holdMs?: number }
+  | { action: 'wait'; ms: number };
 
 export type CapturePlan =
   | { kind: 'single'; atSecs?: number | null; previewPatch?: DesignerPatch | null }
@@ -270,6 +303,12 @@ export type CapturePlan =
       kind: 'driverSweep';
       driver: string;
       samples: number[];
+      previewPatch?: DesignerPatch | null;
+    }
+  | {
+      kind: 'simulateInput';
+      steps: SimulatedInputStep[];
+      captureAfterEach?: boolean;
       previewPatch?: DesignerPatch | null;
     };
 
@@ -339,9 +378,11 @@ export interface PcInferredVariant {
 
 export interface PcInferredToken {
   name: string;
-  file: string;
+  file?: string;
   isPublic?: boolean;
+  typeName?: string;
   inferredType: PcInferredType;
+  value?: unknown;
   resolvedValue?: unknown;
 }
 
