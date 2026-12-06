@@ -667,3 +667,28 @@ public token { space05: 16px }
     let serialized2 = paperclip::serialize_document(&reparsed2);
     assert_eq!(serialized1, serialized2, "serializer must be idempotent");
 }
+
+#[test]
+fn html_preview_keeps_whitespace_and_writes_void_elements_once() {
+    let src = r#"
+target html
+
+public component Note {
+  render p root {
+    span { text "+44" }
+    text " "
+    span { text "-18" }
+    br
+    textarea { text "line one\n\nline two" }
+  }
+}
+"#;
+    let mut loader = MemoryFileLoader::default();
+    loader.files.insert("note.pc".into(), src.into());
+    let graph = PcGraph::load("note.pc", &loader).expect("load");
+    let out = lower_html_css(&graph).expect("lower");
+    let html = paperclip_html::emit_html_preview(&out, "Note");
+    assert!(html.contains("</span> <span"), "space between inline spans kept:\n{html}");
+    assert!(html.contains("<br class=") && !html.contains("</br>"), "br has no end tag:\n{html}");
+    assert!(html.contains(">line one\n\nline two</textarea>"), "textarea value verbatim:\n{html}");
+}

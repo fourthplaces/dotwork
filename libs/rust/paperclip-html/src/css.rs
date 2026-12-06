@@ -3257,7 +3257,9 @@ pub fn emit_html_preview_with(
 }
 
 fn write_html_node(out: &mut String, node: &HtmlNode, indent_lvl: usize, mount: &MountCodegen) {
-    let pad = "  ".repeat(indent_lvl);
+    // Whitespace between and inside elements is content in HTML (inline runs, `white-space: pre`,
+    // textarea values), so nodes are written back to back: only top-level frames get a line each.
+    let nl = if indent_lvl <= 1 { "\n" } else { "" };
     match node {
         HtmlNode::Element {
             tag,
@@ -3266,31 +3268,30 @@ fn write_html_node(out: &mut String, node: &HtmlNode, indent_lvl: usize, mount: 
             children,
             ..
         } => {
-            out.push_str(&format!("{pad}<{tag} class=\"{class_name}\""));
+            out.push_str(&format!("<{tag} class=\"{class_name}\""));
             for (k, v) in attrs {
                 out.push_str(&format!(" {k}=\"{}\"", escape_html(v)));
             }
             out.push('>');
-            if children.is_empty() {
-                out.push_str(&format!("</{tag}>\n"));
-            } else {
-                out.push('\n');
-                for ch in children {
-                    write_html_node(out, ch, indent_lvl + 1, mount);
-                }
-                out.push_str(&format!("{pad}</{tag}>\n"));
+            for ch in children {
+                write_html_node(out, ch, indent_lvl + 1, mount);
             }
+            // Void elements take no end tag: `</br>` is read as a second `<br>`.
+            if !(children.is_empty() && is_void_html_tag(tag)) {
+                out.push_str(&format!("</{tag}>"));
+            }
+            out.push_str(nl);
         }
         HtmlNode::Text {
             value, class_name, ..
         } => {
             if let Some(cls) = class_name {
                 out.push_str(&format!(
-                    "{pad}<span class=\"{cls}\">{}</span>\n",
+                    "<span class=\"{cls}\">{}</span>{nl}",
                     escape_html(value)
                 ));
             } else {
-                out.push_str(&format!("{pad}{}\n", escape_html(value)));
+                out.push_str(&format!("{}{nl}", escape_html(value)));
             }
         }
         HtmlNode::SlotPlaceholder { fallback, .. } => {
@@ -3308,11 +3309,18 @@ fn write_html_node(out: &mut String, node: &HtmlNode, indent_lvl: usize, mount: 
             let params_attr =
                 escape_html(&serde_json::to_string(params).unwrap_or_else(|_| "{}".to_string()));
             out.push_str(&format!(
-                "{pad}<{} class=\"{class_name}\" data-target=\"{target}\" data-design=\"{component_name}\" data-params=\"{params_attr}\"></{}>\n",
+                "<{} class=\"{class_name}\" data-target=\"{target}\" data-design=\"{component_name}\" data-params=\"{params_attr}\"></{}>{nl}",
                 mount.html_tag, mount.html_tag
             ));
         }
     }
+}
+
+fn is_void_html_tag(tag: &str) -> bool {
+    matches!(
+        tag,
+        "area" | "base" | "br" | "col" | "embed" | "hr" | "img" | "input" | "link" | "meta" | "source" | "track" | "wbr"
+    )
 }
 
 fn escape_html(s: &str) -> String {
