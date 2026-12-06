@@ -142,6 +142,25 @@ const PHASE_COPY: Record<'drafting' | 'watching' | 'refining', string> = {
 
 const CHOICE_LETTERS = ['A', 'B', 'C', 'D', 'E', 'F'];
 
+const CHAT_STARTER_PROMPTS: ReadonlyArray<{ label: string; prompt: string }> = [
+  {
+    label: 'Make the motion feel calmer & dreamier',
+    prompt: 'Make the motion feel calmer, slower, and dreamier.',
+  },
+  {
+    label: 'Paint a new glowing element into this scene',
+    prompt: 'Paint a small warm glowing accent element that matches this palette and add it to the scene.',
+  },
+  {
+    label: 'Propose 3 fresh mood & palette variations',
+    prompt: 'Stage 3 distinct mood and palette variations I can preview live.',
+  },
+  {
+    label: 'Add subtle pointer hover interactivity',
+    prompt: 'Add gentle interactive hover response when I move my pointer across the canvas.',
+  },
+];
+
 export function RightDesignerPanel(props: RightDesignerPanelProps) {
   const [draft, setDraft] = useState('');
   const [dragOver, setDragOver] = useState(false);
@@ -395,6 +414,33 @@ export function RightDesignerPanel(props: RightDesignerPanelProps) {
         ) : (
           <>
             <div className="dw-thread" data-testid="chat-thread">
+          {props.messages.length === 0 && !props.workingPhase ? (
+            <div className="dw-chat-empty" data-testid="chat-empty-state">
+              <div className="dw-chat-empty-mark" aria-hidden="true">
+                <span className="dw-chat-empty-ring" />
+                <span className="dw-chat-empty-core" />
+              </div>
+              <div className="dw-chat-empty-title">Ask Dotwork</div>
+              <div className="dw-chat-empty-sub">
+                Direct motion, palette, code, or paint new elements into{' '}
+                <span className="dw-chat-empty-scope">{props.scopeTitle}</span>.
+              </div>
+              <div className="dw-chat-starters">
+                {CHAT_STARTER_PROMPTS.map((item) => (
+                  <button
+                    key={item.label}
+                    type="button"
+                    className="dw-chat-starter-btn"
+                    onClick={() => props.onSendMessage(item.prompt)}
+                  >
+                    <span>{item.label}</span>
+                    <span className="dw-chat-starter-arrow" aria-hidden="true">→</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : null}
+
           {props.projectSources && props.projectSources.length > 0 ? (
             <div className="dw-turn dw-turn--sources" data-testid="chat-inline-sources">
               <div className="dw-chat-source-card">
@@ -814,40 +860,44 @@ export function RightDesignerPanel(props: RightDesignerPanelProps) {
             </div>
           ) : null}
 
-          <textarea
-            value={draft}
-            placeholder={
-              props.projectSources && props.projectSources.length > 0
-                ? 'Refine, change direction, or re-render from scratch'
-                : 'Say what you want'
-            }
-            onChange={(e) => setDraft(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.shiftKey) {
-                e.preventDefault();
-                submit();
+          <div className="dw-composer-card">
+            <textarea
+              value={draft}
+              rows={2}
+              placeholder={
+                props.projectSources && props.projectSources.length > 0
+                  ? 'Refine motion, paint an element, or re-render…'
+                  : 'Ask Dotwork to edit, animate, or paint…'
               }
-            }}
-          />
-          <div className="dw-composer-foot">
-            <button
-              type="button"
-              className="dw-attach-btn"
-              title="Attach file"
-              data-testid="chat-attach-btn"
-              onClick={() => fileInputRef.current?.click()}
-            >
-              <IconPlus />
-            </button>
-            <IconButton
-              title="Send"
-              variant="ivory"
-              size="sm"
-              disabled={!canSend}
-              onClick={submit}
-            >
-              <IconArrowUp />
-            </IconButton>
+              onChange={(e) => setDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.shiftKey) {
+                  e.preventDefault();
+                  submit();
+                }
+              }}
+            />
+            <div className="dw-composer-foot">
+              <button
+                type="button"
+                className="dw-attach-btn"
+                title="Attach reference image or PDF"
+                data-testid="chat-attach-btn"
+                onClick={() => fileInputRef.current?.click()}
+              >
+                <IconPlus />
+              </button>
+              <span className="dw-composer-hint">↵ Send</span>
+              <IconButton
+                title="Send"
+                variant="ivory"
+                size="sm"
+                disabled={!canSend}
+                onClick={submit}
+              >
+                <IconArrowUp />
+              </IconButton>
+            </div>
           </div>
         </div>
           </>

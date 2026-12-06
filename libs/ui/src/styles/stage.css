@@ -206,22 +206,26 @@
   color: var(--dw-ink);
 }
 
-/* Paperclip Two-Layer Stage */
+/* Paperclip Two-Layer Stage — cleanly framed between flush docked sidebars */
 .dw-stage-shell {
   position: fixed;
-  inset: 0;
+  top: 0;
+  bottom: 0;
+  left: var(--dw-left-gutter);
+  right: var(--dw-right-gutter);
   background: var(--dw-bg);
   overflow: hidden;
-  --dw-left-gutter: calc(var(--dw-left-width) + var(--dw-inset) * 2);
-  --dw-right-gutter: calc(var(--dw-right-width) + var(--dw-inset) * 2);
+  --dw-left-gutter: var(--dw-left-width);
+  --dw-right-gutter: var(--dw-right-width);
+  transition: left 180ms ease, right 180ms ease;
 }
 
 .dw-stage-shell[data-left-open='false'] {
-  --dw-left-gutter: calc(38px + var(--dw-inset) * 2);
+  --dw-left-gutter: 0px;
 }
 
 .dw-stage-shell[data-right-open='false'] {
-  --dw-right-gutter: calc(38px + var(--dw-inset) * 2);
+  --dw-right-gutter: 0px;
 }
 
 .dw-render-layer {
@@ -418,19 +422,18 @@
   outline: none;
 }
 
-/* Stage Floating Chrome (centered between open panels or full stage) */
+/* Stage Floating Chrome (centered cleanly inside the framed stage viewport) */
 .dw-stage-top {
-  position: fixed;
+  position: absolute;
   top: var(--dw-inset);
-  left: var(--dw-left-gutter);
-  right: var(--dw-right-gutter);
+  left: 14px;
+  right: 14px;
   z-index: var(--z-chrome);
   display: flex;
   justify-content: center;
   align-items: center;
   gap: 10px;
   pointer-events: none;
-  transition: left 180ms ease, right 180ms ease;
 }
 
 .dw-stage-top > * {
@@ -438,10 +441,10 @@
 }
 
 .dw-stage-bottom {
-  position: fixed;
-  bottom: var(--dw-inset);
-  left: var(--dw-left-gutter);
-  right: var(--dw-right-gutter);
+  position: absolute;
+  bottom: 16px;
+  left: 14px;
+  right: 14px;
   z-index: var(--z-chrome);
   display: flex;
   flex-direction: column;
@@ -449,7 +452,6 @@
   align-items: center;
   gap: 8px;
   pointer-events: none;
-  transition: left 180ms ease, right 180ms ease;
 }
 
 .dw-stage-bottom > * {
@@ -709,13 +711,10 @@
   color: var(--dw-muted);
 }
 
-/* Studio Loader Overlay (centered between open panels with real progress bar + orbital spinner) */
+/* Studio Loader Overlay (centered inside the framed stage viewport) */
 .dw-loader-overlay {
-  position: fixed;
-  top: 0;
-  bottom: 0;
-  left: var(--dw-left-gutter);
-  right: var(--dw-right-gutter);
+  position: absolute;
+  inset: 0;
   z-index: calc(var(--z-chrome) + 2);
   display: flex;
   align-items: center;

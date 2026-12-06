@@ -3,30 +3,30 @@
 
 :root {
   --dw-bg: #0b0c0f;
-  --dw-panel: rgba(15, 17, 22, 0.84);
-  --dw-panel-strong: rgba(20, 22, 29, 0.94);
+  --dw-panel: #0d0f14;
+  --dw-panel-strong: #12151c;
   --dw-panel-hover: rgba(236, 235, 230, 0.055);
-  --dw-border: rgba(236, 235, 230, 0.09);
-  --dw-border-strong: rgba(236, 235, 230, 0.19);
-  --dw-ink: #ecebe6;
-  --dw-ink-dim: rgba(236, 235, 230, 0.52);
-  --dw-prose: rgba(236, 235, 230, 0.82);
-  --dw-muted: rgba(236, 235, 230, 0.52);
-  --dw-faint: rgba(236, 235, 230, 0.34);
-  --dw-ivory: #ecebe6;
-  --dw-ivory-ink: #111318;
+  --dw-border: rgba(236, 235, 230, 0.085);
+  --dw-border-strong: rgba(236, 235, 230, 0.18);
+  --dw-ink: #f0efe9;
+  --dw-ink-dim: rgba(240, 239, 233, 0.56);
+  --dw-prose: rgba(240, 239, 233, 0.86);
+  --dw-muted: rgba(240, 239, 233, 0.54);
+  --dw-faint: rgba(240, 239, 233, 0.34);
+  --dw-ivory: #f2f0e8;
+  --dw-ivory-ink: #101217;
   --dw-danger: #eb6f7c;
 
   --dw-font-display: 'Geist', -apple-system, BlinkMacSystemFont, 'Inter', sans-serif;
   --dw-font-sans: 'Geist', -apple-system, BlinkMacSystemFont, 'Inter', sans-serif;
   --dw-font-mono: 'Geist Mono', ui-monospace, SFMono-Regular, monospace;
 
-  --dw-radius-panel: 11px;
+  --dw-radius-panel: 0px;
   --dw-radius-row: 7px;
   --dw-radius-pill: 999px;
 
-  --dw-left-width: 224px;
-  --dw-right-width: 268px;
+  --dw-left-width: 236px;
+  --dw-right-width: 320px;
   --dw-inset: 14px;
 
   --z-canvas: 0;
