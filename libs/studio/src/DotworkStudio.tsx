@@ -449,8 +449,8 @@ export interface DotworkStudioProps {
   endpoint?: string;
   /** Optional capabilities endpoint; defaults to `<parent-of-endpoint>/capabilities`. */
   capabilitiesEndpoint?: string;
-  /** `'full'` (left + right panels open) or `'slim'` (left panel collapsed for side-by-side embeds). */
-  layout?: 'full' | 'slim';
+  /** `'full'` (left + right panels open), `'slim'` (left panel collapsed for side-by-side embeds), or `'canvas'` (both sidebars collapsed for compact tiles). */
+  layout?: 'full' | 'slim' | 'canvas';
   /** Host -> Studio active trigger/scene sync. */
   activeTrigger?: string | null;
   /** Studio -> Host callback when the user switches scenes/triggers inside the Studio. */
@@ -822,7 +822,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
           openProjectId: project.id,
           projects: [project],
           leftPanelOpen: layout === 'full',
-          rightPanelOpen: true,
+          rightPanelOpen: layout !== 'canvas',
         },
         stage: {
           ...initialState.stage,
@@ -1397,16 +1397,21 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
 
     // Sync `initialRightTab` if host requests a tab switch after mount (e.g. post-drop chat focus).
     useEffect(() => {
-      if (initialRightTab && machine.getState().workspace.rightPanelTab !== initialRightTab) {
-        machine.dispatch({ type: 'ui/rightTabSelected', tab: initialRightTab });
+      const targetTab = hideChat ? 'design' : initialRightTab;
+      if (targetTab && machine.getState().workspace.rightPanelTab !== targetTab) {
+        machine.dispatch({ type: 'ui/rightTabSelected', tab: targetTab });
       }
-    }, [initialRightTab, machine]);
+    }, [initialRightTab, hideChat, machine]);
 
-    // Respond to layout changes (`full` vs `slim`) cleanly.
+    // Respond to layout changes (`full` vs `slim` vs `canvas`) cleanly with zero reload.
     useEffect(() => {
       const wantLeft = layout === 'full';
+      const wantRight = layout !== 'canvas';
       if (machine.getState().workspace.leftPanelOpen !== wantLeft) {
         machine.dispatch({ type: 'ui/panelToggled', side: 'left' });
+      }
+      if (machine.getState().workspace.rightPanelOpen !== wantRight) {
+        machine.dispatch({ type: 'ui/panelToggled', side: 'right' });
       }
     }, [layout, machine]);
 

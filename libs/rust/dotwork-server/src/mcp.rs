@@ -121,13 +121,13 @@ pub fn tools_list() -> Value {
         }),
         json!({
             "name": "session_open",
-            "description": "Open a project (.dotproj folder or file, .pc file, skin folder) as a live session, or reopen one. Pass sessionId to choose the id (reopening an open id returns it unchanged); omit path for an empty project. Returns { sessionId, rev, title }.",
+            "description": "Open a project (.dotproj folder or archive, .dotwork bundle, .pc file, or skin folder) as a live Dotwork Studio session, or reopen an existing one (reusing any open session for the same path when sessionId is omitted, and enforcing configured workspace access roots). Pass sessionId to choose the id (reopening an open id returns it unchanged); omit path for an empty project. Returns { sessionId, rev, title, engine, sourcePath, endpoint, studioUrl }.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "sessionId": { "type": "string", "description": "Optional id to open under: 1-64 letters, digits, '-', '_' or '.'." },
-                    "path": { "type": "string", "description": "Optional absolute path of the project to open." },
-                    "title": { "type": "string" }
+                    "path": { "type": "string", "description": "Optional absolute path to a .dotproj folder/archive, .dotwork bundle, .pc file, or skin folder." },
+                    "title": { "type": "string", "description": "Optional display title override." }
                 }
             }
         }),
@@ -993,12 +993,31 @@ fn read_resource(store: &SessionStore, uri: &str) -> Result<Value, String> {
 /// `CallContext`). Remote/authenticated transports call [`handle_rpc_with_context`] with their
 /// verified `CallContext` so caller arguments never control identity or policy.
 pub async fn handle_rpc(store: Arc<SessionStore>, body: Value) -> Value {
-    let client_hint = body
+    handle_rpc_with_client(store, None, body).await
+}
+
+/// Handle an MCP JSON-RPC 2.0 request over local loopback with an optional transport-level
+/// `clientInfo.name` captured during `initialize` (via `Mcp-Session-Id`).
+pub async fn handle_rpc_with_client(
+    store: Arc<SessionStore>,
+    session_client_name: Option<&str>,
+    body: Value,
+) -> Value {
+    let arg_hint = body
         .get("params")
         .and_then(|p| p.get("arguments"))
         .and_then(|a| a.get("clientName"))
         .and_then(Value::as_str)
-        .filter(|s| !s.trim().is_empty())
+        .filter(|s| !s.trim().is_empty());
+    let init_hint = body
+        .get("params")
+        .and_then(|p| p.get("clientInfo"))
+        .and_then(|c| c.get("name"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty());
+    let client_hint = arg_hint
+        .or(session_client_name.filter(|s| !s.trim().is_empty()))
+        .or(init_hint)
         .unwrap_or("MCP Agent");
     let ctx = CallContext::mcp_agent(client_hint, client_hint, "mcp-http", ToolPolicy::Owner);
     handle_rpc_with_context(store, ctx, body).await
@@ -1192,15 +1211,36 @@ pub async fn dispatch_session_tool(
         }
         "sessions_list" => Ok(ToolReply::json(&json!({ "sessions": store.list_sessions() }))),
         "session_open" => {
-            let text = |key: &str| args.get(key).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
-            let (sid, rev, snap) = store.open_session(OpenSessionInput {
+            let text = |key: &str| {
+                args.get(key)
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+            };
+            let raw_path = text("path");
+            let input = OpenSessionInput {
                 title: text("title"),
-                source_path: text("path").map(std::path::PathBuf::from),
+                source_path: raw_path.as_ref().map(PathBuf::from),
                 session_id: text("sessionId"),
                 ..Default::default()
-            })?;
-            let title = snap.get("title").cloned().unwrap_or(Value::Null);
-            Ok(ToolReply::json(&json!({ "sessionId": sid, "rev": rev, "title": title })))
+            };
+            let (session_id, rev, snapshot) = store.open_session(input)?;
+            let endpoint = store
+                .session_endpoint_for(&session_id)
+                .unwrap_or_else(|| format!("/api/dotwork/sessions/{session_id}"));
+            let studio_url = store
+                .studio_url_for(&session_id)
+                .unwrap_or_else(|| format!("/studio/?session={session_id}&layout=slim"));
+            Ok(ToolReply::json(&json!({
+                "sessionId": session_id,
+                "rev": rev,
+                "title": snapshot.get("title").cloned().unwrap_or(Value::Null),
+                "engine": snapshot.get("engine").and_then(Value::as_str),
+                "sourcePath": raw_path,
+                "endpoint": endpoint,
+                "studioUrl": studio_url,
+            })))
         }
         "session_brief" => {
             let sid = str_arg("sessionId")?;

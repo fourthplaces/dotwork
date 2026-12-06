@@ -626,7 +626,7 @@ export function RightPanel(props: {
   return (
     <RightDesignerPanel
       open={open}
-      activeTab={activeTab}
+      activeTab={props.hideChat ? 'design' : activeTab}
       hideChat={props.hideChat}
       scopeTitle={scopeTitle}
       canStepBack={scope.kind !== 'project'}

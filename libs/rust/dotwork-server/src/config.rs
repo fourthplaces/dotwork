@@ -20,6 +20,57 @@ pub const DEFAULT_PORT: u16 = 8651;
 pub const ROOTS_ENV: &str = "DOTWORK_WORKSPACE_ROOTS";
 /// The gallery folder the Python server serves (`<repo>/projects` by default there).
 pub const PROJECTS_ENV: &str = "DOTWORK_PROJECTS_DIR";
+/// Optional override directory containing built Studio static assets (`embed.html` or `index.html`).
+pub const STUDIO_DIR_ENV: &str = "DOTWORK_STUDIO_DIR";
+/// Legacy/alias override directory containing built Studio static assets (`index.html` + `assets/`).
+pub const STUDIO_UI_DIR_ENV: &str = "DOTWORK_STUDIO_UI_DIR";
+
+fn has_studio_entry(dir: &std::path::Path) -> bool {
+    dir.join("embed.html").is_file() || dir.join("index.html").is_file()
+}
+
+/// Locate built Studio static assets from `DOTWORK_STUDIO_DIR`, `DOTWORK_STUDIO_UI_DIR`,
+/// or this checkout's `designers/dotwork-desktop/dist-embed` / `dist`.
+pub fn resolve_default_studio_ui_dir() -> Option<PathBuf> {
+    for env_key in [STUDIO_DIR_ENV, STUDIO_UI_DIR_ENV] {
+        if let Ok(raw) = std::env::var(env_key) {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() {
+                let p = PathBuf::from(trimmed);
+                if has_studio_entry(&p) {
+                    return absolute(&p).or(Some(p));
+                }
+            }
+        }
+    }
+    let repo_candidates = [
+        PathBuf::from(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../designers/dotwork-desktop/dist-embed"
+        )),
+        PathBuf::from(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../designers/dotwork-desktop/dist"
+        )),
+    ];
+    for candidate in repo_candidates {
+        if has_studio_entry(&candidate) {
+            return absolute(&candidate).or(Some(candidate));
+        }
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        for rel in [
+            "designers/dotwork-desktop/dist-embed",
+            "designers/dotwork-desktop/dist",
+        ] {
+            let candidate = cwd.join(rel);
+            if has_studio_entry(&candidate) {
+                return absolute(&candidate).or(Some(candidate));
+            }
+        }
+    }
+    None
+}
 
 pub const USAGE: &str = "\
 dotwork-serve: the Dotwork Studio over local HTTP, SSE and WebSocket (/api/dotwork/*).
@@ -33,11 +84,10 @@ Usage: dotwork-serve [options]
                     (an OS path list), else DOTWORK_PROJECTS_DIR.
   --spices DIR      The shared spice drawer skins compile with (libs/spices).
   --blob-root DIR   Where content-addressed blobs live (default: dotwork-blobs in the temp folder).
+  --studio DIR      Serve the built Studio page from DIR at /studio/ (alias: --ui-dir; default:
+                    DOTWORK_STUDIO_DIR / DOTWORK_STUDIO_UI_DIR, else this checkout's dist-embed or dist).
   --allow-remote    Allow --bind to a non-loopback address.
   --allow-host NAME Also answer requests whose Host or Origin is NAME (repeat for more).
-  --studio DIR      Serve the built single-session Studio page from DIR at /studio/
-                    (designers/dotwork-desktop/dist-embed; default: DOTWORK_STUDIO_DIR,
-                    else this checkout's dist-embed once built).
   --poll-ms N       Check open boards, looks and the gallery for changes every N ms (default 300;
                     0 turns watching off).
   -h, --help        This text.
@@ -61,7 +111,7 @@ pub struct ServerConfig {
     pub gallery_every: u32,
     /// Connections served at once (SSE and WebSocket subscribers count).
     pub max_connections: usize,
-    /// The built single-session Studio page, served at `/studio/`.
+    /// The built Studio web page directory, served at `/studio/`.
     pub studio_dir: Option<PathBuf>,
 }
 
@@ -80,13 +130,6 @@ impl Default for ServerConfig {
             studio_dir: None,
         }
     }
-}
-
-/// The Studio page built in the checkout this binary came from
-/// (`pnpm --filter @dotwork/desktop build:embed`), when it is there.
-fn checkout_studio_dir() -> Option<PathBuf> {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../designers/dotwork-desktop/dist-embed");
-    if dir.join("embed.html").is_file() { absolute(&dir) } else { None }
 }
 
 /// An absolute, lexically normal path: relative ones against the current folder.
@@ -187,7 +230,7 @@ impl ServerConfig {
                 }
                 "--spices" => config.spices_dir = absolute(std::path::Path::new(&value("a folder")?)),
                 "--blob-root" => config.blob_root = absolute(std::path::Path::new(&value("a folder")?)),
-                "--studio" => config.studio_dir = absolute(std::path::Path::new(&value("a folder")?)),
+                "--studio" | "--ui-dir" => config.studio_dir = absolute(std::path::Path::new(&value("a folder")?)),
                 "--allow-remote" => config.allow_remote = true,
                 "--allow-host" => config.allowed_hosts.push(value("a host name")?.to_ascii_lowercase()),
                 "--poll-ms" => {
@@ -202,13 +245,16 @@ impl ServerConfig {
             config.bind.set_port(port);
         }
         if config.studio_dir.is_none() {
-            config.studio_dir = std::env::var_os("DOTWORK_STUDIO_DIR")
-                .filter(|v| !v.is_empty())
-                .and_then(|v| absolute(std::path::Path::new(&v)))
-                .or_else(checkout_studio_dir);
+            config.studio_dir = resolve_default_studio_ui_dir();
         }
         config.roots = if flag_roots.is_empty() { ServerConfig::roots_from_env() } else { flag_roots };
         Ok(config)
+    }
+
+    /// Resolve a Studio UI directory: explicit override, `DOTWORK_STUDIO_DIR` / `DOTWORK_STUDIO_UI_DIR`,
+    /// or this checkout's `designers/dotwork-desktop/dist-embed` / `dist` directory if built.
+    pub fn resolved_ui_dir(&self) -> Option<PathBuf> {
+        self.studio_dir.clone().or_else(resolve_default_studio_ui_dir)
     }
 
     /// Refuses settings that would serve nothing, or serve beyond this machine unasked.

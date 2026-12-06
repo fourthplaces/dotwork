@@ -4,6 +4,7 @@ import { MachineProvider } from '@fourthplaces/machine/react';
 import { DotworkStudio, type DotworkStudioHandle } from '@dotwork/studio';
 import { DesktopWindow } from '@dotwork/ui';
 import { DesktopOverlays } from './components/DesktopOverlays';
+import { EmbedStudioView } from './components/EmbedStudioView';
 import { ExportPopover } from './components/ExportPopover';
 import { GalleryView } from './components/GalleryView';
 import { TabBar } from './components/TabBar';
@@ -269,16 +270,7 @@ export function App(): React.ReactElement {
   }, [machine]);
 
   if (!tauriEnv) {
-    return (
-      <div className="desk-browser-fallback">
-        <h1>Dotwork Desktop</h1>
-        <p>
-          Launch with <code>pnpm dev:desktop</code> to open the native macOS Tauri app with embedded{' '}
-          <code>dotwork-server</code> and the real <code>@dotwork/studio</code> +{' '}
-          <code>@dotwork/ui</code>.
-        </p>
-      </div>
-    );
+    return <EmbedStudioView />;
   }
 
   return (
