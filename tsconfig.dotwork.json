@@ -1,9 +1,6 @@
 {
   "extends": "./tsconfig.json",
   "include": [
-    "libs/machine/src/**/*.ts",
-    "libs/machine/src/**/*.tsx",
-    "libs/machine/test/**/*.ts",
     "libs/stage-protocol/src/**/*.ts",
     "libs/code-runtime/src/**/*.ts",
     "libs/code-runtime/test/**/*.ts",

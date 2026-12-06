@@ -1,7 +1,7 @@
 // Designer domain engine — single responsibility: orchestrate 2-pass "Watching it move" turns
 // against /api/designer/* and dispatch ONLY designer/* facts.
 
-import type { EngineCreator } from '@dotwork/machine';
+import type { EngineCreator } from '@fourthplaces/machine';
 import { makeShadedPalette, type StageHost } from '@dotwork/particle-host/protocol';
 import type { DotworkState } from '../../app/state.ts';
 import type { DotworkEvent } from '../../app/events.ts';

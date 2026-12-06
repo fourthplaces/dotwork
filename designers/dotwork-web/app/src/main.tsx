@@ -4,8 +4,8 @@
 
 import { createRoot } from 'react-dom/client';
 import '@dotwork/ui/styles.css';
-import { createMachine, type Stamped } from '@dotwork/machine';
-import { MachineProvider } from '@dotwork/machine/react';
+import { createMachine, type Stamped } from '@fourthplaces/machine';
+import { MachineProvider } from '@fourthplaces/machine/react';
 import {
   createMainStageHost,
   createWorkerStageHost,

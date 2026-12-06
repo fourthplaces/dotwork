@@ -1,4 +1,4 @@
-import type { Recipe } from '@dotwork/machine';
+import type { Recipe } from '@fourthplaces/machine';
 import type { DotworkState } from '../../app/state.ts';
 import type { DotworkEvent } from '../../app/events.ts';
 import type { NoteItem, VariationChoice } from './state.ts';

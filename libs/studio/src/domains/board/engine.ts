@@ -8,7 +8,7 @@
 // to the designer, never console noise. A server without these routes answers the one gallery probe
 // and is then left alone: no polling, no event stream, no thumbnails.
 
-import type { EngineCreator } from '@dotwork/machine';
+import type { EngineCreator } from '@fourthplaces/machine';
 import type { DotworkState } from '../../app/state.ts';
 import type { DotworkEvent } from '../../app/events.ts';
 import type { BoardContent } from './events.ts';

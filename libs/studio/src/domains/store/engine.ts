@@ -1,7 +1,7 @@
 // Store domain engine — single responsibility: persist & hydrate Studio data over /api/*.
 // Dispatches ONLY store/* facts. Every refusal dispatches store/callFailed (Unplug Rule 5).
 
-import type { EngineCreator } from '@dotwork/machine';
+import type { EngineCreator } from '@fourthplaces/machine';
 import type { DotworkState } from '../../app/state.ts';
 import type { DotworkEvent } from '../../app/events.ts';
 

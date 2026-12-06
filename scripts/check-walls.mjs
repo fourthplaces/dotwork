@@ -8,7 +8,6 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:pat
 const root = resolve(process.argv[2] === '--root' ? process.argv[3] : join(import.meta.dirname, '..'));
 
 const TARGET_ROOTS = [
-  'libs/machine',
   'libs/stage-protocol',
   'libs/particle-shapes',
   'libs/particle-host',
@@ -274,7 +273,7 @@ for (const f of all) {
       const badPkg =
         imp.spec === 'react' ||
         imp.spec === 'react-dom' ||
-        imp.spec.startsWith('@dotwork/machine') ||
+        imp.spec.startsWith('@fourthplaces/machine') ||
         imp.spec.startsWith('@dotwork/ui') ||
         imp.target.startsWith('designers/');
       if (badPkg) fail(3, f, `${f.pkgRoot.replace('libs/', '')} imports ${imp.spec} (must stay production-pure)`);
@@ -300,7 +299,7 @@ for (const f of all) {
   if (f.pkgRoot === 'libs/ui' && !f.rel.endsWith('.css')) {
     for (const imp of f.imports) {
       if (
-        imp.spec.startsWith('@dotwork/machine') ||
+        imp.spec.startsWith('@fourthplaces/machine') ||
         imp.spec.startsWith('@dotwork/studio') ||
         imp.target.startsWith('libs/studio') ||
         imp.target.startsWith('designers/')
