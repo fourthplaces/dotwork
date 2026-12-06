@@ -820,6 +820,22 @@ pub fn tools_list() -> Value {
             }
         }),
         json!({
+            "name": "dotwork_pc_refactor",
+            "description": "Apply (or dry-run preview) an atomic cross-file Paperclip graph refactor (`renameFile`, `deleteFile`, `renameImportAlias`, `pruneUnusedImports`, `renameComponent`, `deleteComponent`, `moveComponent`, `setComponentVisibility`, `renameProp`, `deleteProp`, `renamePropNamespace`, `renameSlot`, `deleteSlot`, `renameNamedElement`, `renameVariant`, `deleteVariant`, `renameDocVariant`, `renameTrigger`, `renameNamedTransition`, `renameToken`, `deleteToken`, `renameNamespace`, `renameMixin`, `deleteMixin`) across all `.pc` files and Room comment anchors in one undoable transaction.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "sessionId": { "type": "string" },
+                    "op": { "type": "object", "description": "Tagged paperclip::GraphMutationOp object (e.g. {\"op\":\"renameComponent\",\"file\":\"ui.pc\",\"old_name\":\"Btn\",\"new_name\":\"PrimaryBtn\"})." },
+                    "dryRun": { "type": "boolean", "description": "If true, validates and returns cross-file impact without mutating workspace state (default false)." },
+                    "baseRev": { "type": "integer" },
+                    "policy": { "type": "string", "enum": ["lastWriteWins", "rejectOnConflict", "mergeIfDisjoint"] },
+                    "includeSnapshot": { "type": "boolean" }
+                },
+                "required": ["sessionId", "op"]
+            }
+        }),
+        json!({
             "name": "paperclip_verify",
             "description": "AI-native compile + visual verify loop for Paperclip (`.pc`): parses, resolves multi-file imports (against an optional live `sessionId` workspace and/or inline `files`), validates with the real `paperclip` compiler (returning structured suggestive \"Did you mean?\" diagnostics immediately on any error), verifies target lowering (`html`, `dotwork/skin`, `dotwork/brushwork`), captures a live visual preview or motion filmstrip when a renderer is attached, and optionally stages the validated `.pc` into `StagingSet` (`stage: true`) for non-destructive Studio preview and 1-click user approval.",
             "inputSchema": {
@@ -2021,6 +2037,7 @@ pub async fn dispatch_session_tool(
                 "path": path,
                 "hotReloaded": outcome.hot_reloaded,
                 "diagnostics": outcome.diagnostics,
+                "refactorSuggestions": outcome.refactor_suggestions,
                 "snapshot": outcome.snapshot,
             })))
         }
@@ -2393,6 +2410,59 @@ pub async fn dispatch_session_tool(
                 obj.entry("diagnostics").or_insert_with(|| json!([]));
             }
             Ok(ToolReply::json(&resp))
+        }
+        "dotwork_pc_refactor" => {
+            let sid = str_arg("sessionId")?;
+            let op_val = args
+                .get("op")
+                .filter(|v| v.is_object())
+                .ok_or_else(|| "dotwork_pc_refactor requires an \"op\" object".to_string())?;
+            let op: paperclip::GraphMutationOp = serde_json::from_value(op_val.clone())
+                .map_err(|e| format!("Invalid dotwork_pc_refactor op: {e}"))?;
+            let dry_run = args
+                .get("dryRun")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let base_rev = ctx
+                .expected_rev
+                .or_else(|| args.get("baseRev").and_then(Value::as_u64));
+            let policy = args
+                .get("policy")
+                .and_then(|v| {
+                    serde_json::from_value::<crate::reconciler::ConflictPolicy>(v.clone()).ok()
+                })
+                .unwrap_or(crate::reconciler::ConflictPolicy::LastWriteWins);
+            let include_snapshot = args
+                .get("includeSnapshot")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let target_file = op.primary_file();
+            if !dry_run {
+                store.set_agent_selection_connection(
+                    &sid,
+                    &mcp_agent_id,
+                    conn_id,
+                    &mcp_client_name,
+                    Some(target_file.clone()),
+                    Some(target_file.clone()),
+                    ParticipantActivity {
+                        status: ActivityStatus::Proposing,
+                        label: Some(format!("Refactoring {target_file}")),
+                        target_scope: Some(target_file),
+                    },
+                    Some(60_000),
+                );
+            }
+            let result = store.apply_pc_graph_op_with_options(
+                &sid,
+                op,
+                ctx.actor.clone(),
+                base_rev,
+                policy,
+                dry_run,
+                include_snapshot,
+            )?;
+            Ok(ToolReply::json(&result))
         }
         "dotwork_pc_find" => {
             let sid = str_arg("sessionId")?;

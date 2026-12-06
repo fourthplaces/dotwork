@@ -162,6 +162,8 @@ fn infer_asset_media_type(key: &str) -> &'static str {
 impl DotworkSessionService for GrpcSessionServer {
     type SubscribeEventsStream =
         Pin<Box<dyn Stream<Item = Result<SessionEventMessage, Status>> + Send + 'static>>;
+    type StreamPcStream =
+        Pin<Box<dyn Stream<Item = Result<StreamPcAck, Status>> + Send + 'static>>;
 
     async fn open_session(
         &self,
@@ -693,5 +695,273 @@ impl DotworkSessionService for GrpcSessionServer {
             }
         });
         Ok(Response::new(Box::pin(stream)))
+    }
+
+    async fn refactor_pc(
+        &self,
+        request: Request<RefactorPcRequest>,
+    ) -> Result<Response<RefactorPcReply>, Status> {
+        self.authorize(request.metadata())?;
+        let req = request.into_inner();
+        let op: paperclip::GraphMutationOp = serde_json::from_str(&req.op_json)
+            .map_err(|e| Status::invalid_argument(format!("Invalid op_json: {e}")))?;
+        let origin = if req.origin.trim().is_empty() {
+            "designer"
+        } else {
+            req.origin.as_str()
+        };
+        let actor = crate::reconciler::Actor::from_origin(origin);
+        let expected_rev = (req.expected_rev > 0).then_some(req.expected_rev);
+        let policy = if req.policy.trim().is_empty() {
+            crate::reconciler::ConflictPolicy::LastWriteWins
+        } else {
+            serde_json::from_value::<crate::reconciler::ConflictPolicy>(Value::String(
+                req.policy.clone(),
+            ))
+            .unwrap_or(crate::reconciler::ConflictPolicy::LastWriteWins)
+        };
+        let store = self.store.clone();
+        let session_id = req.session_id.clone();
+        let dry_run = req.dry_run;
+        let include_snapshot = req.include_snapshot;
+        let res = tokio::task::spawn_blocking(move || {
+            store.apply_pc_graph_op_with_options(
+                &session_id,
+                op,
+                actor,
+                expected_rev,
+                policy,
+                dry_run,
+                include_snapshot,
+            )
+        })
+        .await
+        .map_err(|e| Status::internal(e.to_string()))?;
+
+        match res {
+            Ok(val) => {
+                let str_vec = |k: &str| -> Vec<String> {
+                    val.get(k)
+                        .and_then(Value::as_array)
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(Value::as_str)
+                                .map(str::to_string)
+                                .collect()
+                        })
+                        .unwrap_or_default()
+                };
+                Ok(Response::new(RefactorPcReply {
+                    ok: true,
+                    error: String::new(),
+                    session_id: req.session_id,
+                    rev: val.get("rev").and_then(Value::as_u64).unwrap_or(0),
+                    dry_run: val.get("dryRun").and_then(Value::as_bool).unwrap_or(dry_run),
+                    changed_files: str_vec("changedFiles"),
+                    added_files: str_vec("addedFiles"),
+                    removed_files: str_vec("removedFiles"),
+                    impact_json: val
+                        .get("impact")
+                        .map(Value::to_string)
+                        .unwrap_or_default(),
+                    external_api_impacts_json: val
+                        .get("externalApiImpacts")
+                        .map(Value::to_string)
+                        .unwrap_or_default(),
+                    anchor_rewrites_json: val
+                        .get("anchorRewrites")
+                        .map(Value::to_string)
+                        .unwrap_or_default(),
+                    snapshot_json: val
+                        .get("snapshot")
+                        .map(Value::to_string)
+                        .unwrap_or_default(),
+                }))
+            }
+            Err(error) => Ok(Response::new(RefactorPcReply {
+                ok: false,
+                error,
+                session_id: req.session_id,
+                rev: 0,
+                dry_run,
+                changed_files: Vec::new(),
+                added_files: Vec::new(),
+                removed_files: Vec::new(),
+                impact_json: String::new(),
+                external_api_impacts_json: String::new(),
+                anchor_rewrites_json: String::new(),
+                snapshot_json: String::new(),
+            })),
+        }
+    }
+
+    async fn stream_pc(
+        &self,
+        request: Request<tonic::Streaming<StreamPcChunkRequest>>,
+    ) -> Result<Response<Self::StreamPcStream>, Status> {
+        self.authorize(request.metadata())?;
+        let mut inbound = request.into_inner();
+        let store = self.store.clone();
+        let (tx, rx) = tokio::sync::mpsc::channel::<Result<StreamPcAck, Status>>(64);
+
+        tokio::spawn(async move {
+            // Track open ephemeral streams so unexpected disconnects cleanly abort uncommitted buffers.
+            let mut active: std::collections::HashMap<(String, String, String), crate::reconciler::Actor> =
+                std::collections::HashMap::new();
+
+            while let Some(item) = inbound.next().await {
+                let req = match item {
+                    Ok(r) => r,
+                    Err(status) => {
+                        let _ = tx.send(Err(status)).await;
+                        break;
+                    }
+                };
+                let origin = if req.origin.trim().is_empty() {
+                    "stream"
+                } else {
+                    req.origin.as_str()
+                };
+                let actor = crate::reconciler::Actor::from_origin(origin);
+                let mode = if req.mode.trim().is_empty() {
+                    "replace".to_string()
+                } else {
+                    req.mode.clone()
+                };
+                let sid_opt = (!req.stream_id.trim().is_empty()).then(|| req.stream_id.clone());
+                let base_rev = (req.base_rev > 0).then_some(req.base_rev);
+                let store_clone = store.clone();
+                let session_id = req.session_id.clone();
+                let path = req.path.clone();
+                let mode_clone = mode.clone();
+                let chunk = req.chunk.clone();
+                let actor_clone = actor.clone();
+                let sid_opt_clone = sid_opt.clone();
+                let include_snapshot = req.include_snapshot;
+
+                let res = tokio::task::spawn_blocking(move || {
+                    store_clone.stream_pc_chunk_with_options(
+                        &session_id,
+                        &path,
+                        &mode_clone,
+                        &chunk,
+                        actor_clone,
+                        sid_opt_clone.as_deref(),
+                        base_rev,
+                        include_snapshot,
+                    )
+                })
+                .await;
+
+                let ack = match res {
+                    Ok(Ok(val)) => {
+                        let resolved_stream_id = val
+                            .get("streamId")
+                            .and_then(Value::as_str)
+                            .map(str::to_string)
+                            .unwrap_or_else(|| {
+                                sid_opt
+                                    .clone()
+                                    .unwrap_or_else(|| format!("{}:{}", actor.id, req.path))
+                            });
+                        let key = (
+                            req.session_id.clone(),
+                            req.path.clone(),
+                            resolved_stream_id.clone(),
+                        );
+                        if mode == "commit" || mode == "abort" {
+                            active.remove(&key);
+                        } else {
+                            active.insert(key, actor);
+                        }
+                        StreamPcAck {
+                            ok: true,
+                            error: String::new(),
+                            session_id: req.session_id,
+                            stream_id: resolved_stream_id,
+                            path: val
+                                .get("path")
+                                .and_then(Value::as_str)
+                                .unwrap_or(&req.path)
+                                .to_string(),
+                            mode,
+                            rev: val.get("rev").and_then(Value::as_u64).unwrap_or(0),
+                            applied: val.get("applied").and_then(Value::as_bool).unwrap_or(false),
+                            hot_reloaded: val
+                                .get("hotReloaded")
+                                .and_then(Value::as_bool)
+                                .unwrap_or(false),
+                            patch_count: val
+                                .get("patchCount")
+                                .and_then(Value::as_u64)
+                                .unwrap_or(0) as u32,
+                            diagnostics_json: val
+                                .get("diagnostics")
+                                .map(Value::to_string)
+                                .unwrap_or_default(),
+                            refactor_suggestions_json: val
+                                .get("refactorSuggestions")
+                                .map(Value::to_string)
+                                .unwrap_or_default(),
+                            snapshot_json: val
+                                .get("snapshot")
+                                .map(Value::to_string)
+                                .unwrap_or_default(),
+                        }
+                    }
+                    Ok(Err(error)) => StreamPcAck {
+                        ok: false,
+                        error,
+                        session_id: req.session_id,
+                        stream_id: req.stream_id,
+                        path: req.path,
+                        mode,
+                        rev: 0,
+                        applied: false,
+                        hot_reloaded: false,
+                        patch_count: 0,
+                        diagnostics_json: String::new(),
+                        refactor_suggestions_json: String::new(),
+                        snapshot_json: String::new(),
+                    },
+                    Err(join_err) => StreamPcAck {
+                        ok: false,
+                        error: join_err.to_string(),
+                        session_id: req.session_id,
+                        stream_id: req.stream_id,
+                        path: req.path,
+                        mode,
+                        rev: 0,
+                        applied: false,
+                        hot_reloaded: false,
+                        patch_count: 0,
+                        diagnostics_json: String::new(),
+                        refactor_suggestions_json: String::new(),
+                        snapshot_json: String::new(),
+                    },
+                };
+
+                if tx.send(Ok(ack)).await.is_err() {
+                    break;
+                }
+            }
+
+            // Cleanly abort any uncommitted ephemeral stream buffers if the gRPC client disconnected early.
+            for ((session_id, path, stream_id), actor) in active {
+                let _ = store.stream_pc_chunk_with_options(
+                    &session_id,
+                    &path,
+                    "abort",
+                    "",
+                    actor,
+                    Some(&stream_id),
+                    None,
+                    false,
+                );
+            }
+        });
+
+        let out_stream = tokio_stream::wrappers::ReceiverStream::new(rx);
+        Ok(Response::new(Box::pin(out_stream)))
     }
 }

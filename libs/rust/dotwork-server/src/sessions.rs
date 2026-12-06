@@ -2489,7 +2489,31 @@ impl SessionStore {
         base_rev: Option<u64>,
         policy: ConflictPolicy,
     ) -> Result<Value, String> {
-        let mut graph = {
+        self.apply_pc_graph_op_with_options(
+            session_id,
+            op,
+            actor,
+            base_rev,
+            policy,
+            false,
+            true,
+        )
+    }
+
+    /// Apply (or dry-run preview) a cross-file [`paperclip::GraphMutationOp`] atomically
+    /// through the unified [`SessionReconciler`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn apply_pc_graph_op_with_options(
+        &self,
+        session_id: &str,
+        op: paperclip::GraphMutationOp,
+        actor: Actor,
+        base_rev: Option<u64>,
+        policy: ConflictPolicy,
+        dry_run: bool,
+        include_snapshot: bool,
+    ) -> Result<Value, String> {
+        let (mut graph, current_rev, current_snap) = {
             let guard = self.sessions.read().expect("session lock");
             let s = guard
                 .get(session_id)
@@ -2507,14 +2531,41 @@ impl SessionStore {
                 .find(|e| e.active)
                 .map(|e| paperclip::semantic::normalize_path(&e.path))
                 .unwrap_or_else(|| op.primary_file());
-            paperclip::PcGraph {
-                entry,
-                documents: docs,
-            }
+            let snap = if dry_run && include_snapshot {
+                Some(s.snapshot_json())
+            } else {
+                None
+            };
+            (
+                paperclip::PcGraph {
+                    entry,
+                    documents: docs,
+                },
+                s.rev,
+                snap,
+            )
         };
 
         let graph_outcome =
             paperclip::apply_graph_op(&mut graph, &op).map_err(|e| e.to_string())?;
+
+        if dry_run {
+            let mut resp = json!({
+                "ok": true,
+                "dryRun": true,
+                "rev": current_rev,
+                "changedFiles": graph_outcome.changed_files,
+                "addedFiles": graph_outcome.added_files,
+                "removedFiles": graph_outcome.removed_files,
+                "impact": graph_outcome.impact,
+                "externalApiImpacts": graph_outcome.external_api_impacts,
+                "anchorRewrites": graph_outcome.anchor_rewrites,
+            });
+            if let Some(snap) = current_snap {
+                resp["snapshot"] = snap;
+            }
+            return Ok(resp);
+        }
 
         // Translate the multi-file graph diff into ONE atomic StateOp batch for SessionReconciler
         let mut state_ops: Vec<StateOp> = Vec::new();
@@ -2535,15 +2586,21 @@ impl SessionStore {
         }
 
         if state_ops.is_empty() {
-            let rev = self
-                .sessions
-                .read()
-                .expect("session lock")
-                .get(session_id)
-                .map(|s| s.rev)
-                .unwrap_or(0);
-            return Ok(json!({
+            let (rev, snap) = {
+                let guard = self.sessions.read().expect("session lock");
+                let s = guard.get(session_id);
+                (
+                    s.map(|x| x.rev).unwrap_or(0),
+                    if include_snapshot {
+                        s.map(|x| x.snapshot_json())
+                    } else {
+                        None
+                    },
+                )
+            };
+            let mut resp = json!({
                 "ok": true,
+                "dryRun": false,
                 "rev": rev,
                 "changedFiles": [],
                 "addedFiles": [],
@@ -2551,7 +2608,11 @@ impl SessionStore {
                 "impact": graph_outcome.impact,
                 "externalApiImpacts": graph_outcome.external_api_impacts,
                 "anchorRewrites": graph_outcome.anchor_rewrites,
-            }));
+            });
+            if let Some(snap) = snap {
+                resp["snapshot"] = snap;
+            }
+            return Ok(resp);
         }
 
         let label = format!("Graph refactor ({})", op.primary_file());
@@ -2591,8 +2652,9 @@ impl SessionStore {
                     }
                 }
                 let wo = rec.write_outcome;
-                Ok(json!({
+                let mut resp = json!({
                     "ok": true,
+                    "dryRun": false,
                     "rev": rec.rev,
                     "changedFiles": graph_outcome.changed_files,
                     "addedFiles": graph_outcome.added_files,
@@ -2603,8 +2665,11 @@ impl SessionStore {
                     "hotReloaded": wo.as_ref().map(|w| w.hot_reloaded).unwrap_or(false),
                     "diagnostics": wo.as_ref().map(|w| &w.diagnostics),
                     "htmlPatchesByCanvas": wo.as_ref().map(|w| &w.html_patches_by_canvas),
-                    "snapshot": rec.snapshot,
-                }))
+                });
+                if include_snapshot {
+                    resp["snapshot"] = rec.snapshot;
+                }
+                Ok(resp)
             }
             ReconcileStatus::Blocked { conflicts } => Err(format!(
                 "Graph refactor blocked by reconciler conflicts: {conflicts:?}"
@@ -5526,6 +5591,7 @@ public component {comp_name} {{\n\
                 command,
                 "doc.mutate"
                     | "pc.mutate"
+                    | "pc.refactor"
                     | "brushwork.entity.transform"
                     | "params.set"
                     | "roles.set"
@@ -6118,6 +6184,53 @@ public component {comp_name} {{\n\
                         false,
                     )?;
                     return finish_reconciled_command(self, session_id, command, origin, params, outcome);
+                }
+                "pc.refactor" => {
+                    let op_val = params
+                        .get("op")
+                        .filter(|v| v.is_object())
+                        .unwrap_or(params);
+                    let op: paperclip::GraphMutationOp = serde_json::from_value(op_val.clone())
+                        .map_err(|e| format!("Invalid pc.refactor op: {e}"))?;
+                    let dry_run = params
+                        .get("dryRun")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    let policy = parse_conflict_policy(params);
+                    let actor = Actor::from_origin(origin);
+                    drop(guard);
+                    let mut res = self.apply_pc_graph_op_with_options(
+                        session_id,
+                        op,
+                        actor,
+                        expected_rev,
+                        policy,
+                        dry_run,
+                        true,
+                    )?;
+                    let rev = res.get("rev").and_then(Value::as_u64).unwrap_or(0);
+                    let mut snap = res
+                        .as_object_mut()
+                        .and_then(|o| o.remove("snapshot"))
+                        .unwrap_or_else(|| json!({}));
+                    if let Some(obj) = snap.as_object_mut() {
+                        obj.insert("refactorResult".to_string(), res.clone());
+                    }
+                    if !dry_run {
+                        self.emit(
+                            session_id,
+                            "command_applied",
+                            rev,
+                            json!({
+                                "command": command,
+                                "origin": origin,
+                                "rev": rev,
+                                "params": params,
+                                "refactorResult": res,
+                            }),
+                        );
+                    }
+                    return Ok((rev, snap));
                 }
                 "brushwork.entity.transform" => {
                     let path = params

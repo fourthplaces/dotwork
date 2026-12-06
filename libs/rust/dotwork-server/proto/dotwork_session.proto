@@ -18,6 +18,8 @@ service DotworkSessionService {
   rpc RunVision(VisionRequest) returns (VisionReply);
   rpc GetCapabilities(Empty) returns (CapabilitiesReply);
   rpc SubscribeEvents(SessionIdRequest) returns (stream SessionEventMessage);
+  rpc RefactorPc(RefactorPcRequest) returns (RefactorPcReply);
+  rpc StreamPc(stream StreamPcChunkRequest) returns (stream StreamPcAck);
 }
 
 message Empty {}
@@ -221,4 +223,61 @@ message SessionEventMessage {
   string event_type = 3;
   uint64 rev = 4;
   string payload_json = 5;
+}
+
+message RefactorPcRequest {
+  string session_id = 1;
+  // JSON-encoded paperclip::GraphMutationOp (e.g. {"op":"renameComponent",...}).
+  string op_json = 2;
+  // When true, validates and returns full cross-file impact without mutating session state.
+  bool dry_run = 3;
+  string origin = 4;
+  uint64 expected_rev = 5;
+  // Optional conflict policy ("lastWriteWins" | "rejectOnConflict" | "mergeIfDisjoint").
+  string policy = 6;
+  bool include_snapshot = 7;
+}
+
+message RefactorPcReply {
+  bool ok = 1;
+  string error = 2;
+  string session_id = 3;
+  uint64 rev = 4;
+  bool dry_run = 5;
+  repeated string changed_files = 6;
+  repeated string added_files = 7;
+  repeated string removed_files = 8;
+  string impact_json = 9;
+  string external_api_impacts_json = 10;
+  string anchor_rewrites_json = 11;
+  string snapshot_json = 12;
+}
+
+message StreamPcChunkRequest {
+  string session_id = 1;
+  // Relative .pc path under pc/ (e.g. "components/button.pc").
+  string path = 2;
+  // "replace" | "append" | "commit" | "abort"
+  string mode = 3;
+  string chunk = 4;
+  string origin = 5;
+  string stream_id = 6;
+  uint64 base_rev = 7;
+  bool include_snapshot = 8;
+}
+
+message StreamPcAck {
+  bool ok = 1;
+  string error = 2;
+  string session_id = 3;
+  string stream_id = 4;
+  string path = 5;
+  string mode = 6;
+  uint64 rev = 7;
+  bool applied = 8;
+  bool hot_reloaded = 9;
+  uint32 patch_count = 10;
+  string diagnostics_json = 11;
+  string refactor_suggestions_json = 12;
+  string snapshot_json = 13;
 }

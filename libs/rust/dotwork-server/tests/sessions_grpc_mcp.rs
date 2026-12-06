@@ -3691,3 +3691,310 @@ public component Card {
         other => panic!("unexpected anchor: {other:?}"),
     }
 }
+
+#[tokio::test]
+async fn grpc_refactor_pc_and_dispatch_command_unity() {
+    use dotwork_server::grpc::pb::dotwork_session_service_client::DotworkSessionServiceClient;
+    use dotwork_server::grpc::pb::{CommandRequest, OpenSessionRequest, RefactorPcRequest};
+
+    let store = SessionStore::new(
+        LlmDesignerProvider::from_env(),
+        AutoVisionProvider::from_env(),
+        false,
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind grpc");
+    let addr = listener.local_addr().expect("local addr");
+    let incoming = TcpListenerStream::new(listener);
+    let grpc_svc = GrpcSessionServer::new(store.clone()).into_service();
+    let server_task = tokio::spawn(async move {
+        tonic::transport::Server::builder()
+            .add_service(grpc_svc)
+            .serve_with_incoming(incoming)
+            .await
+            .expect("grpc server");
+    });
+
+    let mut client = DotworkSessionServiceClient::connect(format!("http://{addr}"))
+        .await
+        .expect("connect grpc");
+
+    let opened = client
+        .open_session(OpenSessionRequest {
+            title: "gRPC Refactor Unity".into(),
+            ..Default::default()
+        })
+        .await
+        .expect("open session")
+        .into_inner();
+    assert!(opened.ok, "{}", opened.error);
+    let sid = opened.session_id;
+
+    let tok_pc = "target html\npublic token accent = #2563eb\n";
+    let ui_pc = "target html\nimport \"./tokens.pc\" as t\npublic component Btn {\n  render button {\n    style { color: t.accent }\n    text \"Go\"\n  }\n}\n";
+    let page_pc = "target html\nimport \"./ui.pc\" as ui\npublic component Page {\n  render div { ui.Btn }\n}\n";
+    store.write_pc_file(&sid, "tokens.pc", tok_pc, "designer").unwrap();
+    store.write_pc_file(&sid, "ui.pc", ui_pc, "designer").unwrap();
+    store.write_pc_file(&sid, "page.pc", page_pc, "designer").unwrap();
+
+    let (rev_before, _) = store.snapshot(&sid).unwrap();
+
+    // 1. Typed gRPC RefactorPc dry-run previews cross-file impact without mutating state
+    let rename_btn_op = json!({
+        "op": "renameComponent",
+        "file": "ui.pc",
+        "old_name": "Btn",
+        "new_name": "PrimaryBtn",
+    });
+    let dry = client
+        .refactor_pc(RefactorPcRequest {
+            session_id: sid.clone(),
+            op_json: rename_btn_op.to_string(),
+            dry_run: true,
+            origin: "designer".into(),
+            expected_rev: 0,
+            policy: String::new(),
+            include_snapshot: false,
+        })
+        .await
+        .expect("grpc dry-run refactor")
+        .into_inner();
+    assert!(dry.ok, "{}", dry.error);
+    assert!(dry.dry_run);
+    assert_eq!(dry.rev, rev_before, "dry-run must not bump rev");
+    assert!(dry.changed_files.contains(&"ui.pc".to_string()));
+    assert!(dry.changed_files.contains(&"page.pc".to_string()));
+    assert!(store.read_pc_file(&sid, "page.pc").unwrap().unwrap().contains("ui.Btn"));
+
+    // 2. Typed gRPC RefactorPc commit updates ui.pc + page.pc atomically
+    let applied = client
+        .refactor_pc(RefactorPcRequest {
+            session_id: sid.clone(),
+            op_json: rename_btn_op.to_string(),
+            dry_run: false,
+            origin: "designer".into(),
+            expected_rev: 0,
+            policy: String::new(),
+            include_snapshot: true,
+        })
+        .await
+        .expect("grpc commit refactor")
+        .into_inner();
+    assert!(applied.ok, "{}", applied.error);
+    assert!(!applied.dry_run);
+    assert!(applied.rev > rev_before);
+    assert!(store.read_pc_file(&sid, "ui.pc").unwrap().unwrap().contains("component PrimaryBtn"));
+    assert!(store.read_pc_file(&sid, "page.pc").unwrap().unwrap().contains("ui.PrimaryBtn"));
+
+    // 3. Canonical DispatchCommand("pc.refactor") works identically over gRPC (and WS / HTTP /command)
+    let cmd_reply = client
+        .dispatch_command(CommandRequest {
+            session_id: sid.clone(),
+            command: "pc.refactor".into(),
+            params_json: json!({
+                "op": {
+                    "op": "renameToken",
+                    "file": "tokens.pc",
+                    "old_name": "accent",
+                    "new_name": "brand",
+                }
+            })
+            .to_string(),
+            origin: "designer".into(),
+            expected_rev: 0,
+        })
+        .await
+        .expect("grpc dispatch pc.refactor")
+        .into_inner();
+    assert!(cmd_reply.ok, "{}", cmd_reply.error);
+    let snap: Value = serde_json::from_str(&cmd_reply.snapshot_json).unwrap();
+    assert!(snap["refactorResult"]["changedFiles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|v| v == "ui.pc"));
+    assert!(store.read_pc_file(&sid, "tokens.pc").unwrap().unwrap().contains("token brand"));
+    assert!(store.read_pc_file(&sid, "ui.pc").unwrap().unwrap().contains("t.brand"));
+
+    // 4. Single per-actor undo via DispatchCommand rolls back both tokens.pc & ui.pc atomically
+    let undo_reply = client
+        .dispatch_command(CommandRequest {
+            session_id: sid.clone(),
+            command: "undo.actor".into(),
+            params_json: "{}".into(),
+            origin: "designer".into(),
+            expected_rev: 0,
+        })
+        .await
+        .expect("grpc undo.actor")
+        .into_inner();
+    assert!(undo_reply.ok, "{}", undo_reply.error);
+    assert!(store.read_pc_file(&sid, "tokens.pc").unwrap().unwrap().contains("token accent"));
+    assert!(store.read_pc_file(&sid, "ui.pc").unwrap().unwrap().contains("t.accent"));
+
+    server_task.abort();
+}
+
+#[tokio::test]
+async fn grpc_bidirectional_stream_pc_and_mcp_pc_refactor() {
+    use dotwork_server::grpc::pb::dotwork_session_service_client::DotworkSessionServiceClient;
+    use dotwork_server::grpc::pb::{OpenSessionRequest, StreamPcChunkRequest};
+    use tokio_stream::wrappers::ReceiverStream;
+    use tokio_stream::StreamExt as _;
+
+    let store = SessionStore::new(
+        LlmDesignerProvider::from_env(),
+        AutoVisionProvider::from_env(),
+        false,
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind grpc");
+    let addr = listener.local_addr().expect("local addr");
+    let incoming = TcpListenerStream::new(listener);
+    let grpc_svc = GrpcSessionServer::new(store.clone()).into_service();
+    let server_task = tokio::spawn(async move {
+        tonic::transport::Server::builder()
+            .add_service(grpc_svc)
+            .serve_with_incoming(incoming)
+            .await
+            .expect("grpc server");
+    });
+
+    let mut client = DotworkSessionServiceClient::connect(format!("http://{addr}"))
+        .await
+        .expect("connect grpc");
+
+    let opened = client
+        .open_session(OpenSessionRequest {
+            title: "gRPC StreamPc + MCP Refactor".into(),
+            ..Default::default()
+        })
+        .await
+        .expect("open session")
+        .into_inner();
+    let sid = opened.session_id;
+
+    let ui_v1 = "target html\npublic component Badge {\n  render span { text \"New\" }\n}\n";
+    let page_pc = "target html\nimport \"./ui.pc\" as ui\npublic component Page {\n  render div { ui.Badge }\n}\n";
+    store.write_pc_file(&sid, "ui.pc", ui_v1, "designer").unwrap();
+    store.write_pc_file(&sid, "page.pc", page_pc, "designer").unwrap();
+
+    // 1. Bidirectional gRPC StreamPc: stream partial AST chunks, then commit with rename suggestion
+    let (tx, rx) = tokio::sync::mpsc::channel::<StreamPcChunkRequest>(8);
+    let mut acks = client
+        .stream_pc(ReceiverStream::new(rx))
+        .await
+        .expect("open StreamPc")
+        .into_inner();
+
+    tx.send(StreamPcChunkRequest {
+        session_id: sid.clone(),
+        path: "ui.pc".into(),
+        mode: "replace".into(),
+        chunk: "target html\npublic component Pill {\n  render span { text \"Live".into(),
+        origin: "ide:vscode".into(),
+        stream_id: "vscode-1".into(),
+        base_rev: 0,
+        include_snapshot: false,
+    })
+    .await
+    .unwrap();
+    let ack1 = acks.next().await.expect("ack1").expect("ok ack1");
+    assert!(ack1.ok, "{}", ack1.error);
+    assert_eq!(ack1.mode, "replace");
+    assert!(ack1.applied, "partial unclosed .pc must recover live");
+
+    tx.send(StreamPcChunkRequest {
+        session_id: sid.clone(),
+        path: "ui.pc".into(),
+        mode: "append".into(),
+        chunk: "\" }\n}\n".into(),
+        origin: "ide:vscode".into(),
+        stream_id: "vscode-1".into(),
+        base_rev: 0,
+        include_snapshot: false,
+    })
+    .await
+    .unwrap();
+    let ack2 = acks.next().await.expect("ack2").expect("ok ack2");
+    assert!(ack2.ok, "{}", ack2.error);
+    assert!(ack2.applied);
+
+    tx.send(StreamPcChunkRequest {
+        session_id: sid.clone(),
+        path: "ui.pc".into(),
+        mode: "commit".into(),
+        chunk: String::new(),
+        origin: "ide:vscode".into(),
+        stream_id: "vscode-1".into(),
+        base_rev: 0,
+        include_snapshot: false,
+    })
+    .await
+    .unwrap();
+    let ack3 = acks.next().await.expect("ack3").expect("ok ack3");
+    assert!(ack3.ok, "{}", ack3.error);
+    assert_eq!(ack3.mode, "commit");
+    assert!(ack3.applied);
+    let suggestions: Value = serde_json::from_str(&ack3.refactor_suggestions_json).unwrap();
+    assert!(
+        suggestions
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["suggestedOp"]["op"] == "renameComponent"
+                && s["suggestedOp"]["old_name"] == "Badge"
+                && s["suggestedOp"]["new_name"] == "Pill"),
+        "expected renameComponent suggestion on StreamPc commit, got {suggestions}"
+    );
+    drop(tx);
+
+    // 2. MCP dotwork_pc_refactor executes a clean cross-file rename via the same engine
+    store.write_pc_file(&sid, "ui.pc", ui_v1, "designer").unwrap();
+    let mcp_ctx = dotwork_server::room::CallContext::mcp_agent(
+        "antigravity",
+        "Antigravity",
+        "conn-refactor",
+        dotwork_server::room::ToolPolicy::Owner,
+    );
+    let mcp_dry = mcp::dispatch_session_tool(
+        &store,
+        &mcp_ctx,
+        "dotwork_pc_refactor",
+        json!({
+            "sessionId": sid,
+            "dryRun": true,
+            "op": {
+                "op": "renameComponent",
+                "file": "ui.pc",
+                "old_name": "Badge",
+                "new_name": "StatusPill",
+            }
+        }),
+    )
+    .await
+    .expect("mcp dry-run refactor");
+    assert_eq!(mcp_dry.first_json()["dryRun"], true);
+    assert!(store.read_pc_file(&sid, "page.pc").unwrap().unwrap().contains("ui.Badge"));
+
+    let mcp_apply = mcp::dispatch_session_tool(
+        &store,
+        &mcp_ctx,
+        "dotwork_pc_refactor",
+        json!({
+            "sessionId": sid,
+            "dryRun": false,
+            "op": {
+                "op": "renameComponent",
+                "file": "ui.pc",
+                "old_name": "Badge",
+                "new_name": "StatusPill",
+            }
+        }),
+    )
+    .await
+    .expect("mcp commit refactor");
+    assert_eq!(mcp_apply.first_json()["ok"], true);
+    assert!(store.read_pc_file(&sid, "ui.pc").unwrap().unwrap().contains("component StatusPill"));
+    assert!(store.read_pc_file(&sid, "page.pc").unwrap().unwrap().contains("ui.StatusPill"));
+
+    server_task.abort();
+}

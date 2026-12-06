@@ -861,6 +861,31 @@ export class DotworkSessionClient {
     return this.dispatch('pc.mutate', { path, ops, ...(label ? { label } : {}) }, origin);
   }
 
+  /**
+   * Apply (or dry-run preview) an atomic cross-file Paperclip graph refactor through the
+   * canonical `pc.refactor` session command (shared with gRPC `DispatchCommand` / `RefactorPc` and WebSocket).
+   */
+  async refactorPc(
+    op: Record<string, unknown>,
+    options: {
+      dryRun?: boolean;
+      policy?: 'lastWriteWins' | 'rejectOnConflict' | 'mergeIfDisjoint';
+      origin?: 'designer' | 'host';
+      expectedRev?: number;
+    } = {},
+  ): Promise<StudioSessionSnapshot> {
+    return this.dispatch(
+      'pc.refactor',
+      {
+        op,
+        ...(options.dryRun !== undefined ? { dryRun: options.dryRun } : {}),
+        ...(options.policy ? { policy: options.policy } : {}),
+      },
+      options.origin ?? 'designer',
+      options.expectedRev,
+    );
+  }
+
   /** Create a Room thread (optionally anchored to an HTML component/element or Stage entity). */
   async createRoomThread(req: {
     id?: string;
