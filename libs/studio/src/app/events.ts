@@ -14,6 +14,7 @@ import type { WindowEvent } from '../domains/window/events.ts';
 import type { PipelineEvent } from '../domains/pipeline/events.ts';
 import type { BoardEvent } from '../domains/board/events.ts';
 import type { ArtworkEvent } from '../domains/artwork/events.ts';
+import type { SessionDomainEvent } from '../domains/session/events.ts';
 
 export type DotworkEvent =
   | WorkspaceEvent
@@ -29,4 +30,5 @@ export type DotworkEvent =
   | WindowEvent
   | PipelineEvent
   | BoardEvent
-  | ArtworkEvent;
+  | ArtworkEvent
+  | SessionDomainEvent;

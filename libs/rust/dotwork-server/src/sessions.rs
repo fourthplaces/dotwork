@@ -222,6 +222,7 @@ pub struct SessionStore {
     fallback_renderer: Option<Arc<dyn FrameRenderer>>,
     active_exports: std::sync::Mutex<HashMap<String, (String, ExportFormat)>>,
     feedback: Arc<crate::feedback::FeedbackStore>,
+    live_host: live_view::Host,
     grpc_enabled: bool,
 }
 
@@ -256,12 +257,17 @@ impl SessionStore {
             fallback_renderer,
             active_exports: std::sync::Mutex::new(HashMap::new()),
             feedback: Arc::new(crate::feedback::FeedbackStore::from_env()),
+            live_host: crate::live_views::build_live_host(),
             grpc_enabled,
         })
     }
 
     pub fn feedback(&self) -> &Arc<crate::feedback::FeedbackStore> {
         &self.feedback
+    }
+
+    pub fn live_host(&self) -> &live_view::Host {
+        &self.live_host
     }
 
     /// Record a structured feedback/refinement item, automatically enriching it with live
@@ -3936,6 +3942,14 @@ public component {comp_name} {{\n\
             .get(session_id)
             .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
         Ok(s.conversations.get(thread_name).cloned().unwrap_or_default())
+    }
+
+    pub fn read_staging(&self, session_id: &str) -> Result<StagingSet, String> {
+        let guard = self.sessions.read().expect("session lock");
+        let s = guard
+            .get(session_id)
+            .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+        Ok(s.staging.clone())
     }
 
     pub fn dispatch_command(

@@ -1,0 +1,115 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import { createMachine } from '@fourthplaces/machine';
+import { initialState, type DotworkState } from '../src/app/state.ts';
+import type { DotworkEvent } from '../src/app/events.ts';
+import { rootReducer } from '../src/app/reducer.ts';
+
+function makeMachine() {
+  return createMachine<DotworkState, DotworkEvent>({
+    reducer: rootReducer,
+    engines: [],
+    initialState,
+    deps: {},
+  });
+}
+
+describe('Studio session domain reducer (pure @fourthplaces/machine slice)', () => {
+  it('reduces staging proposals, preview changes, and clear cleanly', () => {
+    const m = makeMachine();
+    assert.deepEqual(m.getState().session.staging, { proposals: [], previewingId: null });
+
+    m.dispatch({
+      type: 'session/stagingUpdated',
+      staging: {
+        proposals: [
+          { id: 'v1', label: 'Warm Lantern', rationale: 'Softer golden rim', patch: {} },
+          { id: 'v2', label: 'Deep Indigo', rationale: 'Cooler dusk', patch: {} },
+        ],
+        previewingId: null,
+      },
+    });
+    assert.equal(m.getState().session.staging.proposals.length, 2);
+    assert.equal(m.getState().session.staging.previewingId, null);
+
+    m.dispatch({ type: 'session/stagingPreviewChanged', previewingId: 'v2' });
+    assert.equal(m.getState().session.staging.previewingId, 'v2');
+
+    m.dispatch({ type: 'session/stagingCleared' });
+    assert.deepEqual(m.getState().session.staging, { proposals: [], previewingId: null });
+  });
+
+  it('reduces collaborator presence and deduplicated sorted agent steps', () => {
+    const m = makeMachine();
+
+    m.dispatch({
+      type: 'session/collaboratorsUpdated',
+      collaborators: [
+        { id: 'agent:claude', name: 'Claude', kind: 'agent', activity: { status: 'proposing', label: 'Refining aura' } },
+      ],
+    });
+    assert.equal(m.getState().session.collaborators.length, 1);
+    assert.equal(m.getState().session.collaborators[0]?.name, 'Claude');
+
+    m.dispatch({
+      type: 'session/agentStepReceived',
+      step: { step: 2, action: 'pc_mutate', label: 'Updated Paperclip', ok: true },
+    });
+    m.dispatch({
+      type: 'session/agentStepReceived',
+      step: { step: 1, action: 'observe', label: 'Captured canvas', ok: true },
+    });
+    m.dispatch({
+      type: 'session/agentStepReceived',
+      step: { step: 2, action: 'pc_mutate', label: 'Updated Paperclip', detail: '2 ops', ok: true },
+    });
+    assert.deepEqual(
+      m.getState().session.liveAgentSteps.map((s) => [s.step, s.detail]),
+      [
+        [1, undefined],
+        [2, '2 ops'],
+      ],
+    );
+
+    m.dispatch({ type: 'session/agentStepsCleared' });
+    assert.deepEqual(m.getState().session.liveAgentSteps, []);
+  });
+
+  it('reduces gesture path sketching and filmstrip capture lifecycle', () => {
+    const m = makeMachine();
+
+    m.dispatch({ type: 'ui/sketchPathToggled' });
+    assert.equal(m.getState().session.sketchingPath, true);
+
+    m.dispatch({
+      type: 'ui/gesturePathSet',
+      points: [
+        [0.1, 0.2],
+        [0.5, 0.6],
+        [0.9, 0.3],
+      ],
+    });
+    assert.equal(m.getState().session.sketchingPath, false);
+    assert.equal(m.getState().session.gesturePath.length, 3);
+
+    m.dispatch({ type: 'ui/gesturePathCleared' });
+    assert.equal(m.getState().session.gesturePath.length, 0);
+
+    m.dispatch({ type: 'ui/filmstripCaptureStarted' });
+    assert.equal(m.getState().session.filmstripLoading, true);
+
+    m.dispatch({
+      type: 'session/filmstripCaptured',
+      frames: [
+        { time: 0, url: 'data:image/png;base64,AAA' },
+        { time: 0.4, url: 'data:image/png;base64,BBB' },
+      ],
+    });
+    assert.equal(m.getState().session.filmstripLoading, false);
+    assert.equal(m.getState().session.filmstripFrames.length, 2);
+
+    m.dispatch({ type: 'ui/filmstripCleared' });
+    assert.deepEqual(m.getState().session.filmstripFrames, []);
+    assert.equal(m.getState().session.filmstripLoading, false);
+  });
+});

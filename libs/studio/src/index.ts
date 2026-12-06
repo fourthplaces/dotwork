@@ -20,6 +20,23 @@ export {
 } from './DotworkStudio.tsx';
 
 export { DotworkSessionClient } from './session/client.ts';
+export {
+  httpLiveView,
+  watchLiveView,
+  orderedList,
+  reduceFrame,
+  LiveViewError,
+  type Codec,
+  type ConversationLiveView,
+  type Cursor,
+  type FeedbackLiveItem,
+  type FeedbackLiveView,
+  type Frame,
+  type LiveView,
+  type Snapshot,
+  type Splice,
+  type StagingLiveView,
+} from './session/liveViews.ts';
 
 export {
   createStudioCommandRegistry,

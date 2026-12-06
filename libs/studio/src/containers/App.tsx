@@ -1,10 +1,7 @@
 import {
   HomeLibrary,
   StatusToast,
-  type ChatAgentStepItem,
   type LeftEngineOption,
-  type LiveChatOptionsProps,
-  type StageFilmstripFrame,
 } from '@dotwork/ui';
 import type { MotionFeelPreset } from '../session/motionChoreography.ts';
 import { useDotwork, useSend } from '../app/hooks.ts';
@@ -27,18 +24,11 @@ export function App(props: {
   activeEngineId?: string | null;
   onSelectEngine?: (engineId: string) => void;
   onControlDragStateChange?: (controlId: string, dragging: boolean) => void;
-  liveOptions?: LiveChatOptionsProps | null;
-  liveAgentSteps?: ChatAgentStepItem[];
-  sketchingPath?: boolean;
-  gesturePath?: Array<[number, number]>;
-  onToggleSketchPath?: () => void;
-  onGesturePathChange?: (points: Array<[number, number]>) => void;
-  onClearGesturePath?: () => void;
-  filmstripFrames?: StageFilmstripFrame[];
-  filmstripLoading?: boolean;
+  onPreviewVariation?: (variationId: string | null) => void;
+  onKeepVariation?: (variationId: string, label: string) => void;
+  onDismissVariations?: () => void;
   onCaptureFilmstrip?: () => void;
   onScrubFilmstripTime?: (timeSecs: number) => void;
-  onClearFilmstrip?: () => void;
   onApplyMotionPreset?: (preset: MotionFeelPreset) => void;
   onSendFeedback?: (
     message: string,
@@ -88,15 +78,8 @@ export function App(props: {
             onCanvasMount={props.onCanvasMount}
             onSurfaceMount={props.onSurfaceMount}
             onBoardCanvasElement={props.onBoardCanvasElement}
-            sketchingPath={props.sketchingPath}
-            gesturePath={props.gesturePath}
-            onToggleSketchPath={props.onToggleSketchPath}
-            onGesturePathChange={props.onGesturePathChange}
-            filmstripFrames={props.filmstripFrames}
-            filmstripLoading={props.filmstripLoading}
             onCaptureFilmstrip={props.onCaptureFilmstrip}
             onScrubFilmstripTime={props.onScrubFilmstripTime}
-            onClearFilmstrip={props.onClearFilmstrip}
           />
           <LeftPanel
             onBackHome={props.onBackHome}
@@ -107,10 +90,9 @@ export function App(props: {
           />
           <RightPanel
             onControlDragStateChange={props.onControlDragStateChange}
-            liveOptions={props.liveOptions}
-            liveAgentSteps={props.liveAgentSteps}
-            activeGesturePathCount={props.gesturePath?.length ?? 0}
-            onClearGesturePath={props.onClearGesturePath}
+            onPreviewVariation={props.onPreviewVariation}
+            onKeepVariation={props.onKeepVariation}
+            onDismissVariations={props.onDismissVariations}
             onApplyMotionPreset={props.onApplyMotionPreset}
             onSendFeedback={props.onSendFeedback}
           />

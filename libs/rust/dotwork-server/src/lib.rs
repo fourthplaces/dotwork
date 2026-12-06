@@ -61,6 +61,7 @@ pub mod filmstrip;
 pub mod grpc;
 pub mod host;
 pub mod ingest;
+pub mod live_views;
 pub mod mcp;
 pub mod media_export;
 pub mod observe;

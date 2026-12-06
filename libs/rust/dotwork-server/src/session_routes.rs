@@ -180,6 +180,15 @@ pub fn session_routes_inner(store: Arc<SessionStore>) -> Router {
         .route("/api/dotwork/feedback/events", get(feedback_events))
         .route("/api/dotwork/feedback/{id}/status", post(update_feedback_status))
         .route("/api/dotwork/feedback/{id}/github", post(file_feedback_github))
+        .route(
+            "/api/dotwork/live/sessions/{id}/conversation",
+            get(live_session_conversation),
+        )
+        .route(
+            "/api/dotwork/live/sessions/{id}/staging",
+            get(live_session_staging),
+        )
+        .route("/api/dotwork/live/feedback", get(live_feedback_queue))
         .route("/api/dotwork/mcp", post(mcp_rpc))
         .route("/mcp", post(mcp_rpc))
         .with_state(store)
@@ -1804,4 +1813,102 @@ async fn feedback_events(
         }
     });
     Sse::new(ready.chain(updates)).keep_alive(KeepAlive::default())
+}
+
+#[derive(Deserialize)]
+struct LiveConversationParams {
+    #[serde(default)]
+    thread: Option<String>,
+    #[serde(default)]
+    since: Option<String>,
+}
+
+async fn live_session_conversation(
+    State(store): State<Arc<SessionStore>>,
+    Path(id): Path<String>,
+    Query(params): Query<LiveConversationParams>,
+    headers: HeaderMap,
+) -> Response {
+    let thread = params
+        .thread
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("main")
+        .to_string();
+    let since = params
+        .since
+        .filter(|s| !s.trim().is_empty())
+        .map(live_view::Cursor);
+    let view = crate::live_views::conversation_live_view(store);
+    crate::live_views::deliver_live_view(
+        view,
+        crate::live_views::ConversationQuery {
+            session_id: id,
+            thread,
+        },
+        since,
+        &headers,
+    )
+    .await
+}
+
+#[derive(Deserialize)]
+struct LiveSinceParams {
+    #[serde(default)]
+    since: Option<String>,
+}
+
+async fn live_session_staging(
+    State(store): State<Arc<SessionStore>>,
+    Path(id): Path<String>,
+    Query(params): Query<LiveSinceParams>,
+    headers: HeaderMap,
+) -> Response {
+    let since = params
+        .since
+        .filter(|s| !s.trim().is_empty())
+        .map(live_view::Cursor);
+    let view = crate::live_views::staging_live_view(store);
+    crate::live_views::deliver_live_view(
+        view,
+        crate::live_views::StagingQuery { session_id: id },
+        since,
+        &headers,
+    )
+    .await
+}
+
+#[derive(Deserialize)]
+struct LiveFeedbackParams {
+    #[serde(default)]
+    status: Option<String>,
+    #[serde(default)]
+    limit: Option<usize>,
+    #[serde(default)]
+    since: Option<String>,
+}
+
+async fn live_feedback_queue(
+    State(store): State<Arc<SessionStore>>,
+    Query(params): Query<LiveFeedbackParams>,
+    headers: HeaderMap,
+) -> Response {
+    let status = params
+        .status
+        .as_deref()
+        .and_then(crate::feedback::FeedbackStatus::parse_loose);
+    let limit = params.limit.unwrap_or(100);
+    let since = params
+        .since
+        .filter(|s| !s.trim().is_empty())
+        .map(live_view::Cursor);
+    let view = crate::live_views::feedback_live_view(store);
+    crate::live_views::deliver_live_view(
+        view,
+        crate::live_views::FeedbackQuery { status, limit },
+        since,
+        &headers,
+    )
+    .await
 }

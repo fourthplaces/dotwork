@@ -1,3 +1,11 @@
+import {
+  createConversationLiveView,
+  createFeedbackLiveView,
+  createStagingLiveView,
+  type ConversationLiveView,
+  type FeedbackLiveView,
+  type StagingLiveView,
+} from './liveViews.ts';
 import type {
   CapturePlan,
   CapturedFramePayload,
@@ -48,6 +56,7 @@ export class DotworkSessionClient {
   readonly endpoint: string;
   readonly capabilitiesEndpoint: string;
   readonly feedbackEndpoint: string;
+  readonly liveEndpoint: string;
   readonly wsEndpoint: string;
   private readonly http: typeof globalThis.fetch;
   private readonly defaultHeaders: Record<string, string>;
@@ -72,6 +81,10 @@ export class DotworkSessionClient {
     this.feedbackEndpoint = this.capabilitiesEndpoint.replace(
       /\/sessions\/capabilities$/,
       '/feedback',
+    );
+    this.liveEndpoint = this.capabilitiesEndpoint.replace(
+      /\/sessions\/capabilities$/,
+      '/live',
     );
     this.wsEndpoint = options.wsEndpoint
       ? trimTrailingSlash(options.wsEndpoint)
@@ -754,6 +767,29 @@ export class DotworkSessionClient {
     label?: string,
   ): Promise<StudioSessionSnapshot> {
     return this.dispatch('pc.mutate', { path, ops, ...(label ? { label } : {}) }, origin);
+  }
+
+  /** Cursor-resumable `@fourthplaces/live-view` stream for this session's conversation thread. */
+  conversationLiveView(): ConversationLiveView {
+    const sid = this.endpoint.split('/').pop() ?? '';
+    return createConversationLiveView(
+      `${this.liveEndpoint}/sessions/${encodeURIComponent(sid)}/conversation`,
+      this.http,
+    );
+  }
+
+  /** Cursor-resumable `@fourthplaces/live-view` stream for this session's AI variation staging tray. */
+  stagingLiveView(): StagingLiveView {
+    const sid = this.endpoint.split('/').pop() ?? '';
+    return createStagingLiveView(
+      `${this.liveEndpoint}/sessions/${encodeURIComponent(sid)}/staging`,
+      this.http,
+    );
+  }
+
+  /** Cursor-resumable `@fourthplaces/live-view` stream for the universal feedback/refinement queue. */
+  feedbackLiveView(): FeedbackLiveView {
+    return createFeedbackLiveView(`${this.liveEndpoint}/feedback`, this.http);
   }
 
   /** Subscribe to live session events over SSE (auto-cleans up on returned unsubscribe). */

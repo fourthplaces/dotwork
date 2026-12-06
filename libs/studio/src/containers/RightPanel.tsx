@@ -4,10 +4,10 @@ import {
   RightDesignerPanel,
   StatesSection,
   TransitionSection,
-  type ChatAgentStepItem,
   type EntityStatesScope,
   type LiveChatOptionsProps,
 } from '@dotwork/ui';
+import { summarizeVariationChanges } from '../session/agentUi.ts';
 import { MOTION_FEEL_PRESETS, type MotionFeelPreset } from '../session/motionChoreography.ts';
 import { useDotwork, useSend } from '../app/hooks.ts';
 import {
@@ -20,10 +20,9 @@ import {
 
 export function RightPanel(props: {
   onControlDragStateChange?: (controlId: string, dragging: boolean) => void;
-  liveOptions?: LiveChatOptionsProps | null;
-  liveAgentSteps?: ChatAgentStepItem[];
-  activeGesturePathCount?: number;
-  onClearGesturePath?: () => void;
+  onPreviewVariation?: (variationId: string | null) => void;
+  onKeepVariation?: (variationId: string, label: string) => void;
+  onDismissVariations?: () => void;
   onApplyMotionPreset?: (preset: MotionFeelPreset) => void;
   onSendFeedback?: (
     message: string,
@@ -37,6 +36,9 @@ export function RightPanel(props: {
   const activeTab = useDotwork((s) => s.workspace.rightPanelTab);
   const designPopover = useDotwork((s) => s.workspace.designPopover);
   const sessionSources = useDotwork((s) => s.stage.sessionSources);
+  const staging = useDotwork((s) => s.session.staging);
+  const liveAgentSteps = useDotwork((s) => s.session.liveAgentSteps);
+  const gesturePath = useDotwork((s) => s.session.gesturePath);
   const scope = useDotwork(selectActiveScope);
   const notes = useDotwork(selectScopedNotes);
   const inspectorSections = useDotwork(selectInspectorSections);
@@ -370,6 +372,25 @@ export function RightPanel(props: {
       />
     ) : null;
 
+  const liveOptions: LiveChatOptionsProps | null =
+    staging.proposals.length > 0
+      ? {
+          items: staging.proposals.map((p) => ({
+            id: p.id,
+            label: p.label,
+            rationale: p.rationale,
+            badges: summarizeVariationChanges(p),
+          })),
+          activeId: staging.previewingId ?? null,
+          onToggle: (id) => props.onPreviewVariation?.(id),
+          onKeep: (id) => {
+            const keptProp = staging.proposals.find((p) => p.id === id);
+            props.onKeepVariation?.(id, keptProp?.label ?? id);
+          },
+          onDismiss: () => props.onDismissVariations?.(),
+        }
+      : null;
+
   return (
     <RightDesignerPanel
       open={open}
@@ -379,10 +400,10 @@ export function RightPanel(props: {
       messages={syncedNotes}
       pendingAttachments={attachments}
       projectSources={sessionSources}
-      liveOptions={props.liveOptions}
-      liveAgentSteps={props.liveAgentSteps}
-      activeGesturePathCount={props.activeGesturePathCount}
-      onClearGesturePath={props.onClearGesturePath}
+      liveOptions={liveOptions}
+      liveAgentSteps={liveAgentSteps}
+      activeGesturePathCount={gesturePath.length}
+      onClearGesturePath={() => send({ type: 'ui/gesturePathCleared' })}
       onSendFeedback={props.onSendFeedback}
       workingPhase={turn?.phase ?? null}
       inspectorSections={dialsSections}

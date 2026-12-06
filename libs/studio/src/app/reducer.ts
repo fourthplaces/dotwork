@@ -16,6 +16,7 @@ import { designerReducer } from '../domains/designer/reducer.ts';
 import { storeReducer } from '../domains/store/reducer.ts';
 import { pipelineReducer } from '../domains/pipeline/reducer.ts';
 import { boardReducer } from '../domains/board/reducer.ts';
+import { sessionReducer } from '../domains/session/reducer.ts';
 
 export const rootReducer = reducers<DotworkState, DotworkEvent>(
   selectionReducer,
@@ -28,6 +29,7 @@ export const rootReducer = reducers<DotworkState, DotworkEvent>(
   designerReducer,
   storeReducer,
   pipelineReducer,
+  sessionReducer,
   // Last, so a resize or panel change is already in canvas/workspace when the board refits.
   boardReducer,
 );

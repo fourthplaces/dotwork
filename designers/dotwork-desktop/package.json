@@ -6,7 +6,8 @@
   "type": "module",
   "scripts": {
     "dev": "vite --port 1420",
-    "build": "vite build"
+    "build": "vite build",
+    "test": "tsx --test test/*.test.ts"
   },
   "dependencies": {
     "@dotwork/code-runtime": "workspace:*",
@@ -16,6 +17,8 @@
     "@dotwork/stage-protocol": "workspace:*",
     "@dotwork/studio": "workspace:*",
     "@dotwork/ui": "workspace:*",
+    "@fourthplaces/live-view": "https://github.com/fourthplaces/shared/releases/download/ts-v0.1.1/fourthplaces-live-view-0.1.0.tgz",
+    "@fourthplaces/machine": "https://github.com/fourthplaces/shared/releases/download/ts-v0.1.1/fourthplaces-machine-0.1.1.tgz",
     "@tauri-apps/api": "^2.2.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"

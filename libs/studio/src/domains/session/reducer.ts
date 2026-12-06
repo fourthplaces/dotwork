@@ -1,0 +1,66 @@
+import type { Recipe } from '@fourthplaces/machine';
+import type { DotworkState } from '../../app/state.ts';
+import type { DotworkEvent } from '../../app/events.ts';
+
+export const sessionReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) => {
+  const ss = draft.session;
+  switch (event.type) {
+    case 'session/stagingUpdated': {
+      ss.staging = event.staging;
+      return;
+    }
+    case 'session/stagingPreviewChanged': {
+      ss.staging.previewingId = event.previewingId;
+      return;
+    }
+    case 'session/stagingCleared': {
+      ss.staging = { proposals: [], previewingId: null };
+      return;
+    }
+    case 'session/collaboratorsUpdated': {
+      ss.collaborators = event.collaborators;
+      return;
+    }
+    case 'session/agentStepReceived': {
+      ss.liveAgentSteps = [
+        ...ss.liveAgentSteps.filter((s) => s.step !== event.step.step),
+        event.step,
+      ];
+      return;
+    }
+    case 'session/agentStepsCleared': {
+      ss.liveAgentSteps = [];
+      return;
+    }
+    case 'ui/sketchPathToggled': {
+      ss.sketchingPath = !ss.sketchingPath;
+      return;
+    }
+    case 'ui/gesturePathSet': {
+      ss.gesturePath = event.points;
+      ss.sketchingPath = false;
+      return;
+    }
+    case 'ui/gesturePathCleared': {
+      ss.gesturePath = [];
+      ss.sketchingPath = false;
+      return;
+    }
+    case 'ui/filmstripCaptureStarted': {
+      ss.filmstripLoading = true;
+      return;
+    }
+    case 'session/filmstripCaptured': {
+      ss.filmstripFrames = event.frames;
+      ss.filmstripLoading = false;
+      return;
+    }
+    case 'ui/filmstripCleared': {
+      ss.filmstripFrames = [];
+      ss.filmstripLoading = false;
+      return;
+    }
+    default:
+      return;
+  }
+};

@@ -1,0 +1,239 @@
+//! Cursor-resumable [`live_view::LiveView`] streams over [`SessionStore`] and [`FeedbackStore`].
+//!
+//! Uses `fourthplaces/shared`'s `live-view` crate directly so Dotwork speaks the exact same
+//! wire contract as Omono and `@fourthplaces/live-view`:
+//! - `Accept: application/json` → `Snapshot<S>` (`{ cursor, value }`)
+//! - `Accept: text/event-stream` (+ optional `?since=<cursor>`) → SSE `Frame<S, P>`
+//!   (`replace`, `patch` via `ordered_list` splices, `unchanged`, `revoke`).
+//!
+//! Because `LiveView` is transport-agnostic, these exact view definitions can also back gRPC
+//! server-streaming RPCs or WebSocket channels without duplicating any business logic.
+
+use std::convert::Infallible;
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use axum::http::{header, HeaderMap, StatusCode};
+use axum::response::sse::{Event, KeepAlive, Sse};
+use axum::response::{IntoResponse, Response};
+use axum::Json;
+use futures_util::StreamExt;
+use live_view::{
+    ordered_list, Binding, Cursor, Defined, Frame, HmacSigner, Host, LiveView, LiveViewError,
+    Never, ReadError, Splice, Wakeup, Wakeups,
+};
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+use tokio::sync::broadcast::error::RecvError;
+
+use crate::dotproj::ConversationMessage;
+use crate::feedback::{FeedbackItem, FeedbackStatus};
+use crate::observe::StagingSet;
+use crate::sessions::SessionStore;
+
+/// Derives a 32-byte HMAC-SHA256 cursor signing key from `DOTWORK_CURSOR_KEY` (if set)
+/// or a process-unique fallback seed.
+pub fn derive_cursor_key() -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    hasher.update(b"dotwork/live-view-cursor/v1:");
+    if let Ok(secret) = std::env::var("DOTWORK_CURSOR_KEY") {
+        if !secret.trim().is_empty() {
+            hasher.update(secret.as_bytes());
+            return hasher.finalize().into();
+        }
+    }
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    hasher.update(std::process::id().to_le_bytes());
+    hasher.update(nanos.to_le_bytes());
+    hasher.finalize().into()
+}
+
+pub fn build_live_host() -> Host {
+    let key = derive_cursor_key();
+    Host::new(HmacSigner::new(&key))
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConversationQuery {
+    pub session_id: String,
+    pub thread: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StagingQuery {
+    pub session_id: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FeedbackQuery {
+    pub status: Option<FeedbackStatus>,
+    pub limit: usize,
+}
+
+fn session_wakeups(store: Arc<SessionStore>, session_id: String) -> Wakeups {
+    let rx = store.subscribe();
+    Box::pin(futures_util::stream::unfold(
+        (rx, session_id),
+        |(mut rx, sid)| async move {
+            loop {
+                match rx.recv().await {
+                    Ok(ev) if ev.session_id == sid => {
+                        return Some((Wakeup::Changed, (rx, sid)));
+                    }
+                    Ok(_) => continue,
+                    Err(RecvError::Lagged(_)) => return Some((Wakeup::CatchUp, (rx, sid))),
+                    Err(RecvError::Closed) => return None,
+                }
+            }
+        },
+    ))
+}
+
+fn feedback_wakeups(store: Arc<SessionStore>) -> Wakeups {
+    let rx = store.feedback().subscribe();
+    Box::pin(futures_util::stream::unfold(rx, |mut rx| async move {
+        match rx.recv().await {
+            Ok(_) => Some((Wakeup::Changed, rx)),
+            Err(RecvError::Lagged(_)) => Some((Wakeup::CatchUp, rx)),
+            Err(RecvError::Closed) => None,
+        }
+    }))
+}
+
+/// Cursor-resumable LiveView of a session conversation thread with `ordered_list` splice diffs.
+pub fn conversation_live_view(
+    store: Arc<SessionStore>,
+) -> Defined<ConversationQuery, Vec<ConversationMessage>, Vec<Splice<ConversationMessage>>> {
+    let host = store.live_host().clone();
+    let read_store = store.clone();
+    let topic_store = store;
+    host.define(
+        Binding {
+            reader: "dotwork-local".to_string(),
+            authority_scope: "session".to_string(),
+            representation: "dotwork/conversation/v1".to_string(),
+        },
+        move |q: ConversationQuery| {
+            let st = read_store.clone();
+            Box::pin(async move {
+                st.read_conversation(&q.session_id, &q.thread)
+                    .map_err(|_| ReadError::Revoked)
+            })
+        },
+        move |q: &ConversationQuery| session_wakeups(topic_store.clone(), q.session_id.clone()),
+        Some(Arc::new(ordered_list(|m: &ConversationMessage| m.id.clone()))),
+    )
+}
+
+/// Cursor-resumable LiveView of a session's AI variation staging tray.
+pub fn staging_live_view(store: Arc<SessionStore>) -> Defined<StagingQuery, StagingSet, Never> {
+    let host = store.live_host().clone();
+    let read_store = store.clone();
+    let topic_store = store;
+    host.define(
+        Binding {
+            reader: "dotwork-local".to_string(),
+            authority_scope: "session".to_string(),
+            representation: "dotwork/staging/v1".to_string(),
+        },
+        move |q: StagingQuery| {
+            let st = read_store.clone();
+            Box::pin(async move {
+                st.read_staging(&q.session_id)
+                    .map_err(|_| ReadError::Revoked)
+            })
+        },
+        move |q: &StagingQuery| session_wakeups(topic_store.clone(), q.session_id.clone()),
+        None,
+    )
+}
+
+/// Cursor-resumable LiveView of the universal feedback/refinement queue with `ordered_list` splice diffs.
+pub fn feedback_live_view(
+    store: Arc<SessionStore>,
+) -> Defined<FeedbackQuery, Vec<FeedbackItem>, Vec<Splice<FeedbackItem>>> {
+    let host = store.live_host().clone();
+    let read_store = store.clone();
+    let topic_store = store;
+    host.define(
+        Binding {
+            reader: "dotwork-local".to_string(),
+            authority_scope: "feedback".to_string(),
+            representation: "dotwork/feedback/v1".to_string(),
+        },
+        move |q: FeedbackQuery| {
+            let st = read_store.clone();
+            Box::pin(async move { Ok(st.feedback().list(q.status, q.limit)) })
+        },
+        move |_q: &FeedbackQuery| feedback_wakeups(topic_store.clone()),
+        Some(Arc::new(ordered_list(|item: &FeedbackItem| item.id.clone()))),
+    )
+}
+
+fn wants_event_stream(headers: &HeaderMap) -> bool {
+    headers
+        .get(header::ACCEPT)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| {
+            v.split(',')
+                .any(|part| part.split(';').next().unwrap_or("").trim().eq_ignore_ascii_case("text/event-stream"))
+        })
+}
+
+fn error_status(err: LiveViewError) -> StatusCode {
+    match err {
+        LiveViewError::NotFound => StatusCode::NOT_FOUND,
+        LiveViewError::Unauthenticated => StatusCode::UNAUTHORIZED,
+        LiveViewError::Refused => StatusCode::FORBIDDEN,
+        LiveViewError::Transport => StatusCode::BAD_GATEWAY,
+    }
+}
+
+/// Content-negotiated HTTP/SSE delivery for any [`LiveView`] matching `@fourthplaces/live-view`.
+pub async fn deliver_live_view<Q, S, P>(
+    view: impl LiveView<Q, S, P> + 'static,
+    query: Q,
+    since: Option<Cursor>,
+    headers: &HeaderMap,
+) -> Response
+where
+    Q: Send + 'static,
+    S: Serialize + Send + 'static,
+    P: Serialize + Send + 'static,
+{
+    if !wants_event_stream(headers) {
+        return match view.read(query).await {
+            Ok(snapshot) => Json(snapshot).into_response(),
+            Err(err) => (
+                error_status(err),
+                Json(serde_json::json!({ "ok": false, "error": format!("{err:?}") })),
+            )
+                .into_response(),
+        };
+    }
+
+    let frames = view.watch(query, since);
+    let stream = futures_util::stream::unfold(Some(frames), |state| async move {
+        let mut frames = state?;
+        match frames.next().await? {
+            Ok(frame) => {
+                let is_revoke = matches!(frame, Frame::Revoke);
+                let data = serde_json::to_string(&frame).ok()?;
+                let ev = Ok::<Event, Infallible>(Event::default().data(data));
+                let next_state = if is_revoke { None } else { Some(frames) };
+                Some((ev, next_state))
+            }
+            Err(_) => None,
+        }
+    });
+
+    Sse::new(stream)
+        .keep_alive(KeepAlive::default())
+        .into_response()
+}

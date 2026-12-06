@@ -10,12 +10,8 @@ import React, {
 import { createMachine, type Stamped } from '@fourthplaces/machine';
 import { MachineProvider } from '@fourthplaces/machine/react';
 import { loadCodeModule } from '@dotwork/code-runtime';
-import {
-  ShortcutsModal,
-  type ChatAgentStepItem,
-  type StageFilmstripFrame,
-} from '@dotwork/ui';
-import { formatAgentStepBadge, summarizeVariationChanges } from './session/agentUi.ts';
+import { ShortcutsModal } from '@dotwork/ui';
+import { formatAgentStepBadge } from './session/agentUi.ts';
 import {
   buildFilmstripTimes,
   buildInsertMotionFlowOp,
@@ -65,7 +61,9 @@ import { logEngine, type LogEngineDeps } from './domains/log/engine.ts';
 import { pipelineEngine, type PipelineEngineDeps } from './domains/pipeline/engine.ts';
 import { artworkEngine, type ArtworkEngineDeps, type ArtworkModule } from './domains/artwork/engine.ts';
 import { App } from './containers/App.tsx';
+import { SessionOverlays } from './containers/SessionOverlays.tsx';
 import { DotworkSessionClient } from './session/client.ts';
+import { watchLiveView } from './session/liveViews.ts';
 import {
   buildInsertComponentOp,
   buildPcControlMutation,
@@ -78,7 +76,6 @@ import type {
   DesignerPatch,
   ExportDotworkResult,
   ParticipantPresence,
-  StagingSet,
   StudioExportProgress,
   StudioFocus,
   StudioRecentEdit,
@@ -141,7 +138,6 @@ function captureCanvasPngAsync(canvas: HTMLCanvasElement): Promise<string | null
 function buildStudioFocus(
   s: DotworkState,
   recentEdits: StudioRecentEdit[] = [],
-  gesturePath: Array<[number, number]> = [],
 ): StudioFocus {
   const activeCanvas =
     s.stage.canvases.find((c) => c.id === s.stage.activeCanvasId) ?? s.stage.canvases[0] ?? null;
@@ -220,7 +216,7 @@ function buildStudioFocus(
     },
     ...(Object.keys(s.stage.rects).length > 0 ? { rects: s.stage.rects } : {}),
     ...(s.stage.progressText && !s.stage.loading ? { runtimeErrors: [s.stage.progressText] } : {}),
-    ...(gesturePath.length >= 2 ? { gesturePath } : {}),
+    ...(s.session.gesturePath.length >= 2 ? { gesturePath: s.session.gesturePath } : {}),
     ...(recentEdits.length > 0 ? { recentEdits: recentEdits.slice(-12) } : {}),
   };
 }
@@ -496,14 +492,6 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
       () => typeof navigator !== 'undefined' && /mac|iphone|ipad/i.test(navigator.platform || navigator.userAgent),
       [],
     );
-    const [staging, setStaging] = useState<StagingSet>({ proposals: [], previewingId: null });
-    const [collaborators, setCollaborators] = useState<ParticipantPresence[]>([]);
-    const [liveAgentSteps, setLiveAgentSteps] = useState<ChatAgentStepItem[]>([]);
-    const [sketchingPath, setSketchingPath] = useState(false);
-    const [gesturePath, setGesturePath] = useState<Array<[number, number]>>([]);
-    const gesturePathRef = useRef<Array<[number, number]>>([]);
-    const [filmstripFrames, setFilmstripFrames] = useState<StageFilmstripFrame[]>([]);
-    const [filmstripLoading, setFilmstripLoading] = useState(false);
     const previewBaselineRef = useRef<PersistedBoardSnapshot | null>(null);
     const draggingControlsRef = useRef<Set<string>>(new Set());
     const heldAiParamsRef = useRef<Map<string, unknown>>(new Map());
@@ -831,18 +819,15 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
           },
           sessionTurn: async (prompt, frames) => {
             if (!sessionClient) throw new Error('No session LLM backend connected.');
-            setLiveAgentSteps([]);
+            machineRef.current?.dispatch({ type: 'session/agentStepsCleared' });
             // Push latest sketched gesturePath right before the turn starts so the agent sees it.
-            if (gesturePathRef.current.length >= 2) {
-              const focus = buildStudioFocus(
-                machineRef.current?.getState() ?? initialState,
-                recentEditsRef.current,
-                gesturePathRef.current,
-              );
+            const curState = machineRef.current?.getState() ?? initialState;
+            if (curState.session.gesturePath.length >= 2) {
+              const focus = buildStudioFocus(curState, recentEditsRef.current);
               await sessionClient.syncContext(focus, null).catch(() => {});
             }
             const res = await sessionClient.designerTurn(prompt, frames);
-            setLiveAgentSteps([]);
+            machineRef.current?.dispatch({ type: 'session/agentStepsCleared' });
             syncSnapshotRef.current?.(res.snapshot);
             if (res.resynthesized) {
               notifySessionMutated(res.snapshot, 'resynthesized');
@@ -1062,6 +1047,24 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
       };
     }, [machine, sessionClient, syncSnapshotIntoMachine]);
 
+    // Subscribe to cursor-resumable `@fourthplaces/live-view` staging stream so external MCP/AI
+    // variation proposals hydrate immediately even across reloads or reconnects.
+    useEffect(() => {
+      if (!sessionClient) return;
+      return watchLiveView(sessionClient.stagingLiveView(), {}, {
+        onSnapshot: (snap) => {
+          const val = snap.value;
+          machine.dispatch({
+            type: 'session/stagingUpdated',
+            staging: {
+              proposals: Array.isArray(val?.proposals) ? val.proposals : [],
+              previewingId: val?.previewingId ?? null,
+            },
+          });
+        },
+      });
+    }, [machine, sessionClient]);
+
     // Boot machine on mount (opens the single active project directly — never Home).
     // Depends ONLY on `machine` so host re-renders never tear down the active GPU stage.
     useEffect(() => {
@@ -1189,11 +1192,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
       const scheduleSync = (forcePreview = false) => {
         if (syncTimer) clearTimeout(syncTimer);
         syncTimer = setTimeout(() => {
-          const focus = buildStudioFocus(
-            machine.getState(),
-            recentEditsRef.current,
-            gesturePathRef.current,
-          );
+          const focus = buildStudioFocus(machine.getState(), recentEditsRef.current);
           const now = Date.now();
           const wantPreview = forcePreview || now - lastPreviewAt > 2500;
           const png = wantPreview ? captureCanvasDataUrl() : null;
@@ -1439,7 +1438,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
             if (p.kind === 'agent' && p.activity?.status === 'idle') return false;
             return true;
           });
-          setCollaborators(others);
+          machine.dispatch({ type: 'session/collaboratorsUpdated', collaborators: others });
           onPresenceChangeRef.current?.(others);
         },
         onEvent: (ev) => {
@@ -1544,7 +1543,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
               ok,
               result: payload.result,
             });
-            setLiveAgentSteps((prev) => [...prev.filter((s) => s.step !== badge.step), badge]);
+            machine.dispatch({ type: 'session/agentStepReceived', step: badge });
             return;
           }
 
@@ -1584,14 +1583,16 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
               id: v.id || `var-${idx + 1}`,
             }));
             restoreBaseline();
-            setStaging({ proposals: normalized, previewingId: null });
+            machine.dispatch({
+              type: 'session/stagingUpdated',
+              staging: { proposals: normalized, previewingId: null },
+            });
           } else if (cmd === 'variations.preview') {
             const vid = typeof p.variationId === 'string' && p.variationId ? p.variationId : null;
-            setStaging((cur) => {
-              if (!vid) {
-                restoreBaseline();
-                return { ...cur, previewingId: null };
-              }
+            const cur = machine.getState().session.staging;
+            if (!vid) {
+              restoreBaseline();
+            } else {
               const target = cur.proposals.find((item) => item.id === vid);
               if (target && host) {
                 if (!previewBaselineRef.current) {
@@ -1602,22 +1603,21 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
                 }
                 applyPatchToHost(host, target.patch);
               }
-              return { ...cur, previewingId: vid };
-            });
+            }
+            machine.dispatch({ type: 'session/stagingPreviewChanged', previewingId: vid });
           } else if (cmd === 'variations.apply') {
             const vid = typeof p.variationId === 'string' ? p.variationId : '';
-            setStaging((cur) => {
-              const target = cur.proposals.find((item) => item.id === vid);
-              if (target && host) {
-                restoreBaseline();
-                applyPatchToHost(host, target.patch);
-              }
-              previewBaselineRef.current = null;
-              return { proposals: [], previewingId: null };
-            });
+            const cur = machine.getState().session.staging;
+            const target = cur.proposals.find((item) => item.id === vid);
+            if (target && host) {
+              restoreBaseline();
+              applyPatchToHost(host, target.patch);
+            }
+            previewBaselineRef.current = null;
+            machine.dispatch({ type: 'session/stagingCleared' });
           } else if (cmd === 'variations.discard') {
             restoreBaseline();
-            setStaging({ proposals: [], previewingId: null });
+            machine.dispatch({ type: 'session/stagingCleared' });
           }
         },
       });
@@ -1821,54 +1821,34 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
       [onImportDotworkFile, sessionClient],
     );
 
-    const handleGesturePathChange = useCallback(
-      (points: Array<[number, number]>) => {
-        gesturePathRef.current = points;
-        setGesturePath(points);
-        setSketchingPath(false);
-        if (sessionClient && points.length >= 2) {
-          const focus = buildStudioFocus(machine.getState(), recentEditsRef.current, points);
-          void sessionClient.syncContext(focus, null).catch(() => {});
-        }
-      },
-      [machine, sessionClient],
-    );
-
-    const handleClearGesturePath = useCallback(() => {
-      gesturePathRef.current = [];
-      setGesturePath([]);
-      setSketchingPath(false);
-      if (sessionClient) {
-        const focus = buildStudioFocus(machine.getState(), recentEditsRef.current, []);
-        void sessionClient.syncContext(focus, null).catch(() => {});
-      }
-    }, [machine, sessionClient]);
-
     const handleCaptureFilmstrip = useCallback(() => {
       const host = hostRef.current;
       if (!host) return;
       const times = buildFilmstripTimes(2.4, 6);
       const reqId = `filmstrip-${Date.now()}`;
-      setFilmstripLoading(true);
+      machine.dispatch({ type: 'ui/filmstripCaptureStarted' });
       const timer = setTimeout(() => {
         unsub();
-        setFilmstripLoading(false);
+        machine.dispatch({
+          type: 'session/filmstripCaptured',
+          frames: machine.getState().session.filmstripFrames,
+        });
       }, 6000);
       const unsub = host.subscribe((fact) => {
         if (fact.kind === 'framesCaptured' && fact.requestId === reqId) {
           clearTimeout(timer);
           unsub();
-          setFilmstripFrames(
-            fact.frames.map((url, idx) => ({
+          machine.dispatch({
+            type: 'session/filmstripCaptured',
+            frames: fact.frames.map((url, idx) => ({
               time: times[idx] ?? idx * 0.4,
               url,
             })),
-          );
-          setFilmstripLoading(false);
+          });
         }
       });
       host.send({ kind: 'captureFrames', requestId: reqId, times });
-    }, []);
+    }, [machine]);
 
     const handleScrubFilmstripTime = useCallback((timeSecs: number) => {
       const host = hostRef.current;
@@ -1931,7 +1911,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
         if (!sessionClient) return;
         const st = machine.getState();
         const activeProj = selectActiveProject(st);
-        const focus = buildStudioFocus(st, recentEditsRef.current, gesturePathRef.current);
+        const focus = buildStudioFocus(st, recentEditsRef.current);
         const canvasEl = canvasRef.current ?? boardElsRef.current.values().next().value ?? null;
         const preview = canvasEl ? await captureCanvasPngAsync(canvasEl) : null;
         await sessionClient.syncContext(focus, preview).catch(() => {});
@@ -1976,156 +1956,26 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
             activeEngineId={activeEngineId}
             onSelectEngine={onSelectEngine}
             onControlDragStateChange={handleControlDragStateChange}
-            liveAgentSteps={liveAgentSteps}
-            sketchingPath={sketchingPath}
-            gesturePath={gesturePath}
-            onToggleSketchPath={() => setSketchingPath((v) => !v)}
-            onGesturePathChange={handleGesturePathChange}
-            onClearGesturePath={handleClearGesturePath}
-            filmstripFrames={filmstripFrames}
-            filmstripLoading={filmstripLoading}
             onCaptureFilmstrip={handleCaptureFilmstrip}
             onScrubFilmstripTime={handleScrubFilmstripTime}
-            onClearFilmstrip={() => setFilmstripFrames([])}
             onApplyMotionPreset={handleApplyMotionPreset}
             onSendFeedback={sessionClient ? handleSendFeedback : undefined}
-            liveOptions={
-              staging.proposals.length > 0
-                ? {
-                    items: staging.proposals.map((p) => ({
-                      id: p.id,
-                      label: p.label,
-                      rationale: p.rationale,
-                      badges: summarizeVariationChanges(p),
-                    })),
-                    activeId: staging.previewingId ?? null,
-                    onToggle: (id) => {
-                      void sessionClient?.previewVariation(id).catch(() => {});
-                    },
-                    onKeep: (id) => {
-                      const keptProp = staging.proposals.find((p) => p.id === id);
-                      if (keptProp) {
-                        recordRecentEdit({ kind: 'keep', target: keptProp.label });
-                      }
-                      void sessionClient?.applyVariation(id).catch(() => {});
-                    },
-                    onDismiss: () => {
-                      void sessionClient?.discardVariations().catch(() => {});
-                    },
-                  }
-                : null
-            }
+            onPreviewVariation={(id) => {
+              void sessionClient?.previewVariation(id).catch(() => {});
+            }}
+            onKeepVariation={(id, label) => {
+              recordRecentEdit({ kind: 'keep', target: label });
+              void sessionClient?.applyVariation(id).catch(() => {});
+            }}
+            onDismissVariations={() => {
+              void sessionClient?.discardVariations().catch(() => {});
+            }}
+          />
+          <SessionOverlays
+            sessionClient={sessionClient}
+            onRecordRecentEdit={recordRecentEdit}
           />
         </MachineProvider>
-
-        {collaborators.length > 0 ? (
-          <div className="dw-presence-bar" role="status" aria-live="polite" data-testid="presence-bar">
-            {collaborators.map((peer) => {
-              const scopeLabel =
-                peer.activity?.targetScope ||
-                peer.focus?.selectedLayerName ||
-                peer.focus?.activeStateLabel ||
-                null;
-              const statusText = peer.activity?.label || peer.activity?.status || null;
-              return (
-                <div
-                  key={peer.id}
-                  className={`dw-presence-chip dw-presence-chip--${peer.kind}`}
-                  title={
-                    [peer.name, statusText, scopeLabel].filter(Boolean).join(' · ')
-                  }
-                >
-                  <span
-                    className={`dw-presence-dot${peer.kind === 'agent' ? ' dw-presence-dot--pulse' : ''}`}
-                  />
-                  <span className="dw-presence-name">{peer.name}</span>
-                  {statusText ? (
-                    <span className="dw-presence-meta">{statusText}</span>
-                  ) : null}
-                  {scopeLabel ? (
-                    <span className="dw-presence-scope">{scopeLabel}</span>
-                  ) : null}
-                </div>
-              );
-            })}
-          </div>
-        ) : null}
-
-        {staging.proposals.length > 0 ? (
-          <div className="dw-staging-tray" role="region" aria-label="AI proposed variations">
-            <span className="dw-staging-label">AI Variations</span>
-            <div className="dw-staging-chips">
-              {staging.proposals.map((prop, idx) => {
-                const isActive = staging.previewingId === prop.id;
-                return (
-                  <span key={prop.id} style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}>
-                    <button
-                      type="button"
-                      className={`dw-staging-chip${isActive ? ' dw-staging-chip--active' : ''}`}
-                      title={prop.rationale || prop.label}
-                      onMouseEnter={() => {
-                        void sessionClient?.previewVariation(prop.id).catch(() => {});
-                      }}
-                      onClick={() => {
-                        void sessionClient?.previewVariation(isActive ? null : prop.id).catch(() => {});
-                      }}
-                    >
-                      {idx + 1}. {prop.label}
-                    </button>
-                    <button
-                      type="button"
-                      className="dw-staging-dismiss"
-                      title={`Dismiss "${prop.label}" (logged to taste feed)`}
-                      aria-label={`Dismiss ${prop.label}`}
-                      onClick={() => {
-                        recordRecentEdit({ kind: 'dismiss', target: prop.label });
-                        setStaging((cur) => {
-                          const remaining = cur.proposals.filter((p) => p.id !== prop.id);
-                          const nextPreview = cur.previewingId === prop.id ? null : cur.previewingId;
-                          if (remaining.length === 0) {
-                            void sessionClient?.discardVariations().catch(() => {});
-                          } else if (cur.previewingId === prop.id) {
-                            void sessionClient?.previewVariation(null).catch(() => {});
-                          }
-                          return { proposals: remaining, previewingId: nextPreview };
-                        });
-                      }}
-                    >
-                      ×
-                    </button>
-                  </span>
-                );
-              })}
-            </div>
-            {staging.previewingId ? (
-              <button
-                type="button"
-                className="dw-staging-apply"
-                onClick={() => {
-                  const id = staging.previewingId;
-                  const keptProp = staging.proposals.find((p) => p.id === id);
-                  if (keptProp) {
-                    recordRecentEdit({ kind: 'keep', target: keptProp.label });
-                  }
-                  if (id) void sessionClient?.applyVariation(id).catch(() => {});
-                }}
-              >
-                Keep
-              </button>
-            ) : null}
-            <button
-              type="button"
-              className="dw-staging-dismiss"
-              title="Dismiss proposed variations"
-              aria-label="Dismiss proposed variations"
-              onClick={() => {
-                void sessionClient?.discardVariations().catch(() => {});
-              }}
-            >
-              ×
-            </button>
-          </div>
-        ) : null}
 
         {isDragging ? (
           <div className="dw-studio-drop-overlay">

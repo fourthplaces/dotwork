@@ -2994,3 +2994,239 @@ async fn universal_feedback_flywheel_enriches_persists_and_resolves_via_mcp() {
         json!("Redesigned activity rail cleanly.")
     );
 }
+
+#[tokio::test]
+async fn live_view_streams_conversation_staging_and_feedback_with_cursor_resume() {
+    use dotwork_server::live_views::{
+        conversation_live_view, feedback_live_view, staging_live_view, ConversationQuery,
+        FeedbackQuery, StagingQuery,
+    };
+    use dotwork_server::{ConversationMessage, SubmitFeedbackInput};
+    use live_view::{Frame, LiveView};
+
+    let store = SessionStore::new(
+        LlmDesignerProvider::from_env(),
+        AutoVisionProvider::from_env(),
+        false,
+    );
+    let (sid, _, _) = store
+        .open_session(OpenSessionInput {
+            title: Some("LiveView Test".into()),
+            engine: Some("particle".into()),
+            ..Default::default()
+        })
+        .expect("open session");
+
+    // 1. Conversation LiveView: Replace -> ordered_list Patch -> ?since=cursor Unchanged!
+    store
+        .append_conversation(
+            &sid,
+            "main",
+            ConversationMessage {
+                id: "m1".into(),
+                role: "user".into(),
+                author: "designer".into(),
+                text: "Make the dusk warmer".into(),
+                at_ms: 1000,
+                rev: None,
+                style_id: None,
+                source_ids: vec![],
+                pc_files_touched: vec![],
+                quick_replies: vec![],
+            },
+        )
+        .expect("append m1");
+
+    let conv_view = conversation_live_view(store.clone());
+    let mut stream = conv_view.watch(
+        ConversationQuery {
+            session_id: sid.clone(),
+            thread: "main".into(),
+        },
+        None,
+    );
+
+    let first = stream.next().await.expect("first frame").expect("ok frame");
+    let c1 = match first {
+        Frame::Replace { cursor, value } => {
+            assert_eq!(value.len(), 1);
+            assert_eq!(value[0].id, "m1");
+            cursor
+        }
+        other => panic!("expected Replace frame, got {other:?}"),
+    };
+
+    // Append second message -> should emit minimal ordered_list Patch frame!
+    store
+        .append_conversation(
+            &sid,
+            "main",
+            ConversationMessage {
+                id: "m2".into(),
+                role: "assistant".into(),
+                author: "designer-ai".into(),
+                text: "Warmed the golden lantern rim.".into(),
+                at_ms: 2000,
+                rev: None,
+                style_id: None,
+                source_ids: vec![],
+                pc_files_touched: vec![],
+                quick_replies: vec![],
+            },
+        )
+        .expect("append m2");
+
+    let second = stream.next().await.expect("second frame").expect("ok frame");
+    let c2 = match second {
+        Frame::Patch { base, cursor, patch } => {
+            assert_eq!(base, c1);
+            assert_ne!(cursor, c1);
+            assert_eq!(patch.len(), 1);
+            assert_eq!(patch[0].index, 1);
+            assert_eq!(patch[0].delete_count, 0);
+            assert_eq!(patch[0].insert.len(), 1);
+            assert_eq!(patch[0].insert[0].id, "m2");
+            cursor
+        }
+        other => panic!("expected Patch frame, got {other:?}"),
+    };
+
+    // Reconnecting with `?since=c2` must emit Unchanged without re-sending the whole thread!
+    let mut resumed = conv_view.watch(
+        ConversationQuery {
+            session_id: sid.clone(),
+            thread: "main".into(),
+        },
+        Some(c2.clone()),
+    );
+    let resume_frame = resumed
+        .next()
+        .await
+        .expect("resume frame")
+        .expect("ok frame");
+    assert_eq!(resume_frame, Frame::Unchanged { cursor: c2 });
+
+    // 2. Staging LiveView: reflects proposed variations & updates over stream
+    let stage_view = staging_live_view(store.clone());
+    let snap = stage_view
+        .read(StagingQuery {
+            session_id: sid.clone(),
+        })
+        .await
+        .expect("read staging");
+    assert!(snap.value.proposals.is_empty());
+
+    store
+        .dispatch_command(
+            &sid,
+            "variations.propose",
+            &json!({
+                "variations": [
+                    { "id": "v1", "label": "Amber Glow", "patch": { "setParams": { "warmth": 0.8 } } }
+                ]
+            }),
+            "agent",
+            None,
+        )
+        .expect("propose variation");
+    let snap2 = stage_view
+        .read(StagingQuery {
+            session_id: sid.clone(),
+        })
+        .await
+        .expect("read updated staging");
+    assert_eq!(snap2.value.proposals.len(), 1);
+    assert_eq!(snap2.value.proposals[0].label, "Amber Glow");
+    assert_ne!(snap2.cursor, snap.cursor);
+
+    // 3. Feedback LiveView: streams ordered_list Patch on new feedback submission
+    let fb_view = feedback_live_view(store.clone());
+    let mut fb_stream = fb_view.watch(
+        FeedbackQuery {
+            status: None,
+            limit: 50,
+        },
+        None,
+    );
+    let fb_first = fb_stream
+        .next()
+        .await
+        .expect("fb replace")
+        .expect("ok fb frame");
+    let fb_c1 = match fb_first {
+        Frame::Replace { cursor, .. } => cursor,
+        other => panic!("expected Replace for feedback, got {other:?}"),
+    };
+
+    let created_fb = store
+        .submit_feedback(SubmitFeedbackInput {
+            message: "LiveView feedback test".into(),
+            category: Some("architecture".into()),
+            source: Some("test".into()),
+            session_id: Some(sid.clone()),
+            ..Default::default()
+        })
+        .await
+        .expect("submit feedback");
+
+    let fb_second = fb_stream
+        .next()
+        .await
+        .expect("fb patch")
+        .expect("ok fb patch");
+    match fb_second {
+        Frame::Patch { base, patch, .. } => {
+            assert_eq!(base, fb_c1);
+            assert!(
+                patch
+                    .iter()
+                    .any(|sp| sp.insert.iter().any(|item| item.id == created_fb.id)),
+                "expected feedback item {} in splice patch",
+                created_fb.id
+            );
+        }
+        other => panic!("expected Patch for feedback, got {other:?}"),
+    }
+
+    // 4. HTTP content-negotiation over standalone_session_router (Accept: application/json vs text/event-stream)
+    let app = dotwork_server::standalone_session_router(store.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let srv = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+
+    let client = reqwest::Client::new();
+    let json_resp: Value = client
+        .get(format!(
+            "http://{addr}/api/dotwork/live/sessions/{sid}/conversation?thread=main"
+        ))
+        .header("Accept", "application/json")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let http_cursor = json_resp["cursor"].as_str().expect("signed cursor").to_string();
+    assert_eq!(json_resp["value"].as_array().unwrap().len(), 2);
+
+    // Resume via SSE with ?since=<http_cursor> -> first SSE data line is Frame::Unchanged!
+    let mut sse_resp = client
+        .get(format!(
+            "http://{addr}/api/dotwork/live/sessions/{sid}/conversation?thread=main&since={http_cursor}"
+        ))
+        .header("Accept", "text/event-stream")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(sse_resp.status(), reqwest::StatusCode::OK);
+    let chunk = sse_resp.chunk().await.unwrap().expect("sse chunk");
+    let text = String::from_utf8_lossy(&chunk);
+    assert!(
+        text.contains("\"type\":\"unchanged\"") && text.contains(&http_cursor),
+        "expected unchanged SSE frame, got: {text}"
+    );
+
+    srv.abort();
+}

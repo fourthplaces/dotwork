@@ -39,7 +39,7 @@ impl FeedbackStatus {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FeedbackItem {
     pub id: String,
@@ -81,7 +81,7 @@ fn default_source() -> String {
     "studio".to_string()
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SubmitFeedbackInput {
     pub message: String,

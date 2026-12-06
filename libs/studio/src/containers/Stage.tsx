@@ -8,7 +8,6 @@ import {
   ToolsLayer,
   type PipelineLayerCardItem,
   type PipelineStudyOption,
-  type StageFilmstripFrame,
 } from '@dotwork/ui';
 import { gesturePathToSvgD, simplifyGesturePath } from '../session/agentUi.ts';
 import { useDotwork, useSend } from '../app/hooks.ts';
@@ -37,15 +36,8 @@ export function Stage(props: {
   onCanvasMount: (canvas: HTMLCanvasElement | null) => void;
   onSurfaceMount?: (el: HTMLElement | null) => void;
   onBoardCanvasElement: (canvasId: string, el: HTMLCanvasElement | null) => void;
-  sketchingPath?: boolean;
-  gesturePath?: Array<[number, number]>;
-  onToggleSketchPath?: () => void;
-  onGesturePathChange?: (points: Array<[number, number]>) => void;
-  filmstripFrames?: StageFilmstripFrame[];
-  filmstripLoading?: boolean;
   onCaptureFilmstrip?: () => void;
   onScrubFilmstripTime?: (timeSecs: number) => void;
-  onClearFilmstrip?: () => void;
 }) {
   const send = useSend();
   const project = useDotwork(selectActiveProject);
@@ -53,6 +45,10 @@ export function Stage(props: {
   const entityRows = useDotwork(selectEntityRows);
   const baseBook = useDotwork((s) => s.stage.baseBook);
   const pipelineState = useDotwork((s) => s.pipeline);
+  const sketchingPath = useDotwork((s) => s.session.sketchingPath);
+  const gesturePath = useDotwork((s) => s.session.gesturePath);
+  const filmstripFrames = useDotwork((s) => s.session.filmstripFrames);
+  const filmstripLoading = useDotwork((s) => s.session.filmstripLoading);
   const leftPanelOpen = useDotwork((s) => s.workspace.leftPanelOpen);
   const rightPanelOpen = useDotwork((s) => s.workspace.rightPanelOpen);
   const playing = useDotwork((s) => s.stage.playing);
@@ -92,7 +88,7 @@ export function Stage(props: {
   const strokeRef = useRef<Array<[number, number]>>([]);
   const drawingRef = useRef(false);
 
-  const displayedGesturePath = liveStroke ?? props.gesturePath ?? [];
+  const displayedGesturePath = liveStroke ?? gesturePath;
   const gestureSvgD = gesturePathToSvgD(
     displayedGesturePath,
     Math.max(1, stageSize.width),
@@ -486,12 +482,12 @@ export function Stage(props: {
             }}
           />
 
-          {props.sketchingPath || displayedGesturePath.length >= 2 ? (
+          {sketchingPath || displayedGesturePath.length >= 2 ? (
             <div
-              className={`dw-gesture-overlay${props.sketchingPath ? ' dw-gesture-overlay--active' : ''}`}
+              className={`dw-gesture-overlay${sketchingPath ? ' dw-gesture-overlay--active' : ''}`}
               data-testid="stage-gesture-overlay"
               onPointerDown={(e) => {
-                if (!props.sketchingPath) return;
+                if (!sketchingPath) return;
                 e.stopPropagation();
                 e.currentTarget.setPointerCapture(e.pointerId);
                 const rect = e.currentTarget.getBoundingClientRect();
@@ -519,10 +515,10 @@ export function Stage(props: {
                 const simplified = simplifyGesturePath(strokeRef.current, 24);
                 setLiveStroke(null);
                 strokeRef.current = [];
-                props.onGesturePathChange?.(simplified);
+                send({ type: 'ui/gesturePathSet', points: simplified });
               }}
             >
-              {props.sketchingPath ? (
+              {sketchingPath ? (
                 <div className="dw-gesture-hint">
                   Drag across canvas to sketch a motion path for Chat AI
                 </div>
@@ -574,10 +570,10 @@ export function Stage(props: {
           <StageChrome
             playing={playing}
             placingComment={placingComment}
-            sketchingPath={props.sketchingPath}
+            sketchingPath={sketchingPath}
             hasGesturePath={displayedGesturePath.length >= 2}
-            filmstripFrames={props.filmstripFrames}
-            filmstripLoading={props.filmstripLoading}
+            filmstripFrames={filmstripFrames}
+            filmstripLoading={filmstripLoading}
             zoom={transform.z}
             fps={fps}
             dotCount={dotCount}
@@ -601,10 +597,10 @@ export function Stage(props: {
             onTogglePlay={() => send({ type: 'ui/playToggled' })}
             onResetSim={playtest ? () => send({ type: 'ui/simReset' }) : undefined}
             onToggleCommentMode={() => send({ type: 'ui/commentModeToggled' })}
-            onToggleSketchPath={props.onToggleSketchPath}
+            onToggleSketchPath={() => send({ type: 'ui/sketchPathToggled' })}
             onCaptureFilmstrip={props.onCaptureFilmstrip}
             onScrubFilmstripTime={props.onScrubFilmstripTime}
-            onClearFilmstrip={props.onClearFilmstrip}
+            onClearFilmstrip={() => send({ type: 'ui/filmstripCleared' })}
             onOpenDoodle={() => send({ type: 'ui/modalOpened', modal: 'doodle' })}
             onZoomIn={() => send({ type: 'ui/canvasZoomStepped', direction: 'in' })}
             onZoomOut={() => send({ type: 'ui/canvasZoomStepped', direction: 'out' })}
