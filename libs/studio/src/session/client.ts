@@ -708,8 +708,9 @@ export class DotworkSessionClient {
     path: string,
     ops: PcMutationOp[],
     origin: 'designer' | 'host' = 'designer',
+    label?: string,
   ): Promise<StudioSessionSnapshot> {
-    return this.dispatch('pc.mutate', { path, ops }, origin);
+    return this.dispatch('pc.mutate', { path, ops, ...(label ? { label } : {}) }, origin);
   }
 
   /** Subscribe to live session events over SSE (auto-cleans up on returned unsubscribe). */

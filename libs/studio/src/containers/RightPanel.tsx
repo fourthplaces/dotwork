@@ -4,9 +4,11 @@ import {
   RightDesignerPanel,
   StatesSection,
   TransitionSection,
+  type ChatAgentStepItem,
   type EntityStatesScope,
   type LiveChatOptionsProps,
 } from '@dotwork/ui';
+import { MOTION_FEEL_PRESETS, type MotionFeelPreset } from '../session/motionChoreography.ts';
 import { useDotwork, useSend } from '../app/hooks.ts';
 import {
   selectActiveBranch,
@@ -19,6 +21,10 @@ import {
 export function RightPanel(props: {
   onControlDragStateChange?: (controlId: string, dragging: boolean) => void;
   liveOptions?: LiveChatOptionsProps | null;
+  liveAgentSteps?: ChatAgentStepItem[];
+  activeGesturePathCount?: number;
+  onClearGesturePath?: () => void;
+  onApplyMotionPreset?: (preset: MotionFeelPreset) => void;
 } = {}) {
   const send = useSend();
   const project = useDotwork(selectActiveProject);
@@ -263,6 +269,26 @@ export function RightPanel(props: {
         </section>
       ) : null}
 
+      {props.onApplyMotionPreset ? (
+        <section className="dw-insp-section" data-testid="design-motion-presets">
+          <div className="dw-insp-section-title">Motion Feel Presets</div>
+          <div className="dw-motion-preset-grid">
+            {MOTION_FEEL_PRESETS.map((preset) => (
+              <button
+                key={preset.id}
+                type="button"
+                className="dw-motion-preset-btn"
+                title={preset.description}
+                data-testid={`motion-preset-${preset.id}`}
+                onClick={() => props.onApplyMotionPreset?.(preset)}
+              >
+                {preset.label}
+              </button>
+            ))}
+          </div>
+        </section>
+      ) : null}
+
       <section className="dw-insp-section dw-dials-footer" data-testid="dials-export-footer">
         <div className="dw-insp-section-title">Output</div>
         <div className="dw-wb-btn-row">
@@ -350,6 +376,9 @@ export function RightPanel(props: {
       pendingAttachments={attachments}
       projectSources={sessionSources}
       liveOptions={props.liveOptions}
+      liveAgentSteps={props.liveAgentSteps}
+      activeGesturePathCount={props.activeGesturePathCount}
+      onClearGesturePath={props.onClearGesturePath}
       workingPhase={turn?.phase ?? null}
       inspectorSections={dialsSections}
       statesSection={statesSection}

@@ -29,6 +29,13 @@ export type DesignerEngineDeps = {
       fireCue?: string | null;
     };
     quickReplies?: Array<{ label: string; prompt: string }>;
+    agentSteps?: Array<{
+      step: number;
+      action: string;
+      label: string;
+      detail?: string;
+      ok: boolean;
+    }>;
   }>;
 };
 
@@ -370,6 +377,7 @@ export const designerEngine: EngineCreator<DotworkState, DotworkEvent, DesignerE
           text: res.reply || 'Updated design parameters.',
           at: new Date().toISOString(),
           ...(res.quickReplies && res.quickReplies.length > 0 ? { quickReplies: res.quickReplies } : {}),
+          ...(res.agentSteps && res.agentSteps.length > 0 ? { agentSteps: res.agentSteps } : {}),
         };
         dispatch({
           type: 'designer/turnFinished',

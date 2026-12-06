@@ -1,4 +1,12 @@
-import { HomeLibrary, StatusToast, type LeftEngineOption, type LiveChatOptionsProps } from '@dotwork/ui';
+import {
+  HomeLibrary,
+  StatusToast,
+  type ChatAgentStepItem,
+  type LeftEngineOption,
+  type LiveChatOptionsProps,
+  type StageFilmstripFrame,
+} from '@dotwork/ui';
+import type { MotionFeelPreset } from '../session/motionChoreography.ts';
 import { useDotwork, useSend } from '../app/hooks.ts';
 import { workspaceCards } from '../domains/board/view.ts';
 import { LeftPanel } from './LeftPanel.tsx';
@@ -20,6 +28,18 @@ export function App(props: {
   onSelectEngine?: (engineId: string) => void;
   onControlDragStateChange?: (controlId: string, dragging: boolean) => void;
   liveOptions?: LiveChatOptionsProps | null;
+  liveAgentSteps?: ChatAgentStepItem[];
+  sketchingPath?: boolean;
+  gesturePath?: Array<[number, number]>;
+  onToggleSketchPath?: () => void;
+  onGesturePathChange?: (points: Array<[number, number]>) => void;
+  onClearGesturePath?: () => void;
+  filmstripFrames?: StageFilmstripFrame[];
+  filmstripLoading?: boolean;
+  onCaptureFilmstrip?: () => void;
+  onScrubFilmstripTime?: (timeSecs: number) => void;
+  onClearFilmstrip?: () => void;
+  onApplyMotionPreset?: (preset: MotionFeelPreset) => void;
 }) {
   const send = useSend();
   const screen = useDotwork((s) => s.workspace.screen);
@@ -64,6 +84,15 @@ export function App(props: {
             onCanvasMount={props.onCanvasMount}
             onSurfaceMount={props.onSurfaceMount}
             onBoardCanvasElement={props.onBoardCanvasElement}
+            sketchingPath={props.sketchingPath}
+            gesturePath={props.gesturePath}
+            onToggleSketchPath={props.onToggleSketchPath}
+            onGesturePathChange={props.onGesturePathChange}
+            filmstripFrames={props.filmstripFrames}
+            filmstripLoading={props.filmstripLoading}
+            onCaptureFilmstrip={props.onCaptureFilmstrip}
+            onScrubFilmstripTime={props.onScrubFilmstripTime}
+            onClearFilmstrip={props.onClearFilmstrip}
           />
           <LeftPanel
             onBackHome={props.onBackHome}
@@ -75,6 +104,10 @@ export function App(props: {
           <RightPanel
             onControlDragStateChange={props.onControlDragStateChange}
             liveOptions={props.liveOptions}
+            liveAgentSteps={props.liveAgentSteps}
+            activeGesturePathCount={props.gesturePath?.length ?? 0}
+            onClearGesturePath={props.onClearGesturePath}
+            onApplyMotionPreset={props.onApplyMotionPreset}
           />
         </>
       )}

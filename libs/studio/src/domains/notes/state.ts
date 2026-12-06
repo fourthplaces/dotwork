@@ -16,6 +16,14 @@ export type QuickReplyChoice = {
   prompt: string;
 };
 
+export type NoteAgentStep = {
+  step: number;
+  action: string;
+  label: string;
+  detail?: string;
+  ok: boolean;
+};
+
 export type NoteReply = {
   id: string;
   author: 'user' | 'designer';
@@ -25,6 +33,7 @@ export type NoteReply = {
   choices?: VariationChoice[];
   selectedChoiceId?: string | null;
   quickReplies?: QuickReplyChoice[];
+  agentSteps?: NoteAgentStep[];
   patchSummary?: string | null;
 };
 

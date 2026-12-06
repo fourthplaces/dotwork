@@ -1,4 +1,4 @@
-import { useRef } from 'react';
+import { useRef, useState } from 'react';
 import {
   CanvasBoardLayer,
   LayersDrawer,
@@ -8,7 +8,9 @@ import {
   ToolsLayer,
   type PipelineLayerCardItem,
   type PipelineStudyOption,
+  type StageFilmstripFrame,
 } from '@dotwork/ui';
+import { gesturePathToSvgD, simplifyGesturePath } from '../session/agentUi.ts';
 import { useDotwork, useSend } from '../app/hooks.ts';
 import {
   selectActiveBranch,
@@ -35,6 +37,15 @@ export function Stage(props: {
   onCanvasMount: (canvas: HTMLCanvasElement | null) => void;
   onSurfaceMount?: (el: HTMLElement | null) => void;
   onBoardCanvasElement: (canvasId: string, el: HTMLCanvasElement | null) => void;
+  sketchingPath?: boolean;
+  gesturePath?: Array<[number, number]>;
+  onToggleSketchPath?: () => void;
+  onGesturePathChange?: (points: Array<[number, number]>) => void;
+  filmstripFrames?: StageFilmstripFrame[];
+  filmstripLoading?: boolean;
+  onCaptureFilmstrip?: () => void;
+  onScrubFilmstripTime?: (timeSecs: number) => void;
+  onClearFilmstrip?: () => void;
 }) {
   const send = useSend();
   const project = useDotwork(selectActiveProject);
@@ -77,6 +88,16 @@ export function Stage(props: {
 
   const moveStartRef = useRef<{ x: number; y: number } | null>(null);
   const resizeStartRef = useRef<number | null>(null);
+  const [liveStroke, setLiveStroke] = useState<Array<[number, number]> | null>(null);
+  const strokeRef = useRef<Array<[number, number]>>([]);
+  const drawingRef = useRef(false);
+
+  const displayedGesturePath = liveStroke ?? props.gesturePath ?? [];
+  const gestureSvgD = gesturePathToSvgD(
+    displayedGesturePath,
+    Math.max(1, stageSize.width),
+    Math.max(1, stageSize.height),
+  );
 
   const findNumericControl = (controlId: string): number | null => {
     for (const sec of inspectorSections) {
@@ -465,9 +486,98 @@ export function Stage(props: {
             }}
           />
 
+          {props.sketchingPath || displayedGesturePath.length >= 2 ? (
+            <div
+              className={`dw-gesture-overlay${props.sketchingPath ? ' dw-gesture-overlay--active' : ''}`}
+              data-testid="stage-gesture-overlay"
+              onPointerDown={(e) => {
+                if (!props.sketchingPath) return;
+                e.stopPropagation();
+                e.currentTarget.setPointerCapture(e.pointerId);
+                const rect = e.currentTarget.getBoundingClientRect();
+                const pt: [number, number] = [
+                  (e.clientX - rect.left) / Math.max(1, rect.width),
+                  (e.clientY - rect.top) / Math.max(1, rect.height),
+                ];
+                drawingRef.current = true;
+                strokeRef.current = [pt];
+                setLiveStroke([pt]);
+              }}
+              onPointerMove={(e) => {
+                if (!drawingRef.current) return;
+                const rect = e.currentTarget.getBoundingClientRect();
+                const pt: [number, number] = [
+                  (e.clientX - rect.left) / Math.max(1, rect.width),
+                  (e.clientY - rect.top) / Math.max(1, rect.height),
+                ];
+                strokeRef.current = [...strokeRef.current, pt];
+                setLiveStroke(strokeRef.current);
+              }}
+              onPointerUp={() => {
+                if (!drawingRef.current) return;
+                drawingRef.current = false;
+                const simplified = simplifyGesturePath(strokeRef.current, 24);
+                setLiveStroke(null);
+                strokeRef.current = [];
+                props.onGesturePathChange?.(simplified);
+              }}
+            >
+              {props.sketchingPath ? (
+                <div className="dw-gesture-hint">
+                  Drag across canvas to sketch a motion path for Chat AI
+                </div>
+              ) : null}
+              {gestureSvgD ? (
+                <svg
+                  width={Math.max(1, stageSize.width)}
+                  height={Math.max(1, stageSize.height)}
+                  style={{ width: '100%', height: '100%', display: 'block' }}
+                  aria-hidden="true"
+                >
+                  <path
+                    d={gestureSvgD}
+                    fill="none"
+                    stroke="rgba(232, 196, 122, 0.9)"
+                    strokeWidth="2.5"
+                    strokeLinecap="round"
+                    strokeDasharray="6 5"
+                  />
+                  {displayedGesturePath.length > 0 ? (
+                    <circle
+                      cx={displayedGesturePath[0]![0] * Math.max(1, stageSize.width)}
+                      cy={displayedGesturePath[0]![1] * Math.max(1, stageSize.height)}
+                      r="5"
+                      fill="#e8c47a"
+                    />
+                  ) : null}
+                  {displayedGesturePath.length > 1 ? (
+                    <circle
+                      cx={
+                        displayedGesturePath[displayedGesturePath.length - 1]![0] *
+                        Math.max(1, stageSize.width)
+                      }
+                      cy={
+                        displayedGesturePath[displayedGesturePath.length - 1]![1] *
+                        Math.max(1, stageSize.height)
+                      }
+                      r="6"
+                      fill="none"
+                      stroke="#f6e0a8"
+                      strokeWidth="2"
+                    />
+                  ) : null}
+                </svg>
+              ) : null}
+            </div>
+          ) : null}
+
           <StageChrome
             playing={playing}
             placingComment={placingComment}
+            sketchingPath={props.sketchingPath}
+            hasGesturePath={displayedGesturePath.length >= 2}
+            filmstripFrames={props.filmstripFrames}
+            filmstripLoading={props.filmstripLoading}
             zoom={transform.z}
             fps={fps}
             dotCount={dotCount}
@@ -491,6 +601,10 @@ export function Stage(props: {
             onTogglePlay={() => send({ type: 'ui/playToggled' })}
             onResetSim={playtest ? () => send({ type: 'ui/simReset' }) : undefined}
             onToggleCommentMode={() => send({ type: 'ui/commentModeToggled' })}
+            onToggleSketchPath={props.onToggleSketchPath}
+            onCaptureFilmstrip={props.onCaptureFilmstrip}
+            onScrubFilmstripTime={props.onScrubFilmstripTime}
+            onClearFilmstrip={props.onClearFilmstrip}
             onOpenDoodle={() => send({ type: 'ui/modalOpened', modal: 'doodle' })}
             onZoomIn={() => send({ type: 'ui/canvasZoomStepped', direction: 'in' })}
             onZoomOut={() => send({ type: 'ui/canvasZoomStepped', direction: 'out' })}

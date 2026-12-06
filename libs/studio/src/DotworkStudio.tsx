@@ -10,7 +10,17 @@ import React, {
 import { createMachine, type Stamped } from '@fourthplaces/machine';
 import { MachineProvider } from '@fourthplaces/machine/react';
 import { loadCodeModule } from '@dotwork/code-runtime';
-import { ShortcutsModal } from '@dotwork/ui';
+import {
+  ShortcutsModal,
+  type ChatAgentStepItem,
+  type StageFilmstripFrame,
+} from '@dotwork/ui';
+import { formatAgentStepBadge, summarizeVariationChanges } from './session/agentUi.ts';
+import {
+  buildFilmstripTimes,
+  buildInsertMotionFlowOp,
+  type MotionFeelPreset,
+} from './session/motionChoreography.ts';
 import {
   bindStudioKeymap,
   createStudioCommandRegistry,
@@ -131,6 +141,7 @@ function captureCanvasPngAsync(canvas: HTMLCanvasElement): Promise<string | null
 function buildStudioFocus(
   s: DotworkState,
   recentEdits: StudioRecentEdit[] = [],
+  gesturePath: Array<[number, number]> = [],
 ): StudioFocus {
   const activeCanvas =
     s.stage.canvases.find((c) => c.id === s.stage.activeCanvasId) ?? s.stage.canvases[0] ?? null;
@@ -209,6 +220,7 @@ function buildStudioFocus(
     },
     ...(Object.keys(s.stage.rects).length > 0 ? { rects: s.stage.rects } : {}),
     ...(s.stage.progressText && !s.stage.loading ? { runtimeErrors: [s.stage.progressText] } : {}),
+    ...(gesturePath.length >= 2 ? { gesturePath } : {}),
     ...(recentEdits.length > 0 ? { recentEdits: recentEdits.slice(-12) } : {}),
   };
 }
@@ -486,6 +498,12 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
     );
     const [staging, setStaging] = useState<StagingSet>({ proposals: [], previewingId: null });
     const [collaborators, setCollaborators] = useState<ParticipantPresence[]>([]);
+    const [liveAgentSteps, setLiveAgentSteps] = useState<ChatAgentStepItem[]>([]);
+    const [sketchingPath, setSketchingPath] = useState(false);
+    const [gesturePath, setGesturePath] = useState<Array<[number, number]>>([]);
+    const gesturePathRef = useRef<Array<[number, number]>>([]);
+    const [filmstripFrames, setFilmstripFrames] = useState<StageFilmstripFrame[]>([]);
+    const [filmstripLoading, setFilmstripLoading] = useState(false);
     const previewBaselineRef = useRef<PersistedBoardSnapshot | null>(null);
     const draggingControlsRef = useRef<Set<string>>(new Set());
     const heldAiParamsRef = useRef<Map<string, unknown>>(new Map());
@@ -812,7 +830,18 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
           },
           sessionTurn: async (prompt, frames) => {
             if (!sessionClient) throw new Error('No session LLM backend connected.');
+            setLiveAgentSteps([]);
+            // Push latest sketched gesturePath right before the turn starts so the agent sees it.
+            if (gesturePathRef.current.length >= 2) {
+              const focus = buildStudioFocus(
+                machineRef.current?.getState() ?? initialState,
+                recentEditsRef.current,
+                gesturePathRef.current,
+              );
+              await sessionClient.syncContext(focus, null).catch(() => {});
+            }
             const res = await sessionClient.designerTurn(prompt, frames);
+            setLiveAgentSteps([]);
             syncSnapshotRef.current?.(res.snapshot);
             if (res.resynthesized) {
               notifySessionMutated(res.snapshot, 'resynthesized');
@@ -830,6 +859,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
                 fireCue?: string | null;
               },
               quickReplies: res.quickReplies,
+              agentSteps: res.agentSteps?.map(formatAgentStepBadge),
             };
           },
           // Artwork engine deps
@@ -1158,7 +1188,11 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
       const scheduleSync = (forcePreview = false) => {
         if (syncTimer) clearTimeout(syncTimer);
         syncTimer = setTimeout(() => {
-          const focus = buildStudioFocus(machine.getState(), recentEditsRef.current);
+          const focus = buildStudioFocus(
+            machine.getState(),
+            recentEditsRef.current,
+            gesturePathRef.current,
+          );
           const now = Date.now();
           const wantPreview = forcePreview || now - lastPreviewAt > 2500;
           const png = wantPreview ? captureCanvasDataUrl() : null;
@@ -1497,6 +1531,22 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
             return;
           }
 
+          if (ev.eventType === 'agent_step') {
+            const stepNum = typeof payload.step === 'number' ? payload.step : 0;
+            const action = typeof payload.action === 'string' ? payload.action : 'step';
+            const thought = typeof payload.thought === 'string' ? payload.thought : undefined;
+            const ok = payload.ok !== false;
+            const badge = formatAgentStepBadge({
+              step: stepNum,
+              action,
+              thought,
+              ok,
+              result: payload.result,
+            });
+            setLiveAgentSteps((prev) => [...prev.filter((s) => s.step !== badge.step), badge]);
+            return;
+          }
+
           if (ev.eventType !== 'command_applied') return;
           const cmd = typeof payload.command === 'string' ? payload.command : '';
           const origin = typeof payload.origin === 'string' ? payload.origin : '';
@@ -1770,6 +1820,108 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
       [onImportDotworkFile, sessionClient],
     );
 
+    const handleGesturePathChange = useCallback(
+      (points: Array<[number, number]>) => {
+        gesturePathRef.current = points;
+        setGesturePath(points);
+        setSketchingPath(false);
+        if (sessionClient && points.length >= 2) {
+          const focus = buildStudioFocus(machine.getState(), recentEditsRef.current, points);
+          void sessionClient.syncContext(focus, null).catch(() => {});
+        }
+      },
+      [machine, sessionClient],
+    );
+
+    const handleClearGesturePath = useCallback(() => {
+      gesturePathRef.current = [];
+      setGesturePath([]);
+      setSketchingPath(false);
+      if (sessionClient) {
+        const focus = buildStudioFocus(machine.getState(), recentEditsRef.current, []);
+        void sessionClient.syncContext(focus, null).catch(() => {});
+      }
+    }, [machine, sessionClient]);
+
+    const handleCaptureFilmstrip = useCallback(() => {
+      const host = hostRef.current;
+      if (!host) return;
+      const times = buildFilmstripTimes(2.4, 6);
+      const reqId = `filmstrip-${Date.now()}`;
+      setFilmstripLoading(true);
+      const timer = setTimeout(() => {
+        unsub();
+        setFilmstripLoading(false);
+      }, 6000);
+      const unsub = host.subscribe((fact) => {
+        if (fact.kind === 'framesCaptured' && fact.requestId === reqId) {
+          clearTimeout(timer);
+          unsub();
+          setFilmstripFrames(
+            fact.frames.map((url, idx) => ({
+              time: times[idx] ?? idx * 0.4,
+              url,
+            })),
+          );
+          setFilmstripLoading(false);
+        }
+      });
+      host.send({ kind: 'captureFrames', requestId: reqId, times });
+    }, []);
+
+    const handleScrubFilmstripTime = useCallback((timeSecs: number) => {
+      const host = hostRef.current;
+      if (!host) return;
+      host.send({ kind: 'setPlaying', playing: false });
+      host.send({ kind: 'seek', timeSeconds: timeSecs });
+    }, []);
+
+    const handleApplyMotionPreset = useCallback(
+      (preset: MotionFeelPreset) => {
+        const st = machine.getState();
+        const activeProj = selectActiveProject(st);
+        const pcIface = st.stage.pcInterface;
+        const selectedId = st.selection.entityId;
+        const pcPath = activeProj?.pcPath ?? pcIface?.entry ?? null;
+        if (sessionClient && pcPath && pcIface) {
+          const matchedComp =
+            (selectedId
+              ? pcIface.components.find(
+                  (c) =>
+                    c.name.toLowerCase() === selectedId.toLowerCase() ||
+                    c.rootSourceId === selectedId,
+                )
+              : null) ?? pcIface.components.find((c) => c.rootTag === 'Entity' && c.rootSourceId);
+          const targetParentId = matchedComp?.rootSourceId ?? selectedId;
+          if (targetParentId) {
+            const op = buildInsertMotionFlowOp(targetParentId, preset);
+            void sessionClient
+              .mutatePc(pcPath, [op], 'designer', `Motion feel: ${preset.label}`)
+              .then(() => {
+                recordRecentEdit({ kind: 'dial', target: `motion.${preset.id}` });
+              })
+              .catch(() => {});
+            return;
+          }
+        }
+        // Fallback for non-.pc engines: toggle Calm Mode on 'calm' or ask Chat to apply the feel.
+        if (preset.kind === 'calm') {
+          machine.dispatch({ type: 'ui/calmToggled', calm: true });
+        } else if (activeProj) {
+          machine.dispatch({
+            type: 'ui/messageSubmitted',
+            projectId: activeProj.id,
+            text: `Apply a ${preset.label} motion feel (${preset.description})`,
+            isRule: false,
+            entityId: selectedId,
+            pinId: null,
+            attachments: [],
+          });
+        }
+      },
+      [machine, sessionClient, recordRecentEdit],
+    );
+
     return (
       <div
         className="dw-studio-viewport"
@@ -1797,6 +1949,18 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
             activeEngineId={activeEngineId}
             onSelectEngine={onSelectEngine}
             onControlDragStateChange={handleControlDragStateChange}
+            liveAgentSteps={liveAgentSteps}
+            sketchingPath={sketchingPath}
+            gesturePath={gesturePath}
+            onToggleSketchPath={() => setSketchingPath((v) => !v)}
+            onGesturePathChange={handleGesturePathChange}
+            onClearGesturePath={handleClearGesturePath}
+            filmstripFrames={filmstripFrames}
+            filmstripLoading={filmstripLoading}
+            onCaptureFilmstrip={handleCaptureFilmstrip}
+            onScrubFilmstripTime={handleScrubFilmstripTime}
+            onClearFilmstrip={() => setFilmstripFrames([])}
+            onApplyMotionPreset={handleApplyMotionPreset}
             liveOptions={
               staging.proposals.length > 0
                 ? {
@@ -1804,6 +1968,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
                       id: p.id,
                       label: p.label,
                       rationale: p.rationale,
+                      badges: summarizeVariationChanges(p),
                     })),
                     activeId: staging.previewingId ?? null,
                     onToggle: (id) => {

@@ -855,3 +855,113 @@
   100% { left: 100%; }
 }
 
+
+/* ── Live Motion Filmstrip Scrubber & Gesture Path Sketch Overlay ── */
+.dw-filmstrip-popover {
+  margin-bottom: 8px;
+  padding: 8px 10px;
+  border-radius: 12px;
+  background: rgba(20, 21, 24, 0.92);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  backdrop-filter: blur(14px);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+  max-width: min(560px, 86vw);
+}
+
+.dw-filmstrip-popover-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 7px;
+}
+
+.dw-filmstrip-popover-title {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--dw-muted);
+}
+
+.dw-filmstrip-action {
+  font-size: 11px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  color: var(--dw-prose);
+  cursor: pointer;
+}
+
+.dw-filmstrip-action:hover {
+  color: var(--dw-ink);
+  border-color: rgba(232, 196, 122, 0.4);
+}
+
+.dw-filmstrip-grid {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.dw-filmstrip-tile {
+  position: relative;
+  padding: 0;
+  border-radius: 7px;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: #121316;
+  cursor: pointer;
+  transition: transform 120ms ease, border-color 120ms ease;
+}
+
+.dw-filmstrip-tile:hover {
+  transform: translateY(-2px);
+  border-color: #e8c47a;
+}
+
+.dw-filmstrip-tile img {
+  display: block;
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  object-fit: cover;
+}
+
+.dw-filmstrip-time {
+  position: absolute;
+  bottom: 3px;
+  right: 4px;
+  padding: 1px 4px;
+  border-radius: 4px;
+  font-family: var(--dw-font-mono);
+  font-size: 9.5px;
+  background: rgba(12, 13, 16, 0.78);
+  color: #f4d88c;
+}
+
+.dw-gesture-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 18;
+  pointer-events: none;
+}
+
+.dw-gesture-overlay--active {
+  pointer-events: auto;
+  cursor: crosshair;
+}
+
+.dw-gesture-hint {
+  position: absolute;
+  top: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 5px 12px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: #f6e0a8;
+  background: rgba(18, 19, 22, 0.88);
+  border: 1px solid rgba(232, 196, 122, 0.4);
+  backdrop-filter: blur(8px);
+  pointer-events: none;
+}

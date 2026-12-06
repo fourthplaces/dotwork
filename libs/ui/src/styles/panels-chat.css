@@ -1121,3 +1121,148 @@
   cursor: default;
 }
 
+
+/* ── Multi-step Chat Agent tool pills & structural variation badges ── */
+.dw-agent-steps {
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.025);
+  padding: 5px 8px;
+  font-size: 11.5px;
+}
+
+.dw-agent-steps--live {
+  border-color: rgba(232, 196, 122, 0.25);
+  background: rgba(232, 196, 122, 0.06);
+}
+
+.dw-agent-steps-summary {
+  cursor: pointer;
+  color: var(--dw-muted);
+  font-weight: 500;
+  list-style: none;
+  user-select: none;
+}
+
+.dw-agent-steps-summary::before {
+  content: '▸ ';
+  color: #e8c47a;
+}
+
+.dw-agent-steps[open] > .dw-agent-steps-summary::before {
+  content: '▾ ';
+}
+
+.dw-agent-steps-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 5px;
+}
+
+.dw-agent-steps--live .dw-agent-steps-list {
+  margin-top: 0;
+}
+
+.dw-agent-step-row {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  line-height: 1.35;
+  color: var(--dw-prose);
+}
+
+.dw-agent-step-row--err {
+  color: #f39a8a;
+}
+
+.dw-agent-step-dot {
+  color: #8fd3a8;
+  font-size: 10.5px;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.dw-agent-step-row--err .dw-agent-step-dot {
+  color: #f39a8a;
+}
+
+.dw-agent-step-label {
+  font-weight: 500;
+  color: var(--dw-ink);
+  flex-shrink: 0;
+}
+
+.dw-agent-step-detail {
+  color: var(--dw-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.dw-live-option-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 4px;
+}
+
+.dw-live-option-tag {
+  font-size: 10px;
+  font-family: var(--dw-font-mono);
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(232, 196, 122, 0.12);
+  border: 1px solid rgba(232, 196, 122, 0.25);
+  color: #e8c47a;
+}
+
+.dw-gesture-path-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  margin-bottom: 6px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  color: #f6e0a8;
+  background: rgba(232, 196, 122, 0.14);
+  border: 1px solid rgba(232, 196, 122, 0.34);
+  align-self: flex-start;
+}
+
+.dw-gesture-path-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: #e8c47a;
+  box-shadow: 0 0 8px rgba(232, 196, 122, 0.8);
+}
+
+.dw-motion-preset-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 5px;
+  margin-bottom: 8px;
+}
+
+.dw-motion-preset-btn {
+  padding: 6px 6px;
+  border-radius: 7px;
+  font-size: 11px;
+  font-weight: 500;
+  text-align: center;
+  color: var(--dw-prose);
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--dw-border);
+  cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.dw-motion-preset-btn:hover {
+  background: rgba(232, 196, 122, 0.12);
+  border-color: rgba(232, 196, 122, 0.38);
+  color: var(--dw-ink);
+}

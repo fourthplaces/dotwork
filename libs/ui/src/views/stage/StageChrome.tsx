@@ -16,9 +16,18 @@ export type HistoryStepItem = {
   by: 'user' | 'ai';
 };
 
+export type StageFilmstripFrame = {
+  time: number;
+  url: string;
+};
+
 export type StageChromeProps = {
   playing: boolean;
   placingComment: boolean;
+  sketchingPath?: boolean;
+  hasGesturePath?: boolean;
+  filmstripFrames?: StageFilmstripFrame[];
+  filmstripLoading?: boolean;
   zoom: number;
   fps: number;
   dotCount: number;
@@ -32,6 +41,10 @@ export type StageChromeProps = {
   onTogglePlay: () => void;
   onResetSim?: () => void;
   onToggleCommentMode: () => void;
+  onToggleSketchPath?: () => void;
+  onCaptureFilmstrip?: () => void;
+  onScrubFilmstripTime?: (timeSecs: number) => void;
+  onClearFilmstrip?: () => void;
   onOpenDoodle: () => void;
   onZoomIn: () => void;
   onZoomOut: () => void;
@@ -142,6 +155,50 @@ export function StageChrome(props: StageChromeProps) {
       ) : null}
 
       <div className="dw-stage-bottom">
+        {props.filmstripFrames && props.filmstripFrames.length > 0 ? (
+          <div className="dw-filmstrip-popover" data-testid="stage-filmstrip-popover">
+            <div className="dw-filmstrip-popover-head">
+              <span className="dw-filmstrip-popover-title">Motion Filmstrip · click or hover to scrub</span>
+              <div style={{ display: 'inline-flex', gap: 6, alignItems: 'center' }}>
+                {props.onCaptureFilmstrip ? (
+                  <button
+                    type="button"
+                    className="dw-filmstrip-action"
+                    disabled={props.filmstripLoading}
+                    onClick={props.onCaptureFilmstrip}
+                  >
+                    {props.filmstripLoading ? 'Capturing…' : 'Refresh'}
+                  </button>
+                ) : null}
+                {props.onClearFilmstrip ? (
+                  <button
+                    type="button"
+                    className="dw-filmstrip-action"
+                    onClick={props.onClearFilmstrip}
+                  >
+                    Close
+                  </button>
+                ) : null}
+              </div>
+            </div>
+            <div className="dw-filmstrip-grid">
+              {props.filmstripFrames.map((frame) => (
+                <button
+                  key={frame.time}
+                  type="button"
+                  className="dw-filmstrip-tile"
+                  title={`Seek to ${frame.time.toFixed(2)}s`}
+                  onMouseEnter={() => props.onScrubFilmstripTime?.(frame.time)}
+                  onClick={() => props.onScrubFilmstripTime?.(frame.time)}
+                >
+                  <img src={frame.url} alt={`Frame at ${frame.time.toFixed(2)}s`} />
+                  <span className="dw-filmstrip-time">{frame.time.toFixed(1)}s</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        ) : null}
+
         {historyOpen && total > 0 ? (
           <div className="dw-history-popover" data-testid="history-popover">
             <div className="dw-history-head">
@@ -250,6 +307,45 @@ export function StageChrome(props: StageChromeProps) {
           >
             <IconPencil />
           </button>
+          {props.onToggleSketchPath ? (
+            <button
+              type="button"
+              className={`dw-tool-btn${props.sketchingPath || props.hasGesturePath ? ' dw-tool-btn--active' : ''}`}
+              title="Sketch motion path for AI"
+              aria-label="Sketch motion path"
+              aria-pressed={Boolean(props.sketchingPath)}
+              data-testid="stage-sketch-path-btn"
+              onClick={props.onToggleSketchPath}
+            >
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <path
+                  d="M2.5 12.5C4.5 6 7 3.5 9.5 6.5C11.2 8.5 12.5 6.5 13.5 3.5"
+                  stroke="currentColor"
+                  strokeWidth="1.5"
+                  strokeLinecap="round"
+                />
+                <circle cx="2.5" cy="12.5" r="1.5" fill="currentColor" />
+                <circle cx="13.5" cy="3.5" r="1.5" fill="currentColor" />
+              </svg>
+            </button>
+          ) : null}
+          {props.onCaptureFilmstrip ? (
+            <button
+              type="button"
+              className={`dw-tool-btn${props.filmstripFrames && props.filmstripFrames.length > 0 ? ' dw-tool-btn--active' : ''}`}
+              title="Capture & scrub motion filmstrip"
+              aria-label="Motion filmstrip"
+              disabled={props.filmstripLoading}
+              data-testid="stage-filmstrip-btn"
+              onClick={props.onCaptureFilmstrip}
+            >
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <rect x="2" y="3" width="12" height="10" rx="1.5" stroke="currentColor" strokeWidth="1.4" />
+                <line x1="6" y1="3" x2="6" y2="13" stroke="currentColor" strokeWidth="1.2" />
+                <line x1="10" y1="3" x2="10" y2="13" stroke="currentColor" strokeWidth="1.2" />
+              </svg>
+            </button>
+          ) : null}
 
           {total > 0 || props.canUndoOverride !== undefined || props.canRedoOverride !== undefined ? (
             <>

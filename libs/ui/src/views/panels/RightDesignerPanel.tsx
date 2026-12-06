@@ -37,6 +37,14 @@ export type ChatQuickReplyItem = {
   prompt: string;
 };
 
+export type ChatAgentStepItem = {
+  step: number;
+  action: string;
+  label: string;
+  detail?: string;
+  ok: boolean;
+};
+
 export type ThreadMessage = {
   id: string;
   text: string;
@@ -49,6 +57,7 @@ export type ThreadMessage = {
     choices?: ChatChoiceItem[];
     selectedChoiceId?: string | null;
     quickReplies?: ChatQuickReplyItem[];
+    agentSteps?: ChatAgentStepItem[];
   }>;
 };
 
@@ -62,6 +71,7 @@ export type LiveChatOptionItem = {
   id: string;
   label: string;
   rationale?: string;
+  badges?: string[];
 };
 
 export type LiveChatOptionsProps = {
@@ -81,6 +91,9 @@ export type RightDesignerPanelProps = {
   pendingAttachments: ChatAttachmentItem[];
   projectSources?: ProjectSourceChip[];
   liveOptions?: LiveChatOptionsProps | null;
+  liveAgentSteps?: ChatAgentStepItem[];
+  activeGesturePathCount?: number;
+  onClearGesturePath?: () => void;
   workingPhase: 'drafting' | 'watching' | 'refining' | null;
   inspectorSections: InspectorSection[];
   statesSection?: ReactNode;
@@ -529,6 +542,29 @@ export function RightDesignerPanel(props: RightDesignerPanelProps) {
                     <span className="dw-msg-ai-dot" aria-hidden="true" />
                     <span className="dw-msg-ai-name">Dotwork</span>
                   </div>
+                  {r.agentSteps && r.agentSteps.length > 0 ? (
+                    <details className="dw-agent-steps" data-testid="chat-agent-steps">
+                      <summary className="dw-agent-steps-summary">
+                        {r.agentSteps.length} agent step{r.agentSteps.length === 1 ? '' : 's'}
+                      </summary>
+                      <div className="dw-agent-steps-list">
+                        {r.agentSteps.map((st) => (
+                          <div
+                            key={`${st.step}:${st.action}`}
+                            className={`dw-agent-step-row${st.ok ? '' : ' dw-agent-step-row--err'}`}
+                          >
+                            <span className="dw-agent-step-dot" aria-hidden="true">
+                              {st.ok ? '✓' : '!'}
+                            </span>
+                            <span className="dw-agent-step-label">{st.label}</span>
+                            {st.detail ? (
+                              <span className="dw-agent-step-detail">{st.detail}</span>
+                            ) : null}
+                          </div>
+                        ))}
+                      </div>
+                    </details>
+                  ) : null}
                   {r.text ? <div className="dw-msg-ai-text">{r.text}</div> : null}
 
                   {isLatestReply && r.quickReplies && r.quickReplies.length > 0 ? (
@@ -666,6 +702,15 @@ export function RightDesignerPanel(props: RightDesignerPanelProps) {
                         {opt.rationale ? (
                           <span className="dw-live-option-rationale">{opt.rationale}</span>
                         ) : null}
+                        {opt.badges && opt.badges.length > 0 ? (
+                          <span className="dw-live-option-badges">
+                            {opt.badges.map((b) => (
+                              <span key={b} className="dw-live-option-tag">
+                                {b}
+                              </span>
+                            ))}
+                          </span>
+                        ) : null}
                       </span>
                       <span className="dw-live-option-check" aria-hidden="true">
                         {active ? <IconCheck /> : null}
@@ -691,6 +736,24 @@ export function RightDesignerPanel(props: RightDesignerPanelProps) {
             </div>
           ) : null}
 
+          {props.workingPhase && props.liveAgentSteps && props.liveAgentSteps.length > 0 ? (
+            <div className="dw-agent-steps dw-agent-steps--live" data-testid="live-agent-steps">
+              <div className="dw-agent-steps-list">
+                {props.liveAgentSteps.map((st) => (
+                  <div
+                    key={`${st.step}:${st.action}`}
+                    className={`dw-agent-step-row${st.ok ? '' : ' dw-agent-step-row--err'}`}
+                  >
+                    <span className="dw-agent-step-dot" aria-hidden="true">
+                      {st.ok ? '✓' : '!'}
+                    </span>
+                    <span className="dw-agent-step-label">{st.label}</span>
+                    {st.detail ? <span className="dw-agent-step-detail">{st.detail}</span> : null}
+                  </div>
+                ))}
+              </div>
+            </div>
+          ) : null}
           {props.workingPhase ? <MotesSpinner label={PHASE_COPY[props.workingPhase]} /> : null}
           <div ref={threadEndRef} />
         </div>
@@ -712,6 +775,23 @@ export function RightDesignerPanel(props: RightDesignerPanelProps) {
             hidden
             onChange={onFileChange}
           />
+
+          {props.activeGesturePathCount && props.activeGesturePathCount >= 2 ? (
+            <div className="dw-gesture-path-chip" data-testid="chat-gesture-path-chip">
+              <span className="dw-gesture-path-dot" aria-hidden="true" />
+              <span>Motion path ready · {props.activeGesturePathCount} pts</span>
+              {props.onClearGesturePath ? (
+                <button
+                  type="button"
+                  className="dw-attach-chip-x"
+                  title="Clear sketched motion path"
+                  onClick={props.onClearGesturePath}
+                >
+                  <IconClose />
+                </button>
+              ) : null}
+            </div>
+          ) : null}
 
           {props.pendingAttachments.length > 0 ? (
             <div className="dw-attach-chips">
