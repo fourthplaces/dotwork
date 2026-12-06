@@ -36,7 +36,8 @@ Usage: dotwork-serve [options]
   --allow-remote    Allow --bind to a non-loopback address.
   --allow-host NAME Also answer requests whose Host or Origin is NAME (repeat for more).
   --studio DIR      Serve the built single-session Studio page from DIR at /studio/
-                    (designers/dotwork-desktop/dist-embed; default: DOTWORK_STUDIO_DIR).
+                    (designers/dotwork-desktop/dist-embed; default: DOTWORK_STUDIO_DIR,
+                    else this checkout's dist-embed once built).
   --poll-ms N       Check open boards, looks and the gallery for changes every N ms (default 300;
                     0 turns watching off).
   -h, --help        This text.
@@ -79,6 +80,13 @@ impl Default for ServerConfig {
             studio_dir: None,
         }
     }
+}
+
+/// The Studio page built in the checkout this binary came from
+/// (`pnpm --filter @dotwork/desktop build:embed`), when it is there.
+fn checkout_studio_dir() -> Option<PathBuf> {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../designers/dotwork-desktop/dist-embed");
+    if dir.join("embed.html").is_file() { absolute(&dir) } else { None }
 }
 
 /// An absolute, lexically normal path: relative ones against the current folder.
@@ -196,7 +204,8 @@ impl ServerConfig {
         if config.studio_dir.is_none() {
             config.studio_dir = std::env::var_os("DOTWORK_STUDIO_DIR")
                 .filter(|v| !v.is_empty())
-                .and_then(|v| absolute(std::path::Path::new(&v)));
+                .and_then(|v| absolute(std::path::Path::new(&v)))
+                .or_else(checkout_studio_dir);
         }
         config.roots = if flag_roots.is_empty() { ServerConfig::roots_from_env() } else { flag_roots };
         Ok(config)
