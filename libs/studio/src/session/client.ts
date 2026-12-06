@@ -47,6 +47,7 @@ function base64ToUint8(b64: string): Uint8Array {
 export class DotworkSessionClient {
   readonly endpoint: string;
   readonly capabilitiesEndpoint: string;
+  readonly feedbackEndpoint: string;
   readonly wsEndpoint: string;
   private readonly http: typeof globalThis.fetch;
   private readonly defaultHeaders: Record<string, string>;
@@ -68,6 +69,10 @@ export class DotworkSessionClient {
       const parent = this.endpoint.replace(/\/[^/]+$/, '');
       this.capabilitiesEndpoint = `${parent}/capabilities`;
     }
+    this.feedbackEndpoint = this.capabilitiesEndpoint.replace(
+      /\/sessions\/capabilities$/,
+      '/feedback',
+    );
     this.wsEndpoint = options.wsEndpoint
       ? trimTrailingSlash(options.wsEndpoint)
       : `${this.endpoint.replace(/^http/i, 'ws')}/ws`;
@@ -305,6 +310,32 @@ export class DotworkSessionClient {
       throw new Error(body.error ?? 'Failed to paint asset');
     }
     return body.result;
+  }
+
+  async submitFeedback(req: {
+    message: string;
+    category?: string;
+    source?: string;
+    sessionId?: string;
+    projectTitle?: string;
+    selectedEntity?: string | null;
+    contextText?: string;
+    fileGithubIssue?: boolean;
+  }): Promise<{ id: string; githubIssueUrl?: string | null }> {
+    const res = await this.http(this.feedbackEndpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(req),
+    });
+    const body = (await res.json()) as {
+      ok?: boolean;
+      error?: string;
+      item?: { id: string; githubIssueUrl?: string | null };
+    };
+    if (!body.ok || !body.item) {
+      throw new Error(body.error ?? 'Failed to submit feedback');
+    }
+    return body.item;
   }
 
   async getHistory(): Promise<{

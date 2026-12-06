@@ -173,6 +173,13 @@ pub fn session_routes_inner(store: Arc<SessionStore>) -> Router {
             "/api/dotwork/sessions/{id}/paint-asset",
             post(paint_session_asset),
         )
+        .route(
+            "/api/dotwork/feedback",
+            get(list_feedback).post(submit_feedback),
+        )
+        .route("/api/dotwork/feedback/events", get(feedback_events))
+        .route("/api/dotwork/feedback/{id}/status", post(update_feedback_status))
+        .route("/api/dotwork/feedback/{id}/github", post(file_feedback_github))
         .route("/api/dotwork/mcp", post(mcp_rpc))
         .route("/mcp", post(mcp_rpc))
         .with_state(store)
@@ -1687,4 +1694,114 @@ async fn paint_session_asset(
         })),
         Err(e) => err_json(StatusCode::BAD_REQUEST, e),
     }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FeedbackListQuery {
+    #[serde(default)]
+    status: Option<String>,
+    #[serde(default)]
+    limit: Option<usize>,
+}
+
+async fn list_feedback(
+    State(store): State<Arc<SessionStore>>,
+    Query(query): Query<FeedbackListQuery>,
+) -> Response {
+    let status = query
+        .status
+        .as_deref()
+        .and_then(crate::feedback::FeedbackStatus::parse_loose);
+    let items = store.feedback().list(status, query.limit.unwrap_or(50));
+    ok_json(json!({
+        "ok": true,
+        "summary": store.feedback().summary_json(),
+        "items": items,
+    }))
+}
+
+async fn submit_feedback(State(store): State<Arc<SessionStore>>, body: Bytes) -> Response {
+    let input: crate::feedback::SubmitFeedbackInput = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(e) => return err_json(StatusCode::BAD_REQUEST, format!("Invalid JSON: {e}")),
+    };
+    match store.submit_feedback(input).await {
+        Ok(item) => ok_json(json!({
+            "ok": true,
+            "item": item,
+        })),
+        Err(e) => err_json(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn update_feedback_status(
+    State(store): State<Arc<SessionStore>>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Response {
+    let val: Value = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(e) => return err_json(StatusCode::BAD_REQUEST, format!("Invalid JSON: {e}")),
+    };
+    let Some(status) = val
+        .get("status")
+        .and_then(Value::as_str)
+        .and_then(crate::feedback::FeedbackStatus::parse_loose)
+    else {
+        return err_json(
+            StatusCode::BAD_REQUEST,
+            "Missing or invalid \"status\" (open | in_progress | resolved | dismissed).",
+        );
+    };
+    let note = val
+        .get("resolutionNote")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    match store.feedback().update_status(&id, status, note) {
+        Ok(item) => ok_json(json!({ "ok": true, "item": item })),
+        Err(e) => err_json(StatusCode::NOT_FOUND, e),
+    }
+}
+
+async fn file_feedback_github(
+    State(store): State<Arc<SessionStore>>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Response {
+    let repo = serde_json::from_slice::<Value>(&body)
+        .ok()
+        .and_then(|v| v.get("repo").and_then(Value::as_str).map(str::to_string));
+    let fb = store.feedback().clone();
+    let res = tokio::task::spawn_blocking(move || fb.file_github_issue(&id, repo.as_deref())).await;
+    match res {
+        Ok(Ok(item)) => ok_json(json!({ "ok": true, "item": item })),
+        Ok(Err(e)) => err_json(StatusCode::BAD_REQUEST, e),
+        Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn feedback_events(
+    State(store): State<Arc<SessionStore>>,
+) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
+    let rx = store.feedback().subscribe();
+    let ready_payload = json!({
+        "type": "ready",
+        "summary": store.feedback().summary_json(),
+    })
+    .to_string();
+    let ready = stream::once(async move { Ok(Event::default().data(ready_payload)) });
+    let updates = stream::unfold(rx, |mut rx| async move {
+        loop {
+            match rx.recv().await {
+                Ok(ev) => {
+                    let data = serde_json::to_string(&ev).unwrap_or_default();
+                    return Some((Ok(Event::default().event(ev.event_type).data(data)), rx));
+                }
+                Err(RecvError::Lagged(_)) => continue,
+                Err(RecvError::Closed) => return None,
+            }
+        }
+    });
+    Sse::new(ready.chain(updates)).keep_alive(KeepAlive::default())
 }

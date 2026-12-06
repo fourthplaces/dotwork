@@ -119,6 +119,10 @@ export type RightDesignerPanelProps = {
   onRemoveAttachment: (id: string) => void;
   onPickChoice: (messageId: string, replyId: string, choiceId: string) => void;
   onFlagRefinement: (text: string) => void;
+  onSendFeedback?: (
+    message: string,
+    options?: { category?: string; fileGithubIssue?: boolean; contextText?: string },
+  ) => Promise<{ id: string; githubIssueUrl?: string | null } | void> | void;
 };
 
 type LightboxItem = {
@@ -141,6 +145,71 @@ const PHASE_COPY: Record<'drafting' | 'watching' | 'refining', string> = {
 };
 
 const CHOICE_LETTERS = ['A', 'B', 'C', 'D', 'E', 'F'];
+
+function summarizeStepTrail(steps: ChatAgentStepItem[]): string {
+  const uniqueLabels: string[] = [];
+  for (const s of steps) {
+    if (!uniqueLabels.includes(s.label)) uniqueLabels.push(s.label);
+  }
+  if (uniqueLabels.length === 0) return 'Done';
+  if (uniqueLabels.length === 1) {
+    return steps.length > 1 ? `${uniqueLabels[0]} ×${steps.length}` : uniqueLabels[0]!;
+  }
+  if (uniqueLabels.length === 2) {
+    return `${uniqueLabels[0]} · ${uniqueLabels[1]}`;
+  }
+  return `${uniqueLabels[0]} · ${uniqueLabels[1]} +${uniqueLabels.length - 2}`;
+}
+
+function renderInlineSpans(line: string, keyPrefix: string): ReactNode[] {
+  const tokens = line.split(/(\*\*[^*]+\*\*|`[^`]+`)/g);
+  return tokens.map((part, idx) => {
+    if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
+      return (
+        <strong key={`${keyPrefix}-${idx}`} className="dw-prose-strong">
+          {part.slice(2, -2)}
+        </strong>
+      );
+    }
+    if (part.startsWith('`') && part.endsWith('`') && part.length > 2) {
+      return (
+        <code key={`${keyPrefix}-${idx}`} className="dw-prose-code">
+          {part.slice(1, -1)}
+        </code>
+      );
+    }
+    return part;
+  });
+}
+
+function renderCleanProse(text: string): ReactNode {
+  const blocks = text.trim().split(/\n{2,}/);
+  return blocks.map((block, bIdx) => {
+    const lines = block.split('\n').map((l) => l.trimEnd());
+    const isList = lines.every((l) => /^\s*[-•*]\s+/.test(l));
+    if (isList) {
+      return (
+        <ul key={`b-${bIdx}`} className="dw-prose-list">
+          {lines.map((l, lIdx) => (
+            <li key={`li-${bIdx}-${lIdx}`}>
+              {renderInlineSpans(l.replace(/^\s*[-•*]\s+/, ''), `li-${bIdx}-${lIdx}`)}
+            </li>
+          ))}
+        </ul>
+      );
+    }
+    return (
+      <p key={`p-${bIdx}`} className="dw-prose-p">
+        {lines.map((l, lIdx) => (
+          <span key={`ln-${bIdx}-${lIdx}`}>
+            {lIdx > 0 ? <br /> : null}
+            {renderInlineSpans(l, `p-${bIdx}-${lIdx}`)}
+          </span>
+        ))}
+      </p>
+    );
+  });
+}
 
 const CHAT_STARTER_PROMPTS: ReadonlyArray<{ label: string; prompt: string }> = [
   {
@@ -165,6 +234,10 @@ export function RightDesignerPanel(props: RightDesignerPanelProps) {
   const [draft, setDraft] = useState('');
   const [dragOver, setDragOver] = useState(false);
   const [lightbox, setLightbox] = useState<LightboxState | null>(null);
+  const [feedbackMode, setFeedbackMode] = useState(false);
+  const [feedbackGithub, setFeedbackGithub] = useState(false);
+  const [feedbackContext, setFeedbackContext] = useState<string | null>(null);
+  const [feedbackSentNote, setFeedbackSentNote] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const threadEndRef = useRef<HTMLDivElement | null>(null);
 
@@ -350,11 +423,37 @@ export function RightDesignerPanel(props: RightDesignerPanelProps) {
     readFiles(e.dataTransfer.files);
   };
 
-  const canSend = (draft.trim().length > 0 || props.pendingAttachments.length > 0) && !props.workingPhase;
+  const canSend =
+    (draft.trim().length > 0 || props.pendingAttachments.length > 0) &&
+    (feedbackMode || !props.workingPhase);
 
   const submit = () => {
     if (!canSend) return;
-    const clean = draft.trim() || props.pendingAttachments.map((a) => a.name).join(', ');
+    const raw = draft.trim();
+    const isSlashFeedback = /^\/feedback\b/i.test(raw);
+    if ((feedbackMode || isSlashFeedback) && props.onSendFeedback) {
+      const msg = isSlashFeedback ? raw.replace(/^\/feedback\s*/i, '').trim() : raw;
+      if (!msg) return;
+      const ctx = feedbackContext ?? undefined;
+      const gh = feedbackGithub;
+      setDraft('');
+      setFeedbackMode(false);
+      setFeedbackContext(null);
+      setFeedbackSentNote('Sending feedback…');
+      void Promise.resolve(
+        props.onSendFeedback(msg, {
+          category: ctx ? 'chat-response' : 'studio-feedback',
+          fileGithubIssue: gh,
+          contextText: ctx,
+        }),
+      ).then((res) => {
+        const ghLabel = res && res.githubIssueUrl ? ' + GitHub issue filed' : '';
+        setFeedbackSentNote(`Feedback delivered to sidecar${ghLabel}`);
+        setTimeout(() => setFeedbackSentNote(null), 3500);
+      });
+      return;
+    }
+    const clean = raw || props.pendingAttachments.map((a) => a.name).join(', ');
     props.onSendMessage(clean);
     setDraft('');
   };
@@ -584,34 +683,48 @@ export function RightDesignerPanel(props: RightDesignerPanelProps) {
                   msgIdx === props.messages.length - 1 && replyIdx === m.replies.length - 1;
                 return (
                 <div key={r.id} className="dw-msg-ai">
-                  <div className="dw-msg-ai-head">
-                    <span className="dw-msg-ai-dot" aria-hidden="true" />
-                    <span className="dw-msg-ai-name">Dotwork</span>
-                  </div>
                   {r.agentSteps && r.agentSteps.length > 0 ? (
-                    <details className="dw-agent-steps" data-testid="chat-agent-steps">
-                      <summary className="dw-agent-steps-summary">
-                        {r.agentSteps.length} agent step{r.agentSteps.length === 1 ? '' : 's'}
+                    <details className="dw-activity-rail" data-testid="chat-agent-steps">
+                      <summary className="dw-activity-summary">
+                        <span className="dw-activity-spark" aria-hidden="true" />
+                        <span className="dw-activity-summary-text">
+                          {summarizeStepTrail(r.agentSteps)}
+                        </span>
+                        <span className="dw-activity-chevron" aria-hidden="true">›</span>
                       </summary>
-                      <div className="dw-agent-steps-list">
+                      <div className="dw-activity-timeline">
                         {r.agentSteps.map((st) => (
                           <div
                             key={`${st.step}:${st.action}`}
-                            className={`dw-agent-step-row${st.ok ? '' : ' dw-agent-step-row--err'}`}
+                            className={`dw-activity-item${st.ok ? '' : ' dw-activity-item--err'}`}
                           >
-                            <span className="dw-agent-step-dot" aria-hidden="true">
-                              {st.ok ? '✓' : '!'}
-                            </span>
-                            <span className="dw-agent-step-label">{st.label}</span>
+                            <span className="dw-activity-node" aria-hidden="true" />
+                            <span className="dw-activity-label">{st.label}</span>
                             {st.detail ? (
-                              <span className="dw-agent-step-detail">{st.detail}</span>
+                              <span className="dw-activity-detail">{st.detail}</span>
                             ) : null}
                           </div>
                         ))}
                       </div>
                     </details>
                   ) : null}
-                  {r.text ? <div className="dw-msg-ai-text">{r.text}</div> : null}
+                  {r.text ? <div className="dw-msg-ai-text">{renderCleanProse(r.text)}</div> : null}
+
+                  {props.onSendFeedback ? (
+                    <div className="dw-msg-ai-actions">
+                      <button
+                        type="button"
+                        className="dw-msg-action-btn"
+                        title="Send feedback about this response to your dev agent / GitHub"
+                        onClick={() => {
+                          setFeedbackMode(true);
+                          setFeedbackContext(r.text.slice(0, 240));
+                        }}
+                      >
+                        Send feedback
+                      </button>
+                    </div>
+                  ) : null}
 
                   {isLatestReply && r.quickReplies && r.quickReplies.length > 0 ? (
                     <div className="dw-quick-replies" role="group" aria-label="Suggested styles">
@@ -782,25 +895,31 @@ export function RightDesignerPanel(props: RightDesignerPanelProps) {
             </div>
           ) : null}
 
-          {props.workingPhase && props.liveAgentSteps && props.liveAgentSteps.length > 0 ? (
-            <div className="dw-agent-steps dw-agent-steps--live" data-testid="live-agent-steps">
-              <div className="dw-agent-steps-list">
-                {props.liveAgentSteps.map((st) => (
-                  <div
-                    key={`${st.step}:${st.action}`}
-                    className={`dw-agent-step-row${st.ok ? '' : ' dw-agent-step-row--err'}`}
-                  >
-                    <span className="dw-agent-step-dot" aria-hidden="true">
-                      {st.ok ? '✓' : '!'}
-                    </span>
-                    <span className="dw-agent-step-label">{st.label}</span>
-                    {st.detail ? <span className="dw-agent-step-detail">{st.detail}</span> : null}
-                  </div>
-                ))}
-              </div>
+          {props.workingPhase ? (
+            <div className="dw-live-working" data-testid="live-agent-steps">
+              <MotesSpinner
+                label={
+                  props.liveAgentSteps && props.liveAgentSteps.length > 0
+                    ? `${props.liveAgentSteps[props.liveAgentSteps.length - 1]!.label}…`
+                    : PHASE_COPY[props.workingPhase]
+                }
+              />
+              {props.liveAgentSteps && props.liveAgentSteps.length > 0 ? (
+                <div className="dw-activity-timeline dw-activity-timeline--live">
+                  {props.liveAgentSteps.map((st) => (
+                    <div
+                      key={`${st.step}:${st.action}`}
+                      className={`dw-activity-item${st.ok ? '' : ' dw-activity-item--err'}`}
+                    >
+                      <span className="dw-activity-node" aria-hidden="true" />
+                      <span className="dw-activity-label">{st.label}</span>
+                      {st.detail ? <span className="dw-activity-detail">{st.detail}</span> : null}
+                    </div>
+                  ))}
+                </div>
+              ) : null}
             </div>
           ) : null}
-          {props.workingPhase ? <MotesSpinner label={PHASE_COPY[props.workingPhase]} /> : null}
           <div ref={threadEndRef} />
         </div>
 
@@ -821,6 +940,38 @@ export function RightDesignerPanel(props: RightDesignerPanelProps) {
             hidden
             onChange={onFileChange}
           />
+
+          {feedbackSentNote ? (
+            <div className="dw-feedback-toast" role="status">
+              <span className="dw-feedback-toast-dot" aria-hidden="true" />
+              <span>{feedbackSentNote}</span>
+            </div>
+          ) : null}
+
+          {feedbackMode ? (
+            <div className="dw-feedback-mode-bar" data-testid="chat-feedback-mode">
+              <span className="dw-feedback-mode-label">Feedback → Sidecar</span>
+              <label className="dw-feedback-gh-toggle">
+                <input
+                  type="checkbox"
+                  checked={feedbackGithub}
+                  onChange={(e) => setFeedbackGithub(e.target.checked)}
+                />
+                <span>+ GitHub issue</span>
+              </label>
+              <button
+                type="button"
+                className="dw-attach-chip-x"
+                title="Cancel feedback mode"
+                onClick={() => {
+                  setFeedbackMode(false);
+                  setFeedbackContext(null);
+                }}
+              >
+                <IconClose />
+              </button>
+            </div>
+          ) : null}
 
           {props.activeGesturePathCount && props.activeGesturePathCount >= 2 ? (
             <div className="dw-gesture-path-chip" data-testid="chat-gesture-path-chip">
@@ -860,14 +1011,16 @@ export function RightDesignerPanel(props: RightDesignerPanelProps) {
             </div>
           ) : null}
 
-          <div className="dw-composer-card">
+          <div className={`dw-composer-card${feedbackMode ? ' dw-composer-card--feedback' : ''}`}>
             <textarea
               value={draft}
               rows={2}
               placeholder={
-                props.projectSources && props.projectSources.length > 0
-                  ? 'Refine motion, paint an element, or re-render…'
-                  : 'Ask Dotwork to edit, animate, or paint…'
+                feedbackMode
+                  ? 'Describe what to refine in Dotwork (sent to your dev agent)…'
+                  : props.projectSources && props.projectSources.length > 0
+                    ? 'Refine motion, paint an element, or re-render…'
+                    : 'Ask Dotwork to edit, animate, or paint…'
               }
               onChange={(e) => setDraft(e.target.value)}
               onKeyDown={(e) => {
@@ -887,9 +1040,20 @@ export function RightDesignerPanel(props: RightDesignerPanelProps) {
               >
                 <IconPlus />
               </button>
-              <span className="dw-composer-hint">↵ Send</span>
+              {props.onSendFeedback ? (
+                <button
+                  type="button"
+                  className={`dw-feedback-toggle-btn${feedbackMode ? ' dw-feedback-toggle-btn--active' : ''}`}
+                  title="Send feedback to your sidecar dev agent or GitHub"
+                  data-testid="chat-feedback-toggle"
+                  onClick={() => setFeedbackMode((v) => !v)}
+                >
+                  Feedback
+                </button>
+              ) : null}
+              <span className="dw-composer-hint">↵ {feedbackMode ? 'Send feedback' : 'Send'}</span>
               <IconButton
-                title="Send"
+                title={feedbackMode ? 'Send feedback' : 'Send'}
                 variant="ivory"
                 size="sm"
                 disabled={!canSend}

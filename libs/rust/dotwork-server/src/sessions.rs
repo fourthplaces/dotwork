@@ -221,6 +221,7 @@ pub struct SessionStore {
     live_bridge: Arc<LiveStudioBridge>,
     fallback_renderer: Option<Arc<dyn FrameRenderer>>,
     active_exports: std::sync::Mutex<HashMap<String, (String, ExportFormat)>>,
+    feedback: Arc<crate::feedback::FeedbackStore>,
     grpc_enabled: bool,
 }
 
@@ -254,8 +255,108 @@ impl SessionStore {
             live_bridge: shared_live_bridge(),
             fallback_renderer,
             active_exports: std::sync::Mutex::new(HashMap::new()),
+            feedback: Arc::new(crate::feedback::FeedbackStore::from_env()),
             grpc_enabled,
         })
+    }
+
+    pub fn feedback(&self) -> &Arc<crate::feedback::FeedbackStore> {
+        &self.feedback
+    }
+
+    /// Record a structured feedback/refinement item, automatically enriching it with live
+    /// session telemetry + screenshot PNG when `session_id` is provided, and optionally filing
+    /// a labeled GitHub Issue via `gh`.
+    pub async fn submit_feedback(
+        &self,
+        input: crate::feedback::SubmitFeedbackInput,
+    ) -> Result<crate::feedback::FeedbackItem, String> {
+        let clean_msg = input.message.trim().to_string();
+        if clean_msg.is_empty() {
+            return Err("Feedback message cannot be empty.".to_string());
+        }
+        let id = self.feedback.next_id();
+        let now = now_epoch_ms();
+
+        let mut project_title = input.project_title.clone();
+        let mut engine = input.engine.clone();
+        let mut selected_entity = input.selected_entity.clone();
+        let mut perf: Option<Value> = None;
+        let mut runtime_errors: Vec<String> = Vec::new();
+        let mut screenshot_path: Option<String> = None;
+
+        if let Some(ref sid) = input.session_id {
+            if let Ok(obs) = self.observe(sid) {
+                if project_title.is_none() {
+                    project_title = obs
+                        .snapshot
+                        .get("title")
+                        .and_then(Value::as_str)
+                        .map(str::to_string);
+                }
+                if engine.is_none() {
+                    engine = obs
+                        .snapshot
+                        .get("engine")
+                        .and_then(Value::as_str)
+                        .map(str::to_string);
+                }
+                if selected_entity.is_none() {
+                    selected_entity = obs
+                        .focus
+                        .selected_entity_id
+                        .clone()
+                        .or_else(|| obs.focus.selected_layer_name.clone());
+                }
+                if let Some(ref p) = obs.focus.perf {
+                    perf = serde_json::to_value(p).ok();
+                }
+                runtime_errors = obs.focus.runtime_errors.clone();
+                if let Some(ref png) = obs.preview_png {
+                    screenshot_path = self.feedback.save_screenshot(&id, png);
+                }
+            }
+        }
+
+        let item = crate::feedback::FeedbackItem {
+            id: id.clone(),
+            created_at_ms: now,
+            updated_at_ms: now,
+            status: crate::feedback::FeedbackStatus::Open,
+            message: clean_msg,
+            category: input
+                .category
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| "studio-feedback".to_string()),
+            source: input
+                .source
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| "studio".to_string()),
+            session_id: input.session_id,
+            project_title,
+            engine,
+            selected_entity,
+            context_text: input.context_text.filter(|s| !s.trim().is_empty()),
+            perf,
+            runtime_errors,
+            screenshot_path,
+            github_issue_url: None,
+            resolution_note: None,
+        };
+        let saved = self.feedback.record(item)?;
+        if input.file_github_issue {
+            let store_fb = self.feedback.clone();
+            let repo = input.github_repo.clone();
+            let fb_id = saved.id.clone();
+            if let Ok(Ok(with_gh)) = tokio::task::spawn_blocking(move || {
+                store_fb.file_github_issue(&fb_id, repo.as_deref())
+            })
+            .await
+            {
+                return Ok(with_gh);
+            }
+        }
+        Ok(saved)
     }
 
     pub fn live_bridge(&self) -> &Arc<LiveStudioBridge> {
@@ -5094,6 +5195,7 @@ Available tools:
 - "watch_motion": { "times"?: [number...], "cue"?: string, "driver"?: string, "samples"?: [number...] } — capture motion filmstrip or driver sweep
 - "propose_variations": { "variations": [{ "id"?: string, "label": string, "rationale"?: string, "patch"?: DesignerPatch, "pcOps"?: StateOp[], "codeWrites"?: { [path]: content } }] } — stage 2-4 non-destructive options
 - "set_patch": { "setParams"?: object, "setRoles"?: object, "setScene"?: string, "fireCue"?: string } — tweak live knobs/roles/scene/cue
+- "feedback_submit": { "message": string, "category"?: string, "fileGithubIssue"?: boolean } — send structured UI/engine feedback to the developer sidecar & optional GitHub issue queue
 
 2. Finish & reply to user:
 { "done": true, "reply": "Concise, warm summary of what you changed or observed.", "quickReplies"?: [{ "label": "Short follow-up", "prompt": "Actionable prompt" }] }
@@ -5493,6 +5595,38 @@ Prefer surgical `pc_mutate` over full rewrites, respect `focus.lockedParams`, an
                         }
                         Err(e) => Err(format!("Invalid set_patch args: {e}")),
                     }
+                }
+                "feedback_submit" => {
+                    let message = args
+                        .get("message")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    let req = crate::feedback::SubmitFeedbackInput {
+                        message,
+                        category: args
+                            .get("category")
+                            .and_then(Value::as_str)
+                            .map(str::to_string)
+                            .or_else(|| Some("agent-escalation".to_string())),
+                        source: Some("chat-agent".to_string()),
+                        session_id: Some(session_id.to_string()),
+                        project_title: None,
+                        engine: None,
+                        selected_entity: None,
+                        context_text: Some(prompt.to_string()),
+                        file_github_issue: args
+                            .get("fileGithubIssue")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false),
+                        github_repo: args
+                            .get("githubRepo")
+                            .and_then(Value::as_str)
+                            .map(str::to_string),
+                    };
+                    self.submit_feedback(req)
+                        .await
+                        .map(|item| (serde_json::to_value(item).unwrap_or(json!({"ok":true})), None))
                 }
                 other => Err(format!("Unknown agent tool \"{other}\".")),
             };

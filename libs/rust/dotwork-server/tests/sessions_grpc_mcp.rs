@@ -2872,3 +2872,125 @@ public component StoryBook {
     let last_ai = conv.iter().rev().find(|m| m.role == "assistant").expect("assistant msg");
     assert!(last_ai.pc_files_touched.contains(&"brushwork.pc".to_string()));
 }
+
+#[tokio::test]
+async fn universal_feedback_flywheel_enriches_persists_and_resolves_via_mcp() {
+    use dotwork_server::observe::{ParticipantKind, ParticipantPresence, PerfFocus, StudioFocus};
+
+    let store = SessionStore::new(
+        LlmDesignerProvider::from_env(),
+        AutoVisionProvider::from_env(),
+        true,
+    );
+    let (sid, _, _) = store
+        .open_session(OpenSessionInput {
+            title: Some("Feedback Flywheel Test".to_string()),
+            ..Default::default()
+        })
+        .expect("open session");
+
+    let fake_png = vec![0x89u8, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
+    store
+        .update_presence(
+            &sid,
+            ParticipantPresence {
+                id: "ws:human-1".to_string(),
+                kind: ParticipantKind::Human,
+                name: "Craig".to_string(),
+                focus: Some(StudioFocus {
+                    selected_entity_id: Some("hero_lantern".to_string()),
+                    perf: Some(PerfFocus {
+                        fps: 60.0,
+                        dot_count: 8200,
+                        entity_count: 4,
+                        scene_index: Some(0),
+                    }),
+                    runtime_errors: vec![],
+                    ..Default::default()
+                }),
+                activity: None,
+                updated_at_ms: dotwork_server::observe::now_epoch_ms(),
+                ttl_ms: None,
+            },
+            Some(fake_png),
+        )
+        .expect("update presence");
+
+    // 1. Submit feedback via MCP -> automatically captures project title, selected entity, perf, & screenshot path!
+    let sub_rpc = mcp::handle_rpc(
+        store.clone(),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 301,
+            "method": "tools/call",
+            "params": {
+                "name": "feedback_submit",
+                "arguments": {
+                    "sessionId": sid,
+                    "message": "Make the activity timeline cleaner",
+                    "category": "ui-polish"
+                }
+            }
+        }),
+    )
+    .await;
+    assert_eq!(sub_rpc["result"]["isError"], false, "{sub_rpc}");
+    let sub_json: Value =
+        serde_json::from_str(sub_rpc["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let fb_id = sub_json["item"]["id"].as_str().unwrap().to_string();
+    assert_eq!(sub_json["item"]["projectTitle"], json!("Feedback Flywheel Test"));
+    assert_eq!(sub_json["item"]["selectedEntity"], json!("hero_lantern"));
+    assert_eq!(sub_json["item"]["perf"]["fps"], json!(60.0));
+    let shot_path = sub_json["item"]["screenshotPath"].as_str().expect("screenshot saved");
+    assert!(std::path::Path::new(shot_path).is_file(), "screenshot exists on disk");
+
+    // 2. List open feedback via MCP -> finds the item!
+    let list_rpc = mcp::handle_rpc(
+        store.clone(),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 302,
+            "method": "tools/call",
+            "params": {
+                "name": "feedback_list",
+                "arguments": { "status": "open" }
+            }
+        }),
+    )
+    .await;
+    assert_eq!(list_rpc["result"]["isError"], false, "{list_rpc}");
+    let list_json: Value =
+        serde_json::from_str(list_rpc["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert!(list_json["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|i| i["id"] == fb_id));
+
+    // 3. Resolve feedback via MCP -> updates status & resolutionNote cleanly!
+    let res_rpc = mcp::handle_rpc(
+        store.clone(),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 303,
+            "method": "tools/call",
+            "params": {
+                "name": "feedback_resolve",
+                "arguments": {
+                    "id": fb_id,
+                    "status": "resolved",
+                    "resolutionNote": "Redesigned activity rail cleanly."
+                }
+            }
+        }),
+    )
+    .await;
+    assert_eq!(res_rpc["result"]["isError"], false, "{res_rpc}");
+    let res_json: Value =
+        serde_json::from_str(res_rpc["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(res_json["item"]["status"], json!("resolved"));
+    assert_eq!(
+        res_json["item"]["resolutionNote"],
+        json!("Redesigned activity rail cleanly.")
+    );
+}

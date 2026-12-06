@@ -60,6 +60,48 @@ pub fn tools_list() -> Value {
             "annotations": { "readOnlyHint": true }
         }),
         json!({
+            "name": "feedback_submit",
+            "description": "Submit structured product, UI, or engine feedback into Dotwork's universal Refinement Flywheel (persisted to ~/.dotwork/feedback.jsonl, streamed live to sidecar dev agents, and optionally filed as a GitHub Issue via `gh`). Automatically enriches with live session telemetry and canvas screenshot when `sessionId` is supplied.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "message": { "type": "string", "description": "Clear description of the feedback, bug, or refinement request." },
+                    "sessionId": { "type": "string", "description": "Optional active sessionId to attach live telemetry & screenshot." },
+                    "category": { "type": "string", "description": "e.g. 'studio-feedback', 'ui-polish', 'engine-gap', 'chat-response'." },
+                    "contextText": { "type": "string", "description": "Optional related chat reply or snippet." },
+                    "fileGithubIssue": { "type": "boolean", "description": "If true, also files a labeled GitHub Issue via `gh`." },
+                    "githubRepo": { "type": "string", "description": "Optional GitHub repo override (defaults to DOTWORK_FEEDBACK_GITHUB_REPO or fourthplaces/dotwork)." }
+                },
+                "required": ["message"]
+            }
+        }),
+        json!({
+            "name": "feedback_list",
+            "description": "List queued user & agent feedback items from Dotwork's Refinement Flywheel (with live telemetry, screenshot paths, and GitHub issue links).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "status": { "type": "string", "enum": ["open", "in_progress", "resolved", "dismissed"] },
+                    "limit": { "type": "integer", "description": "Max items to return (default 30)." }
+                }
+            },
+            "annotations": { "readOnlyHint": true }
+        }),
+        json!({
+            "name": "feedback_resolve",
+            "description": "Update a feedback item's status (in_progress | resolved | dismissed | open) with an optional resolutionNote explaining what was fixed.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "id": { "type": "string" },
+                    "status": { "type": "string", "enum": ["open", "in_progress", "resolved", "dismissed"] },
+                    "resolutionNote": { "type": "string" },
+                    "fileGithubIssue": { "type": "boolean", "description": "If true and not yet filed, also creates a GitHub Issue." }
+                },
+                "required": ["id", "status"]
+            }
+        }),
+        json!({
             "name": "session_brief",
             "description": "One-shot cold-start agent briefing: returns live Studio focus (selection, pin, gesturePath, lockedParams, FPS/dotCount perf telemetry, live entity rects, runtimeErrors), a focused #source_id Paperclip AST outline, visible tokens, reusable public components, code files, and an optional live canvas PNG in a SINGLE call. Prefer this first before calling multiple inspection tools.",
             "inputSchema": {
@@ -1772,6 +1814,61 @@ async fn call_tool(store: Arc<SessionStore>, name: &str, args: Value) -> Result<
                 "codeDiagnostics": report.code_diagnostics,
                 "snapshot": snap,
             })))
+        }
+        "feedback_submit" => {
+            let input = crate::feedback::SubmitFeedbackInput {
+                message: str_arg("message")?,
+                category: args.get("category").and_then(Value::as_str).map(str::to_string),
+                source: Some("mcp".to_string()),
+                session_id: args.get("sessionId").and_then(Value::as_str).map(str::to_string),
+                project_title: args.get("projectTitle").and_then(Value::as_str).map(str::to_string),
+                engine: args.get("engine").and_then(Value::as_str).map(str::to_string),
+                selected_entity: args.get("selectedEntity").and_then(Value::as_str).map(str::to_string),
+                context_text: args.get("contextText").and_then(Value::as_str).map(str::to_string),
+                file_github_issue: args
+                    .get("fileGithubIssue")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+                github_repo: args.get("githubRepo").and_then(Value::as_str).map(str::to_string),
+            };
+            let item = store.submit_feedback(input).await?;
+            Ok(ToolReply::json(&json!({ "ok": true, "item": item })))
+        }
+        "feedback_list" => {
+            let status = args
+                .get("status")
+                .and_then(Value::as_str)
+                .and_then(crate::feedback::FeedbackStatus::parse_loose);
+            let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(30) as usize;
+            let items = store.feedback().list(status, limit);
+            Ok(ToolReply::json(&json!({
+                "ok": true,
+                "summary": store.feedback().summary_json(),
+                "items": items,
+            })))
+        }
+        "feedback_resolve" => {
+            let id = str_arg("id")?;
+            let status_raw = str_arg("status")?;
+            let status = crate::feedback::FeedbackStatus::parse_loose(&status_raw)
+                .ok_or_else(|| format!("Invalid status \"{status_raw}\""))?;
+            let note = args
+                .get("resolutionNote")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let mut item = store.feedback().update_status(&id, status, note)?;
+            if args.get("fileGithubIssue").and_then(Value::as_bool).unwrap_or(false)
+                && item.github_issue_url.is_none()
+            {
+                let fb = store.feedback().clone();
+                let fb_id = id.clone();
+                if let Ok(Ok(with_gh)) =
+                    tokio::task::spawn_blocking(move || fb.file_github_issue(&fb_id, None)).await
+                {
+                    item = with_gh;
+                }
+            }
+            Ok(ToolReply::json(&json!({ "ok": true, "item": item })))
         }
         other => Err(format!("Unknown MCP tool \"{other}\"")),
     }

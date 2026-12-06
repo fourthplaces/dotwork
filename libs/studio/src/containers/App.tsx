@@ -40,6 +40,10 @@ export function App(props: {
   onScrubFilmstripTime?: (timeSecs: number) => void;
   onClearFilmstrip?: () => void;
   onApplyMotionPreset?: (preset: MotionFeelPreset) => void;
+  onSendFeedback?: (
+    message: string,
+    options?: { category?: string; fileGithubIssue?: boolean; contextText?: string },
+  ) => Promise<{ id: string; githubIssueUrl?: string | null } | void> | void;
 }) {
   const send = useSend();
   const screen = useDotwork((s) => s.workspace.screen);
@@ -108,6 +112,7 @@ export function App(props: {
             activeGesturePathCount={props.gesturePath?.length ?? 0}
             onClearGesturePath={props.onClearGesturePath}
             onApplyMotionPreset={props.onApplyMotionPreset}
+            onSendFeedback={props.onSendFeedback}
           />
         </>
       )}

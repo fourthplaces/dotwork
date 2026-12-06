@@ -25,6 +25,10 @@ export function RightPanel(props: {
   activeGesturePathCount?: number;
   onClearGesturePath?: () => void;
   onApplyMotionPreset?: (preset: MotionFeelPreset) => void;
+  onSendFeedback?: (
+    message: string,
+    options?: { category?: string; fileGithubIssue?: boolean; contextText?: string },
+  ) => Promise<{ id: string; githubIssueUrl?: string | null } | void> | void;
 } = {}) {
   const send = useSend();
   const project = useDotwork(selectActiveProject);
@@ -379,6 +383,7 @@ export function RightPanel(props: {
       liveAgentSteps={props.liveAgentSteps}
       activeGesturePathCount={props.activeGesturePathCount}
       onClearGesturePath={props.onClearGesturePath}
+      onSendFeedback={props.onSendFeedback}
       workingPhase={turn?.phase ?? null}
       inspectorSections={dialsSections}
       statesSection={statesSection}

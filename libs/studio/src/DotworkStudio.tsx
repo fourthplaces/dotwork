@@ -1923,6 +1923,32 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
       [machine, sessionClient, recordRecentEdit],
     );
 
+    const handleSendFeedback = useCallback(
+      async (
+        message: string,
+        options?: { category?: string; fileGithubIssue?: boolean; contextText?: string },
+      ) => {
+        if (!sessionClient) return;
+        const st = machine.getState();
+        const activeProj = selectActiveProject(st);
+        const focus = buildStudioFocus(st, recentEditsRef.current, gesturePathRef.current);
+        const canvasEl = canvasRef.current ?? boardElsRef.current.values().next().value ?? null;
+        const preview = canvasEl ? await captureCanvasPngAsync(canvasEl) : null;
+        await sessionClient.syncContext(focus, preview).catch(() => {});
+        return sessionClient.submitFeedback({
+          message,
+          category: options?.category ?? 'studio-feedback',
+          source: 'desktop-chat',
+          sessionId: props.sessionId,
+          projectTitle: activeProj?.title,
+          selectedEntity: st.selection.entityId,
+          contextText: options?.contextText,
+          fileGithubIssue: Boolean(options?.fileGithubIssue),
+        });
+      },
+      [machine, sessionClient, props.sessionId],
+    );
+
     return (
       <div
         className="dw-studio-viewport"
@@ -1962,6 +1988,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
             onScrubFilmstripTime={handleScrubFilmstripTime}
             onClearFilmstrip={() => setFilmstripFrames([])}
             onApplyMotionPreset={handleApplyMotionPreset}
+            onSendFeedback={sessionClient ? handleSendFeedback : undefined}
             liveOptions={
               staging.proposals.length > 0
                 ? {

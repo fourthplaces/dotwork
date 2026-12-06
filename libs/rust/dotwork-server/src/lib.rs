@@ -56,6 +56,7 @@ pub mod designer;
 pub mod dotproj;
 mod embedded;
 pub mod events;
+pub mod feedback;
 pub mod filmstrip;
 pub mod grpc;
 pub mod host;
@@ -86,6 +87,7 @@ pub use dotproj::{
 };
 pub use embedded::EmbeddedSessionServer;
 pub use events::{Hub, Subscription};
+pub use feedback::{FeedbackEvent, FeedbackItem, FeedbackStatus, FeedbackStore, SubmitFeedbackInput};
 pub use filmstrip::{stitch_contact_sheet, CapturedFrame, MotionMetrics};
 pub use grpc::{GrpcServerConfig, GrpcSessionServer};
 pub use host::{BoardState, CallError, CallRequest, CallReply, StudioHost, ADAPTER_COMMANDS};
