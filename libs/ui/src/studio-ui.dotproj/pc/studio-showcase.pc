@@ -350,7 +350,7 @@ public component StageChromeCanvas {
       }
       chrome.StageToolSep
       chrome.StageToolBtn {
-        text "⬚"
+        text "💬"
       }
       chrome.StageToolBtn {
         text "✎"
@@ -827,6 +827,44 @@ public component ChatRoomCanvas {
           color: theme.muted
         }
         text "Open · Claimed · Active · Orphaned"
+      }
+    }
+
+    div composerRow {
+      style {
+        display: flex
+        justifyContent: flex-end
+        padding: { top: theme.space03 }
+      }
+      room.CanvasPinComposer {
+        insert header {
+          text "Pin on StageChromeCanvas"
+        }
+        insert body {
+          div draftInput {
+            style {
+              padding: { x: theme.space03, y: theme.space03 }
+              radius: theme.radiusMd
+              border: { width: 1px, style: solid, color: theme.border }
+              background: theme.surface
+              color: theme.muted
+              font: { size: theme.textXs }
+            }
+            text "Describe a note or change here…"
+          }
+        }
+        insert footer {
+          span hint {
+            style {
+              font: { size: theme.text2xs }
+              color: theme.faint
+            }
+            text "Enter to pin"
+          }
+          modals.PillButton(tone: "primary") {
+            text "Pin"
+          }
+        }
       }
     }
   }

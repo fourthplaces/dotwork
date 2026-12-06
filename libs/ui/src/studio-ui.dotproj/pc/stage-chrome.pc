@@ -36,6 +36,11 @@ public component FloatingPanelCard {
   }
 }
 
+/**
+ * Floating bottom canvas toolbar pill housing Play/Pause, Comment pin, Doodle, Zoom, and Preview controls.
+ * @aka("bottom toolbar", "stage toolbar", "canvas tools")
+ * @region("bottom-toolbar")
+ */
 public component StageToolbarPill {
   render div root {
     style {
@@ -58,6 +63,11 @@ public component StageToolbarPill {
   }
 }
 
+/**
+ * Individual icon tool button inside the bottom stage toolbar (Play, Reset, Comment pin bubble, Doodle, Undo/Redo, Zoom).
+ * @aka("toolbar button", "tool button", "chat bubble tool", "comment tool button")
+ * @region("bottom-toolbar")
+ */
 public component StageToolBtn {
   variant active
   variant compact

@@ -13,6 +13,7 @@ import { loadCodeModule } from '@dotwork/code-runtime';
 import { ShortcutsModal } from '@dotwork/ui';
 import { formatAgentStepBadge } from './session/agentUi.ts';
 import {
+  captureLivePcScreenMap,
   createLiveCssOverlayController,
   type LiveCssEnvelope,
   type LiveCssOverlayController,
@@ -238,6 +239,10 @@ function buildStudioFocus(
     ...(s.stage.progressText && !s.stage.loading ? { runtimeErrors: [s.stage.progressText] } : {}),
     ...(s.session.gesturePath.length >= 2 ? { gesturePath: s.session.gesturePath } : {}),
     ...(recentEdits.length > 0 ? { recentEdits: recentEdits.slice(-12) } : {}),
+    ...(() => {
+      const liveUi = captureLivePcScreenMap();
+      return liveUi.length > 0 ? { liveUi } : {};
+    })(),
   };
 }
 

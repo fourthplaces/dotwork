@@ -777,6 +777,35 @@ pub fn tools_list() -> Value {
             }
         }),
         json!({
+            "name": "dotwork_pc_find",
+            "description": "Sub-millisecond multi-signal semantic search across ALL Paperclip `.pc` files AND the running app's live spatial ARIA + `data-pc-source` UI tree. Bridges human visual phrasing (e.g. \"little chat bubble tool at the bottom\", \"top-right status pill\") directly to exact `.pc` components, line ranges, unshowcased flags, and ready-to-focus `focusTargetId`s with `exact` / `ambiguous` / `none` confidence.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "sessionId": { "type": "string" },
+                    "query": { "type": "string", "description": "Natural-language visual description, screen region, label, or component name." },
+                    "limit": { "type": "integer", "description": "Max hits to return (default 6)." },
+                    "includeTokens": { "type": "boolean", "description": "If true, also search design tokens (default false)." }
+                },
+                "required": ["sessionId", "query"]
+            },
+            "annotations": { "readOnlyHint": true }
+        }),
+        json!({
+            "name": "dotwork_pc_read_component",
+            "description": "Surgical L2 component reader: returns ONLY the requested component's `.pc` lines + referenced token values + showcase usages (~15-20x smaller than reading the whole file).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "sessionId": { "type": "string" },
+                    "file": { "type": "string", "description": "Relative `.pc` path (e.g. \"chat-room.pc\")." },
+                    "component": { "type": "string", "description": "Exact component name (e.g. \"CanvasPinComposer\")." }
+                },
+                "required": ["sessionId", "file", "component"]
+            },
+            "annotations": { "readOnlyHint": true }
+        }),
+        json!({
             "name": "dotwork_pc_mutate",
             "description": "Apply one or more invertible Paperclip AST mutations (`createComponent`, `convertToComponent`, `detachInstance`, `convertToSlot`, `addSlot`, `insertIntoSlot`, `moveNode`, `renameNode`, `deleteNode`, `setElementStyleDecl`, `setElementArg`, `setPropDefault`) directly to a `.pc` file with live incremental canvas patching.",
             "inputSchema": {
@@ -2295,6 +2324,24 @@ pub async fn dispatch_session_tool(
                 obj.entry("diagnostics").or_insert_with(|| json!([]));
             }
             Ok(ToolReply::json(&resp))
+        }
+        "dotwork_pc_find" => {
+            let sid = str_arg("sessionId")?;
+            let query = str_arg("query")?;
+            let limit = args.get("limit").and_then(Value::as_u64).map(|n| n as usize);
+            let include_tokens = args
+                .get("includeTokens")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let result = store.pc_find(&sid, &query, limit, include_tokens)?;
+            Ok(ToolReply::json(&serde_json::to_value(result).unwrap_or(Value::Null)))
+        }
+        "dotwork_pc_read_component" => {
+            let sid = str_arg("sessionId")?;
+            let file = str_arg("file")?;
+            let component = str_arg("component")?;
+            let slice = store.pc_read_component(&sid, &file, &component)?;
+            Ok(ToolReply::json(&serde_json::to_value(slice).unwrap_or(Value::Null)))
         }
         "feedback_submit" => {
             let allow_github = matches!(ctx.policy, ToolPolicy::Owner | ToolPolicy::Editor);

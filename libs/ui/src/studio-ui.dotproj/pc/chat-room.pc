@@ -189,6 +189,10 @@ public component QuickReplyChip {
   }
 }
 
+/**
+ * Numbered circular canvas comment pin badge anchored on artboards.
+ * @aka("comment pin", "pin badge", "canvas marker")
+ */
 public component CanvasPinMarker {
   variant active
   variant claimed
@@ -236,6 +240,10 @@ public component CanvasPinMarker {
   }
 }
 
+/**
+ * Floating comment input bubble opened when clicking the canvas with the Comment pin tool.
+ * @aka("chat bubble", "comment bubble", "comment popover", "pin bubble", "draft pin")
+ */
 public component CanvasPinComposer {
   render div root {
     style {
@@ -243,13 +251,16 @@ public component CanvasPinComposer {
       padding: theme.space04
       radius: 12px
       border: { width: 1px, style: solid, color: theme.borderStrong }
-      background: rgba(18, 18, 22, 0.97)
+      background: theme.glass
       backdropFilter: blur(18px)
       color: theme.ink
       shadow: { x: 0, y: 18px, blur: 44px, color: rgba(0, 0, 0, 0.65) }
       display: flex
       flexDirection: column
       gap: theme.space03
+    }
+    style variant theme.light {
+      shadow: { x: 0, y: 12px, blur: 32px, color: rgba(15, 23, 42, 0.14) }
     }
 
     div header {
@@ -543,6 +554,8 @@ public component DiagnosticRow {
 
 /**
  * Interactive global theme/mode toggle pill (e.g. Light, Compact) discovered from `public variant` declarations.
+ * @aka("theme toggle", "light dark mode", "compact density")
+ * @region("top-right")
  */
 public component GlobalModePill {
   variant active

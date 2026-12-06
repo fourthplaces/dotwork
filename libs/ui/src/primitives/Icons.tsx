@@ -2,7 +2,7 @@
 
 export function IconPlay() {
   return (
-    <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true" data-icon="play">
       <path d="M4.5 3.2v9.6L12.5 8 4.5 3.2z" />
     </svg>
   );
@@ -10,7 +10,7 @@ export function IconPlay() {
 
 export function IconPause() {
   return (
-    <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true" data-icon="pause">
       <rect x="4" y="3" width="2.6" height="10" rx="0.8" />
       <rect x="9.4" y="3" width="2.6" height="10" rx="0.8" />
     </svg>
@@ -19,7 +19,7 @@ export function IconPause() {
 
 export function IconComment() {
   return (
-    <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" data-icon="comment-bubble">
       <path d="M2.5 3.8A1.8 1.8 0 0 1 4.3 2h7.4a1.8 1.8 0 0 1 1.8 1.8v5.4a1.8 1.8 0 0 1-1.8 1.8H6.5L3 13.8V11H4.3A1.8 1.8 0 0 1 2.5 9.2V3.8z" />
     </svg>
   );
@@ -27,7 +27,7 @@ export function IconComment() {
 
 export function IconPencil() {
   return (
-    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" data-icon="pencil-doodle">
       <path d="M11.3 2.3a1.5 1.5 0 0 1 2.1 2.1l-7.8 7.8-2.9.8.8-2.9 7.8-7.8z" />
     </svg>
   );

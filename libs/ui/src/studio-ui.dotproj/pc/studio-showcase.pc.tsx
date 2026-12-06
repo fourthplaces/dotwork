@@ -246,7 +246,7 @@ const _StageChromeCanvas = React.forwardRef<HTMLElement, BaseStageChromeCanvasPr
         </chrome.StageToolBtn>
         <chrome.StageToolSep $$scopeClassName="_pc_inst_0bdaade8_0" />
         <chrome.StageToolBtn $$scopeClassName="_pc_inst_5aadeb4c_2">
-          ⬚
+          💬
         </chrome.StageToolBtn>
         <chrome.StageToolBtn $$scopeClassName="_pc_inst_5aadeb4c_3">
           ✎
@@ -486,7 +486,10 @@ export const ModalDialogCanvas = React.memo(_ModalDialogCanvas);
 
 export type BaseChatRoomCanvasProps = {
   card?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  composerRow?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  draftInput?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
   heading?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  hint?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
   legend?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
   markers?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
   pinRow?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
@@ -501,7 +504,10 @@ export type BaseChatRoomCanvasProps = {
 
 const _ChatRoomCanvas = React.forwardRef<HTMLElement, BaseChatRoomCanvasProps>(function _ChatRoomCanvas(props, ref) {
   const _cardTag = (props.card?.as ?? "div") as React.ElementType;
+  const _composerRowTag = (props.composerRow?.as ?? "div") as React.ElementType;
+  const _draftInputTag = (props.draftInput?.as ?? "div") as React.ElementType;
   const _headingTag = (props.heading?.as ?? "span") as React.ElementType;
+  const _hintTag = (props.hint?.as ?? "span") as React.ElementType;
   const _legendTag = (props.legend?.as ?? "span") as React.ElementType;
   const _markersTag = (props.markers?.as ?? "div") as React.ElementType;
   const _pinRowTag = (props.pinRow?.as ?? "div") as React.ElementType;
@@ -565,6 +571,19 @@ const _ChatRoomCanvas = React.forwardRef<HTMLElement, BaseChatRoomCanvasProps>(f
           Open · Claimed · Active · Orphaned
         </_legendTag>
       </_pinRowTag>
+      <_composerRowTag {..._omit(props.composerRow as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_ChatRoomCanvas_div_aaa380c2_0", props.composerRow?.className].filter(Boolean).join(" ")}>
+        <room.CanvasPinComposer $$scopeClassName="_pc_inst_f8944679_0" body={<><_draftInputTag {..._omit(props.draftInput as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_ChatRoomCanvas_div_83851981_0", props.draftInput?.className].filter(Boolean).join(" ")}>
+  Describe a note or change here…
+</_draftInputTag>
+</>} footer={<><_hintTag {..._omit(props.hint as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_ChatRoomCanvas_span_e1a3f7d4_0", props.hint?.className].filter(Boolean).join(" ")}>
+  Enter to pin
+</_hintTag>
+<modals.PillButton $$scopeClassName="_pc_inst_c42d1efb_0" tone="primary">
+  Pin
+</modals.PillButton>
+</>} header={<>Pin on StageChromeCanvas
+</>} />
+      </_composerRowTag>
     </_cardTag>
   );
 });

@@ -3387,6 +3387,116 @@ public component {comp_name} {{\n\
         paperclip::infer_graph_interface(&graph)
     }
 
+    /// Build the multi-file semantic index (`PcSemanticIndex`) across ALL `.pc` files in the
+    /// session workspace (including unimported / unshowcased files and live stream overlays).
+    pub fn pc_index(
+        &self,
+        session_id: &str,
+        entry_path: Option<&str>,
+    ) -> Result<paperclip::PcSemanticIndex, String> {
+        let (entry, parsed_docs) = {
+            let mut guard = self.sessions.write().expect("session lock");
+            let s = guard
+                .get_mut(session_id)
+                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let files = s.effective_pc_files();
+            let entry = resolve_pc_entry_path(&s.pc_entries, &files, entry_path)
+                .unwrap_or_else(|_| files.keys().next().cloned().unwrap_or_default());
+            let mut docs = BTreeMap::new();
+            for (path, src) in files {
+                if let Ok(doc) = paperclip::parse_document(&src, &path) {
+                    docs.insert(path, (doc, Some(src)));
+                } else if let Ok((doc, _)) = paperclip::parse_document_streaming(&src, &path) {
+                    docs.insert(path, (doc, Some(src)));
+                }
+            }
+            (entry, docs)
+        };
+        Ok(paperclip::PcSemanticIndex::build(&entry, &parsed_docs))
+    }
+
+    /// Sub-millisecond multi-signal semantic search (`pc_find`) combining `.pc` AST names,
+    /// doc-comments, `@aka(...)` aliases, inferred visual traits, showcase call-site texts,
+    /// live host spatial ARIA + `data-pc-source` UI nodes, and recent focus history.
+    pub fn pc_find(
+        &self,
+        session_id: &str,
+        query: &str,
+        limit: Option<usize>,
+        include_tokens: bool,
+    ) -> Result<paperclip::SearchResponse, String> {
+        let idx = self.pc_index(session_id, None)?;
+        let obs = self.observe(session_id).ok();
+        let live_ui = obs
+            .as_ref()
+            .map(|o| o.focus.live_ui.clone())
+            .unwrap_or_default();
+        let mut recent_targets = Vec::new();
+        if let Some(ref o) = obs {
+            if let Some(ref e) = o.focus.selected_entity_id {
+                recent_targets.push(e.clone());
+            }
+            if let Some(ref f) = o.focus.focused_entity_id {
+                recent_targets.push(f.clone());
+            }
+            if let Some(ref l) = o.focus.selected_layer_name {
+                recent_targets.push(l.clone());
+            }
+        }
+        Ok(idx.search(&paperclip::SearchRequest {
+            query: query.to_string(),
+            limit: limit.unwrap_or(6),
+            include_tokens,
+            live_ui,
+            recent_targets,
+        }))
+    }
+
+    /// Surgical L2 component slice reader: returns ONLY the requested component's `.pc` source
+    /// lines + referenced token values + showcase artboard usages (~15-20x smaller than full files).
+    pub fn pc_read_component(
+        &self,
+        session_id: &str,
+        file: &str,
+        component: &str,
+    ) -> Result<paperclip::ComponentSlice, String> {
+        let norm = file
+            .trim()
+            .trim_start_matches("pc/")
+            .trim_start_matches("./")
+            .to_string();
+        let (src, doc, idx, token_values) = {
+            let mut guard = self.sessions.write().expect("session lock");
+            let s = guard
+                .get_mut(session_id)
+                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let files = s.effective_pc_files();
+            let matched_key = files
+                .keys()
+                .find(|k| *k == &norm || k.ends_with(&format!("/{norm}")))
+                .cloned()
+                .ok_or_else(|| format!("Paperclip file \"{file}\" not found in session."))?;
+            let src = files.get(&matched_key).cloned().unwrap_or_default();
+            let doc = paperclip::parse_document(&src, &matched_key)
+                .map_err(|e| format!("Failed to parse \"{matched_key}\": {e:?}"))?;
+            let entry = resolve_pc_entry_path(&s.pc_entries, &files, None)
+                .unwrap_or_else(|_| matched_key.clone());
+            let mut docs = BTreeMap::new();
+            for (path, text) in &files {
+                if let Ok(d) = paperclip::parse_document(text, path) {
+                    docs.insert(path.clone(), (d, Some(text.clone())));
+                }
+            }
+            let idx = paperclip::PcSemanticIndex::build(&entry, &docs);
+            let mut token_values = BTreeMap::new();
+            for t in &idx.tokens {
+                token_values.insert(t.name.clone(), t.value_summary.clone());
+            }
+            (src, doc, idx, token_values)
+        };
+        paperclip::extract_component_slice(&norm, &src, &doc, component, &token_values, Some(&idx))
+    }
+
     /// Project the session's active (or specified) `.pc` entrypoint into a Figma/Paperclip
     /// Layers tree (`Component`, `Instance` with virtual `Insert` slot rows, `Slot`, `Scene`, `Element`, `Text`).
     /// Includes any active live-streaming `.pc` overlay buffers so mid-stream edits appear live!
@@ -3863,6 +3973,15 @@ public component {comp_name} {{\n\
             .map(|m| m.keys().cloned().collect())
             .unwrap_or_default();
 
+        let pc_component_map = self
+            .pc_index(session_id, None)
+            .ok()
+            .map(|idx| idx.component_map_text(Some(4_500)))
+            .filter(|s| !s.is_empty());
+        let live_screen_map = (!obs.focus.live_ui.is_empty())
+            .then(|| paperclip::format_live_screen_map(&obs.focus.live_ui, Some(2_400)))
+            .filter(|s| !s.is_empty());
+
         let brief = json!({
             "sessionId": session_id,
             "title": obs.snapshot.get("title").cloned().unwrap_or(Value::Null),
@@ -3871,6 +3990,8 @@ public component {comp_name} {{\n\
             "liveStudioAttached": obs.live_studio_attached,
             "focus": obs.focus,
             "autoFocusQuery": auto_focus,
+            "pcComponentMap": pc_component_map,
+            "liveScreenMap": live_screen_map,
             "pcOutline": outline_text,
             "pcOutlineTruncated": outline_truncated,
             "pcOutlineOmittedChars": outline_omitted_chars,
@@ -6255,6 +6376,8 @@ Respond with STRICT JSON ONLY (no markdown fences) choosing EITHER a tool call O
 { "thought": "brief reason", "action": "<tool>", "args": { ... } }
 
 Available tools (identical to Dotwork MCP):
+- "dotwork_pc_find": { "query": string, "limit"?: number, "includeTokens"?: boolean } — sub-millisecond semantic search across ALL `.pc` files + live spatial UI (names, `@aka` aliases, doc comments, visual traits, labels, screen regions). Returns `confidence: "exact"|"ambiguous"|"none"` and ready-to-focus `focusTargetId`s!
+- "dotwork_pc_read_component": { "file": string, "component": string } — surgical L2 slice reader returning ONLY that component's `.pc` lines + referenced tokens (15x smaller than reading the whole file)
 - "session_select": { "targetId": string|null, "label"?: string, "status"?: "observing"|"thinking"|"proposing", "focusUser"?: boolean } — highlight a component/frame on canvas; pass `focusUser: true` when the user asks to show/locate/focus a component so Studio selects it and glides their camera directly onto it
 - "session_pc_outline": { "path"?: string, "focus"?: string } — inspect/zoom into a Paperclip `.pc` AST with `#source_id`s
 - "dotwork_pc_mutate": { "path": string, "label"?: string, "ops": [ Paperclip MutationOp... ] } — surgical AST edit (setElementArg, setElementStyleDecl, setToken, insertChildElement, removeElement, etc.)
@@ -6275,7 +6398,7 @@ Available tools (identical to Dotwork MCP):
 2. Finish & reply to user:
 { "done": true, "reply": "Concise, warm summary of what you changed or observed.", "quickReplies"?: [{ "label": "Short follow-up", "prompt": "Actionable prompt" }] }
 
-Prefer reusing existing tokens & off-the-shelf components from `brief.components`, call `session_select` on the component you are working on, prefer surgical `dotwork_pc_mutate` over full rewrites, respect `focus.lockedParams`, and finish as soon as the request is satisfied. When the user asks to show or locate a component (e.g. "where is X?"), check `brief.components` / usages: if 1 clear match exists, call `session_select` with `focusUser: true`; if multiple matches or usages exist, ask them which one to focus and provide one clickable `quickReplies` option per candidate."#;
+Prefer reusing existing tokens & off-the-shelf components from `brief.pcComponentMap` / `brief.components`, call `dotwork_pc_find` first when locating any component by description or screen location, read only the target via `dotwork_pc_read_component`, call `session_select` on the component you are working on, prefer surgical `dotwork_pc_mutate` over full rewrites, respect `focus.lockedParams`, and finish as soon as the request is satisfied. When the user asks to show or locate a component (e.g. "where is X?"), call `dotwork_pc_find`: if `confidence == "exact"`, call `session_select` with `focusUser: true` on `hits[0].focusTargetId`; if `confidence == "ambiguous"`, ask them which candidate to focus and provide one clickable `quickReplies` option per candidate."#;
 
         let turn_id = next_room_id("turn");
         // Direct owner-initiated Studio Chat runs with Editor policy; autonomous comment-triggered

@@ -284,3 +284,139 @@ export function createLiveCssOverlayController(options?: {
     },
   };
 }
+
+export interface LivePcScreenNode {
+  region: string;
+  role: string;
+  label: string;
+  iconHint?: string;
+  state?: string;
+  pcFile: string;
+  pcComponent: string;
+  pcSourceId: string;
+  rect?: [number, number, number, number];
+}
+
+function classifyViewportRegion(
+  rect: { left: number; top: number; width: number; height: number },
+  vw: number,
+  vh: number,
+  role: string,
+): string {
+  if (role === 'dialog' || role === 'menu' || role === 'listbox') return 'overlay';
+  const cx = (rect.left + rect.width * 0.5) / Math.max(vw, 1);
+  const cy = (rect.top + rect.height * 0.5) / Math.max(vh, 1);
+  if (cy <= 0.11) {
+    if (cx <= 0.24) return 'top-left';
+    if (cx >= 0.72) return 'top-right';
+    return 'top-bar';
+  }
+  if (cy >= 0.86) {
+    if (cx <= 0.24) return 'bottom-left';
+    if (cx >= 0.76) return 'bottom-right';
+    return 'bottom-toolbar';
+  }
+  if (cx <= 0.22) return 'left-panel';
+  if (cx >= 0.76) return 'right-panel';
+  return 'center-stage';
+}
+
+function inferDomRole(el: Element): string {
+  const explicit = el.getAttribute('role')?.trim();
+  if (explicit) return explicit;
+  const tag = el.tagName.toLowerCase();
+  if (tag === 'button') return 'button';
+  if (tag === 'a') return 'link';
+  if (tag === 'input' || tag === 'textarea') return 'textbox';
+  if (tag === 'aside') return 'complementary';
+  if (tag === 'nav') return 'navigation';
+  if (tag === 'dialog') return 'dialog';
+  return 'region';
+}
+
+/**
+ * Walk visible `[data-pc-source]` elements in the live DOM to produce an ultra-compact
+ * spatial ARIA + Paperclip source map (~250 tokens) for 1-hop LLM visual grounding.
+ */
+export function captureLivePcScreenMap(
+  docOverride?: Document | null,
+  maxNodes = 72,
+): LivePcScreenNode[] {
+  const doc = docOverride ?? (typeof document !== 'undefined' ? document : null);
+  if (!doc || typeof doc.querySelectorAll !== 'function') return [];
+  const vw = typeof window !== 'undefined' ? window.innerWidth || 1280 : 1280;
+  const vh = typeof window !== 'undefined' ? window.innerHeight || 800 : 800;
+
+  const els = doc.querySelectorAll('[data-pc-source]');
+  const out: LivePcScreenNode[] = [];
+  const seen = new Set<string>();
+
+  for (let i = 0; i < els.length && out.length < maxNodes; i += 1) {
+    const el = els[i];
+    if (!el || typeof el.getBoundingClientRect !== 'function') continue;
+    const picked = parsePcSourceAttr(el.getAttribute('data-pc-source'));
+    if (!picked) continue;
+
+    const r = el.getBoundingClientRect();
+    if (r.width <= 1 || r.height <= 1) continue;
+    if (r.right < 0 || r.bottom < 0 || r.left > vw || r.top > vh) continue;
+
+    const role = inferDomRole(el);
+    const ariaLabel = el.getAttribute('aria-label')?.trim() ?? '';
+    const title = el.getAttribute('title')?.trim() ?? '';
+    const placeholder = el.getAttribute('placeholder')?.trim() ?? '';
+    const text = (el.textContent ?? '').replace(/\s+/g, ' ').trim();
+    const label = (ariaLabel || title || placeholder || text).slice(0, 64);
+
+    const iconEl = el.hasAttribute('data-icon') ? el : el.querySelector('[data-icon]');
+    const iconHint =
+      iconEl?.getAttribute('data-icon')?.trim() ||
+      el.getAttribute('data-testid')?.trim() ||
+      undefined;
+
+    // Skip generic container wrappers that carry no label, no icon, and no interactive role
+    const interactive =
+      role === 'button' ||
+      role === 'tab' ||
+      role === 'toolbar' ||
+      role === 'textbox' ||
+      role === 'dialog' ||
+      role === 'menu' ||
+      role === 'status' ||
+      role === 'link';
+    if (!interactive && !label && !iconHint) continue;
+
+    const states: string[] = [];
+    if (el.getAttribute('aria-pressed') === 'true') states.push('pressed');
+    if (el.getAttribute('aria-selected') === 'true') states.push('selected');
+    if (el.hasAttribute('disabled') || el.getAttribute('aria-disabled') === 'true') {
+      states.push('disabled');
+    }
+    const state = states.length > 0 ? states.join(',') : undefined;
+    const region = classifyViewportRegion(r, vw, vh, role);
+
+    const dedupeKey = `${region}|${role}|${label}|${iconHint ?? ''}|${picked.file}:${picked.component}`;
+    if (seen.has(dedupeKey)) continue;
+    seen.add(dedupeKey);
+
+    const round3 = (n: number) => Math.round(n * 1000) / 1000;
+    out.push({
+      region,
+      role,
+      label,
+      ...(iconHint ? { iconHint } : {}),
+      ...(state ? { state } : {}),
+      pcFile: picked.file,
+      pcComponent: picked.component,
+      pcSourceId: picked.sourceId,
+      rect: [
+        round3(Math.max(0, r.left / Math.max(vw, 1))),
+        round3(Math.max(0, r.top / Math.max(vh, 1))),
+        round3(Math.min(1, r.width / Math.max(vw, 1))),
+        round3(Math.min(1, r.height / Math.max(vh, 1))),
+      ],
+    });
+  }
+
+  return out;
+}

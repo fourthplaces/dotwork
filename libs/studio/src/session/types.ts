@@ -272,6 +272,18 @@ export interface StudioPerfFocus {
   sceneIndex?: number;
 }
 
+export interface LiveUiNode {
+  region: string;
+  role: string;
+  label: string;
+  iconHint?: string;
+  state?: string;
+  pcFile: string;
+  pcComponent: string;
+  pcSourceId: string;
+  rect?: [number, number, number, number];
+}
+
 export interface StudioFocus {
   activeCanvasId?: string | null;
   activeCanvasTitle?: string | null;
@@ -292,6 +304,7 @@ export interface StudioFocus {
   perf?: StudioPerfFocus | null;
   runtimeErrors?: string[];
   recentEdits?: StudioRecentEdit[];
+  liveUi?: LiveUiNode[];
 }
 
 export type ParticipantKind = 'human' | 'agent' | 'tool';

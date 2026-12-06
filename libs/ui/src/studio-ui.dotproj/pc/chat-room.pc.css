@@ -241,7 +241,7 @@
 
 ._pc_CanvasPinComposer_div_846b2103_0 {
   backdrop-filter: blur(18px);
-  background: rgba(18, 18, 22, 0.97);
+  background: var(--glass, rgba(16, 16, 20, 0.9));
   border: 1px solid var(--borderStrong, #343440);
   color: var(--ink, #f3f2ed);
   display: flex;
@@ -251,6 +251,10 @@
   border-radius: 12px;
   box-shadow: 0 18px 44px rgba(0, 0, 0, 0.65);
   width: 272px;
+}
+
+:host([data-pc-variant~="light"]) ._pc_CanvasPinComposer_div_846b2103_0, [data-pc-variant~="light"] ._pc_CanvasPinComposer_div_846b2103_0 {
+  box-shadow: 0 12px 32px rgba(15, 23, 42, 0.14);
 }
 
 ._pc_CanvasPinComposer_div_1a7bca16_0 {

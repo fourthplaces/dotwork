@@ -88,6 +88,9 @@ pub struct StudioFocus {
     /// Recent human dial/variant edits so agents infer taste without overwriting fresh work.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub recent_edits: Vec<Value>,
+    /// Live spatial ARIA + `data-pc-source` screen map captured from the running host UI.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub live_ui: Vec<paperclip::LiveUiNode>,
 }
 
 /// Role of a live participant in a Dotwork session's ephemeral Awareness plane.

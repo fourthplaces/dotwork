@@ -69,6 +69,8 @@ impl ToolPolicy {
                     | "session_watch_motion"
                     | "dotwork_pc_outline"
                     | "dotwork_pc_interface"
+                    | "dotwork_pc_find"
+                    | "dotwork_pc_read_component"
                     | "dotwork_target_schemas"
                     | "dotwork_workspace_docs"
                     | "dotwork_workspace_read"

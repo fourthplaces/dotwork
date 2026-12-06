@@ -2,7 +2,8 @@ import { useState } from 'react';
 import type { MouseEvent as ReactMouseEvent } from 'react';
 import type { Box, Point, Size, Transform } from '@dotwork/stage-protocol';
 import { Selectable, type SelectableAccentColor } from './Selectable.tsx';
-import { CanvasPinMarker } from '../../studio-ui.dotproj/pc/chat-room.pc.tsx';
+import { CanvasPinComposer, CanvasPinMarker } from '../../studio-ui.dotproj/pc/chat-room.pc.tsx';
+import { PillButton } from '../../studio-ui.dotproj/pc/modals.pc.tsx';
 
 export type StagePinItem = {
   id: string;
@@ -152,9 +153,10 @@ export function ToolsLayer(props: ToolsLayerProps) {
       })}
 
       {props.draftPin ? (
-        <div
+        <CanvasPinComposer
           className="dw-pin-bubble"
           style={{
+            position: 'absolute',
             left: `${
               props.draftPin.worldX != null
                 ? props.draftPin.worldX * props.transform.z + props.transform.x
@@ -165,40 +167,53 @@ export function ToolsLayer(props: ToolsLayerProps) {
                 ? props.draftPin.worldY * props.transform.z + props.transform.y
                 : props.draftPin.y * props.stageSize.height * props.transform.z + props.transform.y
             }px`,
+            pointerEvents: 'auto',
+            zIndex: 28,
           }}
-          onClick={(e) => e.stopPropagation()}
-        >
-          <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 6, fontSize: 11, color: 'var(--dw-muted)' }}>
-            <span>{props.draftPin.entityName ? `Pin on ${props.draftPin.entityName}` : 'Canvas pin'}</span>
-            <button type="button" onClick={props.onDraftPinDismiss}>✕</button>
-          </div>
-          <textarea
-            value={pinText}
-            placeholder="Describe a note or change here…"
-            onChange={(e) => setPinText(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.shiftKey && pinText.trim()) {
-                e.preventDefault();
-                props.onDraftPinSubmit(pinText.trim(), false);
-                setPinText('');
-              }
-            }}
-          />
-          <div style={{ display: 'flex', justifyContent: 'flex-end', alignItems: 'center', marginTop: 8 }}>
-            <button
-              type="button"
-              className="dw-pill-btn dw-pill-btn--primary"
-              disabled={!pinText.trim()}
-              onClick={() => {
-                if (!pinText.trim()) return;
-                props.onDraftPinSubmit(pinText.trim(), false);
-                setPinText('');
+          root={{
+            role: 'dialog',
+            'aria-label': 'Canvas comment bubble',
+            onClick: (e) => e.stopPropagation(),
+          }}
+          header={
+            <>
+              <span>{props.draftPin.entityName ? `Pin on ${props.draftPin.entityName}` : 'Canvas pin'}</span>
+              <button type="button" aria-label="Dismiss comment bubble" onClick={props.onDraftPinDismiss}>✕</button>
+            </>
+          }
+          body={
+            <textarea
+              value={pinText}
+              placeholder="Describe a note or change here…"
+              onChange={(e) => setPinText(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.shiftKey && pinText.trim()) {
+                  e.preventDefault();
+                  props.onDraftPinSubmit(pinText.trim(), false);
+                  setPinText('');
+                }
               }}
-            >
-              Pin
-            </button>
-          </div>
-        </div>
+            />
+          }
+          footer={
+            <>
+              <span style={{ fontSize: 10, color: 'var(--faint, var(--dw-muted))' }}>Enter to pin</span>
+              <PillButton
+                tone="primary"
+                root={{
+                  disabled: !pinText.trim(),
+                  onClick: () => {
+                    if (!pinText.trim()) return;
+                    props.onDraftPinSubmit(pinText.trim(), false);
+                    setPinText('');
+                  },
+                }}
+              >
+                Pin
+              </PillButton>
+            </>
+          }
+        />
       ) : null}
     </div>
   );

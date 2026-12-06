@@ -11,6 +11,7 @@
 
 pub mod ast;
 pub mod eval;
+pub mod index;
 pub mod infer;
 pub mod mutate;
 pub mod outline;
@@ -31,6 +32,11 @@ pub use ast::{
 pub use eval::{
     eval_expr_with_props, eval_math_expr, evaluate_component, evaluate_node_by_id,
     shaded_palette_hex, EvalContext, EvaluatedNode, EvaluatedValue, PropertyOrigin,
+};
+pub use index::{
+    extract_component_slice, format_live_screen_map, ComponentSlice, IndexedComponent,
+    IndexedToken, LiveUiNode, PcSemanticIndex, SearchConfidence, SearchHit, SearchRequest,
+    SearchResponse, ShowcaseUsage,
 };
 pub use infer::{
     infer_component_interface, infer_graph_interface, infer_type_from_expr, ComponentInterface,
