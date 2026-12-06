@@ -579,3 +579,78 @@ test('createHtmlStageHost handles captureFrame and captureFrames commands', asyn
 
   host.dispose();
 });
+
+test('createHtmlStageHost invokes onNeedsHydrate on cold patch-only update and coalesces rAF rect measurements', () => {
+  const doc = new MockDocument();
+  const container = doc.createElement('div') as unknown as HTMLElement;
+  const registry = new RenderEngineRegistry();
+  let hydrateCalls = 0;
+  const coldHost = createHtmlStageHost(
+    { registry },
+    {
+      useShadowDom: false,
+      onNeedsHydrate: () => {
+        hydrateCalls += 1;
+      },
+    },
+  );
+  coldHost.send({ kind: 'applyPatches', patches: [{ op: 'setText', frame: 0, path: [0], value: 'Hi' }] });
+  assert.equal(hydrateCalls, 1, 'cold patch-only update must request hydration');
+  coldHost.dispose();
+
+  const rafQueue: Array<() => void> = [];
+  const origRaf = globalThis.requestAnimationFrame;
+  const origCancel = globalThis.cancelAnimationFrame;
+  (globalThis as Record<string, unknown>).requestAnimationFrame = (cb: () => void) => {
+    rafQueue.push(cb);
+    return rafQueue.length;
+  };
+  (globalThis as Record<string, unknown>).cancelAnimationFrame = () => {};
+  try {
+    const payload: HtmlCssOutput = {
+      components: [
+        {
+          name: 'Card',
+          isPublic: true,
+          variants: [],
+          rootClass: '_pc_Card',
+          frame: { x: 0, y: 0, width: 320, height: 180 },
+          root: {
+            kind: 'element',
+            sourceId: 'root-1',
+            tag: 'div',
+            className: '_pc_Card',
+            attrs: {},
+            children: [{ kind: 'text', sourceId: 't-1', value: 'Hello' }],
+          },
+        },
+      ],
+      frames: [],
+      rules: [],
+      keyframes: [],
+      css: '',
+    };
+    const host = createHtmlStageHost({ registry, initialPayload: payload }, { useShadowDom: false });
+    host.authoring?.attachSurfaceElement?.('main', container);
+
+    let rectEmitCount = 0;
+    host.subscribe((fact) => {
+      if (fact.kind === 'rectsUpdated') rectEmitCount += 1;
+    });
+
+    for (let i = 0; i < 5; i += 1) {
+      host.send({
+        kind: 'applyPatches',
+        patches: [{ op: 'setText', frame: 0, path: [0], value: `Tick ${i}` }],
+      });
+    }
+    assert.equal(rectEmitCount, 0, 'rectsUpdated should wait for animation frame');
+    assert.equal(rafQueue.length, 1, '5 rapid patches must coalesce into 1 rAF');
+    rafQueue[0]!();
+    assert.equal(rectEmitCount, 1, 'flushed rAF emits rectsUpdated once');
+    host.dispose();
+  } finally {
+    (globalThis as Record<string, unknown>).requestAnimationFrame = origRaf;
+    (globalThis as Record<string, unknown>).cancelAnimationFrame = origCancel;
+  }
+});

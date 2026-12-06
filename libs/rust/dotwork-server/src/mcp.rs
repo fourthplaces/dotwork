@@ -2171,6 +2171,10 @@ pub async fn dispatch_session_tool(
                 },
                 Some(120_000),
             );
+            let include_snapshot = args
+                .get("includeSnapshot")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             let result = store.stream_pc_chunk_with_options(
                 &sid,
                 &path,
@@ -2179,6 +2183,7 @@ pub async fn dispatch_session_tool(
                 ctx.actor.clone(),
                 stream_id,
                 base_rev,
+                include_snapshot,
             )?;
             Ok(ToolReply::json(&result))
         }
@@ -2189,10 +2194,16 @@ pub async fn dispatch_session_tool(
                 .get("ops")
                 .cloned()
                 .ok_or_else(|| "dotwork_pc_mutate requires \"ops\" array".to_string())?;
+            let pc_ops: Vec<paperclip::MutationOp> = serde_json::from_value(ops.clone())
+                .map_err(|e| format!("Invalid dotwork_pc_mutate ops: {e}"))?;
             let label = args.get("label").and_then(Value::as_str);
             let base_rev = ctx
                 .expected_rev
                 .or_else(|| args.get("baseRev").and_then(Value::as_u64));
+            let include_snapshot = args
+                .get("includeSnapshot")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             let target_id = extract_first_op_target(&ops).or_else(|| Some(path.clone()));
             store.set_agent_selection_connection(
                 &sid,
@@ -2212,25 +2223,65 @@ pub async fn dispatch_session_tool(
                 },
                 Some(120_000),
             );
-            let mut params = json!({ "path": path, "ops": ops });
-            if let Some(l) = label {
-                params["label"] = json!(l);
-            }
-            let (_, snap) = store.dispatch_command(
+            let state_ops: Vec<crate::reconciler::StateOp> = pc_ops
+                .into_iter()
+                .map(|op| crate::reconciler::StateOp::Pc {
+                    path: path.clone(),
+                    op,
+                })
+                .collect();
+            let lbl = label
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("Mutated pc/{path}"));
+            let policy = if base_rev.is_some() {
+                crate::reconciler::ConflictPolicy::RejectOnConflict
+            } else {
+                crate::reconciler::ConflictPolicy::LastWriteWins
+            };
+            let outcome = store.reconcile_batch(
                 &sid,
-                "pc.mutate",
-                &params,
-                &ctx.actor.id,
+                ctx.actor.clone(),
+                &lbl,
                 base_rev,
+                state_ops,
+                policy,
             )?;
-            let validation = store.validate_pc_workspace(&sid, false).ok();
-            Ok(ToolReply::json(&json!({
-                "ok": true,
-                "sessionId": sid,
-                "path": path,
-                "diagnostics": validation.as_ref().and_then(|v| v.get("pcDiagnostics")).cloned().unwrap_or_else(|| json!([])),
-                "snapshot": snap,
-            })))
+            let mut resp = match outcome.status {
+                crate::sessions::ReconcileStatus::Committed { .. } => {
+                    let write_out = outcome.write_outcome;
+                    let patch_count: usize = write_out
+                        .as_ref()
+                        .map(|w| w.html_patches_by_canvas.values().map(Vec::len).sum())
+                        .unwrap_or(0);
+                    let mut r = json!({
+                        "ok": true,
+                        "sessionId": sid,
+                        "path": path,
+                        "rev": outcome.rev,
+                        "hotReloaded": write_out.as_ref().is_some_and(|w| w.hot_reloaded),
+                        "patchCount": patch_count,
+                        "diagnostics": write_out.as_ref().map(|w| json!(w.diagnostics)).unwrap_or_else(|| json!([])),
+                    });
+                    if include_snapshot {
+                        if let Some(w) = write_out {
+                            r["snapshot"] = w.snapshot;
+                        }
+                    }
+                    r
+                }
+                crate::sessions::ReconcileStatus::Blocked { conflicts } => {
+                    return Err(format!("dotwork_pc_mutate blocked by conflict: {conflicts:?}"));
+                }
+                crate::sessions::ReconcileStatus::Deferred { holder, lease_id, .. } => {
+                    return Err(format!(
+                        "dotwork_pc_mutate deferred: path leased by {holder} ({lease_id})"
+                    ));
+                }
+            };
+            if let Some(obj) = resp.as_object_mut() {
+                obj.entry("diagnostics").or_insert_with(|| json!([]));
+            }
+            Ok(ToolReply::json(&resp))
         }
         "feedback_submit" => {
             let allow_github = matches!(ctx.policy, ToolPolicy::Owner | ToolPolicy::Editor);

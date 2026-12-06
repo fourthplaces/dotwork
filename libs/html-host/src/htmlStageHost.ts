@@ -102,6 +102,8 @@ export interface HtmlStageHostOptions {
   ) => Promise<BackingComponentModule | null> | BackingComponentModule | null;
   onCodeError?: (err: CodeRuntimeError) => void;
   onRequestAiFix?: (err: CodeRuntimeError) => void;
+  /** Invoked if a patch-only `applyPatches` arrives before initial payload hydration. */
+  onNeedsHydrate?: () => void;
 }
 
 export function createHtmlStageHost(
@@ -117,6 +119,7 @@ export function createHtmlStageHost(
   let forcedVariants: Record<string, boolean> = {};
   let selectedNodeId: string | null = null;
   let disposed = false;
+  let pendingRectsRaf: number | null = null;
 
   const emit = (fact: RendererFact) => {
     if (disposed) return;
@@ -138,6 +141,19 @@ export function createHtmlStageHost(
     for (const s of surfaces.values()) {
       emitRectsForSurface(s);
     }
+  };
+
+  /** Coalesce Shadow DOM rect measurements to 1 animation frame during rapid streaming patches. */
+  const scheduleEmitRectsAll = () => {
+    if (typeof requestAnimationFrame !== 'function') {
+      emitRectsAll();
+      return;
+    }
+    if (pendingRectsRaf !== null) return;
+    pendingRectsRaf = requestAnimationFrame(() => {
+      pendingRectsRaf = null;
+      if (!disposed) emitRectsAll();
+    });
   };
 
   const buildPlaytestSnapshot = (): PlaytestStateSnapshot | null => {
@@ -254,14 +270,18 @@ export function createHtmlStageHost(
       case 'applyPatches': {
         const patches = command.patches as HtmlPatch[];
         const fallback = isHtmlCssOutput(command.fallbackPayload) ? command.fallbackPayload : null;
-        if (!latestPayload && fallback) {
-          latestPayload = fallback;
-          for (const s of surfaces.values()) {
-            s.renderInitial(latestPayload);
-            s.setForcedVariants(forcedVariants);
+        if (!latestPayload) {
+          if (fallback) {
+            latestPayload = fallback;
+            for (const s of surfaces.values()) {
+              s.renderInitial(latestPayload);
+              s.setForcedVariants(forcedVariants);
+            }
+            emitRectsAll();
+            emitPlaytest();
+          } else {
+            options?.onNeedsHydrate?.();
           }
-          emitRectsAll();
-          emitPlaytest();
           break;
         }
         for (const s of surfaces.values()) {
@@ -271,7 +291,7 @@ export function createHtmlStageHost(
           latestPayload = fallback;
           emitPlaytest();
         }
-        emitRectsAll();
+        scheduleEmitRectsAll();
         break;
       }
       case 'setVariants': {
@@ -318,6 +338,10 @@ export function createHtmlStageHost(
   const dispose = () => {
     if (disposed) return;
     disposed = true;
+    if (pendingRectsRaf !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(pendingRectsRaf);
+      pendingRectsRaf = null;
+    }
     for (const ro of observers.values()) ro.disconnect();
     observers.clear();
     for (const s of surfaces.values()) s.dispose();

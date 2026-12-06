@@ -3422,16 +3422,21 @@ public component StudioShowcase {
         .expect("event ok");
     assert_eq!(ev.event_type, "pc_updated");
     assert!(
-        ev.payload["htmlOutputsByCanvas"]["studio-showcase.pc"]["components"]
-            .as_array()
-            .is_some_and(|c| !c.is_empty()),
-        "pc_updated must carry htmlOutputsByCanvas for studio-showcase.pc"
+        ev.payload["htmlOutputsByCanvas"]
+            .get("studio-showcase.pc")
+            .is_none(),
+        "warm seeded canvas pc_updated must be patch-only (omitting bloated full htmlOutputsByCanvas)"
     );
     assert!(
         ev.payload["htmlPatchesByCanvas"]["studio-showcase.pc"]
             .as_array()
             .is_some_and(|p| !p.is_empty()),
         "pc_updated must emit non-empty incremental HtmlPatches against seeded html_cache"
+    );
+    let wire_bytes = serde_json::to_string(&ev.payload).unwrap().len();
+    assert!(
+        wire_bytes < 32_768,
+        "patch-only pc_updated payload should stay compact (<32KB), got {wire_bytes} bytes"
     );
 
     // Mid-stream compile reflects the live streaming overlay!

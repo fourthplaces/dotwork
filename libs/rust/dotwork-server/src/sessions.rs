@@ -132,6 +132,7 @@ pub struct Session {
     pub pc_entries: Vec<PcEntrypoint>,
     pub workspace: WorkspaceDocumentStore,
     pub html_cache: BTreeMap<String, paperclip_html::HtmlCssOutput>,
+    pub pc_ast_cache: paperclip::ParsedDocCache,
     /// Ephemeral live-streaming `.pc` buffers keyed by `stream_id` so concurrent agents streaming
     /// the same file never overwrite or commit each other's partial buffers.
     pub streaming_pc_buffers: BTreeMap<String, StreamPcBuffer>,
@@ -918,6 +919,7 @@ impl SessionStore {
             pc_entries,
             workspace,
             html_cache: BTreeMap::new(),
+            pc_ast_cache: paperclip::ParsedDocCache::new(),
             streaming_pc_buffers: BTreeMap::new(),
             conversations,
             room,
@@ -3272,7 +3274,7 @@ public component {comp_name} {{\n\
         for (k, v) in &pc_files {
             mem = mem.with_file(k.clone(), v.clone());
         }
-        let graph = paperclip::PcGraph::load(clean, &mem)?;
+        let graph = paperclip::PcGraph::load_cached(clean, &mem, &mut s.pc_ast_cache)?;
         let reg = session_engine_registry(&engine_files);
         let diagnostics = paperclip::validate_graph(&graph, &reg.schema_registry());
         let compiled = reg.compile(&graph)?;
@@ -3319,13 +3321,19 @@ public component {comp_name} {{\n\
         entry_path: Option<&str>,
         opts: &paperclip::OutlineOptions,
     ) -> Result<paperclip::AstOutline, String> {
-        let (entries, files) = self.list_pc_files(session_id)?;
-        let entry = resolve_pc_entry_path(&entries, &files, entry_path)?;
-        let mut loader = paperclip::MemoryFileLoader::default();
-        for (k, v) in files {
-            loader = loader.with_file(k, v);
-        }
-        let graph = paperclip::PcGraph::load(&entry, &loader)?;
+        let graph = {
+            let mut guard = self.sessions.write().expect("session lock");
+            let s = guard
+                .get_mut(session_id)
+                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let files = s.workspace.text_map_under("pc/");
+            let entry = resolve_pc_entry_path(&s.pc_entries, &files, entry_path)?;
+            let mut loader = paperclip::MemoryFileLoader::default();
+            for (k, v) in files {
+                loader = loader.with_file(k, v);
+            }
+            paperclip::PcGraph::load_cached(&entry, &loader, &mut s.pc_ast_cache)?
+        };
         paperclip::outline_graph(&graph, opts)
     }
 
@@ -3337,13 +3345,19 @@ public component {comp_name} {{\n\
         session_id: &str,
         entry_path: Option<&str>,
     ) -> Result<paperclip::GraphInterface, String> {
-        let (entries, files) = self.list_pc_files(session_id)?;
-        let entry = resolve_pc_entry_path(&entries, &files, entry_path)?;
-        let mut loader = paperclip::MemoryFileLoader::default();
-        for (k, v) in files {
-            loader = loader.with_file(k, v);
-        }
-        let graph = paperclip::PcGraph::load(&entry, &loader)?;
+        let graph = {
+            let mut guard = self.sessions.write().expect("session lock");
+            let s = guard
+                .get_mut(session_id)
+                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let files = s.workspace.text_map_under("pc/");
+            let entry = resolve_pc_entry_path(&s.pc_entries, &files, entry_path)?;
+            let mut loader = paperclip::MemoryFileLoader::default();
+            for (k, v) in files {
+                loader = loader.with_file(k, v);
+            }
+            paperclip::PcGraph::load_cached(&entry, &loader, &mut s.pc_ast_cache)?
+        };
         paperclip::infer_graph_interface(&graph)
     }
 
@@ -3355,26 +3369,28 @@ public component {comp_name} {{\n\
         session_id: &str,
         entry_path: Option<&str>,
     ) -> Result<paperclip::PcLayerTree, String> {
-        let (entries, files) = {
-            let guard = self.sessions.read().expect("session lock");
+        let (entry, graph_opt) = {
+            let mut guard = self.sessions.write().expect("session lock");
             let s = guard
-                .get(session_id)
+                .get_mut(session_id)
                 .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
-            (s.pc_entries.clone(), s.effective_pc_files())
+            let files = s.effective_pc_files();
+            if files.is_empty() {
+                return Ok(paperclip::PcLayerTree::default());
+            }
+            let Ok(entry) = resolve_pc_entry_path(&s.pc_entries, &files, entry_path) else {
+                return Ok(paperclip::PcLayerTree::default());
+            };
+            let mut loader = paperclip::MemoryFileLoader::default();
+            for (k, v) in files {
+                loader = loader.with_file(k, v);
+            }
+            let graph = paperclip::PcGraph::load_cached(&entry, &loader, &mut s.pc_ast_cache).ok();
+            (entry, graph)
         };
-        if files.is_empty() {
-            return Ok(paperclip::PcLayerTree::default());
-        }
-        let Ok(entry) = resolve_pc_entry_path(&entries, &files, entry_path) else {
-            return Ok(paperclip::PcLayerTree::default());
-        };
-        let mut loader = paperclip::MemoryFileLoader::default();
-        for (k, v) in files {
-            loader = loader.with_file(k, v);
-        }
-        match paperclip::PcGraph::load(&entry, &loader) {
-            Ok(graph) => Ok(paperclip::project_layer_tree(&graph)),
-            Err(_) => Ok(paperclip::PcLayerTree {
+        match graph_opt {
+            Some(graph) => Ok(paperclip::project_layer_tree(&graph)),
+            None => Ok(paperclip::PcLayerTree {
                 entry,
                 target: String::new(),
                 nodes: Vec::new(),
@@ -3401,6 +3417,7 @@ public component {comp_name} {{\n\
             Actor::from_origin(author),
             None,
             None,
+            false,
         )
     }
 
@@ -3414,6 +3431,7 @@ public component {comp_name} {{\n\
         actor: Actor,
         stream_id: Option<&str>,
         base_rev: Option<u64>,
+        include_snapshot: bool,
     ) -> Result<Value, String> {
         let clean = rel_path.trim_start_matches('/').trim_start_matches("pc/");
         if clean.is_empty() || clean.contains("..") {
@@ -3453,17 +3471,32 @@ public component {comp_name} {{\n\
                 effective_base_rev,
                 policy,
             )?;
-            return Ok(json!({
+            let patch_count: usize = outcome
+                .html_patches_by_canvas
+                .values()
+                .map(Vec::len)
+                .sum();
+            let rev = outcome
+                .snapshot
+                .get("rev")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            let mut resp = json!({
                 "ok": true,
                 "mode": "commit",
                 "streamId": sid_key,
                 "path": clean,
                 "applied": true,
+                "rev": rev,
                 "hotReloaded": outcome.hot_reloaded,
+                "patchCount": patch_count,
                 "diagnostics": outcome.diagnostics,
                 "htmlPatchesByCanvas": outcome.html_patches_by_canvas,
-                "snapshot": outcome.snapshot,
-            }));
+            });
+            if include_snapshot {
+                resp["snapshot"] = outcome.snapshot;
+            }
+            return Ok(resp);
         }
 
         if mode == "abort" {
@@ -3570,24 +3603,35 @@ public component {comp_name} {{\n\
 
             let engine_files = s.workspace.text_map_under("engines/");
             let reg = session_engine_registry(&engine_files);
-            let diagnostics = paperclip::PcGraph::load(clean, &mem)
+            let diagnostics = paperclip::PcGraph::load_cached(clean, &mem, &mut s.pc_ast_cache)
                 .map(|g| paperclip::validate_graph(&g, &reg.schema_registry()))
                 .unwrap_or_default();
 
-            let mut html_entries = Vec::new();
-            if target == "html" {
-                html_entries.push(clean.to_string());
-            }
-            for entry in &s.pc_entries {
-                if entry.target == "html" && !html_entries.contains(&entry.path) {
-                    html_entries.push(entry.path.clone());
+            let mut candidate_html_entries = Vec::new();
+            for entry in s.pc_entries.iter().filter(|e| e.active && e.target == "html") {
+                if !candidate_html_entries.contains(&entry.path) {
+                    candidate_html_entries.push(entry.path.clone());
                 }
             }
+            if target == "html" && !candidate_html_entries.iter().any(|p| p == clean) {
+                candidate_html_entries.push(clean.to_string());
+            }
+            for entry in &s.pc_entries {
+                if entry.target == "html" && !candidate_html_entries.contains(&entry.path) {
+                    candidate_html_entries.push(entry.path.clone());
+                }
+            }
+            let html_entries = s.pc_ast_cache.affected_entries(
+                &[clean.to_string()],
+                &candidate_html_entries,
+                &mem,
+            );
 
             let batch = crate::workspace_reactors::lower_and_diff_html_entries(
                 &mem,
                 &html_entries,
                 &mut s.html_cache,
+                &mut s.pc_ast_cache,
             );
 
             let payload = json!({
@@ -3595,7 +3639,7 @@ public component {comp_name} {{\n\
                 "target": target,
                 "streaming": true,
                 "recovered": recovered,
-                "hotReloaded": !batch.html_outputs_by_canvas.is_empty(),
+                "hotReloaded": !batch.html_outputs_by_canvas.is_empty() || !batch.html_patches_by_canvas.is_empty(),
                 "diagnostics": diagnostics,
                 "htmlOutput": batch.html_output,
                 "htmlOutputsByCanvas": batch.html_outputs_by_canvas,
@@ -6938,6 +6982,7 @@ impl Session {
             let mut ctx = ReactorContext {
                 workspace: &mut self.workspace,
                 html_cache: &mut self.html_cache,
+                pc_ast_cache: &mut self.pc_ast_cache,
                 pc_entries: &mut self.pc_entries,
                 current_engine: self.engine.as_deref(),
                 rev: self.rev,

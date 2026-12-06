@@ -571,6 +571,21 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
             resolveBackingModule: sessionClient
               ? (src) => loadCodeModule(sessionClient.codeEsmUrl(src), Date.now())
               : undefined,
+            onNeedsHydrate: sessionClient
+              ? () => {
+                  const state = machineRef.current?.getState();
+                  const activeProj = (state ? selectActiveProject(state) : null) ?? projectRef.current;
+                  if (!activeProj.pcPath) return;
+                  void sessionClient
+                    .compilePcFile(activeProj.pcPath)
+                    .then((compiled) => {
+                      if (compiled?.payload) {
+                        hostRef.current?.send({ kind: 'applyPayload', payload: compiled.payload });
+                      }
+                    })
+                    .catch(() => {});
+                }
+              : undefined,
           }),
       });
       for (const extra of enginePlugins ?? []) {
@@ -1534,12 +1549,16 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
           // Live Paperclip HTML incremental VDOM/CSSOM patching + refresh inferred Paperclip interface
           if (ev.eventType === 'pc_updated') {
             const activeProj = selectActiveProject(machine.getState()) ?? projectRef.current;
-            void sessionClient
-              .getPcInterface(activeProj.pcPath)
-              .then((iface) => {
-                if (iface) machine.dispatch({ type: 'stage/pcInterfaceSynced', pcInterface: iface });
-              })
-              .catch(() => {});
+            // Skip expensive interface re-inference during rapid mid-stream token chunks;
+            // refresh on commit/abort when AST structure stabilizes.
+            if (payload.streaming !== true) {
+              void sessionClient
+                .getPcInterface(activeProj.pcPath)
+                .then((iface) => {
+                  if (iface) machine.dispatch({ type: 'stage/pcInterfaceSynced', pcInterface: iface });
+                })
+                .catch(() => {});
+            }
             const host = hostRef.current;
             if (host && (activeProj.engine === 'html' || activeProj.targetId === 'html')) {
               const cmd = selectHtmlCanvasCommand(payload, activeProj.pcPath);

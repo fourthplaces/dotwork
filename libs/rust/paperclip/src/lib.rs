@@ -44,6 +44,6 @@ pub use schema::{
     validate_graph, Diagnostic, DiagnosticAltitude, DiagnosticSeverity, ElementSchema, TargetSchema,
     TargetSchemaRegistry, TriggerSchema,
 };
-pub use semantic::{FileLoader, FsFileLoader, MemoryFileLoader, PcGraph};
+pub use semantic::{FileLoader, FsFileLoader, MemoryFileLoader, ParsedDocCache, PcGraph};
 pub use serialize::serialize_document;
 pub use tree::{project_layer_tree, PcLayerKind, PcLayerNode, PcLayerTree};

@@ -55,6 +55,7 @@ pub struct ReactorReport {
 pub struct ReactorContext<'a> {
     pub workspace: &'a mut WorkspaceDocumentStore,
     pub html_cache: &'a mut BTreeMap<String, paperclip_html::HtmlCssOutput>,
+    pub pc_ast_cache: &'a mut paperclip::ParsedDocCache,
     pub pc_entries: &'a mut Vec<PcEntrypoint>,
     pub current_engine: Option<&'a str>,
     pub rev: u64,
@@ -165,7 +166,7 @@ impl WorkspaceReactor for PaperclipSyncReactor {
                 ctx.pc_entries.retain(|e| e.path != *rel);
                 continue;
             };
-            if let Ok(parsed) = paperclip::parse_document(&content, rel) {
+            if let Ok(parsed) = ctx.pc_ast_cache.parse_cached(rel, &content, &mem) {
                 let target = parsed.effective_target().to_string();
                 let stem = Path::new(rel)
                     .file_stem()
@@ -183,7 +184,7 @@ impl WorkspaceReactor for PaperclipSyncReactor {
                         active: false,
                     });
                 }
-                if let Ok(graph) = paperclip::PcGraph::load(rel, &mem) {
+                if let Ok(graph) = paperclip::PcGraph::load_cached(rel, &mem, ctx.pc_ast_cache) {
                     let diags = paperclip::validate_graph(&graph, &schemas);
                     report.pc_diagnostics.extend(diags);
                 }
@@ -206,16 +207,21 @@ pub struct HtmlDiffBatch {
 
 /// Shared lowering + incremental `HtmlPatch` diffing kernel used by both committed
 /// `HtmlReactor` updates and ephemeral live-streaming `dotwork_pc_stream` updates.
+///
+/// Uses `pc_ast_cache` to avoid re-parsing unchanged `.pc` files, and emits **patch-only**
+/// updates for canvases already seeded in `html_cache` (omitting full `htmlOutputsByCanvas`
+/// payloads on incremental diffs for a 95–99% WS bandwidth cut).
 pub fn lower_and_diff_html_entries(
     mem: &paperclip::MemoryFileLoader,
     html_entries: &[String],
     html_cache: &mut BTreeMap<String, paperclip_html::HtmlCssOutput>,
+    pc_ast_cache: &mut paperclip::ParsedDocCache,
 ) -> HtmlDiffBatch {
     let mut batch = HtmlDiffBatch::default();
     for html_path in html_entries {
-        if let Ok(graph) = paperclip::PcGraph::load(html_path, mem) {
+        if let Ok(graph) = paperclip::PcGraph::load_cached(html_path, mem, pc_ast_cache) {
             if let Ok(next_out) = paperclip_html::lower_html_css(&graph) {
-                if let Some(prev_out) = html_cache.get(html_path) {
+                let had_cached = if let Some(prev_out) = html_cache.get(html_path) {
                     let patches = paperclip_html::diff_html(prev_out, &next_out);
                     batch.total_patches += patches.len();
                     if batch.html_patches.is_none() {
@@ -224,16 +230,23 @@ pub fn lower_and_diff_html_entries(
                     batch
                         .html_patches_by_canvas
                         .insert(html_path.clone(), patches);
-                }
+                    true
+                } else {
+                    false
+                };
                 if batch.nodes.is_none() {
                     batch.nodes = Some(paperclip_html::build_html_rendered_tree(&next_out));
                 }
                 html_cache.insert(html_path.clone(), next_out.clone());
-                batch
-                    .html_outputs_by_canvas
-                    .insert(html_path.clone(), next_out.clone());
-                if batch.html_output.is_none() {
-                    batch.html_output = Some(next_out);
+                // Only emit the full lowered output on cold unseeded canvases; warm canvases
+                // already hydrated via `compile_pc_engine` receive minimal `HtmlPatch[]` only.
+                if !had_cached {
+                    batch
+                        .html_outputs_by_canvas
+                        .insert(html_path.clone(), next_out.clone());
+                    if batch.html_output.is_none() {
+                        batch.html_output = Some(next_out);
+                    }
                 }
             }
         }
@@ -263,9 +276,15 @@ impl WorkspaceReactor for HtmlReactor {
         let rels = changed_pc_rel_paths(changed_paths);
         let mem = pc_loader_from_workspace(ctx.workspace);
 
-        let mut html_entries = Vec::new();
+        let mut candidate_html_entries = Vec::new();
         let mut primary_target = "any".to_string();
 
+        // Prioritize the active HTML canvas first so the user's visible artboard diffs first.
+        for entry in ctx.pc_entries.iter().filter(|e| e.active && e.target == "html") {
+            if !candidate_html_entries.contains(&entry.path) {
+                candidate_html_entries.push(entry.path.clone());
+            }
+        }
         for rel in &rels {
             let target = ctx
                 .pc_entries
@@ -276,26 +295,40 @@ impl WorkspaceReactor for HtmlReactor {
             if primary_target == "any" && target != "any" {
                 primary_target = target.to_string();
             }
-            if target == "html" && !html_entries.contains(rel) {
-                html_entries.push(rel.clone());
+            if target == "html" && !candidate_html_entries.contains(rel) {
+                candidate_html_entries.push(rel.clone());
             }
         }
-        // Dependent fan-out: any `.pc` change (tokens, shared primitives, child components)
-        // re-lowers and incrementally diffs every `target html` canvas in the workspace!
         for entry in ctx.pc_entries.iter() {
-            if entry.target == "html" && !html_entries.contains(&entry.path) {
-                html_entries.push(entry.path.clone());
+            if entry.target == "html" && !candidate_html_entries.contains(&entry.path) {
+                candidate_html_entries.push(entry.path.clone());
             }
         }
+        // Dependency-pruned fan-out: ONLY re-lower & diff `target html` canvases that are
+        // either directly edited or transitively import one of `rels`!
+        let html_entries = ctx
+            .pc_ast_cache
+            .affected_entries(&rels, &candidate_html_entries, &mem);
 
-        let batch = lower_and_diff_html_entries(&mem, &html_entries, ctx.html_cache);
-        if !batch.html_outputs_by_canvas.is_empty() {
-            if let Some(first_canvas) = batch.html_outputs_by_canvas.keys().next() {
+        let batch = lower_and_diff_html_entries(
+            &mem,
+            &html_entries,
+            ctx.html_cache,
+            ctx.pc_ast_cache,
+        );
+        if !batch.html_outputs_by_canvas.is_empty() || !batch.html_patches_by_canvas.is_empty() {
+            let first_canvas = batch
+                .html_patches_by_canvas
+                .keys()
+                .next()
+                .or_else(|| batch.html_outputs_by_canvas.keys().next());
+            if let Some(first_canvas) = first_canvas {
                 report.outputs.insert(
                     self.id().to_string(),
                     json!({
                         "canvas": first_canvas,
                         "patchCount": batch.html_patches_by_canvas.get(first_canvas.as_str()).map_or(0, Vec::len),
+                        "affectedCanvases": html_entries.len(),
                     }),
                 );
             }
@@ -394,7 +427,7 @@ impl WorkspaceReactor for BrushworkReactor {
         }
 
         for bw_path in brushwork_entries {
-            if let Ok(graph) = paperclip::PcGraph::load(&bw_path, &mem) {
+            if let Ok(graph) = paperclip::PcGraph::load_cached(&bw_path, &mem, ctx.pc_ast_cache) {
                 let existing_book_val = ctx
                     .workspace
                     .read_bytes("assets/book.json")
@@ -476,6 +509,20 @@ impl WorkspaceReactor for SkinTokenReactor {
         }
         let rels = changed_pc_rel_paths(changed_paths);
         let mem = pc_loader_from_workspace(ctx.workspace);
+        let token_rels: Vec<String> = rels
+            .into_iter()
+            .filter(|rel| {
+                ctx.pc_entries
+                    .iter()
+                    .find(|e| e.path == *rel)
+                    .map(|e| e.target.as_str())
+                    .unwrap_or("any")
+                    == "any"
+            })
+            .collect();
+        if token_rels.is_empty() {
+            return;
+        }
         let active_entry = ctx
             .pc_entries
             .iter()
@@ -484,20 +531,11 @@ impl WorkspaceReactor for SkinTokenReactor {
             .map(|e| e.path.clone());
         let active_iface = active_entry
             .as_deref()
-            .and_then(|ep| paperclip::PcGraph::load(ep, &mem).ok())
+            .and_then(|ep| paperclip::PcGraph::load_cached(ep, &mem, ctx.pc_ast_cache).ok())
             .and_then(|g| paperclip::infer_graph_interface(&g).ok());
 
-        for rel in rels {
-            let target = ctx
-                .pc_entries
-                .iter()
-                .find(|e| e.path == rel)
-                .map(|e| e.target.as_str())
-                .unwrap_or("any");
-            if target != "any" {
-                continue;
-            }
-            if let Ok(graph) = paperclip::PcGraph::load(&rel, &mem) {
+        for rel in token_rels {
+            if let Ok(graph) = paperclip::PcGraph::load_cached(&rel, &mem, ctx.pc_ast_cache) {
                 let tokens = graph.collect_visible_tokens(&rel);
                 for (k, expr) in tokens {
                     let resolved_val = paperclip::expr_to_json_value(&expr);

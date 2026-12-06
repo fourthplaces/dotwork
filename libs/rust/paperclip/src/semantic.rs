@@ -47,6 +47,138 @@ impl FileLoader for MemoryFileLoader {
     }
 }
 
+/// Content-hashed parsed AST cache so multi-file `PcGraph` loads and workspace reactors never
+/// redundantly re-parse unchanged `.pc` files across dependent canvases.
+#[derive(Debug, Clone, Default)]
+pub struct ParsedDocCache {
+    entries: BTreeMap<String, CachedDocEntry>,
+    parse_misses: usize,
+    parse_hits: usize,
+}
+
+#[derive(Debug, Clone)]
+struct CachedDocEntry {
+    fingerprint: (u64, usize),
+    doc: Document,
+    imports: Vec<String>,
+}
+
+fn fnv1a_fingerprint(source: &str) -> (u64, usize) {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for &b in source.as_bytes() {
+        hash ^= b as u64;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    (hash, source.len())
+}
+
+impl ParsedDocCache {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn parse_hits(&self) -> usize {
+        self.parse_hits
+    }
+
+    pub fn parse_misses(&self) -> usize {
+        self.parse_misses
+    }
+
+    pub fn clear(&mut self) {
+        self.entries.clear();
+    }
+
+    /// Return the parsed [`Document`] for `canonical_path`, reusing the cached AST when the
+    /// source fingerprint `(fnv1a_64, byte_len)` matches.
+    pub fn parse_cached(
+        &mut self,
+        canonical_path: &str,
+        source: &str,
+        loader: &dyn FileLoader,
+    ) -> Result<&Document, String> {
+        let key = normalize_path(canonical_path);
+        let fp = fnv1a_fingerprint(source);
+        if self.entries.get(&key).is_some_and(|e| e.fingerprint == fp) {
+            self.parse_hits += 1;
+            return Ok(&self.entries.get(&key).expect("checked").doc);
+        }
+        self.parse_misses += 1;
+        let doc = parse_document(source, &key).map_err(|e| format!("{key}: {e}"))?;
+        let imports: Vec<String> = doc
+            .imports
+            .iter()
+            .map(|imp| normalize_path(&loader.resolve_import(&key, &imp.path)))
+            .collect();
+        self.entries.insert(
+            key.clone(),
+            CachedDocEntry {
+                fingerprint: fp,
+                doc,
+                imports,
+            },
+        );
+        Ok(&self.entries.get(&key).expect("inserted").doc)
+    }
+
+    /// Return the subset of `candidate_entries` that are either directly in `changed_files` or
+    /// transitively import at least one file in `changed_files` (preserving candidate order).
+    pub fn affected_entries(
+        &mut self,
+        changed_files: &[String],
+        candidate_entries: &[String],
+        loader: &dyn FileLoader,
+    ) -> Vec<String> {
+        if changed_files.is_empty() || candidate_entries.is_empty() {
+            return Vec::new();
+        }
+        let changed_set: BTreeSet<String> =
+            changed_files.iter().map(|p| normalize_path(p)).collect();
+        let mut out = Vec::new();
+        for cand in candidate_entries {
+            let norm = normalize_path(cand);
+            if changed_set.contains(&norm)
+                || self.transitively_imports_any(&norm, &changed_set, loader)
+            {
+                out.push(cand.clone());
+            }
+        }
+        out
+    }
+
+    fn transitively_imports_any(
+        &mut self,
+        start: &str,
+        targets: &BTreeSet<String>,
+        loader: &dyn FileLoader,
+    ) -> bool {
+        let mut visited = BTreeSet::new();
+        let mut stack = vec![normalize_path(start)];
+        while let Some(cur) = stack.pop() {
+            if !visited.insert(cur.clone()) {
+                continue;
+            }
+            if targets.contains(&cur) {
+                return true;
+            }
+            let Ok(source) = loader.load_source(&cur) else {
+                continue;
+            };
+            if self.parse_cached(&cur, &source, loader).is_err() {
+                continue;
+            }
+            if let Some(entry) = self.entries.get(&cur) {
+                for imp in &entry.imports {
+                    if !visited.contains(imp) {
+                        stack.push(imp.clone());
+                    }
+                }
+            }
+        }
+        false
+    }
+}
+
 /// Multi-file parsed `.pc` dependency graph.
 #[derive(Debug, Clone, Default)]
 pub struct PcGraph {
@@ -63,20 +195,30 @@ impl PcGraph {
     }
 
     pub fn load(entry: &str, loader: &dyn FileLoader) -> Result<Self, String> {
+        let mut cache = ParsedDocCache::new();
+        Self::load_cached(entry, loader, &mut cache)
+    }
+
+    pub fn load_cached(
+        entry: &str,
+        loader: &dyn FileLoader,
+        cache: &mut ParsedDocCache,
+    ) -> Result<Self, String> {
         let entry_norm = normalize_path(entry);
         let mut graph = PcGraph {
             entry: entry_norm.clone(),
             documents: BTreeMap::new(),
         };
         let mut visiting = BTreeSet::new();
-        graph.load_recursive(&entry_norm, loader, &mut visiting)?;
+        graph.load_recursive_cached(&entry_norm, loader, cache, &mut visiting)?;
         Ok(graph)
     }
 
-    fn load_recursive(
+    fn load_recursive_cached(
         &mut self,
         file_path: &str,
         loader: &dyn FileLoader,
+        cache: &mut ParsedDocCache,
         visiting: &mut BTreeSet<String>,
     ) -> Result<(), String> {
         let key = normalize_path(file_path);
@@ -87,8 +229,7 @@ impl PcGraph {
             return Err(format!("circular `.pc` import involving `{key}`"));
         }
         let source = loader.load_source(&key)?;
-        let doc = parse_document(&source, &key)
-            .map_err(|e| format!("{key}: {e}"))?;
+        let doc = cache.parse_cached(&key, &source, loader)?.clone();
         let imports: Vec<String> = doc
             .imports
             .iter()
@@ -96,7 +237,7 @@ impl PcGraph {
             .collect();
         self.documents.insert(key.clone(), doc);
         for target in imports {
-            self.load_recursive(&target, loader, visiting)?;
+            self.load_recursive_cached(&target, loader, cache, visiting)?;
         }
         visiting.remove(&key);
         Ok(())
@@ -637,5 +778,59 @@ pub fn normalize_path(path: &str) -> String {
         format!("/{joined}")
     } else {
         joined
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parsed_doc_cache_reuses_unchanged_asts_and_prunes_unrelated_entries() {
+        let tokens = "public token ink = #ffffff\n";
+        let leaf_a = "target html\nimport \"./tokens.pc\" as t\npublic component A { render div { text \"A\" } }\n";
+        let leaf_b = "target html\nimport \"./tokens.pc\" as t\npublic component B { render div { text \"B\" } }\n";
+        let showcase = "target html\nimport \"./a.pc\" as a\npublic component Showcase { render a.A }\n";
+
+        let loader = MemoryFileLoader::default()
+            .with_file("tokens.pc", tokens)
+            .with_file("a.pc", leaf_a)
+            .with_file("b.pc", leaf_b)
+            .with_file("showcase.pc", showcase);
+
+        let mut cache = ParsedDocCache::new();
+        let candidates = vec![
+            "a.pc".to_string(),
+            "b.pc".to_string(),
+            "showcase.pc".to_string(),
+        ];
+
+        // Editing a.pc only affects a.pc and showcase.pc (NOT b.pc!)
+        let affected_a = cache.affected_entries(&["a.pc".to_string()], &candidates, &loader);
+        assert_eq!(affected_a, vec!["a.pc", "showcase.pc"]);
+
+        // Editing tokens.pc affects all 3 (showcase.pc transitively imports tokens.pc via a.pc)
+        let affected_tok = cache.affected_entries(&["tokens.pc".to_string()], &candidates, &loader);
+        assert_eq!(affected_tok, vec!["a.pc", "b.pc", "showcase.pc"]);
+
+        // Loading showcase.pc now hits cache for every single file (0 new misses)
+        let misses_before = cache.parse_misses();
+        let g = PcGraph::load_cached("showcase.pc", &loader, &mut cache).expect("load cached");
+        assert_eq!(g.documents.len(), 3);
+        assert_eq!(cache.parse_misses(), misses_before);
+        assert!(cache.parse_hits() >= 3);
+
+        // Changing a.pc invalidates ONLY a.pc (1 parse miss, tokens.pc + showcase.pc hit!)
+        let loader2 = MemoryFileLoader::default()
+            .with_file("tokens.pc", tokens)
+            .with_file(
+                "a.pc",
+                "target html\nimport \"./tokens.pc\" as t\npublic component A { render div { text \"A2\" } }\n",
+            )
+            .with_file("b.pc", leaf_b)
+            .with_file("showcase.pc", showcase);
+        let misses_before_edit = cache.parse_misses();
+        let _ = PcGraph::load_cached("showcase.pc", &loader2, &mut cache).expect("reload");
+        assert_eq!(cache.parse_misses(), misses_before_edit + 1);
     }
 }
