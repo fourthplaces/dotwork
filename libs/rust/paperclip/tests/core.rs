@@ -296,3 +296,92 @@ public component Story {
     }
     assert_eq!(serialize_document(&doc), before);
 }
+
+#[test]
+fn multi_altitude_validation_catches_tokens_slots_variants_cycles_cross_target_and_lints() {
+    let mut reg = TargetSchemaRegistry::new();
+    reg.register_json(
+        r#"{ "id": "html", "label": "HTML", "description": "", "allowUnknownElements": true, "supportsChildMounts": true, "elements": [], "triggers": [] }"#,
+    )
+    .unwrap();
+    reg.register_json(
+        r#"{ "id": "engine/strict", "label": "Strict", "description": "", "allowUnknownElements": true, "supportsChildMounts": false, "elements": [], "triggers": [] }"#,
+    )
+    .unwrap();
+
+    let mem = MemoryFileLoader::default()
+        .with_file("tokens.pc", "public token ink = #ffffff\n")
+        .with_file("unused.pc", "public token ghost = #000000\n")
+        .with_file(
+            "ui.pc",
+            r#"
+target html
+import "./tokens.pc" as theme
+import "./unused.pc" as ghost
+
+public component Badge {
+  variant tone = neutral | active
+  render span root {
+    style { color: theme.ink }
+    slot children
+    slot children
+  }
+}
+
+public component LoopA {
+  render div root { LoopB }
+}
+
+public component LoopB {
+  render div root { LoopA }
+}
+
+public component Page {
+  render div root {
+    style { color: theme.nonExistent }
+    Badge(tone: "bogus") {
+      insert missingSlot {
+        span { text "oops" }
+      }
+    }
+  }
+}
+
+public component Page {
+  render div root {}
+}
+"#,
+        )
+        .with_file(
+            "strict.pc",
+            r#"
+target engine/strict
+import "./ui.pc" as ui
+public component StrictRoot {
+  render Stage root {
+    ui.Badge
+  }
+}
+"#,
+        );
+
+    let g_ui = PcGraph::load("ui.pc", &mem).unwrap();
+    let d_ui = validate_graph(&g_ui, &reg);
+    let codes: Vec<&str> = d_ui.iter().map(|d| d.code.as_str()).collect();
+    assert!(codes.contains(&"pc.unknown_token"), "missing bare token ref error: {d_ui:?}");
+    assert!(codes.contains(&"pc.unknown_slot"), "missing unknown slot error: {d_ui:?}");
+    assert!(codes.contains(&"pc.invalid_variant_value"), "missing invalid variant value error: {d_ui:?}");
+    assert!(codes.contains(&"pc.cyclic_component"), "missing cycle error: {d_ui:?}");
+    assert!(codes.contains(&"pc.duplicate_component"), "missing duplicate component error: {d_ui:?}");
+    assert!(codes.contains(&"pc.duplicate_slot"), "missing duplicate slot error: {d_ui:?}");
+    assert!(codes.contains(&"pc.unused_import"), "missing unused import warning: {d_ui:?}");
+
+    let g_strict = PcGraph::load("strict.pc", &mem).unwrap();
+    let d_strict = validate_graph(&g_strict, &reg);
+    assert!(
+        d_strict
+            .iter()
+            .any(|d| d.code == "pc.incompatible_child_target" && d.severity == DiagnosticSeverity::Error),
+        "expected incompatible_child_target error, got: {d_strict:?}"
+    );
+}

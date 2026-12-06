@@ -8,6 +8,7 @@ pub fn html_target_schema() -> TargetSchema {
         label: "HTML / CSS / React".to_string(),
         description: "Explicit zero-cascade DOM + CSS with DNF variant triggers, physical spring linear() easings, scroll blends, and cross-target component mounts.".to_string(),
         allow_unknown_elements: true,
+        supports_child_mounts: true,
         elements: vec![
             ElementSchema::new("div", "Generic layout container", &[], false),
             ElementSchema::new("article", "Card / self-contained composition", &[], false),

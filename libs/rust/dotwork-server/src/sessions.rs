@@ -3214,7 +3214,7 @@ public component {comp_name} {{\n\
         }
 
         // Streaming ephemeral update ("replace" or "append")
-        let (rev, applied, recovered, patch_count, emit_payload) = {
+        let (rev, applied, recovered, patch_count, diagnostics, emit_payload) = {
             let mut guard = self.sessions.write().expect("session lock");
             let s = guard
                 .get_mut(session_id)
@@ -3239,15 +3239,29 @@ public component {comp_name} {{\n\
                 }
             };
 
-            let Ok((parsed_doc, recovered)) = paperclip::parse_document_streaming(&buf, clean) else {
-                return Ok(json!({
-                    "ok": true,
-                    "mode": mode,
-                    "path": clean,
-                    "applied": false,
-                    "keepingLastGood": true,
-                    "bytes": buf.len(),
-                }));
+            let (parsed_doc, recovered) = match paperclip::parse_document_streaming(&buf, clean) {
+                Ok(pair) => pair,
+                Err(err) => {
+                    return Ok(json!({
+                        "ok": true,
+                        "mode": mode,
+                        "path": clean,
+                        "applied": false,
+                        "keepingLastGood": true,
+                        "bytes": buf.len(),
+                        "diagnostics": [
+                            {
+                                "severity": "error",
+                                "altitude": "syntax",
+                                "file": clean,
+                                "line": err.span.line,
+                                "col": err.span.col,
+                                "code": "pc.syntax_error",
+                                "message": err.message,
+                            }
+                        ],
+                    }));
+                }
             };
 
             let target = parsed_doc.effective_target().to_string();
@@ -3255,6 +3269,12 @@ public component {comp_name} {{\n\
             for (k, v) in s.effective_pc_files() {
                 mem = mem.with_file(k, v);
             }
+
+            let engine_files = s.workspace.text_map_under("engines/");
+            let reg = session_engine_registry(&engine_files);
+            let diagnostics = paperclip::PcGraph::load(clean, &mem)
+                .map(|g| paperclip::validate_graph(&g, &reg.schema_registry()))
+                .unwrap_or_default();
 
             let mut html_entries = Vec::new();
             if target == "html" {
@@ -3278,13 +3298,14 @@ public component {comp_name} {{\n\
                 "streaming": true,
                 "recovered": recovered,
                 "hotReloaded": !batch.html_outputs_by_canvas.is_empty(),
+                "diagnostics": diagnostics,
                 "htmlOutput": batch.html_output,
                 "htmlOutputsByCanvas": batch.html_outputs_by_canvas,
                 "htmlPatches": batch.html_patches,
                 "htmlPatchesByCanvas": batch.html_patches_by_canvas,
                 "rev": s.rev,
             });
-            (s.rev, true, recovered, batch.total_patches, payload)
+            (s.rev, true, recovered, batch.total_patches, diagnostics, payload)
         };
 
         self.emit(session_id, "pc_updated", rev, emit_payload);
@@ -3295,6 +3316,7 @@ public component {comp_name} {{\n\
             "applied": applied,
             "recovered": recovered,
             "patchCount": patch_count,
+            "diagnostics": diagnostics,
         }))
     }
 

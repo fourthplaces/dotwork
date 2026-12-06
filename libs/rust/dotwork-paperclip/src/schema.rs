@@ -20,6 +20,7 @@ pub fn skin_target_schema() -> TargetSchema {
         label: "Dotwork GPU Skin".to_string(),
         description: "Portable GPU shader skin compiled to WGSL, Metal MSL, GLSL ES 300, and SPIR-V (.dotwork).".to_string(),
         allow_unknown_elements: false,
+        supports_child_mounts: false,
         elements: vec![
             ElementSchema::new(
                 "Skin",
@@ -62,6 +63,7 @@ pub fn brushwork_target_schema() -> TargetSchema {
         label: "Dotwork Brushwork".to_string(),
         description: "Painterly particle storybooks with 3D entities, sampled/decomposed paintings, flows, arrows, and wind transitions.".to_string(),
         allow_unknown_elements: false,
+        supports_child_mounts: false,
         elements: vec![
             ElementSchema::new("Book", "Root Brushwork storybook", &["name", "title", "change"], true),
             ElementSchema::new(

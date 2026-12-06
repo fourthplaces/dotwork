@@ -232,18 +232,17 @@ pub fn diff_html(prev: &HtmlCssOutput, next: &HtmlCssOutput) -> Vec<HtmlPatch> {
     patches
 }
 
-/// Resolve the rendered artboard frames from an [`HtmlCssOutput`]: explicit top-level `frames`
-/// if present, otherwise one frame per component.
+/// Resolve the rendered artboard frames from an [`HtmlCssOutput`]:
+/// every top-level renderable component AND every bare top-level root frame gets its own artboard,
+/// matching original Paperclip's one-canvas-per-root-node model.
 pub fn effective_frames(output: &HtmlCssOutput) -> Vec<(Option<FrameBounds>, HtmlNode)> {
-    if !output.frames.is_empty() {
-        output.frames.clone()
-    } else {
-        output
-            .components
-            .iter()
-            .map(|c| (c.frame.clone(), c.root.clone()))
-            .collect()
-    }
+    let mut out: Vec<(Option<FrameBounds>, HtmlNode)> = output
+        .components
+        .iter()
+        .map(|c| (c.frame.clone(), c.root.clone()))
+        .collect();
+    out.extend(output.frames.iter().cloned());
+    out
 }
 
 fn diff_node(

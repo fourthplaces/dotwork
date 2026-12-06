@@ -1,9 +1,13 @@
-//! Pluggable Target Schema registry and compile-time `.pc` validator.
+//! Pluggable Target Schema registry and multi-altitude `.pc` validator + linter.
 //!
-//! Every target (`html`, `dotwork/skin`, `dotwork/brushwork`, or any custom vibe-coded
-//! renderer loaded from JSON) declares its allowed elements, attributes, style properties,
-//! and trigger vocabulary. `validate_graph` checks `.pc` documents against the target's
-//! schema so Studio, CLI, and MCP agents get instant diagnostics before runtime.
+//! Validates across every altitude so Studio, CLI, and MCP agents get crisp, actionable
+//! diagnostics before runtime:
+//! - **Syntax** (`parse_document` / `parse_document_streaming`)
+//! - **Target** (pure token files, unknown targets, cross-target style/trigger/mount incompatibility)
+//! - **Graph** (unresolved imports/components/mixins/tokens — both `var(...)` and modern bare `ns.tok`, cyclic component graphs)
+//! - **Component** (duplicate components/slots, empty render, unknown slots on `insert`, invalid exclusive variant values, unknown props/args)
+//! - **Style** (undeclared variant combos)
+//! - **Lint** (unused imports, legacy `var(...)` syntax hints)
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -17,12 +21,27 @@ use crate::semantic::PcGraph;
 pub enum DiagnosticSeverity {
     Error,
     Warning,
+    Info,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DiagnosticAltitude {
+    Syntax,
+    Target,
+    #[default]
+    Graph,
+    Component,
+    Style,
+    Lint,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Diagnostic {
     pub severity: DiagnosticSeverity,
+    #[serde(default)]
+    pub altitude: DiagnosticAltitude,
     pub file: String,
     pub line: usize,
     pub col: usize,
@@ -64,6 +83,9 @@ pub struct TargetSchema {
     pub description: String,
     #[serde(default)]
     pub allow_unknown_elements: bool,
+    /// Whether this target can mount components authored for a different target engine.
+    #[serde(default)]
+    pub supports_child_mounts: bool,
     #[serde(default)]
     pub elements: Vec<ElementSchema>,
     #[serde(default)]
@@ -76,9 +98,6 @@ pub struct TargetSchemaRegistry {
 }
 
 impl TargetSchemaRegistry {
-    /// Create an empty registry. Target plugins (such as `paperclip-html` or
-    /// `dotwork-paperclip`) register their schemas via [`Self::register`] or
-    /// [`Self::register_json`].
     pub fn new() -> Self {
         Self::default()
     }
@@ -125,20 +144,19 @@ impl TriggerSchema {
     }
 }
 
-/// Validate every loaded document in a [`PcGraph`] against the registered [`TargetSchema`]s.
+/// Validate every loaded document in a [`PcGraph`] across all altitudes.
 pub fn validate_graph(graph: &PcGraph, registry: &TargetSchemaRegistry) -> Vec<Diagnostic> {
     let mut diags = Vec::new();
     for (file, doc) in &graph.documents {
         let target = doc.effective_target();
         if target == "any" {
-            // Pure Token File rule: untargeted files are shared across ALL engines, so they may
-            // ONLY declare `token`s and token `namespace`s (never engine-specific `style` or `trigger`).
             validate_token_file_purity(file, &doc.styles, &doc.triggers, &doc.namespaces, &mut diags);
             continue;
         }
         let Some(schema) = registry.get(target) else {
             diags.push(Diagnostic {
                 severity: DiagnosticSeverity::Warning,
+                altitude: DiagnosticAltitude::Target,
                 file: file.clone(),
                 line: 1,
                 col: 1,
@@ -149,16 +167,88 @@ pub fn validate_graph(graph: &PcGraph, registry: &TargetSchemaRegistry) -> Vec<D
             continue;
         };
 
-        // Validate top-level style mixins & triggers inside StyleLibrary / Canvas files too
-        for st in &doc.styles {
-            validate_style_block(graph, file, target, st, &BTreeSet::new(), &mut diags);
-        }
-        validate_namespace_styles(graph, file, target, &doc.namespaces, &mut diags);
+        let known_prefixes = collect_token_prefixes(doc);
+        let mut used_imports = BTreeSet::new();
 
+        for tok in &doc.tokens {
+            validate_expr_refs(
+                graph,
+                file,
+                &tok.value,
+                tok.span,
+                &known_prefixes,
+                &mut used_imports,
+                &mut diags,
+            );
+        }
+        for st in &doc.styles {
+            validate_style_block(
+                graph,
+                file,
+                target,
+                st,
+                &BTreeSet::new(),
+                &known_prefixes,
+                &mut used_imports,
+                &mut diags,
+            );
+        }
+        validate_namespace_decls(
+            graph,
+            file,
+            target,
+            &doc.namespaces,
+            &known_prefixes,
+            &mut used_imports,
+            &mut diags,
+        );
+
+        let mut seen_components = BTreeSet::new();
         for comp in &doc.components {
-            validate_component_triggers(graph, file, target, comp, &mut diags);
+            if !seen_components.insert(comp.name.clone()) {
+                diags.push(Diagnostic {
+                    severity: DiagnosticSeverity::Error,
+                    altitude: DiagnosticAltitude::Component,
+                    file: file.clone(),
+                    line: comp.span.line,
+                    col: comp.span.col,
+                    code: "pc.duplicate_component".to_string(),
+                    message: format!("Duplicate component declaration `{}`.", comp.name),
+                    hint: Some("Rename or merge one of the duplicate component definitions.".to_string()),
+                });
+            }
+
+            for (_, prop) in comp.all_props() {
+                if let Some(ref def) = prop.default {
+                    validate_expr_refs(
+                        graph,
+                        file,
+                        def,
+                        prop.span,
+                        &known_prefixes,
+                        &mut used_imports,
+                        &mut diags,
+                    );
+                }
+                for constraint in &prop.constraints {
+                    validate_expr_refs(
+                        graph,
+                        file,
+                        &constraint.value,
+                        constraint.span,
+                        &known_prefixes,
+                        &mut used_imports,
+                        &mut diags,
+                    );
+                }
+            }
+
+            validate_component_triggers(graph, file, target, comp, &mut used_imports, &mut diags);
             let declared_variants = collect_declared_variants(comp);
+
             if let Some(ref render) = comp.render {
+                let mut seen_slots = BTreeSet::new();
+                collect_and_check_duplicate_slots(file, &comp.name, render, &mut seen_slots, &mut diags);
                 validate_element(
                     graph,
                     file,
@@ -166,8 +256,21 @@ pub fn validate_graph(graph: &PcGraph, registry: &TargetSchemaRegistry) -> Vec<D
                     render,
                     schema,
                     &declared_variants,
+                    &known_prefixes,
+                    &mut used_imports,
                     &mut diags,
                 );
+            } else {
+                diags.push(Diagnostic {
+                    severity: DiagnosticSeverity::Warning,
+                    altitude: DiagnosticAltitude::Component,
+                    file: file.clone(),
+                    line: comp.span.line,
+                    col: comp.span.col,
+                    code: "pc.empty_render".to_string(),
+                    message: format!("Component `{}` has no `render` block.", comp.name),
+                    hint: Some("Add a `render <element> root { ... }` block so this component renders.".to_string()),
+                });
             }
         }
 
@@ -179,11 +282,49 @@ pub fn validate_graph(graph: &PcGraph, registry: &TargetSchemaRegistry) -> Vec<D
                 frame,
                 schema,
                 &BTreeSet::new(),
+                &known_prefixes,
+                &mut used_imports,
                 &mut diags,
             );
         }
+
+        // Lint: unused imports (only when the file has at least one component/frame/style)
+        if !doc.components.is_empty() || !doc.frames.is_empty() || !doc.styles.is_empty() {
+            for imp in &doc.imports {
+                if !used_imports.contains(&imp.namespace) {
+                    diags.push(Diagnostic {
+                        severity: DiagnosticSeverity::Warning,
+                        altitude: DiagnosticAltitude::Lint,
+                        file: file.clone(),
+                        line: imp.span.line,
+                        col: imp.span.col,
+                        code: "pc.unused_import".to_string(),
+                        message: format!(
+                            "Unused import `{}` from \"{}\".",
+                            imp.namespace, imp.path
+                        ),
+                        hint: Some("Remove the unused import or reference a token, style, or component from it.".to_string()),
+                    });
+                }
+            }
+        }
     }
+
+    // Graph altitude: detect cyclic component instantiation across all loaded files
+    detect_component_cycles(graph, &mut diags);
+
     diags
+}
+
+fn collect_token_prefixes(doc: &Document) -> BTreeSet<String> {
+    let mut prefixes = BTreeSet::new();
+    for imp in &doc.imports {
+        prefixes.insert(imp.namespace.clone());
+    }
+    for ns in &doc.namespaces {
+        prefixes.insert(ns.name.clone());
+    }
+    prefixes
 }
 
 fn collect_declared_variants(comp: &ComponentDecl) -> BTreeSet<String> {
@@ -203,6 +344,80 @@ fn collect_declared_variants(comp: &ComponentDecl) -> BTreeSet<String> {
     set
 }
 
+fn collect_component_slots(el: &ElementNode, out: &mut BTreeSet<String>) {
+    for ch in &el.children {
+        match ch {
+            ChildNode::Slot { name, children, .. } => {
+                out.insert(name.clone());
+                for nested in children {
+                    if let ChildNode::Element(nel) = nested {
+                        collect_component_slots(nel, out);
+                    }
+                }
+            }
+            ChildNode::Element(cel) => collect_component_slots(cel, out),
+            ChildNode::Insert { children, .. } => {
+                for nested in children {
+                    if let ChildNode::Element(nel) = nested {
+                        collect_component_slots(nel, out);
+                    }
+                }
+            }
+            ChildNode::Text { .. } => {}
+        }
+    }
+}
+
+fn collect_and_check_duplicate_slots(
+    file: &str,
+    comp_name: &str,
+    el: &ElementNode,
+    seen: &mut BTreeSet<String>,
+    diags: &mut Vec<Diagnostic>,
+) {
+    for ch in &el.children {
+        match ch {
+            ChildNode::Slot {
+                name,
+                children,
+                span,
+                ..
+            } => {
+                if !seen.insert(name.clone()) {
+                    diags.push(Diagnostic {
+                        severity: DiagnosticSeverity::Error,
+                        altitude: DiagnosticAltitude::Component,
+                        file: file.to_string(),
+                        line: span.line,
+                        col: span.col,
+                        code: "pc.duplicate_slot".to_string(),
+                        message: format!(
+                            "Component `{comp_name}` declares duplicate slot `{name}`."
+                        ),
+                        hint: Some("Give each slot inside a component a unique name.".to_string()),
+                    });
+                }
+                for nested in children {
+                    if let ChildNode::Element(nel) = nested {
+                        collect_and_check_duplicate_slots(file, comp_name, nel, seen, diags);
+                    }
+                }
+            }
+            ChildNode::Element(cel) => {
+                collect_and_check_duplicate_slots(file, comp_name, cel, seen, diags);
+            }
+            ChildNode::Insert { children, .. } => {
+                for nested in children {
+                    if let ChildNode::Element(nel) = nested {
+                        collect_and_check_duplicate_slots(file, comp_name, nel, seen, diags);
+                    }
+                }
+            }
+            ChildNode::Text { .. } => {}
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn validate_element(
     graph: &PcGraph,
@@ -211,22 +426,64 @@ fn validate_element(
     el: &ElementNode,
     schema: &TargetSchema,
     declared_variants: &BTreeSet<String>,
+    known_prefixes: &BTreeSet<String>,
+    used_imports: &mut BTreeSet<String>,
     diags: &mut Vec<Diagnostic>,
 ) {
-    // Validate styles attached to this element
     let target = doc.effective_target();
     for st in &el.styles {
-        validate_style_block(graph, file, target, st, declared_variants, diags);
+        validate_style_block(
+            graph,
+            file,
+            target,
+            st,
+            declared_variants,
+            known_prefixes,
+            used_imports,
+            diags,
+        );
     }
 
-    // Check if this element instantiates a local or imported component (including cross-target mounts!)
-    if let Some((_target_file, target_comp)) =
-        graph.resolve_component(file, el.namespace.as_deref(), &el.tag)
-    {
+    for (_, arg_expr) in &el.args {
+        validate_expr_refs(graph, file, arg_expr, el.span, known_prefixes, used_imports, diags);
+    }
+
+    if let Some(ref ns) = el.namespace {
+        used_imports.insert(ns.clone());
+    }
+
+    let resolved_component = graph.resolve_component(file, el.namespace.as_deref(), &el.tag);
+    if let Some((target_file, target_comp)) = resolved_component {
+        // Cross-target child mount compatibility check
+        if let Some(target_doc) = graph.documents.get(&target_file) {
+            let child_target = target_doc.effective_target();
+            if child_target != "any"
+                && child_target != target
+                && !schema.supports_child_mounts
+            {
+                diags.push(Diagnostic {
+                    severity: DiagnosticSeverity::Error,
+                    altitude: DiagnosticAltitude::Target,
+                    file: file.to_string(),
+                    line: el.span.line,
+                    col: el.span.col,
+                    code: "pc.incompatible_child_target".to_string(),
+                    message: format!(
+                        "Cannot mount `{}` (target `{child_target}`) inside target `{target}`.",
+                        target_comp.name
+                    ),
+                    hint: Some(format!(
+                        "Target `{target}` does not support foreign-target child mounts; compose it inside an `html` frame or use a `{target}` component."
+                    )),
+                });
+            }
+        }
         validate_component_instance_args(file, el, target_comp, diags);
+        validate_component_instance_inserts(file, el, target_comp, diags);
     } else if el.namespace.is_some() {
         diags.push(Diagnostic {
             severity: DiagnosticSeverity::Error,
+            altitude: DiagnosticAltitude::Graph,
             file: file.to_string(),
             line: el.span.line,
             col: el.span.col,
@@ -244,6 +501,7 @@ fn validate_element(
                 if !elem_schema.allowed_args.iter().any(|a| a == k) {
                     diags.push(Diagnostic {
                         severity: DiagnosticSeverity::Error,
+                        altitude: DiagnosticAltitude::Component,
                         file: file.to_string(),
                         line: el.span.line,
                         col: el.span.col,
@@ -265,6 +523,7 @@ fn validate_element(
     {
         diags.push(Diagnostic {
             severity: DiagnosticSeverity::Error,
+            altitude: DiagnosticAltitude::Graph,
             file: file.to_string(),
             line: el.span.line,
             col: el.span.col,
@@ -296,12 +555,23 @@ fn validate_element(
                     child_el,
                     schema,
                     declared_variants,
+                    known_prefixes,
+                    used_imports,
                     diags,
                 );
             }
             ChildNode::Text { styles, .. } => {
                 for st in styles {
-                    validate_style_block(graph, file, target, st, declared_variants, diags);
+                    validate_style_block(
+                        graph,
+                        file,
+                        target,
+                        st,
+                        declared_variants,
+                        known_prefixes,
+                        used_imports,
+                        diags,
+                    );
                 }
             }
             ChildNode::Slot { children, .. } | ChildNode::Insert { children, .. } => {
@@ -314,6 +584,8 @@ fn validate_element(
                             nel,
                             schema,
                             declared_variants,
+                            known_prefixes,
+                            used_imports,
                             diags,
                         );
                     }
@@ -321,6 +593,156 @@ fn validate_element(
             }
         }
     }
+}
+
+fn validate_component_instance_inserts(
+    file: &str,
+    el: &ElementNode,
+    target_comp: &ComponentDecl,
+    diags: &mut Vec<Diagnostic>,
+) {
+    let mut declared_slots = BTreeSet::new();
+    if let Some(ref render) = target_comp.render {
+        collect_component_slots(render, &mut declared_slots);
+    }
+    for ch in &el.children {
+        if let ChildNode::Insert { name, span, .. } = ch {
+            if !declared_slots.contains(name) {
+                let hint = if declared_slots.is_empty() {
+                    format!("Component `{}` does not declare any `slot`s.", target_comp.name)
+                } else {
+                    format!(
+                        "Available slots on `{}`: {}",
+                        target_comp.name,
+                        declared_slots.iter().cloned().collect::<Vec<_>>().join(", ")
+                    )
+                };
+                diags.push(Diagnostic {
+                    severity: DiagnosticSeverity::Error,
+                    altitude: DiagnosticAltitude::Component,
+                    file: file.to_string(),
+                    line: span.line,
+                    col: span.col,
+                    code: "pc.unknown_slot".to_string(),
+                    message: format!(
+                        "Component `{}` has no slot named `{name}`.",
+                        target_comp.name
+                    ),
+                    hint: Some(hint),
+                });
+            }
+        }
+    }
+}
+
+type ComponentKey = (String, String);
+type ComponentEdge = (String, String, Span);
+type ComponentAdj = BTreeMap<ComponentKey, Vec<ComponentEdge>>;
+
+fn detect_component_cycles(graph: &PcGraph, diags: &mut Vec<Diagnostic>) {
+    let mut adj: ComponentAdj = BTreeMap::new();
+    for (file, doc) in &graph.documents {
+        for comp in &doc.components {
+            let mut edges = Vec::new();
+            if let Some(ref render) = comp.render {
+                collect_component_edges(graph, file, render, &mut edges);
+            }
+            adj.insert((file.clone(), comp.name.clone()), edges);
+        }
+    }
+
+    let mut visited = BTreeSet::new();
+    let mut reported_cycles = BTreeSet::new();
+    for node in adj.keys().cloned().collect::<Vec<_>>() {
+        if visited.contains(&node) {
+            continue;
+        }
+        let mut stack = Vec::new();
+        let mut on_stack = BTreeSet::new();
+        dfs_cycle(
+            &node,
+            &adj,
+            &mut visited,
+            &mut on_stack,
+            &mut stack,
+            &mut reported_cycles,
+            diags,
+        );
+    }
+}
+
+fn collect_component_edges(
+    graph: &PcGraph,
+    file: &str,
+    el: &ElementNode,
+    out: &mut Vec<(String, String, Span)>,
+) {
+    if let Some((target_file, target_comp)) =
+        graph.resolve_component(file, el.namespace.as_deref(), &el.tag)
+    {
+        out.push((target_file, target_comp.name.clone(), el.span));
+    }
+    for ch in &el.children {
+        match ch {
+            ChildNode::Element(cel) => collect_component_edges(graph, file, cel, out),
+            ChildNode::Slot { children, .. } | ChildNode::Insert { children, .. } => {
+                for nested in children {
+                    if let ChildNode::Element(nel) = nested {
+                        collect_component_edges(graph, file, nel, out);
+                    }
+                }
+            }
+            ChildNode::Text { .. } => {}
+        }
+    }
+}
+
+fn dfs_cycle(
+    node: &ComponentKey,
+    adj: &ComponentAdj,
+    visited: &mut BTreeSet<ComponentKey>,
+    on_stack: &mut BTreeSet<ComponentKey>,
+    stack: &mut Vec<ComponentKey>,
+    reported: &mut BTreeSet<ComponentKey>,
+    diags: &mut Vec<Diagnostic>,
+) {
+    visited.insert(node.clone());
+    on_stack.insert(node.clone());
+    stack.push(node.clone());
+
+    if let Some(edges) = adj.get(node) {
+        for (target_file, target_comp, span) in edges {
+            let next = (target_file.clone(), target_comp.clone());
+            if on_stack.contains(&next) {
+                if reported.insert((node.0.clone(), format!("{}->{}", node.1, next.1))) {
+                    let cycle_chain: Vec<String> = stack
+                        .iter()
+                        .skip_while(|k| *k != &next)
+                        .map(|(_, name)| name.clone())
+                        .chain(std::iter::once(next.1.clone()))
+                        .collect();
+                    diags.push(Diagnostic {
+                        severity: DiagnosticSeverity::Error,
+                        altitude: DiagnosticAltitude::Graph,
+                        file: node.0.clone(),
+                        line: span.line,
+                        col: span.col,
+                        code: "pc.cyclic_component".to_string(),
+                        message: format!(
+                            "Cyclic component instantiation detected: {}.",
+                            cycle_chain.join(" -> ")
+                        ),
+                        hint: Some("Break the cycle with a `slot` instead of instantiating the component recursively.".to_string()),
+                    });
+                }
+            } else if !visited.contains(&next) {
+                dfs_cycle(&next, adj, visited, on_stack, stack, reported, diags);
+            }
+        }
+    }
+
+    stack.pop();
+    on_stack.remove(node);
 }
 
 fn validate_token_file_purity(
@@ -334,6 +756,7 @@ fn validate_token_file_purity(
         let name = st.name.as_deref().unwrap_or("<style>");
         diags.push(Diagnostic {
             severity: DiagnosticSeverity::Error,
+            altitude: DiagnosticAltitude::Target,
             file: file.to_string(),
             line: st.span.line,
             col: st.span.col,
@@ -350,6 +773,7 @@ fn validate_token_file_purity(
     for tr in triggers {
         diags.push(Diagnostic {
             severity: DiagnosticSeverity::Error,
+            altitude: DiagnosticAltitude::Target,
             file: file.to_string(),
             line: tr.span.line,
             col: tr.span.col,
@@ -369,18 +793,49 @@ fn validate_token_file_purity(
     }
 }
 
-fn validate_namespace_styles(
+#[allow(clippy::too_many_arguments)]
+fn validate_namespace_decls(
     graph: &PcGraph,
     file: &str,
     target: &str,
     namespaces: &[NamespaceDecl],
+    known_prefixes: &BTreeSet<String>,
+    used_imports: &mut BTreeSet<String>,
     diags: &mut Vec<Diagnostic>,
 ) {
     for ns in namespaces {
-        for st in &ns.styles {
-            validate_style_block(graph, file, target, st, &BTreeSet::new(), diags);
+        for tok in &ns.tokens {
+            validate_expr_refs(
+                graph,
+                file,
+                &tok.value,
+                tok.span,
+                known_prefixes,
+                used_imports,
+                diags,
+            );
         }
-        validate_namespace_styles(graph, file, target, &ns.namespaces, diags);
+        for st in &ns.styles {
+            validate_style_block(
+                graph,
+                file,
+                target,
+                st,
+                &BTreeSet::new(),
+                known_prefixes,
+                used_imports,
+                diags,
+            );
+        }
+        validate_namespace_decls(
+            graph,
+            file,
+            target,
+            &ns.namespaces,
+            known_prefixes,
+            used_imports,
+            diags,
+        );
     }
 }
 
@@ -389,6 +844,7 @@ fn validate_component_triggers(
     file: &str,
     current_target: &str,
     comp: &ComponentDecl,
+    used_imports: &mut BTreeSet<String>,
     diags: &mut Vec<Diagnostic>,
 ) {
     for v in &comp.variants {
@@ -400,12 +856,16 @@ fn validate_component_triggers(
         for combo in combos {
             for atom in combo {
                 if let TriggerAtom::Reference(path) = atom {
+                    if let Some(first) = path.segments.first() {
+                        used_imports.insert(first.clone());
+                    }
                     if let Some((owner_file, _)) = graph.resolve_trigger(file, path) {
                         if let Some(owner_doc) = graph.documents.get(&owner_file) {
                             let owner_target = owner_doc.effective_target();
                             if owner_target != "any" && owner_target != current_target {
                                 diags.push(Diagnostic {
                                     severity: DiagnosticSeverity::Error,
+                                    altitude: DiagnosticAltitude::Target,
                                     file: file.to_string(),
                                     line: v.span.line,
                                     col: v.span.col,
@@ -427,12 +887,15 @@ fn validate_component_triggers(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn validate_style_block(
     graph: &PcGraph,
     file: &str,
     current_target: &str,
     style: &StyleBlock,
     declared_variants: &BTreeSet<String>,
+    known_prefixes: &BTreeSet<String>,
+    used_imports: &mut BTreeSet<String>,
     diags: &mut Vec<Diagnostic>,
 ) {
     for and_group in &style.variant_combos {
@@ -440,6 +903,7 @@ fn validate_style_block(
             if !declared_variants.is_empty() && !declared_variants.contains(v) {
                 diags.push(Diagnostic {
                     severity: DiagnosticSeverity::Warning,
+                    altitude: DiagnosticAltitude::Style,
                     file: file.to_string(),
                     line: style.span.line,
                     col: style.span.col,
@@ -453,10 +917,14 @@ fn validate_style_block(
         }
     }
     for ext in &style.extends {
+        if let Some(first) = ext.segments.first() {
+            used_imports.insert(first.clone());
+        }
         match graph.resolve_style_mixin(file, ext) {
             None => {
                 diags.push(Diagnostic {
                     severity: DiagnosticSeverity::Error,
+                    altitude: DiagnosticAltitude::Graph,
                     file: file.to_string(),
                     line: style.span.line,
                     col: style.span.col,
@@ -471,6 +939,7 @@ fn validate_style_block(
                     if owner_target != "any" && owner_target != current_target {
                         diags.push(Diagnostic {
                             severity: DiagnosticSeverity::Error,
+                            altitude: DiagnosticAltitude::Target,
                             file: file.to_string(),
                             line: style.span.line,
                             col: style.span.col,
@@ -489,22 +958,36 @@ fn validate_style_block(
         }
     }
     for decl in &style.declarations {
-        validate_expr_vars(graph, file, &decl.value, decl.span, diags);
+        validate_expr_refs(
+            graph,
+            file,
+            &decl.value,
+            decl.span,
+            known_prefixes,
+            used_imports,
+            diags,
+        );
     }
 }
 
-fn validate_expr_vars(
+fn validate_expr_refs(
     graph: &PcGraph,
     file: &str,
     expr: &Expr,
     span: Span,
+    known_prefixes: &BTreeSet<String>,
+    used_imports: &mut BTreeSet<String>,
     diags: &mut Vec<Diagnostic>,
 ) {
     match expr {
         Expr::Var(path) => {
+            if let Some(first) = path.segments.first() {
+                used_imports.insert(first.clone());
+            }
             if graph.resolve_token(file, path).is_none() {
                 diags.push(Diagnostic {
                     severity: DiagnosticSeverity::Error,
+                    altitude: DiagnosticAltitude::Graph,
                     file: file.to_string(),
                     line: span.line,
                     col: span.col,
@@ -514,19 +997,43 @@ fn validate_expr_vars(
                 });
             }
         }
+        Expr::Reference(path) => {
+            if path.segments.len() >= 2 {
+                let prefix = &path.segments[0];
+                if known_prefixes.contains(prefix) {
+                    used_imports.insert(prefix.clone());
+                    if graph.resolve_token(file, path).is_none()
+                        && graph.resolve_style_mixin(file, path).is_none()
+                        && graph.resolve_trigger(file, path).is_none()
+                        && graph.resolve_transition(file, path).is_none()
+                    {
+                        diags.push(Diagnostic {
+                            severity: DiagnosticSeverity::Error,
+                            altitude: DiagnosticAltitude::Graph,
+                            file: file.to_string(),
+                            line: span.line,
+                            col: span.col,
+                            code: "pc.unknown_token".to_string(),
+                            message: format!("Unresolved token `{}`.", path.display()),
+                            hint: Some("Check the token name/namespace and ensure imported tokens are `public`.".to_string()),
+                        });
+                    }
+                }
+            }
+        }
         Expr::List(items) | Expr::Spaced(items) | Expr::Comma(items) => {
             for item in items {
-                validate_expr_vars(graph, file, item, span, diags);
+                validate_expr_refs(graph, file, item, span, known_prefixes, used_imports, diags);
             }
         }
         Expr::Map(entries) => {
             for (_, v) in entries {
-                validate_expr_vars(graph, file, v, span, diags);
+                validate_expr_refs(graph, file, v, span, known_prefixes, used_imports, diags);
             }
         }
         Expr::FunctionCall { args, .. } => {
             for a in args {
-                validate_expr_vars(graph, file, &a.value, span, diags);
+                validate_expr_refs(graph, file, &a.value, span, known_prefixes, used_imports, diags);
             }
         }
         _ => {}
@@ -540,7 +1047,7 @@ fn validate_component_instance_args(
     diags: &mut Vec<Diagnostic>,
 ) {
     let mut allowed = BTreeSet::new();
-    // Standard placement/instance keys for Brushwork & HTML
+    let mut exclusive_groups: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for common in ["id", "at", "size", "on", "as", "change", "enter", "exit", "className", "style"] {
         allowed.insert(common.to_string());
     }
@@ -560,16 +1067,18 @@ fn validate_component_instance_args(
             }
             VariantKind::Exclusive { group, states, .. } => {
                 allowed.insert(group.clone());
+                exclusive_groups.insert(group.clone(), states.clone());
                 for s in states {
                     allowed.insert(s.clone());
                 }
             }
         }
     }
-    for (k, _) in &el.args {
+    for (k, val_expr) in &el.args {
         if !allowed.contains(k) {
             diags.push(Diagnostic {
                 severity: DiagnosticSeverity::Warning,
+                altitude: DiagnosticAltitude::Component,
                 file: file.to_string(),
                 line: el.span.line,
                 col: el.span.col,
@@ -580,6 +1089,31 @@ fn validate_component_instance_args(
                 ),
                 hint: None,
             });
+            continue;
+        }
+        // Validate exclusive variant group literal values (e.g. `BadgePill(tone: "bogus")`)
+        if let Some(valid_states) = exclusive_groups.get(k) {
+            let literal = match val_expr {
+                Expr::Str(s) | Expr::Keyword(s) => Some(s.as_str()),
+                _ => None,
+            };
+            if let Some(chosen) = literal {
+                if !valid_states.iter().any(|s| s == chosen) {
+                    diags.push(Diagnostic {
+                        severity: DiagnosticSeverity::Error,
+                        altitude: DiagnosticAltitude::Component,
+                        file: file.to_string(),
+                        line: el.span.line,
+                        col: el.span.col,
+                        code: "pc.invalid_variant_value".to_string(),
+                        message: format!(
+                            "Invalid value `{chosen}` for variant `{k}` on `{}`.",
+                            target_comp.name
+                        ),
+                        hint: Some(format!("Valid values: {}", valid_states.join(" | "))),
+                    });
+                }
+            }
         }
     }
 }

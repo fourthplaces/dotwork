@@ -75,10 +75,11 @@ export function formatCssRuleText(rule: HtmlCssRule, artboardScoped = true): str
 }
 
 function effectiveFrames(output: HtmlCssOutput): Array<[HtmlFrameBounds | null, HtmlNode]> {
-  if (output.frames && output.frames.length > 0) {
-    return output.frames;
-  }
-  return output.components.map((c) => [c.frame ?? null, c.root]);
+  const fromComponents: Array<[HtmlFrameBounds | null, HtmlNode]> = (output.components ?? []).map(
+    (c) => [c.frame ?? null, c.root],
+  );
+  const fromRootFrames: Array<[HtmlFrameBounds | null, HtmlNode]> = output.frames ?? [];
+  return [...fromComponents, ...fromRootFrames];
 }
 
 function makeNodeId(frameIndex: number, path: number[]): string {
@@ -95,6 +96,7 @@ export class HtmlPatchSurface {
   private readonly adoptedTokenSheet: CSSStyleSheet | null = null;
   private readonly adoptedRulesSheet: CSSStyleSheet | null = null;
   private frameEls: HTMLElement[] = [];
+  private frameBounds: Array<HtmlFrameBounds | null> = [];
   private childMounts = new Map<HTMLElement, LiveChildMount>();
   private backingMounts: Array<{
     handle: GuardedBackingHandle;
@@ -174,6 +176,7 @@ export class HtmlPatchSurface {
       this.rootEl.removeChild(this.rootEl.firstChild);
     }
     this.frameEls = [];
+    this.frameBounds = [];
 
     // 1. Extract `:root` custom properties
     const tokens: Record<string, string> = {};
@@ -193,13 +196,15 @@ export class HtmlPatchSurface {
     this.applyRootTokens(tokens);
     this.replaceAllRules(nonRootRules);
 
-    // 2. Render frames
+    // 2. Render frames (1 artboard per component or top-level root node, matching original Paperclip)
     const frames = effectiveFrames(output);
     frames.forEach(([bounds, node], idx) => {
       const frameEl = this.createFrameElement(idx, bounds, node);
       this.frameEls.push(frameEl);
+      this.frameBounds.push(bounds);
       this.rootEl.appendChild(frameEl);
     });
+    this.relayoutFrames();
     this.syncForcedVariants();
     this.mountComponentBackingScripts(output);
   }
@@ -229,26 +234,33 @@ export class HtmlPatchSurface {
           this.replaceCssRule(patch.index, rewriteArtboardMediaRule(patch.cssText));
           break;
         case 'addFrame': {
-          const el = this.createFrameElement(patch.index, patch.bounds ?? null, patch.node);
+          const bounds = patch.bounds ?? null;
+          const el = this.createFrameElement(patch.index, bounds, patch.node);
           this.frameEls.splice(patch.index, 0, el);
+          this.frameBounds.splice(patch.index, 0, bounds);
           const before = this.rootEl.childNodes[patch.index] ?? null;
           this.rootEl.insertBefore(el, before);
           this.reindexFrames();
+          this.relayoutFrames();
           this.syncForcedVariants();
           break;
         }
         case 'removeFrame': {
           const removed = this.frameEls.splice(patch.index, 1)[0];
+          this.frameBounds.splice(patch.index, 1);
           if (removed) {
             this.disposeMountsInSubtree(removed);
             removed.remove();
             this.reindexFrames();
+            this.relayoutFrames();
           }
           break;
         }
         case 'updateFrameBounds': {
-          const frameEl = this.frameEls[patch.index];
-          if (frameEl) this.applyFrameBounds(frameEl, patch.bounds ?? null);
+          if (patch.index >= 0 && patch.index < this.frameEls.length) {
+            this.frameBounds[patch.index] = patch.bounds ?? null;
+            this.relayoutFrames();
+          }
           break;
         }
         case 'setAttr': {
@@ -699,26 +711,75 @@ export class HtmlPatchSurface {
 
   private createFrameElement(
     frameIndex: number,
-    bounds: HtmlFrameBounds | null,
+    _bounds: HtmlFrameBounds | null,
     rootNode: HtmlNode,
   ): HTMLElement {
     const wrapper = this.doc.createElement('div');
     wrapper.setAttribute('data-pc-frame-index', String(frameIndex));
-    this.applyFrameBounds(wrapper, bounds);
+    wrapper.style.containerType = 'inline-size';
     const dom = this.buildDomNode(frameIndex, [], rootNode);
     wrapper.appendChild(dom);
     return wrapper;
   }
 
-  private applyFrameBounds(wrapper: HTMLElement, bounds: HtmlFrameBounds | null): void {
-    wrapper.style.position = 'relative';
-    wrapper.style.containerType = 'inline-size';
-    if (bounds) {
-      wrapper.style.width = `${bounds.width}px`;
-      wrapper.style.minHeight = `${bounds.height}px`;
-    } else {
-      wrapper.style.width = '100%';
+  /**
+   * Lay out all artboard frames on the infinite canvas:
+   * - If no artboards carry explicit `@frame(x, y, width, height)` bounds yet, arrange them
+   *   automatically side-by-side (flex wrap gallery) with zero overlap.
+   * - Once any artboard has `@frame` bounds, place framed artboards at exact `(x, y, width, height)`
+   *   and auto-place any remaining unframed artboards cleanly to the right of `maxRight + 48px`
+   *   so newly added components/root nodes never collide with positioned artboards.
+   */
+  private relayoutFrames(): void {
+    const hasExplicitCoords = this.frameBounds.some((b) => b !== null);
+    this.rootEl.style.position = 'relative';
+    this.rootEl.style.display = hasExplicitCoords ? 'block' : 'flex';
+    this.rootEl.style.flexWrap = hasExplicitCoords ? '' : 'wrap';
+    this.rootEl.style.alignItems = hasExplicitCoords ? '' : 'flex-start';
+    this.rootEl.style.gap = hasExplicitCoords ? '' : '36px';
+    this.rootEl.style.padding = hasExplicitCoords ? '' : '48px';
+
+    if (!hasExplicitCoords) {
+      for (const wrapper of this.frameEls) {
+        wrapper.style.position = 'relative';
+        wrapper.style.left = '';
+        wrapper.style.top = '';
+        wrapper.style.width = 'fit-content';
+        wrapper.style.minWidth = '220px';
+        wrapper.style.minHeight = '';
+      }
+      return;
     }
+
+    let maxRight = 32;
+    let minTop = Number.POSITIVE_INFINITY;
+    for (const b of this.frameBounds) {
+      if (!b) continue;
+      maxRight = Math.max(maxRight, b.x + b.width);
+      minTop = Math.min(minTop, b.y);
+    }
+    const baseTop = Number.isFinite(minTop) ? minTop : 32;
+    let unframedCursorX = maxRight + 48;
+    const defaultUnframedWidth = 360;
+
+    this.frameEls.forEach((wrapper, idx) => {
+      const bounds = this.frameBounds[idx] ?? null;
+      wrapper.style.position = 'absolute';
+      if (bounds) {
+        wrapper.style.left = `${bounds.x}px`;
+        wrapper.style.top = `${bounds.y}px`;
+        wrapper.style.width = `${bounds.width}px`;
+        wrapper.style.minWidth = '';
+        wrapper.style.minHeight = `${bounds.height}px`;
+      } else {
+        wrapper.style.left = `${unframedCursorX}px`;
+        wrapper.style.top = `${baseTop}px`;
+        wrapper.style.width = 'fit-content';
+        wrapper.style.minWidth = '220px';
+        wrapper.style.minHeight = '';
+        unframedCursorX += defaultUnframedWidth + 48;
+      }
+    });
   }
 
   private reindexFrames(): void {

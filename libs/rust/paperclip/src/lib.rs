@@ -41,7 +41,7 @@ pub use mutate::{apply_mutation, apply_mutation_with_inverse, MovePosition, Muta
 pub use outline::{outline_graph, AstOutline, OutlineOptions};
 pub use parser::{parse_document, parse_document_streaming, ParseError};
 pub use schema::{
-    validate_graph, Diagnostic, DiagnosticSeverity, ElementSchema, TargetSchema,
+    validate_graph, Diagnostic, DiagnosticAltitude, DiagnosticSeverity, ElementSchema, TargetSchema,
     TargetSchemaRegistry, TriggerSchema,
 };
 pub use semantic::{FileLoader, FsFileLoader, MemoryFileLoader, PcGraph};

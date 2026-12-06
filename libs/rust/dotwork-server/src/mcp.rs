@@ -1865,10 +1865,12 @@ async fn call_tool(store: Arc<SessionStore>, name: &str, args: Value) -> Result<
             }
             let (_, snap) =
                 store.dispatch_command(&sid, "pc.mutate", &params, &mcp_client_name, None)?;
+            let validation = store.validate_pc_workspace(&sid, false).ok();
             Ok(ToolReply::json(&json!({
                 "ok": true,
                 "sessionId": sid,
                 "path": path,
+                "diagnostics": validation.as_ref().and_then(|v| v.get("pcDiagnostics")).cloned().unwrap_or_else(|| json!([])),
                 "snapshot": snap,
             })))
         }

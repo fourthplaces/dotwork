@@ -465,3 +465,72 @@ test('createHtmlStageHost cold-hydrates from applyPatches.fallbackPayload and pa
 
   host.dispose();
 });
+
+test('HtmlPatchSurface renders components and bare root frames side-by-side without overlap', () => {
+  const doc = new MockDocument();
+  const container = doc.createElement('div') as unknown as HTMLElement;
+  const registry = new RenderEngineRegistry();
+  const surface = new HtmlPatchSurface(container, { registry, useShadowDom: false });
+
+  const payload: HtmlCssOutput = {
+    components: [
+      {
+        name: 'PrimaryBtn',
+        isPublic: true,
+        variants: [],
+        rootClass: '_pc_Btn',
+        frame: { x: 40, y: 50, width: 300, height: 120 },
+        root: {
+          kind: 'element',
+          sourceId: 'btn',
+          tag: 'button',
+          className: '_pc_Btn',
+          children: [{ kind: 'text', sourceId: 't1', value: 'Button' }],
+        },
+      },
+    ],
+    frames: [
+      [
+        null,
+        {
+          kind: 'element',
+          sourceId: 'root-box',
+          tag: 'div',
+          className: '_pc_Box',
+          children: [{ kind: 'text', sourceId: 't2', value: 'Unframed Root' }],
+        },
+      ],
+    ],
+    rules: [],
+    keyframes: [],
+    css: '',
+  };
+
+  surface.renderInitial(payload);
+  const { nodeRects } = surface.measureNodeRects();
+  assert.ok(nodeRects['frame:0'], 'component artboard must render at frame:0');
+  assert.ok(nodeRects['frame:1'], 'bare root node must render at frame:1');
+
+  const rootHost = (container as unknown as MockElement).childNodes.find(
+    (n): n is MockElement =>
+      n instanceof MockElement && n.getAttribute('data-pc-stage-root') === 'true',
+  )!;
+  const frame0 = rootHost.childNodes[0] as MockElement;
+  const frame1 = rootHost.childNodes[1] as MockElement;
+  assert.equal(frame0.style.left, '40px');
+  assert.equal(frame0.style.top, '50px');
+  assert.equal(frame0.style.width, '300px');
+  // Unframed root node is placed cleanly to the right of maxRight (40 + 300 + 48 = 388px), never colliding at (0, 0)
+  assert.equal(frame1.style.left, '388px');
+  assert.equal(frame1.style.top, '50px');
+
+  // Once the user moves frame:1, updateFrameBounds pins it to its explicit @frame coordinates
+  surface.applyPatches([
+    { op: 'updateFrameBounds', index: 1, bounds: { x: 500, y: 200, width: 280, height: 160 } },
+  ]);
+  assert.equal(frame1.style.left, '500px');
+  assert.equal(frame1.style.top, '200px');
+  assert.equal(frame1.style.width, '280px');
+
+  surface.dispose();
+});
