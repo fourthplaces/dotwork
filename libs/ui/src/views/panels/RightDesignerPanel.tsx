@@ -22,6 +22,11 @@ import {
   PanelTabsHead,
   PanelUnderlineTab,
 } from '../../studio-ui.dotproj/pc/right-panel.pc.tsx';
+import {
+  QuickReplyChip,
+  RoomActionBtn,
+  RoomThreadBar,
+} from '../../studio-ui.dotproj/pc/chat-room.pc.tsx';
 
 export type ChatAttachmentItem = {
   id: string;
@@ -638,23 +643,28 @@ export function RightDesignerPanel(props: RightDesignerPanelProps) {
           ) : null}
 
           {props.pinResolveAction ? (
-            <div className="dw-chat-source-foot" style={{ marginBottom: 8 }}>
-              <span className="dw-chat-source-caption">
-                {props.pinResolveAction.claimedBy
+            <RoomThreadBar
+              resolved={props.pinResolveAction.resolved}
+              style={{ marginBottom: 8 }}
+              status={
+                props.pinResolveAction.claimedBy
                   ? `Claimed by ${props.pinResolveAction.claimedBy}`
                   : props.pinResolveAction.resolved
                     ? 'Resolved comment'
-                    : 'Open comment thread'}
-              </span>
-              <button
-                type="button"
-                className="dw-msg-action-btn"
-                data-testid="pin-resolve-toggle"
-                onClick={props.pinResolveAction.onToggle}
-              >
-                {props.pinResolveAction.resolved ? 'Reopen' : 'Resolve'}
-              </button>
-            </div>
+                    : 'Open comment thread'
+              }
+              actions={
+                <RoomActionBtn
+                  accent={!props.pinResolveAction.resolved}
+                  root={{
+                    'data-testid': 'pin-resolve-toggle',
+                    onClick: props.pinResolveAction.onToggle,
+                  }}
+                >
+                  {props.pinResolveAction.resolved ? 'Reopen' : 'Resolve'}
+                </RoomActionBtn>
+              }
+            />
           ) : null}
 
           {props.messages.map((m, msgIdx) => (
@@ -764,16 +774,16 @@ export function RightDesignerPanel(props: RightDesignerPanelProps) {
                   {isLatestReply && r.quickReplies && r.quickReplies.length > 0 ? (
                     <div className="dw-quick-replies" role="group" aria-label="Suggested styles">
                       {r.quickReplies.map((opt, optIdx) => (
-                        <button
+                        <QuickReplyChip
                           key={`${opt.label}:${optIdx}`}
-                          type="button"
-                          className="dw-quick-reply-chip"
-                          disabled={Boolean(props.workingPhase)}
-                          title={opt.prompt}
-                          onClick={() => (props.onSendQuickReply ?? props.onSendMessage)(opt.prompt)}
+                          root={{
+                            disabled: Boolean(props.workingPhase),
+                            title: opt.prompt,
+                            onClick: () => (props.onSendQuickReply ?? props.onSendMessage)(opt.prompt),
+                          }}
                         >
                           {opt.label}
-                        </button>
+                        </QuickReplyChip>
                       ))}
                     </div>
                   ) : null}

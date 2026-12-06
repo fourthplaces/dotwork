@@ -6185,7 +6185,7 @@ Respond with STRICT JSON ONLY (no markdown fences) choosing EITHER a tool call O
 
 Available tools (identical to Dotwork MCP):
 - "session_select": { "targetId": string|null, "label"?: string, "status"?: "observing"|"thinking"|"proposing" } — highlight a component/frame on canvas so collaborators following you smoothly glide to it
-- "dotwork_pc_outline": { "path"?: string, "focus"?: string } — inspect/zoom into a Paperclip `.pc` AST with `#source_id`s
+- "session_pc_outline": { "path"?: string, "focus"?: string } — inspect/zoom into a Paperclip `.pc` AST with `#source_id`s
 - "dotwork_pc_mutate": { "path": string, "label"?: string, "ops": [ Paperclip MutationOp... ] } — surgical AST edit (setElementArg, setElementStyleDecl, setToken, insertChildElement, removeElement, etc.)
 - "dotwork_pc_stream": { "path": string, "mode": "replace"|"append"|"commit"|"abort", "chunk"?: string } — stream or commit full Paperclip `.pc` component edits live
 - "session_observe": { "includeImage"?: boolean } — capture a fresh rendered canvas PNG
@@ -6391,7 +6391,7 @@ Prefer reusing existing tokens & off-the-shelf components from `brief.components
 
             // Map short legacy aliases onto canonical MCP tool names (ONE execution seam!).
             let canonical_tool = match action.as_str() {
-                "pc_outline" => "dotwork_pc_outline",
+                "pc_outline" | "dotwork_pc_outline" => "session_pc_outline",
                 "pc_mutate" => "dotwork_pc_mutate",
                 "pc_stream" => "dotwork_pc_stream",
                 "select" => "session_select",
@@ -6405,7 +6405,7 @@ Prefer reusing existing tokens & off-the-shelf components from `brief.components
             };
 
             let activity_status = match canonical_tool {
-                "dotwork_pc_outline"
+                "session_pc_outline"
                 | "dotwork_read_code"
                 | "session_observe"
                 | "session_simulate_input"

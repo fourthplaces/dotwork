@@ -1152,7 +1152,7 @@ pub async fn dispatch_session_tool(
                     label: Some("Observing canvas & selection".to_string()),
                     target_scope,
                 },
-                Some(20_000),
+                Some(120_000),
             );
             let mut image_source = if obs.preview_png.is_some() { "cached-preview" } else { "none" };
             if include_image && obs.live_studio_attached {
@@ -1203,7 +1203,7 @@ pub async fn dispatch_session_tool(
                         .and_then(Value::as_str)
                         .map(str::to_string),
                 },
-                Some(25_000),
+                Some(120_000),
             );
             let times: Vec<f32> = args
                 .get("times")
@@ -1301,7 +1301,7 @@ pub async fn dispatch_session_tool(
                     label: Some(format!("Simulating {} interactive steps", steps.len())),
                     target_scope: None,
                 },
-                Some(25_000),
+                Some(120_000),
             );
             let plan = CapturePlan::SimulateInput {
                 steps: steps.clone(),
@@ -1428,7 +1428,7 @@ pub async fn dispatch_session_tool(
             let (_, snap) = store.snapshot(&sid)?;
             Ok(ToolReply::json(&snap))
         }
-        "session_pc_outline" => {
+        "session_pc_outline" | "dotwork_pc_outline" => {
             let sid = str_arg("sessionId")?;
             let entry = args.get("entry").and_then(Value::as_str);
             let mut opts = paperclip::OutlineOptions {
@@ -2169,7 +2169,7 @@ pub async fn dispatch_session_tool(
                     label: Some(activity_label),
                     target_scope: Some(active_target),
                 },
-                Some(25_000),
+                Some(120_000),
             );
             let result = store.stream_pc_chunk_with_options(
                 &sid,
@@ -2210,7 +2210,7 @@ pub async fn dispatch_session_tool(
                     ),
                     target_scope: target_id,
                 },
-                Some(25_000),
+                Some(120_000),
             );
             let mut params = json!({ "path": path, "ops": ops });
             if let Some(l) = label {

@@ -2,6 +2,7 @@ import { useState } from 'react';
 import type { MouseEvent as ReactMouseEvent } from 'react';
 import type { Box, Point, Size, Transform } from '@dotwork/stage-protocol';
 import { Selectable, type SelectableAccentColor } from './Selectable.tsx';
+import { CanvasPinMarker } from '../../studio-ui.dotproj/pc/chat-room.pc.tsx';
 
 export type StagePinItem = {
   id: string;
@@ -124,23 +125,29 @@ export function ToolsLayer(props: ToolsLayerProps) {
           .filter(Boolean)
           .join(' · ');
         return (
-          <button
+          <CanvasPinMarker
             key={pin.id}
-            type="button"
-            className={`dw-pin-marker${pin.active ? ' dw-pin-marker--active' : ''}`}
+            active={pin.active}
+            claimed={Boolean(pin.claimedBy)}
+            orphaned={Boolean(pin.orphaned)}
             style={{
+              position: 'absolute',
               left: `${px}px`,
               top: `${py}px`,
-              ...(pin.orphaned ? { opacity: 0.72, borderStyle: 'dashed' } : {}),
+              transform: 'translate(-50%, -50%)',
+              pointerEvents: 'auto',
+              zIndex: pin.active ? 22 : 18,
             }}
-            title={badgeTitle}
-            onClick={(e) => {
-              e.stopPropagation();
-              props.onPinClick(pin.id);
+            root={{
+              title: badgeTitle,
+              onClick: (e) => {
+                e.stopPropagation();
+                props.onPinClick(pin.id);
+              },
             }}
           >
             {pin.index}
-          </button>
+          </CanvasPinMarker>
         );
       })}
 

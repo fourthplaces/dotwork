@@ -122,3 +122,9 @@ export {
   type ShortcutsModalProps,
   type ShortcutDisplayItem,
 } from './views/modals/ShortcutsModal.tsx';
+export {
+  PresenceCluster,
+  PresenceAvatar,
+  type PresenceClusterProps,
+  type PresenceAvatarProps,
+} from './studio-ui.dotproj/pc/chat-room.pc.tsx';

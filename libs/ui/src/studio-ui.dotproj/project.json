@@ -1,10 +1,10 @@
 {
   "format": "dotwork.project",
   "version": 1,
-  "id": "studio-ui",
+  "id": "sess-1",
   "title": "Dotwork Studio UI",
-  "about": "Self-hosted Paperclip design system for Dotwork Studio (@dotwork/ui).",
   "engine": "html",
+  "designs": [],
   "pcEntries": [
     {
       "id": "studio-showcase",
@@ -68,6 +68,16 @@
       "target": "any",
       "label": "Design Tokens",
       "active": false
+    },
+    {
+      "id": "chat-room",
+      "path": "chat-room.pc",
+      "target": "html",
+      "label": "chat-room",
+      "active": false
     }
+  ],
+  "conversations": [
+    "main"
   ]
 }

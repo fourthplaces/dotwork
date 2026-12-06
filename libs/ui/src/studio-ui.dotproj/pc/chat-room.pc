@@ -1,0 +1,360 @@
+target html
+
+import "./tokens.pc" as theme
+
+/**
+ * Multiplayer Room Chat & Anchored Canvas Comment Primitives for Dotwork Studio.
+ * Uses IBM Carbon 2x spacing tokens (`theme.space01`..`theme.space09`) from `tokens.pc`.
+ * Self-hosted in Paperclip and compiled via `pc-react` into `chat-room.pc.tsx` + `chat-room.pc.css`.
+ */
+public component RoomThreadBar {
+  variant resolved
+
+  render div root {
+    style {
+      display: flex
+      alignItems: center
+      justifyContent: space-between
+      gap: theme.space04
+      padding: { x: theme.space04, y: theme.space03 }
+      radius: theme.radiusMd
+      border: { width: 1px, style: solid, color: theme.borderStrong }
+      background: rgba(255, 255, 255, 0.035)
+    }
+    style variant resolved {
+      borderColor: rgba(110, 231, 183, 0.28)
+      background: rgba(110, 231, 183, 0.07)
+    }
+
+    span status {
+      style {
+        font: { size: theme.textXs, weight: 550 }
+        color: theme.prose
+        minWidth: 0
+        overflow: hidden
+        textOverflow: ellipsis
+        whiteSpace: nowrap
+      }
+      slot status {
+        text "Open comment thread"
+      }
+    }
+
+    div actions {
+      style {
+        display: inline-flex
+        alignItems: center
+        gap: theme.space03
+        flexShrink: 0
+      }
+      slot actions
+    }
+  }
+}
+
+public component RoomActionBtn {
+  variant hovered trigger { hover }
+  variant accent
+
+  render button root(type: "button") {
+    style {
+      display: inline-flex
+      alignItems: center
+      gap: theme.space02
+      padding: { x: theme.space04, y: 5px }
+      radius: theme.radiusPill
+      border: { width: 1px, style: solid, color: theme.borderStrong }
+      background: rgba(255, 255, 255, 0.05)
+      color: theme.ink
+      font: { family: inherit, size: theme.textXs, weight: 550 }
+      cursor: pointer
+      transition: background 110ms ease, color 110ms ease, border-color 110ms ease
+    }
+    style variant hovered {
+      background: rgba(255, 255, 255, 0.12)
+      color: theme.ink
+      borderColor: rgba(255, 255, 255, 0.28)
+    }
+    style variant accent {
+      borderColor: rgba(110, 231, 183, 0.42)
+      background: rgba(110, 231, 183, 0.14)
+      color: theme.canvasGreen
+    }
+
+    slot children {
+      text "Resolve"
+    }
+  }
+}
+
+public component ChatUserBubble {
+  render div root {
+    style {
+      alignSelf: flex-end
+      maxWidth: 92%
+      padding: { x: theme.space05, y: theme.space05 }
+      radius: 12px
+      border: { width: 1px, style: solid, color: theme.borderStrong }
+      background: theme.surfaceHover
+      color: theme.ink
+      font: { size: theme.textSm, weight: 450 }
+      lineHeight: 1.55
+      display: flex
+      flexDirection: column
+      gap: theme.space03
+    }
+
+    slot attachments
+    div body {
+      style {
+        whiteSpace: pre-wrap
+        wordBreak: break-word
+      }
+      slot children {
+        text "Tighten the card padding and add a live badge."
+      }
+    }
+    div meta {
+      style {
+        display: flex
+        alignItems: center
+        justifyContent: flex-end
+        gap: theme.space03
+      }
+      slot meta
+    }
+  }
+}
+
+public component ChatAgentBubble {
+  render div root {
+    style {
+      alignSelf: flex-start
+      width: 100%
+      padding: { x: theme.space05, y: theme.space05 }
+      radius: 12px
+      border: { width: 1px, style: solid, color: theme.borderStrong }
+      background: rgba(255, 255, 255, 0.035)
+      color: theme.ink
+      font: { size: theme.textSm, weight: 430 }
+      lineHeight: 1.6
+      display: flex
+      flexDirection: column
+      gap: theme.space04
+    }
+
+    slot steps
+    div body {
+      style {
+        wordBreak: break-word
+      }
+      slot children {
+        text "Updated card padding to `theme.space05` and linked the `Live` badge."
+      }
+    }
+    slot actions
+    slot replies
+    slot media
+  }
+}
+
+public component QuickReplyChip {
+  variant hovered trigger { hover }
+
+  render button root(type: "button") {
+    style {
+      display: inline-flex
+      alignItems: center
+      gap: theme.space02
+      padding: { x: theme.space04, y: 6px }
+      radius: theme.radiusPill
+      border: { width: 1px, style: solid, color: theme.borderStrong }
+      background: rgba(255, 255, 255, 0.05)
+      color: theme.prose
+      font: { family: inherit, size: theme.textXs, weight: 520 }
+      cursor: pointer
+      transition: background 110ms ease, color 110ms ease, border-color 110ms ease
+    }
+    style variant hovered {
+      background: rgba(110, 231, 183, 0.14)
+      borderColor: rgba(110, 231, 183, 0.38)
+      color: theme.ink
+    }
+
+    slot children {
+      text "Try warmer contrast"
+    }
+  }
+}
+
+public component CanvasPinMarker {
+  variant active
+  variant claimed
+  variant orphaned
+  variant hovered trigger { hover }
+
+  render button root(type: "button") {
+    style {
+      width: 26px
+      height: 26px
+      radius: theme.radiusPill
+      border: { width: 1.5px, style: solid, color: theme.borderStrong }
+      background: theme.surface
+      color: theme.ink
+      font: { family: inherit, size: 11px, weight: 650 }
+      display: inline-flex
+      alignItems: center
+      justifyContent: center
+      cursor: pointer
+      shadow: { x: 0, y: 6px, blur: 18px, color: rgba(0, 0, 0, 0.55) }
+      transition: transform 120ms ease, background 120ms ease, border-color 120ms ease
+    }
+    style variant hovered {
+      borderColor: theme.ink
+      background: theme.surfaceHover
+    }
+    style variant active {
+      background: theme.ink
+      color: theme.bg
+      borderColor: theme.ink
+    }
+    style variant claimed {
+      borderColor: theme.canvasGreen
+      background: rgba(110, 231, 183, 0.18)
+      color: theme.canvasGreen
+    }
+    style variant orphaned {
+      borderStyle: dashed
+      opacity: 0.72
+    }
+
+    slot children {
+      text "1"
+    }
+  }
+}
+
+public component CanvasPinComposer {
+  render div root {
+    style {
+      width: 272px
+      padding: theme.space04
+      radius: 12px
+      border: { width: 1px, style: solid, color: theme.borderStrong }
+      background: rgba(18, 18, 22, 0.97)
+      backdropFilter: blur(18px)
+      color: theme.ink
+      shadow: { x: 0, y: 18px, blur: 44px, color: rgba(0, 0, 0, 0.65) }
+      display: flex
+      flexDirection: column
+      gap: theme.space03
+    }
+
+    div header {
+      style {
+        display: flex
+        alignItems: center
+        justifyContent: space-between
+        gap: theme.space03
+        font: { size: theme.textXs, weight: 550 }
+        color: theme.muted
+      }
+      slot header {
+        text "Pin on HomeGalleryCanvas"
+      }
+    }
+
+    slot body
+
+    div footer {
+      style {
+        display: flex
+        alignItems: center
+        justifyContent: space-between
+        gap: theme.space03
+      }
+      slot footer
+    }
+  }
+}
+
+public component PresenceCluster {
+  render div root {
+    style {
+      display: inline-flex
+      alignItems: center
+      gap: theme.space03
+      padding: { x: theme.space03, y: theme.space02 }
+      radius: theme.radiusPill
+      border: { width: 1px, style: solid, color: theme.borderStrong }
+      background: rgba(16, 16, 20, 0.88)
+      backdropFilter: blur(14px)
+      shadow: { x: 0, y: 6px, blur: 18px, color: rgba(0, 0, 0, 0.35) }
+    }
+    slot children
+  }
+}
+
+public component PresenceAvatar {
+  variant self
+  variant agent
+  variant following
+  variant hovered trigger { hover }
+
+  render button root(type: "button") {
+    style {
+      position: relative
+      width: 28px
+      height: 28px
+      padding: 0
+      radius: theme.radiusPill
+      border: { width: 1.5px, style: solid, color: theme.borderStrong }
+      background: theme.surfaceHover
+      color: theme.ink
+      font: { family: inherit, size: 10px, weight: 650, letterSpacing: 0.02em }
+      display: inline-flex
+      alignItems: center
+      justifyContent: center
+      cursor: pointer
+      transition: transform 110ms ease, border-color 110ms ease, background 110ms ease
+    }
+    style variant self {
+      borderColor: rgba(255, 255, 255, 0.28)
+      background: rgba(255, 255, 255, 0.09)
+      color: theme.ink
+      cursor: default
+    }
+    style variant agent {
+      borderColor: rgba(110, 231, 183, 0.48)
+      background: rgba(110, 231, 183, 0.14)
+      color: theme.canvasGreen
+    }
+    style variant following {
+      borderColor: theme.canvasGreen
+      background: rgba(110, 231, 183, 0.24)
+      color: theme.ink
+    }
+    style variant hovered {
+      borderColor: theme.ink
+    }
+
+    span initials {
+      slot children {
+        text "You"
+      }
+    }
+
+    span onlineDot {
+      style {
+        position: absolute
+        right: -1px
+        bottom: -1px
+        width: 8px
+        height: 8px
+        radius: theme.radiusPill
+        background: theme.canvasGreen
+        border: { width: 1.5px, style: solid, color: theme.surface }
+      }
+    }
+  }
+}

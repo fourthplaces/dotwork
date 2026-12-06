@@ -7,6 +7,7 @@ import * as rightPanel from "./right-panel.pc.tsx";
 import * as chrome from "./stage-chrome.pc.tsx";
 import * as modals from "./modals.pc.tsx";
 import * as gallery from "./board-home.pc.tsx";
+import * as room from "./chat-room.pc.tsx";
 
 function _omit<T extends Record<string, unknown>>(obj: T | undefined, keys: readonly string[]): Record<string, unknown> {
 if (!obj) return {};
@@ -181,6 +182,7 @@ export const RightPanelCanvas = React.memo(_RightPanelCanvas);
 
 export type BaseStageChromeCanvasProps = {
   card?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  chromeHeader?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
   previewRow?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
   sectionTitle?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
   className?: string;
@@ -191,62 +193,73 @@ export type BaseStageChromeCanvasProps = {
 
 const _StageChromeCanvas = React.forwardRef<HTMLElement, BaseStageChromeCanvasProps>(function _StageChromeCanvas(props, ref) {
   const _cardTag = (props.card?.as ?? "div") as React.ElementType;
+  const _chromeHeaderTag = (props.chromeHeader?.as ?? "div") as React.ElementType;
   const _previewRowTag = (props.previewRow?.as ?? "div") as React.ElementType;
   const _sectionTitleTag = (props.sectionTitle?.as ?? "span") as React.ElementType;
-  const rootClasses = ["_pc_StageChromeCanvas_div_2679f21a_22", props.$$scopeClassName, props.className, props.card?.className].filter(Boolean).join(" ");
+  const rootClasses = ["_pc_StageChromeCanvas_div_2679f21a_26", props.$$scopeClassName, props.className, props.card?.className].filter(Boolean).join(" ");
   return (
     <_cardTag ref={ref as React.Ref<never>} {..._omit(props.card as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.card?.style, ...props.style }}>
-      <_sectionTitleTag {..._omit(props.sectionTitle as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_StageChromeCanvas_span_2679f21a_0", props.sectionTitle?.className].filter(Boolean).join(" ")}>
-        Stage Chrome · Pipeline, Toolbar &amp; Preview HUD
-      </_sectionTitleTag>
-      <chrome.PipelinePillBar $$scopeClassName="_pc_inst_2679f21a_5">
-        <chrome.PipelineStageBtn $$scopeClassName="_pc_inst_2679f21a_1">
+      <_chromeHeaderTag {..._omit(props.chromeHeader as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_StageChromeCanvas_div_2679f21a_4", props.chromeHeader?.className].filter(Boolean).join(" ")}>
+        <_sectionTitleTag {..._omit(props.sectionTitle as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_StageChromeCanvas_span_2679f21a_0", props.sectionTitle?.className].filter(Boolean).join(" ")}>
+          Stage Chrome · Pipeline, Toolbar &amp; Preview HUD
+        </_sectionTitleTag>
+        <room.PresenceCluster $$scopeClassName="_pc_inst_2679f21a_3">
+          <room.PresenceAvatar $$scopeClassName="_pc_inst_2679f21a_1" self={true}>
+            You
+          </room.PresenceAvatar>
+          <room.PresenceAvatar $$scopeClassName="_pc_inst_2679f21a_2" agent={true} following={true}>
+            AG
+          </room.PresenceAvatar>
+        </room.PresenceCluster>
+      </_chromeHeaderTag>
+      <chrome.PipelinePillBar $$scopeClassName="_pc_inst_2679f21a_9">
+        <chrome.PipelineStageBtn $$scopeClassName="_pc_inst_2679f21a_5">
           Doodle
         </chrome.PipelineStageBtn>
-        <chrome.PipelineStageBtn $$scopeClassName="_pc_inst_2679f21a_2">
+        <chrome.PipelineStageBtn $$scopeClassName="_pc_inst_2679f21a_6">
           Study
         </chrome.PipelineStageBtn>
-        <chrome.PipelineStageBtn $$scopeClassName="_pc_inst_2679f21a_3">
+        <chrome.PipelineStageBtn $$scopeClassName="_pc_inst_2679f21a_7">
           Layers · 4
         </chrome.PipelineStageBtn>
-        <chrome.PipelineStageBtn $$scopeClassName="_pc_inst_2679f21a_4" active={true}>
+        <chrome.PipelineStageBtn $$scopeClassName="_pc_inst_2679f21a_8" active={true}>
           Canvas
         </chrome.PipelineStageBtn>
       </chrome.PipelinePillBar>
-      <chrome.StageToolbarPill $$scopeClassName="_pc_inst_2679f21a_16">
-        <chrome.StageToolBtn $$scopeClassName="_pc_inst_2679f21a_6" active={true}>
+      <chrome.StageToolbarPill $$scopeClassName="_pc_inst_2679f21a_20">
+        <chrome.StageToolBtn $$scopeClassName="_pc_inst_2679f21a_10" active={true}>
           ▶
         </chrome.StageToolBtn>
-        <chrome.StageToolBtn $$scopeClassName="_pc_inst_2679f21a_7">
+        <chrome.StageToolBtn $$scopeClassName="_pc_inst_2679f21a_11">
           ↺
         </chrome.StageToolBtn>
-        <chrome.StageToolSep $$scopeClassName="_pc_inst_2679f21a_8" />
-        <chrome.StageToolBtn $$scopeClassName="_pc_inst_2679f21a_9">
+        <chrome.StageToolSep $$scopeClassName="_pc_inst_2679f21a_12" />
+        <chrome.StageToolBtn $$scopeClassName="_pc_inst_2679f21a_13">
           ⬚
         </chrome.StageToolBtn>
-        <chrome.StageToolBtn $$scopeClassName="_pc_inst_2679f21a_10">
+        <chrome.StageToolBtn $$scopeClassName="_pc_inst_2679f21a_14">
           ✎
         </chrome.StageToolBtn>
-        <chrome.StageToolSep $$scopeClassName="_pc_inst_2679f21a_11" />
-        <chrome.StageToolBtn $$scopeClassName="_pc_inst_2679f21a_12" compact={true}>
+        <chrome.StageToolSep $$scopeClassName="_pc_inst_2679f21a_15" />
+        <chrome.StageToolBtn $$scopeClassName="_pc_inst_2679f21a_16" compact={true}>
           −
         </chrome.StageToolBtn>
-        <chrome.StageToolBtn $$scopeClassName="_pc_inst_2679f21a_13" compact={true}>
+        <chrome.StageToolBtn $$scopeClassName="_pc_inst_2679f21a_17" compact={true}>
           +
         </chrome.StageToolBtn>
-        <chrome.StageToolSep $$scopeClassName="_pc_inst_2679f21a_14" />
-        <preview.PreviewLaunchBtn $$scopeClassName="_pc_inst_2679f21a_15">
+        <chrome.StageToolSep $$scopeClassName="_pc_inst_2679f21a_18" />
+        <preview.PreviewLaunchBtn $$scopeClassName="_pc_inst_2679f21a_19">
           Preview
         </preview.PreviewLaunchBtn>
       </chrome.StageToolbarPill>
-      <_previewRowTag {..._omit(props.previewRow as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_StageChromeCanvas_div_2679f21a_21", props.previewRow?.className].filter(Boolean).join(" ")}>
-        <preview.PreviewCanvasTrigger $$scopeClassName="_pc_inst_2679f21a_18" index={<><ui.BadgePill $$scopeClassName="_pc_inst_2679f21a_17">
+      <_previewRowTag {..._omit(props.previewRow as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_StageChromeCanvas_div_2679f21a_25", props.previewRow?.className].filter(Boolean).join(" ")}>
+        <preview.PreviewCanvasTrigger $$scopeClassName="_pc_inst_2679f21a_22" index={<><ui.BadgePill $$scopeClassName="_pc_inst_2679f21a_21">
   2/6
 </ui.BadgePill>
 </>} label={<>Resistance · The Figure-8
 </>} />
-        <preview.PreviewViewportGroup $$scopeClassName="_pc_inst_2679f21a_19" />
-        <preview.PreviewExitBtn $$scopeClassName="_pc_inst_2679f21a_20">
+        <preview.PreviewViewportGroup $$scopeClassName="_pc_inst_2679f21a_23" />
+        <preview.PreviewExitBtn $$scopeClassName="_pc_inst_2679f21a_24">
           Edit · Esc
         </preview.PreviewExitBtn>
       </_previewRowTag>
@@ -373,7 +386,7 @@ const _HomeGalleryCanvas = React.forwardRef<HTMLElement, BaseHomeGalleryCanvasPr
 </ui.BadgePill>
 </>} subtitle={<>Self-hosted Paperclip design system
 </>} tags={<><ui.BadgePill $$scopeClassName="_pc_inst_b9270c6f_10" tone="component">
-  6 artboards
+  7 artboards
 </ui.BadgePill>
 <ui.BadgePill $$scopeClassName="_pc_inst_b9270c6f_11" tone="slot">
   pc-react
@@ -459,4 +472,92 @@ const _ModalDialogCanvas = React.forwardRef<HTMLElement, BaseModalDialogCanvasPr
 
 export type ModalDialogCanvasProps = BaseModalDialogCanvasProps;
 export const ModalDialogCanvas = React.memo(_ModalDialogCanvas);
+
+export type BaseChatRoomCanvasProps = {
+  card?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  heading?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  legend?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  markers?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  pinRow?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  quickRow?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  threadBody?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  topRow?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  className?: string;
+  style?: React.CSSProperties;
+  $$scopeClassName?: string;
+  children?: React.ReactNode;
+};
+
+const _ChatRoomCanvas = React.forwardRef<HTMLElement, BaseChatRoomCanvasProps>(function _ChatRoomCanvas(props, ref) {
+  const _cardTag = (props.card?.as ?? "div") as React.ElementType;
+  const _headingTag = (props.heading?.as ?? "span") as React.ElementType;
+  const _legendTag = (props.legend?.as ?? "span") as React.ElementType;
+  const _markersTag = (props.markers?.as ?? "div") as React.ElementType;
+  const _pinRowTag = (props.pinRow?.as ?? "div") as React.ElementType;
+  const _quickRowTag = (props.quickRow?.as ?? "div") as React.ElementType;
+  const _threadBodyTag = (props.threadBody?.as ?? "div") as React.ElementType;
+  const _topRowTag = (props.topRow?.as ?? "div") as React.ElementType;
+  const rootClasses = ["_pc_ChatRoomCanvas_div_9fdef1f3_20", props.$$scopeClassName, props.className, props.card?.className].filter(Boolean).join(" ");
+  return (
+    <_cardTag ref={ref as React.Ref<never>} {..._omit(props.card as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.card?.style, ...props.style }}>
+      <_topRowTag {..._omit(props.topRow as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_ChatRoomCanvas_div_9fdef1f3_2", props.topRow?.className].filter(Boolean).join(" ")}>
+        <_headingTag {..._omit(props.heading as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_ChatRoomCanvas_span_9fdef1f3_0", props.heading?.className].filter(Boolean).join(" ")}>
+          Room Threads &amp; Pins · IBM Carbon Spacing
+        </_headingTag>
+        <ui.BadgePill $$scopeClassName="_pc_inst_9fdef1f3_1" tone="active">
+          LiveView
+        </ui.BadgePill>
+      </_topRowTag>
+      <room.RoomThreadBar $$scopeClassName="_pc_inst_9fdef1f3_4" actions={<><room.RoomActionBtn $$scopeClassName="_pc_inst_9fdef1f3_3" accent={true}>
+  Resolve
+</room.RoomActionBtn>
+</>} status={<>Claimed by mcp:antigravity
+</>} />
+      <_threadBodyTag {..._omit(props.threadBody as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_ChatRoomCanvas_div_9fdef1f3_12", props.threadBody?.className].filter(Boolean).join(" ")}>
+        <room.ChatUserBubble $$scopeClassName="_pc_inst_9fdef1f3_6" meta={<><ui.BadgePill $$scopeClassName="_pc_inst_9fdef1f3_5">
+  Pin #1 · HomeGallery
+</ui.BadgePill>
+</>}>
+          Make the gallery cards pop a bit more when hovered.
+        </room.ChatUserBubble>
+        <room.ChatAgentBubble $$scopeClassName="_pc_inst_9fdef1f3_11" replies={<><_quickRowTag {..._omit(props.quickRow as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_ChatRoomCanvas_div_9fdef1f3_10", props.quickRow?.className].filter(Boolean).join(" ")}>
+  <room.QuickReplyChip $$scopeClassName="_pc_inst_9fdef1f3_8">
+    Resolve pin
+  </room.QuickReplyChip>
+  <room.QuickReplyChip $$scopeClassName="_pc_inst_9fdef1f3_9">
+    Stage 2 variants
+  </room.QuickReplyChip>
+</_quickRowTag>
+</>} steps={<><ui.BadgePill $$scopeClassName="_pc_inst_9fdef1f3_7" tone="component">
+  Antigravity · dotwork_pc_mutate
+</ui.BadgePill>
+</>}>
+          Applied IBM Carbon spacing tokens (space03–space06), widened the chat bubbles for comfortable reading, and opened up the footer rhythm.
+        </room.ChatAgentBubble>
+      </_threadBodyTag>
+      <_pinRowTag {..._omit(props.pinRow as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_ChatRoomCanvas_div_9fdef1f3_19", props.pinRow?.className].filter(Boolean).join(" ")}>
+        <_markersTag {..._omit(props.markers as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_ChatRoomCanvas_div_9fdef1f3_17", props.markers?.className].filter(Boolean).join(" ")}>
+          <room.CanvasPinMarker $$scopeClassName="_pc_inst_9fdef1f3_13">
+            1
+          </room.CanvasPinMarker>
+          <room.CanvasPinMarker $$scopeClassName="_pc_inst_9fdef1f3_14" claimed={true}>
+            2
+          </room.CanvasPinMarker>
+          <room.CanvasPinMarker $$scopeClassName="_pc_inst_9fdef1f3_15" active={true}>
+            3
+          </room.CanvasPinMarker>
+          <room.CanvasPinMarker $$scopeClassName="_pc_inst_9fdef1f3_16" orphaned={true}>
+            4
+          </room.CanvasPinMarker>
+        </_markersTag>
+        <_legendTag {..._omit(props.legend as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_ChatRoomCanvas_span_9fdef1f3_18", props.legend?.className].filter(Boolean).join(" ")}>
+          Open · Claimed · Active · Orphaned
+        </_legendTag>
+      </_pinRowTag>
+    </_cardTag>
+  );
+});
+
+export type ChatRoomCanvasProps = BaseChatRoomCanvasProps;
+export const ChatRoomCanvas = React.memo(_ChatRoomCanvas);
 

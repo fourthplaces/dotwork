@@ -21,6 +21,19 @@ public token slotText     = #bfdbfe
 public token canvasGreen  = #6ee7b7
 public token dangerInk    = #fca5a5
 
+/**
+ * IBM Carbon 2x Grid Spacing Scale (2, 4, 8, 12, 16, 24, 32, 40, 48px)
+ */
+public token space01      = 2px
+public token space02      = 4px
+public token space03      = 8px
+public token space04      = 12px
+public token space05      = 16px
+public token space06      = 24px
+public token space07      = 32px
+public token space08      = 40px
+public token space09      = 48px
+
 public token space1       = 4px
 public token space2       = 8px
 public token space3       = 12px
