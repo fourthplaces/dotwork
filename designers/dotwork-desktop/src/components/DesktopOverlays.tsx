@@ -1,5 +1,6 @@
 import React, { useEffect } from 'react';
 import type { StudioSessionSnapshot } from '@dotwork/studio';
+import { MenuDivider, MenuRow, PopoverSurface } from '@dotwork/ui';
 import { MediaStylePickerModal, ProjectContextDrawer } from '../ProjectMediaPanels';
 import { useDesktop, useDesktopSend } from '../machine/hooks';
 import { buildRegistryForSession } from '../machine/registry';
@@ -39,104 +40,112 @@ export function DesktopOverlays(): React.ReactElement {
   return (
     <>
       {contextMenu ? (
-        <div
-          className="desk-context-menu"
-          style={{ left: contextMenu.x, top: contextMenu.y }}
-          role="menu"
-          onClick={(e) => e.stopPropagation()}
+        <PopoverSurface
+          placement="fixed"
+          root={{
+            className: 'desk-context-menu',
+            style: { left: contextMenu.x, top: contextMenu.y },
+            role: 'menu',
+            onClick: (e) => e.stopPropagation(),
+          }}
         >
           {contextMenu.project.isArchived ? (
             <>
-              <button
-                type="button"
-                className="desk-context-item"
-                role="menuitem"
-                onClick={() =>
-                  send({ type: 'ui/restoreProjectRequested', project: contextMenu.project })
-                }
+              <MenuRow
+                root={{
+                  className: 'desk-context-item',
+                  role: 'menuitem',
+                  onClick: () =>
+                    send({ type: 'ui/restoreProjectRequested', project: contextMenu.project }),
+                }}
               >
                 Restore to Projects
-              </button>
-              <button
-                type="button"
-                className="desk-context-item"
-                role="menuitem"
-                onClick={() => {
-                  const p = contextMenu.project.path;
-                  send({ type: 'ui/contextMenuClosed' });
-                  send({ type: 'ui/revealInFinderRequested', path: p });
+              </MenuRow>
+              <MenuRow
+                root={{
+                  className: 'desk-context-item',
+                  role: 'menuitem',
+                  onClick: () => {
+                    const p = contextMenu.project.path;
+                    send({ type: 'ui/contextMenuClosed' });
+                    send({ type: 'ui/revealInFinderRequested', path: p });
+                  },
                 }}
               >
                 Reveal in Finder
-              </button>
-              <div className="desk-context-sep" />
-              <button
-                type="button"
-                className="desk-context-item danger"
-                role="menuitem"
-                onClick={() =>
-                  send({
-                    type: 'ui/deleteProjectPermanentRequested',
-                    project: contextMenu.project,
-                  })
-                }
+              </MenuRow>
+              <MenuDivider />
+              <MenuRow
+                danger
+                root={{
+                  className: 'desk-context-item danger',
+                  role: 'menuitem',
+                  onClick: () =>
+                    send({
+                      type: 'ui/deleteProjectPermanentRequested',
+                      project: contextMenu.project,
+                    }),
+                }}
               >
                 Delete Permanently
-              </button>
+              </MenuRow>
             </>
           ) : (
             <>
-              <button
-                type="button"
-                className="desk-context-item"
-                role="menuitem"
-                onClick={() => {
-                  const p = contextMenu.project.path;
-                  send({ type: 'ui/contextMenuClosed' });
-                  send({ type: 'ui/projectOpenRequested', path: p });
+              <MenuRow
+                root={{
+                  className: 'desk-context-item',
+                  role: 'menuitem',
+                  onClick: () => {
+                    const p = contextMenu.project.path;
+                    send({ type: 'ui/contextMenuClosed' });
+                    send({ type: 'ui/projectOpenRequested', path: p });
+                  },
                 }}
               >
                 Open
-              </button>
-              <button
-                type="button"
-                className="desk-context-item"
-                role="menuitem"
-                onClick={() => {
-                  const p = contextMenu.project.path;
-                  send({ type: 'ui/contextMenuClosed' });
-                  send({ type: 'ui/revealInFinderRequested', path: p });
+              </MenuRow>
+              <MenuRow
+                root={{
+                  className: 'desk-context-item',
+                  role: 'menuitem',
+                  onClick: () => {
+                    const p = contextMenu.project.path;
+                    send({ type: 'ui/contextMenuClosed' });
+                    send({ type: 'ui/revealInFinderRequested', path: p });
+                  },
                 }}
               >
                 Reveal in Finder
-              </button>
-              <div className="desk-context-sep" />
-              <button
-                type="button"
-                className="desk-context-item"
-                role="menuitem"
-                onClick={() =>
-                  send({ type: 'ui/archiveProjectRequested', project: contextMenu.project })
-                }
+              </MenuRow>
+              <MenuDivider />
+              <MenuRow
+                root={{
+                  className: 'desk-context-item',
+                  role: 'menuitem',
+                  onClick: () =>
+                    send({ type: 'ui/archiveProjectRequested', project: contextMenu.project }),
+                }}
               >
                 Archive
-              </button>
-              <button
-                type="button"
-                className="desk-context-item danger"
-                role="menuitem"
-                onClick={() =>
-                  send({
-                    type: 'ui/deleteProjectPermanentRequested',
-                    project: contextMenu.project,
-                  })
-                }
+              </MenuRow>
+              <MenuRow
+                danger
+                root={{
+                  className: 'desk-context-item danger',
+                  role: 'menuitem',
+                  onClick: () =>
+                    send({
+                      type: 'ui/deleteProjectPermanentRequested',
+                      project: contextMenu.project,
+                    }),
+                }}
               >
                 Delete Permanently
-              </button>
+              </MenuRow>
             </>
           )}
-        </div>
+        </PopoverSurface>
       ) : null}
 
       {ingestingMedia && !pendingMedia && (!activeTab || !activeTab.isBlank) ? (

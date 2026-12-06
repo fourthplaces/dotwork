@@ -8,6 +8,7 @@ import {
 import type { Point } from '@dotwork/particle-host/protocol';
 import type { DotworkState } from '../../app/state.ts';
 import type { DotworkEvent } from '../../app/events.ts';
+import { isDomSurfaceProject, resolveTargetSelectionBox } from '../../session/peerSelection.ts';
 
 function hitTestEntity(state: DotworkState, screenPoint: Point): { id: string; name: string } | null {
   const pid = state.workspace.openProjectId;
@@ -182,6 +183,23 @@ export const selectionReducer: Recipe<DotworkState, DotworkEvent> = (draft, even
       // Clicking empty space always deselects the active layer & exits isolation
       sel.entityId = null;
       sel.focusedEntityId = null;
+      return;
+    }
+    case 'canvas/targetFocused': {
+      if (event.select === false) return;
+      const proj = draft.workspace.projects.find((p) => p.id === draft.workspace.openProjectId);
+      const resolved = resolveTargetSelectionBox({
+        rawTarget: event.targetId,
+        rects: draft.stage.rects,
+        pcInterface: draft.stage.pcInterface,
+        entities: draft.stage.entities,
+        isSurfaceEngine: isDomSurfaceProject(proj),
+        stageSize: draft.canvas.size,
+      });
+      if (resolved?.entityId) {
+        sel.entityId = resolved.entityId;
+        sel.focusedEntityId = null;
+      }
       return;
     }
     case 'ui/scopeBackPressed': {

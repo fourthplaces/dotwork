@@ -23,13 +23,13 @@ export type BaseRoomThreadBarProps = {
 
 const _RoomThreadBar = React.forwardRef<HTMLElement, BaseRoomThreadBarProps>(function _RoomThreadBar(props, ref) {
   const _rootTag = (props.root?.as ?? "div") as React.ElementType;
-  const rootClasses = ["_pc_RoomThreadBar_div_36b72148_2", props.resolved ? "v-resolved" : "", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  const rootClasses = ["_pc_RoomThreadBar_div_93e262d2_0", props.resolved ? "v-resolved" : "", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
   return (
     <_rootTag ref={ref as React.Ref<never>} {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
-      <span className="_pc_RoomThreadBar_span_36b72148_0">
+      <span className="_pc_RoomThreadBar_span_a3c75a90_0">
         {props.status}
       </span>
-      <div className="_pc_RoomThreadBar_div_36b72148_1">
+      <div className="_pc_RoomThreadBar_div_46870668_0">
         {props.actions}
       </div>
     </_rootTag>
@@ -51,7 +51,7 @@ export type BaseRoomActionBtnProps = {
 
 const _RoomActionBtn = React.forwardRef<HTMLElement, BaseRoomActionBtnProps>(function _RoomActionBtn(props, ref) {
   const _rootTag = (props.root?.as ?? "button") as React.ElementType;
-  const rootClasses = ["_pc_RoomActionBtn_button_c1e9dfa1_0", props.hovered ? "v-hovered" : "", props.accent ? "v-accent" : "", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  const rootClasses = ["_pc_RoomActionBtn_button_394f3e36_0", props.hovered ? "v-hovered" : "", props.accent ? "v-accent" : "", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
   return (
     <_rootTag ref={ref as React.Ref<never>} type="button" {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
       {props.children}
@@ -76,14 +76,14 @@ export type BaseChatUserBubbleProps = {
 const _ChatUserBubble = React.forwardRef<HTMLElement, BaseChatUserBubbleProps>(function _ChatUserBubble(props, ref) {
   const _bodyTag = (props.body?.as ?? "div") as React.ElementType;
   const _rootTag = (props.root?.as ?? "div") as React.ElementType;
-  const rootClasses = ["_pc_ChatUserBubble_div_34f54d8b_2", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  const rootClasses = ["_pc_ChatUserBubble_div_8fc82fd3_0", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
   return (
     <_rootTag ref={ref as React.Ref<never>} {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
       {props.attachments}
-      <_bodyTag {..._omit(props.body as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_ChatUserBubble_div_34f54d8b_0", props.body?.className].filter(Boolean).join(" ")}>
+      <_bodyTag {..._omit(props.body as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_ChatUserBubble_div_eee18597_0", props.body?.className].filter(Boolean).join(" ")}>
         {props.children}
       </_bodyTag>
-      <div className="_pc_ChatUserBubble_div_34f54d8b_1">
+      <div className="_pc_ChatUserBubble_div_edda7b32_0">
         {props.meta}
       </div>
     </_rootTag>
@@ -109,11 +109,11 @@ export type BaseChatAgentBubbleProps = {
 const _ChatAgentBubble = React.forwardRef<HTMLElement, BaseChatAgentBubbleProps>(function _ChatAgentBubble(props, ref) {
   const _bodyTag = (props.body?.as ?? "div") as React.ElementType;
   const _rootTag = (props.root?.as ?? "div") as React.ElementType;
-  const rootClasses = ["_pc_ChatAgentBubble_div_8ec9270f_1", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  const rootClasses = ["_pc_ChatAgentBubble_div_a1010477_0", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
   return (
     <_rootTag ref={ref as React.Ref<never>} {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
       {props.steps}
-      <_bodyTag {..._omit(props.body as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_ChatAgentBubble_div_8ec9270f_0", props.body?.className].filter(Boolean).join(" ")}>
+      <_bodyTag {..._omit(props.body as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_ChatAgentBubble_div_210e55dc_0", props.body?.className].filter(Boolean).join(" ")}>
         {props.children}
       </_bodyTag>
       {props.actions}
@@ -137,7 +137,7 @@ export type BaseQuickReplyChipProps = {
 
 const _QuickReplyChip = React.forwardRef<HTMLElement, BaseQuickReplyChipProps>(function _QuickReplyChip(props, ref) {
   const _rootTag = (props.root?.as ?? "button") as React.ElementType;
-  const rootClasses = ["_pc_QuickReplyChip_button_959bfe97_0", props.hovered ? "v-hovered" : "", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  const rootClasses = ["_pc_QuickReplyChip_button_4a16847c_0", props.hovered ? "v-hovered" : "", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
   return (
     <_rootTag ref={ref as React.Ref<never>} type="button" {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
       {props.children}
@@ -162,7 +162,7 @@ export type BaseCanvasPinMarkerProps = {
 
 const _CanvasPinMarker = React.forwardRef<HTMLElement, BaseCanvasPinMarkerProps>(function _CanvasPinMarker(props, ref) {
   const _rootTag = (props.root?.as ?? "button") as React.ElementType;
-  const rootClasses = ["_pc_CanvasPinMarker_button_bf0a210b_0", props.active ? "v-active" : "", props.claimed ? "v-claimed" : "", props.orphaned ? "v-orphaned" : "", props.hovered ? "v-hovered" : "", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  const rootClasses = ["_pc_CanvasPinMarker_button_e8688210_0", props.active ? "v-active" : "", props.claimed ? "v-claimed" : "", props.orphaned ? "v-orphaned" : "", props.hovered ? "v-hovered" : "", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
   return (
     <_rootTag ref={ref as React.Ref<never>} type="button" {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
       {props.children}
@@ -186,14 +186,14 @@ export type BaseCanvasPinComposerProps = {
 
 const _CanvasPinComposer = React.forwardRef<HTMLElement, BaseCanvasPinComposerProps>(function _CanvasPinComposer(props, ref) {
   const _rootTag = (props.root?.as ?? "div") as React.ElementType;
-  const rootClasses = ["_pc_CanvasPinComposer_div_b2ba0e9b_2", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  const rootClasses = ["_pc_CanvasPinComposer_div_846b2103_0", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
   return (
     <_rootTag ref={ref as React.Ref<never>} {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
-      <div className="_pc_CanvasPinComposer_div_b2ba0e9b_0">
+      <div className="_pc_CanvasPinComposer_div_1a7bca16_0">
         {props.header}
       </div>
       {props.body}
-      <div className="_pc_CanvasPinComposer_div_b2ba0e9b_1">
+      <div className="_pc_CanvasPinComposer_div_82e940fc_0">
         {props.footer}
       </div>
     </_rootTag>
@@ -213,7 +213,7 @@ export type BasePresenceClusterProps = {
 
 const _PresenceCluster = React.forwardRef<HTMLElement, BasePresenceClusterProps>(function _PresenceCluster(props, ref) {
   const _rootTag = (props.root?.as ?? "div") as React.ElementType;
-  const rootClasses = ["_pc_PresenceCluster_div_efd61ab3_0", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  const rootClasses = ["_pc_PresenceCluster_div_0750d82b_0", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
   return (
     <_rootTag ref={ref as React.Ref<never>} {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
       {props.children}
@@ -242,13 +242,13 @@ const _PresenceAvatar = React.forwardRef<HTMLElement, BasePresenceAvatarProps>(f
   const _initialsTag = (props.initials?.as ?? "span") as React.ElementType;
   const _onlineDotTag = (props.onlineDot?.as ?? "span") as React.ElementType;
   const _rootTag = (props.root?.as ?? "button") as React.ElementType;
-  const rootClasses = ["_pc_PresenceAvatar_button_fb6a45d2_2", props.self ? "v-self" : "", props.agent ? "v-agent" : "", props.following ? "v-following" : "", props.hovered ? "v-hovered" : "", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  const rootClasses = ["_pc_PresenceAvatar_button_176f7cfd_0", props.self ? "v-self" : "", props.agent ? "v-agent" : "", props.following ? "v-following" : "", props.hovered ? "v-hovered" : "", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
   return (
     <_rootTag ref={ref as React.Ref<never>} type="button" {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
-      <_initialsTag {..._omit(props.initials as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_PresenceAvatar_span_fb6a45d2_0", props.initials?.className].filter(Boolean).join(" ")}>
+      <_initialsTag {..._omit(props.initials as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_PresenceAvatar_span_a897e9da_0", props.initials?.className].filter(Boolean).join(" ")}>
         {props.children}
       </_initialsTag>
-      <_onlineDotTag {..._omit(props.onlineDot as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_PresenceAvatar_span_fb6a45d2_1", props.onlineDot?.className].filter(Boolean).join(" ")} />
+      <_onlineDotTag {..._omit(props.onlineDot as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_PresenceAvatar_span_7a5cb41f_0", props.onlineDot?.className].filter(Boolean).join(" ")} />
     </_rootTag>
   );
 });
@@ -272,10 +272,10 @@ export type BaseDiagnosticsBadgeProps = {
 const _DiagnosticsBadge = React.forwardRef<HTMLElement, BaseDiagnosticsBadgeProps>(function _DiagnosticsBadge(props, ref) {
   const _dotTag = (props.dot?.as ?? "span") as React.ElementType;
   const _rootTag = (props.root?.as ?? "button") as React.ElementType;
-  const rootClasses = ["_pc_DiagnosticsBadge_button_7db7b12b_1", props.clean ? "v-clean" : "", props.warn ? "v-warn" : "", props.error ? "v-error" : "", props.hovered ? "v-hovered" : "", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  const rootClasses = ["_pc_DiagnosticsBadge_button_b90f8130_0", props.clean ? "v-clean" : "", props.warn ? "v-warn" : "", props.error ? "v-error" : "", props.hovered ? "v-hovered" : "", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
   return (
     <_rootTag ref={ref as React.Ref<never>} type="button" {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
-      <_dotTag {..._omit(props.dot as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_DiagnosticsBadge_span_7db7b12b_0", props.dot?.className].filter(Boolean).join(" ")} />
+      <_dotTag {..._omit(props.dot as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_DiagnosticsBadge_span_b37831ec_0", props.dot?.className].filter(Boolean).join(" ")} />
       {props.children}
     </_rootTag>
   );
@@ -297,13 +297,13 @@ export type BaseDiagnosticsPopoverProps = {
 const _DiagnosticsPopover = React.forwardRef<HTMLElement, BaseDiagnosticsPopoverProps>(function _DiagnosticsPopover(props, ref) {
   const _listTag = (props.list?.as ?? "div") as React.ElementType;
   const _rootTag = (props.root?.as ?? "div") as React.ElementType;
-  const rootClasses = ["_pc_DiagnosticsPopover_div_709c494d_2", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  const rootClasses = ["_pc_DiagnosticsPopover_div_18f45ba9_0", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
   return (
     <_rootTag ref={ref as React.Ref<never>} {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
-      <div className="_pc_DiagnosticsPopover_div_709c494d_0">
+      <div className="_pc_DiagnosticsPopover_div_dca13e3e_0">
         {props.header}
       </div>
-      <_listTag {..._omit(props.list as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_DiagnosticsPopover_div_709c494d_1", props.list?.className].filter(Boolean).join(" ")}>
+      <_listTag {..._omit(props.list as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_DiagnosticsPopover_div_12daee1f_0", props.list?.className].filter(Boolean).join(" ")}>
         {props.children}
       </_listTag>
     </_rootTag>
@@ -333,16 +333,16 @@ const _DiagnosticRow = React.forwardRef<HTMLElement, BaseDiagnosticRowProps>(fun
   const _msgTag = (props.msg?.as ?? "div") as React.ElementType;
   const _rootTag = (props.root?.as ?? "div") as React.ElementType;
   const _topLineTag = (props.topLine?.as ?? "div") as React.ElementType;
-  const rootClasses = ["_pc_DiagnosticRow_div_e01786f3_3", props.error ? "v-error" : "", props.warning ? "v-warning" : "", props.info ? "v-info" : "", props.hovered ? "v-hovered" : "", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  const rootClasses = ["_pc_DiagnosticRow_div_755a526b_0", props.error ? "v-error" : "", props.warning ? "v-warning" : "", props.info ? "v-info" : "", props.hovered ? "v-hovered" : "", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
   return (
     <_rootTag ref={ref as React.Ref<never>} {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
-      <_topLineTag {..._omit(props.topLine as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_DiagnosticRow_div_e01786f3_0", props.topLine?.className].filter(Boolean).join(" ")}>
+      <_topLineTag {..._omit(props.topLine as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_DiagnosticRow_div_d1d76727_0", props.topLine?.className].filter(Boolean).join(" ")}>
         {props.meta}
       </_topLineTag>
-      <_msgTag {..._omit(props.msg as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_DiagnosticRow_div_e01786f3_1", props.msg?.className].filter(Boolean).join(" ")}>
+      <_msgTag {..._omit(props.msg as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_DiagnosticRow_div_20954157_0", props.msg?.className].filter(Boolean).join(" ")}>
         {props.children}
       </_msgTag>
-      <div className="_pc_DiagnosticRow_div_e01786f3_2">
+      <div className="_pc_DiagnosticRow_div_f5e65dcf_0">
         {props.hint}
       </div>
     </_rootTag>
@@ -366,10 +366,10 @@ export type BaseGlobalModePillProps = {
 const _GlobalModePill = React.forwardRef<HTMLElement, BaseGlobalModePillProps>(function _GlobalModePill(props, ref) {
   const _dotTag = (props.dot?.as ?? "span") as React.ElementType;
   const _rootTag = (props.root?.as ?? "button") as React.ElementType;
-  const rootClasses = ["_pc_GlobalModePill_button_bb209237_1", props.active ? "v-active" : "", props.hovered ? "v-hovered" : "", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  const rootClasses = ["_pc_GlobalModePill_button_1236201c_0", props.active ? "v-active" : "", props.hovered ? "v-hovered" : "", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
   return (
     <_rootTag ref={ref as React.Ref<never>} type="button" {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
-      <_dotTag {..._omit(props.dot as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_GlobalModePill_span_bb209237_0", props.dot?.className].filter(Boolean).join(" ")} />
+      <_dotTag {..._omit(props.dot as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_GlobalModePill_span_dfb31b47_0", props.dot?.className].filter(Boolean).join(" ")} />
       {props.children}
     </_rootTag>
   );

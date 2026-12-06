@@ -519,7 +519,15 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
         liveCssOverlayRef.current = null;
         return;
       }
-      const ctrl = createLiveCssOverlayController();
+      const ctrl = createLiveCssOverlayController({
+        onPickSource: (picked) => {
+          machineRef.current?.dispatch({
+            type: 'canvas/targetFocused',
+            targetId: picked.component,
+            select: true,
+          });
+        },
+      });
       liveCssOverlayRef.current = ctrl;
 
       // Reconcile per-file live overlays cleanly when Vite's Paperclip HMR plugin confirms disk CSS.
@@ -1690,6 +1698,12 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
             applyPatchToHost(host, { setScene: p.trigger }, politeness);
           } else if (cmd === 'cue.fire' && typeof p.id === 'string') {
             applyPatchToHost(host, { fireCue: p.id }, politeness);
+          } else if (cmd === 'stage.focus' && typeof p.targetId === 'string') {
+            machine.dispatch({
+              type: 'canvas/targetFocused',
+              targetId: p.targetId,
+              select: true,
+            });
           } else if (cmd === 'undo') {
             host?.authoring?.undo?.();
           } else if (cmd === 'redo') {

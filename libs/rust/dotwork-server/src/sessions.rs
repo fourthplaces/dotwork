@@ -610,6 +610,32 @@ impl SessionStore {
         let _ = self.update_presence(session_id, presence, None);
     }
 
+    /// Broadcast a `stage.focus` command so connected Studio viewports select `target_id`
+    /// and glide the user's camera directly onto it (used when an agent answers "show me where X is").
+    pub fn emit_stage_focus(&self, session_id: &str, target_id: &str, label: Option<&str>) {
+        let tid = target_id.trim();
+        if tid.is_empty() || tid.len() > 256 {
+            return;
+        }
+        let rev = {
+            let guard = self.sessions.read().expect("session lock");
+            guard.get(session_id).map(|s| s.rev).unwrap_or(0)
+        };
+        self.emit(
+            session_id,
+            "command_applied",
+            rev,
+            json!({
+                "command": "stage.focus",
+                "origin": "agent",
+                "params": {
+                    "targetId": tid,
+                    "label": label,
+                },
+            }),
+        );
+    }
+
     /// Return the current active collaborator & agent presence list for a session.
     pub fn awareness(&self, session_id: &str) -> Result<Vec<ParticipantPresence>, String> {
         let now = now_epoch_ms();
@@ -6229,7 +6255,7 @@ Respond with STRICT JSON ONLY (no markdown fences) choosing EITHER a tool call O
 { "thought": "brief reason", "action": "<tool>", "args": { ... } }
 
 Available tools (identical to Dotwork MCP):
-- "session_select": { "targetId": string|null, "label"?: string, "status"?: "observing"|"thinking"|"proposing" } — highlight a component/frame on canvas so collaborators following you smoothly glide to it
+- "session_select": { "targetId": string|null, "label"?: string, "status"?: "observing"|"thinking"|"proposing", "focusUser"?: boolean } — highlight a component/frame on canvas; pass `focusUser: true` when the user asks to show/locate/focus a component so Studio selects it and glides their camera directly onto it
 - "session_pc_outline": { "path"?: string, "focus"?: string } — inspect/zoom into a Paperclip `.pc` AST with `#source_id`s
 - "dotwork_pc_mutate": { "path": string, "label"?: string, "ops": [ Paperclip MutationOp... ] } — surgical AST edit (setElementArg, setElementStyleDecl, setToken, insertChildElement, removeElement, etc.)
 - "dotwork_pc_stream": { "path": string, "mode": "replace"|"append"|"commit"|"abort", "chunk"?: string } — stream or commit full Paperclip `.pc` component edits live
@@ -6249,7 +6275,7 @@ Available tools (identical to Dotwork MCP):
 2. Finish & reply to user:
 { "done": true, "reply": "Concise, warm summary of what you changed or observed.", "quickReplies"?: [{ "label": "Short follow-up", "prompt": "Actionable prompt" }] }
 
-Prefer reusing existing tokens & off-the-shelf components from `brief.components`, call `session_select` on the component you are working on, prefer surgical `dotwork_pc_mutate` over full rewrites, respect `focus.lockedParams`, and finish as soon as the request is satisfied."#;
+Prefer reusing existing tokens & off-the-shelf components from `brief.components`, call `session_select` on the component you are working on, prefer surgical `dotwork_pc_mutate` over full rewrites, respect `focus.lockedParams`, and finish as soon as the request is satisfied. When the user asks to show or locate a component (e.g. "where is X?"), check `brief.components` / usages: if 1 clear match exists, call `session_select` with `focusUser: true`; if multiple matches or usages exist, ask them which one to focus and provide one clickable `quickReplies` option per candidate."#;
 
         let turn_id = next_room_id("turn");
         // Direct owner-initiated Studio Chat runs with Editor policy; autonomous comment-triggered

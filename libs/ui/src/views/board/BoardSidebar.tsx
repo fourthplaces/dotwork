@@ -1,6 +1,8 @@
 import { FloatingPanel } from '../../primitives/FloatingPanel.tsx';
 import { IconButton } from '../../primitives/IconButton.tsx';
 import { IconHome, IconPanelLeft } from '../../primitives/Icons.tsx';
+import { LayerRow } from '../../studio-ui.dotproj/pc/left-sidebar.pc.tsx';
+import { BadgePill } from '../../studio-ui.dotproj/pc/primitives.pc.tsx';
 
 export type BoardPageItem = { id: string; name: string; count: number; active: boolean };
 
@@ -78,18 +80,22 @@ export function BoardSidebar(props: BoardSidebarProps) {
             <div className="dw-section-label">Pages</div>
             <div className="dw-entity-list" data-testid="board-pages">
               {props.pages.map((p) => (
-                <button
+                <LayerRow
                   key={p.id}
-                  type="button"
-                  className={`dw-entity-row dw-lt-page-row${p.active ? ' dw-entity-row--selected' : ''}`}
-                  aria-pressed={p.active}
-                  data-testid={`board-page-${p.id}`}
-                  onClick={() => props.onSelectPage(p.id)}
+                  kind="canvas"
+                  selected={p.active}
+                  root={{
+                    as: 'button',
+                    className: `dw-entity-row dw-lt-page-row${p.active ? ' dw-entity-row--selected' : ''}`,
+                    'aria-pressed': p.active,
+                    'data-testid': `board-page-${p.id}`,
+                    onClick: () => props.onSelectPage(p.id),
+                  }}
+                  icon={<span className="dw-lt-page-glyph" aria-hidden="true" />}
+                  badge={<BadgePill>{p.count}</BadgePill>}
                 >
-                  <span className="dw-lt-page-glyph" aria-hidden="true" />
-                  <span className="dw-entity-name">{p.name}</span>
-                  <span className="dw-lt-count">{p.count}</span>
-                </button>
+                  {p.name}
+                </LayerRow>
               ))}
             </div>
           </>

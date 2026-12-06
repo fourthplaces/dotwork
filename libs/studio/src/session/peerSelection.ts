@@ -63,6 +63,102 @@ export type ResolvedPeerSelection = {
   accentColor: SelectableAccentColor;
 };
 
+export type ResolvedTargetBox = {
+  rectKey: string;
+  entityId: string | null;
+  label: string;
+  box: Box;
+};
+
+/** Resolve any target identifier (frame ID, component name, sourceId, entity name, or used component) to a pixel Box. */
+export function resolveTargetSelectionBox(params: {
+  rawTarget: string;
+  rects: Record<string, Box>;
+  pcInterface: {
+    entry?: string;
+    components?: ReadonlyArray<{ file?: string; name: string; rootSourceId?: string | null }>;
+    componentUsages?: Record<string, ReadonlyArray<{ inComponent?: string | null }>>;
+  } | null;
+  entities: ReadonlyArray<{ id: string; name: string }>;
+  isSurfaceEngine: boolean;
+  stageSize: Size;
+}): ResolvedTargetBox | null {
+  const { rawTarget, rects, pcInterface, entities, isSurfaceEngine, stageSize } = params;
+  const entryComps = (pcInterface?.components ?? []).filter(
+    (c) => !c.file || !pcInterface?.entry || c.file === pcInterface.entry,
+  );
+
+  let rectKey: string | null = null;
+  let displayTarget = rawTarget;
+  let matchedEntityId: string | null = null;
+
+  if (rects[rawTarget]) {
+    rectKey = rawTarget;
+    matchedEntityId = rawTarget;
+  } else if (entryComps.length > 0) {
+    const idx = entryComps.findIndex(
+      (c) =>
+        c.name === rawTarget ||
+        c.rootSourceId === rawTarget ||
+        c.name.toLowerCase() === rawTarget.toLowerCase(),
+    );
+    if (idx >= 0) {
+      const fk = `frame:${idx}`;
+      if (rects[fk]) {
+        rectKey = fk;
+        matchedEntityId = fk;
+        displayTarget = entryComps[idx]!.name;
+      }
+    }
+  }
+
+  // Fallback: if `rawTarget` is an imported component used inside an entry artboard, resolve that artboard!
+  if (!rectKey && pcInterface?.componentUsages && entryComps.length > 0) {
+    const usageKey = Object.keys(pcInterface.componentUsages).find(
+      (k) => k === rawTarget || k.toLowerCase() === rawTarget.toLowerCase(),
+    );
+    const usages = usageKey ? pcInterface.componentUsages[usageKey] ?? [] : [];
+    for (const u of usages) {
+      const idx = entryComps.findIndex((c) => c.name === u.inComponent);
+      if (idx >= 0 && rects[`frame:${idx}`]) {
+        rectKey = `frame:${idx}`;
+        matchedEntityId = rectKey;
+        displayTarget = `${usageKey} in ${entryComps[idx]!.name}`;
+        break;
+      }
+    }
+  }
+
+  if (!rectKey) {
+    const matched = entities.find(
+      (e) =>
+        e.id === rawTarget ||
+        e.name === rawTarget ||
+        e.name.toLowerCase() === rawTarget.toLowerCase(),
+    );
+    if (matched && rects[matched.id]) {
+      rectKey = matched.id;
+      displayTarget = matched.name;
+      matchedEntityId = matched.id;
+    }
+  }
+
+  if (!rectKey) return null;
+  const rawBox = rects[rectKey];
+  if (!rawBox || rawBox.width <= 0 || rawBox.height <= 0) return null;
+
+  const pixelBox: Box = isSurfaceEngine
+    ? { x: rawBox.x, y: rawBox.y, width: rawBox.width, height: rawBox.height }
+    : normalizedBoxToStage(rawBox, stageSize);
+
+  return {
+    rectKey,
+    entityId: matchedEntityId,
+    label: displayTarget,
+    box: pixelBox,
+  };
+}
+
 export function resolvePeerSelectionBoxes(params: {
   collaborators: readonly ParticipantPresence[];
   rects: Record<string, Box>;

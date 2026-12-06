@@ -1,3 +1,6 @@
+import { PillButton } from '../../studio-ui.dotproj/pc/modals.pc.tsx';
+import { BadgePill } from '../../studio-ui.dotproj/pc/primitives.pc.tsx';
+
 export type PipelineLayerCardItem = {
   id: string;
   label: string;
@@ -42,19 +45,20 @@ export function LayersDrawer(props: LayersDrawerProps) {
           </span>
         </div>
         <div className="dw-layers-drawer-actions">
-          <button
-            type="button"
-            className="dw-pill-btn"
+          <PillButton
             disabled={props.rechoreographing}
-            data-testid="rechoreograph-btn"
-            title="Re-run Stage 2 Vision Director on these layers using your saved Playbook recipes"
-            onClick={props.onRechoreograph}
+            root={{
+              disabled: props.rechoreographing,
+              'data-testid': 'rechoreograph-btn',
+              title: 'Re-run Stage 2 Vision Director on these layers using your saved Playbook recipes',
+              onClick: props.onRechoreograph,
+            }}
           >
             {props.rechoreographing ? 'Re-directing…' : 'Re-direct with Playbook'}
-          </button>
-          <button type="button" className="dw-pill-btn" onClick={props.onClose}>
+          </PillButton>
+          <PillButton root={{ onClick: props.onClose }}>
             Done
-          </button>
+          </PillButton>
         </div>
       </div>
 
@@ -77,7 +81,9 @@ export function LayersDrawer(props: LayersDrawerProps) {
                 ) : (
                   <div className="dw-layer-thumb-fallback">{layer.role}</div>
                 )}
-                <span className="dw-layer-role-badge">{layer.role.replace(/_/g, ' ')}</span>
+                <BadgePill root={{ className: 'dw-layer-role-badge' }}>
+                  {layer.role.replace(/_/g, ' ')}
+                </BadgePill>
                 <button
                   type="button"
                   className={

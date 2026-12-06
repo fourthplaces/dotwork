@@ -2,6 +2,7 @@ import type { InspectorSection } from '@dotwork/stage-protocol';
 import { FloatingPanel } from '../../primitives/FloatingPanel.tsx';
 import { IconButton } from '../../primitives/IconButton.tsx';
 import { IconPanelRight } from '../../primitives/Icons.tsx';
+import { PillButton } from '../../studio-ui.dotproj/pc/modals.pc.tsx';
 import { InspectorView, type InspectorViewProps } from '../panels/InspectorView.tsx';
 
 export type BoardSummaryRow = { label: string; value: string };
@@ -88,16 +89,19 @@ export function BoardDialsPanel(props: BoardDialsPanelProps) {
             <div className="dw-wb-btn-row">
               {hasDials ? (
                 <>
-                  <button
-                    type="button"
-                    className="dw-wb-btn dw-wb-btn--accent"
-                    data-testid="dials-roll"
+                  <PillButton
+                    tone="primary"
                     disabled={!props.canRoll}
-                    title="Randomize dials within their sweet spots"
-                    onClick={props.onRoll}
+                    root={{
+                      className: 'dw-wb-btn dw-wb-btn--accent',
+                      'data-testid': 'dials-roll',
+                      disabled: !props.canRoll,
+                      title: 'Randomize dials within their sweet spots',
+                      onClick: props.onRoll,
+                    }}
                   >
                     Roll
-                  </button>
+                  </PillButton>
                   <button
                     type="button"
                     className="dw-wb-btn"

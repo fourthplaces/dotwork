@@ -12,4 +12,5 @@ export type CanvasEvent =
     }
   | { type: 'ui/canvasZoomStepped'; direction: 'in' | 'out' }
   | { type: 'ui/canvasZoomReset' }
-  | { type: 'ui/commentModeToggled' };
+  | { type: 'ui/commentModeToggled' }
+  | { type: 'canvas/targetFocused'; targetId: string; select?: boolean };

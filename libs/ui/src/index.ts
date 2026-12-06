@@ -149,3 +149,24 @@ export {
   type BoardNodeCardProps,
   type ActivityRowProps,
 } from './studio-ui.dotproj/pc/inspector-board.pc.tsx';
+export {
+  DesktopTabBar,
+  DesktopTab,
+  DesktopActionBtn,
+  ExportPopoverCard,
+  ExportFormatChip,
+  type DesktopTabBarProps,
+  type DesktopTabProps,
+  type DesktopActionBtnProps,
+  type ExportPopoverCardProps,
+  type ExportFormatChipProps,
+} from './studio-ui.dotproj/pc/desktop-chrome.pc.tsx';
+export {
+  PopoverSurface,
+  MenuRow,
+  MenuDivider,
+  BadgePill,
+  type PopoverSurfaceProps,
+  type MenuRowProps,
+  type BadgePillProps,
+} from './studio-ui.dotproj/pc/primitives.pc.tsx';

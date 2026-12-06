@@ -1,0 +1,185 @@
+:root {
+  --bg: #0a0a0d;
+  --surface: #121216;
+  --surfaceHover: #1c1c22;
+  --glass: rgba(16, 16, 20, 0.9);
+  --border: #24242c;
+  --borderStrong: #343440;
+  --ink: #f3f2ed;
+  --prose: #d4d3ce;
+  --muted: #8d8c88;
+  --faint: #5f5e5a;
+  --componentInk: #e9d5ff;
+  --instanceInk: #dfc3ff;
+  --slotBlue: #6095ff;
+  --slotText: #bfdbfe;
+  --canvasGreen: #6ee7b7;
+  --dangerInk: #fca5a5;
+  --space01: 2px;
+  --space02: 4px;
+  --space03: 8px;
+  --space04: 12px;
+  --space05: 16px;
+  --space06: 24px;
+  --space07: 32px;
+  --space08: 40px;
+  --space09: 48px;
+  --space1: 4px;
+  --space2: 8px;
+  --space3: 12px;
+  --radiusSm: 5px;
+  --radiusMd: 8px;
+  --radiusPill: 999px;
+  --text2xs: 10px;
+  --textXs: 11.5px;
+  --textSm: 12px;
+}
+
+:root[data-pc-variant~="light"], :host([data-pc-variant~="light"]), [data-pc-variant~="light"] {
+  --bg: #f4f5f7;
+  --surface: #ffffff;
+  --surfaceHover: #eef0f4;
+  --glass: rgba(255, 255, 255, 0.92);
+  --border: #e2e5ec;
+  --borderStrong: #cbd1dc;
+  --ink: #111216;
+  --prose: #2c2f38;
+  --muted: #5d6270;
+  --faint: #8c92a2;
+  --componentInk: #6d28d9;
+  --instanceInk: #7c3aed;
+  --slotBlue: #2563eb;
+  --slotText: #1d4ed8;
+  --canvasGreen: #059669;
+  --dangerInk: #dc2626;
+}
+
+:root[data-pc-variant~="compact"], :host([data-pc-variant~="compact"]), [data-pc-variant~="compact"] {
+  --space02: 3px;
+  --space03: 6px;
+  --space04: 9px;
+  --space05: 12px;
+  --space06: 18px;
+  --space07: 24px;
+  --space1: 3px;
+  --space2: 6px;
+  --space3: 9px;
+}
+
+._pc_DesktopTabBar_header_a4a4a961_0 {
+  align-items: center;
+  background: var(--surface, #121216);
+  border-bottom: 1px solid var(--border, #24242c);
+  color: var(--ink, #f3f2ed);
+  display: flex;
+  gap: var(--space02, 4px);
+}
+
+._pc_DesktopTab_div_34f082c2_0 {
+  align-items: center;
+  background: transparent;
+  color: var(--muted, #8d8c88);
+  cursor: pointer;
+  display: inline-flex;
+  font-family: inherit;
+  font-size: var(--textXs, 11.5px);
+  font-weight: 500;
+  gap: var(--space02, 4px);
+  padding: var(--space02, 4px) var(--space03, 8px);
+  border-radius: var(--radiusMd, 8px);
+  transition: background 110ms ease, color 110ms ease;
+}
+
+._pc_DesktopTab_div_34f082c2_0.v-hovered, ._pc_DesktopTab_div_34f082c2_0:hover {
+  background: var(--surfaceHover, #1c1c22);
+  color: var(--ink, #f3f2ed);
+}
+
+._pc_DesktopTab_div_34f082c2_0.v-active {
+  background: var(--surfaceHover, #1c1c22);
+  color: var(--ink, #f3f2ed);
+}
+
+._pc_DesktopTab_div_34f082c2_0.v-dirty {
+  color: var(--ink, #f3f2ed);
+}
+
+._pc_DesktopActionBtn_button_6e78e42c_0 {
+  align-items: center;
+  background: transparent;
+  border: 1px solid var(--border, #24242c);
+  color: var(--prose, #d4d3ce);
+  cursor: pointer;
+  display: inline-flex;
+  font-family: inherit;
+  font-size: var(--textXs, 11.5px);
+  font-weight: 520;
+  gap: var(--space02, 4px);
+  padding: var(--space02, 4px) var(--space03, 8px);
+  border-radius: var(--radiusSm, 5px);
+  transition: background 110ms ease, border-color 110ms ease, color 110ms ease;
+  white-space: nowrap;
+}
+
+._pc_DesktopActionBtn_button_6e78e42c_0.v-hovered, ._pc_DesktopActionBtn_button_6e78e42c_0:hover {
+  background: var(--surfaceHover, #1c1c22);
+  border-color: var(--borderStrong, #343440);
+  color: var(--ink, #f3f2ed);
+}
+
+._pc_DesktopActionBtn_button_6e78e42c_0.v-active {
+  background: var(--surfaceHover, #1c1c22);
+  border-color: var(--borderStrong, #343440);
+  color: var(--ink, #f3f2ed);
+}
+
+._pc_DesktopActionBtn_button_6e78e42c_0.v-primary {
+  background: var(--ink, #f3f2ed);
+  border-color: var(--ink, #f3f2ed);
+  color: var(--bg, #0a0a0d);
+}
+
+._pc_ExportPopoverCard_div_4f5b3e2c_0 {
+  backdrop-filter: blur(20px);
+  background: var(--glass, rgba(16, 16, 20, 0.9));
+  border: 1px solid var(--borderStrong, #343440);
+  color: var(--ink, #f3f2ed);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space04, 12px);
+  padding: var(--space05, 16px);
+  border-radius: 12px;
+  box-shadow: 0 20px 56px rgba(0, 0, 0, 0.58);
+}
+
+:host([data-pc-variant~="light"]) ._pc_ExportPopoverCard_div_4f5b3e2c_0, [data-pc-variant~="light"] ._pc_ExportPopoverCard_div_4f5b3e2c_0 {
+  box-shadow: 0 14px 40px rgba(15, 23, 42, 0.14);
+}
+
+._pc_ExportFormatChip_button_22c8603b_0 {
+  align-items: center;
+  background: var(--surface, #121216);
+  border: 1px solid var(--border, #24242c);
+  color: var(--prose, #d4d3ce);
+  cursor: pointer;
+  display: inline-flex;
+  font-family: inherit;
+  font-size: var(--textXs, 11.5px);
+  font-weight: 520;
+  justify-content: center;
+  padding: var(--space02, 4px) var(--space03, 8px);
+  border-radius: var(--radiusSm, 5px);
+  transition: background 100ms ease, border-color 100ms ease, color 100ms ease;
+}
+
+._pc_ExportFormatChip_button_22c8603b_0.v-hovered, ._pc_ExportFormatChip_button_22c8603b_0:hover {
+  background: var(--surfaceHover, #1c1c22);
+  border-color: var(--borderStrong, #343440);
+  color: var(--ink, #f3f2ed);
+}
+
+._pc_ExportFormatChip_button_22c8603b_0.v-active {
+  background: var(--ink, #f3f2ed);
+  border-color: var(--ink, #f3f2ed);
+  color: var(--bg, #0a0a0d);
+}

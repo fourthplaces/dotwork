@@ -136,14 +136,15 @@ pub fn tools_list() -> Value {
         }),
         json!({
             "name": "session_select",
-            "description": "Select a component, frame, or element on the live canvas using the same multiplayer presence/selection model as human collaborators. Connected Studio windows immediately highlight what you selected with a collaborator selection box and follow you if Follow mode is enabled.",
+            "description": "Select a component, frame, or element on the live canvas using the same multiplayer presence/selection model as human collaborators. Pass focusUser: true when the user asks to show/locate/focus a component so Studio immediately selects it and glides the user's camera straight onto it.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "sessionId": { "type": "string" },
                     "targetId": { "type": ["string", "null"], "description": "Frame ID (e.g. \"frame:0\"), component name (e.g. \"RightPanelCanvas\"), element sourceId, or null to clear selection." },
-                    "label": { "type": "string", "description": "Optional human-readable activity label (e.g. \"Designing Right Panel\")." },
-                    "status": { "type": "string", "enum": ["idle", "observing", "thinking", "proposing", "previewing"], "description": "Optional collaborator activity status (default \"proposing\")." }
+                    "label": { "type": "string", "description": "Optional human-readable activity label (e.g. \"Showing DiagnosticsBadge\")." },
+                    "status": { "type": "string", "enum": ["idle", "observing", "thinking", "proposing", "previewing"], "description": "Optional collaborator activity status (default \"proposing\")." },
+                    "focusUser": { "type": "boolean", "description": "When true, immediately selects targetId in the user's Studio and glides the camera to frame it in view." }
                 },
                 "required": ["sessionId"]
             }
@@ -1111,6 +1112,10 @@ pub async fn dispatch_session_tool(
                 Some("previewing") => ActivityStatus::Previewing,
                 _ => ActivityStatus::Proposing,
             };
+            let focus_user = args
+                .get("focusUser")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             store.set_agent_selection_connection(
                 &sid,
                 &mcp_agent_id,
@@ -1120,16 +1125,24 @@ pub async fn dispatch_session_tool(
                 label.clone().or_else(|| target_id.clone()),
                 ParticipantActivity {
                     status,
-                    label: label.or_else(|| target_id.as_ref().map(|t| format!("Selected {t}"))),
+                    label: label
+                        .clone()
+                        .or_else(|| target_id.as_ref().map(|t| format!("Selected {t}"))),
                     target_scope: target_id.clone(),
                 },
                 Some(120_000),
             );
+            if focus_user {
+                if let Some(ref tid) = target_id {
+                    store.emit_stage_focus(&sid, tid, label.as_deref());
+                }
+            }
             let awareness = store.awareness(&sid).unwrap_or_default();
             Ok(ToolReply::json(&json!({
                 "ok": true,
                 "sessionId": sid,
                 "selectedTarget": target_id,
+                "focusedUser": focus_user && target_id.is_some(),
                 "awareness": awareness,
             })))
         }

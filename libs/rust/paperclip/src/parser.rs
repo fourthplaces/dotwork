@@ -1421,57 +1421,88 @@ impl<'a> Parser<'a> {
             name = Some(self.parse_ident()?);
         }
 
+        // Allocate a path-scoped stable element ID keyed by authored name (or tag) so
+        // inserting/removing sibling elements above never shifts downstream IDs, class hashes,
+        // or spatially anchored canvas comment pins.
+        let el_key = match (&namespace, &name) {
+            (Some(ns), Some(n)) => format!("el:{ns}.{tag}#{n}"),
+            (None, Some(n)) => format!("el:{tag}#{n}"),
+            (Some(ns), None) => format!("el:{ns}.{tag}"),
+            (None, None) => format!("el:{tag}"),
+        };
+        let el_id = self.alloc_id(&el_key);
+        self.id_scope.push(el_id.clone());
+
         let mut styles = Vec::new();
         let mut overrides = Vec::new();
         let mut children = Vec::new();
 
         self.skip_ws_and_comments();
-        if self.peek() == Some('{') {
+        let body_res: Result<(), ParseError> = if self.peek() == Some('{') {
             self.advance();
             loop {
-                let child_doc = self.parse_optional_doc_comment()?;
+                let child_doc = match self.parse_optional_doc_comment() {
+                    Ok(d) => d,
+                    Err(e) => {
+                        self.id_scope.pop();
+                        return Err(e);
+                    }
+                };
                 self.skip_ws_and_comments();
                 if self.peek() == Some('}') {
                     self.advance();
                     break;
                 }
                 if self.is_eof() {
+                    self.id_scope.pop();
                     return Err(self.err(format!("unterminated element `{tag}`")));
                 }
                 let c_start = self.span_here();
-                if self.eat_keyword("style") {
-                    styles.push(self.parse_style_block(false, c_start)?);
+                let step = if self.eat_keyword("style") {
+                    self.parse_style_block(false, c_start).map(|s| styles.push(s))
                 } else if self.eat_keyword("override") {
-                    overrides.push(self.parse_override(c_start)?);
+                    self.parse_override(c_start).map(|o| overrides.push(o))
                 } else if self.eat_keyword("slot") {
-                    children.push(self.parse_slot(c_start)?);
+                    self.parse_slot(c_start).map(|s| children.push(s))
                 } else if self.eat_keyword("insert") {
-                    children.push(self.parse_insert(c_start)?);
+                    self.parse_insert(c_start).map(|i| children.push(i))
                 } else if self.eat_keyword("omit") {
-                    let target = self.parse_ident()?;
-                    children.push(ChildNode::Element(ElementNode {
-                        id: self.alloc_id("el"),
-                        namespace: None,
-                        tag: "Remove".to_string(),
-                        name: None,
-                        extends: None,
-                        args: vec![("id".to_string(), Expr::Str(target))],
-                        styles: Vec::new(),
-                        overrides: Vec::new(),
-                        children: Vec::new(),
-                        doc: None,
-                        span: self.span_from(c_start),
-                    }));
+                    self.parse_ident().map(|target| {
+                        let omit_id = self.alloc_id(&format!("omit:{target}"));
+                        children.push(ChildNode::Element(ElementNode {
+                            id: omit_id,
+                            namespace: None,
+                            tag: "Remove".to_string(),
+                            name: None,
+                            extends: None,
+                            args: vec![("id".to_string(), Expr::Str(target))],
+                            styles: Vec::new(),
+                            overrides: Vec::new(),
+                            children: Vec::new(),
+                            doc: None,
+                            span: self.span_from(c_start),
+                        }));
+                    })
                 } else if self.eat_keyword("text") {
-                    children.push(self.parse_text(c_start)?);
+                    self.parse_text(c_start).map(|t| children.push(t))
                 } else {
-                    children.push(ChildNode::Element(self.parse_element(child_doc)?));
+                    self.parse_element(child_doc)
+                        .map(|el| children.push(ChildNode::Element(el)))
+                };
+                if let Err(e) = step {
+                    self.id_scope.pop();
+                    return Err(e);
                 }
             }
-        }
+            Ok(())
+        } else {
+            Ok(())
+        };
+        self.id_scope.pop();
+        body_res?;
 
         Ok(ElementNode {
-            id: self.alloc_id("el"),
+            id: el_id,
             namespace,
             tag,
             name,
@@ -2128,5 +2159,63 @@ public component Card {
         let c2 = d2.components.iter().find(|c| c.name == "Card").unwrap();
         assert_eq!(c1.id, c2.id);
         assert_eq!(c1.render.as_ref().unwrap().id, c2.render.as_ref().unwrap().id);
+    }
+
+    #[test]
+    fn inserting_sibling_above_named_element_never_shifts_its_or_child_ids() {
+        let before = r#"
+target html
+public component Panel {
+  render div root {
+    div header {
+      span title { text "Inspector" }
+    }
+    div body {
+      button applyBtn { text "Apply" }
+    }
+  }
+}
+"#;
+        let after = r#"
+target html
+public component Panel {
+  render div root {
+    div banner { text "New Notice" }
+    div header {
+      span title { text "Inspector" }
+    }
+    div body {
+      button applyBtn { text "Apply" }
+    }
+  }
+}
+"#;
+        let d1 = parse_document(before, "panel.pc").unwrap();
+        let d2 = parse_document(after, "panel.pc").unwrap();
+        let r1 = d1.components[0].render.as_ref().unwrap();
+        let r2 = d2.components[0].render.as_ref().unwrap();
+        assert_eq!(r1.id, r2.id);
+
+        let find_named = |el: &ElementNode, target: &str| -> String {
+            fn walk(node: &ElementNode, target: &str) -> Option<String> {
+                if node.name.as_deref() == Some(target) {
+                    return Some(node.id.clone());
+                }
+                for ch in &node.children {
+                    if let ChildNode::Element(sub) = ch {
+                        if let Some(found) = walk(sub, target) {
+                            return Some(found);
+                        }
+                    }
+                }
+                None
+            }
+            walk(el, target).expect(target)
+        };
+
+        assert_eq!(find_named(r1, "header"), find_named(r2, "header"));
+        assert_eq!(find_named(r1, "title"), find_named(r2, "title"));
+        assert_eq!(find_named(r1, "body"), find_named(r2, "body"));
+        assert_eq!(find_named(r1, "applyBtn"), find_named(r2, "applyBtn"));
     }
 }

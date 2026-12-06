@@ -27,13 +27,13 @@ const _StatusToast = React.forwardRef<HTMLElement, BaseStatusToastProps>(functio
   const _dismissBtnTag = (props.dismissBtn?.as ?? "button") as React.ElementType;
   const _messageTag = (props.message?.as ?? "span") as React.ElementType;
   const _rootTag = (props.root?.as ?? "div") as React.ElementType;
-  const rootClasses = ["_pc_StatusToast_div_7b2a9e95_2", `v-${props.kind ?? "info"}`, props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  const rootClasses = ["_pc_StatusToast_div_ccd5e021_0", `v-${props.kind ?? "info"}`, props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
   return (
     <_rootTag ref={ref as React.Ref<never>} {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
-      <_messageTag {..._omit(props.message as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_StatusToast_span_7b2a9e95_0", props.message?.className].filter(Boolean).join(" ")}>
+      <_messageTag {..._omit(props.message as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_StatusToast_span_a2583600_0", props.message?.className].filter(Boolean).join(" ")}>
         {props.text ?? "Saved"}
       </_messageTag>
-      <_dismissBtnTag type="button" {..._omit(props.dismissBtn as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_StatusToast_button_7b2a9e95_1", props.dismissBtn?.className].filter(Boolean).join(" ")}>
+      <_dismissBtnTag type="button" {..._omit(props.dismissBtn as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_StatusToast_button_b87f5ca1_0", props.dismissBtn?.className].filter(Boolean).join(" ")}>
         Dismiss
       </_dismissBtnTag>
     </_rootTag>

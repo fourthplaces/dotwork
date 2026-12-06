@@ -21,7 +21,7 @@ export type BaseBadgePillProps = {
 
 const _BadgePill = React.forwardRef<HTMLElement, BaseBadgePillProps>(function _BadgePill(props, ref) {
   const _rootTag = (props.root?.as ?? "span") as React.ElementType;
-  const rootClasses = ["_pc_BadgePill_span_2d065cb4_0", `v-${props.tone ?? "neutral"}`, props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  const rootClasses = ["_pc_BadgePill_span_6fc8f957_0", `v-${props.tone ?? "neutral"}`, props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
   return (
     <_rootTag ref={ref as React.Ref<never>} {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
       {props.children}
@@ -43,7 +43,7 @@ export type BasePopoverSurfaceProps = {
 
 const _PopoverSurface = React.forwardRef<HTMLElement, BasePopoverSurfaceProps>(function _PopoverSurface(props, ref) {
   const _rootTag = (props.root?.as ?? "div") as React.ElementType;
-  const rootClasses = ["_pc_PopoverSurface_div_06e1940e_0", `v-${props.placement ?? "absolute"}`, props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  const rootClasses = ["_pc_PopoverSurface_div_0685a9e4_0", `v-${props.placement ?? "absolute"}`, props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
   return (
     <_rootTag ref={ref as React.Ref<never>} {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
       {props.children}
@@ -71,11 +71,11 @@ export type BaseMenuRowProps = {
 const _MenuRow = React.forwardRef<HTMLElement, BaseMenuRowProps>(function _MenuRow(props, ref) {
   const _labelTag = (props.label?.as ?? "span") as React.ElementType;
   const _rootTag = (props.root?.as ?? "button") as React.ElementType;
-  const rootClasses = ["_pc_MenuRow_button_09b54e27_1", props.active ? "v-active" : "", props.danger ? "v-danger" : "", props.hovered ? "v-hovered" : "", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  const rootClasses = ["_pc_MenuRow_button_c785098c_0", props.active ? "v-active" : "", props.danger ? "v-danger" : "", props.hovered ? "v-hovered" : "", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
   return (
     <_rootTag ref={ref as React.Ref<never>} type="button" {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
       {props.icon}
-      <_labelTag {..._omit(props.label as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_MenuRow_span_09b54e27_0", props.label?.className].filter(Boolean).join(" ")}>
+      <_labelTag {..._omit(props.label as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_MenuRow_span_4257ef69_0", props.label?.className].filter(Boolean).join(" ")}>
         {props.children}
       </_labelTag>
       {props.meta}
@@ -96,7 +96,7 @@ export type BaseMenuDividerProps = {
 
 const _MenuDivider = React.forwardRef<HTMLElement, BaseMenuDividerProps>(function _MenuDivider(props, ref) {
   const _rootTag = (props.root?.as ?? "div") as React.ElementType;
-  const rootClasses = ["_pc_MenuDivider_div_2050fb04_0", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  const rootClasses = ["_pc_MenuDivider_div_90babd9e_0", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
   return (
     <_rootTag ref={ref as React.Ref<never>} {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }} />
   );
@@ -115,7 +115,7 @@ export type BaseMenuHeadingProps = {
 
 const _MenuHeading = React.forwardRef<HTMLElement, BaseMenuHeadingProps>(function _MenuHeading(props, ref) {
   const _rootTag = (props.root?.as ?? "div") as React.ElementType;
-  const rootClasses = ["_pc_MenuHeading_div_c5a1d4e9_0", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  const rootClasses = ["_pc_MenuHeading_div_88c93a45_0", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
   return (
     <_rootTag ref={ref as React.Ref<never>} {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
       {props.children}

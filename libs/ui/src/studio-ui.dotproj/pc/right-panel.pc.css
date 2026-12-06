@@ -66,7 +66,7 @@
   --space3: 9px;
 }
 
-._pc_PanelTabsHead_header_e32e0a21_2 {
+._pc_PanelTabsHead_header_a4dd1305_0 {
   align-items: center;
   border-bottom: 1px solid var(--border, #24242c);
   display: flex;
@@ -77,7 +77,7 @@
   padding: 0 var(--space03, 8px) 0 var(--space04, 12px);
 }
 
-._pc_PanelTabsHead_div_e32e0a21_0 {
+._pc_PanelTabsHead_div_37944f2b_0 {
   align-items: stretch;
   display: flex;
   gap: var(--space05, 16px);
@@ -85,14 +85,14 @@
   min-width: 0;
 }
 
-._pc_PanelTabsHead_div_e32e0a21_1 {
+._pc_PanelTabsHead_div_af6ae206_0 {
   align-items: center;
   display: inline-flex;
   flex-shrink: 0;
   gap: var(--space02, 4px);
 }
 
-._pc_PanelUnderlineTab_button_c95d1636_0 {
+._pc_PanelUnderlineTab_button_ddfb7e21_0 {
   align-items: center;
   background: transparent;
   border: none;
@@ -110,16 +110,16 @@
   transition: color 120ms ease, border-color 120ms ease;
 }
 
-._pc_PanelUnderlineTab_button_c95d1636_0.v-hovered {
+._pc_PanelUnderlineTab_button_ddfb7e21_0.v-hovered {
   color: var(--prose, #d4d3ce);
 }
 
-._pc_PanelUnderlineTab_button_c95d1636_0.v-active {
+._pc_PanelUnderlineTab_button_ddfb7e21_0.v-active {
   border-bottom: 2px solid var(--ink, #f3f2ed);
   color: var(--ink, #f3f2ed);
 }
 
-._pc_ScopeSubhead_div_61cb3a51_0 {
+._pc_ScopeSubhead_div_98c365dd_0 {
   align-items: center;
   background: rgba(236, 235, 230, 0.02);
   border-bottom: 1px solid var(--border, #24242c);
@@ -129,7 +129,7 @@
   padding: 7px var(--space04, 12px);
 }
 
-._pc_SegmentedPillGroup_div_f75d4907_0 {
+._pc_SegmentedPillGroup_div_cea903df_0 {
   align-items: center;
   background: rgba(255, 255, 255, 0.04);
   border: 1px solid rgba(255, 255, 255, 0.07);
@@ -139,7 +139,7 @@
   border-radius: 7px;
 }
 
-._pc_SegmentedPillBtn_button_e3202d62_0 {
+._pc_SegmentedPillBtn_button_b41e118d_0 {
   background: transparent;
   border: none;
   color: var(--muted, #8d8c88);
@@ -158,17 +158,17 @@
   white-space: nowrap;
 }
 
-._pc_SegmentedPillBtn_button_e3202d62_0.v-hovered {
+._pc_SegmentedPillBtn_button_b41e118d_0.v-hovered {
   color: var(--ink, #f3f2ed);
 }
 
-._pc_SegmentedPillBtn_button_e3202d62_0.v-active {
+._pc_SegmentedPillBtn_button_b41e118d_0.v-active {
   background: rgba(236, 235, 230, 0.14);
   color: var(--ink, #f3f2ed);
   font-weight: 560;
 }
 
-._pc_CollapsibleSection_section_b3a122e4_6 {
+._pc_CollapsibleSection_section_a1d51c16_0 {
   border-bottom: 1px solid var(--border, #24242c);
   display: flex;
   flex-direction: column;
@@ -176,7 +176,7 @@
   padding: 0;
 }
 
-._pc_CollapsibleSection_button_b3a122e4_4 {
+._pc_CollapsibleSection_button_b2c3f981_0 {
   align-items: center;
   background: transparent;
   border: none;
@@ -194,18 +194,18 @@
   width: 100%;
 }
 
-._pc_CollapsibleSection_section_b3a122e4_6.v-headHovered ._pc_CollapsibleSection_button_b3a122e4_4 {
+._pc_CollapsibleSection_section_a1d51c16_0.v-headHovered ._pc_CollapsibleSection_button_b2c3f981_0 {
   background: rgba(236, 235, 230, 0.035);
 }
 
-._pc_CollapsibleSection_span_b3a122e4_2 {
+._pc_CollapsibleSection_span_3302ed4e_0 {
   align-items: center;
   display: inline-flex;
   gap: 6px;
   min-width: 0;
 }
 
-._pc_CollapsibleSection_span_b3a122e4_0 {
+._pc_CollapsibleSection_span_8a0362b0_0 {
   align-items: center;
   color: var(--faint, #5f5e5a);
   display: inline-flex;
@@ -213,7 +213,7 @@
   justify-content: center;
 }
 
-._pc_CollapsibleSection_span_b3a122e4_1 {
+._pc_CollapsibleSection_span_756928ba_0 {
   color: var(--muted, #8d8c88);
   font-size: var(--text2xs, 10px);
   font-weight: 600;
@@ -221,7 +221,7 @@
   text-transform: uppercase;
 }
 
-._pc_CollapsibleSection_span_b3a122e4_3 {
+._pc_CollapsibleSection_span_7b6b82a0_0 {
   color: var(--muted, #8d8c88);
   font-size: 10.5px;
   max-width: 120px;
@@ -230,10 +230,10 @@
   white-space: nowrap;
 }
 
-._pc_CollapsibleSection_section_b3a122e4_6.v-inherited ._pc_CollapsibleSection_span_b3a122e4_3 {
+._pc_CollapsibleSection_section_a1d51c16_0.v-inherited ._pc_CollapsibleSection_span_7b6b82a0_0 {
   color: var(--faint, #5f5e5a);
 }
 
-._pc_CollapsibleSection_div_b3a122e4_5 {
+._pc_CollapsibleSection_div_ec6f9c56_0 {
   padding: 0 0 var(--space01, 2px) 0;
 }

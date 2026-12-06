@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { Modal } from '../../primitives/Modal.tsx';
+import { PillButton } from '../../studio-ui.dotproj/pc/modals.pc.tsx';
 
 export type RefinementItem = {
   id: string;
@@ -81,14 +82,13 @@ export function RefinementsModal(props: {
             <input type="checkbox" checked={showClosed} onChange={(e) => setShowClosed(e.target.checked)} />
             Show resolved/dismissed ({props.items.length - openCount})
           </label>
-          <button
-            type="button"
-            className="dw-pill-btn dw-pill-btn--primary"
+          <PillButton
+            tone="primary"
             disabled={!title.trim()}
-            onClick={submit}
+            root={{ disabled: !title.trim(), onClick: submit }}
           >
             Log Refinement
-          </button>
+          </PillButton>
         </div>
       </div>
 

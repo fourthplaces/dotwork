@@ -201,3 +201,68 @@ test('roomEngine routes main Chat messages directly to Room threadId "main" when
   assert.equal(posted[0]!.threadId, 'main');
   assert.equal(posted[0]!.text, 'Make the inspector tighter');
 });
+
+test('canvas/targetFocused resolves direct artboards AND imported componentUsages and glides camera + selection', async () => {
+  const { rootReducer } = await import('../src/app/reducer.ts');
+  const { initialState } = await import('../src/app/state.ts');
+  const { parsePcSourceAttr } = await import('../src/session/pcSelfHostHmr.ts');
+
+  assert.deepEqual(parsePcSourceAttr('chat-room.pc:DiagnosticsBadge:abc-0'), {
+    file: 'chat-room.pc',
+    component: 'DiagnosticsBadge',
+    sourceId: 'abc-0',
+  });
+  assert.equal(parsePcSourceAttr('../etc/passwd:Evil:0'), null);
+
+  const base = {
+    ...initialState,
+    workspace: {
+      ...initialState.workspace,
+      openProjectId: 'studio-ui',
+      projects: [
+        {
+          id: 'studio-ui',
+          title: 'Studio UI',
+          engine: 'html' as const,
+          surfaceKind: 'dom' as const,
+        } as never,
+      ],
+    },
+    canvas: {
+      ...initialState.canvas,
+      size: { width: 1200, height: 800 },
+    },
+    stage: {
+      ...initialState.stage,
+      rects: {
+        'frame:0': { x: 32, y: 32, width: 276, height: 396 },
+        'frame:2': { x: 680, y: 32, width: 580, height: 220 },
+      },
+      pcInterface: {
+        entry: 'studio-showcase.pc',
+        target: 'html',
+        components: [
+          { name: 'LeftSidebarCanvas', file: 'studio-showcase.pc', isPublic: true, props: [], variants: [], slots: [] },
+          { name: 'RightPanelCanvas', file: 'studio-showcase.pc', isPublic: true, props: [], variants: [], slots: [] },
+          { name: 'StageChromeCanvas', file: 'studio-showcase.pc', isPublic: true, props: [], variants: [], slots: [] },
+        ],
+        componentUsages: {
+          DiagnosticsBadge: [
+            { file: 'studio-showcase.pc', inComponent: 'StageChromeCanvas', elementId: 'diag-1', line: 10 },
+          ],
+        },
+      },
+    },
+  };
+
+  // Focusing imported component "DiagnosticsBadge" resolves its host artboard StageChromeCanvas (frame:2)
+  const next = rootReducer(base, {
+    type: 'canvas/targetFocused',
+    id: 'ev-1',
+    at: '2026-12-06T00:00:00Z',
+    targetId: 'DiagnosticsBadge',
+    select: true,
+  });
+  assert.equal(next.selection.entityId, 'frame:2');
+  assert.notDeepEqual(next.canvas.transform, base.canvas.transform, 'camera must glide to frame:2');
+});

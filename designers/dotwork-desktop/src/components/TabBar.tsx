@@ -1,4 +1,5 @@
 import React from 'react';
+import { DesktopActionBtn, DesktopTab, DesktopTabBar } from '@dotwork/ui';
 import { useDesktop, useDesktopSend } from '../machine/hooks';
 import { selectActiveTab, selectExportRunning } from '../machine/state';
 
@@ -15,7 +16,12 @@ export function TabBar(): React.ReactElement {
   const exportRunning = useDesktop(selectExportRunning);
 
   return (
-    <header className="desk-tabbar" data-tauri-drag-region>
+    <DesktopTabBar
+      root={{
+        className: 'desk-tabbar',
+        'data-tauri-drag-region': true,
+      }}
+    >
       <button
         type="button"
         className={`desk-tab desk-tab-home ${activeTabId === 'home' ? 'active' : ''}`}
@@ -42,40 +48,47 @@ export function TabBar(): React.ReactElement {
       <div className="desk-tabs-scroll" data-tauri-drag-region>
         {tabs.map((tab) => {
           const isDirty = Boolean(dirtyByTab[tab.sessionId]);
+          const isActive = activeTabId === tab.sessionId;
           return (
-            <div
+            <DesktopTab
               key={tab.sessionId}
-              role="tab"
-              aria-selected={activeTabId === tab.sessionId}
-              className={`desk-tab desk-tab-doc ${activeTabId === tab.sessionId ? 'active' : ''} ${isDirty ? 'dirty' : ''}`}
-              onClick={() => send({ type: 'ui/tabSelected', tabId: tab.sessionId })}
+              active={isActive}
+              dirty={isDirty}
+              root={{
+                role: 'tab',
+                'aria-selected': isActive,
+                className: `desk-tab desk-tab-doc ${isActive ? 'active' : ''} ${isDirty ? 'dirty' : ''}`,
+                onClick: () => send({ type: 'ui/tabSelected', tabId: tab.sessionId }),
+              }}
+              close={
+                <button
+                  type="button"
+                  className="desk-tab-close"
+                  title={isDirty ? 'Unsaved changes (⌘S to save) · Click to close (⌘W)' : 'Close Tab (⌘W)'}
+                  aria-label={`Close ${tab.title}`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    send({ type: 'ui/tabCloseRequested', sessionId: tab.sessionId });
+                  }}
+                >
+                  {isDirty ? <span className="desk-tab-dirty-dot" aria-hidden="true" /> : null}
+                  <svg
+                    className="desk-tab-close-x"
+                    width="10"
+                    height="10"
+                    viewBox="0 0 10 10"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.4"
+                    strokeLinecap="round"
+                  >
+                    <path d="M2 2l6 6M8 2 2 8" />
+                  </svg>
+                </button>
+              }
             >
               <span className="desk-tab-label">{tab.title}</span>
-              <button
-                type="button"
-                className="desk-tab-close"
-                title={isDirty ? 'Unsaved changes (⌘S to save) · Click to close (⌘W)' : 'Close Tab (⌘W)'}
-                aria-label={`Close ${tab.title}`}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  send({ type: 'ui/tabCloseRequested', sessionId: tab.sessionId });
-                }}
-              >
-                {isDirty ? <span className="desk-tab-dirty-dot" aria-hidden="true" /> : null}
-                <svg
-                  className="desk-tab-close-x"
-                  width="10"
-                  height="10"
-                  viewBox="0 0 10 10"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="1.4"
-                  strokeLinecap="round"
-                >
-                  <path d="M2 2l6 6M8 2 2 8" />
-                </svg>
-              </button>
-            </div>
+            </DesktopTab>
           );
         })}
 
@@ -110,12 +123,14 @@ export function TabBar(): React.ReactElement {
 
       {activeTab ? (
         <div className="desk-tabbar-right">
-          <button
-            type="button"
-            className={`desk-chrome-action ${projectDrawerOpen ? 'active' : ''}`}
-            onClick={() => send({ type: 'ui/projectDrawerToggled' })}
-            title="Inspect project Sources, Paperclip (.pc) files, and Conversation Log"
-            aria-expanded={projectDrawerOpen}
+          <DesktopActionBtn
+            active={projectDrawerOpen}
+            root={{
+              className: `desk-chrome-action ${projectDrawerOpen ? 'active' : ''}`,
+              onClick: () => send({ type: 'ui/projectDrawerToggled' }),
+              title: 'Inspect project Sources, Paperclip (.pc) files, and Conversation Log',
+              'aria-expanded': projectDrawerOpen,
+            }}
           >
             <svg
               width="13"
@@ -131,13 +146,15 @@ export function TabBar(): React.ReactElement {
               <path d="M5.5 6h5M5.5 8.5h5M5.5 11h3" />
             </svg>
             <span>Project</span>
-          </button>
-          <button
-            type="button"
-            className={`desk-chrome-action ${exportOpen ? 'active' : ''}`}
-            onClick={() => send({ type: 'ui/exportPopoverToggled' })}
-            title="Export .dotwork, Portable HTML, MOV, GIF, PNG, or SVG Glyph"
-            aria-expanded={exportOpen}
+          </DesktopActionBtn>
+          <DesktopActionBtn
+            active={exportOpen}
+            root={{
+              className: `desk-chrome-action ${exportOpen ? 'active' : ''}`,
+              onClick: () => send({ type: 'ui/exportPopoverToggled' }),
+              title: 'Export .dotwork, Portable HTML, MOV, GIF, PNG, or SVG Glyph',
+              'aria-expanded': exportOpen,
+            }}
           >
             {exportRunning ? (
               <span className="desk-spinner" aria-hidden="true" />
@@ -159,9 +176,9 @@ export function TabBar(): React.ReactElement {
             <span>
               {exportRunning ? `${Math.round((exportJob?.progress ?? 0) * 100)}%` : 'Export'}
             </span>
-          </button>
+          </DesktopActionBtn>
         </div>
       ) : null}
-    </header>
+    </DesktopTabBar>
   );
 }

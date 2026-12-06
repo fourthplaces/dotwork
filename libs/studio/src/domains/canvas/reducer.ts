@@ -1,6 +1,10 @@
 import type { Recipe } from '@fourthplaces/machine';
 import { centerTransformZoom, DEFAULT_TRANSFORM, type Box } from '@dotwork/stage-protocol';
-import { isDomSurfaceProject, resolvePeerSelectionBoxes } from '../../session/peerSelection.ts';
+import {
+  isDomSurfaceProject,
+  resolvePeerSelectionBoxes,
+  resolveTargetSelectionBox,
+} from '../../session/peerSelection.ts';
 import type { DotworkState } from '../../app/state.ts';
 import type { DotworkEvent } from '../../app/events.ts';
 
@@ -170,6 +174,21 @@ export const canvasReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) 
     }
     case 'ui/commentModeToggled': {
       cv.placingComment = !cv.placingComment;
+      return;
+    }
+    case 'canvas/targetFocused': {
+      const proj = draft.workspace.projects.find((p) => p.id === draft.workspace.openProjectId);
+      const resolved = resolveTargetSelectionBox({
+        rawTarget: event.targetId,
+        rects: draft.stage.rects,
+        pcInterface: draft.stage.pcInterface,
+        entities: draft.stage.entities,
+        isSurfaceEngine: isDomSurfaceProject(proj),
+        stageSize: draft.canvas.size,
+      });
+      if (resolved) {
+        frameBoxIntoCanvas(draft.canvas, resolved.box);
+      }
       return;
     }
     case 'ui/canvasClicked': {

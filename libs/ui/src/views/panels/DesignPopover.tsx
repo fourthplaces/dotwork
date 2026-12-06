@@ -7,6 +7,7 @@ import type {
   VariantItem,
 } from '@dotwork/stage-protocol';
 import { IconClose } from '../../primitives/Icons.tsx';
+import { FloatingPanelCard } from '../../studio-ui.dotproj/pc/stage-chrome.pc.tsx';
 import { InspectorView } from './InspectorView.tsx';
 
 export type DesignPopoverProps = {
@@ -76,12 +77,15 @@ export function DesignPopover(props: DesignPopoverProps) {
   const secondCand = ephemeralVariants[1];
 
   return (
-    <aside
-      className="dw-design-popover"
-      role="dialog"
-      aria-label={kind === 'explore' ? 'Explore variations' : 'Transition settings'}
-      data-testid="design-popover"
-      data-popover-kind={kind}
+    <FloatingPanelCard
+      root={{
+        as: 'aside',
+        className: 'dw-design-popover',
+        role: 'dialog',
+        'aria-label': kind === 'explore' ? 'Explore variations' : 'Transition settings',
+        'data-testid': 'design-popover',
+        'data-popover-kind': kind,
+      }}
     >
       <div className="dw-design-popover-head">
         <span className="dw-design-popover-title">
@@ -341,6 +345,6 @@ export function DesignPopover(props: DesignPopoverProps) {
           </div>
         )}
       </div>
-    </aside>
+    </FloatingPanelCard>
   );
 }

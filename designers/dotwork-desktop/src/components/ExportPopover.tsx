@@ -1,4 +1,5 @@
 import React from 'react';
+import { DesktopActionBtn, ExportFormatChip, ExportPopoverCard } from '@dotwork/ui';
 import { useDesktop, useDesktopSend } from '../machine/hooks';
 import { selectActiveTab, selectExportRunning } from '../machine/state';
 import { EXPORT_FORMATS } from '../machine/types';
@@ -17,11 +18,13 @@ export function ExportPopover(): React.ReactElement | null {
       className="desk-export-backdrop"
       onClick={() => send({ type: 'ui/exportPopoverToggled', open: false })}
     >
-      <div
-        className="desk-export-popover"
-        onClick={(e) => e.stopPropagation()}
-        role="dialog"
-        aria-label="Export"
+      <ExportPopoverCard
+        root={{
+          className: 'desk-export-popover',
+          onClick: (e) => e.stopPropagation(),
+          role: 'dialog',
+          'aria-label': 'Export',
+        }}
       >
         <div className="desk-export-head">
           <span className="desk-export-title">Export</span>
@@ -33,15 +36,17 @@ export function ExportPopover(): React.ReactElement | null {
             <div className="desk-export-group-label">{group}</div>
             <div className="desk-export-grid">
               {EXPORT_FORMATS.filter((f) => f.group === group).map((fmt) => (
-                <button
+                <ExportFormatChip
                   key={fmt.id}
-                  type="button"
-                  className={`desk-export-fmt ${form.format === fmt.id ? 'active' : ''}`}
-                  onClick={() => send({ type: 'ui/exportFormUpdated', patch: { format: fmt.id } })}
-                  title={fmt.hint}
+                  active={form.format === fmt.id}
+                  root={{
+                    className: `desk-export-fmt ${form.format === fmt.id ? 'active' : ''}`,
+                    onClick: () => send({ type: 'ui/exportFormUpdated', patch: { format: fmt.id } }),
+                    title: fmt.hint,
+                  }}
                 >
                   {fmt.label}
-                </button>
+                </ExportFormatChip>
               ))}
             </div>
           </div>
@@ -175,17 +180,19 @@ export function ExportPopover(): React.ReactElement | null {
           </div>
         ) : null}
 
-        <button
-          type="button"
-          className="desk-export-go"
-          disabled={exportRunning}
-          onClick={() => send({ type: 'ui/exportRunRequested' })}
+        <DesktopActionBtn
+          primary
+          root={{
+            className: 'desk-export-go',
+            disabled: exportRunning,
+            onClick: () => send({ type: 'ui/exportRunRequested' }),
+          }}
         >
           {exportRunning
             ? 'Export in progress…'
             : `Export ${EXPORT_FORMATS.find((f) => f.id === form.format)?.label ?? ''}`}
-        </button>
-      </div>
+        </DesktopActionBtn>
+      </ExportPopoverCard>
     </div>
   );
 }

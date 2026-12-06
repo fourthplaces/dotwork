@@ -1,0 +1,154 @@
+target html
+
+import "./tokens.pc" as theme
+
+/**
+ * Self-hosted Dotwork Desktop Window Chrome (Tab Bar, Document Tabs, Action Buttons & Export Popover).
+ * Compiled via `pc-react` into `desktop-chrome.pc.tsx` + `desktop-chrome.pc.css` and consumed by
+ * `designers/dotwork-desktop` through `@dotwork/ui`.
+ */
+public component DesktopTabBar {
+  render header root {
+    style {
+      display: flex
+      alignItems: center
+      gap: theme.space02
+      background: theme.surface
+      borderBottom: { width: 1px, style: solid, color: theme.border }
+      color: theme.ink
+    }
+    slot children
+  }
+}
+
+public component DesktopTab {
+  variant active
+  variant dirty
+  variant hovered trigger { hover }
+
+  render div root {
+    style {
+      display: inline-flex
+      alignItems: center
+      gap: theme.space02
+      padding: { x: theme.space03, y: theme.space02 }
+      radius: theme.radiusMd
+      background: transparent
+      color: theme.muted
+      font: { family: inherit, size: theme.textXs, weight: 500 }
+      cursor: pointer
+      transition: background 110ms ease, color 110ms ease
+    }
+    style variant hovered {
+      background: theme.surfaceHover
+      color: theme.ink
+    }
+    style variant active {
+      background: theme.surfaceHover
+      color: theme.ink
+    }
+    style variant dirty {
+      color: theme.ink
+    }
+    slot children {
+      text "Dotwork Studio UI"
+    }
+    slot close
+  }
+}
+
+public component DesktopActionBtn {
+  variant active
+  variant primary
+  variant hovered trigger { hover }
+
+  render button root(type: "button") {
+    style {
+      display: inline-flex
+      alignItems: center
+      gap: theme.space02
+      padding: { x: theme.space03, y: theme.space02 }
+      radius: theme.radiusSm
+      border: { width: 1px, style: solid, color: theme.border }
+      background: transparent
+      color: theme.prose
+      font: { family: inherit, size: theme.textXs, weight: 520 }
+      cursor: pointer
+      whiteSpace: nowrap
+      transition: background 110ms ease, border-color 110ms ease, color 110ms ease
+    }
+    style variant hovered {
+      background: theme.surfaceHover
+      borderColor: theme.borderStrong
+      color: theme.ink
+    }
+    style variant active {
+      background: theme.surfaceHover
+      borderColor: theme.borderStrong
+      color: theme.ink
+    }
+    style variant primary {
+      background: theme.ink
+      borderColor: theme.ink
+      color: theme.bg
+    }
+    slot children {
+      text "Export"
+    }
+  }
+}
+
+public component ExportPopoverCard {
+  render div root {
+    style {
+      background: theme.glass
+      border: { width: 1px, style: solid, color: theme.borderStrong }
+      radius: 12px
+      padding: theme.space05
+      color: theme.ink
+      backdropFilter: blur(20px)
+      shadow: { x: 0, y: 20px, blur: 56px, color: rgba(0, 0, 0, 0.58) }
+      display: flex
+      flexDirection: column
+      gap: theme.space04
+    }
+    style variant theme.light {
+      shadow: { x: 0, y: 14px, blur: 40px, color: rgba(15, 23, 42, 0.14) }
+    }
+    slot children
+  }
+}
+
+public component ExportFormatChip {
+  variant active
+  variant hovered trigger { hover }
+
+  render button root(type: "button") {
+    style {
+      display: inline-flex
+      alignItems: center
+      justifyContent: center
+      padding: { x: theme.space03, y: theme.space02 }
+      radius: theme.radiusSm
+      border: { width: 1px, style: solid, color: theme.border }
+      background: theme.surface
+      color: theme.prose
+      font: { family: inherit, size: theme.textXs, weight: 520 }
+      cursor: pointer
+      transition: background 100ms ease, border-color 100ms ease, color 100ms ease
+    }
+    style variant hovered {
+      background: theme.surfaceHover
+      borderColor: theme.borderStrong
+      color: theme.ink
+    }
+    style variant active {
+      background: theme.ink
+      borderColor: theme.ink
+      color: theme.bg
+    }
+    slot children {
+      text ".dotwork"
+    }
+  }
+}

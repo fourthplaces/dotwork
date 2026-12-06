@@ -83,11 +83,32 @@ function isUrlSafeModeEnabled(): boolean {
   }
 }
 
+export interface PickedPcSource {
+  file: string;
+  component: string;
+  sourceId: string;
+}
+
+export function parsePcSourceAttr(raw: string | null | undefined): PickedPcSource | null {
+  if (!raw) return null;
+  const parts = raw.split(':');
+  if (parts.length < 3) return null;
+  const file = parts[0]?.trim() ?? '';
+  const component = parts[1]?.trim() ?? '';
+  const sourceId = parts.slice(2).join(':').trim();
+  if (!file || !component || !sourceId) return null;
+  // Reject path traversal outside workspace
+  if (file.includes('..') || file.startsWith('/')) return null;
+  return { file, component, sourceId };
+}
+
 export function createLiveCssOverlayController(options?: {
   doc?: Document;
   initialSafeMode?: boolean;
   showSafeModePill?: boolean;
   onSafeModeChanged?: (safe: boolean) => void;
+  /** Optional `⌥`-click reverse element picker callback for elements carrying `data-pc-source`. */
+  onPickSource?: (picked: PickedPcSource) => void;
 }): LiveCssOverlayController {
   const doc = options?.doc ?? (typeof document !== 'undefined' ? document : null);
   let safeMode = options?.initialSafeMode ?? isUrlSafeModeEnabled();
@@ -174,6 +195,25 @@ export function createLiveCssOverlayController(options?: {
     doc.addEventListener('keydown', onKeyDown, true);
   }
 
+  // Optional `⌥`-click reverse element picker for dev builds carrying `data-pc-source`.
+  const onAltClick = (e: MouseEvent) => {
+    if (!options?.onPickSource || !e.altKey) return;
+    const target = e.target as HTMLElement | null;
+    const matchedEl =
+      target && typeof target.closest === 'function'
+        ? (target.closest('[data-pc-source]') as HTMLElement | null)
+        : null;
+    const parsed = parsePcSourceAttr(matchedEl?.getAttribute('data-pc-source'));
+    if (parsed) {
+      e.preventDefault();
+      e.stopPropagation();
+      options.onPickSource(parsed);
+    }
+  };
+  if (doc && options?.onPickSource && typeof doc.addEventListener === 'function') {
+    doc.addEventListener('click', onAltClick, true);
+  }
+
   return {
     applyEnvelope(env: LiveCssEnvelope): LiveApplyResult {
       if (disposed || !doc?.head) return { applied: false, reason: 'no_dom' };
@@ -237,6 +277,9 @@ export function createLiveCssOverlayController(options?: {
       clearAllOverlays();
       if (doc && typeof doc.removeEventListener === 'function') {
         doc.removeEventListener('keydown', onKeyDown, true);
+        if (options?.onPickSource) {
+          doc.removeEventListener('click', onAltClick, true);
+        }
       }
     },
   };
