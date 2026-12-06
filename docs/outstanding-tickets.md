@@ -1,6 +1,6 @@
 # Dotwork — Outstanding Engineering Tickets
 
-Captured at commit `8756286` (T1–T7; T8–T11 added later for embedding the live Studio in other hosts) (after shipping bidirectional AST ↔ Virtual DOM provenance, hardened single-parse live streaming, 22-op cross-file `graph_mutate` + `doc_diff` + 8-invariant fuzz suite, and unified gRPC / WebSocket / MCP / `dispatch_command` transport).
+Captured at commit `8756286` (T1–T7; T8–T12 added later for embedding and responsive/mobile viewing of the live Studio in other hosts) (after shipping bidirectional AST ↔ Virtual DOM provenance, hardened single-parse live streaming, 22-op cross-file `graph_mutate` + `doc_diff` + 8-invariant fuzz suite, and unified gRPC / WebSocket / MCP / `dispatch_command` transport).
 
 ---
 
@@ -179,3 +179,36 @@ Let MCP clients that connect straight to `POST /mcp` (not through `dotwork mcp` 
 
 ### Done when
 A client configured with `{ "type": "http", "url": "http://127.0.0.1:8651/mcp" }` lists and calls tools with no errors in its log.
+
+---
+
+## T12 — Responsive & Mobile-Ready Embedded Studio (Touch Canvas + Bottom-Sheet Inspector)
+**Priority:** P1  
+**Scope:** `libs/studio`, `libs/ui`, `designers/dotwork-desktop` (single-session embed page from T8)
+
+### Goal
+Make the live session Studio automatically adapt to mobile viewports (iOS/iPadOS `WKWebView` over remote Tailscale/proxy connections) and narrow embedded panes on desktop, so designers and engineers can inspect, select elements, scrub dials, and co-edit live alongside an AI agent from a phone or compact split pane with zero forked mobile codebase.
+
+### Background & Rationale
+With T8–T11 shipped, Dotwork Studio runs as a single-session web page inside embedding hosts (e.g., an orchestration host on macOS or a companion app on iPhone/iPad connecting remotely to a home Mac mini's `dotwork-server` over Tailscale). Today Studio assumes a wide desktop viewport with fixed sidebars and mouse/trackpad hover interactions:
+- On an iPhone screen (or a narrow side-pane tile on desktop), fixed left/right sidebars crowd out the canvas completely.
+- Touch devices need direct 1-finger pan, 2-finger pinch-zoom, and tap-to-select (so tapping a component on iPhone immediately pushes selection context to the host chat for voice-dictated edits like *"tighten this card's spacing"*).
+- Driving this purely from standard responsive breakpoints + pointer capability (`max-width` / container queries + `pointer: coarse`), with an optional explicit `&viewport=mobile|compact` override, keeps Studio 100% host-agnostic (Wall 16) and fixes narrow desktop tiles and mobile phones with one shared layout.
+
+### Requirements
+- **Automatic responsive mode (plus optional query override):**
+  - Detect compact/mobile layout via viewport width (`<= 768px`, or container width) and touch input (`pointer: coarse`), with optional `&viewport=mobile|desktop` override on the T8 Studio URL.
+  - Keep chat hidden when embedded (`?embed=...` / `layout=slim`) so the host app owns chat and voice input.
+- **Full-bleed touch canvas:**
+  - Dedicate 100% of the viewport to the live canvas by default on mobile/compact widths.
+  - Support native-feeling touch gestures inside the canvas statechart (T4): 1-finger pan (or drag on selected element), 2-finger pinch-to-zoom, tap-to-select element (syncing live selection to `SessionStore` and any host context bridge), and double-tap to zoom-to-fit.
+  - Keep safe-area insets (`env(safe-area-inset-*)`) respected on iOS notched/Dynamic Island screens.
+- **Collapsible bottom-sheet Inspector / Dials & Layers:**
+  - Replace the fixed left/right desktop sidebars in mobile/compact mode with a sleek draggable bottom sheet (peek / half / expanded) toggled by a compact floating pill (or when inspecting a selected element).
+  - Touch-friendly hit targets (`>= 44px`) for dials, token swatches, lock toggles, and staging proposal Accept/Reject buttons so co-editing works comfortably with a thumb.
+- **Remote / proxy compatibility:**
+  - Resolve API and WebSocket URLs cleanly from relative paths (or `&server=` base) so the Studio works identically whether loaded from `http://127.0.0.1:8651` locally or through an authenticated HTTPS reverse proxy over Tailscale (e.g., `https://mac-mini.tailnet/proxy/surfaces/{id}/...`), without hardcoding `127.0.0.1` or `ws://`.
+  - Keep the WebSocket attached and `session_observe` frame capture working cleanly under iOS `WKWebView` background/foreground transitions (auto-reconnect on resume).
+
+### Done when
+Opening the T8 single-session Studio URL on an iOS Simulator / physical iPhone (over Tailscale HTTPS proxy) and in a narrow `390px` desktop pane both render a full-bleed touch canvas with a collapsible bottom-sheet Inspector; tapping an element selects it and lets an MCP agent mutate it live on screen at 60fps; and desktop wide viewports remain unchanged.
