@@ -258,32 +258,8 @@
   color: #6ee7b7;
 }
 
-.dw-entity-row--component {
-  color: #e9d5ff;
-  font-weight: 500;
-}
-
-.dw-entity-row--instance {
-  color: #dfc3ff;
-}
-
-.dw-entity-row--slot {
-  color: #bfdbfe;
-}
-
-.dw-entity-row--insert {
-  color: var(--dw-muted);
-}
-
-.dw-entity-row--insert-empty {
-  font-style: italic;
-  color: var(--dw-faint);
-}
-
-.dw-entity-row--scene-active {
-  color: var(--dw-ink);
-  font-weight: 520;
-}
+/* LayerRow kind/state/drop-zone styles and Popover/Menu styles are compiled from
+ * libs/ui/src/studio-ui.dotproj/pc/left-sidebar.pc and primitives.pc */
 
 .dw-layer-tag-type {
   margin-left: 5px;
@@ -299,45 +275,6 @@
   color: #fbbf24;
   opacity: 0.85;
   flex-shrink: 0;
-}
-
-.dw-layer-badge--active {
-  color: #6ee7b7;
-  background: rgba(110, 231, 183, 0.12);
-  border-color: rgba(110, 231, 183, 0.24);
-}
-
-.dw-layer-badge--insert {
-  color: var(--dw-faint);
-  background: rgba(96, 149, 255, 0.08);
-  border-color: rgba(96, 149, 255, 0.2);
-}
-
-/* 3-zone Figma/Paperclip drag-and-drop reparenting indicators */
-.dw-entity-row--drop-before::before,
-.dw-entity-row--drop-after::after {
-  content: '';
-  position: absolute;
-  left: 8px;
-  right: 6px;
-  height: 2px;
-  background: #6095ff;
-  border-radius: 1px;
-  pointer-events: none;
-  z-index: 2;
-}
-
-.dw-entity-row--drop-before::before {
-  top: -1px;
-}
-
-.dw-entity-row--drop-after::after {
-  bottom: -1px;
-}
-
-.dw-entity-row--drop-inside {
-  background: rgba(96, 149, 255, 0.14);
-  box-shadow: inset 0 0 0 1.5px rgba(96, 149, 255, 0.82);
 }
 
 .dw-layer-rename-input {
@@ -358,98 +295,6 @@
   position: relative;
   display: inline-flex;
   align-items: center;
-}
-
-.dw-layer-popover {
-  position: absolute;
-  top: calc(100% + 6px);
-  right: 0;
-  width: 210px;
-  padding: 5px;
-  border-radius: 9px;
-  border: 1px solid var(--dw-border-strong, rgba(255, 255, 255, 0.14));
-  background: rgba(18, 18, 20, 0.96);
-  backdrop-filter: blur(18px);
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
-  z-index: 40;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.dw-layer-ctx-menu {
-  position: fixed;
-  width: 212px;
-  padding: 5px;
-  border-radius: 9px;
-  border: 1px solid var(--dw-border-strong, rgba(255, 255, 255, 0.14));
-  background: rgba(18, 18, 20, 0.97);
-  backdrop-filter: blur(18px);
-  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.62);
-  z-index: 120;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.dw-layer-menu-item {
-  width: 100%;
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  padding: 5px 8px;
-  border: none;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--dw-prose);
-  font-size: 12px;
-  font-family: inherit;
-  text-align: left;
-  cursor: pointer;
-  transition: background 90ms ease, color 90ms ease;
-}
-
-.dw-layer-menu-item:hover {
-  background: rgba(236, 235, 230, 0.09);
-  color: var(--dw-ink);
-}
-
-.dw-layer-menu-item--danger {
-  color: #fca5a5;
-}
-
-.dw-layer-menu-item--danger:hover {
-  background: rgba(255, 92, 92, 0.14);
-  color: #fecaca;
-}
-
-.dw-layer-menu-label {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.dw-layer-menu-meta {
-  font-size: 10.5px;
-  color: var(--dw-faint);
-  flex-shrink: 0;
-}
-
-.dw-layer-menu-divider {
-  height: 1px;
-  margin: 4px 6px;
-  background: var(--dw-border, rgba(255, 255, 255, 0.09));
-}
-
-.dw-layer-menu-heading {
-  padding: 3px 8px 2px;
-  font-size: 10px;
-  font-weight: 560;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  color: var(--dw-faint);
 }
 
 .dw-layer-popover-form {
@@ -558,103 +403,8 @@
   background: rgba(236, 235, 230, 0.11);
 }
 
-/* Framer-style Layers | Components segmented bar */
-.dw-left-tab-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  padding: 6px 8px 5px;
-  border-bottom: 1px solid var(--dw-border);
-}
-
-.dw-left-tabs {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  padding: 2px;
-  border-radius: 7px;
-  background: rgba(255, 255, 255, 0.04);
-}
-
-.dw-left-tab {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  height: 22px;
-  padding: 0 8px;
-  border-radius: 5px;
-  border: none;
-  background: transparent;
-  color: var(--dw-muted);
-  font-size: 11px;
-  font-weight: 500;
-  font-family: inherit;
-  cursor: pointer;
-  transition: background 110ms ease, color 110ms ease;
-}
-
-.dw-left-tab:hover {
-  color: var(--dw-ink);
-}
-
-.dw-left-tab--active {
-  background: rgba(255, 255, 255, 0.1);
-  color: var(--dw-ink);
-  font-weight: 550;
-}
-
-.dw-left-tab-count {
-  font-family: var(--dw-font-mono);
-  font-size: 9.5px;
-  color: var(--dw-faint);
-}
-
-.dw-left-tab--active .dw-left-tab-count {
-  color: var(--dw-muted);
-}
-
-/* Component Isolation Drill-In Bar */
-.dw-comp-drill-bar {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  padding: 5px 7px;
-  margin: 4px 5px 2px;
-  border-radius: 6px;
-  border: 1px solid rgba(192, 132, 252, 0.28);
-  background: rgba(192, 132, 252, 0.09);
-}
-
-.dw-comp-drill-back {
-  width: 20px;
-  height: 20px;
-  border-radius: 4px;
-  border: none;
-  background: transparent;
-  color: #e9d5ff;
-  font-size: 12px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  flex-shrink: 0;
-}
-
-.dw-comp-drill-back:hover {
-  background: rgba(192, 132, 252, 0.2);
-}
-
-.dw-comp-drill-name {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 11.5px;
-  font-weight: 560;
-  color: #f3e8ff;
-}
+/* SidebarTabBar, ComponentDrillBar, ComponentDefRow, BadgePill & empty-slot styles are compiled from
+ * libs/ui/src/studio-ui.dotproj/pc/left-sidebar.pc and primitives.pc */
 
 .dw-comp-drill-slot-btn {
   padding: 2px 6px;
@@ -703,53 +453,12 @@
   border-color: rgba(192, 132, 252, 0.55);
 }
 
-.dw-comp-def-row {
-  padding-left: 6px;
-}
-
-.dw-comp-meta-pill {
-  font-family: var(--dw-font-mono);
-  font-size: 9.5px;
-  color: var(--dw-faint);
-  padding: 1px 4px;
-  border-radius: 4px;
-  background: rgba(255, 255, 255, 0.05);
-  flex-shrink: 0;
-}
-
-.dw-comp-meta-pill--slot {
-  color: #93c5fd;
-  background: rgba(96, 149, 255, 0.12);
-}
-
 .dw-comp-empty {
   padding: 18px 12px;
   font-size: 11.5px;
   line-height: 1.45;
   color: var(--dw-faint);
   text-align: center;
-}
-
-.dw-entity-row--canvas {
-  font-weight: 510;
-}
-
-.dw-entity-row--insert-empty {
-  border: 1px dashed rgba(96, 149, 255, 0.25);
-  background: rgba(96, 149, 255, 0.04);
-  font-style: normal;
-  color: #93c5fd;
-}
-
-.dw-entity-row--insert-empty:hover {
-  border-color: rgba(96, 149, 255, 0.52);
-  background: rgba(96, 149, 255, 0.1);
-}
-
-.dw-slot-fill-btn {
-  opacity: 0.72 !important;
-  pointer-events: auto !important;
-  color: #93c5fd !important;
 }
 
 .dw-canvas-active-dot {

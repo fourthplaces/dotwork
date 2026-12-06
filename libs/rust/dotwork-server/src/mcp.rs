@@ -644,6 +644,34 @@ pub fn tools_list() -> Value {
                 "required": ["sessionId", "ops"]
             }
         }),
+        json!({
+            "name": "dotwork_pc_stream",
+            "description": "Stream live `.pc` edits (partial LLM tokens or IDE keystrokes) directly into Dotwork Studio's live Shadow DOM canvas and Layers tree via tolerant AST recovery + incremental HtmlPatch diffing, then commit as one clean undoable checkpoint.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "sessionId": { "type": "string" },
+                    "path": { "type": "string", "description": "Relative .pc path under pc/ (e.g. \"left-sidebar.pc\" or \"tokens.pc\")." },
+                    "mode": { "type": "string", "enum": ["replace", "append", "commit", "abort"] },
+                    "chunk": { "type": "string", "description": "Partial or full .pc text chunk to stream." }
+                },
+                "required": ["sessionId", "path", "mode"]
+            }
+        }),
+        json!({
+            "name": "dotwork_pc_mutate",
+            "description": "Apply one or more invertible Paperclip AST mutations (`createComponent`, `convertToComponent`, `detachInstance`, `convertToSlot`, `addSlot`, `insertIntoSlot`, `moveNode`, `renameNode`, `deleteNode`, `setElementStyleDecl`, `setElementArg`, `setPropDefault`) directly to a `.pc` file with live incremental canvas patching.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "sessionId": { "type": "string" },
+                    "path": { "type": "string" },
+                    "label": { "type": "string" },
+                    "ops": { "type": "array", "items": { "type": "object" } }
+                },
+                "required": ["sessionId", "path", "ops"]
+            }
+        }),
     ]);
     json!({ "tools": tools })
 }
@@ -1812,6 +1840,35 @@ async fn call_tool(store: Arc<SessionStore>, name: &str, args: Value) -> Result<
                 "bundleOk": report.bundle_ok,
                 "pcDiagnostics": report.pc_diagnostics,
                 "codeDiagnostics": report.code_diagnostics,
+                "snapshot": snap,
+            })))
+        }
+        "dotwork_pc_stream" => {
+            let sid = str_arg("sessionId")?;
+            let path = str_arg("path")?;
+            let mode = str_arg("mode")?;
+            let chunk = args.get("chunk").and_then(Value::as_str).unwrap_or("");
+            let result = store.stream_pc_chunk(&sid, &path, &mode, chunk, &mcp_client_name)?;
+            Ok(ToolReply::json(&result))
+        }
+        "dotwork_pc_mutate" => {
+            let sid = str_arg("sessionId")?;
+            let path = str_arg("path")?;
+            let ops = args
+                .get("ops")
+                .cloned()
+                .ok_or_else(|| "dotwork_pc_mutate requires \"ops\" array".to_string())?;
+            let label = args.get("label").and_then(Value::as_str);
+            let mut params = json!({ "path": path, "ops": ops });
+            if let Some(l) = label {
+                params["label"] = json!(l);
+            }
+            let (_, snap) =
+                store.dispatch_command(&sid, "pc.mutate", &params, &mcp_client_name, None)?;
+            Ok(ToolReply::json(&json!({
+                "ok": true,
+                "sessionId": sid,
+                "path": path,
                 "snapshot": snap,
             })))
         }

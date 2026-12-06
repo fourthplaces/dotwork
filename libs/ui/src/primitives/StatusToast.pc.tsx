@@ -14,9 +14,9 @@ return next;
 export type BaseStatusToastProps = {
   text?: string;
   kind?: "info" | "error";
-  dismissBtn?: { as?: React.ElementType; className?: string } & React.ButtonHTMLAttributes<HTMLButtonElement>;
-  message?: { as?: React.ElementType; className?: string } & React.HTMLAttributes<HTMLElement>;
-  root?: { as?: React.ElementType; className?: string } & React.HTMLAttributes<HTMLElement>;
+  dismissBtn?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.ButtonHTMLAttributes<HTMLButtonElement>;
+  message?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  root?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
   className?: string;
   style?: React.CSSProperties;
   $$scopeClassName?: string;
@@ -29,11 +29,11 @@ const _StatusToast = React.forwardRef<HTMLElement, BaseStatusToastProps>(functio
   const _rootTag = (props.root?.as ?? "div") as React.ElementType;
   const rootClasses = ["_pc_StatusToast_div_1699a974_36", `v-${props.kind ?? "info"}`, props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
   return (
-    <_rootTag ref={ref as React.Ref<never>} {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className"])} className={rootClasses} style={props.style}>
+    <_rootTag ref={ref as React.Ref<never>} {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
       <_messageTag {..._omit(props.message as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_StatusToast_span_1699a974_25", props.message?.className].filter(Boolean).join(" ")}>
         {props.text ?? "Saved"}
       </_messageTag>
-      <_dismissBtnTag {..._omit(props.dismissBtn as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_StatusToast_button_1699a974_35", props.dismissBtn?.className].filter(Boolean).join(" ")} type="button">
+      <_dismissBtnTag type="button" {..._omit(props.dismissBtn as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_StatusToast_button_1699a974_35", props.dismissBtn?.className].filter(Boolean).join(" ")}>
         Dismiss
       </_dismissBtnTag>
     </_rootTag>

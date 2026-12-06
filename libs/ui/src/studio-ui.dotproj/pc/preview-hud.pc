@@ -1,0 +1,254 @@
+target html
+
+import "./tokens.pc" as theme
+
+/**
+ * Floating Universal Interactive Preview HUD authored in 100% Paperclip.
+ * Compiled via `pc-react` into `preview-hud.pc.tsx` + hash-scoped `preview-hud.pc.css`.
+ */
+public component PreviewHudBar {
+  variant dimmed
+  variant hovered trigger { hover }
+
+  render div root {
+    style {
+      position: fixed
+      top: 14px
+      left: 50%
+      transform: { x: -50%, y: 0 }
+      zIndex: 60
+      display: inline-flex
+      alignItems: center
+      gap: 6px
+      padding: { x: 8px, y: 5px }
+      radius: theme.radiusPill
+      border: { width: 1px, style: solid, color: rgba(255, 255, 255, 0.13) }
+      background: rgba(15, 15, 18, 0.88)
+      backdropFilter: blur(20px)
+      shadow: { x: 0, y: 12px, blur: 34px, color: rgba(0, 0, 0, 0.55) }
+      color: theme.ink
+      font: { size: theme.textXs }
+      transition: opacity 240ms ease
+    }
+    style variant dimmed {
+      opacity: 0.28
+    }
+    style variant hovered {
+      opacity: 1
+    }
+
+    span liveBadge {
+      style {
+        display: inline-flex
+        alignItems: center
+        gap: 5px
+        padding: { right: 4px, left: 3px }
+        font: { size: 11px, weight: 550 }
+        color: #a7f3d0
+      }
+      span dot {
+        style {
+          width: 6px
+          height: 6px
+          radius: theme.radiusPill
+          background: #34d399
+          shadow: { x: 0, y: 0, blur: 8px, color: rgba(52, 211, 153, 0.8) }
+        }
+      }
+      span liveText {
+        text "Preview"
+      }
+    }
+
+    slot stepper
+    slot viewport
+    slot controls
+    slot exit
+  }
+}
+
+public component PreviewSep {
+  render span root {
+    style {
+      width: 1px
+      height: 14px
+      background: rgba(255, 255, 255, 0.11)
+      flexShrink: 0
+    }
+  }
+}
+
+public component PreviewIconBtn {
+  variant hovered trigger { hover }
+
+  render button root(type: "button") {
+    style {
+      width: 22px
+      height: 22px
+      radius: theme.radiusPill
+      border: none
+      background: transparent
+      color: theme.prose
+      font: { size: 14px, lineHeight: 1 }
+      display: inline-flex
+      alignItems: center
+      justifyContent: center
+      cursor: pointer
+      transition: background 100ms ease, color 100ms ease
+    }
+    style variant hovered {
+      background: rgba(255, 255, 255, 0.1)
+      color: theme.ink
+    }
+    slot children {
+      text "›"
+    }
+  }
+}
+
+public component PreviewCanvasTrigger {
+  variant hovered trigger { hover }
+
+  render button root(type: "button") {
+    style {
+      display: inline-flex
+      alignItems: center
+      gap: 6px
+      height: 24px
+      padding: { x: 8px, y: 0 }
+      radius: theme.radiusPill
+      border: none
+      background: rgba(255, 255, 255, 0.06)
+      color: theme.ink
+      font: { family: inherit, size: theme.textXs, weight: 500 }
+      cursor: pointer
+      maxWidth: 240px
+      transition: background 100ms ease
+    }
+    style variant hovered {
+      background: rgba(255, 255, 255, 0.12)
+    }
+
+    slot index
+    span label {
+      style {
+        overflow: hidden
+        textOverflow: ellipsis
+        whiteSpace: nowrap
+      }
+      slot label {
+        text "Zero · Brilliant Nothing"
+      }
+    }
+    slot caret
+  }
+}
+
+public component PreviewViewportGroup {
+  render div root {
+    style {
+      display: inline-flex
+      alignItems: center
+      gap: 2px
+      padding: 2px
+      radius: theme.radiusPill
+      background: rgba(255, 255, 255, 0.05)
+    }
+    slot children {
+      PreviewViewportPill(active: true) {
+        text "Fill"
+      }
+      PreviewViewportPill {
+        text "16:9"
+      }
+      PreviewViewportPill {
+        text "Mobile"
+      }
+    }
+  }
+}
+
+public component PreviewViewportPill {
+  variant active
+  variant hovered trigger { hover }
+
+  render button root(type: "button") {
+    style {
+      height: 20px
+      padding: { x: 7px, y: 0 }
+      radius: theme.radiusPill
+      border: none
+      background: transparent
+      color: theme.muted
+      font: { family: inherit, size: 10.5px, weight: 500 }
+      cursor: pointer
+    }
+    style variant hovered {
+      color: theme.ink
+    }
+    style variant active {
+      background: rgba(255, 255, 255, 0.14)
+      color: theme.ink
+    }
+    slot children {
+      text "Fill"
+    }
+  }
+}
+
+public component PreviewExitBtn {
+  variant hovered trigger { hover }
+
+  render button root(type: "button") {
+    style {
+      display: inline-flex
+      alignItems: center
+      gap: 5px
+      height: 24px
+      padding: { x: 9px, y: 0 }
+      radius: theme.radiusPill
+      border: { width: 1px, style: solid, color: rgba(255, 255, 255, 0.14) }
+      background: rgba(255, 255, 255, 0.08)
+      color: theme.ink
+      font: { family: inherit, size: 11px, weight: 530 }
+      cursor: pointer
+      transition: background 100ms ease
+    }
+    style variant hovered {
+      background: rgba(255, 255, 255, 0.16)
+    }
+    slot children {
+      text "Edit"
+    }
+  }
+}
+
+public component PreviewLaunchBtn {
+  variant hovered trigger { hover }
+
+  render button root(type: "button") {
+    style {
+      display: inline-flex
+      alignItems: center
+      gap: 5px
+      height: 24px
+      padding: { x: 9px, y: 0 }
+      radius: theme.radiusPill
+      border: { width: 1px, style: solid, color: rgba(110, 231, 183, 0.28) }
+      background: rgba(110, 231, 183, 0.11)
+      color: #a7f3d0
+      font: { family: inherit, size: 11px, weight: 540 }
+      cursor: pointer
+      transition: background 110ms ease, border-color 110ms ease, color 110ms ease
+    }
+    style variant hovered {
+      background: rgba(110, 231, 183, 0.22)
+      border: { width: 1px, style: solid, color: rgba(110, 231, 183, 0.48) }
+      color: #ecfdf5
+    }
+    slot icon
+    slot children {
+      text "Preview"
+    }
+  }
+}

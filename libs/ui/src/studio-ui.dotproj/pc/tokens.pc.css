@@ -1,0 +1,26 @@
+:root {
+  --bg: #0a0a0d;
+  --surface: #121216;
+  --surfaceHover: #1c1c22;
+  --border: #24242c;
+  --borderStrong: #343440;
+  --ink: #f3f2ed;
+  --prose: #d4d3ce;
+  --muted: #8d8c88;
+  --faint: #5f5e5a;
+  --componentInk: #e9d5ff;
+  --instanceInk: #dfc3ff;
+  --slotBlue: #6095ff;
+  --slotText: #bfdbfe;
+  --canvasGreen: #6ee7b7;
+  --dangerInk: #fca5a5;
+  --space1: 4px;
+  --space2: 8px;
+  --space3: 12px;
+  --radiusSm: 5px;
+  --radiusMd: 8px;
+  --radiusPill: 999px;
+  --text2xs: 10px;
+  --textXs: 11.5px;
+  --textSm: 12px;
+}

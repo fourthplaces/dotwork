@@ -1,0 +1,273 @@
+target html
+
+import "./tokens.pc" as theme
+import "./primitives.pc" as ui
+import "./left-sidebar.pc" as sidebar
+import "./preview-hud.pc" as preview
+
+/**
+ * Self-hosted Dotwork Studio UI Showcase — every component below is real `.pc`
+ * compiled straight into `@dotwork/ui` via `pc-react`!
+ * @frame(x: 32, y: 32, width: 960, height: 680)
+ */
+public component StudioShowcase {
+  render div stage {
+    style {
+      display: flex
+      flexDirection: column
+      gap: 20px
+      padding: { x: 24px, y: 24px }
+      background: theme.bg
+      color: theme.ink
+      font: { family: "Inter, -apple-system, sans-serif", size: theme.textSm }
+      minHeight: 640px
+    }
+
+    div header {
+      style {
+        display: flex
+        alignItems: center
+        justifyContent: space-between
+        padding: { bottom: 12px }
+        borderBottom: { width: 1px, style: solid, color: theme.border }
+      }
+      span title {
+        style {
+          font: { size: 14px, weight: 600 }
+          color: theme.ink
+        }
+        text "Dotwork Studio UI · 100% Paperclip Self-Hosted"
+      }
+      ui.BadgePill(tone: "active") {
+        text "Live MCP Streamed"
+      }
+    }
+
+    div grid {
+      style {
+        display: flex
+        gap: 20px
+        alignItems: flex-start
+        flexWrap: wrap
+      }
+
+      div leftPanelCard {
+        style {
+          width: 268px
+          radius: 12px
+          border: { width: 1px, style: solid, color: theme.border }
+          background: theme.surface
+          overflow: hidden
+          shadow: { x: 0, y: 18px, blur: 48px, color: rgba(0, 0, 0, 0.55) }
+        }
+
+        sidebar.SidebarTabBar {
+          insert tabs {
+            sidebar.SidebarTab(active: true) {
+              text "Layers"
+            }
+            sidebar.SidebarTab {
+              text "Components"
+              insert count {
+                ui.BadgePill {
+                  text "33"
+                }
+              }
+            }
+          }
+        }
+
+        sidebar.ComponentDrillBar {
+          insert title {
+            text "GlowOrb · Component"
+          }
+          insert action {
+            ui.BadgePill(tone: "slot") {
+              text "+ Slot"
+            }
+          }
+        }
+
+        div treeBody {
+          style {
+            display: flex
+            flexDirection: column
+            gap: 2px
+            padding: { x: 4px, y: 6px }
+          }
+
+          sidebar.LayerRow(kind: "canvas", depth: 0, activeCanvas: true) {
+            text "Zero · Brilliant Nothing"
+            insert badge {
+              ui.BadgePill(tone: "active") {
+                text "Active"
+              }
+            }
+          }
+
+          sidebar.LayerRow(kind: "instance", depth: 1, selected: true) {
+            text "stillness_ripples"
+            insert badge {
+              ui.BadgePill(tone: "slot") {
+                text "1 slot"
+              }
+            }
+          }
+
+          sidebar.LayerRow(kind: "insert", depth: 2, emptySlot: true) {
+            text "children"
+            insert badge {
+              ui.BadgePill(tone: "slot") {
+                text "+ Fill"
+              }
+            }
+          }
+
+          sidebar.LayerRow(kind: "instance", depth: 1, drop: "inside") {
+            text "bindu_core"
+          }
+
+          sidebar.LayerRow(kind: "canvas", depth: 0) {
+            text "Resistance · The Figure-8"
+          }
+
+          sidebar.LayerRow(kind: "canvas", depth: 0) {
+            text "The Door · Neither Holding"
+          }
+        }
+      }
+
+      div rightColumn {
+        style {
+          flex: 1
+          minWidth: 340px
+          display: flex
+          flexDirection: column
+          gap: 18px
+        }
+
+        div previewSection {
+          style {
+            display: flex
+            flexDirection: column
+            gap: 10px
+            padding: 16px
+            radius: 12px
+            border: { width: 1px, style: solid, color: theme.border }
+            background: theme.surface
+          }
+
+          span previewLabel {
+            style {
+              font: { size: theme.text2xs, weight: 600, letterSpacing: 0.06em }
+              textTransform: uppercase
+              color: theme.faint
+            }
+            text "Universal Interactive Preview HUD (⌘P)"
+          }
+
+          div hudInlineWrap {
+            style {
+              display: flex
+              alignItems: center
+              gap: 8px
+              flexWrap: wrap
+            }
+            preview.PreviewLaunchBtn {
+              text "Preview"
+            }
+            preview.PreviewCanvasTrigger {
+              insert index {
+                ui.BadgePill {
+                  text "2/6"
+                }
+              }
+              insert label {
+                text "Resistance · The Figure-8"
+              }
+            }
+            preview.PreviewViewportGroup
+            preview.PreviewExitBtn {
+              text "Edit · Esc"
+            }
+          }
+        }
+
+        div tokensSection {
+          style {
+            display: flex
+            flexDirection: column
+            gap: 10px
+            padding: 16px
+            radius: 12px
+            border: { width: 1px, style: solid, color: theme.border }
+            background: theme.surface
+          }
+
+          span tokensLabel {
+            style {
+              font: { size: theme.text2xs, weight: 600, letterSpacing: 0.06em }
+              textTransform: uppercase
+              color: theme.faint
+            }
+            text "Shared Paperclip Tokens (tokens.pc · target any)"
+          }
+
+          div swatchRow {
+            style {
+              display: flex
+              gap: 8px
+              flexWrap: wrap
+            }
+            ui.BadgePill(tone: "component") {
+              text "componentInk"
+            }
+            ui.BadgePill(tone: "slot") {
+              text "slotBlue"
+            }
+            ui.BadgePill(tone: "active") {
+              text "canvasGreen"
+            }
+            ui.BadgePill {
+              text "monochrome Geist"
+            }
+          }
+        }
+
+        div contextMenuSection {
+          style {
+            width: 224px
+            padding: 6px
+            radius: 10px
+            border: { width: 1px, style: solid, color: theme.borderStrong }
+            background: rgba(18, 18, 22, 0.96)
+            display: flex
+            flexDirection: column
+            gap: 2px
+          }
+          ui.MenuHeading {
+            text "Layer Actions"
+          }
+          ui.MenuRow {
+            text "Create Component"
+            insert meta {
+              ui.BadgePill {
+                text "⌥⌘K"
+              }
+            }
+          }
+          ui.MenuRow {
+            text "Convert to Slot"
+          }
+          ui.MenuRow {
+            text "Edit Main Component"
+          }
+          ui.MenuDivider
+          ui.MenuRow(danger: true) {
+            text "Delete Layer"
+          }
+        }
+      }
+    }
+  }
+}

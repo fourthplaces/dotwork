@@ -39,6 +39,7 @@ pub struct ReactorReport {
     pub bundle_ok: bool,
     pub bundler: Option<String>,
     pub html_output: Option<paperclip_html::HtmlCssOutput>,
+    pub html_outputs_by_canvas: BTreeMap<String, paperclip_html::HtmlCssOutput>,
     pub html_patches: Option<Vec<paperclip_html::HtmlPatch>>,
     pub html_patches_by_canvas: BTreeMap<String, Vec<paperclip_html::HtmlPatch>>,
     pub nodes: Option<Vec<paperclip_engine::RenderedNode>>,
@@ -193,6 +194,53 @@ impl WorkspaceReactor for PaperclipSyncReactor {
 
 /// HTML / React Engine Reactor: lowers affected `target html` canvases, diffs against
 /// `html_cache`, and emits minimal incremental `HtmlPatch`es!
+#[derive(Default)]
+pub struct HtmlDiffBatch {
+    pub html_output: Option<paperclip_html::HtmlCssOutput>,
+    pub html_outputs_by_canvas: BTreeMap<String, paperclip_html::HtmlCssOutput>,
+    pub html_patches: Option<Vec<paperclip_html::HtmlPatch>>,
+    pub html_patches_by_canvas: BTreeMap<String, Vec<paperclip_html::HtmlPatch>>,
+    pub nodes: Option<Vec<paperclip_engine::RenderedNode>>,
+    pub total_patches: usize,
+}
+
+/// Shared lowering + incremental `HtmlPatch` diffing kernel used by both committed
+/// `HtmlReactor` updates and ephemeral live-streaming `dotwork_pc_stream` updates.
+pub fn lower_and_diff_html_entries(
+    mem: &paperclip::MemoryFileLoader,
+    html_entries: &[String],
+    html_cache: &mut BTreeMap<String, paperclip_html::HtmlCssOutput>,
+) -> HtmlDiffBatch {
+    let mut batch = HtmlDiffBatch::default();
+    for html_path in html_entries {
+        if let Ok(graph) = paperclip::PcGraph::load(html_path, mem) {
+            if let Ok(next_out) = paperclip_html::lower_html_css(&graph) {
+                if let Some(prev_out) = html_cache.get(html_path) {
+                    let patches = paperclip_html::diff_html(prev_out, &next_out);
+                    batch.total_patches += patches.len();
+                    if batch.html_patches.is_none() {
+                        batch.html_patches = Some(patches.clone());
+                    }
+                    batch
+                        .html_patches_by_canvas
+                        .insert(html_path.clone(), patches);
+                }
+                if batch.nodes.is_none() {
+                    batch.nodes = Some(paperclip_html::build_html_rendered_tree(&next_out));
+                }
+                html_cache.insert(html_path.clone(), next_out.clone());
+                batch
+                    .html_outputs_by_canvas
+                    .insert(html_path.clone(), next_out.clone());
+                if batch.html_output.is_none() {
+                    batch.html_output = Some(next_out);
+                }
+            }
+        }
+    }
+    batch
+}
+
 struct HtmlReactor;
 
 impl WorkspaceReactor for HtmlReactor {
@@ -216,7 +264,6 @@ impl WorkspaceReactor for HtmlReactor {
         let mem = pc_loader_from_workspace(ctx.workspace);
 
         let mut html_entries = Vec::new();
-        let mut include_all_html = false;
         let mut primary_target = "any".to_string();
 
         for rel in &rels {
@@ -229,51 +276,37 @@ impl WorkspaceReactor for HtmlReactor {
             if primary_target == "any" && target != "any" {
                 primary_target = target.to_string();
             }
-            if target == "html" {
-                if !html_entries.contains(rel) {
-                    html_entries.push(rel.clone());
-                }
-            } else if target == "any" {
-                include_all_html = true;
+            if target == "html" && !html_entries.contains(rel) {
+                html_entries.push(rel.clone());
             }
         }
-        if include_all_html {
-            for entry in ctx.pc_entries.iter() {
-                if entry.target == "html" && !html_entries.contains(&entry.path) {
-                    html_entries.push(entry.path.clone());
-                }
+        // Dependent fan-out: any `.pc` change (tokens, shared primitives, child components)
+        // re-lowers and incrementally diffs every `target html` canvas in the workspace!
+        for entry in ctx.pc_entries.iter() {
+            if entry.target == "html" && !html_entries.contains(&entry.path) {
+                html_entries.push(entry.path.clone());
             }
         }
 
-        for html_path in &html_entries {
-            if let Ok(graph) = paperclip::PcGraph::load(html_path, &mem) {
-                if let Ok(next_out) = paperclip_html::lower_html_css(&graph) {
-                    if let Some(prev_out) = ctx.html_cache.get(html_path) {
-                        let patches = paperclip_html::diff_html(prev_out, &next_out);
-                        if report.html_patches.is_none() {
-                            report.html_patches = Some(patches.clone());
-                        }
-                        report
-                            .html_patches_by_canvas
-                            .insert(html_path.clone(), patches);
-                    }
-                    if report.nodes.is_none() {
-                        report.nodes = Some(paperclip_html::build_html_rendered_tree(&next_out));
-                    }
-                    ctx.html_cache.insert(html_path.clone(), next_out.clone());
-                    if report.html_output.is_none() {
-                        report.html_output = Some(next_out);
-                    }
-                    report.hot_reloaded = true;
-                    report.outputs.insert(
-                        self.id().to_string(),
-                        json!({
-                            "canvas": html_path,
-                            "patchCount": report.html_patches_by_canvas.get(html_path.as_str()).map_or(0, Vec::len),
-                        }),
-                    );
-                }
+        let batch = lower_and_diff_html_entries(&mem, &html_entries, ctx.html_cache);
+        if !batch.html_outputs_by_canvas.is_empty() {
+            if let Some(first_canvas) = batch.html_outputs_by_canvas.keys().next() {
+                report.outputs.insert(
+                    self.id().to_string(),
+                    json!({
+                        "canvas": first_canvas,
+                        "patchCount": batch.html_patches_by_canvas.get(first_canvas.as_str()).map_or(0, Vec::len),
+                    }),
+                );
             }
+            report.html_output = batch.html_output;
+            report.html_outputs_by_canvas = batch.html_outputs_by_canvas;
+            report.html_patches = batch.html_patches;
+            report.html_patches_by_canvas = batch.html_patches_by_canvas;
+            if report.nodes.is_none() {
+                report.nodes = batch.nodes;
+            }
+            report.hot_reloaded = true;
         }
 
         if let Some(first_rel) = rels.first() {
@@ -290,6 +323,8 @@ impl WorkspaceReactor for HtmlReactor {
                     "target": target,
                     "hotReloaded": report.hot_reloaded,
                     "diagnostics": report.pc_diagnostics,
+                    "htmlOutput": report.html_output,
+                    "htmlOutputsByCanvas": report.html_outputs_by_canvas,
                     "htmlPatches": report.html_patches,
                     "htmlPatchesByCanvas": report.html_patches_by_canvas,
                     "rev": ctx.rev,

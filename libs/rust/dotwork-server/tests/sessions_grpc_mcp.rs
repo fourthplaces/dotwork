@@ -1036,6 +1036,58 @@ public component InteractiveCard {
 }
 
 #[tokio::test]
+async fn streaming_pc_chunks_emit_incremental_html_patches_and_update_live_tree() {
+    let store = SessionStore::new(
+        LlmDesignerProvider::from_env(),
+        AutoVisionProvider::from_env(),
+        false,
+    );
+    let (sid, _, _) = store
+        .open_session(OpenSessionInput {
+            source_path: Some(currents_dir()),
+            ..Default::default()
+        })
+        .expect("open session");
+
+    // 1. Seed a shared tokens file and an HTML canvas importing it
+    store
+        .write_pc_file(&sid, "tokens.pc", "target any\npublic token accent = #6095ff\n", "ai")
+        .expect("write tokens.pc");
+    store
+        .write_pc_file(
+            &sid,
+            "panel.pc",
+            "target html\nimport \"./tokens.pc\" as theme\npublic component Panel {\n  render div root {\n    style { color: theme.accent }\n    text \"Initial\"\n  }\n}\n",
+            "ai",
+        )
+        .expect("write panel.pc");
+
+    // 2. Stream a partial/unclosed mid-token edit directly via stream_pc_chunk (no undo spam!)
+    let partial = "target html\nimport \"./tokens.pc\" as theme\npublic component Panel {\n  render div root {\n    style { color: theme.accent }\n    text \"Streaming Live\"\n    div badge {\n      style { padding: 4px\n";
+    let res = store
+        .stream_pc_chunk(&sid, "panel.pc", "replace", partial, "mcp")
+        .expect("stream partial chunk");
+    assert_eq!(res["applied"], true);
+    assert_eq!(res["recovered"], true);
+
+    // Live pc-tree immediately reflects the streamed `badge` element!
+    let tree = store
+        .pc_layer_tree(&sid, Some("panel.pc"))
+        .expect("live pc_layer_tree during stream");
+    let tree_json = serde_json::to_string(&tree).unwrap();
+    assert!(tree_json.contains("badge"), "expected streamed badge in pc-tree: {tree_json}");
+
+    // 3. Commit flushes cleanly into workspace as one undoable checkpoint
+    let final_src = "target html\nimport \"./tokens.pc\" as theme\npublic component Panel {\n  render div root {\n    style { color: theme.accent }\n    text \"Committed Live\"\n  }\n}\n";
+    let commit = store
+        .stream_pc_chunk(&sid, "panel.pc", "commit", final_src, "mcp")
+        .expect("commit streamed pc");
+    assert_eq!(commit["applied"], true);
+    let persisted = store.read_pc_file(&sid, "panel.pc").unwrap().unwrap();
+    assert!(persisted.contains("Committed Live"));
+}
+
+#[tokio::test]
 async fn custom_project_engine_registers_schema_bundles_esm_and_compiles_pc() {
     let store = SessionStore::new(
         LlmDesignerProvider::from_env(),

@@ -135,6 +135,10 @@ pub fn session_routes_inner(store: Arc<SessionStore>) -> Router {
             post(validate_pc_workspace),
         )
         .route(
+            "/api/dotwork/sessions/{id}/pc/stream",
+            post(stream_pc_chunk),
+        )
+        .route(
             "/api/dotwork/sessions/{id}/pc/{*path}",
             get(read_pc_file).put(write_pc_file),
         )
@@ -1349,6 +1353,30 @@ async fn compile_pc_file(
             "path": path,
             "compiled": compiled,
         })),
+        Err(e) => err_json(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn stream_pc_chunk(
+    State(store): State<Arc<SessionStore>>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Response {
+    let val: Value = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(e) => return err_json(StatusCode::BAD_REQUEST, format!("Invalid JSON: {e}")),
+    };
+    let Some(path) = val.get("path").and_then(Value::as_str) else {
+        return err_json(StatusCode::BAD_REQUEST, "Missing \"path\" field.");
+    };
+    let mode = val
+        .get("mode")
+        .and_then(Value::as_str)
+        .unwrap_or("replace");
+    let chunk = val.get("chunk").and_then(Value::as_str).unwrap_or("");
+    let author = val.get("author").and_then(Value::as_str).unwrap_or("stream");
+    match store.stream_pc_chunk(&id, path, mode, chunk, author) {
+        Ok(result) => ok_json(result),
         Err(e) => err_json(StatusCode::BAD_REQUEST, e),
     }
 }

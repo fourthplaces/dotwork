@@ -1,0 +1,362 @@
+target html
+
+import "./tokens.pc" as theme
+import "./primitives.pc" as ui
+
+/**
+ * Framer-grade Left Sidebar (`Layers | Components | Slots`) authored in 100% Paperclip.
+ * Compiled via `pc-react` into `left-sidebar.pc.tsx` + hash-scoped `left-sidebar.pc.css`.
+ */
+public component SidebarTabBar {
+  render div root {
+    style {
+      display: flex
+      alignItems: center
+      justifyContent: space-between
+      gap: 6px
+      padding: { top: 6px, right: 8px, bottom: 5px, left: 8px }
+      borderBottom: { width: 1px, style: solid, color: theme.border }
+    }
+
+    div tabs {
+      style {
+        display: inline-flex
+        alignItems: center
+        gap: 2px
+        padding: 2px
+        radius: 7px
+        background: rgba(255, 255, 255, 0.04)
+      }
+      slot tabs {
+        SidebarTab(active: true) {
+          text "Layers"
+        }
+        SidebarTab {
+          text "Components"
+        }
+      }
+    }
+
+    slot actions
+  }
+}
+
+public component SidebarTab {
+  variant active
+  variant hovered trigger { hover }
+
+  render button root(type: "button") {
+    style {
+      display: inline-flex
+      alignItems: center
+      gap: 4px
+      height: 22px
+      padding: { x: 8px, y: 0 }
+      radius: theme.radiusSm
+      border: none
+      background: transparent
+      color: theme.muted
+      font: { family: inherit, size: 11px, weight: 500 }
+      cursor: pointer
+      transition: background 110ms ease, color 110ms ease
+    }
+    style variant hovered {
+      color: theme.ink
+    }
+    style variant active {
+      background: rgba(255, 255, 255, 0.1)
+      color: theme.ink
+      font: { weight: 550 }
+    }
+
+    slot children {
+      text "Layers"
+    }
+    slot count
+  }
+}
+
+public component ComponentDrillBar {
+  render div root {
+    style {
+      display: flex
+      alignItems: center
+      gap: 5px
+      padding: { x: 7px, y: 5px }
+      margin: { top: 4px, right: 5px, bottom: 2px, left: 5px }
+      radius: 6px
+      border: { width: 1px, style: solid, color: rgba(192, 132, 252, 0.28) }
+      background: rgba(192, 132, 252, 0.09)
+    }
+
+    slot back
+    slot icon
+    span title {
+      style {
+        flex: 1
+        minWidth: 0
+        overflow: hidden
+        textOverflow: ellipsis
+        whiteSpace: nowrap
+        font: { size: theme.textXs, weight: 560 }
+        color: #f3e8ff
+      }
+      slot title {
+        text "TheLuminousCenterSeed"
+      }
+    }
+    slot action
+  }
+}
+
+public component LayerRow {
+  prop depth = 0
+  variant kind = canvas | component | instance | slot | insert | element | text | plane | state | pass | mask | input | entity
+  variant selected
+  variant activeCanvas
+  variant emptySlot
+  variant dim
+  variant drop = none | before | inside | after
+  variant hovered trigger { hover }
+  variant focused trigger { ":focus-within" }
+
+  render div root {
+    style {
+      position: relative
+      display: flex
+      alignItems: center
+      gap: theme.space1
+      minHeight: 25px
+      padding: { top: 2px, right: 5px, bottom: 2px, left: calc(4px + depth * 12px) }
+      radius: theme.radiusSm
+      border: { width: 1px, style: solid, color: transparent }
+      color: theme.prose
+      font: { size: theme.textXs, weight: 430 }
+      cursor: pointer
+      userSelect: none
+      transition: background 90ms ease, color 90ms ease, border-color 90ms ease
+    }
+    style variant canvas {
+      font: { weight: 510 }
+    }
+    style variant component {
+      color: theme.componentInk
+      font: { weight: 500 }
+    }
+    style variant instance {
+      color: theme.instanceInk
+    }
+    style variant slot {
+      color: theme.slotText
+    }
+    style variant insert {
+      color: theme.muted
+    }
+    style variant emptySlot {
+      border: { width: 1px, style: dashed, color: rgba(96, 149, 255, 0.28) }
+      background: rgba(96, 149, 255, 0.04)
+      color: #93c5fd
+    }
+    style variant emptySlot + hovered {
+      border: { width: 1px, style: dashed, color: rgba(96, 149, 255, 0.54) }
+      background: rgba(96, 149, 255, 0.1)
+    }
+    style variant activeCanvas {
+      color: theme.ink
+      font: { weight: 530 }
+    }
+    style variant hovered {
+      background: rgba(236, 235, 230, 0.06)
+      color: theme.ink
+    }
+    style variant selected {
+      background: rgba(236, 235, 230, 0.12)
+      color: theme.ink
+      font: { weight: 520 }
+    }
+    style variant selected + hovered {
+      background: rgba(236, 235, 230, 0.15)
+    }
+    style variant dim {
+      opacity: 0.42
+    }
+    style variant inside {
+      background: rgba(96, 149, 255, 0.14)
+      shadow: { inset: true, x: 0, y: 0, blur: 0, spread: 1.5px, color: rgba(96, 149, 255, 0.82) }
+    }
+
+    div dropLine {
+      style {
+        display: none
+        position: absolute
+        left: 8px
+        right: 6px
+        height: 2px
+        radius: 1px
+        background: theme.slotBlue
+        pointerEvents: none
+        zIndex: 2
+      }
+      style variant before {
+        display: block
+        top: -1px
+      }
+      style variant after {
+        display: block
+        bottom: -1px
+      }
+    }
+
+    slot guides
+    slot chevron
+    slot icon
+
+    span label {
+      style {
+        flex: 1
+        minWidth: 0
+        overflow: hidden
+        textOverflow: ellipsis
+        whiteSpace: nowrap
+        lineHeight: 1.3
+      }
+      slot children {
+        text "Zero · Brilliant Nothing"
+      }
+    }
+
+    slot extra
+    slot badge
+
+    div actions {
+      style {
+        display: inline-flex
+        alignItems: center
+        gap: 1px
+        flexShrink: 0
+        marginLeft: auto
+        opacity: 0
+        pointerEvents: none
+        transition: opacity 90ms ease
+      }
+      style variant hovered {
+        opacity: 1
+        pointerEvents: auto
+      }
+      style variant focused {
+        opacity: 1
+        pointerEvents: auto
+      }
+      style variant emptySlot {
+        opacity: 1
+        pointerEvents: auto
+      }
+      style variant dim {
+        opacity: 1
+        pointerEvents: auto
+      }
+      slot actions
+    }
+  }
+}
+
+public component ComponentDefRow {
+  variant hovered trigger { hover }
+  variant focused trigger { ":focus-within" }
+
+  render div root {
+    style {
+      position: relative
+      display: flex
+      alignItems: center
+      gap: 5px
+      minHeight: 26px
+      padding: { top: 2px, right: 6px, bottom: 2px, left: 6px }
+      radius: theme.radiusSm
+      color: theme.componentInk
+      font: { size: theme.textXs, weight: 500 }
+      cursor: pointer
+      userSelect: none
+      transition: background 90ms ease, color 90ms ease
+    }
+    style variant hovered {
+      background: rgba(236, 235, 230, 0.06)
+      color: #f3e8ff
+    }
+
+    slot icon
+    span label {
+      style {
+        flex: 1
+        minWidth: 0
+        overflow: hidden
+        textOverflow: ellipsis
+        whiteSpace: nowrap
+      }
+      slot children {
+        text "ConcentricStillnessRipples"
+      }
+    }
+    slot meta
+    div actions {
+      style {
+        display: inline-flex
+        alignItems: center
+        gap: 2px
+        flexShrink: 0
+        opacity: 0
+        pointerEvents: none
+        transition: opacity 90ms ease
+      }
+      style variant hovered {
+        opacity: 1
+        pointerEvents: auto
+      }
+      style variant focused {
+        opacity: 1
+        pointerEvents: auto
+      }
+      slot actions
+    }
+  }
+}
+
+public component RowIconAction {
+  variant tone = neutral | slot | danger
+  variant hovered trigger { hover }
+
+  render button root(type: "button") {
+    style {
+      display: inline-flex
+      alignItems: center
+      justifyContent: center
+      width: 20px
+      height: 20px
+      border: none
+      radius: 4px
+      background: transparent
+      color: theme.muted
+      cursor: pointer
+      transition: color 90ms ease, background 90ms ease
+    }
+    style variant hovered {
+      background: rgba(236, 235, 230, 0.1)
+      color: theme.ink
+    }
+    style variant slot {
+      color: #93c5fd
+    }
+    style variant slot + hovered {
+      background: rgba(96, 149, 255, 0.2)
+      color: #eff6ff
+    }
+    style variant danger + hovered {
+      background: rgba(255, 92, 92, 0.16)
+      color: theme.dangerInk
+    }
+
+    slot children {
+      text "+"
+    }
+  }
+}

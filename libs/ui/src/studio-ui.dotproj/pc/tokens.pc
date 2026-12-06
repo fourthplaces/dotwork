@@ -1,0 +1,32 @@
+target any
+
+/**
+ * Monochrome Geist + Semantic Accent Design Tokens for Dotwork Studio.
+ * Portable across Web (`paperclip-html`), GPU Skins, Brushwork, and SwiftUI.
+ */
+public token bg           = #0a0a0d
+public token surface      = #121216
+public token surfaceHover = #1c1c22
+public token border       = #24242c
+public token borderStrong = #343440
+public token ink          = #f3f2ed
+public token prose        = #d4d3ce
+public token muted        = #8d8c88
+public token faint        = #5f5e5a
+
+public token componentInk = #e9d5ff
+public token instanceInk  = #dfc3ff
+public token slotBlue     = #6095ff
+public token slotText     = #bfdbfe
+public token canvasGreen  = #6ee7b7
+public token dangerInk    = #fca5a5
+
+public token space1       = 4px
+public token space2       = 8px
+public token space3       = 12px
+public token radiusSm     = 5px
+public token radiusMd     = 8px
+public token radiusPill   = 999px
+public token text2xs      = 10px
+public token textXs       = 11.5px
+public token textSm       = 12px

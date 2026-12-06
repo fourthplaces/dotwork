@@ -224,8 +224,8 @@ public component StatusToast {
     assert!(tsx.contains("import * as _script_0 from \"./StatusToast.controller\";"));
     assert!(tsx.contains("export type BaseStatusToastProps = {"));
     assert!(tsx.contains("icon?: React.ReactNode;"));
-    assert!(tsx.contains("dismissBtn?: { as?: React.ElementType; className?: string } & React.ButtonHTMLAttributes<HTMLButtonElement>;"));
-    assert!(tsx.contains("docsLink?: { as?: React.ElementType; className?: string } & React.AnchorHTMLAttributes<HTMLAnchorElement>;"));
+    assert!(tsx.contains("dismissBtn?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.ButtonHTMLAttributes<HTMLButtonElement>;"));
+    assert!(tsx.contains("docsLink?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.AnchorHTMLAttributes<HTMLAnchorElement>;"));
     assert!(tsx.contains("statusBadge?: { as?: React.ElementType; className?: string } & Partial<React.ComponentProps<typeof Badge>>;"));
     assert!(tsx.contains("$$scopeClassName?: string;"));
     assert!(tsx.contains("href={props.docsUrl ?? \"https://dotwork.app\"}"));
@@ -252,4 +252,132 @@ public component StatusToast {
     let dts = emit_react_dts(&out);
     assert!(dts.contains("export type BaseStatusToastProps = {"));
     assert!(dts.contains("export declare const StatusToast:"));
+}
+
+#[test]
+fn cross_file_pc_imports_bare_prop_calc_and_public_token_exports() {
+    let tokens_pc = r#"
+target any
+public token ink = #f3f2ed
+public token slotBlue = #6095ff
+public token space1 = 4px
+"#;
+    let primitives_pc = r#"
+target html
+import "./tokens.pc" as theme
+public component Pill {
+  prop label = "Active"
+  render span root {
+    style {
+      color: theme.ink
+      padding: { x: theme.space1, y: 2px }
+    }
+    text label
+  }
+}
+"#;
+    let sidebar_pc = r#"
+target html
+import "./tokens.pc" as theme
+import "./primitives.pc" as ui
+
+public component LayerRow {
+  prop depth = 0
+  variant selected
+  variant hovered trigger { hover }
+
+  render div root {
+    style {
+      display: flex
+      alignItems: center
+      gap: theme.space1
+      padding: { y: 2px, right: 5px, left: calc(4px + depth * 12px) }
+      color: theme.ink
+    }
+    style variant selected {
+      border: { width: 1px, style: solid, color: theme.slotBlue }
+    }
+    ui.Pill badge(label: "Slot")
+    slot children {
+      text "Preview Row"
+    }
+  }
+}
+"#;
+
+    let mem = MemoryFileLoader::default()
+        .with_file("tokens.pc", tokens_pc)
+        .with_file("primitives.pc", primitives_pc)
+        .with_file("left-sidebar.pc", sidebar_pc);
+
+    let tok_graph = PcGraph::load("tokens.pc", &mem).unwrap();
+    let tok_out = lower_html_css(&tok_graph).unwrap();
+    let tok_tsx = emit_react_tsx(&tok_out, "./tokens.pc.css");
+    assert!(tok_tsx.contains("export const ink = \"var(--ink)\";"), "{tok_tsx}");
+    assert!(tok_tsx.contains("export const slotBlue = \"var(--slotBlue)\";"), "{tok_tsx}");
+
+    let side_graph = PcGraph::load("left-sidebar.pc", &mem).unwrap();
+    let side_out = lower_html_css(&side_graph).unwrap();
+    assert!(
+        side_out.css.contains("calc(4px + var(--pc-depth, 0) * 12px)"),
+        "expected bare prop `depth` lowered inside calc():\n{}",
+        side_out.css
+    );
+    let side_tsx = emit_react_tsx(&side_out, "./left-sidebar.pc.css");
+    assert!(
+        side_tsx.contains("import * as ui from \"./primitives.pc.tsx\";"),
+        "{side_tsx}"
+    );
+    assert!(side_tsx.contains("<ui.Pill $$scopeClassName="), "{side_tsx}");
+    assert!(side_tsx.contains("\"--pc-depth\": props.depth"), "{side_tsx}");
+    assert!(side_tsx.contains("...props.root?.style"), "{side_tsx}");
+}
+
+#[test]
+fn slot_shadowed_element_names_and_unused_imports_stay_type_safe() {
+    let helper_pc = r#"
+target html
+public component Unused {
+  render span root { text "Unused" }
+}
+"#;
+    let bar_pc = r#"
+target html
+import "./helper.pc" as unused
+
+public component ActionBar {
+  render div root {
+    div actions {
+      style { display: flex }
+      slot actions
+    }
+    button primaryBtn(type: "button") {
+      text "Go"
+    }
+  }
+}
+"#;
+    let mem = MemoryFileLoader::default()
+        .with_file("helper.pc", helper_pc)
+        .with_file("bar.pc", bar_pc);
+    let graph = PcGraph::load("bar.pc", &mem).unwrap();
+    let out = lower_html_css(&graph).unwrap();
+    let tsx = emit_react_tsx(&out, "./bar.pc.css");
+    assert!(
+        !tsx.contains("import * as unused"),
+        "unused .pc namespace imports should be omitted:\n{tsx}"
+    );
+    assert!(
+        !tsx.contains("props.actions?.as") && !tsx.contains("props.actions?.className"),
+        "named element shadowed by a same-name slot must not emit element-override prop access:\n{tsx}"
+    );
+    assert!(tsx.contains("actions?: React.ReactNode;"), "{tsx}");
+    assert!(tsx.contains("{props.actions}"), "{tsx}");
+    // Default attrs precede `{..._omit(props.primaryBtn, ...)}` so caller overrides win
+    let type_idx = tsx.find("type=\"button\"").expect("type attr");
+    let spread_idx = tsx.find("_omit(props.primaryBtn").expect("primaryBtn spread");
+    assert!(
+        type_idx < spread_idx,
+        "default HTML attrs should precede caller override spread:\n{tsx}"
+    );
 }

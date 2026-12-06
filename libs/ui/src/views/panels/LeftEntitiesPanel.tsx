@@ -3,6 +3,21 @@ import type { BoardCanvasItem, LayerNode } from '@dotwork/stage-protocol';
 import { FloatingPanel } from '../../primitives/FloatingPanel.tsx';
 import { IconButton } from '../../primitives/IconButton.tsx';
 import { IconCheck, IconChevron, IconEye, IconHome, IconPanelLeft, IconPlus, IconTrash } from '../../primitives/Icons.tsx';
+import {
+  BadgePill,
+  MenuDivider,
+  MenuHeading,
+  MenuRow,
+  PopoverSurface,
+} from '../../studio-ui.dotproj/pc/primitives.pc.tsx';
+import {
+  ComponentDefRow,
+  ComponentDrillBar,
+  LayerRow,
+  RowIconAction,
+  SidebarTab,
+  SidebarTabBar,
+} from '../../studio-ui.dotproj/pc/left-sidebar.pc.tsx';
 
 export type LeftEngineOption = {
   id: string;
@@ -357,8 +372,8 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
 
   const engineMenuRef = useRef<HTMLDivElement | null>(null);
   const addMenuRef = useRef<HTMLDivElement | null>(null);
-  const ctxMenuRef = useRef<HTMLDivElement | null>(null);
-  const slotFillMenuRef = useRef<HTMLDivElement | null>(null);
+  const ctxMenuRef = useRef<HTMLElement | null>(null);
+  const slotFillMenuRef = useRef<HTMLElement | null>(null);
 
   const componentDefs = props.componentDefinitions ?? [];
   const editingComponent = useMemo(
@@ -931,236 +946,249 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
 
       {/* Framer-style Layers | Components segmented bar + Add action */}
       {showSegmentedTabs ? (
-        <div className="dw-left-tab-bar" role="tablist" aria-label="Explorer view">
-          <div className="dw-left-tabs">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={sidebarTab === 'layers'}
-              className={`dw-left-tab${sidebarTab === 'layers' ? ' dw-left-tab--active' : ''}`}
-              data-testid="left-tab-layers"
-              onClick={() => setSidebarTab('layers')}
-            >
-              Layers
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={sidebarTab === 'components'}
-              className={`dw-left-tab${sidebarTab === 'components' ? ' dw-left-tab--active' : ''}`}
-              data-testid="left-tab-components"
-              onClick={() => {
-                setEditingComponentId(null);
-                setSidebarTab('components');
-              }}
-            >
-              <span>Components</span>
-              {componentDefs.length > 0 ? (
-                <span className="dw-left-tab-count">{componentDefs.length}</span>
-              ) : null}
-            </button>
-          </div>
+        <SidebarTabBar
+          root={{ role: 'tablist', 'aria-label': 'Explorer view' }}
+          tabs={
+            <>
+              <SidebarTab
+                active={sidebarTab === 'layers'}
+                root={{
+                  role: 'tab',
+                  'aria-selected': sidebarTab === 'layers',
+                  'data-testid': 'left-tab-layers',
+                  onClick: () => setSidebarTab('layers'),
+                }}
+              >
+                Layers
+              </SidebarTab>
+              <SidebarTab
+                active={sidebarTab === 'components'}
+                root={{
+                  role: 'tab',
+                  'aria-selected': sidebarTab === 'components',
+                  'data-testid': 'left-tab-components',
+                  onClick: () => {
+                    setEditingComponentId(null);
+                    setSidebarTab('components');
+                  },
+                }}
+                count={
+                  componentDefs.length > 0 ? (
+                    <BadgePill>{componentDefs.length}</BadgePill>
+                  ) : null
+                }
+              >
+                <span>Components</span>
+              </SidebarTab>
+            </>
+          }
+          actions={
+            hasAstAddMenu ? (
+              <div className="dw-layer-add-wrap" ref={addMenuRef}>
+                <button
+                  type="button"
+                  className="dw-section-add-btn"
+                  title="Add component, slot, or element"
+                  aria-label="Add layer"
+                  aria-haspopup="menu"
+                  aria-expanded={addMenuOpen}
+                  data-testid="add-layer-btn"
+                  onClick={() => {
+                    setAddMenuOpen((v) => !v);
+                    setAddMenuMode(sidebarTab === 'components' ? 'component' : 'main');
+                  }}
+                >
+                  <IconPlus />
+                </button>
 
-          {hasAstAddMenu ? (
-            <div className="dw-layer-add-wrap" ref={addMenuRef}>
+                {addMenuOpen ? (
+                  <PopoverSurface
+                    placement="absolute"
+                    root={{ role: 'menu', 'data-testid': 'add-layer-menu' }}
+                  >
+                    {addMenuMode === 'component' ? (
+                      <form
+                        className="dw-layer-popover-form"
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          handleSubmitNewComponent();
+                        }}
+                      >
+                        <div className="dw-layer-popover-label">New Component</div>
+                        <input
+                          type="text"
+                          className="dw-layer-popover-input"
+                          placeholder="e.g. GlowOrb"
+                          value={newCompName}
+                          autoFocus
+                          data-testid="new-component-name-input"
+                          onChange={(e) => setNewCompName(e.target.value)}
+                        />
+                        <div className="dw-layer-popover-actions">
+                          <button
+                            type="button"
+                            className="dw-layer-popover-btn"
+                            onClick={() => setAddMenuMode('main')}
+                          >
+                            Back
+                          </button>
+                          <button
+                            type="submit"
+                            className="dw-layer-popover-btn dw-layer-popover-btn--primary"
+                            data-testid="confirm-new-component-btn"
+                          >
+                            Create
+                          </button>
+                        </div>
+                      </form>
+                    ) : addMenuMode === 'slot' ? (
+                      <form
+                        className="dw-layer-popover-form"
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          handleSubmitNewSlot();
+                        }}
+                      >
+                        <div className="dw-layer-popover-label">Add Slot</div>
+                        <input
+                          type="text"
+                          className="dw-layer-popover-input"
+                          placeholder="e.g. children, header"
+                          value={newSlotName}
+                          autoFocus
+                          data-testid="new-slot-name-input"
+                          onChange={(e) => setNewSlotName(e.target.value)}
+                        />
+                        <div className="dw-layer-popover-actions">
+                          <button
+                            type="button"
+                            className="dw-layer-popover-btn"
+                            onClick={() => setAddMenuMode('main')}
+                          >
+                            Back
+                          </button>
+                          <button
+                            type="submit"
+                            className="dw-layer-popover-btn dw-layer-popover-btn--primary"
+                            data-testid="confirm-new-slot-btn"
+                          >
+                            Add
+                          </button>
+                        </div>
+                      </form>
+                    ) : (
+                      <>
+                        {actions?.onCreateComponent ? (
+                          <MenuRow
+                            root={{
+                              role: 'menuitem',
+                              'data-testid': 'add-menu-new-component',
+                              onClick: () => {
+                                setNewCompName('');
+                                setAddMenuMode('component');
+                              },
+                            }}
+                            icon={<LayerKindIcon kind="component" />}
+                          >
+                            New Component…
+                          </MenuRow>
+                        ) : null}
+
+                        {actions?.onAddSlot && defaultSlotParentId ? (
+                          <MenuRow
+                            root={{
+                              role: 'menuitem',
+                              'data-testid': 'add-menu-add-slot',
+                              onClick: () => {
+                                setNewSlotName('children');
+                                setAddMenuMode('slot');
+                              },
+                            }}
+                            icon={<LayerKindIcon kind="slot" />}
+                          >
+                            Add Slot…
+                          </MenuRow>
+                        ) : null}
+
+                        {actions?.onInsertElement ? (
+                          <MenuRow
+                            root={{
+                              role: 'menuitem',
+                              'data-testid': 'add-menu-add-element',
+                              onClick: () => {
+                                actions.onInsertElement?.('Entity', defaultInsertParentId);
+                                setAddMenuOpen(false);
+                              },
+                            }}
+                            icon={<LayerKindIcon kind="element" />}
+                          >
+                            Add Element
+                          </MenuRow>
+                        ) : null}
+
+                        {hasRealCanvases && props.onAddCanvas ? (
+                          <MenuRow
+                            root={{
+                              role: 'menuitem',
+                              'data-testid': 'add-canvas-btn',
+                              onClick: () => {
+                                props.onAddCanvas?.();
+                                setAddMenuOpen(false);
+                              },
+                            }}
+                            icon={<LayerKindIcon kind="entity" isFrame />}
+                          >
+                            Add Canvas
+                          </MenuRow>
+                        ) : null}
+
+                        {availableComponents.length > 0 && actions?.onInsertComponent ? (
+                          <>
+                            <MenuDivider />
+                            <MenuHeading>
+                              {activeSelectedLayer?.kind === 'insert'
+                                ? `Fill ${activeSelectedLayer.slotName ?? 'slot'}`
+                                : 'Insert Component'}
+                            </MenuHeading>
+                            {availableComponents.slice(0, 8).map((comp) => (
+                              <MenuRow
+                                key={comp.name}
+                                root={{
+                                  role: 'menuitem',
+                                  'data-testid': `add-menu-insert-${comp.name}`,
+                                  onClick: () => handleInsertComponentFromAddMenu(comp.name),
+                                }}
+                                icon={<LayerKindIcon kind="instance" />}
+                                meta={
+                                  comp.propCount > 0 ? (
+                                    <BadgePill>{comp.propCount}p</BadgePill>
+                                  ) : null
+                                }
+                              >
+                                {comp.label}
+                              </MenuRow>
+                            ))}
+                          </>
+                        ) : null}
+                      </>
+                    )}
+                  </PopoverSurface>
+                ) : null}
+              </div>
+            ) : hasRealCanvases && props.onAddCanvas ? (
               <button
                 type="button"
                 className="dw-section-add-btn"
-                title="Add component, slot, or element"
-                aria-label="Add layer"
-                aria-haspopup="menu"
-                aria-expanded={addMenuOpen}
-                data-testid="add-layer-btn"
-                onClick={() => {
-                  setAddMenuOpen((v) => !v);
-                  setAddMenuMode(sidebarTab === 'components' ? 'component' : 'main');
-                }}
+                title="Add canvas"
+                aria-label="Add canvas"
+                data-testid="add-canvas-btn"
+                onClick={props.onAddCanvas}
               >
                 <IconPlus />
               </button>
-
-              {addMenuOpen ? (
-                <div className="dw-layer-popover" role="menu" data-testid="add-layer-menu">
-                  {addMenuMode === 'component' ? (
-                    <form
-                      className="dw-layer-popover-form"
-                      onSubmit={(e) => {
-                        e.preventDefault();
-                        handleSubmitNewComponent();
-                      }}
-                    >
-                      <div className="dw-layer-popover-label">New Component</div>
-                      <input
-                        type="text"
-                        className="dw-layer-popover-input"
-                        placeholder="e.g. GlowOrb"
-                        value={newCompName}
-                        autoFocus
-                        data-testid="new-component-name-input"
-                        onChange={(e) => setNewCompName(e.target.value)}
-                      />
-                      <div className="dw-layer-popover-actions">
-                        <button
-                          type="button"
-                          className="dw-layer-popover-btn"
-                          onClick={() => setAddMenuMode('main')}
-                        >
-                          Back
-                        </button>
-                        <button
-                          type="submit"
-                          className="dw-layer-popover-btn dw-layer-popover-btn--primary"
-                          data-testid="confirm-new-component-btn"
-                        >
-                          Create
-                        </button>
-                      </div>
-                    </form>
-                  ) : addMenuMode === 'slot' ? (
-                    <form
-                      className="dw-layer-popover-form"
-                      onSubmit={(e) => {
-                        e.preventDefault();
-                        handleSubmitNewSlot();
-                      }}
-                    >
-                      <div className="dw-layer-popover-label">Add Slot</div>
-                      <input
-                        type="text"
-                        className="dw-layer-popover-input"
-                        placeholder="e.g. children, header"
-                        value={newSlotName}
-                        autoFocus
-                        data-testid="new-slot-name-input"
-                        onChange={(e) => setNewSlotName(e.target.value)}
-                      />
-                      <div className="dw-layer-popover-actions">
-                        <button
-                          type="button"
-                          className="dw-layer-popover-btn"
-                          onClick={() => setAddMenuMode('main')}
-                        >
-                          Back
-                        </button>
-                        <button
-                          type="submit"
-                          className="dw-layer-popover-btn dw-layer-popover-btn--primary"
-                          data-testid="confirm-new-slot-btn"
-                        >
-                          Add
-                        </button>
-                      </div>
-                    </form>
-                  ) : (
-                    <>
-                      {actions?.onCreateComponent ? (
-                        <button
-                          type="button"
-                          role="menuitem"
-                          className="dw-layer-menu-item"
-                          data-testid="add-menu-new-component"
-                          onClick={() => {
-                            setNewCompName('');
-                            setAddMenuMode('component');
-                          }}
-                        >
-                          <LayerKindIcon kind="component" />
-                          <span>New Component…</span>
-                        </button>
-                      ) : null}
-
-                      {actions?.onAddSlot && defaultSlotParentId ? (
-                        <button
-                          type="button"
-                          role="menuitem"
-                          className="dw-layer-menu-item"
-                          data-testid="add-menu-add-slot"
-                          onClick={() => {
-                            setNewSlotName('children');
-                            setAddMenuMode('slot');
-                          }}
-                        >
-                          <LayerKindIcon kind="slot" />
-                          <span>Add Slot…</span>
-                        </button>
-                      ) : null}
-
-                      {actions?.onInsertElement ? (
-                        <button
-                          type="button"
-                          role="menuitem"
-                          className="dw-layer-menu-item"
-                          data-testid="add-menu-add-element"
-                          onClick={() => {
-                            actions.onInsertElement?.('Entity', defaultInsertParentId);
-                            setAddMenuOpen(false);
-                          }}
-                        >
-                          <LayerKindIcon kind="element" />
-                          <span>Add Element</span>
-                        </button>
-                      ) : null}
-
-                      {hasRealCanvases && props.onAddCanvas ? (
-                        <button
-                          type="button"
-                          role="menuitem"
-                          className="dw-layer-menu-item"
-                          data-testid="add-canvas-btn"
-                          onClick={() => {
-                            props.onAddCanvas?.();
-                            setAddMenuOpen(false);
-                          }}
-                        >
-                          <LayerKindIcon kind="entity" isFrame />
-                          <span>Add Canvas</span>
-                        </button>
-                      ) : null}
-
-                      {availableComponents.length > 0 && actions?.onInsertComponent ? (
-                        <>
-                          <div className="dw-layer-menu-divider" />
-                          <div className="dw-layer-menu-heading">
-                            {activeSelectedLayer?.kind === 'insert'
-                              ? `Fill ${activeSelectedLayer.slotName ?? 'slot'}`
-                              : 'Insert Component'}
-                          </div>
-                          {availableComponents.slice(0, 8).map((comp) => (
-                            <button
-                              key={comp.name}
-                              type="button"
-                              role="menuitem"
-                              className="dw-layer-menu-item"
-                              data-testid={`add-menu-insert-${comp.name}`}
-                              onClick={() => handleInsertComponentFromAddMenu(comp.name)}
-                            >
-                              <LayerKindIcon kind="instance" />
-                              <span className="dw-layer-menu-label">{comp.label}</span>
-                              {comp.propCount > 0 ? (
-                                <span className="dw-layer-menu-meta">{comp.propCount}p</span>
-                              ) : null}
-                            </button>
-                          ))}
-                        </>
-                      ) : null}
-                    </>
-                  )}
-                </div>
-              ) : null}
-            </div>
-          ) : hasRealCanvases && props.onAddCanvas ? (
-            <button
-              type="button"
-              className="dw-section-add-btn"
-              title="Add canvas"
-              aria-label="Add canvas"
-              data-testid="add-canvas-btn"
-              onClick={props.onAddCanvas}
-            >
-              <IconPlus />
-            </button>
-          ) : null}
-        </div>
+            ) : null
+          }
+        />
       ) : (
         <div className="dw-section-label dw-section-label--action dw-layers-head">
           <span className="dw-layers-head-left">
@@ -1186,29 +1214,34 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
 
       {/* Framer-style Component Isolation Drill-In Breadcrumb */}
       {editingComponent && sidebarTab === 'layers' ? (
-        <div className="dw-comp-drill-bar" data-testid="component-drill-bar">
-          <button
-            type="button"
-            className="dw-comp-drill-back"
-            title="Back to Canvases"
-            onClick={() => setEditingComponentId(null)}
-          >
-            ←
-          </button>
-          <LayerKindIcon kind="component" />
-          <span className="dw-comp-drill-name">{editingComponent.name}</span>
-          {actions?.onAddSlot ? (
-            <button
-              type="button"
-              className="dw-comp-drill-slot-btn"
-              title="Add a Slot to this Component"
-              data-testid="drill-add-slot-btn"
-              onClick={() => actions.onAddSlot!(editingComponent.id, 'children')}
+        <ComponentDrillBar
+          root={{ 'data-testid': 'component-drill-bar' }}
+          back={
+            <RowIconAction
+              root={{
+                title: 'Back to Canvases',
+                onClick: () => setEditingComponentId(null),
+              }}
             >
-              + Slot
-            </button>
-          ) : null}
-        </div>
+              ←
+            </RowIconAction>
+          }
+          icon={<LayerKindIcon kind="component" />}
+          title={editingComponent.name}
+          action={
+            actions?.onAddSlot ? (
+              <button
+                type="button"
+                className="dw-comp-drill-slot-btn"
+                title="Add a Slot to this Component"
+                data-testid="drill-add-slot-btn"
+                onClick={() => actions.onAddSlot!(editingComponent.id, 'children')}
+              >
+                + Slot
+              </button>
+            ) : null
+          }
+        />
       ) : null}
 
       {/* Framer-style Components Tab */}
@@ -1236,55 +1269,60 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
               </div>
             ) : (
               filteredComponents.map((comp) => (
-                <div
+                <ComponentDefRow
                   key={comp.id}
-                  role="button"
-                  tabIndex={0}
-                  className="dw-entity-row dw-entity-row--component dw-comp-def-row"
-                  data-testid={`component-def-${comp.name}`}
-                  title={`${comp.name} · Click to inspect & edit slots`}
-                  onClick={() => drillIntoComponent(comp.id, comp.name)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault();
-                      drillIntoComponent(comp.id, comp.name);
-                    }
+                  root={{
+                    role: 'button',
+                    tabIndex: 0,
+                    'data-testid': `component-def-${comp.name}`,
+                    title: `${comp.name} · Click to inspect & edit slots`,
+                    onClick: () => drillIntoComponent(comp.id, comp.name),
+                    onKeyDown: (e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        drillIntoComponent(comp.id, comp.name);
+                      }
+                    },
                   }}
-                >
-                  <LayerKindIcon kind="component" />
-                  <span className="dw-entity-name">{comp.name}</span>
-                  {comp.slotNames.length > 0 ? (
-                    <span
-                      className="dw-comp-meta-pill dw-comp-meta-pill--slot"
-                      title={`Slots: ${comp.slotNames.join(', ')}`}
-                    >
-                      ⬚ {comp.slotNames.length}
-                    </span>
-                  ) : null}
-                  {comp.usageCount > 0 ? (
-                    <span className="dw-comp-meta-pill" title={`Used ${comp.usageCount}×`}>
-                      {comp.usageCount}×
-                    </span>
-                  ) : null}
-                  <span className="dw-entity-actions">
-                    {actions?.onInsertComponent ? (
-                      <button
-                        type="button"
-                        className="dw-entity-eye"
-                        title={`Insert ${comp.name} into active Canvas`}
-                        aria-label={`Insert ${comp.name}`}
-                        data-testid={`insert-comp-def-${comp.name}`}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          actions.onInsertComponent!(comp.name, defaultInsertParentId);
-                          setSidebarTab('layers');
+                  icon={<LayerKindIcon kind="component" />}
+                  meta={
+                    <>
+                      {comp.slotNames.length > 0 ? (
+                        <BadgePill
+                          tone="slot"
+                          root={{ title: `Slots: ${comp.slotNames.join(', ')}` }}
+                        >
+                          ⬚ {comp.slotNames.length}
+                        </BadgePill>
+                      ) : null}
+                      {comp.usageCount > 0 ? (
+                        <BadgePill root={{ title: `Used ${comp.usageCount}×` }}>
+                          {comp.usageCount}×
+                        </BadgePill>
+                      ) : null}
+                    </>
+                  }
+                  actions={
+                    actions?.onInsertComponent ? (
+                      <RowIconAction
+                        root={{
+                          title: `Insert ${comp.name} into active Canvas`,
+                          'aria-label': `Insert ${comp.name}`,
+                          'data-testid': `insert-comp-def-${comp.name}`,
+                          onClick: (e) => {
+                            e.stopPropagation();
+                            actions.onInsertComponent!(comp.name, defaultInsertParentId);
+                            setSidebarTab('layers');
+                          },
                         }}
                       >
                         <IconPlus />
-                      </button>
-                    ) : null}
-                  </span>
-                </div>
+                      </RowIconAction>
+                    ) : null
+                  }
+                >
+                  {comp.name}
+                </ComponentDefRow>
               ))
             )}
           </div>
@@ -1445,23 +1483,7 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
                           ? dropIndicator.position
                           : null;
 
-                      const rowCls = [
-                        'dw-entity-row',
-                        'dw-layer-child-row',
-                        !isEntityKind ? 'dw-layer-row' : '',
-                        layer.kind === 'component' ? 'dw-entity-row--component' : '',
-                        layer.kind === 'instance' ? 'dw-entity-row--instance' : '',
-                        layer.kind === 'slot' ? 'dw-entity-row--slot' : '',
-                        layer.kind === 'insert' ? 'dw-entity-row--insert' : '',
-                        isEmptyInsert ? 'dw-entity-row--insert-empty' : '',
-                        layer.kind === 'scene' ? 'dw-entity-row--canvas' : '',
-                        isActiveScene ? 'dw-entity-row--scene-active' : '',
-                        layer.selected ? 'dw-entity-row--selected' : '',
-                        layer.hidden ? 'dw-entity-row--dim' : '',
-                        dropPos ? `dw-entity-row--drop-${dropPos}` : '',
-                      ]
-                        .filter(Boolean)
-                        .join(' ');
+                      const pcKind = layer.kind === 'scene' ? 'canvas' : layer.kind;
 
                       const handleRowClick = () => {
                         if (isRenaming) return;
@@ -1486,7 +1508,7 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
                         }
                       };
 
-                      const handleDragOver = (e: React.DragEvent<HTMLDivElement>) => {
+                      const handleDragOver = (e: React.DragEvent<HTMLElement>) => {
                         if (!draggedLayer || !actions?.onMoveLayerNode) return;
                         if (draggedLayer.frameId !== frame.id) return;
                         if (draggedLayer.id === layer.id) return;
@@ -1521,7 +1543,7 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
                         );
                       };
 
-                      const handleDropOnRow = (e: React.DragEvent<HTMLDivElement>) => {
+                      const handleDropOnRow = (e: React.DragEvent<HTMLElement>) => {
                         e.preventDefault();
                         if (!draggedLayer || !dropIndicator || !actions?.onMoveLayerNode) {
                           setDraggedLayer(null);
@@ -1546,7 +1568,7 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
                         setDropIndicator(null);
                       };
 
-                      const handleContextMenu = (e: React.MouseEvent<HTMLDivElement>) => {
+                      const handleContextMenu = (e: React.MouseEvent<HTMLElement>) => {
                         if (!actions || (!layer.sourceId && layer.kind !== 'insert')) return;
                         e.preventDefault();
                         e.stopPropagation();
@@ -1558,52 +1580,58 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
                       };
 
                       return (
-                        <div
+                        <LayerRow
                           key={layerKey}
-                          role="button"
-                          tabIndex={0}
-                          draggable={canDrag}
-                          className={rowCls}
-                          style={{ paddingLeft: `${4 + nestedLevel * 12}px` }}
-                          data-testid={
-                            frame.isRealCanvas
+                          depth={nestedLevel}
+                          kind={pcKind}
+                          selected={Boolean(layer.selected)}
+                          activeCanvas={isActiveScene}
+                          emptySlot={isEmptyInsert}
+                          dim={Boolean(layer.hidden)}
+                          drop={dropPos ?? 'none'}
+                          root={{
+                            role: 'button',
+                            tabIndex: 0,
+                            draggable: canDrag,
+                            'data-testid': frame.isRealCanvas
                               ? `canvas-layer-${frame.id}-${layer.id}`
                               : useAstLayers
                                 ? `ast-layer-${layer.id}`
-                                : undefined
-                          }
-                          data-entity-id={isEntityKind ? layer.id : undefined}
-                          data-indent={nestedLevel}
-                          data-layer-kind={layer.kind}
-                          aria-selected={Boolean(layer.selected)}
-                          title={
-                            layer.kind === 'instance' && layer.componentRef
-                              ? `${layer.name} · Instance of ${layer.componentRef} (double-click to edit)`
-                              : layer.kind === 'insert'
-                                ? `Slot "${layer.slotName ?? layer.name}" · Drop layers or click + to fill`
-                                : layer.kind === 'scene'
-                                  ? `Canvas · ${layer.name}`
-                                  : isEntityKind && layer.selected
-                                    ? `${layer.name} · Hold I to isolate`
-                                    : layer.name
-                          }
-                          onMouseEnter={layer.toggleable ? () => props.onHoverEntity(layer.id) : undefined}
-                          onMouseLeave={layer.toggleable ? () => props.onHoverEntity(null) : undefined}
-                          onClick={handleRowClick}
-                          onDoubleClick={(e) => {
-                            e.stopPropagation();
-                            if (layer.kind === 'instance' && layer.componentSourceId) {
-                              drillIntoComponent(
-                                layer.componentSourceId,
-                                layer.componentRef ?? undefined,
-                              );
-                            } else {
-                              startRename(frame.id, layer);
-                            }
-                          }}
-                          onContextMenu={handleContextMenu}
-                          onDragStart={
-                            canDrag
+                                : undefined,
+                            'data-entity-id': isEntityKind ? layer.id : undefined,
+                            'data-indent': nestedLevel,
+                            'data-layer-kind': layer.kind,
+                            'aria-selected': Boolean(layer.selected),
+                            title:
+                              layer.kind === 'instance' && layer.componentRef
+                                ? `${layer.name} · Instance of ${layer.componentRef} (double-click to edit)`
+                                : layer.kind === 'insert'
+                                  ? `Slot "${layer.slotName ?? layer.name}" · Drop layers or click + to fill`
+                                  : layer.kind === 'scene'
+                                    ? `Canvas · ${layer.name}`
+                                    : isEntityKind && layer.selected
+                                      ? `${layer.name} · Hold I to isolate`
+                                      : layer.name,
+                            onMouseEnter: layer.toggleable
+                              ? () => props.onHoverEntity(layer.id)
+                              : undefined,
+                            onMouseLeave: layer.toggleable
+                              ? () => props.onHoverEntity(null)
+                              : undefined,
+                            onClick: handleRowClick,
+                            onDoubleClick: (e) => {
+                              e.stopPropagation();
+                              if (layer.kind === 'instance' && layer.componentSourceId) {
+                                drillIntoComponent(
+                                  layer.componentSourceId,
+                                  layer.componentRef ?? undefined,
+                                );
+                              } else {
+                                startRename(frame.id, layer);
+                              }
+                            },
+                            onContextMenu: handleContextMenu,
+                            onDragStart: canDrag
                               ? (e) => {
                                   e.dataTransfer.effectAllowed = 'move';
                                   e.dataTransfer.setData('text/plain', layer.sourceId ?? layer.id);
@@ -1613,64 +1641,201 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
                                     sourceId: layer.sourceId!,
                                   });
                                 }
-                              : undefined
+                              : undefined,
+                            onDragOver: handleDragOver,
+                            onDragLeave: () => {
+                              setDropIndicator((prev) =>
+                                prev && prev.targetId === layer.id ? null : prev,
+                              );
+                            },
+                            onDrop: handleDropOnRow,
+                            onDragEnd: () => {
+                              setDraggedLayer(null);
+                              setDropIndicator(null);
+                            },
+                            onKeyDown: (e) => {
+                              if (isRenaming) return;
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault();
+                                handleRowClick();
+                              }
+                            },
+                          }}
+                          guides={
+                            nestedLevel > 0
+                              ? Array.from({ length: nestedLevel }, (_, lvl) => (
+                                  <span
+                                    key={lvl}
+                                    className="dw-tree-guide"
+                                    style={{ left: `${10 + lvl * 12}px` }}
+                                    aria-hidden="true"
+                                  />
+                                ))
+                              : null
                           }
-                          onDragOver={handleDragOver}
-                          onDragLeave={() => {
-                            setDropIndicator((prev) =>
-                              prev && prev.targetId === layer.id ? null : prev,
-                            );
-                          }}
-                          onDrop={handleDropOnRow}
-                          onDragEnd={() => {
-                            setDraggedLayer(null);
-                            setDropIndicator(null);
-                          }}
-                          onKeyDown={(e) => {
-                            if (isRenaming) return;
-                            if (e.key === 'Enter' || e.key === ' ') {
-                              e.preventDefault();
-                              handleRowClick();
-                            }
-                          }}
-                        >
-                          {/* Subtle Framer-style vertical tree guide rails */}
-                          {nestedLevel > 0
-                            ? Array.from({ length: nestedLevel }, (_, lvl) => (
-                                <span
-                                  key={lvl}
-                                  className="dw-tree-guide"
-                                  style={{ left: `${10 + lvl * 12}px` }}
-                                  aria-hidden="true"
-                                />
-                              ))
-                            : null}
-
-                          {hasAnyNested ? (
-                            layer.hasChildren ? (
-                              <button
-                                type="button"
-                                className="dw-entity-chevron"
-                                title={layerExpanded ? 'Collapse' : 'Expand'}
-                                aria-expanded={layerExpanded}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  toggleCollapse(frame.id, layer.id);
+                          chevron={
+                            hasAnyNested ? (
+                              layer.hasChildren ? (
+                                <button
+                                  type="button"
+                                  className="dw-entity-chevron"
+                                  title={layerExpanded ? 'Collapse' : 'Expand'}
+                                  aria-expanded={layerExpanded}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    toggleCollapse(frame.id, layer.id);
+                                  }}
+                                >
+                                  <IconChevron open={layerExpanded} />
+                                </button>
+                              ) : (
+                                <span className="dw-entity-chevron-spacer" aria-hidden="true" />
+                              )
+                            ) : null
+                          }
+                          icon={
+                            <LayerKindIcon
+                              kind={layer.kind}
+                              color={layer.color}
+                              isActiveScene={isActiveScene}
+                            />
+                          }
+                          extra={
+                            layer.hasScript ? (
+                              <span
+                                className="dw-layer-script-badge"
+                                title="Has attached script"
+                                aria-label="Script attached"
+                              >
+                                ⚡
+                              </span>
+                            ) : null
+                          }
+                          badge={
+                            isActiveScene ? (
+                              <span
+                                className="dw-canvas-active-dot"
+                                title="Active Canvas"
+                                aria-label="Active Canvas"
+                              />
+                            ) : layer.badge && layer.badge !== 'Active' ? (
+                              <BadgePill
+                                tone={
+                                  layer.kind === 'slot' || layer.kind === 'insert'
+                                    ? 'slot'
+                                    : layer.kind === 'component'
+                                      ? 'component'
+                                      : 'neutral'
+                                }
+                                root={{
+                                  title:
+                                    layer.kind === 'state'
+                                      ? `Click to toggle ${layer.name} state`
+                                      : layer.badge,
                                 }}
                               >
-                                <IconChevron open={layerExpanded} />
-                              </button>
-                            ) : (
-                              <span className="dw-entity-chevron-spacer" aria-hidden="true" />
-                            )
-                          ) : null}
+                                {layer.badge}
+                              </BadgePill>
+                            ) : null
+                          }
+                          actions={
+                            <>
+                              {/* Inline 1-click Preview button on Canvas rows */}
+                              {layer.kind === 'scene' &&
+                              typeof layer.sceneIndex === 'number' &&
+                              actions?.onPreviewCanvas ? (
+                                <RowIconAction
+                                  root={{
+                                    title: `Preview "${layer.name}" (⌘P)`,
+                                    'aria-label': `Preview ${layer.name}`,
+                                    'data-testid': `preview-canvas-${layer.sceneIndex}`,
+                                    onClick: (e) => {
+                                      e.stopPropagation();
+                                      actions.onPreviewCanvas!(layer.sceneIndex!);
+                                    },
+                                  }}
+                                >
+                                  <svg width="10" height="10" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+                                    <path d="M4.5 2.8 13 8l-8.5 5.2V2.8Z" />
+                                  </svg>
+                                </RowIconAction>
+                              ) : null}
 
-                          <LayerKindIcon
-                            kind={layer.kind}
-                            color={layer.color}
-                            isActiveScene={isActiveScene}
-                          />
+                              {/* Inline 1-click Fill Slot (+) button on Instance Slot rows */}
+                              {layer.kind === 'insert' &&
+                              layer.instanceId &&
+                              layer.slotName &&
+                              actions?.onInsertIntoSlot &&
+                              availableComponents.length > 0 ? (
+                                <RowIconAction
+                                  tone="slot"
+                                  root={{
+                                    title: `Insert into ${layer.slotName} slot`,
+                                    'aria-label': `Fill ${layer.slotName} slot`,
+                                    'data-testid': `fill-slot-${layer.id}`,
+                                    onClick: (e) => {
+                                      e.stopPropagation();
+                                      const rect = e.currentTarget.getBoundingClientRect();
+                                      setSlotFillMenu({
+                                        x: Math.min(rect.right + 6, window.innerWidth - 210),
+                                        y: Math.min(rect.top, window.innerHeight - 240),
+                                        instanceId: layer.instanceId!,
+                                        slotName: layer.slotName!,
+                                      });
+                                    },
+                                  }}
+                                >
+                                  <IconPlus />
+                                </RowIconAction>
+                              ) : null}
 
+                              {layer.toggleable ? (
+                                <RowIconAction
+                                  root={{
+                                    title: layer.hidden ? `Show ${layer.name}` : `Hide ${layer.name}`,
+                                    'aria-label': layer.hidden
+                                      ? `Show ${layer.name}`
+                                      : `Hide ${layer.name}`,
+                                    'data-testid': frame.isRealCanvas
+                                      ? `toggle-layer-${frame.id}-${layer.id}`
+                                      : undefined,
+                                    onClick: (e) => {
+                                      e.stopPropagation();
+                                      if (isEntityKind) {
+                                        props.onToggleVisibility(layer.id);
+                                      } else {
+                                        props.onToggleCanvasLayer?.(frame.id, layer.id);
+                                      }
+                                    },
+                                  }}
+                                >
+                                  <IconEye hidden={Boolean(layer.hidden)} />
+                                </RowIconAction>
+                              ) : null}
+
+                              {layer.deletable ? (
+                                <RowIconAction
+                                  tone="danger"
+                                  root={{
+                                    title: `Delete ${layer.name}`,
+                                    'aria-label': `Delete ${layer.name}`,
+                                    'data-testid': `delete-entity-${layer.id}`,
+                                    onClick: (e) => {
+                                      e.stopPropagation();
+                                      if (layer.sourceId && actions?.onDeleteLayerNode) {
+                                        actions.onDeleteLayerNode(layer.sourceId);
+                                      } else {
+                                        props.onDeleteEntity(layer.id);
+                                      }
+                                    },
+                                  }}
+                                >
+                                  <IconTrash />
+                                </RowIconAction>
+                              ) : null}
+                            </>
+                          }
+                        >
                           {isRenaming ? (
                             <input
                               type="text"
@@ -1691,138 +1856,15 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
                               }}
                             />
                           ) : (
-                            <span className="dw-entity-name">
+                            <>
                               {layer.name}
                               {layer.tagType &&
                               layer.tagType.toLowerCase() !== layer.name.toLowerCase() ? (
                                 <span className="dw-layer-tag-type">{layer.tagType}</span>
                               ) : null}
-                            </span>
+                            </>
                           )}
-
-                          {layer.hasScript ? (
-                            <span
-                              className="dw-layer-script-badge"
-                              title="Has attached script"
-                              aria-label="Script attached"
-                            >
-                              ⚡
-                            </span>
-                          ) : null}
-
-                          {isActiveScene ? (
-                            <span
-                              className="dw-canvas-active-dot"
-                              title="Active Canvas"
-                              aria-label="Active Canvas"
-                            />
-                          ) : layer.badge && layer.badge !== 'Active' ? (
-                            <span
-                              className={`dw-entity-mode-pill dw-layer-badge--${layer.kind}`}
-                              title={
-                                layer.kind === 'state'
-                                  ? `Click to toggle ${layer.name} state`
-                                  : layer.badge
-                              }
-                            >
-                              {layer.badge}
-                            </span>
-                          ) : null}
-
-                          <span className="dw-entity-actions">
-                            {/* Inline 1-click Preview button on Canvas rows */}
-                            {layer.kind === 'scene' &&
-                            typeof layer.sceneIndex === 'number' &&
-                            actions?.onPreviewCanvas ? (
-                              <button
-                                type="button"
-                                className="dw-entity-eye"
-                                title={`Preview "${layer.name}" (⌘P)`}
-                                aria-label={`Preview ${layer.name}`}
-                                data-testid={`preview-canvas-${layer.sceneIndex}`}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  actions.onPreviewCanvas!(layer.sceneIndex!);
-                                }}
-                              >
-                                <svg width="10" height="10" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-                                  <path d="M4.5 2.8 13 8l-8.5 5.2V2.8Z" />
-                                </svg>
-                              </button>
-                            ) : null}
-
-                            {/* Inline 1-click Fill Slot (+) button on Instance Slot rows */}
-                            {layer.kind === 'insert' &&
-                            layer.instanceId &&
-                            layer.slotName &&
-                            actions?.onInsertIntoSlot &&
-                            availableComponents.length > 0 ? (
-                              <button
-                                type="button"
-                                className="dw-entity-eye dw-slot-fill-btn"
-                                title={`Insert into ${layer.slotName} slot`}
-                                aria-label={`Fill ${layer.slotName} slot`}
-                                data-testid={`fill-slot-${layer.id}`}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  const rect = e.currentTarget.getBoundingClientRect();
-                                  setSlotFillMenu({
-                                    x: Math.min(rect.right + 6, window.innerWidth - 210),
-                                    y: Math.min(rect.top, window.innerHeight - 240),
-                                    instanceId: layer.instanceId!,
-                                    slotName: layer.slotName!,
-                                  });
-                                }}
-                              >
-                                <IconPlus />
-                              </button>
-                            ) : null}
-
-                            {layer.toggleable ? (
-                              <button
-                                type="button"
-                                className="dw-entity-eye"
-                                title={layer.hidden ? `Show ${layer.name}` : `Hide ${layer.name}`}
-                                aria-label={layer.hidden ? `Show ${layer.name}` : `Hide ${layer.name}`}
-                                data-testid={
-                                  frame.isRealCanvas
-                                    ? `toggle-layer-${frame.id}-${layer.id}`
-                                    : undefined
-                                }
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  if (isEntityKind) {
-                                    props.onToggleVisibility(layer.id);
-                                  } else {
-                                    props.onToggleCanvasLayer?.(frame.id, layer.id);
-                                  }
-                                }}
-                              >
-                                <IconEye hidden={Boolean(layer.hidden)} />
-                              </button>
-                            ) : null}
-
-                            {layer.deletable ? (
-                              <button
-                                type="button"
-                                className="dw-entity-del"
-                                title={`Delete ${layer.name}`}
-                                aria-label={`Delete ${layer.name}`}
-                                data-testid={`delete-entity-${layer.id}`}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  if (layer.sourceId && actions?.onDeleteLayerNode) {
-                                    actions.onDeleteLayerNode(layer.sourceId);
-                                  } else {
-                                    props.onDeleteEntity(layer.id);
-                                  }
-                                }}
-                              >
-                                <IconTrash />
-                              </button>
-                            ) : null}
-                          </span>
-                        </div>
+                        </LayerRow>
                       );
                     })}
                   </div>
@@ -1835,44 +1877,42 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
 
       {/* Inline 1-click Slot Fill Picker */}
       {slotFillMenu && actions?.onInsertIntoSlot ? (
-        <div
+        <PopoverSurface
           ref={slotFillMenuRef}
-          className="dw-layer-ctx-menu"
-          role="menu"
-          data-testid="slot-fill-menu"
+          placement="fixed"
           style={{ left: `${slotFillMenu.x}px`, top: `${slotFillMenu.y}px` }}
+          root={{ role: 'menu', 'data-testid': 'slot-fill-menu' }}
         >
-          <div className="dw-layer-menu-heading">Fill "{slotFillMenu.slotName}"</div>
+          <MenuHeading>Fill "{slotFillMenu.slotName}"</MenuHeading>
           {availableComponents.slice(0, 10).map((comp) => (
-            <button
+            <MenuRow
               key={comp.name}
-              type="button"
-              role="menuitem"
-              className="dw-layer-menu-item"
-              onClick={() => {
-                actions.onInsertIntoSlot!(
-                  slotFillMenu.instanceId,
-                  slotFillMenu.slotName,
-                  comp.name,
-                );
-                setSlotFillMenu(null);
+              root={{
+                role: 'menuitem',
+                onClick: () => {
+                  actions.onInsertIntoSlot!(
+                    slotFillMenu.instanceId,
+                    slotFillMenu.slotName,
+                    comp.name,
+                  );
+                  setSlotFillMenu(null);
+                },
               }}
+              icon={<LayerKindIcon kind="instance" />}
             >
-              <LayerKindIcon kind="instance" />
-              <span className="dw-layer-menu-label">{comp.label}</span>
-            </button>
+              {comp.label}
+            </MenuRow>
           ))}
-        </div>
+        </PopoverSurface>
       ) : null}
 
       {/* Right-click AST Context Menu */}
       {contextMenu && actions ? (
-        <div
+        <PopoverSurface
           ref={ctxMenuRef}
-          className="dw-layer-ctx-menu"
-          role="menu"
-          data-testid="layer-context-menu"
+          placement="fixed"
           style={{ left: `${contextMenu.x}px`, top: `${contextMenu.y}px` }}
+          root={{ role: 'menu', 'data-testid': 'layer-context-menu' }}
         >
           {contextMenu.layer.sourceId &&
           actions.onConvertToComponent &&
@@ -1880,21 +1920,21 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
             contextMenu.layer.kind === 'entity' ||
             contextMenu.layer.kind === 'instance' ||
             contextMenu.layer.kind === 'scene') ? (
-            <button
-              type="button"
-              role="menuitem"
-              className="dw-layer-menu-item"
-              data-testid="ctx-create-component"
-              onClick={() => {
-                const name = toPascalIdentifier(contextMenu.layer.name, 'Component');
-                actions.onConvertToComponent!(contextMenu.layer.sourceId!, name);
-                setContextMenu(null);
+            <MenuRow
+              root={{
+                role: 'menuitem',
+                'data-testid': 'ctx-create-component',
+                onClick: () => {
+                  const name = toPascalIdentifier(contextMenu.layer.name, 'Component');
+                  actions.onConvertToComponent!(contextMenu.layer.sourceId!, name);
+                  setContextMenu(null);
+                },
               }}
+              icon={<LayerKindIcon kind="component" />}
+              meta={<BadgePill>⌥⌘K</BadgePill>}
             >
-              <LayerKindIcon kind="component" />
-              <span className="dw-layer-menu-label">Create Component</span>
-              <span className="dw-layer-menu-meta">⌥⌘K</span>
-            </button>
+              Create Component
+            </MenuRow>
           ) : null}
 
           {contextMenu.layer.sourceId &&
@@ -1903,20 +1943,20 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
           (contextMenu.layer.kind === 'element' ||
             contextMenu.layer.kind === 'entity' ||
             contextMenu.layer.kind === 'instance') ? (
-            <button
-              type="button"
-              role="menuitem"
-              className="dw-layer-menu-item"
-              data-testid="ctx-convert-to-slot"
-              onClick={() => {
-                const name = toCamelIdentifier(contextMenu.layer.name, 'children');
-                actions.onConvertToSlot!(contextMenu.layer.sourceId!, name);
-                setContextMenu(null);
+            <MenuRow
+              root={{
+                role: 'menuitem',
+                'data-testid': 'ctx-convert-to-slot',
+                onClick: () => {
+                  const name = toCamelIdentifier(contextMenu.layer.name, 'children');
+                  actions.onConvertToSlot!(contextMenu.layer.sourceId!, name);
+                  setContextMenu(null);
+                },
               }}
+              icon={<LayerKindIcon kind="slot" />}
             >
-              <LayerKindIcon kind="slot" />
-              <span className="dw-layer-menu-label">Convert to Slot</span>
-            </button>
+              Convert to Slot
+            </MenuRow>
           ) : null}
 
           {contextMenu.layer.sourceId &&
@@ -1924,57 +1964,57 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
           (contextMenu.layer.kind === 'component' ||
             contextMenu.layer.kind === 'element' ||
             contextMenu.layer.kind === 'entity') ? (
-            <button
-              type="button"
-              role="menuitem"
-              className="dw-layer-menu-item"
-              data-testid="ctx-add-slot"
-              onClick={() => {
-                actions.onAddSlot!(contextMenu.layer.sourceId!, 'children');
-                setContextMenu(null);
+            <MenuRow
+              root={{
+                role: 'menuitem',
+                'data-testid': 'ctx-add-slot',
+                onClick: () => {
+                  actions.onAddSlot!(contextMenu.layer.sourceId!, 'children');
+                  setContextMenu(null);
+                },
               }}
+              icon={<LayerKindIcon kind="slot" />}
             >
-              <LayerKindIcon kind="slot" />
-              <span className="dw-layer-menu-label">Add Slot</span>
-            </button>
+              Add Slot
+            </MenuRow>
           ) : null}
 
           {contextMenu.layer.kind === 'instance' &&
           contextMenu.layer.componentSourceId ? (
-            <button
-              type="button"
-              role="menuitem"
-              className="dw-layer-menu-item"
-              data-testid="ctx-go-to-main"
-              onClick={() => {
-                drillIntoComponent(
-                  contextMenu.layer.componentSourceId!,
-                  contextMenu.layer.componentRef ?? contextMenu.layer.name,
-                );
-                setContextMenu(null);
+            <MenuRow
+              root={{
+                role: 'menuitem',
+                'data-testid': 'ctx-go-to-main',
+                onClick: () => {
+                  drillIntoComponent(
+                    contextMenu.layer.componentSourceId!,
+                    contextMenu.layer.componentRef ?? contextMenu.layer.name,
+                  );
+                  setContextMenu(null);
+                },
               }}
+              icon={<LayerKindIcon kind="component" />}
             >
-              <LayerKindIcon kind="component" />
-              <span className="dw-layer-menu-label">Edit Main Component</span>
-            </button>
+              Edit Main Component
+            </MenuRow>
           ) : null}
 
           {contextMenu.layer.kind === 'instance' &&
           contextMenu.layer.sourceId &&
           actions.onDetachInstance ? (
-            <button
-              type="button"
-              role="menuitem"
-              className="dw-layer-menu-item"
-              data-testid="ctx-detach-instance"
-              onClick={() => {
-                actions.onDetachInstance!(contextMenu.layer.sourceId!);
-                setContextMenu(null);
+            <MenuRow
+              root={{
+                role: 'menuitem',
+                'data-testid': 'ctx-detach-instance',
+                onClick: () => {
+                  actions.onDetachInstance!(contextMenu.layer.sourceId!);
+                  setContextMenu(null);
+                },
               }}
+              icon={<LayerKindIcon kind="element" />}
             >
-              <LayerKindIcon kind="element" />
-              <span className="dw-layer-menu-label">Detach Instance</span>
-            </button>
+              Detach Instance
+            </MenuRow>
           ) : null}
 
           {availableComponents.length > 0 &&
@@ -1983,38 +2023,38 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
             ? Boolean(actions.onInsertIntoSlot && contextMenu.layer.instanceId && contextMenu.layer.slotName)
             : Boolean(actions.onInsertComponent)) ? (
             <>
-              <div className="dw-layer-menu-divider" />
-              <div className="dw-layer-menu-heading">
+              <MenuDivider />
+              <MenuHeading>
                 {contextMenu.layer.kind === 'insert'
                   ? `Fill ${contextMenu.layer.slotName}`
                   : 'Insert Component'}
-              </div>
+              </MenuHeading>
               {availableComponents.slice(0, 6).map((comp) => (
-                <button
+                <MenuRow
                   key={comp.name}
-                  type="button"
-                  role="menuitem"
-                  className="dw-layer-menu-item"
-                  onClick={() => {
-                    if (
-                      contextMenu.layer.kind === 'insert' &&
-                      contextMenu.layer.instanceId &&
-                      contextMenu.layer.slotName
-                    ) {
-                      actions.onInsertIntoSlot?.(
-                        contextMenu.layer.instanceId,
-                        contextMenu.layer.slotName,
-                        comp.name,
-                      );
-                    } else {
-                      actions.onInsertComponent?.(comp.name, contextMenu.layer.sourceId);
-                    }
-                    setContextMenu(null);
+                  root={{
+                    role: 'menuitem',
+                    onClick: () => {
+                      if (
+                        contextMenu.layer.kind === 'insert' &&
+                        contextMenu.layer.instanceId &&
+                        contextMenu.layer.slotName
+                      ) {
+                        actions.onInsertIntoSlot?.(
+                          contextMenu.layer.instanceId,
+                          contextMenu.layer.slotName,
+                          comp.name,
+                        );
+                      } else {
+                        actions.onInsertComponent?.(comp.name, contextMenu.layer.sourceId);
+                      }
+                      setContextMenu(null);
+                    },
                   }}
+                  icon={<LayerKindIcon kind="instance" />}
                 >
-                  <LayerKindIcon kind="instance" />
-                  <span className="dw-layer-menu-label">{comp.label}</span>
-                </button>
+                  {comp.label}
+                </MenuRow>
               ))}
             </>
           ) : null}
@@ -2022,42 +2062,43 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
           {contextMenu.layer.sourceId &&
           contextMenu.layer.kind !== 'insert' &&
           (actions.onRenameLayerNode || contextMenu.layer.deletable) ? (
-            <div className="dw-layer-menu-divider" />
+            <MenuDivider />
           ) : null}
 
           {contextMenu.layer.sourceId &&
           contextMenu.layer.kind !== 'insert' &&
           actions.onRenameLayerNode ? (
-            <button
-              type="button"
-              role="menuitem"
-              className="dw-layer-menu-item"
-              data-testid="ctx-rename"
-              onClick={() => startRename(contextMenu.frameId, contextMenu.layer)}
+            <MenuRow
+              root={{
+                role: 'menuitem',
+                'data-testid': 'ctx-rename',
+                onClick: () => startRename(contextMenu.frameId, contextMenu.layer),
+              }}
             >
-              <span className="dw-layer-menu-label">Rename</span>
-            </button>
+              Rename
+            </MenuRow>
           ) : null}
 
           {contextMenu.layer.deletable ? (
-            <button
-              type="button"
-              role="menuitem"
-              className="dw-layer-menu-item dw-layer-menu-item--danger"
-              data-testid="ctx-delete"
-              onClick={() => {
-                if (contextMenu.layer.sourceId && actions.onDeleteLayerNode) {
-                  actions.onDeleteLayerNode(contextMenu.layer.sourceId);
-                } else {
-                  props.onDeleteEntity(contextMenu.layer.id);
-                }
-                setContextMenu(null);
+            <MenuRow
+              danger
+              root={{
+                role: 'menuitem',
+                'data-testid': 'ctx-delete',
+                onClick: () => {
+                  if (contextMenu.layer.sourceId && actions.onDeleteLayerNode) {
+                    actions.onDeleteLayerNode(contextMenu.layer.sourceId);
+                  } else {
+                    props.onDeleteEntity(contextMenu.layer.id);
+                  }
+                  setContextMenu(null);
+                },
               }}
             >
-              <span className="dw-layer-menu-label">Delete</span>
-            </button>
+              Delete
+            </MenuRow>
           ) : null}
-        </div>
+        </PopoverSurface>
       ) : null}
     </FloatingPanel>
   );

@@ -176,3 +176,34 @@ fn convert_to_component_slot_detach_move_and_rename_are_invertible_and_roundtrip
     apply_mutation_with_inverse(&mut doc, &inv_rename).expect("undo rename");
     assert_eq!(doc, before);
 }
+
+#[test]
+fn parse_document_streaming_recovers_mid_token_edits_cleanly() {
+    let partial = r#"
+target html
+public component LayerRow {
+  prop depth = 0
+  render div root {
+    style {
+      display: flex
+      padding: 4px
+      color: #ff"#;
+    let (doc, recovered) =
+        paperclip::parse_document_streaming(partial, "left-sidebar.pc").expect("tolerant parse");
+    assert!(recovered);
+    assert_eq!(doc.components.len(), 1);
+    assert_eq!(doc.components[0].name, "LayerRow");
+
+    let complete = r#"
+target html
+public component LayerRow {
+  render div root {
+    text "Done"
+  }
+}
+"#;
+    let (doc2, recovered2) =
+        paperclip::parse_document_streaming(complete, "left-sidebar.pc").expect("complete parse");
+    assert!(!recovered2);
+    assert_eq!(doc2.components[0].name, "LayerRow");
+}

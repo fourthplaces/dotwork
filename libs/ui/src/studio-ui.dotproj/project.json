@@ -1,0 +1,45 @@
+{
+  "format": "dotwork.project",
+  "version": 1,
+  "id": "studio-ui",
+  "title": "Dotwork Studio UI",
+  "about": "Self-hosted Paperclip design system for Dotwork Studio (@dotwork/ui).",
+  "engine": "html",
+  "pcEntries": [
+    {
+      "id": "studio-showcase",
+      "path": "studio-showcase.pc",
+      "target": "html",
+      "label": "Studio UI Showcase",
+      "active": true
+    },
+    {
+      "id": "left-sidebar",
+      "path": "left-sidebar.pc",
+      "target": "html",
+      "label": "Left Sidebar",
+      "active": false
+    },
+    {
+      "id": "preview-hud",
+      "path": "preview-hud.pc",
+      "target": "html",
+      "label": "Preview HUD",
+      "active": false
+    },
+    {
+      "id": "primitives",
+      "path": "primitives.pc",
+      "target": "html",
+      "label": "Primitives",
+      "active": false
+    },
+    {
+      "id": "tokens",
+      "path": "tokens.pc",
+      "target": "any",
+      "label": "Design Tokens",
+      "active": false
+    }
+  ]
+}

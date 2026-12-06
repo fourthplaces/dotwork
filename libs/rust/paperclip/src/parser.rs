@@ -28,6 +28,128 @@ pub fn parse_document(source: &str, file_id: &str) -> Result<Document, ParseErro
     parser.parse_document()
 }
 
+/// Close any unclosed string literal, block comment, or `(` / `[` / `{` delimiters on a partial
+/// `.pc` buffer so streaming LLM tokens or mid-keystroke IDE edits produce a parseable AST prefix.
+fn close_streaming_delimiters(partial: &str) -> String {
+    let mut out = String::with_capacity(partial.len() + 16);
+    let mut stack: Vec<char> = Vec::new();
+    let mut in_str = false;
+    let mut escape = false;
+    let mut in_line_comment = false;
+    let mut in_block_comment = false;
+    let chars: Vec<char> = partial.chars().collect();
+    let mut i = 0;
+
+    while i < chars.len() {
+        let ch = chars[i];
+        let next = chars.get(i + 1).copied();
+        out.push(ch);
+
+        if in_line_comment {
+            if ch == '\n' {
+                in_line_comment = false;
+            }
+            i += 1;
+            continue;
+        }
+        if in_block_comment {
+            if ch == '*' && next == Some('/') {
+                out.push('/');
+                in_block_comment = false;
+                i += 2;
+                continue;
+            }
+            i += 1;
+            continue;
+        }
+        if in_str {
+            if escape {
+                escape = false;
+            } else if ch == '\\' {
+                escape = true;
+            } else if ch == '"' {
+                in_str = false;
+            }
+            i += 1;
+            continue;
+        }
+
+        if ch == '/' && next == Some('/') {
+            out.push('/');
+            in_line_comment = true;
+            i += 2;
+            continue;
+        }
+        if ch == '/' && next == Some('*') {
+            out.push('*');
+            in_block_comment = true;
+            i += 2;
+            continue;
+        }
+        if ch == '"' {
+            in_str = true;
+        } else if ch == '{' {
+            stack.push('}');
+        } else if ch == '(' {
+            stack.push(')');
+        } else if ch == '[' {
+            stack.push(']');
+        } else if (ch == '}' || ch == ')' || ch == ']') && stack.last().copied() == Some(ch) {
+            stack.pop();
+        }
+        i += 1;
+    }
+
+    if in_block_comment {
+        out.push_str(" */");
+    }
+    if in_str {
+        out.push('"');
+    }
+    while let Some(close) = stack.pop() {
+        if close == '}' {
+            out.push('\n');
+        }
+        out.push(close);
+    }
+    out
+}
+
+/// Tolerant streaming parser for live IDE typing and frontier-model token streaming.
+/// Returns `Ok((doc, recovered))` where `recovered == false` means `source` parsed verbatim and
+/// `recovered == true` means a valid prefix was auto-closed without blanking the live canvas.
+pub fn parse_document_streaming(
+    source: &str,
+    file_id: &str,
+) -> Result<(Document, bool), ParseError> {
+    let first_err = match parse_document(source, file_id) {
+        Ok(doc) => return Ok((doc, false)),
+        Err(e) => e,
+    };
+
+    // Attempt 1: auto-close delimiters directly on the current buffer
+    let closed = close_streaming_delimiters(source);
+    if let Ok(doc) = parse_document(&closed, file_id) {
+        return Ok((doc, true));
+    }
+
+    // Attempt 2: trim up to 6 trailing incomplete lines and close delimiters cleanly
+    let lines: Vec<&str> = source.lines().collect();
+    let max_trim = lines.len().min(6);
+    for trim in 1..=max_trim {
+        let prefix = lines[..lines.len() - trim].join("\n");
+        if prefix.trim().is_empty() {
+            break;
+        }
+        let candidate = close_streaming_delimiters(&prefix);
+        if let Ok(doc) = parse_document(&candidate, file_id) {
+            return Ok((doc, true));
+        }
+    }
+
+    Err(first_err)
+}
+
 struct Parser<'a> {
     src: &'a str,
     bytes: &'a [u8],
@@ -1388,6 +1510,9 @@ impl<'a> Parser<'a> {
     fn looks_like_raw_css_value(&self) -> bool {
         let line_slice = self.peek_rest_of_decl_line();
         let trimmed = line_slice.trim();
+        if trimmed.starts_with('{') {
+            return false;
+        }
         if trimmed.contains("calc(") {
             return true;
         }
@@ -1634,6 +1759,25 @@ impl<'a> Parser<'a> {
                 let path = self.parse_ref_path()?;
                 self.expect_char(')')?;
                 return Ok(Expr::Var(path));
+            }
+            if word == "calc" {
+                let mut inner = String::new();
+                let mut depth = 1usize;
+                while let Some(ch) = self.advance() {
+                    if ch == '(' {
+                        depth += 1;
+                        inner.push(ch);
+                    } else if ch == ')' {
+                        depth -= 1;
+                        if depth == 0 {
+                            break;
+                        }
+                        inner.push(ch);
+                    } else {
+                        inner.push(ch);
+                    }
+                }
+                return Ok(Expr::Raw(format!("calc({})", inner.trim())));
             }
             let args = self.parse_call_args()?;
             return Ok(Expr::FunctionCall { name: word, args });

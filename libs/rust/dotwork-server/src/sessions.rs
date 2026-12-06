@@ -118,6 +118,9 @@ pub struct Session {
     pub pc_entries: Vec<PcEntrypoint>,
     pub workspace: WorkspaceDocumentStore,
     pub html_cache: BTreeMap<String, paperclip_html::HtmlCssOutput>,
+    /// Ephemeral live-streaming `.pc` buffers (for IDE typing / frontier-model token streaming)
+    /// overlaid before committing a single clean undoable checkpoint.
+    pub streaming_pc_buffers: BTreeMap<String, String>,
     pub conversations: BTreeMap<String, Vec<ConversationMessage>>,
     pub focus: StudioFocus,
     pub awareness: AwarenessState,
@@ -765,6 +768,7 @@ impl SessionStore {
             pc_entries,
             workspace,
             html_cache: BTreeMap::new(),
+            streaming_pc_buffers: BTreeMap::new(),
             conversations,
             focus: StudioFocus::default(),
             awareness: AwarenessState::default(),
@@ -3110,12 +3114,28 @@ public component {comp_name} {{\n\
 
     /// Project the session's active (or specified) `.pc` entrypoint into a Figma/Paperclip
     /// Layers tree (`Component`, `Instance` with virtual `Insert` slot rows, `Slot`, `Scene`, `Element`, `Text`).
+    /// Includes any active live-streaming `.pc` overlay buffers so mid-stream edits appear live!
     pub fn pc_layer_tree(
         &self,
         session_id: &str,
         entry_path: Option<&str>,
     ) -> Result<paperclip::PcLayerTree, String> {
-        let (entries, files) = self.list_pc_files(session_id)?;
+        let (entries, mut files, streaming) = {
+            let guard = self.sessions.read().expect("session lock");
+            let s = guard
+                .get(session_id)
+                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            (
+                s.pc_entries.clone(),
+                s.workspace.text_map_under("pc/"),
+                s.streaming_pc_buffers.clone(),
+            )
+        };
+        for (rel, partial) in streaming {
+            if let Ok((doc, _)) = paperclip::parse_document_streaming(&partial, &rel) {
+                files.insert(rel, paperclip::serialize_document(&doc));
+            }
+        }
         if files.is_empty() {
             return Ok(paperclip::PcLayerTree::default());
         }
@@ -3134,6 +3154,165 @@ public component {comp_name} {{\n\
                 nodes: Vec::new(),
             }),
         }
+    }
+
+    /// Stream real-time `.pc` edits (IDE keystrokes or frontier-model token chunks) directly to the
+    /// live Studio canvas via tolerant AST recovery + incremental `HtmlPatch` diffing without
+    /// polluting undo history. `mode`: `"replace" | "append" | "commit" | "abort"`.
+    pub fn stream_pc_chunk(
+        &self,
+        session_id: &str,
+        rel_path: &str,
+        mode: &str,
+        chunk: &str,
+        author: &str,
+    ) -> Result<Value, String> {
+        let clean = rel_path.trim_start_matches('/').trim_start_matches("pc/");
+        if clean.is_empty() || clean.contains("..") {
+            return Err(format!("Invalid .pc path \"{rel_path}\"."));
+        }
+
+        if mode == "commit" {
+            let final_content = {
+                let mut guard = self.sessions.write().expect("session lock");
+                let s = guard
+                    .get_mut(session_id)
+                    .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+                let buffered = s.streaming_pc_buffers.remove(clean).unwrap_or_default();
+                if chunk.is_empty() {
+                    buffered
+                } else {
+                    chunk.to_string()
+                }
+            };
+            let outcome = self.write_pc_file(session_id, clean, &final_content, author)?;
+            return Ok(json!({
+                "ok": true,
+                "mode": "commit",
+                "path": clean,
+                "applied": true,
+                "hotReloaded": outcome.hot_reloaded,
+                "diagnostics": outcome.diagnostics,
+                "htmlPatchesByCanvas": outcome.html_patches_by_canvas,
+                "snapshot": outcome.snapshot,
+            }));
+        }
+
+        if mode == "abort" {
+            let (rev, payload) = {
+                let mut guard = self.sessions.write().expect("session lock");
+                let s = guard
+                    .get_mut(session_id)
+                    .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+                s.streaming_pc_buffers.remove(clean);
+                let report = s.run_reactors(
+                    &self.reactors,
+                    &[format!("pc/{clean}")],
+                    WorkspaceChangeReason::Restore,
+                );
+                let payload = report
+                    .events
+                    .into_iter()
+                    .find(|e| e.event_type == "pc_updated")
+                    .map(|e| e.payload)
+                    .unwrap_or_else(|| json!({ "path": clean, "aborted": true }));
+                (s.rev, payload)
+            };
+            self.emit(session_id, "pc_updated", rev, payload);
+            return Ok(json!({ "ok": true, "mode": "abort", "path": clean }));
+        }
+
+        // Streaming ephemeral update ("replace" or "append")
+        let (rev, applied, recovered, patch_count, emit_payload) = {
+            let mut guard = self.sessions.write().expect("session lock");
+            let s = guard
+                .get_mut(session_id)
+                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let buf = match mode {
+                "append" => {
+                    let entry = s
+                        .streaming_pc_buffers
+                        .entry(clean.to_string())
+                        .or_insert_with(|| {
+                            s.workspace
+                                .read_text(&format!("pc/{clean}"))
+                                .unwrap_or_default()
+                        });
+                    entry.push_str(chunk);
+                    entry.clone()
+                }
+                _ => {
+                    s.streaming_pc_buffers
+                        .insert(clean.to_string(), chunk.to_string());
+                    chunk.to_string()
+                }
+            };
+
+            let Ok((parsed_doc, recovered)) = paperclip::parse_document_streaming(&buf, clean) else {
+                return Ok(json!({
+                    "ok": true,
+                    "mode": mode,
+                    "path": clean,
+                    "applied": false,
+                    "keepingLastGood": true,
+                    "bytes": buf.len(),
+                }));
+            };
+
+            let target = parsed_doc.effective_target().to_string();
+            let normalized_src = paperclip::serialize_document(&parsed_doc);
+            let mut mem = paperclip::MemoryFileLoader::default();
+            for (k, v) in s.workspace.text_map_under("pc/") {
+                mem = mem.with_file(k, v);
+            }
+            for (k, v) in &s.streaming_pc_buffers {
+                if k == clean {
+                    mem = mem.with_file(k.clone(), normalized_src.clone());
+                } else if let Ok((d, _)) = paperclip::parse_document_streaming(v, k) {
+                    mem = mem.with_file(k.clone(), paperclip::serialize_document(&d));
+                }
+            }
+
+            let mut html_entries = Vec::new();
+            if target == "html" {
+                html_entries.push(clean.to_string());
+            }
+            for entry in &s.pc_entries {
+                if entry.target == "html" && !html_entries.contains(&entry.path) {
+                    html_entries.push(entry.path.clone());
+                }
+            }
+
+            let batch = crate::workspace_reactors::lower_and_diff_html_entries(
+                &mem,
+                &html_entries,
+                &mut s.html_cache,
+            );
+
+            let payload = json!({
+                "path": clean,
+                "target": target,
+                "streaming": true,
+                "recovered": recovered,
+                "hotReloaded": !batch.html_outputs_by_canvas.is_empty(),
+                "htmlOutput": batch.html_output,
+                "htmlOutputsByCanvas": batch.html_outputs_by_canvas,
+                "htmlPatches": batch.html_patches,
+                "htmlPatchesByCanvas": batch.html_patches_by_canvas,
+                "rev": s.rev,
+            });
+            (s.rev, true, recovered, batch.total_patches, payload)
+        };
+
+        self.emit(session_id, "pc_updated", rev, emit_payload);
+        Ok(json!({
+            "ok": true,
+            "mode": mode,
+            "path": clean,
+            "applied": applied,
+            "recovered": recovered,
+            "patchCount": patch_count,
+        }))
     }
 
     /// One-shot cold-start agent briefing combining live Studio focus (`perf`, `rects`,

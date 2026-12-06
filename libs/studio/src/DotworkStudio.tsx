@@ -1540,12 +1540,18 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
             if (host && (activeProj.engine === 'html' || activeProj.targetId === 'html')) {
               const targetPc = activeProj.pcPath ?? 'card.pc';
               const byCanvas = payload.htmlPatchesByCanvas as Record<string, unknown[]> | undefined;
+              const outputsByCanvas = payload.htmlOutputsByCanvas as
+                | Record<string, unknown>
+                | undefined;
               const canvasPatches = byCanvas?.[targetPc];
+              const canvasOutput = outputsByCanvas?.[targetPc];
               const directPatches = Array.isArray(payload.htmlPatches)
                 ? (payload.htmlPatches as unknown[])
                 : null;
               if (canvasPatches && canvasPatches.length > 0) {
                 host.send({ kind: 'applyPatches', patches: canvasPatches });
+              } else if (canvasOutput) {
+                host.send({ kind: 'applyPayload', payload: canvasOutput });
               } else if (directPatches && directPatches.length > 0 && payload.path === targetPc) {
                 host.send({ kind: 'applyPatches', patches: directPatches });
               } else if (payload.htmlOutput && payload.path === targetPc) {

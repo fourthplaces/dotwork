@@ -9,6 +9,7 @@ import {
   IconRedo,
   IconUndo,
 } from '../../primitives/Icons.tsx';
+import { PreviewLaunchBtn } from '../../studio-ui.dotproj/pc/preview-hud.pc.tsx';
 
 export type HistoryStepItem = {
   id: string;
@@ -438,17 +439,21 @@ export function StageChrome(props: StageChromeProps) {
           {props.onEnterPreview ? (
             <>
               <span className="dw-tool-sep" aria-hidden="true" />
-              <button
-                type="button"
-                className="dw-preview-launch-btn"
-                title="Interactive Preview Mode (⌘P)"
-                aria-label="Preview"
-                data-testid="stage-preview-btn"
-                onClick={props.onEnterPreview}
+              <PreviewLaunchBtn
+                root={{
+                  title: 'Interactive Preview Mode (⌘P)',
+                  'aria-label': 'Preview',
+                  'data-testid': 'stage-preview-btn',
+                  onClick: props.onEnterPreview,
+                }}
+                icon={
+                  <span style={{ display: 'inline-flex', width: 10, height: 10 }} aria-hidden="true">
+                    <IconPlay />
+                  </span>
+                }
               >
-                <IconPlay />
                 <span>Preview</span>
-              </button>
+              </PreviewLaunchBtn>
             </>
           ) : null}
         </div>

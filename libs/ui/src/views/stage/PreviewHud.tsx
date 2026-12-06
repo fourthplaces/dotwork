@@ -1,5 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
-import { IconCheck, IconPlay } from '../../primitives/Icons.tsx';
+import { IconCheck } from '../../primitives/Icons.tsx';
+import { BadgePill, MenuRow, PopoverSurface } from '../../studio-ui.dotproj/pc/primitives.pc.tsx';
+import {
+  PreviewCanvasTrigger,
+  PreviewExitBtn,
+  PreviewHudBar,
+  PreviewIconBtn,
+  PreviewSep,
+  PreviewViewportGroup,
+  PreviewViewportPill,
+} from '../../studio-ui.dotproj/pc/preview-hud.pc.tsx';
 
 export type PreviewCanvasOption = {
   id: string;
@@ -97,141 +107,167 @@ export function PreviewHud(props: PreviewHudProps) {
   ];
 
   return (
-    <div
-      className={`dw-preview-hud${dimmed ? ' dw-preview-hud--dim' : ''}`}
-      role="region"
-      aria-label="Interactive Preview Controls"
-      data-testid="preview-hud"
-      onPointerEnter={() => setDimmed(false)}
-    >
-      <span className="dw-preview-live-pill" title="Live interactive preview — all input goes to the engine">
-        <span className="dw-preview-live-dot" aria-hidden="true" />
-        <span>Preview</span>
-      </span>
-
-      {count > 0 ? (
-        <>
-          <span className="dw-preview-sep" aria-hidden="true" />
-          <div className="dw-preview-stepper" ref={menuRef}>
-            {count > 1 ? (
-              <button
-                type="button"
-                className="dw-preview-icon-btn"
-                title="Previous Canvas (⌘←)"
-                aria-label="Previous Canvas"
-                data-testid="preview-prev-canvas"
-                onClick={stepPrev}
-              >
-                ‹
-              </button>
-            ) : null}
-
-            <button
-              type="button"
-              className="dw-preview-canvas-trigger"
-              aria-haspopup="listbox"
-              aria-expanded={menuOpen}
-              data-testid="preview-canvas-switcher"
-              onClick={() => setMenuOpen((o) => !o)}
+    <PreviewHudBar
+      dimmed={dimmed}
+      root={{
+        role: 'region',
+        'aria-label': 'Interactive Preview Controls',
+        'data-testid': 'preview-hud',
+        onPointerEnter: () => setDimmed(false),
+      }}
+      liveBadge={{
+        title: 'Live interactive preview — all input goes to the engine',
+      }}
+      dot={{ 'aria-hidden': true }}
+      stepper={
+        count > 0 ? (
+          <>
+            <PreviewSep root={{ 'aria-hidden': true }} />
+            <div
+              ref={menuRef}
+              style={{ position: 'relative', display: 'inline-flex', alignItems: 'center', gap: 2 }}
             >
               {count > 1 ? (
-                <span className="dw-preview-canvas-index">
-                  {currentIdx + 1}/{count}
-                </span>
+                <PreviewIconBtn
+                  root={{
+                    title: 'Previous Canvas (⌘←)',
+                    'aria-label': 'Previous Canvas',
+                    'data-testid': 'preview-prev-canvas',
+                    onClick: stepPrev,
+                  }}
+                >
+                  ‹
+                </PreviewIconBtn>
               ) : null}
-              <span className="dw-preview-canvas-label">
-                {currentCanvas?.label ?? props.projectTitle}
-              </span>
-              {count > 1 ? <span className="dw-preview-caret">▾</span> : null}
-            </button>
 
-            {count > 1 ? (
-              <button
-                type="button"
-                className="dw-preview-icon-btn"
-                title="Next Canvas (⌘→)"
-                aria-label="Next Canvas"
-                data-testid="preview-next-canvas"
-                onClick={stepNext}
-              >
-                ›
-              </button>
-            ) : null}
+              <PreviewCanvasTrigger
+                root={{
+                  'aria-haspopup': 'listbox',
+                  'aria-expanded': menuOpen,
+                  'data-testid': 'preview-canvas-switcher',
+                  onClick: () => setMenuOpen((o) => !o),
+                }}
+                index={
+                  count > 1 ? (
+                    <BadgePill>
+                      {currentIdx + 1}/{count}
+                    </BadgePill>
+                  ) : null
+                }
+                label={currentCanvas?.label ?? props.projectTitle}
+                caret={
+                  count > 1 ? (
+                    <span style={{ fontSize: 10, opacity: 0.6 }} aria-hidden="true">
+                      ▾
+                    </span>
+                  ) : null
+                }
+              />
 
-            {menuOpen && count > 1 ? (
-              <div className="dw-preview-canvas-menu" role="listbox" data-testid="preview-canvas-menu">
-                {props.canvases.map((c, idx) => {
-                  const active = idx === currentIdx;
-                  return (
-                    <button
-                      key={c.id}
-                      type="button"
-                      role="option"
-                      aria-selected={active}
-                      className={`dw-preview-canvas-option${active ? ' dw-preview-canvas-option--active' : ''}`}
-                      onClick={() => {
-                        props.onSelectCanvas(c.sceneIndex);
-                        setMenuOpen(false);
-                      }}
-                    >
-                      <span className="dw-preview-canvas-opt-idx">{idx + 1}</span>
-                      <span className="dw-preview-canvas-opt-label">{c.label}</span>
-                      {active ? (
-                        <span className="dw-preview-canvas-opt-check">
-                          <IconCheck />
-                        </span>
-                      ) : null}
-                    </button>
-                  );
-                })}
-              </div>
-            ) : null}
-          </div>
-        </>
-      ) : null}
+              {count > 1 ? (
+                <PreviewIconBtn
+                  root={{
+                    title: 'Next Canvas (⌘→)',
+                    'aria-label': 'Next Canvas',
+                    'data-testid': 'preview-next-canvas',
+                    onClick: stepNext,
+                  }}
+                >
+                  ›
+                </PreviewIconBtn>
+              ) : null}
 
-      <span className="dw-preview-sep" aria-hidden="true" />
-
-      <div className="dw-preview-vp-group" role="group" aria-label="Preview viewport">
-        {viewports.map((vp) => (
-          <button
-            key={vp.id}
-            type="button"
-            className={`dw-preview-vp-btn${props.viewport === vp.id ? ' dw-preview-vp-btn--active' : ''}`}
-            data-testid={`preview-vp-${vp.id}`}
-            onClick={() => props.onChangeViewport(vp.id)}
+              {menuOpen && count > 1 ? (
+                <PopoverSurface
+                  placement="centered"
+                  root={{
+                    role: 'listbox',
+                    'data-testid': 'preview-canvas-menu',
+                  }}
+                >
+                  {props.canvases.map((c, idx) => {
+                    const active = idx === currentIdx;
+                    return (
+                      <MenuRow
+                        key={c.id}
+                        active={active}
+                        root={{
+                          role: 'option',
+                          'aria-selected': active,
+                          onClick: () => {
+                            props.onSelectCanvas(c.sceneIndex);
+                            setMenuOpen(false);
+                          },
+                        }}
+                        icon={<BadgePill tone={active ? 'active' : 'neutral'}>{idx + 1}</BadgePill>}
+                        meta={
+                          active ? (
+                            <span style={{ color: '#6ee7b7', display: 'inline-flex' }}>
+                              <IconCheck />
+                            </span>
+                          ) : null
+                        }
+                      >
+                        {c.label}
+                      </MenuRow>
+                    );
+                  })}
+                </PopoverSurface>
+              ) : null}
+            </div>
+          </>
+        ) : null
+      }
+      viewport={
+        <>
+          <PreviewSep root={{ 'aria-hidden': true }} />
+          <PreviewViewportGroup
+            root={{ role: 'group', 'aria-label': 'Preview viewport' }}
           >
-            {vp.label}
-          </button>
-        ))}
-      </div>
-
-      {props.onRestart ? (
-        <button
-          type="button"
-          className="dw-preview-icon-btn"
-          title="Restart Preview"
-          aria-label="Restart Preview"
-          data-testid="preview-restart"
-          onClick={props.onRestart}
-        >
-          ↺
-        </button>
-      ) : null}
-
-      <span className="dw-preview-sep" aria-hidden="true" />
-
-      <button
-        type="button"
-        className="dw-preview-exit-btn"
-        title="Exit Preview (Esc or ⌘P)"
-        data-testid="preview-exit-btn"
-        onClick={props.onExitPreview}
-      >
-        <IconPlay />
-        <span>Edit</span>
-        <kbd>Esc</kbd>
-      </button>
-    </div>
+            {viewports.map((vp) => (
+              <PreviewViewportPill
+                key={vp.id}
+                active={props.viewport === vp.id}
+                root={{
+                  'data-testid': `preview-vp-${vp.id}`,
+                  onClick: () => props.onChangeViewport(vp.id),
+                }}
+              >
+                {vp.label}
+              </PreviewViewportPill>
+            ))}
+          </PreviewViewportGroup>
+        </>
+      }
+      controls={
+        props.onRestart ? (
+          <PreviewIconBtn
+            root={{
+              title: 'Restart Preview',
+              'aria-label': 'Restart Preview',
+              'data-testid': 'preview-restart',
+              onClick: props.onRestart,
+            }}
+          >
+            ↺
+          </PreviewIconBtn>
+        ) : null
+      }
+      exit={
+        <>
+          <PreviewSep root={{ 'aria-hidden': true }} />
+          <PreviewExitBtn
+            root={{
+              title: 'Exit Preview (Esc or ⌘P)',
+              'data-testid': 'preview-exit-btn',
+              onClick: props.onExitPreview,
+            }}
+          >
+            <span>Edit</span>
+            <BadgePill>Esc</BadgePill>
+          </PreviewExitBtn>
+        </>
+      }
+    />
   );
 }
