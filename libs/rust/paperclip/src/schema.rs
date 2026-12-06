@@ -15,6 +15,27 @@ use serde::{Deserialize, Serialize};
 
 use crate::ast::*;
 use crate::semantic::PcGraph;
+use crate::suggest::{did_you_mean_suffix, format_available_list, suggest_closest};
+
+const MAX_SUGGESTION_CANDIDATES: usize = 8;
+
+/// Common instance-level arguments accepted on every Paperclip component call.
+pub const COMMON_INSTANCE_ARGS: &[&str] = &[
+    "id",
+    "at",
+    "size",
+    "on",
+    "as",
+    "change",
+    "enter",
+    "exit",
+    "className",
+    "style",
+];
+
+fn is_pascal_case(tag: &str) -> bool {
+    tag.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -510,25 +531,94 @@ fn validate_element(
         }
         validate_component_instance_args(file, el, target_comp, diags);
         validate_component_instance_inserts(file, el, target_comp, diags);
-    } else if el.namespace.is_some() {
-        diags.push(Diagnostic {
-            severity: DiagnosticSeverity::Error,
-            altitude: DiagnosticAltitude::Graph,
-            file: file.to_string(),
-            line: el.span.line,
-            col: el.span.col,
-            code: "pc.unknown_component".to_string(),
-            message: format!(
-                "Unknown imported component `{}.{}`.",
-                el.namespace.as_deref().unwrap_or(""),
-                el.tag
-            ),
-            hint: Some("Check the import alias and ensure the component is marked `public`.".to_string()),
-        });
+        validate_component_instance_overrides(
+            graph,
+            file,
+            target,
+            el,
+            &target_file,
+            target_comp,
+            declared_variants,
+            known_prefixes,
+            used_imports,
+            diags,
+        );
+    } else if let Some(ref ns) = el.namespace {
+        if graph.resolve_import_doc(file, ns).is_none() {
+            let (best_alias, aliases) = graph.suggest_import_alias(file, ns);
+            let dym = best_alias
+                .as_deref()
+                .map(|b| format!(" Did you mean import alias `{b}`?"))
+                .unwrap_or_default();
+            let hint = if aliases.is_empty() {
+                format!(
+                    "No imports declared in this file. Add `import \"./...\" as {ns}` at the top."
+                )
+            } else {
+                format!(
+                    "Imported aliases: {}.",
+                    format_available_list(&aliases, MAX_SUGGESTION_CANDIDATES)
+                )
+            };
+            diags.push(Diagnostic {
+                severity: DiagnosticSeverity::Error,
+                altitude: DiagnosticAltitude::Graph,
+                file: file.to_string(),
+                line: el.span.line,
+                col: el.span.col,
+                code: "pc.unknown_component".to_string(),
+                message: format!(
+                    "Unknown imported component `{ns}.{}`: import alias `{ns}` is not declared.{dym}",
+                    el.tag
+                ),
+                hint: Some(hint),
+            });
+        } else if graph.has_private_component(file, ns, &el.tag) {
+            diags.push(Diagnostic {
+                severity: DiagnosticSeverity::Error,
+                altitude: DiagnosticAltitude::Graph,
+                file: file.to_string(),
+                line: el.span.line,
+                col: el.span.col,
+                code: "pc.unknown_component".to_string(),
+                message: format!(
+                    "Unknown imported component `{ns}.{}`: component `{}` exists in `{ns}` but is not marked `public`.",
+                    el.tag, el.tag
+                ),
+                hint: Some(format!("Mark `public component {}` in `{ns}` to export it.", el.tag)),
+            });
+        } else {
+            let (best_comp, available) = graph.suggest_component(file, Some(ns), &el.tag);
+            let dym = best_comp
+                .as_deref()
+                .map(|b| format!(" Did you mean `{b}`?"))
+                .unwrap_or_default();
+            let hint = if available.is_empty() {
+                format!(
+                    "Import `{ns}` exports no `public component`s. Ensure the target component is marked `public`."
+                )
+            } else {
+                format!(
+                    "Available components in `{ns}`: {}.",
+                    format_available_list(&available, MAX_SUGGESTION_CANDIDATES)
+                )
+            };
+            diags.push(Diagnostic {
+                severity: DiagnosticSeverity::Error,
+                altitude: DiagnosticAltitude::Graph,
+                file: file.to_string(),
+                line: el.span.line,
+                col: el.span.col,
+                code: "pc.unknown_component".to_string(),
+                message: format!("Unknown imported component `{ns}.{}`.{dym}", el.tag),
+                hint: Some(hint),
+            });
+        }
     } else if let Some(elem_schema) = schema.elements.iter().find(|e| e.tag == el.tag) {
         if elem_schema.strict_args {
             for (k, _) in &el.args {
                 if !elem_schema.allowed_args.iter().any(|a| a == k) {
+                    let dym = did_you_mean_suffix(k, &elem_schema.allowed_args);
                     diags.push(Diagnostic {
                         severity: DiagnosticSeverity::Error,
                         altitude: DiagnosticAltitude::Component,
@@ -537,7 +627,7 @@ fn validate_element(
                         col: el.span.col,
                         code: "pc.invalid_arg".to_string(),
                         message: format!(
-                            "`{}` in target `{}` does not accept argument `{k}`.",
+                            "`{}` in target `{}` does not accept argument `{k}`.{dym}",
                             el.tag, schema.id
                         ),
                         hint: Some(format!(
@@ -551,18 +641,14 @@ fn validate_element(
     } else if !schema.allow_unknown_elements
         && !doc.components.iter().any(|c| c.name == el.tag)
     {
-        diags.push(Diagnostic {
-            severity: DiagnosticSeverity::Error,
-            altitude: DiagnosticAltitude::Graph,
-            file: file.to_string(),
-            line: el.span.line,
-            col: el.span.col,
-            code: "pc.unknown_element".to_string(),
-            message: format!(
-                "Unknown element `{}` for target `{}`.",
-                el.tag, schema.id
-            ),
-            hint: Some(format!(
+        let mut all_candidates: Vec<String> =
+            schema.elements.iter().map(|e| e.tag.clone()).collect();
+        all_candidates.extend(graph.available_components(file, None));
+        let dym = did_you_mean_suffix(&el.tag, &all_candidates);
+        let avail_comps = graph.available_components(file, None);
+        let mut hint_parts = Vec::new();
+        if !schema.elements.is_empty() {
+            hint_parts.push(format!(
                 "Built-in elements for `{}`: {}",
                 schema.id,
                 schema
@@ -571,7 +657,59 @@ fn validate_element(
                     .map(|e| e.tag.as_str())
                     .collect::<Vec<_>>()
                     .join(", ")
-            )),
+            ));
+        }
+        if !avail_comps.is_empty() {
+            hint_parts.push(format!(
+                "Available components: {}",
+                format_available_list(&avail_comps, MAX_SUGGESTION_CANDIDATES)
+            ));
+        }
+        diags.push(Diagnostic {
+            severity: DiagnosticSeverity::Error,
+            altitude: DiagnosticAltitude::Graph,
+            file: file.to_string(),
+            line: el.span.line,
+            col: el.span.col,
+            code: "pc.unknown_element".to_string(),
+            message: format!(
+                "Unknown element `{}` for target `{}`.{dym}",
+                el.tag, schema.id
+            ),
+            hint: if hint_parts.is_empty() {
+                None
+            } else {
+                Some(hint_parts.join(". "))
+            },
+        });
+    } else if schema.allow_unknown_elements
+        && is_pascal_case(&el.tag)
+        && !schema.elements.is_empty()
+        && schema.elements.iter().all(|e| !is_pascal_case(&e.tag))
+        && !doc.components.iter().any(|c| c.name == el.tag)
+    {
+        let (best_comp, available) = graph.suggest_component(file, None, &el.tag);
+        let dym = best_comp
+            .as_deref()
+            .map(|b| format!(" Did you mean `{b}`?"))
+            .unwrap_or_default();
+        let hint = if available.is_empty() {
+            format!("Declare `component {}` in this file or import it via `import \"./...\" as alias`.", el.tag)
+        } else {
+            format!(
+                "Available components: {}.",
+                format_available_list(&available, MAX_SUGGESTION_CANDIDATES)
+            )
+        };
+        diags.push(Diagnostic {
+            severity: DiagnosticSeverity::Error,
+            altitude: DiagnosticAltitude::Graph,
+            file: file.to_string(),
+            line: el.span.line,
+            col: el.span.col,
+            code: "pc.unknown_component".to_string(),
+            message: format!("Unknown component `{}`.{dym}", el.tag),
+            hint: Some(hint),
         });
     }
 
@@ -635,16 +773,18 @@ fn validate_component_instance_inserts(
     if let Some(ref render) = target_comp.render {
         collect_component_slots(render, &mut declared_slots);
     }
+    let slot_list: Vec<String> = declared_slots.iter().cloned().collect();
     for ch in &el.children {
         if let ChildNode::Insert { name, span, .. } = ch {
             if !declared_slots.contains(name) {
-                let hint = if declared_slots.is_empty() {
+                let dym = did_you_mean_suffix(name, &slot_list);
+                let hint = if slot_list.is_empty() {
                     format!("Component `{}` does not declare any `slot`s.", target_comp.name)
                 } else {
                     format!(
-                        "Available slots on `{}`: {}",
+                        "Available slots on `{}`: {}.",
                         target_comp.name,
-                        declared_slots.iter().cloned().collect::<Vec<_>>().join(", ")
+                        format_available_list(&slot_list, MAX_SUGGESTION_CANDIDATES)
                     )
                 };
                 diags.push(Diagnostic {
@@ -655,12 +795,97 @@ fn validate_component_instance_inserts(
                     col: span.col,
                     code: "pc.unknown_slot".to_string(),
                     message: format!(
-                        "Component `{}` has no slot named `{name}`.",
+                        "Component `{}` has no slot named `{name}`.{dym}",
                         target_comp.name
                     ),
                     hint: Some(hint),
                 });
             }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn validate_component_instance_overrides(
+    graph: &PcGraph,
+    file: &str,
+    current_target: &str,
+    el: &ElementNode,
+    target_file: &str,
+    target_comp: &ComponentDecl,
+    declared_variants: &BTreeSet<String>,
+    known_prefixes: &BTreeSet<String>,
+    used_imports: &mut BTreeSet<String>,
+    diags: &mut Vec<Diagnostic>,
+) {
+    for ov in &el.overrides {
+        if !graph.resolve_override_path(target_file, target_comp, &ov.path) {
+            let path_display = ov.path.join(".");
+            let (best, available) =
+                graph.suggest_override_target(target_file, target_comp, &ov.path);
+            let dym = best
+                .as_deref()
+                .map(|b| format!(" Did you mean `{b}`?"))
+                .unwrap_or_default();
+            let hint = if available.is_empty() {
+                format!(
+                    "Component `{}` has no named descendant elements to override. Give an element a name like `div header {{ ... }}`.",
+                    target_comp.name
+                )
+            } else {
+                format!(
+                    "Available override targets on `{}`: {}.",
+                    target_comp.name,
+                    format_available_list(&available, MAX_SUGGESTION_CANDIDATES)
+                )
+            };
+            diags.push(Diagnostic {
+                severity: DiagnosticSeverity::Error,
+                altitude: DiagnosticAltitude::Component,
+                file: file.to_string(),
+                line: ov.span.line,
+                col: ov.span.col,
+                code: "pc.unknown_override_target".to_string(),
+                message: format!(
+                    "Invalid `override {path_display}` target on component `{}`.{dym}",
+                    target_comp.name
+                ),
+                hint: Some(hint),
+            });
+        }
+        for st in &ov.styles {
+            validate_style_block(
+                graph,
+                file,
+                current_target,
+                st,
+                declared_variants,
+                known_prefixes,
+                used_imports,
+                diags,
+            );
+        }
+        for (_, attr_expr) in &ov.attrs {
+            validate_expr_refs(
+                graph,
+                file,
+                attr_expr,
+                ov.span,
+                known_prefixes,
+                used_imports,
+                diags,
+            );
+        }
+        if let Some(ref txt) = ov.text {
+            validate_expr_refs(
+                graph,
+                file,
+                txt,
+                ov.span,
+                known_prefixes,
+                used_imports,
+                diags,
+            );
         }
     }
 }
@@ -869,6 +1094,19 @@ fn validate_token_variant_blocks(
                     }
                 }
                 if graph.resolve_doc_variant(file, vpath).is_none() {
+                    let available = graph.available_doc_variants(file, None);
+                    let dym = did_you_mean_suffix(&vpath.display(), &available);
+                    let hint = if available.is_empty() {
+                        format!(
+                            "Declare `public variant {}` at document scope or import it.",
+                            vpath.segments.last().map(String::as_str).unwrap_or("mode")
+                        )
+                    } else {
+                        format!(
+                            "Available document variants: {}.",
+                            format_available_list(&available, MAX_SUGGESTION_CANDIDATES)
+                        )
+                    };
                     diags.push(Diagnostic {
                         severity: DiagnosticSeverity::Warning,
                         altitude: DiagnosticAltitude::Graph,
@@ -877,14 +1115,11 @@ fn validate_token_variant_blocks(
                         col: block.span.col,
                         code: "pc.unknown_variant".to_string(),
                         message: format!(
-                            "`token variant {}` references undeclared variant `{}`.",
+                            "`token variant {}` references undeclared variant `{}`.{dym}",
                             vpath.display(),
                             vpath.display()
                         ),
-                        hint: Some(format!(
-                            "Declare `public variant {}` at document scope or import it.",
-                            vpath.segments.last().map(String::as_str).unwrap_or("mode")
-                        )),
+                        hint: Some(hint),
                     });
                 }
             }
@@ -894,22 +1129,14 @@ fn validate_token_variant_blocks(
                 used_imports.insert(ov.target.segments[0].clone());
             }
             if graph.resolve_token(file, &ov.target).is_none() {
-                diags.push(Diagnostic {
-                    severity: DiagnosticSeverity::Error,
-                    altitude: DiagnosticAltitude::Graph,
-                    file: file.to_string(),
-                    line: ov.span.line,
-                    col: ov.span.col,
-                    code: "pc.unknown_token".to_string(),
-                    message: format!(
-                        "`token variant` cannot override unknown token `{}`.",
-                        ov.target.display()
-                    ),
-                    hint: Some(
-                        "Declare the base token first or check the token name / import alias."
-                            .to_string(),
-                    ),
-                });
+                diags.push(build_unknown_token_diag(
+                    graph,
+                    file,
+                    &ov.target,
+                    false,
+                    Some("`token variant` cannot override unknown token"),
+                    ov.span,
+                ));
             }
             validate_expr_refs(
                 graph,
@@ -1050,6 +1277,13 @@ fn validate_style_block(
             }
             let is_doc_variant = graph.resolve_doc_variant(file, &vpath).is_some();
             if !is_doc_variant && !declared_variants.is_empty() && !declared_variants.contains(v) {
+                let mut available: Vec<String> = declared_variants.iter().cloned().collect();
+                available.extend(graph.available_doc_variants(file, None));
+                let dym = did_you_mean_suffix(v, &available);
+                let hint = format!(
+                    "Available variants: {}. Or declare `variant {v}` on the component.",
+                    format_available_list(&available, MAX_SUGGESTION_CANDIDATES)
+                );
                 diags.push(Diagnostic {
                     severity: DiagnosticSeverity::Warning,
                     altitude: DiagnosticAltitude::Style,
@@ -1057,10 +1291,8 @@ fn validate_style_block(
                     line: style.span.line,
                     col: style.span.col,
                     code: "pc.unknown_variant".to_string(),
-                    message: format!("Style references undeclared variant `{v}`."),
-                    hint: Some(format!(
-                        "Declare `variant {v}` on the component, declare a global `public variant`, or check spelling."
-                    )),
+                    message: format!("Style references undeclared variant `{v}`.{dym}"),
+                    hint: Some(hint),
                 });
             }
         }
@@ -1071,16 +1303,7 @@ fn validate_style_block(
         }
         match graph.resolve_style_mixin(file, ext) {
             None => {
-                diags.push(Diagnostic {
-                    severity: DiagnosticSeverity::Error,
-                    altitude: DiagnosticAltitude::Graph,
-                    file: file.to_string(),
-                    line: style.span.line,
-                    col: style.span.col,
-                    code: "pc.unknown_style_mixin".to_string(),
-                    message: format!("Cannot resolve `style extends {}`.", ext.display()),
-                    hint: Some("Make sure the mixin exists and is marked `public` if imported.".to_string()),
-                });
+                diags.push(build_unknown_style_mixin_diag(graph, file, ext, style.span));
             }
             Some((owner_file, _)) => {
                 if let Some(owner_doc) = graph.documents.get(&owner_file) {
@@ -1134,16 +1357,7 @@ fn validate_expr_refs(
                 used_imports.insert(first.clone());
             }
             if graph.resolve_token(file, path).is_none() {
-                diags.push(Diagnostic {
-                    severity: DiagnosticSeverity::Error,
-                    altitude: DiagnosticAltitude::Graph,
-                    file: file.to_string(),
-                    line: span.line,
-                    col: span.col,
-                    code: "pc.unknown_token".to_string(),
-                    message: format!("Unresolved token `var({})`.", path.display()),
-                    hint: Some("Check the token name/namespace and ensure imported tokens are `public`.".to_string()),
-                });
+                diags.push(build_unknown_token_diag(graph, file, path, true, None, span));
             }
         }
         Expr::Reference(path) => {
@@ -1156,16 +1370,7 @@ fn validate_expr_refs(
                         && graph.resolve_trigger(file, path).is_none()
                         && graph.resolve_transition(file, path).is_none()
                     {
-                        diags.push(Diagnostic {
-                            severity: DiagnosticSeverity::Error,
-                            altitude: DiagnosticAltitude::Graph,
-                            file: file.to_string(),
-                            line: span.line,
-                            col: span.col,
-                            code: "pc.unknown_token".to_string(),
-                            message: format!("Unresolved token `{}`.", path.display()),
-                            hint: Some("Check the token name/namespace and ensure imported tokens are `public`.".to_string()),
-                        });
+                        diags.push(build_unknown_token_diag(graph, file, path, false, None, span));
                     }
                 }
             }
@@ -1189,6 +1394,245 @@ fn validate_expr_refs(
     }
 }
 
+fn build_unknown_token_diag(
+    graph: &PcGraph,
+    file: &str,
+    path: &RefPath,
+    is_var_syntax: bool,
+    custom_prefix: Option<&str>,
+    span: Span,
+) -> Diagnostic {
+    let display = path.display();
+    let ref_label = if is_var_syntax {
+        format!("var({display})")
+    } else {
+        display.clone()
+    };
+    let head = custom_prefix.unwrap_or("Unresolved token");
+
+    if path.segments.len() >= 2 && !graph.has_namespace_or_import(file, &path.segments[0]) {
+        let bad_alias = &path.segments[0];
+        let mut ns_candidates = graph.imported_aliases(file);
+        ns_candidates.extend(graph.local_namespaces(file));
+        let best_ns = suggest_closest(bad_alias, ns_candidates.iter().map(String::as_str))
+            .map(str::to_string);
+        let suffix = if let Some(ref alias) = best_ns {
+            let mut candidate_segs = vec![alias.clone()];
+            candidate_segs.extend_from_slice(&path.segments[1..]);
+            let rewritten = RefPath {
+                segments: candidate_segs,
+            };
+            if graph.resolve_token(file, &rewritten).is_some() {
+                let suggested = if is_var_syntax {
+                    format!("var({})", rewritten.display())
+                } else {
+                    rewritten.display()
+                };
+                format!(" Did you mean `{suggested}`?")
+            } else {
+                format!(" Did you mean import alias `{alias}`?")
+            }
+        } else {
+            let (best_tok, _) = graph.suggest_token(file, path);
+            best_tok
+                .map(|b| {
+                    if is_var_syntax {
+                        format!(" Did you mean `var({b})`?")
+                    } else {
+                        format!(" Did you mean `{b}`?")
+                    }
+                })
+                .unwrap_or_default()
+        };
+
+        let aliases = graph.imported_aliases(file);
+        let hint = if aliases.is_empty() {
+            let all_toks = graph.available_tokens(file, None);
+            if all_toks.is_empty() {
+                format!(
+                    "Import alias `{bad_alias}` is not declared. Add `import \"./tokens.pc\" as {bad_alias}` or declare a local `token`."
+                )
+            } else {
+                format!(
+                    "No imports declared. Available local tokens: {}.",
+                    format_available_list(&all_toks, MAX_SUGGESTION_CANDIDATES)
+                )
+            }
+        } else {
+            format!(
+                "Imported aliases: {}.",
+                format_available_list(&aliases, MAX_SUGGESTION_CANDIDATES)
+            )
+        };
+        return Diagnostic {
+            severity: DiagnosticSeverity::Error,
+            altitude: DiagnosticAltitude::Graph,
+            file: file.to_string(),
+            line: span.line,
+            col: span.col,
+            code: "pc.unknown_token".to_string(),
+            message: format!(
+                "{head} `{ref_label}`: unknown import alias `{bad_alias}`.{suffix}"
+            ),
+            hint: Some(hint),
+        };
+    }
+
+    if graph.has_private_token(file, path) {
+        let alias = &path.segments[0];
+        let tok_name = path.segments[1..].join(".");
+        return Diagnostic {
+            severity: DiagnosticSeverity::Error,
+            altitude: DiagnosticAltitude::Graph,
+            file: file.to_string(),
+            line: span.line,
+            col: span.col,
+            code: "pc.unknown_token".to_string(),
+            message: format!(
+                "{head} `{ref_label}`: token `{tok_name}` exists in `{alias}` but is not marked `public`."
+            ),
+            hint: Some(format!("Mark `public token {tok_name}` in `{alias}` to export it.")),
+        };
+    }
+
+    let (best, available) = graph.suggest_token(file, path);
+    let dym = best
+        .as_deref()
+        .map(|b| {
+            if is_var_syntax {
+                format!(" Did you mean `var({b})`?")
+            } else {
+                format!(" Did you mean `{b}`?")
+            }
+        })
+        .unwrap_or_default();
+    let hint = if available.is_empty() {
+        "Check the token name/namespace and ensure imported tokens are `public`.".to_string()
+    } else if path.segments.len() >= 2 && graph.has_namespace_or_import(file, &path.segments[0]) {
+        format!(
+            "Available tokens in `{}`: {}.",
+            path.segments[0],
+            format_available_list(&available, MAX_SUGGESTION_CANDIDATES)
+        )
+    } else {
+        format!(
+            "Available tokens: {}.",
+            format_available_list(&available, MAX_SUGGESTION_CANDIDATES)
+        )
+    };
+    Diagnostic {
+        severity: DiagnosticSeverity::Error,
+        altitude: DiagnosticAltitude::Graph,
+        file: file.to_string(),
+        line: span.line,
+        col: span.col,
+        code: "pc.unknown_token".to_string(),
+        message: format!("{head} `{ref_label}`.{dym}"),
+        hint: Some(hint),
+    }
+}
+
+fn build_unknown_style_mixin_diag(
+    graph: &PcGraph,
+    file: &str,
+    ext: &RefPath,
+    span: Span,
+) -> Diagnostic {
+    let display = ext.display();
+    if ext.segments.len() >= 2 && !graph.has_namespace_or_import(file, &ext.segments[0]) {
+        let bad_alias = &ext.segments[0];
+        let mut ns_candidates = graph.imported_aliases(file);
+        ns_candidates.extend(graph.local_namespaces(file));
+        let best_ns = suggest_closest(bad_alias, ns_candidates.iter().map(String::as_str))
+            .map(str::to_string);
+        let dym = if let Some(ref alias) = best_ns {
+            let mut segs = vec![alias.clone()];
+            segs.extend_from_slice(&ext.segments[1..]);
+            let rewritten = RefPath { segments: segs };
+            if graph.resolve_style_mixin(file, &rewritten).is_some() {
+                format!(" Did you mean `{}`?", rewritten.display())
+            } else {
+                format!(" Did you mean import alias `{alias}`?")
+            }
+        } else {
+            String::new()
+        };
+        let aliases = graph.imported_aliases(file);
+        let available = graph.available_style_mixins(file, None);
+        let mut hint_parts = Vec::new();
+        if !aliases.is_empty() {
+            hint_parts.push(format!(
+                "Imported aliases: {}",
+                format_available_list(&aliases, MAX_SUGGESTION_CANDIDATES)
+            ));
+        }
+        if !available.is_empty() {
+            hint_parts.push(format!(
+                "Available style mixins: {}",
+                format_available_list(&available, MAX_SUGGESTION_CANDIDATES)
+            ));
+        }
+        let hint = if hint_parts.is_empty() {
+            "Import the style library or declare a local named `style` mixin.".to_string()
+        } else {
+            format!("{}.", hint_parts.join(". "))
+        };
+        return Diagnostic {
+            severity: DiagnosticSeverity::Error,
+            altitude: DiagnosticAltitude::Graph,
+            file: file.to_string(),
+            line: span.line,
+            col: span.col,
+            code: "pc.unknown_style_mixin".to_string(),
+            message: format!(
+                "Cannot resolve `style extends {display}`: unknown import alias `{bad_alias}`.{dym}"
+            ),
+            hint: Some(hint),
+        };
+    }
+
+    if graph.has_private_style_mixin(file, ext) {
+        let alias = &ext.segments[0];
+        let name = ext.segments[1..].join(".");
+        return Diagnostic {
+            severity: DiagnosticSeverity::Error,
+            altitude: DiagnosticAltitude::Graph,
+            file: file.to_string(),
+            line: span.line,
+            col: span.col,
+            code: "pc.unknown_style_mixin".to_string(),
+            message: format!(
+                "Cannot resolve `style extends {display}`: style `{name}` exists in `{alias}` but is not marked `public`."
+            ),
+            hint: Some(format!("Mark `public style {name}` in `{alias}` to export it.")),
+        };
+    }
+
+    let (best, available) = graph.suggest_style_mixin(file, ext);
+    let dym = best
+        .as_deref()
+        .map(|b| format!(" Did you mean `{b}`?"))
+        .unwrap_or_default();
+    let hint = if available.is_empty() {
+        "Make sure the mixin exists and is marked `public` if imported.".to_string()
+    } else {
+        format!(
+            "Available style mixins: {}.",
+            format_available_list(&available, MAX_SUGGESTION_CANDIDATES)
+        )
+    };
+    Diagnostic {
+        severity: DiagnosticSeverity::Error,
+        altitude: DiagnosticAltitude::Graph,
+        file: file.to_string(),
+        line: span.line,
+        col: span.col,
+        code: "pc.unknown_style_mixin".to_string(),
+        message: format!("Cannot resolve `style extends {display}`.{dym}"),
+        hint: Some(hint),
+    }
+}
+
 fn validate_component_instance_args(
     file: &str,
     el: &ElementNode,
@@ -1196,14 +1640,18 @@ fn validate_component_instance_args(
     diags: &mut Vec<Diagnostic>,
 ) {
     let mut allowed = BTreeSet::new();
+    let mut declared_candidates = Vec::new();
     let mut exclusive_groups: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for common in ["id", "at", "size", "on", "as", "change", "enter", "exit", "className", "style"] {
-        allowed.insert(common.to_string());
+    for common in COMMON_INSTANCE_ARGS {
+        allowed.insert((*common).to_string());
     }
     for (ns, p) in target_comp.all_props() {
         allowed.insert(p.name.clone());
+        declared_candidates.push(p.name.clone());
         if let Some(ns_name) = ns {
-            allowed.insert(format!("{ns_name}.{}", p.name));
+            let qualified = format!("{ns_name}.{}", p.name);
+            allowed.insert(qualified.clone());
+            declared_candidates.push(qualified);
         }
         if let Some(bind) = p.constraint("bind").and_then(Expr::as_str_like) {
             allowed.insert(bind.to_string());
@@ -1213,18 +1661,38 @@ fn validate_component_instance_args(
         match &v.kind {
             VariantKind::Boolean { name, .. } => {
                 allowed.insert(name.clone());
+                declared_candidates.push(name.clone());
             }
             VariantKind::Exclusive { group, states, .. } => {
                 allowed.insert(group.clone());
+                declared_candidates.push(group.clone());
                 exclusive_groups.insert(group.clone(), states.clone());
                 for s in states {
                     allowed.insert(s.clone());
+                    declared_candidates.push(s.clone());
                 }
             }
         }
     }
     for (k, val_expr) in &el.args {
         if !allowed.contains(k) {
+            let best = suggest_closest(k, declared_candidates.iter().map(String::as_str))
+                .or_else(|| suggest_closest(k, COMMON_INSTANCE_ARGS.iter().copied()));
+            let dym = best
+                .map(|b| format!(" Did you mean `{b}`?"))
+                .unwrap_or_default();
+            let hint = if declared_candidates.is_empty() {
+                format!(
+                    "Component `{}` declares no props or variants.",
+                    target_comp.name
+                )
+            } else {
+                format!(
+                    "Available props/variants on `{}`: {}.",
+                    target_comp.name,
+                    format_available_list(&declared_candidates, MAX_SUGGESTION_CANDIDATES)
+                )
+            };
             diags.push(Diagnostic {
                 severity: DiagnosticSeverity::Warning,
                 altitude: DiagnosticAltitude::Component,
@@ -1233,10 +1701,10 @@ fn validate_component_instance_args(
                 col: el.span.col,
                 code: "pc.unknown_prop".to_string(),
                 message: format!(
-                    "Component `{}` has no prop or variant named `{k}`.",
+                    "Component `{}` has no prop or variant named `{k}`.{dym}",
                     target_comp.name
                 ),
-                hint: None,
+                hint: Some(hint),
             });
             continue;
         }
@@ -1248,6 +1716,7 @@ fn validate_component_instance_args(
             };
             if let Some(chosen) = literal {
                 if !valid_states.iter().any(|s| s == chosen) {
+                    let dym = did_you_mean_suffix(chosen, valid_states);
                     diags.push(Diagnostic {
                         severity: DiagnosticSeverity::Error,
                         altitude: DiagnosticAltitude::Component,
@@ -1256,7 +1725,7 @@ fn validate_component_instance_args(
                         col: el.span.col,
                         code: "pc.invalid_variant_value".to_string(),
                         message: format!(
-                            "Invalid value `{chosen}` for variant `{k}` on `{}`.",
+                            "Invalid value `{chosen}` for variant `{k}` on `{}`.{dym}",
                             target_comp.name
                         ),
                         hint: Some(format!("Valid values: {}", valid_states.join(" | "))),

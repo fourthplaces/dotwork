@@ -72,6 +72,7 @@ mod server;
 pub mod session_routes;
 pub mod sessions;
 pub mod synthesis;
+pub mod trajectory;
 pub mod vision;
 mod watch;
 pub mod workspace_reactors;

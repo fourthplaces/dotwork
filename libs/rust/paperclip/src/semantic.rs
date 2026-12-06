@@ -876,6 +876,467 @@ impl PcGraph {
             out.insert(decl.name.clone(), self.resolve_expr(from_file, &decl.value));
         }
     }
+
+    /// Return all import aliases declared in `from_file` in deterministic sorted order.
+    pub fn imported_aliases(&self, from_file: &str) -> Vec<String> {
+        let Some(doc) = self.documents.get(from_file) else {
+            return Vec::new();
+        };
+        let mut set = BTreeSet::new();
+        for imp in &doc.imports {
+            set.insert(imp.namespace.clone());
+        }
+        set.into_iter().collect()
+    }
+
+    /// Return all top-level local namespaces declared in `from_file` in sorted order.
+    pub fn local_namespaces(&self, from_file: &str) -> Vec<String> {
+        let Some(doc) = self.documents.get(from_file) else {
+            return Vec::new();
+        };
+        let mut set = BTreeSet::new();
+        for ns in &doc.namespaces {
+            set.insert(ns.name.clone());
+        }
+        set.into_iter().collect()
+    }
+
+    /// Return `true` if `name` is either an import alias or a local top-level namespace in `from_file`.
+    pub fn has_namespace_or_import(&self, from_file: &str, name: &str) -> bool {
+        let Some(doc) = self.documents.get(from_file) else {
+            return false;
+        };
+        doc.imports.iter().any(|i| i.namespace == name)
+            || doc.namespaces.iter().any(|ns| ns.name == name)
+    }
+
+    /// Return all visible token reference paths from `from_file` (e.g. `ink`, `cyan.ink`, `t.accent`).
+    /// When `namespace_filter` is `Some(ns)`, restricts to tokens under that import alias or local namespace.
+    pub fn available_tokens(&self, from_file: &str, namespace_filter: Option<&str>) -> Vec<String> {
+        let Some(doc) = self.documents.get(from_file) else {
+            return Vec::new();
+        };
+        let mut out = BTreeSet::new();
+        match namespace_filter {
+            Some(ns_name) => {
+                if let Some((_, imp_doc)) = self.resolve_import_doc(from_file, ns_name) {
+                    collect_doc_token_paths(imp_doc, Some(ns_name), true, &mut out);
+                }
+                if let Some(local_ns) = doc.namespaces.iter().find(|n| n.name == ns_name) {
+                    collect_ns_token_paths(local_ns, ns_name, false, &mut out);
+                }
+            }
+            None => {
+                collect_doc_token_paths(doc, None, false, &mut out);
+                for imp in &doc.imports {
+                    if let Some((_, imp_doc)) = self.resolve_import_doc(from_file, &imp.namespace) {
+                        collect_doc_token_paths(imp_doc, Some(&imp.namespace), true, &mut out);
+                    }
+                }
+            }
+        }
+        out.into_iter().collect()
+    }
+
+    /// Return `true` if `path` matches a private (non-`public`) token in an imported document.
+    pub fn has_private_token(&self, from_file: &str, path: &RefPath) -> bool {
+        let segs = path.segments.as_slice();
+        if segs.len() < 2 {
+            return false;
+        }
+        let Some((_, target_doc)) = self.resolve_import_doc(from_file, &segs[0]) else {
+            return false;
+        };
+        find_token_in_doc(target_doc, &segs[1..], true).is_none()
+            && find_token_in_doc(target_doc, &segs[1..], false).is_some()
+    }
+
+    /// Return all visible named `style` mixin paths from `from_file`.
+    /// When `namespace_filter` is `Some(ns)`, restricts to mixins under that import alias or local namespace.
+    pub fn available_style_mixins(
+        &self,
+        from_file: &str,
+        namespace_filter: Option<&str>,
+    ) -> Vec<String> {
+        let Some(doc) = self.documents.get(from_file) else {
+            return Vec::new();
+        };
+        let mut out = BTreeSet::new();
+        match namespace_filter {
+            Some(ns_name) => {
+                if let Some((_, imp_doc)) = self.resolve_import_doc(from_file, ns_name) {
+                    collect_doc_style_paths(imp_doc, Some(ns_name), true, &mut out);
+                }
+                if let Some(local_ns) = doc.namespaces.iter().find(|n| n.name == ns_name) {
+                    collect_ns_style_paths(local_ns, ns_name, false, &mut out);
+                }
+            }
+            None => {
+                collect_doc_style_paths(doc, None, false, &mut out);
+                for imp in &doc.imports {
+                    if let Some((_, imp_doc)) = self.resolve_import_doc(from_file, &imp.namespace) {
+                        collect_doc_style_paths(imp_doc, Some(&imp.namespace), true, &mut out);
+                    }
+                }
+            }
+        }
+        out.into_iter().collect()
+    }
+
+    /// Return `true` if `path` matches a private (non-`public`) style mixin in an imported document.
+    pub fn has_private_style_mixin(&self, from_file: &str, path: &RefPath) -> bool {
+        let segs = path.segments.as_slice();
+        if segs.len() < 2 {
+            return false;
+        }
+        let Some((_, target_doc)) = self.resolve_import_doc(from_file, &segs[0]) else {
+            return false;
+        };
+        find_style_in_doc(target_doc, &segs[1..], true).is_none()
+            && find_style_in_doc(target_doc, &segs[1..], false).is_some()
+    }
+
+    /// Return all visible component names from `from_file` (local `Comp` and imported `alias.Comp`).
+    /// When `namespace_filter` is `Some(alias)`, restricts to public components from that alias.
+    pub fn available_components(
+        &self,
+        from_file: &str,
+        namespace_filter: Option<&str>,
+    ) -> Vec<String> {
+        let Some(doc) = self.documents.get(from_file) else {
+            return Vec::new();
+        };
+        let mut out = BTreeSet::new();
+        match namespace_filter {
+            Some(alias) => {
+                if let Some((_, imp_doc)) = self.resolve_import_doc(from_file, alias) {
+                    for comp in &imp_doc.components {
+                        if comp.is_public {
+                            out.insert(format!("{alias}.{}", comp.name));
+                        }
+                    }
+                }
+            }
+            None => {
+                for comp in &doc.components {
+                    out.insert(comp.name.clone());
+                }
+                for imp in &doc.imports {
+                    if let Some((_, imp_doc)) = self.resolve_import_doc(from_file, &imp.namespace) {
+                        for comp in &imp_doc.components {
+                            if comp.is_public {
+                                out.insert(format!("{}.{}", imp.namespace, comp.name));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        out.into_iter().collect()
+    }
+
+    /// Return `true` if `name` exists in imported `alias` as a private (non-`public`) component.
+    pub fn has_private_component(&self, from_file: &str, alias: &str, name: &str) -> bool {
+        let Some((_, imp_doc)) = self.resolve_import_doc(from_file, alias) else {
+            return false;
+        };
+        imp_doc
+            .components
+            .iter()
+            .any(|c| c.name == name && !c.is_public)
+    }
+
+    /// Return all visible document-level variants from `from_file`, optionally filtered by namespace/alias.
+    pub fn available_doc_variants(
+        &self,
+        from_file: &str,
+        namespace_filter: Option<&str>,
+    ) -> Vec<String> {
+        let mut out = BTreeSet::new();
+        for (name, _, _) in self.collect_visible_doc_variants(from_file) {
+            if let Some(ns) = namespace_filter {
+                if name.starts_with(&format!("{ns}.")) {
+                    out.insert(name);
+                }
+            } else {
+                out.insert(name);
+            }
+        }
+        out.into_iter().collect()
+    }
+
+    /// Return `true` if an `override a.b.c` target path resolves to a named element or text node
+    /// inside `comp`'s render tree (including nested component instances up to depth 8).
+    pub fn resolve_override_path(
+        &self,
+        comp_file: &str,
+        comp: &ComponentDecl,
+        path: &[String],
+    ) -> bool {
+        if path.is_empty() {
+            return false;
+        }
+        let Some(ref render) = comp.render else {
+            return false;
+        };
+        self.match_override_in_element(comp_file, render, path, 0)
+    }
+
+    fn match_override_in_element(
+        &self,
+        file: &str,
+        el: &ElementNode,
+        remaining: &[String],
+        depth: usize,
+    ) -> bool {
+        if remaining.is_empty() || depth > 8 {
+            return false;
+        }
+        let mut next_slices: Vec<&[String]> = vec![remaining];
+        if el.name.as_deref() == Some(remaining[0].as_str()) {
+            if remaining.len() == 1 {
+                return true;
+            }
+            next_slices.push(&remaining[1..]);
+        }
+
+        // Check nested component instance if this element resolves to a component
+        if let Some((target_file, target_comp)) =
+            self.resolve_component(file, el.namespace.as_deref(), &el.tag)
+        {
+            if let Some(ref target_root) = target_comp.render {
+                for slice in &next_slices {
+                    if self.match_override_in_element(&target_file, target_root, slice, depth + 1) {
+                        return true;
+                    }
+                }
+            }
+        }
+
+        for ch in &el.children {
+            match ch {
+                ChildNode::Element(cel) => {
+                    for slice in &next_slices {
+                        if self.match_override_in_element(file, cel, slice, depth) {
+                            return true;
+                        }
+                    }
+                }
+                ChildNode::Text { name: Some(n), .. } => {
+                    for slice in &next_slices {
+                        if slice.len() == 1 && slice[0] == *n {
+                            return true;
+                        }
+                    }
+                }
+                ChildNode::Slot { children, .. } | ChildNode::Insert { children, .. } => {
+                    for nested in children {
+                        if let ChildNode::Element(nel) = nested {
+                            for slice in &next_slices {
+                                if self.match_override_in_element(file, nel, slice, depth) {
+                                    return true;
+                                }
+                            }
+                        } else if let ChildNode::Text { name: Some(n), .. } = nested {
+                            for slice in &next_slices {
+                                if slice.len() == 1 && slice[0] == *n {
+                                    return true;
+                                }
+                            }
+                        }
+                    }
+                }
+                ChildNode::Text { name: None, .. } => {}
+            }
+        }
+        false
+    }
+
+    /// Collect all canonical named descendant paths inside `comp` that can be targeted by
+    /// `override <path> { ... }` (e.g. `header`, `header.title`, `icon`).
+    pub fn available_override_paths(&self, comp_file: &str, comp: &ComponentDecl) -> Vec<String> {
+        let Some(ref render) = comp.render else {
+            return Vec::new();
+        };
+        let mut out = BTreeSet::new();
+        if let Some(ref root_name) = render.name {
+            out.insert(root_name.clone());
+        }
+        self.collect_override_paths_in_children(comp_file, render, &[], &mut out, 0);
+        out.into_iter().collect()
+    }
+
+    fn collect_override_paths_in_children(
+        &self,
+        file: &str,
+        el: &ElementNode,
+        prefix: &[String],
+        out: &mut BTreeSet<String>,
+        depth: usize,
+    ) {
+        if depth > 8 {
+            return;
+        }
+        if let Some((target_file, target_comp)) =
+            self.resolve_component(file, el.namespace.as_deref(), &el.tag)
+        {
+            if let Some(ref target_root) = target_comp.render {
+                self.collect_override_paths_in_children(
+                    &target_file,
+                    target_root,
+                    prefix,
+                    out,
+                    depth + 1,
+                );
+            }
+        }
+        for ch in &el.children {
+            self.collect_override_paths_in_child(file, ch, prefix, out, depth);
+        }
+    }
+
+    fn collect_override_paths_in_child(
+        &self,
+        file: &str,
+        ch: &ChildNode,
+        prefix: &[String],
+        out: &mut BTreeSet<String>,
+        depth: usize,
+    ) {
+        match ch {
+            ChildNode::Element(cel) => {
+                let mut next_prefix = prefix.to_vec();
+                if let Some(ref n) = cel.name {
+                    next_prefix.push(n.clone());
+                    out.insert(next_prefix.join("."));
+                }
+                self.collect_override_paths_in_children(file, cel, &next_prefix, out, depth);
+            }
+            ChildNode::Text { name: Some(n), .. } => {
+                let mut next_prefix = prefix.to_vec();
+                next_prefix.push(n.clone());
+                out.insert(next_prefix.join("."));
+            }
+            ChildNode::Slot { children, .. } | ChildNode::Insert { children, .. } => {
+                for nested in children {
+                    self.collect_override_paths_in_child(file, nested, prefix, out, depth);
+                }
+            }
+            ChildNode::Text { name: None, .. } => {}
+        }
+    }
+
+    /// Suggest the closest import alias for a misspelled `alias` in `from_file`, along with all
+    /// imported aliases in scope.
+    pub fn suggest_import_alias(&self, from_file: &str, alias: &str) -> (Option<String>, Vec<String>) {
+        let aliases = self.imported_aliases(from_file);
+        let best = crate::suggest::suggest_closest(alias, aliases.iter().map(String::as_str))
+            .map(str::to_string);
+        (best, aliases)
+    }
+
+    /// Suggest the closest visible token for an unresolved token `RefPath`, along with the relevant
+    /// available tokens (scoped to the requested namespace/alias when known).
+    pub fn suggest_token(&self, from_file: &str, path: &RefPath) -> (Option<String>, Vec<String>) {
+        let query = path.display();
+        let scoped = if path.segments.len() >= 2
+            && self.has_namespace_or_import(from_file, &path.segments[0])
+        {
+            self.available_tokens(from_file, Some(&path.segments[0]))
+        } else {
+            self.available_tokens(from_file, None)
+        };
+        let best = crate::suggest::suggest_closest(&query, scoped.iter().map(String::as_str))
+            .map(str::to_string);
+        (best, scoped)
+    }
+
+    /// Suggest the closest visible style mixin for an unresolved `extends` path, along with the
+    /// relevant available mixins.
+    pub fn suggest_style_mixin(
+        &self,
+        from_file: &str,
+        path: &RefPath,
+    ) -> (Option<String>, Vec<String>) {
+        let query = path.display();
+        let scoped = if path.segments.len() >= 2
+            && self.has_namespace_or_import(from_file, &path.segments[0])
+        {
+            let list = self.available_style_mixins(from_file, Some(&path.segments[0]));
+            if list.is_empty() {
+                self.available_style_mixins(from_file, None)
+            } else {
+                list
+            }
+        } else {
+            self.available_style_mixins(from_file, None)
+        };
+        let best = crate::suggest::suggest_closest(&query, scoped.iter().map(String::as_str))
+            .map(str::to_string);
+        (best, scoped)
+    }
+
+    /// Suggest the closest visible component for an unresolved component reference, along with
+    /// available components (scoped to `namespace` when it is a valid import alias).
+    pub fn suggest_component(
+        &self,
+        from_file: &str,
+        namespace: Option<&str>,
+        name: &str,
+    ) -> (Option<String>, Vec<String>) {
+        let (query, candidates) = match namespace {
+            Some(ns) if self.resolve_import_doc(from_file, ns).is_some() => (
+                format!("{ns}.{name}"),
+                self.available_components(from_file, Some(ns)),
+            ),
+            Some(ns) => (
+                format!("{ns}.{name}"),
+                self.available_components(from_file, None),
+            ),
+            None => (name.to_string(), self.available_components(from_file, None)),
+        };
+        let best = crate::suggest::suggest_closest(&query, candidates.iter().map(String::as_str))
+            .map(str::to_string);
+        (best, candidates)
+    }
+
+    /// Suggest the closest valid `override` target path on `comp`, along with all available named
+    /// descendant paths.
+    pub fn suggest_override_target(
+        &self,
+        comp_file: &str,
+        comp: &ComponentDecl,
+        path: &[String],
+    ) -> (Option<String>, Vec<String>) {
+        let available = self.available_override_paths(comp_file, comp);
+        if available.is_empty() || path.is_empty() {
+            return (None, available);
+        }
+        let query = path.join(".");
+        // Direct match against canonical paths first
+        if let Some(best) =
+            crate::suggest::suggest_closest(&query, available.iter().map(String::as_str))
+        {
+            return (Some(best.to_string()), available);
+        }
+        // For single-segment queries like `override titl`, also match against leaf segment names
+        // and map back to the canonical dotted path (e.g. `header.title`).
+        if path.len() == 1 {
+            let mut leaf_to_full: BTreeMap<&str, &str> = BTreeMap::new();
+            for full in &available {
+                let leaf = full.rsplit('.').next().unwrap_or(full.as_str());
+                leaf_to_full.entry(leaf).or_insert(full.as_str());
+            }
+            if let Some(best_leaf) =
+                crate::suggest::suggest_closest(&query, leaf_to_full.keys().copied())
+            {
+                if let Some(&full) = leaf_to_full.get(best_leaf) {
+                    return (Some(full.to_string()), available);
+                }
+            }
+        }
+        (None, available)
+    }
 }
 
 pub fn resolve_relative_path(from_file: &str, import_path: &str) -> String {
@@ -1114,6 +1575,106 @@ fn collect_ns_transitions<'a>(
         if !require_public || child.is_public {
             let next = format!("{prefix}.{}", child.name);
             collect_ns_transitions(child, &next, require_public, out);
+        }
+    }
+}
+
+fn collect_doc_token_paths(
+    doc: &Document,
+    prefix: Option<&str>,
+    require_public: bool,
+    out: &mut BTreeSet<String>,
+) {
+    for tok in &doc.tokens {
+        if !require_public || tok.is_public {
+            match prefix {
+                Some(p) => {
+                    out.insert(format!("{p}.{}", tok.name));
+                }
+                None => {
+                    out.insert(tok.name.clone());
+                }
+            }
+        }
+    }
+    for ns in &doc.namespaces {
+        if !require_public || ns.is_public {
+            let ns_prefix = match prefix {
+                Some(p) => format!("{p}.{}", ns.name),
+                None => ns.name.clone(),
+            };
+            collect_ns_token_paths(ns, &ns_prefix, require_public, out);
+        }
+    }
+}
+
+fn collect_ns_token_paths(
+    ns: &NamespaceDecl,
+    prefix: &str,
+    require_public: bool,
+    out: &mut BTreeSet<String>,
+) {
+    for tok in &ns.tokens {
+        if !require_public || tok.is_public {
+            out.insert(format!("{prefix}.{}", tok.name));
+        }
+    }
+    for child in &ns.namespaces {
+        if !require_public || child.is_public {
+            let next = format!("{prefix}.{}", child.name);
+            collect_ns_token_paths(child, &next, require_public, out);
+        }
+    }
+}
+
+fn collect_doc_style_paths(
+    doc: &Document,
+    prefix: Option<&str>,
+    require_public: bool,
+    out: &mut BTreeSet<String>,
+) {
+    for st in &doc.styles {
+        if !require_public || st.is_public {
+            if let Some(ref name) = st.name {
+                match prefix {
+                    Some(p) => {
+                        out.insert(format!("{p}.{name}"));
+                    }
+                    None => {
+                        out.insert(name.clone());
+                    }
+                }
+            }
+        }
+    }
+    for ns in &doc.namespaces {
+        if !require_public || ns.is_public {
+            let ns_prefix = match prefix {
+                Some(p) => format!("{p}.{}", ns.name),
+                None => ns.name.clone(),
+            };
+            collect_ns_style_paths(ns, &ns_prefix, require_public, out);
+        }
+    }
+}
+
+fn collect_ns_style_paths(
+    ns: &NamespaceDecl,
+    prefix: &str,
+    require_public: bool,
+    out: &mut BTreeSet<String>,
+) {
+    for st in &ns.styles {
+        if !require_public || st.is_public {
+            if let Some(ref name) = st.name {
+                out.insert(format!("{prefix}.{name}"));
+            }
+        }
+    }
+    for child in &ns.namespaces {
+        if !require_public || child.is_public {
+            let next = format!("{prefix}.{}", child.name);
+            collect_ns_style_paths(child, &next, require_public, out);
         }
     }
 }

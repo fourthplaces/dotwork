@@ -21,6 +21,8 @@ pub mod parser;
 pub mod schema;
 pub mod semantic;
 pub mod serialize;
+pub mod spec;
+pub mod suggest;
 pub mod tokens_export;
 pub mod tree;
 
@@ -64,6 +66,14 @@ pub use schema::{
 };
 pub use semantic::{FileLoader, FsFileLoader, MemoryFileLoader, ParsedDocCache, PcGraph};
 pub use serialize::{format_source, serialize_document};
+pub use spec::{
+    estimate_token_count, render_language_card, render_language_card_with_schemas,
+    LANGUAGE_CARD_MAX_BYTES, LANGUAGE_CARD_MAX_TOKENS,
+};
+pub use suggest::{
+    damerau_levenshtein, did_you_mean_suffix, format_available_list, suggest_closest,
+    suggest_top_k,
+};
 pub use tokens_export::{
     collect_exported_tokens, export_tokens, format_exported_tokens, ResolvedToken,
     TokenExportFormat, TokenKind,

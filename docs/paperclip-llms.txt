@@ -1,0 +1,115 @@
+# Paperclip v2 (`.pc`) Language Card
+
+> Auto-generated from `paperclip` compiler definitions (`pc-spec`). Zero implicit CSS cascade; target-agnostic AST with pluggable `TargetSchema` validation.
+
+## 1. File Roles (`Document::classify_kind`)
+- **TokenFile** (no `target`, no components/frames): pure `token`, `namespace`, trigger-free `variant`, and `token variant` only — shareable across ALL render targets.
+- **StyleLibrary** (`target <id>`, no components/frames): reusable `public style` mixins and `public trigger`s scoped to one target.
+- **Canvas** (`target <id>`, components and/or top-level artboard frames): renderable UI/scene definitions.
+
+## 2. Top-Level Declarations
+- `target <id>` — Engine target (omit in token files -> `any`; defaults to `html` with components/frames).
+- `import "./file.pc" as alias` — Import `public` tokens, variants, styles, triggers, transitions, or components.
+- `[public] token name = <expr>` — Design token (color, measurement, string, number, list, map, or token ref).
+- `[public] namespace ns { ... }` — Nested scope for tokens, variants, styles, triggers, transitions.
+- `[public] variant mode [trigger { ... }]` — Document-level theme/responsive mode flag.
+- `token variant mode { tok: <expr> }` — Override base token values when document variant(s) are active.
+- `[public] style name [extends a, b] { k: v }` — Reusable explicit style mixin (zero implicit cascade).
+- `[public] trigger name { ... }` — Reusable named trigger predicate(s).
+- `[public] transition name { ... }` — Reusable transition preset (duration, easing, spring, ...).
+- `[public] component Name { ... }` — Component with scripts, props, variants, transitions, blends, `render`.
+- `<Tag> [name](args) { ... }` — Top-level artboard frame on the canvas.
+
+## 3. Component Anatomy
+- `script(src: "./mod.ts", target: "react")` — Attach host code module.
+- `prop name[: type] [= default] [{ range: a..b, options: [...] }]` — Typed or inferred prop.
+- `prop namespace ns { prop ... }` — Grouped prop namespace (`ns.prop`).
+- `variant name [trigger { ... }]` — Boolean state flag with optional trigger(s).
+- `variant group = a | b | c [trigger { ... }]` — Exclusive variant group (first state is default).
+- `transition a <-> b [on trig] { duration: 0.3s }` — State transition (`->` one-way, `<->` bidirectional).
+- `blend driver { 0: idle, 1: active }` — Continuous driver-scrubbed state blend.
+- `render <Tag> [name](args) { ... }` — Render tree (elements, `text`, `slot`, `insert`, `style`, `override`).
+- **DNF variants**: `style variant a + b, c [extends m] { ... }` (`+` = AND, `,` = OR).
+- **Slots & overrides**: declare `slot name { fallback }`, fill with `insert name { ... }`, customize named descendants with `override a.b { style { ... } text "..." }`.
+- **Common instance args** (accepted on any component call): `id`, `at`, `size`, `on`, `as`, `change`, `enter`, `exit`, `className`, `style`.
+
+## 4. Expressions, Tokens & Built-ins
+- **Token refs**: prefer bare qualified refs `t.accent` / `t.space04` (legacy `var(t.accent)` also supported).
+- **Literals**: `#rgb`/`#rrggbb`/`#rrggbbaa`, measurements (`12px`, `0.4s`, `400ms`, `45deg`, `100%`), ranges (`25..80`), strings `"..."`, booleans `true|false`, lists `[a, b]`, maps `{ k: v }`.
+- **Static math/color helpers**: `clamp(v, lo, hi)`, `lerp(a, b, t)`, `mix(a, b, t)`, `min(a, b, ...)`, `max(a, b, ...)`, `round(v)`, `calc(expr)`, `shade(hex)`, `tint(hex, amt)`, `darken(hex, amt)`.
+
+## 5. Canonical Example
+```pc
+// tokens.pc (pure TokenFile — no target)
+public token surface = #141820
+public token ink = #f4f6fb
+public token accent = #52ffd8
+public token space04 = 16px
+public variant light
+token variant light {
+  surface: #ffffff
+  ink: #111318
+}
+```
+
+```pc
+// card.pc (Canvas)
+target html
+import "./tokens.pc" as t
+
+public style cardBase {
+  background: t.surface
+  color: t.ink
+  padding: t.space04
+  borderRadius: 12px
+}
+
+/** Primary interactive card. @frame(x: 0, y: 0, width: 320, height: 180) */
+public component ActionCard {
+  prop title: string = "Ready"
+  variant hovered trigger { ":hover" }
+  variant tone = neutral | accent
+
+  render article root {
+    style extends cardBase {
+      display: flex
+      flexDirection: column
+      gap: 8px
+    }
+    style variant hovered {
+      borderColor: t.accent
+    }
+    style variant accent + hovered {
+      background: tint(t.accent, 0.12)
+    }
+    h2 heading { text title }
+    slot children {
+      p { text "Default body" }
+    }
+  }
+}
+
+public component Demo {
+  render div frame {
+    ActionCard(title: "Launch", tone: "accent") {
+      override heading {
+        style { color: t.accent }
+      }
+      insert children {
+        span { text "All systems nominal" }
+      }
+    }
+  }
+}
+```
+
+## 6. Validation Altitudes & Pitfalls
+- **Syntax**: Parse/grammar errors.
+- **Target**: Token-file purity, unknown targets, cross-target style/trigger/mount mismatches.
+- **Graph**: Unresolved imports/tokens/mixins/components, cyclic component graphs.
+- **Component**: Duplicate components/slots, unknown props/slots, bad variant values or `override` paths.
+- **Style**: Undeclared variant names in `style variant ...`.
+- **Lint**: Unused imports/tokens/components, hardcoded literals matching imported tokens.
+- Mark exported tokens/styles/triggers/components `public` before importing them from another `.pc` file.
+- Never put `style` or `trigger` blocks in an untargeted token file; never extend styles or triggers from a different `target`.
+- Quote CSS pseudo/media triggers (`":hover"`, `"@media (max-width: 640px)"`). Use `override` only on explicitly named descendant nodes (`h2 heading`).

@@ -817,6 +817,20 @@ fn expr_as_hex_color(expr: &Expr) -> Option<&str> {
     }
 }
 
+/// Built-in pure math and color helper functions evaluated statically by [`eval_math_expr`].
+pub const BUILTIN_EVAL_FUNCTIONS: &[(&str, &str)] = &[
+    ("clamp(v, lo, hi)", "Clamp numeric value or measurement"),
+    ("lerp(a, b, t)", "Linear interpolate numbers or hex colors"),
+    ("mix(a, b, t)", "Alias of lerp for colors or numbers"),
+    ("min(a, b, ...)", "Minimum numeric value"),
+    ("max(a, b, ...)", "Maximum numeric value"),
+    ("round(v)", "Round numeric value"),
+    ("calc(expr)", "Inline arithmetic expression"),
+    ("shade(hex)", "Generate 5-step tonal palette from hex color"),
+    ("tint(hex, amt)", "Mix hex color toward #ffffff"),
+    ("darken(hex, amt)", "Mix hex color toward #000000"),
+];
+
 /// Evaluate pure math and color functions (`clamp`, `lerp`, `mix`, `min`, `max`, `round`, `calc`,
 /// `shade`, `tint`, `darken`) on already-resolved [`Expr`] trees. Leaves other expressions untouched.
 pub fn eval_math_expr(expr: &Expr) -> Expr {
