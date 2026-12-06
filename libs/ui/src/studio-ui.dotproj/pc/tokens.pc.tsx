@@ -5,6 +5,7 @@ export const bg = "var(--bg)";
 export const surface = "var(--surface)";
 export const surfaceHover = "var(--surfaceHover)";
 export const glass = "var(--glass)";
+export const panelGlass = "var(--panelGlass)";
 export const border = "var(--border)";
 export const borderStrong = "var(--borderStrong)";
 export const ink = "var(--ink)";

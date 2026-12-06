@@ -8,26 +8,36 @@ import {
 import type { DotworkState } from '../../app/state.ts';
 import type { DotworkEvent } from '../../app/events.ts';
 
-const MIN_ZOOM = 0.25;
+const MIN_ZOOM = 0.2;
 const MAX_ZOOM = 6;
-const ZOOM_SENSITIVITY = 100;
+const ZOOM_EXP_SENSITIVITY = 0.01;
 const ZOOM_STEP = 1.25;
 
 const clampZoom = (z: number) => Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, z));
 
-function frameBoxIntoCanvas(cv: DotworkState['canvas'], box: Box): void {
+function frameBoxIntoCanvas(
+  cv: DotworkState['canvas'],
+  box: Box,
+  leftOpen = true,
+  rightOpen = true,
+): void {
   const w = Math.max(240, cv.size.width || 1000);
   const h = Math.max(200, cv.size.height || 700);
+  // Frame into the unobstructed glass viewport between floating sidebars when open.
+  const leftInset = leftOpen && w > 720 ? 268 : 24;
+  const rightInset = rightOpen && w > 720 ? 320 : 24;
+  const visibleW = Math.max(220, w - leftInset - rightInset);
+  const visibleCenterX = leftInset + visibleW / 2;
   const fitZ = Math.min(
     1,
-    box.width > 0 ? (w * 0.84) / box.width : 1,
-    box.height > 0 ? (h * 0.8) / box.height : 1,
+    box.width > 0 ? (visibleW * 0.86) / box.width : 1,
+    box.height > 0 ? (h * 0.78) / box.height : 1,
   );
   const z = clampZoom(Math.min(cv.transform.z || 1, Number(fitZ.toFixed(3))));
   const centerX = box.x + box.width / 2;
   const centerY = box.y + box.height / 2;
   cv.transform = {
-    x: Math.round(w / 2 - centerX * z),
+    x: Math.round(visibleCenterX - centerX * z),
     y: Math.round(h / 2 - centerY * z),
     z,
   };
@@ -50,7 +60,14 @@ function frameFollowedPeer(
     isSurfaceEngine: isDomSurfaceProject(proj),
     stageSize: draft.canvas.size,
   }).find((p) => p.peerId === followId);
-  if (resolved) frameBoxIntoCanvas(draft.canvas, resolved.box);
+  if (resolved) {
+    frameBoxIntoCanvas(
+      draft.canvas,
+      resolved.box,
+      draft.workspace.leftPanelOpen,
+      draft.workspace.rightPanelOpen,
+    );
+  }
 }
 
 export const canvasReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) => {
@@ -104,10 +121,16 @@ export const canvasReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) 
       return;
     }
     case 'ui/canvasPanned': {
-      if (event.metaKey || event.ctrlKey) {
-        const nextZoom = clampZoom(
-          cv.transform.z + (cv.transform.z * -event.delta.y) / ZOOM_SENSITIVITY,
-        );
+      if (
+        typeof event.zoomFactor === 'number' &&
+        Number.isFinite(event.zoomFactor) &&
+        event.zoomFactor > 0
+      ) {
+        const nextZoom = clampZoom(cv.transform.z * event.zoomFactor);
+        cv.transform = centerTransformZoom(cv.transform, cv.size, nextZoom, event.mousePosition);
+      } else if (event.metaKey || event.ctrlKey) {
+        const clampedDy = Math.max(-80, Math.min(80, event.delta.y));
+        const nextZoom = clampZoom(cv.transform.z * Math.exp(-clampedDy * ZOOM_EXP_SENSITIVITY));
         cv.transform = centerTransformZoom(cv.transform, cv.size, nextZoom, event.mousePosition);
       } else {
         cv.transform = {
@@ -187,7 +210,12 @@ export const canvasReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) 
         stageSize: draft.canvas.size,
       });
       if (resolved) {
-        frameBoxIntoCanvas(draft.canvas, resolved.box);
+        frameBoxIntoCanvas(
+          draft.canvas,
+          resolved.box,
+          draft.workspace.leftPanelOpen,
+          draft.workspace.rightPanelOpen,
+        );
       }
       return;
     }

@@ -3,6 +3,7 @@
   --surface: #121216;
   --surfaceHover: #1c1c22;
   --glass: rgba(16, 16, 20, 0.9);
+  --panelGlass: rgba(15, 16, 21, 0.72);
   --border: #24242c;
   --borderStrong: #343440;
   --ink: #f3f2ed;
@@ -40,6 +41,7 @@
   --surface: #ffffff;
   --surfaceHover: #eef0f4;
   --glass: rgba(255, 255, 255, 0.92);
+  --panelGlass: rgba(255, 255, 255, 0.74);
   --border: #e2e5ec;
   --borderStrong: #cbd1dc;
   --ink: #111216;
@@ -68,6 +70,7 @@
 
 ._pc_ModalBackdrop_div_5cf01b45_0 {
   align-items: center;
+  -webkit-backdrop-filter: blur(8px);
   backdrop-filter: blur(8px);
   background: rgba(6, 7, 10, 0.62);
   display: flex;
@@ -155,6 +158,7 @@
 
 ._pc_IconCircleBtn_button_ad5e5676_0 {
   align-items: center;
+  -webkit-backdrop-filter: blur(18px);
   backdrop-filter: blur(18px);
   background: var(--surface, #121216);
   border: 1px solid var(--border, #24242c);

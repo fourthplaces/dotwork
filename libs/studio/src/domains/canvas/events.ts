@@ -9,6 +9,7 @@ export type CanvasEvent =
       mousePosition: Point;
       metaKey: boolean;
       ctrlKey: boolean;
+      zoomFactor?: number;
     }
   | { type: 'ui/canvasZoomStepped'; direction: 'in' | 'out' }
   | { type: 'ui/canvasZoomReset' }

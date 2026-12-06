@@ -10,7 +10,6 @@ export function TabBar(): React.ReactElement {
   const dirtyByTab = useDesktop((s) => s.dirtyByTab);
   const projectCount = useDesktop((s) => s.projects.length);
   const activeTab = useDesktop(selectActiveTab);
-  const projectDrawerOpen = useDesktop((s) => s.projectDrawerOpen);
   const exportOpen = useDesktop((s) => s.exportOpen);
   const exportJob = useDesktop((s) => s.exportJob);
   const exportRunning = useDesktop(selectExportRunning);
@@ -123,30 +122,6 @@ export function TabBar(): React.ReactElement {
 
       {activeTab ? (
         <div className="desk-tabbar-right">
-          <DesktopActionBtn
-            active={projectDrawerOpen}
-            root={{
-              className: `desk-chrome-action ${projectDrawerOpen ? 'active' : ''}`,
-              onClick: () => send({ type: 'ui/projectDrawerToggled' }),
-              title: 'Inspect project Sources, Paperclip (.pc) files, and Conversation Log',
-              'aria-expanded': projectDrawerOpen,
-            }}
-          >
-            <svg
-              width="13"
-              height="13"
-              viewBox="0 0 16 16"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.45"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            >
-              <rect x="2.2" y="2.5" width="11.6" height="11" rx="2" />
-              <path d="M5.5 6h5M5.5 8.5h5M5.5 11h3" />
-            </svg>
-            <span>Project</span>
-          </DesktopActionBtn>
           <DesktopActionBtn
             active={exportOpen}
             root={{

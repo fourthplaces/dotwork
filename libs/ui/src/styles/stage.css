@@ -234,26 +234,13 @@
   color: var(--dw-ink);
 }
 
-/* Paperclip Two-Layer Stage — cleanly framed between flush docked sidebars */
+/* Paperclip Two-Layer Stage — full-bleed edge-to-edge canvas behind hovering glass sidebars */
 .dw-stage-shell {
   position: fixed;
-  top: 0;
-  bottom: 0;
-  left: var(--dw-left-gutter);
-  right: var(--dw-right-gutter);
+  inset: 0;
   background: var(--dw-bg);
   overflow: hidden;
-  --dw-left-gutter: var(--dw-left-width);
-  --dw-right-gutter: var(--dw-right-width);
-  transition: left 180ms ease, right 180ms ease;
-}
-
-.dw-stage-shell[data-left-open='false'] {
-  --dw-left-gutter: 0px;
-}
-
-.dw-stage-shell[data-right-open='false'] {
-  --dw-right-gutter: 0px;
+  touch-action: none;
 }
 
 .dw-render-layer {

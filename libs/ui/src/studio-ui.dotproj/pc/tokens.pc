@@ -19,6 +19,7 @@ public token {
   surface: #121216
   surfaceHover: #1c1c22
   glass: rgba(16, 16, 20, 0.9)
+  panelGlass: rgba(15, 16, 21, 0.72)
   border: #24242c
   borderStrong: #343440
   ink: #f3f2ed
@@ -64,6 +65,7 @@ token variant light {
   surface: #ffffff
   surfaceHover: #eef0f4
   glass: rgba(255, 255, 255, 0.92)
+  panelGlass: rgba(255, 255, 255, 0.74)
   border: #e2e5ec
   borderStrong: #cbd1dc
   ink: #111216

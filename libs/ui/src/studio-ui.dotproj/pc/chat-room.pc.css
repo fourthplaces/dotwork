@@ -3,6 +3,7 @@
   --surface: #121216;
   --surfaceHover: #1c1c22;
   --glass: rgba(16, 16, 20, 0.9);
+  --panelGlass: rgba(15, 16, 21, 0.72);
   --border: #24242c;
   --borderStrong: #343440;
   --ink: #f3f2ed;
@@ -40,6 +41,7 @@
   --surface: #ffffff;
   --surfaceHover: #eef0f4;
   --glass: rgba(255, 255, 255, 0.92);
+  --panelGlass: rgba(255, 255, 255, 0.74);
   --border: #e2e5ec;
   --borderStrong: #cbd1dc;
   --ink: #111216;
@@ -240,6 +242,7 @@
 }
 
 ._pc_CanvasPinComposer_div_846b2103_0 {
+  -webkit-backdrop-filter: blur(18px);
   backdrop-filter: blur(18px);
   background: var(--surface, #121216);
   border: 1px solid var(--borderStrong, #343440);
@@ -378,6 +381,7 @@
 
 ._pc_PresenceCluster_div_0750d82b_0 {
   align-items: center;
+  -webkit-backdrop-filter: blur(14px);
   backdrop-filter: blur(14px);
   background: var(--glass, rgba(16, 16, 20, 0.9));
   border: 1px solid var(--borderStrong, #343440);
@@ -448,6 +452,7 @@
 
 ._pc_DiagnosticsBadge_button_b90f8130_0 {
   align-items: center;
+  -webkit-backdrop-filter: blur(14px);
   backdrop-filter: blur(14px);
   background: var(--glass, rgba(16, 16, 20, 0.9));
   border: 1px solid var(--borderStrong, #343440);
@@ -497,6 +502,7 @@
 }
 
 ._pc_DiagnosticsPopover_div_18f45ba9_0 {
+  -webkit-backdrop-filter: blur(18px);
   backdrop-filter: blur(18px);
   background: rgba(14, 14, 18, 0.96);
   border: 1px solid var(--borderStrong, #343440);
@@ -588,6 +594,7 @@
 
 ._pc_GlobalModePill_button_1236201c_0 {
   align-items: center;
+  -webkit-backdrop-filter: blur(14px);
   backdrop-filter: blur(14px);
   background: var(--glass, rgba(16, 16, 20, 0.9));
   border: 1px solid var(--borderStrong, #343440);

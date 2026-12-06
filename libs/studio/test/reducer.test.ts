@@ -318,10 +318,26 @@ describe('Dotwork domains & reducers', () => {
       ctrlKey: true,
     });
     const zoomed = machine.getState().canvas.transform;
-    assert.equal(zoomed.z, 1.5);
-    // Point (250, 200) at z=1 maps to 250*1.5 + x = 250 => x = -125, y = -100
-    assert.equal(Math.round(zoomed.x), -125);
-    assert.equal(Math.round(zoomed.y), -100);
+    const expectedZ = Math.exp(0.5);
+    assert.ok(Math.abs(zoomed.z - expectedZ) < 1e-9);
+    // Point (250, 200) at z=1 stays stationary under the cursor after exponential zoom
+    assert.ok(Math.abs(250 * zoomed.z + zoomed.x - 250) < 1e-6);
+    assert.ok(Math.abs(200 * zoomed.z + zoomed.y - 200) < 1e-6);
+
+    // Native WebKit trackpad pinch (`zoomFactor`) scales multiplicatively around cursor
+    machine.dispatch({ type: 'ui/canvasZoomReset' });
+    machine.dispatch({
+      type: 'ui/canvasPanned',
+      delta: { x: 0, y: 0 },
+      mousePosition: { x: 250, y: 200 },
+      metaKey: false,
+      ctrlKey: true,
+      zoomFactor: 1.5,
+    });
+    const pinched = machine.getState().canvas.transform;
+    assert.equal(pinched.z, 1.5);
+    assert.equal(Math.round(pinched.x), -125);
+    assert.equal(Math.round(pinched.y), -100);
 
     // Step zoom in/out & reset
     machine.dispatch({ type: 'ui/canvasZoomStepped', direction: 'in' });

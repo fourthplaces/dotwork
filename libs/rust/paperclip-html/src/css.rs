@@ -2148,6 +2148,11 @@ fn expand_structured_css_decl(prop: &str, expr: &Expr, out: &mut Vec<(String, St
                 out.push((css_prop, parts.join(" ")));
             }
         }
+        ("backdrop-filter", _) => {
+            let val = format_css_prop_value(prop, expr);
+            out.push(("-webkit-backdrop-filter".to_string(), val.clone()));
+            out.push((css_prop, val));
+        }
         _ => {
             out.push((css_prop, format_css_prop_value(prop, expr)));
         }

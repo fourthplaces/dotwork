@@ -6,30 +6,39 @@ import "./tokens.pc" as theme
  * Floating Panel Shell, Stage Bottom Toolbar, and Creation Pipeline Strip.
  * Compiled via `pc-react` into `stage-chrome.pc.tsx` + hash-scoped `stage-chrome.pc.css`.
  */
+/**
+ * Glossy translucent floating sidebar shell hovering over the full-bleed canvas
+ * with rounded corners, frosted backdrop blur, and hairline glass border.
+ * @aka("sidebar", "floating panel", "left sidebar", "right sidebar", "glass panel")
+ */
 public component FloatingPanelCard {
   variant side = left | right
 
   render aside root {
     style {
       position: fixed
-      top: 0
-      bottom: 0
+      top: theme.space04
+      bottom: theme.space04
       zIndex: 20
       display: flex
       flexDirection: column
-      background: theme.surface
-      border: none
+      background: theme.panelGlass
+      backdropFilter: "blur(28px) saturate(1.45)"
+      border: { width: 1px, style: solid, color: theme.borderStrong }
+      radius: 14px
+      boxShadow: "0 20px 52px rgba(0, 0, 0, 0.52), inset 0 1px 0 rgba(255, 255, 255, 0.08)"
       overflow: hidden
     }
     style variant left {
-      left: 0
+      left: theme.space04
       width: 248px
-      borderRight: { width: 1px, style: solid, color: theme.border }
     }
     style variant right {
-      right: 0
+      right: theme.space04
       width: 300px
-      borderLeft: { width: 1px, style: solid, color: theme.border }
+    }
+    style variant theme.light {
+      boxShadow: "0 14px 40px rgba(15, 23, 42, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.85)"
     }
 
     slot children

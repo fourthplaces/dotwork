@@ -268,10 +268,6 @@
     --dw-right-width: min(232px, calc(100vw - 24px));
   }
 
-  .dw-floating-panel {
-    background: var(--dw-panel-strong);
-  }
-
   .dw-toolbar {
     height: 38px;
     padding: 4px;
