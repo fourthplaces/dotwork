@@ -63,6 +63,7 @@ import { artworkEngine, type ArtworkEngineDeps, type ArtworkModule } from './dom
 import { App } from './containers/App.tsx';
 import { SessionOverlays } from './containers/SessionOverlays.tsx';
 import { DotworkSessionClient } from './session/client.ts';
+import { selectHtmlCanvasCommand } from './session/pcHtmlUpdate.ts';
 import { watchLiveView } from './session/liveViews.ts';
 import {
   buildInsertComponentOp,
@@ -1538,25 +1539,8 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
               .catch(() => {});
             const host = hostRef.current;
             if (host && (activeProj.engine === 'html' || activeProj.targetId === 'html')) {
-              const targetPc = activeProj.pcPath ?? 'card.pc';
-              const byCanvas = payload.htmlPatchesByCanvas as Record<string, unknown[]> | undefined;
-              const outputsByCanvas = payload.htmlOutputsByCanvas as
-                | Record<string, unknown>
-                | undefined;
-              const canvasPatches = byCanvas?.[targetPc];
-              const canvasOutput = outputsByCanvas?.[targetPc];
-              const directPatches = Array.isArray(payload.htmlPatches)
-                ? (payload.htmlPatches as unknown[])
-                : null;
-              if (canvasPatches && canvasPatches.length > 0) {
-                host.send({ kind: 'applyPatches', patches: canvasPatches });
-              } else if (canvasOutput) {
-                host.send({ kind: 'applyPayload', payload: canvasOutput });
-              } else if (directPatches && directPatches.length > 0 && payload.path === targetPc) {
-                host.send({ kind: 'applyPatches', patches: directPatches });
-              } else if (payload.htmlOutput && payload.path === targetPc) {
-                host.send({ kind: 'applyPayload', payload: payload.htmlOutput });
-              }
+              const cmd = selectHtmlCanvasCommand(payload, activeProj.pcPath);
+              if (cmd) host.send(cmd);
             }
             return;
           }
@@ -1869,9 +1853,8 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
         for (const cb of [...hostWaitersRef.current]) cb(created);
 
         // Hydrate initial compiled `.pc` HTML payload when bound to a live session
-        if (sessionClient && targetId === 'html') {
-          const pcPath = activeProject.pcPath ?? 'card.pc';
-          void sessionClient.compilePcFile(pcPath).then((compiled) => {
+        if (sessionClient && targetId === 'html' && activeProject.pcPath) {
+          void sessionClient.compilePcFile(activeProject.pcPath).then((compiled) => {
             if (compiled && hostRef.current === created) {
               created.send({ kind: 'applyPayload', payload: compiled.payload });
             }

@@ -253,8 +253,23 @@ export function createHtmlStageHost(
       }
       case 'applyPatches': {
         const patches = command.patches as HtmlPatch[];
+        const fallback = isHtmlCssOutput(command.fallbackPayload) ? command.fallbackPayload : null;
+        if (!latestPayload && fallback) {
+          latestPayload = fallback;
+          for (const s of surfaces.values()) {
+            s.renderInitial(latestPayload);
+            s.setForcedVariants(forcedVariants);
+          }
+          emitRectsAll();
+          emitPlaytest();
+          break;
+        }
         for (const s of surfaces.values()) {
           s.applyPatches(patches);
+        }
+        if (fallback) {
+          latestPayload = fallback;
+          emitPlaytest();
         }
         emitRectsAll();
         break;

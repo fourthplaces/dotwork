@@ -1,0 +1,47 @@
+import type { RendererCommand } from '@dotwork/stage-protocol';
+
+/**
+ * Pure, stateless mapping from a server `pc_updated` event payload to the explicit
+ * `RendererCommand` for an HTML StageHost. Hydration vs incremental patching is owned
+ * solely by `HtmlStageHost` via `fallbackPayload`.
+ */
+export function selectHtmlCanvasCommand(
+  payload: Record<string, unknown>,
+  preferredPc?: string,
+): RendererCommand | null {
+  const byCanvas = payload.htmlPatchesByCanvas as Record<string, unknown[]> | undefined;
+  const outputsByCanvas = payload.htmlOutputsByCanvas as Record<string, unknown> | undefined;
+  const targetPc =
+    preferredPc &&
+    ((byCanvas && preferredPc in byCanvas) || (outputsByCanvas && preferredPc in outputsByCanvas))
+      ? preferredPc
+      : Object.keys(outputsByCanvas ?? {})[0] ?? Object.keys(byCanvas ?? {})[0] ?? preferredPc;
+  if (!targetPc) return null;
+
+  const canvasPatches = byCanvas?.[targetPc];
+  const canvasOutput = outputsByCanvas?.[targetPc];
+  if (canvasPatches && canvasPatches.length > 0) {
+    return {
+      kind: 'applyPatches',
+      patches: canvasPatches,
+      ...(canvasOutput ? { fallbackPayload: canvasOutput } : {}),
+    };
+  }
+  if (canvasOutput) {
+    return { kind: 'applyPayload', payload: canvasOutput };
+  }
+  const directPatches = Array.isArray(payload.htmlPatches)
+    ? (payload.htmlPatches as unknown[])
+    : null;
+  if (directPatches && directPatches.length > 0 && payload.path === targetPc) {
+    return {
+      kind: 'applyPatches',
+      patches: directPatches,
+      ...(payload.htmlOutput ? { fallbackPayload: payload.htmlOutput } : {}),
+    };
+  }
+  if (payload.htmlOutput && payload.path === targetPc) {
+    return { kind: 'applyPayload', payload: payload.htmlOutput };
+  }
+  return null;
+}

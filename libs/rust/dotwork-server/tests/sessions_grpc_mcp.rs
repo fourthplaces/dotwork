@@ -3355,3 +3355,101 @@ public component Main {
 
     srv.abort();
 }
+
+#[tokio::test]
+async fn opening_exploded_studio_ui_dotproj_exposes_active_pc_path_and_streams_live_html() {
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let studio_ui_dir = manifest_dir
+        .join("../../ui/src/studio-ui.dotproj")
+        .canonicalize()
+        .expect("studio-ui.dotproj exists");
+
+    let store = SessionStore::new(
+        LlmDesignerProvider::from_env(),
+        AutoVisionProvider::from_env(),
+        false,
+    );
+    let (sid, _, snap) = store
+        .open_session(OpenSessionInput {
+            source_path: Some(studio_ui_dir),
+            ..Default::default()
+        })
+        .expect("open studio-ui.dotproj");
+
+    // 1. Server is the single source of truth for `activePcPath`
+    assert_eq!(snap["engine"], json!("html"));
+    assert_eq!(snap["activePcPath"], json!("studio-showcase.pc"));
+
+    // 2. Initial compile succeeds cleanly and seeds `html_cache`
+    let compiled = store
+        .compile_pc_engine(&sid, "studio-showcase.pc")
+        .expect("compile studio-showcase.pc");
+    assert_eq!(compiled["targetId"], json!("html"));
+    assert!(
+        compiled["payload"]["components"]
+            .as_array()
+            .is_some_and(|c| !c.is_empty()),
+        "compiled studio-showcase.pc must contain rendered HTML components"
+    );
+
+    // 3. Streaming partial chunk via `dotwork_pc_stream` updates both incremental patches AND mid-stream compile
+    let mut rx = store.subscribe();
+    let stream_res = store
+        .stream_pc_chunk(
+            &sid,
+            "studio-showcase.pc",
+            "replace",
+            r#"target html
+import "./tokens.pc" as theme
+public component StudioShowcase {
+  render div stage {
+    span title {
+      text "Streaming Live Proof"
+"#,
+            "mcp",
+        )
+        .expect("stream partial chunk");
+    assert_eq!(stream_res["applied"], json!(true));
+    assert_eq!(stream_res["recovered"], json!(true));
+
+    let ev = tokio::time::timeout(std::time::Duration::from_secs(2), rx.recv())
+        .await
+        .expect("pc_updated event received")
+        .expect("event ok");
+    assert_eq!(ev.event_type, "pc_updated");
+    assert!(
+        ev.payload["htmlOutputsByCanvas"]["studio-showcase.pc"]["components"]
+            .as_array()
+            .is_some_and(|c| !c.is_empty()),
+        "pc_updated must carry htmlOutputsByCanvas for studio-showcase.pc"
+    );
+    assert!(
+        ev.payload["htmlPatchesByCanvas"]["studio-showcase.pc"]
+            .as_array()
+            .is_some_and(|p| !p.is_empty()),
+        "pc_updated must emit non-empty incremental HtmlPatches against seeded html_cache"
+    );
+
+    // Mid-stream compile reflects the live streaming overlay!
+    let mid_compile = store
+        .compile_pc_engine(&sid, "studio-showcase.pc")
+        .expect("mid-stream compile");
+    let mid_json = serde_json::to_string(&mid_compile["payload"]).unwrap();
+    assert!(
+        mid_json.contains("Streaming Live Proof"),
+        "compile_pc_engine must overlay active streaming buffer"
+    );
+
+    // Abort cleanly restores committed studio-showcase.pc
+    store
+        .stream_pc_chunk(&sid, "studio-showcase.pc", "abort", "", "mcp")
+        .expect("abort stream");
+    let restored = store
+        .compile_pc_engine(&sid, "studio-showcase.pc")
+        .expect("restored compile");
+    let restored_json = serde_json::to_string(&restored["payload"]).unwrap();
+    assert!(
+        restored_json.contains("Dotwork Studio UI"),
+        "abort must restore original studio-showcase.pc"
+    );
+}

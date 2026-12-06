@@ -374,3 +374,94 @@ test('createHtmlStageHost emits unified composable flag and exclusive group vari
 
   host.dispose();
 });
+
+test('createHtmlStageHost cold-hydrates from applyPatches.fallbackPayload and patches incrementally thereafter', () => {
+  const doc = new MockDocument();
+  const container = doc.createElement('div') as unknown as HTMLElement;
+  const registry = new RenderEngineRegistry();
+  const host = createHtmlStageHost({ registry }, { useShadowDom: false });
+  host.authoring?.attachSurfaceElement?.('main', container);
+
+  const v1: HtmlCssOutput = {
+    components: [
+      {
+        name: 'LiveBanner',
+        isPublic: true,
+        variants: [],
+        rootClass: '_pc_Banner',
+        root: {
+          kind: 'element',
+          sourceId: 'root',
+          tag: 'div',
+          className: '_pc_Banner',
+          children: [
+            { kind: 'text', sourceId: 'title', value: 'Chunk 1' },
+          ],
+        },
+      },
+    ],
+    frames: [],
+    rules: [
+      { selector: '._pc_Banner', declarations: [['padding', '12px']] },
+    ],
+    keyframes: [],
+    css: '',
+  };
+
+  const v2: HtmlCssOutput = {
+    ...v1,
+    components: [
+      {
+        ...v1.components[0]!,
+        root: {
+          kind: 'element',
+          sourceId: 'root',
+          tag: 'div',
+          className: '_pc_Banner',
+          children: [
+            { kind: 'text', sourceId: 'title', value: 'Chunk 2 Live' },
+          ],
+        },
+      },
+    ],
+  };
+
+  let lastRectsCount = 0;
+  host.subscribe((fact) => {
+    if (fact.kind === 'nodeRectsUpdated') {
+      lastRectsCount = Object.keys(fact.rects).length;
+    }
+  });
+
+  // First event arrives as applyPatches BEFORE any applyPayload — fallbackPayload cold-hydrates cleanly!
+  host.send({
+    kind: 'applyPatches',
+    patches: [{ op: 'setText', frame: 0, path: [0], value: 'Chunk 1' }],
+    fallbackPayload: v1,
+  });
+  assert.ok(lastRectsCount >= 1, 'cold-hydration via fallbackPayload must mount DOM nodes');
+
+  // Subsequent incremental patch mutates live DOM in place AND updates latestPayload for re-attach
+  host.send({
+    kind: 'applyPatches',
+    patches: [{ op: 'setText', frame: 0, path: [0], value: 'Chunk 2 Live' }],
+    fallbackPayload: v2,
+  });
+
+  const collectText = (n: MockNode): string =>
+    n.nodeType === 3 ? n.textContent : n.childNodes.map(collectText).join('');
+
+  assert.ok(
+    collectText(container as unknown as MockNode).includes('Chunk 2 Live'),
+    'primary surface must contain incrementally patched text',
+  );
+
+  const reattachContainer = doc.createElement('div') as unknown as HTMLElement;
+  host.authoring?.attachSurfaceElement?.('secondary', reattachContainer);
+  assert.ok(
+    collectText(reattachContainer as unknown as MockNode).includes('Chunk 2 Live'),
+    're-attaching a surface must receive the latest patched payload, not stale v1',
+  );
+
+  host.dispose();
+});

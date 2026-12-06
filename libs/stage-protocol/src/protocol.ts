@@ -474,7 +474,7 @@ export type RendererCommand =
   | { kind: 'resetSim' }
   | { kind: 'captureOutput'; requestId: string; format: 'png' }
   | { kind: 'applyPayload'; payload: unknown }
-  | { kind: 'applyPatches'; patches: unknown[] }
+  | { kind: 'applyPatches'; patches: unknown[]; fallbackPayload?: unknown }
   | { kind: 'setVariants'; surfaceId?: SurfaceId; variants: Record<string, boolean> }
   | { kind: 'inspectNode'; nodeId: string }
   | { kind: 'dispose' };

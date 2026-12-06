@@ -7,6 +7,7 @@ import {
   listAvailableComponents,
   splitPcLayerTree,
 } from '../src/session/pcLayerTree.ts';
+import { selectHtmlCanvasCommand } from '../src/session/pcHtmlUpdate.ts';
 import type { PcLayerTree } from '../src/session/types.ts';
 
 describe('Paperclip Figma-style Layers AST projection', () => {
@@ -202,6 +203,36 @@ describe('Paperclip Figma-style Layers AST projection', () => {
         ['entity', 'Orb A', 1, null],
         ['scene', 'Climax', 0, null],
       ],
+    );
+  });
+
+  it('routes pc_updated payloads cleanly to applyPatches (with fallbackPayload) or applyPayload', () => {
+    const out = { components: [], rules: [], frames: [], keyframes: [], css: '' };
+    const patch = { op: 'setText', frame: 0, path: [0], value: 'Hi' };
+
+    // Preferred canvas match carries both patches and fallbackPayload for cold-hydration safety
+    assert.deepEqual(
+      selectHtmlCanvasCommand(
+        {
+          path: 'tokens.pc',
+          htmlPatchesByCanvas: { 'studio-showcase.pc': [patch] },
+          htmlOutputsByCanvas: { 'studio-showcase.pc': out },
+        },
+        'studio-showcase.pc',
+      ),
+      { kind: 'applyPatches', patches: [patch], fallbackPayload: out },
+    );
+
+    // Fallback to first canvas when preferred entry isn't in the map
+    assert.deepEqual(
+      selectHtmlCanvasCommand(
+        {
+          path: 'studio-showcase.pc',
+          htmlOutputsByCanvas: { 'studio-showcase.pc': out },
+        },
+        'card.pc',
+      ),
+      { kind: 'applyPayload', payload: out },
     );
   });
 });

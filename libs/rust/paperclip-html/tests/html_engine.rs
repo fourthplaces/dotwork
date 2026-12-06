@@ -381,3 +381,56 @@ public component ActionBar {
         "default HTML attrs should precede caller override spread:\n{tsx}"
     );
 }
+
+#[test]
+fn html_node_and_patch_json_wire_contract_uses_camel_case_fields() {
+    let v1 = r#"
+target html
+public component Card {
+  render div root {
+    style { padding: 8px }
+    span title { text "Hello" }
+  }
+}
+"#;
+    let v2 = r#"
+target html
+public component Card {
+  render div root {
+    style { padding: 16px }
+    span title { text "World" }
+    span badge { text "New" }
+  }
+}
+"#;
+    let g1 = PcGraph::load("card.pc", &MemoryFileLoader::default().with_file("card.pc", v1)).unwrap();
+    let g2 = PcGraph::load("card.pc", &MemoryFileLoader::default().with_file("card.pc", v2)).unwrap();
+    let out1 = lower_html_css(&g1).unwrap();
+    let out2 = lower_html_css(&g2).unwrap();
+
+    // HtmlNode wire fields must be camelCase (`sourceId`, `className`) matching @dotwork/html-host
+    let root_json = serde_json::to_value(&out1.components[0].root).unwrap();
+    assert!(root_json.get("sourceId").is_some(), "missing sourceId: {root_json}");
+    assert!(root_json.get("className").is_some(), "missing className: {root_json}");
+    assert!(root_json.get("source_id").is_none(), "unexpected snake_case source_id: {root_json}");
+    assert!(root_json.get("class_name").is_none(), "unexpected snake_case class_name: {root_json}");
+
+    // HtmlPatch wire fields must be camelCase (`cssText`, `parentPath`, `className`)
+    let patches = diff_html(&out1, &out2);
+    let patches_json = serde_json::to_value(&patches).unwrap();
+    let arr = patches_json.as_array().expect("patches array");
+    let replace_rule = arr
+        .iter()
+        .find(|p| p["op"] == "replaceCssRule")
+        .expect("replaceCssRule patch");
+    assert!(replace_rule.get("cssText").is_some(), "missing cssText: {replace_rule}");
+    assert!(replace_rule.get("css_text").is_none(), "unexpected css_text: {replace_rule}");
+
+    let insert_child = arr
+        .iter()
+        .find(|p| p["op"] == "insertChild")
+        .expect("insertChild patch");
+    assert!(insert_child.get("parentPath").is_some(), "missing parentPath: {insert_child}");
+    assert!(insert_child.get("parent_path").is_none(), "unexpected parent_path: {insert_child}");
+    assert!(insert_child["node"].get("className").is_some(), "missing node.className: {insert_child}");
+}

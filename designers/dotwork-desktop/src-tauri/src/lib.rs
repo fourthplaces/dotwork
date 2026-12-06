@@ -89,6 +89,13 @@ struct OpenedSession {
     endpoint: String,
     render_module_id: Option<String>,
     engine: String,
+    active_pc_path: Option<String>,
+}
+
+fn active_pc_path_from_snapshot(snap: &serde_json::Value) -> Option<String> {
+    snap.get("activePcPath")
+        .and_then(|v| v.as_str())
+        .map(str::to_string)
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -490,6 +497,7 @@ fn gallery_open(state: State<'_, DesktopState>, path: String) -> Result<OpenedSe
             }
         });
     let endpoint = state.server.session_endpoint(&session_id);
+    let active_pc_path = active_pc_path_from_snapshot(&snap);
     Ok(OpenedSession {
         path,
         title,
@@ -497,6 +505,7 @@ fn gallery_open(state: State<'_, DesktopState>, path: String) -> Result<OpenedSe
         endpoint,
         render_module_id,
         engine,
+        active_pc_path,
     })
 }
 
@@ -552,7 +561,7 @@ fn gallery_create(
     } else {
         "particle".to_string()
     };
-    let (session_id, _, _) = state.server.store().open_session(OpenSessionInput {
+    let (session_id, _, snap) = state.server.store().open_session(OpenSessionInput {
         title: Some(title.clone()),
         engine: Some(engine.clone()),
         render_module_id: render_module_id.clone(),
@@ -565,6 +574,7 @@ fn gallery_create(
     let path_str = proj_path.display().to_string();
     record_recent(&state, &path_str);
     let endpoint = state.server.session_endpoint(&session_id);
+    let active_pc_path = active_pc_path_from_snapshot(&snap);
     Ok(OpenedSession {
         path: path_str,
         title,
@@ -572,6 +582,7 @@ fn gallery_create(
         endpoint,
         render_module_id,
         engine,
+        active_pc_path,
     })
 }
 
@@ -608,6 +619,7 @@ fn gallery_create_from_dotwork(
     } else {
         "particle".to_string()
     };
+    let active_pc_path = active_pc_path_from_snapshot(&snap);
     Ok(OpenedSession {
         path: path_str,
         title,
@@ -615,6 +627,7 @@ fn gallery_create_from_dotwork(
         endpoint,
         render_module_id,
         engine,
+        active_pc_path,
     })
 }
 
@@ -667,6 +680,7 @@ fn create_from_attachment_inputs(
         .unwrap_or("particle")
         .to_string();
 
+    let active_pc_path = active_pc_path_from_snapshot(&snap);
     Ok(CreatedFromMediaReply {
         opened: OpenedSession {
             path: path_str,
@@ -675,6 +689,7 @@ fn create_from_attachment_inputs(
             endpoint,
             render_module_id,
             engine,
+            active_pc_path,
         },
         sources,
         style_suggestions,
@@ -843,6 +858,7 @@ async fn project_apply_style_and_save(
         .unwrap_or("Dotwork Project")
         .to_string();
     let endpoint = state.server.session_endpoint(&session_id);
+    let active_pc_path = active_pc_path_from_snapshot(&snap);
     Ok(OpenedSession {
         path,
         title,
@@ -850,6 +866,7 @@ async fn project_apply_style_and_save(
         endpoint,
         render_module_id: synth.render_module_id,
         engine: synth.engine,
+        active_pc_path,
     })
 }
 

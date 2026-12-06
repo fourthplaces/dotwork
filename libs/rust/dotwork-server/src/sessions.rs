@@ -2770,7 +2770,7 @@ impl SessionStore {
             .get(session_id)
             .ok_or_else(|| format!("Unknown session \"{session_id}\"."))?;
 
-        let pc_files = s.workspace.text_map_under("pc/");
+        let pc_files = s.effective_pc_files();
         let engine_files = s.workspace.text_map_under("engines/");
         let reg = session_engine_registry(&engine_files);
         let caps_by_target: BTreeMap<String, paperclip_engine::EngineCapabilities> = reg
@@ -3028,7 +3028,7 @@ public component {comp_name} {{\n\
         let s = sessions
             .get_mut(session_id)
             .ok_or_else(|| format!("Unknown session \"{session_id}\"."))?;
-        let pc_files = s.workspace.text_map_under("pc/");
+        let pc_files = s.effective_pc_files();
         let engine_files = s.workspace.text_map_under("engines/");
         if !pc_files.contains_key(clean) {
             return Err(format!("Paperclip file \"{clean}\" not found."));
@@ -3120,22 +3120,13 @@ public component {comp_name} {{\n\
         session_id: &str,
         entry_path: Option<&str>,
     ) -> Result<paperclip::PcLayerTree, String> {
-        let (entries, mut files, streaming) = {
+        let (entries, files) = {
             let guard = self.sessions.read().expect("session lock");
             let s = guard
                 .get(session_id)
                 .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
-            (
-                s.pc_entries.clone(),
-                s.workspace.text_map_under("pc/"),
-                s.streaming_pc_buffers.clone(),
-            )
+            (s.pc_entries.clone(), s.effective_pc_files())
         };
-        for (rel, partial) in streaming {
-            if let Ok((doc, _)) = paperclip::parse_document_streaming(&partial, &rel) {
-                files.insert(rel, paperclip::serialize_document(&doc));
-            }
-        }
         if files.is_empty() {
             return Ok(paperclip::PcLayerTree::default());
         }
@@ -3260,17 +3251,9 @@ public component {comp_name} {{\n\
             };
 
             let target = parsed_doc.effective_target().to_string();
-            let normalized_src = paperclip::serialize_document(&parsed_doc);
             let mut mem = paperclip::MemoryFileLoader::default();
-            for (k, v) in s.workspace.text_map_under("pc/") {
+            for (k, v) in s.effective_pc_files() {
                 mem = mem.with_file(k, v);
-            }
-            for (k, v) in &s.streaming_pc_buffers {
-                if k == clean {
-                    mem = mem.with_file(k.clone(), normalized_src.clone());
-                } else if let Ok((d, _)) = paperclip::parse_document_streaming(v, k) {
-                    mem = mem.with_file(k.clone(), paperclip::serialize_document(&d));
-                }
             }
 
             let mut html_entries = Vec::new();
@@ -6079,6 +6062,16 @@ Prefer surgical `pc_mutate` over full rewrites, respect `focus.lockedParams`, an
 }
 
 impl Session {
+    /// Committed `pc/` files overlaid with any active tolerant-parsed live-streaming buffers.
+    pub(crate) fn effective_pc_files(&self) -> BTreeMap<String, String> {
+        let mut files = self.workspace.text_map_under("pc/");
+        for (rel, partial) in &self.streaming_pc_buffers {
+            if let Ok((doc, _)) = paperclip::parse_document_streaming(partial, rel) {
+                files.insert(rel.clone(), paperclip::serialize_document(&doc));
+            }
+        }
+        files
+    }
     fn active_design(&self) -> Option<&SessionDesign> {
         self.designs
             .iter()
@@ -6243,12 +6236,9 @@ impl Session {
             })
             .collect();
 
-        let pc_paths: Vec<String> = self
-            .workspace
-            .list_prefix("pc/")
-            .into_iter()
-            .filter_map(|(p, _)| p.strip_prefix("pc/").map(str::to_string))
-            .collect();
+        let pc_files = self.workspace.text_map_under("pc/");
+        let pc_paths: Vec<String> = pc_files.keys().cloned().collect();
+        let active_pc_path = resolve_pc_entry_path(&self.pc_entries, &pc_files, None).ok();
         let code_paths: Vec<String> = self
             .workspace
             .list_prefix("code/")
@@ -6267,6 +6257,7 @@ impl Session {
             "title": self.title,
             "engine": self.engine,
             "renderModuleId": self.render_module_id,
+            "activePcPath": active_pc_path,
             "rev": self.rev,
             "activeDesignId": self.active_design_id,
             "canUndo": self.workspace.can_undo(),

@@ -14,7 +14,7 @@ use serde_json::{Map, Value};
 use crate::css::{CssRule, FrameBounds, HtmlCssOutput, HtmlNode};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "op", rename_all = "camelCase")]
+#[serde(tag = "op", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum HtmlPatch {
     // ── Stylesheet (CSSOM) patches ─────────────────────────────────────────
     SetRootTokens {
