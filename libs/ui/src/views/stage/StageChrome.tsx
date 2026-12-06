@@ -52,6 +52,7 @@ export type StageChromeProps = {
   onUndo: () => void;
   onRedo: () => void;
   onScrubHistory: (cursor: number) => void;
+  onEnterPreview?: () => void;
 };
 
 export function StageChrome(props: StageChromeProps) {
@@ -431,6 +432,23 @@ export function StageChrome(props: StageChromeProps) {
                 {props.fps > 0 ? `${props.fps} fps · ` : ''}
                 {dotsLabel}
               </span>
+            </>
+          ) : null}
+
+          {props.onEnterPreview ? (
+            <>
+              <span className="dw-tool-sep" aria-hidden="true" />
+              <button
+                type="button"
+                className="dw-preview-launch-btn"
+                title="Interactive Preview Mode (⌘P)"
+                aria-label="Preview"
+                data-testid="stage-preview-btn"
+                onClick={props.onEnterPreview}
+              >
+                <IconPlay />
+                <span>Preview</span>
+              </button>
             </>
           ) : null}
         </div>

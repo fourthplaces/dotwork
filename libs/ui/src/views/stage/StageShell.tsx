@@ -14,6 +14,8 @@ export function StageShell(props: {
   transform: Transform;
   leftPanelOpen?: boolean;
   rightPanelOpen?: boolean;
+  previewMode?: boolean;
+  previewViewport?: 'fill' | '16:9' | 'desktop' | 'mobile';
   onWheel?: (payload: StageWheelPayload) => void;
   onBackgroundClick?: () => void;
   renderLayer: ReactNode;
@@ -53,6 +55,8 @@ export function StageShell(props: {
       data-testid="stage-shell"
       data-left-open={props.leftPanelOpen === false ? 'false' : 'true'}
       data-right-open={props.rightPanelOpen === false ? 'false' : 'true'}
+      data-preview={props.previewMode ? 'true' : 'false'}
+      data-preview-viewport={props.previewViewport ?? 'fill'}
       onClick={(ev) => {
         const target = ev.target as HTMLElement | null;
         if (

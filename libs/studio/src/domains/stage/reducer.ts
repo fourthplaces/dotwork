@@ -408,6 +408,12 @@ export const stageReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) =
       st.playing = !st.playing;
       return;
     }
+    case 'ui/previewToggled': {
+      if (draft.workspace.previewMode) {
+        st.playing = true;
+      }
+      return;
+    }
     case 'ui/variantSaved': {
       const pid = draft.workspace.openProjectId;
       if (!pid || !st.baseBook || st.baseBook.renderModuleId) return;

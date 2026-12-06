@@ -1,15 +1,18 @@
-import { useRef, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import {
   CanvasBoardLayer,
   LayersDrawer,
   PipelineStrip,
+  PreviewHud,
   StageChrome,
   StageShell,
   ToolsLayer,
   type PipelineLayerCardItem,
   type PipelineStudyOption,
+  type PreviewCanvasOption,
 } from '@dotwork/ui';
 import { gesturePathToSvgD, simplifyGesturePath } from '../session/agentUi.ts';
+import { splitPcLayerTree } from '../session/pcLayerTree.ts';
 import { useDotwork, useSend } from '../app/hooks.ts';
 import {
   selectActiveBranch,
@@ -51,6 +54,11 @@ export function Stage(props: {
   const filmstripLoading = useDotwork((s) => s.session.filmstripLoading);
   const leftPanelOpen = useDotwork((s) => s.workspace.leftPanelOpen);
   const rightPanelOpen = useDotwork((s) => s.workspace.rightPanelOpen);
+  const previewMode = useDotwork((s) => s.workspace.previewMode);
+  const previewViewport = useDotwork((s) => s.workspace.previewViewport);
+  const pcTree = useDotwork((s) => s.session.pcTree);
+  const pcInterface = useDotwork((s) => s.stage.pcInterface);
+  const activeSceneIndex = useDotwork((s) => s.stage.sceneIndex);
   const playing = useDotwork((s) => s.stage.playing);
   const fps = useDotwork((s) => s.stage.fps);
   const dotCount = useDotwork((s) => s.stage.dotCount);
@@ -190,13 +198,49 @@ export function Stage(props: {
       ? `render:${project.renderModuleId}`
       : `canvas:${project?.targetId ?? 'default'}`;
 
+  const previewCanvases: PreviewCanvasOption[] = useMemo(() => {
+    if (pcTree && pcTree.nodes.length > 0) {
+      const split = splitPcLayerTree(pcTree, pcInterface, {
+        entities: entityRows,
+        selectedEntityId: null,
+        focusedEntityId: null,
+        activeSceneIndex,
+      });
+      if (split.canvases.length > 0) {
+        return split.canvases.map((c) => ({
+          id: c.id,
+          label: c.label,
+          sceneIndex: c.sceneIndex,
+        }));
+      }
+    }
+    const variants = (playtest?.variants ?? []).filter(
+      (v) =>
+        v.lifecycle !== 'ephemeral' &&
+        v.kind !== 'flag' &&
+        !v.group &&
+        v.lifecycle !== 'saved',
+    );
+    return variants.map((v, idx) => ({
+      id: v.id,
+      label: v.label,
+      sceneIndex: idx,
+    }));
+  }, [pcTree, pcInterface, entityRows, activeSceneIndex, playtest?.variants]);
+
+  const effectiveTransform = previewMode ? { x: 0, y: 0, z: 1 } : transform;
+
   return (
     <StageShell
-      transform={transform}
-      leftPanelOpen={leftPanelOpen}
-      rightPanelOpen={rightPanelOpen}
-      onWheel={(payload) => send({ type: 'ui/canvasPanned', ...payload })}
-      onBackgroundClick={() => send({ type: 'ui/entitySelected', entityId: null })}
+      transform={effectiveTransform}
+      leftPanelOpen={previewMode ? false : leftPanelOpen}
+      rightPanelOpen={previewMode ? false : rightPanelOpen}
+      previewMode={previewMode}
+      previewViewport={previewViewport}
+      onWheel={previewMode ? undefined : (payload) => send({ type: 'ui/canvasPanned', ...payload })}
+      onBackgroundClick={
+        previewMode ? undefined : () => send({ type: 'ui/entitySelected', entityId: null })
+      }
       renderLayer={
         isSurfaceEngine && props.onSurfaceMount ? (
           <div
@@ -224,27 +268,40 @@ export function Stage(props: {
           <CanvasBoardLayer
             canvases={canvases}
             activeCanvasId={activeCanvasId ?? ''}
-            zoom={transform.z}
-            onSelectCanvas={(canvasId) => send({ type: 'ui/canvasSelected', canvasId })}
-            onMoveCanvas={(canvasId, x, y) => send({ type: 'ui/canvasMoved', canvasId, x, y })}
+            zoom={effectiveTransform.z}
+            onSelectCanvas={
+              previewMode ? () => {} : (canvasId) => send({ type: 'ui/canvasSelected', canvasId })
+            }
+            onMoveCanvas={
+              previewMode
+                ? () => {}
+                : (canvasId, x, y) => send({ type: 'ui/canvasMoved', canvasId, x, y })
+            }
             onCanvasElement={props.onBoardCanvasElement}
-            onSurfaceClick={(canvasId, normPoint, altKey) => {
-              const target = canvases.find((c) => c.id === canvasId);
-              if (!target) return;
-              const screenX = (target.x + normPoint.x * target.width) * transform.z + transform.x;
-              const screenY = (target.y + normPoint.y * target.height) * transform.z + transform.y;
-              send({ type: 'ui/canvasClicked', point: { x: screenX, y: screenY }, altKey });
-            }}
+            onSurfaceClick={
+              previewMode
+                ? undefined
+                : (canvasId, normPoint, altKey) => {
+                    const target = canvases.find((c) => c.id === canvasId);
+                    if (!target) return;
+                    const screenX =
+                      (target.x + normPoint.x * target.width) * transform.z + transform.x;
+                    const screenY =
+                      (target.y + normPoint.y * target.height) * transform.z + transform.y;
+                    send({ type: 'ui/canvasClicked', point: { x: screenX, y: screenY }, altKey });
+                  }
+            }
           />
         ) : undefined
       }
       toolsLayer={
-        canvases.length > 0 &&
-        !placingComment &&
-        !draftPin &&
-        pinItems.length === 0 &&
-        !selected &&
-        !highlighted ? null : (
+        previewMode ||
+        (canvases.length > 0 &&
+          !placingComment &&
+          !draftPin &&
+          pinItems.length === 0 &&
+          !selected &&
+          !highlighted) ? null : (
           <ToolsLayer
             stageSize={stageSize}
             transform={transform}
@@ -387,6 +444,25 @@ export function Stage(props: {
         )
       }
       chromeLayer={
+        previewMode ? (
+          <PreviewHud
+            projectTitle={project?.title ?? 'Preview'}
+            canvases={previewCanvases}
+            activeSceneIndex={activeSceneIndex}
+            viewport={previewViewport}
+            onSelectCanvas={(sceneIndex) => send({ type: 'ui/sceneTapped', sceneIndex })}
+            onRestart={() => {
+              if (previewCanvases.length > 0) {
+                send({ type: 'ui/sceneTapped', sceneIndex: previewCanvases[0]!.sceneIndex });
+              }
+              send({ type: 'ui/simReset' });
+            }}
+            onChangeViewport={(viewport) =>
+              send({ type: 'ui/previewViewportChanged', viewport })
+            }
+            onExitPreview={() => send({ type: 'ui/previewToggled', active: false })}
+          />
+        ) : (
         <>
           {showPipelineStrip ? (
             <PipelineStrip
@@ -608,8 +684,10 @@ export function Stage(props: {
             onUndo={() => send({ type: 'ui/historyUndone' })}
             onRedo={() => send({ type: 'ui/historyRedone' })}
             onScrubHistory={(cursor) => send({ type: 'ui/historyScrubbed', cursor })}
+            onEnterPreview={() => send({ type: 'ui/previewToggled', active: true })}
           />
         </>
+        )
       }
     />
   );

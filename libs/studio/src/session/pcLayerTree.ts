@@ -1,11 +1,12 @@
 import type { LayerNode, VariantItem } from '@dotwork/stage-protocol';
-import type { LeftEntityItem } from '@dotwork/ui';
+import type { LeftComponentDefinition, LeftEntityItem } from '@dotwork/ui';
 import type { PcGraphInterface, PcLayerNode, PcLayerTree } from './types.ts';
 
 export type AvailableComponentOption = {
   name: string;
   label: string;
   propCount: number;
+  slotCount?: number;
   sourceId?: string;
   isPublic?: boolean;
 };
@@ -15,6 +16,17 @@ export type FlattenPcTreeOptions = {
   selectedEntityId: string | null;
   focusedEntityId: string | null;
   activeSceneIndex: number;
+};
+
+export type SplitPcLayerTreeResult = {
+  /** Top-level Canvases (unwrapped from Book/Skin) and their nested Instances/Slots/Elements. */
+  canvasLayers: LayerNode[];
+  /** Reusable Component definitions for the Framer-style Components tab & drill-in view. */
+  components: LeftComponentDefinition[];
+  /** Node IDs that should start collapsed on initial load (inactive Canvases, empty-slot Instances). */
+  defaultCollapsedIds: string[];
+  /** Ordered list of Canvases (for Universal Interactive Preview stepper & canvas navigation). */
+  canvases: Array<{ id: string; sourceId: string; label: string; sceneIndex: number }>;
 };
 
 function findMatchingEntity(
@@ -30,10 +42,155 @@ function findMatchingEntity(
   );
 }
 
+function isDocumentWrapper(node: PcLayerNode): boolean {
+  return (
+    node.kind === 'component' &&
+    (node.tagType === 'Book' || node.tagType === 'Skin') &&
+    Boolean(node.children?.some((c) => c.kind === 'scene'))
+  );
+}
+
+function collectSlotNames(node: PcLayerNode): string[] {
+  const names: string[] = [];
+  const walk = (n: PcLayerNode) => {
+    if (n.kind === 'slot' && n.slotName) {
+      if (!names.includes(n.slotName)) names.push(n.slotName);
+    }
+    for (const c of n.children ?? []) walk(c);
+  };
+  walk(node);
+  return names;
+}
+
+function countComponentUsages(nodes: PcLayerNode[]): Map<string, number> {
+  const counts = new Map<string, number>();
+  const walk = (list: PcLayerNode[]) => {
+    for (const n of list) {
+      if (n.kind === 'instance' && n.componentRef) {
+        counts.set(n.componentRef, (counts.get(n.componentRef) ?? 0) + 1);
+      }
+      if (n.children && n.children.length > 0) walk(n.children);
+    }
+  };
+  walk(nodes);
+  return counts;
+}
+
+function projectNodes(
+  nodes: PcLayerNode[],
+  startIndent: number,
+  startParentId: string | null,
+  options: FlattenPcTreeOptions,
+  byId: Map<string, LeftEntityItem>,
+  byNameLower: Map<string, LeftEntityItem>,
+  out: LayerNode[],
+  defaultCollapsedIds?: string[],
+) {
+  for (const node of nodes) {
+    const children = node.children ?? [];
+    const matched =
+      node.kind === 'element' || node.kind === 'instance'
+        ? findMatchingEntity(node, byId, byNameLower)
+        : null;
+
+    const isActiveScene =
+      node.kind === 'scene' &&
+      typeof node.sceneIndex === 'number' &&
+      node.sceneIndex === options.activeSceneIndex;
+
+    const isSelected = Boolean(
+      (options.selectedEntityId &&
+        (options.selectedEntityId === node.virtId ||
+          options.selectedEntityId === node.sourceId ||
+          (matched && options.selectedEntityId === matched.id))) ||
+        matched?.selected,
+    );
+
+    const isFocused = Boolean(
+      (options.focusedEntityId &&
+        (options.focusedEntityId === node.virtId ||
+          options.focusedEntityId === node.sourceId ||
+          (matched && options.focusedEntityId === matched.id))) ||
+        matched?.focused,
+    );
+
+    const id = matched ? matched.id : node.virtId;
+
+    const insertChildren = children.filter((c) => c.kind === 'insert');
+    const hasOnlyEmptyInserts =
+      node.kind === 'instance' &&
+      children.length > 0 &&
+      insertChildren.length === children.length &&
+      insertChildren.every((ins) => (ins.children?.length ?? 0) === 0);
+
+    // Keep inactive canvases and instances with only empty slot placeholders collapsed initially
+    if (defaultCollapsedIds && children.length > 0) {
+      if (node.kind === 'scene' && !isActiveScene) {
+        defaultCollapsedIds.push(id);
+      } else if (hasOnlyEmptyInserts) {
+        defaultCollapsedIds.push(id);
+      }
+    }
+
+    // Avoid redundant tagType noise when icon already communicates Canvas/Component
+    const displayTagType =
+      node.kind === 'scene'
+        ? null
+        : node.kind === 'component' && node.tagType === 'Entity'
+          ? null
+          : (node.tagType ?? null);
+
+    out.push({
+      id,
+      virtId: node.virtId,
+      sourceId: node.sourceId,
+      parentId: startParentId,
+      name: node.label,
+      kind: node.kind,
+      tagType: displayTagType,
+      badge: isActiveScene
+        ? 'Active'
+        : node.kind === 'insert' && children.length === 0
+          ? 'Slot'
+          : insertChildren.length > 0 && node.kind === 'instance'
+            ? `${insertChildren.length} slot${insertChildren.length === 1 ? '' : 's'}`
+            : null,
+      sceneIndex: node.sceneIndex ?? null,
+      componentRef: node.componentRef ?? null,
+      componentSourceId: node.componentSourceId ?? null,
+      instanceId: node.instanceId ?? null,
+      slotName: node.slotName ?? null,
+      inComponent: Boolean(node.inComponent),
+      hasScript: Boolean(node.hasScript),
+      isPublic: Boolean(node.isPublic),
+      color: matched?.color ?? null,
+      indent: startIndent,
+      hasChildren: children.length > 0,
+      hidden: matched?.hidden ?? false,
+      selected: isSelected,
+      focused: isFocused,
+      toggleable: Boolean(matched),
+      focusable: Boolean(matched),
+      deletable: node.kind !== 'insert',
+    });
+
+    if (children.length > 0) {
+      projectNodes(
+        children,
+        startIndent + 1,
+        id,
+        options,
+        byId,
+        byNameLower,
+        out,
+        defaultCollapsedIds,
+      );
+    }
+  }
+}
+
 /**
- * Project a server-streamed `PcLayerTree` into a flat, indented `LayerNode[]` list for
- * `LeftEntitiesPanel`, overlaying live runtime entity color, visibility, selection, and
- * active-scene indicators onto the unified AST explorer.
+ * Project a full `PcLayerTree` into a single flat list (used by tests and single-tree views).
  */
 export function flattenPcLayerTree(
   tree: PcLayerTree,
@@ -45,86 +202,125 @@ export function flattenPcLayerTree(
     byId.set(ent.id, ent);
     byNameLower.set(ent.name.toLowerCase(), ent);
   }
-
   const out: LayerNode[] = [];
-
-  const visit = (nodes: PcLayerNode[], indent: number, parentId: string | null) => {
-    for (const node of nodes) {
-      const children = node.children ?? [];
-      const matched =
-        node.kind === 'element' || node.kind === 'instance'
-          ? findMatchingEntity(node, byId, byNameLower)
-          : null;
-
-      const isActiveScene =
-        node.kind === 'scene' &&
-        typeof node.sceneIndex === 'number' &&
-        node.sceneIndex === options.activeSceneIndex;
-
-      const isSelected = Boolean(
-        (options.selectedEntityId &&
-          (options.selectedEntityId === node.virtId ||
-            options.selectedEntityId === node.sourceId ||
-            (matched && options.selectedEntityId === matched.id))) ||
-          matched?.selected,
-      );
-
-      const isFocused = Boolean(
-        (options.focusedEntityId &&
-          (options.focusedEntityId === node.virtId ||
-            options.focusedEntityId === node.sourceId ||
-            (matched && options.focusedEntityId === matched.id))) ||
-          matched?.focused,
-      );
-
-      const id = matched ? matched.id : node.virtId;
-
-      out.push({
-        id,
-        virtId: node.virtId,
-        sourceId: node.sourceId,
-        parentId,
-        name: node.label,
-        kind: node.kind,
-        tagType: node.tagType ?? null,
-        badge: isActiveScene
-          ? 'Active'
-          : node.kind === 'insert' && children.length === 0
-            ? 'Empty'
-            : null,
-        sceneIndex: node.sceneIndex ?? null,
-        componentRef: node.componentRef ?? null,
-        componentSourceId: node.componentSourceId ?? null,
-        instanceId: node.instanceId ?? null,
-        slotName: node.slotName ?? null,
-        inComponent: Boolean(node.inComponent),
-        hasScript: Boolean(node.hasScript),
-        isPublic: Boolean(node.isPublic),
-        color: matched?.color ?? null,
-        indent,
-        hasChildren: children.length > 0,
-        hidden: matched?.hidden ?? false,
-        selected: isSelected,
-        focused: isFocused,
-        toggleable: Boolean(matched),
-        focusable: Boolean(matched),
-        deletable: node.kind !== 'insert',
-      });
-
-      if (children.length > 0) {
-        visit(children, indent + 1, id);
-      }
-    }
-  };
-
-  visit(tree.nodes, 0, null);
+  projectNodes(tree.nodes, 0, null, options, byId, byNameLower, out);
   return out;
 }
 
 /**
- * For non-`.pc` engines (or offline mode) exposing multiple scenes, project each scene directly
- * as a top-level `scene` layer inside the unified Layers tree — never as a separate Scenes box
- * or inside the right Style panel.
+ * Framer-style split projection:
+ * - Unwraps `Book` / `Skin` document wrappers so Canvases sit cleanly at root level (`indent: 0`)
+ *   in the `Layers` tab (only active Canvas expanded by default).
+ * - Collects reusable `component` definitions into `components` for the `Components` tab and
+ *   Framer-style Component Isolation drill-in view.
+ */
+export function splitPcLayerTree(
+  tree: PcLayerTree,
+  pcInterface: PcGraphInterface | null,
+  options: FlattenPcTreeOptions,
+): SplitPcLayerTreeResult {
+  const byId = new Map<string, LeftEntityItem>();
+  const byNameLower = new Map<string, LeftEntityItem>();
+  for (const ent of options.entities) {
+    byId.set(ent.id, ent);
+    byNameLower.set(ent.name.toLowerCase(), ent);
+  }
+
+  const ifaceByName = new Map(
+    (pcInterface?.components ?? []).map((c) => [c.name, c]),
+  );
+  const usages = countComponentUsages(tree.nodes);
+
+  const docWrappers = tree.nodes.filter(isDocumentWrapper);
+  const reusableComponents = tree.nodes.filter(
+    (n) => n.kind === 'component' && !isDocumentWrapper(n),
+  );
+  const nonComponentRoots = tree.nodes.filter((n) => n.kind !== 'component');
+
+  const canvasLayers: LayerNode[] = [];
+  const defaultCollapsedIds: string[] = [];
+  const canvases: SplitPcLayerTreeResult['canvases'] = [];
+
+  if (docWrappers.length > 0) {
+    // Unwrap Book/Skin root so Canvases appear directly at indent 0
+    for (const wrapper of docWrappers) {
+      const children = wrapper.children ?? [];
+      for (const ch of children) {
+        if (ch.kind === 'scene' && typeof ch.sceneIndex === 'number') {
+          canvases.push({
+            id: ch.virtId,
+            sourceId: ch.sourceId,
+            label: ch.label,
+            sceneIndex: ch.sceneIndex,
+          });
+        }
+      }
+      projectNodes(
+        children,
+        0,
+        null,
+        options,
+        byId,
+        byNameLower,
+        canvasLayers,
+        defaultCollapsedIds,
+      );
+    }
+    if (nonComponentRoots.length > 0) {
+      projectNodes(
+        nonComponentRoots,
+        0,
+        null,
+        options,
+        byId,
+        byNameLower,
+        canvasLayers,
+        defaultCollapsedIds,
+      );
+    }
+  } else {
+    // HTML / component-first `.pc` files with no Book wrapper: show top-level nodes directly
+    projectNodes(
+      tree.nodes,
+      0,
+      null,
+      options,
+      byId,
+      byNameLower,
+      canvasLayers,
+      defaultCollapsedIds,
+    );
+  }
+
+  const components: LeftComponentDefinition[] = reusableComponents.map((comp) => {
+    const iface = ifaceByName.get(comp.label);
+    const slotNames = collectSlotNames(comp);
+    const compLayers: LayerNode[] = [];
+    projectNodes([comp], 0, null, options, byId, byNameLower, compLayers);
+    return {
+      id: comp.sourceId,
+      name: comp.label,
+      tagType: comp.tagType ?? null,
+      propCount: iface?.props?.length ?? 0,
+      slotNames,
+      usageCount: usages.get(comp.label) ?? 0,
+      hasScript: Boolean(comp.hasScript),
+      isPublic: Boolean(comp.isPublic),
+      layers: compLayers,
+    };
+  });
+
+  return {
+    canvasLayers,
+    components,
+    defaultCollapsedIds,
+    canvases,
+  };
+}
+
+/**
+ * For non-`.pc` engines (or offline mode) exposing multiple canvases/scenes, project each directly
+ * as a top-level `scene` (Canvas) layer inside the unified Layers tree.
  */
 export function buildFallbackSceneLayers(
   entities: LeftEntityItem[],
@@ -141,7 +337,7 @@ export function buildFallbackSceneLayers(
       parentId: null,
       name: scene.label,
       kind: 'scene',
-      tagType: 'Scene',
+      tagType: null,
       badge: isActive ? 'Active' : null,
       sceneIndex: index,
       indent: 0,
@@ -211,6 +407,7 @@ export function listAvailableComponents(
       name: comp.name,
       label: comp.label ?? comp.name,
       propCount: comp.props?.length ?? 0,
+      slotCount: comp.slots?.length ?? 0,
       sourceId: comp.rootSourceId ?? undefined,
       isPublic: comp.isPublic,
     });
@@ -219,15 +416,18 @@ export function listAvailableComponents(
   for (const node of tree?.nodes ?? []) {
     if (node.kind !== 'component') continue;
     if (node.tagType === 'Book' || node.tagType === 'Skin') continue;
+    const slotCount = collectSlotNames(node).length;
     const existing = byName.get(node.label);
     if (existing) {
       existing.sourceId = existing.sourceId ?? node.sourceId;
       existing.isPublic = existing.isPublic ?? node.isPublic;
+      existing.slotCount = Math.max(existing.slotCount ?? 0, slotCount);
     } else {
       byName.set(node.label, {
         name: node.label,
         label: node.label,
         propCount: 0,
+        slotCount,
         sourceId: node.sourceId,
         isPublic: node.isPublic,
       });

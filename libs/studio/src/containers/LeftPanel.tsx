@@ -12,8 +12,8 @@ import {
 } from '../app/selectors.ts';
 import {
   buildFallbackSceneLayers,
-  flattenPcLayerTree,
   listAvailableComponents,
+  splitPcLayerTree,
 } from '../session/pcLayerTree.ts';
 import type { PcMutationOp } from '../session/types.ts';
 
@@ -34,6 +34,7 @@ export function LeftPanel(
   const send = useSend();
   const project = useDotwork(selectActiveProject);
   const open = useDotwork((s) => s.workspace.leftPanelOpen);
+  const previewMode = useDotwork((s) => s.workspace.previewMode);
   const entities = useDotwork(selectEntityRows);
   const focused = useDotwork(selectFocusedEntity);
   const selectedEntityId = useDotwork((s) => s.selection.entityId);
@@ -57,27 +58,34 @@ export function LeftPanel(
     [playtest?.variants],
   );
 
-  // Unified AST Explorer projection:
-  // 1) Live Paperclip `.pc` AST tree (Components, Instances, Slots, Inserts, Scenes, Elements, Text)
-  // 2) Fallback scene-layer projection for multi-scene non-`.pc` engines (Scenes are ALWAYS layers!)
-  const astLayers = useMemo(() => {
+  // Framer-grade split AST projection:
+  // - `Layers` tab puts Canvases at indent 0 (unwrapping Book/Skin), active Canvas expanded
+  // - `Components` tab lists reusable component definitions with usage/slot badges & drill-in
+  const split = useMemo(() => {
     if (pcTree && pcTree.nodes.length > 0) {
-      return flattenPcLayerTree(pcTree, {
+      return splitPcLayerTree(pcTree, pcInterface, {
         entities,
         selectedEntityId,
         focusedEntityId,
         activeSceneIndex,
       });
     }
-    return buildFallbackSceneLayers(entities, engineScenes, activeSceneIndex);
-  }, [pcTree, entities, selectedEntityId, focusedEntityId, activeSceneIndex, engineScenes]);
+    const fallback = buildFallbackSceneLayers(entities, engineScenes, activeSceneIndex);
+    return {
+      canvasLayers: fallback,
+      components: [],
+      defaultCollapsedIds: [],
+      canvases: [],
+    };
+  }, [pcTree, pcInterface, entities, selectedEntityId, focusedEntityId, activeSceneIndex, engineScenes]);
 
   const availableComponents = useMemo(
     () => listAvailableComponents(pcTree, pcInterface),
     [pcTree, pcInterface],
   );
 
-  if (!project) return null;
+  // In full Interactive Preview Mode, hide the Left sidebar completely (including reveal pills)
+  if (!project || previewMode) return null;
 
   const backHome =
     props.onBackHome ??
@@ -95,6 +103,10 @@ export function LeftPanel(
     availableComponents,
     activeSceneIndex,
     onSelectSceneIndex: (sceneIndex) => send({ type: 'ui/sceneTapped', sceneIndex }),
+    onPreviewCanvas: (sceneIndex) => {
+      send({ type: 'ui/sceneTapped', sceneIndex });
+      send({ type: 'ui/previewToggled', active: true });
+    },
     onGoToMainComponent: (componentSourceId) =>
       send({ type: 'ui/entitySelected', entityId: componentSourceId }),
     ...(mutate
@@ -167,13 +179,14 @@ export function LeftPanel(
             const resolvedTag = pcTree?.target === 'html' ? 'div' : tag;
             const parent =
               targetParentId ??
-              astLayers?.find(
+              split.canvasLayers?.find(
                 (l) =>
                   l.kind === 'scene' &&
                   l.sceneIndex === activeSceneIndex &&
                   Boolean(l.sourceId),
               )?.sourceId ??
-              astLayers?.find((l) => l.kind === 'component' && Boolean(l.sourceId))?.sourceId;
+              split.canvasLayers?.find((l) => l.kind === 'component' && Boolean(l.sourceId))
+                ?.sourceId;
             if (!parent) return;
             mutate(
               {
@@ -211,7 +224,9 @@ export function LeftPanel(
       projectTitle={project.title}
       focusedEntityName={focused?.name ?? null}
       entities={entities}
-      astLayers={astLayers}
+      astLayers={split.canvasLayers}
+      componentDefinitions={split.components}
+      defaultCollapsedIds={split.defaultCollapsedIds}
       layerActions={layerActions}
       engines={props.engines}
       activeEngineId={props.activeEngineId}

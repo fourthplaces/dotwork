@@ -5,6 +5,7 @@ import {
   flattenPcLayerTree,
   isDescendantLayer,
   listAvailableComponents,
+  splitPcLayerTree,
 } from '../src/session/pcLayerTree.ts';
 import type { PcLayerTree } from '../src/session/types.ts';
 
@@ -134,7 +135,7 @@ describe('Paperclip Figma-style Layers AST projection', () => {
     assert.equal(flat[5]?.virtId, 'inst-1.slot-children');
     assert.equal(flat[5]?.instanceId, 'inst-1');
     assert.equal(flat[5]?.slotName, 'children');
-    assert.equal(flat[5]?.badge, 'Empty');
+    assert.equal(flat[5]?.badge, 'Slot');
     assert.equal(flat[5]?.deletable, false);
 
     // Cycle detection prevents dropping ancestor into its own descendant
@@ -147,6 +148,30 @@ describe('Paperclip Figma-style Layers AST projection', () => {
       avail.map((c) => c.name),
       ['GlowOrb'],
     );
+
+    // Framer-style split unwraps Book so Canvases sit at indent 0 and reusable Components go to Components tab
+    const split = splitPcLayerTree(tree, null, {
+      entities: [],
+      selectedEntityId: null,
+      focusedEntityId: null,
+      activeSceneIndex: 0,
+    });
+    assert.deepEqual(
+      split.canvasLayers.map((n) => [n.kind, n.name, n.indent]),
+      [
+        ['scene', 'Dawn', 0],
+        ['instance', 'centerOrb', 1],
+        ['insert', 'children', 2],
+        ['scene', 'Dusk', 0],
+      ],
+    );
+    // Inactive canvas and empty-slot instance are collapsed by default
+    assert.ok(split.defaultCollapsedIds.includes('inst-1'));
+    assert.equal(split.canvases.length, 2);
+    assert.equal(split.components.length, 1);
+    assert.equal(split.components[0]?.name, 'GlowOrb');
+    assert.equal(split.components[0]?.usageCount, 1);
+    assert.deepEqual(split.components[0]?.slotNames, ['children']);
   });
 
   it('projects multi-scene non-pc engines as scene layers inside Layers', () => {

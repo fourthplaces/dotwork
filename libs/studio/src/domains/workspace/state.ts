@@ -32,6 +32,8 @@ export type ProjectSummary = {
 
 export type DesignPopoverId = 'explore' | 'transition';
 
+export type PreviewViewport = 'fill' | '16:9' | 'desktop' | 'mobile';
+
 export type WorkspaceState = {
   /** `board`: a Dotwork board, look, `.dotwork` or other workspace project from the gallery. */
   screen: 'home' | 'workspace' | 'board';
@@ -43,6 +45,11 @@ export type WorkspaceState = {
   viewportWidth: number;
   rightPanelTab: 'chat' | 'design';
   designPopover: DesignPopoverId | null;
+  /** Interactive full-canvas Preview mode (Framer / Webflow / playable game mode). */
+  previewMode: boolean;
+  previewViewport: PreviewViewport;
+  /** Saved panel visibility before entering Preview mode so exiting restores layout cleanly. */
+  prePreviewPanels: { left: boolean; right: boolean } | null;
   now: string | null;
 };
 
@@ -56,5 +63,8 @@ export const initialWorkspaceState: WorkspaceState = {
   viewportWidth: 1280,
   rightPanelTab: 'design',
   designPopover: null,
+  previewMode: false,
+  previewViewport: 'fill',
+  prePreviewPanels: null,
   now: null,
 };

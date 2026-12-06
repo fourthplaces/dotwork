@@ -69,24 +69,26 @@ export interface CommandRegistry {
 
 export function isWhenContextActive(when: CommandWhen, state: DotworkState): boolean {
   const inWorkspace = state.workspace.screen === 'workspace';
+  const inPreview = state.workspace.previewMode;
   switch (when) {
     case 'global':
       return true;
     case 'workspace':
       return inWorkspace;
     case 'canvas':
-      return inWorkspace && !state.modals.doodle && !state.modals.newProject;
+      return inWorkspace && !inPreview && !state.modals.doodle && !state.modals.newProject;
     case 'selection.entity':
       return (
         inWorkspace &&
+        !inPreview &&
         Boolean(state.selection.entityId) &&
         !state.modals.doodle &&
         !state.modals.newProject
       );
     case 'panel.chat':
-      return inWorkspace && state.workspace.rightPanelOpen && state.workspace.rightPanelTab === 'chat';
+      return inWorkspace && !inPreview && state.workspace.rightPanelOpen && state.workspace.rightPanelTab === 'chat';
     case 'panel.design':
-      return inWorkspace && state.workspace.rightPanelOpen && state.workspace.rightPanelTab === 'design';
+      return inWorkspace && !inPreview && state.workspace.rightPanelOpen && state.workspace.rightPanelTab === 'design';
   }
 }
 
@@ -280,6 +282,17 @@ export function createBuiltInStudioCommands(): StudioCommand[] {
       when: 'workspace',
       run: ({ dispatch }) => {
         dispatch({ type: 'ui/panelsAllToggled' });
+        return true;
+      },
+    },
+    {
+      id: 'view.toggle_preview',
+      label: 'Interactive Preview Mode',
+      category: 'View',
+      shortcut: 'Mod+P',
+      when: 'workspace',
+      run: ({ dispatch }) => {
+        dispatch({ type: 'ui/previewToggled' });
         return true;
       },
     },

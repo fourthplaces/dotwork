@@ -33,6 +33,7 @@ export function RightPanel(props: {
   const project = useDotwork(selectActiveProject);
   const activeBranch = useDotwork(selectActiveBranch);
   const open = useDotwork((s) => s.workspace.rightPanelOpen);
+  const previewMode = useDotwork((s) => s.workspace.previewMode);
   const activeTab = useDotwork((s) => s.workspace.rightPanelTab);
   const designPopover = useDotwork((s) => s.workspace.designPopover);
   const sessionSources = useDotwork((s) => s.stage.sessionSources);
@@ -51,7 +52,7 @@ export function RightPanel(props: {
   const coreMLAvailable = useDotwork((s) => s.stage.coreMLAvailable);
   const cutoutBusy = useDotwork((s) => s.stage.cutoutBusy);
 
-  if (!project || !scope) return null;
+  if (!project || !scope || previewMode) return null;
 
   const syncedNotes = notes.map((n) =>
     n.isSeed

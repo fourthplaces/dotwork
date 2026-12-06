@@ -16,6 +16,12 @@ export {
   type HistoryStepItem,
   type StageFilmstripFrame,
 } from './views/stage/StageChrome.tsx';
+export {
+  PreviewHud,
+  type PreviewHudProps,
+  type PreviewCanvasOption,
+  type PreviewViewportOption,
+} from './views/stage/PreviewHud.tsx';
 export { CanvasBoardLayer, type CanvasBoardLayerProps } from './views/stage/CanvasBoardLayer.tsx';
 export {
   PipelineStrip,
@@ -32,6 +38,7 @@ export {
 export {
   LeftEntitiesPanel,
   type LeftAvailableComponent,
+  type LeftComponentDefinition,
   type LeftEntitiesPanelProps,
   type LeftEntityItem,
   type LeftEngineOption,

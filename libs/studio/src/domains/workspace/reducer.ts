@@ -92,9 +92,41 @@ export const workspaceReducer: Recipe<DotworkState, DotworkEvent> = (draft, even
     }
     case 'ui/escapePressed': {
       if (draft.modals.doodle || draft.modals.newProject || draft.canvas.placingComment) return;
+      if (ws.previewMode) {
+        ws.previewMode = false;
+        if (ws.prePreviewPanels) {
+          ws.leftPanelOpen = ws.prePreviewPanels.left;
+          ws.rightPanelOpen = ws.prePreviewPanels.right;
+          ws.prePreviewPanels = null;
+        }
+        return;
+      }
       if (ws.designPopover !== null) {
         ws.designPopover = null;
       }
+      return;
+    }
+    case 'ui/previewToggled': {
+      const next = typeof event.active === 'boolean' ? event.active : !ws.previewMode;
+      if (next === ws.previewMode) return;
+      if (next) {
+        ws.prePreviewPanels = { left: ws.leftPanelOpen, right: ws.rightPanelOpen };
+        ws.previewMode = true;
+        ws.leftPanelOpen = false;
+        ws.rightPanelOpen = false;
+        ws.designPopover = null;
+      } else {
+        ws.previewMode = false;
+        if (ws.prePreviewPanels) {
+          ws.leftPanelOpen = ws.prePreviewPanels.left;
+          ws.rightPanelOpen = ws.prePreviewPanels.right;
+          ws.prePreviewPanels = null;
+        }
+      }
+      return;
+    }
+    case 'ui/previewViewportChanged': {
+      ws.previewViewport = event.viewport;
       return;
     }
     case 'ui/canvasResized': {

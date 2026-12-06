@@ -141,4 +141,25 @@ describe('Studio session domain reducer (pure @fourthplaces/machine slice)', () 
     m.dispatch({ type: 'session/pcTreeUpdated', tree: null });
     assert.equal(m.getState().session.pcTree, null);
   });
+
+  it('toggles Interactive Preview mode, restores panels on Escape, and switches viewport framing', () => {
+    const m = makeMachine();
+    assert.equal(m.getState().workspace.previewMode, false);
+    assert.equal(m.getState().workspace.leftPanelOpen, true);
+    assert.equal(m.getState().workspace.rightPanelOpen, true);
+
+    m.dispatch({ type: 'ui/previewToggled', active: true });
+    assert.equal(m.getState().workspace.previewMode, true);
+    assert.equal(m.getState().workspace.leftPanelOpen, false);
+    assert.equal(m.getState().workspace.rightPanelOpen, false);
+    assert.equal(m.getState().stage.playing, true);
+
+    m.dispatch({ type: 'ui/previewViewportChanged', viewport: '16:9' });
+    assert.equal(m.getState().workspace.previewViewport, '16:9');
+
+    m.dispatch({ type: 'ui/escapePressed' });
+    assert.equal(m.getState().workspace.previewMode, false);
+    assert.equal(m.getState().workspace.leftPanelOpen, true);
+    assert.equal(m.getState().workspace.rightPanelOpen, true);
+  });
 });
