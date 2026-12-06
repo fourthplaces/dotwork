@@ -9,6 +9,7 @@ import * as modals from "./modals.pc.tsx";
 import * as gallery from "./board-home.pc.tsx";
 import * as room from "./chat-room.pc.tsx";
 import * as insp from "./inspector-board.pc.tsx";
+import * as desktop from "./desktop-chrome.pc.tsx";
 
 function _omit<T extends Record<string, unknown>>(obj: T | undefined, keys: readonly string[]): Record<string, unknown> {
 if (!obj) return {};
@@ -717,4 +718,88 @@ const _InspectorBoardCanvas = React.forwardRef<HTMLElement, BaseInspectorBoardCa
 
 export type InspectorBoardCanvasProps = BaseInspectorBoardCanvasProps;
 export const InspectorBoardCanvas = React.memo(_InspectorBoardCanvas);
+
+export type BaseDesktopChromeCanvasProps = {
+  actionRow?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  card?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  chromeControlsRow?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  exportChips?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  heading?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  tabBarShell?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  topRow?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  className?: string;
+  style?: React.CSSProperties;
+  $$scopeClassName?: string;
+  children?: React.ReactNode;
+};
+
+const _DesktopChromeCanvas = React.forwardRef<HTMLElement, BaseDesktopChromeCanvasProps>(function _DesktopChromeCanvas(props, ref) {
+  const _actionRowTag = (props.actionRow?.as ?? "div") as React.ElementType;
+  const _cardTag = (props.card?.as ?? "div") as React.ElementType;
+  const _chromeControlsRowTag = (props.chromeControlsRow?.as ?? "div") as React.ElementType;
+  const _exportChipsTag = (props.exportChips?.as ?? "div") as React.ElementType;
+  const _headingTag = (props.heading?.as ?? "span") as React.ElementType;
+  const _tabBarShellTag = (props.tabBarShell?.as ?? "div") as React.ElementType;
+  const _topRowTag = (props.topRow?.as ?? "div") as React.ElementType;
+  const rootClasses = ["_pc_DesktopChromeCanvas_div_a0f0c168_0", props.$$scopeClassName, props.className, props.card?.className].filter(Boolean).join(" ");
+  return (
+    <_cardTag ref={ref as React.Ref<never>} {..._omit(props.card as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.card?.style, ...props.style }}>
+      <_topRowTag {..._omit(props.topRow as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_DesktopChromeCanvas_div_51e89ed4_0", props.topRow?.className].filter(Boolean).join(" ")}>
+        <_headingTag {..._omit(props.heading as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_DesktopChromeCanvas_span_8e9301b1_0", props.heading?.className].filter(Boolean).join(" ")}>
+          Desktop Window Chrome · Tabs &amp; Mode Bar
+        </_headingTag>
+        <ui.BadgePill $$scopeClassName="_pc_inst_dfb27b84_0" tone="active">
+          desktop-chrome.pc
+        </ui.BadgePill>
+      </_topRowTag>
+      <_tabBarShellTag {..._omit(props.tabBarShell as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_DesktopChromeCanvas_div_2a16a7b9_0", props.tabBarShell?.className].filter(Boolean).join(" ")}>
+        <desktop.DesktopTabBar $$scopeClassName="_pc_inst_717518e0_0">
+          <desktop.DesktopTab $$scopeClassName="_pc_inst_3bbf9da5_0" active={true}>
+            studio-ui.dotproj
+          </desktop.DesktopTab>
+          <desktop.DesktopTab $$scopeClassName="_pc_inst_3bbf9da5_1" dirty={true}>
+            Landing Hero ·
+          </desktop.DesktopTab>
+          <desktop.DesktopTab $$scopeClassName="_pc_inst_3bbf9da5_2">
+            Currents Skin
+          </desktop.DesktopTab>
+        </desktop.DesktopTabBar>
+      </_tabBarShellTag>
+      <_chromeControlsRowTag {..._omit(props.chromeControlsRow as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_DesktopChromeCanvas_div_b8e6787f_0", props.chromeControlsRow?.className].filter(Boolean).join(" ")}>
+        <chrome.StageModeSegmented $$scopeClassName="_pc_inst_f50bd295_0">
+          <chrome.StageModeBtn $$scopeClassName="_pc_inst_a0f56246_0" active={true}>
+            Design
+          </chrome.StageModeBtn>
+          <chrome.StageModeBtn $$scopeClassName="_pc_inst_a0f56246_1">
+            Preview
+          </chrome.StageModeBtn>
+        </chrome.StageModeSegmented>
+        <_actionRowTag {..._omit(props.actionRow as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_DesktopChromeCanvas_div_bf262ea8_0", props.actionRow?.className].filter(Boolean).join(" ")}>
+          <desktop.DesktopActionBtn $$scopeClassName="_pc_inst_96a5e730_0">
+            File → Export… ⇧⌘E
+          </desktop.DesktopActionBtn>
+        </_actionRowTag>
+      </_chromeControlsRowTag>
+      <desktop.ExportPopoverCard $$scopeClassName="_pc_inst_0da3fa90_0">
+        <_exportChipsTag {..._omit(props.exportChips as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_DesktopChromeCanvas_div_700d2f52_0", props.exportChips?.className].filter(Boolean).join(" ")}>
+          <desktop.ExportFormatChip $$scopeClassName="_pc_inst_29b9b074_0" active={true}>
+            .dotwork
+          </desktop.ExportFormatChip>
+          <desktop.ExportFormatChip $$scopeClassName="_pc_inst_29b9b074_1">
+            Portable HTML
+          </desktop.ExportFormatChip>
+          <desktop.ExportFormatChip $$scopeClassName="_pc_inst_29b9b074_2">
+            MOV / MP4
+          </desktop.ExportFormatChip>
+          <desktop.ExportFormatChip $$scopeClassName="_pc_inst_29b9b074_3">
+            PNG / SVG
+          </desktop.ExportFormatChip>
+        </_exportChipsTag>
+      </desktop.ExportPopoverCard>
+    </_cardTag>
+  );
+});
+
+export type DesktopChromeCanvasProps = BaseDesktopChromeCanvasProps;
+export const DesktopChromeCanvas = React.memo(_DesktopChromeCanvas);
 

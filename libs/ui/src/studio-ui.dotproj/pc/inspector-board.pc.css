@@ -73,8 +73,8 @@
   border: 1px solid var(--border, #24242c);
   display: flex;
   flex-direction: column;
-  gap: var(--space02, 4px);
-  padding: var(--space03, 8px) var(--space04, 12px);
+  gap: var(--space03, 8px);
+  padding: var(--space04, 12px) var(--space05, 16px);
   border-radius: var(--radiusMd, 8px);
 }
 

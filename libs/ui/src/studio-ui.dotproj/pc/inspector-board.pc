@@ -16,8 +16,8 @@ public component InspectorControlRow {
     style {
       display: flex
       flexDirection: column
-      gap: theme.space02
-      padding: { x: theme.space04, y: theme.space03 }
+      gap: theme.space03
+      padding: { x: theme.space05, y: theme.space04 }
       radius: theme.radiusMd
       border: { width: 1px, style: solid, color: theme.border }
       background: rgba(255, 255, 255, 0.025)
