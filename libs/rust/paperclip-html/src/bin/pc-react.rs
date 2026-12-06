@@ -73,6 +73,152 @@ fn canonical_key(p: &str) -> String {
     normalize_path(&abs)
 }
 
+/// Lightweight discovery of `[paperclip]` `dirs`, `entries`, and `emit_dts` from the nearest
+/// `dotwork.toml` when `pc-react` is invoked with no explicit file or `--dir` arguments.
+fn discover_from_project_config() -> Option<(PathBuf, Vec<String>, Vec<String>, bool)> {
+    let mut dir = env::current_dir().ok()?;
+    let config_path = loop {
+        let candidate = dir.join("dotwork.toml");
+        if candidate.is_file() {
+            break candidate;
+        }
+        if !dir.pop() {
+            return None;
+        }
+    };
+    let root = config_path.parent()?.to_path_buf();
+    let text = fs::read_to_string(&config_path).ok()?;
+
+    let mut in_paperclip = false;
+    let mut dirs = Vec::new();
+    let mut entries = Vec::new();
+    let mut emit_dts = false;
+    let lines: Vec<&str> = text.lines().collect();
+    let mut idx = 0;
+
+    while idx < lines.len() {
+        let cleaned = strip_toml_comment(lines[idx]).trim();
+        if cleaned.is_empty() {
+            idx += 1;
+            continue;
+        }
+        if cleaned.starts_with('[') && cleaned.ends_with(']') && !cleaned.starts_with("[[") {
+            let section = cleaned[1..cleaned.len() - 1].trim();
+            in_paperclip = section == "paperclip";
+            idx += 1;
+            continue;
+        }
+        if in_paperclip {
+            if let Some((k, v)) = cleaned.split_once('=') {
+                let key = k.trim();
+                let mut val = v.trim().to_string();
+                if val.starts_with('[') {
+                    while !val.contains(']') && idx + 1 < lines.len() {
+                        idx += 1;
+                        let part = strip_toml_comment(lines[idx]).trim();
+                        if !part.is_empty() {
+                            val.push(' ');
+                            val.push_str(part);
+                        }
+                    }
+                    let items = parse_toml_string_array(&val);
+                    match key {
+                        "dirs" => dirs = items,
+                        "entries" => entries = items,
+                        _ => {}
+                    }
+                } else if key == "emit_dts" {
+                    emit_dts = val == "true";
+                }
+            }
+        }
+        idx += 1;
+    }
+
+    Some((root, dirs, entries, emit_dts))
+}
+
+fn strip_toml_comment(line: &str) -> &str {
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escaped = false;
+    for (i, ch) in line.char_indices() {
+        if in_double {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_double = false;
+            }
+            continue;
+        }
+        if in_single {
+            if ch == '\'' {
+                in_single = false;
+            }
+            continue;
+        }
+        match ch {
+            '"' => in_double = true,
+            '\'' => in_single = true,
+            '#' => return &line[..i],
+            _ => {}
+        }
+    }
+    line
+}
+
+fn parse_toml_string_array(raw: &str) -> Vec<String> {
+    let trimmed = raw.trim();
+    let inner = trimmed
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or("");
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut in_quote: Option<char> = None;
+    let mut escaped = false;
+    for ch in inner.chars() {
+        match in_quote {
+            Some('"') => {
+                if escaped {
+                    cur.push(ch);
+                    escaped = false;
+                } else if ch == '\\' {
+                    escaped = true;
+                } else if ch == '"' {
+                    out.push(std::mem::take(&mut cur));
+                    in_quote = None;
+                } else {
+                    cur.push(ch);
+                }
+            }
+            Some('\'') => {
+                if ch == '\'' {
+                    out.push(std::mem::take(&mut cur));
+                    in_quote = None;
+                } else {
+                    cur.push(ch);
+                }
+            }
+            None => {
+                if ch == '"' || ch == '\'' {
+                    in_quote = Some(ch);
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+fn d_pc_ts_path(path_str: &str) -> Option<String> {
+    path_str
+        .strip_suffix(".pc")
+        .map(|stem| format!("{stem}.d.pc.ts"))
+}
+
 fn main() {
     let mut emit_dts = false;
     let mut check_only = false;
@@ -107,6 +253,28 @@ fn main() {
                 }
             }
             _ => files.push(arg),
+        }
+    }
+    if files.is_empty() {
+        if let Some((root, dirs, entries, cfg_emit_dts)) = discover_from_project_config() {
+            if cfg_emit_dts {
+                emit_dts = true;
+            }
+            for dir in dirs {
+                let resolved = root.join(&dir);
+                let mut found = Vec::new();
+                if let Err(e) = collect_pc_files(&resolved, &mut found) {
+                    eprintln!("pc-react: {e}");
+                    std::process::exit(1);
+                }
+                for p in found {
+                    files.push(p.to_string_lossy().into_owned());
+                }
+            }
+            for entry in entries {
+                let resolved = root.join(&entry);
+                files.push(resolved.to_string_lossy().into_owned());
+            }
         }
     }
     if files.is_empty() {
@@ -180,6 +348,19 @@ fn main() {
                 });
             if !dts_ok {
                 drifted.push(dts_path);
+            }
+            // Also emit `<stem>.d.pc.ts` for TypeScript 5+ `allowArbitraryExtensions`
+            // so `import { Foo } from "./Foo.pc"` gets exact strongly-typed exports.
+            if let Some(arb_path) = d_pc_ts_path(&path_str) {
+                let arb_content = format!("export * from \"./{file_name}.tsx\";\n");
+                let (arb_ok, _) = check_or_write_if_changed(&arb_path, &arb_content, check_only)
+                    .unwrap_or_else(|e| {
+                        eprintln!("pc-react: {e}");
+                        std::process::exit(1);
+                    });
+                if !arb_ok {
+                    drifted.push(arb_path);
+                }
             }
         }
 

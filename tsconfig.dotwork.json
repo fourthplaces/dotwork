@@ -1,6 +1,7 @@
 {
   "extends": "./tsconfig.json",
   "include": [
+    "types/**/*.d.ts",
     "libs/stage-protocol/src/**/*.ts",
     "libs/code-runtime/src/**/*.ts",
     "libs/code-runtime/test/**/*.ts",

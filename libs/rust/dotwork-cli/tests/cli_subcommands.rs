@@ -1,0 +1,707 @@
+//! End-to-end integration tests for `dotwork` CLI subcommands:
+//! - `dotwork config` & `dotwork check` (`dotwork.toml` discovery + `.pc` files)
+//! - `dotwork export <in> --target web --to <folder>`
+//! - `dotwork render <in> --out <file.png>` (WGSL module, multi-pass skin, .dotwork bundle, .pc, image, look)
+//! - `dotwork mcp` (standalone stdio JSON-RPC 2.0 + HTTP `/mcp` bridge)
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpListener;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::thread;
+
+use base64::Engine as _;
+use serde_json::{json, Value};
+
+fn bin() -> &'static str {
+    env!("CARGO_BIN_EXE_dotwork")
+}
+
+fn repo_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent)
+        .and_then(Path::parent)
+        .expect("repo root")
+        .to_path_buf()
+}
+
+fn scratch(name: &str) -> PathBuf {
+    let folder = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join("dotwork-cli-subcommands")
+        .join(name);
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).expect("scratch folder");
+    folder
+}
+
+fn run_json(args: &[&str], cwd: Option<&Path>) -> (i32, Value, String) {
+    let mut cmd = Command::new(bin());
+    cmd.args(args);
+    if let Some(dir) = cwd {
+        cmd.current_dir(dir);
+    }
+    let output = cmd.output().expect("run dotwork");
+    let code = output.status.code().expect("exit code");
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    let val = serde_json::from_str::<Value>(&stdout).unwrap_or_else(|e| {
+        panic!("invalid JSON stdout ({e}):\nstdout: {stdout}\nstderr: {stderr}");
+    });
+    (code, val, stderr)
+}
+
+#[test]
+fn config_and_check_discover_dotwork_toml_upward() {
+    let root = scratch("config-discovery");
+    let pc_dir = root.join("ui/pc");
+    let nested = root.join("apps/web/src");
+    std::fs::create_dir_all(&pc_dir).unwrap();
+    std::fs::create_dir_all(&nested).unwrap();
+
+    std::fs::write(
+        root.join("dotwork.toml"),
+        r#"
+[paperclip]
+dirs = ["ui/pc"]
+entries = ["extra.pc"]
+target = "react"
+emit_dts = true
+
+[export]
+player_js = "dist/player.js"
+
+[mcp]
+url = "http://127.0.0.1:9999"
+"#,
+    )
+    .unwrap();
+
+    std::fs::write(
+        pc_dir.join("card.pc"),
+        "public component HeroCard {\n  render div {\n    text \"Hello\"\n  }\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("extra.pc"),
+        "public component Badge {\n  render span {\n    text \"New\"\n  }\n}\n",
+    )
+    .unwrap();
+
+    // `dotwork config` from nested subdir walks upward and loads `dotwork.toml`.
+    let (code, cfg, _) = run_json(&["config"], Some(&nested));
+    assert_eq!(code, 0);
+    assert!(cfg["configPath"]
+        .as_str()
+        .unwrap()
+        .ends_with("dotwork.toml"));
+    assert_eq!(cfg["paperclip"]["dirs"], json!(["ui/pc"]));
+    assert_eq!(cfg["paperclip"]["entries"], json!(["extra.pc"]));
+    assert_eq!(cfg["paperclip"]["emitDts"], json!(true));
+    assert_eq!(cfg["export"]["playerJs"], json!("dist/player.js"));
+    assert_eq!(cfg["mcp"]["url"], json!("http://127.0.0.1:9999"));
+
+    // Zero-arg `dotwork check` validates all .pc files discovered from `dotwork.toml`.
+    let (code, check_res, _) = run_json(&["check"], Some(&nested));
+    assert_eq!(code, 0, "{check_res}");
+    assert_eq!(check_res["ok"], json!(true));
+    assert_eq!(check_res["kind"], json!("project"));
+    assert_eq!(check_res["checkedCount"], json!(2));
+
+    // Checking a single .pc file directly also works.
+    let card_str = pc_dir.join("card.pc").to_string_lossy().into_owned();
+    let (code, single, _) = run_json(&["check", &card_str], None);
+    assert_eq!(code, 0, "{single}");
+    assert_eq!(single["ok"], json!(true));
+    assert_eq!(single["kind"], json!("paperclip"));
+    assert_eq!(single["target"], json!("html"));
+    assert_eq!(single["components"], json!(1));
+}
+
+#[test]
+fn export_web_writes_atomic_player_folder_and_discovers_player_from_config() {
+    let work = scratch("export-web");
+    let player_dir = work.join("dist");
+    std::fs::create_dir_all(&player_dir).unwrap();
+    let player_js_path = player_dir.join("dotwork-player.js");
+    std::fs::write(
+        &player_js_path,
+        b"export const DOTWORK_TEST_PLAYER = 'v1';\n",
+    )
+    .unwrap();
+    std::fs::write(
+        work.join("dotwork.toml"),
+        "[export]\nplayer_js = \"dist/dotwork-player.js\"\n",
+    )
+    .unwrap();
+
+    let glow_fixture = repo_root().join("libs/rust/dotwork-export/tests/fixtures/glow");
+    let out_dir = work.join("web-out");
+    let glow_str = glow_fixture.to_string_lossy().into_owned();
+    let out_str = out_dir.to_string_lossy().into_owned();
+
+    // Auto-discovers `player_js` from `dotwork.toml` when `--player` is not passed.
+    let (code, summary, stderr) = run_json(
+        &["export", &glow_str, "--target", "web", "--to", &out_str, "--title", "Glow Demo", "--name", "glow"],
+        Some(&work),
+    );
+    assert_eq!(code, 0, "stderr: {stderr}\nsummary: {summary}");
+    assert_eq!(summary["ok"], json!(true));
+    assert_eq!(summary["target"], json!("web"));
+    assert_eq!(
+        summary["files"],
+        json!(["dotwork-player.js", "glow.dotwork", "index.html"])
+    );
+
+    let index_html = std::fs::read_to_string(out_dir.join("index.html")).unwrap();
+    assert!(index_html.contains("<title>Glow Demo</title>"));
+    assert!(index_html.contains("<script type=\"module\" src=\"./dotwork-player.js\"></script>"));
+    assert!(index_html.contains("<dotwork-canvas src=\"./glow.dotwork\"></dotwork-canvas>"));
+
+    // The exported `.dotwork` bundle passes `dotwork check`.
+    let bundle_str = out_dir.join("glow.dotwork").to_string_lossy().into_owned();
+    let (chk_code, chk, _) = run_json(&["check", &bundle_str], None);
+    assert_eq!(chk_code, 0, "{chk}");
+    assert_eq!(chk["ok"], json!(true));
+
+    // Exporting again into the non-empty folder is refused cleanly.
+    let output = Command::new(bin())
+        .args(["export", &glow_str, "--target", "web", "--to", &out_str])
+        .current_dir(&work)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("isn't empty"));
+
+    // Exporting from a precompiled `.dotwork` bundle with explicit `--player`.
+    let out_from_bundle = work.join("web-from-bundle");
+    let out_from_bundle_str = out_from_bundle.to_string_lossy().into_owned();
+    let player_str = player_js_path.to_string_lossy().into_owned();
+    let (code2, summary2, _) = run_json(
+        &[
+            "export",
+            &bundle_str,
+            "--target",
+            "web",
+            "--to",
+            &out_from_bundle_str,
+            "--player",
+            &player_str,
+        ],
+        None,
+    );
+    assert_eq!(code2, 0, "{summary2}");
+    assert_eq!(summary2["ok"], json!(true));
+    assert!(out_from_bundle.join("index.html").is_file());
+    assert!(out_from_bundle.join("dotwork-player.js").is_file());
+}
+
+fn assert_valid_png(path: &Path, expected_w: u32, expected_h: u32) {
+    let bytes = std::fs::read(path).expect("read rendered PNG");
+    assert!(
+        bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
+        "{} is not a PNG file",
+        path.display()
+    );
+    let decoded = image::load_from_memory(&bytes).expect("decode PNG");
+    assert_eq!(decoded.width(), expected_w);
+    assert_eq!(decoded.height(), expected_h);
+}
+
+#[test]
+fn render_supports_wgsl_module_multipass_skin_bundle_image_pc_and_look() {
+    let work = scratch("render-all");
+    let glow = repo_root().join("libs/rust/dotwork-export/tests/fixtures/glow");
+    let trails = repo_root().join("libs/rust/dotwork-export/tests/fixtures/trails");
+
+    // 1. Single-pass WGSL module
+    let glow_png = work.join("glow.png");
+    let (code, res, stderr) = run_json(
+        &[
+            "render",
+            glow.to_str().unwrap(),
+            "--out",
+            glow_png.to_str().unwrap(),
+            "--width",
+            "64",
+            "--height",
+            "48",
+            "--time",
+            "0.5",
+            "--set",
+            "gain=0.8",
+        ],
+        None,
+    );
+    assert_eq!(code, 0, "stderr: {stderr}\nres: {res}");
+    assert_eq!(res["ok"], json!(true));
+    assert_eq!(res["kind"], json!("skin-wgsl"));
+    assert_valid_png(&glow_png, 64, 48);
+
+    // 2. Multi-pass feedback WGSL skin (`trails`)
+    let trails_png = work.join("trails.png");
+    let (code, res, stderr) = run_json(
+        &[
+            "render",
+            trails.to_str().unwrap(),
+            "--out",
+            trails_png.to_str().unwrap(),
+            "--width",
+            "64",
+            "--height",
+            "64",
+            "--scene",
+            "ember",
+            "--seed",
+            "test-seed",
+            "--frames",
+            "2",
+        ],
+        None,
+    );
+    assert_eq!(code, 0, "stderr: {stderr}\nres: {res}");
+    assert_eq!(res["ok"], json!(true));
+    assert_eq!(res["details"]["passes"], json!(2));
+    assert_valid_png(&trails_png, 64, 64);
+
+    // 3. Precompiled `.dotwork` bundle
+    let compiled_bundle = work.join("glow.dotwork");
+    let (c_code, _, c_err) = run_json(
+        &[
+            "compile",
+            glow.to_str().unwrap(),
+            "--targets",
+            "web",
+            "--out",
+            compiled_bundle.to_str().unwrap(),
+        ],
+        None,
+    );
+    assert_eq!(c_code, 0, "{c_err}");
+    let bundle_png = work.join("bundle.png");
+    let (code, res, _) = run_json(
+        &[
+            "render",
+            compiled_bundle.to_str().unwrap(),
+            "--out",
+            bundle_png.to_str().unwrap(),
+            "--width",
+            "48",
+            "--height",
+            "48",
+        ],
+        None,
+    );
+    assert_eq!(code, 0, "{res}");
+    assert_valid_png(&bundle_png, 48, 48);
+
+    // 4. Raster PNG input via Brushwork GPU painter
+    let painted_png = work.join("painted.png");
+    let (code, res, stderr) = run_json(
+        &[
+            "render",
+            glow_png.to_str().unwrap(),
+            "--out",
+            painted_png.to_str().unwrap(),
+            "--frames",
+            "4",
+            "--set",
+            "grid_size=12",
+        ],
+        None,
+    );
+    assert_eq!(code, 0, "stderr: {stderr}\nres: {res}");
+    assert_eq!(res["kind"], json!("brushwork-image"));
+    assert_valid_png(&painted_png, 64, 48);
+
+    // 5. Paperclip `.pc` file
+    let pc_file = work.join("card.pc");
+    std::fs::write(
+        &pc_file,
+        r#"
+public component PromoCard {
+  render div {
+    style {
+      background: #141824
+      color: #f8fafc
+      border: 1px solid #6366f1
+    }
+    text "Dotwork"
+  }
+}
+"#,
+    )
+    .unwrap();
+    let pc_png = work.join("card.png");
+    let (code, res, _) = run_json(
+        &[
+            "render",
+            pc_file.to_str().unwrap(),
+            "--out",
+            pc_png.to_str().unwrap(),
+            "--width",
+            "120",
+            "--height",
+            "80",
+        ],
+        None,
+    );
+    assert_eq!(code, 0, "{res}");
+    assert_eq!(res["kind"], json!("paperclip-html"));
+    assert_valid_png(&pc_png, 120, 80);
+
+    // 6. Legacy `look.json` folder
+    let look_dir = work.join("sample-look");
+    std::fs::create_dir_all(&look_dir).unwrap();
+    std::fs::write(
+        look_dir.join("look.json"),
+        r##"{
+  "name": "Sunset",
+  "outputs": [{"kind": "web", "entry": "index.html"}],
+  "dials": [
+    {"id": "sky", "type": "color", "default": "#1e1b4b"},
+    {"id": "sun", "type": "color", "default": "#f97316"}
+  ]
+}"##,
+    )
+    .unwrap();
+    let look_png = work.join("look.png");
+    let (code, res, _) = run_json(
+        &[
+            "render",
+            look_dir.to_str().unwrap(),
+            "--out",
+            look_png.to_str().unwrap(),
+            "--width",
+            "64",
+            "--height",
+            "64",
+        ],
+        None,
+    );
+    assert_eq!(code, 0, "{res}");
+    assert_eq!(res["kind"], json!("look"));
+    assert_valid_png(&look_png, 64, 64);
+}
+
+#[test]
+fn mcp_standalone_serves_jsonrpc_and_multimodal_render() {
+    let work = scratch("mcp-standalone");
+    let pc_file = work.join("sample.pc");
+    std::fs::write(
+        &pc_file,
+        "public token accent #6366f1\npublic component Pill {\n  render div {\n    text \"Hi\"\n  }\n}\n",
+    )
+    .unwrap();
+    let out_png = work.join("mcp-pill.png");
+
+    let mut child = Command::new(bin())
+        .args(["mcp", "--standalone"])
+        .current_dir(repo_root())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn dotwork mcp");
+
+    let mut stdin = child.stdin.take().unwrap();
+    let stdout = child.stdout.take().unwrap();
+    let mut reader = BufReader::new(stdout);
+
+    let send_and_recv = |stdin: &mut std::process::ChildStdin,
+                         reader: &mut BufReader<std::process::ChildStdout>,
+                         msg: &Value|
+     -> Value {
+        writeln!(stdin, "{}", serde_json::to_string(msg).unwrap()).unwrap();
+        stdin.flush().unwrap();
+        let mut line = String::new();
+        let n = reader.read_line(&mut line).unwrap();
+        assert!(n > 0, "unexpected EOF from dotwork mcp");
+        serde_json::from_str(&line).expect("JSON-RPC response")
+    };
+
+    // 1. initialize
+    let init = send_and_recv(
+        &mut stdin,
+        &mut reader,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": { "protocolVersion": "2024-11-05", "clientInfo": { "name": "test" } }
+        }),
+    );
+    assert_eq!(init["id"], json!(1));
+    assert_eq!(init["result"]["serverInfo"]["name"], json!("dotwork-cli"));
+
+    // 2. Notification (no `id`) MUST NOT produce a response; send ping right after and confirm id == 2.
+    writeln!(
+        stdin,
+        "{}",
+        json!({ "jsonrpc": "2.0", "method": "notifications/initialized" })
+    )
+    .unwrap();
+    let ping = send_and_recv(
+        &mut stdin,
+        &mut reader,
+        &json!({ "jsonrpc": "2.0", "id": 2, "method": "ping" }),
+    );
+    assert_eq!(ping["id"], json!(2));
+    assert_eq!(ping["result"], json!({}));
+
+    // 3. tools/list
+    let tools_resp = send_and_recv(
+        &mut stdin,
+        &mut reader,
+        &json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/list" }),
+    );
+    let tools = tools_resp["result"]["tools"].as_array().unwrap();
+    let names: Vec<&str> = tools
+        .iter()
+        .filter_map(|t| t["name"].as_str())
+        .collect();
+    for expected in [
+        "dotwork_commands",
+        "dotwork_project_config",
+        "dotwork_check",
+        "dotwork_compile",
+        "dotwork_export_web",
+        "dotwork_render",
+        "dotwork_pc_inspect",
+    ] {
+        assert!(names.contains(&expected), "missing tool {expected} in {names:?}");
+    }
+
+    // 4. tools/call -> dotwork_pc_inspect
+    let inspect = send_and_recv(
+        &mut stdin,
+        &mut reader,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": {
+                "name": "dotwork_pc_inspect",
+                "arguments": { "path": pc_file.to_str().unwrap() }
+            }
+        }),
+    );
+    assert_eq!(inspect["result"]["isError"], json!(false));
+    let inspect_text = inspect["result"]["content"][0]["text"].as_str().unwrap();
+    let inspect_json: Value = serde_json::from_str(inspect_text).unwrap();
+    assert_eq!(inspect_json["components"][0]["name"], json!("Pill"));
+    assert_eq!(inspect_json["tokens"][0]["name"], json!("accent"));
+
+    // 5. tools/call -> dotwork_render with multimodal image block (`includeImage: true`)
+    let render_resp = send_and_recv(
+        &mut stdin,
+        &mut reader,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "tools/call",
+            "params": {
+                "name": "dotwork_render",
+                "arguments": {
+                    "input": pc_file.to_str().unwrap(),
+                    "out": out_png.to_str().unwrap(),
+                    "width": 64,
+                    "height": 40,
+                    "includeImage": true
+                }
+            }
+        }),
+    );
+    assert_eq!(render_resp["result"]["isError"], json!(false));
+    let content = render_resp["result"]["content"].as_array().unwrap();
+    assert_eq!(content.len(), 2);
+    assert_eq!(content[1]["type"], json!("image"));
+    assert_eq!(content[1]["mimeType"], json!("image/png"));
+    let decoded_png = base64::engine::general_purpose::STANDARD
+        .decode(content[1]["data"].as_str().unwrap())
+        .unwrap();
+    assert!(decoded_png.starts_with(b"\x89PNG\r\n\x1a\n"));
+
+    // 6. Content-Length framed input also works cleanly.
+    let framed_body = serde_json::to_string(&json!({
+        "jsonrpc": "2.0",
+        "id": 6,
+        "method": "tools/call",
+        "params": { "name": "dotwork_project_config", "arguments": {} }
+    }))
+    .unwrap();
+    write!(
+        stdin,
+        "Content-Length: {}\r\n\r\n{}",
+        framed_body.len(),
+        framed_body
+    )
+    .unwrap();
+    stdin.flush().unwrap();
+    let mut line = String::new();
+    reader.read_line(&mut line).unwrap();
+    let cfg_resp: Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(cfg_resp["id"], json!(6));
+    assert_eq!(cfg_resp["result"]["isError"], json!(false));
+
+    drop(stdin);
+    let status = child.wait().unwrap();
+    assert!(status.success());
+}
+
+#[test]
+fn mcp_bridges_to_remote_http_server_and_merges_local_tools() {
+    // Minimal mock HTTP `/mcp` server on an ephemeral loopback port.
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock mcp server");
+    let addr = listener.local_addr().unwrap();
+    let server_handle = thread::spawn(move || {
+        // Expect 3 HTTP requests: tools/list, tools/call (remote), resources/list.
+        for _ in 0..3 {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let mut raw = Vec::new();
+            let mut chunk = [0u8; 4096];
+            let header_end = loop {
+                let n = stream.read(&mut chunk).unwrap();
+                assert!(n > 0, "EOF before HTTP headers");
+                raw.extend_from_slice(&chunk[..n]);
+                if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                    break pos;
+                }
+            };
+            let headers = String::from_utf8_lossy(&raw[..header_end]).into_owned();
+            assert!(
+                headers.starts_with("POST /mcp HTTP/1.1"),
+                "expected POST /mcp, got: {headers}"
+            );
+            let content_len: usize = headers
+                .lines()
+                .find_map(|l| {
+                    let lower = l.to_ascii_lowercase();
+                    lower
+                        .strip_prefix("content-length:")
+                        .and_then(|v| v.trim().parse().ok())
+                })
+                .unwrap_or(0);
+            let body_start = header_end + 4;
+            while raw.len() < body_start + content_len {
+                let n = stream.read(&mut chunk).unwrap();
+                assert!(n > 0, "EOF before HTTP body");
+                raw.extend_from_slice(&chunk[..n]);
+            }
+            let body: Value =
+                serde_json::from_slice(&raw[body_start..body_start + content_len]).unwrap();
+            let id = body["id"].clone();
+            let method = body["method"].as_str().unwrap_or("");
+            let resp_json = match method {
+                "tools/list" => json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "tools": [{
+                            "name": "session_observe",
+                            "description": "Mock remote studio observe tool",
+                            "inputSchema": { "type": "object", "properties": {} }
+                        }]
+                    }
+                }),
+                "tools/call" => json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "content": [{ "type": "text", "text": "{\"remote\":true,\"ok\":true}" }],
+                        "isError": false
+                    }
+                }),
+                "resources/list" => json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "resources": [{ "uri": "dotwork://sessions/sess-1/snapshot", "name": "Snapshot" }]
+                    }
+                }),
+                _ => json!({ "jsonrpc": "2.0", "id": id, "result": {} }),
+            };
+            let payload = serde_json::to_string(&resp_json).unwrap();
+            let http_reply = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                payload.len(),
+                payload
+            );
+            stream.write_all(http_reply.as_bytes()).unwrap();
+            stream.flush().unwrap();
+        }
+    });
+
+    let url = format!("http://{addr}");
+    let mut child = Command::new(bin())
+        .args(["mcp", "--url", &url])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn dotwork mcp bridge");
+
+    let mut stdin = child.stdin.take().unwrap();
+    let stdout = child.stdout.take().unwrap();
+    let mut reader = BufReader::new(stdout);
+
+    let send_and_recv = |stdin: &mut std::process::ChildStdin,
+                         reader: &mut BufReader<std::process::ChildStdout>,
+                         msg: &Value|
+     -> Value {
+        writeln!(stdin, "{}", serde_json::to_string(msg).unwrap()).unwrap();
+        stdin.flush().unwrap();
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        serde_json::from_str(&line).expect("JSON-RPC response")
+    };
+
+    // tools/list merges remote `session_observe` + local CLI tools.
+    let list = send_and_recv(
+        &mut stdin,
+        &mut reader,
+        &json!({ "jsonrpc": "2.0", "id": 10, "method": "tools/list" }),
+    );
+    let names: Vec<&str> = list["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t["name"].as_str())
+        .collect();
+    assert!(names.contains(&"session_observe"), "remote tool missing: {names:?}");
+    assert!(names.contains(&"dotwork_render"), "local tool missing: {names:?}");
+
+    // Remote tool call is bridged over HTTP `/mcp`.
+    let remote_call = send_and_recv(
+        &mut stdin,
+        &mut reader,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 11,
+            "method": "tools/call",
+            "params": { "name": "session_observe", "arguments": { "sessionId": "sess-1" } }
+        }),
+    );
+    assert_eq!(remote_call["id"], json!(11));
+    assert_eq!(remote_call["result"]["isError"], json!(false));
+    assert!(remote_call["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("\"remote\":true"));
+
+    // resources/list is bridged over HTTP `/mcp`.
+    let resources = send_and_recv(
+        &mut stdin,
+        &mut reader,
+        &json!({ "jsonrpc": "2.0", "id": 12, "method": "resources/list" }),
+    );
+    assert_eq!(
+        resources["result"]["resources"][0]["uri"],
+        json!("dotwork://sessions/sess-1/snapshot")
+    );
+
+    drop(stdin);
+    let status = child.wait().unwrap();
+    assert!(status.success());
+    server_handle.join().unwrap();
+}

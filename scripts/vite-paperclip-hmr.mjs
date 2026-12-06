@@ -1,33 +1,181 @@
-// Vite Paperclip HMR Plugin — incremental Rust compiler bridge (`pc-react --changed --json`).
-// Watches `.pc` files, compiles ONLY the changed `.pc` file + transitive reverse dependents
-// via the prebuilt Rust `pc-react` binary (~5-12ms), preserves `.pc.tsx` mtime when bytes
-// are identical (yielding pure Vite CSS HMR with zero React remount on style/token edits!),
-// and broadcasts `paperclip:bundler-confirm` so any active Studio live overlay reconciles cleanly.
+// Vite Paperclip HMR & Zero-Ceremony `.pc` Import Plugin.
+// - Reads watched `.pc` directories & entries automatically from `dotwork.toml` (with option overrides).
+// - Supports direct `import { HeroCard } from "./card.pc"` in both dev and build via `resolveId`/`load`,
+//   compiling on-demand with the prebuilt Rust `pc-react` binary (~5-12ms) while staying 100% backwards-
+//   compatible with existing `.pc.tsx` imports (both resolve to the exact same `.pc.tsx` module ID).
+// - Preserves `.pc.tsx` mtime when bytes are identical (yielding pure Vite CSS HMR with zero React remount
+//   on style/token edits) and broadcasts `paperclip:bundler-confirm` to reconcile active Studio overlays.
 
 import { execFile } from 'node:child_process';
-import { existsSync } from 'node:fs';
-import { resolve, relative } from 'node:path';
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import { dirname, isAbsolute, relative, resolve } from 'node:path';
+import { promisify } from 'node:util';
+import { loadDotworkConfig, resolvePaperclipPaths } from './dotwork-config.mjs';
+import { buildBinCommand } from './pc-bin.mjs';
+
+const execFileAsync = promisify(execFile);
 
 /**
- * @param {{ repoRoot: string; watchDirs?: string[]; extraEntries?: string[] }} options
+ * Strip `?query` / `#hash` suffix from a Vite module specifier.
+ * @param {string} id
+ */
+function stripQuery(id) {
+  const q = id.indexOf('?');
+  const h = id.indexOf('#');
+  const cut = q === -1 ? h : h === -1 ? q : Math.min(q, h);
+  return cut === -1 ? id : id.slice(0, cut);
+}
+
+/**
+ * Check whether a `.pc` file's generated `.pc.tsx` / `.pc.css` artifacts are missing or older
+ * than the `.pc` source (or any transitive local relative `.pc` import).
+ * @param {string} pcPath
+ * @param {Set<string>} [seen]
+ * @returns {boolean}
+ */
+export function isPcOutputStale(pcPath, seen = new Set()) {
+  const tsxPath = `${pcPath}.tsx`;
+  const cssPath = `${pcPath}.css`;
+  if (!existsSync(tsxPath) || !existsSync(cssPath)) return true;
+
+  const outMtime = Math.min(statSync(tsxPath).mtimeMs, statSync(cssPath).mtimeMs);
+  const newestSourceMtime = newestPcDepMtime(pcPath, seen);
+  return newestSourceMtime > outMtime;
+}
+
+/**
+ * Compute the newest mtime across `pcPath` and its transitive local relative `.pc` imports.
+ * @param {string} pcPath
+ * @param {Set<string>} seen
+ * @returns {number}
+ */
+function newestPcDepMtime(pcPath, seen) {
+  const abs = resolve(pcPath);
+  if (seen.has(abs) || !existsSync(abs)) return 0;
+  seen.add(abs);
+  let newest = statSync(abs).mtimeMs;
+  try {
+    const src = readFileSync(abs, 'utf8');
+    const importRe = /^\s*import\s+["']([^"']+\.pc)["']/gm;
+    for (const m of src.matchAll(importRe)) {
+      const spec = m[1];
+      if (!spec.startsWith('.')) continue;
+      const dep = resolve(dirname(abs), spec);
+      const depMtime = newestPcDepMtime(dep, seen);
+      if (depMtime > newest) newest = depMtime;
+    }
+  } catch {
+    // If reading fails, force a compile attempt so Rust reports a clean diagnostic.
+    return Number.POSITIVE_INFINITY;
+  }
+  return newest;
+}
+
+/**
+ * @typedef {Object} PaperclipHmrOptions
+ * @property {string} [repoRoot]
+ * @property {string[]} [dirs]
+ * @property {string[]} [watchDirs]
+ * @property {string[]} [extraEntries]
+ * @property {boolean} [emitDts]
+ * @property {(pcPath: string, args: string[]) => Promise<string>} [compileRunner]
+ */
+
+/**
+ * @param {PaperclipHmrOptions} [options]
  * @returns {import('vite').Plugin}
  */
-export function paperclipHmrPlugin(options) {
-  const repoRoot = options.repoRoot;
-  const watchDirs = (options.watchDirs ?? [
-    'libs/ui/src/studio-ui.dotproj/pc',
-    'libs/ui/src/primitives',
-  ]).map((d) => resolve(repoRoot, d));
-  const extraEntries = (options.extraEntries ?? [
-    'libs/ui/src/primitives/StatusToast.pc',
-  ]).map((f) => resolve(repoRoot, f));
+export function paperclipHmrPlugin(options = {}) {
+  const config = loadDotworkConfig(options.repoRoot ?? process.cwd());
+  const resolvedConfig = resolvePaperclipPaths(config);
+  const repoRoot = options.repoRoot ? resolve(options.repoRoot) : resolvedConfig.rootDir;
 
-  const releaseBin = resolve(repoRoot, 'libs/rust/target/release/pc-react');
-  const debugBin = resolve(repoRoot, 'libs/rust/target/debug/pc-react');
-  const cargoManifest = resolve(repoRoot, 'libs/rust/Cargo.toml');
+  const configuredDirs = (options.dirs ?? config.paperclip.dirs).map((d) =>
+    isAbsolute(d) ? d : resolve(repoRoot, d),
+  );
+  const watchDirs = new Set(
+    (options.watchDirs ?? config.paperclip.watch).map((d) =>
+      isAbsolute(d) ? d : resolve(repoRoot, d),
+    ),
+  );
+  for (const dir of configuredDirs) {
+    watchDirs.add(dir);
+  }
+  const extraEntries = new Set(
+    (options.extraEntries ?? config.paperclip.entries).map((f) =>
+      isAbsolute(f) ? f : resolve(repoRoot, f),
+    ),
+  );
+  const emitDts = options.emitDts ?? config.paperclip.emitDts;
 
+  /** @type {import('vite').ViteDevServer | null} */
+  let devServer = null;
   let compiling = false;
   const pendingChanged = new Set();
+  /** @type {Map<string, Promise<void>>} */
+  const inFlightCompiles = new Map();
+
+  /**
+   * Run `pc-react` with the given arguments.
+   * @param {string[]} args
+   */
+  const runPcReact = async (args) => {
+    if (options.compileRunner) {
+      return options.compileRunner(repoRoot, args);
+    }
+    const { cmd, args: fullArgs } = buildBinCommand(repoRoot, 'pc-react', args);
+    const { stdout } = await execFileAsync(cmd, fullArgs, {
+      cwd: repoRoot,
+      env: { ...process.env, RUSTC_WRAPPER: '' },
+    });
+    return stdout;
+  };
+
+  /**
+   * Ensure a single directly imported `.pc` file is compiled up-to-date.
+   * Deduplicates concurrent compiles for the same file.
+   * @param {string} pcPath
+   */
+  const ensureCompiled = async (pcPath) => {
+    const abs = resolve(pcPath);
+    if (!isPcOutputStale(abs)) return;
+
+    const existing = inFlightCompiles.get(abs);
+    if (existing) {
+      await existing;
+      return;
+    }
+
+    const args = ['--json'];
+    if (emitDts) args.push('--dts');
+    args.push(abs);
+
+    const task = runPcReact(args)
+      .then(() => undefined)
+      .finally(() => {
+        inFlightCompiles.delete(abs);
+      });
+    inFlightCompiles.set(abs, task);
+    await task;
+  };
+
+  const buildBatchArgs = (batch) => {
+    const args = ['--json'];
+    if (emitDts) args.push('--dts');
+    for (const f of batch) {
+      args.push('--changed', f);
+    }
+    const dirList = Array.from(watchDirs).filter((d) => existsSync(d));
+    for (const dir of dirList) {
+      args.push('--dir', dir);
+    }
+    for (const entry of extraEntries) {
+      if (existsSync(entry) && !dirList.some((d) => entry.startsWith(d + '/') || entry === d)) {
+        args.push(entry);
+      }
+    }
+    return args;
+  };
 
   const compilePending = (server) => {
     if (compiling || pendingChanged.size === 0) return;
@@ -36,24 +184,8 @@ export function paperclipHmrPlugin(options) {
     pendingChanged.clear();
     const t0 = Date.now();
 
-    const args = ['--json'];
-    for (const f of batch) {
-      args.push('--changed', f);
-    }
-    for (const dir of watchDirs) {
-      if (existsSync(dir)) args.push('--dir', dir);
-    }
-    for (const entry of extraEntries) {
-      if (existsSync(entry) && !watchDirs.some((d) => entry.startsWith(d))) {
-        args.push(entry);
-      }
-    }
-
-    const bin = existsSync(releaseBin) ? releaseBin : existsSync(debugBin) ? debugBin : null;
-    const cmd = bin ?? 'cargo';
-    const fullArgs = bin
-      ? args
-      : ['run', '--quiet', '--manifest-path', cargoManifest, '--bin', 'pc-react', '--', ...args];
+    const args = buildBatchArgs(batch);
+    const { cmd, args: fullArgs } = buildBinCommand(repoRoot, 'pc-react', args);
 
     execFile(
       cmd,
@@ -103,20 +235,65 @@ export function paperclipHmrPlugin(options) {
 
   return {
     name: 'dotwork-paperclip-hmr',
-    apply: 'serve',
+    enforce: 'pre',
+
+    async resolveId(source, importer) {
+      const cleanSource = stripQuery(source);
+      if (!cleanSource.endsWith('.pc')) return null;
+
+      let pcPath;
+      if (isAbsolute(cleanSource)) {
+        pcPath = resolve(cleanSource);
+      } else if (importer) {
+        const cleanImporter = stripQuery(importer);
+        pcPath = resolve(dirname(cleanImporter), cleanSource);
+      } else {
+        pcPath = resolve(repoRoot, cleanSource);
+      }
+
+      if (!existsSync(pcPath)) return null;
+
+      // Track ad-hoc `.pc` imports so edits hot-reload automatically during `vite dev`.
+      const pcDir = dirname(pcPath);
+      if (!watchDirs.has(pcDir)) {
+        watchDirs.add(pcDir);
+        if (devServer) devServer.watcher.add(pcDir);
+      }
+      extraEntries.add(pcPath);
+
+      await ensureCompiled(pcPath);
+
+      const queryIdx = source.indexOf('?');
+      const suffix = queryIdx === -1 ? '' : source.slice(queryIdx);
+      return `${pcPath}.tsx${suffix}`;
+    },
+
+    async load(id) {
+      const cleanId = stripQuery(id);
+      if (!cleanId.endsWith('.pc') || !existsSync(cleanId)) return null;
+      await ensureCompiled(cleanId);
+      return readFileSync(`${cleanId}.tsx`, 'utf8');
+    },
+
     configureServer(server) {
+      devServer = server;
       for (const dir of watchDirs) {
         if (existsSync(dir)) {
           server.watcher.add(dir);
         }
       }
-      server.watcher.on('change', (filePath) => {
+      const onPcUpdate = (filePath) => {
         if (!filePath.endsWith('.pc')) return;
-        const inWatched = watchDirs.some((d) => filePath.startsWith(d));
-        if (!inWatched) return;
-        pendingChanged.add(filePath);
+        const abs = resolve(filePath);
+        const inWatched = Array.from(watchDirs).some(
+          (d) => abs === d || abs.startsWith(d + '/') || abs.startsWith(d + '\\'),
+        );
+        if (!inWatched && !extraEntries.has(abs)) return;
+        pendingChanged.add(abs);
         compilePending(server);
-      });
+      };
+      server.watcher.on('change', onPcUpdate);
+      server.watcher.on('add', onPcUpdate);
     },
   };
 }

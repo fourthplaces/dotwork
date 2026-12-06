@@ -1,0 +1,35 @@
+# Dotwork project configuration.
+# Shared by Vite HMR (`scripts/vite-paperclip-hmr.mjs`), `pnpm pc:*` scripts (`scripts/pc-bin.mjs`),
+# `pc-react`, and the `dotwork` CLI (`libs/rust/dotwork-cli`).
+
+[paperclip]
+# Directories scanned recursively for `.pc` files.
+dirs = [
+  "libs/ui/src/studio-ui.dotproj/pc",
+]
+
+# Standalone `.pc` entry files outside `dirs`.
+entries = [
+  "libs/ui/src/primitives/StatusToast.pc",
+]
+
+# Directories watched by Vite HMR (defaults to `dirs` + parent dirs of `entries`).
+watch = [
+  "libs/ui/src/studio-ui.dotproj/pc",
+  "libs/ui/src/primitives",
+]
+
+# Default token entry for `pnpm pc:tokens` when no file is explicitly passed.
+tokens_entry = "libs/ui/src/studio-ui.dotproj/pc/tokens.pc"
+
+# Default compilation target & declaration emission settings.
+target = "react"
+emit_dts = false
+
+[export]
+# Default standalone web player bundle used by `dotwork export --target web`.
+player_js = "libs/player/dist/dotwork-player.js"
+
+[mcp]
+# Optional default dotwork-server MCP endpoint (overridden by `--url` or `DOTWORK_SERVER_URL`).
+# url = "http://127.0.0.1:8651/mcp"

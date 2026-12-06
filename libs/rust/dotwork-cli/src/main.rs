@@ -4,21 +4,29 @@
 
 #![forbid(unsafe_code)]
 
+mod config;
+mod export_cmd;
+mod mcp_cmd;
+mod render_cmd;
+
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use dotwork_export::{
-    bundle_from_module_dir, bundle_from_skin_source_with_remix, compile as compile_bundle, kotlin, parse_platforms,
-    swift, typescript, write_atomic, BuildOptions, Container, ExportError, PackedBundle, Remix, Runners, SlotFill,
+    bundle_from_module_dir, bundle_from_skin_source_with_remix, compile as compile_bundle, kotlin,
+    parse_platforms, swift, typescript, write_atomic, BuildOptions, Container, ExportError,
+    PackedBundle, Remix, Runners, SlotFill,
 };
 use dotwork_schema::skin::{Skin, Validation, SKIN_FILE};
 use dotwork_schema::Platform;
 use dotwork_studio::catalog;
 use serde_json::{json, Map, Value};
 
+use crate::config::DotworkConfig;
+
 const USAGE: &str = "\
-dotwork: compile, export, check, and drive Dotwork skins and studio sessions.
+dotwork: compile, export, render, check, and drive Dotwork skins, Paperclip projects, and studio sessions.
 
   dotwork compile <in> [--targets web,ios,android] [--set k=v] [--role r=#hex] [--slot k=v]
                        [--scene <id>] [--seed <seed>] [--spices <dir>] [--container auto|json|zip]
@@ -26,12 +34,17 @@ dotwork: compile, export, check, and drive Dotwork skins and studio sessions.
                        [--kotlin <Art.kt>] [--kotlin-package <pkg>] [--name <Name>] [--receipt]
                                          Compile a skin or remix a .dotwork bundle
   dotwork commands [--json]              List the commands (--json: the full catalog with params)
-  dotwork check <skin, look, or .dotwork>
-                                         Check a skin folder, look folder, or .dotwork bundle
-  dotwork export <in> --target web --to <folder>
+  dotwork check [<skin, look, .dotwork, or .pc>]
+                                         Check a skin, look, .dotwork bundle, .pc file, or dotwork.toml project
+  dotwork config                         Print resolved dotwork.toml project configuration as JSON
+  dotwork export <in>... --target web --to <folder> [--title <Title>] [--name <stem>]
+                         [--player <dotwork-player.js>] [--spices <dir>] [--container auto|json|zip]
                                          Export a standalone web player folder
-  dotwork render <in> --out <file.png>   Render a frame to PNG
-  dotwork mcp                            Serve MCP on stdin and stdout, one tool per command
+  dotwork render <in> --out <file.png> [--width <px>] [--height <px>] [--time <secs>]
+                      [--seed <seed>] [--scene <id>] [--frames <n>] [--set k=v] [--role r=#hex]
+                                         Render a skin, .dotwork bundle, image, look, or .pc file to PNG
+  dotwork mcp [--url <http://...>] [--standalone]
+                                         Serve JSON-RPC 2.0 MCP on stdin/stdout (standalone + HTTP bridge)
 
 Exit codes: 0 done, 1 command failed (or check found problems), 2 usage.";
 
@@ -48,8 +61,12 @@ fn main() -> ExitCode {
         Some("compile") => run_compile(rest),
         Some("commands") => list_commands(rest),
         Some("check") => check(rest),
-        Some(name @ ("call" | "render" | "export" | "mcp")) => {
-            eprintln!("dotwork {name} is not wired yet.");
+        Some("config") => show_config(rest),
+        Some("export") => export_cmd::run_export_cli(rest),
+        Some("render") => render_cmd::run_render_cli(rest),
+        Some("mcp") => mcp_cmd::run_mcp_cli(rest),
+        Some("call") => {
+            eprintln!("dotwork call is not wired yet; use `dotwork mcp` for tool invocation.");
             exit::USAGE
         }
         None | Some("help" | "-h" | "--help") => {
@@ -64,7 +81,7 @@ fn main() -> ExitCode {
     ExitCode::from(code)
 }
 
-fn infer_mime(path: &Path) -> &'static str {
+pub(crate) fn infer_mime(path: &Path) -> &'static str {
     match path
         .extension()
         .and_then(OsStr::to_str)
@@ -81,17 +98,17 @@ fn infer_mime(path: &Path) -> &'static str {
     }
 }
 
-fn parse_kv(raw: &str) -> Result<(&str, &str), String> {
+pub(crate) fn parse_kv(raw: &str) -> Result<(&str, &str), String> {
     raw.split_once('=')
         .filter(|(k, _)| !k.trim().is_empty())
         .ok_or_else(|| format!("Expected key=value, got \"{raw}\"."))
 }
 
-fn parse_scalar(raw: &str) -> Value {
+pub(crate) fn parse_scalar(raw: &str) -> Value {
     serde_json::from_str::<Value>(raw).unwrap_or_else(|_| Value::String(raw.to_string()))
 }
 
-fn discover_spices(input_dir: &Path, explicit: Option<&Path>) -> Option<PathBuf> {
+pub(crate) fn discover_spices(input_dir: &Path, explicit: Option<&Path>) -> Option<PathBuf> {
     if let Some(p) = explicit {
         return Some(p.to_path_buf());
     }
@@ -108,6 +125,32 @@ fn discover_spices(input_dir: &Path, explicit: Option<&Path>) -> Option<PathBuf>
         cur = dir.parent();
     }
     None
+}
+
+fn show_config(arguments: &[String]) -> u8 {
+    let start = match arguments {
+        [] => std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+        [dir] if !dir.starts_with('-') => PathBuf::from(dir),
+        [flag] if flag == "-h" || flag == "--help" => {
+            println!("Usage: dotwork config [<dir-or-dotwork.toml>]");
+            return exit::DONE;
+        }
+        _ => {
+            eprintln!("Usage: dotwork config [<dir-or-dotwork.toml>]");
+            return exit::USAGE;
+        }
+    };
+    let cfg = DotworkConfig::load(&start);
+    match serde_json::to_string_pretty(&cfg.to_json()) {
+        Ok(text) => {
+            println!("{text}");
+            exit::DONE
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            exit::COMMAND_ERROR
+        }
+    }
 }
 
 fn run_compile(arguments: &[String]) -> u8 {
@@ -225,7 +268,10 @@ fn run_compile(arguments: &[String]) -> u8 {
                         let p = Path::new(v);
                         let fill = if p.is_file() {
                             match std::fs::read(p) {
-                                Ok(bytes) => SlotFill::Asset { mime_type: infer_mime(p).to_string(), bytes },
+                                Ok(bytes) => SlotFill::Asset {
+                                    mime_type: infer_mime(p).to_string(),
+                                    bytes,
+                                },
                                 Err(e) => {
                                     eprintln!("read {}: {e}", p.display());
                                     return exit::COMMAND_ERROR;
@@ -279,8 +325,10 @@ fn run_compile(arguments: &[String]) -> u8 {
     };
     remix.platforms = platforms.clone();
 
-    let is_skin_file = input_path.is_file() && input_path.file_name() == Some(OsStr::new(SKIN_FILE));
-    let is_module_file = input_path.is_file() && input_path.file_name() == Some(OsStr::new("module.json"));
+    let is_skin_file =
+        input_path.is_file() && input_path.file_name() == Some(OsStr::new(SKIN_FILE));
+    let is_module_file =
+        input_path.is_file() && input_path.file_name() == Some(OsStr::new("module.json"));
 
     let compiled = if input_path.is_file() && !is_skin_file && !is_module_file {
         PackedBundle::read_file(&input_path)
@@ -292,29 +340,45 @@ fn run_compile(arguments: &[String]) -> u8 {
             input_path.parent().unwrap_or(Path::new(".")).to_path_buf()
         };
         let spices = discover_spices(&dir, spices_arg.as_deref());
-        let build_platforms = platforms.unwrap_or_else(|| vec![Platform::Web, Platform::Ios, Platform::Android]);
-        let options = BuildOptions { platforms: build_platforms, ..BuildOptions::default() };
+        let build_platforms =
+            platforms.unwrap_or_else(|| vec![Platform::Web, Platform::Ios, Platform::Android]);
+        let options = BuildOptions {
+            platforms: build_platforms,
+            ..BuildOptions::default()
+        };
         if dir.join(SKIN_FILE).is_file() {
             let read = |path: &Path| {
-                std::fs::read(path).map_err(|e| ExportError::Io { path: path.to_path_buf(), message: e.to_string() })
+                std::fs::read(path).map_err(|e| ExportError::Io {
+                    path: path.to_path_buf(),
+                    message: e.to_string(),
+                })
             };
-            bundle_from_skin_source_with_remix(&dir, &read, spices.as_deref(), &options, &remix, Runners::new())
+            bundle_from_skin_source_with_remix(
+                &dir,
+                &read,
+                spices.as_deref(),
+                &options,
+                &remix,
+                Runners::new(),
+            )
         } else {
-            bundle_from_module_dir(&dir, spices.as_deref(), &options, Runners::new()).and_then(|(base, mut report)| {
-                if !remix.params.is_empty()
-                    || !remix.roles.is_empty()
-                    || !remix.slots.is_empty()
-                    || remix.scene.is_some()
-                    || remix.seed.is_some()
-                {
-                    let (remixed, r2) = compile_bundle(&base, &remix, &Runners::new())?;
-                    report.ran.extend(r2.ran);
-                    report.kept.extend(r2.kept);
-                    Ok((remixed, report))
-                } else {
-                    Ok((base, report))
-                }
-            })
+            bundle_from_module_dir(&dir, spices.as_deref(), &options, Runners::new()).and_then(
+                |(base, mut report)| {
+                    if !remix.params.is_empty()
+                        || !remix.roles.is_empty()
+                        || !remix.slots.is_empty()
+                        || remix.scene.is_some()
+                        || remix.seed.is_some()
+                    {
+                        let (remixed, r2) = compile_bundle(&base, &remix, &Runners::new())?;
+                        report.ran.extend(r2.ran);
+                        report.kept.extend(r2.kept);
+                        Ok((remixed, report))
+                    } else {
+                        Ok((base, report))
+                    }
+                },
+            )
         }
     };
 
@@ -331,7 +395,11 @@ fn run_compile(arguments: &[String]) -> u8 {
         return exit::COMMAND_ERROR;
     }
     let raw_written = std::fs::read(&out_path).unwrap_or_default();
-    let written_container = if raw_written.starts_with(b"PK\x03\x04") { "zip" } else { "json" };
+    let written_container = if raw_written.starts_with(b"PK\x03\x04") {
+        "zip"
+    } else {
+        "json"
+    };
     let written_bytes = raw_written.len();
 
     let name = type_name.unwrap_or_else(|| {
@@ -355,7 +423,9 @@ fn run_compile(arguments: &[String]) -> u8 {
 
     let mut generated = Map::new();
     if let Some(ref ts_path) = types_path {
-        match typescript(&packed.bundle, &name).and_then(|code| write_atomic(ts_path, code.as_bytes())) {
+        match typescript(&packed.bundle, &name)
+            .and_then(|code| write_atomic(ts_path, code.as_bytes()))
+        {
             Ok(()) => {
                 generated.insert("types".to_string(), json!(ts_path.display().to_string()));
             }
@@ -414,7 +484,10 @@ fn run_compile(arguments: &[String]) -> u8 {
             "generated": generated,
         })
     };
-    println!("{}", serde_json::to_string_pretty(&summary).unwrap_or_default());
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&summary).unwrap_or_default()
+    );
     exit::DONE
 }
 
@@ -449,12 +522,81 @@ fn list_commands(arguments: &[String]) -> u8 {
 }
 
 fn check(arguments: &[String]) -> u8 {
-    let [folder] = arguments else {
-        eprintln!("Usage: dotwork check <look or skin folder>");
-        return exit::USAGE;
+    let result = match arguments {
+        [] => {
+            let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+            check_project_paperclip(&cwd)
+        }
+        [folder] => check_path_value(Path::new(folder)),
+        _ => {
+            eprintln!("Usage: dotwork check [<skin, look, .dotwork, or .pc>]");
+            return exit::USAGE;
+        }
     };
-    let path = Path::new(folder);
-    let result = if path.is_file() && path.extension().and_then(OsStr::to_str) == Some("dotwork") {
+    match serde_json::to_string_pretty(&result) {
+        Ok(text) => println!("{text}"),
+        Err(error) => {
+            eprintln!("{error}");
+            return exit::COMMAND_ERROR;
+        }
+    }
+    if result["ok"] == true {
+        exit::DONE
+    } else {
+        exit::COMMAND_ERROR
+    }
+}
+
+pub(crate) fn check_project_paperclip(start_dir: &Path) -> Value {
+    let cfg = DotworkConfig::load(start_dir);
+    let Some(ref cfg_path) = cfg.config_path else {
+        return json!({
+            "kind": "project",
+            "ok": false,
+            "problems": ["No dotwork.toml found in current directory or any parent."],
+            "warnings": [],
+        });
+    };
+    let files = match cfg.collect_paperclip_files() {
+        Ok(f) => f,
+        Err(e) => {
+            return json!({
+                "kind": "project",
+                "config": cfg_path.display().to_string(),
+                "ok": false,
+                "problems": [e],
+                "warnings": [],
+            });
+        }
+    };
+    let mut problems = Vec::new();
+    let mut checked = Vec::new();
+    for f in &files {
+        let res = pc_check(f);
+        if res["ok"] != true {
+            if let Some(arr) = res["problems"].as_array() {
+                for p in arr {
+                    if let Some(s) = p.as_str() {
+                        problems.push(format!("{}: {s}", f.display()));
+                    }
+                }
+            }
+        }
+        checked.push(f.display().to_string());
+    }
+    json!({
+        "kind": "project",
+        "config": cfg_path.display().to_string(),
+        "ok": problems.is_empty(),
+        "checkedCount": checked.len(),
+        "files": checked,
+        "problems": problems,
+        "warnings": [],
+    })
+}
+
+pub(crate) fn check_path_value(path: &Path) -> Value {
+    if path.is_file() && path.extension().and_then(OsStr::to_str) == Some("dotwork") {
         match PackedBundle::read_file(path) {
             Ok(packed) => json!({
                 "path": path.display().to_string(),
@@ -472,6 +614,8 @@ fn check(arguments: &[String]) -> u8 {
                 "warnings": [],
             }),
         }
+    } else if path.is_file() && path.extension().and_then(OsStr::to_str) == Some("pc") {
+        pc_check(path)
     } else {
         match skin_file(path) {
             Some(file) => {
@@ -487,18 +631,64 @@ fn check(arguments: &[String]) -> u8 {
             }
             None => dotwork_schema::look_check(path),
         }
-    };
-    match serde_json::to_string_pretty(&result) {
-        Ok(text) => println!("{text}"),
-        Err(error) => {
-            eprintln!("{error}");
-            return exit::COMMAND_ERROR;
-        }
     }
-    if result["ok"] == true {
-        exit::DONE
-    } else {
-        exit::COMMAND_ERROR
+}
+
+fn pc_check(path: &Path) -> Value {
+    match paperclip::PcGraph::load_fs(path) {
+        Ok(graph) => {
+            let doc = match graph.entry_doc() {
+                Ok(d) => d,
+                Err(e) => {
+                    return json!({
+                        "path": path.display().to_string(),
+                        "kind": "paperclip",
+                        "ok": false,
+                        "problems": [e],
+                        "warnings": [],
+                    });
+                }
+            };
+            let target = doc.target.as_deref().unwrap_or("html");
+            let lower_result: Result<(), String> = match target {
+                "dotwork/skin" => dotwork_paperclip::lower_skin(&graph, None)
+                    .map(|_| ())
+                    .map_err(|e| e.to_string()),
+                "dotwork/brushwork" => dotwork_paperclip::lower_book(&graph, None)
+                    .map(|_| ())
+                    .map_err(|e| e.to_string()),
+                _ => paperclip_html::lower_html_css(&graph)
+                    .map(|_| ())
+                    .map_err(|e| e.to_string()),
+            };
+            match lower_result {
+                Ok(()) => json!({
+                    "path": path.display().to_string(),
+                    "kind": "paperclip",
+                    "target": target,
+                    "ok": true,
+                    "components": doc.components.len(),
+                    "tokens": doc.tokens.len(),
+                    "problems": [],
+                    "warnings": [],
+                }),
+                Err(e) => json!({
+                    "path": path.display().to_string(),
+                    "kind": "paperclip",
+                    "target": target,
+                    "ok": false,
+                    "problems": [e],
+                    "warnings": [],
+                }),
+            }
+        }
+        Err(e) => json!({
+            "path": path.display().to_string(),
+            "kind": "paperclip",
+            "ok": false,
+            "problems": [e.to_string()],
+            "warnings": [],
+        }),
     }
 }
 
@@ -516,7 +706,10 @@ fn skin_file(path: &Path) -> Option<PathBuf> {
 fn skin_check(file: &Path) -> Value {
     let folder = file.parent().unwrap_or(Path::new("."));
     let mut fields = Map::new();
-    fields.insert("folder".to_string(), Value::from(folder.to_string_lossy().into_owned()));
+    fields.insert(
+        "folder".to_string(),
+        Value::from(folder.to_string_lossy().into_owned()),
+    );
     let finish = |mut fields: Map<String, Value>, problems: Vec<String>, warnings: Vec<String>| {
         fields.insert("ok".to_string(), Value::Bool(problems.is_empty()));
         fields.insert("problems".to_string(), Value::from(problems));
@@ -524,10 +717,22 @@ fn skin_check(file: &Path) -> Value {
         Value::Object(fields)
     };
     let raw = match std::fs::read(file) {
-        Err(_) => return finish(fields, vec![format!("No {SKIN_FILE} in {}", folder.display())], Vec::new()),
+        Err(_) => {
+            return finish(
+                fields,
+                vec![format!("No {SKIN_FILE} in {}", folder.display())],
+                Vec::new(),
+            )
+        }
         Ok(bytes) => match String::from_utf8(bytes) {
             Ok(text) => text,
-            Err(_) => return finish(fields, vec![format!("{SKIN_FILE}: The file isn't UTF-8 text.")], Vec::new()),
+            Err(_) => {
+                return finish(
+                    fields,
+                    vec![format!("{SKIN_FILE}: The file isn't UTF-8 text.")],
+                    Vec::new(),
+                )
+            }
         },
     };
     let skin = match Skin::from_json(&raw) {
@@ -535,7 +740,10 @@ fn skin_check(file: &Path) -> Value {
         Err(error) => return finish(fields, vec![format!("{SKIN_FILE}: {error}")], Vec::new()),
     };
     fields.insert("name".to_string(), Value::from(skin.name.clone()));
-    let Validation { mut problems, warnings } = skin.validate();
+    let Validation {
+        mut problems,
+        warnings,
+    } = skin.validate();
     if problems.is_empty() {
         if let Err(error) = skin.lower() {
             problems.push(format!("{SKIN_FILE}: {error}"));

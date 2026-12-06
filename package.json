@@ -14,11 +14,12 @@
     "check:dotwork": "node scripts/check-walls.mjs && pnpm test:walls && pnpm pc:check && pnpm test:rust && pnpm typecheck:dotwork && pnpm --filter @dotwork/render-host build:embed && pnpm test && pnpm --filter @dotwork/web-designer build && pnpm --filter @dotwork/desktop build",
     "test:walls": "node --test scripts/check-walls.test.mjs",
     "test:rust": "RUSTC_WRAPPER= cargo test --manifest-path libs/rust/Cargo.toml -p dotwork-core",
-    "pc:build": "RUSTC_WRAPPER= cargo run --quiet --manifest-path libs/rust/Cargo.toml --bin pc-react -- --dir libs/ui/src/studio-ui.dotproj/pc libs/ui/src/primitives/StatusToast.pc",
-    "pc:check": "RUSTC_WRAPPER= cargo run --quiet --manifest-path libs/rust/Cargo.toml --bin pc-react -- --check --dir libs/ui/src/studio-ui.dotproj/pc libs/ui/src/primitives/StatusToast.pc",
-    "pc:fmt": "RUSTC_WRAPPER= cargo run --quiet --manifest-path libs/rust/Cargo.toml --bin pc-fmt -- libs/ui/src/studio-ui.dotproj/pc libs/ui/src/primitives/StatusToast.pc",
-    "pc:fmt:check": "RUSTC_WRAPPER= cargo run --quiet --manifest-path libs/rust/Cargo.toml --bin pc-fmt -- --check libs/ui/src/studio-ui.dotproj/pc libs/ui/src/primitives/StatusToast.pc",
-    "pc:tokens": "RUSTC_WRAPPER= cargo run --quiet --manifest-path libs/rust/Cargo.toml --bin pc-tokens --"
+    "pc:build": "node scripts/pc-bin.mjs pc-react",
+    "pc:check": "node scripts/pc-bin.mjs pc-react --check",
+    "pc:fmt": "node scripts/pc-bin.mjs pc-fmt",
+    "pc:fmt:check": "node scripts/pc-bin.mjs pc-fmt --check",
+    "pc:tokens": "node scripts/pc-bin.mjs pc-tokens",
+    "dotwork": "node scripts/pc-bin.mjs dotwork"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",

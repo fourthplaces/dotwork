@@ -665,9 +665,16 @@ dependencies = [
 name = "dotwork-cli"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
+ "dotwork-brushwork",
+ "dotwork-eval",
  "dotwork-export",
+ "dotwork-paperclip",
  "dotwork-schema",
  "dotwork-studio",
+ "image",
+ "paperclip",
+ "paperclip-html",
  "serde_json",
 ]
 
