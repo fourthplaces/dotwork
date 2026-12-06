@@ -907,6 +907,23 @@ public component ChatRoomCanvas {
           }
         }
       }
+
+      room.QueuedMessageTray {
+        insert heading {
+          text "Queued (2) · auto-coalesces on finish"
+        }
+        room.QueuedMessageCard {
+          text "Also warm up the border contrast slightly."
+          insert actions {
+            room.RoomActionBtn(accent: true) {
+              text "Send now"
+            }
+            room.RoomActionBtn {
+              text "Edit"
+            }
+          }
+        }
+      }
     }
   }
 }

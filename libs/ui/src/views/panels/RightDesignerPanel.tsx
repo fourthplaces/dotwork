@@ -23,6 +23,8 @@ import {
   PanelUnderlineTab,
 } from '../../studio-ui.dotproj/pc/right-panel.pc.tsx';
 import {
+  QueuedMessageCard,
+  QueuedMessageTray,
   QuickReplyChip,
   RoomActionBtn,
   RoomThreadBar,
@@ -52,6 +54,12 @@ export type ChatAgentStepItem = {
   label: string;
   detail?: string;
   ok: boolean;
+};
+
+export type QueuedMessageItem = {
+  id: string;
+  text: string;
+  attachmentCount?: number;
 };
 
 export type ThreadMessage = {
@@ -104,6 +112,12 @@ export type RightDesignerPanelProps = {
   activeGesturePathCount?: number;
   onClearGesturePath?: () => void;
   workingPhase: 'drafting' | 'watching' | 'refining' | null;
+  agentBusy?: boolean;
+  queuedMessages?: QueuedMessageItem[];
+  onQueueMessage?: (text: string) => void;
+  onRemoveQueuedMessage?: (queueId: string) => void;
+  onSteerQueuedMessage?: (queueId: string) => void;
+  onCancelTurn?: () => void;
   inspectorSections: InspectorSection[];
   statesSection?: ReactNode;
   transitionSection?: ReactNode;
@@ -254,6 +268,7 @@ export function RightDesignerPanel(props: RightDesignerPanelProps) {
   const [feedbackSentNote, setFeedbackSentNote] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const threadEndRef = useRef<HTMLDivElement | null>(null);
+  const composerInputRef = useRef<HTMLTextAreaElement | null>(null);
 
   useEffect(() => {
     if (props.activeTab === 'chat') {
@@ -437,9 +452,8 @@ export function RightDesignerPanel(props: RightDesignerPanelProps) {
     readFiles(e.dataTransfer.files);
   };
 
-  const canSend =
-    (draft.trim().length > 0 || props.pendingAttachments.length > 0) &&
-    (feedbackMode || !props.workingPhase);
+  const isBusy = Boolean(props.workingPhase || props.agentBusy);
+  const canSend = draft.trim().length > 0 || props.pendingAttachments.length > 0;
 
   const submit = () => {
     if (!canSend) return;
@@ -468,7 +482,11 @@ export function RightDesignerPanel(props: RightDesignerPanelProps) {
       return;
     }
     const clean = raw || props.pendingAttachments.map((a) => a.name).join(', ');
-    props.onSendMessage(clean);
+    if (isBusy && props.onQueueMessage) {
+      props.onQueueMessage(clean);
+    } else {
+      props.onSendMessage(clean);
+    }
     setDraft('');
   };
 
@@ -942,13 +960,26 @@ export function RightDesignerPanel(props: RightDesignerPanelProps) {
 
           {props.workingPhase ? (
             <div className="dw-live-working" data-testid="live-agent-steps">
-              <MotesSpinner
-                label={
-                  props.liveAgentSteps && props.liveAgentSteps.length > 0
-                    ? `${props.liveAgentSteps[props.liveAgentSteps.length - 1]!.label}…`
-                    : PHASE_COPY[props.workingPhase]
-                }
-              />
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                <MotesSpinner
+                  label={
+                    props.liveAgentSteps && props.liveAgentSteps.length > 0
+                      ? `${props.liveAgentSteps[props.liveAgentSteps.length - 1]!.label}…`
+                      : PHASE_COPY[props.workingPhase]
+                  }
+                />
+                {props.onCancelTurn ? (
+                  <RoomActionBtn
+                    root={{
+                      title: 'Stop current agent turn',
+                      'data-testid': 'chat-stop-turn',
+                      onClick: props.onCancelTurn,
+                    }}
+                  >
+                    Stop
+                  </RoomActionBtn>
+                ) : null}
+              </div>
               {props.liveAgentSteps && props.liveAgentSteps.length > 0 ? (
                 <div className="dw-activity-timeline dw-activity-timeline--live">
                   {props.liveAgentSteps.map((st) => (
@@ -1056,16 +1087,85 @@ export function RightDesignerPanel(props: RightDesignerPanelProps) {
             </div>
           ) : null}
 
+          {props.queuedMessages && props.queuedMessages.length > 0 ? (
+            <QueuedMessageTray
+              root={{ 'data-testid': 'chat-queued-tray' }}
+              heading={
+                props.queuedMessages.length > 1
+                  ? `Queued (${props.queuedMessages.length}) · auto-coalesces`
+                  : 'Queued · sends next'
+              }
+            >
+              {props.queuedMessages.map((qm) => (
+                <QueuedMessageCard
+                  key={qm.id}
+                  root={{ 'data-testid': `chat-queued-item-${qm.id}` }}
+                  meta={
+                    qm.attachmentCount && qm.attachmentCount > 0
+                      ? `${qm.attachmentCount} attachment${qm.attachmentCount > 1 ? 's' : ''}`
+                      : undefined
+                  }
+                  actions={
+                    <>
+                      {props.onSteerQueuedMessage ? (
+                        <RoomActionBtn
+                          accent
+                          root={{
+                            title: 'Send now (steer current turn immediately)',
+                            'data-testid': `chat-queued-send-now-${qm.id}`,
+                            onClick: () => props.onSteerQueuedMessage?.(qm.id),
+                          }}
+                        >
+                          Send now
+                        </RoomActionBtn>
+                      ) : null}
+                      {props.onRemoveQueuedMessage ? (
+                        <RoomActionBtn
+                          root={{
+                            title: 'Edit draft in composer',
+                            onClick: () => {
+                              setDraft((prev) => (prev.trim() ? `${prev.trim()}\n${qm.text}` : qm.text));
+                              props.onRemoveQueuedMessage?.(qm.id);
+                              requestAnimationFrame(() => composerInputRef.current?.focus());
+                            },
+                          }}
+                        >
+                          Edit
+                        </RoomActionBtn>
+                      ) : null}
+                      {props.onRemoveQueuedMessage ? (
+                        <RoomActionBtn
+                          root={{
+                            title: 'Remove queued draft',
+                            'aria-label': 'Remove queued draft',
+                            onClick: () => props.onRemoveQueuedMessage?.(qm.id),
+                          }}
+                        >
+                          ×
+                        </RoomActionBtn>
+                      ) : null}
+                    </>
+                  }
+                >
+                  {qm.text}
+                </QueuedMessageCard>
+              ))}
+            </QueuedMessageTray>
+          ) : null}
+
           <div className={`dw-composer-card${feedbackMode ? ' dw-composer-card--feedback' : ''}`}>
             <textarea
+              ref={composerInputRef}
               value={draft}
               rows={2}
               placeholder={
                 feedbackMode
                   ? 'Describe what to refine in Dotwork (sent to your dev agent)…'
-                  : props.projectSources && props.projectSources.length > 0
-                    ? 'Refine motion, paint an element, or re-render…'
-                    : 'Ask Dotwork to edit, animate, or paint…'
+                  : isBusy
+                    ? 'Queue a follow-up while agent works… (Enter to queue)'
+                    : props.projectSources && props.projectSources.length > 0
+                      ? 'Refine motion, paint an element, or re-render…'
+                      : 'Ask Dotwork to edit, animate, or paint…'
               }
               onChange={(e) => setDraft(e.target.value)}
               onKeyDown={(e) => {
@@ -1096,9 +1196,11 @@ export function RightDesignerPanel(props: RightDesignerPanelProps) {
                   Feedback
                 </button>
               ) : null}
-              <span className="dw-composer-hint">↵ {feedbackMode ? 'Send feedback' : 'Send'}</span>
+              <span className="dw-composer-hint">
+                ↵ {feedbackMode ? 'Send feedback' : isBusy ? 'Queue' : 'Send'}
+              </span>
               <IconButton
-                title={feedbackMode ? 'Send feedback' : 'Send'}
+                title={feedbackMode ? 'Send feedback' : isBusy ? 'Queue draft message' : 'Send'}
                 variant="ivory"
                 size="sm"
                 disabled={!canSend}

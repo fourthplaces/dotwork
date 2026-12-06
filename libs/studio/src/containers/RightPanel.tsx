@@ -45,6 +45,8 @@ export function RightPanel(props: {
   const inspectorSections = useDotwork(selectInspectorSections);
   const attachments = useDotwork((s) => s.notes.attachments);
   const turn = useDotwork((s) => s.designer.turn);
+  const queuedMessages = useDotwork((s) => s.designer.queuedMessages);
+  const collaborators = useDotwork((s) => s.session.collaborators);
   const playtest = useDotwork((s) => s.stage.playtest);
   const rollMode = useDotwork((s) => s.stage.rollMode);
   const lastCueFlash = useDotwork((s) => s.stage.lastCueFlash);
@@ -407,6 +409,46 @@ export function RightPanel(props: {
       onClearGesturePath={() => send({ type: 'ui/gesturePathCleared' })}
       onSendFeedback={props.onSendFeedback}
       workingPhase={turn?.phase ?? null}
+      agentBusy={
+        Boolean(turn) ||
+        collaborators.some(
+          (c) =>
+            c.kind === 'agent' &&
+            (c.activity?.status === 'thinking' || c.activity?.status === 'proposing'),
+        )
+      }
+      queuedMessages={queuedMessages
+        .filter((m) => m.projectId === project.id && m.pinId === pinId)
+        .map((m) => ({
+          id: m.id,
+          text: m.text,
+          attachmentCount: m.attachments.length,
+        }))}
+      onQueueMessage={(text) =>
+        send({
+          type: 'ui/messageQueued',
+          projectId: project.id,
+          entityId: targetEntityId,
+          pinId,
+          text,
+          attachments,
+        })
+      }
+      onRemoveQueuedMessage={(queueId) => send({ type: 'ui/queuedMessageRemoved', queueId })}
+      onSteerQueuedMessage={(queueId) => {
+        const item = queuedMessages.find((m) => m.id === queueId);
+        if (!item) return;
+        send({
+          type: 'ui/queuedMessageSteered',
+          queueId,
+          projectId: item.projectId,
+          entityId: item.entityId,
+          pinId: item.pinId,
+          text: item.text,
+          attachments: item.attachments,
+        });
+      }}
+      onCancelTurn={() => send({ type: 'ui/turnCancelled' })}
       inspectorSections={dialsSections}
       statesSection={statesSection}
       transitionSection={transitionSection}

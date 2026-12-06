@@ -60,6 +60,7 @@ export {
   type ChatAttachmentItem,
   type ChatChoiceItem,
   type ChatAgentStepItem,
+  type QueuedMessageItem,
 } from './views/panels/RightDesignerPanel.tsx';
 export { InspectorView, type InspectorViewProps } from './views/panels/InspectorView.tsx';
 export {

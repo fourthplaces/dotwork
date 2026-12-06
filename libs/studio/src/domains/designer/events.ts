@@ -1,5 +1,5 @@
 import type { DotworkState } from '../../app/state.ts';
-import type { DesignerTurnPhase, EscalationItem } from './state.ts';
+import type { DesignerTurnPhase, EscalationItem, QueuedMessageAttachment } from './state.ts';
 
 type DesignerPatch = DotworkState['stage']['overridesByProject'][string]['designerPatches'][number];
 type NoteReply = DotworkState['notes']['items'][number]['replies'][number];
@@ -17,6 +17,34 @@ export type DesignerEvent =
   | { type: 'designer/escalationLogged'; escalation: EscalationItem }
   | { type: 'designer/turnFinished'; callId: string; noteId: string; reply: NoteReply }
   | { type: 'designer/turnFailed'; callId: string; said: string }
+  | {
+      type: 'designer/queueDrained';
+      drainedIds: string[];
+      projectId: string;
+      entityId: string | null;
+      pinId: string | null;
+      text: string;
+      attachments: QueuedMessageAttachment[];
+    }
+  | {
+      type: 'ui/messageQueued';
+      projectId: string;
+      entityId: string | null;
+      pinId: string | null;
+      text: string;
+      attachments?: QueuedMessageAttachment[];
+    }
+  | { type: 'ui/queuedMessageRemoved'; queueId: string }
+  | {
+      type: 'ui/queuedMessageSteered';
+      queueId: string;
+      projectId: string;
+      entityId: string | null;
+      pinId: string | null;
+      text: string;
+      attachments?: QueuedMessageAttachment[];
+    }
+  | { type: 'ui/turnCancelled' }
   | {
       type: 'ui/refinementFlagged';
       projectId: string;

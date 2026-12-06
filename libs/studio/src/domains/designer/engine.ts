@@ -6,6 +6,8 @@ import { makeShadedPalette, type StageHost } from '@dotwork/particle-host/protoc
 import type { DotworkState } from '../../app/state.ts';
 import type { DotworkEvent } from '../../app/events.ts';
 import { selectActiveOverrides, selectActiveProject, selectEntityRows, selectScopedNotes } from '../../app/selectors.ts';
+import { coalesceNextQueuedBatch } from './queue.ts';
+import type { QueuedMessageAttachment } from './state.ts';
 
 type DesignerPatch = DotworkState['stage']['overridesByProject'][string]['designerPatches'][number];
 type NoteReply = DotworkState['notes']['items'][number]['replies'][number];
@@ -37,6 +39,10 @@ export type DesignerEngineDeps = {
       ok: boolean;
     }>;
   }>;
+  /** Optional host-injected live mid-turn steering adapter (`POST /designer/steer`). */
+  sessionSteer?: (text: string, threadId?: string) => Promise<{ steeredActiveTurn?: boolean }>;
+  /** Optional host-injected cooperative turn cancellation (`POST /designer/cancel`). */
+  sessionCancel?: () => Promise<void>;
 };
 
 type RawHoldPatch = {
@@ -248,6 +254,36 @@ export const designerEngine: EngineCreator<DotworkState, DotworkEvent, DesignerE
 ) => {
   const http = deps.fetchFn ?? globalThis.fetch.bind(globalThis);
   const base = deps.apiBase ?? '';
+  const cancelledCallIds = new Set<string>();
+  let activeCallId: string | null = null;
+
+  type TurnInput = {
+    id: string;
+    at: string;
+    projectId: string;
+    entityId: string | null;
+    pinId: string | null;
+    text: string;
+    attachments?: QueuedMessageAttachment[];
+  };
+
+  function drainQueueIfIdle() {
+    const st = getState();
+    if (st.designer.turn) return;
+    if (st.designer.queuedMessages.length === 0) return;
+    const activeProject = selectActiveProject(st);
+    const batch = coalesceNextQueuedBatch(st.designer.queuedMessages, activeProject?.id ?? null);
+    if (!batch) return;
+    dispatch({
+      type: 'designer/queueDrained',
+      drainedIds: batch.matched.map((m) => m.id),
+      projectId: batch.projectId,
+      entityId: batch.entityId,
+      pinId: batch.pinId,
+      text: batch.combinedText,
+      attachments: batch.combinedAttachments,
+    });
+  }
 
   function captureMotionFrames(requestId: string, times: number[]): Promise<string[]> {
     const host = deps.getStageHost();
@@ -307,11 +343,10 @@ export const designerEngine: EngineCreator<DotworkState, DotworkEvent, DesignerE
     }
   }
 
-  async function runTurn(
-    event: Extract<DotworkEvent, { type: 'ui/messageSubmitted' }> & { id: string; at: string },
-  ) {
+  async function runTurn(event: TurnInput) {
     const state = getState();
     const callId = event.id;
+    activeCallId = callId;
     const noteId = event.pinId ?? `note-${callId}`;
     const project = selectActiveProject(state);
     const overrides = selectActiveOverrides(state);
@@ -334,6 +369,7 @@ export const designerEngine: EngineCreator<DotworkState, DotworkEvent, DesignerE
 
       if (deps.sessionTurn) {
         const res = await deps.sessionTurn(event.text, preFrames);
+        if (cancelledCallIds.has(callId)) return;
         const host = deps.getStageHost();
         if (host && res.patch) {
           const lockedBare = new Set<string>();
@@ -385,6 +421,7 @@ export const designerEngine: EngineCreator<DotworkState, DotworkEvent, DesignerE
           noteId,
           reply,
         });
+        if (activeCallId === callId) activeCallId = null;
         return;
       }
 
@@ -410,7 +447,7 @@ export const designerEngine: EngineCreator<DotworkState, DotworkEvent, DesignerE
           hidden: e.hidden,
         })),
         history: history.slice(-8),
-        sources: event.attachments.map((a) => ({ name: a.name, url: a.url, kind: a.kind })),
+        sources: (event.attachments ?? []).map((a) => ({ name: a.name, url: a.url, kind: a.kind })),
         frames: preFrames.map((url) => ({ label: 'Current canvas', image: url })),
       };
 
@@ -540,6 +577,7 @@ export const designerEngine: EngineCreator<DotworkState, DotworkEvent, DesignerE
         }
       }
 
+      if (cancelledCallIds.has(callId)) return;
       const reply: NoteReply = {
         id: `reply-${callId}`,
         author: 'designer',
@@ -550,12 +588,23 @@ export const designerEngine: EngineCreator<DotworkState, DotworkEvent, DesignerE
       };
       dispatch({ type: 'designer/turnFinished', callId, noteId, reply });
     } catch (err) {
+      if (cancelledCallIds.has(callId)) return;
       dispatch({
         type: 'designer/turnFailed',
         callId,
         said: err instanceof Error ? err.message : 'Designer request failed.',
       });
+    } finally {
+      if (activeCallId === callId) activeCallId = null;
     }
+  }
+
+  function shouldRunBuiltInTurn(text: string, pinId: string | null): boolean {
+    const explicitChat = /\B@chat\b/i.test(text);
+    if (pinId && !explicitChat) return false;
+    const hasLiveAgent = getState().session.collaborators.some((c) => c.kind === 'agent');
+    if (!pinId && hasLiveAgent && !explicitChat) return false;
+    return true;
   }
 
   return {
@@ -564,18 +613,73 @@ export const designerEngine: EngineCreator<DotworkState, DotworkEvent, DesignerE
         void fetchStatus();
         return;
       }
-      if (event.type === 'ui/messageSubmitted') {
-        // Plain replies inside an anchored canvas comment thread stay open in the Room unless
-        // the user explicitly invokes `@chat` (so humans or external MCP agents can collaborate
-        // without unrequested auto-replies).
-        if (event.pinId && !/\B@chat\b/i.test(event.text)) {
+      if (event.type === 'ui/turnCancelled') {
+        if (activeCallId) {
+          cancelledCallIds.add(activeCallId);
+          activeCallId = null;
+        }
+        void deps.sessionCancel?.().catch((err) => {
+          console.warn('[designerEngine] cancelDesignerTurn failed:', err);
+        });
+        return;
+      }
+      if (event.type === 'ui/queuedMessageSteered') {
+        // If a built-in turn is actively running, steer it cleanly at the next step boundary!
+        if (activeCallId && deps.sessionSteer) {
+          void deps.sessionSteer(event.text, event.pinId ?? 'main').catch((err) => {
+            console.warn('[designerEngine] steerDesignerTurn failed:', err);
+          });
           return;
         }
-        // When a live external MCP agent (e.g. Antigravity) is actively connected in the Room,
-        // route main Chat messages to the Room thread instead of colliding with the server-side
-        // built-in LLM designer (users can still explicitly prefix `@chat` to invoke the built-in LLM).
+        // If no built-in turn is active and a live external agent is connected, steer via Room/server.
         const hasLiveAgent = getState().session.collaborators.some((c) => c.kind === 'agent');
-        if (!event.pinId && hasLiveAgent && !/\B@chat\b/i.test(event.text)) {
+        if (hasLiveAgent && !/\B@chat\b/i.test(event.text)) {
+          void deps.sessionSteer?.(event.text, event.pinId ?? 'main').catch((err) => {
+            console.warn('[designerEngine] steerDesignerTurn failed:', err);
+          });
+          return;
+        }
+        // Otherwise run immediately as an active turn (cancelling any stale in-flight HTTP call if present).
+        if (activeCallId) {
+          cancelledCallIds.add(activeCallId);
+          activeCallId = null;
+          void deps.sessionCancel?.().catch((err) => {
+            console.warn('[designerEngine] cancelDesignerTurn failed:', err);
+          });
+        }
+        if (shouldRunBuiltInTurn(event.text, event.pinId)) {
+          void runTurn({
+            id: event.id,
+            at: event.at,
+            projectId: event.projectId,
+            entityId: event.entityId,
+            pinId: event.pinId,
+            text: event.text,
+            attachments: event.attachments,
+          });
+        }
+        return;
+      }
+      if (event.type === 'designer/turnFinished' || event.type === 'designer/turnFailed') {
+        queueMicrotask(() => drainQueueIfIdle());
+        return;
+      }
+      if (event.type === 'designer/queueDrained') {
+        if (shouldRunBuiltInTurn(event.text, event.pinId)) {
+          void runTurn({
+            id: event.id,
+            at: event.at,
+            projectId: event.projectId,
+            entityId: event.entityId,
+            pinId: event.pinId,
+            text: event.text,
+            attachments: event.attachments,
+          });
+        }
+        return;
+      }
+      if (event.type === 'ui/messageSubmitted') {
+        if (!shouldRunBuiltInTurn(event.text, event.pinId)) {
           return;
         }
         void runTurn(event);

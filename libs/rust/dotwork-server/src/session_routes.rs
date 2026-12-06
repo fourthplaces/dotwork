@@ -95,6 +95,8 @@ pub fn session_routes_inner(store: Arc<SessionStore>) -> Router {
         .route("/api/dotwork/sessions/{id}/export", post(export_media))
         .route("/api/dotwork/sessions/{id}/export-dotproj", post(export_dotproj))
         .route("/api/dotwork/sessions/{id}/designer/turn", post(designer_turn))
+        .route("/api/dotwork/sessions/{id}/designer/steer", post(designer_steer))
+        .route("/api/dotwork/sessions/{id}/designer/cancel", post(designer_cancel))
         .route("/api/dotwork/sessions/{id}/history", get(get_history))
         .route("/api/dotwork/sessions/{id}/history/undo", post(undo_history))
         .route("/api/dotwork/sessions/{id}/history/redo", post(redo_history))
@@ -610,6 +612,39 @@ async fn designer_turn(
             "snapshot": snapshot,
         })),
         Err(e) => err_json(StatusCode::OK, e),
+    }
+}
+
+async fn designer_steer(
+    State(store): State<Arc<SessionStore>>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Response {
+    let val: Value = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(e) => return err_json(StatusCode::BAD_REQUEST, format!("Invalid JSON: {e}")),
+    };
+    let Some(text) = val
+        .get("text")
+        .or_else(|| val.get("prompt"))
+        .and_then(Value::as_str)
+    else {
+        return err_json(StatusCode::BAD_REQUEST, "Missing \"text\" field.");
+    };
+    let thread_id = val.get("threadId").and_then(Value::as_str);
+    match store.steer_designer_turn(&id, text.to_string(), thread_id) {
+        Ok(out) => ok_json(out),
+        Err(e) => err_json(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn designer_cancel(
+    State(store): State<Arc<SessionStore>>,
+    Path(id): Path<String>,
+) -> Response {
+    match store.cancel_designer_turn(&id) {
+        Ok(out) => ok_json(out),
+        Err(e) => err_json(StatusCode::BAD_REQUEST, e),
     }
 }
 

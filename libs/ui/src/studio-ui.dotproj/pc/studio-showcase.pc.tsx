@@ -605,6 +605,18 @@ const _ChatRoomCanvas = React.forwardRef<HTMLElement, BaseChatRoomCanvasProps>(f
 </room.RoomActionBtn>
 </>} header={<>Pin #2 · Agent responded
 </>} />
+        <room.QueuedMessageTray $$scopeClassName="_pc_inst_1fa968dc_0" heading={<>Queued (2) · auto-coalesces on finish
+</>}>
+          <room.QueuedMessageCard $$scopeClassName="_pc_inst_ead67ec8_0" actions={<><room.RoomActionBtn $$scopeClassName="_pc_inst_fe1e84ae_0" accent={true}>
+  Send now
+</room.RoomActionBtn>
+<room.RoomActionBtn $$scopeClassName="_pc_inst_fe1e84ae_1">
+  Edit
+</room.RoomActionBtn>
+</>}>
+            Also warm up the border contrast slightly.
+          </room.QueuedMessageCard>
+        </room.QueuedMessageTray>
       </_composerRowTag>
     </_cardTag>
   );

@@ -434,3 +434,82 @@ const _GlobalModePill = React.forwardRef<HTMLElement, BaseGlobalModePillProps>(f
 export type GlobalModePillProps = BaseGlobalModePillProps;
 export const GlobalModePill = React.memo(_GlobalModePill);
 
+export type BaseQueuedMessageTrayProps = {
+  headerAction?: React.ReactNode;
+  heading?: React.ReactNode;
+  headingRow?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  list?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  root?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  className?: string;
+  style?: React.CSSProperties;
+  $$scopeClassName?: string;
+  children?: React.ReactNode;
+};
+
+const _QueuedMessageTray = React.forwardRef<HTMLElement, BaseQueuedMessageTrayProps>(function _QueuedMessageTray(props, ref) {
+  const _headingRowTag = (props.headingRow?.as ?? "div") as React.ElementType;
+  const _listTag = (props.list?.as ?? "div") as React.ElementType;
+  const _rootTag = (props.root?.as ?? "div") as React.ElementType;
+  const rootClasses = ["_pc_QueuedMessageTray_div_4e50f412_0", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  return (
+    <_rootTag ref={ref as React.Ref<never>} {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
+      <_headingRowTag {..._omit(props.headingRow as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_QueuedMessageTray_div_53aefc31_0", props.headingRow?.className].filter(Boolean).join(" ")}>
+        {props.heading}
+        {props.headerAction}
+      </_headingRowTag>
+      <_listTag {..._omit(props.list as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_QueuedMessageTray_div_0770f697_0", props.list?.className].filter(Boolean).join(" ")}>
+        {props.children}
+      </_listTag>
+    </_rootTag>
+  );
+});
+
+export type QueuedMessageTrayProps = BaseQueuedMessageTrayProps;
+export const QueuedMessageTray = React.memo(_QueuedMessageTray);
+
+export type BaseQueuedMessageCardProps = {
+  hovered?: boolean;
+  actions?: React.ReactNode;
+  badge?: React.ReactNode;
+  meta?: React.ReactNode;
+  actionsRow?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  root?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  textBody?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  topRow?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  className?: string;
+  style?: React.CSSProperties;
+  $$scopeClassName?: string;
+  children?: React.ReactNode;
+};
+
+const _QueuedMessageCard = React.forwardRef<HTMLElement, BaseQueuedMessageCardProps>(function _QueuedMessageCard(props, ref) {
+  const _actionsRowTag = (props.actionsRow?.as ?? "div") as React.ElementType;
+  const _rootTag = (props.root?.as ?? "div") as React.ElementType;
+  const _textBodyTag = (props.textBody?.as ?? "div") as React.ElementType;
+  const _topRowTag = (props.topRow?.as ?? "div") as React.ElementType;
+  const rootClasses = ["_pc_QueuedMessageCard_div_9b8fed80_0", props.hovered ? "v-hovered" : "", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  return (
+    <_rootTag ref={ref as React.Ref<never>} {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
+      <_topRowTag {..._omit(props.topRow as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_QueuedMessageCard_div_56b2828b_0", props.topRow?.className].filter(Boolean).join(" ")}>
+        <_textBodyTag {..._omit(props.textBody as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_QueuedMessageCard_div_54806728_0", props.textBody?.className].filter(Boolean).join(" ")}>
+          {props.children}
+        </_textBodyTag>
+        <span className="_pc_QueuedMessageCard_span_71e26753_0">
+          {props.badge}
+        </span>
+      </_topRowTag>
+      <_actionsRowTag {..._omit(props.actionsRow as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_QueuedMessageCard_div_9b981387_0", props.actionsRow?.className].filter(Boolean).join(" ")}>
+        <div className="_pc_QueuedMessageCard_div_1a0fcb3a_0">
+          {props.meta}
+        </div>
+        <div className="_pc_QueuedMessageCard_div_7ee785ba_0">
+          {props.actions}
+        </div>
+      </_actionsRowTag>
+    </_rootTag>
+  );
+});
+
+export type QueuedMessageCardProps = BaseQueuedMessageCardProps;
+export const QueuedMessageCard = React.memo(_QueuedMessageCard);
+

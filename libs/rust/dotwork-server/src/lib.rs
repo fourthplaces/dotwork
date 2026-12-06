@@ -128,7 +128,7 @@ pub const ROUTES: [&str; 8] = [
 ];
 
 /// Portable Studio session + MCP routes served by [`standalone_session_router`] and [`EmbeddedSessionServer`].
-pub const SESSION_ROUTES: [&str; 13] = [
+pub const SESSION_ROUTES: [&str; 15] = [
     "/api/dotwork/sessions",
     "/api/dotwork/sessions/capabilities",
     "/api/dotwork/sessions/{id}",
@@ -138,6 +138,8 @@ pub const SESSION_ROUTES: [&str; 13] = [
     "/api/dotwork/sessions/{id}/export",
     "/api/dotwork/sessions/{id}/export-dotproj",
     "/api/dotwork/sessions/{id}/designer/turn",
+    "/api/dotwork/sessions/{id}/designer/steer",
+    "/api/dotwork/sessions/{id}/designer/cancel",
     "/api/dotwork/sessions/{id}/vision",
     "/api/dotwork/sessions/{id}/events",
     "/api/dotwork/sessions/{id}/ws",

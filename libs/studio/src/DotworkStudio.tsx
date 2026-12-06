@@ -957,6 +957,16 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
               agentSteps: res.agentSteps?.map(formatAgentStepBadge),
             };
           },
+          sessionSteer: async (text, threadId) => {
+            if (!sessionClient) return { steeredActiveTurn: false };
+            const res = await sessionClient.steerDesignerTurn(text, threadId);
+            return { steeredActiveTurn: res.steeredActiveTurn };
+          },
+          sessionCancel: async () => {
+            if (!sessionClient) return;
+            await sessionClient.cancelDesignerTurn();
+            machineRef.current?.dispatch({ type: 'session/agentStepsCleared' });
+          },
           // Artwork engine deps
           loadArtworkModule,
           createArtworkHost: (moduleId, snap) =>

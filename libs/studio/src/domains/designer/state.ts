@@ -14,6 +14,23 @@ export type EscalationItem = {
 
 export type DesignerTurnPhase = 'drafting' | 'watching' | 'refining';
 
+export type QueuedMessageAttachment = {
+  id: string;
+  name: string;
+  url: string;
+  kind?: string;
+};
+
+export type QueuedMessage = {
+  id: string;
+  projectId: string;
+  entityId: string | null;
+  pinId: string | null;
+  text: string;
+  attachments: QueuedMessageAttachment[];
+  queuedAt: string;
+};
+
 export type DesignerState = {
   ready: boolean;
   provider: string | null;
@@ -24,6 +41,7 @@ export type DesignerState = {
     targetEntityId: string | null;
     phase: DesignerTurnPhase;
   };
+  queuedMessages: QueuedMessage[];
   escalations: EscalationItem[];
 };
 
@@ -32,5 +50,6 @@ export const initialDesignerState: DesignerState = {
   provider: null,
   model: null,
   turn: null,
+  queuedMessages: [],
   escalations: [],
 };

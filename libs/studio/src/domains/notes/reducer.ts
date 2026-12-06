@@ -236,6 +236,37 @@ export const notesReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) =
       }
       return;
     }
+    case 'ui/messageQueued': {
+      ns.attachments = [];
+      return;
+    }
+    case 'ui/queuedMessageSteered':
+    case 'designer/queueDrained': {
+      if (event.pinId) {
+        const pin = ns.items.find((n) => n.id === event.pinId);
+        if (pin) {
+          pin.replies.push({
+            id: `msg-${event.id}`,
+            author: 'user',
+            text: event.text,
+            at: event.at,
+          });
+        }
+      } else {
+        ns.items.push({
+          id: `note-${event.id}`,
+          projectId: event.projectId,
+          entityId: event.entityId,
+          isRule: false,
+          resolved: false,
+          text: event.text,
+          at: event.at,
+          attachments: event.attachments,
+          replies: [],
+        });
+      }
+      return;
+    }
     case 'ui/messageSubmitted': {
       if (event.pinId) {
         const pin = ns.items.find((n) => n.id === event.pinId);

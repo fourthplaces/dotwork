@@ -12,12 +12,69 @@ export const designerReducer: Recipe<DotworkState, DotworkEvent> = (draft, event
       return;
     }
     case 'ui/messageSubmitted': {
-      ds.turn = {
-        callId: event.id,
+      const hasLiveAgent = draft.session.collaborators.some((c) => c.kind === 'agent');
+      const explicitChat = /\B@chat\b/i.test(event.text);
+      const handledByBuiltIn =
+        !(event.pinId && !explicitChat) && !(!event.pinId && hasLiveAgent && !explicitChat);
+      if (handledByBuiltIn) {
+        ds.turn = {
+          callId: event.id,
+          projectId: event.projectId,
+          targetEntityId: event.entityId,
+          phase: 'drafting',
+        };
+      }
+      return;
+    }
+    case 'ui/messageQueued': {
+      ds.queuedMessages.push({
+        id: `queue-${event.id}`,
         projectId: event.projectId,
-        targetEntityId: event.entityId,
-        phase: 'drafting',
-      };
+        entityId: event.entityId,
+        pinId: event.pinId,
+        text: event.text,
+        attachments: event.attachments ? [...event.attachments] : [],
+        queuedAt: event.at,
+      });
+      return;
+    }
+    case 'ui/queuedMessageRemoved': {
+      ds.queuedMessages = ds.queuedMessages.filter((m) => m.id !== event.queueId);
+      return;
+    }
+    case 'ui/queuedMessageSteered': {
+      ds.queuedMessages = ds.queuedMessages.filter((m) => m.id !== event.queueId);
+      const hasLiveAgent = draft.session.collaborators.some((c) => c.kind === 'agent');
+      const explicitChat = /\B@chat\b/i.test(event.text);
+      if (!ds.turn && !(event.pinId && !explicitChat) && !(!event.pinId && hasLiveAgent && !explicitChat)) {
+        ds.turn = {
+          callId: event.id,
+          projectId: event.projectId,
+          targetEntityId: event.entityId,
+          phase: 'drafting',
+        };
+      }
+      return;
+    }
+    case 'designer/queueDrained': {
+      const drained = new Set(event.drainedIds);
+      ds.queuedMessages = ds.queuedMessages.filter((m) => !drained.has(m.id));
+      const hasLiveAgent = draft.session.collaborators.some((c) => c.kind === 'agent');
+      const explicitChat = /\B@chat\b/i.test(event.text);
+      const handledByBuiltIn =
+        !(event.pinId && !explicitChat) && !(!event.pinId && hasLiveAgent && !explicitChat);
+      if (handledByBuiltIn) {
+        ds.turn = {
+          callId: event.id,
+          projectId: event.projectId,
+          targetEntityId: event.entityId,
+          phase: 'drafting',
+        };
+      }
+      return;
+    }
+    case 'ui/turnCancelled': {
+      ds.turn = null;
       return;
     }
     case 'designer/phaseChanged': {

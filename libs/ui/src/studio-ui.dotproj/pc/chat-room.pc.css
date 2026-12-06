@@ -623,3 +623,94 @@
   border-radius: var(--radiusPill, 999px);
   width: 6px;
 }
+
+._pc_QueuedMessageTray_div_4e50f412_0 {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space02, 4px);
+  padding-bottom: var(--space03, 8px);
+}
+
+._pc_QueuedMessageTray_div_53aefc31_0 {
+  align-items: center;
+  color: var(--faint, #5f5e5a);
+  display: flex;
+  font-size: var(--text2xs, 10px);
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  gap: var(--space03, 8px);
+  justify-content: space-between;
+  padding-inline: var(--space02, 4px);
+  text-transform: uppercase;
+}
+
+._pc_QueuedMessageTray_div_0770f697_0 {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space02, 4px);
+}
+
+._pc_QueuedMessageCard_div_9b8fed80_0 {
+  background: var(--surface, #121216);
+  border: 1px dashed var(--borderStrong, #343440);
+  color: var(--ink, #f3f2ed);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space02, 4px);
+  padding: var(--space03, 8px) var(--space04, 12px);
+  border-radius: 10px;
+  transition: border-color 120ms ease, background 120ms ease;
+}
+
+._pc_QueuedMessageCard_div_9b8fed80_0.v-hovered, ._pc_QueuedMessageCard_div_9b8fed80_0:hover {
+  background: var(--surfaceHover, #1c1c22);
+  border-color: var(--slotBlue, #6095ff);
+  border-style: solid;
+}
+
+._pc_QueuedMessageCard_div_56b2828b_0 {
+  align-items: flex-start;
+  display: flex;
+  gap: var(--space03, 8px);
+  justify-content: space-between;
+}
+
+._pc_QueuedMessageCard_div_54806728_0 {
+  color: var(--ink, #f3f2ed);
+  font-size: var(--textXs, 11.5px);
+  font-weight: 460;
+  line-height: 1.45;
+  min-width: 0;
+  word-break: break-word;
+}
+
+._pc_QueuedMessageCard_span_71e26753_0 {
+  align-items: center;
+  background: rgba(96, 149, 255, 0.14);
+  color: var(--slotBlue, #6095ff);
+  display: inline-flex;
+  flex-shrink: 0;
+  font-size: 10px;
+  font-weight: 600;
+  padding: var(--space01, 2px) var(--space02, 4px);
+  border-radius: var(--radiusPill, 999px);
+  white-space: nowrap;
+}
+
+._pc_QueuedMessageCard_div_9b981387_0 {
+  align-items: center;
+  display: flex;
+  gap: var(--space02, 4px);
+  justify-content: space-between;
+}
+
+._pc_QueuedMessageCard_div_1a0fcb3a_0 {
+  color: var(--faint, #5f5e5a);
+  font-size: var(--text2xs, 10px);
+}
+
+._pc_QueuedMessageCard_div_7ee785ba_0 {
+  align-items: center;
+  display: inline-flex;
+  gap: var(--space02, 4px);
+}

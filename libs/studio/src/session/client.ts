@@ -243,6 +243,40 @@ export class DotworkSessionClient {
     };
   }
 
+  async steerDesignerTurn(
+    text: string,
+    threadId?: string,
+  ): Promise<{ ok: boolean; steeredActiveTurn: boolean; messageId?: string }> {
+    const res = await this.http(`${this.endpoint}/designer/steer`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        text,
+        ...(threadId ? { threadId } : {}),
+      }),
+    });
+    const body = (await res.json()) as {
+      ok?: boolean;
+      steeredActiveTurn?: boolean;
+      messageId?: string;
+    };
+    return {
+      ok: Boolean(body.ok),
+      steeredActiveTurn: Boolean(body.steeredActiveTurn),
+      messageId: body.messageId,
+    };
+  }
+
+  async cancelDesignerTurn(): Promise<{ ok: boolean; cancelled: boolean }> {
+    const res = await this.http(`${this.endpoint}/designer/cancel`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}',
+    });
+    const body = (await res.json()) as { ok?: boolean; cancelled?: boolean };
+    return { ok: Boolean(body.ok), cancelled: Boolean(body.cancelled) };
+  }
+
   async getBrief(options?: {
     focus?: string;
     maxChars?: number;

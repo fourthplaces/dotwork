@@ -62,7 +62,10 @@ export const roomEngine: EngineCreator<DotworkState, DotworkEvent, RoomEngineDep
         return;
       }
 
-      if (event.type === 'ui/messageSubmitted' && deps.onRoomPostMessage) {
+      if (
+        (event.type === 'ui/messageSubmitted' || event.type === 'designer/queueDrained') &&
+        deps.onRoomPostMessage
+      ) {
         const hasLiveAgent = getState().session.collaborators.some((c) => c.kind === 'agent');
         const targetThreadId = event.pinId ?? (hasLiveAgent ? 'main' : null);
         if (targetThreadId) {

@@ -228,6 +228,35 @@ pub struct ServerCapabilities {
     pub vision: VisionCapabilities,
 }
 
+/// Live handle for an active built-in designer turn on a session, enabling
+/// step-boundary mid-flight steering (`steer_tx`) and cooperative cancellation (`cancelled`).
+#[derive(Clone)]
+struct ActiveTurnHandle {
+    turn_id: String,
+    cancelled: Arc<std::sync::atomic::AtomicBool>,
+    cancel_notify: Arc<tokio::sync::Notify>,
+    steer_tx: tokio::sync::mpsc::UnboundedSender<String>,
+}
+
+struct ActiveTurnGuard<'a> {
+    store: &'a SessionStore,
+    session_id: String,
+    turn_id: String,
+}
+
+impl<'a> Drop for ActiveTurnGuard<'a> {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.store.active_turns.lock() {
+            if guard
+                .get(&self.session_id)
+                .is_some_and(|h| h.turn_id == self.turn_id)
+            {
+                guard.remove(&self.session_id);
+            }
+        }
+    }
+}
+
 pub struct SessionStore {
     sessions: RwLock<HashMap<String, Session>>,
     next_id: AtomicU64,
@@ -240,6 +269,7 @@ pub struct SessionStore {
     live_bridge: Arc<LiveStudioBridge>,
     fallback_renderer: Option<Arc<dyn FrameRenderer>>,
     active_exports: std::sync::Mutex<HashMap<String, (String, ExportFormat)>>,
+    active_turns: std::sync::Mutex<HashMap<String, ActiveTurnHandle>>,
     feedback: Arc<crate::feedback::FeedbackStore>,
     live_host: live_view::Host,
     grpc_enabled: bool,
@@ -275,6 +305,7 @@ impl SessionStore {
             live_bridge: shared_live_bridge(),
             fallback_renderer,
             active_exports: std::sync::Mutex::new(HashMap::new()),
+            active_turns: std::sync::Mutex::new(HashMap::new()),
             feedback: Arc::new(crate::feedback::FeedbackStore::from_env()),
             live_host: crate::live_views::build_live_host(),
             grpc_enabled,
@@ -6023,6 +6054,108 @@ public component {comp_name} {{\n\
         Ok((cp, snap))
     }
 
+    /// Inject a live steering message ("Send now") into a session's active designer turn
+    /// AND persist it to the Room thread so external MCP agents (`room_wait`) also wake immediately.
+    pub fn steer_designer_turn(
+        &self,
+        session_id: &str,
+        text: String,
+        thread_id: Option<&str>,
+    ) -> Result<Value, String> {
+        let clean = text.trim().to_string();
+        if clean.is_empty() {
+            return Err("Steering message cannot be empty.".to_string());
+        }
+        let target_thread = thread_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(MAIN_THREAD_ID);
+
+        let posted = self.post_room_message(
+            session_id,
+            target_thread,
+            Actor::new("human:designer", ParticipantKind::Human, "Designer"),
+            clean.clone(),
+            None,
+            None,
+            Vec::new(),
+            Vec::new(),
+        )?;
+
+        let (steered_active_turn, active_turn_id) = {
+            let guard = self.active_turns.lock().expect("active_turns lock");
+            if let Some(handle) = guard.get(session_id) {
+                let sent = handle.steer_tx.send(clean.clone()).is_ok();
+                (sent, Some(handle.turn_id.clone()))
+            } else {
+                (false, None)
+            }
+        };
+
+        let rev = self
+            .sessions
+            .read()
+            .ok()
+            .and_then(|g| g.get(session_id).map(|s| s.rev))
+            .unwrap_or(0);
+        self.emit(
+            session_id,
+            "agent_steered",
+            rev,
+            json!({
+                "threadId": target_thread,
+                "messageId": posted.id,
+                "text": clean,
+                "steeredActiveTurn": steered_active_turn,
+                "activeTurnId": active_turn_id,
+            }),
+        );
+
+        Ok(json!({
+            "ok": true,
+            "sessionId": session_id,
+            "threadId": target_thread,
+            "messageId": posted.id,
+            "steeredActiveTurn": steered_active_turn,
+            "activeTurnId": active_turn_id,
+        }))
+    }
+
+    /// Cooperatively cancel any active built-in designer turn on `session_id`.
+    /// Cancels LLM network waits immediately while never aborting mid-`reconcile_batch`.
+    pub fn cancel_designer_turn(&self, session_id: &str) -> Result<Value, String> {
+        let turn_id = {
+            let guard = self.active_turns.lock().expect("active_turns lock");
+            if let Some(handle) = guard.get(session_id) {
+                handle.cancelled.store(true, Ordering::SeqCst);
+                handle.cancel_notify.notify_waiters();
+                Some(handle.turn_id.clone())
+            } else {
+                None
+            }
+        };
+        let rev = self
+            .sessions
+            .read()
+            .ok()
+            .and_then(|g| g.get(session_id).map(|s| s.rev))
+            .unwrap_or(0);
+        if let Some(ref tid) = turn_id {
+            self.emit(
+                session_id,
+                "designer_turn_cancelled",
+                rev,
+                json!({ "turnId": tid }),
+            );
+        }
+        Ok(json!({
+            "ok": true,
+            "sessionId": session_id,
+            "cancelled": turn_id.is_some(),
+            "turnId": turn_id,
+        }))
+    }
+
     pub async fn designer_turn(
         &self,
         session_id: &str,
@@ -6478,7 +6611,38 @@ Prefer reusing existing tokens & off-the-shelf components from `brief.pcComponen
         let mut final_reply: Option<String> = None;
         let mut quick_replies: Vec<crate::dotproj::QuickReplyOption> = Vec::new();
 
+        // Register cooperative SteeringMailbox + Cancellation handle for this turn (RAII cleanup on drop).
+        let turn_cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let cancel_notify = Arc::new(tokio::sync::Notify::new());
+        let (steer_tx, mut steer_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+        {
+            let mut guard = self.active_turns.lock().expect("active_turns lock");
+            guard.insert(
+                session_id.to_string(),
+                ActiveTurnHandle {
+                    turn_id: turn_id.clone(),
+                    cancelled: turn_cancelled.clone(),
+                    cancel_notify: cancel_notify.clone(),
+                    steer_tx,
+                },
+            );
+        }
+        let _turn_guard = ActiveTurnGuard {
+            store: self,
+            session_id: session_id.to_string(),
+            turn_id: turn_id.clone(),
+        };
+        let mut steering_notes: Vec<String> = Vec::new();
+
         for step_idx in 0..MAX_AGENT_STEPS {
+            if turn_cancelled.load(Ordering::SeqCst) {
+                final_reply = Some("Stopped — ready for your next direction.".to_string());
+                break;
+            }
+            while let Ok(note) = steer_rx.try_recv() {
+                steering_notes.push(note);
+            }
+
             // Keep only the last 2 step results in full to avoid quadratic context growth.
             let compact_steps: Vec<Value> = agent_steps
                 .iter()
@@ -6497,21 +6661,43 @@ Prefer reusing existing tokens & off-the-shelf components from `brief.pcComponen
                 })
                 .collect();
 
+            let steering_section = if steering_notes.is_empty() {
+                String::new()
+            } else {
+                let numbered: Vec<String> = steering_notes
+                    .iter()
+                    .enumerate()
+                    .map(|(i, s)| format!("{}. {s}", i + 1))
+                    .collect();
+                format!(
+                    "\n\nLIVE STEERING UPDATES FROM USER (received mid-turn — fold these into your current work or pivot cleanly if they changed direction):\n{}",
+                    numbered.join("\n")
+                )
+            };
+
             let user_prompt = format!(
-                "RECENT THREAD HISTORY:\n{}\n\nUSER REQUEST:\n{}\n\nSESSION BRIEF:\n{}\n\nPREVIOUS STEPS ({}/{}):\n{}\n\nReturn strict JSON for the next tool call or `{{\"done\":true,\"reply\":\"...\"}}`.",
+                "RECENT THREAD HISTORY:\n{}\n\nUSER REQUEST:\n{}{}\n\nSESSION BRIEF:\n{}\n\nPREVIOUS STEPS ({}/{}):\n{}\n\nReturn strict JSON for the next tool call or `{{\"done\":true,\"reply\":\"...\"}}`.",
                 serde_json::to_string(&recent_history).unwrap_or_else(|_| "[]".to_string()),
                 prompt,
+                steering_section,
                 serde_json::to_string(&brief).unwrap_or_default(),
                 step_idx,
                 MAX_AGENT_STEPS,
                 serde_json::to_string(&compact_steps).unwrap_or_else(|_| "[]".to_string()),
             );
 
-            let decision = match self
+            let vision_fut = self
                 .designer
-                .vision_json(AGENT_SYSTEM_PROMPT, &user_prompt, &current_images)
-                .await
-            {
+                .vision_json(AGENT_SYSTEM_PROMPT, &user_prompt, &current_images);
+            let decision_opt = tokio::select! {
+                _ = cancel_notify.notified() => None,
+                res = vision_fut => Some(res),
+            };
+            if turn_cancelled.load(Ordering::SeqCst) || decision_opt.is_none() {
+                final_reply = Some("Stopped — ready for your next direction.".to_string());
+                break;
+            }
+            let decision = match decision_opt.unwrap() {
                 Ok(v) => v,
                 Err(e) => {
                     self.remove_presence_connection(
@@ -6540,6 +6726,16 @@ Prefer reusing existing tokens & off-the-shelf components from `brief.pcComponen
                     .is_some_and(|a| a.eq_ignore_ascii_case("done"));
 
             if is_done {
+                // If a mid-turn steering update arrived while the model was finalizing,
+                // absorb it and take one more step instead of silently dropping it!
+                let mut late_steered = false;
+                while let Ok(note) = steer_rx.try_recv() {
+                    steering_notes.push(note);
+                    late_steered = true;
+                }
+                if late_steered && step_idx + 1 < MAX_AGENT_STEPS {
+                    continue;
+                }
                 final_reply = decision
                     .get("reply")
                     .or_else(|| decision.get("message"))
