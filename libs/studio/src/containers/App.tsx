@@ -56,7 +56,7 @@ export function App(props: {
   pcSearchSymbols?: LeftPcSearchSymbol[];
   pcProjectIndex?: PcProjectIndex | null;
   focusFilesSearchNonce?: number;
-  onSelectPcPage?: (path: string, focusComponent?: string) => void;
+  onSelectPcPage?: (path: string, focusComponent?: string, focusNodeId?: string) => void;
   onCreatePcPage?: (relPath: string) => void;
   onSendFeedback?: (
     message: string,

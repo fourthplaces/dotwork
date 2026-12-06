@@ -82,11 +82,26 @@ pub struct PcModuleImport {
     pub has_tokens: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ComponentRefMeta {
+    pub file: String,
+    pub name: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum HtmlNode {
     Element {
         source_id: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        virt_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source_file: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        instance_path: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        component_ref: Option<ComponentRefMeta>,
         tag: String,
         class_name: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -102,6 +117,12 @@ pub enum HtmlNode {
     },
     Text {
         source_id: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        virt_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source_file: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        instance_path: Vec<String>,
         value: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         prop_name: Option<String>,
@@ -177,6 +198,7 @@ pub fn lower_html_css(graph: &PcGraph) -> Result<HtmlCssOutput, String> {
         active_components: BTreeSet::new(),
         emitted_component_css: BTreeSet::new(),
         component_dynamic_vars: BTreeMap::new(),
+        instance_stack: Vec::new(),
     };
 
     // Emit `:root` CSS custom properties using canonical file-owned token names so global
@@ -379,6 +401,10 @@ pub fn lower_html_css(graph: &PcGraph) -> Result<HtmlCssOutput, String> {
             }
             let preview_el = HtmlNode::Element {
                 source_id: format!("{tok_id}:swatch"),
+                virt_id: format!("{tok_id}:swatch"),
+                source_file: Some(graph.entry.clone()),
+                instance_path: Vec::new(),
+                component_ref: None,
                 tag: "div".to_string(),
                 class_name: String::new(),
                 name: None,
@@ -390,6 +416,9 @@ pub fn lower_html_css(graph: &PcGraph) -> Result<HtmlCssOutput, String> {
                 } else {
                     vec![HtmlNode::Text {
                         source_id: format!("{tok_id}:preview-text"),
+                        virt_id: format!("{tok_id}:preview-text"),
+                        source_file: Some(graph.entry.clone()),
+                        instance_path: Vec::new(),
                         value: formatted.clone(),
                         prop_name: None,
                         class_name: None,
@@ -413,6 +442,10 @@ pub fn lower_html_css(graph: &PcGraph) -> Result<HtmlCssOutput, String> {
             );
             let meta_el = HtmlNode::Element {
                 source_id: format!("{tok_id}:meta"),
+                virt_id: format!("{tok_id}:meta"),
+                source_file: Some(graph.entry.clone()),
+                instance_path: Vec::new(),
+                component_ref: None,
                 tag: "div".to_string(),
                 class_name: String::new(),
                 name: None,
@@ -422,6 +455,10 @@ pub fn lower_html_css(graph: &PcGraph) -> Result<HtmlCssOutput, String> {
                 children: vec![
                     HtmlNode::Element {
                         source_id: format!("{tok_id}:name"),
+                        virt_id: format!("{tok_id}:name"),
+                        source_file: Some(graph.entry.clone()),
+                        instance_path: Vec::new(),
+                        component_ref: None,
                         tag: "div".to_string(),
                         class_name: String::new(),
                         name: None,
@@ -430,6 +467,9 @@ pub fn lower_html_css(graph: &PcGraph) -> Result<HtmlCssOutput, String> {
                         react_instance: None,
                         children: vec![HtmlNode::Text {
                             source_id: format!("{tok_id}:name-txt"),
+                            virt_id: format!("{tok_id}:name-txt"),
+                            source_file: Some(graph.entry.clone()),
+                            instance_path: Vec::new(),
                             value: display_name,
                             prop_name: None,
                             class_name: None,
@@ -437,6 +477,10 @@ pub fn lower_html_css(graph: &PcGraph) -> Result<HtmlCssOutput, String> {
                     },
                     HtmlNode::Element {
                         source_id: format!("{tok_id}:val"),
+                        virt_id: format!("{tok_id}:val"),
+                        source_file: Some(graph.entry.clone()),
+                        instance_path: Vec::new(),
+                        component_ref: None,
                         tag: "div".to_string(),
                         class_name: String::new(),
                         name: None,
@@ -445,6 +489,9 @@ pub fn lower_html_css(graph: &PcGraph) -> Result<HtmlCssOutput, String> {
                         react_instance: None,
                         children: vec![HtmlNode::Text {
                             source_id: format!("{tok_id}:val-txt"),
+                            virt_id: format!("{tok_id}:val-txt"),
+                            source_file: Some(graph.entry.clone()),
+                            instance_path: Vec::new(),
                             value: formatted,
                             prop_name: None,
                             class_name: None,
@@ -459,6 +506,10 @@ pub fn lower_html_css(graph: &PcGraph) -> Result<HtmlCssOutput, String> {
             );
             swatch_nodes.push(HtmlNode::Element {
                 source_id: tok_id.to_string(),
+                virt_id: tok_id.to_string(),
+                source_file: Some(graph.entry.clone()),
+                instance_path: Vec::new(),
+                component_ref: None,
                 tag: "div".to_string(),
                 class_name: String::new(),
                 name: None,
@@ -505,6 +556,10 @@ pub fn lower_html_css(graph: &PcGraph) -> Result<HtmlCssOutput, String> {
         );
         let board_node = HtmlNode::Element {
             source_id: format!("tokens-board:{}", graph.entry),
+            virt_id: format!("tokens-board:{}", graph.entry),
+            source_file: Some(graph.entry.clone()),
+            instance_path: Vec::new(),
+            component_ref: None,
             tag: "div".to_string(),
             class_name: String::new(),
             name: Some("TokensBoard".to_string()),
@@ -514,6 +569,10 @@ pub fn lower_html_css(graph: &PcGraph) -> Result<HtmlCssOutput, String> {
             children: vec![
                 HtmlNode::Element {
                     source_id: format!("tokens-board-title:{}", graph.entry),
+                    virt_id: format!("tokens-board-title:{}", graph.entry),
+                    source_file: Some(graph.entry.clone()),
+                    instance_path: Vec::new(),
+                    component_ref: None,
                     tag: "div".to_string(),
                     class_name: String::new(),
                     name: None,
@@ -522,6 +581,9 @@ pub fn lower_html_css(graph: &PcGraph) -> Result<HtmlCssOutput, String> {
                     react_instance: None,
                     children: vec![HtmlNode::Text {
                         source_id: format!("tokens-board-title-txt:{}", graph.entry),
+                        virt_id: format!("tokens-board-title-txt:{}", graph.entry),
+                        source_file: Some(graph.entry.clone()),
+                        instance_path: Vec::new(),
                         value: format!("Design Tokens · {}", graph.entry),
                         prop_name: None,
                         class_name: None,
@@ -529,6 +591,10 @@ pub fn lower_html_css(graph: &PcGraph) -> Result<HtmlCssOutput, String> {
                 },
                 HtmlNode::Element {
                     source_id: format!("tokens-board-grid:{}", graph.entry),
+                    virt_id: format!("tokens-board-grid:{}", graph.entry),
+                    source_file: Some(graph.entry.clone()),
+                    instance_path: Vec::new(),
+                    component_ref: None,
                     tag: "div".to_string(),
                     class_name: String::new(),
                     name: None,
@@ -629,6 +695,15 @@ struct CssLowerCtx<'a> {
     active_components: BTreeSet<(String, String)>,
     emitted_component_css: BTreeSet<(String, String)>,
     component_dynamic_vars: BTreeMap<(String, String), Vec<(String, String)>>,
+    instance_stack: Vec<String>,
+}
+
+fn make_virt_id(source_id: &str, instance_stack: &[String]) -> String {
+    if instance_stack.is_empty() {
+        source_id.to_string()
+    } else {
+        format!("{}.{source_id}", instance_stack.join("."))
+    }
 }
 
 fn extract_lowered_script(graph: &PcGraph, file: &str, decl: &ScriptDecl) -> Option<LoweredScript> {
@@ -757,6 +832,13 @@ impl<'a> CssLowerCtx<'a> {
                 if !self.active_components.insert(comp_key.clone()) {
                     return HtmlNode::Element {
                         source_id: el.id.clone(),
+                        virt_id: make_virt_id(&el.id, &self.instance_stack),
+                        source_file: Some(file.to_string()),
+                        instance_path: self.instance_stack.clone(),
+                        component_ref: Some(ComponentRefMeta {
+                            file: target_file,
+                            name: target_comp.name.clone(),
+                        }),
                         tag: "div".to_string(),
                         class_name: scoped_class(&owner_comp.name, &target_comp.name, &el.id),
                         name: None,
@@ -857,6 +939,12 @@ impl<'a> CssLowerCtx<'a> {
                 // even when the component is imported from another `.pc` file!
                 let need_target_base_css = self.emitted_component_css.insert(comp_key.clone());
                 let saved_dynamic_vars = std::mem::take(&mut self.current_dynamic_vars);
+                // Legacy Paperclip provenance invariant:
+                // Slotted `insert` children above were lowered with `caller_stack` (preserving caller provenance),
+                // and NOW we push `el.id` before lowering `target_render` so every expanded shadow descendant
+                // receives a globally unique `virt_id = "<inst1>.<inst2>.<leafId>"` and `instance_path`.
+                let caller_stack = self.instance_stack.clone();
+                self.instance_stack.push(el.id.clone());
                 let mut node = self.lower_element(
                     &target_file,
                     target_comp,
@@ -867,6 +955,7 @@ impl<'a> CssLowerCtx<'a> {
                     &child_slots,
                     &child_overrides,
                 );
+                self.instance_stack.pop();
                 if need_target_base_css {
                     self.emit_component_transitions(&target_file, target_comp, &base_target_root);
                     self.emit_component_blends(&target_file, target_comp, &base_target_root);
@@ -879,15 +968,29 @@ impl<'a> CssLowerCtx<'a> {
                 }
                 self.current_dynamic_vars = saved_dynamic_vars;
                 self.active_components.remove(&comp_key);
-                // Attach instance scope class + explicit boolean & exclusive variant classes + dynamic CSS vars
-                // to the mounted root, and preserve React component call metadata for TSX codegen.
+                // Attach instance provenance (caller `source_id`, `virt_id`, `source_file`, `instance_path`,
+                // `component_ref`), scope class, explicit boolean & exclusive variant classes, dynamic CSS vars,
+                // and React component call metadata for TSX codegen.
                 if let HtmlNode::Element {
+                    ref mut source_id,
+                    ref mut virt_id,
+                    ref mut source_file,
+                    ref mut instance_path,
+                    ref mut component_ref,
                     ref mut class_name,
                     ref mut attrs,
                     ref mut react_instance,
                     ..
                 } = node
                 {
+                    *source_id = el.id.clone();
+                    *virt_id = make_virt_id(&el.id, &caller_stack);
+                    *source_file = Some(file.to_string());
+                    *instance_path = caller_stack;
+                    *component_ref = Some(ComponentRefMeta {
+                        file: target_file.clone(),
+                        name: target_comp.name.clone(),
+                    });
                     let mut extra = vec![inst_scope.clone()];
                     let mut bool_variants = BTreeMap::new();
                     for v in &target_comp.variants {
@@ -1079,8 +1182,12 @@ impl<'a> CssLowerCtx<'a> {
         let mut children = Vec::new();
         if let Some(ref txt_expr) = override_text {
             let resolved = self.graph.resolve_expr(file, txt_expr);
+            let txt_sid = format!("{}:ovtext", el.id);
             children.push(HtmlNode::Text {
-                source_id: format!("{}:ovtext", el.id),
+                virt_id: make_virt_id(&txt_sid, &self.instance_stack),
+                source_id: txt_sid,
+                source_file: Some(file.to_string()),
+                instance_path: self.instance_stack.clone(),
                 value: expr_to_plain_text(&resolved),
                 prop_name: None,
                 class_name: None,
@@ -1102,6 +1209,10 @@ impl<'a> CssLowerCtx<'a> {
 
         HtmlNode::Element {
             source_id: el.id.clone(),
+            virt_id: make_virt_id(&el.id, &self.instance_stack),
+            source_file: Some(file.to_string()),
+            instance_path: self.instance_stack.clone(),
+            component_ref: None,
             tag: el.tag.clone(),
             class_name,
             name: el.name.clone(),
@@ -1166,6 +1277,9 @@ impl<'a> CssLowerCtx<'a> {
                 };
                 HtmlNode::Text {
                     source_id: id.clone(),
+                    virt_id: make_virt_id(id, &self.instance_stack),
+                    source_file: Some(file.to_string()),
+                    instance_path: self.instance_stack.clone(),
                     value: text_val,
                     prop_name,
                     class_name,
@@ -3265,5 +3379,147 @@ public component Card {
             "combo `dark + hovered` should emit combined forced-preview class:\n{}",
             out.css
         );
+    }
+
+    #[test]
+    fn bidirectional_provenance_tracks_cross_file_instances_and_preserves_slot_caller_origin() {
+        use super::{ComponentRefMeta, HtmlNode};
+
+        let ui_src = r#"
+target html
+
+public component Card {
+  render section cardRoot {
+    div innerBox {
+      slot body
+    }
+  }
+}
+"#;
+        let page_src = r#"
+target html
+import "./ui.pc" as ui
+
+public component Page {
+  render main pageRoot {
+    ui.Card firstCard {
+      insert body {
+        span callerBadge {
+          text "Hello"
+        }
+      }
+    }
+    ui.Card secondCard {
+      insert body {
+        span secondBadge {
+          text "World"
+        }
+      }
+    }
+  }
+}
+"#;
+        let loader = MemoryFileLoader::default()
+            .with_file("ui.pc", ui_src)
+            .with_file("page.pc", page_src);
+        let graph = PcGraph::load("page.pc", &loader).expect("load graph");
+        let out = lower_html_css(&graph).expect("lower html");
+        assert_eq!(out.components.len(), 1);
+        let page_root = &out.components[0].root;
+        let HtmlNode::Element {
+            source_file,
+            instance_path,
+            children,
+            ..
+        } = page_root
+        else {
+            panic!("expected page root element");
+        };
+        assert_eq!(source_file.as_deref(), Some("page.pc"));
+        assert!(instance_path.is_empty());
+        assert_eq!(children.len(), 2);
+
+        // First instance root must carry caller provenance + component_ref pointing to ui.pc::Card
+        let HtmlNode::Element {
+            source_id: first_sid,
+            virt_id: first_vid,
+            source_file: first_file,
+            instance_path: first_inst_path,
+            component_ref: first_cref,
+            children: first_children,
+            ..
+        } = &children[0]
+        else {
+            panic!("expected firstCard element");
+        };
+        assert_eq!(first_file.as_deref(), Some("page.pc"));
+        assert_eq!(first_vid, first_sid);
+        assert!(first_inst_path.is_empty());
+        assert_eq!(
+            first_cref.as_ref(),
+            Some(&ComponentRefMeta {
+                file: "ui.pc".to_string(),
+                name: "Card".to_string(),
+            })
+        );
+
+        // Second instance root has a distinct source_id & virt_id
+        let HtmlNode::Element {
+            source_id: second_sid,
+            virt_id: second_vid,
+            children: second_children,
+            ..
+        } = &children[1]
+        else {
+            panic!("expected secondCard element");
+        };
+        assert_ne!(first_sid, second_sid);
+        assert_ne!(first_vid, second_vid);
+
+        // Inner shadow `innerBox` nodes from ui.pc share AST source_id, but get unique virt_ids & instance_paths!
+        let HtmlNode::Element {
+            source_id: inner1_sid,
+            virt_id: inner1_vid,
+            source_file: inner1_file,
+            instance_path: inner1_path,
+            children: inner1_children,
+            ..
+        } = &first_children[0]
+        else {
+            panic!("expected first innerBox");
+        };
+        let HtmlNode::Element {
+            source_id: inner2_sid,
+            virt_id: inner2_vid,
+            source_file: inner2_file,
+            instance_path: inner2_path,
+            ..
+        } = &second_children[0]
+        else {
+            panic!("expected second innerBox");
+        };
+        assert_eq!(inner1_sid, inner2_sid, "same AST node in ui.pc");
+        assert_ne!(inner1_vid, inner2_vid, "unique virt_ids per instance");
+        assert_eq!(inner1_vid, &format!("{first_sid}.{inner1_sid}"));
+        assert_eq!(inner2_vid, &format!("{second_sid}.{inner2_sid}"));
+        assert_eq!(inner1_file.as_deref(), Some("ui.pc"));
+        assert_eq!(inner2_file.as_deref(), Some("ui.pc"));
+        assert_eq!(inner1_path, &vec![first_sid.clone()]);
+        assert_eq!(inner2_path, &vec![second_sid.clone()]);
+
+        // Slotted `callerBadge` inside `innerBox` MUST preserve caller provenance (`page.pc`, empty instance_path)!
+        let HtmlNode::Element {
+            source_id: badge_sid,
+            virt_id: badge_vid,
+            source_file: badge_file,
+            instance_path: badge_path,
+            ..
+        } = &inner1_children[0]
+        else {
+            panic!("expected callerBadge inside slot");
+        };
+        assert_eq!(badge_file.as_deref(), Some("page.pc"));
+        assert!(badge_path.is_empty(), "slotted caller node keeps caller instance_path");
+        assert_eq!(badge_vid, badge_sid);
     }
 }

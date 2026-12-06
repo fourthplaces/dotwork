@@ -433,6 +433,9 @@ fn diff_node(
     match (prev, next) {
         (
             HtmlNode::Element {
+                source_id: psid,
+                virt_id: pvid,
+                component_ref: pcref,
                 tag: pt,
                 class_name: pc,
                 attrs: pa,
@@ -440,13 +443,16 @@ fn diff_node(
                 ..
             },
             HtmlNode::Element {
+                source_id: nsid,
+                virt_id: nvid,
+                component_ref: ncref,
                 tag: nt,
                 class_name: nc,
                 attrs: na,
                 children: nch,
                 ..
             },
-        ) if pt == nt => {
+        ) if pt == nt && psid == nsid && pvid == nvid && pcref == ncref => {
             if pc != nc {
                 patches.push(HtmlPatch::SetClass {
                     frame,
@@ -608,14 +614,19 @@ fn build_node(frame: usize, path: &[usize], node: &HtmlNode) -> RenderedNode {
     match node {
         HtmlNode::Element {
             source_id,
+            virt_id,
+            instance_path,
+            component_ref,
             tag,
             name,
             children,
             ..
         } => {
-            let label = match name {
-                Some(n) => format!("{tag} {n}"),
-                None => tag.clone(),
+            let label = match (component_ref, name) {
+                (Some(cref), Some(n)) => format!("{} {n}", cref.name),
+                (Some(cref), None) => cref.name.clone(),
+                (None, Some(n)) => format!("{tag} {n}"),
+                (None, None) => tag.clone(),
             };
             let child_nodes = children
                 .iter()
@@ -629,21 +640,31 @@ fn build_node(frame: usize, path: &[usize], node: &HtmlNode) -> RenderedNode {
             RenderedNode {
                 id,
                 source_id: source_id.clone(),
-                instance_id: None,
+                instance_id: (!virt_id.is_empty() && (!instance_path.is_empty() || component_ref.is_some()))
+                    .then(|| virt_id.clone()),
                 label,
-                kind: format!("html:{tag}"),
+                kind: if component_ref.is_some() {
+                    "html:instance".to_string()
+                } else {
+                    format!("html:{tag}")
+                },
                 mount_target: None,
                 children: child_nodes,
             }
         }
         HtmlNode::Text {
-            source_id, value, ..
+            source_id,
+            virt_id,
+            instance_path,
+            value,
+            ..
         } => {
             let preview: String = value.chars().take(28).collect();
             RenderedNode {
                 id,
                 source_id: source_id.clone(),
-                instance_id: None,
+                instance_id: (!virt_id.is_empty() && !instance_path.is_empty())
+                    .then(|| virt_id.clone()),
                 label: format!("\"{preview}\""),
                 kind: "html:text".to_string(),
                 mount_target: None,

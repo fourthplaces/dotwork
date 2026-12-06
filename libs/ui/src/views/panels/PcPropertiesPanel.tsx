@@ -25,6 +25,7 @@ export type PcInspectorAttrItem = {
 export type PcInspectorUsedByItem = {
   file: string;
   component?: string | null;
+  nodeId?: string | null;
 };
 
 export type PcInspectorFrameBounds = {
@@ -50,7 +51,7 @@ export type PcPropertiesPanelProps = {
   onRemoveStyleDecl?: (nodeId: string, property: string) => void;
   onSetAttr?: (nodeId: string, attrName: string, rawValue: string) => void;
   onRemoveAttr?: (nodeId: string, attrName: string) => void;
-  onJumpToUsage?: (file: string, component?: string | null) => void;
+  onJumpToUsage?: (file: string, component?: string | null, nodeId?: string | null) => void;
 };
 
 const INPUT_STYLE: React.CSSProperties = {
@@ -548,7 +549,7 @@ export function PcPropertiesPanel(props: PcPropertiesPanelProps) {
                 root={{
                   'data-testid': `pc-used-by-${base}`,
                   title: `Open ${u.file}${u.component ? ` (${u.component})` : ''}`,
-                  onClick: () => onJumpToUsage?.(u.file, u.component),
+                  onClick: () => onJumpToUsage?.(u.file, u.component, u.nodeId),
                 }}
               />
             );

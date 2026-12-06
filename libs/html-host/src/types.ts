@@ -16,10 +16,19 @@ export type HtmlCssRule = {
   declarations: Array<[string, string]>;
 };
 
+export type HtmlComponentRefMeta = {
+  file: string;
+  name: string;
+};
+
 export type HtmlNode =
   | {
       kind: 'element';
       sourceId: string;
+      virtId?: string;
+      sourceFile?: string;
+      instancePath?: string[];
+      componentRef?: HtmlComponentRefMeta;
       tag: string;
       className: string;
       name?: string;
@@ -29,6 +38,9 @@ export type HtmlNode =
   | {
       kind: 'text';
       sourceId: string;
+      virtId?: string;
+      sourceFile?: string;
+      instancePath?: string[];
       value: string;
       propName?: string;
       className?: string;

@@ -545,8 +545,20 @@ export class HtmlPatchSurface {
           left: parseFloat(cs.marginLeft) || 0,
         };
       }
-      nodeRects[nodeId] = { nodeId, sourceId, bounds, padding, margin, zOrder };
+      const rectEntry: NodeRect = { nodeId, sourceId, bounds, padding, margin, zOrder };
+      nodeRects[nodeId] = rectEntry;
       boxes[nodeId] = bounds;
+      const virtId = el.getAttribute('data-pc-virt-id');
+      if (virtId && !(virtId in boxes)) {
+        boxes[virtId] = bounds;
+        nodeRects[virtId] = rectEntry;
+      }
+      const instPath = el.getAttribute('data-pc-instance-path');
+      // Index direct entry-file AST sourceIds (non-shadow) for O(1) AST -> canvas rect lookup
+      if (sourceId && !instPath && !(sourceId in boxes)) {
+        boxes[sourceId] = bounds;
+        nodeRects[sourceId] = rectEntry;
+      }
     });
 
     return { nodeRects, boxes };
@@ -967,6 +979,15 @@ export class HtmlPatchSurface {
         const el = this.doc.createElement(node.tag);
         el.setAttribute('data-pc-node-id', nodeId);
         el.setAttribute('data-pc-source-id', node.sourceId);
+        if (node.virtId) el.setAttribute('data-pc-virt-id', node.virtId);
+        if (node.sourceFile) el.setAttribute('data-pc-source-file', node.sourceFile);
+        if (node.instancePath && node.instancePath.length > 0) {
+          el.setAttribute('data-pc-instance-path', node.instancePath.join('.'));
+        }
+        if (node.componentRef) {
+          el.setAttribute('data-pc-component-ref-file', node.componentRef.file);
+          el.setAttribute('data-pc-component-ref-name', node.componentRef.name);
+        }
         if (node.name) el.setAttribute('data-pc-name', node.name);
         if (node.className) {
           el.setAttribute('data-pc-base-class', node.className);
@@ -987,6 +1008,11 @@ export class HtmlPatchSurface {
           const span = this.doc.createElement('span');
           span.setAttribute('data-pc-node-id', nodeId);
           span.setAttribute('data-pc-source-id', node.sourceId);
+          if (node.virtId) span.setAttribute('data-pc-virt-id', node.virtId);
+          if (node.sourceFile) span.setAttribute('data-pc-source-file', node.sourceFile);
+          if (node.instancePath && node.instancePath.length > 0) {
+            span.setAttribute('data-pc-instance-path', node.instancePath.join('.'));
+          }
           span.setAttribute('data-pc-base-class', node.className);
           span.className = node.className;
           span.textContent = node.value;

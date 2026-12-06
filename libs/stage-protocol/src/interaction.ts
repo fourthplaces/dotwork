@@ -15,8 +15,12 @@ export type NodeRef = {
   runtimeId: string;
   /** Optional `.pc` AST provenance (non-unique across multiple instances). */
   sourceId?: string;
+  /** Optional `.pc` file path owning `sourceId`. */
+  sourceFile?: string;
   /** Optional call-site chain for instance-scoped override edits. */
   instancePath?: readonly string[];
+  /** Optional defining component metadata when this node is a component instance root. */
+  componentRef?: { file: string; name: string };
 };
 
 /** 3D coordinate vector for spatial3d targets (Three.js, WebGPU 3D, RealityKit). */

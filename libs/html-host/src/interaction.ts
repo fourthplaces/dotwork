@@ -140,6 +140,15 @@ function classifyElement(
     const comp = el.getAttribute('data-pc-mount-component') ?? 'Mount';
     return { role: 'mount', label: `${comp} · ${mountTarget}`, tone: 'component' };
   }
+  const compRefName = el.getAttribute('data-pc-component-ref-name');
+  if (compRefName) {
+    const explicit = el.getAttribute('data-pc-name');
+    return {
+      role: 'instance',
+      label: explicit ? `${explicit} · ${compRefName}` : compRefName,
+      tone: 'component',
+    };
+  }
   const frameMatch = /^frame:(\d+)$/.exec(nodeId);
   if (frameMatch) {
     const idx = Number(frameMatch[1]);
@@ -178,6 +187,13 @@ export function createHtmlInteractionHost(opts: {
   ): HitCandidate => {
     const runtimeId = el.getAttribute('data-pc-node-id') ?? '';
     const sourceId = el.getAttribute('data-pc-source-id') ?? undefined;
+    const sourceFile = el.getAttribute('data-pc-source-file') ?? undefined;
+    const rawInstPath = el.getAttribute('data-pc-instance-path');
+    const instancePath = rawInstPath ? rawInstPath.split('.').filter(Boolean) : undefined;
+    const compRefFile = el.getAttribute('data-pc-component-ref-file');
+    const compRefName = el.getAttribute('data-pc-component-ref-name');
+    const componentRef =
+      compRefFile && compRefName ? { file: compRefFile, name: compRefName } : undefined;
     const { role, label, tone } = classifyElement(el, runtimeId, surface);
     const ref: NodeRef = {
       targetId: 'html',
@@ -185,6 +201,9 @@ export function createHtmlInteractionHost(opts: {
       mountPath: [],
       runtimeId,
       sourceId,
+      sourceFile,
+      instancePath,
+      componentRef,
     };
     const resolvedTone = intentTone ?? tone;
     return {
@@ -357,10 +376,22 @@ export function createHtmlInteractionHost(opts: {
       // 4. Paperclip selection intent resolution:
       //    - `deep-select` (Cmd-click): always pick deepest leaf candidate.
       //    - `drill-in` (double-click): step one level deeper from currentSelection if on path.
-      //    - `hover` / `select`: prefer deepest meaningful element (skipping transparent `slot` wrappers on plain hover/click unless it's the only match).
+      //    - `hover` / `select`: prefer deepest meaningful element in the caller file.
+      //      If the deepest hit lives inside an expanded component instance's shadow subtree
+      //      (non-empty `instancePath`), stop at the outermost owning `instance` root in the caller
+      //      file (caller-slotted `insert` children have empty `instancePath`, so they stay directly
+      //      selectable!).
       let winning = path[path.length - 1]!;
       if (request.intent === 'drill-in' && request.currentSelection) {
-        const curIdx = path.findIndex((c) => c.ref.runtimeId === request.currentSelection!.runtimeId);
+        const curRuntime = request.currentSelection.runtimeId;
+        const curSource = request.currentSelection.sourceId;
+        const curIdx = path.findIndex(
+          (c) =>
+            c.ref.runtimeId === curRuntime ||
+            (c.ref.sourceId &&
+              (!c.ref.instancePath || c.ref.instancePath.length === 0) &&
+              (c.ref.sourceId === curRuntime || (curSource && c.ref.sourceId === curSource))),
+        );
         if (curIdx >= 0 && curIdx < path.length - 1) {
           winning = path[curIdx + 1]!;
         }
@@ -369,6 +400,16 @@ export function createHtmlInteractionHost(opts: {
           if (path[i]!.role !== 'slot') {
             winning = path[i]!;
             break;
+          }
+        }
+        if (winning.ref.instancePath && winning.ref.instancePath.length > 0) {
+          const outerInstance = path.find(
+            (c) =>
+              c.role === 'instance' &&
+              (!c.ref.instancePath || c.ref.instancePath.length === 0),
+          );
+          if (outerInstance) {
+            winning = outerInstance;
           }
         }
       }

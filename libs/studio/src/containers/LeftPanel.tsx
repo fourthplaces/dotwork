@@ -46,7 +46,7 @@ export function LeftPanel(
     activePcPagePath?: string | null;
     pcSearchSymbols?: LeftPcSearchSymbol[];
     focusFilesSearchNonce?: number;
-    onSelectPcPage?: (path: string, focusComponent?: string) => void;
+    onSelectPcPage?: (path: string, focusComponent?: string, focusNodeId?: string) => void;
     onCreatePcPage?: (relPath: string) => void;
   } = {},
 ) {

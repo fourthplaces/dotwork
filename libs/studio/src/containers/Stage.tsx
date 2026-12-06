@@ -60,7 +60,7 @@ export function Stage(props: {
   onCaptureFilmstrip?: () => void;
   onScrubFilmstripTime?: (timeSecs: number) => void;
   onPcLayerMutate?: (op: PcMutationOp, label?: string) => void;
-  onSelectPcPage?: (path: string, focusComponent?: string) => void;
+  onSelectPcPage?: (path: string, focusComponent?: string, focusNodeId?: string) => void;
   engineRegistry?: RenderEngineRegistry;
   stageHost?: StageHost | null;
   activeDragSource?: DropSource | null;
@@ -453,9 +453,21 @@ export function Stage(props: {
                 : null
             }
             onCanvasClick={(point, altKey) => send({ type: 'ui/canvasClicked', point, altKey })}
-            onSelectRef={(ref) =>
-              send({ type: 'ui/entitySelected', entityId: ref?.runtimeId ?? null })
-            }
+            onSelectRef={(ref) => {
+              if (!ref) {
+                send({ type: 'ui/entitySelected', entityId: null });
+                return;
+              }
+              const isRootFrame = /^frame:\d+$/.test(ref.runtimeId);
+              const isCallerAstNode =
+                !isRootFrame &&
+                Boolean(ref.sourceId) &&
+                (!ref.instancePath || ref.instancePath.length === 0);
+              send({
+                type: 'ui/entitySelected',
+                entityId: isCallerAstNode ? ref.sourceId! : ref.runtimeId,
+              });
+            }}
             onSelectFrame={(frameId) =>
               send({ type: 'ui/entitySelected', entityId: frameId })
             }
@@ -586,16 +598,21 @@ export function Stage(props: {
               canvasMenu ? (() => {
                 const menuNode = resolvePcNodeByRuntimeId(
                   pcTree,
-                  canvasMenu.ref?.runtimeId ?? selectedEntityId,
+                  (canvasMenu.ref?.sourceId &&
+                  (!canvasMenu.ref.instancePath || canvasMenu.ref.instancePath.length === 0)
+                    ? canvasMenu.ref.sourceId
+                    : canvasMenu.ref?.runtimeId) ?? selectedEntityId,
                 );
                 const targetBox =
                   (canvasMenu.ref?.runtimeId ? stageRects[canvasMenu.ref.runtimeId] : null) ??
+                  (canvasMenu.ref?.sourceId ? stageRects[canvasMenu.ref.sourceId] : null) ??
                   selected?.box ??
                   null;
                 const instanceCompDef =
-                  menuNode?.kind === 'instance' && menuNode.componentRef
+                  canvasMenu.ref?.componentRef ??
+                  (menuNode?.kind === 'instance' && menuNode.componentRef
                     ? pcInterface?.components?.find((c) => c.name === menuNode.componentRef) ?? null
-                    : null;
+                    : null);
                 return (
                   <>
                     <div

@@ -2474,13 +2474,13 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
     );
 
     const handleSelectPcPage = useCallback(
-      (path: string, focusComponent?: string) => {
+      (path: string, focusComponent?: string, focusNodeId?: string) => {
         if (!sessionClient) return;
         const clean = path.replace(/^\/+/, '').replace(/^pc\//, '');
         activePcPathRef.current = clean;
         setActivePcPath(clean);
         setPcPages((prev) => prev.map((e) => ({ ...e, active: e.path === clean })));
-        machine.dispatch({ type: 'ui/entitySelected', entityId: null });
+        machine.dispatch({ type: 'ui/entitySelected', entityId: focusNodeId ?? null });
 
         const targetEntry = pcPages.find((e) => e.path === clean);
         const st = machine.getState();
@@ -2517,7 +2517,9 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
                 });
               }
               let targetFrameId: string | null = null;
-              if (focusComponent) {
+              if (focusNodeId) {
+                machine.dispatch({ type: 'ui/entitySelected', entityId: focusNodeId });
+              } else if (focusComponent) {
                 const payloadObj = compiled.payload as { components?: Array<{ name: string }> };
                 const compIdx = (payloadObj.components ?? []).findIndex(
                   (c) => c.name === focusComponent,
@@ -2527,10 +2529,18 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
                   machine.dispatch({ type: 'ui/entitySelected', entityId: targetFrameId });
                 }
               }
-              // Auto-fit & center the newly switched page's artboards once DOM rects settle
+              // Auto-fit & center the newly switched page's target instance or artboards once DOM rects settle
               void waitAnimationFrames(2, 160).then(() => {
                 if (activePcPathRef.current !== clean) return;
                 const rects = machine.getState().stage.rects;
+                if (focusNodeId && rects[focusNodeId]) {
+                  machine.dispatch({
+                    type: 'ui/canvasCenterBox',
+                    box: rects[focusNodeId],
+                    fitZoom: false,
+                  });
+                  return;
+                }
                 if (targetFrameId && rects[targetFrameId]) {
                   machine.dispatch({
                     type: 'ui/canvasCenterBox',

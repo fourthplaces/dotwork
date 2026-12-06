@@ -85,7 +85,7 @@ export function RightPanel(props: {
   onPcLayerMutate?: (op: PcMutationOp, label?: string) => void;
   pcProjectIndex?: PcProjectIndex | null;
   activePcPagePath?: string | null;
-  onSelectPcPage?: (path: string, focusComponent?: string) => void;
+  onSelectPcPage?: (path: string, focusComponent?: string, focusNodeId?: string) => void;
   onSendFeedback?: (
     message: string,
     options?: { category?: string; fileGithubIssue?: boolean; contextText?: string },
@@ -506,7 +506,7 @@ export function RightPanel(props: {
     if (selectedCompName && props.pcProjectIndex?.componentUsedBy) {
       const hits = props.pcProjectIndex.componentUsedBy[`${activeEntryFile}::${selectedCompName}`];
       for (const h of hits ?? []) {
-        out.push({ file: h.file, component: h.component });
+        out.push({ file: h.file, component: h.component, nodeId: h.nodeId ?? null });
       }
     }
     if (out.length === 0 && props.pcProjectIndex?.importersByFile) {
@@ -607,7 +607,8 @@ export function RightPanel(props: {
         }
         onJumpToUsage={
           props.onSelectPcPage
-            ? (file, comp) => props.onSelectPcPage!(file, comp ?? undefined)
+            ? (file, comp, nodeId) =>
+                props.onSelectPcPage!(file, comp ?? undefined, nodeId ?? undefined)
             : undefined
         }
       />

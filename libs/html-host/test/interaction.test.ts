@@ -252,3 +252,122 @@ test('html-host StageInteractionHost supports hitTest, Option-measure with token
 
   host.dispose();
 });
+
+test('HtmlInteractionHost: instance-first selection stops at component boundary while slotted caller children stay directly selectable', async () => {
+  const doc = new FakeDoc();
+  const container = doc.createElement('div');
+  const registry = new RenderEngineRegistry().register(htmlEnginePlugin);
+  const host = createHtmlStageHost({ registry }, { useShadowDom: false });
+  assert.ok(host.interaction);
+  host.authoring?.attachSurfaceElement?.('main', container as unknown as HTMLElement);
+
+  const payload: HtmlCssOutput = {
+    components: [
+      {
+        name: 'Page',
+        isPublic: true,
+        variants: [],
+        rootClass: 'Page_root',
+        root: {
+          kind: 'element',
+          sourceId: 'page_root',
+          virtId: 'page_root',
+          sourceFile: 'page.pc',
+          tag: 'main',
+          className: 'Page_root',
+          children: [
+            {
+              kind: 'element',
+              sourceId: 'inst_card_1',
+              virtId: 'inst_card_1',
+              sourceFile: 'page.pc',
+              componentRef: { file: 'ui.pc', name: 'Card' },
+              tag: 'section',
+              name: 'heroCard',
+              className: 'Card_root',
+              children: [
+                {
+                  kind: 'element',
+                  sourceId: 'card_inner',
+                  virtId: 'inst_card_1.card_inner',
+                  sourceFile: 'ui.pc',
+                  instancePath: ['inst_card_1'],
+                  tag: 'div',
+                  className: 'Card_inner',
+                  children: [
+                    {
+                      kind: 'element',
+                      sourceId: 'caller_badge',
+                      virtId: 'caller_badge',
+                      sourceFile: 'page.pc',
+                      tag: 'span',
+                      name: 'callerBadge',
+                      className: 'Page_badge',
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      },
+    ],
+    frames: [],
+    rules: [],
+    keyframes: [],
+    css: '',
+  };
+
+  host.send({ kind: 'applyPayload', payload });
+
+  const rootEl = container.querySelector('[data-pc-stage-root="true"]')!;
+  rootEl.rect = { left: 0, top: 0, width: 800, height: 600, right: 800, bottom: 600 };
+
+  const pageEl = rootEl.querySelector('[data-pc-node-id="frame:0"]')!;
+  pageEl.rect = { left: 0, top: 0, width: 600, height: 400, right: 600, bottom: 400 };
+
+  const cardInstEl = rootEl.querySelector('[data-pc-node-id="frame:0/0"]')!;
+  cardInstEl.rect = { left: 20, top: 20, width: 320, height: 180, right: 340, bottom: 200 };
+
+  const shadowInnerEl = rootEl.querySelector('[data-pc-node-id="frame:0/0.0"]')!;
+  shadowInnerEl.rect = { left: 30, top: 30, width: 300, height: 160, right: 330, bottom: 190 };
+
+  const slottedBadgeEl = rootEl.querySelector('[data-pc-node-id="frame:0/0.0.0"]')!;
+  slottedBadgeEl.rect = { left: 40, top: 40, width: 80, height: 24, right: 120, bottom: 64 };
+
+  // 1. Clicking shadow chrome inside `heroCard` stops at the outermost instance boundary (`inst_card_1`)
+  const hitShadow = await host.interaction.hitTest({
+    requestId: 10,
+    surfaceId: 'main',
+    point: { x: 250, y: 120 },
+    intent: 'select',
+  });
+  assert.equal(hitShadow.target?.role, 'instance');
+  assert.equal(hitShadow.target?.ref.sourceId, 'inst_card_1');
+  assert.equal(hitShadow.target?.ref.sourceFile, 'page.pc');
+  assert.deepEqual(hitShadow.target?.ref.componentRef, { file: 'ui.pc', name: 'Card' });
+
+  // 2. Cmd-clicking (`deep-select`) reaches inside the shadow subtree with exact `instancePath`
+  const hitDeep = await host.interaction.hitTest({
+    requestId: 11,
+    surfaceId: 'main',
+    point: { x: 250, y: 120 },
+    intent: 'deep-select',
+  });
+  assert.equal(hitDeep.target?.ref.sourceId, 'card_inner');
+  assert.equal(hitDeep.target?.ref.sourceFile, 'ui.pc');
+  assert.deepEqual(hitDeep.target?.ref.instancePath, ['inst_card_1']);
+
+  // 3. Clicking a caller-slotted child (`callerBadge`, empty instancePath) selects it directly!
+  const hitSlotted = await host.interaction.hitTest({
+    requestId: 12,
+    surfaceId: 'main',
+    point: { x: 60, y: 50 },
+    intent: 'select',
+  });
+  assert.equal(hitSlotted.target?.ref.sourceId, 'caller_badge');
+  assert.equal(hitSlotted.target?.ref.sourceFile, 'page.pc');
+  assert.equal(hitSlotted.target?.ref.instancePath, undefined);
+
+  host.dispose();
+});
