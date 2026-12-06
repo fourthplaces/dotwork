@@ -165,3 +165,106 @@ public component MenuHeading {
     }
   }
 }
+
+/**
+ * Unified collapsible sidebar section panel used consistently across Left (`Pages`, `Layers`,
+ * `Components`) and Right (`Properties`, `Style`, `Attributes`, `Used by`) sidebars.
+ * @aka("sidebar panel", "collapsible panel", "section panel", "pages panel", "layers panel", "components panel")
+ */
+public component SidebarSectionPanel {
+  variant collapsed
+  variant fill
+  variant headHovered trigger { ":hover" }
+
+  render section root {
+    style {
+      display: flex
+      flexDirection: column
+      minHeight: 0
+      flexShrink: 0
+      borderBottom: { width: 1px, style: solid, color: theme.border }
+    }
+    style variant fill {
+      flex: "1 1 0"
+    }
+    style variant fill + collapsed {
+      flex: "0 0 auto"
+    }
+
+    div header {
+      style {
+        display: flex
+        alignItems: center
+        gap: theme.space02
+        minHeight: 32px
+        padding: { top: theme.space02, right: theme.space03, bottom: theme.space02, left: theme.space03 }
+        userSelect: none
+        flexShrink: 0
+      }
+
+      button toggleBtn(type: "button") {
+        style {
+          display: inline-flex
+          alignItems: center
+          gap: 5px
+          minWidth: 0
+          padding: 0
+          border: none
+          background: transparent
+          color: theme.muted
+          font: { family: inherit, size: theme.text2xs, weight: 600, letterSpacing: 0.05em }
+          textTransform: uppercase
+          cursor: pointer
+          transition: color 100ms ease
+        }
+        style variant headHovered {
+          color: theme.ink
+        }
+
+        slot chevron
+        span title {
+          style {
+            overflow: hidden
+            textOverflow: ellipsis
+            whiteSpace: nowrap
+          }
+          slot title {
+            text "Section"
+          }
+        }
+        slot count
+      }
+
+      div headerRight {
+        style {
+          display: inline-flex
+          alignItems: center
+          gap: theme.space02
+          marginLeft: auto
+          minWidth: 0
+          flexShrink: 0
+        }
+        slot actions
+      }
+    }
+
+    div body {
+      style {
+        display: flex
+        flexDirection: column
+        gap: 2px
+        minHeight: 0
+        overflowY: auto
+        overflowX: hidden
+        padding: { top: 2px, right: theme.space02, bottom: theme.space03, left: theme.space02 }
+      }
+      style variant fill {
+        flex: "1 1 0"
+      }
+      style variant collapsed {
+        display: none
+      }
+      slot children
+    }
+  }
+}

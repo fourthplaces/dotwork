@@ -1,11 +1,10 @@
 import { useEffect, useState } from 'react';
-import { IconPlus } from '../../primitives/Icons.tsx';
+import { IconChevron, IconPlus } from '../../primitives/Icons.tsx';
 import { RowIconAction } from '../../studio-ui.dotproj/pc/left-sidebar.pc.tsx';
-import { BadgePill } from '../../studio-ui.dotproj/pc/primitives.pc.tsx';
+import { BadgePill, SidebarSectionPanel } from '../../studio-ui.dotproj/pc/primitives.pc.tsx';
 import {
   DeclOriginCard,
   DeclProvenancePill,
-  PcPropSection,
   UsedByRow,
 } from '../../studio-ui.dotproj/pc/right-panel.pc.tsx';
 
@@ -132,6 +131,9 @@ export function PcPropertiesPanel(props: PcPropertiesPanelProps) {
   } = props;
 
   const [expandedDecl, setExpandedDecl] = useState<string | null>(null);
+  const [collapsedSections, setCollapsedSections] = useState<Record<string, boolean>>({});
+  const toggleSection = (key: string) =>
+    setCollapsedSections((prev) => ({ ...prev, [key]: !prev[key] }));
   const [addingStyle, setAddingStyle] = useState(false);
   const [newPropName, setNewPropName] = useState('');
   const [newPropVal, setNewPropVal] = useState('');
@@ -192,9 +194,13 @@ export function PcPropertiesPanel(props: PcPropertiesPanelProps) {
 
       {/* Node Identity & Frame Bounds */}
       {nodeId ? (
-        <PcPropSection
+        <SidebarSectionPanel
+          collapsed={Boolean(collapsedSections.props)}
+          toggleBtn={{ onClick: () => toggleSection('props') }}
+          chevron={<IconChevron open={!collapsedSections.props} />}
           title="Properties"
           actions={nodeTag ? <BadgePill>{nodeTag}</BadgePill> : null}
+          body={{ style: { gap: '6px', padding: '4px 10px 10px' } }}
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <span style={{ width: 52, fontSize: 11, opacity: 0.65, flexShrink: 0 }}>Id</span>
@@ -244,13 +250,18 @@ export function PcPropertiesPanel(props: PcPropertiesPanelProps) {
               ))}
             </div>
           ) : null}
-        </PcPropSection>
+        </SidebarSectionPanel>
       ) : null}
 
       {/* Style Declarations with Inherited / Overridden / Token Provenance */}
       {nodeId && (styles.length > 0 || onSetStyleDecl) ? (
-        <PcPropSection
+        <SidebarSectionPanel
+          collapsed={Boolean(collapsedSections.style)}
+          toggleBtn={{ onClick: () => toggleSection('style') }}
+          chevron={<IconChevron open={!collapsedSections.style} />}
           title="Style"
+          count={styles.length > 0 ? <BadgePill>{styles.length}</BadgePill> : null}
+          body={{ style: { gap: '6px', padding: '4px 10px 10px' } }}
           actions={
             <>
               {activeVariantCombo.length > 0 ? (
@@ -262,7 +273,11 @@ export function PcPropertiesPanel(props: PcPropertiesPanelProps) {
                     title: 'Add style declaration',
                     'aria-label': 'Add style declaration',
                     'data-testid': 'pc-style-add-btn',
-                    onClick: () => setAddingStyle((v) => !v),
+                    onClick: (e) => {
+                      e.stopPropagation();
+                      setCollapsedSections((p) => ({ ...p, style: false }));
+                      setAddingStyle((v) => !v);
+                    },
                   }}
                 >
                   <IconPlus />
@@ -393,13 +408,18 @@ export function PcPropertiesPanel(props: PcPropertiesPanelProps) {
           {styles.length === 0 && !addingStyle ? (
             <div style={{ fontSize: 11, opacity: 0.5 }}>No authored styles on this node</div>
           ) : null}
-        </PcPropSection>
+        </SidebarSectionPanel>
       ) : null}
 
       {/* Node Attributes / Args */}
       {nodeId && (attributes.length > 0 || onSetAttr) ? (
-        <PcPropSection
+        <SidebarSectionPanel
+          collapsed={Boolean(collapsedSections.attrs)}
+          toggleBtn={{ onClick: () => toggleSection('attrs') }}
+          chevron={<IconChevron open={!collapsedSections.attrs} />}
           title="Attributes"
+          count={attributes.length > 0 ? <BadgePill>{attributes.length}</BadgePill> : null}
+          body={{ style: { gap: '6px', padding: '4px 10px 10px' } }}
           actions={
             onSetAttr ? (
               <RowIconAction
@@ -407,7 +427,11 @@ export function PcPropertiesPanel(props: PcPropertiesPanelProps) {
                   title: 'Add attribute',
                   'aria-label': 'Add attribute',
                   'data-testid': 'pc-attr-add-btn',
-                  onClick: () => setAddingAttr((v) => !v),
+                  onClick: (e) => {
+                    e.stopPropagation();
+                    setCollapsedSections((p) => ({ ...p, attrs: false }));
+                    setAddingAttr((v) => !v);
+                  },
                 }}
               >
                 <IconPlus />
@@ -501,14 +525,17 @@ export function PcPropertiesPanel(props: PcPropertiesPanelProps) {
               </button>
             </form>
           ) : null}
-        </PcPropSection>
+        </SidebarSectionPanel>
       ) : null}
 
       {/* Used by (cross-file importers & component callers) */}
       {usedBy.length > 0 ? (
-        <PcPropSection
+        <SidebarSectionPanel
+          collapsed={Boolean(collapsedSections.usedBy)}
+          toggleBtn={{ onClick: () => toggleSection('usedBy') }}
+          chevron={<IconChevron open={!collapsedSections.usedBy} />}
           title="Used by"
-          actions={<BadgePill>{usedBy.length}</BadgePill>}
+          count={<BadgePill>{usedBy.length}</BadgePill>}
         >
           {usedBy.map((u, i) => {
             const base = u.file.split('/').pop() ?? u.file;
@@ -526,7 +553,7 @@ export function PcPropertiesPanel(props: PcPropertiesPanelProps) {
               />
             );
           })}
-        </PcPropSection>
+        </SidebarSectionPanel>
       ) : null}
     </div>
   );

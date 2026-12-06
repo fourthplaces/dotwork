@@ -1,15 +1,21 @@
 import { useMemo, useRef, useState } from 'react';
 import type {
+  Box,
   DropSource,
   DropTarget,
   NodeRef,
+  Point,
   RenderEngineRegistry,
   StageHost,
 } from '@dotwork/stage-protocol';
 import {
+  BadgePill,
   CanvasBoardLayer,
   LayersDrawer,
+  MenuDivider,
+  MenuRow,
   PipelineStrip,
+  PopoverSurface,
   PreviewHud,
   StageChrome,
   StageShell,
@@ -20,7 +26,7 @@ import {
   type StageFrameHeader,
 } from '@dotwork/ui';
 import { gesturePathToSvgD, simplifyGesturePath } from '../session/agentUi.ts';
-import { splitPcLayerTree } from '../session/pcLayerTree.ts';
+import { resolvePcNodeByRuntimeId, splitPcLayerTree } from '../session/pcLayerTree.ts';
 import { isDomSurfaceProject, resolveHtmlFrameTargetId } from '../session/peerSelection.ts';
 import { buildHtmlPinAnchor, resolveHtmlPinWorldPosition } from '../session/roomAnchors.ts';
 import type { PcMutationOp } from '../session/types.ts';
@@ -54,6 +60,7 @@ export function Stage(props: {
   onCaptureFilmstrip?: () => void;
   onScrubFilmstripTime?: (timeSecs: number) => void;
   onPcLayerMutate?: (op: PcMutationOp, label?: string) => void;
+  onSelectPcPage?: (path: string, focusComponent?: string) => void;
   engineRegistry?: RenderEngineRegistry;
   stageHost?: StageHost | null;
   activeDragSource?: DropSource | null;
@@ -118,6 +125,14 @@ export function Stage(props: {
   const [liveStroke, setLiveStroke] = useState<Array<[number, number]> | null>(null);
   const strokeRef = useRef<Array<[number, number]>>([]);
   const drawingRef = useRef(false);
+  const [inlineTextEdit, setInlineTextEdit] = useState<{ id: string; text: string; box: Box } | null>(
+    null,
+  );
+  const [canvasMenu, setCanvasMenu] = useState<{
+    x: number;
+    y: number;
+    ref: NodeRef | null;
+  } | null>(null);
 
   const displayedGesturePath = liveStroke ?? gesturePath;
   const gestureSvgD = gesturePathToSvgD(
@@ -509,6 +524,211 @@ export function Stage(props: {
                     if (phase === 'end') moveStartRef.current = null;
                   }
                 : undefined
+            }
+            onResizeSelectedBox={
+              selectedHtmlFrameTargetId && selected && props.onPcLayerMutate
+                ? (nextBox, phase) => {
+                    if (phase !== 'end') return;
+                    props.onPcLayerMutate?.(
+                      {
+                        op: 'setFrameBounds',
+                        targetId: selectedHtmlFrameTargetId,
+                        x: Math.round(nextBox.x),
+                        y: Math.round(nextBox.y),
+                        width: Math.max(40, Math.round(nextBox.width)),
+                        height: Math.max(24, Math.round(nextBox.height)),
+                      },
+                      `Resize frame ${selected.entity.name}`,
+                    );
+                  }
+                : undefined
+            }
+            onDoubleClickRef={(ref) => {
+              if (!props.onPcLayerMutate || !pcTree) return;
+              const node = resolvePcNodeByRuntimeId(pcTree, ref.runtimeId);
+              if (!node) return;
+              // Double-click a text node (or leaf element containing a single text node) -> inline canvas text editor
+              const textChild =
+                node.kind === 'text'
+                  ? node
+                  : node.children?.length === 1 && node.children[0]?.kind === 'text'
+                    ? node.children[0]
+                    : null;
+              if (textChild) {
+                const box = stageRects[ref.runtimeId] ?? selected?.box;
+                if (box) {
+                  setInlineTextEdit({
+                    id: textChild.sourceId,
+                    text: textChild.label.replace(/^"(.*)"$/, '$1'),
+                    box,
+                  });
+                }
+              }
+            }}
+            inlineTextEdit={inlineTextEdit}
+            onCommitInlineText={(textId, nextText) => {
+              setInlineTextEdit(null);
+              if (!props.onPcLayerMutate) return;
+              props.onPcLayerMutate(
+                { op: 'setTextValue', textId, value: { kind: 'str', value: nextText } },
+                'Edit text',
+              );
+            }}
+            onCancelInlineText={() => setInlineTextEdit(null)}
+            onContextMenuRef={(ref, clientPt) => {
+              const menuW = 216;
+              const menuH = 220;
+              const x = Math.max(8, Math.min(clientPt.x, window.innerWidth - menuW));
+              const y = Math.max(8, Math.min(clientPt.y, window.innerHeight - menuH));
+              setCanvasMenu({ x, y, ref });
+            }}
+            canvasContextMenu={
+              canvasMenu ? (() => {
+                const menuNode = resolvePcNodeByRuntimeId(
+                  pcTree,
+                  canvasMenu.ref?.runtimeId ?? selectedEntityId,
+                );
+                const targetBox =
+                  (canvasMenu.ref?.runtimeId ? stageRects[canvasMenu.ref.runtimeId] : null) ??
+                  selected?.box ??
+                  null;
+                const instanceCompDef =
+                  menuNode?.kind === 'instance' && menuNode.componentRef
+                    ? pcInterface?.components?.find((c) => c.name === menuNode.componentRef) ?? null
+                    : null;
+                return (
+                  <>
+                    <div
+                      style={{ position: 'fixed', inset: 0, zIndex: 59, pointerEvents: 'auto' }}
+                      onMouseDown={(e) => {
+                        e.stopPropagation();
+                        setCanvasMenu(null);
+                      }}
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setCanvasMenu(null);
+                      }}
+                    />
+                    <PopoverSurface
+                      placement="fixed"
+                      style={{ left: `${canvasMenu.x}px`, top: `${canvasMenu.y}px`, zIndex: 60 }}
+                      root={{
+                        role: 'menu',
+                        'data-testid': 'canvas-context-menu',
+                        onMouseDown: (e) => e.stopPropagation(),
+                      }}
+                    >
+                    {targetBox ? (
+                      <MenuRow
+                        root={{
+                          role: 'menuitem',
+                          'data-testid': 'canvas-ctx-center',
+                          onClick: () => {
+                            send({ type: 'ui/canvasCenterBox', box: targetBox, fitZoom: false });
+                            setCanvasMenu(null);
+                          },
+                        }}
+                        meta={<BadgePill>⌘2</BadgePill>}
+                      >
+                        Center in Canvas
+                      </MenuRow>
+                    ) : null}
+
+                    {menuNode &&
+                    props.onPcLayerMutate &&
+                    (menuNode.kind === 'element' || menuNode.kind === 'instance') ? (
+                      <MenuRow
+                        root={{
+                          role: 'menuitem',
+                          'data-testid': 'canvas-ctx-create-component',
+                          onClick: () => {
+                            const name =
+                              (menuNode.label || 'Component')
+                                .replace(/[^A-Za-z0-9]+/g, ' ')
+                                .trim()
+                                .split(/\s+/)
+                                .map((w) => (w ? w[0]!.toUpperCase() + w.slice(1) : ''))
+                                .join('') || 'Component';
+                            props.onPcLayerMutate!(
+                              { op: 'convertToComponent', elementId: menuNode.sourceId, name },
+                              `Create component ${name}`,
+                            );
+                            setCanvasMenu(null);
+                          },
+                        }}
+                        meta={<BadgePill>⌥⌘K</BadgePill>}
+                      >
+                        Create Component
+                      </MenuRow>
+                    ) : null}
+
+                    {menuNode &&
+                    menuNode.inComponent &&
+                    props.onPcLayerMutate &&
+                    (menuNode.kind === 'element' || menuNode.kind === 'instance') ? (
+                      <MenuRow
+                        root={{
+                          role: 'menuitem',
+                          'data-testid': 'canvas-ctx-convert-slot',
+                          onClick: () => {
+                            const slotName =
+                              (menuNode.label || 'children').replace(/[^A-Za-z0-9]+/g, '') ||
+                              'children';
+                            props.onPcLayerMutate!(
+                              { op: 'convertToSlot', elementId: menuNode.sourceId, name: slotName },
+                              `Convert to slot ${slotName}`,
+                            );
+                            setCanvasMenu(null);
+                          },
+                        }}
+                      >
+                        Convert to Slot
+                      </MenuRow>
+                    ) : null}
+
+                    {instanceCompDef?.file && props.onSelectPcPage ? (
+                      <MenuRow
+                        root={{
+                          role: 'menuitem',
+                          'data-testid': 'canvas-ctx-go-to-main',
+                          onClick: () => {
+                            props.onSelectPcPage!(instanceCompDef.file!, instanceCompDef.name);
+                            setCanvasMenu(null);
+                          },
+                        }}
+                      >
+                        Go to Main ({instanceCompDef.name})
+                      </MenuRow>
+                    ) : null}
+
+                    {menuNode && props.onPcLayerMutate ? (
+                      <>
+                        <MenuDivider />
+                        <MenuRow
+                          danger
+                          root={{
+                            role: 'menuitem',
+                            'data-testid': 'canvas-ctx-delete',
+                            onClick: () => {
+                              props.onPcLayerMutate!(
+                                { op: 'deleteNode', nodeId: menuNode.sourceId },
+                                `Delete ${menuNode.label}`,
+                              );
+                              send({ type: 'ui/entitySelected', entityId: null });
+                              setCanvasMenu(null);
+                            },
+                          }}
+                          meta={<BadgePill>⌫</BadgePill>}
+                        >
+                          Delete
+                        </MenuRow>
+                      </>
+                    ) : null}
+                    </PopoverSurface>
+                  </>
+                );
+              })() : null
             }
             onResizeSelected={
               selectedHtmlFrameTargetId && selected && props.onPcLayerMutate

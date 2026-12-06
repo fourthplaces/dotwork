@@ -1,12 +1,11 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { IconChevron, IconPlus } from '../../primitives/Icons.tsx';
 import {
-  FileNavDrawer,
   FileNavRow,
   FileNavSearch,
   RowIconAction,
 } from '../../studio-ui.dotproj/pc/left-sidebar.pc.tsx';
-import { BadgePill } from '../../studio-ui.dotproj/pc/primitives.pc.tsx';
+import { BadgePill, SidebarSectionPanel } from '../../studio-ui.dotproj/pc/primitives.pc.tsx';
 
 export type LeftPcPageEntry = {
   id: string;
@@ -27,6 +26,8 @@ export type LeftFilesNavigatorProps = {
   entries: LeftPcPageEntry[];
   activePath: string | null;
   symbols?: LeftPcSearchSymbol[];
+  /** Incrementing nonce triggered by `⌘P` / `⌃F` to expand Pages and focus the filter input. */
+  focusSearchNonce?: number;
   onSelectFile: (path: string, focusComponent?: string) => void;
   onCreateFile?: (relPath: string) => void;
 };
@@ -151,13 +152,24 @@ function shortTargetTag(target: string, showTargetBadge: boolean): string | null
 }
 
 export function LeftFilesNavigator(props: LeftFilesNavigatorProps) {
-  const { entries, activePath, symbols = [], onSelectFile, onCreateFile } = props;
+  const { entries, activePath, symbols = [], focusSearchNonce = 0, onSelectFile, onCreateFile } = props;
   const [collapsed, setCollapsed] = useState(false);
   const [query, setQuery] = useState('');
   const [preselectedIdx, setPreselectedIdx] = useState(0);
   const [collapsedFolders, setCollapsedFolders] = useState<Record<string, boolean>>({});
   const [creating, setCreating] = useState(false);
   const [newFileName, setNewFileName] = useState('');
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (focusSearchNonce <= 0) return;
+    setCollapsed(false);
+    const id = requestAnimationFrame(() => {
+      searchInputRef.current?.focus();
+      searchInputRef.current?.select();
+    });
+    return () => cancelAnimationFrame(id);
+  }, [focusSearchNonce]);
 
   const tree = useMemo(() => buildFolderTree(entries), [entries]);
   const hasMultipleTargets = useMemo(() => {
@@ -269,155 +281,136 @@ export function LeftFilesNavigator(props: LeftFilesNavigatorProps) {
     });
 
   return (
-    <FileNavDrawer
+    <SidebarSectionPanel
       collapsed={collapsed}
       root={{ 'data-testid': 'left-files-navigator' }}
-      header={
-        <>
-          <button
-            type="button"
-            onClick={() => setCollapsed((c) => !c)}
-            aria-expanded={!collapsed}
-            data-testid="files-nav-collapse-btn"
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: 5,
-              border: 'none',
-              background: 'transparent',
-              color: 'inherit',
-              padding: 0,
-              cursor: 'pointer',
-              fontSize: 11,
-              fontWeight: 600,
-              letterSpacing: '0.02em',
-              flexShrink: 0,
+      body={{ style: { maxHeight: '196px' } }}
+      toggleBtn={{
+        'aria-expanded': !collapsed,
+        'data-testid': 'files-nav-collapse-btn',
+        onClick: () => setCollapsed((c) => !c),
+      }}
+      chevron={<IconChevron open={!collapsed} />}
+      title={collapsed ? (activeEntry?.path.split('/').pop() ?? 'Pages') : 'Pages'}
+      count={<BadgePill>{entries.length}</BadgePill>}
+      actions={
+        onCreateFile ? (
+          <RowIconAction
+            root={{
+              title: 'New Paperclip Page (.pc)',
+              'aria-label': 'New Page',
+              'data-testid': 'files-nav-new-btn',
+              onClick: (e) => {
+                e.stopPropagation();
+                setCollapsed(false);
+                setCreating((v) => !v);
+                setNewFileName('');
+              },
             }}
           >
-            <IconChevron open={!collapsed} />
-            <span>{collapsed ? (activeEntry?.path.split('/').pop() ?? 'Pages') : 'Pages'}</span>
-            <BadgePill>{entries.length}</BadgePill>
-          </button>
-
-          {!collapsed ? (
-            <FileNavSearch
-              root={{
-                placeholder: 'Filter…',
-                value: query,
-                'aria-label': 'Filter pages, components, and tokens',
-                'data-testid': 'files-nav-search',
-                onChange: (e) => setQuery(e.target.value),
-                onKeyDown: (e) => {
-                  if (e.key === 'Escape') {
-                    setQuery('');
-                  } else if (e.key === 'ArrowDown' && searchResults.length > 0) {
-                    e.preventDefault();
-                    setPreselectedIdx((i) => Math.min(i + 1, searchResults.length - 1));
-                  } else if (e.key === 'ArrowUp' && searchResults.length > 0) {
-                    e.preventDefault();
-                    setPreselectedIdx((i) => Math.max(i - 1, 0));
-                  } else if (e.key === 'Enter' && searchResults.length > 0) {
-                    e.preventDefault();
-                    const hit = searchResults[preselectedIdx] ?? searchResults[0];
-                    if (hit) {
-                      onSelectFile(hit.path, hit.kind === 'component' ? hit.name : undefined);
-                      setQuery('');
-                    }
-                  }
-                },
-              }}
-            />
-          ) : (
-            <span style={{ flex: 1 }} />
-          )}
-
-          {onCreateFile ? (
-            <RowIconAction
-              root={{
-                title: 'New Paperclip Page (.pc)',
-                'aria-label': 'New Page',
-                'data-testid': 'files-nav-new-btn',
-                onClick: () => {
-                  setCollapsed(false);
-                  setCreating((v) => !v);
-                  setNewFileName('');
-                },
-              }}
-            >
-              <IconPlus />
-            </RowIconAction>
-          ) : null}
-        </>
+            <IconPlus />
+          </RowIconAction>
+        ) : null
       }
-      body={
-        <>
-          {creating ? (
-            <form
-              onSubmit={(e) => {
+    >
+      <div style={{ padding: '0 2px 4px' }}>
+        <FileNavSearch
+          ref={searchInputRef as React.Ref<HTMLElement>}
+          root={{
+            placeholder: 'Filter pages, components, tokens… (⌘P)',
+            value: query,
+            'aria-label': 'Filter pages, components, and tokens',
+            'data-testid': 'files-nav-search',
+            style: { width: '100%', boxSizing: 'border-box' },
+            onChange: (e) => setQuery(e.target.value),
+            onKeyDown: (e) => {
+              if (e.key === 'Escape') {
+                setQuery('');
+                (e.currentTarget as HTMLInputElement).blur();
+              } else if (e.key === 'ArrowDown' && searchResults.length > 0) {
                 e.preventDefault();
-                handleSubmitNewFile();
-              }}
-              style={{ display: 'flex', gap: 4, padding: '2px 4px 4px' }}
-            >
-              <FileNavSearch
-                root={{
-                  autoFocus: true,
-                  placeholder: 'pages/my-view.pc',
-                  value: newFileName,
-                  'data-testid': 'files-nav-new-input',
-                  onChange: (e) => setNewFileName(e.target.value),
-                  onKeyDown: (e) => {
-                    if (e.key === 'Escape') {
-                      setCreating(false);
-                      setNewFileName('');
-                    }
-                  },
-                  onBlur: () => {
-                    if (!newFileName.trim()) setCreating(false);
-                  },
-                }}
-              />
-            </form>
-          ) : null}
+                setPreselectedIdx((i) => Math.min(i + 1, searchResults.length - 1));
+              } else if (e.key === 'ArrowUp' && searchResults.length > 0) {
+                e.preventDefault();
+                setPreselectedIdx((i) => Math.max(i - 1, 0));
+              } else if (e.key === 'Enter' && searchResults.length > 0) {
+                e.preventDefault();
+                const hit = searchResults[preselectedIdx] ?? searchResults[0];
+                if (hit) {
+                  onSelectFile(hit.path, hit.kind === 'component' ? hit.name : undefined);
+                  setQuery('');
+                }
+              }
+            },
+          }}
+        />
+      </div>
 
-          {query.trim() ? (
-            searchResults.length > 0 ? (
-              searchResults.map((hit, idx) => (
-                <FileNavRow
-                  key={`${hit.kind}:${hit.path}:${hit.name}`}
-                  kind={hit.kind}
-                  preselected={idx === preselectedIdx}
-                  active={hit.kind === 'file' && hit.path === activeEntry?.path}
-                  root={{
-                    role: 'button',
-                    tabIndex: 0,
-                    'data-testid': `pc-search-hit-${hit.kind}-${hit.name}`,
-                    onMouseEnter: () => setPreselectedIdx(idx),
-                    onClick: () => {
-                      onSelectFile(hit.path, hit.kind === 'component' ? hit.name : undefined);
-                      setQuery('');
-                    },
-                  }}
-                  icon={<NodeGlyph kind={hit.kind} />}
-                  meta={
-                    hit.kind === 'file'
-                      ? dirnameLabel(hit.path) || shortTargetTag(hit.target ?? '', hasMultipleTargets) || null
-                      : hit.path.split('/').pop()
-                  }
-                >
-                  {hit.name}
-                </FileNavRow>
-              ))
-            ) : (
-              <div style={{ padding: '8px 10px', fontSize: 11, opacity: 0.55 }}>
-                No matching pages or symbols
-              </div>
-            )
-          ) : (
-            renderTreeNodes(tree, 0)
-          )}
-        </>
-      }
-    />
+      {creating ? (
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            handleSubmitNewFile();
+          }}
+          style={{ display: 'flex', gap: 4, padding: '0 2px 4px' }}
+        >
+          <FileNavSearch
+            root={{
+              autoFocus: true,
+              placeholder: 'pages/my-view.pc',
+              value: newFileName,
+              'data-testid': 'files-nav-new-input',
+              onChange: (e) => setNewFileName(e.target.value),
+              onKeyDown: (e) => {
+                if (e.key === 'Escape') {
+                  setCreating(false);
+                  setNewFileName('');
+                }
+              },
+              onBlur: () => {
+                if (!newFileName.trim()) setCreating(false);
+              },
+            }}
+          />
+        </form>
+      ) : null}
+
+      {query.trim() ? (
+        searchResults.length > 0 ? (
+          searchResults.map((hit, idx) => (
+            <FileNavRow
+              key={`${hit.kind}:${hit.path}:${hit.name}`}
+              kind={hit.kind}
+              preselected={idx === preselectedIdx}
+              active={hit.kind === 'file' && hit.path === activeEntry?.path}
+              root={{
+                role: 'button',
+                tabIndex: 0,
+                'data-testid': `pc-search-hit-${hit.kind}-${hit.name}`,
+                onMouseEnter: () => setPreselectedIdx(idx),
+                onClick: () => {
+                  onSelectFile(hit.path, hit.kind === 'component' ? hit.name : undefined);
+                  setQuery('');
+                },
+              }}
+              icon={<NodeGlyph kind={hit.kind} />}
+              meta={
+                hit.kind === 'file'
+                  ? dirnameLabel(hit.path) || shortTargetTag(hit.target ?? '', hasMultipleTargets) || null
+                  : hit.path.split('/').pop()
+              }
+            >
+              {hit.name}
+            </FileNavRow>
+          ))
+        ) : (
+          <div style={{ padding: '8px 10px', fontSize: 11, opacity: 0.55 }}>
+            No matching pages or symbols
+          </div>
+        )
+      ) : (
+        renderTreeNodes(tree, 0)
+      )}
+    </SidebarSectionPanel>
   );
 }

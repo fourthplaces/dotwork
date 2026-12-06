@@ -447,6 +447,44 @@
   cursor: nwse-resize;
 }
 
+.dw-selectable-edge {
+  position: absolute;
+  pointer-events: auto;
+  z-index: 2;
+}
+
+.dw-selectable-edge--n {
+  top: -4px;
+  left: 8px;
+  right: 8px;
+  height: 8px;
+  cursor: ns-resize;
+}
+
+.dw-selectable-edge--s {
+  bottom: -4px;
+  left: 8px;
+  right: 8px;
+  height: 8px;
+  cursor: ns-resize;
+}
+
+.dw-selectable-edge--e {
+  right: -4px;
+  top: 8px;
+  bottom: 8px;
+  width: 8px;
+  cursor: ew-resize;
+}
+
+.dw-selectable-edge--w {
+  left: -4px;
+  top: 8px;
+  bottom: 8px;
+  width: 8px;
+  cursor: ew-resize;
+}
+
 .dw-selectable-dims {
   position: absolute;
   bottom: -24px;

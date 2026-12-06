@@ -14,14 +14,13 @@ import {
   MenuHeading,
   MenuRow,
   PopoverSurface,
+  SidebarSectionPanel,
 } from '../../studio-ui.dotproj/pc/primitives.pc.tsx';
 import {
   ComponentDrillBar,
   ComponentGroupHeading,
   LayerRow,
   RowIconAction,
-  SidebarTab,
-  SidebarTabBar,
 } from '../../studio-ui.dotproj/pc/left-sidebar.pc.tsx';
 import { ComponentPreviewTile } from './ComponentPreviewTile.tsx';
 import {
@@ -118,6 +117,7 @@ export type LeftLayerTreeActions = {
   onRenameLayerNode?: (nodeId: string, name: string) => void;
   onDeleteLayerNode?: (nodeId: string) => void;
   onGoToMainComponent?: (componentSourceId: string, componentName: string) => void;
+  onCenterInCanvas?: (nodeId: string) => void;
   onSelectSceneIndex?: (sceneIndex: number) => void;
   onPreviewCanvas?: (sceneIndex: number) => void;
 };
@@ -153,6 +153,7 @@ export type LeftEntitiesPanelProps = {
   pcPages?: LeftPcPageEntry[];
   activePcPagePath?: string | null;
   pcSearchSymbols?: LeftPcSearchSymbol[];
+  focusFilesSearchNonce?: number;
   onSelectPcPage?: (path: string, focusComponent?: string) => void;
   onCreatePcPage?: (relPath: string) => void;
   canvases?: BoardCanvasItem[];
@@ -391,7 +392,8 @@ type DropIndicatorState = {
 };
 
 export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
-  const [sidebarTab, setSidebarTab] = useState<'layers' | 'components'>('layers');
+  const [layersCollapsed, setLayersCollapsed] = useState(false);
+  const [componentsCollapsed, setComponentsCollapsed] = useState(false);
   const [editingComponentId, setEditingComponentId] = useState<string | null>(null);
   const [componentSearch, setComponentSearch] = useState('');
   const [userCollapsed, setUserCollapsed] = useState<Record<string, boolean>>({});
@@ -411,6 +413,7 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
   const addMenuRef = useRef<HTMLDivElement | null>(null);
   const ctxMenuRef = useRef<HTMLElement | null>(null);
   const slotFillMenuRef = useRef<HTMLElement | null>(null);
+  const selectedLayerElRef = useRef<HTMLElement | null>(null);
 
   const componentDefs = props.componentDefinitions ?? [];
   const editingComponent = useMemo(
@@ -612,6 +615,7 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
 
   useEffect(() => {
     if (!selectedSignature) return;
+    setLayersCollapsed(false);
     setUserCollapsed((prev) => {
       let changed = false;
       const next = { ...prev };
@@ -619,6 +623,11 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
         const byId = new Map(f.layers.map((l) => [l.id, l]));
         const sel = f.layers.find((l) => l.selected);
         if (!sel) continue;
+        const canvasKey = `canvas:${f.id}`;
+        if (next[canvasKey]) {
+          next[canvasKey] = false;
+          changed = true;
+        }
         let pid = sel.parentId ?? null;
         const seen = new Set<string>();
         while (pid && !seen.has(pid)) {
@@ -634,6 +643,15 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
       }
       return changed ? next : prev;
     });
+    const raf1 = requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        selectedLayerElRef.current?.scrollIntoView({
+          block: 'nearest',
+          behavior: 'smooth',
+        });
+      });
+    });
+    return () => cancelAnimationFrame(raf1);
   }, [selectedSignature, frames, defaultCollapsedSet]);
 
   if (!props.open) {
@@ -756,7 +774,7 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
       (componentName ? componentDefs.find((c) => c.name === componentName) : undefined);
     if (found) {
       setEditingComponentId(found.id);
-      setSidebarTab('layers');
+      setLayersCollapsed(false);
     }
     actions?.onGoToMainComponent?.(componentSourceId, componentName ?? found?.name ?? '');
   };
@@ -996,67 +1014,45 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
           entries={props.pcPages}
           activePath={props.activePcPagePath ?? null}
           symbols={props.pcSearchSymbols}
+          focusSearchNonce={props.focusFilesSearchNonce}
           onSelectFile={props.onSelectPcPage}
           onCreateFile={props.onCreatePcPage}
         />
       ) : null}
 
-      {/* Framer-style Layers | Components segmented bar + Add action */}
-      {showSegmentedTabs ? (
-        <SidebarTabBar
-          root={{ role: 'tablist', 'aria-label': 'Explorer view' }}
-          tabs={
-            <>
-              <SidebarTab
-                active={sidebarTab === 'layers'}
-                root={{
-                  role: 'tab',
-                  'aria-selected': sidebarTab === 'layers',
-                  'data-testid': 'left-tab-layers',
-                  onClick: () => setSidebarTab('layers'),
+      {/* Unified Collapsible Layers Panel */}
+      <SidebarSectionPanel
+        collapsed={layersCollapsed}
+        fill={!layersCollapsed}
+        root={{ 'data-testid': 'left-layers-section' }}
+        toggleBtn={{
+          'aria-expanded': !layersCollapsed,
+          'data-testid': 'left-tab-layers',
+          onClick: () => setLayersCollapsed((c) => !c),
+        }}
+        chevron={<IconChevron open={!layersCollapsed} />}
+        title="Layers"
+        count={totalLayerCount > 0 ? <BadgePill>{totalLayerCount}</BadgePill> : null}
+        actions={
+          hasAstAddMenu ? (
+            <div className="dw-layer-add-wrap" ref={addMenuRef}>
+              <button
+                type="button"
+                className="dw-section-add-btn"
+                title="Add component, slot, or element"
+                aria-label="Add layer"
+                aria-haspopup="menu"
+                aria-expanded={addMenuOpen}
+                data-testid="add-layer-btn"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setLayersCollapsed(false);
+                  setAddMenuOpen((v) => !v);
+                  setAddMenuMode('main');
                 }}
               >
-                Layers
-              </SidebarTab>
-              <SidebarTab
-                active={sidebarTab === 'components'}
-                root={{
-                  role: 'tab',
-                  'aria-selected': sidebarTab === 'components',
-                  'data-testid': 'left-tab-components',
-                  onClick: () => {
-                    setEditingComponentId(null);
-                    setSidebarTab('components');
-                  },
-                }}
-                count={
-                  componentDefs.length > 0 ? (
-                    <BadgePill>{componentDefs.length}</BadgePill>
-                  ) : null
-                }
-              >
-                <span>Components</span>
-              </SidebarTab>
-            </>
-          }
-          actions={
-            hasAstAddMenu ? (
-              <div className="dw-layer-add-wrap" ref={addMenuRef}>
-                <button
-                  type="button"
-                  className="dw-section-add-btn"
-                  title="Add component, slot, or element"
-                  aria-label="Add layer"
-                  aria-haspopup="menu"
-                  aria-expanded={addMenuOpen}
-                  data-testid="add-layer-btn"
-                  onClick={() => {
-                    setAddMenuOpen((v) => !v);
-                    setAddMenuMode(sidebarTab === 'components' ? 'component' : 'main');
-                  }}
-                >
-                  <IconPlus />
-                </button>
+                <IconPlus />
+              </button>
 
                 {addMenuOpen ? (
                   <PopoverSurface
@@ -1245,32 +1241,9 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
               </button>
             ) : null
           }
-        />
-      ) : (
-        <div className="dw-section-label dw-section-label--action dw-layers-head">
-          <span className="dw-layers-head-left">
-            <span>Layers</span>
-            {totalLayerCount > 0 ? (
-              <span className="dw-layers-count">{totalLayerCount}</span>
-            ) : null}
-          </span>
-          {hasRealCanvases && props.onAddCanvas ? (
-            <button
-              type="button"
-              className="dw-section-add-btn"
-              title="Add canvas"
-              aria-label="Add canvas"
-              data-testid="add-canvas-btn"
-              onClick={props.onAddCanvas}
-            >
-              <IconPlus />
-            </button>
-          ) : null}
-        </div>
-      )}
-
-      {/* Framer-style Component Isolation Drill-In Breadcrumb */}
-      {editingComponent && sidebarTab === 'layers' ? (
+      >
+        {/* Framer-style Component Isolation Drill-In Breadcrumb */}
+        {editingComponent ? (
         <>
           <ComponentDrillBar
             root={{ 'data-testid': 'component-drill-bar' }}
@@ -1343,100 +1316,6 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
         </>
       ) : null}
 
-      {/* Webflow / Paperclip-inspired Components Library Tab with Live Previews & Drag-and-Drop */}
-      {sidebarTab === 'components' && showSegmentedTabs ? (
-        <div className="dw-comp-tab-body" data-testid="components-tab-list">
-          {componentDefs.length > 0 ? (
-            <div className="dw-comp-search-wrap">
-              <input
-                type="text"
-                className="dw-comp-search-input"
-                placeholder="Search components, slots, or files…"
-                value={componentSearch}
-                data-testid="components-search-input"
-                onChange={(e) => setComponentSearch(e.target.value)}
-              />
-            </div>
-          ) : null}
-
-          <div
-            className="dw-entity-list"
-            style={{ display: 'flex', flexDirection: 'column', gap: 8, padding: '6px 8px 14px' }}
-          >
-            {filteredComponents.length === 0 ? (
-              <div className="dw-comp-empty">
-                {componentDefs.length === 0
-                  ? 'No reusable components yet. Press + or ⌥⌘K on any layer.'
-                  : 'No components match that filter.'}
-              </div>
-            ) : (
-              <>
-                {localComponents.length > 0 ? (
-                  <>
-                    <ComponentGroupHeading
-                      count={<span>{localComponents.length}</span>}
-                    >
-                      This File
-                    </ComponentGroupHeading>
-                    {localComponents.map((comp) => (
-                      <ComponentPreviewTile
-                        key={comp.id}
-                        comp={comp}
-                        defaultTargetId={props.activeEngineId ?? 'html'}
-                        previewProvider={props.previewProvider}
-                        previewRevision={props.previewRevision}
-                        previewEnvironmentKey={props.previewEnvironmentKey}
-                        onInspect={() => drillIntoComponent(comp.id, comp.name)}
-                        onQuickInsert={
-                          actions?.onInsertComponent
-                            ? () => {
-                                actions.onInsertComponent!(comp.name, defaultInsertParentId);
-                                setSidebarTab('layers');
-                              }
-                            : undefined
-                        }
-                        onDragStart={props.onComponentDragStart}
-                        onDragEnd={props.onComponentDragEnd}
-                      />
-                    ))}
-                  </>
-                ) : null}
-
-                {globalComponents.length > 0 ? (
-                  <>
-                    <ComponentGroupHeading
-                      count={<span>{globalComponents.length}</span>}
-                    >
-                      Global Components
-                    </ComponentGroupHeading>
-                    {globalComponents.map((comp) => (
-                      <ComponentPreviewTile
-                        key={comp.id}
-                        comp={comp}
-                        defaultTargetId={props.activeEngineId ?? 'html'}
-                        previewProvider={props.previewProvider}
-                        previewRevision={props.previewRevision}
-                        previewEnvironmentKey={props.previewEnvironmentKey}
-                        onInspect={() => drillIntoComponent(comp.id, comp.name)}
-                        onQuickInsert={
-                          actions?.onInsertComponent
-                            ? () => {
-                                actions.onInsertComponent!(comp.name, defaultInsertParentId);
-                                setSidebarTab('layers');
-                              }
-                            : undefined
-                        }
-                        onDragStart={props.onComponentDragStart}
-                        onDragEnd={props.onComponentDragEnd}
-                      />
-                    ))}
-                  </>
-                ) : null}
-              </>
-            )}
-          </div>
-        </div>
-      ) : (
         <div
           className="dw-entity-list"
           data-testid={useAstLayers ? 'ast-layers-list' : hasRealCanvases ? 'canvases-list' : 'entities-list'}
@@ -1691,6 +1570,13 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
                       return (
                         <LayerRow
                           key={layerKey}
+                          ref={
+                            layer.selected
+                              ? (el) => {
+                                  selectedLayerElRef.current = el;
+                                }
+                              : undefined
+                          }
                           depth={nestedLevel}
                           kind={pcKind}
                           selected={Boolean(layer.selected)}
@@ -1982,7 +1868,112 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
             );
           })}
         </div>
-      )}
+      </SidebarSectionPanel>
+
+      {/* Unified Collapsible Components Library Panel (Live Previews & Drag-and-Drop) */}
+      {showSegmentedTabs ? (
+        <SidebarSectionPanel
+          collapsed={componentsCollapsed}
+          fill={!componentsCollapsed}
+          root={{ 'data-testid': 'left-components-section' }}
+          toggleBtn={{
+            'aria-expanded': !componentsCollapsed,
+            'data-testid': 'left-tab-components',
+            onClick: () => setComponentsCollapsed((c) => !c),
+          }}
+          chevron={<IconChevron open={!componentsCollapsed} />}
+          title="Components"
+          count={componentDefs.length > 0 ? <BadgePill>{componentDefs.length}</BadgePill> : null}
+        >
+          <div className="dw-comp-tab-body" data-testid="components-tab-list">
+            {componentDefs.length > 0 ? (
+              <div className="dw-comp-search-wrap">
+                <input
+                  type="text"
+                  className="dw-comp-search-input"
+                  placeholder="Search components, slots, or files…"
+                  value={componentSearch}
+                  data-testid="components-search-input"
+                  onChange={(e) => setComponentSearch(e.target.value)}
+                />
+              </div>
+            ) : null}
+
+            <div
+              className="dw-entity-list"
+              style={{ display: 'flex', flexDirection: 'column', gap: 8, padding: '6px 4px 12px' }}
+            >
+              {filteredComponents.length === 0 ? (
+                <div className="dw-comp-empty">
+                  {componentDefs.length === 0
+                    ? 'No reusable components yet. Press + or ⌥⌘K on any layer.'
+                    : 'No components match that filter.'}
+                </div>
+              ) : (
+                <>
+                  {localComponents.length > 0 ? (
+                    <>
+                      <ComponentGroupHeading count={<span>{localComponents.length}</span>}>
+                        This File
+                      </ComponentGroupHeading>
+                      {localComponents.map((comp) => (
+                        <ComponentPreviewTile
+                          key={comp.id}
+                          comp={comp}
+                          defaultTargetId={props.activeEngineId ?? 'html'}
+                          previewProvider={props.previewProvider}
+                          previewRevision={props.previewRevision}
+                          previewEnvironmentKey={props.previewEnvironmentKey}
+                          onInspect={() => drillIntoComponent(comp.id, comp.name)}
+                          onQuickInsert={
+                            actions?.onInsertComponent
+                              ? () => {
+                                  actions.onInsertComponent!(comp.name, defaultInsertParentId);
+                                  setLayersCollapsed(false);
+                                }
+                              : undefined
+                          }
+                          onDragStart={props.onComponentDragStart}
+                          onDragEnd={props.onComponentDragEnd}
+                        />
+                      ))}
+                    </>
+                  ) : null}
+
+                  {globalComponents.length > 0 ? (
+                    <>
+                      <ComponentGroupHeading count={<span>{globalComponents.length}</span>}>
+                        Global Components
+                      </ComponentGroupHeading>
+                      {globalComponents.map((comp) => (
+                        <ComponentPreviewTile
+                          key={comp.id}
+                          comp={comp}
+                          defaultTargetId={props.activeEngineId ?? 'html'}
+                          previewProvider={props.previewProvider}
+                          previewRevision={props.previewRevision}
+                          previewEnvironmentKey={props.previewEnvironmentKey}
+                          onInspect={() => drillIntoComponent(comp.id, comp.name)}
+                          onQuickInsert={
+                            actions?.onInsertComponent
+                              ? () => {
+                                  actions.onInsertComponent!(comp.name, defaultInsertParentId);
+                                  setLayersCollapsed(false);
+                                }
+                              : undefined
+                          }
+                          onDragStart={props.onComponentDragStart}
+                          onDragEnd={props.onComponentDragEnd}
+                        />
+                      ))}
+                    </>
+                  ) : null}
+                </>
+              )}
+            </div>
+          </div>
+        </SidebarSectionPanel>
+      ) : null}
 
       {/* Inline 1-click Slot Fill Picker */}
       {slotFillMenu && actions?.onInsertIntoSlot ? (
@@ -2023,6 +2014,22 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
           style={{ left: `${contextMenu.x}px`, top: `${contextMenu.y}px` }}
           root={{ role: 'menu', 'data-testid': 'layer-context-menu' }}
         >
+          {actions.onCenterInCanvas ? (
+            <MenuRow
+              root={{
+                role: 'menuitem',
+                'data-testid': 'ctx-center-in-canvas',
+                onClick: () => {
+                  actions.onCenterInCanvas!(contextMenu.layer.sourceId ?? contextMenu.layer.id);
+                  setContextMenu(null);
+                },
+              }}
+              icon={<IconEye hidden={false} />}
+            >
+              Center in Canvas
+            </MenuRow>
+          ) : null}
+
           {contextMenu.layer.sourceId &&
           actions.onConvertToComponent &&
           (contextMenu.layer.kind === 'element' ||

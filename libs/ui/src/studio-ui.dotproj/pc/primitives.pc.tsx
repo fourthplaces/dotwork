@@ -126,3 +126,53 @@ const _MenuHeading = React.forwardRef<HTMLElement, BaseMenuHeadingProps>(functio
 export type MenuHeadingProps = BaseMenuHeadingProps;
 export const MenuHeading = React.memo(_MenuHeading);
 
+export type BaseSidebarSectionPanelProps = {
+  collapsed?: boolean;
+  fill?: boolean;
+  headHovered?: boolean;
+  actions?: React.ReactNode;
+  chevron?: React.ReactNode;
+  count?: React.ReactNode;
+  title?: React.ReactNode;
+  body?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  header?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  headerRight?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  root?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  toggleBtn?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.ButtonHTMLAttributes<HTMLButtonElement>;
+  className?: string;
+  style?: React.CSSProperties;
+  $$scopeClassName?: string;
+  children?: React.ReactNode;
+};
+
+const _SidebarSectionPanel = React.forwardRef<HTMLElement, BaseSidebarSectionPanelProps>(function _SidebarSectionPanel(props, ref) {
+  const _bodyTag = (props.body?.as ?? "div") as React.ElementType;
+  const _headerTag = (props.header?.as ?? "div") as React.ElementType;
+  const _headerRightTag = (props.headerRight?.as ?? "div") as React.ElementType;
+  const _rootTag = (props.root?.as ?? "section") as React.ElementType;
+  const _toggleBtnTag = (props.toggleBtn?.as ?? "button") as React.ElementType;
+  const rootClasses = ["_pc_SidebarSectionPanel_section_13b1e5a1_0", props.collapsed ? "v-collapsed" : "", props.fill ? "v-fill" : "", props.headHovered ? "v-headHovered" : "", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  return (
+    <_rootTag ref={ref as React.Ref<never>} {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
+      <_headerTag {..._omit(props.header as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_SidebarSectionPanel_div_6063aa49_0", props.header?.className].filter(Boolean).join(" ")}>
+        <_toggleBtnTag type="button" {..._omit(props.toggleBtn as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_SidebarSectionPanel_button_65d52b01_0", props.toggleBtn?.className].filter(Boolean).join(" ")}>
+          {props.chevron}
+          <span className="_pc_SidebarSectionPanel_span_ce9ad2ec_0">
+            {props.title}
+          </span>
+          {props.count}
+        </_toggleBtnTag>
+        <_headerRightTag {..._omit(props.headerRight as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_SidebarSectionPanel_div_5a203533_0", props.headerRight?.className].filter(Boolean).join(" ")}>
+          {props.actions}
+        </_headerRightTag>
+      </_headerTag>
+      <_bodyTag {..._omit(props.body as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_SidebarSectionPanel_div_52130d78_0", props.body?.className].filter(Boolean).join(" ")}>
+        {props.children}
+      </_bodyTag>
+    </_rootTag>
+  );
+});
+
+export type SidebarSectionPanelProps = BaseSidebarSectionPanelProps;
+export const SidebarSectionPanel = React.memo(_SidebarSectionPanel);
+

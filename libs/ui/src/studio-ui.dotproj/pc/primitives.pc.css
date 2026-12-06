@@ -197,3 +197,84 @@
   padding: 3px var(--space03, 8px) var(--space01, 2px) var(--space03, 8px);
   text-transform: uppercase;
 }
+
+._pc_SidebarSectionPanel_section_13b1e5a1_0 {
+  border-bottom: 1px solid var(--border, #24242c);
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  min-height: 0;
+}
+
+._pc_SidebarSectionPanel_section_13b1e5a1_0.v-fill {
+  flex: 1 1 0;
+}
+
+._pc_SidebarSectionPanel_section_13b1e5a1_0.v-fill.v-collapsed {
+  flex: 0 0 auto;
+}
+
+._pc_SidebarSectionPanel_div_6063aa49_0 {
+  align-items: center;
+  display: flex;
+  flex-shrink: 0;
+  gap: var(--space02, 4px);
+  min-height: 32px;
+  padding: var(--space02, 4px) var(--space03, 8px) var(--space02, 4px) var(--space03, 8px);
+  user-select: none;
+}
+
+._pc_SidebarSectionPanel_button_65d52b01_0 {
+  align-items: center;
+  background: transparent;
+  border: none;
+  color: var(--muted, #8d8c88);
+  cursor: pointer;
+  display: inline-flex;
+  font-family: inherit;
+  font-size: var(--text2xs, 10px);
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  gap: 5px;
+  min-width: 0;
+  padding: 0;
+  text-transform: uppercase;
+  transition: color 100ms ease;
+}
+
+._pc_SidebarSectionPanel_section_13b1e5a1_0.v-headHovered ._pc_SidebarSectionPanel_button_65d52b01_0, ._pc_SidebarSectionPanel_section_13b1e5a1_0:hover ._pc_SidebarSectionPanel_button_65d52b01_0 {
+  color: var(--ink, #f3f2ed);
+}
+
+._pc_SidebarSectionPanel_span_ce9ad2ec_0 {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+._pc_SidebarSectionPanel_div_5a203533_0 {
+  align-items: center;
+  display: inline-flex;
+  flex-shrink: 0;
+  gap: var(--space02, 4px);
+  margin-left: auto;
+  min-width: 0;
+}
+
+._pc_SidebarSectionPanel_div_52130d78_0 {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  padding: 2px var(--space02, 4px) var(--space03, 8px) var(--space02, 4px);
+}
+
+._pc_SidebarSectionPanel_section_13b1e5a1_0.v-fill ._pc_SidebarSectionPanel_div_52130d78_0 {
+  flex: 1 1 0;
+}
+
+._pc_SidebarSectionPanel_section_13b1e5a1_0.v-collapsed ._pc_SidebarSectionPanel_div_52130d78_0 {
+  display: none;
+}

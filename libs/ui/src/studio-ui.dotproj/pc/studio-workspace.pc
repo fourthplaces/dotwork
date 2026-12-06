@@ -124,64 +124,43 @@ public component StudioWorkspace {
 
     slot leftPanel {
       chrome.FloatingPanelCard(side: "left") {
-        sidebar.FileNavDrawer {
-          insert header {
-            span navTitle {
-              style {
-                font: { size: 11px, weight: 600 }
-                color: theme.ink
-              }
-              text "Pages"
-            }
+        ui.SidebarSectionPanel {
+          insert title {
+            text "Pages"
+          }
+          insert count {
             ui.BadgePill {
               text "13"
             }
           }
-          insert body {
-            sidebar.FileNavRow(kind: "file", active: true) {
-              text "desktop-window.pc"
-            }
-            sidebar.FileNavRow(kind: "file") {
-              text "studio-workspace.pc"
-            }
-            sidebar.FileNavRow(kind: "file") {
-              text "left-sidebar.pc"
-            }
-            sidebar.FileNavRow(kind: "token") {
-              text "tokens.pc"
-              insert meta {
-                ui.BadgePill {
-                  text "tokens"
-                }
+          sidebar.FileNavRow(kind: "file", active: true) {
+            text "desktop-window.pc"
+          }
+          sidebar.FileNavRow(kind: "file") {
+            text "studio-workspace.pc"
+          }
+          sidebar.FileNavRow(kind: "file") {
+            text "left-sidebar.pc"
+          }
+          sidebar.FileNavRow(kind: "token") {
+            text "tokens.pc"
+            insert meta {
+              ui.BadgePill {
+                text "tokens"
               }
             }
           }
         }
 
-        sidebar.SidebarTabBar {
-          insert tabs {
-            sidebar.SidebarTab(active: true) {
-              text "Layers"
-            }
-            sidebar.SidebarTab {
-              text "Components"
-              insert count {
-                ui.BadgePill {
-                  text "36"
-                }
-              }
+        ui.SidebarSectionPanel(fill: true) {
+          insert title {
+            text "Layers"
+          }
+          insert count {
+            ui.BadgePill {
+              text "5"
             }
           }
-        }
-
-        div layersPreview {
-          style {
-            display: flex
-            flexDirection: column
-            gap: theme.space01
-            padding: { x: theme.space02, y: theme.space02 }
-          }
-
           sidebar.LayerRow(kind: "canvas", depth: 0, activeCanvas: true) {
             text "DesktopWindow"
             insert badge {
@@ -201,6 +180,23 @@ public component StudioWorkspace {
           }
           sidebar.LayerRow(kind: "slot", depth: 2) {
             text "rightPanel"
+          }
+        }
+
+        ui.SidebarSectionPanel {
+          insert title {
+            text "Components"
+          }
+          insert count {
+            ui.BadgePill {
+              text "36"
+            }
+          }
+          sidebar.ComponentDefRow {
+            text "StudioWorkspace"
+          }
+          sidebar.ComponentDefRow {
+            text "SidebarSectionPanel"
           }
         }
       }

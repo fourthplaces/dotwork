@@ -190,20 +190,84 @@ function projectNodes(
 }
 
 /**
+ * Resolve a canvas runtime id (`frame:0` or `frame:0/1.2`) to its corresponding `PcLayerNode`
+ * inside `tree`, falling back to direct `virtId`/`sourceId` lookup.
+ */
+export function resolvePcNodeByRuntimeId(
+  tree: PcLayerTree | null | undefined,
+  runtimeId: string | null | undefined,
+): PcLayerNode | null {
+  if (!tree || !runtimeId) return null;
+  const m = /^frame:(\d+)(?:\/([\d.]+))?$/.exec(runtimeId);
+  if (m) {
+    let cur: PcLayerNode | undefined = tree.nodes[Number(m[1])];
+    if (cur && m[2]) {
+      for (const seg of m[2].split('.')) {
+        cur = cur?.children?.[Number(seg)];
+      }
+    }
+    if (cur) return cur;
+  }
+  const walk = (nodes: PcLayerNode[]): PcLayerNode | null => {
+    for (const n of nodes) {
+      if (n.virtId === runtimeId || n.sourceId === runtimeId) return n;
+      if (n.children?.length) {
+        const hit = walk(n.children);
+        if (hit) return hit;
+      }
+    }
+    return null;
+  };
+  return walk(tree.nodes);
+}
+
+/**
+ * Reverse lookup: find the canvas runtime id (`frame:0` or `frame:0/1.2`) for a `sourceId`/`virtId`.
+ */
+export function findRuntimeIdForPcNode(
+  tree: PcLayerTree | null | undefined,
+  targetId: string | null | undefined,
+): string | null {
+  if (!tree || !targetId) return null;
+  if (/^frame:\d+/.test(targetId)) return targetId;
+  const walk = (nodes: PcLayerNode[], prefix: string | null): string | null => {
+    for (let i = 0; i < nodes.length; i++) {
+      const n = nodes[i];
+      const rid = prefix === null ? `frame:${i}` : `${prefix}/${i}`;
+      const pathRid = prefix !== null && prefix.includes('/') ? `${prefix}.${i}` : rid;
+      if (n.sourceId === targetId || n.virtId === targetId) return pathRid;
+      if (n.children?.length) {
+        const hit = walk(n.children, pathRid);
+        if (hit) return hit;
+      }
+    }
+    return null;
+  };
+  return walk(tree.nodes, null);
+}
+
+/**
  * Project a full `PcLayerTree` into a single flat list (used by tests and single-tree views).
  */
 export function flattenPcLayerTree(
   tree: PcLayerTree,
   options: FlattenPcTreeOptions,
 ): LayerNode[] {
+  const resolvedSel = resolvePcNodeByRuntimeId(tree, options.selectedEntityId);
+  const resolvedFocus = resolvePcNodeByRuntimeId(tree, options.focusedEntityId);
+  const effectiveOpts: FlattenPcTreeOptions = {
+    ...options,
+    selectedEntityId: resolvedSel?.virtId ?? resolvedSel?.sourceId ?? options.selectedEntityId,
+    focusedEntityId: resolvedFocus?.virtId ?? resolvedFocus?.sourceId ?? options.focusedEntityId,
+  };
   const byId = new Map<string, LeftEntityItem>();
   const byNameLower = new Map<string, LeftEntityItem>();
-  for (const ent of options.entities) {
+  for (const ent of effectiveOpts.entities) {
     byId.set(ent.id, ent);
     byNameLower.set(ent.name.toLowerCase(), ent);
   }
   const out: LayerNode[] = [];
-  projectNodes(tree.nodes, 0, null, options, byId, byNameLower, out);
+  projectNodes(tree.nodes, 0, null, effectiveOpts, byId, byNameLower, out);
   return out;
 }
 
@@ -217,8 +281,15 @@ export function flattenPcLayerTree(
 export function splitPcLayerTree(
   tree: PcLayerTree,
   pcInterface: PcGraphInterface | null,
-  options: FlattenPcTreeOptions,
+  rawOptions: FlattenPcTreeOptions,
 ): SplitPcLayerTreeResult {
+  const resolvedSel = resolvePcNodeByRuntimeId(tree, rawOptions.selectedEntityId);
+  const resolvedFocus = resolvePcNodeByRuntimeId(tree, rawOptions.focusedEntityId);
+  const options: FlattenPcTreeOptions = {
+    ...rawOptions,
+    selectedEntityId: resolvedSel?.virtId ?? resolvedSel?.sourceId ?? rawOptions.selectedEntityId,
+    focusedEntityId: resolvedFocus?.virtId ?? resolvedFocus?.sourceId ?? rawOptions.focusedEntityId,
+  };
   const byId = new Map<string, LeftEntityItem>();
   const byNameLower = new Map<string, LeftEntityItem>();
   for (const ent of options.entities) {

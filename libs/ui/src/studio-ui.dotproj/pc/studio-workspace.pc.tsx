@@ -28,11 +28,9 @@ export type BaseStudioWorkspaceProps = {
   bottomChrome?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
   canvasMock?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
   inspectorPreview?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
-  layersPreview?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
   mockHeader?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
   mockHero?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
   mockTitle?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
-  navTitle?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
   root?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
   stageLayer?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
   topChrome?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
@@ -46,11 +44,9 @@ const _StudioWorkspace = React.forwardRef<HTMLElement, BaseStudioWorkspaceProps>
   const _bottomChromeTag = (props.bottomChrome?.as ?? "div") as React.ElementType;
   const _canvasMockTag = (props.canvasMock?.as ?? "div") as React.ElementType;
   const _inspectorPreviewTag = (props.inspectorPreview?.as ?? "div") as React.ElementType;
-  const _layersPreviewTag = (props.layersPreview?.as ?? "div") as React.ElementType;
   const _mockHeaderTag = (props.mockHeader?.as ?? "div") as React.ElementType;
   const _mockHeroTag = (props.mockHero?.as ?? "div") as React.ElementType;
   const _mockTitleTag = (props.mockTitle?.as ?? "span") as React.ElementType;
-  const _navTitleTag = (props.navTitle?.as ?? "span") as React.ElementType;
   const _rootTag = (props.root?.as ?? "div") as React.ElementType;
   const _stageLayerTag = (props.stageLayer?.as ?? "div") as React.ElementType;
   const _topChromeTag = (props.topChrome?.as ?? "div") as React.ElementType;

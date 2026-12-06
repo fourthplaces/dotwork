@@ -82,6 +82,7 @@ import { SessionOverlays } from './containers/SessionOverlays.tsx';
 import { DotworkSessionClient } from './session/client.ts';
 import { selectHtmlCanvasCommand } from './session/pcHtmlUpdate.ts';
 import { watchLiveView } from './session/liveViews.ts';
+import { findRuntimeIdForPcNode, resolvePcNodeByRuntimeId } from './session/pcLayerTree.ts';
 import {
   buildInsertComponentOp,
   buildPcControlMutation,
@@ -684,6 +685,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
     activePcPathRef.current = activePcPath;
     const [pcPages, setPcPages] = useState<LeftPcPageEntry[]>([]);
     const [pcProjectIndex, setPcProjectIndex] = useState<PcProjectIndex | null>(null);
+    const [focusFilesSearchNonce, setFocusFilesSearchNonce] = useState(0);
     const dragLockedRef = useRef(false);
     const bufferedHostCommandsRef = useRef<RendererCommand[]>([]);
     const compiledOutputCacheRef = useRef(new Map<string, HtmlCssOutput>());
@@ -2121,24 +2123,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
       const tree = st.session.pcTree;
       if (!selectedId || !tree) return false;
 
-      const findNode = (nodes: PcLayerNode[]): PcLayerNode | null => {
-        for (const n of nodes) {
-          if (
-            n.virtId === selectedId ||
-            n.sourceId === selectedId ||
-            n.label.toLowerCase() === selectedId.toLowerCase()
-          ) {
-            return n;
-          }
-          if (n.children && n.children.length > 0) {
-            const hit = findNode(n.children);
-            if (hit) return hit;
-          }
-        }
-        return null;
-      };
-
-      const target = findNode(tree.nodes);
+      const target = resolvePcNodeByRuntimeId(tree, selectedId);
       if (
         !target ||
         (target.kind !== 'element' && target.kind !== 'instance' && target.kind !== 'scene')
@@ -2159,6 +2144,30 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
       return true;
     }, [sessionClient, machine, handlePcLayerMutate]);
 
+    const centerSelectedInCanvas = useCallback((): boolean => {
+      const st = machine.getState();
+      const selId = st.selection.entityId;
+      if (!selId) return false;
+      const runtimeId = findRuntimeIdForPcNode(st.session.pcTree, selId) ?? selId;
+      const box = st.stage.rects[runtimeId] ?? st.stage.rects[selId];
+      if (!box) return false;
+      machine.dispatch({ type: 'ui/canvasCenterBox', box, fitZoom: false });
+      return true;
+    }, [machine]);
+
+    const deleteSelectedPcNode = useCallback((): boolean => {
+      if (!sessionClient) return false;
+      const st = machine.getState();
+      const selId = st.selection.entityId;
+      const tree = st.session.pcTree;
+      if (!selId || !tree) return false;
+      const target = resolvePcNodeByRuntimeId(tree, selId);
+      if (!target) return false;
+      handlePcLayerMutate({ op: 'deleteNode', nodeId: target.sourceId }, `Delete ${target.label}`);
+      machine.dispatch({ type: 'ui/entitySelected', entityId: null });
+      return true;
+    }, [sessionClient, machine, handlePcLayerMutate]);
+
     // Bind context-aware Studio keymap (zoom, undo/redo, hold-to-isolate, comment tool, panels, shortcuts)
     useEffect(() => {
       return bindStudioKeymap(commandRegistry, () => ({
@@ -2171,8 +2180,17 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
         },
         toggleShortcuts: () => setShortcutsOpen((open) => !open),
         createComponentFromSelection,
+        focusFilesSearch: () => setFocusFilesSearchNonce((n) => n + 1),
+        centerSelectedInCanvas,
+        deleteSelectedPcNode,
       }));
-    }, [commandRegistry, machine, createComponentFromSelection]);
+    }, [
+      commandRegistry,
+      machine,
+      createComponentFromSelection,
+      centerSelectedInCanvas,
+      deleteSelectedPcNode,
+    ]);
 
     useImperativeHandle(
       ref,
@@ -2498,15 +2516,52 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
                     compiled.diagnostics as import('./session/types.ts').PcDiagnosticItem[],
                 });
               }
+              let targetFrameId: string | null = null;
               if (focusComponent) {
                 const payloadObj = compiled.payload as { components?: Array<{ name: string }> };
                 const compIdx = (payloadObj.components ?? []).findIndex(
                   (c) => c.name === focusComponent,
                 );
                 if (compIdx >= 0) {
-                  machine.dispatch({ type: 'ui/entitySelected', entityId: `frame:${compIdx}` });
+                  targetFrameId = `frame:${compIdx}`;
+                  machine.dispatch({ type: 'ui/entitySelected', entityId: targetFrameId });
                 }
               }
+              // Auto-fit & center the newly switched page's artboards once DOM rects settle
+              void waitAnimationFrames(2, 160).then(() => {
+                if (activePcPathRef.current !== clean) return;
+                const rects = machine.getState().stage.rects;
+                if (targetFrameId && rects[targetFrameId]) {
+                  machine.dispatch({
+                    type: 'ui/canvasCenterBox',
+                    box: rects[targetFrameId],
+                    fitZoom: true,
+                  });
+                  return;
+                }
+                const frameBoxes = Object.entries(rects)
+                  .filter(([k]) => /^frame:\d+$/.test(k))
+                  .map(([, b]) => b);
+                if (frameBoxes.length > 0) {
+                  let minX = Infinity;
+                  let minY = Infinity;
+                  let maxX = -Infinity;
+                  let maxY = -Infinity;
+                  for (const b of frameBoxes) {
+                    minX = Math.min(minX, b.x);
+                    minY = Math.min(minY, b.y);
+                    maxX = Math.max(maxX, b.x + b.width);
+                    maxY = Math.max(maxY, b.y + b.height);
+                  }
+                  if (Number.isFinite(minX) && maxX > minX && maxY > minY) {
+                    machine.dispatch({
+                      type: 'ui/canvasCenterBox',
+                      box: { x: minX, y: minY, width: maxX - minX, height: maxY - minY },
+                      fitZoom: true,
+                    });
+                  }
+                }
+              });
             }
           })
           .catch(() => {});
@@ -2609,6 +2664,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
             activePcPagePath={activePcPath}
             pcSearchSymbols={pcSearchSymbols}
             pcProjectIndex={pcProjectIndex}
+            focusFilesSearchNonce={focusFilesSearchNonce}
             onSelectPcPage={sessionClient ? handleSelectPcPage : undefined}
             onCreatePcPage={sessionClient ? handleCreatePcPage : undefined}
             onSendFeedback={sessionClient ? handleSendFeedback : undefined}

@@ -151,6 +151,36 @@ export const canvasReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) 
       cv.transform = { ...DEFAULT_TRANSFORM };
       return;
     }
+    case 'ui/canvasCenterBox': {
+      const box = event.box;
+      if (event.fitZoom) {
+        const w = Math.max(240, cv.size.width || 1000);
+        const h = Math.max(200, cv.size.height || 700);
+        const leftInset = draft.workspace.leftPanelOpen && w > 720 ? 268 : 24;
+        const rightInset = draft.workspace.rightPanelOpen && w > 720 ? 320 : 24;
+        const visibleW = Math.max(220, w - leftInset - rightInset);
+        const visibleCenterX = leftInset + visibleW / 2;
+        const fitZ = Math.min(
+          1,
+          box.width > 0 ? (visibleW * 0.86) / box.width : 1,
+          box.height > 0 ? (h * 0.78) / box.height : 1,
+        );
+        const z = clampZoom(Number(fitZ.toFixed(3)));
+        cv.transform = {
+          x: Math.round(visibleCenterX - (box.x + box.width / 2) * z),
+          y: Math.round(h / 2 - (box.y + box.height / 2) * z),
+          z,
+        };
+      } else {
+        frameBoxIntoCanvas(
+          cv,
+          box,
+          draft.workspace.leftPanelOpen,
+          draft.workspace.rightPanelOpen,
+        );
+      }
+      return;
+    }
     case 'session/followPeerToggled': {
       const nextFollowId =
         event.peerId === null || draft.session.followingPeerId === event.peerId

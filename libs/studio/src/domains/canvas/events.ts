@@ -1,4 +1,4 @@
-import type { Point, Size } from '@dotwork/stage-protocol';
+import type { Box, Point, Size } from '@dotwork/stage-protocol';
 
 export type CanvasEvent =
   | { type: 'ui/canvasResized'; size: Size; viewportWidth?: number }
@@ -13,5 +13,6 @@ export type CanvasEvent =
     }
   | { type: 'ui/canvasZoomStepped'; direction: 'in' | 'out' }
   | { type: 'ui/canvasZoomReset' }
+  | { type: 'ui/canvasCenterBox'; box: Box; fitZoom?: boolean }
   | { type: 'ui/commentModeToggled' }
   | { type: 'canvas/targetFocused'; targetId: string; select?: boolean };

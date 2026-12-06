@@ -55,6 +55,7 @@ export function App(props: {
   activePcPagePath?: string | null;
   pcSearchSymbols?: LeftPcSearchSymbol[];
   pcProjectIndex?: PcProjectIndex | null;
+  focusFilesSearchNonce?: number;
   onSelectPcPage?: (path: string, focusComponent?: string) => void;
   onCreatePcPage?: (relPath: string) => void;
   onSendFeedback?: (
@@ -111,6 +112,7 @@ export function App(props: {
               onCaptureFilmstrip={props.onCaptureFilmstrip}
               onScrubFilmstripTime={props.onScrubFilmstripTime}
               onPcLayerMutate={props.onPcLayerMutate}
+              onSelectPcPage={props.onSelectPcPage}
               engineRegistry={props.engineRegistry}
               stageHost={props.stageHost}
               activeDragSource={props.activeDragSource}
@@ -134,6 +136,7 @@ export function App(props: {
               pcPages={props.pcPages}
               activePcPagePath={props.activePcPagePath}
               pcSearchSymbols={props.pcSearchSymbols}
+              focusFilesSearchNonce={props.focusFilesSearchNonce}
               onSelectPcPage={props.onSelectPcPage}
               onCreatePcPage={props.onCreatePcPage}
             />

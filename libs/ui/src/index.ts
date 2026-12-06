@@ -202,7 +202,9 @@ export {
   MenuRow,
   MenuDivider,
   BadgePill,
+  SidebarSectionPanel,
   type PopoverSurfaceProps,
   type MenuRowProps,
   type BadgePillProps,
+  type SidebarSectionPanelProps,
 } from './studio-ui.dotproj/pc/primitives.pc.tsx';

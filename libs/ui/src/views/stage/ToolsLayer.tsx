@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import type { DragEvent as ReactDragEvent, MouseEvent as ReactMouseEvent } from 'react';
+import type { DragEvent as ReactDragEvent, MouseEvent as ReactMouseEvent, ReactNode } from 'react';
 import type {
   Box,
   DropSource,
@@ -96,7 +96,23 @@ export type ToolsLayerProps = {
     phase: 'start' | 'move' | 'end',
     coalesceKey: string,
   ) => void;
+  /** Exact 8-point independent box resize (corners + edges) for artboards & layout elements. */
+  onResizeSelectedBox?: (
+    nextBox: Box,
+    phase: 'start' | 'move' | 'end',
+    coalesceKey: string,
+  ) => void;
   onNudgeSelected?: (dxNorm: number, dyNorm: number) => void;
+  /** Invoked on double-click of a hit-tested element (for inline text editing / component drill-in). */
+  onDoubleClickRef?: (ref: NodeRef, label?: string) => void;
+  /** Active zoom-matched inline text editor overlay on the canvas. */
+  inlineTextEdit?: { id: string; text: string; box: Box } | null;
+  onCommitInlineText?: (id: string, nextText: string) => void;
+  onCancelInlineText?: () => void;
+  /** Invoked on right-click on the canvas with the hit-tested target and client coordinates. */
+  onContextMenuRef?: (ref: NodeRef | null, clientPoint: Point) => void;
+  /** Optional rendered context menu portal/overlay anchored to the canvas. */
+  canvasContextMenu?: ReactNode;
   onPinClick: (pinId: string) => void;
   onDraftPinSubmit: (text: string, isRule: boolean) => void;
   onDraftPinDismiss: () => void;
@@ -105,6 +121,18 @@ export type ToolsLayerProps = {
 export function ToolsLayer(props: ToolsLayerProps) {
   const [pinText, setPinText] = useState('');
   const pinInputRef = useRef<HTMLTextAreaElement | null>(null);
+  const [inlineDraft, setInlineDraft] = useState('');
+  const inlineInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (!props.inlineTextEdit) return;
+    setInlineDraft(props.inlineTextEdit.text);
+    const id = requestAnimationFrame(() => {
+      inlineInputRef.current?.focus();
+      inlineInputRef.current?.select();
+    });
+    return () => cancelAnimationFrame(id);
+  }, [props.inlineTextEdit?.id, props.inlineTextEdit?.text]);
 
   // Target-agnostic live overlay state (bypassing Redux for 60fps hover, measurements, & drag)
   const [hoverOverlays, setHoverOverlays] = useState<OverlayPrimitive[]>([]);
@@ -283,7 +311,38 @@ export function ToolsLayer(props: ToolsLayerProps) {
         if (res.requestId !== hoverReqSeqRef.current) return;
         if (res.target) {
           props.onSelectRef?.(res.target.ref, res.target.label);
+          props.onDoubleClickRef?.(res.target.ref, res.target.label);
         }
+      });
+  };
+
+  const handleContextMenu = (ev: ReactMouseEvent<HTMLDivElement>) => {
+    if (!props.onContextMenuRef || props.placingComment) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    const clientPoint: Point = { x: ev.clientX, y: ev.clientY };
+    if (!props.interaction?.hitTest) {
+      props.onContextMenuRef(props.selectedRef ?? null, clientPoint);
+      return;
+    }
+    const rect = ev.currentTarget.getBoundingClientRect();
+    const screenPt: Point = { x: ev.clientX - rect.left, y: ev.clientY - rect.top };
+    const surfacePt = toSurfacePoint(screenPt, props.transform);
+    const reqId = ++hoverReqSeqRef.current;
+    void props.interaction
+      .hitTest({
+        requestId: reqId,
+        surfaceId: 'main',
+        point: surfacePt,
+        intent: 'select',
+        currentSelection: props.selectedRef ?? null,
+      })
+      .then((res) => {
+        if (res.requestId !== hoverReqSeqRef.current) return;
+        if (res.target) {
+          props.onSelectRef?.(res.target.ref, res.target.label);
+        }
+        props.onContextMenuRef?.(res.target?.ref ?? props.selectedRef ?? null, clientPoint);
       });
   };
 
@@ -393,6 +452,7 @@ export function ToolsLayer(props: ToolsLayerProps) {
       onMouseLeave={handlePointerLeave}
       onClick={handleClick}
       onDoubleClick={handleDoubleClick}
+      onContextMenu={handleContextMenu}
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
@@ -450,12 +510,64 @@ export function ToolsLayer(props: ToolsLayerProps) {
           box={props.selected.box}
           transform={props.transform}
           variant="selected"
-          interactive={!props.placingComment && Boolean(props.onMoveSelected || props.onResizeSelected)}
+          interactive={
+            !props.placingComment &&
+            Boolean(props.onMoveSelected || props.onResizeSelected || props.onResizeSelectedBox)
+          }
           onDragMove={props.onMoveSelected}
           onResize={props.onResizeSelected}
+          onResizeBox={props.onResizeSelectedBox}
           onNudge={props.onNudgeSelected}
         />
       ) : null}
+
+      {/* Zoom-matched inline canvas text editor (double-click any text node) */}
+      {props.inlineTextEdit ? (
+        <input
+          ref={inlineInputRef}
+          type="text"
+          value={inlineDraft}
+          data-testid="canvas-inline-text-editor"
+          onClick={(e) => e.stopPropagation()}
+          onDoubleClick={(e) => e.stopPropagation()}
+          onChange={(e) => setInlineDraft(e.target.value)}
+          onBlur={() => {
+            if (props.inlineTextEdit) {
+              props.onCommitInlineText?.(props.inlineTextEdit.id, inlineDraft);
+            }
+          }}
+          onKeyDown={(e) => {
+            e.stopPropagation();
+            if (e.key === 'Enter' && props.inlineTextEdit) {
+              e.preventDefault();
+              props.onCommitInlineText?.(props.inlineTextEdit.id, inlineDraft);
+            } else if (e.key === 'Escape') {
+              e.preventDefault();
+              props.onCancelInlineText?.();
+            }
+          }}
+          style={{
+            position: 'absolute',
+            left: `${props.inlineTextEdit.box.x * props.transform.z + props.transform.x}px`,
+            top: `${props.inlineTextEdit.box.y * props.transform.z + props.transform.y}px`,
+            minWidth: `${Math.max(80, props.inlineTextEdit.box.width * props.transform.z + 16)}px`,
+            height: `${Math.max(24, props.inlineTextEdit.box.height * props.transform.z)}px`,
+            padding: '2px 6px',
+            borderRadius: 4,
+            border: '1.5px solid #38bdf8',
+            background: 'rgba(11, 12, 16, 0.94)',
+            color: '#f8fafc',
+            fontSize: `${Math.max(11, Math.round(13 * props.transform.z))}px`,
+            fontFamily: 'Inter, -apple-system, sans-serif',
+            outline: 'none',
+            pointerEvents: 'auto',
+            zIndex: 45,
+            boxShadow: '0 6px 20px rgba(0, 0, 0, 0.45)',
+          }}
+        />
+      ) : null}
+
+      {props.canvasContextMenu}
 
       {props.pins.map((pin) => {
         const px =

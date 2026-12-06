@@ -28,6 +28,9 @@ export type StudioCommandContext = {
   dispatch: (event: DotworkEvent) => void;
   toggleShortcuts?: () => void;
   createComponentFromSelection?: () => boolean | void;
+  focusFilesSearch?: () => void;
+  centerSelectedInCanvas?: () => boolean | void;
+  deleteSelectedPcNode?: () => boolean | void;
 };
 
 export type StudioCommandDescriptor = {
@@ -341,8 +344,9 @@ export function createBuiltInStudioCommands(): StudioCommand[] {
       aliases: ['Delete'],
       when: 'selection.entity',
       whenLabel: 'Layer selected',
-      run: ({ state, dispatch }) => {
+      run: ({ state, dispatch, deleteSelectedPcNode }) => {
         if (!state.selection.entityId) return false;
+        if (deleteSelectedPcNode?.() === true) return true;
         dispatch({ type: 'ui/entityDeleted', entityId: state.selection.entityId });
         return true;
       },
@@ -412,6 +416,29 @@ export function createBuiltInStudioCommands(): StudioCommand[] {
       when: 'canvas',
       run: ({ dispatch }) => {
         dispatch({ type: 'ui/commentModeToggled' });
+        return true;
+      },
+    },
+    {
+      id: 'view.center_selection',
+      label: 'Center Selected in Canvas',
+      category: 'View',
+      shortcut: 'Mod+2',
+      when: 'selection.entity',
+      whenLabel: 'Layer selected',
+      run: ({ centerSelectedInCanvas }) => centerSelectedInCanvas?.() !== false,
+    },
+    {
+      id: 'panel.search_pages',
+      label: 'Search Pages, Components & Tokens',
+      category: 'Panels & Tools',
+      shortcut: 'Mod+K',
+      when: 'workspace',
+      run: ({ state, dispatch, focusFilesSearch }) => {
+        if (!state.workspace.leftPanelOpen) {
+          dispatch({ type: 'ui/panelToggled', side: 'left' });
+        }
+        focusFilesSearch?.();
         return true;
       },
     },
@@ -515,7 +542,7 @@ export function createStudioCommandRegistry(
           if (isTyping) {
             const allowWhileTyping =
               b.key === 'escape' ||
-              (b.mod && (b.key === '=' || b.key === '+' || b.key === '-' || b.key === '0' || b.key === '[' || b.key === ']' || b.key === '\\' || b.key === '/'));
+              (b.mod && (b.key === '=' || b.key === '+' || b.key === '-' || b.key === '0' || b.key === '2' || b.key === 'k' || b.key === '[' || b.key === ']' || b.key === '\\' || b.key === '/'));
             if (!allowWhileTyping) continue;
           }
           if (bindingMatchesEvent(b, e)) {

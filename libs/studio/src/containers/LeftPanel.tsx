@@ -19,6 +19,7 @@ import {
 } from '../app/selectors.ts';
 import {
   buildFallbackSceneLayers,
+  findRuntimeIdForPcNode,
   listAvailableComponents,
   splitPcLayerTree,
 } from '../session/pcLayerTree.ts';
@@ -44,6 +45,7 @@ export function LeftPanel(
     pcPages?: LeftPcPageEntry[];
     activePcPagePath?: string | null;
     pcSearchSymbols?: LeftPcSearchSymbol[];
+    focusFilesSearchNonce?: number;
     onSelectPcPage?: (path: string, focusComponent?: string) => void;
     onCreatePcPage?: (relPath: string) => void;
   } = {},
@@ -62,6 +64,7 @@ export function LeftPanel(
   const playtest = useDotwork((s) => s.stage.playtest);
   const pcInterface = useDotwork((s) => s.stage.pcInterface);
   const activeDocVariants = useDotwork((s) => s.stage.activeDocVariants);
+  const stageRects = useDotwork((s) => s.stage.rects);
   const pcTree = useDotwork((s) => s.session.pcTree);
 
   const engineScenes = useMemo(
@@ -124,6 +127,15 @@ export function LeftPanel(
     onPreviewCanvas: (sceneIndex) => {
       send({ type: 'ui/sceneTapped', sceneIndex });
       send({ type: 'ui/previewToggled', active: true });
+    },
+    onCenterInCanvas: (nodeId) => {
+      const runtimeId = findRuntimeIdForPcNode(pcTree, nodeId) ?? nodeId;
+      const box = stageRects[runtimeId] ?? stageRects[nodeId];
+      if (box) {
+        send({ type: 'ui/canvasCenterBox', box, fitZoom: false });
+      } else {
+        send({ type: 'canvas/targetFocused', targetId: runtimeId, select: true });
+      }
     },
     onGoToMainComponent: (componentSourceId) =>
       send({ type: 'ui/entitySelected', entityId: componentSourceId }),
@@ -257,6 +269,7 @@ export function LeftPanel(
       pcPages={props.pcPages}
       activePcPagePath={props.activePcPagePath}
       pcSearchSymbols={props.pcSearchSymbols}
+      focusFilesSearchNonce={props.focusFilesSearchNonce}
       onSelectPcPage={props.onSelectPcPage}
       onCreatePcPage={props.onCreatePcPage}
       canvases={canvases}
