@@ -227,6 +227,7 @@ for (const f of all) {
     for (const imp of f.imports) {
       if (
         imp.spec.startsWith('@dotwork/') ||
+        imp.spec.startsWith('@fourthplaces/machine') ||
         imp.target.startsWith('designers/') ||
         (imp.target.startsWith('libs/') && !imp.target.startsWith('libs/particle-shapes/'))
       ) {
@@ -260,6 +261,7 @@ for (const f of all) {
     for (const imp of f.imports) {
       if (
         imp.spec.startsWith('@dotwork/') ||
+        imp.spec.startsWith('@fourthplaces/machine') ||
         imp.spec === 'react' ||
         imp.spec === 'react-dom' ||
         imp.target.startsWith('designers/') ||

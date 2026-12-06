@@ -85,8 +85,8 @@ importers:
         specifier: workspace:*
         version: link:../../../libs/ui
       '@fourthplaces/machine':
-        specifier: https://github.com/fourthplaces/shared/releases/download/ts-v0.1.0/fourthplaces-machine-0.1.0.tgz
-        version: https://github.com/fourthplaces/shared/releases/download/ts-v0.1.0/fourthplaces-machine-0.1.0.tgz(react@19.3.1)
+        specifier: https://github.com/fourthplaces/shared/releases/download/ts-v0.1.1/fourthplaces-machine-0.1.1.tgz
+        version: https://github.com/fourthplaces/shared/releases/download/ts-v0.1.1/fourthplaces-machine-0.1.1.tgz(react@19.3.1)
       react:
         specifier: ^19.0.0
         version: 19.3.1
@@ -200,8 +200,8 @@ importers:
         specifier: workspace:*
         version: link:../ui
       '@fourthplaces/machine':
-        specifier: https://github.com/fourthplaces/shared/releases/download/ts-v0.1.0/fourthplaces-machine-0.1.0.tgz
-        version: https://github.com/fourthplaces/shared/releases/download/ts-v0.1.0/fourthplaces-machine-0.1.0.tgz(react@19.3.1)
+        specifier: https://github.com/fourthplaces/shared/releases/download/ts-v0.1.1/fourthplaces-machine-0.1.1.tgz
+        version: https://github.com/fourthplaces/shared/releases/download/ts-v0.1.1/fourthplaces-machine-0.1.1.tgz(react@19.3.1)
     devDependencies:
       '@types/react':
         specifier: ^19.0.0
@@ -470,9 +470,9 @@ packages:
     cpu: [x64]
     os: [win32]
 
-  '@fourthplaces/machine@https://github.com/fourthplaces/shared/releases/download/ts-v0.1.0/fourthplaces-machine-0.1.0.tgz':
-    resolution: {integrity: sha512-/S/xiISwwnJlwx5n5i/pXJzhlvgpmYUwWRMVqnGbNrEy2GJyF9lpipXgRr/3nEjbtGa9Jcb38+S+CBTLuY679Q==, tarball: https://github.com/fourthplaces/shared/releases/download/ts-v0.1.0/fourthplaces-machine-0.1.0.tgz}
-    version: 0.1.0
+  '@fourthplaces/machine@https://github.com/fourthplaces/shared/releases/download/ts-v0.1.1/fourthplaces-machine-0.1.1.tgz':
+    resolution: {integrity: sha512-7wlbdcoaRvGtgpiqf7ELy0B4VxhPCciLqqzLEJhZyfvsB0DfmN5aaKFc3P06YyjgRv/ZG2q1K14qvR2T2IftMQ==, tarball: https://github.com/fourthplaces/shared/releases/download/ts-v0.1.1/fourthplaces-machine-0.1.1.tgz}
+    version: 0.1.1
     peerDependencies:
       react: ^19.0.0
     peerDependenciesMeta:
@@ -1057,7 +1057,7 @@ snapshots:
   '@esbuild/win32-x64@0.28.2':
     optional: true
 
-  '@fourthplaces/machine@https://github.com/fourthplaces/shared/releases/download/ts-v0.1.0/fourthplaces-machine-0.1.0.tgz(react@19.3.1)':
+  '@fourthplaces/machine@https://github.com/fourthplaces/shared/releases/download/ts-v0.1.1/fourthplaces-machine-0.1.1.tgz(react@19.3.1)':
     dependencies:
       immer: 10.2.0
     optionalDependencies:
