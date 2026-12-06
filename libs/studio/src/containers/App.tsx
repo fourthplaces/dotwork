@@ -24,6 +24,7 @@ import { Modals } from './Modals.tsx';
 import { BoardScreen } from './Board.tsx';
 
 export function App(props: {
+  hideChat?: boolean;
   onCanvasMount: (canvas: HTMLCanvasElement | null) => void;
   onSurfaceMount?: (el: HTMLElement | null) => void;
   onBoardCanvasElement: (canvasId: string, el: HTMLCanvasElement | null) => void;
@@ -143,6 +144,7 @@ export function App(props: {
           }
           rightPanel={
             <RightPanel
+              hideChat={props.hideChat}
               onControlDragStateChange={props.onControlDragStateChange}
               onPreviewVariation={props.onPreviewVariation}
               onKeepVariation={props.onKeepVariation}

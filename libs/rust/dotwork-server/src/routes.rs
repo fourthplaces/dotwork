@@ -86,6 +86,9 @@ pub fn router(app: App) -> Router {
         .route("/api/dotwork/file", get(file))
         .route("/api/dotwork/commands", get(commands))
         .route("/api/dotwork/health", get(health))
+        .route("/studio", get(|uri: Uri| async move { studio_redirect(&uri) }))
+        .route("/studio/", get(studio_file))
+        .route("/studio/{*path}", get(studio_file))
         .with_state(app.clone())
         .merge(session_routes_inner(sessions))
         .fallback(not_found)
@@ -318,6 +321,53 @@ async fn health(State(app): State<App>) -> Response {
             }
         }),
     )
+}
+
+// MARK: - Studio page
+
+fn studio_redirect(uri: &Uri) -> Response {
+    let target = match uri.query() {
+        Some(q) => format!("/studio/?{q}"),
+        None => "/studio/".to_string(),
+    };
+    (StatusCode::PERMANENT_REDIRECT, [(header::LOCATION, target)]).into_response()
+}
+
+/// The built single-session Studio page (`--studio DIR`). `/studio/` is its `embed.html`.
+async fn studio_file(State(app): State<App>, uri: Uri, path: Option<axum::extract::Path<String>>) -> Response {
+    let Some(dir) = app.config.studio_dir.clone() else {
+        return json_response(
+            StatusCode::NOT_FOUND,
+            json!({ "ok": false, "error": "No Studio page here: start dotwork-serve with --studio DIR." }),
+        );
+    };
+    let rel = path.map(|p| p.0).filter(|p| !p.is_empty()).unwrap_or_else(|| "embed.html".into());
+    let Some(file) = studio_path(&dir, &rel) else {
+        return not_found(uri).await;
+    };
+    match tokio::fs::read(&file).await {
+        Ok(bytes) => {
+            let kind = match file.extension().and_then(|e| e.to_str()).unwrap_or("") {
+                "html" => "text/html; charset=utf-8",
+                "js" | "mjs" => "text/javascript; charset=utf-8",
+                "css" => "text/css; charset=utf-8",
+                "wasm" => "application/wasm",
+                _ => content_type(&file, &bytes),
+            };
+            ([(header::CONTENT_TYPE, kind)], bytes).into_response()
+        }
+        Err(_) => not_found(uri).await,
+    }
+}
+
+/// `rel` inside `dir`, refusing anything that climbs out of it.
+fn studio_path(dir: &Path, rel: &str) -> Option<std::path::PathBuf> {
+    let rel = Path::new(rel);
+    if rel.components().any(|c| !matches!(c, std::path::Component::Normal(_))) {
+        return None;
+    }
+    let path = dir.join(rel);
+    path.is_file().then_some(path)
 }
 
 // MARK: - Files

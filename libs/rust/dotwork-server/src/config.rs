@@ -35,6 +35,8 @@ Usage: dotwork-serve [options]
   --blob-root DIR   Where content-addressed blobs live (default: dotwork-blobs in the temp folder).
   --allow-remote    Allow --bind to a non-loopback address.
   --allow-host NAME Also answer requests whose Host or Origin is NAME (repeat for more).
+  --studio DIR      Serve the built single-session Studio page from DIR at /studio/
+                    (designers/dotwork-desktop/dist-embed; default: DOTWORK_STUDIO_DIR).
   --poll-ms N       Check open boards, looks and the gallery for changes every N ms (default 300;
                     0 turns watching off).
   -h, --help        This text.
@@ -58,6 +60,8 @@ pub struct ServerConfig {
     pub gallery_every: u32,
     /// Connections served at once (SSE and WebSocket subscribers count).
     pub max_connections: usize,
+    /// The built single-session Studio page, served at `/studio/`.
+    pub studio_dir: Option<PathBuf>,
 }
 
 impl Default for ServerConfig {
@@ -72,6 +76,7 @@ impl Default for ServerConfig {
             poll_interval: Some(Duration::from_millis(300)),
             gallery_every: 5,
             max_connections: 256,
+            studio_dir: None,
         }
     }
 }
@@ -174,6 +179,7 @@ impl ServerConfig {
                 }
                 "--spices" => config.spices_dir = absolute(std::path::Path::new(&value("a folder")?)),
                 "--blob-root" => config.blob_root = absolute(std::path::Path::new(&value("a folder")?)),
+                "--studio" => config.studio_dir = absolute(std::path::Path::new(&value("a folder")?)),
                 "--allow-remote" => config.allow_remote = true,
                 "--allow-host" => config.allowed_hosts.push(value("a host name")?.to_ascii_lowercase()),
                 "--poll-ms" => {
@@ -186,6 +192,11 @@ impl ServerConfig {
         }
         if let Some(port) = port {
             config.bind.set_port(port);
+        }
+        if config.studio_dir.is_none() {
+            config.studio_dir = std::env::var_os("DOTWORK_STUDIO_DIR")
+                .filter(|v| !v.is_empty())
+                .and_then(|v| absolute(std::path::Path::new(&v)));
         }
         config.roots = if flag_roots.is_empty() { ServerConfig::roots_from_env() } else { flag_roots };
         Ok(config)

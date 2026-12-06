@@ -16,6 +16,7 @@ export {
   createTargetProject,
   type DotworkStudioHandle,
   type DotworkStudioProps,
+  type StudioSelectionContext,
   type StudioProject,
 } from './DotworkStudio.tsx';
 

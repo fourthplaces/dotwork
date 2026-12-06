@@ -77,6 +77,7 @@ import {
 } from '../app/selectors.ts';
 
 export function RightPanel(props: {
+  hideChat?: boolean;
   onControlDragStateChange?: (controlId: string, dragging: boolean) => void;
   onPreviewVariation?: (variationId: string | null) => void;
   onKeepVariation?: (variationId: string, label: string) => void;
@@ -626,6 +627,7 @@ export function RightPanel(props: {
     <RightDesignerPanel
       open={open}
       activeTab={activeTab}
+      hideChat={props.hideChat}
       scopeTitle={scopeTitle}
       canStepBack={scope.kind !== 'project'}
       messages={syncedNotes}
