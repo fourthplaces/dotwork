@@ -393,8 +393,8 @@ export interface PcComponentInterface {
   label?: string;
   rootTag?: string;
   rootSourceId?: string;
-  props: PcInferredProp[];
-  variants: PcInferredVariant[];
+  props?: PcInferredProp[];
+  variants?: PcInferredVariant[];
   slots?: Array<{ name: string; defaultSlot?: boolean }>;
   drivers?: Array<{ name: string }>;
 }
@@ -402,8 +402,8 @@ export interface PcComponentInterface {
 export interface PcGraphInterface {
   entry: string;
   target: string;
-  tokens: PcInferredToken[];
-  components: PcComponentInterface[];
+  tokens?: PcInferredToken[];
+  components?: PcComponentInterface[];
   tokenDependents?: Record<string, Array<{ file: string; component: string; targetKind: string; targetName: string }>>;
 }
 

@@ -804,10 +804,11 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
             const st = machineRef.current?.getState();
             const iface = st?.stage.pcInterface ?? null;
             const pcPath = iface?.entry ?? projectRef.current.pcPath ?? 'brushwork.pc';
+            const comps = iface?.components ?? [];
             const rootComp =
-              iface?.components.find((c) => c.rootTag === 'Book' || c.rootTag === 'Skin') ??
-              iface?.components.find((c) => c.isPublic) ??
-              iface?.components[0];
+              comps.find((c) => c.rootTag === 'Book' || c.rootTag === 'Skin') ??
+              comps.find((c) => c.isPublic) ??
+              comps[0];
             const parentId = rootComp?.rootSourceId;
             if (!parentId) return;
             const op = buildInsertComponentOp(parentId, componentName);
@@ -1886,12 +1887,12 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
         if (sessionClient && pcPath && pcIface) {
           const matchedComp =
             (selectedId
-              ? pcIface.components.find(
+              ? (pcIface.components ?? []).find(
                   (c) =>
                     c.name.toLowerCase() === selectedId.toLowerCase() ||
                     c.rootSourceId === selectedId,
                 )
-              : null) ?? pcIface.components.find((c) => c.rootTag === 'Entity' && c.rootSourceId);
+              : null) ?? (pcIface.components ?? []).find((c) => c.rootTag === 'Entity' && c.rootSourceId);
           const targetParentId = matchedComp?.rootSourceId ?? selectedId;
           if (targetParentId) {
             const op = buildInsertMotionFlowOp(targetParentId, preset);

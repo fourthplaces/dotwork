@@ -195,4 +195,37 @@ describe('Paperclip Studio Inspector & Component Palette Adapter', () => {
       assert.equal(insertOp.element.name, 'orb_new');
     }
   });
+
+  it('safely handles Rust skip_serializing_if omitted props and variants arrays', () => {
+    const sparseInterface: PcGraphInterface = {
+      entry: 'brushwork.pc',
+      target: 'dotwork/brushwork',
+      tokens: [
+        {
+          name: 'theme-palette-ink',
+          inferredType: { kind: 'color' },
+          typeName: 'color',
+          value: '#fff6d6',
+        },
+      ],
+      components: [
+        {
+          file: 'brushwork.pc',
+          name: 'TheLuminousCenterSeed',
+          isPublic: true,
+          rootTag: 'Entity',
+          rootSourceId: '0f5044f8-32',
+        },
+      ],
+    };
+    const palette = buildComponentPaletteItems(sparseInterface);
+    assert.equal(palette.length, 1);
+    assert.equal(palette[0].componentName, 'TheLuminousCenterSeed');
+    assert.equal(palette[0].propCount, 0);
+    assert.equal(palette[0].variantCount, 0);
+    assert.deepEqual(
+      buildPcInspectorSections(sparseInterface, null, { selectedLabel: 'TheLuminousCenterSeed' }),
+      [],
+    );
+  });
 });

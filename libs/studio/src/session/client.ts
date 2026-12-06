@@ -675,7 +675,19 @@ export class DotworkSessionClient {
       const res = await this.http(`${this.endpoint}/pc/interface${qs}`, { method: 'GET' });
       if (!res.ok) return null;
       const body = (await res.json()) as { ok?: boolean; interface?: PcGraphInterface };
-      return body.ok && body.interface ? body.interface : null;
+      if (!body.ok || !body.interface) return null;
+      const iface = body.interface;
+      return {
+        ...iface,
+        tokens: Array.isArray(iface.tokens) ? iface.tokens : [],
+        components: Array.isArray(iface.components)
+          ? iface.components.map((c) => ({
+              ...c,
+              props: Array.isArray(c.props) ? c.props : [],
+              variants: Array.isArray(c.variants) ? c.variants : [],
+            }))
+          : [],
+      };
     } catch {
       return null;
     }

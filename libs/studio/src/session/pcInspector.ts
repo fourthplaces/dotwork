@@ -124,6 +124,7 @@ function inferredPropToControl(
   const rawVal = evalVal !== undefined ? evalVal.value : prop.defaultValue;
   const provenance = describeProvenance(evalVal, isInstanceScope);
   const t = prop.inferredType;
+  if (!t || typeof t.kind !== 'string') return null;
 
   if (t.kind === 'color') {
     const hex = typeof rawVal === 'string' && HEX_RE.test(rawVal) ? rawVal : '#e8c47a';
@@ -256,11 +257,12 @@ export function buildPcInspectorSections(
   },
 ): InspectorSection[] {
   const match = findComponentForSelection(iface, evaluated, options?.selectedLabel);
-  if (!match || match.component.props.length === 0) return [];
+  const propsList = match?.component.props ?? [];
+  if (!match || propsList.length === 0) return [];
 
   const tokenSwatches = extractColorTokenSwatches(iface);
   const controls: InspectorControlSpec[] = [];
-  for (const prop of match.component.props) {
+  for (const prop of propsList) {
     if (
       options?.existingControlIds?.has(prop.name) ||
       options?.existingControlIds?.has(`param:${prop.name}`)
@@ -320,8 +322,8 @@ export function buildComponentPaletteItems(
       id: `comp:${c.file}:${c.name}`,
       componentName: c.name,
       label: c.label ?? c.name,
-      propCount: c.props.length,
-      variantCount: c.variants.length,
+      propCount: c.props?.length ?? 0,
+      variantCount: c.variants?.length ?? 0,
     }));
 }
 
