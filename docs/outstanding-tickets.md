@@ -1,6 +1,6 @@
 # Dotwork — Outstanding Engineering Tickets
 
-Captured at commit `8756286` (after shipping bidirectional AST ↔ Virtual DOM provenance, hardened single-parse live streaming, 22-op cross-file `graph_mutate` + `doc_diff` + 8-invariant fuzz suite, and unified gRPC / WebSocket / MCP / `dispatch_command` transport).
+Captured at commit `8756286` (T1–T7; T8–T11 added later for embedding the live Studio in other hosts) (after shipping bidirectional AST ↔ Virtual DOM provenance, hardened single-parse live streaming, 22-op cross-file `graph_mutate` + `doc_diff` + 8-invariant fuzz suite, and unified gRPC / WebSocket / MCP / `dispatch_command` transport).
 
 ---
 
@@ -98,3 +98,84 @@ Prevent opening repo fixture projects (like `libs/ui/src/studio-ui.dotproj`) in 
 
 ### Requirements
 - Either add `.dotproj` runtime subdirectories (`conversations/`, `room/`, `preview.png`) to `.gitignore` or store ephemeral session state for repo fixtures outside the `.dotproj` source folder, and avoid mutating `project.json` `active` flags on read-only preview switches unless explicitly saved.
+
+---
+
+## T8 — Open a Live Session Studio in a Plain Browser Page
+**Priority:** P0  
+**Scope:** `designers/dotwork-desktop` (or a new thin host under `designers/`), `libs/studio`
+
+### Goal
+Let any host that shows a local web page (a browser tab, a native web view in another app) open the session-backed Studio, so an agent driving `dotwork-server` over MCP and a person editing in the page work on the same live session.
+
+### Background
+`<DotworkStudio sessionId endpoint />` is only mounted by the Tauri desktop shell (`designers/dotwork-desktop/src/App.tsx`), which opens sessions through Tauri `invoke` calls. Outside Tauri the gallery is inert, and the Web Designer (`designers/dotwork-web`) mounts the older board App, not the session Studio. So there is no URL that shows a given project's live session.
+
+### Requirements
+- A page served by the existing dev/build setup that reads its target from the query string:
+  - `?open=<absolute path to .dotproj / .dotwork / skin folder>` → `POST /api/dotwork/sessions { sourcePath }` (or reuse the session already open for that path), then mounts the Studio on it.
+  - `?session=<id>` → mounts the Studio on an already-open session.
+  - `&layout=slim|full` (default `slim`) and `&server=<http base>` (default `http://127.0.0.1:8651`).
+- No gallery, tabs or native menus on this page: one session, one Studio.
+- The page keeps its Studio WebSocket attached while hidden or small, so `session_observe` / `session_snapshot` captures keep working.
+- Host-agnostic: nothing in the page names or special-cases a particular embedding host (Wall 16 spirit).
+
+### Done when
+With `dotwork-serve --port 8651` running, opening `…/?open=/path/to/project.dotproj&layout=slim` shows the Studio; an MCP client calling `session_mutate` on that session changes the page live, and `session_observe` returns an image matching the page.
+
+---
+
+## T9 — One Stable Server Address for Agents and Views
+**Priority:** P1  
+**Scope:** `libs/rust/dotwork-server/src/embedded.rs`, `designers/dotwork-desktop/src-tauri`, `libs/rust/dotwork-cli`
+
+### Goal
+An MCP client configured once (`dotwork mcp --url http://127.0.0.1:8651/mcp`) should reach the same session store the person is looking at, whether that is `dotwork-serve` or the desktop app.
+
+### Background
+`EmbeddedSessionServer::spawn_loopback` binds `127.0.0.1:0`, so the desktop app's HTTP/MCP address changes on every launch and is only visible in a Gallery tooltip. `dotwork-serve` and the desktop app are separate session stores, so an agent pointed at one cannot see sessions opened in the other.
+
+### Requirements
+- `DOTWORK_SERVER_PORT` (and a desktop setting) makes the embedded server bind that port; when the port is already served by a healthy `dotwork-serve`, the desktop app uses it as its backend instead of starting a second store.
+- `GET /api/dotwork/health` reports the address and whether it is the desktop's embedded store or standalone, so a launcher can check before starting another.
+
+### Done when
+With the port set, the desktop app and an MCP client list the same sessions in `sessions_list`, across a desktop restart.
+
+---
+
+## T10 — `session_open` MCP Tool
+**Priority:** P2  
+**Scope:** `libs/rust/dotwork-server/src/mcp.rs`
+
+### Goal
+Let an agent open a project by path itself, instead of only selecting sessions someone else opened.
+
+### Background
+MCP has `sessions_list`, `session_select` and `project_create_from_attachments`, but opening an existing `.dotproj` / `.dotwork` / skin folder is only possible over HTTP (`POST /api/dotwork/sessions { sourcePath }`).
+
+### Requirements
+- `session_open { path, title? }` → opens through the same store and access roots as the HTTP route (refused outside the roots), returns `{ sessionId, endpoint, studioUrl }` where `studioUrl` is T8's page for that session.
+- Reopening an already-open path returns the existing session instead of a second one.
+
+### Done when
+An MCP client can go from a project path to a live session and its Studio URL in one call.
+
+---
+
+## T11 — Streamable-HTTP MCP Compliance for Notifications
+**Priority:** P2  
+**Scope:** `libs/rust/dotwork-server/src/session_routes.rs` (`mcp_rpc`), `libs/rust/dotwork-server/src/mcp.rs`
+
+### Goal
+Let MCP clients that connect straight to `POST /mcp` (not through `dotwork mcp` stdio) work without quirks.
+
+### Background
+`mcp_rpc` answers every request with a JSON-RPC body, including `notifications/initialized`, which gets `{ id: null, result: {} }`. The streamable-HTTP transport expects `202 Accepted` with no body for notifications and responses. Some clients reject the extra body.
+
+### Requirements
+- Requests without an `id` (notifications) get `202` and no body.
+- Optional client identity: take the presence name from the MCP `initialize` `clientInfo.name` instead of a per-call `clientName` argument, so agents show up by name in presence and activity.
+
+### Done when
+A client configured with `{ "type": "http", "url": "http://127.0.0.1:8651/mcp" }` lists and calls tools with no errors in its log.
