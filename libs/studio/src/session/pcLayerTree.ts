@@ -292,6 +292,7 @@ export function splitPcLayerTree(
     );
   }
 
+  const localNames = new Set(reusableComponents.map((c) => c.label));
   const components: LeftComponentDefinition[] = reusableComponents.map((comp) => {
     const iface = ifaceByName.get(comp.label);
     const slotNames = collectSlotNames(comp);
@@ -308,8 +309,10 @@ export function splitPcLayerTree(
       usageCount: Math.max(localCount, graphUsages.length),
       hasScript: Boolean(comp.hasScript),
       isPublic: Boolean(comp.isPublic),
+      scope: 'local',
+      targetId: tree.target,
       docText: iface?.docText,
-      file: iface?.file,
+      file: iface?.file ?? tree.entry,
       usedIn: graphUsages.map((u) => ({
         file: u.file,
         inComponent: u.inComponent ?? null,
@@ -318,6 +321,33 @@ export function splitPcLayerTree(
       layers: compLayers,
     };
   });
+
+  // Also include public Global Components from other `.pc` files in the workspace graph!
+  for (const ifaceComp of pcInterface?.components ?? []) {
+    if (localNames.has(ifaceComp.name)) continue;
+    if (ifaceComp.file && ifaceComp.file === tree.entry) continue;
+    if (ifaceComp.isPublic === false) continue;
+    const graphUsages = pcInterface?.componentUsages?.[ifaceComp.name] ?? [];
+    components.push({
+      id: `global:${ifaceComp.file ?? 'lib'}:${ifaceComp.name}`,
+      name: ifaceComp.name,
+      tagType: null,
+      propCount: ifaceComp.props?.length ?? 0,
+      slotNames: (ifaceComp.slots ?? []).map((s) => s.name),
+      usageCount: graphUsages.length,
+      isPublic: true,
+      scope: 'global',
+      targetId: pcInterface?.target ?? tree.target,
+      docText: ifaceComp.docText,
+      file: ifaceComp.file,
+      usedIn: graphUsages.map((u) => ({
+        file: u.file,
+        inComponent: u.inComponent ?? null,
+        line: u.line,
+      })),
+      layers: [],
+    });
+  }
 
   return {
     canvasLayers,

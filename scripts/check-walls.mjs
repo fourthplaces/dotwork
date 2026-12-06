@@ -124,6 +124,23 @@ for (const f of all) {
     const hit = f.text.match(EXTERNAL_HOST_RE);
     if (hit) fail(16, f, `contains disallowed external host reference "${hit[0]}"`);
   }
+  // Wall 20: target-agnostic Studio & UI shell — never branch on concrete target IDs
+  // ('html', 'dotwork/brushwork', 'dotwork/skin'); inspect EngineCapabilities instead.
+  if (
+    (f.rel.startsWith('libs/studio/src/') || f.rel.startsWith('libs/ui/src/')) &&
+    /\.(ts|tsx)$/.test(f.rel)
+  ) {
+    const targetBranch = f.code.match(
+      /\b(?:engine|targetId|target)\s*[!=]==?\s*['"](?:html|dotwork\/brushwork|dotwork\/skin)['"]/,
+    );
+    if (targetBranch) {
+      fail(
+        20,
+        f,
+        `branches directly on target id (${targetBranch[0]}); read EngineCapabilities instead`,
+      );
+    }
+  }
   // Wall 13: shared libraries cannot depend on any designer, even in build code.
   // Wall 14: a designer can use shared libs and its own UI, never another designer.
   // Wall 15: libs/rust/dotwork-core stays pure & zero-I/O (no studio/wgpu/fs/net/process).
@@ -490,4 +507,4 @@ if (broken.length > 0) {
   process.exit(1);
 }
 
-console.log(`The walls hold: ${all.length} files checked across ${TARGET_ROOTS.length} web packages (walls 1–19).`);
+console.log(`The walls hold: ${all.length} files checked across ${TARGET_ROOTS.length} web packages (walls 1–20).`);

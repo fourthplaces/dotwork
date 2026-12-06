@@ -1,4 +1,11 @@
 import { useMemo, useRef, useState } from 'react';
+import type {
+  DropSource,
+  DropTarget,
+  NodeRef,
+  RenderEngineRegistry,
+  StageHost,
+} from '@dotwork/stage-protocol';
 import {
   CanvasBoardLayer,
   LayersDrawer,
@@ -10,6 +17,7 @@ import {
   type PipelineLayerCardItem,
   type PipelineStudyOption,
   type PreviewCanvasOption,
+  type StageFrameHeader,
 } from '@dotwork/ui';
 import { gesturePathToSvgD, simplifyGesturePath } from '../session/agentUi.ts';
 import { splitPcLayerTree } from '../session/pcLayerTree.ts';
@@ -46,6 +54,11 @@ export function Stage(props: {
   onCaptureFilmstrip?: () => void;
   onScrubFilmstripTime?: (timeSecs: number) => void;
   onPcLayerMutate?: (op: PcMutationOp, label?: string) => void;
+  engineRegistry?: RenderEngineRegistry;
+  stageHost?: StageHost | null;
+  activeDragSource?: DropSource | null;
+  onDragActiveChange?: (dragging: boolean) => void;
+  onDropTargetCommit?: (target: DropTarget, source: DropSource) => void;
 }) {
   const send = useSend();
   const project = useDotwork(selectActiveProject);
@@ -131,6 +144,16 @@ export function Stage(props: {
   const canResizeSelected = Boolean(selected && selectedEntitySize !== null);
 
   const isSurfaceEngine = isDomSurfaceProject(project);
+  const activeCaps = project?.targetId
+    ? props.engineRegistry?.get(project.targetId)?.capabilities ?? null
+    : null;
+  const hasPlaybackClock = activeCaps
+    ? activeCaps.clockModel !== 'static'
+    : !isSurfaceEngine;
+  const hasSimulationReset =
+    Boolean(playtest) &&
+    (activeCaps ? activeCaps.clockModel === 'simulation' : !isSurfaceEngine);
+  const supportsTimelineTools = activeCaps ? activeCaps.supportsTimeline : !isSurfaceEngine;
   const selectedHtmlFrameTargetId =
     isSurfaceEngine && selected && props.onPcLayerMutate
       ? resolveHtmlFrameTargetId(selected.entity.id, pcInterface, pcTree)
@@ -197,6 +220,40 @@ export function Stage(props: {
   );
 
   const stageRects = useDotwork((s) => s.stage.rects);
+  const selectedEntityId = useDotwork((s) => s.selection.entityId);
+  const selectedRef: NodeRef | null = useMemo(() => {
+    const id = selected?.entity.id ?? selectedEntityId;
+    if (!id) return null;
+    return {
+      targetId: project?.targetId ?? activeCaps?.targetId ?? 'unknown',
+      surfaceId: 'main',
+      mountPath: [],
+      runtimeId: id,
+      sourceId: id,
+    };
+  }, [selected?.entity.id, selectedEntityId, project?.targetId, activeCaps?.targetId]);
+
+  const frameHeaders: StageFrameHeader[] = useMemo(() => {
+    if (!isSurfaceEngine) return [];
+    const entryComps = (pcInterface?.components ?? []).filter(
+      (c) => !c.file || !pcInterface?.entry || c.file === pcInterface.entry,
+    );
+    const headers: StageFrameHeader[] = [];
+    for (const [id, box] of Object.entries(stageRects)) {
+      const m = /^frame:(\d+)$/.exec(id);
+      if (!m) continue;
+      const idx = Number(m[1]);
+      const comp = entryComps[idx];
+      const label = comp?.name ?? pcTree?.nodes?.[idx]?.label ?? `Frame ${idx + 1}`;
+      headers.push({
+        id,
+        label,
+        box,
+        selected: selectedEntityId === id,
+      });
+    }
+    return headers;
+  }, [isSurfaceEngine, stageRects, pcInterface, pcTree, selectedEntityId]);
   const pinItems = visiblePins.map((n, idx) => {
     if (n.anchor?.surface === 'html') {
       const resolved = resolveHtmlPinWorldPosition({
@@ -344,6 +401,10 @@ export function Stage(props: {
             stageSize={stageSize}
             transform={transform}
             placingComment={placingComment}
+            interaction={canvases.length === 0 ? props.stageHost?.interaction ?? null : null}
+            selectedRef={selectedRef}
+            frameHeaders={frameHeaders}
+            activeDragSource={props.activeDragSource ?? null}
             selected={
               selected
                 ? {
@@ -377,6 +438,14 @@ export function Stage(props: {
                 : null
             }
             onCanvasClick={(point, altKey) => send({ type: 'ui/canvasClicked', point, altKey })}
+            onSelectRef={(ref) =>
+              send({ type: 'ui/entitySelected', entityId: ref?.runtimeId ?? null })
+            }
+            onSelectFrame={(frameId) =>
+              send({ type: 'ui/entitySelected', entityId: frameId })
+            }
+            onDragActiveChange={props.onDragActiveChange}
+            onDropTargetCommit={props.onDropTargetCommit}
             onMoveSelected={
               selectedHtmlFrameTargetId && selected && props.onPcLayerMutate
                 ? (dxScreen, dyScreen, phase) => {
@@ -790,11 +859,13 @@ export function Stage(props: {
             canRedoOverride={
               sessionCanRedo || authoringCanRedo || activeBranch.cursor < activeBranch.history.length
             }
-            onTogglePlay={() => send({ type: 'ui/playToggled' })}
-            onResetSim={playtest ? () => send({ type: 'ui/simReset' }) : undefined}
+            onTogglePlay={hasPlaybackClock ? () => send({ type: 'ui/playToggled' }) : undefined}
+            onResetSim={hasSimulationReset ? () => send({ type: 'ui/simReset' }) : undefined}
             onToggleCommentMode={() => send({ type: 'ui/commentModeToggled' })}
-            onToggleSketchPath={() => send({ type: 'ui/sketchPathToggled' })}
-            onCaptureFilmstrip={props.onCaptureFilmstrip}
+            onToggleSketchPath={
+              supportsTimelineTools ? () => send({ type: 'ui/sketchPathToggled' }) : undefined
+            }
+            onCaptureFilmstrip={supportsTimelineTools ? props.onCaptureFilmstrip : undefined}
             onScrubFilmstripTime={props.onScrubFilmstripTime}
             onClearFilmstrip={() => send({ type: 'ui/filmstripCleared' })}
             onOpenDoodle={() => send({ type: 'ui/modalOpened', modal: 'doodle' })}
@@ -804,7 +875,6 @@ export function Stage(props: {
             onUndo={() => send({ type: 'ui/historyUndone' })}
             onRedo={() => send({ type: 'ui/historyRedone' })}
             onScrubHistory={(cursor) => send({ type: 'ui/historyScrubbed', cursor })}
-            onEnterPreview={() => send({ type: 'ui/previewToggled', active: true })}
           />
         </>
         )

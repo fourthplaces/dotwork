@@ -1,0 +1,852 @@
+// Engine-owned `StageInteractionHost` for Paperclip `target html`.
+// Computes Shadow DOM hit-testing, Paperclip-style shallow/deep/drill-in selection,
+// Option-hover CSS box-model & token-matched distance measurements, and live slot /
+// flex-beam drop targets in surface-local logical CSS pixels.
+
+import {
+  evaluateDropCompatibility,
+  type Box,
+  type DropTarget,
+  type DropZoneSpec,
+  type HitCandidate,
+  type HitCandidateRole,
+  type HitTestRequest,
+  type HitTestResult,
+  type NodeRef,
+  type OverlayPrimitive,
+  type OverlayTone,
+  type Point,
+  type RenderEngineRegistry,
+  type StageInteractionHost,
+  type SurfaceId,
+} from '@dotwork/stage-protocol';
+import type { HtmlPatchSurface } from './patcher.ts';
+
+function pointInBox(pt: Point, box: Box): boolean {
+  return (
+    pt.x >= box.x &&
+    pt.x <= box.x + box.width &&
+    pt.y >= box.y &&
+    pt.y <= box.y + box.height
+  );
+}
+
+function boxArea(box: Box): number {
+  return Math.max(0, box.width) * Math.max(0, box.height);
+}
+
+function matchSpacingToken(px: number, tokens: Record<string, string>): string | null {
+  const rounded = Math.round(px);
+  if (rounded <= 0) return null;
+  for (const [k, raw] of Object.entries(tokens)) {
+    const m = /^([0-9.]+)px$/i.exec(raw.trim());
+    if (!m) continue;
+    if (Math.round(Number(m[1])) === rounded) {
+      return k.replace(/^--/, '');
+    }
+  }
+  return null;
+}
+
+function formatDistanceLabel(px: number, tokens: Record<string, string>): string {
+  const rounded = Math.round(px);
+  const tok = matchSpacingToken(rounded, tokens);
+  return tok ? `${rounded}px · ${tok}` : `${rounded}px`;
+}
+
+function elementToSurfaceBox(
+  el: HTMLElement,
+  rootRect: { left: number; top: number; width: number; height: number },
+  scaleX: number,
+  scaleY: number,
+): Box {
+  const r =
+    typeof el.getBoundingClientRect === 'function'
+      ? el.getBoundingClientRect()
+      : { left: 0, top: 0, width: 0, height: 0 };
+
+  // `display: contents` slots report 0x0 on themselves; union children or synthesize inside parent.
+  if (r.width === 0 && r.height === 0 && el.hasAttribute('data-pc-slot')) {
+    let minX = Number.POSITIVE_INFINITY;
+    let minY = Number.POSITIVE_INFINITY;
+    let maxX = Number.NEGATIVE_INFINITY;
+    let maxY = Number.NEGATIVE_INFINITY;
+    for (let i = 0; i < el.children.length; i++) {
+      const ch = el.children[i] as HTMLElement;
+      const cr = ch.getBoundingClientRect?.();
+      if (!cr || (cr.width === 0 && cr.height === 0)) continue;
+      minX = Math.min(minX, (cr.left - rootRect.left) / scaleX);
+      minY = Math.min(minY, (cr.top - rootRect.top) / scaleY);
+      maxX = Math.max(maxX, (cr.right - rootRect.left) / scaleX);
+      maxY = Math.max(maxY, (cr.bottom - rootRect.top) / scaleY);
+    }
+    if (Number.isFinite(minX) && maxX > minX && maxY > minY) {
+      return { x: minX, y: minY, width: maxX - minX, height: maxY - minY };
+    }
+    const parent = el.parentElement;
+    if (parent && typeof parent.getBoundingClientRect === 'function') {
+      const pr = parent.getBoundingClientRect();
+      const px = (pr.left - rootRect.left) / scaleX;
+      const py = (pr.top - rootRect.top) / scaleY;
+      const pw = pr.width / scaleX;
+      const ph = pr.height / scaleY;
+      const inset = Math.min(6, pw * 0.1, ph * 0.1);
+      return {
+        x: px + inset,
+        y: py + inset,
+        width: Math.max(24, pw - inset * 2),
+        height: Math.max(20, ph - inset * 2),
+      };
+    }
+  }
+
+  return {
+    x: (r.left - rootRect.left) / scaleX,
+    y: (r.top - rootRect.top) / scaleY,
+    width: r.width / scaleX,
+    height: r.height / scaleY,
+  };
+}
+
+function getSurfaceScale(rootEl: HTMLElement): {
+  rootRect: { left: number; top: number; width: number; height: number };
+  scaleX: number;
+  scaleY: number;
+} {
+  const rootRect =
+    typeof rootEl.getBoundingClientRect === 'function'
+      ? rootEl.getBoundingClientRect()
+      : { left: 0, top: 0, width: 0, height: 0 };
+  const offsetW =
+    typeof rootEl.offsetWidth === 'number' && rootEl.offsetWidth > 0 ? rootEl.offsetWidth : 0;
+  const offsetH =
+    typeof rootEl.offsetHeight === 'number' && rootEl.offsetHeight > 0 ? rootEl.offsetHeight : 0;
+  const scaleX = offsetW > 0 && rootRect.width > 0 ? rootRect.width / offsetW : 1;
+  const scaleY = offsetH > 0 && rootRect.height > 0 ? rootRect.height / offsetH : scaleX;
+  return { rootRect, scaleX, scaleY };
+}
+
+function classifyElement(
+  el: HTMLElement,
+  nodeId: string,
+  surface: HtmlPatchSurface,
+): { role: HitCandidateRole; label: string; tone: OverlayTone } {
+  const slotName = el.getAttribute('data-pc-slot');
+  if (slotName) {
+    return { role: 'slot', label: `slot:${slotName}`, tone: 'slot' };
+  }
+  const mountTarget = el.getAttribute('data-pc-mount-target');
+  if (mountTarget) {
+    const comp = el.getAttribute('data-pc-mount-component') ?? 'Mount';
+    return { role: 'mount', label: `${comp} · ${mountTarget}`, tone: 'component' };
+  }
+  const frameMatch = /^frame:(\d+)$/.exec(nodeId);
+  if (frameMatch) {
+    const idx = Number(frameMatch[1]);
+    const compName = surface.getLastOutput()?.components?.[idx]?.name;
+    const explicit = el.getAttribute('data-pc-name');
+    return {
+      role: 'frame',
+      label: compName || explicit || `Frame ${idx + 1}`,
+      tone: 'component',
+    };
+  }
+  const explicitName = el.getAttribute('data-pc-name');
+  const tag = (el.tagName || 'div').toLowerCase();
+  const hasChildren = el.children.length > 0;
+  return {
+    role: hasChildren ? 'container' : 'content',
+    label: explicitName ? `${explicitName} <${tag}>` : `<${tag}>`,
+    tone: 'hover',
+  };
+}
+
+export function createHtmlInteractionHost(opts: {
+  surfaces: Map<SurfaceId, HtmlPatchSurface>;
+  registry: RenderEngineRegistry;
+  getRevision: () => number;
+}): StageInteractionHost {
+  const resolveSurface = (surfaceId: SurfaceId): HtmlPatchSurface | null =>
+    opts.surfaces.get(surfaceId) ?? opts.surfaces.values().next().value ?? null;
+
+  const buildCandidate = (
+    el: HTMLElement,
+    surfaceId: SurfaceId,
+    surface: HtmlPatchSurface,
+    box: Box,
+    intentTone?: OverlayTone,
+  ): HitCandidate => {
+    const runtimeId = el.getAttribute('data-pc-node-id') ?? '';
+    const sourceId = el.getAttribute('data-pc-source-id') ?? undefined;
+    const { role, label, tone } = classifyElement(el, runtimeId, surface);
+    const ref: NodeRef = {
+      targetId: 'html',
+      surfaceId,
+      mountPath: [],
+      runtimeId,
+      sourceId,
+    };
+    const resolvedTone = intentTone ?? tone;
+    return {
+      ref,
+      label,
+      role,
+      selectable: true,
+      drillable:
+        role === 'frame' ||
+        role === 'container' ||
+        role === 'instance' ||
+        role === 'mount' ||
+        role === 'slot',
+      overlays: [
+        {
+          id: `html-hit-${runtimeId}`,
+          shape: { kind: 'rect', box },
+          tone: resolvedTone,
+          label,
+          dashed: role === 'slot',
+        },
+      ],
+    };
+  };
+
+  return {
+    async hitTest(request: HitTestRequest): Promise<HitTestResult> {
+      const revision = opts.getRevision();
+      const surface = resolveSurface(request.surfaceId);
+      if (!surface) {
+        return { requestId: request.requestId, revision, target: null, path: [] };
+      }
+
+      const rootEl = surface.getRootElement();
+      if (!rootEl || typeof rootEl.querySelectorAll !== 'function') {
+        return { requestId: request.requestId, revision, target: null, path: [] };
+      }
+
+      const { rootRect, scaleX, scaleY } = getSurfaceScale(rootEl);
+      const allEls = Array.from(rootEl.querySelectorAll('[data-pc-node-id]')) as HTMLElement[];
+
+      // 1. Check artboard header title strip (24px above each top-level frame) first.
+      for (const el of allEls) {
+        const nodeId = el.getAttribute('data-pc-node-id') ?? '';
+        if (!/^frame:\d+$/.test(nodeId)) continue;
+        const box = elementToSurfaceBox(el, rootRect, scaleX, scaleY);
+        const stripBox: Box = { x: box.x, y: box.y - 24, width: Math.max(96, box.width), height: 24 };
+        if (pointInBox(request.point, stripBox)) {
+          const cand = buildCandidate(
+            el,
+            request.surfaceId,
+            surface,
+            box,
+            request.intent === 'hover' ? 'hover' : 'selection',
+          );
+          return {
+            requestId: request.requestId,
+            revision,
+            target: cand,
+            path: [cand],
+          };
+        }
+      }
+
+      // 2. Collect all hitting elements sorted root -> deepest (DOM depth ascending, then smallest area).
+      const matched: Array<{ el: HTMLElement; box: Box; depth: number; order: number }> = [];
+      allEls.forEach((el, order) => {
+        const box = elementToSurfaceBox(el, rootRect, scaleX, scaleY);
+        if (box.width <= 0 && box.height <= 0) return;
+        if (!pointInBox(request.point, box)) return;
+        let depth = 0;
+        let cur: HTMLElement | null = el;
+        while (cur && cur !== rootEl) {
+          depth += 1;
+          cur = cur.parentElement;
+        }
+        matched.push({ el, box, depth, order });
+      });
+
+      if (matched.length === 0) {
+        return { requestId: request.requestId, revision, target: null, path: [] };
+      }
+
+      // Sort root -> deepest; for siblings at equal depth, later paint order / smaller area is deeper.
+      matched.sort((a, b) => {
+        if (a.depth !== b.depth) return a.depth - b.depth;
+        const areaDiff = boxArea(b.box) - boxArea(a.box);
+        if (Math.abs(areaDiff) > 1) return areaDiff;
+        return a.order - b.order;
+      });
+
+      const path = matched.map((m) =>
+        buildCandidate(
+          m.el,
+          request.surfaceId,
+          surface,
+          m.box,
+          request.intent === 'hover' ? undefined : 'selection',
+        ),
+      );
+
+      // 3. Check if a nested `<Mount>` boundary is on the hit path and the user wants deep/drill-in.
+      const mountIdx = path.findIndex((c) => c.role === 'mount');
+      if (mountIdx >= 0) {
+        const mountMatch = matched[mountIdx]!;
+        const mountCand = path[mountIdx]!;
+        const liveMount = surface.getChildMounts().get(mountMatch.el);
+        const alreadyInMount =
+          request.currentSelection?.mountPath.includes(mountCand.ref.sourceId ?? mountCand.ref.runtimeId) ||
+          request.currentSelection?.runtimeId === mountCand.ref.runtimeId;
+
+        if (
+          liveMount?.host?.interaction?.hitTest &&
+          (request.intent === 'deep-select' || (request.intent === 'drill-in' && alreadyInMount))
+        ) {
+          const localPt: Point = {
+            x: request.point.x - mountMatch.box.x,
+            y: request.point.y - mountMatch.box.y,
+          };
+          const childRes = await liveMount.host.interaction.hitTest({
+            ...request,
+            surfaceId: mountCand.ref.runtimeId,
+            point: localPt,
+          });
+          if (childRes.target) {
+            const mountId = mountCand.ref.sourceId ?? mountCand.ref.runtimeId;
+            const translatedOverlays = childRes.target.overlays.map((ov) =>
+              ov.shape.kind === 'rect'
+                ? {
+                    ...ov,
+                    shape: {
+                      kind: 'rect' as const,
+                      box: {
+                        x: ov.shape.box.x + mountMatch.box.x,
+                        y: ov.shape.box.y + mountMatch.box.y,
+                        width: ov.shape.box.width,
+                        height: ov.shape.box.height,
+                      },
+                    },
+                  }
+                : ov,
+            );
+            const nestedTarget: HitCandidate = {
+              ...childRes.target,
+              ref: {
+                ...childRes.target.ref,
+                mountPath: [mountId, ...childRes.target.ref.mountPath],
+              },
+              overlays: translatedOverlays,
+            };
+            return {
+              requestId: request.requestId,
+              revision,
+              target: nestedTarget,
+              path: [...path.slice(0, mountIdx + 1), nestedTarget],
+            };
+          }
+        }
+        // Shallow selection stops cleanly at the `<Mount>` boundary.
+        if (request.intent !== 'deep-select') {
+          return {
+            requestId: request.requestId,
+            revision,
+            target: mountCand,
+            path: path.slice(0, mountIdx + 1),
+          };
+        }
+      }
+
+      // 4. Paperclip selection intent resolution:
+      //    - `deep-select` (Cmd-click): always pick deepest leaf candidate.
+      //    - `drill-in` (double-click): step one level deeper from currentSelection if on path.
+      //    - `hover` / `select`: prefer deepest meaningful element (skipping transparent `slot` wrappers on plain hover/click unless it's the only match).
+      let winning = path[path.length - 1]!;
+      if (request.intent === 'drill-in' && request.currentSelection) {
+        const curIdx = path.findIndex((c) => c.ref.runtimeId === request.currentSelection!.runtimeId);
+        if (curIdx >= 0 && curIdx < path.length - 1) {
+          winning = path[curIdx + 1]!;
+        }
+      } else if (request.intent !== 'deep-select') {
+        for (let i = path.length - 1; i >= 0; i--) {
+          if (path[i]!.role !== 'slot') {
+            winning = path[i]!;
+            break;
+          }
+        }
+      }
+
+      return {
+        requestId: request.requestId,
+        revision,
+        target: winning,
+        path,
+      };
+    },
+
+    async measure(request): Promise<OverlayPrimitive[]> {
+      const surface = resolveSurface(request.surfaceId);
+      if (!surface) return [];
+
+      const { nodeRects } = surface.measureNodeRects();
+      const fromRect = nodeRects[request.from.runtimeId];
+      if (!fromRect) return [];
+
+      const tokens = surface.getCurrentTokens();
+      const overlays: OverlayPrimitive[] = [];
+      const b = fromRect.bounds;
+
+      // 1. Padding bands (green translucent insets inside `from`)
+      const pad = fromRect.padding;
+      if (pad) {
+        if (pad.top > 0) {
+          overlays.push({
+            id: `pad-t-${fromRect.nodeId}`,
+            tone: 'padding',
+            shape: { kind: 'rect', box: { x: b.x, y: b.y, width: b.width, height: pad.top } },
+            label: formatDistanceLabel(pad.top, tokens),
+          });
+        }
+        if (pad.bottom > 0) {
+          overlays.push({
+            id: `pad-b-${fromRect.nodeId}`,
+            tone: 'padding',
+            shape: {
+              kind: 'rect',
+              box: { x: b.x, y: b.y + b.height - pad.bottom, width: b.width, height: pad.bottom },
+            },
+            label: formatDistanceLabel(pad.bottom, tokens),
+          });
+        }
+        if (pad.left > 0) {
+          overlays.push({
+            id: `pad-l-${fromRect.nodeId}`,
+            tone: 'padding',
+            shape: {
+              kind: 'rect',
+              box: {
+                x: b.x,
+                y: b.y + pad.top,
+                width: pad.left,
+                height: Math.max(0, b.height - pad.top - pad.bottom),
+              },
+            },
+            label: formatDistanceLabel(pad.left, tokens),
+          });
+        }
+        if (pad.right > 0) {
+          overlays.push({
+            id: `pad-r-${fromRect.nodeId}`,
+            tone: 'padding',
+            shape: {
+              kind: 'rect',
+              box: {
+                x: b.x + b.width - pad.right,
+                y: b.y + pad.top,
+                width: pad.right,
+                height: Math.max(0, b.height - pad.top - pad.bottom),
+              },
+            },
+            label: formatDistanceLabel(pad.right, tokens),
+          });
+        }
+      }
+
+      // 2. Margin bands (amber translucent outsets outside `from`)
+      const mar = fromRect.margin;
+      if (mar) {
+        if (mar.top > 0) {
+          overlays.push({
+            id: `mar-t-${fromRect.nodeId}`,
+            tone: 'margin',
+            shape: {
+              kind: 'rect',
+              box: { x: b.x, y: b.y - mar.top, width: b.width, height: mar.top },
+            },
+            label: formatDistanceLabel(mar.top, tokens),
+          });
+        }
+        if (mar.bottom > 0) {
+          overlays.push({
+            id: `mar-b-${fromRect.nodeId}`,
+            tone: 'margin',
+            shape: {
+              kind: 'rect',
+              box: { x: b.x, y: b.y + b.height, width: b.width, height: mar.bottom },
+            },
+            label: formatDistanceLabel(mar.bottom, tokens),
+          });
+        }
+        if (mar.left > 0) {
+          overlays.push({
+            id: `mar-l-${fromRect.nodeId}`,
+            tone: 'margin',
+            shape: {
+              kind: 'rect',
+              box: { x: b.x - mar.left, y: b.y, width: mar.left, height: b.height },
+            },
+            label: formatDistanceLabel(mar.left, tokens),
+          });
+        }
+        if (mar.right > 0) {
+          overlays.push({
+            id: `mar-r-${fromRect.nodeId}`,
+            tone: 'margin',
+            shape: {
+              kind: 'rect',
+              box: { x: b.x + b.width, y: b.y, width: mar.right, height: b.height },
+            },
+            label: formatDistanceLabel(mar.right, tokens),
+          });
+        }
+      }
+
+      // 3. Distance rulers to `to` (sibling gap OR parent-child inset distances)
+      const toRect = request.to ? nodeRects[request.to.runtimeId] : null;
+      if (toRect && toRect.nodeId !== fromRect.nodeId) {
+        const tb = toRect.bounds;
+        const midX = b.x + b.width / 2;
+        const midY = b.y + b.height / 2;
+
+        // Disjoint horizontal gap
+        if (tb.x >= b.x + b.width) {
+          const d = tb.x - (b.x + b.width);
+          overlays.push({
+            id: `dist-rx-${fromRect.nodeId}`,
+            tone: 'measurement',
+            shape: {
+              kind: 'polyline',
+              points: [
+                { x: b.x + b.width, y: midY },
+                { x: tb.x, y: midY },
+              ],
+            },
+            label: formatDistanceLabel(d, tokens),
+          });
+        } else if (b.x >= tb.x + tb.width) {
+          const d = b.x - (tb.x + tb.width);
+          overlays.push({
+            id: `dist-lx-${fromRect.nodeId}`,
+            tone: 'measurement',
+            shape: {
+              kind: 'polyline',
+              points: [
+                { x: tb.x + tb.width, y: midY },
+                { x: b.x, y: midY },
+              ],
+            },
+            label: formatDistanceLabel(d, tokens),
+          });
+        }
+
+        // Disjoint vertical gap
+        if (tb.y >= b.y + b.height) {
+          const d = tb.y - (b.y + b.height);
+          overlays.push({
+            id: `dist-by-${fromRect.nodeId}`,
+            tone: 'measurement',
+            shape: {
+              kind: 'polyline',
+              points: [
+                { x: midX, y: b.y + b.height },
+                { x: midX, y: tb.y },
+              ],
+            },
+            label: formatDistanceLabel(d, tokens),
+          });
+        } else if (b.y >= tb.y + tb.height) {
+          const d = b.y - (tb.y + tb.height);
+          overlays.push({
+            id: `dist-ty-${fromRect.nodeId}`,
+            tone: 'measurement',
+            shape: {
+              kind: 'polyline',
+              points: [
+                { x: midX, y: tb.y + tb.height },
+                { x: midX, y: b.y },
+              ],
+            },
+            label: formatDistanceLabel(d, tokens),
+          });
+        }
+
+        // Enclosing box (`to` wraps `from`): measure all 4 inset distances!
+        if (
+          tb.x <= b.x &&
+          tb.y <= b.y &&
+          tb.x + tb.width >= b.x + b.width &&
+          tb.y + tb.height >= b.y + b.height
+        ) {
+          const topD = b.y - tb.y;
+          const botD = tb.y + tb.height - (b.y + b.height);
+          const leftD = b.x - tb.x;
+          const rightD = tb.x + tb.width - (b.x + b.width);
+          if (topD > 0) {
+            overlays.push({
+              id: `inset-t-${fromRect.nodeId}`,
+              tone: 'measurement',
+              shape: { kind: 'polyline', points: [{ x: midX, y: tb.y }, { x: midX, y: b.y }] },
+              label: formatDistanceLabel(topD, tokens),
+            });
+          }
+          if (botD > 0) {
+            overlays.push({
+              id: `inset-b-${fromRect.nodeId}`,
+              tone: 'measurement',
+              shape: {
+                kind: 'polyline',
+                points: [{ x: midX, y: b.y + b.height }, { x: midX, y: tb.y + tb.height }],
+              },
+              label: formatDistanceLabel(botD, tokens),
+            });
+          }
+          if (leftD > 0) {
+            overlays.push({
+              id: `inset-l-${fromRect.nodeId}`,
+              tone: 'measurement',
+              shape: { kind: 'polyline', points: [{ x: tb.x, y: midY }, { x: b.x, y: midY }] },
+              label: formatDistanceLabel(leftD, tokens),
+            });
+          }
+          if (rightD > 0) {
+            overlays.push({
+              id: `inset-r-${fromRect.nodeId}`,
+              tone: 'measurement',
+              shape: {
+                kind: 'polyline',
+                points: [{ x: b.x + b.width, y: midY }, { x: tb.x + tb.width, y: midY }],
+              },
+              label: formatDistanceLabel(rightD, tokens),
+            });
+          }
+        }
+      }
+
+      return overlays;
+    },
+
+    async resolveDropTargets(request): Promise<DropTarget[]> {
+      const surface = resolveSurface(request.surfaceId);
+      if (!surface) return [];
+
+      const rootEl = surface.getRootElement();
+      if (!rootEl || typeof rootEl.querySelectorAll !== 'function') return [];
+
+      const { rootRect, scaleX, scaleY } = getSurfaceScale(rootEl);
+      const revision = request.documentRevision;
+      const targets: DropTarget[] = [];
+
+      // 1. Check live `[data-pc-slot]` drop zones first (highest priority!)
+      const slotEls = Array.from(rootEl.querySelectorAll('[data-pc-slot]')) as HTMLElement[];
+      for (const slotEl of slotEls) {
+        const slotName = slotEl.getAttribute('data-pc-slot') ?? 'children';
+        const box = elementToSurfaceBox(slotEl, rootRect, scaleX, scaleY);
+        if (!pointInBox(request.point, box)) continue;
+
+        const ownerEl =
+          (slotEl.parentElement?.closest?.('[data-pc-source-id]') as HTMLElement | null) ??
+          slotEl.parentElement ??
+          slotEl;
+        const ownerRef: NodeRef = {
+          targetId: 'html',
+          surfaceId: request.surfaceId,
+          mountPath: [],
+          runtimeId: ownerEl.getAttribute('data-pc-node-id') ?? slotEl.getAttribute('data-pc-node-id') ?? '',
+          sourceId: ownerEl.getAttribute('data-pc-source-id') ?? undefined,
+        };
+        const zone: DropZoneSpec = {
+          id: `slot:${ownerRef.runtimeId}:${slotName}`,
+          owner: ownerRef,
+          slot: slotName,
+          targetId: 'html',
+          acceptsTargets: ['html'],
+          acceptsChildMounts: true,
+        };
+        const compat = evaluateDropCompatibility(request.source, zone, opts.registry);
+        targets.push({
+          id: zone.id,
+          label: `Drop into slot "${slotName}"`,
+          surfaceId: request.surfaceId,
+          revision,
+          zone,
+          placement: { kind: 'inside', owner: ownerRef, slot: slotName },
+          overlays: [
+            {
+              id: `drop-slot-${zone.id}`,
+              tone: 'slot',
+              shape: { kind: 'rect', box },
+              label: compat.ok
+                ? compat.mode === 'mount'
+                  ? `Mount in slot: ${slotName}`
+                  : `Drop in slot: ${slotName}`
+                : compat.reason,
+              dashed: true,
+            },
+          ],
+          acceptance: compat.ok
+            ? {
+                status: 'accepted',
+                composition: compat.mode,
+                commitToken: `html-slot:${revision}:${ownerRef.sourceId ?? ownerRef.runtimeId}:${slotName}`,
+              }
+            : { status: 'rejected', reason: compat.reason },
+        });
+      }
+
+      if (targets.length > 0) return targets;
+
+      // 2. Container element insertion (flex/grid directional beam or empty container drop)
+      const hit = await this.hitTest({
+        requestId: request.requestId,
+        surfaceId: request.surfaceId,
+        point: request.point,
+        intent: 'hover',
+      });
+      if (hit.target) {
+        const el = rootEl.querySelector(
+          `[data-pc-node-id="${hit.target.ref.runtimeId}"]`,
+        ) as HTMLElement | null;
+        if (el) {
+          const box = elementToSurfaceBox(el, rootRect, scaleX, scaleY);
+          const ownerRef = hit.target.ref;
+          const zone: DropZoneSpec = {
+            id: `el:${ownerRef.runtimeId}`,
+            owner: ownerRef,
+            targetId: 'html',
+            acceptsTargets: ['html'],
+            acceptsChildMounts: true,
+          };
+          const compat = evaluateDropCompatibility(request.source, zone, opts.registry);
+
+          // Determine flex direction & nearest child for a crisp before/after beam
+          const win = rootEl.ownerDocument?.defaultView;
+          const cs = win?.getComputedStyle?.(el);
+          const isRow = cs?.display?.includes('flex') && cs.flexDirection.startsWith('row');
+
+          let placement: DropTarget['placement'] = { kind: 'inside', owner: ownerRef };
+          let beamOverlay: OverlayPrimitive = {
+            id: `drop-inside-${ownerRef.runtimeId}`,
+            tone: 'drop',
+            shape: { kind: 'rect', box },
+            label: compat.ok
+              ? compat.mode === 'mount'
+                ? `Mount inside ${hit.target.label}`
+                : `Insert inside ${hit.target.label}`
+              : compat.reason,
+          };
+
+          const childEls = Array.from(el.children).filter(
+            (c): c is HTMLElement =>
+              c instanceof HTMLElement && Boolean(c.getAttribute('data-pc-source-id')),
+          );
+          if (childEls.length > 0 && compat.ok) {
+            let bestChild = childEls[0]!;
+            let bestDist = Number.POSITIVE_INFINITY;
+            let bestSide: 'before' | 'after' = 'after';
+            let bestBox = elementToSurfaceBox(bestChild, rootRect, scaleX, scaleY);
+
+            for (const ch of childEls) {
+              const cb = elementToSurfaceBox(ch, rootRect, scaleX, scaleY);
+              const center = isRow ? cb.x + cb.width / 2 : cb.y + cb.height / 2;
+              const cursor = isRow ? request.point.x : request.point.y;
+              const dist = Math.abs(cursor - center);
+              if (dist < bestDist) {
+                bestDist = dist;
+                bestChild = ch;
+                bestBox = cb;
+                bestSide = cursor < center ? 'before' : 'after';
+              }
+            }
+            const sibSourceId = bestChild.getAttribute('data-pc-source-id');
+            if (sibSourceId) {
+              placement = { kind: bestSide, owner: ownerRef, siblingSourceId: sibSourceId };
+              beamOverlay = {
+                id: `drop-beam-${sibSourceId}-${bestSide}`,
+                tone: 'drop',
+                shape: {
+                  kind: 'polyline',
+                  points: isRow
+                    ? [
+                        { x: bestSide === 'before' ? bestBox.x : bestBox.x + bestBox.width, y: bestBox.y },
+                        {
+                          x: bestSide === 'before' ? bestBox.x : bestBox.x + bestBox.width,
+                          y: bestBox.y + bestBox.height,
+                        },
+                      ]
+                    : [
+                        { x: bestBox.x, y: bestSide === 'before' ? bestBox.y : bestBox.y + bestBox.height },
+                        {
+                          x: bestBox.x + bestBox.width,
+                          y: bestSide === 'before' ? bestBox.y : bestBox.y + bestBox.height,
+                        },
+                      ],
+                },
+                label: `${bestSide === 'before' ? 'Before' : 'After'} ${bestChild.getAttribute('data-pc-name') ?? bestChild.tagName.toLowerCase()}`,
+              };
+            }
+          }
+
+          targets.push({
+            id: zone.id,
+            label: beamOverlay.label ?? `Insert into ${hit.target.label}`,
+            surfaceId: request.surfaceId,
+            revision,
+            zone,
+            placement,
+            overlays: [beamOverlay],
+            acceptance: compat.ok
+              ? {
+                  status: 'accepted',
+                  composition: compat.mode,
+                  commitToken: `html-el:${revision}:${ownerRef.sourceId ?? ownerRef.runtimeId}`,
+                }
+              : { status: 'rejected', reason: compat.reason },
+          });
+          return targets;
+        }
+      }
+
+      // 3. Empty canvas drop -> instantiate component as a new artboard frame at cursor!
+      const canvasOwner: NodeRef = {
+        targetId: 'html',
+        surfaceId: request.surfaceId,
+        mountPath: [],
+        runtimeId: 'canvas-root',
+      };
+      const canvasZone: DropZoneSpec = {
+        id: 'canvas-root',
+        owner: canvasOwner,
+        targetId: 'html',
+        acceptsTargets: ['html'],
+        acceptsChildMounts: true,
+      };
+      const compat = evaluateDropCompatibility(request.source, canvasZone, opts.registry);
+      return [
+        {
+          id: 'canvas-root',
+          label: `Place ${request.source.name} on canvas`,
+          surfaceId: request.surfaceId,
+          revision,
+          zone: canvasZone,
+          placement: { kind: 'spatial', point: request.point },
+          overlays: [
+            {
+              id: 'drop-canvas-frame',
+              tone: 'drop',
+              shape: {
+                kind: 'rect',
+                box: { x: request.point.x - 140, y: request.point.y - 48, width: 280, height: 96 },
+              },
+              label: compat.ok ? `Place ${request.source.name}` : compat.reason,
+              dashed: true,
+            },
+          ],
+          acceptance: compat.ok
+            ? {
+                status: 'accepted',
+                composition: compat.mode,
+                commitToken: `html-canvas:${revision}:${Math.round(request.point.x)},${Math.round(request.point.y)}`,
+              }
+            : { status: 'rejected', reason: compat.reason },
+        },
+      ];
+    },
+  };
+}

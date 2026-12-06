@@ -29,19 +29,25 @@ import {
   type CommandListEntry,
 } from './commands/registry.ts';
 import {
+  createHtmlPreviewProvider,
   createHtmlStageHost,
   HTML_AI_MANIFEST,
   HTML_CANVAS_TOOLS,
   HTML_ENGINE_CAPABILITIES,
   htmlDropActions,
+  type HtmlCssOutput,
 } from '@dotwork/html-host';
 import { brushworkEnginePlugin, createMainStageHost } from '@dotwork/particle-host';
 import {
   createSignalBus,
   RenderEngineRegistry,
   type BookDocument,
+  type ComponentPreviewProvider,
+  type DropSource,
+  type DropTarget,
   type PersistedBoardSnapshot,
   type RenderEnginePlugin,
+  type RendererCommand,
   type StageHost,
 } from '@dotwork/stage-protocol';
 import {
@@ -389,7 +395,7 @@ export function createTargetProject(options: {
   id: string;
   title: string;
   targetId: string;
-  surfaceKind?: 'canvas' | 'dom';
+  surfaceKind?: import('@dotwork/stage-protocol').EngineSurfaceKind;
   pcPath?: string;
   renderModuleId?: string | null;
   collectionTitle?: string;
@@ -664,6 +670,60 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
 
     const signalBus = useMemo(() => createSignalBus(), []);
     const hostRef = useRef<StageHost | null>(null);
+    const [activeHost, setActiveHost] = useState<StageHost | null>(null);
+    const [activeDragSource, setActiveDragSource] = useState<DropSource | null>(null);
+    const [previewRevision, setPreviewRevision] = useState(0);
+    const dragLockedRef = useRef(false);
+    const bufferedHostCommandsRef = useRef<RendererCommand[]>([]);
+    const compiledOutputCacheRef = useRef(new Map<string, HtmlCssOutput>());
+
+    const previewProvider = useMemo<ComponentPreviewProvider>(() => {
+      const domProvider = createHtmlPreviewProvider({
+        resolveOutput: async (file) => {
+          const pcPath =
+            file ||
+            machineRef.current?.getState().session.pcTree?.entry ||
+            projectRef.current.pcPath ||
+            '';
+          if (!pcPath) return null;
+          const cached = compiledOutputCacheRef.current.get(pcPath);
+          if (cached) return cached;
+          if (!sessionClient) return null;
+          const compiled = await sessionClient.compilePcFile(pcPath).catch(() => null);
+          const payload = compiled?.payload as HtmlCssOutput | undefined;
+          if (payload && Array.isArray(payload.components)) {
+            compiledOutputCacheRef.current.set(pcPath, payload);
+            return payload;
+          }
+          return null;
+        },
+      });
+      const delegateProviders = new Map<string, ComponentPreviewProvider>();
+      return {
+        acquire(req, onFrame) {
+          const caps = engineRegistry.get(req.targetId)?.capabilities;
+          if (caps?.surfaceKind === 'dom') {
+            return domProvider.acquire(req, onFrame);
+          }
+          let sub = delegateProviders.get(req.targetId);
+          if (!sub) {
+            sub = engineRegistry.get(req.targetId)?.createPreviewProvider?.({
+              registry: engineRegistry,
+            });
+            if (sub) delegateProviders.set(req.targetId, sub);
+          }
+          if (sub) return sub.acquire(req, onFrame);
+          return { update() {}, release() {} };
+        },
+        dispose() {
+          domProvider.dispose();
+          for (const sub of delegateProviders.values()) sub.dispose();
+          delegateProviders.clear();
+        },
+      };
+    }, [engineRegistry, sessionClient]);
+
+    useEffect(() => () => previewProvider.dispose(), [previewProvider]);
     const machineRef = useRef<ReturnType<typeof createMachine<DotworkState, DotworkEvent>> | null>(null);
     const canvasRef = useRef<HTMLCanvasElement | null>(null);
     const surfaceRef = useRef<HTMLElement | null>(null);
@@ -1648,6 +1708,8 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
             // Skip expensive interface re-inference during rapid mid-stream token chunks;
             // refresh on commit/abort when AST structure stabilizes.
             if (payload.streaming !== true) {
+              compiledOutputCacheRef.current.clear();
+              setPreviewRevision((r) => r + 1);
               void sessionClient
                 .getPcInterface(activeProj.pcPath)
                 .then((iface) => {
@@ -1656,9 +1718,18 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
                 .catch(() => {});
             }
             const host = hostRef.current;
-            if (host && (activeProj.engine === 'html' || activeProj.targetId === 'html')) {
+            const projCaps = activeProj.targetId
+              ? engineRegistry.get(activeProj.targetId)?.capabilities
+              : undefined;
+            if (host && (projCaps?.surfaceKind === 'dom' || activeProj.surfaceKind === 'dom')) {
               const cmd = selectHtmlCanvasCommand(payload, activeProj.pcPath);
-              if (cmd) host.send(cmd);
+              if (cmd) {
+                if (dragLockedRef.current) {
+                  bufferedHostCommandsRef.current.push(cmd);
+                } else {
+                  host.send(cmd);
+                }
+              }
             }
             // Apply sanitized per-file whole-sheet live CSS envelopes when explicit self-host HMR is enabled.
             const liveOverlay = liveCssOverlayRef.current;
@@ -1784,6 +1855,156 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
         machine.dispatch({ type: 'ui/cueFired', cueId: activeTrigger });
       }
     }, [activeTrigger, machine]);
+
+    const flushBufferedHostCommands = useCallback(() => {
+      if (bufferedHostCommandsRef.current.length === 0) return;
+      const queued = bufferedHostCommandsRef.current.splice(0);
+      const host = hostRef.current;
+      if (!host) return;
+      for (const cmd of queued) host.send(cmd);
+    }, []);
+
+    const handleDragActiveChange = useCallback(
+      (dragging: boolean) => {
+        dragLockedRef.current = dragging;
+        if (!dragging) {
+          flushBufferedHostCommands();
+        }
+      },
+      [flushBufferedHostCommands],
+    );
+
+    const handleComponentDragStart = useCallback((source: DropSource) => {
+      setActiveDragSource(source);
+      dragLockedRef.current = true;
+    }, []);
+
+    const handleComponentDragEnd = useCallback(() => {
+      setActiveDragSource(null);
+      dragLockedRef.current = false;
+      flushBufferedHostCommands();
+    }, [flushBufferedHostCommands]);
+
+    const handleDropTargetCommit = useCallback(
+      (target: DropTarget, source: DropSource) => {
+        dragLockedRef.current = false;
+        setActiveDragSource(null);
+        flushBufferedHostCommands();
+        if (target.acceptance.status !== 'accepted') return;
+        if (!sessionClient) {
+          machine.dispatch({ type: 'ui/pcComponentInserted', componentName: source.name });
+          return;
+        }
+        const st = machine.getState();
+        const activeProj = selectActiveProject(st) ?? projectRef.current;
+        const pcPath =
+          st.session.pcTree?.entry ??
+          st.stage.pcInterface?.entry ??
+          activeProj.pcPath ??
+          'scene.pc';
+
+        const elId = `drop-${source.name.toLowerCase().replace(/[^a-z0-9]+/g, '')}-${Math.random().toString(36).slice(2, 6)}`;
+        const isCrossMount = target.acceptance.composition === 'mount';
+        const element: Extract<PcMutationOp, { op: 'insertChildElement' }>['element'] = isCrossMount
+          ? {
+              id: elId,
+              tag: 'Mount',
+              name: null,
+              args: [
+                ['target', { kind: 'str', value: source.target }],
+                ['component', { kind: 'str', value: source.name }],
+              ],
+              styles: [
+                {
+                  variant_combo: [],
+                  declarations: [
+                    ['width', { kind: 'str', value: '320px' }],
+                    ['height', { kind: 'str', value: '180px' }],
+                  ],
+                },
+              ],
+              overrides: [],
+              children: [],
+            }
+          : {
+              id: elId,
+              tag: source.name,
+              name: null,
+              args: [],
+              styles: [],
+              overrides: [],
+              children: [],
+            };
+
+        const ops: PcMutationOp[] = [];
+        const p = target.placement;
+        if (p.kind === 'inside' && p.slot && p.owner.sourceId) {
+          ops.push({
+            op: 'insertIntoSlot',
+            instanceId: p.owner.sourceId,
+            slotName: p.slot,
+            element,
+          });
+        } else if (p.kind === 'inside' && p.owner.sourceId) {
+          ops.push({
+            op: 'insertChildElement',
+            parentId: p.owner.sourceId,
+            element,
+          });
+        } else if ((p.kind === 'before' || p.kind === 'after') && p.owner.sourceId) {
+          ops.push(
+            {
+              op: 'insertChildElement',
+              parentId: p.owner.sourceId,
+              element,
+            },
+            {
+              op: 'moveNode',
+              nodeId: elId,
+              targetId: p.siblingSourceId,
+              position: p.kind,
+            },
+          );
+        } else {
+          // Spatial drop onto empty canvas: instantiate inside the first root frame or via component insert
+          const firstRoot = st.session.pcTree?.nodes?.[0]?.sourceId;
+          if (firstRoot) {
+            ops.push({
+              op: 'insertChildElement',
+              parentId: firstRoot,
+              element,
+            });
+          } else {
+            machine.dispatch({ type: 'ui/pcComponentInserted', componentName: source.name });
+            return;
+          }
+        }
+
+        const label =
+          p.kind === 'inside' && p.slot
+            ? `Drop ${source.name} into slot "${p.slot}"`
+            : `Drop ${source.name}`;
+
+        void sessionClient
+          .mutatePc(pcPath, ops, 'designer', label)
+          .then((snap) => {
+            syncSnapshotRef.current?.(snap);
+            recordRecentEdit({ kind: 'dial', target: label });
+            void sessionClient
+              .getPcInterface(pcPath)
+              .then((iface) => {
+                if (iface) {
+                  machine.dispatch({ type: 'stage/pcInterfaceSynced', pcInterface: iface });
+                }
+              })
+              .catch(() => {});
+          })
+          .catch((err) => {
+            console.warn('[dotwork] drop commit failed:', err);
+          });
+      },
+      [machine, sessionClient, recordRecentEdit, flushBufferedHostCommands],
+    );
 
     const handlePcLayerMutate = useCallback(
       (op: PcMutationOp, label?: string) => {
@@ -1923,6 +2144,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
         if (hostRef.current) {
           hostRef.current.dispose();
           hostRef.current = null;
+          setActiveHost(null);
         }
         canvasRef.current = canvas;
         if (!canvas) return;
@@ -1937,6 +2159,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
         } else {
           hostRef.current = createMainStageHost(canvas);
         }
+        setActiveHost(hostRef.current);
 
         for (const cb of [...hostWaitersRef.current]) cb(hostRef.current);
 
@@ -1971,6 +2194,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
         if (hostRef.current) {
           hostRef.current.dispose();
           hostRef.current = null;
+          setActiveHost(null);
         }
         surfaceRef.current = el;
         if (!el) return;
@@ -1982,11 +2206,13 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
         if (!created) return;
 
         hostRef.current = created;
+        setActiveHost(created);
         created.authoring?.attachSurfaceElement?.('main', el);
         for (const cb of [...hostWaitersRef.current]) cb(created);
 
-        // Hydrate initial compiled `.pc` HTML payload when bound to a live session
-        if (sessionClient && targetId === 'html' && activeProject.pcPath) {
+        // Hydrate initial compiled `.pc` payload for DOM surface hosts when bound to a live session
+        const targetCaps = engineRegistry.get(targetId)?.capabilities;
+        if (sessionClient && targetCaps?.surfaceKind === 'dom' && activeProject.pcPath) {
           void sessionClient.compilePcFile(activeProject.pcPath).then((compiled) => {
             if (compiled && hostRef.current === created) {
               created.send({ kind: 'applyPayload', payload: compiled.payload });
@@ -2200,6 +2426,15 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
             hideHome
             engines={engines}
             activeEngineId={activeEngineId}
+            engineRegistry={engineRegistry}
+            stageHost={activeHost}
+            previewProvider={previewProvider}
+            previewRevision={previewRevision}
+            activeDragSource={activeDragSource}
+            onComponentDragStart={handleComponentDragStart}
+            onComponentDragEnd={handleComponentDragEnd}
+            onDragActiveChange={handleDragActiveChange}
+            onDropTargetCommit={handleDropTargetCommit}
             onSelectEngine={onSelectEngine}
             onControlDragStateChange={handleControlDragStateChange}
             onCaptureFilmstrip={handleCaptureFilmstrip}
@@ -2220,6 +2455,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
           />
           <SessionOverlays
             sessionClient={sessionClient}
+            engineRegistry={engineRegistry}
             onRecordRecentEdit={recordRecentEdit}
           />
         </MachineProvider>

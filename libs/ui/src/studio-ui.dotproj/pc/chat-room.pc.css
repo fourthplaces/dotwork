@@ -417,8 +417,8 @@
 }
 
 ._pc_PresenceAvatar_button_176f7cfd_0.v-self {
-  background: rgba(255, 255, 255, 0.09);
-  border-color: rgba(255, 255, 255, 0.28);
+  background: var(--surfaceHover, #1c1c22);
+  border-color: var(--borderStrong, #343440);
   color: var(--ink, #f3f2ed);
   cursor: default;
 }
@@ -437,6 +437,13 @@
 
 ._pc_PresenceAvatar_button_176f7cfd_0.v-hovered, ._pc_PresenceAvatar_button_176f7cfd_0:hover {
   border-color: var(--ink, #f3f2ed);
+}
+
+._pc_PresenceAvatar_span_a897e9da_0 {
+  align-items: center;
+  display: inline-flex;
+  justify-content: center;
+  line-height: 1;
 }
 
 ._pc_PresenceAvatar_span_7a5cb41f_0 {

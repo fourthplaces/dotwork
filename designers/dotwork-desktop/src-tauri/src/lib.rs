@@ -1153,6 +1153,9 @@ pub fn run() {
             let save_proj = MenuItemBuilder::with_id("file.save", "Save Project")
                 .accelerator("CmdOrCtrl+S")
                 .build(app)?;
+            let export_proj = MenuItemBuilder::with_id("file.export", "Export…")
+                .accelerator("CmdOrCtrl+Shift+E")
+                .build(app)?;
             let go_home = MenuItemBuilder::with_id("view.home", "Home")
                 .accelerator("CmdOrCtrl+1")
                 .build(app)?;
@@ -1168,6 +1171,7 @@ pub fn run() {
                 .item(&import_dw)
                 .separator()
                 .item(&save_proj)
+                .item(&export_proj)
                 .separator()
                 .item(&go_home)
                 .item(&close_tab)

@@ -466,8 +466,8 @@ public component PresenceAvatar {
       transition: transform 110ms ease, border-color 110ms ease, background 110ms ease
     }
     style variant self {
-      borderColor: rgba(255, 255, 255, 0.28)
-      background: rgba(255, 255, 255, 0.09)
+      borderColor: theme.borderStrong
+      background: theme.surfaceHover
       color: theme.ink
       cursor: default
     }
@@ -486,6 +486,12 @@ public component PresenceAvatar {
     }
 
     span initials {
+      style {
+        display: inline-flex
+        alignItems: center
+        justifyContent: center
+        lineHeight: 1
+      }
       slot children {
         text "You"
       }

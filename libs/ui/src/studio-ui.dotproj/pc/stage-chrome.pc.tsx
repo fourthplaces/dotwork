@@ -97,6 +97,50 @@ const _StageToolSep = React.forwardRef<HTMLElement, BaseStageToolSepProps>(funct
 export type StageToolSepProps = BaseStageToolSepProps;
 export const StageToolSep = React.memo(_StageToolSep);
 
+export type BaseStageModeSegmentedProps = {
+  root?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  className?: string;
+  style?: React.CSSProperties;
+  $$scopeClassName?: string;
+  children?: React.ReactNode;
+};
+
+const _StageModeSegmented = React.forwardRef<HTMLElement, BaseStageModeSegmentedProps>(function _StageModeSegmented(props, ref) {
+  const _rootTag = (props.root?.as ?? "div") as React.ElementType;
+  const rootClasses = ["_pc_StageModeSegmented_div_74eb61ec_0", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  return (
+    <_rootTag ref={ref as React.Ref<never>} {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
+      {props.children}
+    </_rootTag>
+  );
+});
+
+export type StageModeSegmentedProps = BaseStageModeSegmentedProps;
+export const StageModeSegmented = React.memo(_StageModeSegmented);
+
+export type BaseStageModeBtnProps = {
+  active?: boolean;
+  hovered?: boolean;
+  root?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.ButtonHTMLAttributes<HTMLButtonElement>;
+  className?: string;
+  style?: React.CSSProperties;
+  $$scopeClassName?: string;
+  children?: React.ReactNode;
+};
+
+const _StageModeBtn = React.forwardRef<HTMLElement, BaseStageModeBtnProps>(function _StageModeBtn(props, ref) {
+  const _rootTag = (props.root?.as ?? "button") as React.ElementType;
+  const rootClasses = ["_pc_StageModeBtn_button_869db6d1_0", props.active ? "v-active" : "", props.hovered ? "v-hovered" : "", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  return (
+    <_rootTag ref={ref as React.Ref<never>} type="button" {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
+      {props.children}
+    </_rootTag>
+  );
+});
+
+export type StageModeBtnProps = BaseStageModeBtnProps;
+export const StageModeBtn = React.memo(_StageModeBtn);
+
 export type BasePipelinePillBarProps = {
   root?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
   className?: string;

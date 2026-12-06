@@ -1,7 +1,7 @@
 // Pure collaborator canvas-selection box resolver shared by Canvas Follow mode and Stage overlays.
 // Works identically for human peers and AI agents across both HTML DOM and normalized GPU/Brushwork engines.
 
-import { normalizedBoxToStage, type Box, type Size } from '@dotwork/stage-protocol';
+import { normalizedBoxToStage, type Box, type EngineSurfaceKind, type Size } from '@dotwork/stage-protocol';
 import type { SelectableAccentColor } from '@dotwork/ui';
 import type { ParticipantPresence, PcLayerTree } from './types.ts';
 
@@ -15,11 +15,11 @@ const PEER_PALETTE: readonly SelectableAccentColor[] = [
   { stroke: '#fda4af', chipBg: '#fda4af', chipInk: '#2d0a12', glow: 'rgba(253, 164, 175, 0.28)' },
 ];
 
-/** Single source of truth for whether a project renders through a DOM surface engine (`target html`). */
+/** Single source of truth for whether a project renders through a DOM surface engine. */
 export function isDomSurfaceProject(
-  project?: { surfaceKind?: 'canvas' | 'dom'; engine?: string } | null,
+  project?: { surfaceKind?: EngineSurfaceKind } | null,
 ): boolean {
-  return project?.surfaceKind === 'dom' || (project?.surfaceKind === undefined && project?.engine === 'html');
+  return project?.surfaceKind === 'dom';
 }
 
 /** Resolve the AST target ID (`@frame` owner) for a root HTML artboard selection (`frame:N`). */

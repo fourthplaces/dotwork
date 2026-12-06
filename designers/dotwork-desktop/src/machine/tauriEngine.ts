@@ -263,6 +263,8 @@ export const tauriDesktopEngine: EngineCreator<DesktopState, DesktopEvent, Deskt
         dispatch({ type: 'ui/importDotworkRequested' });
       } else if (action === 'file.save' && activeTab) {
         dispatch({ type: 'ui/tabSaveRequested', tab: activeTab });
+      } else if (action === 'file.export' && activeTab) {
+        dispatch({ type: 'ui/exportPopoverToggled' });
       } else if (action === 'view.home') {
         dispatch({ type: 'ui/tabSelected', tabId: 'home' });
       } else if (action === 'file.close_tab' && activeTab) {

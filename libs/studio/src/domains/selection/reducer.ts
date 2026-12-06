@@ -148,7 +148,7 @@ export const selectionReducer: Recipe<DotworkState, DotworkEvent> = (draft, even
       const ny = Math.max(0.08, Math.min(0.92, stagePoint.y / Math.max(1, draft.canvas.size.height)));
       const hit = hitTestEntity(draft, event.point);
 
-      if (draft.canvas.placingComment || event.altKey) {
+      if (draft.canvas.placingComment) {
         const entityId = sel.entityId || hit?.id || null;
         const entityName = entityId
           ? draft.stage.entities.find((e) => e.id === entityId)?.name ?? entityId

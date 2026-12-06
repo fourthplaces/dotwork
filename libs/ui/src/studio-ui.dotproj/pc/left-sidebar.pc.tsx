@@ -205,3 +205,80 @@ const _RowIconAction = React.forwardRef<HTMLElement, BaseRowIconActionProps>(fun
 export type RowIconActionProps = BaseRowIconActionProps;
 export const RowIconAction = React.memo(_RowIconAction);
 
+export type BaseComponentGroupHeadingProps = {
+  count?: React.ReactNode;
+  root?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  className?: string;
+  style?: React.CSSProperties;
+  $$scopeClassName?: string;
+  children?: React.ReactNode;
+};
+
+const _ComponentGroupHeading = React.forwardRef<HTMLElement, BaseComponentGroupHeadingProps>(function _ComponentGroupHeading(props, ref) {
+  const _rootTag = (props.root?.as ?? "div") as React.ElementType;
+  const rootClasses = ["_pc_ComponentGroupHeading_div_d516ea2c_0", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  return (
+    <_rootTag ref={ref as React.Ref<never>} {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
+      {props.children}
+      {props.count}
+    </_rootTag>
+  );
+});
+
+export type ComponentGroupHeadingProps = BaseComponentGroupHeadingProps;
+export const ComponentGroupHeading = React.memo(_ComponentGroupHeading);
+
+export type BaseComponentPreviewCardProps = {
+  dragging?: boolean;
+  global?: boolean;
+  hovered?: boolean;
+  actions?: React.ReactNode;
+  icon?: React.ReactNode;
+  meta?: React.ReactNode;
+  preview?: React.ReactNode;
+  footer?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  info?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  name?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  previewWell?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  root?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  sub?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  className?: string;
+  style?: React.CSSProperties;
+  $$scopeClassName?: string;
+  children?: React.ReactNode;
+};
+
+const _ComponentPreviewCard = React.forwardRef<HTMLElement, BaseComponentPreviewCardProps>(function _ComponentPreviewCard(props, ref) {
+  const _footerTag = (props.footer?.as ?? "div") as React.ElementType;
+  const _infoTag = (props.info?.as ?? "div") as React.ElementType;
+  const _nameTag = (props.name?.as ?? "span") as React.ElementType;
+  const _previewWellTag = (props.previewWell?.as ?? "div") as React.ElementType;
+  const _rootTag = (props.root?.as ?? "div") as React.ElementType;
+  const _subTag = (props.sub?.as ?? "div") as React.ElementType;
+  const rootClasses = ["_pc_ComponentPreviewCard_div_854083fd_0", props.dragging ? "v-dragging" : "", props.global ? "v-global" : "", props.hovered ? "v-hovered" : "", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  return (
+    <_rootTag ref={ref as React.Ref<never>} {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
+      <_previewWellTag {..._omit(props.previewWell as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_ComponentPreviewCard_div_3c6a9fd7_0", props.previewWell?.className].filter(Boolean).join(" ")}>
+        {props.preview}
+      </_previewWellTag>
+      <_footerTag {..._omit(props.footer as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_ComponentPreviewCard_div_87a347ca_0", props.footer?.className].filter(Boolean).join(" ")}>
+        {props.icon}
+        <_infoTag {..._omit(props.info as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_ComponentPreviewCard_div_ab236455_0", props.info?.className].filter(Boolean).join(" ")}>
+          <_nameTag {..._omit(props.name as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_ComponentPreviewCard_span_9a1110f9_0", props.name?.className].filter(Boolean).join(" ")}>
+            {props.children}
+          </_nameTag>
+          <_subTag {..._omit(props.sub as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_ComponentPreviewCard_div_5c15f26d_0", props.sub?.className].filter(Boolean).join(" ")}>
+            {props.meta}
+          </_subTag>
+        </_infoTag>
+        <div className="_pc_ComponentPreviewCard_div_138c2694_0">
+          {props.actions}
+        </div>
+      </_footerTag>
+    </_rootTag>
+  );
+});
+
+export type ComponentPreviewCardProps = BaseComponentPreviewCardProps;
+export const ComponentPreviewCard = React.memo(_ComponentPreviewCard);
+

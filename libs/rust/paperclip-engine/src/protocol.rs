@@ -100,11 +100,55 @@ pub enum EngineSurfaceKind {
     Dom,
     /// Dedicated `<canvas>` surface (WebGL2 / WebGPU / 2D canvas engines).
     Canvas,
+    /// Remote or offscreen-streamed native renderer (SwiftUI, Compose, 3D IPC).
+    Remote,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EngineModeSpec {
+    pub id: String,
+    pub label: String,
+    pub pointer: String,
+    pub clock: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EngineInteractionCapabilities {
+    pub hit_test: bool,
+    pub drill_in: bool,
+    pub geometry_cadence: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub measurements: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub drop_placements: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EngineCompositionCapabilities {
+    pub mountable: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub accepts_child_targets: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub intrinsic_aspect: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ComponentPreviewPolicy {
+    pub poster: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub poster_time: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settle_steps: Option<u32>,
+    pub cost: String,
 }
 
 /// Declarative capability flags advertised by every registered rendering engine so the
 /// Designer shell enables/disables affordances without hardcoded engine name checks.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EngineCapabilities {
     pub target_id: String,
@@ -117,8 +161,18 @@ pub struct EngineCapabilities {
     pub surface_kind: EngineSurfaceKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_entry_file: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_element_tag: Option<String>,
     #[serde(default)]
     pub clock_model: ClockModel,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub modes: Vec<EngineModeSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interaction: Option<EngineInteractionCapabilities>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub composition: Option<EngineCompositionCapabilities>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview_policy: Option<ComponentPreviewPolicy>,
     pub supports_node_rects: bool,
     pub supports_computed_props: bool,
     pub supports_variants: bool,

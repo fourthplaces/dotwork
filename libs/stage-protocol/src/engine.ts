@@ -2,6 +2,11 @@
 // `libs/rust/paperclip-engine`. Zero HTML/CSS, zero DOM/React/WebGL dependencies.
 
 import type { Box } from './geom.ts';
+import type {
+  ComponentPreviewPolicy,
+  ComponentPreviewProvider,
+  DropPlacement,
+} from './interaction.ts';
 import type { InspectorAdapter, StageHost } from './protocol.ts';
 
 export type BoxInsets = {
@@ -146,7 +151,30 @@ export type EngineAiManifest = {
   exportFormats?: string[];
 };
 
-export type EngineSurfaceKind = 'canvas' | 'dom';
+export type EngineSurfaceKind = 'canvas' | 'dom' | 'remote';
+
+export type EngineModeSpec = {
+  id: 'design' | 'preview';
+  label: string;
+  pointer: 'studio' | 'content';
+  clock: 'paused' | 'running';
+};
+
+export type EngineMeasurementKind = 'insets' | 'spacing' | 'distance' | 'attachment';
+
+export type EngineInteractionCapabilities = {
+  hitTest: boolean;
+  drillIn: boolean;
+  geometryCadence: 'static' | 'on-layout' | 'per-frame';
+  measurements: readonly EngineMeasurementKind[];
+  dropPlacements: readonly DropPlacement['kind'][];
+};
+
+export type EngineCompositionCapabilities = {
+  mountable: boolean;
+  acceptsChildTargets: readonly string[];
+  intrinsicAspect?: number;
+};
 
 export type EngineCapabilities = {
   targetId: string;
@@ -155,7 +183,17 @@ export type EngineCapabilities = {
   pluralLabel?: string;
   surfaceKind?: EngineSurfaceKind;
   defaultEntryFile?: string;
+  /** Default primitive container tag when creating a blank component or element (e.g. `div`, `Entity`, `Layer`). */
+  defaultElementTag?: string;
   clockModel?: ClockModel;
+  /** Declarative top-bar Design | Preview mode descriptors (replaces hardcoded engine checks). */
+  modes?: readonly EngineModeSpec[];
+  /** Truthful interaction & drop-placement capabilities validated against host facets. */
+  interaction?: EngineInteractionCapabilities;
+  /** Directional cross-target composition capabilities. */
+  composition?: EngineCompositionCapabilities;
+  /** Thumbnail & hover-preview render policy for bounded Component Library rendering. */
+  previewPolicy?: ComponentPreviewPolicy;
   supportsNodeRects: boolean;
   supportsComputedProps: boolean;
   supportsVariants: boolean;
@@ -245,6 +283,48 @@ export interface RenderEnginePlugin {
     ) => Promise<void>;
   };
   createHost: (ctx: RenderEngineHostContext) => StageHost;
+  /** Optional bounded, lease-based component thumbnail / focused-hover preview provider. */
+  createPreviewProvider?: (ctx: { registry: RenderEngineRegistry }) => ComponentPreviewProvider;
+}
+
+/** Validate that an engine plugin's declared capabilities match its implemented facets. */
+export function validateEnginePluginCapabilities(
+  plugin: RenderEnginePlugin,
+  host?: StageHost | null,
+): string[] {
+  const issues: string[] = [];
+  if (!plugin.targetId.trim()) {
+    issues.push('Plugin targetId must be non-empty.');
+  }
+  if (plugin.capabilities.targetId !== plugin.targetId) {
+    issues.push(
+      `Plugin targetId "${plugin.targetId}" does not match capabilities.targetId "${plugin.capabilities.targetId}".`,
+    );
+  }
+  if (plugin.capabilities.previewPolicy && !plugin.createPreviewProvider) {
+    issues.push(
+      `Plugin "${plugin.targetId}" declares previewPolicy without implementing createPreviewProvider().`,
+    );
+  }
+  if (host && plugin.capabilities.interaction) {
+    const ic = plugin.capabilities.interaction;
+    if (ic.hitTest && !host.interaction?.hitTest) {
+      issues.push(
+        `Plugin "${plugin.targetId}" declares interaction.hitTest=true but host.interaction.hitTest is missing.`,
+      );
+    }
+    if (ic.dropPlacements.length > 0 && !host.interaction?.resolveDropTargets) {
+      issues.push(
+        `Plugin "${plugin.targetId}" declares dropPlacements (${ic.dropPlacements.join(', ')}) but host.interaction.resolveDropTargets is missing.`,
+      );
+    }
+    if (ic.measurements.length > 0 && !host.interaction?.measure) {
+      issues.push(
+        `Plugin "${plugin.targetId}" declares measurements (${ic.measurements.join(', ')}) but host.interaction.measure is missing.`,
+      );
+    }
+  }
+  return issues;
 }
 
 export class RenderEngineRegistry {

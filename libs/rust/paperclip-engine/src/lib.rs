@@ -14,7 +14,8 @@ pub mod traits;
 
 pub use generic::lower_generic_json;
 pub use protocol::{
-    Box2D, BoxInsets, ClockModel, ComputedNodeState, EngineCapabilities, EngineCompileOutput,
-    EngineSurfaceKind, NodeRect, RenderedNode,
+    Box2D, BoxInsets, ClockModel, ComponentPreviewPolicy, ComputedNodeState, EngineCapabilities,
+    EngineCompileOutput, EngineCompositionCapabilities, EngineInteractionCapabilities,
+    EngineModeSpec, EngineSurfaceKind, NodeRect, RenderedNode,
 };
 pub use traits::{EngineRegistry, PaperclipTargetEngine};

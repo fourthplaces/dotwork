@@ -24,7 +24,9 @@ import type {
   SurfaceId,
   VariantItem,
 } from '@dotwork/stage-protocol';
+import { createHtmlInteractionHost } from './interaction.ts';
 import { HtmlPatchSurface } from './patcher.ts';
+import { createHtmlPreviewProvider } from './previewProvider.ts';
 import type { HtmlCssOutput, HtmlPatch } from './types.ts';
 
 export const HTML_ENGINE_CAPABILITIES: EngineCapabilities = {
@@ -34,7 +36,27 @@ export const HTML_ENGINE_CAPABILITIES: EngineCapabilities = {
   pluralLabel: 'HTML',
   surfaceKind: 'dom',
   defaultEntryFile: 'card.pc',
+  defaultElementTag: 'div',
   clockModel: 'static',
+  modes: [
+    { id: 'design', label: 'Design', pointer: 'studio', clock: 'paused' },
+    { id: 'preview', label: 'Preview', pointer: 'content', clock: 'running' },
+  ],
+  interaction: {
+    hitTest: true,
+    drillIn: true,
+    geometryCadence: 'on-layout',
+    measurements: ['insets', 'spacing', 'distance'],
+    dropPlacements: ['inside', 'before', 'after'],
+  },
+  composition: {
+    mountable: true,
+    acceptsChildTargets: ['html', 'dotwork/brushwork', 'dotwork/skin'],
+  },
+  previewPolicy: {
+    poster: 'static',
+    cost: 'cheap',
+  },
   supportsNodeRects: true,
   supportsComputedProps: true,
   supportsVariants: true,
@@ -121,6 +143,13 @@ export function createHtmlStageHost(
   let selectedNodeId: string | null = null;
   let disposed = false;
   let pendingRectsRaf: number | null = null;
+  let documentRevision = 0;
+
+  const interaction = createHtmlInteractionHost({
+    surfaces,
+    registry: ctx.registry,
+    getRevision: () => documentRevision,
+  });
 
   const emit = (fact: RendererFact) => {
     if (disposed) return;
@@ -285,6 +314,7 @@ export function createHtmlStageHost(
     switch (command.kind) {
       case 'applyPayload': {
         if (isHtmlCssOutput(command.payload)) {
+          documentRevision += 1;
           latestPayload = command.payload;
           for (const s of surfaces.values()) {
             s.renderInitial(latestPayload);
@@ -411,6 +441,7 @@ export function createHtmlStageHost(
     captureFrame,
     dispose,
     authoring,
+    interaction,
   };
 }
 
@@ -421,6 +452,7 @@ export const htmlEnginePlugin: RenderEnginePlugin = {
   dropActions: htmlDropActions,
   aiManifest: HTML_AI_MANIFEST,
   createHost: (ctx) => createHtmlStageHost(ctx),
+  createPreviewProvider: () => createHtmlPreviewProvider(),
 };
 
 function humanizeVariantName(raw: string): string {

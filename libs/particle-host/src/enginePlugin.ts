@@ -1,21 +1,29 @@
 // First-party `RenderEnginePlugin` for `target dotwork/brushwork` (painterly particle books).
 // Plugs into any `RenderEngineRegistry` identically to `html` and `dotwork/skin`.
 
-import type {
-  AuthoringHost,
-  BookDocument,
-  CanvasToolSpec,
-  CapturedFrameResult,
-  DropActionSpec,
-  DropSourceKind,
-  EngineAiManifest,
-  EngineCapabilities,
-  RenderEngineHostContext,
-  RenderEnginePlugin,
-  RendererCommand,
-  RendererFact,
-  StageHost,
-  SurfaceId,
+import {
+  evaluateDropCompatibility,
+  type AuthoringHost,
+  type BookDocument,
+  type Box,
+  type CanvasToolSpec,
+  type CapturedFrameResult,
+  type DropActionSpec,
+  type DropSourceKind,
+  type DropTarget,
+  type DropZoneSpec,
+  type EngineAiManifest,
+  type EngineCapabilities,
+  type HitCandidate,
+  type NodeRef,
+  type OverlayPrimitive,
+  type RenderEngineHostContext,
+  type RenderEnginePlugin,
+  type RendererCommand,
+  type RendererFact,
+  type StageHost,
+  type StageInteractionHost,
+  type SurfaceId,
 } from '@dotwork/stage-protocol';
 import { createMainStageHost, type MainStageHostOptions } from './mainHost.ts';
 import { particleInspectorAdapter } from './inspector.ts';
@@ -27,7 +35,29 @@ export const BRUSHWORK_ENGINE_CAPABILITIES: EngineCapabilities = {
   pluralLabel: 'Brushwork',
   surfaceKind: 'canvas',
   defaultEntryFile: 'brushwork.pc',
+  defaultElementTag: 'Entity',
   clockModel: 'simulation',
+  modes: [
+    { id: 'design', label: 'Design', pointer: 'studio', clock: 'paused' },
+    { id: 'preview', label: 'Preview', pointer: 'content', clock: 'running' },
+  ],
+  interaction: {
+    hitTest: true,
+    drillIn: false,
+    geometryCadence: 'per-frame',
+    measurements: ['distance', 'attachment'],
+    dropPlacements: ['spatial', 'attach'],
+  },
+  composition: {
+    mountable: true,
+    acceptsChildTargets: ['dotwork/brushwork'],
+    intrinsicAspect: 16 / 9,
+  },
+  previewPolicy: {
+    poster: 'settled',
+    settleSteps: 24,
+    cost: 'gpu',
+  },
   supportsNodeRects: true,
   supportsComputedProps: true,
   supportsVariants: true,
@@ -97,6 +127,25 @@ export function createBrushworkEnginePlugin(options?: MainStageHostOptions): Ren
     canvasTools: BRUSHWORK_CANVAS_TOOLS,
     dropActions: brushworkDropActions,
     aiManifest: BRUSHWORK_AI_MANIFEST,
+    createPreviewProvider() {
+      return {
+        acquire(req, onFrame) {
+          const w = Math.max(80, Math.round(req.width));
+          const h = Math.max(48, Math.round(req.height));
+          const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}"><defs><radialGradient id="g" cx="35%" cy="35%" r="70%"><stop offset="0%" stop-color="#e8c47a" stop-opacity="0.45"/><stop offset="60%" stop-color="#6ee7b7" stop-opacity="0.18"/><stop offset="100%" stop-color="#0f1116" stop-opacity="1"/></radialGradient></defs><rect width="${w}" height="${h}" fill="url(#g)"/><circle cx="${w * 0.34}" cy="${h * 0.45}" r="8" fill="#e8c47a" opacity="0.85"/><circle cx="${w * 0.56}" cy="${h * 0.38}" r="5" fill="#6ee7b7" opacity="0.8"/><circle cx="${w * 0.68}" cy="${h * 0.6}" r="6" fill="#93c5fd" opacity="0.7"/></svg>`;
+          onFrame({
+            dataUrl: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`,
+            width: w,
+            height: h,
+            format: 'svg',
+            revision: req.compiledRevision,
+            environmentKey: req.environmentKey,
+          });
+          return { update() {}, release() {} };
+        },
+        dispose() {},
+      };
+    },
     createHost(ctx: RenderEngineHostContext): StageHost {
       const listeners = new Set<(fact: RendererFact) => void>();
       let inner: StageHost | null = null;
@@ -105,6 +154,72 @@ export function createBrushworkEnginePlugin(options?: MainStageHostOptions): Ren
       let pendingBook: BookDocument | null = isBookDocument(ctx.initialPayload)
         ? ctx.initialPayload
         : null;
+      let latestNormRects: Record<string, Box> = {};
+      let latestEntities: Array<{ id: string; name: string; isBackdrop?: boolean; depth?: number; normRect?: Box }> = [];
+      let stageWidth = 640;
+      let stageHeight = 400;
+      let documentRevision = 0;
+      let frameSeq = 0;
+      const selectionObservers = new Set<{
+        refs: readonly NodeRef[];
+        listener: (update: {
+          surfaceId: SurfaceId;
+          revision: number;
+          frameId?: number;
+          overlays: OverlayPrimitive[];
+        }) => void;
+      }>();
+
+      const normToCssBox = (nr: Box): Box => ({
+        x: nr.x * stageWidth,
+        y: nr.y * stageHeight,
+        width: nr.width * stageWidth,
+        height: nr.height * stageHeight,
+      });
+
+      const notifySelectionObservers = () => {
+        if (selectionObservers.size === 0) return;
+        frameSeq += 1;
+        for (const sub of selectionObservers) {
+          const overlays: OverlayPrimitive[] = [];
+          for (const ref of sub.refs) {
+            const nr =
+              latestNormRects[ref.runtimeId] ??
+              latestEntities.find((e) => e.id === ref.runtimeId)?.normRect;
+            if (!nr) continue;
+            const ent = latestEntities.find((e) => e.id === ref.runtimeId);
+            overlays.push({
+              id: `bw-sel-${ref.runtimeId}`,
+              tone: 'selection',
+              shape: { kind: 'rect', box: normToCssBox(nr) },
+              label: ent?.name ?? ref.runtimeId,
+            });
+          }
+          sub.listener({
+            surfaceId: sub.refs[0]?.surfaceId ?? 'main',
+            revision: documentRevision,
+            frameId: frameSeq,
+            overlays,
+          });
+        }
+      };
+
+      const observeFact = (fact: RendererFact) => {
+        if (fact.kind === 'rectsUpdated') {
+          latestNormRects = fact.rects;
+          notifySelectionObservers();
+        } else if (fact.kind === 'bookLoaded') {
+          latestNormRects = fact.rects;
+          latestEntities = fact.entities.map((e) => ({
+            id: e.id,
+            name: e.name,
+            isBackdrop: e.isBackdrop,
+            depth: e.depth,
+            normRect: e.normRect,
+          }));
+          notifySelectionObservers();
+        }
+      };
       const unsubSignals = ctx.signals?.subscribe('*', () => {
         const snap = ctx.signals?.snapshot() ?? {};
         for (const [driver, value] of Object.entries(snap)) {
@@ -140,11 +255,14 @@ export function createBrushworkEnginePlugin(options?: MainStageHostOptions): Ren
 
         inner = createMainStageHost(canvas, options);
         innerUnsub = inner.subscribe((fact) => {
+          observeFact(fact);
           for (const l of listeners) l(fact);
         });
         const rect = container.getBoundingClientRect?.();
         const width = Math.max(120, Math.round(rect?.width || 320));
         const height = Math.max(120, Math.round(rect?.height || 180));
+        stageWidth = width;
+        stageHeight = height;
         const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
         inner.send({ kind: 'mount', width, height, dpr });
         if (pendingBook) {
@@ -179,14 +297,162 @@ export function createBrushworkEnginePlugin(options?: MainStageHostOptions): Ren
         }
       };
 
+      const interaction: StageInteractionHost = {
+        async hitTest(req) {
+          const hits: Array<{ cand: HitCandidate; area: number; isAmbient: boolean }> = [];
+          for (const ent of latestEntities) {
+            const nr = latestNormRects[ent.id] ?? ent.normRect;
+            if (!nr) continue;
+            const box = normToCssBox(nr);
+            if (
+              req.point.x >= box.x &&
+              req.point.x <= box.x + box.width &&
+              req.point.y >= box.y &&
+              req.point.y <= box.y + box.height
+            ) {
+              const normArea = Math.max(0, nr.width) * Math.max(0, nr.height);
+              const isAmbient = Boolean(
+                ent.isBackdrop || (normArea > 0.68 && typeof ent.depth === 'number' && ent.depth > 0.05),
+              );
+              const ref: NodeRef = {
+                targetId: 'dotwork/brushwork',
+                surfaceId: req.surfaceId,
+                mountPath: [],
+                runtimeId: ent.id,
+                sourceId: ent.id,
+              };
+              hits.push({
+                area: Math.max(0, box.width) * Math.max(0, box.height),
+                isAmbient,
+                cand: {
+                  ref,
+                  label: ent.name,
+                  role: isAmbient ? 'ambient' : 'object',
+                  selectable: !isAmbient,
+                  drillable: false,
+                  overlays: [
+                    {
+                      id: `bw-hit-${ent.id}`,
+                      tone: req.intent === 'hover' ? 'hover' : 'selection',
+                      shape: { kind: 'rect', box },
+                      label: ent.name,
+                    },
+                  ],
+                },
+              });
+            }
+          }
+          hits.sort((a, b) => {
+            if (a.isAmbient !== b.isAmbient) return a.isAmbient ? 1 : -1;
+            return a.area - b.area;
+          });
+          const fg = hits.filter((h) => !h.isAmbient);
+          const target = fg[0]?.cand ?? null;
+          return {
+            requestId: req.requestId,
+            revision: documentRevision,
+            frameId: frameSeq,
+            target,
+            path: fg.map((h) => h.cand),
+          };
+        },
+        observeSelection(refs, listener) {
+          const entry = { refs, listener };
+          selectionObservers.add(entry);
+          notifySelectionObservers();
+          return () => {
+            selectionObservers.delete(entry);
+          };
+        },
+        async measure(req) {
+          const fromNr = latestNormRects[req.from.runtimeId];
+          const toNr = req.to ? latestNormRects[req.to.runtimeId] : null;
+          if (!fromNr || !toNr || req.from.runtimeId === req.to?.runtimeId) return [];
+          const a = normToCssBox(fromNr);
+          const b = normToCssBox(toNr);
+          const ax = a.x + a.width / 2;
+          const ay = a.y + a.height / 2;
+          const bx = b.x + b.width / 2;
+          const by = b.y + b.height / 2;
+          const dist = Math.round(Math.hypot(bx - ax, by - ay));
+          return [
+            {
+              id: `bw-dist-${req.from.runtimeId}-${req.to!.runtimeId}`,
+              tone: 'measurement',
+              shape: { kind: 'polyline', points: [{ x: ax, y: ay }, { x: bx, y: by }] },
+              label: `${dist}px`,
+            },
+          ];
+        },
+        async resolveDropTargets(req): Promise<DropTarget[]> {
+          const hit = await this.hitTest({
+            requestId: req.requestId,
+            surfaceId: req.surfaceId,
+            point: req.point,
+            intent: 'hover',
+          });
+          const ownerRef: NodeRef = hit.target?.ref ?? {
+            targetId: 'dotwork/brushwork',
+            surfaceId: req.surfaceId,
+            mountPath: [],
+            runtimeId: 'scene',
+          };
+          const zone: DropZoneSpec = {
+            id: hit.target ? `attach:${hit.target.ref.runtimeId}` : 'spatial:scene',
+            owner: ownerRef,
+            targetId: 'dotwork/brushwork',
+            acceptsTargets: ['dotwork/brushwork'],
+            acceptsChildMounts: false,
+          };
+          const compat = evaluateDropCompatibility(req.source, zone, ctx.registry);
+          return [
+            {
+              id: zone.id,
+              label: hit.target
+                ? `Attach to ${hit.target.label}`
+                : `Place ${req.source.name} in scene`,
+              surfaceId: req.surfaceId,
+              revision: req.documentRevision,
+              zone,
+              placement: hit.target
+                ? { kind: 'attach', anchor: hit.target.ref }
+                : { kind: 'spatial', point: req.point },
+              overlays: [
+                {
+                  id: `bw-drop-${zone.id}`,
+                  tone: 'drop',
+                  shape: { kind: 'point', x: req.point.x, y: req.point.y, radius: 14 },
+                  label: compat.ok
+                    ? hit.target
+                      ? `Attach to ${hit.target.label}`
+                      : `Place ${req.source.name}`
+                    : compat.reason,
+                },
+              ],
+              acceptance: compat.ok
+                ? {
+                    status: 'accepted',
+                    composition: compat.mode,
+                    commitToken: `bw-drop:${req.documentRevision}:${zone.id}`,
+                  }
+                : { status: 'rejected', reason: compat.reason },
+            },
+          ];
+        },
+      };
+
       return {
         send(command: RendererCommand) {
-          if (command.kind === 'applyPayload' && isBookDocument(command.payload)) {
+          if (command.kind === 'resize') {
+            stageWidth = Math.max(1, command.width);
+            stageHeight = Math.max(1, command.height);
+          } else if (command.kind === 'applyPayload' && isBookDocument(command.payload)) {
+            documentRevision += 1;
             pendingBook = command.payload;
             inner?.send({ kind: 'setBook', book: pendingBook });
             return;
-          }
-          if (command.kind === 'setBook') {
+          } else if (command.kind === 'setBook') {
+            documentRevision += 1;
             pendingBook = command.book;
           }
           inner?.send(command);
@@ -203,9 +469,11 @@ export function createBrushworkEnginePlugin(options?: MainStageHostOptions): Ren
           inner = null;
           ownedCanvas?.remove();
           ownedCanvas = null;
+          selectionObservers.clear();
           listeners.clear();
         },
         authoring,
+        interaction,
       };
     },
   };

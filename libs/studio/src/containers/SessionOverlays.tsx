@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import type { EngineModeSpec, RenderEngineRegistry } from '@dotwork/stage-protocol';
 import {
   DiagnosticRow,
   DiagnosticsBadge,
@@ -6,11 +7,19 @@ import {
   GlobalModePill,
   PresenceAvatar,
   PresenceCluster,
+  StageModeBtn,
+  StageModeSegmented,
 } from '@dotwork/ui';
 import { useDotwork, useSend } from '../app/hooks.ts';
+import { selectActiveProject } from '../app/selectors.ts';
 import type { DotworkSessionClient } from '../session/client.ts';
 import { peerAccentColor } from '../session/peerSelection.ts';
 import type { StudioRecentEdit } from '../session/types.ts';
+
+const DEFAULT_STAGE_MODES: readonly EngineModeSpec[] = [
+  { id: 'design', label: 'Design', pointer: 'studio', clock: 'paused' },
+  { id: 'preview', label: 'Preview', pointer: 'content', clock: 'running' },
+];
 
 function peerInitials(name: string, kind: string): string {
   const clean = name.trim();
@@ -24,9 +33,12 @@ function peerInitials(name: string, kind: string): string {
 
 export function SessionOverlays(props: {
   sessionClient: DotworkSessionClient | null;
+  engineRegistry?: RenderEngineRegistry;
   onRecordRecentEdit: (entry: Omit<StudioRecentEdit, 'at'>) => void;
 }) {
   const send = useSend();
+  const project = useDotwork(selectActiveProject);
+  const previewMode = useDotwork((s) => s.workspace.previewMode);
   const collaborators = useDotwork((s) => s.session.collaborators);
   const followingPeerId = useDotwork((s) => s.session.followingPeerId);
   const staging = useDotwork((s) => s.session.staging);
@@ -35,6 +47,11 @@ export function SessionOverlays(props: {
   const activeDocVariants = useDotwork((s) => s.stage.activeDocVariants);
   const [diagOpen, setDiagOpen] = useState(false);
   const { sessionClient, onRecordRecentEdit } = props;
+
+  const activeCaps = project?.targetId
+    ? props.engineRegistry?.get(project.targetId)?.capabilities ?? null
+    : null;
+  const stageModes = activeCaps?.modes?.length ? activeCaps.modes : DEFAULT_STAGE_MODES;
 
   const errCount = pcDiagnostics.filter((d) => d.severity === 'error').length;
   const warnCount = pcDiagnostics.filter((d) => d.severity === 'warning').length;
@@ -50,7 +67,40 @@ export function SessionOverlays(props: {
 
   return (
     <>
+      {!previewMode ? (
       <div className="dw-presence-bar" role="status" aria-live="polite" data-testid="presence-bar">
+        {stageModes.length > 1 ? (
+          <StageModeSegmented
+            root={{
+              role: 'group',
+              'aria-label': 'Stage mode',
+              'data-testid': 'stage-mode-switcher',
+            }}
+          >
+            {stageModes.map((mode) => {
+              const isActive = mode.id === 'preview' ? previewMode : !previewMode;
+              return (
+                <StageModeBtn
+                  key={mode.id}
+                  active={isActive}
+                  root={{
+                    'data-testid': mode.id === 'preview' ? 'stage-preview-btn' : 'stage-design-btn',
+                    'aria-pressed': isActive,
+                    title:
+                      mode.id === 'preview'
+                        ? 'Interactive Preview Mode (⌘P)'
+                        : 'Design Mode (⌘P)',
+                    onClick: () =>
+                      send({ type: 'ui/previewToggled', active: mode.id === 'preview' }),
+                  }}
+                >
+                  {mode.label}
+                </StageModeBtn>
+              );
+            })}
+          </StageModeSegmented>
+        ) : null}
+
         {docVariants.length > 0 ? (
           <div
             style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}
@@ -151,11 +201,25 @@ export function SessionOverlays(props: {
             self
             root={{
               'data-testid': 'presence-avatar-self',
-              title: 'You (Designer) · Online in this room',
-              'aria-label': 'You (Designer) online',
+              title: 'Profile · Online in this room',
+              'aria-label': 'Profile online',
             }}
           >
-            You
+            <svg
+              width="13"
+              height="13"
+              viewBox="0 0 16 16"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.5"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              data-icon="user-profile"
+              aria-hidden="true"
+            >
+              <circle cx="8" cy="5.4" r="2.6" />
+              <path d="M3.2 13.4c.7-2.2 2.4-3.4 4.8-3.4s4.1 1.2 4.8 3.4" />
+            </svg>
           </PresenceAvatar>
           {collaborators.map((peer) => {
             const isFollowing = followingPeerId === peer.id;
@@ -222,6 +286,7 @@ export function SessionOverlays(props: {
           );
         })}
       </div>
+      ) : null}
 
       {staging.proposals.length > 0 ? (
         <div className="dw-staging-tray" role="region" aria-label="AI proposed variations">

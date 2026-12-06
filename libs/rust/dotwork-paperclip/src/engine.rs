@@ -3,8 +3,9 @@
 
 use paperclip::{PcGraph, TargetSchema};
 use paperclip_engine::{
-    ClockModel, EngineCapabilities, EngineCompileOutput, EngineRegistry, EngineSurfaceKind,
-    PaperclipTargetEngine, RenderedNode,
+    ClockModel, ComponentPreviewPolicy, EngineCapabilities, EngineCompileOutput,
+    EngineCompositionCapabilities, EngineInteractionCapabilities, EngineModeSpec, EngineRegistry,
+    EngineSurfaceKind, PaperclipTargetEngine, RenderedNode,
 };
 use paperclip_html::{HtmlTargetEngine, MountCodegen};
 
@@ -20,7 +21,40 @@ pub fn skin_capabilities() -> EngineCapabilities {
         plural_label: Some("Skins".to_string()),
         surface_kind: EngineSurfaceKind::Canvas,
         default_entry_file: Some("skin.pc".to_string()),
+        default_element_tag: Some("Layer".to_string()),
         clock_model: ClockModel::Scrubbable,
+        modes: vec![
+            EngineModeSpec {
+                id: "design".to_string(),
+                label: "Design".to_string(),
+                pointer: "studio".to_string(),
+                clock: "paused".to_string(),
+            },
+            EngineModeSpec {
+                id: "preview".to_string(),
+                label: "Preview".to_string(),
+                pointer: "content".to_string(),
+                clock: "running".to_string(),
+            },
+        ],
+        interaction: Some(EngineInteractionCapabilities {
+            hit_test: true,
+            drill_in: false,
+            geometry_cadence: "static".to_string(),
+            measurements: vec![],
+            drop_placements: vec!["port".to_string()],
+        }),
+        composition: Some(EngineCompositionCapabilities {
+            mountable: true,
+            accepts_child_targets: vec!["dotwork/skin".to_string()],
+            intrinsic_aspect: Some(16.0 / 9.0),
+        }),
+        preview_policy: Some(ComponentPreviewPolicy {
+            poster: "atTime".to_string(),
+            poster_time: Some(1.5),
+            settle_steps: None,
+            cost: "gpu".to_string(),
+        }),
         supports_node_rects: true,
         supports_computed_props: true,
         supports_variants: true,
@@ -44,7 +78,40 @@ pub fn brushwork_capabilities() -> EngineCapabilities {
         plural_label: Some("Brushwork".to_string()),
         surface_kind: EngineSurfaceKind::Canvas,
         default_entry_file: Some("brushwork.pc".to_string()),
+        default_element_tag: Some("Entity".to_string()),
         clock_model: ClockModel::Simulation,
+        modes: vec![
+            EngineModeSpec {
+                id: "design".to_string(),
+                label: "Design".to_string(),
+                pointer: "studio".to_string(),
+                clock: "paused".to_string(),
+            },
+            EngineModeSpec {
+                id: "preview".to_string(),
+                label: "Preview".to_string(),
+                pointer: "content".to_string(),
+                clock: "running".to_string(),
+            },
+        ],
+        interaction: Some(EngineInteractionCapabilities {
+            hit_test: true,
+            drill_in: false,
+            geometry_cadence: "per-frame".to_string(),
+            measurements: vec!["distance".to_string(), "attachment".to_string()],
+            drop_placements: vec!["spatial".to_string(), "attach".to_string()],
+        }),
+        composition: Some(EngineCompositionCapabilities {
+            mountable: true,
+            accepts_child_targets: vec!["dotwork/brushwork".to_string()],
+            intrinsic_aspect: Some(16.0 / 9.0),
+        }),
+        preview_policy: Some(ComponentPreviewPolicy {
+            poster: "settled".to_string(),
+            poster_time: None,
+            settle_steps: Some(24),
+            cost: "gpu".to_string(),
+        }),
         supports_node_rects: true,
         supports_computed_props: true,
         supports_variants: true,

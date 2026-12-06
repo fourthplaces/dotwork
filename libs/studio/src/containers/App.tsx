@@ -3,6 +3,13 @@ import {
   StatusToast,
   type LeftEngineOption,
 } from '@dotwork/ui';
+import type {
+  ComponentPreviewProvider,
+  DropSource,
+  DropTarget,
+  RenderEngineRegistry,
+  StageHost,
+} from '@dotwork/stage-protocol';
 import type { MotionFeelPreset } from '../session/motionChoreography.ts';
 import type { PcMutationOp } from '../session/types.ts';
 import { useDotwork, useSend } from '../app/hooks.ts';
@@ -23,6 +30,15 @@ export function App(props: {
   hideHome?: boolean;
   engines?: LeftEngineOption[];
   activeEngineId?: string | null;
+  engineRegistry?: RenderEngineRegistry;
+  stageHost?: StageHost | null;
+  previewProvider?: ComponentPreviewProvider | null;
+  previewRevision?: number;
+  activeDragSource?: DropSource | null;
+  onComponentDragStart?: (source: DropSource) => void;
+  onComponentDragEnd?: () => void;
+  onDragActiveChange?: (dragging: boolean) => void;
+  onDropTargetCommit?: (target: DropTarget, source: DropSource) => void;
   onSelectEngine?: (engineId: string) => void;
   onControlDragStateChange?: (controlId: string, dragging: boolean) => void;
   onPreviewVariation?: (variationId: string | null) => void;
@@ -83,12 +99,22 @@ export function App(props: {
             onCaptureFilmstrip={props.onCaptureFilmstrip}
             onScrubFilmstripTime={props.onScrubFilmstripTime}
             onPcLayerMutate={props.onPcLayerMutate}
+            engineRegistry={props.engineRegistry}
+            stageHost={props.stageHost}
+            activeDragSource={props.activeDragSource}
+            onDragActiveChange={props.onDragActiveChange}
+            onDropTargetCommit={props.onDropTargetCommit}
           />
           <LeftPanel
             onBackHome={props.onBackHome}
             hideHome={props.hideHome}
             engines={props.engines}
             activeEngineId={props.activeEngineId}
+            engineRegistry={props.engineRegistry}
+            previewProvider={props.previewProvider}
+            previewRevision={props.previewRevision}
+            onComponentDragStart={props.onComponentDragStart}
+            onComponentDragEnd={props.onComponentDragEnd}
             onSelectEngine={props.onSelectEngine}
             onPcLayerMutate={props.onPcLayerMutate}
           />

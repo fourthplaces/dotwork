@@ -644,6 +644,22 @@ export class HtmlPatchSurface {
     return { computed, sections };
   }
 
+  getRootElement(): HTMLElement {
+    return this.rootEl;
+  }
+
+  getCurrentTokens(): Record<string, string> {
+    return this.currentRootTokens;
+  }
+
+  getLastOutput(): HtmlCssOutput | null {
+    return this.lastOutput;
+  }
+
+  getChildMounts(): Map<HTMLElement, LiveChildMount> {
+    return this.childMounts;
+  }
+
   dispose(): void {
     this.mountGeneration += 1;
     this.disposeBackingMounts();

@@ -16,6 +16,7 @@ import type {
   NodeRect,
   RenderedNode,
 } from './engine.ts';
+import type { StageInteractionHost } from './interaction.ts';
 
 export type BookEntity = Record<string, unknown>;
 
@@ -591,6 +592,8 @@ export type StageHost = {
   }) => Promise<CapturedFrameResult | null>;
   /** Optional authoring capability (present on studio-authorable hosts like RenderBoardHost). */
   readonly authoring?: AuthoringHost;
+  /** Optional target-agnostic visual interaction facet (hitTest, measure, drop targets, live overlays). */
+  readonly interaction?: StageInteractionHost;
 };
 
 // Engine-agnostic declarative inspector contract.

@@ -130,6 +130,70 @@ public component StageToolSep {
   }
 }
 
+/**
+ * Webflow-style upper chrome Design | Preview mode switcher pill, driven declaratively
+ * by the active engine's `EngineCapabilities.modes`.
+ * @aka("mode switcher", "design preview toggle", "top mode bar")
+ * @region("top-chrome")
+ */
+public component StageModeSegmented {
+  render div root {
+    style {
+      pointerEvents: auto
+      display: inline-flex
+      alignItems: center
+      gap: 2px
+      height: 28px
+      padding: 2px
+      radius: theme.radiusPill
+      background: theme.panelGlass
+      backdropFilter: "blur(24px) saturate(1.35)"
+      border: { width: 1px, style: solid, color: theme.borderStrong }
+      boxShadow: "0 8px 24px rgba(0, 0, 0, 0.36)"
+    }
+    style variant theme.light {
+      boxShadow: "0 6px 18px rgba(15, 23, 42, 0.08)"
+    }
+
+    slot children
+  }
+}
+
+public component StageModeBtn {
+  variant active
+  variant hovered trigger { hover }
+
+  render button root(type: "button") {
+    style {
+      display: inline-flex
+      alignItems: center
+      gap: 5px
+      height: 22px
+      padding: { x: 10px, y: 0 }
+      radius: theme.radiusPill
+      border: none
+      background: transparent
+      color: theme.muted
+      font: { family: inherit, size: 11px, weight: 560, letterSpacing: -0.005em }
+      cursor: pointer
+      whiteSpace: nowrap
+      transition: background 110ms ease, color 110ms ease
+    }
+    style variant hovered {
+      color: theme.ink
+      background: rgba(255, 255, 255, 0.06)
+    }
+    style variant active {
+      background: theme.ink
+      color: theme.bg
+    }
+
+    slot children {
+      text "Design"
+    }
+  }
+}
+
 public component PipelinePillBar {
   render div root {
     style {

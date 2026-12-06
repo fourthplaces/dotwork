@@ -9,7 +9,6 @@ import {
   IconRedo,
   IconUndo,
 } from '../../primitives/Icons.tsx';
-import { PreviewLaunchBtn } from '../../studio-ui.dotproj/pc/preview-hud.pc.tsx';
 import {
   StageToolbarPill,
   StageToolBtn,
@@ -44,7 +43,7 @@ export type StageChromeProps = {
   historyCursor: number;
   canUndoOverride?: boolean;
   canRedoOverride?: boolean;
-  onTogglePlay: () => void;
+  onTogglePlay?: () => void;
   onResetSim?: () => void;
   onToggleCommentMode: () => void;
   onToggleSketchPath?: () => void;
@@ -58,7 +57,6 @@ export type StageChromeProps = {
   onUndo: () => void;
   onRedo: () => void;
   onScrubHistory: (cursor: number) => void;
-  onEnterPreview?: () => void;
 };
 
 export function StageChrome(props: StageChromeProps) {
@@ -272,15 +270,17 @@ export function StageChrome(props: StageChromeProps) {
         <StageToolbarPill
           root={{ role: 'toolbar', 'aria-label': 'Canvas tools', 'data-testid': 'stage-toolbar' }}
         >
-          <StageToolBtn
-            root={{
-              title: props.playing ? 'Pause (Space)' : 'Play (Space)',
-              'aria-label': props.playing ? 'Pause' : 'Play',
-              onClick: props.onTogglePlay,
-            }}
-          >
-            {props.playing ? <IconPause /> : <IconPlay />}
-          </StageToolBtn>
+          {props.onTogglePlay ? (
+            <StageToolBtn
+              root={{
+                title: props.playing ? 'Pause (Space)' : 'Play (Space)',
+                'aria-label': props.playing ? 'Pause' : 'Play',
+                onClick: props.onTogglePlay,
+              }}
+            >
+              {props.playing ? <IconPause /> : <IconPlay />}
+            </StageToolBtn>
+          ) : null}
 
           {props.onResetSim ? (
             <StageToolBtn
@@ -295,7 +295,9 @@ export function StageChrome(props: StageChromeProps) {
             </StageToolBtn>
           ) : null}
 
-          <StageToolSep root={{ 'aria-hidden': true }} />
+          {props.onTogglePlay || props.onResetSim ? (
+            <StageToolSep root={{ 'aria-hidden': true }} />
+          ) : null}
 
           <StageToolBtn
             active={props.placingComment}
@@ -446,27 +448,6 @@ export function StageChrome(props: StageChromeProps) {
                 {props.fps > 0 ? `${props.fps} fps · ` : ''}
                 {dotsLabel}
               </span>
-            </>
-          ) : null}
-
-          {props.onEnterPreview ? (
-            <>
-              <StageToolSep root={{ 'aria-hidden': true }} />
-              <PreviewLaunchBtn
-                root={{
-                  title: 'Interactive Preview Mode (⌘P)',
-                  'aria-label': 'Preview',
-                  'data-testid': 'stage-preview-btn',
-                  onClick: props.onEnterPreview,
-                }}
-                icon={
-                  <span style={{ display: 'inline-flex', width: 10, height: 10 }} aria-hidden="true">
-                    <IconPlay />
-                  </span>
-                }
-              >
-                <span>Preview</span>
-              </PreviewLaunchBtn>
             </>
           ) : null}
         </StageToolbarPill>

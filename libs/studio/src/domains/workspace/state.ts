@@ -1,3 +1,5 @@
+import type { EngineSurfaceKind } from '@dotwork/stage-protocol';
+
 export type PipelineVariation = {
   label: string;
   url: string;
@@ -22,8 +24,8 @@ export type ProjectSummary = {
   isCustom?: boolean;
   engine?: 'particle' | 'render-module' | 'html';
   targetId?: string;
-  /** Mount surface declared by the engine plugin (`'canvas'` vs `'dom'`). */
-  surfaceKind?: 'canvas' | 'dom';
+  /** Mount surface declared by the engine plugin (`'canvas' | 'dom' | 'remote'`). */
+  surfaceKind?: EngineSurfaceKind;
   pcPath?: string;
   renderModuleId?: string;
   engineBadge?: string;

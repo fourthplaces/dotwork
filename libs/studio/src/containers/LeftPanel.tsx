@@ -1,4 +1,9 @@
 import { useMemo } from 'react';
+import type {
+  ComponentPreviewProvider,
+  DropSource,
+  RenderEngineRegistry,
+} from '@dotwork/stage-protocol';
 import {
   LeftEntitiesPanel,
   type LeftEngineOption,
@@ -27,6 +32,11 @@ export function LeftPanel(
     hideHome?: boolean;
     engines?: LeftEngineOption[];
     activeEngineId?: string | null;
+    engineRegistry?: RenderEngineRegistry;
+    previewProvider?: ComponentPreviewProvider | null;
+    previewRevision?: number;
+    onComponentDragStart?: (source: DropSource) => void;
+    onComponentDragEnd?: () => void;
     onSelectEngine?: (engineId: string) => void;
     onPcLayerMutate?: (op: PcMutationOp, label?: string) => void;
   } = {},
@@ -44,6 +54,7 @@ export function LeftPanel(
   const activeCanvasId = useDotwork((s) => s.stage.activeCanvasId);
   const playtest = useDotwork((s) => s.stage.playtest);
   const pcInterface = useDotwork((s) => s.stage.pcInterface);
+  const activeDocVariants = useDotwork((s) => s.stage.activeDocVariants);
   const pcTree = useDotwork((s) => s.session.pcTree);
 
   const engineScenes = useMemo(
@@ -91,12 +102,12 @@ export function LeftPanel(
     props.onBackHome ??
     (props.hideHome ? undefined : () => send({ type: 'ui/homePressed' }));
 
+  const activeTargetId = project.targetId ?? pcTree?.target ?? null;
+  const activeCaps = activeTargetId
+    ? props.engineRegistry?.get(activeTargetId)?.capabilities ?? null
+    : null;
   const defaultRootTag =
-    pcTree?.target === 'html'
-      ? 'div'
-      : pcTree?.target?.includes('skin')
-        ? 'Layer'
-        : 'Entity';
+    activeCaps?.defaultElementTag ?? (project.surfaceKind === 'dom' ? 'div' : 'Entity');
 
   const mutate = props.onPcLayerMutate;
   const layerActions: LeftLayerTreeActions = {
@@ -176,7 +187,7 @@ export function LeftPanel(
             }
           },
           onInsertElement: (tag, targetParentId) => {
-            const resolvedTag = pcTree?.target === 'html' ? 'div' : tag;
+            const resolvedTag = activeCaps?.defaultElementTag ?? tag;
             const parent =
               targetParentId ??
               split.canvasLayers?.find(
@@ -226,6 +237,11 @@ export function LeftPanel(
       entities={entities}
       astLayers={split.canvasLayers}
       componentDefinitions={split.components}
+      previewProvider={props.previewProvider}
+      previewRevision={props.previewRevision}
+      previewEnvironmentKey={activeDocVariants.length > 0 ? activeDocVariants.join(' ') : 'dark'}
+      onComponentDragStart={props.onComponentDragStart}
+      onComponentDragEnd={props.onComponentDragEnd}
       defaultCollapsedIds={split.defaultCollapsedIds}
       layerActions={layerActions}
       engines={props.engines}

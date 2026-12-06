@@ -120,37 +120,19 @@ export function TabBar(): React.ReactElement {
         <div className="desk-drag-spacer" data-tauri-drag-region />
       </div>
 
-      {activeTab ? (
+      {activeTab && exportRunning ? (
         <div className="desk-tabbar-right">
           <DesktopActionBtn
             active={exportOpen}
             root={{
               className: `desk-chrome-action ${exportOpen ? 'active' : ''}`,
               onClick: () => send({ type: 'ui/exportPopoverToggled' }),
-              title: 'Export .dotwork, Portable HTML, MOV, GIF, PNG, or SVG Glyph',
+              title: 'Export in progress (File → Export… ⇧⌘E)',
               'aria-expanded': exportOpen,
             }}
           >
-            {exportRunning ? (
-              <span className="desk-spinner" aria-hidden="true" />
-            ) : (
-              <svg
-                width="13"
-                height="13"
-                viewBox="0 0 16 16"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.45"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              >
-                <path d="M8 10V2.5M5 5.2 8 2.2l3 3" />
-                <path d="M3 10.5v2.2a.8.8 0 0 0 .8.8h8.4a.8.8 0 0 0 .8-.8v-2.2" />
-              </svg>
-            )}
-            <span>
-              {exportRunning ? `${Math.round((exportJob?.progress ?? 0) * 100)}%` : 'Export'}
-            </span>
+            <span className="desk-spinner" aria-hidden="true" />
+            <span>{`${Math.round((exportJob?.progress ?? 0) * 100)}%`}</span>
           </DesktopActionBtn>
         </div>
       ) : null}

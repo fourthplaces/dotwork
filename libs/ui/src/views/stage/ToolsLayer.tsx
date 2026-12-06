@@ -1,9 +1,27 @@
 import { useEffect, useRef, useState } from 'react';
-import type { MouseEvent as ReactMouseEvent } from 'react';
-import type { Box, Point, Size, Transform } from '@dotwork/stage-protocol';
+import type { DragEvent as ReactDragEvent, MouseEvent as ReactMouseEvent } from 'react';
+import type {
+  Box,
+  DropSource,
+  DropTarget,
+  NodeRef,
+  OverlayPrimitive,
+  Point,
+  Size,
+  StageInteractionHost,
+  Transform,
+} from '@dotwork/stage-protocol';
+
+function toSurfacePoint(pt: Point, transform: Transform): Point {
+  const z = transform.z || 1;
+  return { x: (pt.x - transform.x) / z, y: (pt.y - transform.y) / z };
+}
 import { Selectable, type SelectableAccentColor } from './Selectable.tsx';
+import { OverlayRenderer } from './OverlayRenderer.tsx';
 import { CanvasPinComposer, CanvasPinMarker } from '../../studio-ui.dotproj/pc/chat-room.pc.tsx';
 import { PillButton } from '../../studio-ui.dotproj/pc/modals.pc.tsx';
+
+export const DOTWORK_COMPONENT_DRAG_MIME = 'application/x-dotwork-component';
 
 export type StagePinItem = {
   id: string;
@@ -27,12 +45,29 @@ export type StageDraftPin = {
   entityName: string | null;
 };
 
+export type StageFrameHeader = {
+  id: string;
+  label: string;
+  box: Box;
+  selected?: boolean;
+};
+
 export type ToolsLayerProps = {
   stageSize: Size;
   transform: Transform;
   placingComment: boolean;
   selected: { id: string; label: string; box: Box } | null;
   highlighted: { id: string; label: string; box: Box } | null;
+  /** Engine-owned target-agnostic interaction host (`hitTest`, `measure`, `observeSelection`, `resolveDropTargets`). */
+  interaction?: StageInteractionHost | null;
+  /** Currently selected scoped NodeRef for drill-in, Option-hover measurements, and 60fps `observeSelection`. */
+  selectedRef?: NodeRef | null;
+  /** Top-level artboard frame headers rendered cleanly above each frame (Paperclip/Figma style). */
+  frameHeaders?: StageFrameHeader[];
+  /** Current document revision used to fence drop targets against mid-drag mutations. */
+  documentRevision?: number;
+  /** External drag source (set when dragging from Component Library while DataTransfer types are hidden during dragover). */
+  activeDragSource?: DropSource | null;
   peerSelections?: Array<{
     id: string;
     label: string;
@@ -42,6 +77,14 @@ export type ToolsLayerProps = {
   pins: StagePinItem[];
   draftPin: StageDraftPin | null;
   onCanvasClick: (point: Point, altKey: boolean) => void;
+  /** Invoked when `interaction.hitTest` resolves a click / double-click / Cmd-click target. */
+  onSelectRef?: (ref: NodeRef | null, label?: string) => void;
+  /** Invoked when a frame header strip is clicked. */
+  onSelectFrame?: (frameId: string) => void;
+  /** Invoked when dragging a component card over the canvas enters/exits (for drag-lock). */
+  onDragActiveChange?: (dragging: boolean) => void;
+  /** Invoked when a valid component drop is released onto a resolved `DropTarget`. */
+  onDropTargetCommit?: (target: DropTarget, source: DropSource) => void;
   onMoveSelected?: (
     dxScreen: number,
     dyScreen: number,
@@ -63,6 +106,19 @@ export function ToolsLayer(props: ToolsLayerProps) {
   const [pinText, setPinText] = useState('');
   const pinInputRef = useRef<HTMLTextAreaElement | null>(null);
 
+  // Target-agnostic live overlay state (bypassing Redux for 60fps hover, measurements, & drag)
+  const [hoverOverlays, setHoverOverlays] = useState<OverlayPrimitive[]>([]);
+  const [measureOverlays, setMeasureOverlays] = useState<OverlayPrimitive[]>([]);
+  const [observedOverlays, setObservedOverlays] = useState<OverlayPrimitive[]>([]);
+  const [dropTarget, setDropTarget] = useState<DropTarget | null>(null);
+  const [altHeld, setAltHeld] = useState(false);
+
+  const hoverRefCurrent = useRef<NodeRef | null>(null);
+  const hoverReqSeqRef = useRef(0);
+  const dropReqSeqRef = useRef(0);
+  const hoverRafRef = useRef<number | null>(null);
+  const pendingMovePtRef = useRef<Point | null>(null);
+
   useEffect(() => {
     if (!props.draftPin) return;
     const id = requestAnimationFrame(() => {
@@ -71,20 +127,303 @@ export function ToolsLayer(props: ToolsLayerProps) {
     return () => cancelAnimationFrame(id);
   }, [props.draftPin]);
 
+  // Track Option/Alt key state globally so spacing rulers appear/disappear instantly without moving the mouse.
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Alt') setAltHeld(true);
+    };
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.key === 'Alt') setAltHeld(false);
+    };
+    const onBlur = () => setAltHeld(false);
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onBlur);
+    };
+  }, []);
+
+  // Re-run engine `measure()` whenever Alt is held with an active selection.
+  useEffect(() => {
+    if (!altHeld || !props.interaction?.measure || !props.selectedRef) {
+      setMeasureOverlays([]);
+      return;
+    }
+    let cancelled = false;
+    void props.interaction
+      .measure({
+        surfaceId: props.selectedRef.surfaceId,
+        from: props.selectedRef,
+        to: hoverRefCurrent.current,
+      })
+      .then((res) => {
+        if (!cancelled) setMeasureOverlays(res);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [altHeld, props.interaction, props.selectedRef, hoverOverlays]);
+
+  // Fast 60fps selection tracking channel for animated engines (Brushwork / 3D) bypassing Redux.
+  useEffect(() => {
+    if (!props.interaction?.observeSelection || !props.selectedRef) {
+      setObservedOverlays([]);
+      return;
+    }
+    return props.interaction.observeSelection([props.selectedRef], (update) => {
+      setObservedOverlays(update.overlays);
+    });
+  }, [props.interaction, props.selectedRef]);
+
+  useEffect(() => {
+    return () => {
+      if (hoverRafRef.current !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(hoverRafRef.current);
+      }
+    };
+  }, []);
+
+  const runHoverHitTest = (screenPt: Point) => {
+    if (!props.interaction?.hitTest || props.placingComment) return;
+    const surfacePt = toSurfacePoint(screenPt, props.transform);
+    const reqId = ++hoverReqSeqRef.current;
+    void props.interaction
+      .hitTest({
+        requestId: reqId,
+        surfaceId: 'main',
+        point: surfacePt,
+        intent: 'hover',
+        currentSelection: props.selectedRef ?? null,
+      })
+      .then((res) => {
+        if (res.requestId !== hoverReqSeqRef.current) return;
+        hoverRefCurrent.current = res.target?.ref ?? null;
+        if (!res.target) {
+          setHoverOverlays([]);
+          return;
+        }
+        // Avoid duplicating the exact same box when hovering the already-selected node
+        if (props.selectedRef && res.target.ref.runtimeId === props.selectedRef.runtimeId) {
+          setHoverOverlays([]);
+          return;
+        }
+        setHoverOverlays(res.target.overlays);
+      });
+  };
+
+  const handlePointerMove = (ev: ReactMouseEvent<HTMLDivElement>) => {
+    if (!props.interaction?.hitTest || props.placingComment) return;
+    const rect = ev.currentTarget.getBoundingClientRect();
+    pendingMovePtRef.current = { x: ev.clientX - rect.left, y: ev.clientY - rect.top };
+    if (hoverRafRef.current !== null) return;
+    hoverRafRef.current = requestAnimationFrame(() => {
+      hoverRafRef.current = null;
+      const pt = pendingMovePtRef.current;
+      if (pt) runHoverHitTest(pt);
+    });
+  };
+
+  const handlePointerLeave = () => {
+    hoverReqSeqRef.current += 1;
+    hoverRefCurrent.current = null;
+    setHoverOverlays([]);
+    setMeasureOverlays([]);
+  };
+
   const handleClick = (ev: ReactMouseEvent<HTMLDivElement>) => {
     const rect = ev.currentTarget.getBoundingClientRect();
-    props.onCanvasClick(
-      { x: ev.clientX - rect.left, y: ev.clientY - rect.top },
-      ev.altKey,
-    );
+    const screenPt: Point = { x: ev.clientX - rect.left, y: ev.clientY - rect.top };
+
+    if (props.placingComment || !props.interaction?.hitTest || !props.onSelectRef) {
+      props.onCanvasClick(screenPt, ev.altKey);
+      return;
+    }
+
+    // Dismiss active pin or draft pin before selecting elements
+    if (props.draftPin) {
+      props.onCanvasClick(screenPt, ev.altKey);
+      return;
+    }
+
+    const surfacePt = toSurfacePoint(screenPt, props.transform);
+    const reqId = ++hoverReqSeqRef.current;
+    const intent = ev.metaKey || ev.ctrlKey ? 'deep-select' : 'select';
+    void props.interaction
+      .hitTest({
+        requestId: reqId,
+        surfaceId: 'main',
+        point: surfacePt,
+        intent,
+        currentSelection: props.selectedRef ?? null,
+      })
+      .then((res) => {
+        if (res.requestId !== hoverReqSeqRef.current) return;
+        props.onSelectRef?.(res.target?.ref ?? null, res.target?.label);
+      });
   };
+
+  const handleDoubleClick = (ev: ReactMouseEvent<HTMLDivElement>) => {
+    if (props.placingComment || !props.interaction?.hitTest || !props.onSelectRef) return;
+    const rect = ev.currentTarget.getBoundingClientRect();
+    const screenPt: Point = { x: ev.clientX - rect.left, y: ev.clientY - rect.top };
+    const surfacePt = toSurfacePoint(screenPt, props.transform);
+    const reqId = ++hoverReqSeqRef.current;
+    void props.interaction
+      .hitTest({
+        requestId: reqId,
+        surfaceId: 'main',
+        point: surfacePt,
+        intent: 'drill-in',
+        currentSelection: props.selectedRef ?? null,
+      })
+      .then((res) => {
+        if (res.requestId !== hoverReqSeqRef.current) return;
+        if (res.target) {
+          props.onSelectRef?.(res.target.ref, res.target.label);
+        }
+      });
+  };
+
+  const readDragSource = (ev: ReactDragEvent<HTMLDivElement>): DropSource | null => {
+    if (props.activeDragSource) return props.activeDragSource;
+    try {
+      const raw = ev.dataTransfer.getData(DOTWORK_COMPONENT_DRAG_MIME);
+      if (!raw) return null;
+      return JSON.parse(raw) as DropSource;
+    } catch {
+      return null;
+    }
+  };
+
+  const handleDragOver = (ev: ReactDragEvent<HTMLDivElement>) => {
+    const hasComponentMime =
+      Boolean(props.activeDragSource) ||
+      Array.from(ev.dataTransfer.types).includes(DOTWORK_COMPONENT_DRAG_MIME);
+    if (!hasComponentMime) return;
+
+    ev.preventDefault();
+    ev.stopPropagation();
+    ev.dataTransfer.dropEffect =
+      dropTarget?.acceptance.status === 'rejected' ? 'none' : 'copy';
+    props.onDragActiveChange?.(true);
+
+    const source = readDragSource(ev);
+    if (!source || !props.interaction?.resolveDropTargets) return;
+
+    const rect = ev.currentTarget.getBoundingClientRect();
+    const screenPt: Point = { x: ev.clientX - rect.left, y: ev.clientY - rect.top };
+    const surfacePt = toSurfacePoint(screenPt, props.transform);
+    const reqId = ++dropReqSeqRef.current;
+    void props.interaction
+      .resolveDropTargets({
+        requestId: reqId,
+        surfaceId: 'main',
+        point: surfacePt,
+        source,
+        documentRevision: props.documentRevision ?? 0,
+      })
+      .then((targets) => {
+        if (reqId !== dropReqSeqRef.current) return;
+        setDropTarget(targets[0] ?? null);
+      });
+  };
+
+  const handleDragLeave = (ev: ReactDragEvent<HTMLDivElement>) => {
+    if (ev.currentTarget !== ev.target) return;
+    dropReqSeqRef.current += 1;
+    setDropTarget(null);
+    props.onDragActiveChange?.(false);
+  };
+
+  const handleDrop = (ev: ReactDragEvent<HTMLDivElement>) => {
+    const source = readDragSource(ev);
+    if (!source) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    props.onDragActiveChange?.(false);
+
+    const currentTarget = dropTarget;
+    setDropTarget(null);
+
+    if (currentTarget && currentTarget.acceptance.status === 'accepted') {
+      props.onDropTargetCommit?.(currentTarget, source);
+      return;
+    }
+
+    // Re-resolve synchronously on drop if pointer moved rapidly before dragOver settled
+    if (props.interaction?.resolveDropTargets) {
+      const rect = ev.currentTarget.getBoundingClientRect();
+      const surfacePt = toSurfacePoint(
+        { x: ev.clientX - rect.left, y: ev.clientY - rect.top },
+        props.transform,
+      );
+      const reqId = ++dropReqSeqRef.current;
+      void props.interaction
+        .resolveDropTargets({
+          requestId: reqId,
+          surfaceId: 'main',
+          point: surfacePt,
+          source,
+          documentRevision: props.documentRevision ?? 0,
+        })
+        .then((targets) => {
+          const best = targets[0];
+          if (best && best.acceptance.status === 'accepted') {
+            props.onDropTargetCommit?.(best, source);
+          }
+        });
+    }
+  };
+
+  const combinedOverlays: OverlayPrimitive[] = [
+    ...observedOverlays,
+    ...hoverOverlays,
+    ...measureOverlays,
+    ...(dropTarget?.overlays ?? []),
+  ];
 
   return (
     <div
-      className={`dw-tools-layer${props.placingComment ? ' dw-tools-layer--comment' : ''}`}
+      className={`dw-tools-layer${props.interaction ? ' dw-tools-layer--interactive' : ''}${props.placingComment ? ' dw-tools-layer--comment' : ''}`}
       data-testid="tools-layer"
+      onMouseMove={handlePointerMove}
+      onMouseLeave={handlePointerLeave}
       onClick={handleClick}
+      onDoubleClick={handleDoubleClick}
+      onDragOver={handleDragOver}
+      onDragLeave={handleDragLeave}
+      onDrop={handleDrop}
     >
+      {/* Crisp artboard frame title strips (Paperclip / Figma style) */}
+      {(props.frameHeaders ?? []).map((fh) => {
+        const left = fh.box.x * props.transform.z + props.transform.x;
+        const top = fh.box.y * props.transform.z + props.transform.y - 22;
+        return (
+          <button
+            key={`fh-${fh.id}`}
+            type="button"
+            className={`dw-frame-header${fh.selected ? ' dw-frame-header--selected' : ''}`}
+            style={{ left: `${left}px`, top: `${top}px` }}
+            onClick={(e) => {
+              e.stopPropagation();
+              props.onSelectFrame?.(fh.id);
+            }}
+          >
+            {fh.label}
+          </button>
+        );
+      })}
+
+      {/* Target-agnostic SVG + badge overlay layer (hover, measurements, slots, drop beams, quads, 60fps tracking) */}
+      <OverlayRenderer
+        overlays={combinedOverlays}
+        transform={props.transform}
+        stageSize={props.stageSize}
+      />
+
       {props.highlighted ? (
         <Selectable
           label={props.highlighted.label}
@@ -105,7 +444,7 @@ export function ToolsLayer(props: ToolsLayerProps) {
         />
       ))}
 
-      {props.selected ? (
+      {props.selected && observedOverlays.length === 0 ? (
         <Selectable
           label={props.selected.label}
           box={props.selected.box}

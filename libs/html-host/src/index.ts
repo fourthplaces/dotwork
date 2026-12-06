@@ -15,6 +15,11 @@ export {
   type HtmlPatchSurfaceOptions,
   type LiveChildMount,
 } from './patcher.ts';
+export {
+  createHtmlPreviewProvider,
+  renderHtmlComponentPreviewSvg,
+  type HtmlPreviewProviderOptions,
+} from './previewProvider.ts';
 export type {
   HtmlCssOutput,
   HtmlCssRule,

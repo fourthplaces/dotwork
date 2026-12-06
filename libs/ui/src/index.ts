@@ -8,7 +8,14 @@ export { Modal } from './primitives/Modal.tsx';
 export { StatusToast } from './primitives/StatusToast.tsx';
 
 export { StageShell, type StageWheelPayload } from './views/stage/StageShell.tsx';
-export { ToolsLayer, type ToolsLayerProps, type StagePinItem, type StageDraftPin } from './views/stage/ToolsLayer.tsx';
+export {
+  ToolsLayer,
+  DOTWORK_COMPONENT_DRAG_MIME,
+  type ToolsLayerProps,
+  type StagePinItem,
+  type StageDraftPin,
+  type StageFrameHeader,
+} from './views/stage/ToolsLayer.tsx';
 export {
   Selectable,
   type SelectableProps,
@@ -162,6 +169,12 @@ export {
   type ExportPopoverCardProps,
   type ExportFormatChipProps,
 } from './studio-ui.dotproj/pc/desktop-chrome.pc.tsx';
+export {
+  StageModeSegmented,
+  StageModeBtn,
+  type StageModeSegmentedProps,
+  type StageModeBtnProps,
+} from './studio-ui.dotproj/pc/stage-chrome.pc.tsx';
 export {
   PopoverSurface,
   MenuRow,

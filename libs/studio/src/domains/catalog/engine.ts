@@ -128,7 +128,7 @@ export const catalogEngine: EngineCreator<DotworkState, DotworkEvent, CatalogEng
         const branch = selectActiveBranch(state);
         if (
           proj &&
-          proj.engine !== 'html' &&
+          proj.surfaceKind !== 'dom' &&
           proj.engine !== 'render-module' &&
           !proj.renderModuleId
         ) {

@@ -1,18 +1,24 @@
 // First-party `RenderEnginePlugin` for `target dotwork/skin` (GPU WGSL shader skins).
 // Plugs into any `RenderEngineRegistry` identically to `html` and `dotwork/brushwork`.
 
-import type {
-  AuthoringHost,
-  CanvasToolSpec,
-  CapturedFrameResult,
-  DropActionSpec,
-  DropSourceKind,
-  EngineAiManifest,
-  EngineCapabilities,
-  RenderEngineHostContext,
-  RenderEnginePlugin,
-  StageHost,
-  SurfaceId,
+import {
+  evaluateDropCompatibility,
+  type AuthoringHost,
+  type CanvasToolSpec,
+  type CapturedFrameResult,
+  type DropActionSpec,
+  type DropSourceKind,
+  type DropTarget,
+  type DropZoneSpec,
+  type EngineAiManifest,
+  type EngineCapabilities,
+  type HitCandidate,
+  type NodeRef,
+  type RenderEngineHostContext,
+  type RenderEnginePlugin,
+  type StageHost,
+  type StageInteractionHost,
+  type SurfaceId,
 } from '@dotwork/stage-protocol';
 import { createRenderBoardHost, type RenderBoardHostOptions } from './renderBoardHost.ts';
 
@@ -23,7 +29,29 @@ export const SKIN_ENGINE_CAPABILITIES: EngineCapabilities = {
   pluralLabel: 'Skins',
   surfaceKind: 'canvas',
   defaultEntryFile: 'skin.pc',
+  defaultElementTag: 'Layer',
   clockModel: 'scrubbable',
+  modes: [
+    { id: 'design', label: 'Design', pointer: 'studio', clock: 'paused' },
+    { id: 'preview', label: 'Preview', pointer: 'content', clock: 'running' },
+  ],
+  interaction: {
+    hitTest: true,
+    drillIn: false,
+    geometryCadence: 'static',
+    measurements: [],
+    dropPlacements: ['port'],
+  },
+  composition: {
+    mountable: true,
+    acceptsChildTargets: ['dotwork/skin'],
+    intrinsicAspect: 16 / 9,
+  },
+  previewPolicy: {
+    poster: 'atTime',
+    posterTime: 1.5,
+    cost: 'gpu',
+  },
   supportsNodeRects: true,
   supportsComputedProps: true,
   supportsVariants: true,
@@ -121,6 +149,25 @@ export function createSkinEnginePlugin(options?: SkinEnginePluginOptions): Rende
     canvasTools: SKIN_CANVAS_TOOLS,
     dropActions: skinDropActions,
     aiManifest: SKIN_AI_MANIFEST,
+    createPreviewProvider() {
+      return {
+        acquire(req, onFrame) {
+          const w = Math.max(80, Math.round(req.width));
+          const h = Math.max(48, Math.round(req.height));
+          const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}"><defs><linearGradient id="s" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#38bdf8" stop-opacity="0.5"/><stop offset="50%" stop-color="#a78bfa" stop-opacity="0.35"/><stop offset="100%" stop-color="#0f1116" stop-opacity="1"/></linearGradient></defs><rect width="${w}" height="${h}" fill="url(#s)"/></svg>`;
+          onFrame({
+            dataUrl: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`,
+            width: w,
+            height: h,
+            format: 'svg',
+            revision: req.compiledRevision,
+            environmentKey: req.environmentKey,
+          });
+          return { update() {}, release() {} };
+        },
+        dispose() {},
+      };
+    },
     createHost(ctx: RenderEngineHostContext): StageHost {
       const moduleId = resolveSkinModuleId(ctx, defaultModuleId);
       const ownedCanvases = new Map<SurfaceId, HTMLCanvasElement>();
@@ -192,6 +239,81 @@ export function createSkinEnginePlugin(options?: SkinEnginePluginOptions): Rende
         }
       };
 
+      const interaction: StageInteractionHost = {
+        async hitTest(req) {
+          const ref: NodeRef = {
+            targetId: 'dotwork/skin',
+            surfaceId: req.surfaceId,
+            mountPath: [],
+            runtimeId: moduleId,
+            sourceId: moduleId,
+          };
+          const cand: HitCandidate = {
+            ref,
+            label: moduleId,
+            role: 'surface',
+            selectable: true,
+            drillable: false,
+            overlays: [
+              {
+                id: `skin-surface-${req.surfaceId}`,
+                tone: req.intent === 'hover' ? 'hover' : 'selection',
+                shape: { kind: 'fullSurface' },
+                label: moduleId,
+              },
+            ],
+          };
+          return {
+            requestId: req.requestId,
+            revision: 1,
+            target: cand,
+            path: [cand],
+          };
+        },
+        async resolveDropTargets(req): Promise<DropTarget[]> {
+          const ownerRef: NodeRef = {
+            targetId: 'dotwork/skin',
+            surfaceId: req.surfaceId,
+            mountPath: [],
+            runtimeId: moduleId,
+          };
+          const zone: DropZoneSpec = {
+            id: `skin-port:${req.surfaceId}:source`,
+            owner: ownerRef,
+            targetId: 'dotwork/skin',
+            acceptsTargets: ['dotwork/skin'],
+            acceptsChildMounts: false,
+          };
+          const compat = evaluateDropCompatibility(req.source, zone, ctx.registry);
+          return [
+            {
+              id: zone.id,
+              label: `Bind to ${moduleId} input`,
+              surfaceId: req.surfaceId,
+              revision: req.documentRevision,
+              zone,
+              placement: { kind: 'port', owner: ownerRef, portId: 'source' },
+              overlays: [
+                {
+                  id: `skin-drop-${req.surfaceId}`,
+                  tone: 'drop',
+                  shape: { kind: 'fullSurface' },
+                  label: compat.ok ? `Bind ${req.source.name} → ${moduleId}` : compat.reason,
+                  dashed: true,
+                },
+              ],
+              acceptance: compat.ok
+                ? {
+                    status: 'accepted',
+                    composition: compat.mode,
+                    commitToken: `skin-port:${req.documentRevision}:${moduleId}:source`,
+                  }
+                : { status: 'rejected', reason: compat.reason },
+            },
+          ];
+        },
+      };
+
       return {
         send: inner.send,
         subscribe: inner.subscribe,
@@ -203,6 +325,7 @@ export function createSkinEnginePlugin(options?: SkinEnginePluginOptions): Rende
           inner.dispose();
         },
         authoring,
+        interaction,
       };
     },
   };

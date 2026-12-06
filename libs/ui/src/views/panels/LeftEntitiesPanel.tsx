@@ -1,5 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { BoardCanvasItem, LayerNode } from '@dotwork/stage-protocol';
+import type {
+  BoardCanvasItem,
+  ComponentPreviewProvider,
+  DropSource,
+  LayerNode,
+} from '@dotwork/stage-protocol';
 import { FloatingPanel } from '../../primitives/FloatingPanel.tsx';
 import { IconButton } from '../../primitives/IconButton.tsx';
 import { IconCheck, IconChevron, IconEye, IconHome, IconPanelLeft, IconPlus, IconTrash } from '../../primitives/Icons.tsx';
@@ -11,13 +16,14 @@ import {
   PopoverSurface,
 } from '../../studio-ui.dotproj/pc/primitives.pc.tsx';
 import {
-  ComponentDefRow,
   ComponentDrillBar,
+  ComponentGroupHeading,
   LayerRow,
   RowIconAction,
   SidebarTab,
   SidebarTabBar,
 } from '../../studio-ui.dotproj/pc/left-sidebar.pc.tsx';
+import { ComponentPreviewTile } from './ComponentPreviewTile.tsx';
 
 export type LeftEngineOption = {
   id: string;
@@ -80,6 +86,8 @@ export type LeftComponentDefinition = {
   usageCount: number;
   hasScript?: boolean;
   isPublic?: boolean;
+  scope?: 'local' | 'global';
+  targetId?: string;
   docText?: string;
   file?: string;
   usedIn?: LeftComponentUsage[];
@@ -118,6 +126,15 @@ export type LeftEntitiesPanelProps = {
   astLayers?: LayerNode[] | null;
   /** Reusable Component definitions for the Framer-style Components tab & drill-in view. */
   componentDefinitions?: LeftComponentDefinition[];
+  /** Bounded lease-based live component thumbnail renderer. */
+  previewProvider?: ComponentPreviewProvider | null;
+  /** Compiled document revision key for invalidating cached component previews. */
+  previewRevision?: number;
+  /** Active theme/variant environment key (e.g. `light compact`) for reactive previews. */
+  previewEnvironmentKey?: string;
+  /** Invoked when dragging a component preview card begins/ends (coordinates with canvas drop zones). */
+  onComponentDragStart?: (source: DropSource) => void;
+  onComponentDragEnd?: () => void;
   /** Layer IDs collapsed initially (e.g. inactive Canvases, empty-slot Instances). */
   defaultCollapsedIds?: string[];
   /** Optional Figma/Framer/Paperclip AST authoring callbacks. */
@@ -739,10 +756,14 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
         return (
           c.name.toLowerCase().includes(q) ||
           Boolean(c.docText?.toLowerCase().includes(q)) ||
-          Boolean(c.file?.toLowerCase().includes(q))
+          Boolean(c.file?.toLowerCase().includes(q)) ||
+          c.slotNames.some((s) => s.toLowerCase().includes(q))
         );
       })
     : componentDefs;
+
+  const localComponents = filteredComponents.filter((c) => c.scope !== 'global');
+  const globalComponents = filteredComponents.filter((c) => c.scope === 'global');
 
   const totalLayerCount = frames.reduce((sum, f) => sum + f.layers.length, 0);
 
@@ -1300,15 +1321,15 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
         </>
       ) : null}
 
-      {/* Framer-style Components Tab */}
+      {/* Webflow / Paperclip-inspired Components Library Tab with Live Previews & Drag-and-Drop */}
       {sidebarTab === 'components' && showSegmentedTabs ? (
         <div className="dw-comp-tab-body" data-testid="components-tab-list">
-          {componentDefs.length > 6 ? (
+          {componentDefs.length > 0 ? (
             <div className="dw-comp-search-wrap">
               <input
                 type="text"
                 className="dw-comp-search-input"
-                placeholder="Filter components…"
+                placeholder="Search components, slots, or files…"
                 value={componentSearch}
                 data-testid="components-search-input"
                 onChange={(e) => setComponentSearch(e.target.value)}
@@ -1316,7 +1337,10 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
             </div>
           ) : null}
 
-          <div className="dw-entity-list">
+          <div
+            className="dw-entity-list"
+            style={{ display: 'flex', flexDirection: 'column', gap: 8, padding: '6px 8px 14px' }}
+          >
             {filteredComponents.length === 0 ? (
               <div className="dw-comp-empty">
                 {componentDefs.length === 0
@@ -1324,79 +1348,69 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
                   : 'No components match that filter.'}
               </div>
             ) : (
-              filteredComponents.map((comp) => {
-                const usedInSummary =
-                  comp.usedIn && comp.usedIn.length > 0
-                    ? `Used in: ${comp.usedIn
-                        .slice(0, 4)
-                        .map((u) => `${u.inComponent || u.file}:${u.line}`)
-                        .join(', ')}${comp.usedIn.length > 4 ? ` (+${comp.usedIn.length - 4})` : ''}`
-                    : null;
-                const tooltip = [
-                  comp.name,
-                  comp.docText,
-                  usedInSummary,
-                  'Click to inspect & edit slots',
-                ]
-                  .filter(Boolean)
-                  .join(' · ');
-                return (
-                <ComponentDefRow
-                  key={comp.id}
-                  root={{
-                    role: 'button',
-                    tabIndex: 0,
-                    'data-testid': `component-def-${comp.name}`,
-                    title: tooltip,
-                    onClick: () => drillIntoComponent(comp.id, comp.name),
-                    onKeyDown: (e) => {
-                      if (e.key === 'Enter' || e.key === ' ') {
-                        e.preventDefault();
-                        drillIntoComponent(comp.id, comp.name);
-                      }
-                    },
-                  }}
-                  icon={<LayerKindIcon kind="component" />}
-                  meta={
-                    <>
-                      {comp.slotNames.length > 0 ? (
-                        <BadgePill
-                          tone="slot"
-                          root={{ title: `Slots: ${comp.slotNames.join(', ')}` }}
-                        >
-                          ⬚ {comp.slotNames.length}
-                        </BadgePill>
-                      ) : null}
-                      {comp.usageCount > 0 ? (
-                        <BadgePill root={{ title: usedInSummary ?? `Used ${comp.usageCount}×` }}>
-                          {comp.usageCount}×
-                        </BadgePill>
-                      ) : null}
-                    </>
-                  }
-                  actions={
-                    actions?.onInsertComponent ? (
-                      <RowIconAction
-                        root={{
-                          title: `Insert ${comp.name} into active Canvas`,
-                          'aria-label': `Insert ${comp.name}`,
-                          'data-testid': `insert-comp-def-${comp.name}`,
-                          onClick: (e) => {
-                            e.stopPropagation();
-                            actions.onInsertComponent!(comp.name, defaultInsertParentId);
-                            setSidebarTab('layers');
-                          },
-                        }}
-                      >
-                        <IconPlus />
-                      </RowIconAction>
-                    ) : null
-                  }
-                >
-                  {comp.name}
-                </ComponentDefRow>
-                );
-              })
+              <>
+                {localComponents.length > 0 ? (
+                  <>
+                    <ComponentGroupHeading
+                      count={<span>{localComponents.length}</span>}
+                    >
+                      This File
+                    </ComponentGroupHeading>
+                    {localComponents.map((comp) => (
+                      <ComponentPreviewTile
+                        key={comp.id}
+                        comp={comp}
+                        defaultTargetId={props.activeEngineId ?? 'html'}
+                        previewProvider={props.previewProvider}
+                        previewRevision={props.previewRevision}
+                        previewEnvironmentKey={props.previewEnvironmentKey}
+                        onInspect={() => drillIntoComponent(comp.id, comp.name)}
+                        onQuickInsert={
+                          actions?.onInsertComponent
+                            ? () => {
+                                actions.onInsertComponent!(comp.name, defaultInsertParentId);
+                                setSidebarTab('layers');
+                              }
+                            : undefined
+                        }
+                        onDragStart={props.onComponentDragStart}
+                        onDragEnd={props.onComponentDragEnd}
+                      />
+                    ))}
+                  </>
+                ) : null}
+
+                {globalComponents.length > 0 ? (
+                  <>
+                    <ComponentGroupHeading
+                      count={<span>{globalComponents.length}</span>}
+                    >
+                      Global Components
+                    </ComponentGroupHeading>
+                    {globalComponents.map((comp) => (
+                      <ComponentPreviewTile
+                        key={comp.id}
+                        comp={comp}
+                        defaultTargetId={props.activeEngineId ?? 'html'}
+                        previewProvider={props.previewProvider}
+                        previewRevision={props.previewRevision}
+                        previewEnvironmentKey={props.previewEnvironmentKey}
+                        onInspect={() => drillIntoComponent(comp.id, comp.name)}
+                        onQuickInsert={
+                          actions?.onInsertComponent
+                            ? () => {
+                                actions.onInsertComponent!(comp.name, defaultInsertParentId);
+                                setSidebarTab('layers');
+                              }
+                            : undefined
+                        }
+                        onDragStart={props.onComponentDragStart}
+                        onDragEnd={props.onComponentDragEnd}
+                      />
+                    ))}
+                  </>
+                ) : null}
+              </>
             )}
           </div>
         </div>
