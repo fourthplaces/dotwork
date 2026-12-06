@@ -69,9 +69,6 @@ importers:
 
   designers/dotwork-web/app:
     dependencies:
-      '@dotwork/machine':
-        specifier: workspace:*
-        version: link:../../../libs/machine
       '@dotwork/particle-host':
         specifier: workspace:*
         version: link:../../../libs/particle-host
@@ -87,6 +84,9 @@ importers:
       '@dotwork/ui':
         specifier: workspace:*
         version: link:../../../libs/ui
+      '@fourthplaces/machine':
+        specifier: https://github.com/fourthplaces/shared/releases/download/ts-v0.1.0/fourthplaces-machine-0.1.0.tgz
+        version: https://github.com/fourthplaces/shared/releases/download/ts-v0.1.0/fourthplaces-machine-0.1.0.tgz(react@19.3.1)
       react:
         specifier: ^19.0.0
         version: 19.3.1
@@ -121,19 +121,6 @@ importers:
       '@dotwork/stage-protocol':
         specifier: workspace:*
         version: link:../stage-protocol
-
-  libs/machine:
-    dependencies:
-      immer:
-        specifier: ^10.1.1
-        version: 10.2.0
-      react:
-        specifier: ^19.0.0
-        version: 19.3.1
-    devDependencies:
-      '@types/react':
-        specifier: ^19.0.0
-        version: 19.3.3
 
   libs/particle-host:
     dependencies:
@@ -200,9 +187,6 @@ importers:
       '@dotwork/html-host':
         specifier: workspace:*
         version: link:../html-host
-      '@dotwork/machine':
-        specifier: workspace:*
-        version: link:../machine
       '@dotwork/particle-host':
         specifier: workspace:*
         version: link:../particle-host
@@ -215,6 +199,9 @@ importers:
       '@dotwork/ui':
         specifier: workspace:*
         version: link:../ui
+      '@fourthplaces/machine':
+        specifier: https://github.com/fourthplaces/shared/releases/download/ts-v0.1.0/fourthplaces-machine-0.1.0.tgz
+        version: https://github.com/fourthplaces/shared/releases/download/ts-v0.1.0/fourthplaces-machine-0.1.0.tgz(react@19.3.1)
     devDependencies:
       '@types/react':
         specifier: ^19.0.0
@@ -482,6 +469,15 @@ packages:
     engines: {node: '>=18'}
     cpu: [x64]
     os: [win32]
+
+  '@fourthplaces/machine@https://github.com/fourthplaces/shared/releases/download/ts-v0.1.0/fourthplaces-machine-0.1.0.tgz':
+    resolution: {integrity: sha512-/S/xiISwwnJlwx5n5i/pXJzhlvgpmYUwWRMVqnGbNrEy2GJyF9lpipXgRr/3nEjbtGa9Jcb38+S+CBTLuY679Q==, tarball: https://github.com/fourthplaces/shared/releases/download/ts-v0.1.0/fourthplaces-machine-0.1.0.tgz}
+    version: 0.1.0
+    peerDependencies:
+      react: ^19.0.0
+    peerDependenciesMeta:
+      react:
+        optional: true
 
   '@jridgewell/gen-mapping@0.3.13':
     resolution: {integrity: sha512-2kkt/7niJ6MgEPxF0bYdQ6etZaA+fQvDcLKckhy1yIQOzaoKjBBjSj63/aLVjYE3qhRt5dvM+uUyfCg6UKCBbA==}
@@ -1060,6 +1056,12 @@ snapshots:
 
   '@esbuild/win32-x64@0.28.2':
     optional: true
+
+  '@fourthplaces/machine@https://github.com/fourthplaces/shared/releases/download/ts-v0.1.0/fourthplaces-machine-0.1.0.tgz(react@19.3.1)':
+    dependencies:
+      immer: 10.2.0
+    optionalDependencies:
+      react: 19.3.1
 
   '@jridgewell/gen-mapping@0.3.13':
     dependencies:

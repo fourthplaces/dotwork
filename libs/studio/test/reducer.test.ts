@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { createMachine } from '@dotwork/machine';
-import type { Stamped } from '@dotwork/machine';
+import { createMachine } from '@fourthplaces/machine';
+import type { Stamped } from '@fourthplaces/machine';
 import type { BookDocument, RenderedEntity } from '@dotwork/particle-host/protocol';
 import { initialState } from '../src/app/state.ts';
 import type { DotworkEvent } from '../src/app/events.ts';

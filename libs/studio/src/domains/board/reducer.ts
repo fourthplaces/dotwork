@@ -1,6 +1,6 @@
 // Board reducer: writes ONLY draft.board. Reads the stage size and panel layout to fit the view.
 
-import type { Recipe } from '@dotwork/machine';
+import type { Recipe } from '@fourthplaces/machine';
 import { centerTransformZoom, type Transform } from '@dotwork/stage-protocol';
 import type { DotworkState } from '../../app/state.ts';
 import type { DotworkEvent } from '../../app/events.ts';

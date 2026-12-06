@@ -1,4 +1,4 @@
-import type { Recipe } from '@dotwork/machine';
+import type { Recipe } from '@fourthplaces/machine';
 import {
   boxArea,
   boxIntersectsPoint,

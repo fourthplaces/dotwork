@@ -1,7 +1,7 @@
 // Pipeline domain engine — single responsibility: sync Layer provider status,
 // Living Studio Playbook CRUD (/api/playbook), and Stage 2 re-choreography (/api/layers/rechoreograph).
 
-import type { EngineCreator } from '@dotwork/machine';
+import type { EngineCreator } from '@fourthplaces/machine';
 import type { DotworkState } from '../../app/state.ts';
 import type { DotworkEvent } from '../../app/events.ts';
 import type { LayerProviderStatus, PlaybookEntry } from './state.ts';

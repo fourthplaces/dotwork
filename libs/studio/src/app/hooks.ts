@@ -1,6 +1,6 @@
 // Typed machine hooks for Dotwork containers ONLY (enforced by scripts/check-walls.mjs).
 
-import { useDispatch, useSelector } from '@dotwork/machine/react';
+import { useDispatch, useSelector } from '@fourthplaces/machine/react';
 import type { DotworkState } from './state.ts';
 import type { DotworkEvent } from './events.ts';
 

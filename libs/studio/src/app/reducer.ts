@@ -2,7 +2,7 @@
 // Order note: selection runs before canvas before modals so `ui/escapePressed`
 // unwinds strictly one layer per keypress without cross-slice writes.
 
-import { reducers } from '@dotwork/machine';
+import { reducers } from '@fourthplaces/machine';
 import type { DotworkState } from './state.ts';
 import type { DotworkEvent } from './events.ts';
 import { workspaceReducer } from '../domains/workspace/reducer.ts';

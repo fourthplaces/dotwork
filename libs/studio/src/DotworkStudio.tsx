@@ -7,8 +7,8 @@ import React, {
   useRef,
   useState,
 } from 'react';
-import { createMachine, type Stamped } from '@dotwork/machine';
-import { MachineProvider } from '@dotwork/machine/react';
+import { createMachine, type Stamped } from '@fourthplaces/machine';
+import { MachineProvider } from '@fourthplaces/machine/react';
 import { loadCodeModule } from '@dotwork/code-runtime';
 import { ShortcutsModal } from '@dotwork/ui';
 import {

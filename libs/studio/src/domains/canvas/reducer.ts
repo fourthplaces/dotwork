@@ -1,4 +1,4 @@
-import type { Recipe } from '@dotwork/machine';
+import type { Recipe } from '@fourthplaces/machine';
 import { centerTransformZoom, DEFAULT_TRANSFORM } from '@dotwork/stage-protocol';
 import type { DotworkState } from '../../app/state.ts';
 import type { DotworkEvent } from '../../app/events.ts';

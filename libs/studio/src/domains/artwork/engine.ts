@@ -4,7 +4,7 @@
 // Dispatches ONLY artwork/* facts. It draws the showing page in the board view, and the selected
 // canvas in the graph view; everything else is let go so the GPU holds only what's on screen.
 
-import type { EngineCreator } from '@dotwork/machine';
+import type { EngineCreator } from '@fourthplaces/machine';
 import type { PersistedBoardSnapshot, RendererFact, StageHost } from '@dotwork/stage-protocol';
 import type { DotworkState } from '../../app/state.ts';
 import type { DotworkEvent } from '../../app/events.ts';

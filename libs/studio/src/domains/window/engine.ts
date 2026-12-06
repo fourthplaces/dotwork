@@ -1,7 +1,7 @@
 // Window domain engine: keyboard shortcuts, URL ?project= sync, document.title, clipboard.
 // The ONLY engine permitted to dispatch ui/* events (strictly for physical keyboard acts).
 
-import type { EngineCreator } from '@dotwork/machine';
+import type { EngineCreator } from '@fourthplaces/machine';
 import type { DotworkState } from '../../app/state.ts';
 import type { DotworkEvent } from '../../app/events.ts';
 import { selectActiveProject } from '../../app/selectors.ts';

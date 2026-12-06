@@ -17,7 +17,7 @@
   },
   "dependencies": {
     "@dotwork/ui": "workspace:*",
-    "@dotwork/machine": "workspace:*",
+    "@fourthplaces/machine": "https://github.com/fourthplaces/shared/releases/download/ts-v0.1.0/fourthplaces-machine-0.1.0.tgz",
     "@dotwork/stage-protocol": "workspace:*",
     "@dotwork/code-runtime": "workspace:*",
     "@dotwork/html-host": "workspace:*",
