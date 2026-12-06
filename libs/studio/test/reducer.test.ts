@@ -354,6 +354,22 @@ describe('Dotwork domains & reducers', () => {
     assert.equal(machine.getState().workspace.leftPanelOpen, true);
     assert.equal(machine.getState().workspace.rightPanelOpen, true);
 
+    // Framed inner stage shrinking below 900px inside a wide desktop viewport (>=900px)
+    // must keep BOTH docked sidebars open simultaneously.
+    machine.dispatch({
+      type: 'ui/canvasResized',
+      size: { width: 728, height: 840 },
+      viewportWidth: 1280,
+    });
+    assert.equal(machine.getState().workspace.leftPanelOpen, true);
+    assert.equal(machine.getState().workspace.rightPanelOpen, true);
+    machine.dispatch({ type: 'ui/panelToggled', side: 'left' });
+    assert.equal(machine.getState().workspace.leftPanelOpen, false);
+    assert.equal(machine.getState().workspace.rightPanelOpen, true);
+    machine.dispatch({ type: 'ui/panelToggled', side: 'left' });
+    assert.equal(machine.getState().workspace.leftPanelOpen, true);
+    assert.equal(machine.getState().workspace.rightPanelOpen, true);
+
     // Splitscreen (560..899px): tucks Entities to corner icon, keeps Chat visible
     machine.dispatch({ type: 'ui/canvasResized', size: { width: 720, height: 840 } });
     assert.equal(machine.getState().workspace.leftPanelOpen, false);

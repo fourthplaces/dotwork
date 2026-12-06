@@ -246,14 +246,27 @@ async function start() {
     for (const cb of [...hostWaiters]) cb(currentHost);
 
     const measureTarget = canvas.closest('.dw-stage-shell') ?? canvas;
+    const viewportTarget =
+      canvas.closest('.dw-studio-viewport') ?? document.documentElement ?? measureTarget;
     const measure = () => {
       const r = measureTarget.getBoundingClientRect();
+      const vpWidth =
+        viewportTarget === document.documentElement
+          ? window.innerWidth
+          : viewportTarget.getBoundingClientRect().width;
       if (r.width > 0 && r.height > 0) {
-        machine.dispatch({ type: 'ui/canvasResized', size: { width: r.width, height: r.height } });
+        machine.dispatch({
+          type: 'ui/canvasResized',
+          size: { width: r.width, height: r.height },
+          viewportWidth: vpWidth > 0 ? vpWidth : r.width,
+        });
       }
     };
     resizeObserver = new ResizeObserver(measure);
     resizeObserver.observe(measureTarget);
+    if (viewportTarget !== measureTarget && viewportTarget !== document.documentElement) {
+      resizeObserver.observe(viewportTarget);
+    }
     measure();
   };
 

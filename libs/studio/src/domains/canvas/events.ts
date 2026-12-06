@@ -1,7 +1,7 @@
 import type { Point, Size } from '@dotwork/stage-protocol';
 
 export type CanvasEvent =
-  | { type: 'ui/canvasResized'; size: Size }
+  | { type: 'ui/canvasResized'; size: Size; viewportWidth?: number }
   | { type: 'ui/canvasClicked'; point: Point; altKey: boolean }
   | {
       type: 'ui/canvasPanned';

@@ -40,6 +40,7 @@ export type WorkspaceState = {
   openProjectId: string | null;
   leftPanelOpen: boolean;
   rightPanelOpen: boolean;
+  viewportWidth: number;
   rightPanelTab: 'chat' | 'design';
   designPopover: DesignPopoverId | null;
   now: string | null;
@@ -52,6 +53,7 @@ export const initialWorkspaceState: WorkspaceState = {
   openProjectId: null,
   leftPanelOpen: true,
   rightPanelOpen: true,
+  viewportWidth: 1280,
   rightPanelTab: 'design',
   designPopover: null,
   now: null,

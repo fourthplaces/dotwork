@@ -71,7 +71,7 @@ export const workspaceReducer: Recipe<DotworkState, DotworkEvent> = (draft, even
       ws.rightPanelOpen = true;
       ws.rightPanelTab = 'chat';
       ws.designPopover = null;
-      if (draft.canvas.size.width < 900) ws.leftPanelOpen = false;
+      if (ws.viewportWidth < 900) ws.leftPanelOpen = false;
       return;
     }
     case 'ui/rightTabSelected': {
@@ -98,8 +98,9 @@ export const workspaceReducer: Recipe<DotworkState, DotworkEvent> = (draft, even
       return;
     }
     case 'ui/canvasResized': {
-      const prevWidth = draft.canvas.size.width;
-      const nextWidth = event.size.width;
+      const prevWidth = ws.viewportWidth;
+      const nextWidth = event.viewportWidth ?? event.size.width;
+      ws.viewportWidth = nextWidth;
       if (prevWidth >= 560 && nextWidth < 560) {
         ws.leftPanelOpen = false;
         ws.rightPanelOpen = false;
@@ -111,7 +112,7 @@ export const workspaceReducer: Recipe<DotworkState, DotworkEvent> = (draft, even
       return;
     }
     case 'ui/panelToggled': {
-      const narrow = draft.canvas.size.width < 900;
+      const narrow = ws.viewportWidth < 900;
       if (event.side === 'left') {
         ws.leftPanelOpen = !ws.leftPanelOpen;
         if (narrow && ws.leftPanelOpen) ws.rightPanelOpen = false;
@@ -128,7 +129,7 @@ export const workspaceReducer: Recipe<DotworkState, DotworkEvent> = (draft, even
         ws.rightPanelOpen = false;
         ws.designPopover = null;
       } else {
-        const narrow = draft.canvas.size.width < 900;
+        const narrow = ws.viewportWidth < 900;
         ws.leftPanelOpen = !narrow;
         ws.rightPanelOpen = true;
       }

@@ -1718,14 +1718,23 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
         for (const cb of [...hostWaitersRef.current]) cb(hostRef.current);
 
         const measureTarget = canvas.closest('.dw-stage-shell') ?? canvas;
+        const viewportTarget = canvas.closest('.dw-studio-viewport') ?? measureTarget;
         const measure = () => {
           const r = measureTarget.getBoundingClientRect();
+          const vp = viewportTarget.getBoundingClientRect();
           if (r.width > 0 && r.height > 0) {
-            machine.dispatch({ type: 'ui/canvasResized', size: { width: r.width, height: r.height } });
+            machine.dispatch({
+              type: 'ui/canvasResized',
+              size: { width: r.width, height: r.height },
+              viewportWidth: vp.width > 0 ? vp.width : r.width,
+            });
           }
         };
         resizeObsRef.current = new ResizeObserver(measure);
         resizeObsRef.current.observe(measureTarget);
+        if (viewportTarget !== measureTarget) {
+          resizeObsRef.current.observe(viewportTarget);
+        }
         measure();
       },
       [machine],
@@ -1764,14 +1773,23 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
         }
 
         const measureTarget = el.closest('.dw-stage-shell') ?? el;
+        const viewportTarget = el.closest('.dw-studio-viewport') ?? measureTarget;
         const measure = () => {
           const r = measureTarget.getBoundingClientRect();
+          const vp = viewportTarget.getBoundingClientRect();
           if (r.width > 0 && r.height > 0) {
-            machine.dispatch({ type: 'ui/canvasResized', size: { width: r.width, height: r.height } });
+            machine.dispatch({
+              type: 'ui/canvasResized',
+              size: { width: r.width, height: r.height },
+              viewportWidth: vp.width > 0 ? vp.width : r.width,
+            });
           }
         };
         resizeObsRef.current = new ResizeObserver(measure);
         resizeObsRef.current.observe(measureTarget);
+        if (viewportTarget !== measureTarget) {
+          resizeObsRef.current.observe(viewportTarget);
+        }
         measure();
       },
       [machine, engineRegistry, sessionClient],
