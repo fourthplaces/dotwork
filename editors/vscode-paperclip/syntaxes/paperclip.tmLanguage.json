@@ -1,0 +1,217 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Paperclip",
+  "scopeName": "source.paperclip",
+  "patterns": [
+    { "include": "#comments" },
+    { "include": "#strings" },
+    { "include": "#target-directive" },
+    { "include": "#import-statement" },
+    { "include": "#declarations" },
+    { "include": "#keywords" },
+    { "include": "#var-function" },
+    { "include": "#functions" },
+    { "include": "#colors" },
+    { "include": "#numbers" },
+    { "include": "#booleans" },
+    { "include": "#property-key" },
+    { "include": "#component-ref" },
+    { "include": "#operators" }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        {
+          "name": "comment.block.documentation.paperclip",
+          "begin": "/\\*\\*",
+          "end": "\\*/",
+          "patterns": [
+            {
+              "name": "storage.type.annotation.paperclip",
+              "match": "@(?:frame|id|label|description|hidden|slot|variant|prop)\\b"
+            },
+            { "include": "#strings" },
+            { "include": "#numbers" },
+            { "include": "#booleans" }
+          ]
+        },
+        {
+          "name": "comment.block.paperclip",
+          "begin": "/\\*",
+          "end": "\\*/"
+        },
+        {
+          "name": "comment.line.double-slash.paperclip",
+          "match": "//.*$"
+        }
+      ]
+    },
+    "strings": {
+      "patterns": [
+        {
+          "name": "string.quoted.double.paperclip",
+          "begin": "\"",
+          "end": "\"",
+          "patterns": [
+            {
+              "name": "constant.character.escape.paperclip",
+              "match": "\\\\."
+            }
+          ]
+        },
+        {
+          "name": "string.quoted.single.paperclip",
+          "begin": "'",
+          "end": "'",
+          "patterns": [
+            {
+              "name": "constant.character.escape.paperclip",
+              "match": "\\\\."
+            }
+          ]
+        }
+      ]
+    },
+    "target-directive": {
+      "match": "^\\s*(target)\\s+([a-zA-Z0-9_/-]+)",
+      "captures": {
+        "1": { "name": "keyword.control.directive.paperclip" },
+        "2": { "name": "entity.name.namespace.paperclip" }
+      }
+    },
+    "import-statement": {
+      "match": "^\\s*(import)\\s+(\"[^\"]*\")\\s+(as)\\s+([a-zA-Z_][a-zA-Z0-9_-]*)",
+      "captures": {
+        "1": { "name": "keyword.control.import.paperclip" },
+        "2": { "name": "string.quoted.double.paperclip" },
+        "3": { "name": "keyword.control.as.paperclip" },
+        "4": { "name": "entity.name.namespace.paperclip" }
+      }
+    },
+    "declarations": {
+      "patterns": [
+        {
+          "match": "\\b(public)\\s+(component)\\s+([A-Z][a-zA-Z0-9_]*)",
+          "captures": {
+            "1": { "name": "storage.modifier.paperclip" },
+            "2": { "name": "storage.type.component.paperclip" },
+            "3": { "name": "entity.name.type.class.paperclip" }
+          }
+        },
+        {
+          "match": "\\b(component)\\s+([A-Z][a-zA-Z0-9_]*)",
+          "captures": {
+            "1": { "name": "storage.type.component.paperclip" },
+            "2": { "name": "entity.name.type.class.paperclip" }
+          }
+        },
+        {
+          "match": "\\b(namespace)\\s+([a-zA-Z_][a-zA-Z0-9_-]*)",
+          "captures": {
+            "1": { "name": "storage.type.namespace.paperclip" },
+            "2": { "name": "entity.name.namespace.paperclip" }
+          }
+        },
+        {
+          "match": "\\b(token)\\s+([a-zA-Z_][a-zA-Z0-9_-]*)\\s*(?==)",
+          "captures": {
+            "1": { "name": "storage.type.token.paperclip" },
+            "2": { "name": "variable.other.constant.paperclip" }
+          }
+        },
+        {
+          "match": "\\b(prop)\\s+([a-zA-Z_][a-zA-Z0-9_-]*)",
+          "captures": {
+            "1": { "name": "storage.type.prop.paperclip" },
+            "2": { "name": "variable.parameter.paperclip" }
+          }
+        },
+        {
+          "match": "\\b(style)\\s+(?!variant\\b|extends\\b)([a-zA-Z_][a-zA-Z0-9_-]*)",
+          "captures": {
+            "1": { "name": "storage.type.style.paperclip" },
+            "2": { "name": "entity.name.class.mixin.paperclip" }
+          }
+        },
+        {
+          "match": "\\b(trigger)\\s+([a-zA-Z_][a-zA-Z0-9_-]*)",
+          "captures": {
+            "1": { "name": "storage.type.trigger.paperclip" },
+            "2": { "name": "entity.name.function.trigger.paperclip" }
+          }
+        },
+        {
+          "match": "\\b(slot|insert)\\s+([a-zA-Z_][a-zA-Z0-9_-]*)",
+          "captures": {
+            "1": { "name": "keyword.control.slot.paperclip" },
+            "2": { "name": "variable.other.slot.paperclip" }
+          }
+        }
+      ]
+    },
+    "keywords": {
+      "patterns": [
+        {
+          "name": "storage.modifier.paperclip",
+          "match": "\\b(public|extends)\\b"
+        },
+        {
+          "name": "keyword.control.paperclip",
+          "match": "\\b(target|import|as|component|namespace|prop|token|style|variant|trigger|transition|blend|render|slot|insert|override|script|text)\\b"
+        }
+      ]
+    },
+    "var-function": {
+      "begin": "\\b(var)(\\()",
+      "beginCaptures": {
+        "1": { "name": "support.function.var.paperclip" },
+        "2": { "name": "punctuation.section.parens.begin.paperclip" }
+      },
+      "end": "\\)",
+      "endCaptures": {
+        "0": { "name": "punctuation.section.parens.end.paperclip" }
+      },
+      "patterns": [
+        {
+          "name": "variable.other.token.paperclip",
+          "match": "[a-zA-Z_][a-zA-Z0-9_.-]*"
+        }
+      ]
+    },
+    "functions": {
+      "match": "\\b([a-zA-Z_][a-zA-Z0-9_-]*)(?=\\s*\\()",
+      "captures": {
+        "1": { "name": "support.function.paperclip" }
+      }
+    },
+    "colors": {
+      "name": "constant.other.color.rgb-value.paperclip",
+      "match": "#(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{4}|[0-9a-fA-F]{3})\\b"
+    },
+    "numbers": {
+      "name": "constant.numeric.paperclip",
+      "match": "(?<![a-zA-Z0-9_])-?\\d+(?:\\.\\d+)?(?:px|rem|em|vh|vw|vmin|vmax|fr|%|ms|s|deg|rad|turn)?\\b"
+    },
+    "booleans": {
+      "name": "constant.language.boolean.paperclip",
+      "match": "\\b(true|false)\\b"
+    },
+    "property-key": {
+      "match": "^\\s*([a-zA-Z_][a-zA-Z0-9_.-]*)\\s*(?=:)",
+      "captures": {
+        "1": { "name": "support.type.property-name.paperclip" }
+      }
+    },
+    "component-ref": {
+      "match": "\\b(?:([a-zA-Z_][a-zA-Z0-9_-]*)\\.)?([A-Z][a-zA-Z0-9_]*)\\b",
+      "captures": {
+        "1": { "name": "entity.name.namespace.paperclip" },
+        "2": { "name": "entity.name.type.class.paperclip" }
+      }
+    },
+    "operators": {
+      "name": "keyword.operator.paperclip",
+      "match": "(<->|->|\\.\\.|<=|>=|==|!=|[+|*=])"
+    }
+  }
+}

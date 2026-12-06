@@ -1,0 +1,343 @@
+//! Workspace state, in-memory open-document overlays, `OverlayFileLoader`, and `.pc` graph loading.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use dotwork_paperclip::dotwork_schema_registry;
+use paperclip::{
+    parse_document, parse_document_streaming, Document, FileLoader, ParseError, ParsedDocCache,
+    PcGraph, TargetSchemaRegistry,
+};
+
+use crate::protocol::Range;
+use crate::text_index::{normalize_path, path_to_uri, resolve_relative_path, uri_to_path, LineIndex};
+
+#[derive(Debug, Clone)]
+pub struct OpenDocument {
+    pub uri: String,
+    pub path: String,
+    pub version: i64,
+    pub text: String,
+    pub index: LineIndex,
+}
+
+impl OpenDocument {
+    pub fn new(uri: String, version: i64, text: String) -> Self {
+        let path = uri_to_path(&uri);
+        let index = LineIndex::new(&text);
+        Self {
+            uri,
+            path,
+            version,
+            text,
+            index,
+        }
+    }
+
+    pub fn update_full(&mut self, version: i64, text: String) {
+        self.version = version;
+        self.index = LineIndex::new(&text);
+        self.text = text;
+    }
+
+    pub fn apply_range_edit(&mut self, version: i64, range: Range, replacement: &str) {
+        let start = self.index.offset_at(&self.text, range.start);
+        let end = self.index.offset_at(&self.text, range.end);
+        let mut next = String::with_capacity(self.text.len() + replacement.len());
+        next.push_str(&self.text[..start]);
+        next.push_str(replacement);
+        next.push_str(&self.text[end..]);
+        self.update_full(version, next);
+    }
+}
+
+/// FileLoader that serves unsaved in-memory editor overlays first and falls back to disk.
+pub struct OverlayFileLoader<'a> {
+    overlays: &'a BTreeMap<String, OpenDocument>,
+}
+
+impl<'a> OverlayFileLoader<'a> {
+    pub fn new(overlays: &'a BTreeMap<String, OpenDocument>) -> Self {
+        Self { overlays }
+    }
+}
+
+impl<'a> FileLoader for OverlayFileLoader<'a> {
+    fn load_source(&self, canonical_path: &str) -> Result<String, String> {
+        let key = normalize_path(canonical_path);
+        if let Some(doc) = self.overlays.get(&key) {
+            return Ok(doc.text.clone());
+        }
+        fs::read_to_string(&key).map_err(|e| format!("failed to read `{key}`: {e}"))
+    }
+
+    fn resolve_import(&self, from_file: &str, import_path: &str) -> String {
+        resolve_relative_path(from_file, import_path)
+    }
+}
+
+pub struct Workspace {
+    /// Keyed by normalized path.
+    pub open_docs: BTreeMap<String, OpenDocument>,
+    pub workspace_roots: Vec<PathBuf>,
+    pub registry: TargetSchemaRegistry,
+    pub cache: ParsedDocCache,
+}
+
+impl Default for Workspace {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Workspace {
+    pub fn new() -> Self {
+        Self {
+            open_docs: BTreeMap::new(),
+            workspace_roots: Vec::new(),
+            registry: dotwork_schema_registry(),
+            cache: ParsedDocCache::new(),
+        }
+    }
+
+    pub fn add_root(&mut self, root: PathBuf) {
+        let norm = PathBuf::from(normalize_path(&root.to_string_lossy()));
+        if !self.workspace_roots.contains(&norm) {
+            self.workspace_roots.push(norm);
+        }
+    }
+
+    pub fn open(&mut self, uri: String, version: i64, text: String) -> String {
+        let doc = OpenDocument::new(uri, version, text);
+        let path = doc.path.clone();
+        self.open_docs.insert(path.clone(), doc);
+        path
+    }
+
+    pub fn close(&mut self, uri: &str) -> Option<String> {
+        let path = uri_to_path(uri);
+        self.open_docs.remove(&path).map(|d| d.uri)
+    }
+
+    pub fn get_by_uri(&self, uri: &str) -> Option<&OpenDocument> {
+        let path = uri_to_path(uri);
+        self.open_docs.get(&path)
+    }
+
+    pub fn get_by_uri_mut(&mut self, uri: &str) -> Option<&mut OpenDocument> {
+        let path = uri_to_path(uri);
+        self.open_docs.get_mut(&path)
+    }
+
+    /// Read text for any normalized file path (overlay first, disk fallback).
+    pub fn read_source(&self, path: &str) -> Result<String, String> {
+        let key = normalize_path(path);
+        if let Some(doc) = self.open_docs.get(&key) {
+            return Ok(doc.text.clone());
+        }
+        fs::read_to_string(&key).map_err(|e| format!("failed to read `{key}`: {e}"))
+    }
+
+    pub fn uri_for_path(&self, path: &str) -> String {
+        let key = normalize_path(path);
+        if let Some(doc) = self.open_docs.get(&key) {
+            doc.uri.clone()
+        } else {
+            path_to_uri(&key)
+        }
+    }
+
+    /// Strict parse for diagnostics & formatting.
+    pub fn parse_strict(&self, path: &str, text: &str) -> Result<Document, ParseError> {
+        parse_document(text, path)
+    }
+
+    /// Fault-tolerant parse for IDE features on half-typed buffers: tries strict parse first,
+    /// then falls back to `parse_document_streaming`, and finally handles mid-file partial edits
+    /// by blanking the cursor line or streaming the prefix up to the cursor.
+    pub fn parse_tolerant(&self, path: &str, text: &str) -> Option<Document> {
+        self.parse_tolerant_at(path, text, None)
+    }
+
+    pub fn parse_tolerant_at(
+        &self,
+        path: &str,
+        text: &str,
+        cursor_offset: Option<usize>,
+    ) -> Option<Document> {
+        if let Ok(doc) = parse_document(text, path) {
+            return Some(doc);
+        }
+        if let Ok((doc, _)) = parse_document_streaming(text, path) {
+            return Some(doc);
+        }
+        if let Some(offset) = cursor_offset {
+            let idx = LineIndex::new(text);
+            let pos = idx.position_at(text, offset);
+            let (ls, le) = idx.line_byte_range(text, pos.line as usize);
+            // Strategy A: blank just the incomplete line (preserving byte offsets for the rest of the file)
+            let mut blanked = String::with_capacity(text.len());
+            blanked.push_str(&text[..ls]);
+            for _ in ls..le {
+                blanked.push(' ');
+            }
+            blanked.push_str(&text[le..]);
+            if let Ok(doc) = parse_document(&blanked, path) {
+                return Some(doc);
+            }
+            if let Ok((doc, _)) = parse_document_streaming(&blanked, path) {
+                return Some(doc);
+            }
+            // Strategy B: stream-parse everything strictly before the incomplete line
+            if ls > 0 {
+                if let Ok((doc, _)) = parse_document_streaming(&text[..ls], path) {
+                    return Some(doc);
+                }
+            }
+        }
+        // Strategy C: ultra-resilient fallback extracting at least `import` directives so cross-file completions still work
+        extract_imports_fallback_doc(text, path)
+    }
+
+    /// Load a multi-file `PcGraph` for `entry_path` using overlays + disk fallback.
+    /// If `entry_path` has a syntax error, falls back to streaming/partial parse + import loading
+    /// so completions, hover, colors, and navigation keep working mid-edit!
+    pub fn load_graph_tolerant(&mut self, entry_path: &str) -> Option<PcGraph> {
+        self.load_graph_tolerant_at(entry_path, None)
+    }
+
+    pub fn load_graph_tolerant_at(
+        &mut self,
+        entry_path: &str,
+        cursor_offset: Option<usize>,
+    ) -> Option<PcGraph> {
+        let key = normalize_path(entry_path);
+        let loader = OverlayFileLoader::new(&self.open_docs);
+        if let Ok(graph) = PcGraph::load_cached(&key, &loader, &mut self.cache) {
+            return Some(graph);
+        }
+
+        // Tolerant partial graph build: parse entry resiliently, load every valid import.
+        let source = self.read_source(&key).ok()?;
+        let entry_doc = self.parse_tolerant_at(&key, &source, cursor_offset)?;
+        let mut graph = PcGraph {
+            entry: key.clone(),
+            documents: BTreeMap::new(),
+        };
+        let mut queue: Vec<String> = entry_doc
+            .imports
+            .iter()
+            .map(|imp| resolve_relative_path(&key, &imp.path))
+            .collect();
+        graph.documents.insert(key, entry_doc);
+
+        let mut visited = BTreeSet::new();
+        while let Some(next_path) = queue.pop() {
+            let norm = normalize_path(&next_path);
+            if graph.documents.contains_key(&norm) || !visited.insert(norm.clone()) {
+                continue;
+            }
+            let Ok(src) = self.read_source(&norm) else {
+                continue;
+            };
+            let Some(doc) = self.parse_tolerant(&norm, &src) else {
+                continue;
+            };
+            for imp in &doc.imports {
+                queue.push(resolve_relative_path(&norm, &imp.path));
+            }
+            graph.documents.insert(norm, doc);
+        }
+
+        Some(graph)
+    }
+
+    /// Strict graph load (used by diagnostics so broken imports surface as explicit diagnostics).
+    pub fn load_graph_strict(&mut self, entry_path: &str) -> Result<PcGraph, String> {
+        let key = normalize_path(entry_path);
+        let loader = OverlayFileLoader::new(&self.open_docs);
+        PcGraph::load_cached(&key, &loader, &mut self.cache)
+    }
+
+    /// Discover all `.pc` files across workspace roots, open document directories, and open overlays.
+    /// Used by cross-file rename to update every importer across the project.
+    pub fn discover_workspace_pc_files(&self, focus_path: &str) -> Vec<String> {
+        let mut files = BTreeSet::new();
+
+        for path in self.open_docs.keys() {
+            files.insert(path.clone());
+        }
+        files.insert(normalize_path(focus_path));
+
+        let mut roots: Vec<PathBuf> = self.workspace_roots.clone();
+        if roots.is_empty() {
+            if let Some(parent) = Path::new(focus_path).parent() {
+                roots.push(parent.to_path_buf());
+                if let Some(grand) = parent.parent() {
+                    // Only climb one level if it contains `.pc` files (e.g. `examples/paperclip/themes` -> `examples/paperclip`).
+                    if dir_has_pc_files(grand) {
+                        roots.push(grand.to_path_buf());
+                    }
+                }
+            }
+        }
+
+        for root in roots {
+            collect_pc_files_bounded(&root, &mut files, 0);
+        }
+
+        files.into_iter().collect()
+    }
+}
+
+fn extract_imports_fallback_doc(text: &str, path: &str) -> Option<Document> {
+    let mut header_lines = String::new();
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("target ") || trimmed.starts_with("import ") {
+            header_lines.push_str(line);
+            header_lines.push('\n');
+        }
+    }
+    if header_lines.is_empty() {
+        return None;
+    }
+    parse_document(&header_lines, path).ok()
+}
+
+fn dir_has_pc_files(dir: &Path) -> bool {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return false;
+    };
+    entries
+        .filter_map(Result::ok)
+        .any(|e| e.path().extension().and_then(|s| s.to_str()) == Some("pc"))
+}
+
+fn collect_pc_files_bounded(dir: &Path, out: &mut BTreeSet<String>, depth: usize) {
+    if depth > 8 || out.len() > 2000 {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.filter_map(Result::ok) {
+        let path = entry.path();
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        if name_str.starts_with('.')
+            || matches!(
+                name_str.as_ref(),
+                "node_modules" | "target" | "dist" | "build" | ".git"
+            )
+        {
+            continue;
+        }
+        if path.is_dir() {
+            collect_pc_files_bounded(&path, out, depth + 1);
+        } else if path.extension().and_then(|e| e.to_str()) == Some("pc") {
+            out.insert(normalize_path(&path.to_string_lossy()));
+        }
+    }
+}

@@ -29,6 +29,8 @@ members = [
     "paperclip-html",
     # Dotwork target adapter for Paperclip (`dotwork/skin` and `dotwork/brushwork`).
     "dotwork-paperclip",
+    # Paperclip (.pc) Language Server Protocol (LSP) server (`pc-lsp`) for IDE DX.
+    "paperclip-lsp",
     # The Studio over local HTTP/SSE/WebSocket for the Web Designer (`dotwork-serve`).
     "dotwork-server",
 ]
@@ -76,3 +78,4 @@ paperclip-engine = { path = "paperclip-engine" }
 paperclip-live = { path = "paperclip-live" }
 paperclip-html = { path = "paperclip-html" }
 dotwork-paperclip = { path = "dotwork-paperclip" }
+paperclip-lsp = { path = "paperclip-lsp" }

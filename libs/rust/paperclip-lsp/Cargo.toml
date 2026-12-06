@@ -1,0 +1,18 @@
+[package]
+name = "paperclip-lsp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Language Server Protocol (LSP) server (`pc-lsp`) for Paperclip v2 (`.pc`) files: live diagnostics, completions, color swatches, hover, go-to-definition, cross-file rename, formatting, symbols, and Studio CodeLenses."
+
+[[bin]]
+name = "pc-lsp"
+path = "src/main.rs"
+
+[dependencies]
+paperclip.workspace = true
+dotwork-paperclip.workspace = true
+serde.workspace = true
+serde_json.workspace = true

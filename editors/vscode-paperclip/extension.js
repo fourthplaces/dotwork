@@ -1,0 +1,523 @@
+'use strict';
+
+const cp = require('node:child_process');
+const fs = require('node:fs');
+const path = require('node:path');
+const { fileURLToPath, pathToFileURL } = require('node:url');
+
+/**
+ * Locate the `pc-lsp` binary using explicit config, workspace build output, or PATH.
+ * @param {{ configuredPath?: string, workspaceRoots?: string[], envPath?: string, platform?: string }} opts
+ * @returns {string}
+ */
+function discoverLspBinary(opts = {}) {
+  const configured = (opts.configuredPath || '').trim();
+  if (configured) {
+    return configured;
+  }
+  const platform = opts.platform || process.platform;
+  const exe = platform === 'win32' ? 'pc-lsp.exe' : 'pc-lsp';
+  const roots = opts.workspaceRoots || [];
+
+  for (const root of roots) {
+    for (const profile of ['release', 'debug']) {
+      const candidate = path.join(root, 'libs', 'rust', 'target', profile, exe);
+      if (fs.existsSync(candidate)) {
+        return candidate;
+      }
+    }
+  }
+
+  const envPath = opts.envPath ?? process.env.PATH ?? '';
+  for (const dir of envPath.split(path.delimiter)) {
+    if (!dir) continue;
+    const candidate = path.join(dir, exe);
+    if (fs.existsSync(candidate)) {
+      return candidate;
+    }
+  }
+
+  return exe;
+}
+
+/**
+ * Build a Dotwork Studio deep-link URL for CodeLens actions.
+ * @param {string} studioUrl
+ * @param {string} docUri
+ * @param {string} componentName
+ * @param {{ view?: string, variants?: string[] }} [options]
+ * @returns {string}
+ */
+function buildStudioUrl(studioUrl, docUri, componentName, options = {}) {
+  const base = (studioUrl || 'http://localhost:5173').replace(/\/+$/, '');
+  const params = new URLSearchParams();
+  if (docUri) {
+    let filePath = docUri;
+    if (docUri.startsWith('file://')) {
+      try {
+        filePath = fileURLToPath(docUri);
+      } catch {
+        filePath = docUri;
+      }
+    }
+    params.set('file', filePath);
+  }
+  if (componentName) {
+    params.set('component', componentName);
+  }
+  if (options.view) {
+    params.set('view', options.view);
+  }
+  if (Array.isArray(options.variants) && options.variants.length > 0) {
+    params.set('variants', options.variants.join(','));
+  }
+  return `${base}/?${params.toString()}`;
+}
+
+/**
+ * Lightweight zero-dependency stdio JSON-RPC 2.0 `Content-Length` LSP client bridge.
+ */
+class PaperclipLspClient {
+  /**
+   * @param {string} command
+   * @param {{ cwd?: string, onNotification?: (method: string, params: any) => void, onLog?: (line: string) => void }} [opts]
+   */
+  constructor(command, opts = {}) {
+    this.command = command;
+    this.cwd = opts.cwd;
+    this.onNotification = opts.onNotification || (() => {});
+    this.onLog = opts.onLog || (() => {});
+    this.proc = null;
+    this.nextId = 1;
+    this.pending = new Map();
+    this.buffer = Buffer.alloc(0);
+  }
+
+  start() {
+    this.proc = cp.spawn(this.command, ['--stdio'], {
+      cwd: this.cwd,
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    this.proc.stdout.on('data', (chunk) => this._onData(chunk));
+    this.proc.stderr.on('data', (chunk) => this.onLog(chunk.toString('utf8')));
+    this.proc.on('exit', (code) => {
+      for (const { reject } of this.pending.values()) {
+        reject(new Error(`pc-lsp exited with code ${code}`));
+      }
+      this.pending.clear();
+    });
+    this.proc.on('error', (err) => {
+      for (const { reject } of this.pending.values()) {
+        reject(err);
+      }
+      this.pending.clear();
+    });
+  }
+
+  _onData(chunk) {
+    this.buffer = Buffer.concat([this.buffer, chunk]);
+    while (true) {
+      const headerEnd = this.buffer.indexOf('\r\n\r\n');
+      if (headerEnd === -1) return;
+      const headerText = this.buffer.subarray(0, headerEnd).toString('ascii');
+      const match = /content-length:\s*(\d+)/i.exec(headerText);
+      if (!match) {
+        this.buffer = this.buffer.subarray(headerEnd + 4);
+        continue;
+      }
+      const length = Number.parseInt(match[1], 10);
+      const bodyStart = headerEnd + 4;
+      if (this.buffer.length < bodyStart + length) return;
+      const bodyBytes = this.buffer.subarray(bodyStart, bodyStart + length);
+      this.buffer = this.buffer.subarray(bodyStart + length);
+      let msg;
+      try {
+        msg = JSON.parse(bodyBytes.toString('utf8'));
+      } catch (err) {
+        this.onLog(`JSON parse error from pc-lsp: ${err.message}`);
+        continue;
+      }
+      if (Object.prototype.hasOwnProperty.call(msg, 'id') && !msg.method) {
+        const entry = this.pending.get(msg.id);
+        if (entry) {
+          this.pending.delete(msg.id);
+          if (msg.error) {
+            entry.reject(new Error(msg.error.message || 'LSP error'));
+          } else {
+            entry.resolve(msg.result);
+          }
+        }
+      } else if (msg.method) {
+        this.onNotification(msg.method, msg.params);
+      }
+    }
+  }
+
+  _send(payload) {
+    if (!this.proc || !this.proc.stdin.writable) {
+      throw new Error('pc-lsp stdin is not writable');
+    }
+    const json = JSON.stringify(payload);
+    const bytes = Buffer.byteLength(json, 'utf8');
+    this.proc.stdin.write(`Content-Length: ${bytes}\r\n\r\n${json}`, 'utf8');
+  }
+
+  request(method, params) {
+    const id = this.nextId++;
+    return new Promise((resolve, reject) => {
+      this.pending.set(id, { resolve, reject });
+      try {
+        this._send({ jsonrpc: '2.0', id, method, params });
+      } catch (err) {
+        this.pending.delete(id);
+        reject(err);
+      }
+    });
+  }
+
+  notify(method, params) {
+    this._send({ jsonrpc: '2.0', method, params });
+  }
+
+  async stop() {
+    if (!this.proc) return;
+    try {
+      await this.request('shutdown', null);
+      this.notify('exit', null);
+    } catch {
+      // Ignore shutdown transport errors if process already exited.
+    }
+    if (this.proc && !this.proc.killed) {
+      this.proc.kill();
+    }
+    this.proc = null;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// VS Code Extension Activation (only loaded when running inside VS Code/Cursor)
+// ---------------------------------------------------------------------------
+
+let activeClient = null;
+
+function activate(context) {
+  const vscode = require('vscode');
+  const output = vscode.window.createOutputChannel('Paperclip LSP');
+  const diagnostics = vscode.languages.createDiagnosticCollection('paperclip');
+  context.subscriptions.push(output, diagnostics);
+
+  const toVscodePos = (p) => new vscode.Position(p.line, p.character);
+  const toVscodeRange = (r) => new vscode.Range(toVscodePos(r.start), toVscodePos(r.end));
+  const fromVscodePos = (p) => ({ line: p.line, character: p.character });
+  const fromVscodeRange = (r) => ({ start: fromVscodePos(r.start), end: fromVscodePos(r.end) });
+
+  async function startServer() {
+    if (activeClient) {
+      await activeClient.stop();
+      activeClient = null;
+    }
+    const cfg = vscode.workspace.getConfiguration('paperclip');
+    const folders = (vscode.workspace.workspaceFolders || []).map((f) => f.uri.fsPath);
+    const bin = discoverLspBinary({
+      configuredPath: cfg.get('lspPath', ''),
+      workspaceRoots: folders,
+    });
+    output.appendLine(`[pc-lsp] starting: ${bin}`);
+
+    const client = new PaperclipLspClient(bin, {
+      cwd: folders[0],
+      onLog: (line) => output.append(line),
+      onNotification: (method, params) => {
+        if (method === 'textDocument/publishDiagnostics' && params && params.uri) {
+          const uri = vscode.Uri.parse(params.uri);
+          const list = (params.diagnostics || []).map((d) => {
+            const sev =
+              d.severity === 1
+                ? vscode.DiagnosticSeverity.Error
+                : d.severity === 2
+                  ? vscode.DiagnosticSeverity.Warning
+                  : vscode.DiagnosticSeverity.Information;
+            const diag = new vscode.Diagnostic(toVscodeRange(d.range), d.message, sev);
+            diag.source = d.source || 'pc-lsp';
+            if (d.code) diag.code = d.code;
+            return diag;
+          });
+          diagnostics.set(uri, list);
+        }
+      },
+    });
+    client.start();
+    activeClient = client;
+
+    await client.request('initialize', {
+      processId: process.pid,
+      rootUri: folders[0] ? pathToFileURL(folders[0]).toString() : null,
+      workspaceFolders: folders.map((f) => ({
+        uri: pathToFileURL(f).toString(),
+        name: path.basename(f),
+      })),
+      capabilities: {},
+    });
+    client.notify('initialized', {});
+
+    for (const doc of vscode.workspace.textDocuments) {
+      if (doc.languageId === 'paperclip') {
+        client.notify('textDocument/didOpen', {
+          textDocument: {
+            uri: doc.uri.toString(),
+            languageId: 'paperclip',
+            version: doc.version,
+            text: doc.getText(),
+          },
+        });
+      }
+    }
+  }
+
+  const selector = { language: 'paperclip', scheme: 'file' };
+
+  context.subscriptions.push(
+    vscode.workspace.onDidOpenTextDocument((doc) => {
+      if (doc.languageId !== 'paperclip' || !activeClient) return;
+      activeClient.notify('textDocument/didOpen', {
+        textDocument: {
+          uri: doc.uri.toString(),
+          languageId: 'paperclip',
+          version: doc.version,
+          text: doc.getText(),
+        },
+      });
+    }),
+    vscode.workspace.onDidChangeTextDocument((ev) => {
+      if (ev.document.languageId !== 'paperclip' || !activeClient) return;
+      activeClient.notify('textDocument/didChange', {
+        textDocument: { uri: ev.document.uri.toString(), version: ev.document.version },
+        contentChanges: [{ text: ev.document.getText() }],
+      });
+    }),
+    vscode.workspace.onDidSaveTextDocument((doc) => {
+      if (doc.languageId !== 'paperclip' || !activeClient) return;
+      activeClient.notify('textDocument/didSave', {
+        textDocument: { uri: doc.uri.toString() },
+        text: doc.getText(),
+      });
+    }),
+    vscode.workspace.onDidCloseTextDocument((doc) => {
+      if (doc.languageId !== 'paperclip' || !activeClient) return;
+      activeClient.notify('textDocument/didClose', {
+        textDocument: { uri: doc.uri.toString() },
+      });
+    }),
+    vscode.languages.registerCompletionItemProvider(
+      selector,
+      {
+        async provideCompletionItems(doc, pos) {
+          if (!activeClient) return [];
+          const items = await activeClient.request('textDocument/completion', {
+            textDocument: { uri: doc.uri.toString() },
+            position: fromVscodePos(pos),
+          });
+          return (items || []).map((it) => {
+            const ci = new vscode.CompletionItem(it.label, Math.max(0, (it.kind || 1) - 1));
+            if (it.detail) ci.detail = it.detail;
+            if (it.documentation && it.documentation.value) {
+              ci.documentation = new vscode.MarkdownString(it.documentation.value);
+            }
+            if (it.insertText) ci.insertText = it.insertText;
+            if (it.sortText) ci.sortText = it.sortText;
+            return ci;
+          });
+        },
+      },
+      '.',
+      ':',
+      '(',
+      '"',
+      '/',
+      '@',
+      '#',
+    ),
+    vscode.languages.registerHoverProvider(selector, {
+      async provideHover(doc, pos) {
+        if (!activeClient) return null;
+        const res = await activeClient.request('textDocument/hover', {
+          textDocument: { uri: doc.uri.toString() },
+          position: fromVscodePos(pos),
+        });
+        if (!res || !res.contents) return null;
+        return new vscode.Hover(
+          new vscode.MarkdownString(res.contents.value || ''),
+          res.range ? toVscodeRange(res.range) : undefined,
+        );
+      },
+    }),
+    vscode.languages.registerDefinitionProvider(selector, {
+      async provideDefinition(doc, pos) {
+        if (!activeClient) return null;
+        const res = await activeClient.request('textDocument/definition', {
+          textDocument: { uri: doc.uri.toString() },
+          position: fromVscodePos(pos),
+        });
+        if (!res || !res.uri) return null;
+        return new vscode.Location(vscode.Uri.parse(res.uri), toVscodeRange(res.range));
+      },
+    }),
+    vscode.languages.registerColorProvider(selector, {
+      async provideDocumentColors(doc) {
+        if (!activeClient) return [];
+        const res = await activeClient.request('textDocument/documentColor', {
+          textDocument: { uri: doc.uri.toString() },
+        });
+        return (res || []).map(
+          (c) =>
+            new vscode.ColorInformation(
+              toVscodeRange(c.range),
+              new vscode.Color(c.color.red, c.color.green, c.color.blue, c.color.alpha),
+            ),
+        );
+      },
+      async provideColorPresentations(color, ctx) {
+        if (!activeClient) return [];
+        const res = await activeClient.request('textDocument/colorPresentation', {
+          textDocument: { uri: ctx.document.uri.toString() },
+          color: { red: color.red, green: color.green, blue: color.blue, alpha: color.alpha },
+          range: fromVscodeRange(ctx.range),
+        });
+        return (res || []).map((p) => {
+          const cpItem = new vscode.ColorPresentation(p.label);
+          if (p.textEdit) {
+            cpItem.textEdit = vscode.TextEdit.replace(
+              toVscodeRange(p.textEdit.range),
+              p.textEdit.newText,
+            );
+          }
+          return cpItem;
+        });
+      },
+    }),
+    vscode.languages.registerRenameProvider(selector, {
+      async prepareRename(doc, pos) {
+        if (!activeClient) return null;
+        const res = await activeClient.request('textDocument/prepareRename', {
+          textDocument: { uri: doc.uri.toString() },
+          position: fromVscodePos(pos),
+        });
+        if (!res || !res.range) throw new Error('Cannot rename symbol at cursor');
+        return { range: toVscodeRange(res.range), placeholder: res.placeholder };
+      },
+      async provideRenameEdits(doc, pos, newName) {
+        if (!activeClient) return null;
+        const res = await activeClient.request('textDocument/rename', {
+          textDocument: { uri: doc.uri.toString() },
+          position: fromVscodePos(pos),
+          newName,
+        });
+        if (!res || !res.changes) return null;
+        const edit = new vscode.WorkspaceEdit();
+        for (const [uriStr, edits] of Object.entries(res.changes)) {
+          const uri = vscode.Uri.parse(uriStr);
+          for (const e of edits) {
+            edit.replace(uri, toVscodeRange(e.range), e.newText);
+          }
+        }
+        return edit;
+      },
+    }),
+    vscode.languages.registerDocumentFormattingEditProvider(selector, {
+      async provideDocumentFormattingEdits(doc) {
+        if (!activeClient) return [];
+        const res = await activeClient.request('textDocument/formatting', {
+          textDocument: { uri: doc.uri.toString() },
+          options: { tabSize: 2, insertSpaces: true },
+        });
+        return (res || []).map((e) =>
+          vscode.TextEdit.replace(toVscodeRange(e.range), e.newText),
+        );
+      },
+    }),
+    vscode.languages.registerDocumentSymbolProvider(selector, {
+      async provideDocumentSymbols(doc) {
+        if (!activeClient) return [];
+        const res = await activeClient.request('textDocument/documentSymbol', {
+          textDocument: { uri: doc.uri.toString() },
+        });
+        const mapSym = (s) => {
+          const ds = new vscode.DocumentSymbol(
+            s.name,
+            s.detail || '',
+            Math.max(0, (s.kind || 1) - 1),
+            toVscodeRange(s.range),
+            toVscodeRange(s.selectionRange),
+          );
+          ds.children = (s.children || []).map(mapSym);
+          return ds;
+        };
+        return (res || []).map(mapSym);
+      },
+    }),
+    vscode.languages.registerCodeLensProvider(selector, {
+      async provideCodeLenses(doc) {
+        if (!activeClient) return [];
+        const res = await activeClient.request('textDocument/codeLens', {
+          textDocument: { uri: doc.uri.toString() },
+        });
+        return (res || []).map(
+          (l) =>
+            new vscode.CodeLens(
+              toVscodeRange(l.range),
+              l.command
+                ? {
+                    title: l.command.title,
+                    command: l.command.command,
+                    arguments: l.command.arguments || [],
+                  }
+                : undefined,
+            ),
+        );
+      },
+    }),
+    vscode.commands.registerCommand('paperclip.openInStudio', (uri, componentName) => {
+      const studioUrl = vscode.workspace
+        .getConfiguration('paperclip')
+        .get('studioUrl', 'http://localhost:5173');
+      const targetUrl = buildStudioUrl(studioUrl, uri, componentName);
+      return vscode.env.openExternal(vscode.Uri.parse(targetUrl));
+    }),
+    vscode.commands.registerCommand(
+      'paperclip.previewVariants',
+      (uri, componentName, variants) => {
+        const studioUrl = vscode.workspace
+          .getConfiguration('paperclip')
+          .get('studioUrl', 'http://localhost:5173');
+        const targetUrl = buildStudioUrl(studioUrl, uri, componentName, {
+          view: 'variants',
+          variants: Array.isArray(variants) ? variants : [],
+        });
+        return vscode.env.openExternal(vscode.Uri.parse(targetUrl));
+      },
+    ),
+    vscode.commands.registerCommand('paperclip.restartServer', () => startServer()),
+  );
+
+  startServer().catch((err) => {
+    output.appendLine(`[pc-lsp] failed to start: ${err.message}`);
+    vscode.window.showWarningMessage(
+      `Paperclip LSP (pc-lsp) failed to start: ${err.message}. Build with: cargo build --release --manifest-path libs/rust/Cargo.toml --bin pc-lsp`,
+    );
+  });
+}
+
+async function deactivate() {
+  if (activeClient) {
+    await activeClient.stop();
+    activeClient = null;
+  }
+}
+
+module.exports = {
+  activate,
+  deactivate,
+  discoverLspBinary,
+  buildStudioUrl,
+  PaperclipLspClient,
+};

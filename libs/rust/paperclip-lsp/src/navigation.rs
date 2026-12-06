@@ -1,0 +1,1553 @@
+//! Hover, Go-to-Definition, PrepareRename, and Cross-File Rename for Paperclip v2 (`.pc`) files.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use paperclip::serialize::format_expr;
+use paperclip::{
+    infer_component_interface, ChildNode, ComponentDecl, Document, ElementNode, Expr,
+    NamespaceDecl, PcGraph, PropDecl, RefPath, Span, StyleBlock, TokenDecl, TriggerDecl,
+    VariantDecl, VariantKind,
+};
+
+use crate::protocol::{
+    Hover, Location, MarkupContent, Position, PrepareRenameResponse, Range, TextEdit, WorkspaceEdit,
+};
+use crate::text_index::{
+    dotted_path_at, find_ident_in_slice, is_ident_char, is_valid_pc_ident, normalize_path,
+    resolve_relative_path, LineIndex,
+};
+use crate::workspace::Workspace;
+
+// ---------------------------------------------------------------------------
+// Hover (`textDocument/hover`)
+// ---------------------------------------------------------------------------
+
+pub fn hover(ws: &mut Workspace, doc_path: &str, pos: Position) -> Option<Hover> {
+    let norm = normalize_path(doc_path);
+    let open = ws.open_docs.get(&norm)?.clone();
+    let offset = open.index.offset_at(&open.text, pos);
+    let graph = ws.load_graph_tolerant(&norm)?;
+    let doc = graph.documents.get(&norm)?;
+
+    // 1. Hover on an import path string `"./themes/midnight.pc"`
+    for imp in &doc.imports {
+        if offset >= imp.span.start && offset <= imp.span.end {
+            if let Some((imp_file, imp_doc)) = graph.resolve_import_doc(&norm, &imp.namespace) {
+                let md = format!(
+                    "**Import `{}`** (`{}`)\n\nTarget: `{}` · {} tokens · {} styles · {} components",
+                    imp.namespace,
+                    imp.path,
+                    imp_doc.effective_target(),
+                    imp_doc.tokens.len(),
+                    imp_doc.styles.len(),
+                    imp_doc.components.len()
+                );
+                let _ = imp_file;
+                return Some(Hover {
+                    contents: MarkupContent::markdown(md),
+                    range: Some(open.index.range_for_span(&open.text, imp.span)),
+                });
+            }
+        }
+    }
+
+    let (full_start, full_end, full_path, _seg_idx, _seg_start, _seg_end) =
+        dotted_path_at(&open.text, offset)?;
+    let full_range = open.index.range_for_bytes(&open.text, full_start, full_end);
+    let ref_path = RefPath {
+        segments: full_path.split('.').map(str::to_string).collect(),
+    };
+    let line_str = open.index.line_str(&open.text, pos.line as usize);
+    let line_start = open.index.line_start(pos.line as usize);
+    let col_in_line = full_start.saturating_sub(line_start);
+    let before_on_line = &line_str[..col_in_line.min(line_str.len())];
+
+    // 2. Style mixin reference (`extends web.panelSurface`) or local style decl
+    if before_on_line.contains("extends") {
+        if let Some((owner, st)) = graph.resolve_style_mixin(&norm, &ref_path) {
+            return Some(Hover {
+                contents: MarkupContent::markdown(format_style_hover(&full_path, &owner, st)),
+                range: Some(full_range),
+            });
+        }
+    }
+    if let Some(st) = find_local_style_at(doc, offset) {
+        let name = st.name.as_deref().unwrap_or("style");
+        return Some(Hover {
+            contents: MarkupContent::markdown(format_style_hover(name, &norm, st)),
+            range: Some(full_range),
+        });
+    }
+
+    // 3. Token reference (`var(midnight.hot2)`, bare `theme.ink`, or local token declaration)
+    if let Some((owner, tok)) = graph.resolve_token(&norm, &ref_path) {
+        return Some(Hover {
+            contents: MarkupContent::markdown(format_token_hover(
+                &graph, &norm, &owner, &full_path, tok,
+            )),
+            range: Some(full_range),
+        });
+    }
+    if let Some(tok) = find_local_token_at(doc, offset) {
+        return Some(Hover {
+            contents: MarkupContent::markdown(format_token_hover(
+                &graph, &norm, &norm, &tok.name, tok,
+            )),
+            range: Some(full_range),
+        });
+    }
+
+    // 4. Component reference or declaration (`HeroCard`, `currents.Currents`, `BadgePill`)
+    let (comp_ns, comp_name) = match ref_path.segments.as_slice() {
+        [single] => (None, single.as_str()),
+        [ns, name] => (Some(ns.as_str()), name.as_str()),
+        _ => (None, ""),
+    };
+    if !comp_name.is_empty() {
+        if let Some((owner, comp)) = graph.resolve_component(&norm, comp_ns, comp_name) {
+            return Some(Hover {
+                contents: MarkupContent::markdown(format_component_hover(&graph, &owner, comp)),
+                range: Some(full_range),
+            });
+        }
+    }
+
+    // 5. Trigger reference (`trigger { web.interactive }`)
+    if let Some((owner, tr)) = graph.resolve_trigger(&norm, &ref_path) {
+        return Some(Hover {
+            contents: MarkupContent::markdown(format_trigger_hover(&full_path, &owner, tr)),
+            range: Some(full_range),
+        });
+    }
+
+    // 6. Document variant (`light`, `theme.light`)
+    if let Some((owner, dv)) = graph.resolve_doc_variant(&norm, &ref_path) {
+        let mut md = format!(
+            "```paperclip\n{}variant {}\n```\nDeclared in `{owner}`",
+            if dv.is_public { "public " } else { "" },
+            dv.name
+        );
+        if let Some(ref d) = dv.doc {
+            if !d.text.trim().is_empty() {
+                md.push_str(&format!("\n\n{}", d.text.trim()));
+            }
+        }
+        return Some(Hover {
+            contents: MarkupContent::markdown(md),
+            range: Some(full_range),
+        });
+    }
+
+    // 7. Enclosing component's variant or prop
+    if let Some(comp) = enclosing_component(doc, offset) {
+        if let Some(v) = find_component_variant(comp, &full_path) {
+            return Some(Hover {
+                contents: MarkupContent::markdown(format_variant_hover(&comp.name, v)),
+                range: Some(full_range),
+            });
+        }
+        if let Some((pns, prop)) = find_component_prop(comp, &full_path) {
+            return Some(Hover {
+                contents: MarkupContent::markdown(format_prop_hover(
+                    &graph, &norm, &comp.name, pns, prop,
+                )),
+                range: Some(full_range),
+            });
+        }
+    }
+
+    // 8. Style mixin fallback (outside explicit `extends` check)
+    if let Some((owner, st)) = graph.resolve_style_mixin(&norm, &ref_path) {
+        return Some(Hover {
+            contents: MarkupContent::markdown(format_style_hover(&full_path, &owner, st)),
+            range: Some(full_range),
+        });
+    }
+
+    None
+}
+
+fn format_token_hover(
+    graph: &PcGraph,
+    from_file: &str,
+    owner_file: &str,
+    display_path: &str,
+    tok: &TokenDecl,
+) -> String {
+    let raw = format_expr(&tok.value);
+    let resolved = graph.resolve_expr(owner_file, &tok.value);
+    let resolved_str = format_expr(&resolved);
+
+    let mut md = format!(
+        "```paperclip\n{}token {} = {}\n```",
+        if tok.is_public { "public " } else { "" },
+        tok.name,
+        resolved_str
+    );
+    if raw != resolved_str {
+        md.push_str(&format!("\n\nRaw expression: `{raw}`"));
+    }
+    if display_path != tok.name {
+        md.push_str(&format!("\n\nReference: `{display_path}`"));
+    }
+    md.push_str(&format!("\n\nDeclared in `{owner_file}`"));
+
+    // Show variant overrides (e.g. `light: #f4f5f7`) if any exist in the graph.
+    let mut overrides = Vec::new();
+    for (ov_file, block) in graph.collect_all_token_variants() {
+        for ov in &block.overrides {
+            if let Some((t_file, t_decl)) = graph.resolve_token(&ov_file, &ov.target) {
+                if t_file == owner_file && t_decl.name == tok.name {
+                    let combo = block
+                        .variant_combos
+                        .iter()
+                        .map(|c| {
+                            c.iter()
+                                .map(|p| p.display())
+                                .collect::<Vec<_>>()
+                                .join(" + ")
+                        })
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    let val = format_expr(&graph.resolve_expr(&ov_file, &ov.value));
+                    overrides.push(format!("- `{combo}`: `{val}`"));
+                }
+            }
+        }
+    }
+    if !overrides.is_empty() {
+        md.push_str("\n\n**Variant overrides:**\n");
+        md.push_str(&overrides.join("\n"));
+    }
+
+    if let Some(ref d) = tok.doc {
+        if !d.text.trim().is_empty() {
+            md.push_str(&format!("\n\n{}", d.text.trim()));
+        }
+    }
+    let _ = from_file;
+    md
+}
+
+fn format_component_hover(graph: &PcGraph, owner_file: &str, comp: &ComponentDecl) -> String {
+    let mut deps = BTreeMap::new();
+    let iface = infer_component_interface(graph, owner_file, comp, None, &mut deps, 0);
+    let target = graph
+        .documents
+        .get(owner_file)
+        .map(|d| d.effective_target())
+        .unwrap_or("html");
+    let mut md = format!(
+        "```paperclip\n{}component {}  // target {target}\n```",
+        if comp.is_public { "public " } else { "" },
+        comp.name
+    );
+    if let Some(ref d) = comp.doc {
+        if !d.text.trim().is_empty() {
+            md.push_str(&format!("\n\n{}", d.text.trim()));
+        }
+    }
+    if !iface.props.is_empty() {
+        md.push_str("\n\n**Props:**\n");
+        for p in iface.props.iter().take(12) {
+            let def = p
+                .default_value
+                .as_ref()
+                .map(|v| format!(" = `{v}`"))
+                .unwrap_or_default();
+            md.push_str(&format!("- `{}`: `{}`{def}\n", p.id, p.type_name));
+        }
+        if iface.props.len() > 12 {
+            md.push_str(&format!("- *…and {} more*\n", iface.props.len() - 12));
+        }
+    }
+    if !comp.variants.is_empty() {
+        md.push_str("\n**Variants:** ");
+        let vs: Vec<String> = comp
+            .variants
+            .iter()
+            .map(|v| match &v.kind {
+                VariantKind::Boolean { name, .. } => format!("`{name}`"),
+                VariantKind::Exclusive { group, states, .. } => {
+                    format!("`{group} = {}`", states.join(" | "))
+                }
+            })
+            .collect();
+        md.push_str(&vs.join(", "));
+    }
+    if !iface.slots.is_empty() {
+        let slots: Vec<String> = iface.slots.iter().map(|s| format!("`{}`", s.name)).collect();
+        md.push_str(&format!("\n\n**Slots:** {}", slots.join(", ")));
+    }
+    md.push_str(&format!("\n\nDeclared in `{owner_file}`"));
+    md
+}
+
+fn format_style_hover(display_name: &str, owner_file: &str, st: &StyleBlock) -> String {
+    let mut lines = Vec::new();
+    let vis = if st.is_public { "public " } else { "" };
+    let ext = if st.extends.is_empty() {
+        String::new()
+    } else {
+        format!(
+            " extends {}",
+            st.extends
+                .iter()
+                .map(|e| e.display())
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    };
+    lines.push(format!("{vis}style {display_name}{ext} {{"));
+    for d in &st.declarations {
+        lines.push(format!("  {}: {}", d.name, format_expr(&d.value)));
+    }
+    lines.push("}".to_string());
+    format!(
+        "```paperclip\n{}\n```\nDeclared in `{owner_file}`",
+        lines.join("\n")
+    )
+}
+
+fn format_trigger_hover(display_name: &str, owner_file: &str, tr: &TriggerDecl) -> String {
+    let vis = if tr.is_public { "public " } else { "" };
+    format!(
+        "```paperclip\n{vis}trigger {display_name} ({} rule(s))\n```\nDeclared in `{owner_file}`",
+        tr.combos.len()
+    )
+}
+
+fn format_variant_hover(comp_name: &str, v: &VariantDecl) -> String {
+    match &v.kind {
+        VariantKind::Boolean { name, .. } => {
+            format!("```paperclip\nvariant {name}\n```\nBoolean variant on component `{comp_name}`.")
+        }
+        VariantKind::Exclusive {
+            group,
+            states,
+            initial,
+            ..
+        } => format!(
+            "```paperclip\nvariant {group} = {}\n```\nExclusive variant group on `{comp_name}` (initial: `{initial}`).",
+            states.join(" | ")
+        ),
+    }
+}
+
+fn format_prop_hover(
+    graph: &PcGraph,
+    file: &str,
+    comp_name: &str,
+    ns: Option<&str>,
+    prop: &PropDecl,
+) -> String {
+    let ty = graph.infer_prop_type(file, prop);
+    let full = match ns {
+        Some(n) => format!("{n}.{}", prop.name),
+        None => prop.name.clone(),
+    };
+    let def = prop
+        .default
+        .as_ref()
+        .map(|e| format!(" = {}", format_expr(&graph.resolve_expr(file, e))))
+        .unwrap_or_default();
+    format!("```paperclip\nprop {full}: {ty}{def}\n```\nProperty of component `{comp_name}`.")
+}
+
+// ---------------------------------------------------------------------------
+// Go-to-Definition (`textDocument/definition`)
+// ---------------------------------------------------------------------------
+
+pub fn goto_definition(ws: &mut Workspace, doc_path: &str, pos: Position) -> Option<Location> {
+    let norm = normalize_path(doc_path);
+    let open = ws.open_docs.get(&norm)?.clone();
+    let offset = open.index.offset_at(&open.text, pos);
+    let graph = ws.load_graph_tolerant(&norm)?;
+    let doc = graph.documents.get(&norm)?;
+
+    // 1. Clicking on an `import "./path.pc" as alias` statement -> jump to target file
+    for imp in &doc.imports {
+        if offset >= imp.span.start && offset <= imp.span.end {
+            let target = resolve_relative_path(&norm, &imp.path);
+            return Some(Location {
+                uri: ws.uri_for_path(&target),
+                range: Range::point(0, 0),
+            });
+        }
+    }
+
+    let (full_start, _full_end, full_path, seg_idx, _seg_start, _seg_end) =
+        dotted_path_at(&open.text, offset)?;
+    let ref_path = RefPath {
+        segments: full_path.split('.').map(str::to_string).collect(),
+    };
+
+    // If cursor is specifically on the import alias segment `alias` in `alias.something`, jump to imported file!
+    if ref_path.segments.len() >= 2 && seg_idx == 0 {
+        if let Some((imp_file, _)) = graph.resolve_import_doc(&norm, &ref_path.segments[0]) {
+            return Some(Location {
+                uri: ws.uri_for_path(&imp_file),
+                range: Range::point(0, 0),
+            });
+        }
+    }
+
+    let line_str = open.index.line_str(&open.text, pos.line as usize);
+    let line_start = open.index.line_start(pos.line as usize);
+    let col_in_line = full_start.saturating_sub(line_start);
+    let before_on_line = &line_str[..col_in_line.min(line_str.len())];
+
+    // 2. Style mixin (`extends web.panelSurface`)
+    if before_on_line.contains("extends") {
+        if let Some((owner, st)) = graph.resolve_style_mixin(&norm, &ref_path) {
+            return location_for_symbol(ws, &owner, st.span, st.name.as_deref().unwrap_or("style"));
+        }
+    }
+
+    // 3. Token (`var(midnight.hot2)`, bare `theme.ink`, `midnight.cyan.ink`)
+    if let Some((owner, tok)) = graph.resolve_token(&norm, &ref_path) {
+        return location_for_symbol(ws, &owner, tok.span, &tok.name);
+    }
+
+    // 4. Component (`HeroCard`, `currents.Currents`, `BadgePill`)
+    let (comp_ns, comp_name) = match ref_path.segments.as_slice() {
+        [single] => (None, single.as_str()),
+        [ns, name] => (Some(ns.as_str()), name.as_str()),
+        _ => (None, ""),
+    };
+    if !comp_name.is_empty() {
+        if let Some((owner, comp)) = graph.resolve_component(&norm, comp_ns, comp_name) {
+            return location_for_symbol(ws, &owner, comp.span, &comp.name);
+        }
+    }
+
+    // 5. Trigger (`trigger { web.interactive }`)
+    if let Some((owner, tr)) = graph.resolve_trigger(&norm, &ref_path) {
+        return location_for_symbol(ws, &owner, tr.span, &tr.name);
+    }
+
+    // 6. Document variant (`light`, `theme.light`)
+    if let Some((owner, dv)) = graph.resolve_doc_variant(&norm, &ref_path) {
+        return location_for_symbol(ws, &owner, dv.span, &dv.name);
+    }
+
+    // 7. Named transition
+    if let Some((owner, tr)) = graph.resolve_transition(&norm, &ref_path) {
+        return location_for_symbol(ws, &owner, tr.span, &tr.name);
+    }
+
+    // 8. Style mixin (fallback)
+    if let Some((owner, st)) = graph.resolve_style_mixin(&norm, &ref_path) {
+        return location_for_symbol(ws, &owner, st.span, st.name.as_deref().unwrap_or("style"));
+    }
+
+    // 9. Component-local variant or prop
+    if let Some(comp) = enclosing_component(doc, offset) {
+        if let Some(v) = find_component_variant(comp, &full_path) {
+            return location_for_symbol(ws, &norm, v.span, &full_path);
+        }
+        if let Some((_, prop)) = find_component_prop(comp, &full_path) {
+            return location_for_symbol(ws, &norm, prop.span, &prop.name);
+        }
+    }
+
+    // 10. Component call argument prop/variant (`HeroCard(title: "...")` -> jumps to `prop title`)
+    if let Some((target_file, target_comp)) = find_called_component_on_line(&graph, &norm, line_str)
+    {
+        if let Some((_, prop)) = find_component_prop(target_comp, &full_path) {
+            return location_for_symbol(ws, &target_file, prop.span, &prop.name);
+        }
+        if let Some(v) = find_component_variant(target_comp, &full_path) {
+            return location_for_symbol(ws, &target_file, v.span, &full_path);
+        }
+    }
+
+    None
+}
+
+fn location_for_symbol(ws: &Workspace, file: &str, span: Span, name: &str) -> Option<Location> {
+    let source = ws.read_source(file).ok()?;
+    let index = LineIndex::new(&source);
+    let range = if let Some((s, e)) =
+        find_ident_in_slice(&source, span.start, span.end.max(span.start), name)
+    {
+        index.range_for_bytes(&source, s, e)
+    } else {
+        index.range_for_span(&source, span)
+    };
+    Some(Location {
+        uri: ws.uri_for_path(file),
+        range,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// PrepareRename & Cross-File Rename (`textDocument/prepareRename`, `textDocument/rename`)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum RenameTarget {
+    Token {
+        owner_file: String,
+        ns_path: Vec<String>,
+        name: String,
+    },
+    Component {
+        owner_file: String,
+        name: String,
+    },
+    StyleMixin {
+        owner_file: String,
+        ns_path: Vec<String>,
+        name: String,
+    },
+    ComponentVariant {
+        owner_file: String,
+        component_name: String,
+        name: String,
+    },
+    DocVariant {
+        owner_file: String,
+        ns_path: Vec<String>,
+        name: String,
+    },
+    Trigger {
+        owner_file: String,
+        ns_path: Vec<String>,
+        name: String,
+    },
+}
+
+pub fn prepare_rename(
+    ws: &mut Workspace,
+    doc_path: &str,
+    pos: Position,
+) -> Option<PrepareRenameResponse> {
+    let (_, range, placeholder) = resolve_rename_target(ws, doc_path, pos)?;
+    Some(PrepareRenameResponse { range, placeholder })
+}
+
+pub fn rename(
+    ws: &mut Workspace,
+    doc_path: &str,
+    pos: Position,
+    new_name: &str,
+) -> Result<WorkspaceEdit, String> {
+    if !is_valid_pc_ident(new_name) {
+        return Err(format!("`{new_name}` is not a valid Paperclip identifier"));
+    }
+    let Some((target, _, _)) = resolve_rename_target(ws, doc_path, pos) else {
+        return Err("No renameable Paperclip symbol at cursor".to_string());
+    };
+
+    let files = ws.discover_workspace_pc_files(doc_path);
+    let mut changes: BTreeMap<String, Vec<TextEdit>> = BTreeMap::new();
+
+    for file in files {
+        let Ok(source) = ws.read_source(&file) else {
+            continue;
+        };
+        let Some(graph) = ws.load_graph_tolerant(&file) else {
+            continue;
+        };
+        let Some(doc) = graph.documents.get(&file) else {
+            continue;
+        };
+        let index = LineIndex::new(&source);
+        let spans = collect_rename_byte_ranges(&graph, &file, doc, &source, &target);
+        if spans.is_empty() {
+            continue;
+        }
+        let edits: Vec<TextEdit> = spans
+            .into_iter()
+            .map(|(s, e)| TextEdit {
+                range: index.range_for_bytes(&source, s, e),
+                new_text: new_name.to_string(),
+            })
+            .collect();
+        changes.insert(ws.uri_for_path(&file), edits);
+    }
+
+    Ok(WorkspaceEdit { changes })
+}
+
+fn resolve_rename_target(
+    ws: &mut Workspace,
+    doc_path: &str,
+    pos: Position,
+) -> Option<(RenameTarget, Range, String)> {
+    let norm = normalize_path(doc_path);
+    let open = ws.open_docs.get(&norm)?.clone();
+    let offset = open.index.offset_at(&open.text, pos);
+    let graph = ws.load_graph_tolerant(&norm)?;
+    let doc = graph.documents.get(&norm)?;
+
+    let (full_start, _full_end, full_path, seg_idx, seg_start, seg_end) =
+        dotted_path_at(&open.text, offset)?;
+    let segments: Vec<String> = full_path.split('.').map(str::to_string).collect();
+    // Only rename the leaf symbol segment (not an import alias or namespace prefix).
+    if seg_idx + 1 != segments.len() {
+        return None;
+    }
+    let leaf = segments.last()?.clone();
+    let seg_range = open.index.range_for_bytes(&open.text, seg_start, seg_end);
+    let ref_path = RefPath {
+        segments: segments.clone(),
+    };
+
+    let line_str = open.index.line_str(&open.text, pos.line as usize);
+    let line_start = open.index.line_start(pos.line as usize);
+    let col_in_line = full_start.saturating_sub(line_start);
+    let before_on_line = &line_str[..col_in_line.min(line_str.len())];
+
+    // 1. Local declaration at cursor?
+    if let Some((ns_path, tok)) = find_local_token_with_ns_at(doc, offset) {
+        if tok.name == leaf {
+            return Some((
+                RenameTarget::Token {
+                    owner_file: norm,
+                    ns_path,
+                    name: tok.name.clone(),
+                },
+                seg_range,
+                leaf,
+            ));
+        }
+    }
+    if let Some((ns_path, st)) = find_local_style_with_ns_at(doc, offset) {
+        if st.name.as_deref() == Some(leaf.as_str()) {
+            return Some((
+                RenameTarget::StyleMixin {
+                    owner_file: norm,
+                    ns_path,
+                    name: leaf.clone(),
+                },
+                seg_range,
+                leaf,
+            ));
+        }
+    }
+    for comp in &doc.components {
+        if comp.name == leaf && offset >= comp.span.start && offset <= comp.span.end {
+            // Check if cursor is on the component header line
+            if pos.line as usize + 1 == comp.span.line {
+                return Some((
+                    RenameTarget::Component {
+                        owner_file: norm,
+                        name: comp.name.clone(),
+                    },
+                    seg_range,
+                    leaf,
+                ));
+            }
+        }
+    }
+    if let Some((ns_path, dv)) = find_local_doc_variant_with_ns_at(doc, offset) {
+        if dv.name == leaf {
+            return Some((
+                RenameTarget::DocVariant {
+                    owner_file: norm,
+                    ns_path,
+                    name: dv.name.clone(),
+                },
+                seg_range,
+                leaf,
+            ));
+        }
+    }
+    if let Some((ns_path, tr)) = find_local_trigger_with_ns_at(doc, offset) {
+        if tr.name == leaf {
+            return Some((
+                RenameTarget::Trigger {
+                    owner_file: norm,
+                    ns_path,
+                    name: tr.name.clone(),
+                },
+                seg_range,
+                leaf,
+            ));
+        }
+    }
+
+    // 2. Style mixin reference (`extends ...`)
+    if before_on_line.contains("extends") {
+        if let Some((owner, st)) = graph.resolve_style_mixin(&norm, &ref_path) {
+            let ns_path = compute_owner_ns_path(&graph, &norm, &owner, &ref_path);
+            if let Some(name) = st.name.clone() {
+                return Some((
+                    RenameTarget::StyleMixin {
+                        owner_file: owner,
+                        ns_path,
+                        name,
+                    },
+                    seg_range,
+                    leaf,
+                ));
+            }
+        }
+    }
+
+    // 3. Token reference (`var(alias.tok)` or bare `alias.tok`)
+    if let Some((owner, tok)) = graph.resolve_token(&norm, &ref_path) {
+        let ns_path = compute_owner_ns_path(&graph, &norm, &owner, &ref_path);
+        return Some((
+            RenameTarget::Token {
+                owner_file: owner,
+                ns_path,
+                name: tok.name.clone(),
+            },
+            seg_range,
+            leaf,
+        ));
+    }
+
+    // 4. Component reference (`HeroCard`, `currents.Currents`)
+    let (comp_ns, comp_name) = match segments.as_slice() {
+        [single] => (None, single.as_str()),
+        [ns, name] => (Some(ns.as_str()), name.as_str()),
+        _ => (None, ""),
+    };
+    if !comp_name.is_empty() {
+        if let Some((owner, comp)) = graph.resolve_component(&norm, comp_ns, comp_name) {
+            return Some((
+                RenameTarget::Component {
+                    owner_file: owner,
+                    name: comp.name.clone(),
+                },
+                seg_range,
+                leaf,
+            ));
+        }
+    }
+
+    // 5. Document variant reference (`theme.light`, `light`)
+    if let Some((owner, dv)) = graph.resolve_doc_variant(&norm, &ref_path) {
+        let ns_path = compute_owner_ns_path(&graph, &norm, &owner, &ref_path);
+        return Some((
+            RenameTarget::DocVariant {
+                owner_file: owner,
+                ns_path,
+                name: dv.name.clone(),
+            },
+            seg_range,
+            leaf,
+        ));
+    }
+
+    // 6. Trigger reference
+    if let Some((owner, tr)) = graph.resolve_trigger(&norm, &ref_path) {
+        let ns_path = compute_owner_ns_path(&graph, &norm, &owner, &ref_path);
+        return Some((
+            RenameTarget::Trigger {
+                owner_file: owner,
+                ns_path,
+                name: tr.name.clone(),
+            },
+            seg_range,
+            leaf,
+        ));
+    }
+
+    // 7. Enclosing component's variant (declaration or `style variant <name>` / `transition`)
+    if let Some(comp) = enclosing_component(doc, offset) {
+        if find_component_variant(comp, &leaf).is_some() {
+            return Some((
+                RenameTarget::ComponentVariant {
+                    owner_file: norm,
+                    component_name: comp.name.clone(),
+                    name: leaf.clone(),
+                },
+                seg_range,
+                leaf,
+            ));
+        }
+    }
+
+    None
+}
+
+fn compute_owner_ns_path(
+    graph: &PcGraph,
+    from_file: &str,
+    owner_file: &str,
+    ref_path: &RefPath,
+) -> Vec<String> {
+    let segs = &ref_path.segments;
+    if segs.len() <= 1 {
+        return Vec::new();
+    }
+    if owner_file != from_file {
+        // First segment was the import alias; middle segments are namespaces inside owner_file.
+        if graph
+            .resolve_import_doc(from_file, &segs[0])
+            .is_some_and(|(f, _)| f == owner_file)
+        {
+            return segs[1..segs.len() - 1].to_vec();
+        }
+    }
+    segs[..segs.len() - 1].to_vec()
+}
+
+/// Collect all sorted, deduplicated `(byte_start, byte_end)` occurrences of `target` in `file`.
+fn collect_rename_byte_ranges(
+    graph: &PcGraph,
+    file: &str,
+    doc: &Document,
+    source: &str,
+    target: &RenameTarget,
+) -> Vec<(usize, usize)> {
+    let mut hits: BTreeSet<(usize, usize)> = BTreeSet::new();
+
+    match target {
+        RenameTarget::Token {
+            owner_file,
+            ns_path,
+            name,
+        } => {
+            // 1. Declaration in owner file
+            if file == owner_file {
+                if let Some(tok) = find_token_by_ns(doc, ns_path, name) {
+                    if let Some(r) = find_ident_in_slice(
+                        source,
+                        tok.span.start,
+                        tok.span.end.max(tok.span.start),
+                        name,
+                    ) {
+                        hits.insert(r);
+                    }
+                }
+            }
+            // 2. All dotted/bare references in source that resolve to `(owner_file, ns_path, name)`
+            for (full_start, full_end, full_text) in scan_dotted_identifiers(source) {
+                let rp = RefPath {
+                    segments: full_text.split('.').map(str::to_string).collect(),
+                };
+                if rp.segments.last().map(String::as_str) != Some(name.as_str()) {
+                    continue;
+                }
+                if let Some((res_file, res_tok)) = graph.resolve_token(file, &rp) {
+                    let res_ns = compute_owner_ns_path(graph, file, &res_file, &rp);
+                    if res_file == *owner_file && res_tok.name == *name && res_ns == *ns_path {
+                        let leaf_start = full_end - name.len();
+                        if leaf_start >= full_start {
+                            hits.insert((leaf_start, full_end));
+                        }
+                    }
+                }
+            }
+        }
+        RenameTarget::StyleMixin {
+            owner_file,
+            ns_path,
+            name,
+        } => {
+            if file == owner_file {
+                if let Some(st) = find_style_by_ns(doc, ns_path, name) {
+                    if let Some(r) = find_ident_in_slice(
+                        source,
+                        st.span.start,
+                        st.span.end.max(st.span.start),
+                        name,
+                    ) {
+                        hits.insert(r);
+                    }
+                }
+            }
+            for (full_start, full_end, full_text) in scan_dotted_identifiers(source) {
+                let rp = RefPath {
+                    segments: full_text.split('.').map(str::to_string).collect(),
+                };
+                if rp.segments.last().map(String::as_str) != Some(name.as_str()) {
+                    continue;
+                }
+                if let Some((res_file, res_st)) = graph.resolve_style_mixin(file, &rp) {
+                    let res_ns = compute_owner_ns_path(graph, file, &res_file, &rp);
+                    if res_file == *owner_file
+                        && res_st.name.as_deref() == Some(name.as_str())
+                        && res_ns == *ns_path
+                    {
+                        let leaf_start = full_end - name.len();
+                        if leaf_start >= full_start {
+                            hits.insert((leaf_start, full_end));
+                        }
+                    }
+                }
+            }
+        }
+        RenameTarget::Component { owner_file, name } => {
+            // 1. Component declaration in owner file
+            if file == owner_file {
+                for comp in &doc.components {
+                    if comp.name == *name {
+                        // Restrict to header line to avoid matching occurrences inside body
+                        let idx = LineIndex::new(source);
+                        let (ls, le) = idx.line_byte_range(source, comp.span.line.saturating_sub(1));
+                        if let Some(r) = find_ident_in_slice(source, ls, le, name) {
+                            hits.insert(r);
+                        }
+                    }
+                }
+            }
+            // 2. All element instantiations across components & top-level frames
+            for comp in &doc.components {
+                if let Some(ref render) = comp.render {
+                    collect_component_instantiations(
+                        graph, file, source, render, owner_file, name, &mut hits,
+                    );
+                }
+            }
+            for frame in &doc.frames {
+                collect_component_instantiations(
+                    graph, file, source, frame, owner_file, name, &mut hits,
+                );
+            }
+        }
+        RenameTarget::ComponentVariant {
+            owner_file,
+            component_name,
+            name,
+        } => {
+            if file == owner_file {
+                if let Some(comp) = doc.components.iter().find(|c| c.name == *component_name) {
+                    // Variant declaration
+                    for v in &comp.variants {
+                        if variant_decl_has_name(v, name) {
+                            if let Some(r) = find_ident_in_slice(
+                                source,
+                                v.span.start,
+                                v.span.end.max(v.span.start),
+                                name,
+                            ) {
+                                hits.insert(r);
+                            }
+                        }
+                    }
+                    // Transitions & blends
+                    for tr in &comp.transitions {
+                        if tr.from == *name || tr.to == *name {
+                            for r in find_all_idents_in_slice(source, tr.span.start, tr.span.end, name) {
+                                hits.insert(r);
+                            }
+                        }
+                    }
+                    for bl in &comp.blends {
+                        if bl.stops.iter().any(|s| s.state == *name) {
+                            for r in find_all_idents_in_slice(source, bl.span.start, bl.span.end, name) {
+                                hits.insert(r);
+                            }
+                        }
+                    }
+                    // `style variant ...` blocks in render tree
+                    if let Some(ref render) = comp.render {
+                        collect_style_variant_refs(source, render, name, &mut hits);
+                    }
+                }
+            }
+            // Component call arguments (`HeroCard(primary: true)`) across all files
+            for comp in &doc.components {
+                if let Some(ref render) = comp.render {
+                    collect_component_variant_call_args(
+                        graph,
+                        file,
+                        source,
+                        render,
+                        owner_file,
+                        component_name,
+                        name,
+                        &mut hits,
+                    );
+                }
+            }
+            for frame in &doc.frames {
+                collect_component_variant_call_args(
+                    graph,
+                    file,
+                    source,
+                    frame,
+                    owner_file,
+                    component_name,
+                    name,
+                    &mut hits,
+                );
+            }
+        }
+        RenameTarget::DocVariant {
+            owner_file,
+            ns_path,
+            name,
+        } => {
+            if file == owner_file {
+                if let Some(dv) = find_doc_variant_by_ns(doc, ns_path, name) {
+                    if let Some(r) = find_ident_in_slice(
+                        source,
+                        dv.span.start,
+                        dv.span.end.max(dv.span.start),
+                        name,
+                    ) {
+                        hits.insert(r);
+                    }
+                }
+            }
+            for (full_start, full_end, full_text) in scan_dotted_identifiers(source) {
+                let rp = RefPath {
+                    segments: full_text.split('.').map(str::to_string).collect(),
+                };
+                if rp.segments.last().map(String::as_str) != Some(name.as_str()) {
+                    continue;
+                }
+                if let Some((res_file, res_dv)) = graph.resolve_doc_variant(file, &rp) {
+                    let res_ns = compute_owner_ns_path(graph, file, &res_file, &rp);
+                    if res_file == *owner_file && res_dv.name == *name && res_ns == *ns_path {
+                        let leaf_start = full_end - name.len();
+                        if leaf_start >= full_start {
+                            hits.insert((leaf_start, full_end));
+                        }
+                    }
+                }
+            }
+        }
+        RenameTarget::Trigger {
+            owner_file,
+            ns_path,
+            name,
+        } => {
+            if file == owner_file {
+                if let Some(tr) = find_trigger_by_ns(doc, ns_path, name) {
+                    if let Some(r) = find_ident_in_slice(
+                        source,
+                        tr.span.start,
+                        tr.span.end.max(tr.span.start),
+                        name,
+                    ) {
+                        hits.insert(r);
+                    }
+                }
+            }
+            for (full_start, full_end, full_text) in scan_dotted_identifiers(source) {
+                let rp = RefPath {
+                    segments: full_text.split('.').map(str::to_string).collect(),
+                };
+                if rp.segments.last().map(String::as_str) != Some(name.as_str()) {
+                    continue;
+                }
+                if let Some((res_file, res_tr)) = graph.resolve_trigger(file, &rp) {
+                    let res_ns = compute_owner_ns_path(graph, file, &res_file, &rp);
+                    if res_file == *owner_file && res_tr.name == *name && res_ns == *ns_path {
+                        let leaf_start = full_end - name.len();
+                        if leaf_start >= full_start {
+                            hits.insert((leaf_start, full_end));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    hits.into_iter().collect()
+}
+
+fn collect_component_instantiations(
+    graph: &PcGraph,
+    file: &str,
+    source: &str,
+    el: &ElementNode,
+    target_owner: &str,
+    target_name: &str,
+    hits: &mut BTreeSet<(usize, usize)>,
+) {
+    if el.tag == target_name {
+        if let Some((owner, comp)) = graph.resolve_component(file, el.namespace.as_deref(), &el.tag)
+        {
+            if owner == target_owner && comp.name == target_name {
+                let idx = LineIndex::new(source);
+                let (ls, le) = idx.line_byte_range(source, el.span.line.saturating_sub(1));
+                let search_from = el.span.start.max(ls);
+                if let Some(r) = find_ident_in_slice(source, search_from, le, target_name) {
+                    hits.insert(r);
+                }
+            }
+        }
+    }
+    for ch in &el.children {
+        match ch {
+            ChildNode::Element(cel) => collect_component_instantiations(
+                graph,
+                file,
+                source,
+                cel,
+                target_owner,
+                target_name,
+                hits,
+            ),
+            ChildNode::Slot { children, .. } | ChildNode::Insert { children, .. } => {
+                for nested in children {
+                    if let ChildNode::Element(nel) = nested {
+                        collect_component_instantiations(
+                            graph,
+                            file,
+                            source,
+                            nel,
+                            target_owner,
+                            target_name,
+                            hits,
+                        );
+                    }
+                }
+            }
+            ChildNode::Text { .. } => {}
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn collect_component_variant_call_args(
+    graph: &PcGraph,
+    file: &str,
+    source: &str,
+    el: &ElementNode,
+    target_owner: &str,
+    target_comp: &str,
+    variant_name: &str,
+    hits: &mut BTreeSet<(usize, usize)>,
+) {
+    if let Some((owner, comp)) = graph.resolve_component(file, el.namespace.as_deref(), &el.tag) {
+        if owner == target_owner
+            && comp.name == target_comp
+            && el.args.iter().any(|(k, _)| k == variant_name)
+        {
+            let idx = LineIndex::new(source);
+            let (ls, le) = idx.line_byte_range(source, el.span.line.saturating_sub(1));
+            if let Some(r) = find_ident_in_slice(source, ls, le, variant_name) {
+                hits.insert(r);
+            }
+        }
+    }
+    for ch in &el.children {
+        match ch {
+            ChildNode::Element(cel) => collect_component_variant_call_args(
+                graph,
+                file,
+                source,
+                cel,
+                target_owner,
+                target_comp,
+                variant_name,
+                hits,
+            ),
+            ChildNode::Slot { children, .. } | ChildNode::Insert { children, .. } => {
+                for nested in children {
+                    if let ChildNode::Element(nel) = nested {
+                        collect_component_variant_call_args(
+                            graph,
+                            file,
+                            source,
+                            nel,
+                            target_owner,
+                            target_comp,
+                            variant_name,
+                            hits,
+                        );
+                    }
+                }
+            }
+            ChildNode::Text { .. } => {}
+        }
+    }
+}
+
+fn collect_style_variant_refs(
+    source: &str,
+    el: &ElementNode,
+    variant_name: &str,
+    hits: &mut BTreeSet<(usize, usize)>,
+) {
+    let idx = LineIndex::new(source);
+    for st in &el.styles {
+        let has_var = st
+            .variant_combos
+            .iter()
+            .any(|combo| combo.iter().any(|v| v == variant_name));
+        if has_var {
+            let (ls, le) = idx.line_byte_range(source, st.span.line.saturating_sub(1));
+            for r in find_all_idents_in_slice(source, ls, le, variant_name) {
+                hits.insert(r);
+            }
+        }
+    }
+    for ch in &el.children {
+        match ch {
+            ChildNode::Element(cel) => collect_style_variant_refs(source, cel, variant_name, hits),
+            ChildNode::Text { styles, .. } => {
+                for st in styles {
+                    if st
+                        .variant_combos
+                        .iter()
+                        .any(|c| c.iter().any(|v| v == variant_name))
+                    {
+                        let (ls, le) = idx.line_byte_range(source, st.span.line.saturating_sub(1));
+                        for r in find_all_idents_in_slice(source, ls, le, variant_name) {
+                            hits.insert(r);
+                        }
+                    }
+                }
+            }
+            ChildNode::Slot { children, .. } | ChildNode::Insert { children, .. } => {
+                for nested in children {
+                    if let ChildNode::Element(nel) = nested {
+                        collect_style_variant_refs(source, nel, variant_name, hits);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Scan all dotted identifier runs outside comments and strings.
+fn scan_dotted_identifiers(source: &str) -> Vec<(usize, usize, String)> {
+    let mut out = Vec::new();
+    let bytes = source.as_bytes();
+    let len = bytes.len();
+    let mut i = 0usize;
+
+    while i < len {
+        let b = bytes[i];
+        if b == b'/' && i + 1 < len && bytes[i + 1] == b'/' {
+            i += 2;
+            while i < len && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if b == b'/' && i + 1 < len && bytes[i + 1] == b'*' {
+            i += 2;
+            while i + 1 < len && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                i += 1;
+            }
+            i = (i + 2).min(len);
+            continue;
+        }
+        if b == b'"' || b == b'\'' {
+            let q = b;
+            i += 1;
+            while i < len {
+                if bytes[i] == b'\\' {
+                    i = (i + 2).min(len);
+                    continue;
+                }
+                if bytes[i] == q {
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            continue;
+        }
+        if (b as char).is_ascii_alphabetic() || b == b'_' {
+            let start = i;
+            while i < len && (is_ident_char(bytes[i] as char) || bytes[i] == b'.') {
+                i += 1;
+            }
+            let mut end = i;
+            while end > start && bytes[end - 1] == b'.' {
+                end -= 1;
+            }
+            if end > start {
+                out.push((start, end, source[start..end].to_string()));
+            }
+            continue;
+        }
+        i += 1;
+    }
+    out
+}
+
+fn find_all_idents_in_slice(
+    text: &str,
+    start: usize,
+    end: usize,
+    name: &str,
+) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    let mut cur = start.min(text.len());
+    let limit = end.min(text.len());
+    while cur < limit {
+        let Some((s, e)) = find_ident_in_slice(text, cur, limit, name) else {
+            break;
+        };
+        out.push((s, e));
+        cur = e;
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// AST Lookup Helpers
+// ---------------------------------------------------------------------------
+
+fn enclosing_component(doc: &Document, offset: usize) -> Option<&ComponentDecl> {
+    doc.components
+        .iter()
+        .find(|c| offset >= c.span.start && offset <= c.span.end.max(c.span.start + 1))
+}
+
+fn find_component_variant<'a>(comp: &'a ComponentDecl, name: &str) -> Option<&'a VariantDecl> {
+    comp.variants
+        .iter()
+        .find(|v| variant_decl_has_name(v, name))
+}
+
+fn variant_decl_has_name(v: &VariantDecl, name: &str) -> bool {
+    match &v.kind {
+        VariantKind::Boolean { name: n, .. } => n == name,
+        VariantKind::Exclusive { group, states, .. } => {
+            group == name || states.iter().any(|s| s == name)
+        }
+    }
+}
+
+fn find_component_prop<'a>(
+    comp: &'a ComponentDecl,
+    dotted_name: &str,
+) -> Option<(Option<&'a str>, &'a PropDecl)> {
+    for (ns, prop) in comp.all_props() {
+        let full = match ns {
+            Some(n) => format!("{n}.{}", prop.name),
+            None => prop.name.clone(),
+        };
+        if full == dotted_name || (ns.is_none() && prop.name == dotted_name) {
+            return Some((ns, prop));
+        }
+    }
+    None
+}
+
+fn find_called_component_on_line<'a>(
+    graph: &'a PcGraph,
+    file: &str,
+    line_str: &str,
+) -> Option<(String, &'a ComponentDecl)> {
+    let paren = line_str.find('(')?;
+    let before = line_str[..paren].trim();
+    for tok in before.split_whitespace().rev() {
+        if let Some((ns, name)) = tok.split_once('.') {
+            if let Some(res) = graph.resolve_component(file, Some(ns), name) {
+                return Some(res);
+            }
+        } else if let Some(res) = graph.resolve_component(file, None, tok) {
+            return Some(res);
+        }
+    }
+    None
+}
+
+fn find_local_token_at(doc: &Document, offset: usize) -> Option<&TokenDecl> {
+    find_local_token_with_ns_at(doc, offset).map(|(_, t)| t)
+}
+
+fn find_local_token_with_ns_at(doc: &Document, offset: usize) -> Option<(Vec<String>, &TokenDecl)> {
+    for tok in &doc.tokens {
+        if offset >= tok.span.start && offset <= tok.span.end {
+            return Some((Vec::new(), tok));
+        }
+    }
+    for ns in &doc.namespaces {
+        if let Some(hit) = find_ns_token_at(ns, offset, &mut vec![ns.name.clone()]) {
+            return Some(hit);
+        }
+    }
+    None
+}
+
+fn find_ns_token_at<'a>(
+    ns: &'a NamespaceDecl,
+    offset: usize,
+    path: &mut Vec<String>,
+) -> Option<(Vec<String>, &'a TokenDecl)> {
+    for tok in &ns.tokens {
+        if offset >= tok.span.start && offset <= tok.span.end {
+            return Some((path.clone(), tok));
+        }
+    }
+    for child in &ns.namespaces {
+        path.push(child.name.clone());
+        if let Some(hit) = find_ns_token_at(child, offset, path) {
+            return Some(hit);
+        }
+        path.pop();
+    }
+    None
+}
+
+fn find_local_style_at(doc: &Document, offset: usize) -> Option<&StyleBlock> {
+    find_local_style_with_ns_at(doc, offset).map(|(_, s)| s)
+}
+
+fn find_local_style_with_ns_at(
+    doc: &Document,
+    offset: usize,
+) -> Option<(Vec<String>, &StyleBlock)> {
+    for st in &doc.styles {
+        if offset >= st.span.start && offset <= st.span.end && st.name.is_some() {
+            return Some((Vec::new(), st));
+        }
+    }
+    for ns in &doc.namespaces {
+        if let Some(hit) = find_ns_style_at(ns, offset, &mut vec![ns.name.clone()]) {
+            return Some(hit);
+        }
+    }
+    None
+}
+
+fn find_ns_style_at<'a>(
+    ns: &'a NamespaceDecl,
+    offset: usize,
+    path: &mut Vec<String>,
+) -> Option<(Vec<String>, &'a StyleBlock)> {
+    for st in &ns.styles {
+        if offset >= st.span.start && offset <= st.span.end && st.name.is_some() {
+            return Some((path.clone(), st));
+        }
+    }
+    for child in &ns.namespaces {
+        path.push(child.name.clone());
+        if let Some(hit) = find_ns_style_at(child, offset, path) {
+            return Some(hit);
+        }
+        path.pop();
+    }
+    None
+}
+
+fn find_local_doc_variant_with_ns_at(
+    doc: &Document,
+    offset: usize,
+) -> Option<(Vec<String>, &paperclip::DocVariantDecl)> {
+    for dv in &doc.variants {
+        if offset >= dv.span.start && offset <= dv.span.end {
+            return Some((Vec::new(), dv));
+        }
+    }
+    for ns in &doc.namespaces {
+        if let Some(hit) = find_ns_doc_variant_at(ns, offset, &mut vec![ns.name.clone()]) {
+            return Some(hit);
+        }
+    }
+    None
+}
+
+fn find_ns_doc_variant_at<'a>(
+    ns: &'a NamespaceDecl,
+    offset: usize,
+    path: &mut Vec<String>,
+) -> Option<(Vec<String>, &'a paperclip::DocVariantDecl)> {
+    for dv in &ns.variants {
+        if offset >= dv.span.start && offset <= dv.span.end {
+            return Some((path.clone(), dv));
+        }
+    }
+    for child in &ns.namespaces {
+        path.push(child.name.clone());
+        if let Some(hit) = find_ns_doc_variant_at(child, offset, path) {
+            return Some(hit);
+        }
+        path.pop();
+    }
+    None
+}
+
+fn find_local_trigger_with_ns_at(
+    doc: &Document,
+    offset: usize,
+) -> Option<(Vec<String>, &TriggerDecl)> {
+    for tr in &doc.triggers {
+        if offset >= tr.span.start && offset <= tr.span.end {
+            return Some((Vec::new(), tr));
+        }
+    }
+    for ns in &doc.namespaces {
+        if let Some(hit) = find_ns_trigger_at(ns, offset, &mut vec![ns.name.clone()]) {
+            return Some(hit);
+        }
+    }
+    None
+}
+
+fn find_ns_trigger_at<'a>(
+    ns: &'a NamespaceDecl,
+    offset: usize,
+    path: &mut Vec<String>,
+) -> Option<(Vec<String>, &'a TriggerDecl)> {
+    for tr in &ns.triggers {
+        if offset >= tr.span.start && offset <= tr.span.end {
+            return Some((path.clone(), tr));
+        }
+    }
+    for child in &ns.namespaces {
+        path.push(child.name.clone());
+        if let Some(hit) = find_ns_trigger_at(child, offset, path) {
+            return Some(hit);
+        }
+        path.pop();
+    }
+    None
+}
+
+fn find_token_by_ns<'a>(doc: &'a Document, ns_path: &[String], name: &str) -> Option<&'a TokenDecl> {
+    if ns_path.is_empty() {
+        return doc.tokens.iter().find(|t| t.name == name);
+    }
+    let mut cur = doc.namespaces.iter().find(|n| n.name == ns_path[0])?;
+    for seg in &ns_path[1..] {
+        cur = cur.namespaces.iter().find(|n| n.name == *seg)?;
+    }
+    cur.tokens.iter().find(|t| t.name == name)
+}
+
+fn find_style_by_ns<'a>(
+    doc: &'a Document,
+    ns_path: &[String],
+    name: &str,
+) -> Option<&'a StyleBlock> {
+    if ns_path.is_empty() {
+        return doc.styles.iter().find(|s| s.name.as_deref() == Some(name));
+    }
+    let mut cur = doc.namespaces.iter().find(|n| n.name == ns_path[0])?;
+    for seg in &ns_path[1..] {
+        cur = cur.namespaces.iter().find(|n| n.name == *seg)?;
+    }
+    cur.styles.iter().find(|s| s.name.as_deref() == Some(name))
+}
+
+fn find_doc_variant_by_ns<'a>(
+    doc: &'a Document,
+    ns_path: &[String],
+    name: &str,
+) -> Option<&'a paperclip::DocVariantDecl> {
+    if ns_path.is_empty() {
+        return doc.variants.iter().find(|v| v.name == name);
+    }
+    let mut cur = doc.namespaces.iter().find(|n| n.name == ns_path[0])?;
+    for seg in &ns_path[1..] {
+        cur = cur.namespaces.iter().find(|n| n.name == *seg)?;
+    }
+    cur.variants.iter().find(|v| v.name == name)
+}
+
+fn find_trigger_by_ns<'a>(
+    doc: &'a Document,
+    ns_path: &[String],
+    name: &str,
+) -> Option<&'a TriggerDecl> {
+    if ns_path.is_empty() {
+        return doc.triggers.iter().find(|t| t.name == name);
+    }
+    let mut cur = doc.namespaces.iter().find(|n| n.name == ns_path[0])?;
+    for seg in &ns_path[1..] {
+        cur = cur.namespaces.iter().find(|n| n.name == *seg)?;
+    }
+    cur.triggers.iter().find(|t| t.name == name)
+}
+
+#[allow(dead_code)]
+fn _expr_unused_marker(_: &Expr) {}

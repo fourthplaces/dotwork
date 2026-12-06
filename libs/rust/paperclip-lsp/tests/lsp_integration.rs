@@ -1,0 +1,961 @@
+use std::fs;
+use std::io::{BufReader, BufWriter};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use paperclip_lsp::protocol::{
+    read_message, write_message, CodeLens, ColorInformation, ColorPresentation, CompletionItem,
+    DocumentSymbol, Hover, Location, LspColor, Position, PrepareRenameResponse, TextEdit,
+    WorkspaceEdit,
+};
+use paperclip_lsp::text_index::{path_to_uri, uri_to_path, LineIndex};
+use paperclip_lsp::LspServer;
+use serde_json::{json, Value};
+
+fn repo_root() -> PathBuf {
+    // CARGO_MANIFEST_DIR = `<repo>/libs/rust/paperclip-lsp`
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent)
+        .and_then(Path::parent)
+        .expect("repo root")
+        .to_path_buf()
+}
+
+fn find_pos(text: &str, needle: &str) -> Position {
+    let idx = text
+        .find(needle)
+        .unwrap_or_else(|| panic!("needle `{needle}` not found in source"));
+    LineIndex::new(text).position_at(text, idx)
+}
+
+fn find_pos_nth(text: &str, needle: &str, nth: usize) -> Position {
+    let mut start = 0usize;
+    for i in 0..=nth {
+        let rel = text[start..]
+            .find(needle)
+            .unwrap_or_else(|| panic!("needle `{needle}` occurrence #{i} not found"));
+        let abs = start + rel;
+        if i == nth {
+            return LineIndex::new(text).position_at(text, abs);
+        }
+        start = abs + needle.len();
+    }
+    unreachable!()
+}
+
+fn init_server(server: &mut LspServer, root: &Path) {
+    let init_resp = server.handle_message(json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "rootUri": path_to_uri(&root.to_string_lossy()),
+            "capabilities": {}
+        }
+    }));
+    assert_eq!(init_resp.len(), 1);
+    assert!(init_resp[0]["result"]["capabilities"]["hoverProvider"] == true);
+    server.handle_message(json!({
+        "jsonrpc": "2.0",
+        "method": "initialized",
+        "params": {}
+    }));
+}
+
+fn open_file(server: &mut LspServer, path: &Path) -> (String, String, Vec<Value>) {
+    let uri = path_to_uri(&path.to_string_lossy());
+    let text = fs::read_to_string(path)
+        .unwrap_or_else(|e| panic!("failed to read {}: {e}", path.display()));
+    let notifs = server.handle_message(json!({
+        "jsonrpc": "2.0",
+        "method": "textDocument/didOpen",
+        "params": {
+            "textDocument": {
+                "uri": uri,
+                "languageId": "paperclip",
+                "version": 1,
+                "text": text
+            }
+        }
+    }));
+    (uri, text, notifs)
+}
+
+fn apply_edits(original: &str, edits: &[TextEdit]) -> String {
+    let idx = LineIndex::new(original);
+    let mut byte_edits: Vec<(usize, usize, &str)> = edits
+        .iter()
+        .map(|e| {
+            (
+                idx.offset_at(original, e.range.start),
+                idx.offset_at(original, e.range.end),
+                e.new_text.as_str(),
+            )
+        })
+        .collect();
+    byte_edits.sort_by(|a, b| b.0.cmp(&a.0));
+    let mut out = original.to_string();
+    for (s, e, rep) in byte_edits {
+        out.replace_range(s..e, rep);
+    }
+    out
+}
+
+#[test]
+fn lifecycle_and_stdio_framing_against_pc_lsp_binary() {
+    let bin = env!("CARGO_BIN_EXE_pc-lsp");
+    let root = repo_root();
+    let card_path = root.join("examples/paperclip/card.pc");
+    let card_uri = path_to_uri(&card_path.to_string_lossy());
+    let card_text = fs::read_to_string(&card_path).expect("read card.pc");
+
+    let mut child = Command::new(bin)
+        .arg("--stdio")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn pc-lsp");
+
+    let mut writer = BufWriter::new(child.stdin.take().unwrap());
+    let mut reader = BufReader::new(child.stdout.take().unwrap());
+
+    // 1. initialize
+    write_message(
+        &mut writer,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "rootUri": path_to_uri(&root.to_string_lossy()),
+                "capabilities": {}
+            }
+        }),
+    )
+    .unwrap();
+    let init_msg = read_message(&mut reader).unwrap().expect("init response");
+    assert_eq!(init_msg["id"], 1);
+    assert_eq!(init_msg["result"]["serverInfo"]["name"], "pc-lsp");
+    assert_eq!(init_msg["result"]["capabilities"]["colorProvider"], true);
+    assert_eq!(
+        init_msg["result"]["capabilities"]["documentFormattingProvider"],
+        true
+    );
+
+    // 2. initialized + didOpen -> receive publishDiagnostics
+    write_message(
+        &mut writer,
+        &json!({ "jsonrpc": "2.0", "method": "initialized", "params": {} }),
+    )
+    .unwrap();
+    write_message(
+        &mut writer,
+        &json!({
+            "jsonrpc": "2.0",
+            "method": "textDocument/didOpen",
+            "params": {
+                "textDocument": {
+                    "uri": card_uri,
+                    "languageId": "paperclip",
+                    "version": 1,
+                    "text": card_text
+                }
+            }
+        }),
+    )
+    .unwrap();
+    let diag_notif = read_message(&mut reader).unwrap().expect("diagnostics notification");
+    assert_eq!(diag_notif["method"], "textDocument/publishDiagnostics");
+    assert_eq!(diag_notif["params"]["uri"], card_uri);
+
+    // 3. documentSymbol
+    write_message(
+        &mut writer,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "textDocument/documentSymbol",
+            "params": { "textDocument": { "uri": card_uri } }
+        }),
+    )
+    .unwrap();
+    let sym_resp = read_message(&mut reader).unwrap().expect("documentSymbol resp");
+    assert_eq!(sym_resp["id"], 2);
+    let syms: Vec<DocumentSymbol> = serde_json::from_value(sym_resp["result"].clone()).unwrap();
+    assert!(syms.iter().any(|s| s.name == "HeroCard"));
+
+    // 4. shutdown + exit -> clean exit code 0
+    write_message(
+        &mut writer,
+        &json!({ "jsonrpc": "2.0", "id": 3, "method": "shutdown", "params": null }),
+    )
+    .unwrap();
+    let shutdown_resp = read_message(&mut reader).unwrap().expect("shutdown resp");
+    assert_eq!(shutdown_resp["id"], 3);
+    assert!(shutdown_resp["result"].is_null());
+
+    write_message(
+        &mut writer,
+        &json!({ "jsonrpc": "2.0", "method": "exit", "params": null }),
+    )
+    .unwrap();
+    drop(writer);
+
+    let status = child.wait().expect("wait pc-lsp");
+    assert!(status.success(), "expected exit 0, got {status:?}");
+}
+
+#[test]
+fn diagnostics_parse_and_semantic_live_overlay() {
+    let root = repo_root();
+    let mut server = LspServer::new();
+    init_server(&mut server, &root);
+
+    // Valid real files should have zero errors
+    let card_path = root.join("examples/paperclip/card.pc");
+    let (card_uri, card_text, notifs) = open_file(&mut server, &card_path);
+    let card_diags = notifs[0]["params"]["diagnostics"].as_array().unwrap();
+    let card_errors: Vec<&Value> = card_diags
+        .iter()
+        .filter(|d| d["severity"] == 1)
+        .collect();
+    assert!(
+        card_errors.is_empty(),
+        "expected zero errors on card.pc, got: {card_errors:?}"
+    );
+
+    let prim_path = root.join("libs/ui/src/studio-ui.dotproj/pc/primitives.pc");
+    let (_, _, prim_notifs) = open_file(&mut server, &prim_path);
+    let prim_diags = prim_notifs[0]["params"]["diagnostics"].as_array().unwrap();
+    let prim_errors: Vec<&Value> = prim_diags.iter().filter(|d| d["severity"] == 1).collect();
+    assert!(
+        prim_errors.is_empty(),
+        "expected zero errors on primitives.pc, got: {prim_errors:?}"
+    );
+
+    // Syntax error via didChange
+    let broken_syntax = format!("{card_text}\npublic component Broken {{\n  render div {{\n");
+    let notifs = server.handle_message(json!({
+        "jsonrpc": "2.0",
+        "method": "textDocument/didChange",
+        "params": {
+            "textDocument": { "uri": card_uri, "version": 2 },
+            "contentChanges": [{ "text": broken_syntax }]
+        }
+    }));
+    let card_pub = notifs
+        .iter()
+        .find(|n| n["params"]["uri"] == card_uri)
+        .unwrap();
+    let syntax_diags = card_pub["params"]["diagnostics"].as_array().unwrap();
+    assert!(
+        syntax_diags
+            .iter()
+            .any(|d| d["code"] == "pc.syntax_error" && d["severity"] == 1),
+        "expected pc.syntax_error, got: {syntax_diags:?}"
+    );
+
+    // Multi-file semantic error: undefined token `midnight.nonExistentGlow`
+    let bad_tok_src = card_text.replace("var(midnight.hot2)", "var(midnight.nonExistentGlow)");
+    let notifs = server.handle_message(json!({
+        "jsonrpc": "2.0",
+        "method": "textDocument/didChange",
+        "params": {
+            "textDocument": { "uri": card_uri, "version": 3 },
+            "contentChanges": [{ "text": bad_tok_src }]
+        }
+    }));
+    let card_pub = notifs
+        .iter()
+        .find(|n| n["params"]["uri"] == card_uri)
+        .unwrap();
+    let sem_diags = card_pub["params"]["diagnostics"].as_array().unwrap();
+    assert!(
+        sem_diags
+            .iter()
+            .any(|d| d["severity"] == 1 && d["message"].as_str().unwrap_or("").contains("nonExistentGlow")),
+        "expected semantic error for undefined token, got: {sem_diags:?}"
+    );
+
+    // Unsaved overlay edit in midnight.pc defining `nonExistentGlow` immediately resolves the error in card.pc!
+    let midnight_path = root.join("examples/paperclip/themes/midnight.pc");
+    let (midnight_uri, midnight_text, _) = open_file(&mut server, &midnight_path);
+    let updated_midnight = format!("{midnight_text}\npublic token nonExistentGlow = #00ffaa\n");
+    let notifs = server.handle_message(json!({
+        "jsonrpc": "2.0",
+        "method": "textDocument/didChange",
+        "params": {
+            "textDocument": { "uri": midnight_uri, "version": 2 },
+            "contentChanges": [{ "text": updated_midnight }]
+        }
+    }));
+    let card_pub = notifs
+        .iter()
+        .find(|n| n["params"]["uri"] == card_uri)
+        .unwrap();
+    let resolved_errors: Vec<&Value> = card_pub["params"]["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|d| d["severity"] == 1)
+        .collect();
+    assert!(
+        resolved_errors.is_empty(),
+        "expected error to clear after unsaved overlay edit in midnight.pc, got: {resolved_errors:?}"
+    );
+
+    // didClose clears diagnostics
+    let close_notifs = server.handle_message(json!({
+        "jsonrpc": "2.0",
+        "method": "textDocument/didClose",
+        "params": { "textDocument": { "uri": card_uri } }
+    }));
+    assert_eq!(close_notifs[0]["params"]["diagnostics"], json!([]));
+}
+
+#[test]
+fn completions_tokens_mixins_props_variants_and_css() {
+    let root = repo_root();
+    let mut server = LspServer::new();
+    init_server(&mut server, &root);
+
+    let card_path = root.join("examples/paperclip/card.pc");
+    let (card_uri, card_text, _) = open_file(&mut server, &card_path);
+
+    // 1. Token completions inside `var(midnight.`
+    let edited_var = card_text.replace("border-color: var(midnight.hot2)", "border-color: var(midnight.");
+    server.handle_message(json!({
+        "jsonrpc": "2.0",
+        "method": "textDocument/didChange",
+        "params": {
+            "textDocument": { "uri": card_uri, "version": 2 },
+            "contentChanges": [{ "text": edited_var }]
+        }
+    }));
+    let pos = {
+        let mut p = find_pos(&edited_var, "var(midnight.");
+        p.character += "var(midnight.".len() as u32;
+        p
+    };
+    let resp = server.handle_message(json!({
+        "jsonrpc": "2.0",
+        "id": 10,
+        "method": "textDocument/completion",
+        "params": { "textDocument": { "uri": card_uri }, "position": pos }
+    }));
+    let items: Vec<CompletionItem> = serde_json::from_value(resp[0]["result"].clone()).unwrap();
+    assert!(items.iter().any(|i| i.label == "hot2" && i.kind == 16));
+    assert!(items.iter().any(|i| i.label == "ink" && i.detail.as_deref() == Some("#c9a3ea")));
+    assert!(items.iter().any(|i| i.label == "cyan"));
+
+    // 2. Style mixin completions after `style extends web.`
+    let edited_ext = card_text.replace("style extends web.panelSurface {", "style extends web.");
+    server.handle_message(json!({
+        "jsonrpc": "2.0",
+        "method": "textDocument/didChange",
+        "params": {
+            "textDocument": { "uri": card_uri, "version": 3 },
+            "contentChanges": [{ "text": edited_ext }]
+        }
+    }));
+    let pos = {
+        let mut p = find_pos(&edited_ext, "style extends web.");
+        p.character += "style extends web.".len() as u32;
+        p
+    };
+    let resp = server.handle_message(json!({
+        "jsonrpc": "2.0",
+        "id": 11,
+        "method": "textDocument/completion",
+        "params": { "textDocument": { "uri": card_uri }, "position": pos }
+    }));
+    let items: Vec<CompletionItem> = serde_json::from_value(resp[0]["result"].clone()).unwrap();
+    assert!(items.iter().any(|i| i.label == "panelSurface"));
+    assert!(items.iter().any(|i| i.label == "monoCaption"));
+
+    // 3. Component prop & variant completions inside `HeroCard(`
+    let edited_call = card_text.replace(
+        "HeroCard(title: \"Currents — Paperclip\", subtitle: \"Multi-Target\", primary: true)",
+        "HeroCard(",
+    );
+    server.handle_message(json!({
+        "jsonrpc": "2.0",
+        "method": "textDocument/didChange",
+        "params": {
+            "textDocument": { "uri": card_uri, "version": 4 },
+            "contentChanges": [{ "text": edited_call }]
+        }
+    }));
+    let pos = {
+        let mut p = find_pos(&edited_call, "HeroCard(");
+        p.character += "HeroCard(".len() as u32;
+        p
+    };
+    let resp = server.handle_message(json!({
+        "jsonrpc": "2.0",
+        "id": 12,
+        "method": "textDocument/completion",
+        "params": { "textDocument": { "uri": card_uri }, "position": pos }
+    }));
+    let items: Vec<CompletionItem> = serde_json::from_value(resp[0]["result"].clone()).unwrap();
+    assert!(items.iter().any(|i| i.label == "title"));
+    assert!(items.iter().any(|i| i.label == "subtitle"));
+    assert!(items.iter().any(|i| i.label == "primary"));
+    assert!(items.iter().any(|i| i.label == "stirred"));
+
+    // 4. Variant completions inside `style variant `
+    let edited_var_sel = card_text.replace("style variant narrow {", "style variant ");
+    server.handle_message(json!({
+        "jsonrpc": "2.0",
+        "method": "textDocument/didChange",
+        "params": {
+            "textDocument": { "uri": card_uri, "version": 5 },
+            "contentChanges": [{ "text": edited_var_sel }]
+        }
+    }));
+    let pos = {
+        let mut p = find_pos(&edited_var_sel, "style variant \n");
+        p.character += "style variant ".len() as u32;
+        p
+    };
+    let resp = server.handle_message(json!({
+        "jsonrpc": "2.0",
+        "id": 13,
+        "method": "textDocument/completion",
+        "params": { "textDocument": { "uri": card_uri }, "position": pos }
+    }));
+    let items: Vec<CompletionItem> = serde_json::from_value(resp[0]["result"].clone()).unwrap();
+    assert!(items.iter().any(|i| i.label == "primary"));
+    assert!(items.iter().any(|i| i.label == "narrow"));
+    assert!(items.iter().any(|i| i.label == "stirred"));
+
+    // 5. CSS property completions inside `style {`
+    let edited_css = card_text.replace("      gap: 16px", "      ");
+    server.handle_message(json!({
+        "jsonrpc": "2.0",
+        "method": "textDocument/didChange",
+        "params": {
+            "textDocument": { "uri": card_uri, "version": 6 },
+            "contentChanges": [{ "text": edited_css }]
+        }
+    }));
+    let pos = {
+        let p = find_pos(&edited_css, "      \n      padding: 20px 24px");
+        Position {
+            line: p.line,
+            character: 6,
+        }
+    };
+    let resp = server.handle_message(json!({
+        "jsonrpc": "2.0",
+        "id": 14,
+        "method": "textDocument/completion",
+        "params": { "textDocument": { "uri": card_uri }, "position": pos }
+    }));
+    let items: Vec<CompletionItem> = serde_json::from_value(resp[0]["result"].clone()).unwrap();
+    assert!(items.iter().any(|i| i.label == "display"));
+    assert!(items.iter().any(|i| i.label == "border-color"));
+    assert!(items.iter().any(|i| i.label == "padding"));
+}
+
+#[test]
+fn document_colors_and_presentations_for_hex_rgba_and_tokens() {
+    let root = repo_root();
+    let mut server = LspServer::new();
+    init_server(&mut server, &root);
+
+    // 1. Hex literals in midnight.pc
+    let midnight_path = root.join("examples/paperclip/themes/midnight.pc");
+    let (midnight_uri, _, _) = open_file(&mut server, &midnight_path);
+    let resp = server.handle_message(json!({
+        "jsonrpc": "2.0",
+        "id": 20,
+        "method": "textDocument/documentColor",
+        "params": { "textDocument": { "uri": midnight_uri } }
+    }));
+    let colors: Vec<ColorInformation> = serde_json::from_value(resp[0]["result"].clone()).unwrap();
+    assert!(
+        colors.len() >= 18,
+        "expected >= 18 hex color swatches in midnight.pc, got {}",
+        colors.len()
+    );
+
+    // 2. Resolved `var(midnight.hot2)` (#ff5a93) and `rgba(...)` in card.pc
+    let card_path = root.join("examples/paperclip/card.pc");
+    let (card_uri, card_text, _) = open_file(&mut server, &card_path);
+    let resp = server.handle_message(json!({
+        "jsonrpc": "2.0",
+        "id": 21,
+        "method": "textDocument/documentColor",
+        "params": { "textDocument": { "uri": card_uri } }
+    }));
+    let card_colors: Vec<ColorInformation> =
+        serde_json::from_value(resp[0]["result"].clone()).unwrap();
+    let hot2_pos = find_pos(&card_text, "var(midnight.hot2)");
+    let hot2_swatch = card_colors
+        .iter()
+        .find(|c| c.range.start == hot2_pos)
+        .expect("expected inline color swatch on var(midnight.hot2)");
+    // #ff5a93 -> (255, 90, 147)
+    assert!((hot2_swatch.color.red - 1.0).abs() < 0.01);
+    assert!((hot2_swatch.color.green - (90.0 / 255.0)).abs() < 0.01);
+    assert!((hot2_swatch.color.blue - (147.0 / 255.0)).abs() < 0.01);
+
+    // 3. Bare token refs (`theme.faint`, `theme.glass`) & hex in Studio primitives.pc
+    let prim_path = root.join("libs/ui/src/studio-ui.dotproj/pc/primitives.pc");
+    let (prim_uri, prim_text, _) = open_file(&mut server, &prim_path);
+    let resp = server.handle_message(json!({
+        "jsonrpc": "2.0",
+        "id": 22,
+        "method": "textDocument/documentColor",
+        "params": { "textDocument": { "uri": prim_uri } }
+    }));
+    let prim_colors: Vec<ColorInformation> =
+        serde_json::from_value(resp[0]["result"].clone()).unwrap();
+    let faint_pos = find_pos(&prim_text, "theme.faint");
+    assert!(
+        prim_colors.iter().any(|c| c.range.start == faint_pos),
+        "expected swatch for bare color token theme.faint"
+    );
+
+    // 4. Color presentations include hex, rgb, and matching `var(midnight.hot2)` token!
+    let resp = server.handle_message(json!({
+        "jsonrpc": "2.0",
+        "id": 23,
+        "method": "textDocument/colorPresentation",
+        "params": {
+            "textDocument": { "uri": card_uri },
+            "color": LspColor { red: 1.0, green: 90.0 / 255.0, blue: 147.0 / 255.0, alpha: 1.0 },
+            "range": hot2_swatch.range
+        }
+    }));
+    let pres: Vec<ColorPresentation> = serde_json::from_value(resp[0]["result"].clone()).unwrap();
+    assert!(pres.iter().any(|p| p.label == "#ff5a93"));
+    assert!(pres.iter().any(|p| p.label == "rgb(255, 90, 147)"));
+    assert!(pres.iter().any(|p| p.label == "var(midnight.hot2)"));
+}
+
+#[test]
+fn hover_and_goto_definition_across_files() {
+    let root = repo_root();
+    let mut server = LspServer::new();
+    init_server(&mut server, &root);
+
+    let card_path = root.join("examples/paperclip/card.pc");
+    let (card_uri, card_text, _) = open_file(&mut server, &card_path);
+
+    // Hover on `var(midnight.hot2)` -> shows `#ff5a93`
+    let pos = find_pos(&card_text, "midnight.hot2");
+    let hover_pos = Position {
+        line: pos.line,
+        character: pos.character + "midnight.".len() as u32 + 1,
+    };
+    let resp = server.handle_message(json!({
+        "jsonrpc": "2.0",
+        "id": 30,
+        "method": "textDocument/hover",
+        "params": { "textDocument": { "uri": card_uri }, "position": hover_pos }
+    }));
+    let hv: Hover = serde_json::from_value(resp[0]["result"].clone()).unwrap();
+    assert!(hv.contents.value.contains("#ff5a93"), "hover: {}", hv.contents.value);
+
+    // Hover on `web.panelSurface` -> shows mixin style declarations
+    let mix_pos = find_pos(&card_text, "web.panelSurface");
+    let mix_leaf = Position {
+        line: mix_pos.line,
+        character: mix_pos.character + 6,
+    };
+    let resp = server.handle_message(json!({
+        "jsonrpc": "2.0",
+        "id": 31,
+        "method": "textDocument/hover",
+        "params": { "textDocument": { "uri": card_uri }, "position": mix_leaf }
+    }));
+    let hv: Hover = serde_json::from_value(resp[0]["result"].clone()).unwrap();
+    assert!(hv.contents.value.contains("panelSurface"));
+    assert!(hv.contents.value.contains("background"));
+
+    // Hover on `HeroCard` -> shows props & variants
+    let comp_pos = find_pos(&card_text, "HeroCard(title:");
+    let resp = server.handle_message(json!({
+        "jsonrpc": "2.0",
+        "id": 32,
+        "method": "textDocument/hover",
+        "params": { "textDocument": { "uri": card_uri }, "position": comp_pos }
+    }));
+    let hv: Hover = serde_json::from_value(resp[0]["result"].clone()).unwrap();
+    assert!(hv.contents.value.contains("HeroCard"));
+    assert!(hv.contents.value.contains("title"));
+    assert!(hv.contents.value.contains("stirred"));
+
+    // Go-to-definition on import path `"./themes/midnight.pc"` -> midnight.pc
+    let imp_pos = find_pos(&card_text, "\"./themes/midnight.pc\"");
+    let resp = server.handle_message(json!({
+        "jsonrpc": "2.0",
+        "id": 33,
+        "method": "textDocument/definition",
+        "params": { "textDocument": { "uri": card_uri }, "position": imp_pos }
+    }));
+    let loc: Location = serde_json::from_value(resp[0]["result"].clone()).unwrap();
+    assert!(uri_to_path(&loc.uri).ends_with("examples/paperclip/themes/midnight.pc"));
+
+    // Go-to-definition on `midnight.hot2` -> exact line in midnight.pc
+    let resp = server.handle_message(json!({
+        "jsonrpc": "2.0",
+        "id": 34,
+        "method": "textDocument/definition",
+        "params": { "textDocument": { "uri": card_uri }, "position": hover_pos }
+    }));
+    let loc: Location = serde_json::from_value(resp[0]["result"].clone()).unwrap();
+    assert!(uri_to_path(&loc.uri).ends_with("examples/paperclip/themes/midnight.pc"));
+    assert_eq!(loc.range.start.line, 9); // 0-based line 9 = line 10 `public token hot2 = #ff5a93`
+
+    // Go-to-definition on `web.panelSurface` -> web-styles.pc
+    let resp = server.handle_message(json!({
+        "jsonrpc": "2.0",
+        "id": 35,
+        "method": "textDocument/definition",
+        "params": { "textDocument": { "uri": card_uri }, "position": mix_leaf }
+    }));
+    let loc: Location = serde_json::from_value(resp[0]["result"].clone()).unwrap();
+    assert!(uri_to_path(&loc.uri).ends_with("examples/paperclip/themes/web-styles.pc"));
+    assert_eq!(loc.range.start.line, 6);
+
+    // Go-to-definition on `currents.Currents` -> currents.pc
+    let cur_pos = find_pos(&card_text, "currents.Currents");
+    let cur_leaf = Position {
+        line: cur_pos.line,
+        character: cur_pos.character + "currents.".len() as u32 + 1,
+    };
+    let resp = server.handle_message(json!({
+        "jsonrpc": "2.0",
+        "id": 36,
+        "method": "textDocument/definition",
+        "params": { "textDocument": { "uri": card_uri }, "position": cur_leaf }
+    }));
+    let loc: Location = serde_json::from_value(resp[0]["result"].clone()).unwrap();
+    assert!(uri_to_path(&loc.uri).ends_with("examples/paperclip/currents.pc"));
+
+    // Go-to-definition on `primary` in `style variant primary + hovered` -> `variant primary`
+    let var_use = find_pos(&card_text, "    style variant primary");
+    let var_leaf = Position {
+        line: var_use.line,
+        character: var_use.character + "    style variant ".len() as u32 + 1,
+    };
+    let resp = server.handle_message(json!({
+        "jsonrpc": "2.0",
+        "id": 37,
+        "method": "textDocument/definition",
+        "params": { "textDocument": { "uri": card_uri }, "position": var_leaf }
+    }));
+    let loc: Location = serde_json::from_value(resp[0]["result"].clone()).unwrap();
+    assert_eq!(loc.uri, card_uri);
+    assert_eq!(loc.range.start.line, 18); // line 19 `  variant primary`
+
+    // Studio UI: hover on `theme.bg` / definition on `theme.light` in primitives.pc
+    let prim_path = root.join("libs/ui/src/studio-ui.dotproj/pc/primitives.pc");
+    let (prim_uri, prim_text, _) = open_file(&mut server, &prim_path);
+    let light_pos = find_pos(&prim_text, "theme.light");
+    let light_leaf = Position {
+        line: light_pos.line,
+        character: light_pos.character + "theme.".len() as u32 + 1,
+    };
+    let resp = server.handle_message(json!({
+        "jsonrpc": "2.0",
+        "id": 38,
+        "method": "textDocument/definition",
+        "params": { "textDocument": { "uri": prim_uri }, "position": light_leaf }
+    }));
+    let loc: Location = serde_json::from_value(resp[0]["result"].clone()).unwrap();
+    assert!(uri_to_path(&loc.uri).ends_with("libs/ui/src/studio-ui.dotproj/pc/tokens.pc"));
+}
+
+#[test]
+fn prepare_rename_and_cross_file_rename_tokens_mixins_components_variants() {
+    let tmp = std::env::temp_dir().join(format!("pc-lsp-rename-test-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+
+    let tokens_path = tmp.join("tokens.pc");
+    let styles_path = tmp.join("styles.pc");
+    let card_path = tmp.join("card.pc");
+
+    let tokens_src = r#"public token hot2 = #ff5a93
+public token ink = #f3f2ed
+"#;
+    let styles_src = r#"target html
+
+import "./tokens.pc" as tok
+
+public style panelSurface {
+  color: var(tok.ink)
+  border-color: var(tok.hot2)
+}
+"#;
+    let card_src = r#"target html
+
+import "./tokens.pc" as tok
+import "./styles.pc" as st
+
+public component HeroCard {
+  variant primary
+
+  render div root {
+    style extends st.panelSurface {
+      color: var(tok.hot2)
+    }
+    style variant primary {
+      background: var(tok.hot2)
+    }
+  }
+}
+
+HeroCard(primary: true)
+"#;
+
+    fs::write(&tokens_path, tokens_src).unwrap();
+    fs::write(&styles_path, styles_src).unwrap();
+    fs::write(&card_path, card_src).unwrap();
+
+    let mut server = LspServer::new();
+    init_server(&mut server, &tmp);
+    let (card_uri, _, _) = open_file(&mut server, &card_path);
+    let tokens_uri = path_to_uri(&tokens_path.to_string_lossy());
+    let styles_uri = path_to_uri(&styles_path.to_string_lossy());
+
+    // 1. Cross-file token rename (`hot2` -> `accentPink`) triggered from `card.pc`
+    let tok_pos = find_pos(card_src, "tok.hot2");
+    let tok_leaf = Position {
+        line: tok_pos.line,
+        character: tok_pos.character + "tok.".len() as u32 + 1,
+    };
+    let prep = server.handle_message(json!({
+        "jsonrpc": "2.0",
+        "id": 40,
+        "method": "textDocument/prepareRename",
+        "params": { "textDocument": { "uri": card_uri }, "position": tok_leaf }
+    }));
+    let prep_res: PrepareRenameResponse = serde_json::from_value(prep[0]["result"].clone()).unwrap();
+    assert_eq!(prep_res.placeholder, "hot2");
+
+    let ren = server.handle_message(json!({
+        "jsonrpc": "2.0",
+        "id": 41,
+        "method": "textDocument/rename",
+        "params": {
+            "textDocument": { "uri": card_uri },
+            "position": tok_leaf,
+            "newName": "accentPink"
+        }
+    }));
+    let edit: WorkspaceEdit = serde_json::from_value(ren[0]["result"].clone()).unwrap();
+    assert!(edit.changes.contains_key(&tokens_uri), "must update tokens.pc");
+    assert!(edit.changes.contains_key(&styles_uri), "must update styles.pc");
+    assert!(edit.changes.contains_key(&card_uri), "must update card.pc");
+
+    let new_tokens = apply_edits(tokens_src, &edit.changes[&tokens_uri]);
+    let new_styles = apply_edits(styles_src, &edit.changes[&styles_uri]);
+    let new_card = apply_edits(card_src, &edit.changes[&card_uri]);
+    assert!(new_tokens.contains("public token accentPink = #ff5a93"));
+    assert!(new_styles.contains("border-color: var(tok.accentPink)"));
+    assert_eq!(new_card.matches("var(tok.accentPink)").count(), 2);
+
+    // 2. Cross-file style mixin rename (`panelSurface` -> `cardSurface`)
+    let mix_pos = find_pos(card_src, "st.panelSurface");
+    let mix_leaf = Position {
+        line: mix_pos.line,
+        character: mix_pos.character + "st.".len() as u32 + 2,
+    };
+    let ren = server.handle_message(json!({
+        "jsonrpc": "2.0",
+        "id": 42,
+        "method": "textDocument/rename",
+        "params": {
+            "textDocument": { "uri": card_uri },
+            "position": mix_leaf,
+            "newName": "cardSurface"
+        }
+    }));
+    let edit: WorkspaceEdit = serde_json::from_value(ren[0]["result"].clone()).unwrap();
+    assert!(apply_edits(styles_src, &edit.changes[&styles_uri]).contains("public style cardSurface"));
+    assert!(apply_edits(card_src, &edit.changes[&card_uri]).contains("style extends st.cardSurface"));
+
+    // 3. Component rename (`HeroCard` -> `FeatureCard`)
+    let comp_pos = find_pos_nth(card_src, "HeroCard", 1);
+    let ren = server.handle_message(json!({
+        "jsonrpc": "2.0",
+        "id": 43,
+        "method": "textDocument/rename",
+        "params": {
+            "textDocument": { "uri": card_uri },
+            "position": comp_pos,
+            "newName": "FeatureCard"
+        }
+    }));
+    let edit: WorkspaceEdit = serde_json::from_value(ren[0]["result"].clone()).unwrap();
+    let renamed_card = apply_edits(card_src, &edit.changes[&card_uri]);
+    assert!(renamed_card.contains("public component FeatureCard"));
+    assert!(renamed_card.contains("FeatureCard(primary: true)"));
+
+    // 4. Variant rename (`primary` -> `featured`)
+    let var_pos = find_pos(card_src, "variant primary");
+    let var_leaf = Position {
+        line: var_pos.line,
+        character: var_pos.character + "variant ".len() as u32 + 1,
+    };
+    let ren = server.handle_message(json!({
+        "jsonrpc": "2.0",
+        "id": 44,
+        "method": "textDocument/rename",
+        "params": {
+            "textDocument": { "uri": card_uri },
+            "position": var_leaf,
+            "newName": "featured"
+        }
+    }));
+    let edit: WorkspaceEdit = serde_json::from_value(ren[0]["result"].clone()).unwrap();
+    let renamed_var = apply_edits(card_src, &edit.changes[&card_uri]);
+    assert!(renamed_var.contains("variant featured"));
+    assert!(renamed_var.contains("style variant featured"));
+    assert!(renamed_var.contains("HeroCard(featured: true)"));
+
+    // 5. Invalid identifier rejected cleanly
+    let bad_ren = server.handle_message(json!({
+        "jsonrpc": "2.0",
+        "id": 45,
+        "method": "textDocument/rename",
+        "params": {
+            "textDocument": { "uri": card_uri },
+            "position": var_leaf,
+            "newName": "123bad"
+        }
+    }));
+    assert!(bad_ren[0].get("error").is_some());
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn formatting_matches_pc_fmt_exact_parity() {
+    let mut server = LspServer::new();
+    let root = repo_root();
+    init_server(&mut server, &root);
+
+    let ugly = "target html\npublic   component   MiniCard{\nprop title=\"Hello\"\nrender div root{\nstyle{\npadding:12px\ncolor:#fff\n}\ntext title\n}\n}\n";
+    let virtual_path = root.join("examples/paperclip/__fmt_test.pc");
+    let uri = path_to_uri(&virtual_path.to_string_lossy());
+
+    server.handle_message(json!({
+        "jsonrpc": "2.0",
+        "method": "textDocument/didOpen",
+        "params": {
+            "textDocument": {
+                "uri": uri,
+                "languageId": "paperclip",
+                "version": 1,
+                "text": ugly
+            }
+        }
+    }));
+
+    let resp = server.handle_message(json!({
+        "jsonrpc": "2.0",
+        "id": 50,
+        "method": "textDocument/formatting",
+        "params": {
+            "textDocument": { "uri": uri },
+            "options": { "tabSize": 2, "insertSpaces": true }
+        }
+    }));
+    let edits: Vec<TextEdit> = serde_json::from_value(resp[0]["result"].clone()).unwrap();
+    assert_eq!(edits.len(), 1);
+    let formatted_via_lsp = apply_edits(ugly, &edits);
+    let formatted_via_pc_fmt =
+        paperclip::format_source(ugly, &uri_to_path(&uri)).expect("format_source");
+    assert_eq!(
+        formatted_via_lsp, formatted_via_pc_fmt,
+        "LSP formatting must match pc-fmt byte-for-byte"
+    );
+
+    // Formatting an already-formatted buffer produces zero edits
+    server.handle_message(json!({
+        "jsonrpc": "2.0",
+        "method": "textDocument/didChange",
+        "params": {
+            "textDocument": { "uri": uri, "version": 2 },
+            "contentChanges": [{ "text": formatted_via_lsp }]
+        }
+    }));
+    let resp2 = server.handle_message(json!({
+        "jsonrpc": "2.0",
+        "id": 51,
+        "method": "textDocument/formatting",
+        "params": {
+            "textDocument": { "uri": uri },
+            "options": { "tabSize": 2, "insertSpaces": true }
+        }
+    }));
+    let edits2: Vec<TextEdit> = serde_json::from_value(resp2[0]["result"].clone()).unwrap();
+    assert!(edits2.is_empty());
+}
+
+#[test]
+fn document_symbols_and_studio_codelenses() {
+    let root = repo_root();
+    let mut server = LspServer::new();
+    init_server(&mut server, &root);
+
+    let card_path = root.join("examples/paperclip/card.pc");
+    let (card_uri, _, _) = open_file(&mut server, &card_path);
+
+    // 1. Hierarchical documentSymbol
+    let resp = server.handle_message(json!({
+        "jsonrpc": "2.0",
+        "id": 60,
+        "method": "textDocument/documentSymbol",
+        "params": { "textDocument": { "uri": card_uri } }
+    }));
+    let syms: Vec<DocumentSymbol> = serde_json::from_value(resp[0]["result"].clone()).unwrap();
+    assert!(syms.iter().any(|s| s.name == "midnight"));
+    let hero = syms
+        .iter()
+        .find(|s| s.name == "HeroCard")
+        .expect("HeroCard symbol");
+    assert!(hero.children.iter().any(|c| c.name == "title"));
+    assert!(hero.children.iter().any(|c| c.name == "primary"));
+
+    fn assert_selection_contained(sym: &DocumentSymbol) {
+        assert!(
+            sym.selection_range.start >= sym.range.start && sym.selection_range.end <= sym.range.end,
+            "symbol `{}` selectionRange {:?} not contained in range {:?}",
+            sym.name,
+            sym.selection_range,
+            sym.range
+        );
+        for child in &sym.children {
+            assert_selection_contained(child);
+        }
+    }
+    for s in &syms {
+        assert_selection_contained(s);
+    }
+
+    // 2. Studio CodeLenses above `public component HeroCard` AND standalone `@frame` block
+    let resp = server.handle_message(json!({
+        "jsonrpc": "2.0",
+        "id": 61,
+        "method": "textDocument/codeLens",
+        "params": { "textDocument": { "uri": card_uri } }
+    }));
+    let lenses: Vec<CodeLens> = serde_json::from_value(resp[0]["result"].clone()).unwrap();
+    // 2 blocks (HeroCard + standalone @frame HeroCard preview) * 2 lenses = 4 lenses
+    assert_eq!(lenses.len(), 4, "expected 4 CodeLenses on card.pc, got: {lenses:?}");
+    assert_eq!(lenses[0].command.as_ref().unwrap().title, "Open in Dotwork Studio");
+    assert_eq!(lenses[0].command.as_ref().unwrap().command, "paperclip.openInStudio");
+    assert_eq!(lenses[1].command.as_ref().unwrap().title, "Preview Variants");
+    assert_eq!(lenses[1].command.as_ref().unwrap().command, "paperclip.previewVariants");
+    assert_eq!(lenses[2].command.as_ref().unwrap().title, "Open in Dotwork Studio");
+    assert_eq!(lenses[3].command.as_ref().unwrap().title, "Preview Variants");
+}

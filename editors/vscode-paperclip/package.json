@@ -1,0 +1,71 @@
+{
+  "name": "paperclip-lang",
+  "displayName": "Paperclip v2 (Dotwork)",
+  "description": "Language support, live diagnostics, color swatches, navigation, formatting, and Dotwork Studio CodeLenses for Paperclip v2 (.pc) files powered by pc-lsp.",
+  "version": "0.1.0",
+  "publisher": "dotwork",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.80.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Formatters",
+    "Linters"
+  ],
+  "activationEvents": [
+    "onLanguage:paperclip"
+  ],
+  "main": "./extension.js",
+  "contributes": {
+    "languages": [
+      {
+        "id": "paperclip",
+        "aliases": [
+          "Paperclip",
+          "paperclip"
+        ],
+        "extensions": [
+          ".pc"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "paperclip",
+        "scopeName": "source.paperclip",
+        "path": "./syntaxes/paperclip.tmLanguage.json"
+      }
+    ],
+    "configuration": {
+      "title": "Paperclip",
+      "properties": {
+        "paperclip.lspPath": {
+          "type": "string",
+          "default": "",
+          "description": "Explicit path to the `pc-lsp` binary. When empty, searches workspace `libs/rust/target/{release,debug}/pc-lsp` then `pc-lsp` on PATH."
+        },
+        "paperclip.studioUrl": {
+          "type": "string",
+          "default": "http://localhost:5173",
+          "description": "Base URL of the local Dotwork Studio web designer used by CodeLens actions."
+        }
+      }
+    },
+    "commands": [
+      {
+        "command": "paperclip.openInStudio",
+        "title": "Paperclip: Open in Dotwork Studio"
+      },
+      {
+        "command": "paperclip.previewVariants",
+        "title": "Paperclip: Preview Variants"
+      },
+      {
+        "command": "paperclip.restartServer",
+        "title": "Paperclip: Restart Language Server"
+      }
+    ]
+  }
+}
