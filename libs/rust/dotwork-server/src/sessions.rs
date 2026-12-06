@@ -455,7 +455,7 @@ impl SessionStore {
     }
 
     /// Convenience helper for AI agents (built-in Chat, MCP callers, CLI tools) to publish live
-    /// co-presence activity without bumping document revision.
+    /// co-presence activity atomically under one lock without wiping existing canvas selection.
     pub fn set_agent_activity(
         &self,
         session_id: &str,
@@ -464,7 +464,29 @@ impl SessionStore {
         activity: ParticipantActivity,
         ttl_ms: Option<u64>,
     ) {
-        self.set_agent_selection(session_id, agent_id, name, None, None, activity, ttl_ms);
+        let now = now_epoch_ms();
+        let emitted = {
+            let mut guard = self.sessions.write().expect("session lock");
+            guard.get_mut(session_id).map(|s| {
+                s.awareness.patch_activity(
+                    agent_id,
+                    ParticipantKind::Agent,
+                    name.to_string(),
+                    activity,
+                    ttl_ms,
+                    now,
+                );
+                (s.rev, s.awareness.active_list(now))
+            })
+        };
+        if let Some((rev, list)) = emitted {
+            self.emit(
+                session_id,
+                "presence_changed",
+                rev,
+                json!({ "participants": list }),
+            );
+        }
     }
 
     /// Unified multiplayer selection + activity publisher for AI agents — uses the EXACT same

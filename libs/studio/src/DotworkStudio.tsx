@@ -89,12 +89,22 @@ import type {
 import type { NoteItem } from './domains/notes/state.ts';
 import { FALLBACK_BOOK } from './domains/catalog/loader.ts';
 
-function waitAnimationFrames(count = 2): Promise<void> {
+function waitAnimationFrames(count = 2, maxWaitMs = 180): Promise<void> {
   return new Promise((resolve) => {
+    let settled = false;
     let remaining = count;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve();
+    };
+    // Guard against backgrounded/occluded WebView rAF throttling (macOS WKWebView)
+    const timer = setTimeout(finish, maxWaitMs);
     const step = () => {
+      if (settled) return;
       remaining -= 1;
-      if (remaining <= 0) resolve();
+      if (remaining <= 0) finish();
       else requestAnimationFrame(step);
     };
     requestAnimationFrame(step);

@@ -4,6 +4,7 @@ import { createMachine } from '@fourthplaces/machine';
 import { initialState, type DotworkState } from '../src/app/state.ts';
 import type { DotworkEvent } from '../src/app/events.ts';
 import { rootReducer } from '../src/app/reducer.ts';
+import { peerAccentColor } from '../src/session/peerSelection.ts';
 
 function makeMachine() {
   return createMachine<DotworkState, DotworkEvent>({
@@ -81,7 +82,52 @@ describe('Studio session domain reducer (pure @fourthplaces/machine slice)', () 
     m.dispatch({ type: 'session/followPeerToggled', peerId: 'agent:claude' });
     assert.equal(m.getState().session.followingPeerId, 'agent:claude');
 
-    // Peer disconnects → followingPeerId clears automatically
+    // When a brand-new artboard rect mounts while following, canvas automatically frames it
+    m.dispatch({
+      type: 'session/collaboratorsUpdated',
+      collaborators: [
+        {
+          id: 'agent:claude',
+          name: 'Claude',
+          kind: 'agent',
+          focus: {
+            selectedLayerId: 'frame:2',
+            selectedLayerName: 'StageChromeCanvas',
+            lockedParams: [],
+            layers: [],
+            controls: [],
+          },
+          activity: { status: 'proposing', label: 'Streaming StageChromeCanvas', targetScope: 'frame:2' },
+        },
+      ],
+    });
+    m.dispatch({
+      type: 'stage/rectsCaptured',
+      rects: {
+        'frame:1': { x: 344, y: 32, width: 300, height: 396 },
+        'frame:2': { x: 680, y: 32, width: 472, height: 224 },
+      },
+    });
+    const framedX = m.getState().canvas.transform.x;
+    assert.notEqual(framedX, 0, 'following peer must re-frame when new artboard rect arrives');
+
+    // Manual pan immediately disengages Follow mode so camera never fights the user
+    m.dispatch({
+      type: 'ui/canvasPanned',
+      delta: { x: 20, y: 10 },
+      mousePosition: { x: 500, y: 350 },
+      metaKey: false,
+      ctrlKey: false,
+    });
+    assert.equal(m.getState().session.followingPeerId, null);
+
+    // Deterministic collaborator colors are stable for any peer ID (human or AI)
+    assert.equal(peerAccentColor('ws:human-2').stroke, peerAccentColor('ws:human-2').stroke);
+    assert.ok(peerAccentColor('mcp:agent-1').stroke.startsWith('#'));
+
+    // Re-follow and verify peer disconnect clears followingPeerId cleanly
+    m.dispatch({ type: 'session/followPeerToggled', peerId: 'agent:claude' });
+    assert.equal(m.getState().session.followingPeerId, 'agent:claude');
     m.dispatch({ type: 'session/collaboratorsUpdated', collaborators: [] });
     assert.equal(m.getState().session.followingPeerId, null);
 

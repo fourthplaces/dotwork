@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import type { MouseEvent as ReactMouseEvent } from 'react';
 import type { Box, Point, Size, Transform } from '@dotwork/stage-protocol';
-import { Selectable } from './Selectable.tsx';
+import { Selectable, type SelectableAccentColor } from './Selectable.tsx';
 
 export type StagePinItem = {
   id: string;
@@ -24,7 +24,12 @@ export type ToolsLayerProps = {
   placingComment: boolean;
   selected: { id: string; label: string; box: Box } | null;
   highlighted: { id: string; label: string; box: Box } | null;
-  peerSelections?: Array<{ id: string; label: string; box: Box }>;
+  peerSelections?: Array<{
+    id: string;
+    label: string;
+    box: Box;
+    accentColor?: SelectableAccentColor;
+  }>;
   pins: StagePinItem[];
   draftPin: StageDraftPin | null;
   onCanvasClick: (point: Point, altKey: boolean) => void;
@@ -78,6 +83,7 @@ export function ToolsLayer(props: ToolsLayerProps) {
           box={peer.box}
           transform={props.transform}
           variant="peer"
+          accentColor={peer.accentColor}
         />
       ))}
 

@@ -161,6 +161,35 @@ impl AwarenessState {
         self.participants.insert(presence.id.clone(), presence);
     }
 
+    /// Atomically update a participant's activity while preserving any active canvas selection `focus`.
+    pub fn patch_activity(
+        &mut self,
+        participant_id: &str,
+        kind: ParticipantKind,
+        name: String,
+        activity: ParticipantActivity,
+        ttl_ms: Option<u64>,
+        now_ms: u64,
+    ) {
+        self.prune_expired(now_ms);
+        let existing_focus = self
+            .participants
+            .get(participant_id)
+            .and_then(|p| p.focus.clone());
+        self.participants.insert(
+            participant_id.to_string(),
+            ParticipantPresence {
+                id: participant_id.to_string(),
+                kind,
+                name,
+                focus: existing_focus,
+                activity: Some(activity),
+                updated_at_ms: now_ms,
+                ttl_ms,
+            },
+        );
+    }
+
     pub fn remove(&mut self, participant_id: &str) -> bool {
         self.participants.remove(participant_id).is_some()
     }

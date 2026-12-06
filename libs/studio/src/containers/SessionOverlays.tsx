@@ -1,5 +1,6 @@
 import { useDotwork, useSend } from '../app/hooks.ts';
 import type { DotworkSessionClient } from '../session/client.ts';
+import { peerAccentColor } from '../session/peerSelection.ts';
 import type { StudioRecentEdit } from '../session/types.ts';
 
 export function SessionOverlays(props: {
@@ -24,11 +25,13 @@ export function SessionOverlays(props: {
               null;
             const statusText = peer.activity?.label || peer.activity?.status || null;
             const isFollowing = followingPeerId === peer.id;
+            const accent = peerAccentColor(peer.id);
             return (
               <button
                 key={peer.id}
                 type="button"
                 className={`dw-presence-chip dw-presence-chip--${peer.kind}${isFollowing ? ' dw-presence-chip--following' : ''}`}
+                style={isFollowing ? { borderColor: accent.stroke } : undefined}
                 aria-pressed={isFollowing}
                 data-testid={`presence-chip-${peer.id}`}
                 title={
@@ -40,11 +43,17 @@ export function SessionOverlays(props: {
               >
                 <span
                   className={`dw-presence-dot${peer.kind === 'agent' ? ' dw-presence-dot--pulse' : ''}`}
+                  style={{ background: accent.stroke }}
                 />
                 <span className="dw-presence-name">{peer.name}</span>
                 {statusText ? <span className="dw-presence-meta">{statusText}</span> : null}
                 {scopeLabel ? <span className="dw-presence-scope">{scopeLabel}</span> : null}
-                <span className="dw-presence-follow">{isFollowing ? 'Following' : 'Follow'}</span>
+                <span
+                  className="dw-presence-follow"
+                  style={isFollowing ? { background: accent.chipBg, color: accent.chipInk } : undefined}
+                >
+                  {isFollowing ? 'Following' : 'Follow'}
+                </span>
               </button>
             );
           })}

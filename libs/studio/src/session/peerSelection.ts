@@ -2,7 +2,50 @@
 // Works identically for human peers and AI agents across both HTML DOM and normalized GPU/Brushwork engines.
 
 import { normalizedBoxToStage, type Box, type Size } from '@dotwork/stage-protocol';
-import type { ParticipantPresence } from './types.ts';
+import type { SelectableAccentColor } from '@dotwork/ui';
+import type { ParticipantPresence, PcLayerTree } from './types.ts';
+
+export type PeerAccentColor = SelectableAccentColor;
+
+const PEER_PALETTE: readonly SelectableAccentColor[] = [
+  { stroke: '#6ee7b7', chipBg: '#6ee7b7', chipInk: '#062119', glow: 'rgba(110, 231, 183, 0.28)' },
+  { stroke: '#7dd3fc', chipBg: '#7dd3fc', chipInk: '#082032', glow: 'rgba(125, 211, 252, 0.28)' },
+  { stroke: '#c4b5fd', chipBg: '#c4b5fd', chipInk: '#1e1038', glow: 'rgba(196, 181, 253, 0.28)' },
+  { stroke: '#fcd34d', chipBg: '#fcd34d', chipInk: '#2a1d04', glow: 'rgba(252, 211, 77, 0.28)' },
+  { stroke: '#fda4af', chipBg: '#fda4af', chipInk: '#2d0a12', glow: 'rgba(253, 164, 175, 0.28)' },
+];
+
+/** Single source of truth for whether a project renders through a DOM surface engine (`target html`). */
+export function isDomSurfaceProject(
+  project?: { surfaceKind?: 'canvas' | 'dom'; engine?: string } | null,
+): boolean {
+  return project?.surfaceKind === 'dom' || (project?.surfaceKind === undefined && project?.engine === 'html');
+}
+
+/** Resolve the AST target ID (`@frame` owner) for a root HTML artboard selection (`frame:N`). */
+export function resolveHtmlFrameTargetId(
+  entityId: string | null | undefined,
+  pcInterface: { components?: ReadonlyArray<{ name: string; rootSourceId?: string | null }> } | null,
+  pcTree: PcLayerTree | null,
+): string | null {
+  if (!entityId) return null;
+  const match = /^frame:(\d+)$/.exec(entityId);
+  if (!match) return null;
+  const frameIdx = Number(match[1]);
+  const comp = pcInterface?.components?.[frameIdx];
+  if (comp) return comp.rootSourceId || comp.name;
+  return pcTree?.nodes?.[frameIdx]?.sourceId ?? null;
+}
+
+/** Deterministic multiplayer collaborator color derived purely from peer ID (identical for humans & AI). */
+export function peerAccentColor(peerId: string): SelectableAccentColor {
+  let hash = 2166136261;
+  for (let i = 0; i < peerId.length; i++) {
+    hash ^= peerId.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return PEER_PALETTE[Math.abs(hash) % PEER_PALETTE.length]!;
+}
 
 export type ResolvedPeerSelection = {
   id: string;
@@ -11,6 +54,7 @@ export type ResolvedPeerSelection = {
   entityId: string | null;
   label: string;
   box: Box;
+  accentColor: SelectableAccentColor;
 };
 
 export function resolvePeerSelectionBoxes(params: {
@@ -88,6 +132,7 @@ export function resolvePeerSelectionBoxes(params: {
       entityId: matchedEntityId,
       label: `${peer.name} · ${activityHint}`,
       box: pixelBox,
+      accentColor: peerAccentColor(peer.id),
     });
   }
 

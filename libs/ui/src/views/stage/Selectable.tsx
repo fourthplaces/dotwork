@@ -2,11 +2,19 @@ import { useEffect, useRef, useState } from 'react';
 import type { PointerEvent as ReactPointerEvent } from 'react';
 import type { Box, Transform } from '@dotwork/stage-protocol';
 
+export type SelectableAccentColor = {
+  stroke: string;
+  chipBg: string;
+  chipInk: string;
+  glow: string;
+};
+
 export type SelectableProps = {
   label: string;
   box: Box;
   transform: Transform;
   variant: 'selected' | 'hover' | 'peer';
+  accentColor?: SelectableAccentColor;
   interactive?: boolean;
   onDragMove?: (
     dxScreen: number,
@@ -29,6 +37,7 @@ export function Selectable({
   box,
   transform,
   variant,
+  accentColor,
   interactive = false,
   onDragMove,
   onResize,
@@ -216,13 +225,28 @@ export function Selectable({
         top: `${screenTop}px`,
         width: `${screenWidth}px`,
         height: `${screenHeight}px`,
+        ...(variant === 'peer' && accentColor
+          ? {
+              borderColor: accentColor.stroke,
+              boxShadow: `0 0 0 1px rgba(10, 12, 16, 0.6), 0 0 18px ${accentColor.glow}`,
+            }
+          : null),
       }}
       onPointerDown={handleBodyPointerDown}
       onClick={(e) => {
         if (canInteract) e.stopPropagation();
       }}
     >
-      <span className="dw-selectable-chip">{label}</span>
+      <span
+        className="dw-selectable-chip"
+        style={
+          variant === 'peer' && accentColor
+            ? { background: accentColor.chipBg, color: accentColor.chipInk }
+            : undefined
+        }
+      >
+        {label}
+      </span>
 
       {canInteract ? (
         <>

@@ -13,6 +13,7 @@ import {
 } from '@dotwork/ui';
 import { gesturePathToSvgD, simplifyGesturePath } from '../session/agentUi.ts';
 import { splitPcLayerTree } from '../session/pcLayerTree.ts';
+import { isDomSurfaceProject, resolveHtmlFrameTargetId } from '../session/peerSelection.ts';
 import type { PcMutationOp } from '../session/types.ts';
 import { useDotwork, useSend } from '../app/hooks.ts';
 import {
@@ -127,19 +128,11 @@ export function Stage(props: {
   const canMoveSelected = Boolean(selected && selectedEntityX !== null && selectedEntityY !== null);
   const canResizeSelected = Boolean(selected && selectedEntitySize !== null);
 
-  const isSurfaceEngine =
-    project?.surfaceKind === 'dom' ||
-    (project?.surfaceKind === undefined && project?.engine === 'html');
-  const selectedHtmlFrameTargetId = (() => {
-    if (!isSurfaceEngine || !selected || !props.onPcLayerMutate) return null;
-    const match = /^frame:(\d+)$/.exec(selected.entity.id);
-    if (!match) return null;
-    const frameIdx = Number(match[1]);
-    const comp = pcInterface?.components?.[frameIdx];
-    if (comp) return comp.rootSourceId || comp.name;
-    const topNode = pcTree?.nodes?.[frameIdx];
-    return topNode?.sourceId ?? null;
-  })();
+  const isSurfaceEngine = isDomSurfaceProject(project);
+  const selectedHtmlFrameTargetId =
+    isSurfaceEngine && selected && props.onPcLayerMutate
+      ? resolveHtmlFrameTargetId(selected.entity.id, pcInterface, pcTree)
+      : null;
 
   const manifest = (baseBook as { layeredManifest?: LayeredManifest } | null)?.layeredManifest ?? null;
   const manifestLayers = manifest?.layers ?? [];

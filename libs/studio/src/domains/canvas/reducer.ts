@@ -1,6 +1,6 @@
 import type { Recipe } from '@fourthplaces/machine';
 import { centerTransformZoom, DEFAULT_TRANSFORM, type Box } from '@dotwork/stage-protocol';
-import { resolvePeerSelectionBoxes } from '../../session/peerSelection.ts';
+import { isDomSurfaceProject, resolvePeerSelectionBoxes } from '../../session/peerSelection.ts';
 import type { DotworkState } from '../../app/state.ts';
 import type { DotworkEvent } from '../../app/events.ts';
 
@@ -22,6 +22,25 @@ function frameBoxIntoCanvas(cv: DotworkState['canvas'], box: Box): void {
     x: Math.round(w / 2 - centerX * z),
     y: Math.round(h / 2 - centerY * z),
   };
+}
+
+function frameFollowedPeer(
+  draft: DotworkState,
+  collaborators: DotworkState['session']['collaborators'],
+  rects: DotworkState['stage']['rects'],
+  followId: string | null,
+): void {
+  if (!followId) return;
+  const proj = draft.workspace.projects.find((p) => p.id === draft.workspace.openProjectId);
+  const resolved = resolvePeerSelectionBoxes({
+    collaborators,
+    rects,
+    pcInterface: draft.stage.pcInterface,
+    entities: draft.stage.entities,
+    isSurfaceEngine: isDomSurfaceProject(proj),
+    stageSize: draft.canvas.size,
+  }).find((p) => p.peerId === followId);
+  if (resolved) frameBoxIntoCanvas(draft.canvas, resolved.box);
 }
 
 export const canvasReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) => {
@@ -104,36 +123,25 @@ export const canvasReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) 
         event.peerId === null || draft.session.followingPeerId === event.peerId
           ? null
           : event.peerId;
-      if (!nextFollowId) return;
-      const proj = draft.workspace.projects.find((p) => p.id === draft.workspace.openProjectId);
-      const isSurfaceEngine =
-        proj?.surfaceKind === 'dom' || (proj?.surfaceKind === undefined && proj?.engine === 'html');
-      const resolved = resolvePeerSelectionBoxes({
-        collaborators: draft.session.collaborators,
-        rects: draft.stage.rects,
-        pcInterface: draft.stage.pcInterface,
-        entities: draft.stage.entities,
-        isSurfaceEngine,
-        stageSize: cv.size,
-      }).find((p) => p.peerId === nextFollowId);
-      if (resolved) frameBoxIntoCanvas(cv, resolved.box);
+      frameFollowedPeer(draft, draft.session.collaborators, draft.stage.rects, nextFollowId);
       return;
     }
     case 'session/collaboratorsUpdated': {
-      const followId = draft.session.followingPeerId;
-      if (!followId) return;
-      const proj = draft.workspace.projects.find((p) => p.id === draft.workspace.openProjectId);
-      const isSurfaceEngine =
-        proj?.surfaceKind === 'dom' || (proj?.surfaceKind === undefined && proj?.engine === 'html');
-      const resolved = resolvePeerSelectionBoxes({
-        collaborators: event.collaborators,
-        rects: draft.stage.rects,
-        pcInterface: draft.stage.pcInterface,
-        entities: draft.stage.entities,
-        isSurfaceEngine,
-        stageSize: cv.size,
-      }).find((p) => p.peerId === followId);
-      if (resolved) frameBoxIntoCanvas(cv, resolved.box);
+      frameFollowedPeer(
+        draft,
+        event.collaborators,
+        draft.stage.rects,
+        draft.session.followingPeerId,
+      );
+      return;
+    }
+    case 'stage/rectsCaptured': {
+      frameFollowedPeer(
+        draft,
+        draft.session.collaborators,
+        event.rects,
+        draft.session.followingPeerId,
+      );
       return;
     }
     case 'ui/commentModeToggled': {

@@ -13,6 +13,7 @@ import type {
   RenderedEntity,
 } from '@dotwork/particle-host/protocol';
 import {
+  isDomSurfaceProject,
   resolvePeerSelectionBoxes,
   type ResolvedPeerSelection,
 } from '../session/peerSelection.ts';
@@ -143,14 +144,12 @@ export const selectHighlightedBox = (s: DotworkState): { entity: RenderedEntity;
 /** Live collaborator selection boxes in stage pixel space (shared identically by humans and AI). */
 export const selectPeerSelectionBoxes = (s: DotworkState): ResolvedPeerSelection[] => {
   const proj = selectActiveProject(s);
-  const isSurfaceEngine =
-    proj?.surfaceKind === 'dom' || (proj?.surfaceKind === undefined && proj?.engine === 'html');
   return resolvePeerSelectionBoxes({
     collaborators: s.session.collaborators,
     rects: s.stage.rects,
     pcInterface: s.stage.pcInterface,
     entities: s.stage.entities,
-    isSurfaceEngine,
+    isSurfaceEngine: isDomSurfaceProject(proj),
     stageSize: s.canvas.size,
   });
 };

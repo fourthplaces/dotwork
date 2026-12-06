@@ -3455,4 +3455,65 @@ public component StudioShowcase {
             && restored_json.contains("PrimitivesCanvas"),
         "abort must restore original 4-artboard studio-showcase.pc"
     );
+
+    // Unified multiplayer selection knob: `session_select` sets agent focus.selectedLayerId,
+    // `set_agent_activity` (e.g. `session_observe`) preserves it without wiping selection,
+    // and `set_agent_selection(..., None, ...)` clears it cleanly.
+    store.set_agent_selection(
+        &sid,
+        "mcp:agent-1",
+        "Antigravity",
+        Some("RightPanelCanvas".to_string()),
+        Some("RightPanelCanvas".to_string()),
+        dotwork_server::ParticipantActivity {
+            status: dotwork_server::ActivityStatus::Proposing,
+            label: Some("Designing Right Panel".to_string()),
+            target_scope: Some("RightPanelCanvas".to_string()),
+        },
+        Some(30_000),
+    );
+    store.set_agent_activity(
+        &sid,
+        "mcp:agent-1",
+        "Antigravity",
+        dotwork_server::ParticipantActivity {
+            status: dotwork_server::ActivityStatus::Observing,
+            label: Some("Observing canvas".to_string()),
+            target_scope: Some("RightPanelCanvas".to_string()),
+        },
+        Some(30_000),
+    );
+    let awareness_after_observe = store.awareness(&sid).expect("awareness");
+    let agent = awareness_after_observe
+        .iter()
+        .find(|p| p.id == "mcp:agent-1")
+        .expect("agent presence");
+    assert_eq!(
+        agent.focus.as_ref().and_then(|f| f.selected_layer_id.as_deref()),
+        Some("RightPanelCanvas"),
+        "set_agent_activity must preserve existing canvas selection focus"
+    );
+    store.set_agent_selection(
+        &sid,
+        "mcp:agent-1",
+        "Antigravity",
+        None,
+        None,
+        dotwork_server::ParticipantActivity {
+            status: dotwork_server::ActivityStatus::Idle,
+            label: None,
+            target_scope: None,
+        },
+        Some(30_000),
+    );
+    let cleared = store
+        .awareness(&sid)
+        .expect("awareness")
+        .into_iter()
+        .find(|p| p.id == "mcp:agent-1")
+        .expect("agent presence");
+    assert!(
+        cleared.focus.is_none(),
+        "explicit None target must clear agent selection focus"
+    );
 }

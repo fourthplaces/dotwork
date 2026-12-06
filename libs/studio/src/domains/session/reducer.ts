@@ -29,6 +29,11 @@ export const sessionReducer: Recipe<DotworkState, DotworkEvent> = (draft, event)
         event.peerId === null || ss.followingPeerId === event.peerId ? null : event.peerId;
       return;
     }
+    case 'ui/canvasPanned':
+    case 'ui/canvasZoomReset': {
+      if (ss.followingPeerId) ss.followingPeerId = null;
+      return;
+    }
     case 'session/agentStepReceived': {
       ss.liveAgentSteps = [
         ...ss.liveAgentSteps.filter((s) => s.step !== event.step.step),

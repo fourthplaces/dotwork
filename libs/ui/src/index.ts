@@ -9,7 +9,11 @@ export { StatusToast } from './primitives/StatusToast.tsx';
 
 export { StageShell, type StageWheelPayload } from './views/stage/StageShell.tsx';
 export { ToolsLayer, type ToolsLayerProps, type StagePinItem, type StageDraftPin } from './views/stage/ToolsLayer.tsx';
-export { Selectable, type SelectableProps } from './views/stage/Selectable.tsx';
+export {
+  Selectable,
+  type SelectableProps,
+  type SelectableAccentColor,
+} from './views/stage/Selectable.tsx';
 export {
   StageChrome,
   type StageChromeProps,
