@@ -96,6 +96,7 @@ export type StageEvent =
   | { type: 'stage/pcInterfaceSynced'; pcInterface: import('../../session/types.ts').PcGraphInterface | null }
   | { type: 'stage/pcEvaluatedSynced'; pcEvaluatedNode: import('../../session/types.ts').PcEvaluatedNode | null }
   | { type: 'stage/pcDiagnosticsSynced'; diagnostics: import('../../session/types.ts').PcDiagnosticItem[] }
+  | { type: 'ui/docVariantToggled'; name: string }
   | { type: 'stage/cutoutStarted' }
   | { type: 'stage/cutoutFinished'; ok: boolean; text: string }
   | { type: 'stage/exportFinished'; ok: boolean; text: string };

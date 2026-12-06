@@ -45,10 +45,13 @@ public component StageToolbarPill {
       height: 38px
       padding: theme.space02
       radius: 10px
-      background: rgba(15, 15, 19, 0.92)
+      background: theme.glass
       backdropFilter: blur(24px)
       border: { width: 1px, style: solid, color: theme.border }
       shadow: { x: 0, y: 12px, blur: 32px, color: rgba(0, 0, 0, 0.48) }
+    }
+    style variant theme.light {
+      shadow: { x: 0, y: 8px, blur: 24px, color: rgba(15, 23, 42, 0.1) }
     }
 
     slot children
@@ -117,10 +120,13 @@ public component PipelinePillBar {
       gap: theme.space01
       padding: { x: theme.space03, y: theme.space02 }
       radius: theme.radiusPill
-      background: rgba(16, 18, 24, 0.84)
+      background: theme.glass
       border: { width: 1px, style: solid, color: theme.borderStrong }
       backdropFilter: blur(16px)
       shadow: { x: 0, y: 10px, blur: 30px, color: rgba(0, 0, 0, 0.45) }
+    }
+    style variant theme.light {
+      shadow: { x: 0, y: 8px, blur: 22px, color: rgba(15, 23, 42, 0.1) }
     }
 
     slot children

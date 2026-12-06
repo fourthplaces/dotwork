@@ -279,7 +279,7 @@ function applyPatchToHost(
         politeness?.heldParams?.set(k, v);
         continue;
       }
-      if (k.includes('.') && host.authoring.setControl) {
+      if ((k.includes('.') || k.includes(':')) && host.authoring.setControl) {
         host.authoring.setControl(k, v as number | string | boolean);
       } else {
         host.authoring.setParam?.(k, v);
@@ -538,7 +538,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
         const bare = k.includes('.') ? (k.split('.').pop() ?? k) : k;
         if (k === controlId || bare === controlId || bare === ctrlBare) {
           heldAiParamsRef.current.delete(k);
-          if (k.includes('.') && host.authoring.setControl) {
+          if ((k.includes('.') || k.includes(':')) && host.authoring.setControl) {
             host.authoring.setControl(k, v as number | string | boolean);
           } else {
             host.authoring.setParam?.(k, v);

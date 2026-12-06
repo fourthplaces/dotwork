@@ -109,6 +109,7 @@ export class HtmlPatchSurface {
   private readonly onVariantsChanged?: HtmlPatchSurfaceOptions['onVariantsChanged'];
   private mountGeneration = 0;
   private forcedVariants: Record<string, boolean> = {};
+  private docVariants: string[] = [];
   private currentRulesText: string[] = [];
   private currentRootTokens: Record<string, string> = {};
   private lastOutput: HtmlCssOutput | null = null;
@@ -205,8 +206,33 @@ export class HtmlPatchSurface {
       this.rootEl.appendChild(frameEl);
     });
     this.relayoutFrames();
+    this.syncDocVariants();
     this.syncForcedVariants();
     this.mountComponentBackingScripts(output);
+  }
+
+  /** Activate or clear document-level global theme/mode variants (`data-pc-variant="light compact"`). */
+  setDocVariants(variants: string[]): void {
+    const clean = Array.from(
+      new Set(
+        variants
+          .map((v) => v.trim())
+          .filter((v) => v.length > 0),
+      ),
+    );
+    this.docVariants = clean;
+    this.syncDocVariants();
+  }
+
+  private syncDocVariants(): void {
+    const attrVal = this.docVariants.join(' ');
+    if (attrVal.length > 0) {
+      this.container.setAttribute('data-pc-variant', attrVal);
+      this.rootEl.setAttribute('data-pc-variant', attrVal);
+    } else {
+      this.container.removeAttribute('data-pc-variant');
+      this.rootEl.removeAttribute('data-pc-variant');
+    }
   }
 
   /** Switch between Edit (`'canvas'`) and Play (`'preview'` / `'export'`) modes in-place. */
@@ -417,7 +443,11 @@ export class HtmlPatchSurface {
       xhtml = `<div xmlns="http://www.w3.org/1999/xhtml">${this.lastOutput.components.map((c) => c.name).join(', ')}</div>`;
     }
 
-    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"><foreignObject x="0" y="0" width="100%" height="100%"><div xmlns="http://www.w3.org/1999/xhtml" style="width:${width}px;height:${height}px;background:#0a0a0d;color:#f3f2ed;font-family:Inter,-apple-system,BlinkMacSystemFont,sans-serif;overflow:hidden;position:relative;"><style><![CDATA[\n${cssText}\n]]></style>${xhtml}</div></foreignObject></svg>`;
+    const variantAttr =
+      this.docVariants.length > 0
+        ? ` data-pc-variant="${this.docVariants.join(' ').replace(/"/g, '&quot;')}"`
+        : '';
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"><foreignObject x="0" y="0" width="100%" height="100%"><div xmlns="http://www.w3.org/1999/xhtml"${variantAttr} style="width:${width}px;height:${height}px;background:var(--bg, #0a0a0d);color:var(--ink, #f3f2ed);font-family:Inter,-apple-system,BlinkMacSystemFont,sans-serif;overflow:hidden;position:relative;"><style><![CDATA[\n${cssText}\n]]></style>${xhtml}</div></foreignObject></svg>`;
     const svgDataUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
 
     const win = this.doc.defaultView;

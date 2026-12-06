@@ -3,6 +3,7 @@ import {
   DiagnosticRow,
   DiagnosticsBadge,
   DiagnosticsPopover,
+  GlobalModePill,
   PresenceAvatar,
   PresenceCluster,
 } from '@dotwork/ui';
@@ -30,6 +31,8 @@ export function SessionOverlays(props: {
   const followingPeerId = useDotwork((s) => s.session.followingPeerId);
   const staging = useDotwork((s) => s.session.staging);
   const pcDiagnostics = useDotwork((s) => s.stage.pcDiagnostics);
+  const docVariants = useDotwork((s) => s.stage.pcInterface?.docVariants ?? []);
+  const activeDocVariants = useDotwork((s) => s.stage.activeDocVariants);
   const [diagOpen, setDiagOpen] = useState(false);
   const { sessionClient, onRecordRecentEdit } = props;
 
@@ -48,6 +51,40 @@ export function SessionOverlays(props: {
   return (
     <>
       <div className="dw-presence-bar" role="status" aria-live="polite" data-testid="presence-bar">
+        {docVariants.length > 0 ? (
+          <div
+            style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}
+            role="group"
+            aria-label="Global theme and mode variants"
+            data-testid="doc-variants-bar"
+          >
+            {docVariants.map((dv) => {
+              const isActive = activeDocVariants.includes(dv.name);
+              const label = dv.name.charAt(0).toUpperCase() + dv.name.slice(1);
+              const tip = [
+                dv.docText || `Toggle global variant "${dv.name}"`,
+                dv.overrideCount > 0 ? `${dv.overrideCount} token override${dv.overrideCount === 1 ? '' : 's'}` : null,
+              ]
+                .filter(Boolean)
+                .join(' · ');
+              return (
+                <GlobalModePill
+                  key={dv.qualifiedName}
+                  active={isActive}
+                  root={{
+                    'data-testid': `doc-variant-pill-${dv.name}`,
+                    'aria-pressed': isActive,
+                    title: tip,
+                    onClick: () => send({ type: 'ui/docVariantToggled', name: dv.name }),
+                  }}
+                >
+                  {label}
+                </GlobalModePill>
+              );
+            })}
+          </div>
+        ) : null}
+
         <div style={{ position: 'relative', display: 'inline-flex', alignItems: 'center' }}>
           <DiagnosticsBadge
             clean={errCount === 0 && warnCount === 0}

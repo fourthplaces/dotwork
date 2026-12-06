@@ -59,14 +59,14 @@ fn html_css_benchmark_and_react_codegen_end_to_end() {
     assert_eq!(frame.height, 240.0);
     assert!(!lowered.css.contains("@frame"));
 
-    // `:root` CSS custom properties emitted for shared theme tokens
+    // `:root` canonical CSS custom properties emitted for shared theme tokens (declaring identity, alias-independent)
     assert!(
-        lowered.css.contains("--midnight-ink: #c9a3ea;"),
+        lowered.css.contains("--ink: #c9a3ea;"),
         ":root custom properties emitted:\n{}",
         lowered.css
     );
     assert!(
-        lowered.css.contains("--midnight-cyan-ink: #a3d5ea;"),
+        lowered.css.contains("--cyan-ink: #a3d5ea;"),
         "nested namespace token emitted:\n{}",
         lowered.css
     );
@@ -111,9 +111,9 @@ fn html_css_benchmark_and_react_codegen_end_to_end() {
         "scroll blend compiled to animation-timeline:\n{}",
         lowered.css
     );
-    // Instance-scoped override (`._pc_inst_... ._pc_HeroCard_h2_...`) with CSS var fallback
+    // Instance-scoped override (`._pc_inst_... ._pc_HeroCard_h2_...`) with canonical CSS var fallback
     assert!(
-        lowered.css.contains("._pc_inst_") && lowered.css.contains("var(--midnight-hot2, #ff5a93);"),
+        lowered.css.contains("._pc_inst_") && lowered.css.contains("var(--hot2, #ff5a93);"),
         "instance-scoped override + CSS custom property fallback:\n{}",
         lowered.css
     );
@@ -564,21 +564,21 @@ public component KitchenSinkCard {
 
     let out = lower_html_css(&graph).expect("lower kitchen sink HTML/CSS");
     let css = &out.css;
-    assert!(css.contains("--theme-palette-ink: #c9a3ea;"), "{css}");
+    assert!(css.contains("--palette-ink: #c9a3ea;"), "{css}");
     assert!(css.contains("--accent: #4fd1c5;"), "{css}");
     assert!(css.contains("display: grid;"), "{css}");
     assert!(css.contains("grid-template-columns: 140px 1fr;"), "{css}");
     assert!(css.contains("align-items: center;"), "{css}");
-    assert!(css.contains("color: var(--theme-palette-ink, #c9a3ea);"), "{css}");
+    assert!(css.contains("color: var(--palette-ink, #c9a3ea);"), "{css}");
     assert!(
-        css.contains("background: linear-gradient(135deg, var(--theme-palette-gap, #0a0410), var(--accent, #4fd1c5));"),
+        css.contains("background: linear-gradient(135deg, var(--palette-gap, #0a0410), var(--accent, #4fd1c5));"),
         "{css}"
     );
     assert!(css.contains("padding: 12px 20px;"), "{css}");
     assert!(css.contains("margin: 4px 8px 12px 16px;"), "{css}");
     assert!(css.contains("border-radius: 12px;"), "{css}");
     assert!(
-        css.contains("border: 1px solid var(--theme-palette-hot2, #ff5a93);"),
+        css.contains("border: 1px solid var(--palette-hot2, #ff5a93);"),
         "{css}"
     );
     assert!(

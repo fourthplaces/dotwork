@@ -1,45 +1,92 @@
 target any
 
 /**
+ * Light color theme — high-contrast editorial paper surfaces and crisp ink.
+ */
+public variant light
+
+/**
+ * Compact density mode — tightens IBM Carbon spacing tokens across panels and rows.
+ */
+public variant compact
+
+/**
  * Monochrome Geist + Semantic Accent Design Tokens for Dotwork Studio.
  * Portable across Web (`paperclip-html`), GPU Skins, Brushwork, and SwiftUI.
  */
-public token bg           = #0a0a0d
-public token surface      = #121216
-public token surfaceHover = #1c1c22
-public token border       = #24242c
-public token borderStrong = #343440
-public token ink          = #f3f2ed
-public token prose        = #d4d3ce
-public token muted        = #8d8c88
-public token faint        = #5f5e5a
+public token {
+  bg: #0a0a0d
+  surface: #121216
+  surfaceHover: #1c1c22
+  glass: rgba(16, 16, 20, 0.9)
+  border: #24242c
+  borderStrong: #343440
+  ink: #f3f2ed
+  prose: #d4d3ce
+  muted: #8d8c88
+  faint: #5f5e5a
 
-public token componentInk = #e9d5ff
-public token instanceInk  = #dfc3ff
-public token slotBlue     = #6095ff
-public token slotText     = #bfdbfe
-public token canvasGreen  = #6ee7b7
-public token dangerInk    = #fca5a5
+  componentInk: #e9d5ff
+  instanceInk: #dfc3ff
+  slotBlue: #6095ff
+  slotText: #bfdbfe
+  canvasGreen: #6ee7b7
+  dangerInk: #fca5a5
+}
 
 /**
  * IBM Carbon 2x Grid Spacing Scale (2, 4, 8, 12, 16, 24, 32, 40, 48px)
  */
-public token space01      = 2px
-public token space02      = 4px
-public token space03      = 8px
-public token space04      = 12px
-public token space05      = 16px
-public token space06      = 24px
-public token space07      = 32px
-public token space08      = 40px
-public token space09      = 48px
+public token {
+  space01: 2px
+  space02: 4px
+  space03: 8px
+  space04: 12px
+  space05: 16px
+  space06: 24px
+  space07: 32px
+  space08: 40px
+  space09: 48px
 
-public token space1       = 4px
-public token space2       = 8px
-public token space3       = 12px
-public token radiusSm     = 5px
-public token radiusMd     = 8px
-public token radiusPill   = 999px
-public token text2xs      = 10px
-public token textXs       = 11.5px
-public token textSm       = 12px
+  space1: 4px
+  space2: 8px
+  space3: 12px
+  radiusSm: 5px
+  radiusMd: 8px
+  radiusPill: 999px
+  text2xs: 10px
+  textXs: 11.5px
+  textSm: 12px
+}
+
+token variant light {
+  bg: #f4f5f7
+  surface: #ffffff
+  surfaceHover: #eef0f4
+  glass: rgba(255, 255, 255, 0.92)
+  border: #e2e5ec
+  borderStrong: #cbd1dc
+  ink: #111216
+  prose: #2c2f38
+  muted: #5d6270
+  faint: #8c92a2
+
+  componentInk: #6d28d9
+  instanceInk: #7c3aed
+  slotBlue: #2563eb
+  slotText: #1d4ed8
+  canvasGreen: #059669
+  dangerInk: #dc2626
+}
+
+token variant compact {
+  space02: 3px
+  space03: 6px
+  space04: 9px
+  space05: 12px
+  space06: 18px
+  space07: 24px
+  space1: 3px
+  space2: 6px
+  space3: 9px
+}

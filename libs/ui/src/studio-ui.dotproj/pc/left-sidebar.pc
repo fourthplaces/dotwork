@@ -98,7 +98,7 @@ public component ComponentDrillBar {
         textOverflow: ellipsis
         whiteSpace: nowrap
         font: { size: theme.textXs, weight: 560 }
-        color: #f3e8ff
+        color: theme.componentInk
       }
       slot title {
         text "TheLuminousCenterSeed"

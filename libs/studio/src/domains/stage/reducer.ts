@@ -657,6 +657,17 @@ export const stageReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) =
       st.pcDiagnostics = event.diagnostics;
       return;
     }
+    case 'ui/docVariantToggled': {
+      const name = event.name.trim();
+      if (!name) return;
+      const idx = st.activeDocVariants.indexOf(name);
+      if (idx >= 0) {
+        st.activeDocVariants.splice(idx, 1);
+      } else {
+        st.activeDocVariants.push(name);
+      }
+      return;
+    }
     case 'ui/historyScrubbed': {
       if (st.sessionHistory.length > 0) return;
       const pid = draft.workspace.openProjectId;

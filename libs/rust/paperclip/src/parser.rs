@@ -502,7 +502,20 @@ impl<'a> Parser<'a> {
             self.skip_ws_and_comments();
 
             if self.eat_keyword("token") {
-                doc.tokens.push(self.parse_token(is_public, doc_comment, start)?);
+                self.skip_ws_and_comments();
+                if self.eat_keyword("variant") {
+                    doc.token_variants
+                        .push(self.parse_token_variant_block(start)?);
+                } else if self.peek() == Some('{') {
+                    doc.tokens
+                        .extend(self.parse_token_block(is_public, doc_comment)?);
+                } else {
+                    doc.tokens
+                        .push(self.parse_token(is_public, doc_comment, start)?);
+                }
+            } else if self.eat_keyword("variant") {
+                doc.variants
+                    .push(self.parse_doc_variant(is_public, doc_comment, start)?);
             } else if self.eat_keyword("namespace") {
                 doc.namespaces
                     .push(self.parse_namespace(is_public, start)?);
@@ -522,7 +535,7 @@ impl<'a> Parser<'a> {
                 doc.frames.push(el);
             } else {
                 return Err(self.err(
-                    "expected `token`, `namespace`, `style`, `trigger`, `transition`, or `component` after `public`",
+                    "expected `token`, `variant`, `namespace`, `style`, `trigger`, `transition`, or `component` after `public`",
                 ));
             }
         }
@@ -560,8 +573,20 @@ impl<'a> Parser<'a> {
                 let item_public = self.eat_keyword("public") || is_public;
                 self.skip_ws_and_comments();
                 if self.eat_keyword("token") {
-                    ns.tokens
-                        .push(self.parse_token(item_public, item_doc, item_start)?);
+                    self.skip_ws_and_comments();
+                    if self.eat_keyword("variant") {
+                        ns.token_variants
+                            .push(self.parse_token_variant_block(item_start)?);
+                    } else if self.peek() == Some('{') {
+                        ns.tokens
+                            .extend(self.parse_token_block(item_public, item_doc)?);
+                    } else {
+                        ns.tokens
+                            .push(self.parse_token(item_public, item_doc, item_start)?);
+                    }
+                } else if self.eat_keyword("variant") {
+                    ns.variants
+                        .push(self.parse_doc_variant(item_public, item_doc, item_start)?);
                 } else if self.eat_keyword("style") {
                     ns.styles.push(self.parse_style_block(item_public, item_start)?);
                 } else if self.eat_keyword("trigger") {
@@ -638,6 +663,133 @@ impl<'a> Parser<'a> {
             name,
             value,
             doc,
+            span: self.span_from(start),
+        })
+    }
+
+    fn parse_token_block(
+        &mut self,
+        is_public: bool,
+        block_doc: Option<DocComment>,
+    ) -> Result<Vec<TokenDecl>, ParseError> {
+        self.expect_char('{')?;
+        let mut out = Vec::new();
+        let mut first = true;
+        loop {
+            let entry_doc = self.parse_optional_doc_comment()?;
+            self.skip_ws_and_comments();
+            if self.peek() == Some('}') {
+                self.advance();
+                break;
+            }
+            if self.is_eof() {
+                return Err(self.err("unterminated `token { ... }` block"));
+            }
+            let entry_start = self.span_here();
+            let entry_pub = self.eat_keyword("public") || is_public;
+            let name = self.parse_decl_key()?;
+            self.skip_horizontal_ws();
+            if matches!(self.peek(), Some(':' | '=')) {
+                self.advance();
+            } else {
+                return Err(self.err("expected `:` or `=` inside `token { ... }` block"));
+            }
+            let value = self.parse_decl_value_until_line_or_semi(false)?;
+            let doc = entry_doc.or_else(|| if first { block_doc.clone() } else { None });
+            first = false;
+            out.push(TokenDecl {
+                id: self.alloc_id("token"),
+                is_public: entry_pub,
+                name,
+                value,
+                doc,
+                span: self.span_from(entry_start),
+            });
+        }
+        Ok(out)
+    }
+
+    fn parse_doc_variant(
+        &mut self,
+        is_public: bool,
+        doc: Option<DocComment>,
+        start: Span,
+    ) -> Result<DocVariantDecl, ParseError> {
+        let name = self.parse_ident()?;
+        self.skip_ws_and_comments();
+        let triggers = if self.eat_keyword("trigger") {
+            self.parse_trigger_body()?
+        } else {
+            Vec::new()
+        };
+        if self.peek() == Some(';') {
+            self.advance();
+        }
+        Ok(DocVariantDecl {
+            id: self.alloc_id("dvar"),
+            is_public,
+            name,
+            triggers,
+            doc,
+            span: self.span_from(start),
+        })
+    }
+
+    fn parse_token_variant_block(
+        &mut self,
+        start: Span,
+    ) -> Result<TokenVariantBlock, ParseError> {
+        let mut variant_combos = Vec::new();
+        loop {
+            let mut and_group = Vec::new();
+            loop {
+                and_group.push(self.parse_ref_path()?);
+                self.skip_ws_and_comments();
+                if self.peek() == Some('+') {
+                    self.advance();
+                    continue;
+                }
+                break;
+            }
+            variant_combos.push(and_group);
+            self.skip_ws_and_comments();
+            if self.peek() == Some(',') {
+                self.advance();
+                continue;
+            }
+            break;
+        }
+        self.expect_char('{')?;
+        let mut overrides = Vec::new();
+        loop {
+            self.skip_ws_and_comments();
+            if self.peek() == Some('}') {
+                self.advance();
+                break;
+            }
+            if self.is_eof() {
+                return Err(self.err("unterminated `token variant` block"));
+            }
+            let ov_start = self.span_here();
+            let target = self.parse_ref_path()?;
+            self.skip_horizontal_ws();
+            if matches!(self.peek(), Some(':' | '=')) {
+                self.advance();
+            } else {
+                return Err(self.err("expected `:` or `=` in `token variant` override"));
+            }
+            let value = self.parse_decl_value_until_line_or_semi(false)?;
+            overrides.push(TokenVariantOverride {
+                id: self.alloc_id("tokov"),
+                target,
+                value,
+                span: self.span_from(ov_start),
+            });
+        }
+        Ok(TokenVariantBlock {
+            id: self.alloc_id("tokvar"),
+            variant_combos,
+            overrides,
             span: self.span_from(start),
         })
     }
@@ -739,12 +891,12 @@ impl<'a> Parser<'a> {
             self.skip_ws_and_comments();
         }
 
-        // Full DNF variant selector: `style variant a + b, c + d, e, f`
+        // Full DNF variant selector: `style variant a + b, theme.light + hovered, e, f`
         if self.eat_keyword("variant") {
             loop {
                 let mut and_group = Vec::new();
                 loop {
-                    and_group.push(self.parse_ident()?);
+                    and_group.push(self.parse_ref_path()?.display());
                     self.skip_ws_and_comments();
                     if self.peek() == Some('+') {
                         self.advance();

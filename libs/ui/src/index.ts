@@ -129,11 +129,13 @@ export {
   DiagnosticsBadge,
   DiagnosticsPopover,
   DiagnosticRow,
+  GlobalModePill,
   type PresenceClusterProps,
   type PresenceAvatarProps,
   type DiagnosticsBadgeProps,
   type DiagnosticsPopoverProps,
   type DiagnosticRowProps,
+  type GlobalModePillProps,
 } from './studio-ui.dotproj/pc/chat-room.pc.tsx';
 export {
   InspectorControlRow,

@@ -53,13 +53,16 @@ public component PopoverSurface {
       padding: 5px
       radius: theme.radiusMd
       border: { width: 1px, style: solid, color: theme.borderStrong }
-      background: rgba(18, 18, 22, 0.97)
+      background: theme.glass
       backdropFilter: blur(18px)
       shadow: { x: 0, y: 14px, blur: 36px, color: rgba(0, 0, 0, 0.62) }
       zIndex: 60
       display: flex
       flexDirection: column
       gap: theme.space01
+    }
+    style variant theme.light {
+      shadow: { x: 0, y: 10px, blur: 26px, color: rgba(15, 23, 42, 0.12) }
     }
     style variant fixed {
       position: fixed

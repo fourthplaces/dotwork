@@ -179,13 +179,14 @@ pub fn lower_html_css(graph: &PcGraph) -> Result<HtmlCssOutput, String> {
         component_dynamic_vars: BTreeMap::new(),
     };
 
-    // Emit `:root` CSS custom properties for all visible tokens so runtime theming works seamlessly
-    let visible_tokens = graph.collect_visible_tokens(&graph.entry);
-    if !visible_tokens.is_empty() {
+    // Emit `:root` CSS custom properties using canonical file-owned token names so global
+    // `token variant` overrides switch every consumer regardless of local import aliases.
+    let canonical_tokens = graph.collect_canonical_tokens();
+    if !canonical_tokens.is_empty() {
         let mut decls = Vec::new();
         let mut seen = BTreeSet::new();
-        for (k, v) in visible_tokens {
-            let var_key = format!("--{}", sanitize_css_var(&k));
+        for (_, var_key_raw, v) in canonical_tokens {
+            let var_key = format!("--{}", sanitize_css_var(&var_key_raw));
             if seen.insert(var_key.clone()) {
                 decls.push((var_key, format_css_value(&v)));
             }
@@ -198,6 +199,10 @@ pub fn lower_html_css(graph: &PcGraph) -> Result<HtmlCssOutput, String> {
             declarations: decls,
         });
     }
+
+    // Emit global `token variant <combo> { ... }` CSS override rules (manual `data-pc-variant`
+    // toggles + any CSS `@media`/`@container`/`@supports` triggers declared on document variants).
+    ctx.emit_token_variant_rules();
 
     let mut components = Vec::new();
     for comp in &doc.components {
@@ -1186,8 +1191,8 @@ impl<'a> CssLowerCtx<'a> {
                 _ => None,
             };
             let var_name = if let Some(ref path) = token_ref_path {
-                if let Some((tok_file, _)) = self.graph.resolve_token(from_file, path) {
-                    self.css_var_name_for_token(from_file, &tok_file, path)
+                if let Some((_, canonical_var, _)) = self.graph.resolve_token_canonical(from_file, path) {
+                    Some(canonical_var)
                 } else if let Some(prop_name) = match_component_prop_name(owner_comp, &decl.value) {
                     let css_var = format!("pc-{}", sanitize_css_var(&prop_name));
                     self.current_dynamic_vars
@@ -1219,30 +1224,6 @@ impl<'a> CssLowerCtx<'a> {
         }
     }
 
-    fn css_var_name_for_token(&self, _from_file: &str, tok_file: &str, path: &RefPath) -> Option<String> {
-        if tok_file == self.graph.entry {
-            Some(path.segments.join("-"))
-        } else if let Some(entry_doc) = self.graph.documents.get(&self.graph.entry) {
-            let alias = entry_doc.imports.iter().find_map(|imp| {
-                let resolved_imp = paperclip::semantic::normalize_path(
-                    &paperclip::semantic::resolve_relative_path(&self.graph.entry, &imp.path),
-                );
-                (resolved_imp == tok_file).then(|| imp.namespace.clone())
-            });
-            if let Some(a) = alias {
-                if path.segments.first().map(String::as_str) == Some(a.as_str()) {
-                    Some(path.segments.join("-"))
-                } else {
-                    Some(format!("{a}-{}", path.segments.join("-")))
-                }
-            } else {
-                Some(path.segments.join("-"))
-            }
-        } else {
-            Some(path.segments.join("-"))
-        }
-    }
-
     /// Recursively resolve expressions for CSS output, turning nested token references
     /// inside maps/lists/functions (e.g. `border: { color: theme.hot2 }`,
     /// `linearGradient(135deg, theme.gap, theme.ink)`) AND bare component prop references
@@ -1255,16 +1236,13 @@ impl<'a> CssLowerCtx<'a> {
     ) -> Expr {
         match expr {
             Expr::Var(path) | Expr::Reference(path) => {
-                if let Some((tok_file, _)) = self.graph.resolve_token(from_file, path) {
+                if let Some((_, canonical_var, _)) = self.graph.resolve_token_canonical(from_file, path) {
                     let resolved = self.graph.resolve_expr(from_file, expr);
-                    if let Some(var_name) = self.css_var_name_for_token(from_file, &tok_file, path) {
-                        return Expr::Raw(format!(
-                            "var(--{}, {})",
-                            sanitize_css_var(&var_name),
-                            format_css_value(&resolved)
-                        ));
-                    }
-                    return resolved;
+                    return Expr::Raw(format!(
+                        "var(--{}, {})",
+                        sanitize_css_var(&canonical_var),
+                        format_css_value(&resolved)
+                    ));
                 }
                 if let Some(prop_name) = match_component_prop_name(owner_comp, expr) {
                     return self.prop_css_var_expr(from_file, owner_comp, &prop_name);
@@ -1273,16 +1251,15 @@ impl<'a> CssLowerCtx<'a> {
             }
             Expr::Keyword(word) => {
                 let single = RefPath::single(word.as_str());
-                if let Some((tok_file, _)) = self.graph.resolve_token(from_file, &single) {
+                if let Some((_, canonical_var, _)) =
+                    self.graph.resolve_token_canonical(from_file, &single)
+                {
                     let resolved = self.graph.resolve_expr(from_file, expr);
-                    if let Some(var_name) = self.css_var_name_for_token(from_file, &tok_file, &single) {
-                        return Expr::Raw(format!(
-                            "var(--{}, {})",
-                            sanitize_css_var(&var_name),
-                            format_css_value(&resolved)
-                        ));
-                    }
-                    return resolved;
+                    return Expr::Raw(format!(
+                        "var(--{}, {})",
+                        sanitize_css_var(&canonical_var),
+                        format_css_value(&resolved)
+                    ));
                 }
                 if let Some(prop_name) = match_component_prop_name(owner_comp, expr) {
                     return self.prop_css_var_expr(from_file, owner_comp, &prop_name);
@@ -1400,15 +1377,181 @@ impl<'a> CssLowerCtx<'a> {
         Expr::Raw(format!("var(--{css_var}, {fallback})"))
     }
 
+    /// Emit CSS custom-property override rules for every `token variant <combo> { ... }` block
+    /// across the loaded graph (both manual `[data-pc-variant~="..."]` global modes AND
+    /// trigger-backed `@media` / `@container` / `@supports` global variants).
+    fn emit_token_variant_rules(&mut self) {
+        let blocks = self.graph.collect_all_token_variants();
+        for (owner_file, block) in blocks {
+            let mut declarations: Vec<(String, String)> = Vec::new();
+            for ov in &block.overrides {
+                if let Some((_, canonical_var, _)) =
+                    self.graph.resolve_token_canonical(&owner_file, &ov.target)
+                {
+                    let val_css = match &ov.value {
+                        Expr::Var(p) | Expr::Reference(p) => {
+                            if let Some((_, ref_var, _)) =
+                                self.graph.resolve_token_canonical(&owner_file, p)
+                            {
+                                let fallback = self.graph.resolve_expr(&owner_file, &ov.value);
+                                format!(
+                                    "var(--{}, {})",
+                                    sanitize_css_var(&ref_var),
+                                    format_css_value(&fallback)
+                                )
+                            } else {
+                                format_css_value(&self.graph.resolve_expr(&owner_file, &ov.value))
+                            }
+                        }
+                        Expr::Keyword(word) => {
+                            let single = RefPath::single(word.as_str());
+                            if let Some((_, ref_var, _)) =
+                                self.graph.resolve_token_canonical(&owner_file, &single)
+                            {
+                                let fallback = self.graph.resolve_expr(&owner_file, &ov.value);
+                                format!(
+                                    "var(--{}, {})",
+                                    sanitize_css_var(&ref_var),
+                                    format_css_value(&fallback)
+                                )
+                            } else {
+                                format_css_value(&self.graph.resolve_expr(&owner_file, &ov.value))
+                            }
+                        }
+                        _ => format_css_value(&self.graph.resolve_expr(&owner_file, &ov.value)),
+                    };
+                    declarations.push((format!("--{}", sanitize_css_var(&canonical_var)), val_css));
+                }
+            }
+            if declarations.is_empty() {
+                continue;
+            }
+
+            // Expand DNF combos across all document variants in `block.variant_combos`
+            let mut all_branches: Vec<CssTriggerBranch> = Vec::new();
+            for and_group in &block.variant_combos {
+                let mut acc = vec![CssTriggerBranch {
+                    always_on: true,
+                    ..CssTriggerBranch::default()
+                }];
+                for vpath in and_group {
+                    let v_branches = self.expand_doc_variant_for_tokens(&owner_file, vpath);
+                    let mut next = Vec::new();
+                    for left in &acc {
+                        for right in &v_branches {
+                            next.push(left.merge(right));
+                        }
+                    }
+                    acc = next;
+                }
+                all_branches.extend(acc);
+            }
+
+            type AtRuleKey = (Option<String>, Option<String>, Option<String>);
+            let mut grouped: BTreeMap<AtRuleKey, Vec<String>> = BTreeMap::new();
+            for branch in all_branches {
+                let media = (!branch.media.is_empty()).then(|| branch.media.join(" and "));
+                let container = (!branch.container.is_empty()).then(|| branch.container.join(" and "));
+                let supports = (!branch.supports.is_empty()).then(|| branch.supports.join(" and "));
+
+                let attr_mods = format!("{}{}", branch.classes.join(""), branch.pseudos.join(""));
+                let selectors: Vec<String> = if attr_mods.is_empty() && branch.ancestors.is_empty() {
+                    vec![":root".to_string(), ":host".to_string()]
+                } else if !attr_mods.is_empty() {
+                    vec![
+                        format!(":root{attr_mods}"),
+                        format!(":host({attr_mods})"),
+                        attr_mods,
+                    ]
+                } else {
+                    branch
+                        .ancestors
+                        .iter()
+                        .map(|a| a.replace('&', ":root"))
+                        .collect()
+                };
+                let entry = grouped.entry((media, container, supports)).or_default();
+                for sel in selectors {
+                    if !entry.contains(&sel) {
+                        entry.push(sel);
+                    }
+                }
+            }
+
+            for ((media, container, supports), selectors) in grouped {
+                self.rules.push(CssRule {
+                    selector: selectors.join(", "),
+                    media,
+                    container,
+                    supports,
+                    declarations: declarations.clone(),
+                });
+            }
+        }
+    }
+
+    fn expand_doc_variant_for_tokens(&self, file: &str, vpath: &RefPath) -> Vec<CssTriggerBranch> {
+        let resolved = self.graph.resolve_doc_variant(file, vpath);
+        let canonical_name = resolved
+            .as_ref()
+            .map(|(_, dv)| dv.name.as_str())
+            .unwrap_or_else(|| vpath.segments.last().map(String::as_str).unwrap_or("mode"));
+        let attr = format!("[data-pc-variant~=\"{}\"]", sanitize_ident(canonical_name));
+        let mut out = vec![CssTriggerBranch {
+            pseudos: vec![attr],
+            always_on: false,
+            ..CssTriggerBranch::default()
+        }];
+        if let Some((owner_file, dv)) = resolved {
+            let mut visited = BTreeSet::new();
+            for combo in &dv.triggers {
+                out.extend(self.expand_trigger_combo(&owner_file, combo, &mut visited));
+            }
+        }
+        out
+    }
+
     /// Expand one variant name into all its CSS DNF activation branches:
-    /// always includes its Designer forced-preview class branch (`.v-<name>`),
-    /// PLUS every live OR-branch from its `trigger { ... }` declaration.
+    /// - For component-local variants: `.v-<name>` + its local `trigger { ... }` branches.
+    /// - For document-level / imported global variants (e.g. `theme.light`, `web.mobile`):
+    ///   `:host([data-pc-variant~="<name>"]) &` + `[data-pc-variant~="<name>"] &` + any triggers!
     fn expand_variant_to_css_branches(
         &self,
         file: &str,
         owner_comp: &ComponentDecl,
         vname: &str,
     ) -> Vec<CssTriggerBranch> {
+        let is_local = owner_comp.variants.iter().any(|vdecl| match &vdecl.kind {
+            VariantKind::Boolean { name, .. } => name == vname,
+            VariantKind::Exclusive { states, .. } => states.iter().any(|s| s == vname),
+        });
+
+        if !is_local {
+            let vpath = RefPath {
+                segments: vname.split('.').map(str::to_string).collect(),
+            };
+            if let Some((owner_file, dv)) = self.graph.resolve_doc_variant(file, &vpath) {
+                let clean = sanitize_ident(&dv.name);
+                let mut out = vec![
+                    CssTriggerBranch {
+                        ancestors: vec![format!(":host([data-pc-variant~=\"{clean}\"]) &")],
+                        always_on: false,
+                        ..CssTriggerBranch::default()
+                    },
+                    CssTriggerBranch {
+                        ancestors: vec![format!("[data-pc-variant~=\"{clean}\"] &")],
+                        always_on: false,
+                        ..CssTriggerBranch::default()
+                    },
+                ];
+                let mut visited = BTreeSet::new();
+                for combo in &dv.triggers {
+                    out.extend(self.expand_trigger_combo(&owner_file, combo, &mut visited));
+                }
+                return out;
+            }
+        }
+
         let manual = CssTriggerBranch {
             classes: vec![format!(".v-{}", sanitize_ident(vname))],
             always_on: false,

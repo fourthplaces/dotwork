@@ -23,10 +23,10 @@ pub mod tree;
 
 pub use ast::{
     expr_to_json_value, expr_to_seconds, BlendDecl, BlendStopDecl, CallArg, ChildNode,
-    ComponentDecl, Decl, DocAnnotation, DocComment, Document, ElementNode, Expr, ImportDecl,
-    NamespaceDecl, OverrideNode, PcFileKind, PropDecl, PropNamespaceDecl, RefPath, ScriptDecl,
-    Span, StyleBlock, TokenDecl, TransitionDecl, TriggerAtom, TriggerDecl, VariantDecl,
-    VariantKind,
+    ComponentDecl, Decl, DocAnnotation, DocComment, DocVariantDecl, Document, ElementNode, Expr,
+    ImportDecl, NamespaceDecl, OverrideNode, PcFileKind, PropDecl, PropNamespaceDecl, RefPath,
+    ScriptDecl, Span, StyleBlock, TokenDecl, TokenVariantBlock, TokenVariantOverride,
+    TransitionDecl, TriggerAtom, TriggerDecl, VariantDecl, VariantKind,
 };
 pub use eval::{
     eval_expr_with_props, eval_math_expr, evaluate_component, evaluate_node_by_id,
@@ -34,9 +34,9 @@ pub use eval::{
 };
 pub use infer::{
     infer_component_interface, infer_graph_interface, infer_type_from_expr, ComponentInterface,
-    ComponentUsage, GraphInterface, InferredDriver, InferredNamedNode, InferredProp, InferredSlot,
-    InferredToken, InferredTransition, InferredType, InferredVariant, PropConstraints, PropUsage,
-    TokenDependent, TypeOrigin,
+    ComponentUsage, GraphInterface, InferredDocVariant, InferredDriver, InferredNamedNode,
+    InferredProp, InferredSlot, InferredToken, InferredTransition, InferredType, InferredVariant,
+    PropConstraints, PropUsage, TokenDependent, TypeOrigin,
 };
 pub use mutate::{apply_mutation, apply_mutation_with_inverse, MovePosition, MutationOp};
 pub use outline::{outline_graph, AstOutline, OutlineOptions};

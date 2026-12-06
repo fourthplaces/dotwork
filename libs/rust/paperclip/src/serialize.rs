@@ -10,7 +10,9 @@ pub fn serialize_document(doc: &Document) -> String {
     if let Some(ref target) = doc.target {
         out.push_str(&format!("target {target}\n"));
         if !doc.imports.is_empty()
+            || !doc.variants.is_empty()
             || !doc.tokens.is_empty()
+            || !doc.token_variants.is_empty()
             || !doc.styles.is_empty()
             || !doc.triggers.is_empty()
             || !doc.components.is_empty()
@@ -31,6 +33,13 @@ pub fn serialize_document(doc: &Document) -> String {
         out.push('\n');
     }
 
+    for dv in &doc.variants {
+        write_doc_variant(&mut out, dv, 0);
+    }
+    if !doc.variants.is_empty() {
+        out.push('\n');
+    }
+
     for tok in &doc.tokens {
         write_doc(&mut out, tok.doc.as_ref(), 0);
         if tok.is_public {
@@ -39,6 +48,11 @@ pub fn serialize_document(doc: &Document) -> String {
         out.push_str(&format!("token {} = {}\n", tok.name, format_expr(&tok.value)));
     }
     if !doc.tokens.is_empty() {
+        out.push('\n');
+    }
+
+    for tv in &doc.token_variants {
+        write_token_variant_block(&mut out, tv, 0);
         out.push('\n');
     }
 
@@ -324,16 +338,58 @@ fn write_named_transition(out: &mut String, tr: &NamedTransitionDecl, level: usi
     out.push_str("}\n");
 }
 
+fn write_doc_variant(out: &mut String, dv: &DocVariantDecl, level: usize) {
+    write_doc(out, dv.doc.as_ref(), level);
+    indent(out, level);
+    if dv.is_public {
+        out.push_str("public ");
+    }
+    out.push_str(&format!("variant {}", dv.name));
+    write_inline_triggers(out, &dv.triggers);
+    out.push('\n');
+}
+
+fn write_token_variant_block(out: &mut String, tv: &TokenVariantBlock, level: usize) {
+    indent(out, level);
+    out.push_str("token variant ");
+    out.push_str(
+        &tv.variant_combos
+            .iter()
+            .map(|group| {
+                group
+                    .iter()
+                    .map(RefPath::display)
+                    .collect::<Vec<_>>()
+                    .join(" + ")
+            })
+            .collect::<Vec<_>>()
+            .join(", "),
+    );
+    out.push_str(" {\n");
+    for ov in &tv.overrides {
+        indent(out, level + 1);
+        out.push_str(&format!("{}: {}\n", ov.target.display(), format_expr(&ov.value)));
+    }
+    indent(out, level);
+    out.push_str("}\n");
+}
+
 fn write_namespace(out: &mut String, ns: &NamespaceDecl, level: usize) {
     indent(out, level);
     if ns.is_public {
         out.push_str("public ");
     }
     out.push_str(&format!("namespace {} {{\n", ns.name));
+    for dv in &ns.variants {
+        write_doc_variant(out, dv, level + 1);
+    }
     for tok in &ns.tokens {
         write_doc(out, tok.doc.as_ref(), level + 1);
         indent(out, level + 1);
         out.push_str(&format!("token {} = {}\n", tok.name, format_expr(&tok.value)));
+    }
+    for tv in &ns.token_variants {
+        write_token_variant_block(out, tv, level + 1);
     }
     for style in &ns.styles {
         write_style(out, style, level + 1);

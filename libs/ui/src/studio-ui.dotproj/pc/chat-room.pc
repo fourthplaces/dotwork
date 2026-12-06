@@ -289,9 +289,12 @@ public component PresenceCluster {
       padding: { x: theme.space03, y: theme.space02 }
       radius: theme.radiusPill
       border: { width: 1px, style: solid, color: theme.borderStrong }
-      background: rgba(16, 16, 20, 0.88)
+      background: theme.glass
       backdropFilter: blur(14px)
       shadow: { x: 0, y: 6px, blur: 18px, color: rgba(0, 0, 0, 0.35) }
+    }
+    style variant theme.light {
+      shadow: { x: 0, y: 6px, blur: 18px, color: rgba(15, 23, 42, 0.1) }
     }
     slot children
   }
@@ -378,7 +381,7 @@ public component DiagnosticsBadge {
       padding: { x: theme.space04, y: 5px }
       radius: theme.radiusPill
       border: { width: 1px, style: solid, color: theme.borderStrong }
-      background: rgba(16, 16, 20, 0.88)
+      background: theme.glass
       backdropFilter: blur(14px)
       color: theme.prose
       font: { family: inherit, size: theme.textXs, weight: 550 }
@@ -534,6 +537,55 @@ public component DiagnosticRow {
         lineHeight: 1.4
       }
       slot hint
+    }
+  }
+}
+
+/**
+ * Interactive global theme/mode toggle pill (e.g. Light, Compact) discovered from `public variant` declarations.
+ */
+public component GlobalModePill {
+  variant active
+  variant hovered trigger { hover }
+
+  render button root(type: "button") {
+    style {
+      display: inline-flex
+      alignItems: center
+      gap: theme.space02
+      padding: { x: theme.space03, y: 5px }
+      radius: theme.radiusPill
+      border: { width: 1px, style: solid, color: theme.borderStrong }
+      background: theme.glass
+      backdropFilter: blur(14px)
+      color: theme.muted
+      font: { family: inherit, size: theme.textXs, weight: 550 }
+      whiteSpace: nowrap
+      flexShrink: 0
+      cursor: pointer
+      transition: background 110ms ease, border-color 110ms ease, color 110ms ease
+    }
+    style variant hovered {
+      background: theme.surfaceHover
+      color: theme.ink
+    }
+    style variant active {
+      borderColor: theme.slotBlue
+      background: rgba(96, 149, 255, 0.16)
+      color: theme.ink
+    }
+
+    span dot {
+      style {
+        width: 6px
+        height: 6px
+        radius: theme.radiusPill
+        background: currentColor
+        flexShrink: 0
+      }
+    }
+    slot children {
+      text "Light"
     }
   }
 }

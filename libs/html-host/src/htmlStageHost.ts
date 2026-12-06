@@ -117,6 +117,7 @@ export function createHtmlStageHost(
     ? ctx.initialPayload
     : null;
   let forcedVariants: Record<string, boolean> = {};
+  let activeDocVariants = new Set<string>();
   let selectedNodeId: string | null = null;
   let disposed = false;
   let pendingRectsRaf: number | null = null;
@@ -213,9 +214,12 @@ export function createHtmlStageHost(
 
     if (latestPayload) {
       surface.renderInitial(latestPayload);
+      surface.setDocVariants([...activeDocVariants]);
       surface.setForcedVariants(forcedVariants);
       emitRectsForSurface(surface);
       emitPlaytest();
+    } else if (activeDocVariants.size > 0) {
+      surface.setDocVariants([...activeDocVariants]);
     }
 
     if (typeof ResizeObserver === 'function') {
@@ -230,6 +234,30 @@ export function createHtmlStageHost(
       if (controlId === 'renderMode' && (value === 'canvas' || value === 'preview' || value === 'export')) {
         for (const s of surfaces.values()) {
           s.setRenderMode(value);
+        }
+        return;
+      }
+      if (controlId === 'docVariants') {
+        const list =
+          typeof value === 'string'
+            ? value.split(/\s+/).filter(Boolean)
+            : [];
+        activeDocVariants = new Set(list);
+        for (const s of surfaces.values()) {
+          s.setDocVariants([...activeDocVariants]);
+        }
+        emitRectsAll();
+        return;
+      }
+      if (controlId.startsWith('docVariant:')) {
+        const name = controlId.slice('docVariant:'.length).trim();
+        if (name) {
+          if (Boolean(value)) activeDocVariants.add(name);
+          else activeDocVariants.delete(name);
+          for (const s of surfaces.values()) {
+            s.setDocVariants([...activeDocVariants]);
+          }
+          emitRectsAll();
         }
         return;
       }

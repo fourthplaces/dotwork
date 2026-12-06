@@ -277,6 +277,20 @@ pub struct ComponentUsage {
     pub line: usize,
 }
 
+/// Global / document-level variant exposed for Studio's Global Modes switcher (`light`, `compact`, `mobile`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InferredDocVariant {
+    pub name: String,
+    pub qualified_name: String,
+    pub file: String,
+    pub is_public: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub doc_text: Option<String>,
+    pub has_triggers: bool,
+    pub override_count: usize,
+}
+
 /// Complete inferred interface for an entire multi-file [`PcGraph`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -285,6 +299,8 @@ pub struct GraphInterface {
     pub target: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tokens: Vec<InferredToken>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub doc_variants: Vec<InferredDocVariant>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub components: Vec<ComponentInterface>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -364,10 +380,43 @@ pub fn infer_graph_interface(graph: &PcGraph) -> Result<GraphInterface, String> 
         }
     }
 
+    // 4. Collect visible document-level variants (`light`, `compact`, `mobile`) + override counts
+    let all_tv = graph.collect_all_token_variants();
+    let mut doc_variants = Vec::new();
+    for (qualified_name, owner_file, dv) in graph.collect_visible_doc_variants(&graph.entry) {
+        let mut override_count = 0usize;
+        for (tv_file, block) in &all_tv {
+            let hits = block.variant_combos.iter().any(|group| {
+                group.iter().any(|vp| {
+                    graph
+                        .resolve_doc_variant(tv_file, vp)
+                        .is_some_and(|(rf, rdv)| rf == owner_file && rdv.name == dv.name)
+                })
+            });
+            if hits {
+                override_count += block.overrides.len();
+            }
+        }
+        doc_variants.push(InferredDocVariant {
+            name: dv.name.clone(),
+            qualified_name,
+            file: owner_file,
+            is_public: dv.is_public,
+            doc_text: dv
+                .doc
+                .as_ref()
+                .map(|d| d.text.trim().to_string())
+                .filter(|s| !s.is_empty()),
+            has_triggers: !dv.triggers.is_empty(),
+            override_count,
+        });
+    }
+
     Ok(GraphInterface {
         entry: graph.entry.clone(),
         target,
         tokens,
+        doc_variants,
         components,
         named_transitions,
         token_dependents,

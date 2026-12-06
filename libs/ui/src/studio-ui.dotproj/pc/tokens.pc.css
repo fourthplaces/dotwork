@@ -2,6 +2,7 @@
   --bg: #0a0a0d;
   --surface: #121216;
   --surfaceHover: #1c1c22;
+  --glass: rgba(16, 16, 20, 0.9);
   --border: #24242c;
   --borderStrong: #343440;
   --ink: #f3f2ed;
@@ -32,4 +33,35 @@
   --text2xs: 10px;
   --textXs: 11.5px;
   --textSm: 12px;
+}
+
+:root[data-pc-variant~="light"], :host([data-pc-variant~="light"]), [data-pc-variant~="light"] {
+  --bg: #f4f5f7;
+  --surface: #ffffff;
+  --surfaceHover: #eef0f4;
+  --glass: rgba(255, 255, 255, 0.92);
+  --border: #e2e5ec;
+  --borderStrong: #cbd1dc;
+  --ink: #111216;
+  --prose: #2c2f38;
+  --muted: #5d6270;
+  --faint: #8c92a2;
+  --componentInk: #6d28d9;
+  --instanceInk: #7c3aed;
+  --slotBlue: #2563eb;
+  --slotText: #1d4ed8;
+  --canvasGreen: #059669;
+  --dangerInk: #dc2626;
+}
+
+:root[data-pc-variant~="compact"], :host([data-pc-variant~="compact"]), [data-pc-variant~="compact"] {
+  --space02: 3px;
+  --space03: 6px;
+  --space04: 9px;
+  --space05: 12px;
+  --space06: 18px;
+  --space07: 24px;
+  --space1: 3px;
+  --space2: 6px;
+  --space3: 9px;
 }

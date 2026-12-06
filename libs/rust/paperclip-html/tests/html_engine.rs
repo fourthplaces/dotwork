@@ -515,3 +515,155 @@ public component Page {
         "expected inline dynamic CSS var on second Pill: {second_pill}"
     );
 }
+
+#[test]
+fn global_theming_token_blocks_variants_triggers_and_component_overrides() {
+    let tokens_pc = r#"
+target any
+
+/** Light color mode */
+public variant light
+public variant compact
+
+public token {
+  bg: #0a0a0d
+  surface: #121216
+  ink: #f3f2ed
+  space05: 16px
+}
+
+token variant light {
+  bg: #f8f9fb
+  surface: #ffffff
+  ink: #111114
+}
+
+token variant light + compact {
+  space05: 12px
+}
+"#;
+
+    let web_theme_pc = r#"
+target html
+import "./tokens.pc" as t
+
+public variant mobile trigger { "@media (max-width: 640px)" }
+
+token variant mobile {
+  t.space05: 8px
+}
+"#;
+
+    let card_pc = r#"
+target html
+import "./tokens.pc" as tok
+import "./web-theme.pc" as web
+
+public component ThemeCard {
+  variant hovered trigger { hover }
+
+  render article root {
+    style {
+      background: tok.surface
+      color: tok.ink
+      padding: tok.space05
+    }
+    style variant tok.light {
+      borderColor: #d1d5db
+    }
+    style variant tok.light + hovered {
+      borderColor: #111114
+    }
+    style variant web.mobile {
+      display: block
+    }
+    text "Hello Theme"
+  }
+}
+"#;
+
+    let mem = MemoryFileLoader::default()
+        .with_file("tokens.pc", tokens_pc)
+        .with_file("web-theme.pc", web_theme_pc)
+        .with_file("card.pc", card_pc);
+
+    // 1. Pure token file passes validation cleanly and exposes doc_variants
+    let tok_graph = PcGraph::load("tokens.pc", &mem).unwrap();
+    let tok_diags = paperclip::validate_graph(&tok_graph, &paperclip::TargetSchemaRegistry::default());
+    assert!(
+        tok_diags.iter().all(|d| d.severity != paperclip::DiagnosticSeverity::Error),
+        "pure token file should have 0 errors: {tok_diags:?}"
+    );
+    let tok_iface = paperclip::infer_graph_interface(&tok_graph).unwrap();
+    assert_eq!(tok_iface.doc_variants.len(), 2);
+    assert_eq!(tok_iface.doc_variants[0].name, "light");
+    assert_eq!(tok_iface.doc_variants[0].override_count, 4);
+
+    // 2. Pure token file MUST reject triggered global variant
+    let bad_tokens_pc = r#"
+target any
+public variant mobile trigger { "@media (max-width: 640px)" }
+public token { space05: 16px }
+"#;
+    let bad_mem = MemoryFileLoader::default().with_file("bad.pc", bad_tokens_pc);
+    let bad_graph = PcGraph::load("bad.pc", &bad_mem).unwrap();
+    let bad_diags = paperclip::validate_graph(&bad_graph, &paperclip::TargetSchemaRegistry::default());
+    assert!(
+        bad_diags.iter().any(|d| d.code == "pc.token_file_forbids_engine_decl"),
+        "expected pc.token_file_forbids_engine_decl for triggered variant in target any: {bad_diags:?}"
+    );
+
+    // 3. Card lowers with canonical `--surface` / `--ink` / `--space05` (independent of `tok` alias!),
+    //    emits `:root[data-pc-variant~="light"]`, combo `[data-pc-variant~="light"][data-pc-variant~="compact"]`,
+    //    `@media (max-width: 640px)` token override, and component `style variant tok.light + hovered`!
+    let card_graph = PcGraph::load("card.pc", &mem).unwrap();
+    let card_diags = paperclip::validate_graph(&card_graph, &paperclip::TargetSchemaRegistry::default());
+    assert!(
+        card_diags.iter().all(|d| d.severity != paperclip::DiagnosticSeverity::Error),
+        "card should have 0 errors: {card_diags:?}"
+    );
+    let out = lower_html_css(&card_graph).unwrap();
+    let css = &out.css;
+
+    // Canonical base tokens & consumer var() refs (NOT `--tok-surface`!)
+    assert!(css.contains("--surface: #121216;"), "{css}");
+    assert!(css.contains("background: var(--surface, #121216);"), "{css}");
+    assert!(!css.contains("--tok-surface"), "must not use consumer alias: {css}");
+
+    // Token variant light override selector (Shadow DOM `:host(...)`, `:root...`, subtree)
+    assert!(
+        css.contains(":root[data-pc-variant~=\"light\"], :host([data-pc-variant~=\"light\"]), [data-pc-variant~=\"light\"]"),
+        "missing light token variant selector:\n{css}"
+    );
+    assert!(css.contains("--surface: #ffffff;"), "{css}");
+
+    // Multi-variant combo (`light + compact`)
+    assert!(
+        css.contains("[data-pc-variant~=\"light\"][data-pc-variant~=\"compact\"]"),
+        "missing light+compact combo selector:\n{css}"
+    );
+    assert!(css.contains("--space05: 12px;"), "{css}");
+
+    // Triggered media query token variant (`mobile`)
+    assert!(
+        css.contains("@media (max-width: 640px)") && css.contains("--space05: 8px;"),
+        "missing @media mobile token variant:\n{css}"
+    );
+
+    // Component `style variant tok.light` & `tok.light + hovered`
+    assert!(
+        css.contains(":host([data-pc-variant~=\"light\"]) ._pc_ThemeCard_article_"),
+        "missing component light variant rule:\n{css}"
+    );
+    assert!(
+        css.contains(".v-hovered") && css.contains("border-color: #111114;"),
+        "missing component light+hovered combo rule:\n{css}"
+    );
+
+    // 4. Serializer round-trip idempotency
+    let reparsed = paperclip::parse_document(tokens_pc, "tokens.pc").unwrap();
+    let serialized1 = paperclip::serialize_document(&reparsed);
+    let reparsed2 = paperclip::parse_document(&serialized1, "tokens.pc").unwrap();
+    let serialized2 = paperclip::serialize_document(&reparsed2);
+    assert_eq!(serialized1, serialized2, "serializer must be idempotent");
+}

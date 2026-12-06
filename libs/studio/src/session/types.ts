@@ -472,10 +472,21 @@ export interface PcDiagnosticItem {
   hint?: string | null;
 }
 
+export interface PcInferredDocVariant {
+  name: string;
+  qualifiedName: string;
+  file: string;
+  isPublic: boolean;
+  docText?: string;
+  hasTriggers: boolean;
+  overrideCount: number;
+}
+
 export interface PcGraphInterface {
   entry: string;
   target: string;
   tokens?: PcInferredToken[];
+  docVariants?: PcInferredDocVariant[];
   components?: PcComponentInterface[];
   tokenDependents?: Record<string, Array<{ file: string; component: string; targetKind: string; targetName: string }>>;
   componentUsages?: Record<string, PcComponentUsage[]>;

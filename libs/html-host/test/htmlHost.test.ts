@@ -654,3 +654,24 @@ test('createHtmlStageHost invokes onNeedsHydrate on cold patch-only update and c
     (globalThis as Record<string, unknown>).cancelAnimationFrame = origCancel;
   }
 });
+
+test('HtmlStageHost setControl docVariant toggles data-pc-variant on host and stage root', () => {
+  const doc = new MockDocument();
+  const container = doc.createElement('div') as unknown as HTMLElement;
+  const registry = new RenderEngineRegistry();
+  const host = createHtmlStageHost({ registry, initialPayload: null }, { useShadowDom: false });
+  host.authoring?.attachSurfaceElement?.('main', container);
+
+  host.authoring?.setControl?.('docVariant:light', true);
+  assert.equal(container.getAttribute('data-pc-variant'), 'light');
+
+  host.authoring?.setControl?.('docVariant:compact', true);
+  assert.equal(container.getAttribute('data-pc-variant'), 'light compact');
+
+  host.authoring?.setControl?.('docVariant:light', false);
+  assert.equal(container.getAttribute('data-pc-variant'), 'compact');
+
+  host.authoring?.setControl?.('docVariants', '');
+  assert.equal(container.getAttribute('data-pc-variant'), null);
+  host.dispose();
+});

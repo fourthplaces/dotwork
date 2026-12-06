@@ -120,6 +120,8 @@ export type StageState = {
   pcEvaluatedNode: import('../../session/types.ts').PcEvaluatedNode | null;
   /** Live Paperclip evaluator & lint diagnostics (errors, warnings, token hints). */
   pcDiagnostics: import('../../session/types.ts').PcDiagnosticItem[];
+  /** Active document-level global theme/mode variants (e.g. `['light']`, `['light', 'compact']`). */
+  activeDocVariants: string[];
 };
 
 export const initialStageState: StageState = {
@@ -159,4 +161,5 @@ export const initialStageState: StageState = {
   pcInterface: null,
   pcEvaluatedNode: null,
   pcDiagnostics: [],
+  activeDocVariants: [],
 };

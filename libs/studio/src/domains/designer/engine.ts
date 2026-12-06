@@ -360,7 +360,7 @@ export const designerEngine: EngineCreator<DotworkState, DotworkEvent, DesignerE
             for (const [k, v] of Object.entries(res.patch.setParams)) {
               const bare = k.includes('.') ? (k.split('.').pop() ?? k) : k;
               if (lockedBare.has(k) || lockedBare.has(bare)) continue;
-              if (k.includes('.') && host.authoring.setControl) {
+              if ((k.includes('.') || k.includes(':')) && host.authoring.setControl) {
                 host.authoring.setControl(k, v as number | string | boolean);
               } else {
                 host.authoring.setParam?.(k, v);

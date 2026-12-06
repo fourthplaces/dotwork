@@ -150,7 +150,25 @@ pub fn validate_graph(graph: &PcGraph, registry: &TargetSchemaRegistry) -> Vec<D
     for (file, doc) in &graph.documents {
         let target = doc.effective_target();
         if target == "any" {
-            validate_token_file_purity(file, &doc.styles, &doc.triggers, &doc.namespaces, &mut diags);
+            validate_token_file_purity(
+                file,
+                &doc.styles,
+                &doc.triggers,
+                &doc.variants,
+                &doc.namespaces,
+                &mut diags,
+            );
+            let known_prefixes = collect_token_prefixes(doc);
+            let mut used_imports = BTreeSet::new();
+            validate_token_variant_blocks(
+                graph,
+                file,
+                &doc.token_variants,
+                &doc.namespaces,
+                &known_prefixes,
+                &mut used_imports,
+                &mut diags,
+            );
             continue;
         }
         let Some(schema) = registry.get(target) else {
@@ -197,6 +215,15 @@ pub fn validate_graph(graph: &PcGraph, registry: &TargetSchemaRegistry) -> Vec<D
             graph,
             file,
             target,
+            &doc.namespaces,
+            &known_prefixes,
+            &mut used_imports,
+            &mut diags,
+        );
+        validate_token_variant_blocks(
+            graph,
+            file,
+            &doc.token_variants,
             &doc.namespaces,
             &known_prefixes,
             &mut used_imports,
@@ -752,6 +779,7 @@ fn validate_token_file_purity(
     file: &str,
     styles: &[StyleBlock],
     triggers: &[TriggerDecl],
+    variants: &[DocVariantDecl],
     namespaces: &[NamespaceDecl],
     diags: &mut Vec<Diagnostic>,
 ) {
@@ -791,8 +819,119 @@ fn validate_token_file_purity(
             ),
         });
     }
+    for dv in variants {
+        if !dv.triggers.is_empty() {
+            diags.push(Diagnostic {
+                severity: DiagnosticSeverity::Error,
+                altitude: DiagnosticAltitude::Target,
+                file: file.to_string(),
+                line: dv.span.line,
+                col: dv.span.col,
+                code: "pc.token_file_forbids_engine_decl".to_string(),
+                message: format!(
+                    "Untargeted token file cannot attach engine `trigger {{ ... }}` to `variant {}`.",
+                    dv.name
+                ),
+                hint: Some(
+                    "Keep `public variant <name>` trigger-free in pure token files, or attach CSS triggers in a `target html` file."
+                        .to_string(),
+                ),
+            });
+        }
+    }
     for ns in namespaces {
-        validate_token_file_purity(file, &ns.styles, &ns.triggers, &ns.namespaces, diags);
+        validate_token_file_purity(
+            file,
+            &ns.styles,
+            &ns.triggers,
+            &ns.variants,
+            &ns.namespaces,
+            diags,
+        );
+    }
+}
+
+fn validate_token_variant_blocks(
+    graph: &PcGraph,
+    file: &str,
+    blocks: &[TokenVariantBlock],
+    namespaces: &[NamespaceDecl],
+    known_prefixes: &BTreeSet<String>,
+    used_imports: &mut BTreeSet<String>,
+    diags: &mut Vec<Diagnostic>,
+) {
+    for block in blocks {
+        for and_group in &block.variant_combos {
+            for vpath in and_group {
+                if let Some(first) = vpath.segments.first() {
+                    if vpath.segments.len() >= 2 {
+                        used_imports.insert(first.clone());
+                    }
+                }
+                if graph.resolve_doc_variant(file, vpath).is_none() {
+                    diags.push(Diagnostic {
+                        severity: DiagnosticSeverity::Warning,
+                        altitude: DiagnosticAltitude::Graph,
+                        file: file.to_string(),
+                        line: block.span.line,
+                        col: block.span.col,
+                        code: "pc.unknown_variant".to_string(),
+                        message: format!(
+                            "`token variant {}` references undeclared variant `{}`.",
+                            vpath.display(),
+                            vpath.display()
+                        ),
+                        hint: Some(format!(
+                            "Declare `public variant {}` at document scope or import it.",
+                            vpath.segments.last().map(String::as_str).unwrap_or("mode")
+                        )),
+                    });
+                }
+            }
+        }
+        for ov in &block.overrides {
+            if ov.target.segments.len() >= 2 {
+                used_imports.insert(ov.target.segments[0].clone());
+            }
+            if graph.resolve_token(file, &ov.target).is_none() {
+                diags.push(Diagnostic {
+                    severity: DiagnosticSeverity::Error,
+                    altitude: DiagnosticAltitude::Graph,
+                    file: file.to_string(),
+                    line: ov.span.line,
+                    col: ov.span.col,
+                    code: "pc.unknown_token".to_string(),
+                    message: format!(
+                        "`token variant` cannot override unknown token `{}`.",
+                        ov.target.display()
+                    ),
+                    hint: Some(
+                        "Declare the base token first or check the token name / import alias."
+                            .to_string(),
+                    ),
+                });
+            }
+            validate_expr_refs(
+                graph,
+                file,
+                &ov.value,
+                ov.span,
+                known_prefixes,
+                used_imports,
+                diags,
+            );
+        }
+    }
+    for ns in namespaces {
+        validate_token_variant_blocks(
+            graph,
+            file,
+            &ns.token_variants,
+            &ns.namespaces,
+            known_prefixes,
+            used_imports,
+            diags,
+        );
     }
 }
 
@@ -903,7 +1042,14 @@ fn validate_style_block(
 ) {
     for and_group in &style.variant_combos {
         for v in and_group {
-            if !declared_variants.is_empty() && !declared_variants.contains(v) {
+            let vpath = RefPath {
+                segments: v.split('.').map(str::to_string).collect(),
+            };
+            if vpath.segments.len() >= 2 {
+                used_imports.insert(vpath.segments[0].clone());
+            }
+            let is_doc_variant = graph.resolve_doc_variant(file, &vpath).is_some();
+            if !is_doc_variant && !declared_variants.is_empty() && !declared_variants.contains(v) {
                 diags.push(Diagnostic {
                     severity: DiagnosticSeverity::Warning,
                     altitude: DiagnosticAltitude::Style,
@@ -913,7 +1059,7 @@ fn validate_style_block(
                     code: "pc.unknown_variant".to_string(),
                     message: format!("Style references undeclared variant `{v}`."),
                     hint: Some(format!(
-                        "Declare `variant {v}` on the component or check spelling."
+                        "Declare `variant {v}` on the component, declare a global `public variant`, or check spelling."
                     )),
                 });
             }

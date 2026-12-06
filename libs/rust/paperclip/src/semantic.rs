@@ -258,6 +258,17 @@ impl PcGraph {
 
     /// Resolve a token `RefPath` (`ink`, `cyan.ink`, `midnight.ink`, `midnight.cyan.ink`).
     pub fn resolve_token(&self, from_file: &str, path: &RefPath) -> Option<(String, &TokenDecl)> {
+        self.resolve_token_canonical(from_file, path)
+            .map(|(file, _, tok)| (file, tok))
+    }
+
+    /// Resolve a token `RefPath` and also return its canonical file-owned CSS custom property name
+    /// (independent of the consumer's local import alias, e.g. `surface` or `cyan-ink`).
+    pub fn resolve_token_canonical(
+        &self,
+        from_file: &str,
+        path: &RefPath,
+    ) -> Option<(String, String, &TokenDecl)> {
         let segs = path.segments.as_slice();
         if segs.is_empty() {
             return None;
@@ -266,13 +277,257 @@ impl PcGraph {
         if segs.len() >= 2 {
             if let Some((target_file, target_doc)) = self.resolve_import_doc(from_file, &segs[0]) {
                 if let Some(tok) = find_token_in_doc(target_doc, &segs[1..], true) {
-                    return Some((target_file, tok));
+                    let ns_prefix = &segs[1..segs.len() - 1];
+                    let canonical =
+                        self.canonical_token_css_var(&target_file, ns_prefix, &tok.name);
+                    return Some((target_file, canonical, tok));
                 }
             }
         }
         // Otherwise look up in local file (top-level or local namespace)
         let doc = self.documents.get(from_file)?;
-        find_token_in_doc(doc, segs, false).map(|t| (from_file.to_string(), t))
+        find_token_in_doc(doc, segs, false).map(|t| {
+            let ns_prefix = &segs[..segs.len() - 1];
+            let canonical = self.canonical_token_css_var(from_file, ns_prefix, &t.name);
+            (from_file.to_string(), canonical, t)
+        })
+    }
+
+    /// Canonical CSS variable name (without leading `--`) for a token declared in `owner_file`.
+    /// Uses `<ns>-<name>` (or `<name>` at top-level) whenever unambiguous across loaded docs, and
+    /// disambiguates with the declaring file stem only if two distinct files declare the same key.
+    pub fn canonical_token_css_var(
+        &self,
+        owner_file: &str,
+        ns_prefix: &[String],
+        tok_name: &str,
+    ) -> String {
+        let base = if ns_prefix.is_empty() {
+            tok_name.to_string()
+        } else {
+            format!("{}-{tok_name}", ns_prefix.join("-"))
+        };
+        let mut full_segs: Vec<String> = ns_prefix.to_vec();
+        full_segs.push(tok_name.to_string());
+        let mut declarer_count = 0usize;
+        for doc in self.documents.values() {
+            if find_token_in_doc(doc, &full_segs, false).is_some() {
+                declarer_count += 1;
+                if declarer_count > 1 {
+                    break;
+                }
+            }
+        }
+        if declarer_count <= 1 {
+            base
+        } else {
+            let stem = Path::new(owner_file)
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("tokens");
+            format!("{stem}-{base}")
+        }
+    }
+
+    /// Resolve a document-level `variant` (`light`, `theme.light`, `theme.modes.light`).
+    pub fn resolve_doc_variant(
+        &self,
+        from_file: &str,
+        path: &RefPath,
+    ) -> Option<(String, &DocVariantDecl)> {
+        let segs = path.segments.as_slice();
+        if segs.is_empty() {
+            return None;
+        }
+        if segs.len() >= 2 {
+            if let Some((target_file, target_doc)) = self.resolve_import_doc(from_file, &segs[0]) {
+                if let Some(dv) = find_doc_variant_in_doc(target_doc, &segs[1..], true) {
+                    return Some((target_file, dv));
+                }
+            }
+        }
+        let doc = self.documents.get(from_file)?;
+        find_doc_variant_in_doc(doc, segs, false).map(|dv| (from_file.to_string(), dv))
+    }
+
+    /// Collect all document-level variants visible from `from_file` (local + public imported).
+    /// Returns `(qualified_display_name, owner_file, &DocVariantDecl)`.
+    pub fn collect_visible_doc_variants(
+        &self,
+        from_file: &str,
+    ) -> Vec<(String, String, &DocVariantDecl)> {
+        let mut out = Vec::new();
+        let mut seen = BTreeSet::new();
+        if let Some(doc) = self.documents.get(from_file) {
+            for dv in &doc.variants {
+                if seen.insert((from_file.to_string(), dv.name.clone())) {
+                    out.push((dv.name.clone(), from_file.to_string(), dv));
+                }
+            }
+            for ns in &doc.namespaces {
+                collect_ns_doc_variants(from_file, ns, &ns.name, false, &mut seen, &mut out);
+            }
+            for imp in &doc.imports {
+                if let Some((imp_file, imp_doc)) = self.resolve_import_doc(from_file, &imp.namespace)
+                {
+                    for dv in &imp_doc.variants {
+                        if dv.is_public && seen.insert((imp_file.clone(), dv.name.clone())) {
+                            out.push((format!("{}.{}", imp.namespace, dv.name), imp_file.clone(), dv));
+                        }
+                    }
+                    for ns in &imp_doc.namespaces {
+                        if ns.is_public {
+                            let prefix = format!("{}.{}", imp.namespace, ns.name);
+                            collect_ns_doc_variants(&imp_file, ns, &prefix, true, &mut seen, &mut out);
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Collect all declared tokens across the loaded graph with their canonical file-owned CSS
+    /// variable names `(owner_file, canonical_var_name, resolved_expr)` in deterministic order
+    /// (imported dependencies first, entry document last).
+    pub fn collect_canonical_tokens(&self) -> Vec<(String, String, Expr)> {
+        let mut out = Vec::new();
+        let mut seen = BTreeSet::new();
+        for (file, doc) in &self.documents {
+            if file == &self.entry {
+                continue;
+            }
+            self.collect_doc_canonical_tokens(file, doc, true, &mut seen, &mut out);
+        }
+        if let Some(entry_doc) = self.documents.get(&self.entry) {
+            self.collect_doc_canonical_tokens(&self.entry, entry_doc, false, &mut seen, &mut out);
+        }
+        out
+    }
+
+    fn collect_doc_canonical_tokens(
+        &self,
+        file: &str,
+        doc: &Document,
+        require_public: bool,
+        seen: &mut BTreeSet<String>,
+        out: &mut Vec<(String, String, Expr)>,
+    ) {
+        for tok in &doc.tokens {
+            if !require_public || tok.is_public {
+                let var_name = self.canonical_token_css_var(file, &[], &tok.name);
+                if seen.insert(var_name.clone()) {
+                    out.push((file.to_string(), var_name, self.resolve_expr(file, &tok.value)));
+                }
+            }
+        }
+        for ns in &doc.namespaces {
+            if !require_public || ns.is_public {
+                self.collect_ns_canonical_tokens(
+                    file,
+                    ns,
+                    std::slice::from_ref(&ns.name),
+                    require_public,
+                    seen,
+                    out,
+                );
+            }
+        }
+    }
+
+    fn collect_ns_canonical_tokens(
+        &self,
+        file: &str,
+        ns: &NamespaceDecl,
+        prefix: &[String],
+        require_public: bool,
+        seen: &mut BTreeSet<String>,
+        out: &mut Vec<(String, String, Expr)>,
+    ) {
+        for tok in &ns.tokens {
+            if !require_public || tok.is_public {
+                let var_name = self.canonical_token_css_var(file, prefix, &tok.name);
+                if seen.insert(var_name.clone()) {
+                    out.push((file.to_string(), var_name, self.resolve_expr(file, &tok.value)));
+                }
+            }
+        }
+        for child in &ns.namespaces {
+            if !require_public || child.is_public {
+                let mut next = prefix.to_vec();
+                next.push(child.name.clone());
+                self.collect_ns_canonical_tokens(file, child, &next, require_public, seen, out);
+            }
+        }
+    }
+
+    /// Collect all `token variant <combo> { ... }` blocks across the graph (dependencies first,
+    /// entry document last so local overrides win cleanly in cascade order).
+    pub fn collect_all_token_variants(&self) -> Vec<(String, &TokenVariantBlock)> {
+        let mut out = Vec::new();
+        for (file, doc) in &self.documents {
+            if file == &self.entry {
+                continue;
+            }
+            for tv in &doc.token_variants {
+                out.push((file.clone(), tv));
+            }
+            collect_ns_token_variants(file, &doc.namespaces, &mut out);
+        }
+        if let Some(entry_doc) = self.documents.get(&self.entry) {
+            for tv in &entry_doc.token_variants {
+                out.push((self.entry.clone(), tv));
+            }
+            collect_ns_token_variants(&self.entry, &entry_doc.namespaces, &mut out);
+        }
+        out
+    }
+
+    /// Evaluate canonical tokens with a set of active global variant names applied (used by
+    /// non-HTML renderers like WGSL, Brushwork, and multi-format token export).
+    pub fn collect_canonical_tokens_for_variants(
+        &self,
+        active_variants: &BTreeSet<String>,
+    ) -> Vec<(String, Expr)> {
+        let mut ordered_keys: Vec<String> = Vec::new();
+        let mut values: BTreeMap<String, Expr> = BTreeMap::new();
+        for (_, var_name, expr) in self.collect_canonical_tokens() {
+            ordered_keys.push(var_name.clone());
+            values.insert(var_name, expr);
+        }
+        if !active_variants.is_empty() {
+            for (owner_file, block) in self.collect_all_token_variants() {
+                let matches = block.variant_combos.iter().any(|and_group| {
+                    and_group.iter().all(|vpath| {
+                        let resolved_name = self
+                            .resolve_doc_variant(&owner_file, vpath)
+                            .map(|(_, dv)| dv.name.as_str())
+                            .unwrap_or_else(|| {
+                                vpath.segments.last().map(String::as_str).unwrap_or("")
+                            });
+                        active_variants.contains(resolved_name)
+                            || active_variants.contains(&vpath.display())
+                    })
+                });
+                if matches {
+                    for ov in &block.overrides {
+                        if let Some((_, canonical_var, _)) =
+                            self.resolve_token_canonical(&owner_file, &ov.target)
+                        {
+                            let val = self.resolve_expr(&owner_file, &ov.value);
+                            if !values.contains_key(&canonical_var) {
+                                ordered_keys.push(canonical_var.clone());
+                            }
+                            values.insert(canonical_var, val);
+                        }
+                    }
+                }
+            }
+        }
+        ordered_keys
+            .into_iter()
+            .filter_map(|k| values.remove(&k).map(|v| (k, v)))
+            .collect()
     }
 
     /// Resolve a named `style` mixin (`baseCard`, `cyan.card`, `midnight.panelSurface`, `midnight.cyan.card`).
@@ -585,6 +840,76 @@ pub fn resolve_relative_path(from_file: &str, import_path: &str) -> String {
         .parent()
         .unwrap_or_else(|| Path::new(""));
     normalize_path(&base.join(import_path).to_string_lossy())
+}
+
+fn find_doc_variant_in_doc<'a>(
+    doc: &'a Document,
+    segs: &[String],
+    require_public: bool,
+) -> Option<&'a DocVariantDecl> {
+    if segs.len() == 1 {
+        return doc
+            .variants
+            .iter()
+            .find(|v| (!require_public || v.is_public) && v.name == segs[0]);
+    }
+    let ns = doc
+        .namespaces
+        .iter()
+        .find(|n| (!require_public || n.is_public) && n.name == segs[0])?;
+    find_doc_variant_in_ns(ns, &segs[1..], require_public)
+}
+
+fn find_doc_variant_in_ns<'a>(
+    ns: &'a NamespaceDecl,
+    segs: &[String],
+    require_public: bool,
+) -> Option<&'a DocVariantDecl> {
+    if segs.len() == 1 {
+        return ns
+            .variants
+            .iter()
+            .find(|v| (!require_public || v.is_public) && v.name == segs[0]);
+    }
+    let child = ns
+        .namespaces
+        .iter()
+        .find(|n| (!require_public || n.is_public) && n.name == segs[0])?;
+    find_doc_variant_in_ns(child, &segs[1..], require_public)
+}
+
+fn collect_ns_doc_variants<'a>(
+    file: &str,
+    ns: &'a NamespaceDecl,
+    prefix: &str,
+    require_public: bool,
+    seen: &mut BTreeSet<(String, String)>,
+    out: &mut Vec<(String, String, &'a DocVariantDecl)>,
+) {
+    for dv in &ns.variants {
+        if (!require_public || dv.is_public) && seen.insert((file.to_string(), dv.name.clone())) {
+            out.push((format!("{prefix}.{}", dv.name), file.to_string(), dv));
+        }
+    }
+    for child in &ns.namespaces {
+        if !require_public || child.is_public {
+            let next = format!("{prefix}.{}", child.name);
+            collect_ns_doc_variants(file, child, &next, require_public, seen, out);
+        }
+    }
+}
+
+fn collect_ns_token_variants<'a>(
+    file: &str,
+    namespaces: &'a [NamespaceDecl],
+    out: &mut Vec<(String, &'a TokenVariantBlock)>,
+) {
+    for ns in namespaces {
+        for tv in &ns.token_variants {
+            out.push((file.to_string(), tv));
+        }
+        collect_ns_token_variants(file, &ns.namespaces, out);
+    }
 }
 
 fn find_token_in_doc<'a>(

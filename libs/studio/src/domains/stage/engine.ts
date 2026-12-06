@@ -212,6 +212,12 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
     detachHost();
     activeHost = host;
     dispatch({ type: 'stage/hostAttached', hasAuthoring: Boolean(host.authoring) });
+    const activeModes = getState().stage.activeDocVariants;
+    if (activeModes.length > 0) {
+      const val = activeModes.join(' ');
+      if (host.authoring?.setControl) host.authoring.setControl('docVariants', val);
+      else host.send({ kind: 'setControl', controlId: 'docVariants', value: val });
+    }
 
     unsubscribeHost = host.subscribe((fact) => {
       switch (fact.kind) {
@@ -647,6 +653,15 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
         }
         case 'ui/pcComponentInserted': {
           void deps.onPcComponentInsert?.(event.componentName);
+          return;
+        }
+        case 'ui/docVariantToggled': {
+          const val = state.stage.activeDocVariants.join(' ');
+          if (host.authoring?.setControl) {
+            host.authoring.setControl('docVariants', val);
+          } else {
+            host.send({ kind: 'setControl', controlId: 'docVariants', value: val });
+          }
           return;
         }
       }

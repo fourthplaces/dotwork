@@ -352,3 +352,29 @@ const _DiagnosticRow = React.forwardRef<HTMLElement, BaseDiagnosticRowProps>(fun
 export type DiagnosticRowProps = BaseDiagnosticRowProps;
 export const DiagnosticRow = React.memo(_DiagnosticRow);
 
+export type BaseGlobalModePillProps = {
+  active?: boolean;
+  hovered?: boolean;
+  dot?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  root?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.ButtonHTMLAttributes<HTMLButtonElement>;
+  className?: string;
+  style?: React.CSSProperties;
+  $$scopeClassName?: string;
+  children?: React.ReactNode;
+};
+
+const _GlobalModePill = React.forwardRef<HTMLElement, BaseGlobalModePillProps>(function _GlobalModePill(props, ref) {
+  const _dotTag = (props.dot?.as ?? "span") as React.ElementType;
+  const _rootTag = (props.root?.as ?? "button") as React.ElementType;
+  const rootClasses = ["_pc_GlobalModePill_button_bb209237_1", props.active ? "v-active" : "", props.hovered ? "v-hovered" : "", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  return (
+    <_rootTag ref={ref as React.Ref<never>} type="button" {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
+      <_dotTag {..._omit(props.dot as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_GlobalModePill_span_bb209237_0", props.dot?.className].filter(Boolean).join(" ")} />
+      {props.children}
+    </_rootTag>
+  );
+});
+
+export type GlobalModePillProps = BaseGlobalModePillProps;
+export const GlobalModePill = React.memo(_GlobalModePill);
+

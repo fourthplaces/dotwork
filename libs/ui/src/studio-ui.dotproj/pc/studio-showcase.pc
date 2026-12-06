@@ -27,6 +27,9 @@ public component LeftSidebarCanvas {
       overflow: hidden
       shadow: { x: 0, y: 18px, blur: 48px, color: rgba(0, 0, 0, 0.55) }
     }
+    style variant theme.light {
+      shadow: { x: 0, y: 12px, blur: 32px, color: rgba(15, 23, 42, 0.1) }
+    }
 
     sidebar.SidebarTabBar {
       insert tabs {
@@ -138,6 +141,9 @@ public component RightPanelCanvas {
       font: { family: "Inter, -apple-system, sans-serif", size: theme.textSm }
       overflow: hidden
       shadow: { x: 0, y: 18px, blur: 48px, color: rgba(0, 0, 0, 0.55) }
+    }
+    style variant theme.light {
+      shadow: { x: 0, y: 12px, blur: 32px, color: rgba(15, 23, 42, 0.1) }
     }
 
     rightPanel.PanelTabsHead {
@@ -277,6 +283,9 @@ public component StageChromeCanvas {
       gap: theme.space05
       shadow: { x: 0, y: 18px, blur: 48px, color: rgba(0, 0, 0, 0.55) }
     }
+    style variant theme.light {
+      shadow: { x: 0, y: 12px, blur: 32px, color: rgba(15, 23, 42, 0.1) }
+    }
 
     div chromeHeader {
       style {
@@ -292,13 +301,16 @@ public component StageChromeCanvas {
           textTransform: uppercase
           color: theme.faint
         }
-        text "Stage Chrome · Pipeline, Toolbar & Preview HUD"
+        text "Stage Chrome · Modes, Lint & Presence"
       }
       div chromeRight {
         style {
           display: inline-flex
           alignItems: center
-          gap: theme.space03
+          gap: theme.space02
+        }
+        room.GlobalModePill {
+          text "Light"
         }
         room.DiagnosticsBadge(clean: true) {
           text "0 issues"
@@ -400,6 +412,9 @@ public component PrimitivesCanvas {
       alignItems: flex-start
       shadow: { x: 0, y: 18px, blur: 48px, color: rgba(0, 0, 0, 0.55) }
     }
+    style variant theme.light {
+      shadow: { x: 0, y: 12px, blur: 32px, color: rgba(15, 23, 42, 0.1) }
+    }
 
     div menuBox {
       style {
@@ -407,7 +422,7 @@ public component PrimitivesCanvas {
         padding: 5px
         radius: 10px
         border: { width: 1px, style: solid, color: theme.borderStrong }
-        background: rgba(18, 18, 22, 0.96)
+        background: theme.glass
         display: flex
         flexDirection: column
         gap: theme.space01
@@ -488,6 +503,9 @@ public component HomeGalleryCanvas {
       flexDirection: column
       gap: theme.space05
       shadow: { x: 0, y: 18px, blur: 48px, color: rgba(0, 0, 0, 0.55) }
+    }
+    style variant theme.light {
+      shadow: { x: 0, y: 12px, blur: 32px, color: rgba(15, 23, 42, 0.1) }
     }
 
     div topBar {
@@ -698,6 +716,9 @@ public component ChatRoomCanvas {
       gap: theme.space05
       shadow: { x: 0, y: 18px, blur: 48px, color: rgba(0, 0, 0, 0.55) }
     }
+    style variant theme.light {
+      shadow: { x: 0, y: 12px, blur: 32px, color: rgba(15, 23, 42, 0.1) }
+    }
 
     div topRow {
       style {
@@ -829,6 +850,9 @@ public component InspectorBoardCanvas {
       flexDirection: column
       gap: theme.space05
       shadow: { x: 0, y: 18px, blur: 48px, color: rgba(0, 0, 0, 0.55) }
+    }
+    style variant theme.light {
+      shadow: { x: 0, y: 12px, blur: 32px, color: rgba(15, 23, 42, 0.1) }
     }
 
     div topRow {

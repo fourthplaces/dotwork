@@ -29,7 +29,7 @@ public component ModalCard {
       width: min(460px, 92vw)
       maxHeight: 84vh
       overflowY: auto
-      background: rgba(18, 18, 22, 0.96)
+      background: theme.glass
       border: { width: 1px, style: solid, color: theme.borderStrong }
       radius: 14px
       padding: 20px
@@ -38,6 +38,9 @@ public component ModalCard {
       display: flex
       flexDirection: column
       gap: 14px
+    }
+    style variant theme.light {
+      shadow: { x: 0, y: 20px, blur: 50px, color: rgba(15, 23, 42, 0.14) }
     }
 
     div header {

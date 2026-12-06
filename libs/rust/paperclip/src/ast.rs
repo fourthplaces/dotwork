@@ -153,6 +153,44 @@ pub struct TokenDecl {
     pub span: Span,
 }
 
+/// Document-level variant flag for global theming, density, or responsive token/style modes
+/// (`public variant light`, `public variant mobile trigger { "@media (max-width: 640px)" }`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DocVariantDecl {
+    pub id: String,
+    pub is_public: bool,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub triggers: Vec<Vec<TriggerAtom>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub doc: Option<DocComment>,
+    pub span: Span,
+}
+
+/// Single token override entry inside a `token variant <combo> { target: value }` block.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TokenVariantOverride {
+    pub id: String,
+    pub target: RefPath,
+    pub value: Expr,
+    pub span: Span,
+}
+
+/// Global token override block mirroring `style variant <combo> { ... }` verbatim:
+/// `token variant light { bg: #f8f9fb; surface: #ffffff }`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TokenVariantBlock {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub variant_combos: Vec<Vec<RefPath>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub overrides: Vec<TokenVariantOverride>,
+    pub span: Span,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PropDecl {
@@ -441,6 +479,10 @@ pub struct NamespaceDecl {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tokens: Vec<TokenDecl>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub variants: Vec<DocVariantDecl>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub token_variants: Vec<TokenVariantBlock>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub styles: Vec<StyleBlock>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub triggers: Vec<TriggerDecl>,
@@ -466,6 +508,10 @@ pub struct Document {
     pub namespaces: Vec<NamespaceDecl>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tokens: Vec<TokenDecl>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub variants: Vec<DocVariantDecl>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub token_variants: Vec<TokenVariantBlock>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub styles: Vec<StyleBlock>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

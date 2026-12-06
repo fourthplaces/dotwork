@@ -4,6 +4,7 @@ import "./tokens.pc.css";
 export const bg = "var(--bg)";
 export const surface = "var(--surface)";
 export const surfaceHover = "var(--surfaceHover)";
+export const glass = "var(--glass)";
 export const border = "var(--border)";
 export const borderStrong = "var(--borderStrong)";
 export const ink = "var(--ink)";

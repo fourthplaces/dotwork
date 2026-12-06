@@ -199,75 +199,78 @@ const _StageChromeCanvas = React.forwardRef<HTMLElement, BaseStageChromeCanvasPr
   const _chromeRightTag = (props.chromeRight?.as ?? "div") as React.ElementType;
   const _previewRowTag = (props.previewRow?.as ?? "div") as React.ElementType;
   const _sectionTitleTag = (props.sectionTitle?.as ?? "span") as React.ElementType;
-  const rootClasses = ["_pc_StageChromeCanvas_div_2679f21a_28", props.$$scopeClassName, props.className, props.card?.className].filter(Boolean).join(" ");
+  const rootClasses = ["_pc_StageChromeCanvas_div_2679f21a_29", props.$$scopeClassName, props.className, props.card?.className].filter(Boolean).join(" ");
   return (
     <_cardTag ref={ref as React.Ref<never>} {..._omit(props.card as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.card?.style, ...props.style }}>
-      <_chromeHeaderTag {..._omit(props.chromeHeader as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_StageChromeCanvas_div_2679f21a_6", props.chromeHeader?.className].filter(Boolean).join(" ")}>
+      <_chromeHeaderTag {..._omit(props.chromeHeader as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_StageChromeCanvas_div_2679f21a_7", props.chromeHeader?.className].filter(Boolean).join(" ")}>
         <_sectionTitleTag {..._omit(props.sectionTitle as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_StageChromeCanvas_span_2679f21a_0", props.sectionTitle?.className].filter(Boolean).join(" ")}>
-          Stage Chrome · Pipeline, Toolbar &amp; Preview HUD
+          Stage Chrome · Modes, Lint &amp; Presence
         </_sectionTitleTag>
-        <_chromeRightTag {..._omit(props.chromeRight as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_StageChromeCanvas_div_2679f21a_5", props.chromeRight?.className].filter(Boolean).join(" ")}>
-          <room.DiagnosticsBadge $$scopeClassName="_pc_inst_2679f21a_1" clean={true}>
+        <_chromeRightTag {..._omit(props.chromeRight as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_StageChromeCanvas_div_2679f21a_6", props.chromeRight?.className].filter(Boolean).join(" ")}>
+          <room.GlobalModePill $$scopeClassName="_pc_inst_2679f21a_1">
+            Light
+          </room.GlobalModePill>
+          <room.DiagnosticsBadge $$scopeClassName="_pc_inst_2679f21a_2" clean={true}>
             0 issues
           </room.DiagnosticsBadge>
-          <room.PresenceCluster $$scopeClassName="_pc_inst_2679f21a_4">
-            <room.PresenceAvatar $$scopeClassName="_pc_inst_2679f21a_2" self={true}>
+          <room.PresenceCluster $$scopeClassName="_pc_inst_2679f21a_5">
+            <room.PresenceAvatar $$scopeClassName="_pc_inst_2679f21a_3" self={true}>
               You
             </room.PresenceAvatar>
-            <room.PresenceAvatar $$scopeClassName="_pc_inst_2679f21a_3" agent={true} following={true}>
+            <room.PresenceAvatar $$scopeClassName="_pc_inst_2679f21a_4" agent={true} following={true}>
               AG
             </room.PresenceAvatar>
           </room.PresenceCluster>
         </_chromeRightTag>
       </_chromeHeaderTag>
-      <chrome.PipelinePillBar $$scopeClassName="_pc_inst_2679f21a_11">
-        <chrome.PipelineStageBtn $$scopeClassName="_pc_inst_2679f21a_7">
+      <chrome.PipelinePillBar $$scopeClassName="_pc_inst_2679f21a_12">
+        <chrome.PipelineStageBtn $$scopeClassName="_pc_inst_2679f21a_8">
           Doodle
         </chrome.PipelineStageBtn>
-        <chrome.PipelineStageBtn $$scopeClassName="_pc_inst_2679f21a_8">
+        <chrome.PipelineStageBtn $$scopeClassName="_pc_inst_2679f21a_9">
           Study
         </chrome.PipelineStageBtn>
-        <chrome.PipelineStageBtn $$scopeClassName="_pc_inst_2679f21a_9">
+        <chrome.PipelineStageBtn $$scopeClassName="_pc_inst_2679f21a_10">
           Layers · 4
         </chrome.PipelineStageBtn>
-        <chrome.PipelineStageBtn $$scopeClassName="_pc_inst_2679f21a_10" active={true}>
+        <chrome.PipelineStageBtn $$scopeClassName="_pc_inst_2679f21a_11" active={true}>
           Canvas
         </chrome.PipelineStageBtn>
       </chrome.PipelinePillBar>
-      <chrome.StageToolbarPill $$scopeClassName="_pc_inst_2679f21a_22">
-        <chrome.StageToolBtn $$scopeClassName="_pc_inst_2679f21a_12" active={true}>
+      <chrome.StageToolbarPill $$scopeClassName="_pc_inst_2679f21a_23">
+        <chrome.StageToolBtn $$scopeClassName="_pc_inst_2679f21a_13" active={true}>
           ▶
         </chrome.StageToolBtn>
-        <chrome.StageToolBtn $$scopeClassName="_pc_inst_2679f21a_13">
+        <chrome.StageToolBtn $$scopeClassName="_pc_inst_2679f21a_14">
           ↺
         </chrome.StageToolBtn>
-        <chrome.StageToolSep $$scopeClassName="_pc_inst_2679f21a_14" />
-        <chrome.StageToolBtn $$scopeClassName="_pc_inst_2679f21a_15">
+        <chrome.StageToolSep $$scopeClassName="_pc_inst_2679f21a_15" />
+        <chrome.StageToolBtn $$scopeClassName="_pc_inst_2679f21a_16">
           ⬚
         </chrome.StageToolBtn>
-        <chrome.StageToolBtn $$scopeClassName="_pc_inst_2679f21a_16">
+        <chrome.StageToolBtn $$scopeClassName="_pc_inst_2679f21a_17">
           ✎
         </chrome.StageToolBtn>
-        <chrome.StageToolSep $$scopeClassName="_pc_inst_2679f21a_17" />
-        <chrome.StageToolBtn $$scopeClassName="_pc_inst_2679f21a_18" compact={true}>
+        <chrome.StageToolSep $$scopeClassName="_pc_inst_2679f21a_18" />
+        <chrome.StageToolBtn $$scopeClassName="_pc_inst_2679f21a_19" compact={true}>
           −
         </chrome.StageToolBtn>
-        <chrome.StageToolBtn $$scopeClassName="_pc_inst_2679f21a_19" compact={true}>
+        <chrome.StageToolBtn $$scopeClassName="_pc_inst_2679f21a_20" compact={true}>
           +
         </chrome.StageToolBtn>
-        <chrome.StageToolSep $$scopeClassName="_pc_inst_2679f21a_20" />
-        <preview.PreviewLaunchBtn $$scopeClassName="_pc_inst_2679f21a_21">
+        <chrome.StageToolSep $$scopeClassName="_pc_inst_2679f21a_21" />
+        <preview.PreviewLaunchBtn $$scopeClassName="_pc_inst_2679f21a_22">
           Preview
         </preview.PreviewLaunchBtn>
       </chrome.StageToolbarPill>
-      <_previewRowTag {..._omit(props.previewRow as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_StageChromeCanvas_div_2679f21a_27", props.previewRow?.className].filter(Boolean).join(" ")}>
-        <preview.PreviewCanvasTrigger $$scopeClassName="_pc_inst_2679f21a_24" index={<><ui.BadgePill $$scopeClassName="_pc_inst_2679f21a_23">
+      <_previewRowTag {..._omit(props.previewRow as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_StageChromeCanvas_div_2679f21a_28", props.previewRow?.className].filter(Boolean).join(" ")}>
+        <preview.PreviewCanvasTrigger $$scopeClassName="_pc_inst_2679f21a_25" index={<><ui.BadgePill $$scopeClassName="_pc_inst_2679f21a_24">
   2/6
 </ui.BadgePill>
 </>} label={<>Resistance · The Figure-8
 </>} />
-        <preview.PreviewViewportGroup $$scopeClassName="_pc_inst_2679f21a_25" />
-        <preview.PreviewExitBtn $$scopeClassName="_pc_inst_2679f21a_26">
+        <preview.PreviewViewportGroup $$scopeClassName="_pc_inst_2679f21a_26" />
+        <preview.PreviewExitBtn $$scopeClassName="_pc_inst_2679f21a_27">
           Edit · Esc
         </preview.PreviewExitBtn>
       </_previewRowTag>
