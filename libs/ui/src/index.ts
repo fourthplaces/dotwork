@@ -125,6 +125,12 @@ export {
 export {
   PresenceCluster,
   PresenceAvatar,
+  DiagnosticsBadge,
+  DiagnosticsPopover,
+  DiagnosticRow,
   type PresenceClusterProps,
   type PresenceAvatarProps,
+  type DiagnosticsBadgeProps,
+  type DiagnosticsPopoverProps,
+  type DiagnosticRowProps,
 } from './studio-ui.dotproj/pc/chat-room.pc.tsx';

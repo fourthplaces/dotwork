@@ -1,4 +1,11 @@
-import { PresenceAvatar, PresenceCluster } from '@dotwork/ui';
+import { useState } from 'react';
+import {
+  DiagnosticRow,
+  DiagnosticsBadge,
+  DiagnosticsPopover,
+  PresenceAvatar,
+  PresenceCluster,
+} from '@dotwork/ui';
 import { useDotwork, useSend } from '../app/hooks.ts';
 import type { DotworkSessionClient } from '../session/client.ts';
 import { peerAccentColor } from '../session/peerSelection.ts';
@@ -22,11 +29,86 @@ export function SessionOverlays(props: {
   const collaborators = useDotwork((s) => s.session.collaborators);
   const followingPeerId = useDotwork((s) => s.session.followingPeerId);
   const staging = useDotwork((s) => s.session.staging);
+  const pcDiagnostics = useDotwork((s) => s.stage.pcDiagnostics);
+  const [diagOpen, setDiagOpen] = useState(false);
   const { sessionClient, onRecordRecentEdit } = props;
+
+  const errCount = pcDiagnostics.filter((d) => d.severity === 'error').length;
+  const warnCount = pcDiagnostics.filter((d) => d.severity === 'warning').length;
+  const infoCount = pcDiagnostics.filter((d) => d.severity === 'info').length;
+  const badgeLabel =
+    errCount > 0
+      ? `${errCount} err${warnCount > 0 ? ` · ${warnCount} warn` : ''}`
+      : warnCount > 0
+        ? `${warnCount} warn${infoCount > 0 ? ` · ${infoCount} hint` : ''}`
+        : infoCount > 0
+          ? `${infoCount} lint hint${infoCount === 1 ? '' : 's'}`
+          : '0 issues';
 
   return (
     <>
       <div className="dw-presence-bar" role="status" aria-live="polite" data-testid="presence-bar">
+        <div style={{ position: 'relative', display: 'inline-flex', alignItems: 'center' }}>
+          <DiagnosticsBadge
+            clean={errCount === 0 && warnCount === 0}
+            warn={errCount === 0 && warnCount > 0}
+            error={errCount > 0}
+            root={{
+              'data-testid': 'pc-diagnostics-badge',
+              'aria-expanded': diagOpen,
+              title: 'Live Paperclip evaluator & lint diagnostics',
+              onClick: () => setDiagOpen((v) => !v),
+            }}
+          >
+            {badgeLabel}
+          </DiagnosticsBadge>
+          {diagOpen ? (
+            <div style={{ position: 'absolute', top: 'calc(100% + 8px)', right: 0, zIndex: 40 }}>
+              <DiagnosticsPopover
+                root={{ 'data-testid': 'pc-diagnostics-popover' }}
+                header={
+                  <>
+                    <span>Paperclip Diagnostics · {pcDiagnostics.length}</span>
+                    <button
+                      type="button"
+                      style={{
+                        background: 'none',
+                        border: 0,
+                        color: 'inherit',
+                        cursor: 'pointer',
+                        fontSize: 11,
+                        padding: 0,
+                      }}
+                      onClick={() => setDiagOpen(false)}
+                    >
+                      Close
+                    </button>
+                  </>
+                }
+              >
+                {pcDiagnostics.length === 0 ? (
+                  <DiagnosticRow info>
+                    All Paperclip graphs, tokens, and component slots passed with 0 issues.
+                  </DiagnosticRow>
+                ) : (
+                  pcDiagnostics.slice(0, 30).map((d, idx) => (
+                    <DiagnosticRow
+                      key={`${d.file}:${d.line}:${d.col}:${d.code}:${idx}`}
+                      error={d.severity === 'error'}
+                      warning={d.severity === 'warning'}
+                      info={d.severity === 'info'}
+                      meta={`${d.file}:${d.line} · ${d.code}`}
+                      hint={d.hint ?? undefined}
+                    >
+                      {d.message}
+                    </DiagnosticRow>
+                  ))
+                )}
+              </DiagnosticsPopover>
+            </div>
+          ) : null}
+        </div>
+
         <PresenceCluster root={{ 'data-testid': 'presence-cluster' }}>
           <PresenceAvatar
             self

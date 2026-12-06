@@ -507,7 +507,7 @@
   padding: 0 0 2px 0;
 }
 
-._pc_StageChromeCanvas_div_2679f21a_26 {
+._pc_StageChromeCanvas_div_2679f21a_28 {
   align-items: flex-start;
   background: var(--theme-surface, #121216);
   border: 1px solid var(--theme-border, #24242c);
@@ -523,7 +523,7 @@
   width: 472px;
 }
 
-._pc_StageChromeCanvas_div_2679f21a_4 {
+._pc_StageChromeCanvas_div_2679f21a_6 {
   align-items: center;
   display: flex;
   gap: var(--theme-space03, 8px);
@@ -537,6 +537,60 @@
   font-weight: 600;
   letter-spacing: 0.06em;
   text-transform: uppercase;
+}
+
+._pc_StageChromeCanvas_div_2679f21a_5 {
+  align-items: center;
+  display: inline-flex;
+  gap: var(--theme-space03, 8px);
+}
+
+._pc_DiagnosticsBadge_button_7db7b12b_1 {
+  align-items: center;
+  backdrop-filter: blur(14px);
+  background: rgba(16, 16, 20, 0.88);
+  border: 1px solid var(--theme-borderStrong, #343440);
+  color: var(--theme-prose, #d4d3ce);
+  cursor: pointer;
+  display: inline-flex;
+  font-family: inherit;
+  font-size: var(--theme-textXs, 11.5px);
+  font-weight: 550;
+  gap: var(--theme-space02, 4px);
+  padding: 5px var(--theme-space04, 12px);
+  border-radius: var(--theme-radiusPill, 999px);
+  transition: background 110ms ease, border-color 110ms ease, color 110ms ease;
+}
+
+._pc_DiagnosticsBadge_button_7db7b12b_1.v-hovered, ._pc_DiagnosticsBadge_button_7db7b12b_1:hover {
+  background: var(--theme-surfaceHover, #1c1c22);
+  border-color: rgba(255, 255, 255, 0.3);
+  color: var(--theme-ink, #f3f2ed);
+}
+
+._pc_DiagnosticsBadge_button_7db7b12b_1.v-clean {
+  border-color: rgba(110, 231, 183, 0.32);
+  color: var(--theme-canvasGreen, #6ee7b7);
+}
+
+._pc_DiagnosticsBadge_button_7db7b12b_1.v-warn {
+  background: rgba(251, 191, 36, 0.1);
+  border-color: rgba(251, 191, 36, 0.42);
+  color: #fde68a;
+}
+
+._pc_DiagnosticsBadge_button_7db7b12b_1.v-error {
+  background: rgba(252, 165, 165, 0.14);
+  border-color: rgba(252, 165, 165, 0.48);
+  color: var(--theme-dangerInk, #fca5a5);
+}
+
+._pc_DiagnosticsBadge_span_7db7b12b_0 {
+  background: currentColor;
+  flex-shrink: 0;
+  height: 6px;
+  border-radius: var(--theme-radiusPill, 999px);
+  width: 6px;
 }
 
 ._pc_PresenceAvatar_button_fb6a45d2_2 {
@@ -728,7 +782,7 @@
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.48);
 }
 
-._pc_StageChromeCanvas_div_2679f21a_25 {
+._pc_StageChromeCanvas_div_2679f21a_27 {
   align-items: center;
   display: flex;
   flex-wrap: wrap;

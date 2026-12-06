@@ -45,5 +45,5 @@ pub use schema::{
     TargetSchemaRegistry, TriggerSchema,
 };
 pub use semantic::{FileLoader, FsFileLoader, MemoryFileLoader, ParsedDocCache, PcGraph};
-pub use serialize::serialize_document;
+pub use serialize::{format_source, serialize_document};
 pub use tree::{project_layer_tree, PcLayerKind, PcLayerNode, PcLayerTree};

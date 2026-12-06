@@ -256,3 +256,99 @@ const _PresenceAvatar = React.forwardRef<HTMLElement, BasePresenceAvatarProps>(f
 export type PresenceAvatarProps = BasePresenceAvatarProps;
 export const PresenceAvatar = React.memo(_PresenceAvatar);
 
+export type BaseDiagnosticsBadgeProps = {
+  clean?: boolean;
+  warn?: boolean;
+  error?: boolean;
+  hovered?: boolean;
+  dot?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  root?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.ButtonHTMLAttributes<HTMLButtonElement>;
+  className?: string;
+  style?: React.CSSProperties;
+  $$scopeClassName?: string;
+  children?: React.ReactNode;
+};
+
+const _DiagnosticsBadge = React.forwardRef<HTMLElement, BaseDiagnosticsBadgeProps>(function _DiagnosticsBadge(props, ref) {
+  const _dotTag = (props.dot?.as ?? "span") as React.ElementType;
+  const _rootTag = (props.root?.as ?? "button") as React.ElementType;
+  const rootClasses = ["_pc_DiagnosticsBadge_button_7db7b12b_1", props.clean ? "v-clean" : "", props.warn ? "v-warn" : "", props.error ? "v-error" : "", props.hovered ? "v-hovered" : "", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  return (
+    <_rootTag ref={ref as React.Ref<never>} type="button" {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
+      <_dotTag {..._omit(props.dot as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_DiagnosticsBadge_span_7db7b12b_0", props.dot?.className].filter(Boolean).join(" ")} />
+      {props.children}
+    </_rootTag>
+  );
+});
+
+export type DiagnosticsBadgeProps = BaseDiagnosticsBadgeProps;
+export const DiagnosticsBadge = React.memo(_DiagnosticsBadge);
+
+export type BaseDiagnosticsPopoverProps = {
+  header?: React.ReactNode;
+  list?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  root?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  className?: string;
+  style?: React.CSSProperties;
+  $$scopeClassName?: string;
+  children?: React.ReactNode;
+};
+
+const _DiagnosticsPopover = React.forwardRef<HTMLElement, BaseDiagnosticsPopoverProps>(function _DiagnosticsPopover(props, ref) {
+  const _listTag = (props.list?.as ?? "div") as React.ElementType;
+  const _rootTag = (props.root?.as ?? "div") as React.ElementType;
+  const rootClasses = ["_pc_DiagnosticsPopover_div_709c494d_2", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  return (
+    <_rootTag ref={ref as React.Ref<never>} {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
+      <div className="_pc_DiagnosticsPopover_div_709c494d_0">
+        {props.header}
+      </div>
+      <_listTag {..._omit(props.list as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_DiagnosticsPopover_div_709c494d_1", props.list?.className].filter(Boolean).join(" ")}>
+        {props.children}
+      </_listTag>
+    </_rootTag>
+  );
+});
+
+export type DiagnosticsPopoverProps = BaseDiagnosticsPopoverProps;
+export const DiagnosticsPopover = React.memo(_DiagnosticsPopover);
+
+export type BaseDiagnosticRowProps = {
+  error?: boolean;
+  warning?: boolean;
+  info?: boolean;
+  hovered?: boolean;
+  hint?: React.ReactNode;
+  meta?: React.ReactNode;
+  msg?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  root?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  topLine?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  className?: string;
+  style?: React.CSSProperties;
+  $$scopeClassName?: string;
+  children?: React.ReactNode;
+};
+
+const _DiagnosticRow = React.forwardRef<HTMLElement, BaseDiagnosticRowProps>(function _DiagnosticRow(props, ref) {
+  const _msgTag = (props.msg?.as ?? "div") as React.ElementType;
+  const _rootTag = (props.root?.as ?? "div") as React.ElementType;
+  const _topLineTag = (props.topLine?.as ?? "div") as React.ElementType;
+  const rootClasses = ["_pc_DiagnosticRow_div_e01786f3_3", props.error ? "v-error" : "", props.warning ? "v-warning" : "", props.info ? "v-info" : "", props.hovered ? "v-hovered" : "", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  return (
+    <_rootTag ref={ref as React.Ref<never>} {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
+      <_topLineTag {..._omit(props.topLine as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_DiagnosticRow_div_e01786f3_0", props.topLine?.className].filter(Boolean).join(" ")}>
+        {props.meta}
+      </_topLineTag>
+      <_msgTag {..._omit(props.msg as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_DiagnosticRow_div_e01786f3_1", props.msg?.className].filter(Boolean).join(" ")}>
+        {props.children}
+      </_msgTag>
+      <div className="_pc_DiagnosticRow_div_e01786f3_2">
+        {props.hint}
+      </div>
+    </_rootTag>
+  );
+});
+
+export type DiagnosticRowProps = BaseDiagnosticRowProps;
+export const DiagnosticRow = React.memo(_DiagnosticRow);
+

@@ -118,6 +118,8 @@ export type StageState = {
   pcInterface: import('../../session/types.ts').PcGraphInterface | null;
   /** Live evaluated AST node (`POST /pc/eval`) for the currently selected node. */
   pcEvaluatedNode: import('../../session/types.ts').PcEvaluatedNode | null;
+  /** Live Paperclip evaluator & lint diagnostics (errors, warnings, token hints). */
+  pcDiagnostics: import('../../session/types.ts').PcDiagnosticItem[];
 };
 
 export const initialStageState: StageState = {
@@ -156,4 +158,5 @@ export const initialStageState: StageState = {
   sessionSources: [],
   pcInterface: null,
   pcEvaluatedNode: null,
+  pcDiagnostics: [],
 };

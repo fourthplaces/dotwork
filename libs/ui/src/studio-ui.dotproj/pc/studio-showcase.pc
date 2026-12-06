@@ -293,12 +293,22 @@ public component StageChromeCanvas {
         }
         text "Stage Chrome · Pipeline, Toolbar & Preview HUD"
       }
-      room.PresenceCluster {
-        room.PresenceAvatar(self: true) {
-          text "You"
+      div chromeRight {
+        style {
+          display: inline-flex
+          alignItems: center
+          gap: theme.space03
         }
-        room.PresenceAvatar(agent: true, following: true) {
-          text "AG"
+        room.DiagnosticsBadge(clean: true) {
+          text "0 issues"
+        }
+        room.PresenceCluster {
+          room.PresenceAvatar(self: true) {
+            text "You"
+          }
+          room.PresenceAvatar(agent: true, following: true) {
+            text "AG"
+          }
         }
       }
     }

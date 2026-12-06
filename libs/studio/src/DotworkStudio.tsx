@@ -1548,6 +1548,12 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
 
           // Live Paperclip HTML incremental VDOM/CSSOM patching + refresh inferred Paperclip interface
           if (ev.eventType === 'pc_updated') {
+            if (Array.isArray(payload.diagnostics)) {
+              machine.dispatch({
+                type: 'stage/pcDiagnosticsSynced',
+                diagnostics: payload.diagnostics as import('./session/types.ts').PcDiagnosticItem[],
+              });
+            }
             const activeProj = selectActiveProject(machine.getState()) ?? projectRef.current;
             // Skip expensive interface re-inference during rapid mid-stream token chunks;
             // refresh on commit/abort when AST structure stabilizes.
@@ -1879,6 +1885,12 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
           void sessionClient.compilePcFile(activeProject.pcPath).then((compiled) => {
             if (compiled && hostRef.current === created) {
               created.send({ kind: 'applyPayload', payload: compiled.payload });
+              if (Array.isArray(compiled.diagnostics)) {
+                machine.dispatch({
+                  type: 'stage/pcDiagnosticsSynced',
+                  diagnostics: compiled.diagnostics as import('./session/types.ts').PcDiagnosticItem[],
+                });
+              }
             }
           });
         }

@@ -653,6 +653,10 @@ export const stageReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) =
       st.pcEvaluatedNode = event.pcEvaluatedNode;
       return;
     }
+    case 'stage/pcDiagnosticsSynced': {
+      st.pcDiagnostics = event.diagnostics;
+      return;
+    }
     case 'ui/historyScrubbed': {
       if (st.sessionHistory.length > 0) return;
       const pid = draft.workspace.openProjectId;

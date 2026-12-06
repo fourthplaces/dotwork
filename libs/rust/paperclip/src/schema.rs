@@ -313,6 +313,9 @@ pub fn validate_graph(graph: &PcGraph, registry: &TargetSchemaRegistry) -> Vec<D
     // Graph altitude: detect cyclic component instantiation across all loaded files
     detect_component_cycles(graph, &mut diags);
 
+    // Lint altitude: unused private tokens/components & hardcoded values matching imported tokens
+    run_workspace_lints(graph, &mut diags);
+
     diags
 }
 
@@ -1115,5 +1118,385 @@ fn validate_component_instance_args(
                 }
             }
         }
+    }
+}
+
+/// Workspace-wide lint pass (`DiagnosticAltitude::Lint`):
+/// - `pc.unused_token` (Warning): private token declared in a file that is never referenced
+/// - `pc.unused_component` (Info): private component never instantiated anywhere in the graph
+/// - `pc.hardcoded_token_match` (Info): literal spacing/color/radius matching an imported token
+fn run_workspace_lints(graph: &PcGraph, diags: &mut Vec<Diagnostic>) {
+    let mut used_tokens: BTreeSet<(String, String)> = BTreeSet::new();
+    let mut used_components: BTreeSet<(String, String)> = BTreeSet::new();
+
+    for (file, doc) in &graph.documents {
+        for tok in &doc.tokens {
+            collect_used_tokens_in_expr(graph, file, &tok.value, &mut used_tokens);
+        }
+        for st in &doc.styles {
+            for decl in &st.declarations {
+                collect_used_tokens_in_expr(graph, file, &decl.value, &mut used_tokens);
+            }
+        }
+        for comp in &doc.components {
+            for prop in &comp.props {
+                if let Some(ref d) = prop.default {
+                    collect_used_tokens_in_expr(graph, file, d, &mut used_tokens);
+                }
+            }
+            if let Some(ref render) = comp.render {
+                collect_usage_in_element(
+                    graph,
+                    file,
+                    render,
+                    &mut used_tokens,
+                    &mut used_components,
+                );
+            }
+        }
+        for frame in &doc.frames {
+            collect_usage_in_element(graph, file, frame, &mut used_tokens, &mut used_components);
+        }
+    }
+
+    for (file, doc) in &graph.documents {
+        // 1. Unused private tokens
+        for tok in &doc.tokens {
+            if !tok.is_public && !used_tokens.contains(&(file.clone(), tok.name.clone())) {
+                diags.push(Diagnostic {
+                    severity: DiagnosticSeverity::Warning,
+                    altitude: DiagnosticAltitude::Lint,
+                    file: file.clone(),
+                    line: tok.span.line,
+                    col: tok.span.col,
+                    code: "pc.unused_token".to_string(),
+                    message: format!("Unused private token `{}`.", tok.name),
+                    hint: Some("Remove it, reference it, or mark it `public` if exported.".to_string()),
+                });
+            }
+        }
+
+        // 2. Unused private components
+        for comp in &doc.components {
+            if !comp.is_public && !used_components.contains(&(file.clone(), comp.name.clone())) {
+                diags.push(Diagnostic {
+                    severity: DiagnosticSeverity::Info,
+                    altitude: DiagnosticAltitude::Lint,
+                    file: file.clone(),
+                    line: comp.span.line,
+                    col: comp.span.col,
+                    code: "pc.unused_component".to_string(),
+                    message: format!("Unused private component `{}`.", comp.name),
+                    hint: Some("Remove it, instantiate it, or mark it `public`.".to_string()),
+                });
+            }
+        }
+
+        // 3. Hardcoded literal values matching imported design tokens
+        let value_to_token = build_imported_token_lookup(graph, file, doc);
+        if !value_to_token.is_empty() {
+            for st in &doc.styles {
+                lint_hardcoded_tokens_in_style(file, st, &value_to_token, diags);
+            }
+            for comp in &doc.components {
+                if let Some(ref render) = comp.render {
+                    lint_hardcoded_tokens_in_element(file, render, &value_to_token, diags);
+                }
+            }
+            for frame in &doc.frames {
+                lint_hardcoded_tokens_in_element(file, frame, &value_to_token, diags);
+            }
+        }
+    }
+}
+
+fn collect_used_tokens_in_expr(
+    graph: &PcGraph,
+    file: &str,
+    expr: &Expr,
+    used_tokens: &mut BTreeSet<(String, String)>,
+) {
+    match expr {
+        Expr::Var(path) | Expr::Reference(path) => {
+            if let Some((owner_file, tok)) = graph.resolve_token(file, path) {
+                used_tokens.insert((owner_file, tok.name.clone()));
+            }
+        }
+        Expr::List(items) | Expr::Spaced(items) | Expr::Comma(items) => {
+            for item in items {
+                collect_used_tokens_in_expr(graph, file, item, used_tokens);
+            }
+        }
+        Expr::Map(entries) => {
+            for (_, v) in entries {
+                collect_used_tokens_in_expr(graph, file, v, used_tokens);
+            }
+        }
+        Expr::FunctionCall { args, .. } => {
+            for a in args {
+                collect_used_tokens_in_expr(graph, file, &a.value, used_tokens);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn collect_usage_in_element(
+    graph: &PcGraph,
+    file: &str,
+    el: &ElementNode,
+    used_tokens: &mut BTreeSet<(String, String)>,
+    used_components: &mut BTreeSet<(String, String)>,
+) {
+    if let Some((owner_file, comp)) =
+        graph.resolve_component(file, el.namespace.as_deref(), &el.tag)
+    {
+        used_components.insert((owner_file, comp.name.clone()));
+    }
+    for (_, v) in &el.args {
+        collect_used_tokens_in_expr(graph, file, v, used_tokens);
+    }
+    for st in &el.styles {
+        for decl in &st.declarations {
+            collect_used_tokens_in_expr(graph, file, &decl.value, used_tokens);
+        }
+    }
+    for ov in &el.overrides {
+        for st in &ov.styles {
+            for decl in &st.declarations {
+                collect_used_tokens_in_expr(graph, file, &decl.value, used_tokens);
+            }
+        }
+    }
+    for ch in &el.children {
+        match ch {
+            ChildNode::Element(cel) => {
+                collect_usage_in_element(graph, file, cel, used_tokens, used_components);
+            }
+            ChildNode::Slot { children, .. } | ChildNode::Insert { children, .. } => {
+                for nested in children {
+                    if let ChildNode::Element(nel) = nested {
+                        collect_usage_in_element(graph, file, nel, used_tokens, used_components);
+                    }
+                }
+            }
+            ChildNode::Text { .. } => {}
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum TokenCategory {
+    Color,
+    Spacing,
+    Radius,
+}
+
+fn classify_token_name(name: &str) -> Option<(TokenCategory, u8)> {
+    let lower = name.to_ascii_lowercase();
+    if lower.starts_with("space0") {
+        return Some((TokenCategory::Spacing, 0)); // Prefer IBM Carbon space01..space09
+    }
+    if lower.starts_with("space") || lower.starts_with("gap") {
+        return Some((TokenCategory::Spacing, 1));
+    }
+    if lower.starts_with("radius") {
+        return Some((TokenCategory::Radius, 0));
+    }
+    Some((TokenCategory::Color, 0))
+}
+
+fn canonical_literal_key(expr: &Expr) -> Option<(TokenCategory, String)> {
+    match expr {
+        Expr::HexColor(h) => Some((TokenCategory::Color, h.to_ascii_lowercase())),
+        Expr::Measurement { value, unit } if unit == "px" => {
+            // Skip trivial 0px/1px hairlines
+            if *value <= 1.0 {
+                return None;
+            }
+            let formatted = crate::serialize::format_number(*value);
+            Some((TokenCategory::Spacing, format!("{formatted}px")))
+        }
+        _ => None,
+    }
+}
+
+fn build_imported_token_lookup(
+    graph: &PcGraph,
+    file: &str,
+    doc: &Document,
+) -> BTreeMap<(TokenCategory, String), (u8, String)> {
+    let mut map: BTreeMap<(TokenCategory, String), (u8, String)> = BTreeMap::new();
+    for imp in &doc.imports {
+        let Some((_, imp_doc)) = graph.resolve_import_doc(file, &imp.namespace) else {
+            continue;
+        };
+        for tok in &imp_doc.tokens {
+            if !tok.is_public {
+                continue;
+            }
+            let Some((raw_cat, val_key)) = canonical_literal_key(&tok.value) else {
+                continue;
+            };
+            let Some((name_cat, prio)) = classify_token_name(&tok.name) else {
+                continue;
+            };
+            let cat = match (raw_cat, name_cat) {
+                (TokenCategory::Color, _) => TokenCategory::Color,
+                (TokenCategory::Spacing, TokenCategory::Radius) => TokenCategory::Radius,
+                (TokenCategory::Spacing, TokenCategory::Spacing) => TokenCategory::Spacing,
+                _ => continue,
+            };
+            let qualified = format!("{}.{}", imp.namespace, tok.name);
+            let key = (cat, val_key);
+            let replace = match map.get(&key) {
+                None => true,
+                Some((existing_prio, _)) => prio < *existing_prio,
+            };
+            if replace {
+                map.insert(key, (prio, qualified));
+            }
+        }
+    }
+    map
+}
+
+fn style_prop_token_category(prop: &str) -> Option<TokenCategory> {
+    match prop {
+        "color" | "background" | "backgroundColor" | "background-color" | "borderColor"
+        | "border-color" => Some(TokenCategory::Color),
+        "gap" | "rowGap" | "columnGap" | "padding" | "paddingTop" | "paddingRight"
+        | "paddingBottom" | "paddingLeft" | "margin" | "marginTop" | "marginRight"
+        | "marginBottom" | "marginLeft" => Some(TokenCategory::Spacing),
+        "radius" | "borderRadius" | "border-radius" => Some(TokenCategory::Radius),
+        _ => None,
+    }
+}
+
+fn lint_hardcoded_tokens_in_style(
+    file: &str,
+    style: &StyleBlock,
+    lookup: &BTreeMap<(TokenCategory, String), (u8, String)>,
+    diags: &mut Vec<Diagnostic>,
+) {
+    for decl in &style.declarations {
+        let Some(cat) = style_prop_token_category(&decl.name) else {
+            continue;
+        };
+        check_hardcoded_expr(file, &decl.name, cat, &decl.value, decl.span, lookup, diags);
+    }
+}
+
+fn check_hardcoded_expr(
+    file: &str,
+    prop_name: &str,
+    cat: TokenCategory,
+    expr: &Expr,
+    span: Span,
+    lookup: &BTreeMap<(TokenCategory, String), (u8, String)>,
+    diags: &mut Vec<Diagnostic>,
+) {
+    match expr {
+        Expr::Map(entries) if cat == TokenCategory::Spacing => {
+            for (_, v) in entries {
+                check_hardcoded_expr(file, prop_name, cat, v, span, lookup, diags);
+            }
+        }
+        _ => {
+            if let Some((_, val_key)) = canonical_literal_key(expr) {
+                if let Some((_, token_ref)) = lookup.get(&(cat, val_key.clone())) {
+                    diags.push(Diagnostic {
+                        severity: DiagnosticSeverity::Info,
+                        altitude: DiagnosticAltitude::Lint,
+                        file: file.to_string(),
+                        line: span.line,
+                        col: span.col,
+                        code: "pc.hardcoded_token_match".to_string(),
+                        message: format!(
+                            "`{prop_name}: {val_key}` matches imported token `{token_ref}`."
+                        ),
+                        hint: Some(format!("Use `{token_ref}` instead of `{val_key}`.")),
+                    });
+                }
+            }
+        }
+    }
+}
+
+fn lint_hardcoded_tokens_in_element(
+    file: &str,
+    el: &ElementNode,
+    lookup: &BTreeMap<(TokenCategory, String), (u8, String)>,
+    diags: &mut Vec<Diagnostic>,
+) {
+    for st in &el.styles {
+        lint_hardcoded_tokens_in_style(file, st, lookup, diags);
+    }
+    for ch in &el.children {
+        match ch {
+            ChildNode::Element(cel) => lint_hardcoded_tokens_in_element(file, cel, lookup, diags),
+            ChildNode::Slot { children, .. } | ChildNode::Insert { children, .. } => {
+                for nested in children {
+                    if let ChildNode::Element(nel) = nested {
+                        lint_hardcoded_tokens_in_element(file, nel, lookup, diags);
+                    }
+                }
+            }
+            ChildNode::Text { .. } => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod lint_tests {
+    use super::*;
+    use crate::semantic::MemoryFileLoader;
+
+    #[test]
+    fn workspace_lints_detect_unused_private_tokens_components_and_hardcoded_token_matches() {
+        let tokens = r#"
+public token surface = #121216
+public token space05 = 16px
+public token space2  = 8px
+public token space03 = 8px
+"#;
+        let card = r#"
+target html
+import "./tokens.pc" as theme
+
+token deadPrivate = #ff0000
+
+component DeadHelper {
+  render div { text "unused" }
+}
+
+public component Card {
+  render div root {
+    style {
+      background: #121216
+      padding: { x: 16px, y: 8px }
+    }
+    text "Hi"
+  }
+}
+"#;
+        let loader = MemoryFileLoader::default()
+            .with_file("tokens.pc", tokens)
+            .with_file("card.pc", card);
+        let graph = PcGraph::load("card.pc", &loader).expect("load");
+        let diags = validate_graph(&graph, &TargetSchemaRegistry::new());
+        let codes: Vec<&str> = diags.iter().map(|d| d.code.as_str()).collect();
+        assert!(codes.contains(&"pc.unused_token"), "missing pc.unused_token in {diags:?}");
+        assert!(codes.contains(&"pc.unused_component"), "missing pc.unused_component in {diags:?}");
+        let hardcoded: Vec<&Diagnostic> = diags
+            .iter()
+            .filter(|d| d.code == "pc.hardcoded_token_match")
+            .collect();
+        assert_eq!(hardcoded.len(), 3, "expected 3 hardcoded matches (#121216, 16px, 8px): {hardcoded:?}");
+        // Must prefer IBM Carbon `theme.space03` over legacy `theme.space2` for 8px!
+        assert!(
+            hardcoded.iter().any(|d| d.message.contains("theme.space03")),
+            "expected IBM Carbon space03 preference: {hardcoded:?}"
+        );
     }
 }

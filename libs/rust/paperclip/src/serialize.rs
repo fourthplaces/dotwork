@@ -123,10 +123,14 @@ pub fn serialize_document(doc: &Document) -> String {
                     initial,
                     triggers,
                 } => {
-                    out.push_str(&format!(
-                        "variant {group} = {} default {initial}",
-                        states.join(" | ")
-                    ));
+                    if states.first().map(String::as_str) == Some(initial.as_str()) {
+                        out.push_str(&format!("variant {group} = {}", states.join(" | ")));
+                    } else {
+                        out.push_str(&format!(
+                            "variant {group} = {} default {initial}",
+                            states.join(" | ")
+                        ));
+                    }
                     write_inline_triggers(&mut out, triggers);
                 }
             }
@@ -193,6 +197,15 @@ pub fn serialize_document(doc: &Document) -> String {
         out.push('\n');
     }
     out
+}
+
+/// Parse and canonically format a Paperclip `.pc` source string (`paperclip fmt`).
+///
+/// Guaranteed idempotent: `format_source(&format_source(src, p)?, p)? == format_source(src, p)?`.
+pub fn format_source(source: &str, file_path: &str) -> Result<String, String> {
+    let doc = crate::parser::parse_document(source, file_path)
+        .map_err(|e| format!("{file_path}: {e}"))?;
+    Ok(serialize_document(&doc))
 }
 
 fn indent(out: &mut String, level: usize) {

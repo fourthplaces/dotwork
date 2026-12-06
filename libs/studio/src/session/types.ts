@@ -453,6 +453,17 @@ export interface PcComponentInterface {
   drivers?: Array<{ name: string }>;
 }
 
+export interface PcDiagnosticItem {
+  severity: 'error' | 'warning' | 'info' | string;
+  altitude?: string;
+  file: string;
+  line: number;
+  col: number;
+  code: string;
+  message: string;
+  hint?: string | null;
+}
+
 export interface PcGraphInterface {
   entry: string;
   target: string;
