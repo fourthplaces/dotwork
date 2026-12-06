@@ -152,6 +152,7 @@ impl EngineSynthesizer for BrushworkSynthesizer {
                     "Turn all {visual_count} visual sources into a multi-scene 3D painterly Brushwork story with wind transitions."
                 ),
                 recommended: true,
+                preview_kind: Some("filmstrip".to_string()),
             });
         }
 
@@ -165,6 +166,7 @@ impl EngineSynthesizer for BrushworkSynthesizer {
                     "Decompose your artwork into living 3D volumetric buildings, depth-layered washes, or bone-rigged subjects."
                         .to_string(),
                 recommended: visual_count == 1,
+                preview_kind: Some("hero-image".to_string()),
             });
         }
 
@@ -177,6 +179,7 @@ impl EngineSynthesizer for BrushworkSynthesizer {
                 "Compose an atmospheric 3D spiral galaxy & wind vortex themed directly from your extracted palette."
                     .to_string(),
             recommended: visual_count == 0,
+            preview_kind: Some("particles".to_string()),
         });
 
         opts

@@ -18,7 +18,10 @@ pub mod engine;
 pub mod schema;
 pub mod skin;
 
-pub use book::{book_theme_to_pc, book_to_pc, lower_book, lower_book_with_paintings};
+pub use book::{
+    book_theme_to_pc, book_to_pc, lower_book, lower_book_with_paintings,
+    lower_book_with_source_map, LoweredBook,
+};
 pub use engine::{
     brushwork_capabilities, dotwork_engine_registry, dotwork_mount_codegen, skin_capabilities,
     BrushworkTargetEngine, SkinTargetEngine,

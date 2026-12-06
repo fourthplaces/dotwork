@@ -14,9 +14,7 @@ import { brushworkEnginePlugin } from '@dotwork/particle-host';
 import { skinEnginePlugin } from '@dotwork/render-host';
 import {
   DotworkStudio,
-  createBrushworkProject,
-  createHtmlProject,
-  createRenderProject,
+  createTargetProject,
   type DotworkStudioHandle,
   type ExportDotworkResult,
   type StudioCapabilities,
@@ -119,38 +117,48 @@ function inferDropSourceKind(filename: string): DropSourceKind {
   return 'unknown';
 }
 
-function tabTargetId(tab: OpenedTab): string {
+function resolveTargetId(
+  tab: { targetId?: string | null; engine?: string | null; renderModuleId?: string | null },
+  registry: RenderEngineRegistry,
+): string {
   if (tab.targetId) return tab.targetId;
-  if (tab.engine === 'html') return 'html';
-  if (tab.renderModuleId || tab.engine === 'render-module') return 'dotwork/skin';
-  return 'dotwork/brushwork';
+  const caps = registry.capabilities();
+  if (tab.engine === 'html') {
+    return caps.find((c) => c.surfaceKind === 'dom')?.targetId ?? 'html';
+  }
+  if (tab.renderModuleId || tab.engine === 'render-module') {
+    return (
+      caps.find((c) => c.clockModel === 'scrubbable' && c.surfaceKind === 'canvas')?.targetId ??
+      skinEnginePlugin.targetId
+    );
+  }
+  return (
+    caps.find((c) => c.clockModel === 'simulation' && c.surfaceKind === 'canvas')?.targetId ??
+    brushworkEnginePlugin.targetId
+  );
 }
 
-function toStudioProject(tab: OpenedTab): StudioProject {
+function defaultEntryForTarget(targetId: string, registry: RenderEngineRegistry): string {
+  const cap = registry.get(targetId)?.capabilities;
+  if (cap?.defaultEntryFile) return cap.defaultEntryFile;
+  const stem = (targetId.split('/').pop() ?? 'main').replace(/[^a-z0-9_-]/gi, '') || 'main';
+  return `${stem}.pc`;
+}
+
+function toStudioProject(tab: OpenedTab, registry: RenderEngineRegistry): StudioProject {
   const collectionTitle = tab.path.split('/').pop() ?? 'Project';
-  const tid = tabTargetId(tab);
-  if (tid === 'html' || (tid !== 'dotwork/skin' && tid !== 'dotwork/brushwork')) {
-    const base = createHtmlProject({
-      id: `desktop-${tab.sessionId}`,
-      title: tab.title,
-      pcPath: tab.activePcPath ?? 'card.pc',
-      collectionTitle,
-      badge: tid === 'html' ? 'HTML' : tid,
-    });
-    return { ...base, targetId: tid };
-  }
-  if (tab.renderModuleId) {
-    return createRenderProject({
-      id: `desktop-${tab.sessionId}`,
-      title: tab.title,
-      renderModuleId: tab.renderModuleId,
-      collectionTitle,
-    });
-  }
-  return createBrushworkProject({
+  const tid = resolveTargetId(tab, registry);
+  const cap = registry.get(tid)?.capabilities;
+  const surfaceKind = cap?.surfaceKind ?? (tab.engine === 'html' ? 'dom' : 'canvas');
+  return createTargetProject({
     id: `desktop-${tab.sessionId}`,
     title: tab.title,
+    targetId: tid,
+    surfaceKind,
+    pcPath: tab.activePcPath ?? defaultEntryForTarget(tid, registry),
+    renderModuleId: tab.renderModuleId ?? null,
     collectionTitle,
+    badge: cap?.categoryLabel ?? tid,
   });
 }
 
@@ -504,19 +512,9 @@ export function App(): React.ReactElement {
           artDirection: artDirection ?? null,
         });
 
-        const targetId =
-          expectedTarget ??
-          (updated.engine === 'html'
-            ? 'html'
-            : updated.renderModuleId
-              ? 'dotwork/skin'
-              : 'dotwork/brushwork');
-        const activePcPath =
-          targetId === 'html'
-            ? 'card.pc'
-            : targetId === 'dotwork/skin'
-              ? 'skin.pc'
-              : 'brushwork.pc';
+        const reg = buildRegistryForSession(updated.sessionId);
+        const targetId = expectedTarget ?? resolveTargetId(updated, reg);
+        const activePcPath = updated.activePcPath ?? defaultEntryForTarget(targetId, reg);
 
         setRightTabByTab((prev) => ({ ...prev, [updated.sessionId]: 'chat' }));
         activateOrAddTab({
@@ -592,18 +590,16 @@ export function App(): React.ReactElement {
       const nextEngine = snapshot.engine ?? tab.engine;
       const nextRenderModuleId =
         snapshot.renderModuleId !== undefined ? snapshot.renderModuleId : tab.renderModuleId;
-      const nextTargetId =
-        nextEngine === 'html'
-          ? 'html'
-          : nextRenderModuleId
-            ? 'dotwork/skin'
-            : 'dotwork/brushwork';
-      const nextPcPath =
-        nextTargetId === 'html'
-          ? 'card.pc'
-          : nextTargetId === 'dotwork/skin'
-            ? 'skin.pc'
-            : 'brushwork.pc';
+      const reg = buildRegistryForSession(tab.sessionId);
+      const nextTargetId = resolveTargetId(
+        {
+          targetId: tab.targetId,
+          engine: nextEngine,
+          renderModuleId: nextRenderModuleId,
+        },
+        reg,
+      );
+      const nextPcPath = tab.activePcPath ?? defaultEntryForTarget(nextTargetId, reg);
 
       if (reason === 'resynthesized' || reason === 'restored') {
         setTabs((prev) =>
@@ -724,7 +720,7 @@ export function App(): React.ReactElement {
       }
 
       const reg = buildRegistryForSession(tab.sessionId);
-      const plugin = reg.get(tabTargetId(tab));
+      const plugin = reg.get(resolveTargetId(tab, reg));
       const kind = inferDropSourceKind(firstFilename);
       const actions = plugin?.dropActions?.(kind) ?? [];
       if (actions.length === 1) {
@@ -770,6 +766,15 @@ export function App(): React.ReactElement {
             }).catch(() => {});
           }
         }
+        const reg = buildRegistryForSession(tab.sessionId);
+        const cap = reg.get(targetId)?.capabilities;
+        const surfaceKind = cap?.surfaceKind ?? 'dom';
+        const inferredEngine =
+          surfaceKind === 'dom'
+            ? 'html'
+            : cap?.clockModel === 'scrubbable'
+              ? 'render-module'
+              : 'particle';
         setTabs((prev) =>
           prev.map((t) =>
             t.sessionId === tab.sessionId
@@ -777,16 +782,12 @@ export function App(): React.ReactElement {
                   ...t,
                   isBlank: false,
                   targetId,
-                  engine:
-                    targetId === 'html'
-                      ? 'html'
-                      : targetId === 'dotwork/skin'
-                        ? 'render-module'
-                        : targetId === 'dotwork/brushwork'
-                          ? 'particle'
-                          : 'html',
-                  renderModuleId: targetId === 'dotwork/skin' ? 'currents-wgsl' : null,
-                  activePcPath: canvasPath ?? t.activePcPath,
+                  engine: inferredEngine,
+                  renderModuleId:
+                    inferredEngine === 'render-module'
+                      ? (t.renderModuleId ?? 'currents-wgsl')
+                      : null,
+                  activePcPath: canvasPath ?? defaultEntryForTarget(targetId, reg),
                   reloadNonce: (t.reloadNonce ?? 0) + 1,
                 }
               : t,
@@ -1766,10 +1767,10 @@ export function App(): React.ReactElement {
         {/* Real full-featured @dotwork/studio mounted inside each open project tab */}
         {tabs.map((tab) => {
           const isVisible = activeTabId === tab.sessionId;
-          const projectEntry = toStudioProject(tab);
           const tabRegistry = buildRegistryForSession(tab.sessionId);
+          const projectEntry = toStudioProject(tab, tabRegistry);
           const registeredEngines = tabRegistry.list();
-          const currentTargetId = tabTargetId(tab);
+          const currentTargetId = resolveTargetId(tab, tabRegistry);
           const activeDropPrompt =
             pendingDropAction?.sessionId === tab.sessionId ? pendingDropAction : null;
           const activePipeline =
@@ -2064,6 +2065,7 @@ export function App(): React.ReactElement {
       {projectDrawerOpen && activeTab ? (
         <ProjectContextDrawer
           tab={activeTab}
+          engines={buildRegistryForSession(activeTab.sessionId).capabilities()}
           refreshToken={drawerRefreshToken}
           onStyleApplied={handleTabStyleApplied}
           onHistoryRestored={(snap) =>

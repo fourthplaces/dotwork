@@ -37,6 +37,7 @@ impl EngineSynthesizer for HtmlSynthesizer {
                 "Compile a responsive zero-cascade HTML/CSS & React component styled from your artwork and palette."
                     .to_string(),
             recommended: has_only_text,
+            preview_kind: Some("card".to_string()),
         }]
     }
 

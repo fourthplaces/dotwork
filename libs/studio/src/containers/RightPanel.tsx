@@ -358,6 +358,9 @@ export function RightPanel(props: {
       dialsFooter={dialsFooter}
       onSelectTab={(tab) => send({ type: 'ui/rightTabSelected', tab })}
       onInspectorChange={handleInspectorChange}
+      onInspectorReset={(targetId, controlId) =>
+        send({ type: 'ui/inspectorControlReset', targetId, controlId })
+      }
       onInspectorLockToggle={(targetId, controlId, locked) =>
         send({
           type: 'ui/inspectorLockToggled',

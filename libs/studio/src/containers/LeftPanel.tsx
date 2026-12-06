@@ -9,6 +9,7 @@ import {
   selectEntityRows,
   selectFocusedEntity,
 } from '../app/selectors.ts';
+import { buildComponentPaletteItems } from '../session/pcInspector.ts';
 
 export function LeftPanel(
   props: {
@@ -27,6 +28,7 @@ export function LeftPanel(
   const canvases = useDotwork((s) => s.stage.canvases);
   const activeCanvasId = useDotwork((s) => s.stage.activeCanvasId);
   const playtest = useDotwork((s) => s.stage.playtest);
+  const pcInterface = useDotwork((s) => s.stage.pcInterface);
 
   if (!project) return null;
 
@@ -52,6 +54,24 @@ export function LeftPanel(
       onSpawnAsCanvas: playtest?.supportsMultiSurface
         ? (item) => send({ type: 'ui/variantOpenedAsCanvas', variantId: item.id })
         : undefined,
+    });
+  }
+
+  // Generic Paperclip Component Palette: instantiate any reusable `public component` via InsertChildElement
+  const paletteComponents = buildComponentPaletteItems(pcInterface);
+  if (paletteComponents.length > 0) {
+    sections.push({
+      id: 'components',
+      title: 'Components',
+      items: paletteComponents.map((comp) => ({
+        id: comp.componentName,
+        label:
+          comp.propCount > 0
+            ? `${comp.label} · ${comp.propCount}p`
+            : comp.label,
+        active: false,
+      })),
+      onSelect: (item) => send({ type: 'ui/pcComponentInserted', componentName: item.id }),
     });
   }
 

@@ -30,6 +30,10 @@ import type { HtmlCssOutput, HtmlPatch } from './types.ts';
 export const HTML_ENGINE_CAPABILITIES: EngineCapabilities = {
   targetId: 'html',
   label: 'HTML / CSS / React',
+  categoryLabel: 'HTML',
+  pluralLabel: 'HTML',
+  surfaceKind: 'dom',
+  defaultEntryFile: 'card.pc',
   clockModel: 'static',
   supportsNodeRects: true,
   supportsComputedProps: true,

@@ -2,7 +2,7 @@
 // `libs/rust/paperclip-engine`. Zero HTML/CSS, zero DOM/React/WebGL dependencies.
 
 import type { Box } from './geom.ts';
-import type { StageHost } from './protocol.ts';
+import type { InspectorAdapter, StageHost } from './protocol.ts';
 
 export type BoxInsets = {
   top: number;
@@ -146,9 +146,15 @@ export type EngineAiManifest = {
   exportFormats?: string[];
 };
 
+export type EngineSurfaceKind = 'canvas' | 'dom';
+
 export type EngineCapabilities = {
   targetId: string;
   label: string;
+  categoryLabel?: string;
+  pluralLabel?: string;
+  surfaceKind?: EngineSurfaceKind;
+  defaultEntryFile?: string;
   clockModel?: ClockModel;
   supportsNodeRects: boolean;
   supportsComputedProps: boolean;
@@ -222,6 +228,8 @@ export interface EngineSynthesisHost {
 export interface RenderEnginePlugin {
   readonly targetId: string;
   readonly capabilities: EngineCapabilities;
+  /** Optional engine-owned inspector adapter for document-backed targets. */
+  readonly inspectorAdapter?: InspectorAdapter<unknown>;
   /** Declarative canvas toolbar tools contributed by this engine (rendered agnostically by Studio). */
   readonly canvasTools?: readonly CanvasToolSpec[];
   /** Declarative drop actions for media dropped onto a canvas running this engine. */

@@ -561,6 +561,21 @@ export type StageHost = {
 // Engine-agnostic declarative inspector contract.
 export type InspectorControlValue = number | string | boolean;
 
+export type InspectorControlProvenance = {
+  label: string;
+  kind: 'token' | 'variant' | 'mixin' | 'override' | 'prop' | 'default';
+  resettable?: boolean;
+};
+
+export type InspectorTokenSwatch = {
+  /** Human-readable token name (e.g. `theme.coral`). */
+  name: string;
+  /** Resolved hex color string (e.g. `#e8846b`). */
+  value: string;
+  /** Symbolic Paperclip reference written when clicked (e.g. `var(theme.coral)`). */
+  ref: string;
+};
+
 export type InspectorControlSpec =
   | {
       kind: 'slider';
@@ -576,6 +591,7 @@ export type InspectorControlSpec =
       locked?: boolean;
       lockable?: boolean;
       livePreview?: boolean;
+      provenance?: InspectorControlProvenance;
     }
   | {
       kind: 'select';
@@ -587,6 +603,7 @@ export type InspectorControlSpec =
       placement?: 'primary';
       locked?: boolean;
       lockable?: boolean;
+      provenance?: InspectorControlProvenance;
     }
   | {
       kind: 'color';
@@ -594,8 +611,11 @@ export type InspectorControlSpec =
       label: string;
       value: string;
       swatches?: string[];
+      /** Live Paperclip color tokens from `theme.pc` (writing `var(...)` when selected). */
+      tokenSwatches?: InspectorTokenSwatch[];
       locked?: boolean;
       lockable?: boolean;
+      provenance?: InspectorControlProvenance;
     }
   | {
       kind: 'toggle';
@@ -604,6 +624,7 @@ export type InspectorControlSpec =
       value: boolean;
       locked?: boolean;
       lockable?: boolean;
+      provenance?: InspectorControlProvenance;
     }
   | {
       kind: 'seed';
@@ -612,6 +633,7 @@ export type InspectorControlSpec =
       value: string;
       locked?: boolean;
       lockable?: boolean;
+      provenance?: InspectorControlProvenance;
     }
   | {
       kind: 'text';
@@ -619,6 +641,7 @@ export type InspectorControlSpec =
       label: string;
       value: string;
       placeholder?: string;
+      provenance?: InspectorControlProvenance;
     }
   | {
       kind: 'pills';

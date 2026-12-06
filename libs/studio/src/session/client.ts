@@ -4,6 +4,9 @@ import type {
   DesignerTurnResult,
   ExportDotworkResult,
   ParticipantPresence,
+  PcEvaluatedNode,
+  PcGraphInterface,
+  PcMutationOp,
   SessionConversationMessage,
   SessionHistoryEntry,
   StudioCapabilities,
@@ -564,6 +567,50 @@ export class DotworkSessionClient {
       body: JSON.stringify({ checkCode }),
     });
     return (await res.json()) as Record<string, unknown>;
+  }
+
+  /** Fetch the target-agnostic inferred Paperclip component, prop, variant, and token interface. */
+  async getPcInterface(file?: string): Promise<PcGraphInterface | null> {
+    try {
+      const qs = file ? `?file=${encodeURIComponent(file)}` : '';
+      const res = await this.http(`${this.endpoint}/pc/interface${qs}`, { method: 'GET' });
+      if (!res.ok) return null;
+      const body = (await res.json()) as { ok?: boolean; interface?: PcGraphInterface };
+      return body.ok && body.interface ? body.interface : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Evaluate a `.pc` component or AST node with live provenance (tokens, variants, mixins, overrides). */
+  async evalPcNode(req: {
+    file?: string;
+    nodeId?: string;
+    component?: string;
+    activeVariants?: string[];
+    instanceArgs?: Record<string, unknown>;
+  }): Promise<PcEvaluatedNode | null> {
+    try {
+      const res = await this.http(`${this.endpoint}/pc/eval`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(req),
+      });
+      if (!res.ok) return null;
+      const body = (await res.json()) as { ok?: boolean; evaluated?: PcEvaluatedNode };
+      return body.ok && body.evaluated ? body.evaluated : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Apply one or more invertible Paperclip AST mutations through the session Reconciler. */
+  async mutatePc(
+    path: string,
+    ops: PcMutationOp[],
+    origin: 'designer' | 'host' = 'designer',
+  ): Promise<StudioSessionSnapshot> {
+    return this.dispatch('pc.mutate', { path, ops }, origin);
   }
 
   /** Subscribe to live session events over SSE (auto-cleans up on returned unsubscribe). */

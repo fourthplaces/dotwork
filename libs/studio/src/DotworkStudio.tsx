@@ -43,6 +43,7 @@ import {
 } from '@dotwork/render-host';
 import { initialState, type DotworkState } from './app/state.ts';
 import type { DotworkEvent } from './app/events.ts';
+import { registerInspectorAdapter } from './app/inspector.ts';
 import { rootReducer } from './app/reducer.ts';
 import { selectActiveProject, selectInspectorSections } from './app/selectors.ts';
 import type { ProjectSummary } from './domains/workspace/state.ts';
@@ -55,6 +56,12 @@ import { pipelineEngine, type PipelineEngineDeps } from './domains/pipeline/engi
 import { artworkEngine, type ArtworkEngineDeps, type ArtworkModule } from './domains/artwork/engine.ts';
 import { App } from './containers/App.tsx';
 import { DotworkSessionClient } from './session/client.ts';
+import {
+  buildInsertComponentOp,
+  buildPcControlMutation,
+  buildPcResetMutation,
+  findComponentForSelection,
+} from './session/pcInspector.ts';
 import type {
   CapturePlan,
   CapturedFramePayload,
@@ -281,8 +288,10 @@ export function createRenderProject(options: {
     sceneIndex: 0,
     defaultLook: 'brushed',
     engine: 'render-module',
+    targetId: skinEnginePlugin.targetId,
+    surfaceKind: skinEnginePlugin.capabilities.surfaceKind ?? 'canvas',
     renderModuleId: options.renderModuleId,
-    engineBadge: options.badge ?? starter?.badge ?? 'WGSL',
+    engineBadge: options.badge ?? starter?.badge ?? skinEnginePlugin.capabilities.categoryLabel ?? 'Skin',
     pipeline: { canvas: true },
   };
 }
@@ -302,8 +311,9 @@ export function createBrushworkProject(options: {
     sceneIndex: 0,
     defaultLook: 'brushed',
     engine: 'particle',
-    targetId: 'dotwork/brushwork',
-    engineBadge: options.badge ?? 'Brushwork',
+    targetId: brushworkEnginePlugin.targetId,
+    surfaceKind: brushworkEnginePlugin.capabilities.surfaceKind ?? 'canvas',
+    engineBadge: options.badge ?? brushworkEnginePlugin.capabilities.categoryLabel ?? 'Brushwork',
     pipeline: { canvas: true },
   };
 }
@@ -324,9 +334,39 @@ export function createHtmlProject(options: {
     sceneIndex: 0,
     defaultLook: 'brushed',
     engine: 'html',
-    targetId: 'html',
-    pcPath: options.pcPath ?? 'card.pc',
-    engineBadge: options.badge ?? 'HTML',
+    targetId: HTML_ENGINE_CAPABILITIES.targetId,
+    surfaceKind: HTML_ENGINE_CAPABILITIES.surfaceKind ?? 'dom',
+    pcPath: options.pcPath ?? HTML_ENGINE_CAPABILITIES.defaultEntryFile ?? 'card.pc',
+    engineBadge: options.badge ?? HTML_ENGINE_CAPABILITIES.categoryLabel ?? 'HTML',
+    pipeline: { canvas: true },
+  };
+}
+
+/** Create an engine-agnostic project descriptor from any registered target's declarative capabilities. */
+export function createTargetProject(options: {
+  id: string;
+  title: string;
+  targetId: string;
+  surfaceKind?: 'canvas' | 'dom';
+  pcPath?: string;
+  renderModuleId?: string | null;
+  collectionTitle?: string;
+  badge?: string;
+}): StudioProject {
+  const surfaceKind = options.surfaceKind ?? 'dom';
+  return {
+    id: options.id,
+    title: options.title,
+    collectionTitle: options.collectionTitle ?? 'Project',
+    bookId: null,
+    sceneIndex: 0,
+    defaultLook: 'brushed',
+    engine: surfaceKind === 'dom' ? 'html' : options.renderModuleId ? 'render-module' : 'particle',
+    targetId: options.targetId,
+    surfaceKind,
+    ...(options.pcPath ? { pcPath: options.pcPath } : {}),
+    ...(options.renderModuleId ? { renderModuleId: options.renderModuleId } : {}),
+    engineBadge: options.badge ?? options.targetId,
     pipeline: { canvas: true },
   };
 }
@@ -506,11 +546,18 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
       for (const extra of enginePlugins ?? []) {
         reg.register(extra);
       }
+      for (const cap of reg.capabilities()) {
+        const plugin = reg.get(cap.targetId);
+        if (plugin?.inspectorAdapter) {
+          registerInspectorAdapter(plugin.targetId, plugin.inspectorAdapter);
+        }
+      }
       return reg;
     }, [sessionClient, enginePlugins]);
 
     const signalBus = useMemo(() => createSignalBus(), []);
     const hostRef = useRef<StageHost | null>(null);
+    const machineRef = useRef<ReturnType<typeof createMachine<DotworkState, DotworkEvent>> | null>(null);
     const canvasRef = useRef<HTMLCanvasElement | null>(null);
     const surfaceRef = useRef<HTMLElement | null>(null);
     const boardElsRef = useRef(new Map<string, HTMLCanvasElement>());
@@ -690,6 +737,61 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
               notifySessionMutated(res.snapshot, 'restored');
             }
           },
+          onPcControlChange: async (targetId, controlId, value) => {
+            if (!sessionClient) return;
+            const st = machineRef.current?.getState();
+            const iface = st?.stage.pcInterface ?? null;
+            const evaluated = st?.stage.pcEvaluatedNode ?? null;
+            const pcPath = iface?.entry ?? projectRef.current.pcPath ?? 'brushwork.pc';
+            const match = findComponentForSelection(iface, evaluated, targetId);
+            const op = buildPcControlMutation(controlId, value, {
+              elementId: evaluated?.sourceId ?? targetId,
+              componentName: match?.component.name ?? targetId,
+            });
+            if (!op) return;
+            const snap = await sessionClient.mutatePc(pcPath, [op]);
+            syncSnapshotRef.current?.(snap);
+            const refreshed = await sessionClient.getPcInterface(pcPath);
+            if (refreshed) {
+              machineRef.current?.dispatch({ type: 'stage/pcInterfaceSynced', pcInterface: refreshed });
+            }
+          },
+          onPcControlReset: async (targetId, controlId) => {
+            if (!sessionClient) return;
+            const st = machineRef.current?.getState();
+            const iface = st?.stage.pcInterface ?? null;
+            const evaluated = st?.stage.pcEvaluatedNode ?? null;
+            const pcPath = iface?.entry ?? projectRef.current.pcPath ?? 'brushwork.pc';
+            const op = buildPcResetMutation(controlId, {
+              elementId: evaluated?.sourceId ?? targetId,
+            });
+            if (!op) return;
+            const snap = await sessionClient.mutatePc(pcPath, [op]);
+            syncSnapshotRef.current?.(snap);
+            const refreshed = await sessionClient.getPcInterface(pcPath);
+            if (refreshed) {
+              machineRef.current?.dispatch({ type: 'stage/pcInterfaceSynced', pcInterface: refreshed });
+            }
+          },
+          onPcComponentInsert: async (componentName) => {
+            if (!sessionClient) return;
+            const st = machineRef.current?.getState();
+            const iface = st?.stage.pcInterface ?? null;
+            const pcPath = iface?.entry ?? projectRef.current.pcPath ?? 'brushwork.pc';
+            const rootComp =
+              iface?.components.find((c) => c.rootTag === 'Book' || c.rootTag === 'Skin') ??
+              iface?.components.find((c) => c.isPublic) ??
+              iface?.components[0];
+            const parentId = rootComp?.rootSourceId;
+            if (!parentId) return;
+            const op = buildInsertComponentOp(parentId, componentName);
+            const snap = await sessionClient.mutatePc(pcPath, [op]);
+            syncSnapshotRef.current?.(snap);
+            const refreshed = await sessionClient.getPcInterface(pcPath);
+            if (refreshed) {
+              machineRef.current?.dispatch({ type: 'stage/pcInterfaceSynced', pcInterface: refreshed });
+            }
+          },
           // Inject session-backed Rust dotwork-server LLM Designer
           sessionStatus: async () => {
             if (!sessionClient) return { ready: false, provider: null, model: null };
@@ -746,6 +848,63 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
 
     const projectRef = useRef(project);
     projectRef.current = project;
+    machineRef.current = machine;
+
+    // Hydrate Paperclip inferred interface (`GET /pc/interface`) and live selected-node evaluation (`POST /pc/eval`)
+    useEffect(() => {
+      if (!sessionClient) {
+        machine.dispatch({ type: 'stage/pcInterfaceSynced', pcInterface: null });
+        machine.dispatch({ type: 'stage/pcEvaluatedSynced', pcEvaluatedNode: null });
+        return;
+      }
+      let cancelled = false;
+      void sessionClient
+        .getPcInterface(project.pcPath)
+        .then((iface) => {
+          if (!cancelled) {
+            machine.dispatch({ type: 'stage/pcInterfaceSynced', pcInterface: iface });
+          }
+        })
+        .catch(() => {});
+
+      let lastEvalKey = '';
+      const unsub = machine.subscribe(() => {
+        const s = machine.getState();
+        const iface = s.stage.pcInterface;
+        const selectedId = s.selection.focusedEntityId ?? s.selection.entityId ?? null;
+        if (!iface || !selectedId) {
+          if (lastEvalKey !== '') {
+            lastEvalKey = '';
+            machine.dispatch({ type: 'stage/pcEvaluatedSynced', pcEvaluatedNode: null });
+          }
+          return;
+        }
+        const activeVariants = (s.stage.playtest?.variants ?? [])
+          .filter((v) => v.active)
+          .map((v) => v.id);
+        const evalKey = `${iface.entry}::${selectedId}::${activeVariants.join(',')}`;
+        if (evalKey === lastEvalKey) return;
+        lastEvalKey = evalKey;
+
+        void sessionClient
+          .evalPcNode({
+            file: iface.entry,
+            nodeId: selectedId,
+            activeVariants: activeVariants.length > 0 ? activeVariants : undefined,
+          })
+          .then((evaluated) => {
+            if (!cancelled && lastEvalKey === evalKey) {
+              machine.dispatch({ type: 'stage/pcEvaluatedSynced', pcEvaluatedNode: evaluated });
+            }
+          })
+          .catch(() => {});
+      });
+
+      return () => {
+        cancelled = true;
+        unsub();
+      };
+    }, [sessionClient, machine, project.pcPath]);
 
     // Sync server session history, immutable sources, and persisted Chat log into Studio machine.
     const syncSnapshotIntoMachine = useCallback(
@@ -1200,10 +1359,16 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
             return;
           }
 
-          // Live Paperclip HTML incremental VDOM/CSSOM patching from `dotwork-server`
+          // Live Paperclip HTML incremental VDOM/CSSOM patching + refresh inferred Paperclip interface
           if (ev.eventType === 'pc_updated') {
-            const host = hostRef.current;
             const activeProj = selectActiveProject(machine.getState()) ?? projectRef.current;
+            void sessionClient
+              .getPcInterface(activeProj.pcPath)
+              .then((iface) => {
+                if (iface) machine.dispatch({ type: 'stage/pcInterfaceSynced', pcInterface: iface });
+              })
+              .catch(() => {});
+            const host = hostRef.current;
             if (host && (activeProj.engine === 'html' || activeProj.targetId === 'html')) {
               const targetPc = activeProj.pcPath ?? 'card.pc';
               const byCanvas = payload.htmlPatchesByCanvas as Record<string, unknown[]> | undefined;
@@ -1419,7 +1584,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
 
         const state = machine.getState();
         const activeProject = selectActiveProject(state) ?? projectRef.current;
-        const targetId = activeProject.targetId ?? (activeProject.engine === 'html' ? 'html' : 'dotwork/brushwork');
+        const targetId = activeProject.targetId ?? 'html';
         const created = engineRegistry.createHost(targetId, { signals: signalBus });
         if (!created) return;
 

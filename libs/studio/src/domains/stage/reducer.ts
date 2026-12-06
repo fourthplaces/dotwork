@@ -2,7 +2,7 @@ import type { Recipe } from '@fourthplaces/machine';
 import { DEFAULT_STYLE_KNOBS } from '@dotwork/particle-host/protocol';
 import type { DotworkState } from '../../app/state.ts';
 import type { DotworkEvent } from '../../app/events.ts';
-import { activeInspectorAdapter } from '../../app/inspector.ts';
+import { getInspectorAdapter } from '../../app/inspector.ts';
 import type { OpEntry, PatchOp, ProjectOverrides, VariationBranch } from './state.ts';
 import { prettyEntityName, projectBook, resolveBranchStateAtCursor } from './projectBook.ts';
 
@@ -529,6 +529,7 @@ export const stageReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) =
     }
     case 'ui/inspectorControlChanged': {
       if (
+        event.controlId.startsWith('pc.') ||
         event.controlId.startsWith('render.') ||
         event.controlId.startsWith('particle.') ||
         event.controlId === 'entity.transition.previewIn' ||
@@ -542,7 +543,10 @@ export const stageReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) =
       const ov = ensureOverrides(draft, pid);
       const { branch, look, styleOverrides } = resolveBranchStateAtCursor(ov, st.sceneIndex);
       const projected = projectBook(st.baseBook, st.sceneIndex, ov, null);
-      const patch = activeInspectorAdapter.translateChange(
+      const activeProj = draft.workspace.projects.find((p) => p.id === pid);
+      const adapter = getInspectorAdapter(activeProj?.targetId);
+      if (!adapter) return;
+      const patch = adapter.translateChange(
         projected,
         st.sceneIndex,
         { look, knobs: branch.knobs, overrides: styleOverrides },
@@ -633,6 +637,14 @@ export const stageReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) =
         const projected = projectBook(st.baseBook, 0, ov, null, st.runtimePaintings);
         st.sceneIndex = Math.max(0, Math.min(st.sceneIndex, Math.max(0, projected.scenes.length - 1)));
       }
+      return;
+    }
+    case 'stage/pcInterfaceSynced': {
+      st.pcInterface = event.pcInterface;
+      return;
+    }
+    case 'stage/pcEvaluatedSynced': {
+      st.pcEvaluatedNode = event.pcEvaluatedNode;
       return;
     }
     case 'ui/historyScrubbed': {

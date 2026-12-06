@@ -3,7 +3,7 @@
 //! inheritance, backplates, and `Enter / Change / Exit` transitions into canonical
 //! `dotwork_schema::book::BookDocument`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use dotwork_schema::book::{
     BookBackplate, BookDocument, BookEntity, BookHold, BookScene, ChangeTransition,
@@ -13,7 +13,22 @@ use dotwork_schema::keyed::KeyedList;
 use serde_json::{Map, Value};
 
 use paperclip::ast::*;
+use paperclip::eval::{eval_expr_with_props, shaded_palette_hex};
 use paperclip::semantic::PcGraph;
+
+/// Lowered Brushwork [`BookDocument`] accompanied by real `.pc` AST `ElementNode.id` provenance
+/// maps so designers and LLMs can address any entity or scene instance directly in `pc/eval`
+/// and `pc/mutate`.
+#[derive(Debug, Clone)]
+pub struct LoweredBook {
+    pub book: BookDocument,
+    /// AST `ElementNode.id` of the root `Book` element.
+    pub book_source_id: String,
+    /// Maps each emitted `book.entities` key -> its component's root `render` `ElementNode.id`.
+    pub entity_source_ids: BTreeMap<String, String>,
+    /// Maps `(scene_index, hold_id)` -> the call-site `ElementNode.id` inside `Scene`.
+    pub hold_source_ids: BTreeMap<(usize, String), String>,
+}
 
 /// Lower a `target dotwork/brushwork` `.pc` graph into a canonical [`BookDocument`].
 pub fn lower_book(graph: &PcGraph, book_component: Option<&str>) -> Result<BookDocument, String> {
@@ -29,6 +44,16 @@ pub fn lower_book_with_paintings(
     book_component: Option<&str>,
     existing_paintings: &Map<String, Value>,
 ) -> Result<BookDocument, String> {
+    Ok(lower_book_with_source_map(graph, book_component, existing_paintings)?.book)
+}
+
+/// Lower a `target dotwork/brushwork` `.pc` graph into a [`LoweredBook`] containing both
+/// the canonical [`BookDocument`] and real `.pc` AST `source_id` provenance maps.
+pub fn lower_book_with_source_map(
+    graph: &PcGraph,
+    book_component: Option<&str>,
+    existing_paintings: &Map<String, Value>,
+) -> Result<LoweredBook, String> {
     let doc = graph.entry_doc()?;
     let target = doc.effective_target();
     if target != "dotwork/brushwork" {
@@ -118,6 +143,9 @@ pub fn lower_book_with_paintings(
 
     let mut entities: Vec<(String, BookEntity)> = Vec::new();
     let mut entity_index: BTreeMap<String, usize> = BTreeMap::new();
+    let mut specialized_entities: BTreeMap<(String, String), String> = BTreeMap::new();
+    let mut entity_source_ids: BTreeMap<String, String> = BTreeMap::new();
+    let mut hold_source_ids: BTreeMap<(usize, String), String> = BTreeMap::new();
     let mut scenes: Vec<BookScene> = Vec::new();
     let mut scenes_by_alias: BTreeMap<String, BookScene> = BTreeMap::new();
     let mut backplates: Vec<BookBackplate> = Vec::new();
@@ -180,6 +208,7 @@ pub fn lower_book_with_paintings(
                     .map(|kl| kl.0)
                     .unwrap_or_default();
 
+                let scene_idx = scenes.len();
                 for sc_child in &el.children {
                     if let ChildNode::Element(inst) = sc_child {
                         if inst.tag == "Remove" {
@@ -192,13 +221,16 @@ pub fn lower_book_with_paintings(
                             }
                             continue;
                         }
-                        let (ent_id, hold) = lower_scene_instance(
-                            graph,
-                            &graph.entry,
-                            inst,
-                            &mut entities,
-                            &mut entity_index,
-                        )?;
+                        let mut ctx = LowerSceneCtx {
+                            scene_idx,
+                            entities: &mut entities,
+                            entity_index: &mut entity_index,
+                            specialized_entities: &mut specialized_entities,
+                            entity_source_ids: &mut entity_source_ids,
+                            hold_source_ids: &mut hold_source_ids,
+                        };
+                        let (ent_id, hold) =
+                            lower_scene_instance(graph, &graph.entry, inst, &mut ctx)?;
                         if let Some((_, existing)) = holds_vec.iter_mut().find(|(id, _)| id == &ent_id)
                         {
                             merge_hold(existing, hold);
@@ -245,7 +277,7 @@ pub fn lower_book_with_paintings(
         );
     }
 
-    Ok(BookDocument {
+    let book = BookDocument {
         name: book_name,
         palette: if palette.is_empty() {
             None
@@ -260,66 +292,209 @@ pub fn lower_book_with_paintings(
             Some(backplates)
         },
         unknown,
+    };
+
+    Ok(LoweredBook {
+        book,
+        book_source_id: render.id.clone(),
+        entity_source_ids,
+        hold_source_ids,
     })
+}
+
+struct LowerSceneCtx<'a> {
+    scene_idx: usize,
+    entities: &'a mut Vec<(String, BookEntity)>,
+    entity_index: &'a mut BTreeMap<String, usize>,
+    specialized_entities: &'a mut BTreeMap<(String, String), String>,
+    entity_source_ids: &'a mut BTreeMap<String, String>,
+    hold_source_ids: &'a mut BTreeMap<(usize, String), String>,
+}
+
+fn expand_palette_value(val: Value) -> Value {
+    if let Value::String(ref s) = val {
+        if let Some(ramp) = shaded_palette_hex(s) {
+            return Value::Array(ramp.into_iter().map(Value::String).collect());
+        }
+    }
+    val
+}
+
+fn eval_style_block_with_props(
+    graph: &PcGraph,
+    file: &str,
+    style: &StyleBlock,
+    props: &BTreeMap<String, Expr>,
+) -> Vec<(String, Expr)> {
+    let raw = graph.flatten_style_block(file, style);
+    raw.into_iter()
+        .map(|(k, v)| (k, eval_expr_with_props(graph, file, &v, props)))
+        .collect()
 }
 
 fn lower_scene_instance(
     graph: &PcGraph,
     file: &str,
     inst: &ElementNode,
-    entities: &mut Vec<(String, BookEntity)>,
-    entity_index: &mut BTreeMap<String, usize>,
+    ctx: &mut LowerSceneCtx<'_>,
 ) -> Result<(String, BookHold), String> {
+    let empty_props = BTreeMap::new();
     // Explicit `id:` arg or `as alias` or lowercased tag
     let hold_id = inst
         .args
         .iter()
         .find(|(k, _)| k == "id")
-        .and_then(|(_, v)| graph.resolve_expr(file, v).as_str_like().map(str::to_string))
+        .and_then(|(_, v)| {
+            eval_expr_with_props(graph, file, v, &empty_props)
+                .as_str_like()
+                .map(str::to_string)
+        })
         .or_else(|| inst.name.clone())
         .unwrap_or_else(|| inst.tag.to_lowercase());
+
+    ctx.hold_source_ids
+        .insert((ctx.scene_idx, hold_id.clone()), inst.id.clone());
 
     let resolved_comp = graph.resolve_component(file, inst.namespace.as_deref(), &inst.tag);
     let canonical_ent_id = resolved_comp
         .as_ref()
         .and_then(|(_, c)| c.doc.as_ref().and_then(|d| d.string_annotation("id")))
-        .unwrap_or_else(|| hold_id.clone());
+        .unwrap_or_else(|| {
+            resolved_comp
+                .as_ref()
+                .map(|(_, c)| c.name.to_lowercase())
+                .unwrap_or_else(|| hold_id.clone())
+        });
     let is_legacy_kind_entity = resolved_comp
         .as_ref()
         .and_then(|(_, c)| c.render.as_ref())
         .is_some_and(|r| r.args.iter().any(|(k, _)| k == "kind"));
 
-    // Ensure canonical entity is registered in the normalized cast (`book.entities`)
-    if !entity_index.contains_key(&canonical_ent_id) {
-        let entity = if let Some((ref comp_file, comp)) = resolved_comp {
-            lower_entity_component(graph, comp_file, comp)
-        } else {
-            let mut ent = BookEntity::default();
-            ent.unknown
-                .insert("kind".to_string(), Value::String(inst.tag.clone()));
-            ent
-        };
-        let idx = entities.len();
-        entities.push((canonical_ent_id.clone(), entity));
-        entity_index.insert(canonical_ent_id.clone(), idx);
+    // Partition instance args into component prop bindings vs. scene hold placement args.
+    let declared_props: BTreeSet<String> = resolved_comp
+        .as_ref()
+        .map(|(_, comp)| {
+            let mut set = BTreeSet::new();
+            for (ns, p) in comp.all_props() {
+                set.insert(p.name.clone());
+                if let Some(ns_name) = ns {
+                    set.insert(format!("{ns_name}.{}", p.name));
+                }
+            }
+            set
+        })
+        .unwrap_or_default();
+
+    let mut prop_overrides: BTreeMap<String, Expr> = BTreeMap::new();
+    for (k, v) in &inst.args {
+        if declared_props.contains(k) {
+            let evaluated = eval_expr_with_props(graph, file, v, &empty_props);
+            prop_overrides.insert(k.clone(), evaluated);
+        }
     }
 
-    // Build `BookHold` from instance args + inline styles + nested children
+    // Determine the emitted entity key:
+    // - No prop overrides -> share the canonical entity (`canonical_ent_id`) across all scenes.
+    // - With prop overrides -> deduplicate by `(canonical_ent_id, evaluated_props_fingerprint)`
+    //   so identical specializations across scenes keep identical dot identity for morphing!
+    let emitted_ent_id = if prop_overrides.is_empty() {
+        let has_explicit_id = resolved_comp
+            .as_ref()
+            .and_then(|(_, c)| c.doc.as_ref().and_then(|d| d.string_annotation("id")))
+            .is_some();
+        let ent_id = if has_explicit_id || (!declared_props.is_empty() && !is_legacy_kind_entity) {
+            canonical_ent_id.clone()
+        } else {
+            hold_id.clone()
+        };
+
+        if !ctx.entity_index.contains_key(&ent_id) {
+            let entity = if let Some((ref comp_file, comp)) = resolved_comp {
+                if let Some(ref r) = comp.render {
+                    ctx.entity_source_ids.insert(ent_id.clone(), r.id.clone());
+                }
+                lower_entity_component_with_props(graph, comp_file, comp, &prop_overrides)
+            } else {
+                let mut ent = BookEntity::default();
+                ent.unknown
+                    .insert("kind".to_string(), Value::String(inst.tag.clone()));
+                ent
+            };
+            let idx = ctx.entities.len();
+            ctx.entities.push((ent_id.clone(), entity));
+            ctx.entity_index.insert(ent_id.clone(), idx);
+        }
+        ent_id
+    } else if let Some((ref comp_file, comp)) = resolved_comp {
+        // Compute deterministic fingerprint of effective resolved props
+        let mut effective_json = BTreeMap::new();
+        for (ns, p) in comp.all_props() {
+            let qname = match ns {
+                Some(ns_name) => format!("{ns_name}.{}", p.name),
+                None => p.name.clone(),
+            };
+            let expr = prop_overrides
+                .get(&qname)
+                .or_else(|| prop_overrides.get(&p.name))
+                .or(p.default.as_ref());
+            if let Some(e) = expr {
+                let resolved = eval_expr_with_props(graph, comp_file, e, &empty_props);
+                effective_json.insert(qname, expr_to_json_value(&resolved));
+            }
+        }
+        let fingerprint =
+            serde_json::to_string(&effective_json).unwrap_or_else(|_| hold_id.clone());
+        let spec_key = (canonical_ent_id.clone(), fingerprint);
+        if let Some(existing_id) = ctx.specialized_entities.get(&spec_key) {
+            existing_id.clone()
+        } else {
+            let mut candidate = if !ctx.entity_index.contains_key(&hold_id) {
+                hold_id.clone()
+            } else {
+                format!("{canonical_ent_id}__{hold_id}")
+            };
+            let mut suffix = 2usize;
+            while ctx.entity_index.contains_key(&candidate) {
+                candidate = format!("{canonical_ent_id}__{hold_id}_{suffix}");
+                suffix += 1;
+            }
+            if let Some(ref r) = comp.render {
+                ctx.entity_source_ids
+                    .insert(candidate.clone(), r.id.clone());
+            }
+            let entity = lower_entity_component_with_props(graph, comp_file, comp, &prop_overrides);
+            let idx = ctx.entities.len();
+            ctx.entities.push((candidate.clone(), entity));
+            ctx.entity_index.insert(candidate.clone(), idx);
+            ctx.specialized_entities.insert(spec_key, candidate.clone());
+            candidate
+        }
+    } else {
+        hold_id.clone()
+    };
+
+    // Build `BookHold` from placement args + inline styles + nested children
     let mut hold = BookHold::default();
-    if canonical_ent_id != hold_id {
+    if emitted_ent_id != hold_id {
         hold.unknown
-            .insert("of".to_string(), Value::String(canonical_ent_id.clone()));
+            .insert("of".to_string(), Value::String(emitted_ent_id.clone()));
     }
     let mut transition_props: Vec<(String, Value)> = Vec::new();
 
     for (k, v) in &inst.args {
-        let resolved = graph.resolve_expr(file, v);
+        if declared_props.contains(k) {
+            continue;
+        }
+        let resolved = eval_expr_with_props(graph, file, v, &empty_props);
         match k.as_str() {
             "id" => {}
             "at" => hold.at = expr_to_pair(&resolved),
             "size" => hold.size = resolved.as_f64(),
             "on" => hold.on = resolved.as_str_like().map(str::to_string),
-            "palette" => hold.palette = Some(expr_to_json_value(&resolved)),
+            "palette" => hold.palette = Some(expand_palette_value(expr_to_json_value(&resolved))),
+            "tint" => {
+                hold.palette = Some(expand_palette_value(expr_to_json_value(&resolved)));
+            }
             "enter" | "exit" | "change" => {
                 transition_props.push((k.clone(), expr_to_json_value(&resolved)));
             }
@@ -350,12 +525,14 @@ fn lower_scene_instance(
 
     for style in &inst.styles {
         if style.variant_combos.is_empty() {
-            for (k, v) in graph.flatten_style_block(file, style) {
+            for (k, v) in eval_style_block_with_props(graph, file, style, &empty_props) {
                 match k.as_str() {
                     "at" => hold.at = expr_to_pair(&v),
                     "size" => hold.size = v.as_f64(),
                     "on" => hold.on = v.as_str_like().map(str::to_string),
-                    "palette" => hold.palette = Some(expr_to_json_value(&v)),
+                    "palette" | "tint" => {
+                        hold.palette = Some(expand_palette_value(expr_to_json_value(&v)));
+                    }
                     "enter" | "exit" | "change" => {
                         transition_props.push((k, expr_to_json_value(&v)));
                     }
@@ -396,20 +573,19 @@ fn lower_scene_instance(
                 for (ek, ev) in &ch_el.args {
                     eobj.insert(
                         ek.clone(),
-                        expr_to_json_value(&graph.resolve_expr(file, ev)),
+                        expr_to_json_value(&eval_expr_with_props(graph, file, ev, &empty_props)),
                     );
                 }
                 for s in &ch_el.styles {
                     if s.variant_combos.is_empty() {
-                        for (ek, ev) in graph.flatten_style_block(file, s) {
+                        for (ek, ev) in eval_style_block_with_props(graph, file, s, &empty_props) {
                             eobj.insert(ek, expr_to_json_value(&ev));
                         }
                     }
                 }
                 effects.push(Value::Object(eobj));
             } else {
-                let (ch_id, ch_hold) =
-                    lower_scene_instance(graph, file, ch_el, entities, entity_index)?;
+                let (ch_id, ch_hold) = lower_scene_instance(graph, file, ch_el, ctx)?;
                 child_holds.push((ch_id, ch_hold));
             }
         }
@@ -458,7 +634,12 @@ fn is_thread_prop_key(k: &str) -> bool {
     )
 }
 
-fn lower_entity_component(graph: &PcGraph, file: &str, comp: &ComponentDecl) -> BookEntity {
+fn lower_entity_component_with_props(
+    graph: &PcGraph,
+    file: &str,
+    comp: &ComponentDecl,
+    prop_overrides: &BTreeMap<String, Expr>,
+) -> BookEntity {
     let mut ent = BookEntity::default();
     let mut transition_props: Vec<(String, Value)> = Vec::new();
     let is_legacy_kind = comp
@@ -467,12 +648,31 @@ fn lower_entity_component(graph: &PcGraph, file: &str, comp: &ComponentDecl) -> 
         .is_some_and(|r| r.args.iter().any(|(k, _)| k == "kind"));
     let is_thread_elem = comp.render.as_ref().is_some_and(|r| r.tag == "Thread");
 
-    // Base properties from component props (including namespaced props)
-    for (_ns, prop) in comp.all_props() {
-        if let Some(ref def) = prop.default {
-            let resolved = graph.resolve_expr(file, def);
-            ent.unknown
-                .insert(prop.name.clone(), expr_to_json_value(&resolved));
+    // Build effective prop bindings (`comp.all_props()` defaults overlaid with instance overrides).
+    let mut prop_bindings: BTreeMap<String, Expr> = BTreeMap::new();
+    let empty_props = BTreeMap::new();
+    for (ns, prop) in comp.all_props() {
+        let qname = match ns {
+            Some(ns_name) => format!("{ns_name}.{}", prop.name),
+            None => prop.name.clone(),
+        };
+        let bound_expr = prop_overrides
+            .get(&qname)
+            .or_else(|| prop_overrides.get(&prop.name))
+            .cloned()
+            .or_else(|| {
+                prop.default
+                    .as_ref()
+                    .map(|d| eval_expr_with_props(graph, file, d, &empty_props))
+            });
+        if let Some(expr) = bound_expr {
+            prop_bindings.insert(qname, expr.clone());
+            prop_bindings.entry(prop.name.clone()).or_insert(expr.clone());
+            // Legacy `kind:` entities (e.g. `voyage.pc`) may still carry direct prop defaults on BookEntity.
+            if is_legacy_kind {
+                ent.unknown
+                    .insert(prop.name.clone(), expr_to_json_value(&expr));
+            }
         }
     }
 
@@ -482,13 +682,20 @@ fn lower_entity_component(graph: &PcGraph, file: &str, comp: &ComponentDecl) -> 
 
         // Root element args (`label`, `dots`, or legacy `kind`, `painting`, `source`)
         for (k, v) in &render.args {
-            let resolved = graph.resolve_expr(file, v);
+            let resolved = eval_expr_with_props(graph, file, v, &prop_bindings);
             if k == "painting" {
                 let pval = resolve_painting_expr(&resolved);
                 if is_legacy_kind {
                     ent.unknown.insert(k.clone(), pval);
                 } else {
                     base_form.insert(k.clone(), pval);
+                }
+            } else if k == "palette" || k == "tint" {
+                let pval = expand_palette_value(expr_to_json_value(&resolved));
+                if is_legacy_kind {
+                    ent.unknown.insert("palette".to_string(), pval);
+                } else {
+                    base_form.insert("palette".to_string(), pval);
                 }
             } else {
                 ent.unknown.insert(k.clone(), expr_to_json_value(&resolved));
@@ -498,17 +705,29 @@ fn lower_entity_component(graph: &PcGraph, file: &str, comp: &ComponentDecl) -> 
         // Base style -> entity properties + base form (or Thread) properties
         for style in &render.styles {
             if style.variant_combos.is_empty() {
-                for (k, v) in graph.flatten_style_block(file, style) {
+                for (k, v) in eval_style_block_with_props(graph, file, style, &prop_bindings) {
                     if matches!(k.as_str(), "enter" | "exit" | "change") {
                         transition_props.push((k, expr_to_json_value(&v)));
                     } else if is_thread_elem && is_thread_prop_key(&k) {
-                        base_thread.insert(k, expr_to_json_value(&v));
+                        let val = if k == "palette" {
+                            expand_palette_value(expr_to_json_value(&v))
+                        } else {
+                            expr_to_json_value(&v)
+                        };
+                        base_thread.insert(k, val);
                     } else if k == "painting" {
                         let pval = resolve_painting_expr(&v);
                         if is_legacy_kind {
                             ent.unknown.insert(k, pval);
                         } else {
                             base_form.insert(k, pval);
+                        }
+                    } else if k == "palette" || k == "tint" {
+                        let pval = expand_palette_value(expr_to_json_value(&v));
+                        if is_legacy_kind {
+                            ent.unknown.insert("palette".to_string(), pval);
+                        } else {
+                            base_form.insert("palette".to_string(), pval);
                         }
                     } else if !is_legacy_kind && is_brushwork_form_key(&k) {
                         base_form.insert(k, expr_to_json_value(&v));
@@ -555,17 +774,25 @@ fn lower_entity_component(graph: &PcGraph, file: &str, comp: &ComponentDecl) -> 
                                 .iter()
                                 .any(|c| c.len() == 1 && c[0] == *st)
                             {
-                                for (k, v) in graph.flatten_style_block(file, style) {
+                                for (k, v) in eval_style_block_with_props(graph, file, style, &prop_bindings) {
                                     if is_thread_elem && is_thread_prop_key(&k) {
-                                        v_thread.insert(k, expr_to_json_value(&v));
+                                        let val = if k == "palette" {
+                                            expand_palette_value(expr_to_json_value(&v))
+                                        } else {
+                                            expr_to_json_value(&v)
+                                        };
+                                        v_thread.insert(k, val);
                                         touched_thread = true;
                                     } else {
                                         let val = if k == "painting" {
                                             resolve_painting_expr(&v)
+                                        } else if k == "palette" || k == "tint" {
+                                            expand_palette_value(expr_to_json_value(&v))
                                         } else {
                                             expr_to_json_value(&v)
                                         };
-                                        form_obj.insert(k, val);
+                                        let out_k = if k == "tint" { "palette".to_string() } else { k };
+                                        form_obj.insert(out_k, val);
                                     }
                                 }
                             }
@@ -593,17 +820,25 @@ fn lower_entity_component(graph: &PcGraph, file: &str, comp: &ComponentDecl) -> 
                             .iter()
                             .any(|c| c.len() == 1 && c[0] == *name)
                         {
-                            for (k, v) in graph.flatten_style_block(file, style) {
+                            for (k, v) in eval_style_block_with_props(graph, file, style, &prop_bindings) {
                                 if is_thread_elem && is_thread_prop_key(&k) {
-                                    v_thread.insert(k, expr_to_json_value(&v));
+                                    let val = if k == "palette" {
+                                        expand_palette_value(expr_to_json_value(&v))
+                                    } else {
+                                        expr_to_json_value(&v)
+                                    };
+                                    v_thread.insert(k, val);
                                     touched_thread = true;
                                 } else {
                                     let val = if k == "painting" {
                                         resolve_painting_expr(&v)
+                                    } else if k == "palette" || k == "tint" {
+                                        expand_palette_value(expr_to_json_value(&v))
                                     } else {
                                         expr_to_json_value(&v)
                                     };
-                                    form_obj.insert(k, val);
+                                    let out_k = if k == "tint" { "palette".to_string() } else { k };
+                                    form_obj.insert(out_k, val);
                                 }
                             }
                         }
@@ -635,7 +870,7 @@ fn lower_entity_component(graph: &PcGraph, file: &str, comp: &ComponentDecl) -> 
                 for (k, v) in &ch_el.args {
                     arg_obj.insert(
                         k.clone(),
-                        expr_to_json_value(&graph.resolve_expr(file, v)),
+                        expr_to_json_value(&eval_expr_with_props(graph, file, v, &prop_bindings)),
                     );
                 }
 
@@ -649,11 +884,18 @@ fn lower_entity_component(graph: &PcGraph, file: &str, comp: &ComponentDecl) -> 
                                 for (jk, jv) in &j_el.args {
                                     jobj.insert(
                                         jk.clone(),
-                                        expr_to_json_value(&graph.resolve_expr(file, jv)),
+                                        expr_to_json_value(&eval_expr_with_props(
+                                            graph,
+                                            file,
+                                            jv,
+                                            &prop_bindings,
+                                        )),
                                     );
                                 }
                                 for js in &j_el.styles {
-                                    for (jk, jv) in graph.flatten_style_block(file, js) {
+                                    for (jk, jv) in
+                                        eval_style_block_with_props(graph, file, js, &prop_bindings)
+                                    {
                                         jobj.insert(jk, expr_to_json_value(&jv));
                                     }
                                 }
@@ -677,7 +919,7 @@ fn lower_entity_component(graph: &PcGraph, file: &str, comp: &ComponentDecl) -> 
                 let mut base_obj = arg_obj.clone();
                 for s in &ch_el.styles {
                     if s.variant_combos.is_empty() {
-                        for (k, v) in graph.flatten_style_block(file, s) {
+                        for (k, v) in eval_style_block_with_props(graph, file, s, &prop_bindings) {
                             base_obj.insert(k, expr_to_json_value(&v));
                         }
                     }
@@ -691,7 +933,9 @@ fn lower_entity_component(graph: &PcGraph, file: &str, comp: &ComponentDecl) -> 
                         }
                         for vs in &variant_styles {
                             let mut vobj = base_obj.clone();
-                            for (k, v) in graph.flatten_style_block(file, vs) {
+                            for (k, v) in
+                                eval_style_block_with_props(graph, file, vs, &prop_bindings)
+                            {
                                 vobj.insert(k, expr_to_json_value(&v));
                             }
                             for combo in &vs.variant_combos {
@@ -710,7 +954,9 @@ fn lower_entity_component(graph: &PcGraph, file: &str, comp: &ComponentDecl) -> 
                         }
                         for vs in &variant_styles {
                             let mut vobj = base_obj.clone();
-                            for (k, v) in graph.flatten_style_block(file, vs) {
+                            for (k, v) in
+                                eval_style_block_with_props(graph, file, vs, &prop_bindings)
+                            {
                                 vobj.insert(k, expr_to_json_value(&v));
                             }
                             for combo in &vs.variant_combos {
@@ -729,7 +975,9 @@ fn lower_entity_component(graph: &PcGraph, file: &str, comp: &ComponentDecl) -> 
                         }
                         for vs in &variant_styles {
                             let mut vobj = base_obj.clone();
-                            for (k, v) in graph.flatten_style_block(file, vs) {
+                            for (k, v) in
+                                eval_style_block_with_props(graph, file, vs, &prop_bindings)
+                            {
                                 vobj.insert(k, expr_to_json_value(&v));
                             }
                             for combo in &vs.variant_combos {

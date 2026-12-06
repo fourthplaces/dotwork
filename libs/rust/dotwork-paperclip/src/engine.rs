@@ -3,12 +3,12 @@
 
 use paperclip::{PcGraph, TargetSchema};
 use paperclip_engine::{
-    ClockModel, EngineCapabilities, EngineCompileOutput, EngineRegistry, PaperclipTargetEngine,
-    RenderedNode,
+    ClockModel, EngineCapabilities, EngineCompileOutput, EngineRegistry, EngineSurfaceKind,
+    PaperclipTargetEngine, RenderedNode,
 };
 use paperclip_html::{HtmlTargetEngine, MountCodegen};
 
-use crate::book::lower_book;
+use crate::book::lower_book_with_source_map;
 use crate::schema::{brushwork_target_schema, skin_target_schema};
 use crate::skin::lower_skin;
 
@@ -16,6 +16,10 @@ pub fn skin_capabilities() -> EngineCapabilities {
     EngineCapabilities {
         target_id: "dotwork/skin".to_string(),
         label: "Dotwork GPU Skin".to_string(),
+        category_label: Some("Skin".to_string()),
+        plural_label: Some("Skins".to_string()),
+        surface_kind: EngineSurfaceKind::Canvas,
+        default_entry_file: Some("skin.pc".to_string()),
         clock_model: ClockModel::Scrubbable,
         supports_node_rects: true,
         supports_computed_props: true,
@@ -36,6 +40,10 @@ pub fn brushwork_capabilities() -> EngineCapabilities {
     EngineCapabilities {
         target_id: "dotwork/brushwork".to_string(),
         label: "Dotwork Brushwork".to_string(),
+        category_label: Some("Brushwork".to_string()),
+        plural_label: Some("Brushwork".to_string()),
+        surface_kind: EngineSurfaceKind::Canvas,
+        default_entry_file: Some("brushwork.pc".to_string()),
         clock_model: ClockModel::Simulation,
         supports_node_rects: true,
         supports_computed_props: true,
@@ -70,19 +78,70 @@ impl PaperclipTargetEngine for SkinTargetEngine {
 
     fn compile(&self, graph: &PcGraph) -> Result<EngineCompileOutput, String> {
         let skin = lower_skin(graph, None)?;
-        let nodes = skin
-            .layers
-            .iter()
-            .map(|layer| RenderedNode {
+        // Resolve real `.pc` AST `ElementNode.id`s for the root `Skin` and child `Pass` nodes
+        // so clicking any node in Studio resolves directly in `pc/eval` and `pc/mutate`.
+        let doc = graph.entry_doc().ok();
+        let skin_comp = doc.and_then(|d| {
+            d.components
+                .iter()
+                .find(|c| c.is_public)
+                .or_else(|| d.components.first())
+        });
+        let root_source_id = skin_comp
+            .and_then(|c| c.render.as_ref())
+            .map(|r| r.id.clone());
+
+        let mut nodes = Vec::new();
+        if let Some(ref rid) = root_source_id {
+            let mut pass_children = Vec::new();
+            if let Some(render) = skin_comp.and_then(|c| c.render.as_ref()) {
+                for ch in &render.children {
+                    if let paperclip::ChildNode::Element(el) = ch {
+                        if el.tag == "Pass" {
+                            let pass_id = el
+                                .args
+                                .iter()
+                                .find(|(k, _)| k == "id")
+                                .and_then(|(_, v)| v.as_str_like())
+                                .or(el.name.as_deref())
+                                .unwrap_or(el.id.as_str())
+                                .to_string();
+                            pass_children.push(RenderedNode {
+                                id: format!("pass:{pass_id}"),
+                                source_id: el.id.clone(),
+                                instance_id: None,
+                                label: pass_id,
+                                kind: "skin:pass".to_string(),
+                                mount_target: None,
+                                children: Vec::new(),
+                            });
+                        }
+                    }
+                }
+            }
+            nodes.push(RenderedNode {
+                id: format!("skin:{}", skin.id),
+                source_id: rid.clone(),
+                instance_id: None,
+                label: skin.name.clone(),
+                kind: "skin:root".to_string(),
+                mount_target: None,
+                children: pass_children,
+            });
+        }
+        for layer in &skin.layers {
+            nodes.push(RenderedNode {
                 id: format!("layer:{}", layer.id),
-                source_id: layer.id.clone(),
+                source_id: root_source_id
+                    .clone()
+                    .unwrap_or_else(|| layer.id.clone()),
                 instance_id: None,
                 label: layer.label.clone().unwrap_or_else(|| layer.id.clone()),
                 kind: "skin:layer".to_string(),
                 mount_target: None,
                 children: Vec::new(),
-            })
-            .collect();
+            });
+        }
         let payload = serde_json::to_value(&skin)
             .map_err(|e| format!("serialize dotwork/skin payload: {e}"))?;
         Ok(EngineCompileOutput {
@@ -111,21 +170,59 @@ impl PaperclipTargetEngine for BrushworkTargetEngine {
     }
 
     fn compile(&self, graph: &PcGraph) -> Result<EngineCompileOutput, String> {
-        let book = lower_book(graph, None)?;
-        let nodes = book
-            .entities
-            .keys()
-            .map(|id| RenderedNode {
-                id: format!("entity:{id}"),
-                source_id: id.to_string(),
-                instance_id: None,
-                label: id.to_string(),
-                kind: "brushwork:entity".to_string(),
-                mount_target: None,
-                children: Vec::new(),
-            })
-            .collect();
-        let payload = serde_json::to_value(&book)
+        let lowered = lower_book_with_source_map(graph, None, &serde_json::Map::new())?;
+        let mut nodes = Vec::new();
+        // Emit per-scene hold nodes carrying BOTH the component AST `source_id` AND the
+        // scene call-site `instance_id` so Studio can inspect/edit instances directly!
+        for (scene_idx, scene) in lowered.book.scenes.iter().enumerate() {
+            if let Some(ref holds) = scene.holds {
+                for (hold_id, hold) in &holds.0 {
+                    let ent_key = hold
+                        .unknown
+                        .get("of")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or(hold_id.as_str());
+                    let inst_source_id = lowered
+                        .hold_source_ids
+                        .get(&(scene_idx, hold_id.clone()))
+                        .cloned();
+                    let ent_source_id = lowered
+                        .entity_source_ids
+                        .get(ent_key)
+                        .cloned()
+                        .or_else(|| inst_source_id.clone())
+                        .unwrap_or_else(|| hold_id.clone());
+                    nodes.push(RenderedNode {
+                        id: format!("scene:{scene_idx}:hold:{hold_id}"),
+                        source_id: inst_source_id.clone().unwrap_or(ent_source_id),
+                        instance_id: inst_source_id,
+                        label: hold_id.clone(),
+                        kind: "brushwork:hold".to_string(),
+                        mount_target: None,
+                        children: Vec::new(),
+                    });
+                }
+            }
+        }
+        if nodes.is_empty() {
+            for id in lowered.book.entities.keys() {
+                let source_id = lowered
+                    .entity_source_ids
+                    .get(id)
+                    .cloned()
+                    .unwrap_or_else(|| id.to_string());
+                nodes.push(RenderedNode {
+                    id: format!("entity:{id}"),
+                    source_id,
+                    instance_id: None,
+                    label: id.to_string(),
+                    kind: "brushwork:entity".to_string(),
+                    mount_target: None,
+                    children: Vec::new(),
+                });
+            }
+        }
+        let payload = serde_json::to_value(&lowered.book)
             .map_err(|e| format!("serialize dotwork/brushwork payload: {e}"))?;
         Ok(EngineCompileOutput {
             target_id: "dotwork/brushwork".to_string(),

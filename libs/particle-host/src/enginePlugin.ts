@@ -18,10 +18,15 @@ import type {
   SurfaceId,
 } from '@dotwork/stage-protocol';
 import { createMainStageHost, type MainStageHostOptions } from './mainHost.ts';
+import { particleInspectorAdapter } from './inspector.ts';
 
 export const BRUSHWORK_ENGINE_CAPABILITIES: EngineCapabilities = {
   targetId: 'dotwork/brushwork',
   label: 'Dotwork Brushwork',
+  categoryLabel: 'Brushwork',
+  pluralLabel: 'Brushwork',
+  surfaceKind: 'canvas',
+  defaultEntryFile: 'brushwork.pc',
   clockModel: 'simulation',
   supportsNodeRects: true,
   supportsComputedProps: true,
@@ -88,6 +93,7 @@ export function createBrushworkEnginePlugin(options?: MainStageHostOptions): Ren
   return {
     targetId: 'dotwork/brushwork',
     capabilities: BRUSHWORK_ENGINE_CAPABILITIES,
+    inspectorAdapter: particleInspectorAdapter as RenderEnginePlugin['inspectorAdapter'],
     canvasTools: BRUSHWORK_CANVAS_TOOLS,
     dropActions: brushworkDropActions,
     aiManifest: BRUSHWORK_AI_MANIFEST,

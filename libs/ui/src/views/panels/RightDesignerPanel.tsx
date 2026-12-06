@@ -94,6 +94,7 @@ export type RightDesignerPanelProps = {
     value: InspectorControlValue,
     coalesceKey?: string,
   ) => void;
+  onInspectorReset?: (targetId: string | null, controlId: string) => void;
   onInspectorLockToggle?: (targetId: string | null, controlId: string, locked: boolean) => void;
   onControlDragStateChange?: (controlId: string, dragging: boolean) => void;
   onToggleOpen: () => void;
@@ -371,6 +372,7 @@ export function RightDesignerPanel(props: RightDesignerPanelProps) {
               <InspectorView
                 sections={props.inspectorSections}
                 onChange={props.onInspectorChange}
+                onReset={props.onInspectorReset}
                 onToggleLock={props.onInspectorLockToggle}
                 onControlDragStateChange={props.onControlDragStateChange}
               />

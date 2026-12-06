@@ -1,13 +1,103 @@
 import Compression
 import Foundation
 
+/// Runtime engine class declared by a `.dotwork` bundle.
+public enum DotworkBundleKind: String, Sendable, Equatable, Codable {
+    case skin
+    case brushwork
+}
+
+public struct DotworkBrushworkSceneDescriptor: Codable, Sendable, Equatable, Identifiable {
+    public let id: String
+    public let label: String
+    public let index: Int
+
+    public init(id: String, label: String, index: Int) {
+        self.id = id
+        self.label = label
+        self.index = index
+    }
+}
+
+public struct DotworkBrushworkCueDescriptor: Codable, Sendable, Equatable, Identifiable {
+    public let id: String
+    public let label: String
+    public let scene: String?
+    public let manner: String?
+
+    public init(id: String, label: String, scene: String? = nil, manner: String? = nil) {
+        self.id = id
+        self.label = label
+        self.scene = scene
+        self.manner = manner
+    }
+}
+
+public struct DotworkBrushworkDriverDescriptor: Codable, Sendable, Equatable, Identifiable {
+    public let id: String
+    public let label: String
+    public let min: Double?
+    public let max: Double?
+    public let `default`: Double?
+
+    public init(id: String, label: String, min: Double? = nil, max: Double? = nil, `default`: Double? = nil) {
+        self.id = id
+        self.label = label
+        self.min = min
+        self.max = max
+        self.default = `default`
+    }
+}
+
+public struct DotworkBrushworkEntityDescriptor: Codable, Sendable, Equatable, Identifiable {
+    public let id: String
+    public let label: String
+    public let forms: [String]
+
+    public init(id: String, label: String, forms: [String] = []) {
+        self.id = id
+        self.label = label
+        self.forms = forms
+    }
+}
+
+/// Public host-facing interface declared by a `kind: "brushwork"` `.dotwork` bundle.
+public struct DotworkBrushworkInterface: Codable, Sendable, Equatable {
+    public let title: String?
+    public let scenes: [DotworkBrushworkSceneDescriptor]
+    public let cues: [DotworkBrushworkCueDescriptor]
+    public let drivers: [DotworkBrushworkDriverDescriptor]
+    public let entities: [DotworkBrushworkEntityDescriptor]
+
+    public init(
+        title: String? = nil,
+        scenes: [DotworkBrushworkSceneDescriptor] = [],
+        cues: [DotworkBrushworkCueDescriptor] = [],
+        drivers: [DotworkBrushworkDriverDescriptor] = [],
+        entities: [DotworkBrushworkEntityDescriptor] = []
+    ) {
+        self.title = title
+        self.scenes = scenes
+        self.cues = cues
+        self.drivers = drivers
+        self.entities = entities
+    }
+}
+
 /// Loads pure-data `.dotwork` bundles in either JSON or deterministic ZIP container format
 /// with zero third-party dependencies.
 public struct DotworkBundle: Sendable {
     public let bundleJSON: Data
+    public let kind: DotworkBundleKind
     public let posterData: Data?
     /// Optional portable ES2020 `behavior.js` script embedded in ZIP `.dotwork` bundles.
     public let behaviorJS: String?
+    /// Canonical `book.json` payload for `kind == .brushwork` bundles.
+    public let brushworkBookJSON: Data?
+    /// Public host affordance descriptor (`scenes`, `cues`, `drivers`, `entities`) for Brushwork bundles.
+    public let brushworkInterface: DotworkBrushworkInterface?
+    /// Optional embedded minified Brushwork JS runtime (`runtime.js`) if shipped inside the archive.
+    public let brushworkRuntimeJS: String?
     private let entries: [String: Data]
 
     public var allAssetKeys: [String] {
@@ -28,12 +118,69 @@ public struct DotworkBundle: Sendable {
             } else {
                 self.behaviorJS = nil
             }
+            if let rtData = files["runtime.js"] {
+                self.brushworkRuntimeJS = String(data: rtData, encoding: .utf8)
+            } else {
+                self.brushworkRuntimeJS = nil
+            }
+            let parsed = Self.parseBrushworkManifest(manifest, entries: files)
+            self.kind = parsed.kind
+            self.brushworkBookJSON = parsed.bookJSON
+            self.brushworkInterface = parsed.interface
         } else {
             self.bundleJSON = data
             self.entries = [:]
             self.posterData = Self.extractInlinePoster(from: data)
             self.behaviorJS = nil
+            self.brushworkRuntimeJS = nil
+            let parsed = Self.parseBrushworkManifest(data, entries: [:])
+            self.kind = parsed.kind
+            self.brushworkBookJSON = parsed.bookJSON
+            self.brushworkInterface = parsed.interface
         }
+    }
+
+    private struct ManifestHeader: Decodable {
+        let kind: String?
+        let title: String?
+        let requiredCapabilities: [String]?
+        let interface: DotworkBrushworkInterface?
+        let brushwork: BrushworkSection?
+
+        struct BrushworkSection: Decodable {
+            let bookPath: String?
+        }
+    }
+
+    private static func parseBrushworkManifest(
+        _ manifest: Data,
+        entries: [String: Data]
+    ) -> (kind: DotworkBundleKind, bookJSON: Data?, interface: DotworkBrushworkInterface?) {
+        guard let header = try? JSONDecoder().decode(ManifestHeader.self, from: manifest) else {
+            return (.skin, nil, nil)
+        }
+        let isBrushwork =
+            header.kind == "brushwork"
+            || (header.requiredCapabilities?.contains("brushwork-js") == true)
+            || (header.requiredCapabilities?.contains("brushwork-gpu") == true)
+        guard isBrushwork else {
+            return (.skin, nil, nil)
+        }
+        let bookPath = header.brushwork?.bookPath ?? "book.json"
+        let bookData = entries[bookPath] ?? entries["assets/\(bookPath)"]
+        let iface: DotworkBrushworkInterface?
+        if let explicit = header.interface {
+            iface = DotworkBrushworkInterface(
+                title: explicit.title ?? header.title,
+                scenes: explicit.scenes,
+                cues: explicit.cues,
+                drivers: explicit.drivers,
+                entities: explicit.entities
+            )
+        } else {
+            iface = nil
+        }
+        return (.brushwork, bookData, iface)
     }
 
     public init(url: URL) throws {

@@ -1,7 +1,9 @@
 //! [`PaperclipTargetEngine`] implementation for `target html`.
 
 use paperclip::{PcGraph, TargetSchema};
-use paperclip_engine::{ClockModel, EngineCapabilities, EngineCompileOutput, PaperclipTargetEngine};
+use paperclip_engine::{
+    ClockModel, EngineCapabilities, EngineCompileOutput, EngineSurfaceKind, PaperclipTargetEngine,
+};
 
 use crate::css::lower_html_css;
 use crate::diff::build_html_rendered_tree;
@@ -11,6 +13,10 @@ pub fn html_capabilities() -> EngineCapabilities {
     EngineCapabilities {
         target_id: "html".to_string(),
         label: "HTML / CSS / React".to_string(),
+        category_label: Some("HTML".to_string()),
+        plural_label: Some("HTML".to_string()),
+        surface_kind: EngineSurfaceKind::Dom,
+        default_entry_file: Some("card.pc".to_string()),
         clock_model: ClockModel::Static,
         supports_node_rects: true,
         supports_computed_props: true,

@@ -4,7 +4,7 @@
 
 import { DEFAULT_TRANSFORM, type Transform } from '@dotwork/stage-protocol';
 
-export type GalleryKind = 'board' | 'look' | 'dotwork' | 'brushwork' | 'skin';
+export type GalleryKind = string;
 
 /** One `workspace.list` card: `{id, title, kind, path, updatedAt, thumbnailPath, tags}`. */
 export type GalleryCard = {

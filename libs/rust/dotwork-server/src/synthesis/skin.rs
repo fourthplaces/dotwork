@@ -34,6 +34,7 @@ impl EngineSynthesizer for SkinSynthesizer {
                 "Generate `pc/skin.pc` + `pc/theme.pc` binding your extracted palette onto a live cross-platform WGSL flow shader."
                     .to_string(),
             recommended: has_audio && !has_visual,
+            preview_kind: Some("waves".to_string()),
         }]
     }
 

@@ -979,3 +979,93 @@ fn brushwork_live_thread_and_effect_children_roundtrip_one_to_one() {
     let gt1 = lowered.scenes[1].hold("golden_thread").expect("gt surge hold");
     assert_eq!(gt1.unknown["as"], serde_json::json!("surge"));
 }
+
+#[test]
+fn brushwork_parameterized_motifs_dedupe_and_emit_real_ast_source_ids() {
+    let theme_pc = r#"
+target any
+public token coral #e8846b
+public token sky #7eb4e8
+public token gold #eab95a
+"#;
+    let book_pc = r#"
+target dotwork/brushwork
+import "./theme.pc" as theme
+
+public component Orb {
+  prop tint = var(theme.gold)
+  prop dots = 900
+  prop speed = 0.08
+
+  render Entity(dots: var(dots)) {
+    style {
+      body: { shape: "ball" }
+      painting: { shape: "ball", colours: shade(var(tint)), dots: var(dots) }
+    }
+    Flow(kind: "wander", far: var(speed))
+  }
+}
+
+public component FindingLight {
+  render Book(title: "Finding Light Motifs") {
+    Scene s1(name: "Take Care") {
+      Orb orb_coral(tint: var(theme.coral), at: [-0.3, 0.1], size: 0.09)
+      Orb orb_sky(tint: var(theme.sky), speed: 0.14, at: [0.3, -0.1], size: 0.11)
+      Orb orb_default(at: [0.0, 0.0], size: 0.13)
+    }
+    Scene s2(name: "Echo") {
+      Orb orb_coral_echo(tint: var(theme.coral), at: [-0.1, 0.2], size: 0.10)
+    }
+  }
+}
+"#;
+    let loader = MemoryFileLoader::default()
+        .with_file("theme.pc", theme_pc)
+        .with_file("book.pc", book_pc);
+    let graph = PcGraph::load("book.pc", &loader).expect("load parameterized book");
+
+    let lowered = dotwork_paperclip::lower_book_with_source_map(&graph, None, &serde_json::Map::new())
+        .expect("lower parameterized book");
+    let book = &lowered.book;
+
+    // 4 instances across 2 scenes, but `orb_coral` and `orb_coral_echo` have identical prop values,
+    // so only 3 distinct entities are emitted (orb_coral, orb_sky, canonical orb)!
+    assert_eq!(book.entities.0.len(), 3, "identical prop specializations must deduplicate");
+
+    let coral_ent = book.entity("orb_coral").expect("orb_coral specialized entity");
+    // Custom prop names (`tint`, `speed`) must NEVER leak onto BookEntity (said.js rejects unknown keys!)
+    assert!(!coral_ent.unknown.contains_key("tint"));
+    assert!(!coral_ent.unknown.contains_key("speed"));
+    assert_eq!(coral_ent.unknown["dots"], serde_json::json!(900));
+    let coral_cols = coral_ent.unknown["forms"]["main"]["painting"]["colours"]
+        .as_array()
+        .expect("5-stop shaded palette");
+    assert_eq!(coral_cols.len(), 5);
+    assert_eq!(coral_cols[2], serde_json::json!("#e8846b"));
+
+    let sky_ent = book.entity("orb_sky").expect("orb_sky specialized entity");
+    assert_eq!(sky_ent.unknown["forms"]["main"]["flows"][0]["far"], serde_json::json!(0.14));
+
+    // Scene 2's `orb_coral_echo` shares Scene 1's `orb_coral` entity via `of`!
+    let echo_hold = book.scenes[1].hold("orb_coral_echo").expect("echo hold");
+    assert_eq!(echo_hold.unknown.get("of"), Some(&serde_json::json!("orb_coral")));
+    assert!(!echo_hold.unknown.contains_key("tint"), "prop args must not leak onto BookHold");
+
+    // Engine compile emits real AST `source_id`s that resolve directly in `paperclip::evaluate_node_by_id`!
+    let compiled = dotwork_paperclip::dotwork_engine_registry().compile(&graph).expect("compile engine output");
+    let coral_node = compiled
+        .nodes
+        .iter()
+        .find(|n| n.label == "orb_coral")
+        .expect("orb_coral rendered node");
+    assert!(coral_node.instance_id.is_some());
+    let eval_node = paperclip::evaluate_node_by_id(
+        &graph,
+        &coral_node.source_id,
+        &paperclip::EvalContext::default(),
+    )
+    .expect("real AST source_id must resolve in paperclip::evaluate_node_by_id");
+    assert_eq!(eval_node.tag, "Orb");
+    assert_eq!(eval_node.args["tint"].value, serde_json::json!("#e8846b"));
+    assert_eq!(eval_node.args["tint"].token_ref.as_deref(), Some("theme.coral"));
+}

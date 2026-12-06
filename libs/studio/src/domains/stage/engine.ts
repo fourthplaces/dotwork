@@ -26,6 +26,10 @@ export type StageEngineDeps = {
   sessionUndo?: () => void | Promise<void>;
   sessionRedo?: () => void | Promise<void>;
   sessionRestoreHistory?: (cursor: number) => void | Promise<void>;
+  /** Optional Paperclip AST mutation hooks for `pc.prop:*`, `pc.arg:*`, provenance reset, and Component Palette insertion. */
+  onPcControlChange?: (targetId: string | null, controlId: string, value: number | string | boolean) => void | Promise<void>;
+  onPcControlReset?: (targetId: string | null, controlId: string) => void | Promise<void>;
+  onPcComponentInsert?: (componentName: string) => void | Promise<void>;
 };
 
 export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineDeps> = (
@@ -616,6 +620,10 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
           host.authoring?.activateCanvasLayer?.(event.canvasId, event.layerId);
           return;
         case 'ui/inspectorControlChanged': {
+          if (event.controlId.startsWith('pc.')) {
+            void deps.onPcControlChange?.(event.targetId, event.controlId, event.value);
+            return;
+          }
           if (
             event.controlId.startsWith('render.') ||
             event.controlId.startsWith('particle.') ||
@@ -629,6 +637,16 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
               host.send({ kind: 'setControl', controlId: event.controlId, value: event.value });
             }
           }
+          return;
+        }
+        case 'ui/inspectorControlReset': {
+          if (event.controlId.startsWith('pc.')) {
+            void deps.onPcControlReset?.(event.targetId, event.controlId);
+          }
+          return;
+        }
+        case 'ui/pcComponentInserted': {
+          void deps.onPcComponentInsert?.(event.componentName);
           return;
         }
       }

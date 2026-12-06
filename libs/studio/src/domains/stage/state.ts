@@ -114,6 +114,10 @@ export type StageState = {
   sessionCanUndo: boolean;
   sessionCanRedo: boolean;
   sessionSources: Array<{ id: string; filename: string; thumbUrl: string | null }>;
+  /** Target-agnostic Paperclip inferred interface (`GET /pc/interface`) for the active session. */
+  pcInterface: import('../../session/types.ts').PcGraphInterface | null;
+  /** Live evaluated AST node (`POST /pc/eval`) for the currently selected node. */
+  pcEvaluatedNode: import('../../session/types.ts').PcEvaluatedNode | null;
 };
 
 export const initialStageState: StageState = {
@@ -150,4 +154,6 @@ export const initialStageState: StageState = {
   sessionCanUndo: false,
   sessionCanRedo: false,
   sessionSources: [],
+  pcInterface: null,
+  pcEvaluatedNode: null,
 };

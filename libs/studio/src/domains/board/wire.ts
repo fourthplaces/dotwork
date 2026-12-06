@@ -100,10 +100,11 @@ export function lookModuleFor(look: string | null | undefined): string | null {
 
 // MARK: - Gallery
 
-const KINDS: GalleryKind[] = ['board', 'look', 'dotwork', 'brushwork', 'skin'];
-
-export const galleryKind = (v: unknown): GalleryKind | null =>
-  KINDS.find((k) => k === v) ?? null;
+export const galleryKind = (v: unknown): GalleryKind | null => {
+  if (typeof v !== 'string') return null;
+  const trimmed = v.trim();
+  return trimmed.length > 0 ? trimmed : null;
+};
 
 export function normalizeGallery(result: unknown): GalleryCard[] {
   const list = Array.isArray(result) ? result : asArray(asRecord(result)?.projects);

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type {
+  InspectorControlProvenance,
   InspectorControlSpec,
   InspectorControlValue,
   InspectorSection,
@@ -13,10 +14,65 @@ export type InspectorViewProps = {
     value: InspectorControlValue,
     coalesceKey?: string,
   ) => void;
+  onReset?: (targetId: string | null, controlId: string) => void;
   onToggleLock?: (targetId: string | null, controlId: string, locked: boolean) => void;
   /** Fires when the user starts or finishes dragging/scrubbing a dial (for human-AI politeness). */
   onControlDragStateChange?: (controlId: string, dragging: boolean) => void;
 };
+
+function ProvenanceChip(props: {
+  provenance?: InspectorControlProvenance;
+  targetId: string | null;
+  controlId: string;
+  onReset?: InspectorViewProps['onReset'];
+}) {
+  const { provenance, targetId, controlId, onReset } = props;
+  if (!provenance) return null;
+  return (
+    <span
+      className={`dw-insp-prov dw-insp-prov--${provenance.kind}`}
+      title={provenance.label}
+      data-testid={`inspector-provenance-${controlId}`}
+      style={{
+        display: 'inline-flex',
+        alignItems: 'center',
+        gap: '4px',
+        marginLeft: '6px',
+        fontSize: '10px',
+        lineHeight: 1,
+        opacity: 0.78,
+        padding: '2px 5px',
+        borderRadius: '999px',
+        background: 'rgba(255, 255, 255, 0.08)',
+      }}
+    >
+      <span>{provenance.label}</span>
+      {provenance.resettable && onReset ? (
+        <button
+          type="button"
+          title="Reset to inherited value"
+          aria-label={`Reset ${controlId}`}
+          data-testid={`inspector-reset-${controlId}`}
+          onClick={(e) => {
+            e.stopPropagation();
+            onReset(targetId, controlId);
+          }}
+          style={{
+            border: 'none',
+            background: 'transparent',
+            color: 'inherit',
+            padding: 0,
+            cursor: 'pointer',
+            fontSize: '11px',
+            lineHeight: 1,
+          }}
+        >
+          ↺
+        </button>
+      ) : null}
+    </span>
+  );
+}
 
 function formatSliderValue(value: number, step: number, unit?: string): string {
   let formatted: string;
@@ -76,10 +132,11 @@ function SliderControlRow(props: {
   targetId: string | null;
   control: Extract<InspectorControlSpec, { kind: 'slider' }>;
   onChange: InspectorViewProps['onChange'];
+  onReset?: InspectorViewProps['onReset'];
   onToggleLock?: InspectorViewProps['onToggleLock'];
   onControlDragStateChange?: InspectorViewProps['onControlDragStateChange'];
 }) {
-  const { targetId, control, onChange, onToggleLock, onControlDragStateChange } = props;
+  const { targetId, control, onChange, onReset, onToggleLock, onControlDragStateChange } = props;
   const [dragging, setDragging] = useState(false);
   const [localValue, setLocalValue] = useState(control.value);
   const dragSeqRef = useRef(0);
@@ -221,6 +278,12 @@ function SliderControlRow(props: {
           >
             {control.label}
           </label>
+          <ProvenanceChip
+            provenance={control.provenance}
+            targetId={targetId}
+            controlId={control.id}
+            onReset={onReset}
+          />
         </span>
         <span
           className="dw-insp-val dw-insp-val--resettable"
@@ -316,9 +379,10 @@ function SelectControlRow(props: {
   targetId: string | null;
   control: Extract<InspectorControlSpec, { kind: 'select' }>;
   onChange: InspectorViewProps['onChange'];
+  onReset?: InspectorViewProps['onReset'];
   onToggleLock?: InspectorViewProps['onToggleLock'];
 }) {
-  const { targetId, control, onChange, onToggleLock } = props;
+  const { targetId, control, onChange, onReset, onToggleLock } = props;
   return (
     <div
       className={`dw-insp-row dw-insp-row--inline${control.locked ? ' dw-insp-row--locked' : ''}`}
@@ -336,6 +400,12 @@ function SelectControlRow(props: {
         <label className="dw-insp-label" htmlFor={`dw-ctl-${control.id}`}>
           {control.label}
         </label>
+        <ProvenanceChip
+          provenance={control.provenance}
+          targetId={targetId}
+          controlId={control.id}
+          onReset={onReset}
+        />
       </span>
       <select
         id={`dw-ctl-${control.id}`}
@@ -357,9 +427,10 @@ function ColorControlRow(props: {
   targetId: string | null;
   control: Extract<InspectorControlSpec, { kind: 'color' }>;
   onChange: InspectorViewProps['onChange'];
+  onReset?: InspectorViewProps['onReset'];
   onToggleLock?: InspectorViewProps['onToggleLock'];
 }) {
-  const { targetId, control, onChange, onToggleLock } = props;
+  const { targetId, control, onChange, onReset, onToggleLock } = props;
   const pickSeqRef = useRef(0);
   const currentHex = control.value.toLowerCase();
 
@@ -379,6 +450,12 @@ function ColorControlRow(props: {
             />
           ) : null}
           <span className="dw-insp-label">{control.label}</span>
+          <ProvenanceChip
+            provenance={control.provenance}
+            targetId={targetId}
+            controlId={control.id}
+            onReset={onReset}
+          />
         </span>
         <label className="dw-insp-color-chip" title="Choose color">
           <span className="dw-insp-color-dot" style={{ background: control.value }} />
@@ -401,7 +478,31 @@ function ColorControlRow(props: {
           />
         </label>
       </div>
-      {control.swatches && control.swatches.length > 0 ? (
+      {control.tokenSwatches && control.tokenSwatches.length > 0 ? (
+        <div className="dw-insp-swatches" data-testid={`inspector-token-swatches-${control.id}`}>
+          {control.tokenSwatches.map((tok) => {
+            const active = tok.value.toLowerCase() === currentHex;
+            return (
+              <button
+                key={tok.ref}
+                type="button"
+                className={`dw-insp-swatch${active ? ' dw-insp-swatch--active' : ''}`}
+                style={{ background: tok.value }}
+                title={`${tok.name} · ${tok.value.toUpperCase()}`}
+                aria-label={`${control.label} token ${tok.name}`}
+                aria-pressed={active}
+                onClick={() =>
+                  onChange(
+                    targetId,
+                    control.id,
+                    control.id.startsWith('pc.') ? tok.ref : tok.value,
+                  )
+                }
+              />
+            );
+          })}
+        </div>
+      ) : control.swatches && control.swatches.length > 0 ? (
         <div className="dw-insp-swatches">
           {control.swatches.map((hex) => {
             const active = hex.toLowerCase() === currentHex;
@@ -428,9 +529,10 @@ function ToggleControlRow(props: {
   targetId: string | null;
   control: Extract<InspectorControlSpec, { kind: 'toggle' }>;
   onChange: InspectorViewProps['onChange'];
+  onReset?: InspectorViewProps['onReset'];
   onToggleLock?: InspectorViewProps['onToggleLock'];
 }) {
-  const { targetId, control, onChange, onToggleLock } = props;
+  const { targetId, control, onChange, onReset, onToggleLock } = props;
   return (
     <div
       className={`dw-insp-row dw-insp-row--inline${control.locked ? ' dw-insp-row--locked' : ''}`}
@@ -446,6 +548,12 @@ function ToggleControlRow(props: {
           />
         ) : null}
         <span className="dw-insp-label">{control.label}</span>
+        <ProvenanceChip
+          provenance={control.provenance}
+          targetId={targetId}
+          controlId={control.id}
+          onReset={onReset}
+        />
       </span>
       <button
         type="button"
@@ -525,8 +633,9 @@ function TextControlRow(props: {
   targetId: string | null;
   control: Extract<InspectorControlSpec, { kind: 'text' }>;
   onChange: InspectorViewProps['onChange'];
+  onReset?: InspectorViewProps['onReset'];
 }) {
-  const { targetId, control, onChange } = props;
+  const { targetId, control, onChange, onReset } = props;
   const [draft, setDraft] = useState(control.value);
 
   useEffect(() => {
@@ -535,9 +644,19 @@ function TextControlRow(props: {
 
   return (
     <div className="dw-insp-row dw-insp-row--stack" data-testid={`inspector-control-${control.id}`}>
-      <label className="dw-insp-label" htmlFor={`dw-ctl-${control.id}`}>
-        {control.label}
-      </label>
+      <div className="dw-insp-label-row">
+        <span className="dw-insp-label-wrap">
+          <label className="dw-insp-label" htmlFor={`dw-ctl-${control.id}`}>
+            {control.label}
+          </label>
+          <ProvenanceChip
+            provenance={control.provenance}
+            targetId={targetId}
+            controlId={control.id}
+            onReset={onReset}
+          />
+        </span>
+      </div>
       <input
         id={`dw-ctl-${control.id}`}
         type="text"
@@ -698,6 +817,7 @@ export function InspectorView(props: InspectorViewProps) {
                       targetId={targetId}
                       control={control}
                       onChange={props.onChange}
+                      onReset={props.onReset}
                       onToggleLock={props.onToggleLock}
                       onControlDragStateChange={props.onControlDragStateChange}
                     />
@@ -709,6 +829,7 @@ export function InspectorView(props: InspectorViewProps) {
                       targetId={targetId}
                       control={control}
                       onChange={props.onChange}
+                      onReset={props.onReset}
                       onToggleLock={props.onToggleLock}
                     />
                   );
@@ -719,6 +840,7 @@ export function InspectorView(props: InspectorViewProps) {
                       targetId={targetId}
                       control={control}
                       onChange={props.onChange}
+                      onReset={props.onReset}
                       onToggleLock={props.onToggleLock}
                     />
                   );
@@ -729,6 +851,7 @@ export function InspectorView(props: InspectorViewProps) {
                       targetId={targetId}
                       control={control}
                       onChange={props.onChange}
+                      onReset={props.onReset}
                       onToggleLock={props.onToggleLock}
                     />
                   );
@@ -749,6 +872,7 @@ export function InspectorView(props: InspectorViewProps) {
                       targetId={targetId}
                       control={control}
                       onChange={props.onChange}
+                      onReset={props.onReset}
                     />
                   );
                 case 'pills':

@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import {
   RenderEngineRegistry,
+  type EngineCapabilities,
   type NodeRect,
   type StageHost,
 } from '@dotwork/stage-protocol';
@@ -55,6 +56,7 @@ export interface StyleOption {
   badge: string;
   description: string;
   recommended: boolean;
+  previewKind?: string;
 }
 
 export interface StyleSuggestionSet {
@@ -171,11 +173,12 @@ const BRUSH_MOTES = Array.from({ length: 42 }, (_, i) => {
 });
 
 const StyleVisualPreview: React.FC<{
+  previewKind?: string;
   styleId: string;
   thumbUrls: string[];
   palette: string[];
   title: string;
-}> = ({ styleId, thumbUrls, palette, title }) => {
+}> = ({ previewKind, styleId, thumbUrls, palette, title }) => {
   const c0 = palette[0] ?? '#58c7e8';
   const c1 = palette[1] ?? '#8f9bff';
   const c2 = palette[2] ?? '#e08bd8';
@@ -183,8 +186,19 @@ const StyleVisualPreview: React.FC<{
   const c4 = palette[4] ?? '#e6e8f0';
   const pal = [c0, c1, c2, c3, c4];
   const hero = thumbUrls[0] ?? null;
+  const resolvedKind =
+    previewKind ??
+    (styleId.includes('storyboard')
+      ? 'filmstrip'
+      : styleId.includes('painting')
+        ? 'hero-image'
+        : styleId.includes('card') || styleId.includes('html')
+          ? 'card'
+          : styleId.includes('skin') || styleId.includes('wave')
+            ? 'waves'
+            : 'particles');
 
-  if (styleId === 'brushwork-painting') {
+  if (resolvedKind === 'hero-image') {
     return (
       <div className="desk-style-preview brushwork">
         <div
@@ -216,7 +230,7 @@ const StyleVisualPreview: React.FC<{
     );
   }
 
-  if (styleId === 'brushwork-storyboard') {
+  if (resolvedKind === 'filmstrip') {
     const frames = thumbUrls.length > 0 ? thumbUrls.slice(0, 3) : [null, null, null];
     return (
       <div className="desk-style-preview storyboard">
@@ -242,7 +256,7 @@ const StyleVisualPreview: React.FC<{
     );
   }
 
-  if (styleId === 'html-card') {
+  if (resolvedKind === 'card') {
     return (
       <div className="desk-style-preview htmlcard">
         <div
@@ -277,7 +291,7 @@ const StyleVisualPreview: React.FC<{
     );
   }
 
-  if (styleId === 'skin-currents') {
+  if (resolvedKind === 'waves') {
     return (
       <div className="desk-style-preview currents">
         <div
@@ -342,7 +356,7 @@ export const MediaStylePickerModal: React.FC<{
   const recommended =
     styleSuggestions.options.find((o) => o.recommended)?.id ??
     styleSuggestions.options[0]?.id ??
-    'brushwork-painting';
+    '';
   const [selectedStyle, setSelectedStyle] = useState<string>(recommended);
 
   useEffect(() => {
@@ -459,6 +473,7 @@ export const MediaStylePickerModal: React.FC<{
               >
                 <div className="desk-style-preview-wrap">
                   <StyleVisualPreview
+                    previewKind={opt.previewKind}
                     styleId={opt.id}
                     thumbUrls={thumbUrls}
                     palette={palette}
@@ -538,6 +553,7 @@ export interface HistoryCheckpointItem {
 
 export const ProjectContextDrawer: React.FC<{
   tab: OpenedTabInfo;
+  engines?: EngineCapabilities[];
   refreshToken: number;
   onStyleApplied: (updated: OpenedTabInfo) => void;
   onHistoryRestored?: (snapshot: Record<string, unknown>) => void;
@@ -547,6 +563,7 @@ export const ProjectContextDrawer: React.FC<{
   onClose: () => void;
 }> = ({
   tab,
+  engines,
   refreshToken,
   onStyleApplied,
   onHistoryRestored,
@@ -793,7 +810,17 @@ export const ProjectContextDrawer: React.FC<{
     }
   };
 
-  const handleCreateCanvas = async (target: 'html' | 'dotwork/skin' | 'dotwork/brushwork') => {
+  const availableEngines: EngineCapabilities[] =
+    engines && engines.length > 0
+      ? engines
+      : [
+          brushworkEnginePlugin.capabilities,
+          skinEnginePlugin.capabilities,
+          htmlEnginePlugin.capabilities,
+        ];
+  const engineByTarget = new Map(availableEngines.map((e) => [e.targetId, e]));
+
+  const handleCreateCanvas = async (target: string) => {
     try {
       setBusy(true);
       const res = await fetch(`${tab.endpoint}/pc/canvas`, {
@@ -1019,36 +1046,23 @@ export const ProjectContextDrawer: React.FC<{
                   : 'Paperclip Files'}
               </span>
               <div className="desk-pc-variant-pills">
-                <button
-                  type="button"
-                  className="desk-mini-pill"
-                  disabled={busy}
-                  onClick={() => void handleCreateCanvas('dotwork/brushwork')}
-                >
-                  + Brushwork
-                </button>
-                <button
-                  type="button"
-                  className="desk-mini-pill"
-                  disabled={busy}
-                  onClick={() => void handleCreateCanvas('dotwork/skin')}
-                >
-                  + GPU Skin
-                </button>
-                <button
-                  type="button"
-                  className="desk-mini-pill"
-                  disabled={busy}
-                  onClick={() => void handleCreateCanvas('html')}
-                >
-                  + HTML
-                </button>
+                {availableEngines.map((eng) => (
+                  <button
+                    key={eng.targetId}
+                    type="button"
+                    className="desk-mini-pill"
+                    disabled={busy}
+                    onClick={() => void handleCreateCanvas(eng.targetId)}
+                  >
+                    + {eng.categoryLabel ?? eng.label}
+                  </button>
+                ))}
               </div>
             </div>
             {Object.keys(pcFiles).length === 0 ? (
               <div className="desk-drawer-empty">
-                No Paperclip <code>.pc</code> files yet. Drop media onto the canvas or click{' '}
-                <strong>+ Brushwork / + GPU Skin / + HTML</strong> above.
+                No Paperclip <code>.pc</code> files yet. Drop media onto the canvas or click a{' '}
+                <strong>+ target</strong> button above.
               </div>
             ) : (
               <>
@@ -1056,13 +1070,10 @@ export const ProjectContextDrawer: React.FC<{
                   {Object.keys(pcFiles).map((p) => {
                     const entry = pcEntries.find((e) => e.path === p);
                     const isToken = pcIndex?.tokenFiles.some((tf) => tf.path === p);
+                    const cap = entry?.target ? engineByTarget.get(entry.target) : undefined;
                     const badge = isToken
                       ? 'tokens'
-                      : entry?.target === 'dotwork/brushwork'
-                        ? 'brushwork'
-                        : entry?.target === 'dotwork/skin'
-                          ? 'skin'
-                          : entry?.target ?? '';
+                      : (cap?.categoryLabel?.toLowerCase() ?? entry?.target ?? '');
                     return (
                       <button
                         key={p}

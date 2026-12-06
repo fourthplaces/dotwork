@@ -737,8 +737,88 @@ fn substitute_expr(
     }
 }
 
-/// Evaluate pure math functions (`clamp`, `lerp`, `mix`, `min`, `max`, `round`, `calc`)
-/// on already-resolved [`Expr`] trees. Leaves non-numeric expressions untouched.
+/// Evaluate a single [`Expr`] with optional component prop bindings, resolving tokens,
+/// prop references, and pure math/color functions (`calc`, `clamp`, `lerp`, `mix`, `shade`,
+/// `tint`, `darken`).
+pub fn eval_expr_with_props(
+    graph: &PcGraph,
+    file: &str,
+    expr: &Expr,
+    props: &BTreeMap<String, Expr>,
+) -> Expr {
+    let bindings: BTreeMap<String, PropBinding> = props
+        .iter()
+        .map(|(k, v)| {
+            (
+                k.clone(),
+                PropBinding {
+                    expr: v.clone(),
+                    from_instance: true,
+                    prop_name: k.clone(),
+                },
+            )
+        })
+        .collect();
+    let subst = substitute_expr(graph, file, expr, &bindings, 0);
+    eval_math_expr(&subst)
+}
+
+/// Expand a hex color (`#rgb` or `#rrggbb`) into a 5-stop shaded pigment ramp
+/// (deep shadow → mid shadow → base → warm highlight → bright glow).
+pub fn shaded_palette_hex(hex: &str) -> Option<Vec<String>> {
+    let rgb = parse_hex_rgb(hex)?;
+    Some(vec![
+        rgb_to_hex(mix_rgb(rgb, (0.0, 0.0, 0.0), 0.55)),
+        rgb_to_hex(mix_rgb(rgb, (0.0, 0.0, 0.0), 0.25)),
+        rgb_to_hex(rgb),
+        rgb_to_hex(mix_rgb(rgb, (255.0, 255.0, 255.0), 0.28)),
+        rgb_to_hex(mix_rgb(rgb, (255.0, 255.0, 255.0), 0.58)),
+    ])
+}
+
+fn parse_hex_rgb(raw: &str) -> Option<(f64, f64, f64)> {
+    let s = raw.trim().strip_prefix('#')?;
+    if s.len() == 3 {
+        let r = u8::from_str_radix(&s[0..1], 16).ok()? * 17;
+        let g = u8::from_str_radix(&s[1..2], 16).ok()? * 17;
+        let b = u8::from_str_radix(&s[2..3], 16).ok()? * 17;
+        Some((f64::from(r), f64::from(g), f64::from(b)))
+    } else if s.len() >= 6 {
+        let r = u8::from_str_radix(&s[0..2], 16).ok()?;
+        let g = u8::from_str_radix(&s[2..4], 16).ok()?;
+        let b = u8::from_str_radix(&s[4..6], 16).ok()?;
+        Some((f64::from(r), f64::from(g), f64::from(b)))
+    } else {
+        None
+    }
+}
+
+fn mix_rgb(a: (f64, f64, f64), b: (f64, f64, f64), t: f64) -> (f64, f64, f64) {
+    let k = t.clamp(0.0, 1.0);
+    (
+        a.0 + (b.0 - a.0) * k,
+        a.1 + (b.1 - a.1) * k,
+        a.2 + (b.2 - a.2) * k,
+    )
+}
+
+fn rgb_to_hex(c: (f64, f64, f64)) -> String {
+    let r = c.0.round().clamp(0.0, 255.0) as u8;
+    let g = c.1.round().clamp(0.0, 255.0) as u8;
+    let b = c.2.round().clamp(0.0, 255.0) as u8;
+    format!("#{r:02x}{g:02x}{b:02x}")
+}
+
+fn expr_as_hex_color(expr: &Expr) -> Option<&str> {
+    match expr {
+        Expr::HexColor(h) => Some(h.as_str()),
+        Expr::Str(s) if s.trim().starts_with('#') => Some(s.trim()),
+        _ => None,
+    }
+}
+
+/// Evaluate pure math and color functions (`clamp`, `lerp`, `mix`, `min`, `max`, `round`, `calc`,
+/// `shade`, `tint`, `darken`) on already-resolved [`Expr`] trees. Leaves other expressions untouched.
 pub fn eval_math_expr(expr: &Expr) -> Expr {
     match expr {
         Expr::FunctionCall { name, args } => {
@@ -756,6 +836,13 @@ pub fn eval_math_expr(expr: &Expr) -> Expr {
                     }
                 }
                 "lerp" | "mix" if eval_args.len() == 3 => {
+                    if let (Some(ca), Some(cb), Some(t)) = (
+                        expr_as_hex_color(&eval_args[0]).and_then(parse_hex_rgb),
+                        expr_as_hex_color(&eval_args[1]).and_then(parse_hex_rgb),
+                        eval_args[2].as_f64(),
+                    ) {
+                        return Expr::HexColor(rgb_to_hex(mix_rgb(ca, cb, t)));
+                    }
                     if let (Some(a), Some(b), Some(t)) = (
                         eval_args[0].as_f64(),
                         eval_args[1].as_f64(),
@@ -763,6 +850,27 @@ pub fn eval_math_expr(expr: &Expr) -> Expr {
                     ) {
                         let out = a + (b - a) * t;
                         return make_num_with_unit(out, eval_args[0].unit().or_else(|| eval_args[1].unit()));
+                    }
+                }
+                "shade" if eval_args.len() == 1 => {
+                    if let Some(ramp) = expr_as_hex_color(&eval_args[0]).and_then(shaded_palette_hex) {
+                        return Expr::List(ramp.into_iter().map(Expr::HexColor).collect());
+                    }
+                }
+                "tint" if eval_args.len() == 2 => {
+                    if let (Some(rgb), Some(amount)) = (
+                        expr_as_hex_color(&eval_args[0]).and_then(parse_hex_rgb),
+                        eval_args[1].as_f64(),
+                    ) {
+                        return Expr::HexColor(rgb_to_hex(mix_rgb(rgb, (255.0, 255.0, 255.0), amount)));
+                    }
+                }
+                "darken" if eval_args.len() == 2 => {
+                    if let (Some(rgb), Some(amount)) = (
+                        expr_as_hex_color(&eval_args[0]).and_then(parse_hex_rgb),
+                        eval_args[1].as_f64(),
+                    ) {
+                        return Expr::HexColor(rgb_to_hex(mix_rgb(rgb, (0.0, 0.0, 0.0), amount)));
                     }
                 }
                 "min" if !eval_args.is_empty() => {

@@ -292,3 +292,144 @@ export interface StudioExportProgress {
   bytes?: number | null;
   message: string;
 }
+
+// ── Paperclip Language Inference, Evaluation & AST Mutation DTOs ─────────────
+
+export type PcInferredType =
+  | { kind: 'number' }
+  | { kind: 'length'; unit?: string }
+  | { kind: 'color' }
+  | { kind: 'boolean' }
+  | { kind: 'string' }
+  | { kind: 'enum'; options: string[] }
+  | { kind: 'asset' }
+  | { kind: 'vec2' }
+  | { kind: 'vec3' }
+  | { kind: 'list' }
+  | { kind: 'map' }
+  | { kind: 'unknown' };
+
+export interface PcPropConstraints {
+  min?: number;
+  max?: number;
+  step?: number;
+  unit?: string;
+  sweet?: [number, number];
+  group?: string;
+}
+
+export interface PcInferredProp {
+  name: string;
+  label?: string;
+  namespace?: string;
+  inferredType: PcInferredType;
+  typeOrigin?: string;
+  defaultValue?: unknown;
+  constraints?: PcPropConstraints;
+  required?: boolean;
+}
+
+export interface PcInferredVariant {
+  name: string;
+  kind: 'boolean' | 'exclusive';
+  states?: string[];
+  initial?: string;
+  triggers?: string[];
+}
+
+export interface PcInferredToken {
+  name: string;
+  file: string;
+  isPublic?: boolean;
+  inferredType: PcInferredType;
+  resolvedValue?: unknown;
+}
+
+export interface PcComponentInterface {
+  file: string;
+  name: string;
+  isPublic: boolean;
+  label?: string;
+  rootTag?: string;
+  rootSourceId?: string;
+  props: PcInferredProp[];
+  variants: PcInferredVariant[];
+  slots?: Array<{ name: string; defaultSlot?: boolean }>;
+  drivers?: Array<{ name: string }>;
+}
+
+export interface PcGraphInterface {
+  entry: string;
+  target: string;
+  tokens: PcInferredToken[];
+  components: PcComponentInterface[];
+  tokenDependents?: Record<string, Array<{ file: string; component: string; targetKind: string; targetName: string }>>;
+}
+
+export type PcPropertyOrigin =
+  | { kind: 'baseStyle'; styleId: string }
+  | { kind: 'variantStyle'; combo: string[]; styleId: string }
+  | { kind: 'mixin'; mixinPath: string }
+  | { kind: 'elementArg'; argName: string }
+  | { kind: 'instanceArg'; argName: string }
+  | { kind: 'propDefault'; propName: string }
+  | { kind: 'override'; path: string[]; overrideId: string };
+
+export interface PcEvaluatedValue {
+  value: unknown;
+  origin: PcPropertyOrigin;
+  tokenRef?: string;
+  propRef?: string;
+}
+
+export interface PcEvaluatedNode {
+  sourceId: string;
+  tag: string;
+  name?: string;
+  args: Record<string, PcEvaluatedValue>;
+  styles: Record<string, PcEvaluatedValue>;
+  resolvedTokens?: Record<string, unknown>;
+  children?: PcEvaluatedNode[];
+}
+
+export type PcExpr =
+  | { kind: 'number'; value: number }
+  | { kind: 'hexColor'; value: string }
+  | { kind: 'bool'; value: boolean }
+  | { kind: 'str'; value: string }
+  | { kind: 'var'; value: { segments: string[] } }
+  | { kind: 'list'; value: PcExpr[] };
+
+export type PcMutationOp =
+  | { op: 'setPropDefault'; component: string; prop: string; value: PcExpr }
+  | { op: 'clearPropDefault'; component: string; prop: string }
+  | { op: 'setElementArg'; elementId: string; arg: string; path?: string[]; value: PcExpr }
+  | { op: 'removeElementArg'; elementId: string; arg: string; path?: string[] }
+  | {
+      op: 'setElementStyleDecl';
+      elementId: string;
+      variantCombo?: string[];
+      property: string;
+      value: PcExpr;
+    }
+  | {
+      op: 'removeElementStyleDecl';
+      elementId: string;
+      variantCombo?: string[];
+      property: string;
+    }
+  | {
+      op: 'insertChildElement';
+      parentId: string;
+      index?: number;
+      element: {
+        id: string;
+        tag: string;
+        name?: string | null;
+        args: Array<[string, PcExpr]>;
+        styles: unknown[];
+        overrides: unknown[];
+        children: unknown[];
+      };
+    }
+  | { op: 'removeChildElement'; parentId: string; childId: string };

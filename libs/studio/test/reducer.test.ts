@@ -2,8 +2,12 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { createMachine } from '@fourthplaces/machine';
 import type { Stamped } from '@fourthplaces/machine';
+import { particleInspectorAdapter } from '@dotwork/particle-host';
 import type { BookDocument, RenderedEntity } from '@dotwork/particle-host/protocol';
+import { registerInspectorAdapter } from '../src/app/inspector.ts';
 import { initialState } from '../src/app/state.ts';
+
+registerInspectorAdapter('dotwork/brushwork', particleInspectorAdapter, { isDefault: true });
 import type { DotworkEvent } from '../src/app/events.ts';
 import { rootReducer } from '../src/app/reducer.ts';
 import {

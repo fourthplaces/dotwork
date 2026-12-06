@@ -151,11 +151,11 @@ public struct DotworkView: View {
     }
 
     public var body: some View {
-        DotworkMetalRepresentable(config: config)
+        DotworkRoutedView(config: config)
     }
 }
 
-private struct DotworkViewConfig {
+struct DotworkViewConfig {
     let source: DotworkView.Source
     let params: [String: DotworkValue]
     let roles: [String: String]
@@ -168,6 +168,37 @@ private struct DotworkViewConfig {
     let allowOutsideSweet: Bool
     let stopAtPass: String?
     let onCue: (@MainActor (DotworkEvent) -> Void)?
+}
+
+/// Inspects the bundle's declared capability class (`skin` vs `brushwork`) and routes
+/// transparently to `DotworkMetalRenderer` or `DotworkBrushworkRepresentable` behind the
+/// exact same `DotworkView` SwiftUI API.
+private struct DotworkRoutedView: View {
+    let config: DotworkViewConfig
+
+    private var resolvedBrushworkBundle: DotworkBundle? {
+        let loaded: DotworkBundle?
+        switch config.source {
+        case let .named(name, bundle):
+            loaded = try? DotworkBundle.named(name, in: bundle)
+        case let .url(url):
+            loaded = try? DotworkBundle(url: url)
+        case let .data(data):
+            loaded = try? DotworkBundle(data: data)
+        }
+        if let loaded, loaded.kind == .brushwork {
+            return loaded
+        }
+        return nil
+    }
+
+    var body: some View {
+        if let bwBundle = resolvedBrushworkBundle {
+            DotworkBrushworkRepresentable(bundle: bwBundle, config: config)
+        } else {
+            DotworkMetalRepresentable(config: config)
+        }
+    }
 }
 
 // MARK: - Platform Metal Host View

@@ -27,8 +27,8 @@ pub use ast::{
     VariantKind,
 };
 pub use eval::{
-    eval_math_expr, evaluate_component, evaluate_node_by_id, EvalContext, EvaluatedNode,
-    EvaluatedValue, PropertyOrigin,
+    eval_expr_with_props, eval_math_expr, evaluate_component, evaluate_node_by_id,
+    shaded_palette_hex, EvalContext, EvaluatedNode, EvaluatedValue, PropertyOrigin,
 };
 pub use infer::{
     infer_component_interface, infer_graph_interface, infer_type_from_expr, ComponentInterface,

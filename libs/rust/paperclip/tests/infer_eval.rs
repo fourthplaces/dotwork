@@ -308,3 +308,41 @@ public component Book {
     assert_eq!(serialize_document(&doc), before);
 }
 
+#[test]
+fn eval_color_helpers_shade_tint_darken_and_mix() {
+    let pc = r#"
+target any
+
+public token coral #e8846b
+public token sky #7eb4e8
+
+public component Swatch {
+  prop base = var(coral)
+  render Box {
+    style {
+      ramp: shade(var(base))
+      light: tint(var(base), 0.5)
+      deep: darken(var(base), 0.5)
+      blend: mix(var(base), var(sky), 0.5)
+    }
+  }
+}
+"#;
+    let loader = MemoryFileLoader::default().with_file("swatch.pc", pc);
+    let graph = PcGraph::load("swatch.pc", &loader).expect("load");
+    let evaluated = evaluate_component(&graph, None, "Swatch", &EvalContext::default()).expect("eval");
+
+    let ramp = evaluated.styles.get("ramp").expect("ramp").value.as_array().expect("5-step ramp");
+    assert_eq!(ramp.len(), 5);
+    assert_eq!(ramp[2], serde_json::json!("#e8846b"));
+
+    let light = evaluated.styles.get("light").expect("light").value.as_str().unwrap();
+    assert!(light.starts_with('#') && light.len() == 7 && light != "#e8846b");
+
+    let deep = evaluated.styles.get("deep").expect("deep").value.as_str().unwrap();
+    assert!(deep.starts_with('#') && deep.len() == 7 && deep != "#e8846b");
+
+    let blend = evaluated.styles.get("blend").expect("blend").value.as_str().unwrap();
+    assert_eq!(blend, "#b39caa");
+}
+

@@ -13,6 +13,7 @@ export {
   createBrushworkProject,
   createHtmlProject,
   createRenderProject,
+  createTargetProject,
   type DotworkStudioHandle,
   type DotworkStudioProps,
   type StudioProject,

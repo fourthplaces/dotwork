@@ -91,6 +91,17 @@ pub enum ClockModel {
     Simulation,
 }
 
+/// Mount surface type required by a rendering engine inside a Designer stage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum EngineSurfaceKind {
+    /// DOM / Shadow-DOM / custom element container (`html` and generic custom engines).
+    #[default]
+    Dom,
+    /// Dedicated `<canvas>` surface (WebGL2 / WebGPU / 2D canvas engines).
+    Canvas,
+}
+
 /// Declarative capability flags advertised by every registered rendering engine so the
 /// Designer shell enables/disables affordances without hardcoded engine name checks.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -98,6 +109,14 @@ pub enum ClockModel {
 pub struct EngineCapabilities {
     pub target_id: String,
     pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plural_label: Option<String>,
+    #[serde(default)]
+    pub surface_kind: EngineSurfaceKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_entry_file: Option<String>,
     #[serde(default)]
     pub clock_model: ClockModel,
     pub supports_node_rects: bool,

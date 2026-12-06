@@ -91,6 +91,10 @@ export type StageEvent =
     }
   | { type: 'stage/cueFlashed'; cueId: string; source: 'manual' | 'crossing' }
   | { type: 'stage/capabilitiesChecked'; coreMLAvailable: boolean }
+  | { type: 'ui/inspectorControlReset'; targetId: string | null; controlId: string }
+  | { type: 'ui/pcComponentInserted'; componentName: string }
+  | { type: 'stage/pcInterfaceSynced'; pcInterface: import('../../session/types.ts').PcGraphInterface | null }
+  | { type: 'stage/pcEvaluatedSynced'; pcEvaluatedNode: import('../../session/types.ts').PcEvaluatedNode | null }
   | { type: 'stage/cutoutStarted' }
   | { type: 'stage/cutoutFinished'; ok: boolean; text: string }
   | { type: 'stage/exportFinished'; ok: boolean; text: string };

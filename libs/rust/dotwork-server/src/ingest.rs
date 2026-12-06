@@ -52,6 +52,8 @@ pub struct StyleOption {
     pub badge: String,
     pub description: String,
     pub recommended: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview_kind: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

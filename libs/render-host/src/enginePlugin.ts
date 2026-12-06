@@ -19,6 +19,10 @@ import { createRenderBoardHost, type RenderBoardHostOptions } from './renderBoar
 export const SKIN_ENGINE_CAPABILITIES: EngineCapabilities = {
   targetId: 'dotwork/skin',
   label: 'Dotwork GPU Skin',
+  categoryLabel: 'Skin',
+  pluralLabel: 'Skins',
+  surfaceKind: 'canvas',
+  defaultEntryFile: 'skin.pc',
   clockModel: 'scrubbable',
   supportsNodeRects: true,
   supportsComputedProps: true,

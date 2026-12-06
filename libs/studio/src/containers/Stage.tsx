@@ -165,12 +165,13 @@ export function Stage(props: {
   }));
 
   const isSurfaceEngine =
-    project?.engine === 'html' || (Boolean(project?.targetId) && project?.targetId !== 'dotwork/skin' && project?.targetId !== 'dotwork/brushwork');
+    project?.surfaceKind === 'dom' ||
+    (project?.surfaceKind === undefined && project?.engine === 'html');
   const canvasEngineKey = isSurfaceEngine
-    ? `surface:${project?.targetId ?? project?.engine ?? 'html'}:${project?.pcPath ?? project?.id ?? 'main'}`
+    ? `surface:${project?.targetId ?? project?.engine ?? 'dom'}:${project?.pcPath ?? project?.id ?? 'main'}`
     : project?.renderModuleId
       ? `render:${project.renderModuleId}`
-      : 'particle';
+      : `canvas:${project?.targetId ?? 'default'}`;
 
   return (
     <StageShell

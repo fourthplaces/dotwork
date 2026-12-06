@@ -13,7 +13,12 @@ import type {
   RenderedEntity,
 } from '@dotwork/particle-host/protocol';
 import type { DotworkState } from './state.ts';
-import { activeInspectorAdapter } from './inspector.ts';
+import { getInspectorAdapter } from './inspector.ts';
+import {
+  buildPcInspectorSections,
+  enrichSectionsWithTokenSwatches,
+  extractColorTokenSwatches,
+} from '../session/pcInspector.ts';
 import type { ProjectSummary } from '../domains/workspace/state.ts';
 import type { ProjectOverrides } from '../domains/stage/state.ts';
 import {
@@ -209,7 +214,11 @@ export const selectRenderStyle = (s: DotworkState): RenderStyle => {
 export const selectInspectorSections = (s: DotworkState): InspectorSection[] => {
   const hostSections = s.stage.renderInspectorSections;
   const targetId = s.selection.focusedEntityId ?? s.selection.entityId ?? null;
-  if (targetId && s.stage.baseBook) {
+  const activeProject = selectActiveProject(s);
+  const adapter = getInspectorAdapter(activeProject?.targetId);
+
+  let baseSections: InspectorSection[];
+  if (targetId && s.stage.baseBook && adapter) {
     const ov = selectActiveOverrides(s);
     const projected = projectBook(
       s.stage.baseBook,
@@ -220,7 +229,7 @@ export const selectInspectorSections = (s: DotworkState): InspectorSection[] => 
     );
     const style = selectRenderStyle(s);
     const canvasTransitionSummary = hostSections.find((sec) => sec.role === 'transition')?.summary;
-    const entitySections = activeInspectorAdapter.inspect(
+    const entitySections = adapter.inspect(
       projected,
       s.stage.sceneIndex,
       style,
@@ -228,24 +237,42 @@ export const selectInspectorSections = (s: DotworkState): InspectorSection[] => 
       { canvasTransitionSummary },
     );
     const hasEntityTransition = entitySections.some((sec) => sec.role === 'transition');
-    if (hasEntityTransition) return entitySections;
-    const hostTransitions = hostSections.filter((sec) => sec.role === 'transition');
-    return [...entitySections, ...hostTransitions];
+    baseSections = hasEntityTransition
+      ? entitySections
+      : [...entitySections, ...hostSections.filter((sec) => sec.role === 'transition')];
+  } else if (hostSections.length > 0) {
+    baseSections = hostSections;
+  } else if (s.stage.baseBook && adapter) {
+    const ov = selectActiveOverrides(s);
+    const projected = projectBook(
+      s.stage.baseBook,
+      s.stage.sceneIndex,
+      ov,
+      null,
+      s.stage.runtimePaintings,
+    );
+    const style = selectRenderStyle(s);
+    baseSections = adapter.inspect(projected, s.stage.sceneIndex, style, null);
+  } else {
+    baseSections = [];
   }
-  if (hostSections.length > 0) {
-    return hostSections;
+
+  // Layer the target-agnostic Paperclip language layer (inferred props + live token swatches + provenance)
+  if (!s.stage.pcInterface) return baseSections;
+  const existingControlIds = new Set<string>();
+  for (const sec of baseSections) {
+    for (const ctrl of sec.controls) {
+      existingControlIds.add(ctrl.id);
+    }
   }
-  if (!s.stage.baseBook) return [];
-  const ov = selectActiveOverrides(s);
-  const projected = projectBook(
-    s.stage.baseBook,
-    s.stage.sceneIndex,
-    ov,
-    null,
-    s.stage.runtimePaintings,
-  );
-  const style = selectRenderStyle(s);
-  return activeInspectorAdapter.inspect(projected, s.stage.sceneIndex, style, null);
+  const selectedRow = targetId ? selectEntityRows(s).find((e) => e.id === targetId) : null;
+  const pcSections = buildPcInspectorSections(s.stage.pcInterface, s.stage.pcEvaluatedNode, {
+    selectedLabel: selectedRow?.name ?? targetId,
+    existingControlIds,
+  });
+  const tokenSwatches = extractColorTokenSwatches(s.stage.pcInterface);
+  const merged = pcSections.length > 0 ? [...pcSections, ...baseSections] : baseSections;
+  return enrichSectionsWithTokenSwatches(merged, tokenSwatches);
 };
 
 export const selectIsPending = (s: DotworkState): boolean =>

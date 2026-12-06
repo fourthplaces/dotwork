@@ -22,6 +22,8 @@ export type ProjectSummary = {
   isCustom?: boolean;
   engine?: 'particle' | 'render-module' | 'html';
   targetId?: string;
+  /** Mount surface declared by the engine plugin (`'canvas'` vs `'dom'`). */
+  surfaceKind?: 'canvas' | 'dom';
   pcPath?: string;
   renderModuleId?: string;
   engineBadge?: string;

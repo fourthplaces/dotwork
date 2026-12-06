@@ -9,34 +9,43 @@ export type HomeProjectCard = {
   engineBadge?: string;
 };
 
-export type HomeWorkspaceKind = 'board' | 'look' | 'dotwork' | 'brushwork' | 'skin';
+export type HomeWorkspaceKind = string;
 
-/** A `workspace.list` card: a Dotwork board, look, `.dotwork`, Brushwork book or skin. */
+/** A `workspace.list` card: a Dotwork board, look, `.dotwork` bundle, or any registered engine project. */
 export type HomeWorkspaceCard = {
   path: string;
   title: string;
   kind: HomeWorkspaceKind;
+  /** Optional engine-supplied singular badge label (falls back to built-in or capitalized kind). */
+  kindLabel?: string;
+  /** Optional engine-supplied plural filter tab label. */
+  pluralLabel?: string;
   subtitle: string;
   tags: string[];
   previewUrl: string | null;
 };
 
-const KIND_LABEL: Record<HomeWorkspaceKind, string> = {
-  board: 'Board',
-  look: 'Look',
-  dotwork: 'Bundle',
-  brushwork: 'Brushwork',
-  skin: 'Skin',
+const BUILTIN_KIND_META: Record<string, { label: string; plural: string }> = {
+  board: { label: 'Board', plural: 'Boards' },
+  look: { label: 'Look', plural: 'Looks' },
+  dotwork: { label: 'Bundle', plural: 'Bundles' },
 };
 
-const FILTERS: Array<{ value: 'all' | HomeWorkspaceKind; label: string }> = [
-  { value: 'all', label: 'All' },
-  { value: 'board', label: 'Boards' },
-  { value: 'look', label: 'Looks' },
-  { value: 'dotwork', label: 'Bundles' },
-  { value: 'skin', label: 'Skins' },
-  { value: 'brushwork', label: 'Brushwork' },
-];
+function formatKindLabel(kind: string, explicit?: string): string {
+  if (explicit) return explicit;
+  const builtin = BUILTIN_KIND_META[kind];
+  if (builtin) return builtin.label;
+  const tail = kind.includes('/') ? kind.split('/').pop() ?? kind : kind;
+  return tail ? tail.charAt(0).toUpperCase() + tail.slice(1) : kind;
+}
+
+function formatKindPlural(kind: string, explicit?: string, singular?: string): string {
+  if (explicit) return explicit;
+  const builtin = BUILTIN_KIND_META[kind];
+  if (builtin) return builtin.plural;
+  const label = formatKindLabel(kind, singular);
+  return label.endsWith('s') || label.endsWith('work') ? label : `${label}s`;
+}
 
 export function HomeLibrary(props: {
   projects: HomeProjectCard[];
@@ -46,10 +55,21 @@ export function HomeLibrary(props: {
   onOpenWorkspaceCard?: (card: HomeWorkspaceCard) => void;
   onNewProject: () => void;
 }) {
-  const [filter, setFilter] = useState<'all' | HomeWorkspaceKind>('all');
+  const [filter, setFilter] = useState<string>('all');
   const workspace = props.workspace ?? [];
-  const kinds = new Set(workspace.map((c) => c.kind));
-  const shown = filter === 'all' ? workspace : workspace.filter((c) => c.kind === filter);
+  const dynamicFilters: Array<{ value: string; label: string }> = [{ value: 'all', label: 'All' }];
+  const seenKinds = new Set<string>();
+  for (const card of workspace) {
+    if (!seenKinds.has(card.kind)) {
+      seenKinds.add(card.kind);
+      dynamicFilters.push({
+        value: card.kind,
+        label: formatKindPlural(card.kind, card.pluralLabel, card.kindLabel),
+      });
+    }
+  }
+  const activeFilter = filter === 'all' || seenKinds.has(filter) ? filter : 'all';
+  const shown = activeFilter === 'all' ? workspace : workspace.filter((c) => c.kind === activeFilter);
 
   return (
     <div className="dw-home">
@@ -65,13 +85,13 @@ export function HomeLibrary(props: {
           <div className="dw-home-section-head">
             <h2 className="dw-home-section-title">Workspace</h2>
             <div className="dw-seg" role="tablist" aria-label="Kinds">
-              {FILTERS.filter((f) => f.value === 'all' || kinds.has(f.value)).map((f) => (
+              {dynamicFilters.map((f) => (
                 <button
                   key={f.value}
                   type="button"
                   role="tab"
-                  aria-selected={filter === f.value}
-                  className={`dw-seg-btn${filter === f.value ? ' dw-seg-btn--active' : ''}`}
+                  aria-selected={activeFilter === f.value}
+                  className={`dw-seg-btn${activeFilter === f.value ? ' dw-seg-btn--active' : ''}`}
                   data-testid={`gallery-filter-${f.value}`}
                   onClick={() => setFilter(f.value)}
                 >
@@ -97,7 +117,7 @@ export function HomeLibrary(props: {
                   ) : (
                     <span className={`dw-ws-glyph dw-ws-glyph--${c.kind}`} aria-hidden="true" />
                   )}
-                  <span className="dw-project-card-badge">{KIND_LABEL[c.kind]}</span>
+                  <span className="dw-project-card-badge">{formatKindLabel(c.kind, c.kindLabel)}</span>
                 </div>
                 <div className="dw-project-card-body">
                   <span className="dw-project-card-title">{c.title}</span>
