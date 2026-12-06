@@ -428,6 +428,20 @@ export function RightPanel(props: {
       onToggleOpen={() => send({ type: 'ui/panelToggled', side: 'right' })}
       onControlDragStateChange={props.onControlDragStateChange}
       onStepBack={() => send({ type: 'ui/scopeBackPressed' })}
+      pinResolveAction={
+        scope.kind === 'pin'
+          ? {
+              resolved: Boolean(scope.pin.resolved),
+              claimedBy: scope.pin.activeClaim?.holder ?? null,
+              onToggle: () =>
+                send({
+                  type: 'ui/pinResolved',
+                  threadId: scope.pin.id,
+                  resolved: !scope.pin.resolved,
+                }),
+            }
+          : null
+      }
       onSendMessage={(text) =>
         send({
           type: 'ui/messageSubmitted',

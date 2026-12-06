@@ -32,12 +32,12 @@ const _PreviewHudBar = React.forwardRef<HTMLElement, BasePreviewHudBarProps>(fun
   const _liveBadgeTag = (props.liveBadge?.as ?? "span") as React.ElementType;
   const _liveTextTag = (props.liveText?.as ?? "span") as React.ElementType;
   const _rootTag = (props.root?.as ?? "div") as React.ElementType;
-  const rootClasses = ["_pc_PreviewHudBar_div_b1422f5c_48", props.dimmed ? "v-dimmed" : "", props.hovered ? "v-hovered" : "", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  const rootClasses = ["_pc_PreviewHudBar_div_2c1108b0_3", props.dimmed ? "v-dimmed" : "", props.hovered ? "v-hovered" : "", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
   return (
     <_rootTag ref={ref as React.Ref<never>} {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
-      <_liveBadgeTag {..._omit(props.liveBadge as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_PreviewHudBar_span_b1422f5c_43", props.liveBadge?.className].filter(Boolean).join(" ")}>
-        <_dotTag {..._omit(props.dot as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_PreviewHudBar_span_b1422f5c_40", props.dot?.className].filter(Boolean).join(" ")} />
-        <_liveTextTag {..._omit(props.liveText as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_PreviewHudBar_span_b1422f5c_42", props.liveText?.className].filter(Boolean).join(" ")}>
+      <_liveBadgeTag {..._omit(props.liveBadge as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_PreviewHudBar_span_2c1108b0_2", props.liveBadge?.className].filter(Boolean).join(" ")}>
+        <_dotTag {..._omit(props.dot as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_PreviewHudBar_span_2c1108b0_0", props.dot?.className].filter(Boolean).join(" ")} />
+        <_liveTextTag {..._omit(props.liveText as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_PreviewHudBar_span_2c1108b0_1", props.liveText?.className].filter(Boolean).join(" ")}>
           Preview
         </_liveTextTag>
       </_liveBadgeTag>
@@ -62,7 +62,7 @@ export type BasePreviewSepProps = {
 
 const _PreviewSep = React.forwardRef<HTMLElement, BasePreviewSepProps>(function _PreviewSep(props, ref) {
   const _rootTag = (props.root?.as ?? "span") as React.ElementType;
-  const rootClasses = ["_pc_PreviewSep_span_b1422f5c_55", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  const rootClasses = ["_pc_PreviewSep_span_70409110_0", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
   return (
     <_rootTag ref={ref as React.Ref<never>} {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }} />
   );
@@ -82,7 +82,7 @@ export type BasePreviewIconBtnProps = {
 
 const _PreviewIconBtn = React.forwardRef<HTMLElement, BasePreviewIconBtnProps>(function _PreviewIconBtn(props, ref) {
   const _rootTag = (props.root?.as ?? "button") as React.ElementType;
-  const rootClasses = ["_pc_PreviewIconBtn_button_b1422f5c_76", props.hovered ? "v-hovered" : "", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  const rootClasses = ["_pc_PreviewIconBtn_button_43639011_0", props.hovered ? "v-hovered" : "", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
   return (
     <_rootTag ref={ref as React.Ref<never>} type="button" {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
       {props.children}
@@ -107,11 +107,11 @@ export type BasePreviewCanvasTriggerProps = {
 
 const _PreviewCanvasTrigger = React.forwardRef<HTMLElement, BasePreviewCanvasTriggerProps>(function _PreviewCanvasTrigger(props, ref) {
   const _rootTag = (props.root?.as ?? "button") as React.ElementType;
-  const rootClasses = ["_pc_PreviewCanvasTrigger_button_b1422f5c_104", props.hovered ? "v-hovered" : "", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  const rootClasses = ["_pc_PreviewCanvasTrigger_button_018d82f4_1", props.hovered ? "v-hovered" : "", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
   return (
     <_rootTag ref={ref as React.Ref<never>} type="button" {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
       {props.index}
-      <span className="_pc_PreviewCanvasTrigger_span_b1422f5c_102">
+      <span className="_pc_PreviewCanvasTrigger_span_018d82f4_0">
         {props.label}
       </span>
       {props.caret}
@@ -132,7 +132,7 @@ export type BasePreviewViewportGroupProps = {
 
 const _PreviewViewportGroup = React.forwardRef<HTMLElement, BasePreviewViewportGroupProps>(function _PreviewViewportGroup(props, ref) {
   const _rootTag = (props.root?.as ?? "div") as React.ElementType;
-  const rootClasses = ["_pc_PreviewViewportGroup_div_b1422f5c_120", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  const rootClasses = ["_pc_PreviewViewportGroup_div_7753fd63_3", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
   return (
     <_rootTag ref={ref as React.Ref<never>} {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
       {props.children}
@@ -155,7 +155,7 @@ export type BasePreviewViewportPillProps = {
 
 const _PreviewViewportPill = React.forwardRef<HTMLElement, BasePreviewViewportPillProps>(function _PreviewViewportPill(props, ref) {
   const _rootTag = (props.root?.as ?? "button") as React.ElementType;
-  const rootClasses = ["_pc_PreviewViewportPill_button_b1422f5c_140", props.active ? "v-active" : "", props.hovered ? "v-hovered" : "", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  const rootClasses = ["_pc_PreviewViewportPill_button_f9c701c9_0", props.active ? "v-active" : "", props.hovered ? "v-hovered" : "", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
   return (
     <_rootTag ref={ref as React.Ref<never>} type="button" {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
       {props.children}
@@ -177,7 +177,7 @@ export type BasePreviewExitBtnProps = {
 
 const _PreviewExitBtn = React.forwardRef<HTMLElement, BasePreviewExitBtnProps>(function _PreviewExitBtn(props, ref) {
   const _rootTag = (props.root?.as ?? "button") as React.ElementType;
-  const rootClasses = ["_pc_PreviewExitBtn_button_b1422f5c_160", props.hovered ? "v-hovered" : "", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  const rootClasses = ["_pc_PreviewExitBtn_button_d67c4614_0", props.hovered ? "v-hovered" : "", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
   return (
     <_rootTag ref={ref as React.Ref<never>} type="button" {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
       {props.children}
@@ -200,7 +200,7 @@ export type BasePreviewLaunchBtnProps = {
 
 const _PreviewLaunchBtn = React.forwardRef<HTMLElement, BasePreviewLaunchBtnProps>(function _PreviewLaunchBtn(props, ref) {
   const _rootTag = (props.root?.as ?? "button") as React.ElementType;
-  const rootClasses = ["_pc_PreviewLaunchBtn_button_b1422f5c_183", props.hovered ? "v-hovered" : "", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  const rootClasses = ["_pc_PreviewLaunchBtn_button_730eada7_0", props.hovered ? "v-hovered" : "", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
   return (
     <_rootTag ref={ref as React.Ref<never>} type="button" {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
       {props.icon}

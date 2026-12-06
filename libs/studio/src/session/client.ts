@@ -2,10 +2,14 @@ import {
   createConversationLiveView,
   createFeedbackLiveView,
   createPcTreeLiveView,
+  createRoomMessagesLiveView,
+  createRoomThreadsLiveView,
   createStagingLiveView,
   type ConversationLiveView,
   type FeedbackLiveView,
   type PcTreeLiveView,
+  type RoomMessagesLiveView,
+  type RoomThreadsLiveView,
   type StagingLiveView,
 } from './liveViews.ts';
 import type {
@@ -17,6 +21,8 @@ import type {
   PcEvaluatedNode,
   PcGraphInterface,
   PcMutationOp,
+  RoomMessage,
+  RoomThread,
   SessionConversationMessage,
   SessionHistoryEntry,
   StudioCapabilities,
@@ -24,6 +30,7 @@ import type {
   StudioExportProgress,
   StudioFocus,
   StudioSessionSnapshot,
+  ThreadAnchor,
   VariationProposal,
   VisionRunResult,
 } from './types.ts';
@@ -769,6 +776,94 @@ export class DotworkSessionClient {
     label?: string,
   ): Promise<StudioSessionSnapshot> {
     return this.dispatch('pc.mutate', { path, ops, ...(label ? { label } : {}) }, origin);
+  }
+
+  /** Create a Room thread (optionally anchored to an HTML component/element or Stage entity). */
+  async createRoomThread(req: {
+    id?: string;
+    anchor?: ThreadAnchor | null;
+    text?: string;
+    messageId?: string;
+  }): Promise<{ thread: RoomThread; message?: RoomMessage | null }> {
+    const res = await this.http(`${this.endpoint}/room/threads`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(req),
+    });
+    const body = (await res.json()) as {
+      ok?: boolean;
+      error?: string;
+      thread?: RoomThread;
+      message?: RoomMessage | null;
+    };
+    if (!body.ok || !body.thread) {
+      throw new Error(body.error ?? 'Failed to create room thread');
+    }
+    return { thread: body.thread, message: body.message ?? null };
+  }
+
+  /** Post an immutable, idempotency-keyed reply message into any Room thread. */
+  async postRoomMessage(
+    threadId: string,
+    text: string,
+    messageId?: string,
+  ): Promise<RoomMessage> {
+    const res = await this.http(
+      `${this.endpoint}/room/threads/${encodeURIComponent(threadId)}/messages`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text, ...(messageId ? { messageId } : {}) }),
+      },
+    );
+    const body = (await res.json()) as { ok?: boolean; error?: string; message?: RoomMessage };
+    if (!body.ok || !body.message) {
+      throw new Error(body.error ?? 'Failed to post room message');
+    }
+    return body.message;
+  }
+
+  /** Resolve or reopen a Room thread via CAS version / lease verification. */
+  async resolveRoomThread(
+    threadId: string,
+    status: 'open' | 'resolved' = 'resolved',
+    options?: { expectedVersion?: number; leaseToken?: number },
+  ): Promise<RoomThread> {
+    const res = await this.http(
+      `${this.endpoint}/room/threads/${encodeURIComponent(threadId)}/resolve`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          status,
+          ...(options?.expectedVersion != null ? { expectedVersion: options.expectedVersion } : {}),
+          ...(options?.leaseToken != null ? { leaseToken: options.leaseToken } : {}),
+        }),
+      },
+    );
+    const body = (await res.json()) as { ok?: boolean; error?: string; thread?: RoomThread };
+    if (!body.ok || !body.thread) {
+      throw new Error(body.error ?? 'Failed to update room thread status');
+    }
+    return body.thread;
+  }
+
+  /** Cursor-resumable `@fourthplaces/live-view` stream for this session's Room threads. */
+  roomThreadsLiveView(): RoomThreadsLiveView {
+    const sid = this.endpoint.split('/').pop() ?? '';
+    return createRoomThreadsLiveView(
+      `${this.liveEndpoint}/sessions/${encodeURIComponent(sid)}/room/threads`,
+      this.http,
+    );
+  }
+
+  /** Cursor-resumable `@fourthplaces/live-view` stream for this session's Room messages. */
+  roomMessagesLiveView(): RoomMessagesLiveView {
+    const sid = this.endpoint.split('/').pop() ?? '';
+    return createRoomMessagesLiveView(
+      `${this.liveEndpoint}/sessions/${encodeURIComponent(sid)}/room/messages`,
+      this.http,
+    );
   }
 
   /** Cursor-resumable `@fourthplaces/live-view` stream for this session's conversation thread. */

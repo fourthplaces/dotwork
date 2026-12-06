@@ -14,6 +14,7 @@ import {
 import { gesturePathToSvgD, simplifyGesturePath } from '../session/agentUi.ts';
 import { splitPcLayerTree } from '../session/pcLayerTree.ts';
 import { isDomSurfaceProject, resolveHtmlFrameTargetId } from '../session/peerSelection.ts';
+import { buildHtmlPinAnchor, resolveHtmlPinWorldPosition } from '../session/roomAnchors.ts';
 import type { PcMutationOp } from '../session/types.ts';
 import { useDotwork, useSend } from '../app/hooks.ts';
 import {
@@ -195,14 +196,37 @@ export function Stage(props: {
     manifest?.provider ?? pipelineState.providerStatus?.activeProvider,
   );
 
-  const pinItems = visiblePins.map((n, idx) => ({
-    id: n.id,
-    index: idx + 1,
-    x: n.pin!.x,
-    y: n.pin!.y,
-    active: activePinId === n.id,
-    label: n.text,
-  }));
+  const stageRects = useDotwork((s) => s.stage.rects);
+  const pinItems = visiblePins.map((n, idx) => {
+    if (n.anchor?.surface === 'html') {
+      const resolved = resolveHtmlPinWorldPosition({
+        anchor: n.anchor,
+        rects: stageRects,
+        pcInterface,
+      });
+      return {
+        id: n.id,
+        index: idx + 1,
+        x: n.pin!.x,
+        y: n.pin!.y,
+        worldX: resolved.worldX,
+        worldY: resolved.worldY,
+        orphaned: resolved.orphaned,
+        claimedBy: n.activeClaim?.holder ?? null,
+        active: activePinId === n.id,
+        label: n.text,
+      };
+    }
+    return {
+      id: n.id,
+      index: idx + 1,
+      x: n.pin!.x,
+      y: n.pin!.y,
+      claimedBy: n.activeClaim?.holder ?? null,
+      active: activePinId === n.id,
+      label: n.text,
+    };
+  });
 
   const canvasEngineKey = isSurfaceEngine
     ? `surface:${project?.targetId ?? project?.engine ?? 'dom'}:${project?.pcPath ?? project?.id ?? 'main'}`
@@ -342,7 +366,14 @@ export function Stage(props: {
             pins={pinItems}
             draftPin={
               draftPin
-                ? { x: draftPin.x, y: draftPin.y, entityName: draftPin.entityName }
+                ? {
+                    x: draftPin.x,
+                    y: draftPin.y,
+                    ...(isSurfaceEngine && draftPin.worldX != null && draftPin.worldY != null
+                      ? { worldX: draftPin.worldX, worldY: draftPin.worldY }
+                      : {}),
+                    entityName: draftPin.entityName,
+                  }
                 : null
             }
             onCanvasClick={(point, altKey) => send({ type: 'ui/canvasClicked', point, altKey })}
@@ -502,6 +533,20 @@ export function Stage(props: {
             onDraftPinDismiss={() => send({ type: 'ui/draftPinDismissed' })}
             onDraftPinSubmit={(text, isRule) => {
               if (!project || !draftPin) return;
+              const anchor =
+                isSurfaceEngine && draftPin.worldX != null && draftPin.worldY != null
+                  ? buildHtmlPinAnchor({
+                      worldX: draftPin.worldX,
+                      worldY: draftPin.worldY,
+                      entityId: draftPin.entityId,
+                      rects: stageRects,
+                      pcInterface,
+                    })
+                  : {
+                      surface: 'stage' as const,
+                      entityId: draftPin.entityId,
+                      localUv: [draftPin.x, draftPin.y] as [number, number],
+                    };
               send({
                 type: 'ui/pinSubmitted',
                 projectId: project.id,
@@ -509,6 +554,9 @@ export function Stage(props: {
                 isRule,
                 x: draftPin.x,
                 y: draftPin.y,
+                worldX: draftPin.worldX,
+                worldY: draftPin.worldY,
+                anchor,
                 entityId: draftPin.entityId,
               });
             }}

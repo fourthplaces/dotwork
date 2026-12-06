@@ -20,7 +20,7 @@ export type BaseHomeLibraryShellProps = {
 
 const _HomeLibraryShell = React.forwardRef<HTMLElement, BaseHomeLibraryShellProps>(function _HomeLibraryShell(props, ref) {
   const _rootTag = (props.root?.as ?? "div") as React.ElementType;
-  const rootClasses = ["_pc_HomeLibraryShell_div_90625208_11", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  const rootClasses = ["_pc_HomeLibraryShell_div_2080f2b0_0", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
   return (
     <_rootTag ref={ref as React.Ref<never>} {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
       {props.children}
@@ -43,13 +43,13 @@ export type BaseHomeLibraryHeadProps = {
 
 const _HomeLibraryHead = React.forwardRef<HTMLElement, BaseHomeLibraryHeadProps>(function _HomeLibraryHead(props, ref) {
   const _rootTag = (props.root?.as ?? "header") as React.ElementType;
-  const rootClasses = ["_pc_HomeLibraryHead_header_90625208_33", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  const rootClasses = ["_pc_HomeLibraryHead_header_a43e93b2_2", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
   return (
     <_rootTag ref={ref as React.Ref<never>} {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
-      <h1 className="_pc_HomeLibraryHead_h1_90625208_26">
+      <h1 className="_pc_HomeLibraryHead_h1_a43e93b2_0">
         {props.title}
       </h1>
-      <div className="_pc_HomeLibraryHead_div_90625208_32">
+      <div className="_pc_HomeLibraryHead_div_a43e93b2_1">
         {props.actions}
       </div>
     </_rootTag>
@@ -69,7 +69,7 @@ export type BaseFilterPillGroupProps = {
 
 const _FilterPillGroup = React.forwardRef<HTMLElement, BaseFilterPillGroupProps>(function _FilterPillGroup(props, ref) {
   const _rootTag = (props.root?.as ?? "div") as React.ElementType;
-  const rootClasses = ["_pc_FilterPillGroup_div_90625208_45", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  const rootClasses = ["_pc_FilterPillGroup_div_67a63b0a_0", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
   return (
     <_rootTag ref={ref as React.Ref<never>} {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
       {props.children}
@@ -93,7 +93,7 @@ export type BaseFilterPillBtnProps = {
 
 const _FilterPillBtn = React.forwardRef<HTMLElement, BaseFilterPillBtnProps>(function _FilterPillBtn(props, ref) {
   const _rootTag = (props.root?.as ?? "button") as React.ElementType;
-  const rootClasses = ["_pc_FilterPillBtn_button_90625208_69", props.active ? "v-active" : "", props.disabled ? "v-disabled" : "", props.hovered ? "v-hovered" : "", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  const rootClasses = ["_pc_FilterPillBtn_button_e14163e7_0", props.active ? "v-active" : "", props.disabled ? "v-disabled" : "", props.hovered ? "v-hovered" : "", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
   return (
     <_rootTag ref={ref as React.Ref<never>} type="button" {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
       {props.children}
@@ -126,23 +126,23 @@ const _ProjectCard = React.forwardRef<HTMLElement, BaseProjectCardProps>(functio
   const _badgeSlotTag = (props.badgeSlot?.as ?? "div") as React.ElementType;
   const _bodyTag = (props.body?.as ?? "div") as React.ElementType;
   const _rootTag = (props.root?.as ?? "button") as React.ElementType;
-  const rootClasses = ["_pc_ProjectCard_button_90625208_143", props.opening ? "v-opening" : "", props.sketch ? "v-sketch" : "", props.hovered ? "v-hovered" : "", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  const rootClasses = ["_pc_ProjectCard_button_47205fb7_6", props.opening ? "v-opening" : "", props.sketch ? "v-sketch" : "", props.hovered ? "v-hovered" : "", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
   return (
     <_rootTag ref={ref as React.Ref<never>} type="button" {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
-      <div className="_pc_ProjectCard_div_90625208_111">
+      <div className="_pc_ProjectCard_div_47205fb7_1">
         {props.media}
-        <_badgeSlotTag {..._omit(props.badgeSlot as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_ProjectCard_div_90625208_110", props.badgeSlot?.className].filter(Boolean).join(" ")}>
+        <_badgeSlotTag {..._omit(props.badgeSlot as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_ProjectCard_div_47205fb7_0", props.badgeSlot?.className].filter(Boolean).join(" ")}>
           {props.badge}
         </_badgeSlotTag>
       </div>
-      <_bodyTag {..._omit(props.body as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_ProjectCard_div_90625208_142", props.body?.className].filter(Boolean).join(" ")}>
-        <span className="_pc_ProjectCard_span_90625208_125">
+      <_bodyTag {..._omit(props.body as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_ProjectCard_div_47205fb7_5", props.body?.className].filter(Boolean).join(" ")}>
+        <span className="_pc_ProjectCard_span_47205fb7_2">
           {props.title}
         </span>
-        <span className="_pc_ProjectCard_span_90625208_134">
+        <span className="_pc_ProjectCard_span_47205fb7_3">
           {props.subtitle}
         </span>
-        <div className="_pc_ProjectCard_div_90625208_141">
+        <div className="_pc_ProjectCard_div_47205fb7_4">
           {props.tags}
         </div>
       </_bodyTag>
@@ -166,13 +166,13 @@ export type BasePaletteTileProps = {
 
 const _PaletteTile = React.forwardRef<HTMLElement, BasePaletteTileProps>(function _PaletteTile(props, ref) {
   const _rootTag = (props.root?.as ?? "button") as React.ElementType;
-  const rootClasses = ["_pc_PaletteTile_button_90625208_172", props.hovered ? "v-hovered" : "", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  const rootClasses = ["_pc_PaletteTile_button_bd87559f_2", props.hovered ? "v-hovered" : "", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
   return (
     <_rootTag ref={ref as React.Ref<never>} type="button" {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
-      <div className="_pc_PaletteTile_div_90625208_168">
+      <div className="_pc_PaletteTile_div_bd87559f_0">
         {props.swatch}
       </div>
-      <span className="_pc_PaletteTile_span_90625208_171">
+      <span className="_pc_PaletteTile_span_bd87559f_1">
         {props.label}
       </span>
     </_rootTag>

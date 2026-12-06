@@ -21,7 +21,7 @@ export type BaseFloatingPanelCardProps = {
 
 const _FloatingPanelCard = React.forwardRef<HTMLElement, BaseFloatingPanelCardProps>(function _FloatingPanelCard(props, ref) {
   const _rootTag = (props.root?.as ?? "aside") as React.ElementType;
-  const rootClasses = ["_pc_FloatingPanelCard_aside_33b24ef7_23", `v-${props.side ?? "left"}`, props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  const rootClasses = ["_pc_FloatingPanelCard_aside_59ff3b31_0", `v-${props.side ?? "left"}`, props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
   return (
     <_rootTag ref={ref as React.Ref<never>} {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
       {props.children}
@@ -42,7 +42,7 @@ export type BaseStageToolbarPillProps = {
 
 const _StageToolbarPill = React.forwardRef<HTMLElement, BaseStageToolbarPillProps>(function _StageToolbarPill(props, ref) {
   const _rootTag = (props.root?.as ?? "div") as React.ElementType;
-  const rootClasses = ["_pc_StageToolbarPill_div_33b24ef7_37", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  const rootClasses = ["_pc_StageToolbarPill_div_62bb6c21_0", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
   return (
     <_rootTag ref={ref as React.Ref<never>} {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
       {props.children}
@@ -67,7 +67,7 @@ export type BaseStageToolBtnProps = {
 
 const _StageToolBtn = React.forwardRef<HTMLElement, BaseStageToolBtnProps>(function _StageToolBtn(props, ref) {
   const _rootTag = (props.root?.as ?? "button") as React.ElementType;
-  const rootClasses = ["_pc_StageToolBtn_button_33b24ef7_68", props.active ? "v-active" : "", props.compact ? "v-compact" : "", props.disabled ? "v-disabled" : "", props.hovered ? "v-hovered" : "", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  const rootClasses = ["_pc_StageToolBtn_button_780938af_0", props.active ? "v-active" : "", props.compact ? "v-compact" : "", props.disabled ? "v-disabled" : "", props.hovered ? "v-hovered" : "", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
   return (
     <_rootTag ref={ref as React.Ref<never>} type="button" {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
       {props.children}
@@ -88,7 +88,7 @@ export type BaseStageToolSepProps = {
 
 const _StageToolSep = React.forwardRef<HTMLElement, BaseStageToolSepProps>(function _StageToolSep(props, ref) {
   const _rootTag = (props.root?.as ?? "span") as React.ElementType;
-  const rootClasses = ["_pc_StageToolSep_span_33b24ef7_76", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  const rootClasses = ["_pc_StageToolSep_span_4d8637ab_0", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
   return (
     <_rootTag ref={ref as React.Ref<never>} {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }} />
   );
@@ -107,7 +107,7 @@ export type BasePipelinePillBarProps = {
 
 const _PipelinePillBar = React.forwardRef<HTMLElement, BasePipelinePillBarProps>(function _PipelinePillBar(props, ref) {
   const _rootTag = (props.root?.as ?? "div") as React.ElementType;
-  const rootClasses = ["_pc_PipelinePillBar_div_33b24ef7_90", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  const rootClasses = ["_pc_PipelinePillBar_div_5fbc4fb5_0", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
   return (
     <_rootTag ref={ref as React.Ref<never>} {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
       {props.children}
@@ -131,7 +131,7 @@ export type BasePipelineStageBtnProps = {
 
 const _PipelineStageBtn = React.forwardRef<HTMLElement, BasePipelineStageBtnProps>(function _PipelineStageBtn(props, ref) {
   const _rootTag = (props.root?.as ?? "button") as React.ElementType;
-  const rootClasses = ["_pc_PipelineStageBtn_button_33b24ef7_119", props.active ? "v-active" : "", props.disabled ? "v-disabled" : "", props.hovered ? "v-hovered" : "", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  const rootClasses = ["_pc_PipelineStageBtn_button_e3119e8f_0", props.active ? "v-active" : "", props.disabled ? "v-disabled" : "", props.hovered ? "v-hovered" : "", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
   return (
     <_rootTag ref={ref as React.Ref<never>} type="button" {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
       {props.children}

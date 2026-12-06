@@ -1,7 +1,10 @@
 export type DraftPin = {
-  /** Normalized [0..1] stage coordinates. */
+  /** Normalized [0..1] stage coordinates (Particle/WGSL stages). */
   x: number;
   y: number;
+  /** Infinite-canvas world coordinates (Paperclip HTML surfaces). */
+  worldX?: number;
+  worldY?: number;
   entityId: string | null;
   entityName: string | null;
 };

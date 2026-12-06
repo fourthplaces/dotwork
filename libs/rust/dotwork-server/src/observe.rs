@@ -121,11 +121,14 @@ pub struct ParticipantActivity {
 }
 
 /// Ephemeral presence entry for one connected participant (human designer, Chat, MCP agent, or tool).
-/// Never bumps document revision and never enters the undo stack.
+/// Keyed by `(id, connection_id)` so multiple tabs or concurrent agent turns never clobber or
+/// disconnect each other. Never bumps document revision and never enters the undo stack.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ParticipantPresence {
     pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connection_id: Option<String>,
     pub kind: ParticipantKind,
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -147,18 +150,27 @@ pub fn now_epoch_ms() -> u64 {
 }
 
 /// Multi-participant ephemeral Awareness table shared across humans, Chat, MCP, and future tools.
+/// Keyed by `(participant_id, connection_id)` so multi-tab users or concurrent Chat turns never
+/// clobber or prematurely disconnect each other.
 #[derive(Debug, Clone, Default)]
 pub struct AwarenessState {
-    participants: BTreeMap<String, ParticipantPresence>,
+    participants: BTreeMap<(String, String), ParticipantPresence>,
 }
 
 impl AwarenessState {
+    fn key(participant_id: &str, connection_id: Option<&str>) -> (String, String) {
+        (
+            participant_id.to_string(),
+            connection_id.unwrap_or("").to_string(),
+        )
+    }
+
     pub fn upsert(&mut self, mut presence: ParticipantPresence, now_ms: u64) {
-        if presence.updated_at_ms == 0 {
-            presence.updated_at_ms = now_ms;
-        }
+        // Server clock is authoritative for heartbeat/TTL expiry.
+        presence.updated_at_ms = now_ms;
         self.prune_expired(now_ms);
-        self.participants.insert(presence.id.clone(), presence);
+        let key = Self::key(&presence.id, presence.connection_id.as_deref());
+        self.participants.insert(key, presence);
     }
 
     /// Atomically update a participant's activity while preserving any active canvas selection `focus`.
@@ -171,15 +183,32 @@ impl AwarenessState {
         ttl_ms: Option<u64>,
         now_ms: u64,
     ) {
+        self.patch_activity_connection(participant_id, None, kind, name, activity, ttl_ms, now_ms);
+    }
+
+    /// Connection-scoped atomic activity update preserving existing canvas selection `focus`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn patch_activity_connection(
+        &mut self,
+        participant_id: &str,
+        connection_id: Option<&str>,
+        kind: ParticipantKind,
+        name: String,
+        activity: ParticipantActivity,
+        ttl_ms: Option<u64>,
+        now_ms: u64,
+    ) {
         self.prune_expired(now_ms);
+        let key = Self::key(participant_id, connection_id);
         let existing_focus = self
             .participants
-            .get(participant_id)
+            .get(&key)
             .and_then(|p| p.focus.clone());
         self.participants.insert(
-            participant_id.to_string(),
+            key,
             ParticipantPresence {
                 id: participant_id.to_string(),
+                connection_id: connection_id.map(str::to_string),
                 kind,
                 name,
                 focus: existing_focus,
@@ -191,7 +220,14 @@ impl AwarenessState {
     }
 
     pub fn remove(&mut self, participant_id: &str) -> bool {
-        self.participants.remove(participant_id).is_some()
+        let before = self.participants.len();
+        self.participants.retain(|(id, _), _| id != participant_id);
+        self.participants.len() != before
+    }
+
+    pub fn remove_connection(&mut self, participant_id: &str, connection_id: Option<&str>) -> bool {
+        let key = Self::key(participant_id, connection_id);
+        self.participants.remove(&key).is_some()
     }
 
     pub fn prune_expired(&mut self, now_ms: u64) -> bool {

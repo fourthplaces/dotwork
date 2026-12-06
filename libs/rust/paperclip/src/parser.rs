@@ -157,7 +157,8 @@ struct Parser<'a> {
     line: usize,
     col: usize,
     file_id: String,
-    next_id: usize,
+    id_scope: Vec<String>,
+    scope_counters: std::collections::HashMap<(String, String), usize>,
 }
 
 impl<'a> Parser<'a> {
@@ -169,18 +170,34 @@ impl<'a> Parser<'a> {
             line: 1,
             col: 1,
             file_id: file_id.to_string(),
-            next_id: 0,
+            id_scope: Vec::new(),
+            scope_counters: std::collections::HashMap::new(),
         }
     }
 
     fn alloc_id(&mut self, kind: &str) -> String {
-        let id = self.next_id;
-        self.next_id += 1;
-        // Deterministic short 8-hex FNV-1a hash of (file_id, kind, index)
+        let scope_path = self.id_scope.join("/");
+        let counter = self
+            .scope_counters
+            .entry((scope_path.clone(), kind.to_string()))
+            .or_insert(0);
+        let id = *counter;
+        *counter += 1;
+        // Deterministic short 8-hex FNV-1a hash of (file_id, scope_path, kind) + per-scope ordinal.
+        // Scoping by component/namespace + kind ensures inserting tokens or editing one component
+        // never shifts `source_id`s inside sibling components (stabilizing pins & selective undo).
         let mut h: u32 = 2166136261;
         for b in self.file_id.as_bytes() {
             h ^= *b as u32;
             h = h.wrapping_mul(16777619);
+        }
+        if !scope_path.is_empty() {
+            h ^= b'/' as u32;
+            h = h.wrapping_mul(16777619);
+            for b in scope_path.as_bytes() {
+                h ^= *b as u32;
+                h = h.wrapping_mul(16777619);
+            }
         }
         h ^= b':' as u32;
         h = h.wrapping_mul(16777619);
@@ -520,47 +537,52 @@ impl<'a> Parser<'a> {
     ) -> Result<NamespaceDecl, ParseError> {
         let name = self.parse_ident()?;
         self.expect_char('{')?;
-        let mut ns = NamespaceDecl {
-            id: self.alloc_id("ns"),
-            is_public,
-            name,
-            span: start,
-            ..NamespaceDecl::default()
-        };
-        loop {
-            let item_doc = self.parse_optional_doc_comment()?;
-            self.skip_ws_and_comments();
-            if self.peek() == Some('}') {
-                self.advance();
-                break;
+        self.id_scope.push(format!("ns:{name}"));
+        let res = (|| {
+            let mut ns = NamespaceDecl {
+                id: self.alloc_id("ns"),
+                is_public,
+                name,
+                span: start,
+                ..NamespaceDecl::default()
+            };
+            loop {
+                let item_doc = self.parse_optional_doc_comment()?;
+                self.skip_ws_and_comments();
+                if self.peek() == Some('}') {
+                    self.advance();
+                    break;
+                }
+                if self.is_eof() {
+                    return Err(self.err("unterminated `namespace` block"));
+                }
+                let item_start = self.span_here();
+                let item_public = self.eat_keyword("public") || is_public;
+                self.skip_ws_and_comments();
+                if self.eat_keyword("token") {
+                    ns.tokens
+                        .push(self.parse_token(item_public, item_doc, item_start)?);
+                } else if self.eat_keyword("style") {
+                    ns.styles.push(self.parse_style_block(item_public, item_start)?);
+                } else if self.eat_keyword("trigger") {
+                    ns.triggers.push(self.parse_trigger(item_public, item_start)?);
+                } else if self.eat_keyword("transition") {
+                    ns.transitions
+                        .push(self.parse_named_transition(item_public, item_doc, item_start)?);
+                } else if self.eat_keyword("namespace") {
+                    ns.namespaces
+                        .push(self.parse_namespace(item_public, item_start)?);
+                } else {
+                    return Err(self.err(
+                        "expected `token`, `style`, `trigger`, `transition`, or `namespace` inside `namespace`",
+                    ));
+                }
             }
-            if self.is_eof() {
-                return Err(self.err("unterminated `namespace` block"));
-            }
-            let item_start = self.span_here();
-            let item_public = self.eat_keyword("public") || is_public;
-            self.skip_ws_and_comments();
-            if self.eat_keyword("token") {
-                ns.tokens
-                    .push(self.parse_token(item_public, item_doc, item_start)?);
-            } else if self.eat_keyword("style") {
-                ns.styles.push(self.parse_style_block(item_public, item_start)?);
-            } else if self.eat_keyword("trigger") {
-                ns.triggers.push(self.parse_trigger(item_public, item_start)?);
-            } else if self.eat_keyword("transition") {
-                ns.transitions
-                    .push(self.parse_named_transition(item_public, item_doc, item_start)?);
-            } else if self.eat_keyword("namespace") {
-                ns.namespaces
-                    .push(self.parse_namespace(item_public, item_start)?);
-            } else {
-                return Err(self.err(
-                    "expected `token`, `style`, `trigger`, `transition`, or `namespace` inside `namespace`",
-                ));
-            }
-        }
-        ns.span = self.span_from(start);
-        Ok(ns)
+            ns.span = self.span_from(start);
+            Ok(ns)
+        })();
+        self.id_scope.pop();
+        res
     }
 
     fn parse_target_path(&mut self) -> Result<String, ParseError> {
@@ -797,55 +819,60 @@ impl<'a> Parser<'a> {
     ) -> Result<ComponentDecl, ParseError> {
         let name = self.parse_ident()?;
         self.expect_char('{')?;
-        let mut comp = ComponentDecl {
-            id: self.alloc_id("component"),
-            is_public,
-            name,
-            doc,
-            scripts: Vec::new(),
-            props: Vec::new(),
-            namespaces: Vec::new(),
-            variants: Vec::new(),
-            transitions: Vec::new(),
-            blends: Vec::new(),
-            render: None,
-            span: start,
-        };
+        self.id_scope.push(format!("comp:{name}"));
+        let res = (|| {
+            let mut comp = ComponentDecl {
+                id: self.alloc_id("component"),
+                is_public,
+                name,
+                doc,
+                scripts: Vec::new(),
+                props: Vec::new(),
+                namespaces: Vec::new(),
+                variants: Vec::new(),
+                transitions: Vec::new(),
+                blends: Vec::new(),
+                render: None,
+                span: start,
+            };
 
-        loop {
-            let member_doc = self.parse_optional_doc_comment()?;
-            self.skip_ws_and_comments();
-            if self.peek() == Some('}') {
-                self.advance();
-                break;
+            loop {
+                let member_doc = self.parse_optional_doc_comment()?;
+                self.skip_ws_and_comments();
+                if self.peek() == Some('}') {
+                    self.advance();
+                    break;
+                }
+                if self.is_eof() {
+                    return Err(self.err("unterminated `component` block"));
+                }
+                let m_start = self.span_here();
+                if self.eat_keyword("script") {
+                    comp.scripts.push(self.parse_script(m_start)?);
+                } else if self.eat_keyword("namespace") {
+                    comp.namespaces.push(self.parse_prop_namespace(m_start)?);
+                } else if self.eat_keyword("prop") {
+                    comp.props.push(self.parse_prop(member_doc, m_start)?);
+                } else if self.eat_keyword("variant") {
+                    comp.variants.push(self.parse_variant(m_start)?);
+                } else if self.eat_keyword("transition") {
+                    comp.transitions.push(self.parse_transition(m_start)?);
+                } else if self.eat_keyword("blend") {
+                    comp.blends.push(self.parse_blend(m_start)?);
+                } else if self.eat_keyword("render") {
+                    comp.render = Some(self.parse_element(member_doc)?);
+                } else {
+                    return Err(self.err(
+                        "expected `script`, `namespace`, `prop`, `variant`, `transition`, `blend`, or `render` inside component",
+                    ));
+                }
             }
-            if self.is_eof() {
-                return Err(self.err("unterminated `component` block"));
-            }
-            let m_start = self.span_here();
-            if self.eat_keyword("script") {
-                comp.scripts.push(self.parse_script(m_start)?);
-            } else if self.eat_keyword("namespace") {
-                comp.namespaces.push(self.parse_prop_namespace(m_start)?);
-            } else if self.eat_keyword("prop") {
-                comp.props.push(self.parse_prop(member_doc, m_start)?);
-            } else if self.eat_keyword("variant") {
-                comp.variants.push(self.parse_variant(m_start)?);
-            } else if self.eat_keyword("transition") {
-                comp.transitions.push(self.parse_transition(m_start)?);
-            } else if self.eat_keyword("blend") {
-                comp.blends.push(self.parse_blend(m_start)?);
-            } else if self.eat_keyword("render") {
-                comp.render = Some(self.parse_element(member_doc)?);
-            } else {
-                return Err(self.err(
-                    "expected `script`, `namespace`, `prop`, `variant`, `transition`, `blend`, or `render` inside component",
-                ));
-            }
-        }
 
-        comp.span = self.span_from(start);
-        Ok(comp)
+            comp.span = self.span_from(start);
+            Ok(comp)
+        })();
+        self.id_scope.pop();
+        res
     }
 
     fn parse_script(&mut self, start: Span) -> Result<ScriptDecl, ParseError> {
@@ -1908,4 +1935,46 @@ fn parse_docco_body(raw: &str) -> Result<DocComment, ParseError> {
         text: text_lines.join("\n"),
         annotations,
     })
+}
+
+#[cfg(test)]
+mod stable_id_tests {
+    use super::*;
+
+    #[test]
+    fn inserting_tokens_or_sibling_components_above_never_shifts_component_ids() {
+        let base = r#"
+target html
+
+public component Card {
+  render div {
+    text "Hello"
+  }
+}
+"#;
+        let with_additions = r##"
+target html
+
+public token bg "#111111"
+public token fg "#eeeeee"
+
+public component Header {
+  render div {
+    span { text "Top" }
+  }
+}
+
+public component Card {
+  render div {
+    text "Hello"
+  }
+}
+"##;
+        let d1 = parse_document(base, "ui.pc").unwrap();
+        let d2 = parse_document(with_additions, "ui.pc").unwrap();
+        let c1 = d1.components.iter().find(|c| c.name == "Card").unwrap();
+        let c2 = d2.components.iter().find(|c| c.name == "Card").unwrap();
+        assert_eq!(c1.id, c2.id);
+        assert_eq!(c1.render.as_ref().unwrap().id, c2.render.as_ref().unwrap().id);
+    }
 }

@@ -152,7 +152,14 @@ export const selectionReducer: Recipe<DotworkState, DotworkEvent> = (draft, even
         const entityName = entityId
           ? draft.stage.entities.find((e) => e.id === entityId)?.name ?? entityId
           : null;
-        sel.draftPin = { x: nx, y: ny, entityId, entityName };
+        sel.draftPin = {
+          x: nx,
+          y: ny,
+          worldX: stagePoint.x,
+          worldY: stagePoint.y,
+          entityId,
+          entityName,
+        };
         sel.pinId = null;
         return;
       }

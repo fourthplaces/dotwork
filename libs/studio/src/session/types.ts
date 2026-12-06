@@ -108,6 +108,60 @@ export interface SessionConversationMessage {
   quickReplies?: SessionQuickReplyOption[];
 }
 
+export interface RoomActor {
+  id: string;
+  kind: 'human' | 'agent' | 'tool';
+  name: string;
+}
+
+export type ThreadAnchor =
+  | {
+      surface: 'html';
+      file: string;
+      component: string;
+      sourceIdHint?: string | null;
+      instancePath?: string | null;
+      localUv: [number, number];
+      worldFallback: [number, number];
+      orphaned?: boolean;
+    }
+  | {
+      surface: 'stage';
+      entityId?: string | null;
+      localUv: [number, number];
+    };
+
+export interface ThreadClaimView {
+  holder: string;
+  leaseId: string;
+  leaseToken: number;
+  expiresAtMs: number;
+}
+
+export interface RoomThread {
+  id: string;
+  anchor?: ThreadAnchor | null;
+  status: 'open' | 'resolved';
+  version: number;
+  createdBy: RoomActor;
+  createdAtMs: number;
+  updatedAtMs: number;
+  activeClaim?: ThreadClaimView | null;
+}
+
+export interface RoomMessage {
+  id: string;
+  threadId: string;
+  actor: RoomActor;
+  text: string;
+  atMs: number;
+  txId?: string | null;
+  rev?: number | null;
+  sourceIds?: string[];
+  pcFilesTouched?: string[];
+  quickReplies?: SessionQuickReplyOption[];
+}
+
 export interface StudioSessionSnapshot {
   sessionId: string;
   title: string;

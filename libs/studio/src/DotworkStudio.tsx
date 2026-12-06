@@ -58,6 +58,7 @@ import { stageEngine, type StageEngineDeps } from './domains/stage/engine.ts';
 import { storeEngine, type StoreEngineDeps } from './domains/store/engine.ts';
 import { designerEngine, type DesignerEngineDeps } from './domains/designer/engine.ts';
 import { logEngine, type LogEngineDeps } from './domains/log/engine.ts';
+import { roomEngine, type RoomEngineDeps } from './domains/notes/roomEngine.ts';
 import { pipelineEngine, type PipelineEngineDeps } from './domains/pipeline/engine.ts';
 import { artworkEngine, type ArtworkEngineDeps, type ArtworkModule } from './domains/artwork/engine.ts';
 import { App } from './containers/App.tsx';
@@ -79,6 +80,8 @@ import type {
   ParticipantPresence,
   PcLayerNode,
   PcMutationOp,
+  RoomMessage,
+  RoomThread,
   StudioExportProgress,
   StudioFocus,
   StudioRecentEdit,
@@ -86,7 +89,6 @@ import type {
   StudioTrigger,
   VariationProposal,
 } from './session/types.ts';
-import type { NoteItem } from './domains/notes/state.ts';
 import { FALLBACK_BOOK } from './domains/catalog/loader.ts';
 
 function waitAnimationFrames(count = 2, maxWaitMs = 180): Promise<void> {
@@ -294,6 +296,7 @@ type EmbeddedEngineDeps = CatalogEngineDeps &
   StoreEngineDeps &
   DesignerEngineDeps &
   LogEngineDeps &
+  RoomEngineDeps &
   PipelineEngineDeps &
   ArtworkEngineDeps;
 
@@ -673,6 +676,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
           designerEngine,
           pipelineEngine,
           logEngine,
+          roomEngine,
           artworkEngine,
         ],
         initialState: seedState,
@@ -819,6 +823,21 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
             if (refreshed) {
               machineRef.current?.dispatch({ type: 'stage/pcInterfaceSynced', pcInterface: refreshed });
             }
+          },
+          onRoomCreateThread: async (req) => {
+            if (!sessionClient) return;
+            await sessionClient.createRoomThread(req);
+          },
+          onRoomPostMessage: async (req) => {
+            if (!sessionClient) return;
+            await sessionClient.postRoomMessage(req.threadId, req.text, req.messageId);
+          },
+          onRoomResolveThread: async (req) => {
+            if (!sessionClient) return;
+            await sessionClient.resolveRoomThread(
+              req.threadId,
+              req.resolved ? 'resolved' : 'open',
+            );
           },
           // Inject session-backed Rust dotwork-server LLM Designer
           sessionStatus: async () => {
@@ -995,68 +1014,38 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
         })
         .catch(() => {});
 
-      void sessionClient
-        .getConversation('main')
-        .then((msgs) => {
-          if (cancelled || msgs.length === 0) return;
-          const items: NoteItem[] = [];
-          const pid = projectRef.current.id;
-          for (const m of msgs) {
-            if (m.role === 'user') {
-              items.push({
-                id: m.id,
-                projectId: pid,
-                entityId: null,
-                isRule: false,
-                resolved: false,
-                text: m.text,
-                at: new Date(m.atMs || Date.now()).toISOString(),
-                replies: [],
-              });
-            } else if (m.role === 'assistant') {
-              const last = items[items.length - 1];
-              if (last) {
-                last.replies.push({
-                  id: m.id,
-                  author: 'designer',
-                  text: m.text,
-                  at: new Date(m.atMs || Date.now()).toISOString(),
-                  ...(m.quickReplies && m.quickReplies.length > 0
-                    ? { quickReplies: m.quickReplies }
-                    : {}),
-                });
-              } else {
-                items.push({
-                  id: `note-${m.id}`,
-                  projectId: pid,
-                  entityId: null,
-                  isRule: false,
-                  resolved: false,
-                  text: m.styleId ? `Synthesized ${m.styleId}` : 'Project initialized',
-                  at: new Date(m.atMs || Date.now()).toISOString(),
-                  replies: [
-                    {
-                      id: m.id,
-                      author: 'designer',
-                      text: m.text,
-                      at: new Date(m.atMs || Date.now()).toISOString(),
-                      ...(m.quickReplies && m.quickReplies.length > 0
-                        ? { quickReplies: m.quickReplies }
-                        : {}),
-                    },
-                  ],
-                });
-              }
-            }
-          }
-          if (items.length > 0) {
-            machine.dispatch({ type: 'store/notesLoaded', items });
-          }
-        })
-        .catch(() => {});
+      // Subscribe live to cursor-resumable Room Thread + Room Message LiveViews (replacing the
+      // legacy one-shot getConversation fetch so external MCP agents, in-app Chat, and human
+      // canvas comment pins stay 100% live across every connected collaborator).
+      let latestThreads: RoomThread[] = [];
+      let latestMessages: RoomMessage[] = [];
+      const dispatchRoomSync = () => {
+        if (cancelled) return;
+        machine.dispatch({
+          type: 'notes/roomSynced',
+          projectId: projectRef.current.id,
+          threads: latestThreads,
+          messages: latestMessages,
+        });
+      };
+
+      const unsubThreads = watchLiveView(sessionClient.roomThreadsLiveView(), {}, {
+        onSnapshot: (snap) => {
+          latestThreads = Array.isArray(snap.value) ? snap.value : [];
+          dispatchRoomSync();
+        },
+      });
+      const unsubMessages = watchLiveView(sessionClient.roomMessagesLiveView(), {}, {
+        onSnapshot: (snap) => {
+          latestMessages = Array.isArray(snap.value) ? snap.value : [];
+          dispatchRoomSync();
+        },
+      });
 
       return () => {
         cancelled = true;
+        unsubThreads();
+        unsubMessages();
       };
     }, [machine, sessionClient, syncSnapshotIntoMachine]);
 

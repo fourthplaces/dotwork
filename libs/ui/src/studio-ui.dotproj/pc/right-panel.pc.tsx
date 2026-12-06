@@ -22,13 +22,13 @@ export type BasePanelTabsHeadProps = {
 
 const _PanelTabsHead = React.forwardRef<HTMLElement, BasePanelTabsHeadProps>(function _PanelTabsHead(props, ref) {
   const _rootTag = (props.root?.as ?? "header") as React.ElementType;
-  const rootClasses = ["_pc_PanelTabsHead_header_e4330dfd_27", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  const rootClasses = ["_pc_PanelTabsHead_header_e32e0a21_2", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
   return (
     <_rootTag ref={ref as React.Ref<never>} {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
-      <div className="_pc_PanelTabsHead_div_e4330dfd_19">
+      <div className="_pc_PanelTabsHead_div_e32e0a21_0">
         {props.tabs}
       </div>
-      <div className="_pc_PanelTabsHead_div_e4330dfd_26">
+      <div className="_pc_PanelTabsHead_div_e32e0a21_1">
         {props.actions}
       </div>
     </_rootTag>
@@ -50,7 +50,7 @@ export type BasePanelUnderlineTabProps = {
 
 const _PanelUnderlineTab = React.forwardRef<HTMLElement, BasePanelUnderlineTabProps>(function _PanelUnderlineTab(props, ref) {
   const _rootTag = (props.root?.as ?? "button") as React.ElementType;
-  const rootClasses = ["_pc_PanelUnderlineTab_button_e4330dfd_51", props.active ? "v-active" : "", props.hovered ? "v-hovered" : "", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  const rootClasses = ["_pc_PanelUnderlineTab_button_c95d1636_0", props.active ? "v-active" : "", props.hovered ? "v-hovered" : "", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
   return (
     <_rootTag ref={ref as React.Ref<never>} type="button" {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
       {props.children}
@@ -71,7 +71,7 @@ export type BaseScopeSubheadProps = {
 
 const _ScopeSubhead = React.forwardRef<HTMLElement, BaseScopeSubheadProps>(function _ScopeSubhead(props, ref) {
   const _rootTag = (props.root?.as ?? "div") as React.ElementType;
-  const rootClasses = ["_pc_ScopeSubhead_div_e4330dfd_63", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  const rootClasses = ["_pc_ScopeSubhead_div_61cb3a51_0", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
   return (
     <_rootTag ref={ref as React.Ref<never>} {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
       {props.children}
@@ -92,7 +92,7 @@ export type BaseSegmentedPillGroupProps = {
 
 const _SegmentedPillGroup = React.forwardRef<HTMLElement, BaseSegmentedPillGroupProps>(function _SegmentedPillGroup(props, ref) {
   const _rootTag = (props.root?.as ?? "div") as React.ElementType;
-  const rootClasses = ["_pc_SegmentedPillGroup_div_e4330dfd_74", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  const rootClasses = ["_pc_SegmentedPillGroup_div_f75d4907_0", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
   return (
     <_rootTag ref={ref as React.Ref<never>} {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
       {props.children}
@@ -115,7 +115,7 @@ export type BaseSegmentedPillBtnProps = {
 
 const _SegmentedPillBtn = React.forwardRef<HTMLElement, BaseSegmentedPillBtnProps>(function _SegmentedPillBtn(props, ref) {
   const _rootTag = (props.root?.as ?? "button") as React.ElementType;
-  const rootClasses = ["_pc_SegmentedPillBtn_button_e4330dfd_101", props.active ? "v-active" : "", props.hovered ? "v-hovered" : "", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  const rootClasses = ["_pc_SegmentedPillBtn_button_e3202d62_0", props.active ? "v-active" : "", props.hovered ? "v-hovered" : "", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
   return (
     <_rootTag ref={ref as React.Ref<never>} type="button" {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
       {props.children}
@@ -151,23 +151,23 @@ const _CollapsibleSection = React.forwardRef<HTMLElement, BaseCollapsibleSection
   const _rootTag = (props.root?.as ?? "section") as React.ElementType;
   const _summaryTextTag = (props.summaryText?.as ?? "span") as React.ElementType;
   const _titleTextTag = (props.titleText?.as ?? "span") as React.ElementType;
-  const rootClasses = ["_pc_CollapsibleSection_section_e4330dfd_165", props.open ? "v-open" : "", props.inherited ? "v-inherited" : "", props.headHovered ? "v-headHovered" : "", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  const rootClasses = ["_pc_CollapsibleSection_section_b3a122e4_6", props.open ? "v-open" : "", props.inherited ? "v-inherited" : "", props.headHovered ? "v-headHovered" : "", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
   return (
     <_rootTag ref={ref as React.Ref<never>} {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
-      <_headTag type="button" {..._omit(props.head as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_CollapsibleSection_button_e4330dfd_160", props.head?.className].filter(Boolean).join(" ")}>
-        <_headLeftTag {..._omit(props.headLeft as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_CollapsibleSection_span_e4330dfd_148", props.headLeft?.className].filter(Boolean).join(" ")}>
-          <span className="_pc_CollapsibleSection_span_e4330dfd_140">
+      <_headTag type="button" {..._omit(props.head as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_CollapsibleSection_button_b3a122e4_4", props.head?.className].filter(Boolean).join(" ")}>
+        <_headLeftTag {..._omit(props.headLeft as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_CollapsibleSection_span_b3a122e4_2", props.headLeft?.className].filter(Boolean).join(" ")}>
+          <span className="_pc_CollapsibleSection_span_b3a122e4_0">
             {props.chevron}
           </span>
-          <_titleTextTag {..._omit(props.titleText as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_CollapsibleSection_span_e4330dfd_147", props.titleText?.className].filter(Boolean).join(" ")}>
+          <_titleTextTag {..._omit(props.titleText as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_CollapsibleSection_span_b3a122e4_1", props.titleText?.className].filter(Boolean).join(" ")}>
             {props.title}
           </_titleTextTag>
         </_headLeftTag>
-        <_summaryTextTag {..._omit(props.summaryText as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_CollapsibleSection_span_e4330dfd_159", props.summaryText?.className].filter(Boolean).join(" ")}>
+        <_summaryTextTag {..._omit(props.summaryText as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_CollapsibleSection_span_b3a122e4_3", props.summaryText?.className].filter(Boolean).join(" ")}>
           {props.summary}
         </_summaryTextTag>
       </_headTag>
-      <div className="_pc_CollapsibleSection_div_e4330dfd_164">
+      <div className="_pc_CollapsibleSection_div_b3a122e4_5">
         {props.body}
       </div>
     </_rootTag>

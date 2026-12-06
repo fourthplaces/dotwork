@@ -14,19 +14,20 @@ use base64::Engine as _;
 use serde_json::{json, Value};
 
 use crate::designer::DesignerPatch;
-use crate::dotproj::{ConversationMessage, SourceRole};
+use crate::dotproj::SourceRole;
 use crate::ingest::AttachmentInput;
 use crate::observe::{ActivityStatus, CapturePlan, ParticipantActivity};
+use crate::room::{CallContext, ThreadAnchor, ThreadStatus, ToolPolicy};
 use crate::sessions::{OpenSessionInput, SessionStore};
 use crate::vision::VisionOp;
 
-/// Rich multimodal MCP tool response (supports both structured text AND native PNG image blocks).
-struct ToolReply {
-    content: Vec<Value>,
+/// Rich multimodal tool response shared by `/mcp` AND in-app Studio Chat (`dispatch_session_tool`).
+pub struct ToolReply {
+    pub content: Vec<Value>,
 }
 
 impl ToolReply {
-    fn json(val: &Value) -> Self {
+    pub fn json(val: &Value) -> Self {
         Self {
             content: vec![json!({
                 "type": "text",
@@ -35,7 +36,24 @@ impl ToolReply {
         }
     }
 
-    fn with_png(mut self, png_bytes: &[u8]) -> Self {
+    pub fn first_json(&self) -> Value {
+        self.content
+            .iter()
+            .find(|c| c.get("type").and_then(Value::as_str) == Some("text"))
+            .and_then(|c| c.get("text").and_then(Value::as_str))
+            .and_then(|t| serde_json::from_str::<Value>(t).ok())
+            .unwrap_or(Value::Null)
+    }
+
+    pub fn first_png_bytes(&self) -> Option<Vec<u8>> {
+        self.content
+            .iter()
+            .find(|c| c.get("type").and_then(Value::as_str) == Some("image"))
+            .and_then(|c| c.get("data").and_then(Value::as_str))
+            .and_then(|b64| B64.decode(b64).ok())
+    }
+
+    pub fn with_png(mut self, png_bytes: &[u8]) -> Self {
         self.content.push(json!({
             "type": "image",
             "data": B64.encode(png_bytes),
@@ -587,20 +605,105 @@ pub fn tools_list() -> Value {
         }),
         json!({
             "name": "project_conversation_append",
-            "description": "Append a message or design decision note into the project's persisted conversations/<thread>.jsonl log.",
+            "description": "Append an immutable message into the project's Room thread (defaults to \"main\").",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "sessionId": { "type": "string" },
                     "thread": { "type": "string" },
-                    "role": { "type": "string", "enum": ["user", "assistant", "system"] },
-                    "author": { "type": "string" },
+                    "messageId": { "type": "string", "description": "Optional idempotency key." },
                     "text": { "type": "string" },
                     "sourceIds": { "type": "array", "items": { "type": "string" } },
                     "pcFilesTouched": { "type": "array", "items": { "type": "string" } }
                 },
                 "required": ["sessionId", "text"]
             }
+        }),
+        json!({
+            "name": "room_thread_list",
+            "description": "List Room threads (unanchored Chat \"main\" + spatially anchored canvas comment pins) with live reconciler lease claims.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "sessionId": { "type": "string" },
+                    "status": { "type": "string", "enum": ["open", "resolved"] }
+                },
+                "required": ["sessionId"]
+            },
+            "annotations": { "readOnlyHint": true }
+        }),
+        json!({
+            "name": "room_thread_create",
+            "description": "Create a Room thread (optionally anchored to a Paperclip HTML component/element or Stage entity) and optionally post its initial message atomically.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "sessionId": { "type": "string" },
+                    "threadId": { "type": "string" },
+                    "anchor": { "type": "object" },
+                    "text": { "type": "string" },
+                    "messageId": { "type": "string" }
+                },
+                "required": ["sessionId"]
+            }
+        }),
+        json!({
+            "name": "room_message_post",
+            "description": "Post an immutable, idempotency-keyed reply message into a Room thread (Chat \"main\" or an anchored canvas comment pin).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "sessionId": { "type": "string" },
+                    "threadId": { "type": "string" },
+                    "text": { "type": "string" },
+                    "messageId": { "type": "string" },
+                    "txId": { "type": "string" },
+                    "pcFilesTouched": { "type": "array", "items": { "type": "string" } }
+                },
+                "required": ["sessionId", "threadId", "text"]
+            }
+        }),
+        json!({
+            "name": "room_thread_claim",
+            "description": "Atomically claim an open Room comment thread via a fenced SessionReconciler FieldLease (returns leaseToken required for safe resolve).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "sessionId": { "type": "string" },
+                    "threadId": { "type": "string" },
+                    "ttlMs": { "type": "integer", "description": "Claim lease TTL in milliseconds (default 60000)." }
+                },
+                "required": ["sessionId", "threadId"]
+            }
+        }),
+        json!({
+            "name": "room_thread_resolve",
+            "description": "Resolve or reopen a Room comment thread using optional CAS expectedVersion and fencing leaseToken.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "sessionId": { "type": "string" },
+                    "threadId": { "type": "string" },
+                    "status": { "type": "string", "enum": ["resolved", "open"] },
+                    "expectedVersion": { "type": "integer" },
+                    "leaseToken": { "type": "integer" }
+                },
+                "required": ["sessionId", "threadId"]
+            }
+        }),
+        json!({
+            "name": "room_wait",
+            "description": "Long-poll until a new Room thread or message arrives after sinceMessageId (or timeoutMs elapses). Lets external MCP agents react to live canvas comments without SSE.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "sessionId": { "type": "string" },
+                    "sinceMessageId": { "type": "string" },
+                    "timeoutMs": { "type": "integer" }
+                },
+                "required": ["sessionId"]
+            },
+            "annotations": { "readOnlyHint": true }
         }),
         json!({
             "name": "dotwork_workspace_docs",
@@ -783,7 +886,22 @@ fn read_resource(store: &SessionStore, uri: &str) -> Result<Value, String> {
     }
 }
 
+/// Handle an MCP JSON-RPC 2.0 request over local loopback (deriving a strictly-Agent
+/// `CallContext`). Remote/authenticated transports call [`handle_rpc_with_context`] with their
+/// verified `CallContext` so caller arguments never control identity or policy.
 pub async fn handle_rpc(store: Arc<SessionStore>, body: Value) -> Value {
+    let client_hint = body
+        .get("params")
+        .and_then(|p| p.get("arguments"))
+        .and_then(|a| a.get("clientName"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("MCP Agent");
+    let ctx = CallContext::mcp_agent(client_hint, client_hint, "mcp-http", ToolPolicy::Owner);
+    handle_rpc_with_context(store, ctx, body).await
+}
+
+pub async fn handle_rpc_with_context(store: Arc<SessionStore>, ctx: CallContext, body: Value) -> Value {
     let id = body.get("id").cloned().unwrap_or(Value::Null);
     let method = body.get("method").and_then(Value::as_str).unwrap_or("");
     let params = body.get("params").cloned().unwrap_or_else(|| json!({}));
@@ -885,7 +1003,7 @@ pub async fn handle_rpc(store: Arc<SessionStore>, body: Value) -> Value {
         "tools/call" => {
             let name = params.get("name").and_then(Value::as_str).unwrap_or("");
             let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
-            let outcome = call_tool(store, name, args).await;
+            let outcome = dispatch_session_tool(&store, &ctx, name, args).await;
             match outcome {
                 Ok(reply) => json!({
                     "jsonrpc": "2.0",
@@ -913,7 +1031,22 @@ pub async fn handle_rpc(store: Arc<SessionStore>, body: Value) -> Value {
     }
 }
 
-async fn call_tool(store: Arc<SessionStore>, name: &str, args: Value) -> Result<ToolReply, String> {
+/// Canonical, transport-agnostic tool dispatcher shared identically by `/mcp`, in-app Studio Chat
+/// (`agent:chat#<turnId>`), and future remote rooms. Caller identity (`ctx.actor`) and capability
+/// tier (`ctx.policy`) ALWAYS come from the transport/session boundary, never from tool arguments.
+pub async fn dispatch_session_tool(
+    store: &SessionStore,
+    ctx: &CallContext,
+    name: &str,
+    args: Value,
+) -> Result<ToolReply, String> {
+    if !ctx.policy.allows_tool(name) {
+        return Err(format!(
+            "Tool \"{name}\" is not permitted under policy {:?} for actor \"{}\".",
+            ctx.policy, ctx.actor.id
+        ));
+    }
+
     let str_arg = |k: &str| {
         args.get(k)
             .and_then(Value::as_str)
@@ -921,21 +1054,9 @@ async fn call_tool(store: Arc<SessionStore>, name: &str, args: Value) -> Result<
             .ok_or_else(|| format!("Missing required argument \"{k}\""))
     };
 
-    let mcp_client_name = args
-        .get("clientName")
-        .and_then(Value::as_str)
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or("MCP Agent")
-        .to_string();
-    let mcp_agent_id = format!(
-        "mcp:{}",
-        mcp_client_name
-            .to_ascii_lowercase()
-            .chars()
-            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-            .collect::<String>()
-            .trim_matches('-')
-    );
+    let mcp_client_name = ctx.actor.name.clone();
+    let mcp_agent_id = ctx.actor.id.clone();
+    let conn_id = Some(ctx.connection_id.as_str());
 
     match name {
         "dotwork_capabilities" => {
@@ -990,9 +1111,10 @@ async fn call_tool(store: Arc<SessionStore>, name: &str, args: Value) -> Result<
                 Some("previewing") => ActivityStatus::Previewing,
                 _ => ActivityStatus::Proposing,
             };
-            store.set_agent_selection(
+            store.set_agent_selection_connection(
                 &sid,
                 &mcp_agent_id,
+                conn_id,
                 &mcp_client_name,
                 target_id.clone(),
                 label.clone().or_else(|| target_id.clone()),
@@ -1020,9 +1142,10 @@ async fn call_tool(store: Arc<SessionStore>, name: &str, args: Value) -> Result<
                 .selected_layer_name
                 .clone()
                 .or_else(|| obs.focus.active_state_label.clone());
-            store.set_agent_activity(
+            store.set_agent_activity_connection(
                 &sid,
                 &mcp_agent_id,
+                conn_id,
                 &mcp_client_name,
                 ParticipantActivity {
                     status: ActivityStatus::Observing,
@@ -1495,9 +1618,7 @@ async fn call_tool(store: Arc<SessionStore>, name: &str, args: Value) -> Result<
                     .map(str::to_string)
                     .collect()
             });
-            let exported = tokio::task::spawn_blocking(move || store.export_dotwork(&sid, None, targets))
-                .await
-                .map_err(|e| e.to_string())??;
+            let exported = store.export_dotwork(&sid, None, targets)?;
             Ok(ToolReply::json(&json!({
                 "filename": exported.filename,
                 "skinHash": exported.skin_hash,
@@ -1599,33 +1720,25 @@ async fn call_tool(store: Arc<SessionStore>, name: &str, args: Value) -> Result<
                 })
                 .collect();
 
-            let store_clone = store.clone();
             let author = mcp_client_name.clone();
-            let (sid, added, suggestions, mut snap, derived_pngs) =
-                tokio::task::spawn_blocking(move || -> Result<_, String> {
-                    let (sid, _, _) = store_clone.open_session(OpenSessionInput {
-                        title: Some(title),
-                        ..Default::default()
-                    })?;
-                    let (added, suggestions, snap) =
-                        store_clone.ingest_attachments(&sid, inputs, &author)?;
-                    let listing = store_clone.list_sources(&sid)?;
-                    let mut pngs = Vec::new();
-                    for item in &added {
-                        if let Some(d) = item
-                            .derived
-                            .iter()
-                            .find(|d| d.kind == "contact-sheet" || d.kind == "thumbnail")
-                        {
-                            if let Some(bytes) = listing.files.get(&d.path) {
-                                pngs.push(bytes.clone());
-                            }
-                        }
+            let (sid, _, _) = store.open_session(OpenSessionInput {
+                title: Some(title),
+                ..Default::default()
+            })?;
+            let (added, suggestions, mut snap) = store.ingest_attachments(&sid, inputs, &author)?;
+            let listing = store.list_sources(&sid)?;
+            let mut derived_pngs = Vec::new();
+            for item in &added {
+                if let Some(d) = item
+                    .derived
+                    .iter()
+                    .find(|d| d.kind == "contact-sheet" || d.kind == "thumbnail")
+                {
+                    if let Some(bytes) = listing.files.get(&d.path) {
+                        derived_pngs.push(bytes.clone());
                     }
-                    Ok((sid, added, suggestions, snap, pngs))
-                })
-                .await
-                .map_err(|e| e.to_string())??;
+                }
+            }
             let mut synth_summary = None;
             if let Some(ref style) = style_id {
                 let (synth, new_snap) = store
@@ -1691,14 +1804,8 @@ async fn call_tool(store: Arc<SessionStore>, name: &str, args: Value) -> Result<
                 role,
                 note,
             };
-            let store_clone = store.clone();
-            let sid_clone = sid.clone();
-            let author = mcp_client_name.clone();
-            let (added, suggestions, snap) = tokio::task::spawn_blocking(move || {
-                store_clone.ingest_attachments(&sid_clone, vec![input], &author)
-            })
-            .await
-            .map_err(|e| e.to_string())??;
+            let (added, suggestions, snap) =
+                store.ingest_attachments(&sid, vec![input], &mcp_client_name)?;
             Ok(ToolReply::json(&json!({
                 "ok": true,
                 "sessionId": sid,
@@ -1781,7 +1888,22 @@ async fn call_tool(store: Arc<SessionStore>, name: &str, args: Value) -> Result<
             let sid = str_arg("sessionId")?;
             let path = str_arg("path")?;
             let content = str_arg("content")?;
-            let outcome = store.write_pc_file(&sid, &path, &content, &mcp_client_name)?;
+            let base_rev = ctx
+                .expected_rev
+                .or_else(|| args.get("baseRev").and_then(Value::as_u64));
+            let policy = if base_rev.is_some() {
+                crate::reconciler::ConflictPolicy::RejectOnConflict
+            } else {
+                crate::reconciler::ConflictPolicy::LastWriteWins
+            };
+            let outcome = store.write_pc_file_reconciled(
+                &sid,
+                &path,
+                &content,
+                ctx.actor.clone(),
+                base_rev,
+                policy,
+            )?;
             Ok(ToolReply::json(&json!({
                 "ok": true,
                 "sessionId": sid,
@@ -1806,41 +1928,140 @@ async fn call_tool(store: Arc<SessionStore>, name: &str, args: Value) -> Result<
             let sid = str_arg("sessionId")?;
             let text = str_arg("text")?;
             let thread = args.get("thread").and_then(Value::as_str).unwrap_or("main");
-            let msg = ConversationMessage {
-                id: String::new(),
-                at_ms: 0,
-                role: args
-                    .get("role")
-                    .and_then(Value::as_str)
-                    .unwrap_or("assistant")
-                    .to_string(),
-                author: args
-                    .get("author")
-                    .and_then(Value::as_str)
-                    .unwrap_or(&mcp_client_name)
-                    .to_string(),
+            let message_id = args
+                .get("messageId")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let pc_files_touched: Vec<String> = args
+                .get("pcFilesTouched")
+                .and_then(Value::as_array)
+                .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
+                .unwrap_or_default();
+            // Actor is derived strictly from transport CallContext (never spoofable via args).
+            let saved = store.post_room_message(
+                &sid,
+                thread,
+                ctx.actor.clone(),
                 text,
-                source_ids: args
-                    .get("sourceIds")
-                    .and_then(Value::as_array)
-                    .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
-                    .unwrap_or_default(),
-                pc_files_touched: args
-                    .get("pcFilesTouched")
-                    .and_then(Value::as_array)
-                    .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
-                    .unwrap_or_default(),
-                rev: None,
-                style_id: None,
-                quick_replies: Vec::new(),
-            };
-            let saved = store.append_conversation(&sid, thread, msg)?;
+                message_id,
+                None,
+                pc_files_touched,
+                Vec::new(),
+            )?;
             Ok(ToolReply::json(&json!({
                 "ok": true,
                 "sessionId": sid,
                 "thread": thread,
-                "message": saved,
+                "message": saved.to_legacy_conversation_message(),
+                "roomMessage": saved,
             })))
+        }
+        "room_thread_list" => {
+            let sid = str_arg("sessionId")?;
+            let status = match args.get("status").and_then(Value::as_str) {
+                Some("open") => Some(ThreadStatus::Open),
+                Some("resolved") => Some(ThreadStatus::Resolved),
+                _ => None,
+            };
+            let threads = store.list_room_threads(&sid, status)?;
+            Ok(ToolReply::json(&json!({
+                "ok": true,
+                "sessionId": sid,
+                "threads": threads,
+            })))
+        }
+        "room_thread_create" => {
+            let sid = str_arg("sessionId")?;
+            let thread_id = args.get("threadId").and_then(Value::as_str).map(str::to_string);
+            let anchor = args
+                .get("anchor")
+                .filter(|v| !v.is_null())
+                .and_then(|v| serde_json::from_value::<ThreadAnchor>(v.clone()).ok());
+            let text = args.get("text").and_then(Value::as_str).map(str::to_string);
+            let message_id = args.get("messageId").and_then(Value::as_str).map(str::to_string);
+            let (thread, message) = store.create_room_thread(
+                &sid,
+                thread_id,
+                anchor,
+                ctx.actor.clone(),
+                text,
+                message_id,
+            )?;
+            Ok(ToolReply::json(&json!({
+                "ok": true,
+                "sessionId": sid,
+                "thread": thread,
+                "message": message,
+            })))
+        }
+        "room_message_post" => {
+            let sid = str_arg("sessionId")?;
+            let thread_id = str_arg("threadId")?;
+            let text = str_arg("text")?;
+            let message_id = args.get("messageId").and_then(Value::as_str).map(str::to_string);
+            let tx_id = args.get("txId").and_then(Value::as_str).map(str::to_string);
+            let pc_files_touched: Vec<String> = args
+                .get("pcFilesTouched")
+                .and_then(Value::as_array)
+                .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
+                .unwrap_or_default();
+            let message = store.post_room_message(
+                &sid,
+                &thread_id,
+                ctx.actor.clone(),
+                text,
+                message_id,
+                tx_id,
+                pc_files_touched,
+                Vec::new(),
+            )?;
+            Ok(ToolReply::json(&json!({
+                "ok": true,
+                "sessionId": sid,
+                "message": message,
+            })))
+        }
+        "room_thread_claim" => {
+            let sid = str_arg("sessionId")?;
+            let thread_id = str_arg("threadId")?;
+            let ttl_ms = args.get("ttlMs").and_then(Value::as_u64).unwrap_or(60_000);
+            let lease = store.claim_room_thread(&sid, &thread_id, &ctx.actor, ttl_ms)?;
+            Ok(ToolReply::json(&json!({
+                "ok": true,
+                "sessionId": sid,
+                "threadId": thread_id,
+                "lease": lease,
+            })))
+        }
+        "room_thread_resolve" => {
+            let sid = str_arg("sessionId")?;
+            let thread_id = str_arg("threadId")?;
+            let status = match args.get("status").and_then(Value::as_str) {
+                Some("open") => ThreadStatus::Open,
+                _ => ThreadStatus::Resolved,
+            };
+            let expected_version = args.get("expectedVersion").and_then(Value::as_u64);
+            let lease_token = args.get("leaseToken").and_then(Value::as_u64);
+            let thread = store.resolve_room_thread(
+                &sid,
+                &thread_id,
+                &ctx.actor,
+                status,
+                expected_version,
+                lease_token,
+            )?;
+            Ok(ToolReply::json(&json!({
+                "ok": true,
+                "sessionId": sid,
+                "thread": thread,
+            })))
+        }
+        "room_wait" => {
+            let sid = str_arg("sessionId")?;
+            let since_id = args.get("sinceMessageId").and_then(Value::as_str);
+            let timeout_ms = args.get("timeoutMs").and_then(Value::as_u64).unwrap_or(15_000);
+            let res = store.wait_room_update(&sid, since_id, timeout_ms).await?;
+            Ok(ToolReply::json(&res))
         }
         "dotwork_workspace_docs" => {
             let sid = str_arg("sessionId")?;
@@ -1850,6 +2071,24 @@ async fn call_tool(store: Arc<SessionStore>, name: &str, args: Value) -> Result<
                 "sessionId": sid,
                 "docs": docs,
             })))
+        }
+        "dotwork_read_code" => {
+            let sid = str_arg("sessionId")?;
+            let path = args.get("path").and_then(Value::as_str).unwrap_or("behavior.js");
+            let content = store.read_code_file(&sid, path)?;
+            Ok(ToolReply::json(&json!({
+                "ok": true,
+                "sessionId": sid,
+                "path": path,
+                "content": content,
+            })))
+        }
+        "dotwork_write_code" => {
+            let sid = str_arg("sessionId")?;
+            let path = args.get("path").and_then(Value::as_str).unwrap_or("behavior.js");
+            let content = str_arg("content")?;
+            let out = store.write_code_file(&sid, path, &content)?;
+            Ok(ToolReply::json(&out))
         }
         "dotwork_workspace_read" => {
             let sid = str_arg("sessionId")?;
@@ -1904,15 +2143,20 @@ async fn call_tool(store: Arc<SessionStore>, name: &str, args: Value) -> Result<
             let path = str_arg("path")?;
             let mode = str_arg("mode")?;
             let chunk = args.get("chunk").and_then(Value::as_str).unwrap_or("");
+            let stream_id = args.get("streamId").and_then(Value::as_str);
+            let base_rev = ctx
+                .expected_rev
+                .or_else(|| args.get("baseRev").and_then(Value::as_u64));
             let active_target = extract_last_component_name(chunk).unwrap_or_else(|| path.clone());
             let activity_label = match mode.as_str() {
                 "commit" => format!("Committed {active_target}"),
                 "abort" => format!("Aborted {path}"),
                 _ => format!("Streaming {active_target}"),
             };
-            store.set_agent_selection(
+            store.set_agent_selection_connection(
                 &sid,
                 &mcp_agent_id,
+                conn_id,
                 &mcp_client_name,
                 if mode == "abort" { None } else { Some(active_target.clone()) },
                 Some(active_target.clone()),
@@ -1927,7 +2171,15 @@ async fn call_tool(store: Arc<SessionStore>, name: &str, args: Value) -> Result<
                 },
                 Some(25_000),
             );
-            let result = store.stream_pc_chunk(&sid, &path, &mode, chunk, &mcp_client_name)?;
+            let result = store.stream_pc_chunk_with_options(
+                &sid,
+                &path,
+                &mode,
+                chunk,
+                ctx.actor.clone(),
+                stream_id,
+                base_rev,
+            )?;
             Ok(ToolReply::json(&result))
         }
         "dotwork_pc_mutate" => {
@@ -1938,10 +2190,14 @@ async fn call_tool(store: Arc<SessionStore>, name: &str, args: Value) -> Result<
                 .cloned()
                 .ok_or_else(|| "dotwork_pc_mutate requires \"ops\" array".to_string())?;
             let label = args.get("label").and_then(Value::as_str);
+            let base_rev = ctx
+                .expected_rev
+                .or_else(|| args.get("baseRev").and_then(Value::as_u64));
             let target_id = extract_first_op_target(&ops).or_else(|| Some(path.clone()));
-            store.set_agent_selection(
+            store.set_agent_selection_connection(
                 &sid,
                 &mcp_agent_id,
+                conn_id,
                 &mcp_client_name,
                 target_id.clone(),
                 label.map(str::to_string).or_else(|| target_id.clone()),
@@ -1960,8 +2216,13 @@ async fn call_tool(store: Arc<SessionStore>, name: &str, args: Value) -> Result<
             if let Some(l) = label {
                 params["label"] = json!(l);
             }
-            let (_, snap) =
-                store.dispatch_command(&sid, "pc.mutate", &params, &mcp_client_name, None)?;
+            let (_, snap) = store.dispatch_command(
+                &sid,
+                "pc.mutate",
+                &params,
+                &ctx.actor.id,
+                base_rev,
+            )?;
             let validation = store.validate_pc_workspace(&sid, false).ok();
             Ok(ToolReply::json(&json!({
                 "ok": true,
@@ -1972,20 +2233,26 @@ async fn call_tool(store: Arc<SessionStore>, name: &str, args: Value) -> Result<
             })))
         }
         "feedback_submit" => {
+            let allow_github = matches!(ctx.policy, ToolPolicy::Owner | ToolPolicy::Editor);
             let input = crate::feedback::SubmitFeedbackInput {
                 message: str_arg("message")?,
                 category: args.get("category").and_then(Value::as_str).map(str::to_string),
-                source: Some("mcp".to_string()),
+                source: Some(ctx.actor.id.clone()),
                 session_id: args.get("sessionId").and_then(Value::as_str).map(str::to_string),
                 project_title: args.get("projectTitle").and_then(Value::as_str).map(str::to_string),
                 engine: args.get("engine").and_then(Value::as_str).map(str::to_string),
                 selected_entity: args.get("selectedEntity").and_then(Value::as_str).map(str::to_string),
                 context_text: args.get("contextText").and_then(Value::as_str).map(str::to_string),
-                file_github_issue: args
-                    .get("fileGithubIssue")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false),
-                github_repo: args.get("githubRepo").and_then(Value::as_str).map(str::to_string),
+                file_github_issue: allow_github
+                    && args
+                        .get("fileGithubIssue")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false),
+                github_repo: if allow_github {
+                    args.get("githubRepo").and_then(Value::as_str).map(str::to_string)
+                } else {
+                    None
+                },
             };
             let item = store.submit_feedback(input).await?;
             Ok(ToolReply::json(&json!({ "ok": true, "item": item })))

@@ -1,3 +1,5 @@
+import type { ThreadAnchor, ThreadClaimView } from '../../session/types.ts';
+
 export type AttachmentRef = {
   id: string;
   name: string;
@@ -43,6 +45,11 @@ export type NoteItem = {
   entityId?: string | null;
   stage?: string;
   pin?: { x: number; y: number } | null;
+  anchor?: ThreadAnchor | null;
+  threadVersion?: number;
+  activeClaim?: ThreadClaimView | null;
+  isRoomBacked?: boolean;
+  txId?: string | null;
   isRule?: boolean;
   isSeed?: boolean;
   resolved?: boolean;

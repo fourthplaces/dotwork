@@ -116,6 +116,11 @@ export type RightDesignerPanelProps = {
   onControlDragStateChange?: (controlId: string, dragging: boolean) => void;
   onToggleOpen: () => void;
   onStepBack: () => void;
+  pinResolveAction?: {
+    resolved: boolean;
+    claimedBy?: string | null;
+    onToggle: () => void;
+  } | null;
   onSendMessage: (text: string) => void;
   onSendQuickReply?: (prompt: string) => void;
   onResynthesizeFromSources?: (prompt: string) => void;
@@ -629,6 +634,26 @@ export function RightDesignerPanel(props: RightDesignerPanelProps) {
                   ) : null}
                 </div>
               </div>
+            </div>
+          ) : null}
+
+          {props.pinResolveAction ? (
+            <div className="dw-chat-source-foot" style={{ marginBottom: 8 }}>
+              <span className="dw-chat-source-caption">
+                {props.pinResolveAction.claimedBy
+                  ? `Claimed by ${props.pinResolveAction.claimedBy}`
+                  : props.pinResolveAction.resolved
+                    ? 'Resolved comment'
+                    : 'Open comment thread'}
+              </span>
+              <button
+                type="button"
+                className="dw-msg-action-btn"
+                data-testid="pin-resolve-toggle"
+                onClick={props.pinResolveAction.onToggle}
+              >
+                {props.pinResolveAction.resolved ? 'Reopen' : 'Resolve'}
+              </button>
             </div>
           ) : null}
 

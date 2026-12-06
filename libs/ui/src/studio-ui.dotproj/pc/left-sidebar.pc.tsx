@@ -22,10 +22,10 @@ export type BaseSidebarTabBarProps = {
 
 const _SidebarTabBar = React.forwardRef<HTMLElement, BaseSidebarTabBarProps>(function _SidebarTabBar(props, ref) {
   const _rootTag = (props.root?.as ?? "div") as React.ElementType;
-  const rootClasses = ["_pc_SidebarTabBar_div_8d4b2eb4_25", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  const rootClasses = ["_pc_SidebarTabBar_div_ef9dd176_3", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
   return (
     <_rootTag ref={ref as React.Ref<never>} {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
-      <div className="_pc_SidebarTabBar_div_8d4b2eb4_23">
+      <div className="_pc_SidebarTabBar_div_ef9dd176_2">
         {props.tabs}
       </div>
       {props.actions}
@@ -49,7 +49,7 @@ export type BaseSidebarTabProps = {
 
 const _SidebarTab = React.forwardRef<HTMLElement, BaseSidebarTabProps>(function _SidebarTab(props, ref) {
   const _rootTag = (props.root?.as ?? "button") as React.ElementType;
-  const rootClasses = ["_pc_SidebarTab_button_8d4b2eb4_51", props.active ? "v-active" : "", props.hovered ? "v-hovered" : "", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  const rootClasses = ["_pc_SidebarTab_button_cac00b6d_0", props.active ? "v-active" : "", props.hovered ? "v-hovered" : "", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
   return (
     <_rootTag ref={ref as React.Ref<never>} type="button" {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
       {props.children}
@@ -75,12 +75,12 @@ export type BaseComponentDrillBarProps = {
 
 const _ComponentDrillBar = React.forwardRef<HTMLElement, BaseComponentDrillBarProps>(function _ComponentDrillBar(props, ref) {
   const _rootTag = (props.root?.as ?? "div") as React.ElementType;
-  const rootClasses = ["_pc_ComponentDrillBar_div_8d4b2eb4_76", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  const rootClasses = ["_pc_ComponentDrillBar_div_2100f635_1", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
   return (
     <_rootTag ref={ref as React.Ref<never>} {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
       {props.back}
       {props.icon}
-      <span className="_pc_ComponentDrillBar_span_8d4b2eb4_74">
+      <span className="_pc_ComponentDrillBar_span_2100f635_0">
         {props.title}
       </span>
       {props.action}
@@ -120,7 +120,7 @@ const _LayerRow = React.forwardRef<HTMLElement, BaseLayerRowProps>(function _Lay
   const _dropLineTag = (props.dropLine?.as ?? "div") as React.ElementType;
   const _labelTag = (props.label?.as ?? "span") as React.ElementType;
   const _rootTag = (props.root?.as ?? "div") as React.ElementType;
-  const rootClasses = ["_pc_LayerRow_div_8d4b2eb4_191", `v-${props.kind ?? "canvas"}`, props.selected ? "v-selected" : "", props.activeCanvas ? "v-activeCanvas" : "", props.emptySlot ? "v-emptySlot" : "", props.dim ? "v-dim" : "", `v-${props.drop ?? "none"}`, props.hovered ? "v-hovered" : "", props.focused ? "v-focused" : "", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  const rootClasses = ["_pc_LayerRow_div_c7bad4d1_3", `v-${props.kind ?? "canvas"}`, props.selected ? "v-selected" : "", props.activeCanvas ? "v-activeCanvas" : "", props.emptySlot ? "v-emptySlot" : "", props.dim ? "v-dim" : "", `v-${props.drop ?? "none"}`, props.hovered ? "v-hovered" : "", props.focused ? "v-focused" : "", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
   const rootStyle = {
     ...(props.depth !== undefined ? { "--pc-depth": props.depth } : {}),
     ...props.root?.style,
@@ -128,16 +128,16 @@ const _LayerRow = React.forwardRef<HTMLElement, BaseLayerRowProps>(function _Lay
   } as React.CSSProperties;
   return (
     <_rootTag ref={ref as React.Ref<never>} {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={rootStyle}>
-      <_dropLineTag {..._omit(props.dropLine as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_LayerRow_div_8d4b2eb4_152", props.dropLine?.className].filter(Boolean).join(" ")} />
+      <_dropLineTag {..._omit(props.dropLine as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_LayerRow_div_c7bad4d1_0", props.dropLine?.className].filter(Boolean).join(" ")} />
       {props.guides}
       {props.chevron}
       {props.icon}
-      <_labelTag {..._omit(props.label as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_LayerRow_span_8d4b2eb4_165", props.label?.className].filter(Boolean).join(" ")}>
+      <_labelTag {..._omit(props.label as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_LayerRow_span_c7bad4d1_1", props.label?.className].filter(Boolean).join(" ")}>
         {props.children}
       </_labelTag>
       {props.extra}
       {props.badge}
-      <div className="_pc_LayerRow_div_8d4b2eb4_190">
+      <div className="_pc_LayerRow_div_c7bad4d1_2">
         {props.actions}
       </div>
     </_rootTag>
@@ -164,15 +164,15 @@ export type BaseComponentDefRowProps = {
 const _ComponentDefRow = React.forwardRef<HTMLElement, BaseComponentDefRowProps>(function _ComponentDefRow(props, ref) {
   const _labelTag = (props.label?.as ?? "span") as React.ElementType;
   const _rootTag = (props.root?.as ?? "div") as React.ElementType;
-  const rootClasses = ["_pc_ComponentDefRow_div_8d4b2eb4_238", props.hovered ? "v-hovered" : "", props.focused ? "v-focused" : "", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  const rootClasses = ["_pc_ComponentDefRow_div_f4afbe54_2", props.hovered ? "v-hovered" : "", props.focused ? "v-focused" : "", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
   return (
     <_rootTag ref={ref as React.Ref<never>} {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
       {props.icon}
-      <_labelTag {..._omit(props.label as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_ComponentDefRow_span_8d4b2eb4_220", props.label?.className].filter(Boolean).join(" ")}>
+      <_labelTag {..._omit(props.label as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_ComponentDefRow_span_f4afbe54_0", props.label?.className].filter(Boolean).join(" ")}>
         {props.children}
       </_labelTag>
       {props.meta}
-      <div className="_pc_ComponentDefRow_div_8d4b2eb4_237">
+      <div className="_pc_ComponentDefRow_div_f4afbe54_1">
         {props.actions}
       </div>
     </_rootTag>
@@ -194,7 +194,7 @@ export type BaseRowIconActionProps = {
 
 const _RowIconAction = React.forwardRef<HTMLElement, BaseRowIconActionProps>(function _RowIconAction(props, ref) {
   const _rootTag = (props.root?.as ?? "button") as React.ElementType;
-  const rootClasses = ["_pc_RowIconAction_button_8d4b2eb4_267", `v-${props.tone ?? "neutral"}`, props.hovered ? "v-hovered" : "", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  const rootClasses = ["_pc_RowIconAction_button_c221bbe7_0", `v-${props.tone ?? "neutral"}`, props.hovered ? "v-hovered" : "", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
   return (
     <_rootTag ref={ref as React.Ref<never>} type="button" {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
       {props.children}

@@ -168,6 +168,22 @@ pub fn session_routes_inner(store: Arc<SessionStore>) -> Router {
             "/api/dotwork/sessions/{id}/conversations/{thread}",
             get(read_conversation).post(append_conversation),
         )
+        .route(
+            "/api/dotwork/sessions/{id}/room/threads",
+            get(list_room_threads).post(create_room_thread),
+        )
+        .route(
+            "/api/dotwork/sessions/{id}/room/threads/{thread_id}/messages",
+            get(list_room_messages).post(post_room_message),
+        )
+        .route(
+            "/api/dotwork/sessions/{id}/room/threads/{thread_id}/claim",
+            post(claim_room_thread),
+        )
+        .route(
+            "/api/dotwork/sessions/{id}/room/threads/{thread_id}/resolve",
+            post(resolve_room_thread),
+        )
         .route("/api/dotwork/sessions/{id}/brief", get(get_session_brief))
         .route(
             "/api/dotwork/sessions/{id}/simulate-input",
@@ -187,6 +203,14 @@ pub fn session_routes_inner(store: Arc<SessionStore>) -> Router {
         .route(
             "/api/dotwork/live/sessions/{id}/conversation",
             get(live_session_conversation),
+        )
+        .route(
+            "/api/dotwork/live/sessions/{id}/room/threads",
+            get(live_session_room_threads),
+        )
+        .route(
+            "/api/dotwork/live/sessions/{id}/room/messages",
+            get(live_session_room_messages),
         )
         .route(
             "/api/dotwork/live/sessions/{id}/staging",
@@ -860,6 +884,7 @@ async fn drive_session_ws(mut socket: WebSocket, store: Arc<SessionStore>, sessi
                                     });
                                 let presence = crate::observe::ParticipantPresence {
                                     id: participant_id.clone(),
+                                    connection_id: Some(participant_id.clone()),
                                     kind: crate::observe::ParticipantKind::Human,
                                     name,
                                     focus,
@@ -1845,6 +1870,200 @@ async fn feedback_events(
         }
     });
     Sse::new(ready.chain(updates)).keep_alive(KeepAlive::default())
+}
+
+#[derive(Deserialize)]
+struct LiveRoomThreadsParams {
+    #[serde(default)]
+    status: Option<String>,
+    #[serde(default)]
+    since: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct LiveRoomMessagesParams {
+    #[serde(default, alias = "threadId")]
+    thread_id: Option<String>,
+    #[serde(default)]
+    since: Option<String>,
+}
+
+fn parse_thread_status_opt(raw: Option<&str>) -> Option<crate::room::ThreadStatus> {
+    match raw.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
+        Some("open") => Some(crate::room::ThreadStatus::Open),
+        Some("resolved") => Some(crate::room::ThreadStatus::Resolved),
+        _ => None,
+    }
+}
+
+async fn live_session_room_threads(
+    State(store): State<Arc<SessionStore>>,
+    Path(id): Path<String>,
+    Query(params): Query<LiveRoomThreadsParams>,
+    headers: HeaderMap,
+) -> Response {
+    let since = params
+        .since
+        .filter(|s| !s.trim().is_empty())
+        .map(live_view::Cursor);
+    let view = crate::live_views::room_threads_live_view(store);
+    crate::live_views::deliver_live_view(
+        view,
+        crate::live_views::RoomThreadsQuery {
+            session_id: id,
+            status: parse_thread_status_opt(params.status.as_deref()),
+        },
+        since,
+        &headers,
+    )
+    .await
+}
+
+async fn live_session_room_messages(
+    State(store): State<Arc<SessionStore>>,
+    Path(id): Path<String>,
+    Query(params): Query<LiveRoomMessagesParams>,
+    headers: HeaderMap,
+) -> Response {
+    let since = params
+        .since
+        .filter(|s| !s.trim().is_empty())
+        .map(live_view::Cursor);
+    let view = crate::live_views::room_messages_live_view(store);
+    crate::live_views::deliver_live_view(
+        view,
+        crate::live_views::RoomMessagesQuery {
+            session_id: id,
+            thread_id: params.thread_id.filter(|s| !s.trim().is_empty()),
+        },
+        since,
+        &headers,
+    )
+    .await
+}
+
+async fn list_room_threads(
+    State(store): State<Arc<SessionStore>>,
+    Path(id): Path<String>,
+    Query(params): Query<LiveRoomThreadsParams>,
+) -> impl IntoResponse {
+    match store.list_room_threads(&id, parse_thread_status_opt(params.status.as_deref())) {
+        Ok(threads) => (StatusCode::OK, Json(json!({ "ok": true, "threads": threads }))),
+        Err(e) => (StatusCode::NOT_FOUND, Json(json!({ "ok": false, "error": e }))),
+    }
+}
+
+async fn create_room_thread(
+    State(store): State<Arc<SessionStore>>,
+    Path(id): Path<String>,
+    Json(body): Json<Value>,
+) -> impl IntoResponse {
+    let ctx = crate::room::CallContext::local_human();
+    let thread_id = body
+        .get("id")
+        .or_else(|| body.get("threadId"))
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let anchor = body
+        .get("anchor")
+        .filter(|v| !v.is_null())
+        .and_then(|v| serde_json::from_value::<crate::room::ThreadAnchor>(v.clone()).ok());
+    let text = body
+        .get("text")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let message_id = body
+        .get("messageId")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    match store.create_room_thread(&id, thread_id, anchor, ctx.actor, text, message_id) {
+        Ok((thread, message)) => (
+            StatusCode::OK,
+            Json(json!({ "ok": true, "thread": thread, "message": message })),
+        ),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": e }))),
+    }
+}
+
+async fn list_room_messages(
+    State(store): State<Arc<SessionStore>>,
+    Path((id, thread_id)): Path<(String, String)>,
+) -> impl IntoResponse {
+    let filter = if thread_id == "*" || thread_id == "all" {
+        None
+    } else {
+        Some(thread_id.as_str())
+    };
+    match store.list_room_messages(&id, filter) {
+        Ok(messages) => (StatusCode::OK, Json(json!({ "ok": true, "messages": messages }))),
+        Err(e) => (StatusCode::NOT_FOUND, Json(json!({ "ok": false, "error": e }))),
+    }
+}
+
+async fn post_room_message(
+    State(store): State<Arc<SessionStore>>,
+    Path((id, thread_id)): Path<(String, String)>,
+    Json(body): Json<Value>,
+) -> impl IntoResponse {
+    let ctx = crate::room::CallContext::local_human();
+    let text = body
+        .get("text")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    if text.trim().is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": "text is required" })),
+        );
+    }
+    let message_id = body
+        .get("id")
+        .or_else(|| body.get("messageId"))
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    match store.post_room_message(
+        &id,
+        &thread_id,
+        ctx.actor,
+        text,
+        message_id,
+        None,
+        Vec::new(),
+        Vec::new(),
+    ) {
+        Ok(message) => (StatusCode::OK, Json(json!({ "ok": true, "message": message }))),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": e }))),
+    }
+}
+
+async fn claim_room_thread(
+    State(store): State<Arc<SessionStore>>,
+    Path((id, thread_id)): Path<(String, String)>,
+    Json(body): Json<Value>,
+) -> impl IntoResponse {
+    let ctx = crate::room::CallContext::local_human();
+    let ttl_ms = body.get("ttlMs").and_then(Value::as_u64).unwrap_or(60_000);
+    match store.claim_room_thread(&id, &thread_id, &ctx.actor, ttl_ms) {
+        Ok(lease) => (StatusCode::OK, Json(json!({ "ok": true, "lease": lease }))),
+        Err(e) => (StatusCode::CONFLICT, Json(json!({ "ok": false, "error": e }))),
+    }
+}
+
+async fn resolve_room_thread(
+    State(store): State<Arc<SessionStore>>,
+    Path((id, thread_id)): Path<(String, String)>,
+    Json(body): Json<Value>,
+) -> impl IntoResponse {
+    let ctx = crate::room::CallContext::local_human();
+    let status = parse_thread_status_opt(body.get("status").and_then(Value::as_str))
+        .unwrap_or(crate::room::ThreadStatus::Resolved);
+    let expected_version = body.get("expectedVersion").and_then(Value::as_u64);
+    let lease_token = body.get("leaseToken").and_then(Value::as_u64);
+    match store.resolve_room_thread(&id, &thread_id, &ctx.actor, status, expected_version, lease_token) {
+        Ok(thread) => (StatusCode::OK, Json(json!({ "ok": true, "thread": thread }))),
+        Err(e) => (StatusCode::CONFLICT, Json(json!({ "ok": false, "error": e }))),
+    }
 }
 
 #[derive(Deserialize)]

@@ -207,6 +207,9 @@ pub struct DotprojArchive {
     pub engine_files: BTreeMap<String, String>,
     /// Map of thread name -> reference-based chat messages (`conversations/<thread>.jsonl`).
     pub conversation_logs: BTreeMap<String, Vec<ConversationMessage>>,
+    /// Unified Multiplayer Design Room threads (`room/threads.json`) & append-only messages (`room/messages.jsonl`).
+    pub room_threads_json: Option<String>,
+    pub room_messages_jsonl: Option<String>,
 }
 
 fn fixed_time() -> DateTime {
@@ -314,6 +317,8 @@ impl DotprojArchive {
             code_files: BTreeMap::new(),
             engine_files: BTreeMap::new(),
             conversation_logs: BTreeMap::new(),
+            room_threads_json: None,
+            room_messages_jsonl: None,
         }
     }
 
@@ -432,13 +437,21 @@ impl DotprojArchive {
                 zip.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
             }
 
-            // 5. Embedded conversation JSONL logs
+            // 5. Embedded conversation JSONL logs + unified Room state (`room/`)
             for (thread, msgs) in &self.conversation_logs {
                 let clean = sanitize_entry_name(thread);
                 let path = format!("conversations/{clean}.jsonl");
                 let bytes = encode_jsonl(msgs)?;
                 zip.start_file(path, deflated).map_err(|e| e.to_string())?;
                 zip.write_all(&bytes).map_err(|e| e.to_string())?;
+            }
+            if let Some(ref raw) = self.room_threads_json {
+                zip.start_file("room/threads.json", deflated).map_err(|e| e.to_string())?;
+                zip.write_all(raw.as_bytes()).map_err(|e| e.to_string())?;
+            }
+            if let Some(ref raw) = self.room_messages_jsonl {
+                zip.start_file("room/messages.jsonl", deflated).map_err(|e| e.to_string())?;
+                zip.write_all(raw.as_bytes()).map_err(|e| e.to_string())?;
             }
 
             // 6. Embedded sources & derived intermediates
@@ -559,6 +572,20 @@ impl DotprojArchive {
             }
             std::fs::write(dst, encode_jsonl(msgs)?).map_err(|e| e.to_string())?;
         }
+        if let Some(ref raw) = self.room_threads_json {
+            let dst = dir.join("room").join("threads.json");
+            if let Some(p) = dst.parent() {
+                std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
+            }
+            std::fs::write(dst, raw.as_bytes()).map_err(|e| e.to_string())?;
+        }
+        if let Some(ref raw) = self.room_messages_jsonl {
+            let dst = dir.join("room").join("messages.jsonl");
+            if let Some(p) = dst.parent() {
+                std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
+            }
+            std::fs::write(dst, raw.as_bytes()).map_err(|e| e.to_string())?;
+        }
         for (rel, bytes) in &self.sources_files {
             let Ok(clean) = sanitize_rel_subpath(rel, "sources/") else {
                 continue;
@@ -640,6 +667,8 @@ impl DotprojArchive {
                 }
             }
         }
+        let room_threads_json = std::fs::read_to_string(dir.join("room").join("threads.json")).ok();
+        let room_messages_jsonl = std::fs::read_to_string(dir.join("room").join("messages.jsonl")).ok();
         Ok(Self {
             manifest,
             preview_png,
@@ -650,6 +679,8 @@ impl DotprojArchive {
             code_files,
             engine_files,
             conversation_logs,
+            room_threads_json,
+            room_messages_jsonl,
         })
     }
 
@@ -751,6 +782,8 @@ impl DotprojArchive {
         let mut code_files = BTreeMap::new();
         let mut engine_files = BTreeMap::new();
         let mut conversation_logs = BTreeMap::new();
+        let mut room_threads_json: Option<String> = None;
+        let mut room_messages_jsonl: Option<String> = None;
 
         for i in 0..archive.len() {
             let mut file = archive.by_index(i).map_err(|e| e.to_string())?;
@@ -801,6 +834,16 @@ impl DotprojArchive {
                         }
                     }
                 }
+            } else if name == "room/threads.json" {
+                let buf = read_bounded(&mut file, &mut total_extracted)?;
+                if let Ok(text) = String::from_utf8(buf) {
+                    room_threads_json = Some(text);
+                }
+            } else if name == "room/messages.jsonl" {
+                let buf = read_bounded(&mut file, &mut total_extracted)?;
+                if let Ok(text) = String::from_utf8(buf) {
+                    room_messages_jsonl = Some(text);
+                }
             }
         }
 
@@ -814,6 +857,8 @@ impl DotprojArchive {
             code_files,
             engine_files,
             conversation_logs,
+            room_threads_json,
+            room_messages_jsonl,
         })
     }
 }

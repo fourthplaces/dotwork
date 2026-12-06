@@ -63,6 +63,15 @@ impl FieldPath {
         Self::new(segs)
     }
 
+    pub fn pc_file(rel_path: &str) -> Self {
+        let clean = rel_path.trim_start_matches('/').trim_start_matches("pc/");
+        Self::new(vec!["pc".to_string(), clean.to_string()])
+    }
+
+    pub fn room_thread(thread_id: &str) -> Self {
+        Self::new(vec!["thread".to_string(), thread_id.trim().to_string()])
+    }
+
     pub fn design_param(design_id: &str, param: &str) -> Self {
         let bare = param.strip_prefix("param.").unwrap_or(param);
         Self::new(vec![
@@ -127,6 +136,9 @@ impl Actor {
         if let Some(rest) = trimmed.strip_prefix("agent:") {
             return Self::new(trimmed, ParticipantKind::Agent, rest);
         }
+        if let Some(rest) = trimmed.strip_prefix("mcp:") {
+            return Self::new(trimmed, ParticipantKind::Agent, rest);
+        }
         if let Some(rest) = trimmed.strip_prefix("tool:") {
             return Self::new(trimmed, ParticipantKind::Tool, rest);
         }
@@ -183,6 +195,15 @@ pub enum StateOp {
         #[serde(flatten)]
         op: paperclip::MutationOp,
     },
+    /// Full-file Paperclip write routed through the unified reconciler (locks, leases, base_rev, inverse undo).
+    PcReplace {
+        path: String,
+        content: String,
+    },
+    /// Inverse op for removing a newly created `.pc` file on selective revert / undo.
+    PcRemove {
+        path: String,
+    },
     Design {
         design_id: String,
         #[serde(flatten)]
@@ -194,6 +215,7 @@ impl StateOp {
     pub fn field_path(&self) -> FieldPath {
         match self {
             StateOp::Pc { path, op } => FieldPath::pc_field(path, op),
+            StateOp::PcReplace { path, .. } | StateOp::PcRemove { path } => FieldPath::pc_file(path),
             StateOp::Design { design_id, op } => match op {
                 DesignFieldOp::SetParam { key, .. } | DesignFieldOp::RemoveParam { key } => {
                     FieldPath::design_param(design_id, key)
@@ -244,13 +266,17 @@ pub struct DeferredBatch {
     pub queued_at_ms: u64,
 }
 
-/// An ephemeral hold/lease on a [`FieldPath`] (e.g. while dragging an orb or scrubbing a dial).
+/// An ephemeral hold/lease on a [`FieldPath`] (e.g. while dragging an orb, scrubbing a dial, or
+/// claiming a Room comment thread). Carries a monotonic fencing `lease_token` so an expired worker
+/// can never renew or release a lease that another actor subsequently acquired.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FieldLease {
     pub id: String,
     pub path: FieldPath,
     pub holder: String,
+    #[serde(default)]
+    pub lease_token: u64,
     pub expires_at_ms: u64,
     #[serde(default)]
     pub deferred: Vec<DeferredBatch>,
@@ -413,16 +439,69 @@ impl SessionReconciler {
             return Ok(existing.clone());
         }
         self.next_lease_seq += 1;
-        let id = format!("lease-{}", self.next_lease_seq);
+        let token = self.next_lease_seq;
+        let id = format!("lease-{token}");
         let lease = FieldLease {
             id: id.clone(),
             path,
             holder,
+            lease_token: token,
             expires_at_ms: now_ms.saturating_add(ttl_ms.max(500)),
             deferred: Vec::new(),
         };
         self.leases.insert(id, lease.clone());
         Ok(lease)
+    }
+
+    /// Verify a caller still owns an active lease with the exact fencing `lease_token`.
+    pub fn verify_lease(
+        &mut self,
+        path: &FieldPath,
+        holder: &str,
+        lease_token: u64,
+        now_ms: u64,
+    ) -> Result<&FieldLease, FieldConflict> {
+        self.prune_expired_leases(now_ms);
+        if let Some(lease) = self.leases.values().find(|l| &l.path == path) {
+            if lease.holder == holder && lease.lease_token == lease_token {
+                return Ok(lease);
+            }
+            return Err(FieldConflict {
+                path: path.display(),
+                detail: ConflictReason::HeldByLease {
+                    lease_id: lease.id.clone(),
+                    lease_path: lease.path.display(),
+                    holder: lease.holder.clone(),
+                },
+            });
+        }
+        Err(FieldConflict {
+            path: path.display(),
+            detail: ConflictReason::HeldByLease {
+                lease_id: String::new(),
+                lease_path: path.display(),
+                holder: "expired".to_string(),
+            },
+        })
+    }
+
+    /// Release a lease only if the caller presents the active `holder` and fencing `lease_token`.
+    pub fn release_fenced_lease(
+        &mut self,
+        path: &FieldPath,
+        holder: &str,
+        lease_token: u64,
+        now_ms: u64,
+    ) -> Result<(FieldLease, Vec<DeferredBatch>), FieldConflict> {
+        let lease_id = self.verify_lease(path, holder, lease_token, now_ms)?.id.clone();
+        let (lease, deferred) = self.release_lease(&lease_id).expect("verified lease exists");
+        Ok((lease, deferred))
+    }
+
+    /// Look up the currently active lease on an exact [`FieldPath`], pruning expired leases first.
+    pub fn active_lease_for(&mut self, path: &FieldPath, now_ms: u64) -> Option<FieldLease> {
+        self.prune_expired_leases(now_ms);
+        self.leases.values().find(|l| &l.path == path).cloned()
     }
 
     /// Release a lease and return any deferred batches queued while it was held.

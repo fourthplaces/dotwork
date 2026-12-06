@@ -29,6 +29,7 @@ use tokio::sync::broadcast::error::RecvError;
 use crate::dotproj::ConversationMessage;
 use crate::feedback::{FeedbackItem, FeedbackStatus};
 use crate::observe::StagingSet;
+use crate::room::{RoomMessage, RoomThread, ThreadStatus};
 use crate::sessions::SessionStore;
 
 /// Derives a 32-byte HMAC-SHA256 cursor signing key from `DOTWORK_CURSOR_KEY` (if set)
@@ -78,23 +79,86 @@ pub struct PcTreeQuery {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct RoomThreadsQuery {
+    pub session_id: String,
+    pub status: Option<ThreadStatus>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoomMessagesQuery {
+    pub session_id: String,
+    pub thread_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct FeedbackQuery {
     pub status: Option<FeedbackStatus>,
     pub limit: usize,
 }
 
-fn session_wakeups(store: Arc<SessionStore>, session_id: String) -> Wakeups {
+fn is_room_topic(event_type: &str) -> bool {
+    matches!(
+        event_type,
+        "room_thread_created"
+            | "room_thread_updated"
+            | "room_message_appended"
+            | "room_anchors_updated"
+            | "conversation_appended"
+            | "lease_acquired"
+            | "lease_released"
+            | "session_opened"
+            | "session_restored"
+            | "designer_turn"
+    )
+}
+
+fn is_pc_topic(event_type: &str) -> bool {
+    matches!(
+        event_type,
+        "pc_updated"
+            | "pc_stream_chunk"
+            | "reconcile_committed"
+            | "reconcile_reverted"
+            | "undo"
+            | "redo"
+            | "session_opened"
+            | "session_restored"
+            | "style_synthesized"
+            | "command"
+    )
+}
+
+fn is_staging_topic(event_type: &str) -> bool {
+    matches!(
+        event_type,
+        "staging_updated"
+            | "variation_proposed"
+            | "variation_previewed"
+            | "variation_applied"
+            | "variation_dismissed"
+            | "session_opened"
+            | "session_restored"
+    )
+}
+
+fn session_wakeups_for(
+    store: Arc<SessionStore>,
+    session_id: String,
+    matches_topic: fn(&str) -> bool,
+) -> Wakeups {
     let rx = store.subscribe();
     Box::pin(futures_util::stream::unfold(
-        (rx, session_id),
-        |(mut rx, sid)| async move {
+        (rx, session_id, matches_topic),
+        |(mut rx, sid, topic)| async move {
             loop {
                 match rx.recv().await {
-                    Ok(ev) if ev.session_id == sid => {
-                        return Some((Wakeup::Changed, (rx, sid)));
+                    Ok(ev) if ev.session_id == sid && topic(ev.event_type.as_str()) => {
+                        return Some((Wakeup::Changed, (rx, sid, topic)));
                     }
                     Ok(_) => continue,
-                    Err(RecvError::Lagged(_)) => return Some((Wakeup::CatchUp, (rx, sid))),
+                    Err(RecvError::Lagged(_)) => return Some((Wakeup::CatchUp, (rx, sid, topic))),
                     Err(RecvError::Closed) => return None,
                 }
             }
@@ -111,6 +175,62 @@ fn feedback_wakeups(store: Arc<SessionStore>) -> Wakeups {
             Err(RecvError::Closed) => None,
         }
     }))
+}
+
+/// Cursor-resumable LiveView of Room threads (both unanchored Chat `"main"` and anchored canvas
+/// comment pins) with live reconciler lease claims projected on read.
+pub fn room_threads_live_view(
+    store: Arc<SessionStore>,
+) -> Defined<RoomThreadsQuery, Vec<RoomThread>, Vec<Splice<RoomThread>>> {
+    let host = store.live_host().clone();
+    let read_store = store.clone();
+    let topic_store = store;
+    host.define(
+        Binding {
+            reader: "dotwork-local".to_string(),
+            authority_scope: "session".to_string(),
+            representation: "dotwork/room-threads/v1".to_string(),
+        },
+        move |q: RoomThreadsQuery| {
+            let st = read_store.clone();
+            Box::pin(async move {
+                st.list_room_threads(&q.session_id, q.status)
+                    .map_err(|_| ReadError::Revoked)
+            })
+        },
+        move |q: &RoomThreadsQuery| {
+            session_wakeups_for(topic_store.clone(), q.session_id.clone(), is_room_topic)
+        },
+        Some(Arc::new(ordered_list(|t: &RoomThread| t.id.clone()))),
+    )
+}
+
+/// Cursor-resumable LiveView of immutable Room messages (optionally filtered to one `thread_id`)
+/// with `ordered_list` splice diffs. Never wakes on presence/camera/PC ticks.
+pub fn room_messages_live_view(
+    store: Arc<SessionStore>,
+) -> Defined<RoomMessagesQuery, Vec<RoomMessage>, Vec<Splice<RoomMessage>>> {
+    let host = store.live_host().clone();
+    let read_store = store.clone();
+    let topic_store = store;
+    host.define(
+        Binding {
+            reader: "dotwork-local".to_string(),
+            authority_scope: "session".to_string(),
+            representation: "dotwork/room-messages/v1".to_string(),
+        },
+        move |q: RoomMessagesQuery| {
+            let st = read_store.clone();
+            Box::pin(async move {
+                st.list_room_messages(&q.session_id, q.thread_id.as_deref())
+                    .map_err(|_| ReadError::Revoked)
+            })
+        },
+        move |q: &RoomMessagesQuery| {
+            session_wakeups_for(topic_store.clone(), q.session_id.clone(), is_room_topic)
+        },
+        Some(Arc::new(ordered_list(|m: &RoomMessage| m.id.clone()))),
+    )
 }
 
 /// Cursor-resumable LiveView of a session conversation thread with `ordered_list` splice diffs.
@@ -133,7 +253,9 @@ pub fn conversation_live_view(
                     .map_err(|_| ReadError::Revoked)
             })
         },
-        move |q: &ConversationQuery| session_wakeups(topic_store.clone(), q.session_id.clone()),
+        move |q: &ConversationQuery| {
+            session_wakeups_for(topic_store.clone(), q.session_id.clone(), is_room_topic)
+        },
         Some(Arc::new(ordered_list(|m: &ConversationMessage| m.id.clone()))),
     )
 }
@@ -156,7 +278,9 @@ pub fn staging_live_view(store: Arc<SessionStore>) -> Defined<StagingQuery, Stag
                     .map_err(|_| ReadError::Revoked)
             })
         },
-        move |q: &StagingQuery| session_wakeups(topic_store.clone(), q.session_id.clone()),
+        move |q: &StagingQuery| {
+            session_wakeups_for(topic_store.clone(), q.session_id.clone(), is_staging_topic)
+        },
         None,
     )
 }
@@ -181,7 +305,9 @@ pub fn pc_tree_live_view(
                     .map_err(|_| ReadError::Revoked)
             })
         },
-        move |q: &PcTreeQuery| session_wakeups(topic_store.clone(), q.session_id.clone()),
+        move |q: &PcTreeQuery| {
+            session_wakeups_for(topic_store.clone(), q.session_id.clone(), is_pc_topic)
+        },
         None,
     )
 }

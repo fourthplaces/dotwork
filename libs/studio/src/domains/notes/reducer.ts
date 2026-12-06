@@ -115,13 +115,112 @@ export const notesReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) =
       }
       return;
     }
+    case 'notes/roomSynced': {
+      const existingSeeds = ns.items.filter((n) => n.isSeed);
+      const msgsByThread = new Map<string, typeof event.messages>();
+      for (const m of event.messages) {
+        const list = msgsByThread.get(m.threadId) ?? [];
+        list.push(m);
+        msgsByThread.set(m.threadId, list);
+      }
+
+      const projected: NoteItem[] = [];
+      for (const thread of event.threads) {
+        const tMsgs = msgsByThread.get(thread.id) ?? [];
+        if (thread.anchor) {
+          const first = tMsgs[0];
+          const rest = tMsgs.slice(1);
+          const anchor = thread.anchor;
+          const pinCoords =
+            anchor.surface === 'html'
+              ? { x: anchor.localUv[0], y: anchor.localUv[1] }
+              : { x: anchor.localUv[0], y: anchor.localUv[1] };
+          const entityId =
+            anchor.surface === 'html'
+              ? anchor.component || anchor.instancePath || null
+              : anchor.entityId ?? null;
+          projected.push({
+            id: thread.id,
+            projectId: event.projectId,
+            entityId,
+            pin: pinCoords,
+            anchor,
+            threadVersion: thread.version,
+            activeClaim: thread.activeClaim ?? null,
+            isRoomBacked: true,
+            resolved: thread.status === 'resolved',
+            text: first?.text ?? (anchor.surface === 'html' && anchor.component ? `Comment on ${anchor.component}` : 'Canvas comment'),
+            at: (first?.atMs ?? thread.createdAtMs) ? new Date(first?.atMs ?? thread.createdAtMs).toISOString() : event.at,
+            replies: rest.map((m) => ({
+              id: m.id,
+              author: m.actor.kind === 'human' ? 'user' : 'designer',
+              text: m.actor.kind !== 'human' && m.actor.name ? `${m.actor.name}: ${m.text}` : m.text,
+              at: m.atMs ? new Date(m.atMs).toISOString() : event.at,
+              ...(m.quickReplies && m.quickReplies.length > 0 ? { quickReplies: m.quickReplies } : {}),
+            })),
+          });
+        } else {
+          // Unanchored room thread (e.g. "main" Chat) — preserves humans, Chat agent, and external MCP agents.
+          for (const m of tMsgs) {
+            const msgAt = m.atMs ? new Date(m.atMs).toISOString() : event.at;
+            if (m.actor.kind === 'human') {
+              projected.push({
+                id: m.id,
+                projectId: event.projectId,
+                entityId: null,
+                isRoomBacked: true,
+                resolved: false,
+                text: m.text,
+                at: msgAt,
+                replies: [],
+              });
+            } else {
+              const last = projected[projected.length - 1];
+              const isReplyToLastHuman =
+                last && !last.pin && last.isRoomBacked && last.replies.length === 0;
+              const replyObj = {
+                id: m.id,
+                author: 'designer' as const,
+                text: m.actor.name && m.actor.name !== 'Chat Designer' ? `${m.actor.name}: ${m.text}` : m.text,
+                at: msgAt,
+                ...(m.quickReplies && m.quickReplies.length > 0 ? { quickReplies: m.quickReplies } : {}),
+              };
+              if (isReplyToLastHuman) {
+                last.replies.push(replyObj);
+              } else {
+                projected.push({
+                  id: m.id,
+                  projectId: event.projectId,
+                  entityId: null,
+                  isRoomBacked: true,
+                  txId: m.txId ?? null,
+                  resolved: false,
+                  text: m.actor.name || 'Room update',
+                  at: msgAt,
+                  replies: [replyObj],
+                });
+              }
+            }
+          }
+        }
+      }
+
+      const projectedIds = new Set(projected.map((n) => n.id));
+      // Keep any in-flight optimistic local items that have not yet echoed back from the Room stream.
+      const pendingLocal = ns.items.filter(
+        (n) => !n.isSeed && !n.isRoomBacked && !projectedIds.has(n.id),
+      );
+      ns.items = [...existingSeeds, ...projected, ...pendingLocal];
+      ensureProjectSeed(draft, draft.workspace.openProjectId, event.at);
+      return;
+    }
     case 'ui/pinSubmitted': {
       ns.items.push({
-        id: `note-${event.id}`,
+        id: `pin-${event.id}`,
         projectId: event.projectId,
         entityId: event.entityId,
-        stage: 'particles',
         pin: { x: event.x, y: event.y },
+        anchor: event.anchor ?? null,
         isRule: event.isRule,
         resolved: false,
         text: event.text,
@@ -130,8 +229,25 @@ export const notesReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) =
       });
       return;
     }
+    case 'ui/pinResolved': {
+      const note = ns.items.find((n) => n.id === event.threadId);
+      if (note) {
+        note.resolved = event.resolved;
+      }
+      return;
+    }
     case 'ui/messageSubmitted': {
-      if (!event.pinId) {
+      if (event.pinId) {
+        const pin = ns.items.find((n) => n.id === event.pinId);
+        if (pin) {
+          pin.replies.push({
+            id: `msg-${event.id}`,
+            author: 'user',
+            text: event.text,
+            at: event.at,
+          });
+        }
+      } else {
         ns.items.push({
           id: `note-${event.id}`,
           projectId: event.projectId,
@@ -151,9 +267,6 @@ export const notesReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) =
       const note = ns.items.find((n) => n.id === event.noteId);
       if (note) {
         note.replies.push(event.reply);
-        if (event.reply.author === 'designer' && note.pin) {
-          note.resolved = true;
-        }
       }
       return;
     }

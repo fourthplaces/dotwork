@@ -8,6 +8,11 @@ export type StagePinItem = {
   index: number;
   x: number;
   y: number;
+  /** Infinite-canvas world coordinates (when present, overrides normalized `x`/`y` * `stageSize`). */
+  worldX?: number;
+  worldY?: number;
+  orphaned?: boolean;
+  claimedBy?: string | null;
   active: boolean;
   label: string;
 };
@@ -15,6 +20,8 @@ export type StagePinItem = {
 export type StageDraftPin = {
   x: number;
   y: number;
+  worldX?: number;
+  worldY?: number;
   entityName: string | null;
 };
 
@@ -101,15 +108,32 @@ export function ToolsLayer(props: ToolsLayerProps) {
       ) : null}
 
       {props.pins.map((pin) => {
-        const px = pin.x * props.stageSize.width * props.transform.z + props.transform.x;
-        const py = pin.y * props.stageSize.height * props.transform.z + props.transform.y;
+        const px =
+          pin.worldX != null
+            ? pin.worldX * props.transform.z + props.transform.x
+            : pin.x * props.stageSize.width * props.transform.z + props.transform.x;
+        const py =
+          pin.worldY != null
+            ? pin.worldY * props.transform.z + props.transform.y
+            : pin.y * props.stageSize.height * props.transform.z + props.transform.y;
+        const badgeTitle = [
+          pin.label,
+          pin.claimedBy ? `Claimed by ${pin.claimedBy}` : null,
+          pin.orphaned ? '(orphaned anchor)' : null,
+        ]
+          .filter(Boolean)
+          .join(' · ');
         return (
           <button
             key={pin.id}
             type="button"
             className={`dw-pin-marker${pin.active ? ' dw-pin-marker--active' : ''}`}
-            style={{ left: `${px}px`, top: `${py}px` }}
-            title={pin.label}
+            style={{
+              left: `${px}px`,
+              top: `${py}px`,
+              ...(pin.orphaned ? { opacity: 0.72, borderStyle: 'dashed' } : {}),
+            }}
+            title={badgeTitle}
             onClick={(e) => {
               e.stopPropagation();
               props.onPinClick(pin.id);
@@ -124,8 +148,16 @@ export function ToolsLayer(props: ToolsLayerProps) {
         <div
           className="dw-pin-bubble"
           style={{
-            left: `${props.draftPin.x * props.stageSize.width * props.transform.z + props.transform.x}px`,
-            top: `${props.draftPin.y * props.stageSize.height * props.transform.z + props.transform.y}px`,
+            left: `${
+              props.draftPin.worldX != null
+                ? props.draftPin.worldX * props.transform.z + props.transform.x
+                : props.draftPin.x * props.stageSize.width * props.transform.z + props.transform.x
+            }px`,
+            top: `${
+              props.draftPin.worldY != null
+                ? props.draftPin.worldY * props.transform.z + props.transform.y
+                : props.draftPin.y * props.stageSize.height * props.transform.z + props.transform.y
+            }px`,
           }}
           onClick={(e) => e.stopPropagation()}
         >

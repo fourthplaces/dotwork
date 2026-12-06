@@ -565,6 +565,12 @@ export const designerEngine: EngineCreator<DotworkState, DotworkEvent, DesignerE
         return;
       }
       if (event.type === 'ui/messageSubmitted') {
+        // Plain replies inside an anchored canvas comment thread stay open in the Room unless
+        // the user explicitly invokes `@chat` (so humans or external MCP agents can collaborate
+        // without unrequested auto-replies).
+        if (event.pinId && !/\B@chat\b/i.test(event.text)) {
+          return;
+        }
         void runTurn(event);
       }
     },

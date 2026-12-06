@@ -1,7 +1,24 @@
+import type { RoomMessage, RoomThread, ThreadAnchor } from '../../session/types.ts';
 import type { AttachmentRef, NoteItem } from './state.ts';
 
 export type NotesEvent =
-  | { type: 'ui/pinSubmitted'; projectId: string; text: string; isRule: boolean; x: number; y: number; entityId: string | null }
+  | {
+      type: 'ui/pinSubmitted';
+      projectId: string;
+      text: string;
+      isRule: boolean;
+      x: number;
+      y: number;
+      worldX?: number;
+      worldY?: number;
+      anchor?: ThreadAnchor | null;
+      entityId: string | null;
+    }
+  | {
+      type: 'ui/pinResolved';
+      threadId: string;
+      resolved: boolean;
+    }
   | {
       type: 'ui/messageSubmitted';
       projectId: string;
@@ -20,6 +37,12 @@ export type NotesEvent =
       choiceId: string;
       choiceLabel?: string;
       choiceUrl?: string;
+    }
+  | {
+      type: 'notes/roomSynced';
+      projectId: string;
+      threads: RoomThread[];
+      messages: RoomMessage[];
     }
   | { type: 'store/notesLoaded'; items: NoteItem[] }
   | { type: 'store/notesSaved'; callId: string };

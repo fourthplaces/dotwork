@@ -810,7 +810,9 @@ async fn multimedia_attachment_ingest_mcp_synthesis_and_dotproj_roundtrip() {
     let conv_json: Value =
         serde_json::from_str(read_conv["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     let msgs = conv_json["messages"].as_array().unwrap();
-    assert!(msgs.len() >= 4, "expected attach + synth + pc + user note: {msgs:?}");
+    // Document commits (`project_write_pc`) belong in reconciler/transaction history rather than
+    // synthetic chat spam, so the room thread holds attach + synth + user note (>= 3).
+    assert!(msgs.len() >= 3, "expected attach + synth + user note: {msgs:?}");
 
     // 5. Export `.dotproj` ZIP and reopen into a brand-new SessionStore -> verify 100% persistence!
     let dotproj_bytes = store.export_dotproj(&sid, None).expect("export .dotproj");
@@ -2592,6 +2594,7 @@ public component StoryBook {
     );
     let presence = ParticipantPresence {
         id: "ws:human-1".to_string(),
+        connection_id: None,
         kind: ParticipantKind::Human,
         name: "Craig".to_string(),
         focus: Some(StudioFocus {
@@ -2947,6 +2950,7 @@ async fn universal_feedback_flywheel_enriches_persists_and_resolves_via_mcp() {
             &sid,
             ParticipantPresence {
                 id: "ws:human-1".to_string(),
+                connection_id: None,
                 kind: ParticipantKind::Human,
                 name: "Craig".to_string(),
                 focus: Some(StudioFocus {
@@ -3516,4 +3520,169 @@ public component StudioShowcase {
         cleared.focus.is_none(),
         "explicit None target must clear agent selection focus"
     );
+}
+
+#[tokio::test]
+async fn unified_room_threads_fenced_claims_anchor_orphaning_policy_and_enriched_brief() {
+    let store = SessionStore::new(
+        LlmDesignerProvider::from_env(),
+        AutoVisionProvider::from_env(),
+        false,
+    );
+    let (sid, _, _) = store
+        .open_session(OpenSessionInput {
+            title: Some("Room Integration".to_string()),
+            engine: Some("html".to_string()),
+            ..Default::default()
+        })
+        .expect("open session");
+
+    let tokens_pc = "public token surfaceBg \"#111114\"\npublic token inkPrimary \"#f4f4f6\"\n";
+    let main_pc = r#"target html
+import "./tokens.pc" as t
+
+public component Card {
+  prop title = "Demo"
+  render div {
+    style {
+      background: t.surfaceBg
+      color: t.inkPrimary
+      padding: 12px
+    }
+    text title
+    slot children
+  }
+}
+"#;
+    store.write_pc_file(&sid, "tokens.pc", tokens_pc, "mcp:antigravity").expect("tokens.pc");
+    store.write_pc_file(&sid, "main.pc", main_pc, "mcp:antigravity").expect("main.pc");
+
+    // 1. Create an anchored HTML comment thread + verify idempotency on message retry
+    let create_res = mcp::handle_rpc(
+        store.clone(),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "room_thread_create",
+                "arguments": {
+                    "sessionId": sid,
+                    "threadId": "pin-card-1",
+                    "anchor": {
+                        "surface": "html",
+                        "file": "main.pc",
+                        "component": "Card",
+                        "localUv": [0.5, 0.5],
+                        "worldFallback": [100.0, 120.0]
+                    },
+                    "text": "Padding feels tight on Card",
+                    "messageId": "op-msg-1"
+                }
+            }
+        }),
+    )
+    .await;
+    assert_eq!(create_res["result"]["isError"], false, "{create_res}");
+
+    // Duplicate messageId retry must NOT create a second message
+    let retry_res = mcp::handle_rpc(
+        store.clone(),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "room_message_post",
+                "arguments": {
+                    "sessionId": sid,
+                    "threadId": "pin-card-1",
+                    "text": "Duplicate retry text",
+                    "messageId": "op-msg-1"
+                }
+            }
+        }),
+    )
+    .await;
+    assert_eq!(retry_res["result"]["isError"], false, "{retry_res}");
+    assert_eq!(
+        store.list_room_messages(&sid, Some("pin-card-1")).unwrap().len(),
+        1,
+        "idempotent messageId must deduplicate retries"
+    );
+
+    // 2. Enriched session_brief exposes tokensByCategory, component slots/file, openThreads, truncation flag
+    let (brief, _) = store.brief_session(&sid, None, Some(4_000)).expect("brief");
+    assert_eq!(brief["openThreadCount"], 1);
+    assert_eq!(brief["pcOutlineTruncated"], false);
+    assert!(brief["tokensByCategory"]["surface"].is_array());
+    let card_comp = brief["components"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == "Card")
+        .expect("Card in brief");
+    assert_eq!(card_comp["file"], "main.pc");
+    assert_eq!(card_comp["slots"], json!(["children"]));
+
+    // 3. Fenced claim lease blocks stale token & competing actor, succeeds with real token
+    let claim_ctx = dotwork_server::room::CallContext::mcp_agent(
+        "antigravity",
+        "Antigravity",
+        "conn-a",
+        dotwork_server::room::ToolPolicy::Owner,
+    );
+    let claim_reply = mcp::dispatch_session_tool(
+        &store,
+        &claim_ctx,
+        "room_thread_claim",
+        json!({ "sessionId": sid, "threadId": "pin-card-1", "ttlMs": 30_000 }),
+    )
+    .await
+    .expect("claim");
+    let lease_token = claim_reply.first_json()["lease"]["leaseToken"].as_u64().unwrap();
+
+    let wrong_resolve = mcp::dispatch_session_tool(
+        &store,
+        &claim_ctx,
+        "room_thread_resolve",
+        json!({ "sessionId": sid, "threadId": "pin-card-1", "leaseToken": lease_token + 99 }),
+    )
+    .await;
+    assert!(wrong_resolve.is_err(), "stale leaseToken must be rejected");
+
+    let scoped_ctx = dotwork_server::room::CallContext::chat_agent(
+        "turn-1",
+        dotwork_server::room::ToolPolicy::ScopedAgent,
+    );
+    let blocked_code = mcp::dispatch_session_tool(
+        &store,
+        &scoped_ctx,
+        "dotwork_write_code",
+        json!({ "sessionId": sid, "path": "behavior.js", "content": "alert(1)" }),
+    )
+    .await;
+    assert!(blocked_code.is_err(), "ScopedAgent must be denied dotwork_write_code");
+
+    let ok_resolve = mcp::dispatch_session_tool(
+        &store,
+        &claim_ctx,
+        "room_thread_resolve",
+        json!({ "sessionId": sid, "threadId": "pin-card-1", "leaseToken": lease_token, "expectedVersion": 1 }),
+    )
+    .await
+    .expect("resolve with matching leaseToken");
+    assert_eq!(ok_resolve.first_json()["thread"]["status"], "resolved");
+
+    // 4. Deleting Card in main.pc marks the HTML pin anchor explicitly orphaned
+    let renamed_pc = "target html\npublic component Other {\n  render div { text \"Other\" }\n}\n";
+    store.write_pc_file(&sid, "main.pc", renamed_pc, "mcp:antigravity").expect("rewrite main.pc");
+    let threads = store.list_room_threads(&sid, None).unwrap();
+    let pin = threads.iter().find(|t| t.id == "pin-card-1").unwrap();
+    match pin.anchor.as_ref().unwrap() {
+        dotwork_server::room::ThreadAnchor::Html { orphaned, .. } => {
+            assert!(orphaned, "deleted component anchor must be marked orphaned");
+        }
+        other => panic!("unexpected anchor: {other:?}"),
+    }
 }

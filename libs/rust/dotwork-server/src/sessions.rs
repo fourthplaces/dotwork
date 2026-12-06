@@ -43,6 +43,9 @@ use crate::reconciler::{
     Actor, ConflictPolicy, DesignFieldOp, FieldConflict, FieldLease, FieldPath, ReconcileDecision,
     ReconcileEntry, SessionReconciler, StateOp,
 };
+use crate::room::{
+    next_room_id, RoomMessage, RoomState, RoomThread, ThreadAnchor, ThreadStatus, MAIN_THREAD_ID,
+};
 use crate::vision::{VisionCapabilities, VisionOp, VisionProvider, VisionResult};
 use crate::workspace_reactors::{
     ReactorContext, ReactorReport, WorkspaceChangeReason, WorkspaceReactorRegistry,
@@ -106,11 +109,22 @@ pub struct ChatTurnOutcome {
 }
 
 #[derive(Debug, Clone)]
+pub struct StreamPcBuffer {
+    pub stream_id: String,
+    pub path: String,
+    pub actor_id: String,
+    pub base_rev: Option<u64>,
+    pub content: String,
+    pub updated_at_ms: u64,
+}
+
+#[derive(Debug, Clone)]
 pub struct Session {
     pub id: String,
     pub title: String,
     pub engine: Option<String>,
     pub render_module_id: Option<String>,
+    pub source_path: Option<PathBuf>,
     pub rev: u64,
     pub active_design_id: String,
     pub designs: Vec<SessionDesign>,
@@ -118,10 +132,11 @@ pub struct Session {
     pub pc_entries: Vec<PcEntrypoint>,
     pub workspace: WorkspaceDocumentStore,
     pub html_cache: BTreeMap<String, paperclip_html::HtmlCssOutput>,
-    /// Ephemeral live-streaming `.pc` buffers (for IDE typing / frontier-model token streaming)
-    /// overlaid before committing a single clean undoable checkpoint.
-    pub streaming_pc_buffers: BTreeMap<String, String>,
+    /// Ephemeral live-streaming `.pc` buffers keyed by `stream_id` so concurrent agents streaming
+    /// the same file never overwrite or commit each other's partial buffers.
+    pub streaming_pc_buffers: BTreeMap<String, StreamPcBuffer>,
     pub conversations: BTreeMap<String, Vec<ConversationMessage>>,
+    pub room: RoomState,
     pub focus: StudioFocus,
     pub awareness: AwarenessState,
     pub staging: StagingSet,
@@ -454,6 +469,41 @@ impl SessionStore {
         }
     }
 
+    /// Remove a connection-scoped presence entry (never drops sibling tabs or concurrent turns).
+    pub fn remove_presence_connection(
+        &self,
+        session_id: &str,
+        participant_id: &str,
+        connection_id: Option<&str>,
+    ) {
+        let now = now_epoch_ms();
+        let changed = {
+            let mut guard = self.sessions.write().expect("session lock");
+            if let Some(s) = guard.get_mut(session_id) {
+                let removed = s.awareness.remove_connection(participant_id, connection_id);
+                let pruned = s.awareness.prune_expired(now);
+                if removed || pruned {
+                    if let Some(human_focus) = s.awareness.primary_human_focus(now).cloned() {
+                        s.focus = human_focus;
+                    }
+                    Some((s.rev, s.awareness.active_list(now)))
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        };
+        if let Some((rev, list)) = changed {
+            self.emit(
+                session_id,
+                "presence_changed",
+                rev,
+                json!({ "participants": list }),
+            );
+        }
+    }
+
     /// Convenience helper for AI agents (built-in Chat, MCP callers, CLI tools) to publish live
     /// co-presence activity atomically under one lock without wiping existing canvas selection.
     pub fn set_agent_activity(
@@ -464,12 +514,26 @@ impl SessionStore {
         activity: ParticipantActivity,
         ttl_ms: Option<u64>,
     ) {
+        self.set_agent_activity_connection(session_id, agent_id, None, name, activity, ttl_ms);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_agent_activity_connection(
+        &self,
+        session_id: &str,
+        agent_id: &str,
+        connection_id: Option<&str>,
+        name: &str,
+        activity: ParticipantActivity,
+        ttl_ms: Option<u64>,
+    ) {
         let now = now_epoch_ms();
         let emitted = {
             let mut guard = self.sessions.write().expect("session lock");
             guard.get_mut(session_id).map(|s| {
-                s.awareness.patch_activity(
+                s.awareness.patch_activity_connection(
                     agent_id,
+                    connection_id,
                     ParticipantKind::Agent,
                     name.to_string(),
                     activity,
@@ -502,6 +566,30 @@ impl SessionStore {
         activity: ParticipantActivity,
         ttl_ms: Option<u64>,
     ) {
+        self.set_agent_selection_connection(
+            session_id,
+            agent_id,
+            None,
+            name,
+            target_id,
+            target_label,
+            activity,
+            ttl_ms,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_agent_selection_connection(
+        &self,
+        session_id: &str,
+        agent_id: &str,
+        connection_id: Option<&str>,
+        name: &str,
+        target_id: Option<String>,
+        target_label: Option<String>,
+        activity: ParticipantActivity,
+        ttl_ms: Option<u64>,
+    ) {
         let focus = target_id.as_ref().map(|tid| StudioFocus {
             selected_layer_id: Some(tid.clone()),
             selected_entity_id: Some(tid.clone()),
@@ -510,6 +598,7 @@ impl SessionStore {
         });
         let presence = ParticipantPresence {
             id: agent_id.to_string(),
+            connection_id: connection_id.map(str::to_string),
             kind: ParticipantKind::Agent,
             name: name.to_string(),
             focus,
@@ -640,6 +729,9 @@ impl SessionStore {
         let mut code_files = BTreeMap::new();
         let mut engine_files = BTreeMap::new();
         let mut conversations = BTreeMap::new();
+        let mut room_threads_json: Option<String> = None;
+        let mut room_messages_jsonl: Option<String> = None;
+        let session_source_path = input.source_path.clone();
 
         let loaded_proj: Option<DotprojArchive> = if let Some(proj_bytes) =
             input.dotproj_bytes.filter(|b| !b.is_empty())
@@ -674,6 +766,8 @@ impl SessionStore {
             code_files = proj.code_files;
             engine_files = proj.engine_files;
             conversations = proj.conversation_logs;
+            room_threads_json = proj.room_threads_json;
+            room_messages_jsonl = proj.room_messages_jsonl;
             for entry in &proj.manifest.designs {
                 if let Some(raw) = proj.design_bundles.get(&entry.id) {
                     let design = design_from_dotwork_bytes(raw, Some(&entry.id), Some(&entry.name))?;
@@ -800,11 +894,23 @@ impl SessionStore {
             let _ = workspace.seed_blob("preview.png", prev, Some("image/png"), Some(RetentionPolicy::Versioned));
         }
 
+        let mut room = RoomState::new();
+        if room_threads_json.is_some() || room_messages_jsonl.is_some() {
+            room.hydrate_from_encoded(room_threads_json.as_deref(), room_messages_jsonl.as_deref());
+        }
+        if !conversations.is_empty() {
+            room.hydrate_from_legacy(&conversations);
+        }
+        if let Some(ref sp) = session_source_path {
+            room.load_from_dotproj_dir(sp);
+        }
+
         let mut session = Session {
             id: id.clone(),
             title,
             engine,
             render_module_id,
+            source_path: session_source_path,
             rev: 1,
             active_design_id,
             designs,
@@ -814,6 +920,7 @@ impl SessionStore {
             html_cache: BTreeMap::new(),
             streaming_pc_buffers: BTreeMap::new(),
             conversations,
+            room,
             focus: StudioFocus::default(),
             awareness: AwarenessState::default(),
             staging: StagingSet::default(),
@@ -1529,6 +1636,16 @@ impl SessionStore {
         archive.engine_files = session.workspace.text_map_under("engines/");
         archive.manifest.conversations = session.conversations.keys().cloned().collect();
         archive.conversation_logs = session.conversations.clone();
+        archive.room_threads_json = session
+            .room
+            .encode_threads_json()
+            .ok()
+            .and_then(|b| String::from_utf8(b).ok());
+        archive.room_messages_jsonl = session
+            .room
+            .encode_messages_jsonl()
+            .ok()
+            .and_then(|b| String::from_utf8(b).ok());
         archive.manifest.active_design_id = if session.active_design_id.is_empty() {
             None
         } else {
@@ -1678,10 +1795,7 @@ impl SessionStore {
                     style_id: None,
                     quick_replies: Vec::new(),
                 };
-                s.conversations
-                    .entry("main".to_string())
-                    .or_default()
-                    .push(msg);
+                s.record_room_legacy_message(MAIN_THREAD_ID, msg);
             }
 
             (added, suggestions, s.rev, s.snapshot_json())
@@ -1817,11 +1931,10 @@ impl SessionStore {
                     .iter()
                     .filter_map(|p| p.strip_prefix("pc/").map(str::to_string))
                     .collect();
-                s.conversations
-                    .entry("main".to_string())
-                    .or_default()
-                    .push(ConversationMessage {
-                        id: format!("msg-{}", now_epoch_ms()),
+                s.record_room_legacy_message(
+                    MAIN_THREAD_ID,
+                    ConversationMessage {
+                        id: next_room_id("msg"),
                         at_ms: now_epoch_ms(),
                         role: "assistant".to_string(),
                         author,
@@ -1835,7 +1948,8 @@ impl SessionStore {
                         rev: Some(s.rev),
                         style_id: None,
                         quick_replies: Vec::new(),
-                    });
+                    },
+                );
             }
             (commit, report, s.snapshot_json())
         };
@@ -2115,10 +2229,7 @@ impl SessionStore {
                 style_id: Some(synth.style_id.clone()),
                 quick_replies: synth.quick_replies.clone(),
             };
-            s.conversations
-                .entry("main".to_string())
-                .or_default()
-                .push(msg);
+            s.record_room_legacy_message(MAIN_THREAD_ID, msg);
 
             if !synth.staged_variations.is_empty() {
                 s.staging = StagingSet {
@@ -2168,8 +2279,8 @@ impl SessionStore {
     }
 
     /// Write or update a `.pc` source file inside the session's `pc/` directory via the unified
-    /// [`WorkspaceDocumentStore`], running all matching [`WorkspaceReactor`]s (Paperclip validation,
-    /// Brushwork `book.json` lowering, HTML VDOM/CSSOM incremental diffing, Skin token sync).
+    /// [`SessionReconciler`] + [`WorkspaceDocumentStore`] pipeline (enforcing locks, active leases,
+    /// `base_rev` conflict checks, algebraic inverse undo, and matching [`WorkspaceReactor`]s).
     pub fn write_pc_file(
         &self,
         session_id: &str,
@@ -2177,92 +2288,58 @@ impl SessionStore {
         content: &str,
         author: &str,
     ) -> Result<WritePcOutcome, String> {
+        self.write_pc_file_reconciled(
+            session_id,
+            rel_path,
+            content,
+            Actor::from_origin(author),
+            None,
+            ConflictPolicy::LastWriteWins,
+        )
+    }
+
+    pub fn write_pc_file_reconciled(
+        &self,
+        session_id: &str,
+        rel_path: &str,
+        content: &str,
+        actor: Actor,
+        base_rev: Option<u64>,
+        policy: ConflictPolicy,
+    ) -> Result<WritePcOutcome, String> {
         let clean = rel_path.trim_start_matches('/').trim_start_matches("pc/");
         if clean.is_empty() || clean.contains("..") {
             return Err(format!("Invalid .pc path \"{rel_path}\"."));
         }
-        let parsed = paperclip::parse_document(content, clean).map_err(|e| e.to_string())?;
-        let target = parsed.effective_target().to_string();
-        let by = if author.eq_ignore_ascii_case("ai")
-            || author.eq_ignore_ascii_case("assistant")
-            || author.eq_ignore_ascii_case("mcp")
-        {
-            "ai"
-        } else {
-            "user"
-        };
-
-        let (rev, snap, report) = {
-            let mut guard = self.sessions.write().expect("session lock");
-            let s = guard
-                .get_mut(session_id)
-                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
-            let stem = Path::new(clean)
-                .file_stem()
-                .and_then(OsStr::to_str)
-                .unwrap_or("main")
-                .to_string();
-            if let Some(existing) = s.pc_entries.iter_mut().find(|e| e.path == clean) {
-                existing.target = target.clone();
-            } else {
-                s.pc_entries.push(PcEntrypoint {
-                    id: stem.clone(),
-                    path: clean.to_string(),
-                    target: target.clone(),
-                    label: stem,
-                    active: false,
-                });
-            }
-
-            let mut tx = WorkspaceTransaction::new(author, by, format!("Edited pc/{clean}"));
-            tx.style_id = s.last_style_id.clone();
-            tx.ops.push(DocOp::PutText {
-                path: format!("pc/{clean}"),
+        // Validate syntax up-front before touching the reconciler.
+        let _ = paperclip::parse_document(content, clean).map_err(|e| e.to_string())?;
+        let label = format!("Edited pc/{clean}");
+        let outcome = self.reconcile_batch(
+            session_id,
+            actor,
+            &label,
+            base_rev,
+            vec![StateOp::PcReplace {
+                path: clean.to_string(),
                 content: content.to_string(),
-                media_type: None,
-                retention: Some(RetentionPolicy::Versioned),
-            });
-            tx.next_meta = Some(s.capture_meta());
-            let commit = s.workspace.commit(tx)?;
-            s.rev = commit.rev;
-            let report = s.run_reactors(
-                &self.reactors,
-                &[format!("pc/{clean}")],
-                WorkspaceChangeReason::Commit,
-            );
-            s.conversations
-                .entry("main".to_string())
-                .or_default()
-                .push(ConversationMessage {
-                    id: format!("msg-{}", now_epoch_ms()),
-                    at_ms: now_epoch_ms(),
-                    role: "assistant".to_string(),
-                    author: author.to_string(),
-                    text: format!(
-                        "Updated `pc/{clean}` (target: `{target}`{}).",
-                        if report.hot_reloaded { ", hot-reloaded canvas" } else { "" }
-                    ),
-                    source_ids: Vec::new(),
-                    pc_files_touched: vec![clean.to_string()],
-                    rev: Some(s.rev),
-                    style_id: None,
-                    quick_replies: Vec::new(),
-                });
-            (s.rev, s.snapshot_json(), report)
-        };
-
-        for ev in &report.events {
-            self.emit(session_id, &ev.event_type, rev, ev.payload.clone());
+            }],
+            policy,
+        )?;
+        match outcome.status {
+            ReconcileStatus::Committed { .. } => outcome
+                .write_outcome
+                .ok_or_else(|| format!("Reconciler did not produce WritePcOutcome for pc/{clean}.")),
+            ReconcileStatus::Blocked { conflicts } => {
+                let first = conflicts
+                    .first()
+                    .map(|c| format!("{} ({:?})", c.path, c.detail))
+                    .unwrap_or_else(|| "conflict".to_string());
+                Err(format!("Write blocked by reconciler conflict on {first}."))
+            }
+            ReconcileStatus::Deferred { holder, lease_id, .. } => Err(format!(
+                "Write deferred: path pc/{clean} is currently leased by {holder} ({lease_id})."
+            )),
         }
-        Ok(WritePcOutcome {
-            snapshot: snap,
-            diagnostics: report.pc_diagnostics,
-            hot_reloaded: report.hot_reloaded,
-            html_output: report.html_output,
-            html_patches: report.html_patches,
-            html_patches_by_canvas: report.html_patches_by_canvas,
-            nodes: report.nodes,
-        })
     }
 
     /// Unified multiplayer & AI mutation pipeline: validates locks, leases, and path-level
@@ -2349,6 +2426,8 @@ impl SessionStore {
                 } => {
                     // Stage PC document edits per file so errors remain 100% atomic.
                     let mut staged_pc: BTreeMap<String, paperclip::Document> = BTreeMap::new();
+                    let mut staged_pc_raw: BTreeMap<String, String> = BTreeMap::new();
+                    let mut staged_pc_removed: Vec<String> = Vec::new();
                     let mut staged_designs = s.designs.clone();
                     let mut forward_applied: Vec<StateOp> = Vec::with_capacity(validated_ops.len());
                     let mut inverse_stack: Vec<StateOp> = Vec::with_capacity(validated_ops.len());
@@ -2367,9 +2446,12 @@ impl SessionStore {
                                     std::collections::btree_map::Entry::Occupied(e) => e.into_mut(),
                                     std::collections::btree_map::Entry::Vacant(e) => {
                                         let full = format!("pc/{clean}");
-                                        let src = s.workspace.read_text(&full).ok_or_else(|| {
-                                            format!("Paperclip file \"{full}\" not found in session.")
-                                        })?;
+                                        let src = staged_pc_raw
+                                            .remove(&clean)
+                                            .or_else(|| s.workspace.read_text(&full))
+                                            .ok_or_else(|| {
+                                                format!("Paperclip file \"{full}\" not found in session.")
+                                            })?;
                                         let parsed = paperclip::parse_document(&src, &clean)
                                             .map_err(|err| err.to_string())?;
                                         e.insert(parsed)
@@ -2389,6 +2471,59 @@ impl SessionStore {
                                     path: clean,
                                     op: inv_pc,
                                 });
+                            }
+                            StateOp::PcReplace { path, content } => {
+                                let clean = path
+                                    .trim_start_matches('/')
+                                    .trim_start_matches("pc/")
+                                    .to_string();
+                                if clean.is_empty() || clean.contains("..") {
+                                    return Err(format!("Invalid .pc path \"{path}\"."));
+                                }
+                                let _parsed = paperclip::parse_document(&content, &clean)
+                                    .map_err(|err| err.to_string())?;
+                                let full = format!("pc/{clean}");
+                                let prev = staged_pc
+                                    .remove(&clean)
+                                    .map(|d| paperclip::serialize_document(&d))
+                                    .or_else(|| staged_pc_raw.get(&clean).cloned())
+                                    .or_else(|| s.workspace.read_text(&full));
+                                staged_pc_removed.retain(|p| p != &clean);
+                                staged_pc_raw.insert(clean.clone(), content.clone());
+                                forward_applied.push(StateOp::PcReplace {
+                                    path: clean.clone(),
+                                    content,
+                                });
+                                match prev {
+                                    Some(old_text) => inverse_stack.push(StateOp::PcReplace {
+                                        path: clean,
+                                        content: old_text,
+                                    }),
+                                    None => inverse_stack.push(StateOp::PcRemove { path: clean }),
+                                }
+                            }
+                            StateOp::PcRemove { path } => {
+                                let clean = path
+                                    .trim_start_matches('/')
+                                    .trim_start_matches("pc/")
+                                    .to_string();
+                                if clean.is_empty() || clean.contains("..") {
+                                    return Err(format!("Invalid .pc path \"{path}\"."));
+                                }
+                                let full = format!("pc/{clean}");
+                                let prev = staged_pc
+                                    .remove(&clean)
+                                    .map(|d| paperclip::serialize_document(&d))
+                                    .or_else(|| staged_pc_raw.remove(&clean))
+                                    .or_else(|| s.workspace.read_text(&full));
+                                staged_pc_removed.push(clean.clone());
+                                forward_applied.push(StateOp::PcRemove { path: clean.clone() });
+                                if let Some(old_text) = prev {
+                                    inverse_stack.push(StateOp::PcReplace {
+                                        path: clean,
+                                        content: old_text,
+                                    });
+                                }
                             }
                             StateOp::Design {
                                 design_id,
@@ -2456,6 +2591,41 @@ impl SessionStore {
                         });
                         changed_paths.push(full);
                     }
+                    for (clean, raw) in &staged_pc_raw {
+                        let full = format!("pc/{clean}");
+                        if let Ok(parsed) = paperclip::parse_document(raw, clean) {
+                            let target = parsed.effective_target().to_string();
+                            let stem = Path::new(clean)
+                                .file_stem()
+                                .and_then(OsStr::to_str)
+                                .unwrap_or("main")
+                                .to_string();
+                            if let Some(existing) = s.pc_entries.iter_mut().find(|e| e.path == *clean) {
+                                existing.target = target;
+                            } else {
+                                s.pc_entries.push(PcEntrypoint {
+                                    id: stem.clone(),
+                                    path: clean.clone(),
+                                    target,
+                                    label: stem,
+                                    active: false,
+                                });
+                            }
+                        }
+                        tx.ops.push(DocOp::PutText {
+                            path: full.clone(),
+                            content: raw.clone(),
+                            media_type: None,
+                            retention: Some(RetentionPolicy::Versioned),
+                        });
+                        changed_paths.push(full);
+                    }
+                    for clean in &staged_pc_removed {
+                        let full = format!("pc/{clean}");
+                        s.pc_entries.retain(|e| e.path != *clean);
+                        tx.ops.push(DocOp::Delete { path: full.clone() });
+                        changed_paths.push(full);
+                    }
                     tx.next_meta = Some(s.capture_meta());
                     let commit = s.workspace.commit(tx)?;
                     s.rev = commit.rev;
@@ -2469,6 +2639,19 @@ impl SessionStore {
                             WorkspaceChangeReason::Commit,
                         )
                     };
+
+                    // Re-resolve HTML Room comment anchors after any `.pc` commit so deleted
+                    // components/targets explicitly become `orphaned` instead of silently drifting.
+                    let anchors_changed = if !changed_paths.is_empty() {
+                        s.reconcile_room_anchors()
+                    } else {
+                        false
+                    };
+                    if anchors_changed {
+                        if let Some(ref sp) = s.source_path {
+                            let _ = s.room.persist_to_dotproj_dir(sp);
+                        }
+                    }
 
                     inverse_stack.reverse();
                     if let Some((target_tx_id, flag)) = mark_undone {
@@ -2485,7 +2668,8 @@ impl SessionStore {
                     );
                     let rev = s.rev;
                     let snap = s.snapshot_json();
-                    let write_out = if staged_pc.is_empty() {
+                    let pc_touched = !staged_pc.is_empty() || !staged_pc_raw.is_empty() || !staged_pc_removed.is_empty();
+                    let write_out = if !pc_touched {
                         None
                     } else {
                         Some(WritePcOutcome {
@@ -2498,6 +2682,13 @@ impl SessionStore {
                             nodes: report.nodes,
                         })
                     };
+                    let mut all_events = report.events;
+                    if anchors_changed {
+                        all_events.push(crate::workspace_reactors::ReactorEvent {
+                            event_type: "room_anchors_updated".to_string(),
+                            payload: json!({ "rev": rev }),
+                        });
+                    }
                     (
                         rev,
                         ReconcileStatus::Committed {
@@ -2505,7 +2696,7 @@ impl SessionStore {
                             merged_over_revs,
                         },
                         snap,
-                        report.events,
+                        all_events,
                         write_out,
                     )
                 }
@@ -3202,28 +3393,70 @@ public component {comp_name} {{\n\
         chunk: &str,
         author: &str,
     ) -> Result<Value, String> {
+        self.stream_pc_chunk_with_options(
+            session_id,
+            rel_path,
+            mode,
+            chunk,
+            Actor::from_origin(author),
+            None,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn stream_pc_chunk_with_options(
+        &self,
+        session_id: &str,
+        rel_path: &str,
+        mode: &str,
+        chunk: &str,
+        actor: Actor,
+        stream_id: Option<&str>,
+        base_rev: Option<u64>,
+    ) -> Result<Value, String> {
         let clean = rel_path.trim_start_matches('/').trim_start_matches("pc/");
         if clean.is_empty() || clean.contains("..") {
             return Err(format!("Invalid .pc path \"{rel_path}\"."));
         }
+        let sid_key = stream_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("{}:{clean}", actor.id));
 
         if mode == "commit" {
-            let final_content = {
+            let (final_content, effective_base_rev) = {
                 let mut guard = self.sessions.write().expect("session lock");
                 let s = guard
                     .get_mut(session_id)
                     .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
-                let buffered = s.streaming_pc_buffers.remove(clean).unwrap_or_default();
-                if chunk.is_empty() {
-                    buffered
+                let buffered = s.streaming_pc_buffers.remove(&sid_key);
+                let buffered_base = buffered.as_ref().and_then(|b| b.base_rev);
+                let content = if chunk.is_empty() {
+                    buffered.map(|b| b.content).unwrap_or_default()
                 } else {
                     chunk.to_string()
-                }
+                };
+                (content, base_rev.or(buffered_base))
             };
-            let outcome = self.write_pc_file(session_id, clean, &final_content, author)?;
+            let policy = if effective_base_rev.is_some() {
+                ConflictPolicy::RejectOnConflict
+            } else {
+                ConflictPolicy::LastWriteWins
+            };
+            let outcome = self.write_pc_file_reconciled(
+                session_id,
+                clean,
+                &final_content,
+                actor,
+                effective_base_rev,
+                policy,
+            )?;
             return Ok(json!({
                 "ok": true,
                 "mode": "commit",
+                "streamId": sid_key,
                 "path": clean,
                 "applied": true,
                 "hotReloaded": outcome.hot_reloaded,
@@ -3239,7 +3472,7 @@ public component {comp_name} {{\n\
                 let s = guard
                     .get_mut(session_id)
                     .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
-                s.streaming_pc_buffers.remove(clean);
+                s.streaming_pc_buffers.remove(&sid_key);
                 let report = s.run_reactors(
                     &self.reactors,
                     &[format!("pc/{clean}")],
@@ -3254,7 +3487,7 @@ public component {comp_name} {{\n\
                 (s.rev, payload)
             };
             self.emit(session_id, "pc_updated", rev, payload);
-            return Ok(json!({ "ok": true, "mode": "abort", "path": clean }));
+            return Ok(json!({ "ok": true, "mode": "abort", "streamId": sid_key, "path": clean }));
         }
 
         // Streaming ephemeral update ("replace" or "append")
@@ -3263,22 +3496,43 @@ public component {comp_name} {{\n\
             let s = guard
                 .get_mut(session_id)
                 .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let now = now_epoch_ms();
             let buf = match mode {
                 "append" => {
                     let entry = s
                         .streaming_pc_buffers
-                        .entry(clean.to_string())
-                        .or_insert_with(|| {
-                            s.workspace
+                        .entry(sid_key.clone())
+                        .or_insert_with(|| StreamPcBuffer {
+                            stream_id: sid_key.clone(),
+                            path: clean.to_string(),
+                            actor_id: actor.id.clone(),
+                            base_rev,
+                            content: s
+                                .workspace
                                 .read_text(&format!("pc/{clean}"))
-                                .unwrap_or_default()
+                                .unwrap_or_default(),
+                            updated_at_ms: now,
                         });
-                    entry.push_str(chunk);
-                    entry.clone()
+                    entry.content.push_str(chunk);
+                    entry.updated_at_ms = now;
+                    entry.content.clone()
                 }
                 _ => {
-                    s.streaming_pc_buffers
-                        .insert(clean.to_string(), chunk.to_string());
+                    let prev_base = s
+                        .streaming_pc_buffers
+                        .get(&sid_key)
+                        .and_then(|b| b.base_rev);
+                    s.streaming_pc_buffers.insert(
+                        sid_key.clone(),
+                        StreamPcBuffer {
+                            stream_id: sid_key.clone(),
+                            path: clean.to_string(),
+                            actor_id: actor.id.clone(),
+                            base_rev: base_rev.or(prev_base),
+                            content: chunk.to_string(),
+                            updated_at_ms: now,
+                        },
+                    );
                     chunk.to_string()
                 }
             };
@@ -3390,11 +3644,18 @@ public component {comp_name} {{\n\
                 },
             )
             .ok();
+        let cap = max_chars.unwrap_or(6_000);
+        let mut outline_truncated = false;
+        let mut outline_omitted_chars: usize = 0;
         let outline_text = outline.as_ref().map(|o| {
-            let cap = max_chars.unwrap_or(6_000);
-            if o.text.chars().count() > cap {
+            let total = o.text.chars().count();
+            if total > cap {
+                outline_truncated = true;
+                outline_omitted_chars = total.saturating_sub(cap);
                 let mut s: String = o.text.chars().take(cap).collect();
-                s.push_str("\n…[truncated; pass focus=\"<name>\" to zoom]");
+                s.push_str(&format!(
+                    "\n…[truncated: omitted {outline_omitted_chars} of {total} chars; pass focus=\"<name>\" to zoom]"
+                ));
                 s
             } else {
                 o.text.clone()
@@ -3402,21 +3663,46 @@ public component {comp_name} {{\n\
         });
 
         let iface = self.pc_interface(session_id, None).ok();
+        let entry_file = iface.as_ref().map(|i| i.entry.clone()).unwrap_or_default();
+        let mut tokens_by_category: BTreeMap<&'static str, Vec<Value>> = BTreeMap::new();
         let tokens_compact: Vec<Value> = iface
             .as_ref()
             .map(|i| {
                 i.tokens
                     .iter()
                     .map(|t| {
-                        json!({
+                        let lower = t.name.to_ascii_lowercase();
+                        let cat = if lower.contains("surface") || lower.contains("bg") || lower.contains("backdrop") {
+                            "surface"
+                        } else if lower.contains("ink") || lower.contains("text") || lower.contains("fg") || lower.contains("muted") {
+                            "ink"
+                        } else if lower.contains("border") || lower.contains("line") || lower.contains("divider") {
+                            "border"
+                        } else if lower.contains("accent") || lower.contains("primary") || lower.contains("blue") || lower.contains("green") || lower.contains("danger") || lower.contains("red") || lower.contains("purple") {
+                            "accent"
+                        } else if lower.contains("radius") || lower.contains("round") {
+                            "radius"
+                        } else if lower.contains("space") || lower.contains("gap") || lower.contains("pad") {
+                            "space"
+                        } else if lower.contains("font") || lower.contains("type") || lower.contains("size") {
+                            "typography"
+                        } else if lower.contains("ease") || lower.contains("spring") || lower.contains("duration") || lower.contains("motion") {
+                            "motion"
+                        } else {
+                            "other"
+                        };
+                        let item = json!({
                             "name": t.name,
                             "type": t.type_name,
                             "value": t.value,
-                        })
+                        });
+                        tokens_by_category.entry(cat).or_default().push(item.clone());
+                        item
                     })
                     .collect()
             })
             .unwrap_or_default();
+
         let components_compact: Vec<Value> = iface
             .as_ref()
             .map(|i| {
@@ -3433,22 +3719,73 @@ public component {comp_name} {{\n\
                                 }
                             })
                             .collect();
+                        let slot_names: Vec<String> =
+                            c.slots.iter().map(|s| s.name.clone()).collect();
+                        let alias = c
+                            .import_alias
+                            .clone()
+                            .or_else(|| {
+                                if !c.file.is_empty() && c.file != entry_file {
+                                    Path::new(&c.file)
+                                        .file_stem()
+                                        .and_then(OsStr::to_str)
+                                        .map(|s| s.chars().take(1).collect::<String>())
+                                } else {
+                                    None
+                                }
+                            });
+                        let import_snippet = if !c.file.is_empty() && c.file != entry_file {
+                            let al = alias.as_deref().unwrap_or("ui");
+                            Some(format!("import \"./{}\" as {al}", c.file))
+                        } else {
+                            None
+                        };
                         json!({
                             "name": c.name,
+                            "file": c.file,
                             "isPublic": c.is_public,
+                            "importSnippet": import_snippet,
                             "rootTag": c.root_tag,
                             "rootSourceId": c.root_source_id,
+                            "doc": c.doc_text,
                             "props": c.props.iter().map(|p| json!({
                                 "name": p.name,
                                 "type": p.inferred_type.as_type_name(),
                                 "default": p.default_value,
                             })).collect::<Vec<_>>(),
                             "variants": variant_names,
+                            "slots": slot_names,
                         })
                     })
                     .collect()
             })
             .unwrap_or_default();
+
+        let open_threads_compact: Vec<Value> = self
+            .list_room_threads(session_id, Some(ThreadStatus::Open))
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|t| t.anchor.is_some())
+            .map(|t| {
+                let msgs = self
+                    .list_room_messages(session_id, Some(&t.id))
+                    .unwrap_or_default();
+                let latest = msgs.last().map(|m| json!({
+                    "id": m.id,
+                    "author": m.actor.name,
+                    "text": truncate_label(&m.text, 160),
+                    "atMs": m.at_ms,
+                }));
+                json!({
+                    "id": t.id,
+                    "version": t.version,
+                    "anchor": t.anchor,
+                    "activeClaim": t.active_claim,
+                    "messageCount": msgs.len(),
+                    "latest": latest,
+                })
+            })
+            .collect();
 
         let code_files: Vec<String> = self
             .list_code_files(session_id)
@@ -3464,10 +3801,15 @@ public component {comp_name} {{\n\
             "focus": obs.focus,
             "autoFocusQuery": auto_focus,
             "pcOutline": outline_text,
+            "pcOutlineTruncated": outline_truncated,
+            "pcOutlineOmittedChars": outline_omitted_chars,
             "pcEntry": iface.as_ref().map(|i| &i.entry),
             "target": iface.as_ref().map(|i| &i.target),
             "tokens": tokens_compact,
+            "tokensByCategory": tokens_by_category,
             "components": components_compact,
+            "openThreadCount": open_threads_compact.len(),
+            "openThreads": open_threads_compact,
             "codeFiles": code_files,
             "staging": obs.staging,
             "canUndo": obs.snapshot.get("canUndo").cloned().unwrap_or(Value::Bool(false)),
@@ -4157,14 +4499,19 @@ public component {comp_name} {{\n\
         thread: &str,
         mut msg: ConversationMessage,
     ) -> Result<ConversationMessage, String> {
-        let thread_name = if thread.trim().is_empty() { "main" } else { thread.trim() };
+        let thread_name = if thread.trim().is_empty() {
+            MAIN_THREAD_ID
+        } else {
+            thread.trim()
+        };
+        let now = now_epoch_ms();
         if msg.id.trim().is_empty() {
-            msg.id = format!("msg-{}", now_epoch_ms());
+            msg.id = next_room_id("msg");
         }
         if msg.at_ms == 0 {
-            msg.at_ms = now_epoch_ms();
+            msg.at_ms = now;
         }
-        let rev = {
+        let (rev, inserted, legacy_out) = {
             let mut guard = self.sessions.write().expect("session lock");
             let s = guard
                 .get_mut(session_id)
@@ -4172,19 +4519,35 @@ public component {comp_name} {{\n\
             if msg.rev.is_none() {
                 msg.rev = Some(s.rev);
             }
-            s.conversations
-                .entry(thread_name.to_string())
-                .or_default()
-                .push(msg.clone());
-            s.rev
+            let room_msg = RoomMessage::from_legacy(thread_name, &msg);
+            let (stored, inserted) = s.room.append_message(room_msg, now);
+            let legacy = stored.to_legacy_conversation_message();
+            if inserted {
+                s.conversations
+                    .entry(thread_name.to_string())
+                    .or_default()
+                    .push(msg.clone());
+                if let Some(ref sp) = s.source_path {
+                    let _ = s.room.persist_to_dotproj_dir(sp);
+                }
+            }
+            (s.rev, inserted, legacy)
         };
-        self.emit(
-            session_id,
-            "conversation_appended",
-            rev,
-            json!({ "thread": thread_name, "message": msg }),
-        );
-        Ok(msg)
+        if inserted {
+            self.emit(
+                session_id,
+                "conversation_appended",
+                rev,
+                json!({ "thread": thread_name, "message": legacy_out }),
+            );
+            self.emit(
+                session_id,
+                "room_message_appended",
+                rev,
+                json!({ "threadId": thread_name, "messageId": legacy_out.id }),
+            );
+        }
+        Ok(legacy_out)
     }
 
     pub fn read_conversation(
@@ -4192,12 +4555,351 @@ public component {comp_name} {{\n\
         session_id: &str,
         thread: &str,
     ) -> Result<Vec<ConversationMessage>, String> {
-        let thread_name = if thread.trim().is_empty() { "main" } else { thread.trim() };
+        let thread_name = if thread.trim().is_empty() {
+            MAIN_THREAD_ID
+        } else {
+            thread.trim()
+        };
         let guard = self.sessions.read().expect("session lock");
         let s = guard
             .get(session_id)
             .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
-        Ok(s.conversations.get(thread_name).cloned().unwrap_or_default())
+        Ok(s.room
+            .messages_for(Some(thread_name))
+            .iter()
+            .map(RoomMessage::to_legacy_conversation_message)
+            .collect())
+    }
+
+    /// List Room threads (both unanchored Chat `"main"` and anchored canvas comment pins) with
+    /// live `SessionReconciler` leases projected onto `active_claim`.
+    pub fn list_room_threads(
+        &self,
+        session_id: &str,
+        status_filter: Option<ThreadStatus>,
+    ) -> Result<Vec<RoomThread>, String> {
+        let now = now_epoch_ms();
+        let guard = self.sessions.read().expect("session lock");
+        let s = guard
+            .get(session_id)
+            .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+        let leases = s.reconciler.active_leases();
+        Ok(s.room.project_threads(status_filter, &leases, now))
+    }
+
+    /// List immutable append-only Room messages (all threads or one `thread_id`).
+    pub fn list_room_messages(
+        &self,
+        session_id: &str,
+        thread_id: Option<&str>,
+    ) -> Result<Vec<RoomMessage>, String> {
+        let guard = self.sessions.read().expect("session lock");
+        let s = guard
+            .get(session_id)
+            .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+        Ok(s.room.messages_for(thread_id))
+    }
+
+    /// Create a Room thread (optionally anchored to a canvas node/location) and optionally append
+    /// its initial message atomically. Idempotent on `thread_id` and `message_id`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_room_thread(
+        &self,
+        session_id: &str,
+        thread_id: Option<String>,
+        anchor: Option<ThreadAnchor>,
+        actor: Actor,
+        initial_text: Option<String>,
+        message_id: Option<String>,
+    ) -> Result<(RoomThread, Option<RoomMessage>), String> {
+        let now = now_epoch_ms();
+        let (rev, thread, initial_msg, inserted_msg) = {
+            let mut guard = self.sessions.write().expect("session lock");
+            let s = guard
+                .get_mut(session_id)
+                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let thread = s.room.create_thread(thread_id, anchor, actor.clone(), now);
+            let mut inserted_msg = false;
+            let initial_msg = if let Some(text) = initial_text.filter(|t| !t.trim().is_empty()) {
+                let (m, ins) = s.room.append_message(
+                    RoomMessage {
+                        id: message_id
+                            .filter(|id| !id.trim().is_empty())
+                            .unwrap_or_else(|| next_room_id("msg")),
+                        thread_id: thread.id.clone(),
+                        actor,
+                        text,
+                        at_ms: now,
+                        tx_id: None,
+                        rev: Some(s.rev),
+                        source_ids: Vec::new(),
+                        pc_files_touched: Vec::new(),
+                        quick_replies: Vec::new(),
+                    },
+                    now,
+                );
+                inserted_msg = ins;
+                Some(m)
+            } else {
+                None
+            };
+            if let Some(ref sp) = s.source_path {
+                let _ = s.room.persist_to_dotproj_dir(sp);
+            }
+            (s.rev, thread, initial_msg, inserted_msg)
+        };
+        self.emit(
+            session_id,
+            "room_thread_created",
+            rev,
+            json!({ "thread": thread }),
+        );
+        if inserted_msg {
+            if let Some(ref m) = initial_msg {
+                self.emit(
+                    session_id,
+                    "room_message_appended",
+                    rev,
+                    json!({ "threadId": m.thread_id, "message": m }),
+                );
+            }
+        }
+        Ok((thread, initial_msg))
+    }
+
+    /// Append an immutable Room message to any thread (idempotent by `message_id`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn post_room_message(
+        &self,
+        session_id: &str,
+        thread_id: &str,
+        actor: Actor,
+        text: String,
+        message_id: Option<String>,
+        tx_id: Option<String>,
+        pc_files_touched: Vec<String>,
+        quick_replies: Vec<crate::dotproj::QuickReplyOption>,
+    ) -> Result<RoomMessage, String> {
+        let tid = if thread_id.trim().is_empty() {
+            MAIN_THREAD_ID
+        } else {
+            thread_id.trim()
+        };
+        let now = now_epoch_ms();
+        let (rev, stored, inserted) = {
+            let mut guard = self.sessions.write().expect("session lock");
+            let s = guard
+                .get_mut(session_id)
+                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let (stored, inserted) = s.room.append_message(
+                RoomMessage {
+                    id: message_id
+                        .filter(|id| !id.trim().is_empty())
+                        .unwrap_or_else(|| next_room_id("msg")),
+                    thread_id: tid.to_string(),
+                    actor,
+                    text,
+                    at_ms: now,
+                    tx_id,
+                    rev: Some(s.rev),
+                    source_ids: Vec::new(),
+                    pc_files_touched,
+                    quick_replies,
+                },
+                now,
+            );
+            if inserted {
+                if tid == MAIN_THREAD_ID {
+                    s.conversations
+                        .entry(MAIN_THREAD_ID.to_string())
+                        .or_default()
+                        .push(stored.to_legacy_conversation_message());
+                }
+                if let Some(ref sp) = s.source_path {
+                    let _ = s.room.persist_to_dotproj_dir(sp);
+                }
+            }
+            (s.rev, stored, inserted)
+        };
+        if inserted {
+            self.emit(
+                session_id,
+                "room_message_appended",
+                rev,
+                json!({ "threadId": stored.thread_id, "message": stored }),
+            );
+        }
+        Ok(stored)
+    }
+
+    /// Atomically claim a Room thread using the unified [`SessionReconciler`] fenced [`FieldLease`]
+    /// on `FieldPath::room_thread(thread_id)`. Returns the active lease (including fencing `lease_token`).
+    pub fn claim_room_thread(
+        &self,
+        session_id: &str,
+        thread_id: &str,
+        actor: &Actor,
+        ttl_ms: u64,
+    ) -> Result<FieldLease, String> {
+        let now = now_epoch_ms();
+        let path = FieldPath::room_thread(thread_id);
+        let (rev, lease) = {
+            let mut guard = self.sessions.write().expect("session lock");
+            let s = guard
+                .get_mut(session_id)
+                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            if !s.room.threads.contains_key(thread_id) {
+                return Err(format!("Thread \"{thread_id}\" not found."));
+            }
+            let lease = s
+                .reconciler
+                .acquire_lease(actor.id.clone(), path, ttl_ms.clamp(1_000, 300_000), now)
+                .map_err(|conflict| format!("Thread \"{thread_id}\" is already claimed: {:?}", conflict.detail))?;
+            (s.rev, lease)
+        };
+        self.emit(
+            session_id,
+            "lease_acquired",
+            rev,
+            json!({ "threadId": thread_id, "lease": lease }),
+        );
+        Ok(lease)
+    }
+
+    /// Resolve or reopen a Room thread with optional CAS `expected_version` and fencing `lease_token`.
+    /// If another actor holds an active claim lease on this thread, resolution is rejected cleanly.
+    pub fn resolve_room_thread(
+        &self,
+        session_id: &str,
+        thread_id: &str,
+        actor: &Actor,
+        status: ThreadStatus,
+        expected_version: Option<u64>,
+        lease_token: Option<u64>,
+    ) -> Result<RoomThread, String> {
+        let now = now_epoch_ms();
+        let path = FieldPath::room_thread(thread_id);
+        let (rev, updated, released_lease) = {
+            let mut guard = self.sessions.write().expect("session lock");
+            let s = guard
+                .get_mut(session_id)
+                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            if let Some(token) = lease_token {
+                s.reconciler
+                    .verify_lease(&path, &actor.id, token, now)
+                    .map_err(|c| format!("Lease fencing mismatch on thread \"{thread_id}\": {:?}", c.detail))?;
+            } else if let Some(active) = s.reconciler.active_lease_for(&path, now) {
+                if active.holder != actor.id {
+                    return Err(format!(
+                        "Thread \"{thread_id}\" is currently claimed by {}.",
+                        active.holder
+                    ));
+                }
+            }
+            let updated = s
+                .room
+                .set_thread_status(thread_id, status, expected_version, now)?;
+            let released_lease = if let Some(token) = lease_token {
+                s.reconciler
+                    .release_fenced_lease(&path, &actor.id, token, now)
+                    .ok()
+                    .map(|(l, _)| l)
+            } else if let Some(active) = s.reconciler.active_lease_for(&path, now) {
+                if active.holder == actor.id {
+                    s.reconciler.release_lease(&active.id).map(|(l, _)| l)
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            if let Some(ref sp) = s.source_path {
+                let _ = s.room.persist_to_dotproj_dir(sp);
+            }
+            (s.rev, updated, released_lease)
+        };
+        if let Some(lease) = released_lease {
+            self.emit(
+                session_id,
+                "lease_released",
+                rev,
+                json!({ "threadId": thread_id, "leaseId": lease.id }),
+            );
+        }
+        self.emit(
+            session_id,
+            "room_thread_updated",
+            rev,
+            json!({ "thread": updated }),
+        );
+        Ok(updated)
+    }
+
+    /// Long-poll helper (`room_wait`) for stateless MCP agents without persistent SSE connections.
+    /// Returns immediately when a new room thread/message arrives after `since_message_id` or on timeout.
+    pub async fn wait_room_update(
+        &self,
+        session_id: &str,
+        since_message_id: Option<&str>,
+        timeout_ms: u64,
+    ) -> Result<Value, String> {
+        let check_new = || -> Result<(Vec<RoomThread>, Vec<RoomMessage>, bool), String> {
+            let threads = self.list_room_threads(session_id, Some(ThreadStatus::Open))?;
+            let msgs = self.list_room_messages(session_id, None)?;
+            let has_new = match since_message_id.filter(|s| !s.trim().is_empty()) {
+                Some(since) => msgs.last().map(|m| m.id.as_str() != since).unwrap_or(false),
+                None => !threads.is_empty() || !msgs.is_empty(),
+            };
+            Ok((threads, msgs, has_new))
+        };
+
+        let (threads, msgs, has_new) = check_new()?;
+        if has_new || timeout_ms == 0 {
+            return Ok(json!({
+                "changed": has_new,
+                "openThreads": threads,
+                "latestMessageId": msgs.last().map(|m| m.id.clone()),
+                "messages": msgs.into_iter().rev().take(20).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>(),
+            }));
+        }
+
+        let mut rx = self.subscribe();
+        let deadline = tokio::time::Instant::now()
+            + std::time::Duration::from_millis(timeout_ms.clamp(100, 30_000));
+        loop {
+            let recv_fut = tokio::time::timeout_at(deadline, rx.recv());
+            match recv_fut.await {
+                Ok(Ok(ev)) if ev.session_id == session_id => {
+                    if matches!(
+                        ev.event_type.as_str(),
+                        "room_thread_created"
+                            | "room_thread_updated"
+                            | "room_message_appended"
+                            | "conversation_appended"
+                            | "lease_acquired"
+                            | "lease_released"
+                    ) {
+                        let (threads, msgs, _) = check_new()?;
+                        return Ok(json!({
+                            "changed": true,
+                            "openThreads": threads,
+                            "latestMessageId": msgs.last().map(|m| m.id.clone()),
+                            "messages": msgs.into_iter().rev().take(20).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>(),
+                        }));
+                    }
+                }
+                Ok(Ok(_)) => continue,
+                Ok(Err(_)) | Err(_) => {
+                    let (threads, msgs, changed) = check_new()?;
+                    return Ok(json!({
+                        "changed": changed,
+                        "openThreads": threads,
+                        "latestMessageId": msgs.last().map(|m| m.id.clone()),
+                        "messages": msgs.into_iter().rev().take(20).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>(),
+                    }));
+                }
+            }
+        }
     }
 
     pub fn read_staging(&self, session_id: &str) -> Result<StagingSet, String> {
@@ -4482,6 +5184,7 @@ public component {comp_name} {{\n\
                         s.awareness.upsert(
                             ParticipantPresence {
                                 id: pid,
+                                connection_id: None,
                                 kind: ParticipantKind::Human,
                                 name: pname,
                                 focus: Some(focus.clone()),
@@ -4638,6 +5341,30 @@ public component {comp_name} {{\n\
                                         return Err(format!(
                                             "Variation AST mutation failed on \"{rel}\"."
                                         ));
+                                    }
+                                }
+                                StateOp::PcReplace { path, content } => {
+                                    let rel = path
+                                        .trim_start_matches('/')
+                                        .trim_start_matches("pc/")
+                                        .to_string();
+                                    if rel.is_empty() || rel.contains("..") {
+                                        return Err(format!("Invalid .pc path \"{path}\"."));
+                                    }
+                                    let parsed = paperclip::parse_document(content, &rel)
+                                        .map_err(|e| format!("Parse error in {rel}: {e}"))?;
+                                    pc_docs.insert(rel, parsed);
+                                }
+                                StateOp::PcRemove { path } => {
+                                    let rel = path
+                                        .trim_start_matches('/')
+                                        .trim_start_matches("pc/")
+                                        .to_string();
+                                    if !rel.is_empty() && !rel.contains("..") {
+                                        pc_docs.remove(&rel);
+                                        tx.ops.push(DocOp::Delete {
+                                            path: format!("pc/{rel}"),
+                                        });
                                     }
                                 }
                                 StateOp::Design { .. } => {}
@@ -5436,9 +6163,10 @@ public component {comp_name} {{\n\
     }
 
     /// Bounded multi-step tool-calling loop for the built-in Studio Chat Designer.
-    /// Executes the exact same session primitives as MCP (`pc_outline`, `pc_mutate`, `read_code`,
-    /// `write_code`, `paint_asset`, `simulate_input`, `watch_motion`, `propose_variations`,
-    /// `set_patch`) and streams live `agent_step` events back into Studio.
+    /// Runs as a first-class Room member (`CallContext::chat_agent(turn_id)`) dispatching every
+    /// action through the EXACT same canonical `crate::mcp::dispatch_session_tool` seam as `/mcp`
+    /// (including `session_select` for Follow gliding, `dotwork_pc_stream`, `dotwork_pc_mutate`,
+    /// `room_thread_*`, and `ToolPolicy::ScopedAgent` safety).
     async fn run_chat_agent_loop(
         &self,
         session_id: &str,
@@ -5448,32 +6176,74 @@ public component {comp_name} {{\n\
         current_engine: Option<String>,
     ) -> Result<(ChatTurnOutcome, Value), String> {
         const MAX_AGENT_STEPS: usize = 5;
-        const AGENT_SYSTEM_PROMPT: &str = r#"You are Dotwork Studio's interactive Design & Motion Agent.
-You receive a cold-start brief of the active project (live Studio telemetry, focused Paperclip AST outline with `#source_id`s, tokens, reusable components, code files, and canvas preview image) plus the user's request.
+        const AGENT_SYSTEM_PROMPT: &str = r#"You are Dotwork Studio's interactive Design & Motion Agent — a live multiplayer member of this Design Room.
+You receive a cold-start brief (live Studio focus, Paperclip AST outline with `#source_id`s, categorized tokens, reusable off-the-shelf components with `file`/`slots`/`importSnippet`, open canvas comment threads, and canvas preview PNG), plus recent thread history and the user's request.
 Respond with STRICT JSON ONLY (no markdown fences) choosing EITHER a tool call OR finishing:
 
 1. Tool call:
 { "thought": "brief reason", "action": "<tool>", "args": { ... } }
 
-Available tools:
-- "pc_outline": { "path"?: string, "focus"?: string } — inspect/zoom into a Paperclip `.pc` AST with `#source_id`s
-- "pc_mutate": { "path": string, "label"?: string, "ops": [ Paperclip MutationOp... ] } — surgical AST edit (setElementArg, setElementStyleDecl, setToken, insertChildElement, removeElement, etc.)
-- "read_code": { "path": string } — read `behavior.js` or engine code
-- "write_code": { "path": string, "content": string } — update `behavior.js` or code file
-- "paint_asset": { "name": string, "prompt": string, "insertIntoScene"?: string, "at"?: [x,y], "size"?: number, "cutout"?: boolean, "maxDots"?: number } — generate style-matched dot illustration & drop into scene
-- "simulate_input": { "steps": [ SimulatedInputStep... ], "captureAfterEach"?: boolean } — drive pointer/click/drag/driver/cue on live canvas and inspect contact sheet
-- "watch_motion": { "times"?: [number...], "cue"?: string, "driver"?: string, "samples"?: [number...] } — capture motion filmstrip or driver sweep
-- "propose_variations": { "variations": [{ "id"?: string, "label": string, "rationale"?: string, "patch"?: DesignerPatch, "pcOps"?: StateOp[], "codeWrites"?: { [path]: content } }] } — stage 2-4 non-destructive options
+Available tools (identical to Dotwork MCP):
+- "session_select": { "targetId": string|null, "label"?: string, "status"?: "observing"|"thinking"|"proposing" } — highlight a component/frame on canvas so collaborators following you smoothly glide to it
+- "dotwork_pc_outline": { "path"?: string, "focus"?: string } — inspect/zoom into a Paperclip `.pc` AST with `#source_id`s
+- "dotwork_pc_mutate": { "path": string, "label"?: string, "ops": [ Paperclip MutationOp... ] } — surgical AST edit (setElementArg, setElementStyleDecl, setToken, insertChildElement, removeElement, etc.)
+- "dotwork_pc_stream": { "path": string, "mode": "replace"|"append"|"commit"|"abort", "chunk"?: string } — stream or commit full Paperclip `.pc` component edits live
+- "session_observe": { "includeImage"?: boolean } — capture a fresh rendered canvas PNG
+- "dotwork_read_code": { "path": string } — read `behavior.js` or engine code
+- "dotwork_paint_asset": { "name": string, "prompt": string, "insertIntoScene"?: string, "at"?: [x,y], "size"?: number, "cutout"?: boolean, "maxDots"?: number } — generate style-matched dot illustration
+- "session_simulate_input": { "steps": [ SimulatedInputStep... ], "captureAfterEach"?: boolean } — drive pointer/click/drag/driver/cue on live canvas
+- "session_watch_motion": { "times"?: [number...], "cue"?: string, "driver"?: string, "samples"?: [number...] } — capture motion filmstrip or driver sweep
+- "session_propose_variations": { "variations": [{ "id"?: string, "label": string, "rationale"?: string, "patch"?: DesignerPatch, "pcOps"?: StateOp[] }] } — stage 2-4 non-destructive options
+- "room_thread_list": { "status"?: "open"|"resolved" } — list open canvas comment threads
+- "room_thread_claim": { "threadId": string } — claim an open comment thread before editing
+- "room_message_post": { "threadId": string, "text": string } — reply inside a comment thread
+- "room_thread_resolve": { "threadId": string, "leaseToken"?: number } — mark a comment thread resolved
 - "set_patch": { "setParams"?: object, "setRoles"?: object, "setScene"?: string, "fireCue"?: string } — tweak live knobs/roles/scene/cue
-- "feedback_submit": { "message": string, "category"?: string, "fileGithubIssue"?: boolean } — send structured UI/engine feedback to the developer sidecar & optional GitHub issue queue
+- "feedback_submit": { "message": string, "category"?: string } — send structured Studio feedback
 
 2. Finish & reply to user:
 { "done": true, "reply": "Concise, warm summary of what you changed or observed.", "quickReplies"?: [{ "label": "Short follow-up", "prompt": "Actionable prompt" }] }
 
-Prefer surgical `pc_mutate` over full rewrites, respect `focus.lockedParams`, and finish as soon as the user's request is satisfied."#;
+Prefer reusing existing tokens & off-the-shelf components from `brief.components`, call `session_select` on the component you are working on, prefer surgical `dotwork_pc_mutate` over full rewrites, respect `focus.lockedParams`, and finish as soon as the request is satisfied."#;
 
+        let turn_id = next_room_id("turn");
+        // Direct owner-initiated Studio Chat runs with Editor policy; autonomous comment-triggered
+        // agents run with ScopedAgent policy (gating write_code & GitHub issue filing).
+        let chat_ctx = crate::room::CallContext::chat_agent(&turn_id, crate::room::ToolPolicy::Editor);
         let caps = self.designer.capabilities();
-        let (brief, cached_preview) = self.brief_session(session_id, None, Some(5_000))?;
+
+        // Persist the user's request BEFORE the agent loop starts so peers see it immediately
+        // and step-0 provider errors never lose the user's prompt.
+        let _ = self.post_room_message(
+            session_id,
+            MAIN_THREAD_ID,
+            Actor::new("human:designer", ParticipantKind::Human, "Designer"),
+            prompt.to_string(),
+            None,
+            None,
+            Vec::new(),
+            Vec::new(),
+        );
+
+        let recent_history: Vec<Value> = self
+            .list_room_messages(session_id, Some(MAIN_THREAD_ID))
+            .unwrap_or_default()
+            .into_iter()
+            .rev()
+            .take(8)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .map(|m| {
+                json!({
+                    "author": m.actor.name,
+                    "kind": m.actor.kind,
+                    "text": truncate_label(&m.text, 240),
+                })
+            })
+            .collect();
+
+        let (mut brief, cached_preview) = self.brief_session(session_id, None, Some(5_000))?;
         let mut current_images: Vec<crate::designer::VisionImageInput> = Vec::new();
         for raw in frames_base64.iter().take(2) {
             let clean = raw.split(',').next_back().unwrap_or(raw).trim();
@@ -5494,10 +6264,11 @@ Prefer surgical `pc_mutate` over full rewrites, respect `focus.lockedParams`, an
         }
 
         let short_label = truncate_label(prompt, 42);
-        self.set_agent_activity(
+        self.set_agent_activity_connection(
             session_id,
-            "agent:chat",
-            "Chat Designer",
+            &chat_ctx.actor.id,
+            Some(&chat_ctx.connection_id),
+            &chat_ctx.actor.name,
             ParticipantActivity {
                 status: ActivityStatus::Thinking,
                 label: Some(short_label),
@@ -5514,13 +6285,32 @@ Prefer surgical `pc_mutate` over full rewrites, respect `focus.lockedParams`, an
         let mut quick_replies: Vec<crate::dotproj::QuickReplyOption> = Vec::new();
 
         for step_idx in 0..MAX_AGENT_STEPS {
+            // Keep only the last 2 step results in full to avoid quadratic context growth.
+            let compact_steps: Vec<Value> = agent_steps
+                .iter()
+                .enumerate()
+                .map(|(idx, s)| {
+                    if agent_steps.len().saturating_sub(idx) <= 2 {
+                        s.clone()
+                    } else {
+                        json!({
+                            "step": s.get("step"),
+                            "action": s.get("action"),
+                            "thought": s.get("thought"),
+                            "ok": s.get("ok"),
+                        })
+                    }
+                })
+                .collect();
+
             let user_prompt = format!(
-                "USER REQUEST:\n{}\n\nSESSION BRIEF:\n{}\n\nPREVIOUS STEPS ({}/{}):\n{}\n\nReturn strict JSON for the next tool call or `{{\"done\":true,\"reply\":\"...\"}}`.",
+                "RECENT THREAD HISTORY:\n{}\n\nUSER REQUEST:\n{}\n\nSESSION BRIEF:\n{}\n\nPREVIOUS STEPS ({}/{}):\n{}\n\nReturn strict JSON for the next tool call or `{{\"done\":true,\"reply\":\"...\"}}`.",
+                serde_json::to_string(&recent_history).unwrap_or_else(|_| "[]".to_string()),
                 prompt,
                 serde_json::to_string(&brief).unwrap_or_default(),
                 step_idx,
                 MAX_AGENT_STEPS,
-                serde_json::to_string(&agent_steps).unwrap_or_else(|_| "[]".to_string()),
+                serde_json::to_string(&compact_steps).unwrap_or_else(|_| "[]".to_string()),
             );
 
             let decision = match self
@@ -5530,7 +6320,11 @@ Prefer surgical `pc_mutate` over full rewrites, respect `focus.lockedParams`, an
             {
                 Ok(v) => v,
                 Err(e) => {
-                    self.remove_presence(session_id, "agent:chat");
+                    self.remove_presence_connection(
+                        session_id,
+                        &chat_ctx.actor.id,
+                        Some(&chat_ctx.connection_id),
+                    );
                     if agent_steps.is_empty() {
                         return Err(e);
                     }
@@ -5575,7 +6369,7 @@ Prefer surgical `pc_mutate` over full rewrites, respect `focus.lockedParams`, an
                 .unwrap_or("")
                 .trim()
                 .to_string();
-            let args = decision
+            let mut args = decision
                 .get("args")
                 .or_else(|| decision.get("arguments"))
                 .cloned()
@@ -5595,21 +6389,42 @@ Prefer surgical `pc_mutate` over full rewrites, respect `focus.lockedParams`, an
                 break;
             }
 
-            let activity_status = match action.as_str() {
-                "pc_outline" | "read_code" | "simulate_input" | "watch_motion" => {
-                    ActivityStatus::Observing
+            // Map short legacy aliases onto canonical MCP tool names (ONE execution seam!).
+            let canonical_tool = match action.as_str() {
+                "pc_outline" => "dotwork_pc_outline",
+                "pc_mutate" => "dotwork_pc_mutate",
+                "pc_stream" => "dotwork_pc_stream",
+                "select" => "session_select",
+                "read_code" => "dotwork_read_code",
+                "write_code" => "dotwork_write_code",
+                "paint_asset" | "dotwork_paint_asset" => "session_paint_asset",
+                "simulate_input" => "session_simulate_input",
+                "watch_motion" => "session_watch_motion",
+                "propose_variations" => "session_propose_variations",
+                other => other,
+            };
+
+            let activity_status = match canonical_tool {
+                "dotwork_pc_outline"
+                | "dotwork_read_code"
+                | "session_observe"
+                | "session_simulate_input"
+                | "session_watch_motion"
+                | "room_thread_list" => ActivityStatus::Observing,
+                "session_propose_variations" | "dotwork_pc_stream" | "dotwork_pc_mutate" => {
+                    ActivityStatus::Proposing
                 }
-                "propose_variations" => ActivityStatus::Proposing,
                 _ => ActivityStatus::Thinking,
             };
-            self.set_agent_activity(
+            self.set_agent_activity_connection(
                 session_id,
-                "agent:chat",
-                "Chat Designer",
+                &chat_ctx.actor.id,
+                Some(&chat_ctx.connection_id),
+                &chat_ctx.actor.name,
                 ParticipantActivity {
                     status: activity_status,
                     label: Some(if thought.is_empty() {
-                        format!("Running {action}")
+                        format!("Running {canonical_tool}")
                     } else {
                         truncate_label(&thought, 42)
                     }),
@@ -5618,298 +6433,91 @@ Prefer surgical `pc_mutate` over full rewrites, respect `focus.lockedParams`, an
                 Some(90_000),
             );
 
-            let step_result: Result<(Value, Option<Vec<u8>>), String> = match action.as_str() {
-                "pc_outline" => {
-                    let path = args.get("path").and_then(Value::as_str);
-                    let focus = args.get("focus").and_then(Value::as_str).map(str::to_string);
-                    self.pc_outline(
-                        session_id,
-                        path,
-                        &paperclip::OutlineOptions {
-                            focus,
-                            ..paperclip::OutlineOptions::default()
-                        },
-                    )
-                    .map(|o| (json!({ "text": o.text }), None))
-                }
-                "pc_mutate" => {
-                    let path = args
-                        .get("path")
-                        .and_then(Value::as_str)
-                        .map(str::to_string)
-                        .or_else(|| {
-                            brief
-                                .get("pcEntry")
-                                .and_then(Value::as_str)
-                                .map(str::to_string)
+            let mut mutated_doc = false;
+            let step_result: Result<(Value, Option<Vec<u8>>), String> = if canonical_tool == "set_patch" {
+                match serde_json::from_value::<DesignerPatch>(args.clone()) {
+                    Ok(patch) => {
+                        let lbl = format!("Chat: {}", truncate_label(prompt, 36));
+                        self.apply_designer_patch_with_label(
+                            session_id,
+                            &patch,
+                            &lbl,
+                            &chat_ctx.actor.id,
+                        )
+                        .map(|(rev, _, cp)| {
+                            applied_patch = patch;
+                            mutated_doc = true;
+                            if cp.is_some() {
+                                last_checkpoint_id = cp;
+                            }
+                            (json!({ "ok": true, "rev": rev }), None)
                         })
-                        .unwrap_or_else(|| "brushwork.pc".to_string());
-                    let raw_ops = args.get("ops").cloned().unwrap_or_else(|| json!([]));
-                    let parsed_ops: Result<Vec<StateOp>, String> =
-                        if let Ok(state_ops) = serde_json::from_value::<Vec<StateOp>>(raw_ops.clone()) {
-                            Ok(state_ops)
-                        } else {
-                            serde_json::from_value::<Vec<paperclip::MutationOp>>(raw_ops)
-                                .map(|mops| {
-                                    mops.into_iter()
-                                        .map(|op| StateOp::Pc {
-                                            path: path.clone(),
-                                            op,
-                                        })
-                                        .collect()
-                                })
-                                .map_err(|e| format!("Invalid pc_mutate ops: {e}"))
-                        };
-                    match parsed_ops {
-                        Ok(ops) => {
-                            let lbl = args
-                                .get("label")
-                                .and_then(Value::as_str)
-                                .map(str::to_string)
-                                .unwrap_or_else(|| format!("Chat: {}", truncate_label(prompt, 32)));
-                            match self.reconcile_batch(
-                                session_id,
-                                Actor::from_origin("agent:chat"),
-                                &lbl,
-                                None,
-                                ops,
-                                ConflictPolicy::RejectOnConflict,
-                            ) {
-                                Ok(outcome) => {
-                                    if !touched_pc.contains(&path) {
-                                        touched_pc.push(path.clone());
-                                    }
-                                    if let ReconcileStatus::Committed { ref tx, .. } = outcome.status {
-                                        last_checkpoint_id = Some(tx.id.clone());
-                                    }
-                                    Ok((
-                                        json!({
-                                            "rev": outcome.rev,
-                                            "status": outcome.status,
-                                        }),
-                                        None,
-                                    ))
+                    }
+                    Err(e) => Err(format!("Invalid set_patch args: {e}")),
+                }
+            } else {
+                if let Some(obj) = args.as_object_mut() {
+                    obj.entry("sessionId".to_string())
+                        .or_insert_with(|| json!(session_id));
+                    if (canonical_tool == "dotwork_pc_mutate" || canonical_tool == "dotwork_pc_stream")
+                        && !obj.contains_key("path")
+                    {
+                        let fallback_path = brief
+                            .get("pcEntry")
+                            .and_then(Value::as_str)
+                            .unwrap_or("brushwork.pc");
+                        obj.insert("path".to_string(), json!(fallback_path));
+                    }
+                }
+                match Box::pin(crate::mcp::dispatch_session_tool(
+                    self,
+                    &chat_ctx,
+                    canonical_tool,
+                    args.clone(),
+                ))
+                .await
+                {
+                    Ok(reply) => {
+                        let val = reply.first_json();
+                        let png = reply.first_png_bytes();
+                        if matches!(
+                            canonical_tool,
+                            "dotwork_pc_mutate" | "dotwork_pc_stream" | "project_write_pc" | "dotwork_paint_asset"
+                        ) {
+                            mutated_doc = true;
+                            if let Some(p) = args.get("path").and_then(Value::as_str) {
+                                if !touched_pc.iter().any(|x| x == p) {
+                                    touched_pc.push(p.to_string());
                                 }
-                                Err(e) => Err(e),
                             }
                         }
-                        Err(e) => Err(e),
+                        // Compact large snapshot payloads before feeding back to LLM history.
+                        let compact_val = if let Some(obj) = val.as_object() {
+                            let mut trimmed = obj.clone();
+                            trimmed.remove("snapshot");
+                            Value::Object(trimmed)
+                        } else {
+                            val
+                        };
+                        Ok((compact_val, png))
                     }
+                    Err(e) => Err(e),
                 }
-                "read_code" => {
-                    let path = args
-                        .get("path")
-                        .and_then(Value::as_str)
-                        .unwrap_or("behavior.js");
-                    self.read_code_file(session_id, path)
-                        .map(|txt| (json!({ "path": path, "content": txt }), None))
-                }
-                "write_code" => {
-                    let path = args
-                        .get("path")
-                        .and_then(Value::as_str)
-                        .unwrap_or("behavior.js");
-                    let content = args.get("content").and_then(Value::as_str).unwrap_or("");
-                    self.write_code_file(session_id, path, content).map(|v| {
-                        if let Some(cp) = v.get("checkpointId").and_then(Value::as_str) {
-                            last_checkpoint_id = Some(cp.to_string());
-                        }
-                        (v, None)
-                    })
-                }
-                "paint_asset" => {
-                    match serde_json::from_value::<PaintAssetRequest>(args.clone()) {
-                        Ok(req) => self.paint_asset(session_id, req).await.map(|r| {
-                            let png = r.png_bytes.clone();
-                            (
-                                json!({
-                                    "assetPath": r.asset_path,
-                                    "paintingKey": r.painting_key,
-                                    "componentName": r.component_name,
-                                    "dotCount": r.dot_count,
-                                    "insertedIntoScene": r.inserted_into_scene,
-                                    "rev": r.rev,
-                                }),
-                                Some(png),
-                            )
-                        }),
-                        Err(e) => Err(format!("Invalid paint_asset args: {e}")),
-                    }
-                }
-                "simulate_input" => {
-                    let steps_res = args
-                        .get("steps")
-                        .cloned()
-                        .ok_or_else(|| "simulate_input requires \"steps\"".to_string())
-                        .and_then(|v| {
-                            serde_json::from_value::<Vec<crate::observe::SimulatedInputStep>>(v)
-                                .map_err(|e| format!("Invalid steps: {e}"))
-                        });
-                    match steps_res {
-                        Ok(steps) => {
-                            let capture_after_each = args
-                                .get("captureAfterEach")
-                                .and_then(Value::as_bool)
-                                .unwrap_or(true);
-                            let preview_patch = args
-                                .get("previewPatch")
-                                .cloned()
-                                .and_then(|v| serde_json::from_value::<DesignerPatch>(v).ok());
-                            let plan = CapturePlan::SimulateInput {
-                                steps,
-                                capture_after_each,
-                                preview_patch,
-                            };
-                            self.capture_visual(session_id, &plan).await.map(|cap| {
-                                (
-                                    json!({
-                                        "source": cap.source,
-                                        "frameCount": cap.frames.len(),
-                                        "metrics": cap.metrics,
-                                    }),
-                                    cap.contact_sheet_png,
-                                )
-                            })
-                        }
-                        Err(e) => Err(e),
-                    }
-                }
-                "watch_motion" => {
-                    let preview_patch = args
-                        .get("previewPatch")
-                        .cloned()
-                        .and_then(|v| serde_json::from_value::<DesignerPatch>(v).ok());
-                    let plan = if let Some(driver) = args.get("driver").and_then(Value::as_str) {
-                        let samples: Vec<f32> = args
-                            .get("samples")
-                            .and_then(Value::as_array)
-                            .map(|a| {
-                                a.iter()
-                                    .filter_map(|v| v.as_f64().map(|f| f as f32))
-                                    .collect()
-                            })
-                            .filter(|v: &Vec<f32>| !v.is_empty())
-                            .unwrap_or_else(|| vec![0.0, 0.25, 0.5, 0.75, 1.0]);
-                        CapturePlan::DriverSweep {
-                            driver: driver.to_string(),
-                            samples,
-                            preview_patch,
-                        }
-                    } else {
-                        let times: Vec<f32> = args
-                            .get("times")
-                            .and_then(Value::as_array)
-                            .map(|a| {
-                                a.iter()
-                                    .filter_map(|v| v.as_f64().map(|f| f as f32))
-                                    .collect()
-                            })
-                            .filter(|v: &Vec<f32>| !v.is_empty())
-                            .unwrap_or_else(|| vec![0.0, 0.5, 1.0, 1.5]);
-                        CapturePlan::Filmstrip {
-                            times,
-                            cue: args.get("cue").and_then(Value::as_str).map(str::to_string),
-                            from_state: None,
-                            to_state: None,
-                            loop_period_secs: None,
-                            preview_patch,
-                        }
-                    };
-                    self.capture_visual(session_id, &plan).await.map(|cap| {
-                        (
-                            json!({
-                                "source": cap.source,
-                                "frameCount": cap.frames.len(),
-                                "metrics": cap.metrics,
-                            }),
-                            cap.contact_sheet_png,
-                        )
-                    })
-                }
-                "propose_variations" => {
-                    let vars = args.get("variations").cloned().unwrap_or_else(|| json!([]));
-                    self.dispatch_command(
-                        session_id,
-                        "variations.propose",
-                        &json!({ "variations": vars }),
-                        "agent:chat",
-                        None,
-                    )
-                    .map(|(_, snap)| {
-                        (
-                            json!({
-                                "ok": true,
-                                "staging": snap.get("staging").cloned().unwrap_or(Value::Null),
-                            }),
-                            None,
-                        )
-                    })
-                }
-                "set_patch" => {
-                    match serde_json::from_value::<DesignerPatch>(args.clone()) {
-                        Ok(patch) => {
-                            let lbl = format!("Chat: {}", truncate_label(prompt, 36));
-                            self.apply_designer_patch_with_label(
-                                session_id,
-                                &patch,
-                                &lbl,
-                                &format!("{}:{}", caps.provider, caps.model),
-                            )
-                            .map(|(rev, _, cp)| {
-                                applied_patch = patch;
-                                if cp.is_some() {
-                                    last_checkpoint_id = cp;
-                                }
-                                (json!({ "ok": true, "rev": rev }), None)
-                            })
-                        }
-                        Err(e) => Err(format!("Invalid set_patch args: {e}")),
-                    }
-                }
-                "feedback_submit" => {
-                    let message = args
-                        .get("message")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_string();
-                    let req = crate::feedback::SubmitFeedbackInput {
-                        message,
-                        category: args
-                            .get("category")
-                            .and_then(Value::as_str)
-                            .map(str::to_string)
-                            .or_else(|| Some("agent-escalation".to_string())),
-                        source: Some("chat-agent".to_string()),
-                        session_id: Some(session_id.to_string()),
-                        project_title: None,
-                        engine: None,
-                        selected_entity: None,
-                        context_text: Some(prompt.to_string()),
-                        file_github_issue: args
-                            .get("fileGithubIssue")
-                            .and_then(Value::as_bool)
-                            .unwrap_or(false),
-                        github_repo: args
-                            .get("githubRepo")
-                            .and_then(Value::as_str)
-                            .map(str::to_string),
-                    };
-                    self.submit_feedback(req)
-                        .await
-                        .map(|item| (serde_json::to_value(item).unwrap_or(json!({"ok":true})), None))
-                }
-                other => Err(format!("Unknown agent tool \"{other}\".")),
             };
 
             let (ok, result_val) = match step_result {
                 Ok((val, maybe_png)) => {
                     if let Some(png) = maybe_png {
-                        // Keep the latest generated/captured visual at the front for next-step review.
                         current_images.truncate(1);
                         current_images.push(crate::designer::VisionImageInput {
                             mime_type: "image/png".to_string(),
                             data_base64: B64.encode(png),
                         });
+                    }
+                    if mutated_doc {
+                        if let Ok((fresh_brief, _)) = self.brief_session(session_id, None, Some(5_000)) {
+                            brief = fresh_brief;
+                        }
                     }
                     (true, val)
                 }
@@ -5919,6 +6527,7 @@ Prefer surgical `pc_mutate` over full rewrites, respect `focus.lockedParams`, an
             let step_record = json!({
                 "step": step_idx + 1,
                 "action": action,
+                "tool": canonical_tool,
                 "thought": thought,
                 "ok": ok,
                 "result": result_val,
@@ -5934,7 +6543,11 @@ Prefer surgical `pc_mutate` over full rewrites, respect `focus.lockedParams`, an
             self.emit(session_id, "agent_step", cur_rev, step_record);
         }
 
-        self.remove_presence(session_id, "agent:chat");
+        self.remove_presence_connection(
+            session_id,
+            &chat_ctx.actor.id,
+            Some(&chat_ctx.connection_id),
+        );
 
         let reply = final_reply.unwrap_or_else(|| {
             if agent_steps.is_empty() {
@@ -5945,38 +6558,16 @@ Prefer surgical `pc_mutate` over full rewrites, respect `focus.lockedParams`, an
         });
         let (rev, snap) = self.snapshot(session_id)?;
 
-        // Persist user + assistant messages in the conversation log.
-        let _ = self.append_conversation(
+        // Persist assistant reply into the unified Room (user prompt was persisted before the loop).
+        let _ = self.post_room_message(
             session_id,
-            "main",
-            ConversationMessage {
-                id: format!("msg-u-{}", now_epoch_ms()),
-                at_ms: now_epoch_ms(),
-                role: "user".to_string(),
-                author: "designer".to_string(),
-                text: prompt.to_string(),
-                source_ids: Vec::new(),
-                pc_files_touched: Vec::new(),
-                rev: Some(rev),
-                style_id: None,
-                quick_replies: Vec::new(),
-            },
-        );
-        let _ = self.append_conversation(
-            session_id,
-            "main",
-            ConversationMessage {
-                id: format!("msg-a-{}", now_epoch_ms()),
-                at_ms: now_epoch_ms(),
-                role: "assistant".to_string(),
-                author: format!("{}:{}", caps.provider, caps.model),
-                text: reply.clone(),
-                source_ids: Vec::new(),
-                pc_files_touched: touched_pc,
-                rev: Some(rev),
-                style_id: None,
-                quick_replies: quick_replies.clone(),
-            },
+            MAIN_THREAD_ID,
+            chat_ctx.actor.clone(),
+            reply.clone(),
+            None,
+            last_checkpoint_id.clone(),
+            touched_pc,
+            quick_replies.clone(),
         );
 
         self.emit(
@@ -6128,16 +6719,146 @@ Prefer surgical `pc_mutate` over full rewrites, respect `focus.lockedParams`, an
 }
 
 impl Session {
-    /// Committed `pc/` files overlaid with any active tolerant-parsed live-streaming buffers.
+    /// Record a legacy-shaped system/assistant message into the unified Room state (generating a
+    /// non-colliding monotonic ID if empty) and mirror it for backward-compatible archive exports.
+    pub(crate) fn record_room_legacy_message(&mut self, thread: &str, mut msg: ConversationMessage) {
+        let now = now_epoch_ms();
+        if msg.id.trim().is_empty() {
+            msg.id = next_room_id("msg");
+        }
+        if msg.at_ms == 0 {
+            msg.at_ms = now;
+        }
+        let room_msg = RoomMessage::from_legacy(thread, &msg);
+        let (stored, inserted) = self.room.append_message(room_msg, now);
+        if inserted {
+            self.conversations
+                .entry(thread.to_string())
+                .or_default()
+                .push(stored.to_legacy_conversation_message());
+            if let Some(ref sp) = self.source_path {
+                let _ = self.room.persist_to_dotproj_dir(sp);
+            }
+        }
+    }
+
+    /// Committed `pc/` files overlaid with any active tolerant-parsed live-streaming buffers
+    /// (applied in recency order so distinct `stream_id`s never overwrite each other in storage).
     pub(crate) fn effective_pc_files(&self) -> BTreeMap<String, String> {
         let mut files = self.workspace.text_map_under("pc/");
-        for (rel, partial) in &self.streaming_pc_buffers {
-            if let Ok((doc, _)) = paperclip::parse_document_streaming(partial, rel) {
-                files.insert(rel.clone(), paperclip::serialize_document(&doc));
+        let mut buffers: Vec<&StreamPcBuffer> = self.streaming_pc_buffers.values().collect();
+        buffers.sort_by_key(|b| b.updated_at_ms);
+        for buf in buffers {
+            if let Ok((doc, _)) = paperclip::parse_document_streaming(&buf.content, &buf.path) {
+                files.insert(buf.path.clone(), paperclip::serialize_document(&doc));
             }
         }
         files
     }
+
+    /// Re-resolve every HTML Room comment anchor against the current committed `.pc` files.
+    /// Marks anchors `orphaned = true` when their file or component no longer exists instead of
+    /// letting pins silently drift onto unrelated nodes.
+    pub(crate) fn reconcile_room_anchors(&mut self) -> bool {
+        let pc_files = self.workspace.text_map_under("pc/");
+        if pc_files.is_empty() {
+            return false;
+        }
+        let mut components_by_file: BTreeMap<String, Vec<(String, Vec<String>)>> = BTreeMap::new();
+        for (rel, src) in &pc_files {
+            if let Ok(doc) = paperclip::parse_document(src, rel) {
+                let mut comps = Vec::new();
+                for c in &doc.components {
+                    let mut ids = Vec::new();
+                    if let Some(ref root) = c.render {
+                        collect_element_ids(root, &mut ids);
+                    }
+                    comps.push((c.name.clone(), ids));
+                }
+                components_by_file.insert(rel.clone(), comps);
+            }
+        }
+
+        let mut changed = false;
+        for thread in self.room.threads.values_mut() {
+            let Some(ThreadAnchor::Html {
+                file,
+                component,
+                source_id_hint,
+                orphaned,
+                ..
+            }) = thread.anchor.as_mut()
+            else {
+                continue;
+            };
+            let clean_file = file.trim_start_matches('/').trim_start_matches("pc/");
+            let matched = if !clean_file.is_empty() {
+                components_by_file.get(clean_file).and_then(|comps| {
+                    if component.is_empty() {
+                        Some(true)
+                    } else {
+                        comps.iter().find(|(name, _)| name == component).map(|(_, ids)| {
+                            if let Some(hint) = source_id_hint.as_deref() {
+                                if !ids.iter().any(|id| id == hint) {
+                                    // Clear stale source_id_hint while staying anchored to the surviving component!
+                                    *source_id_hint = None;
+                                }
+                            }
+                            true
+                        })
+                    }
+                })
+            } else if !component.is_empty() {
+                components_by_file.iter().find_map(|(f, comps)| {
+                    comps.iter().find(|(name, _)| name == component).map(|_| {
+                        *file = f.clone();
+                        true
+                    })
+                })
+            } else {
+                Some(true)
+            };
+
+            let next_orphaned = !matched.unwrap_or(false);
+            if *orphaned != next_orphaned {
+                *orphaned = next_orphaned;
+                changed = true;
+            }
+        }
+        changed
+    }
+}
+
+fn collect_element_ids(el: &paperclip::ElementNode, out: &mut Vec<String>) {
+    if !el.id.is_empty() {
+        out.push(el.id.clone());
+    }
+    for ch in &el.children {
+        collect_child_ids(ch, out);
+    }
+}
+
+fn collect_child_ids(ch: &paperclip::ChildNode, out: &mut Vec<String>) {
+    match ch {
+        paperclip::ChildNode::Element(el) => collect_element_ids(el, out),
+        paperclip::ChildNode::Text { id, .. } => {
+            if !id.is_empty() {
+                out.push(id.clone());
+            }
+        }
+        paperclip::ChildNode::Slot { id, children, .. }
+        | paperclip::ChildNode::Insert { id, children, .. } => {
+            if !id.is_empty() {
+                out.push(id.clone());
+            }
+            for c in children {
+                collect_child_ids(c, out);
+            }
+        }
+    }
+}
+
+impl Session {
     fn active_design(&self) -> Option<&SessionDesign> {
         self.designs
             .iter()

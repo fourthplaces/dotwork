@@ -9,7 +9,13 @@ import {
   type Snapshot,
   type Splice,
 } from '@fourthplaces/live-view';
-import type { PcLayerTree, SessionConversationMessage, StagingSet } from './types.ts';
+import type {
+  PcLayerTree,
+  RoomMessage,
+  RoomThread,
+  SessionConversationMessage,
+  StagingSet,
+} from './types.ts';
 
 export { orderedList, reduceFrame, LiveViewError };
 export type { Codec, Cursor, Frame, LiveView, Snapshot, Splice };
@@ -245,6 +251,18 @@ export type ConversationLiveView = LiveView<
   Splice<SessionConversationMessage>[]
 >;
 
+export type RoomThreadsLiveView = LiveView<
+  { status?: 'open' | 'resolved' },
+  RoomThread[],
+  Splice<RoomThread>[]
+>;
+
+export type RoomMessagesLiveView = LiveView<
+  { threadId?: string },
+  RoomMessage[],
+  Splice<RoomMessage>[]
+>;
+
 export type StagingLiveView = LiveView<Record<string, never>, StagingSet, never>;
 
 export type PcTreeLiveView = LiveView<{ entry?: string }, PcLayerTree, never>;
@@ -275,6 +293,28 @@ export function createConversationLiveView(
   return httpLiveView(
     url,
     orderedList((msg: SessionConversationMessage) => msg.id),
+    fetchImpl,
+  );
+}
+
+export function createRoomThreadsLiveView(
+  url: string,
+  fetchImpl?: typeof globalThis.fetch,
+): RoomThreadsLiveView {
+  return httpLiveView(
+    url,
+    orderedList((t: RoomThread) => t.id),
+    fetchImpl,
+  );
+}
+
+export function createRoomMessagesLiveView(
+  url: string,
+  fetchImpl?: typeof globalThis.fetch,
+): RoomMessagesLiveView {
+  return httpLiveView(
+    url,
+    orderedList((m: RoomMessage) => m.id),
     fetchImpl,
   );
 }

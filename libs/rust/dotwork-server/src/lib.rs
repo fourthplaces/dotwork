@@ -66,6 +66,7 @@ pub mod mcp;
 pub mod media_export;
 pub mod observe;
 pub mod reconciler;
+pub mod room;
 mod routes;
 mod server;
 pub mod session_routes;
