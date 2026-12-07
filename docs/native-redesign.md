@@ -56,11 +56,11 @@ Every feature below attaches to one of those objects.
 
 Decision, 2026-12-06. Timmy, on the review's "no title in the window": "Thats what the left sidebar is for?" Reading: the project name heads the sidebar, so the toolbar carries no title.
 
-**Sidebar:** one group, titled with the project name. Each canvas is a row (its symbol shows its frame shape) with its stations under it; the selected canvas is expanded and its active station keeps an accent icon while the others go grey. Layers come back as children once a canvas has more than one. Components move to a Library popover from Add, like Keynote's shape picker.
+**Sidebar:** one group, titled with the project name. Each canvas is a row (its symbol shows its frame shape) with its stations under it; the selected canvas is expanded and its active station's icon is in the accent colour. Layers come back as children once a canvas has more than one. Components move to a Library popover from Add, like Keynote's shape picker.
 
 **Inspector:** three tabs, chosen from the toolbar the way Keynote does Format / Animate / Document.
 - **Style:** the station picker, then dials grouped by the bundle's own groups. Reset and Lock live in each dial's context menu, not as inline icons.
-- **Motion:** transition (Smooth / Snappy / Bouncy and a duration), water (Calm / Stirred), triggers (Tap, Scroll), and Reduce Motion under Accessibility.
+- **Motion:** transition (Smooth / Snappy / Bouncy and a duration), a section per state layer the look has (Currents: Water, Calm / Stirred), triggers for its cues and drivers, and Reduce Motion under Accessibility.
 - **Assist:** the AI chat, scoped to the selection, with suggestions in the empty state.
 
 **Plane:** an endless field like Freeform's. Each canvas is an artboard running live, titled above its frame; click one to select it, and the inspector edits it. Two-finger scroll pans, pinch zooms around the pointer, ⌘-scroll zooms with a mouse. View → Zoom In (⌘=), Zoom Out (⌘−), Actual Size (⌘0), Zoom to Fit (⌥⌘0). The window fits all canvases until you pan or zoom. Off-screen canvases pause.
@@ -110,5 +110,7 @@ In `designers/dotwork-native`, around the live canvas:
 - Inspector width drags between 280 and 420 and is remembered. Number dials show a typeable value; colours have a swatch (system colour panel) and a hex field; Seed has a field and a shuffle button.
 - Edit → Undo and Redo through AppKit's undo manager, named ("Undo Add Canvas"): add, duplicate, delete and rename canvases, station changes and Style dials. One slider drag is one step. Motion-tab changes aren't undoable yet.
 - Menu items dim when they can't run; Show/Hide Inspector and Play/Pause flip their titles. The File menu (Export To) is spike-only: nothing exports yet.
+
+- Nothing names Currents. Stations, state layers, cues, drivers and dials are read from the bundle, so another look shows its own. Timmy: "Remember to remove anything hardcoded, if I loaded different dotwork projects in". Open another look by passing its bundle's `.json` path at launch; with none, the Currents sample opens. Canvas frames (16:9, 9:16, 1:1, 4:5) stay app presets, not the bundle's `sizes`.
 
 Not built yet: Gallery window, export sheet, Explore popover, comments, collaboration, saving, Versions.
