@@ -19,13 +19,23 @@ use objc2_quartz_core::CAMetalLayer;
 
 use crate::stage::Stage;
 
-pub fn metal_canvas(id: impl Into<ElementId>, stage: Rc<RefCell<Stage>>) -> MetalCanvas {
-    MetalCanvas { id: id.into(), stage }
+/// `world` is the artboard's own size in points. The look always lays out at that size, so
+/// zooming the plane scales the art rather than reflowing it; only the pixel density follows zoom.
+pub fn metal_canvas(id: impl Into<ElementId>, stage: Rc<RefCell<Stage>>, world: (f64, f64)) -> MetalCanvas {
+    MetalCanvas { id: id.into(), stage, world }
 }
 
 pub struct MetalCanvas {
     id: ElementId,
     stage: Rc<RefCell<Stage>>,
+    world: (f64, f64),
+}
+
+/// Pixels per world point for a zoom, in quarter steps so a pinch doesn't rebuild the
+/// swapchain on every event.
+fn density(screen_scale: f64, zoom: f64) -> f64 {
+    let raw = (screen_scale * zoom).clamp(0.25, screen_scale * 2.0);
+    (raw * 4.0).ceil() / 4.0
 }
 
 fn layer_of(view: &NSView) -> Option<Retained<CAMetalLayer>> {
@@ -89,7 +99,8 @@ impl gpui::Element for MetalCanvas {
         });
 
         let scale = window.scale_factor() as f64;
-        let (w, h) = (f64::from(bounds.size.width), f64::from(bounds.size.height));
+        let (w, h) = self.world;
+        let zoom = f64::from(bounds.size.width) / w.max(1.0);
         let mut stage = self.stage.borrow_mut();
         let Some(layer) = layer_of(&view) else { return };
         if !stage.is_attached() {
@@ -101,7 +112,7 @@ impl gpui::Element for MetalCanvas {
             }
         }
         layer.setContentsScale(scale);
-        stage.resize(w, h, scale);
+        stage.resize(w, h, density(scale, zoom));
         let (pw, ph) = stage.drawable_size();
         layer.setDrawableSize(NSSize::new(pw as f64, ph as f64));
     }

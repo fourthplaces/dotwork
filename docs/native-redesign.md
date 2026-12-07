@@ -20,7 +20,7 @@ The inventory of Craig's UI this maps from: about 60 surfaces across a tab bar, 
 
 ## Object model
 
-A **project** holds **canvases**. A canvas has **stations** (the resting states, Craig's scenes and variants) and **layers** (looks, media, type, finishing passes). Each layer has **dials**. **Triggers** (tap, scroll, beat) move between stations along **transitions**. **Comments** pin to the canvas. The **assistant** proposes changes to any of these.
+A **project** holds **canvases**, laid out as artboards on one infinite plane (Craig's Studio already works this way: pins anchor to world x/y through pan and zoom, `libs/studio/src/session/roomAnchors.ts`). A canvas has **stations** (the resting states, Craig's scenes and variants) and **layers** (looks, media, type, finishing passes). Each layer has **dials**. **Triggers** (tap, scroll, beat) move between stations along **transitions**. **Comments** pin to the canvas. The **assistant** proposes changes to any of these.
 
 Every feature below attaches to one of those objects.
 
@@ -54,14 +54,18 @@ Every feature below attaches to one of those objects.
 
 **Toolbar** (leading → trailing): sidebar toggle · title and subtitle · Play · Add (menu) · Comment · Explore · Share · inspector tabs. Search isn't needed at this scale.
 
-**Sidebar:** Stations and Layers, two levels. Components move to a Library popover from Add, like Keynote's shape picker.
+**Sidebar:** one Canvases group. Each canvas is a row (its symbol shows its frame shape) with its stations under it; the selected canvas is expanded. Layers come back as children once a canvas has more than one. Components move to a Library popover from Add, like Keynote's shape picker.
 
 **Inspector:** three tabs, chosen from the toolbar the way Keynote does Format / Animate / Document.
 - **Style:** the station picker, then dials grouped by the bundle's own groups. Reset and Lock live in each dial's context menu, not as inline icons.
 - **Motion:** transition (Smooth / Snappy / Bouncy and a duration), triggers (Tap, Scroll, Calm Motion), motion preset.
 - **Assist:** the AI chat, scoped to the selection, with suggestions in the empty state.
 
-**Canvas:** live, edge to edge. A floating glass playback bar sits at the bottom like QuickTime: play/pause, frame rate (Live, 24, 12), zoom. Craig's fps and dot-count telemetry go to View → Show Frame Rate.
+**Plane:** an endless field like Freeform's. Each canvas is an artboard running live, titled above its frame; click one to select it, and the inspector edits it. Two-finger scroll pans, pinch zooms around the pointer, ⌘-scroll zooms with a mouse. View → Zoom In (⌘=), Zoom Out (⌘−), Actual Size (⌘0), Zoom to Fit (⌥⌘0). The window fits all canvases until you pan or zoom. Off-screen canvases pause.
+
+Decision, 2026-12-06. Timmy: "the canvas is meant to be on an infinite x-y plane, I thought?" Reading: one artboard per canvas, and stations stay states you switch between (his game-engine model), not side-by-side artboards.
+
+A floating glass playback bar sits at the bottom like QuickTime: play/pause, zoom out, zoom %, zoom in, frame rate (Live, 24, 12). Craig's fps and dot-count telemetry go to View → Show Frame Rate.
 
 ### Where each of Craig's features goes
 
@@ -95,8 +99,8 @@ Every feature below attaches to one of those objects.
 In `designers/dotwork-native`, around the live canvas:
 
 - Unified toolbar with the items above
-- Floating sidebar with Stations and Layers from the bundle
-- Edge-to-edge canvas running under the sidebar
+- Floating sidebar: Canvases, each with its stations
+- The plane: three canvases of Currents (Hero 16:9, Story 9:16, Square 1:1), pan, pinch and menu zoom
 - Inspector with the Style, Motion and Assist tabs, built from the bundle's real dials
 - Glass playback bar with play/pause and the frame cap
 

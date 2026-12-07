@@ -4,6 +4,7 @@
 
 mod canvas;
 mod model;
+mod plane;
 mod stage;
 
 use std::cell::RefCell;
@@ -26,11 +27,12 @@ use serde_json::{Value, json};
 
 use crate::canvas::metal_canvas;
 use crate::model::{DialKind, Group, STATIONS, groups, hex};
+use crate::plane::{Board, TITLE_ROOM, View, extent, intersects};
 use crate::stage::{Cap, Stage};
 
 const BUNDLE: &str = include_str!("../assets/currents.bundle.json");
 
-actions!(dotwork, [ToggleInspector, TogglePlayback, ShowStyle, ShowMotion, ShowAssist, NextStation]);
+actions!(dotwork, [ToggleInspector, TogglePlayback, ShowStyle, ShowMotion, ShowAssist, NextStation, ZoomIn, ZoomOut, ActualSize, ZoomToFit]);
 
 const CAPS: &[(&str, Cap)] = &[("Live", Cap::Live), ("24 fps", Cap::Fps(24)), ("12 fps", Cap::Fps(12))];
 const FEELS: &[(&str, f64)] = &[("Smooth", 0.0), ("Snappy", 0.15), ("Bouncy", 0.3)];
@@ -39,6 +41,15 @@ const SUGGESTIONS: &[&str] = &["Make the Motion Calmer", "Try Three Palettes", "
 const INSPECTOR_WIDTH: f32 = 300.;
 
 struct Project {
+    /// Every artboard on the plane. The fields below from `stage` to `stirred` mirror the
+    /// selected one, so the inspector code reads a single canvas.
+    boards: Vec<Board>,
+    selected: usize,
+    view: View,
+    /// Keep refitting (as the window and sidebars settle) until someone pans or zooms.
+    fit_mode: bool,
+    /// Last laid-out plane: left edge in the window, and size.
+    plane: (f32, (f32, f32)),
     stage: Rc<RefCell<Stage>>,
     groups: Vec<Group>,
     sidebar: Option<NativeSidebar>,
@@ -70,17 +81,25 @@ impl Project {
     fn install(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let sidebar = NativeSidebar::install(window, cx, SidebarOptions::default());
         sidebar.on_select(cx.listener(|this, id: &Option<SharedString>, _, cx| {
-            if let Some(i) = id.as_deref().and_then(|id| STATIONS.iter().position(|s| s.id == id)) {
-                this.go_to(i, cx);
+            let Some(id) = id.as_deref() else { return };
+            if let Some(board) = id.strip_prefix("board/").and_then(|b| b.parse().ok()) {
+                this.select(board, cx);
+            } else if let Some((board, station)) = parse_row(id) {
+                this.select(board, cx);
+                if station != this.station {
+                    this.go_to(station, cx);
+                }
             }
         }));
-        let items: Vec<SidebarItem> = vec![
-            sidebar_group("stations", "Stations")
-                .children(STATIONS.iter().map(|s| sidebar_item(s.id, s.title).symbol(s.symbol))),
-            sidebar_group("layers", "Layers").child(sidebar_item("layer-currents", "Currents").symbol("square.3.layers.3d")),
-        ];
+        let boards = self.boards.iter().enumerate().map(|(b, board)| {
+            sidebar_item(format!("board/{b}"), board.title).symbol(board.symbol).children(
+                STATIONS.iter().enumerate().map(|(s, st)| sidebar_item(row_id(b, s), st.title).symbol(st.symbol)),
+            )
+        });
+        let items = vec![sidebar_group("canvases", "Canvases").children(boards)];
         sidebar.update(&items);
-        sidebar.set_selected(Some(STATIONS[0].id));
+        sidebar.set_expanded(&format!("board/{}", self.selected), true);
+        sidebar.set_selected(Some(&row_id(self.selected, self.station)));
         self.sidebar = Some(sidebar);
         window.set_window_title("Currents");
     }
@@ -99,7 +118,7 @@ impl Project {
         stage.touch();
         drop(stage);
         if let Some(s) = &self.sidebar {
-            s.set_selected(Some(STATIONS[station].id));
+            s.set_selected(Some(&row_id(self.selected, station)));
         }
         cx.notify();
     }
@@ -115,9 +134,46 @@ impl Project {
 
     fn toggle_playback(&mut self, cx: &mut Context<Self>) {
         self.playing = !self.playing;
-        let mut stage = self.stage.borrow_mut();
-        if self.playing { stage.player.play() } else { stage.player.pause() }
-        stage.touch();
+        for board in &self.boards {
+            let mut stage = board.stage.borrow_mut();
+            if self.playing { stage.player.play() } else { stage.player.pause() }
+            stage.touch();
+        }
+        cx.notify();
+    }
+
+    /// Make another artboard the one the inspector edits.
+    fn select(&mut self, index: usize, cx: &mut Context<Self>) {
+        if index == self.selected || index >= self.boards.len() {
+            return;
+        }
+        let old = &mut self.boards[self.selected];
+        (old.station, old.stirred, old.calm, old.scroll) = (self.station, self.stirred, self.calm, self.scroll);
+        self.selected = index;
+        let new = &self.boards[index];
+        (self.station, self.stirred, self.calm, self.scroll) = (new.station, new.stirred, new.calm, new.scroll);
+        self.stage = new.stage.clone();
+        if let Some(s) = &self.sidebar {
+            s.set_expanded(&format!("board/{index}"), true);
+            s.set_selected(Some(&row_id(index, self.station)));
+        }
+        cx.notify();
+    }
+
+    /// Zoom around the middle of the plane.
+    fn zoom_step(&mut self, factor: f32, cx: &mut Context<Self>) {
+        let (w, h) = self.plane.1;
+        self.fit_mode = false;
+        self.view.zoom_by(factor, (w / 2., h / 2.));
+        cx.notify();
+    }
+
+    fn actual_size(&mut self, cx: &mut Context<Self>) {
+        self.zoom_step(1. / self.view.zoom, cx);
+    }
+
+    fn zoom_to_fit(&mut self, cx: &mut Context<Self>) {
+        self.fit_mode = true;
         cx.notify();
     }
 
@@ -477,6 +533,31 @@ impl Project {
     }
 }
 
+/// A fixed-width slot, so a native control keeps its size inside a flex row.
+fn slot(width: f32, child: AnyElement) -> AnyElement {
+    div().flex_none().w(px(width)).h(px(28.)).flex().items_center().justify_center().child(child).into_any_element()
+}
+
+/// A borderless symbol button for the playback bar.
+fn bar_button(id: &'static str, symbol: &str, click: impl Fn(&mut App) + 'static) -> AnyElement {
+    native_button(id, "")
+        .symbol(symbol)
+        .bezel_style(ButtonBezel::Toolbar)
+        .square(28.)
+        .on_click(move |_, _, cx| click(cx))
+        .into_any_element()
+}
+
+/// Sidebar row id for a station on an artboard.
+fn row_id(board: usize, station: usize) -> String {
+    format!("{board}/{station}")
+}
+
+fn parse_row(id: &str) -> Option<(usize, usize)> {
+    let (b, s) = id.split_once('/')?;
+    Some((b.parse().ok()?, s.parse().ok()?))
+}
+
 /// A Keynote-style section title.
 fn section(title: &str) -> AnyElement {
     div()
@@ -510,6 +591,108 @@ fn row_keyed(key: &str, label: &str, control: AnyElement) -> AnyElement {
         )
         .child(div().flex_1().min_w_0().child(control))
         .into_any_element()
+}
+
+impl Project {
+    /// The plane: a pannable, zoomable field with each artboard's live canvas on it.
+    fn plane_element(
+        &mut self,
+        window: &mut Window,
+        left: gpui::Pixels,
+        right: gpui::Pixels,
+        top: gpui::Pixels,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let viewport = window.viewport_size();
+        let size = (f32::from(viewport.width - left - right), f32::from(viewport.height));
+        self.plane = (f32::from(left), size);
+        if self.fit_mode && size.0 > 100. {
+            // Clear the toolbar at the top and the playback bar at the bottom.
+            self.view = View::fit(extent(&self.boards), size, (f32::from(top), 62.));
+        }
+        let screen = [0., 0., size.0, size.1];
+        let accent = system_color(SystemColor::ControlAccent);
+
+        let mut out = div()
+            .id("plane")
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .left(left)
+            .right(right)
+            .overflow_hidden()
+            .child(div().absolute().inset_0().child(native_gpui::material("plane-bg", native_gpui::Material::WindowBackground)))
+            .on_scroll_wheel(cx.listener(|this, e: &gpui::ScrollWheelEvent, _, cx| {
+                let (dx, dy) = match e.delta {
+                    gpui::ScrollDelta::Pixels(d) => (f32::from(d.x), f32::from(d.y)),
+                    gpui::ScrollDelta::Lines(d) => (d.x * 20., d.y * 20.),
+                };
+                this.fit_mode = false;
+                if e.modifiers.platform {
+                    // ⌘-scroll zooms, for mice without a pinch.
+                    let at = (f32::from(e.position.x) - this.plane.0, f32::from(e.position.y));
+                    this.view.zoom_by((dy * 0.01).exp(), at);
+                } else {
+                    this.view.pan(dx, dy);
+                }
+                cx.notify();
+            }))
+            .on_pinch(cx.listener(|this, e: &gpui::PinchEvent, _, cx| {
+                let at = (f32::from(e.position.x) - this.plane.0, f32::from(e.position.y));
+                this.fit_mode = false;
+                this.view.zoom_by(1. + e.delta, at);
+                cx.notify();
+            }));
+
+        for (i, board) in self.boards.iter().enumerate() {
+            let r = self.view.to_screen(board.world);
+            let visible = intersects(r, screen);
+            board.stage.borrow_mut().visible = visible;
+            if !visible {
+                continue;
+            }
+            let selected = i == self.selected;
+            out = out.child(
+                div()
+                    .absolute()
+                    .left(px(r[0]))
+                    .top(px(r[1] - TITLE_ROOM + 4.))
+                    .h(px(TITLE_ROOM - 8.))
+                    .text_size(px(12.))
+                    .text_color(system_color(if selected { SystemColor::Label } else { SystemColor::SecondaryLabel }))
+                    .child(board.title),
+            );
+            out = out.child(
+                div()
+                    .id(("board", i))
+                    .absolute()
+                    .left(px(r[0]))
+                    .top(px(r[1]))
+                    .w(px(r[2]))
+                    .h(px(r[3]))
+                    .on_mouse_down(
+                        gpui::MouseButton::Left,
+                        cx.listener(move |this, _: &gpui::MouseDownEvent, _, cx| this.select(i, cx)),
+                    )
+                    .child(metal_canvas(("canvas", i), board.stage.clone(), (board.world[2] as f64, board.world[3] as f64))),
+            );
+            if selected {
+                // GPUI paints over the Metal views, so the ring sits on top of the art.
+                out = out.child(
+                    div()
+                        .absolute()
+                        .left(px(r[0] - 3.))
+                        .top(px(r[1] - 3.))
+                        .w(px(r[2] + 6.))
+                        .h(px(r[3] + 6.))
+                        .rounded(px(3.))
+                        .border_2()
+                        .border_color(accent),
+                );
+            }
+        }
+        out.into_any_element()
+    }
 }
 
 impl Render for Project {
@@ -587,53 +770,59 @@ impl Render for Project {
             .child(
                 div()
                     .relative()
+                    .flex_none()
                     .h(px(44.))
                     .px(px(10.))
                     .flex()
                     .items_center()
                     .gap_2()
                     .child(div().absolute().inset_0().child(glass("playbar-glass").frosting_desktop().corner_radius(px(22.))))
-                    .child(
-                        native_button("playpause", "")
-                            .symbol(if self.playing { "pause.fill" } else { "play.fill" })
-                            .bezel_style(ButtonBezel::Toolbar)
-                            .square(28.)
-                            .on_click({
-                                let this = this.clone();
-                                move |_, _, cx| {
-                                    this.update(cx, |p, cx| p.toggle_playback(cx)).ok();
-                                }
-                            }),
-                    )
-                    .child(
+                    .child(slot(28., bar_button("playpause", if self.playing { "pause.fill" } else { "play.fill" }, {
+                        let this = this.clone();
+                        move |cx| { this.update(cx, |p, cx| p.toggle_playback(cx)).ok(); }
+                    })))
+                    .child(slot(28., bar_button("zoom-out", "minus.magnifyingglass", {
+                        let this = this.clone();
+                        move |cx| { this.update(cx, |p, cx| p.zoom_step(1. / 1.25, cx)).ok(); }
+                    })))
+                    .child(slot(
+                        44.,
+                        native_label("zoom-value", &format!("{:.0}%", self.view.zoom * 100.))
+                            .font_size(px(12.))
+                            .tabular(true)
+                            .align(native_gpui::LabelAlign::Center)
+                            .into_any_element(),
+                    ))
+                    .child(slot(28., bar_button("zoom-in", "plus.magnifyingglass", {
+                        let this = this.clone();
+                        move |cx| { this.update(cx, |p, cx| p.zoom_step(1.25, cx)).ok(); }
+                    })))
+                    .child(div().flex_none().w(px(1.)).h(px(20.)).mx(px(4.)).bg(system_color(SystemColor::Separator)))
+                    .child(slot(
+                        92.,
                         native_popup("cap", self.cap)
                             .items(CAPS.iter().map(|(l, _)| *l))
                             .control_size(ControlSize::Small)
-                            .bordered(false)
                             .on_change(move |i, _, cx| {
                                 this.update(cx, |p, cx| {
                                     p.cap = *i;
-                                    p.stage.borrow_mut().set_cap(CAPS[*i].1);
+                                    for board in &p.boards {
+                                        board.stage.borrow_mut().set_cap(CAPS[*i].1);
+                                    }
                                     cx.notify();
                                 })
                                 .ok();
-                            }),
-                    ),
+                            })
+                            .into_any_element(),
+                    )),
             );
 
+        let plane = self.plane_element(window, metrics.left, right, metrics.top, cx);
         native_root(
             div()
                 .relative()
                 .size_full()
-                .child(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .bottom_0()
-                        .left(metrics.left)
-                        .right(right)
-                        .child(metal_canvas("stage", self.stage.clone())),
-                )
+                .child(plane)
                 .child(playbar)
                 .child(inspector),
         )
@@ -642,14 +831,27 @@ impl Render for Project {
 
 fn main() {
     let bundle: Value = serde_json::from_str(BUNDLE).expect("bundle json");
-    let stage = match Stage::load(BUNDLE) {
-        Ok(stage) => Rc::new(RefCell::new(stage)),
-        Err(e) => {
-            eprintln!("bundle: {e}");
-            std::process::exit(1);
-        }
-    };
     let groups = groups(&bundle);
+    // Three canvases of the one look, framed for different places it ships, each resting on
+    // its own station.
+    let layout: [(&str, &str, [f32; 4], usize); 3] = [
+        ("Hero", "rectangle", [0., 0., 960., 540.], 0),
+        ("Story", "rectangle.portrait", [1020., 0., 304., 540.], 1),
+        ("Square", "square", [1384., 0., 540., 540.], 2),
+    ];
+    let boards: Vec<Board> = layout
+        .iter()
+        .map(|&(title, symbol, world, station)| {
+            let mut stage = Stage::load(BUNDLE).unwrap_or_else(|e| {
+                eprintln!("bundle: {e}");
+                std::process::exit(1);
+            });
+            if let Err(e) = stage.player.go_to_scene(STATIONS[station].id, None) {
+                eprintln!("station: {e}");
+            }
+            Board { title, symbol, stage: Rc::new(RefCell::new(stage)), world, station, stirred: true, calm: false, scroll: 0.0 }
+        })
+        .collect();
 
     gpui_platform::application().run(move |cx: &mut App| {
         tokens::init(cx);
@@ -661,7 +863,15 @@ fn main() {
             KeyBinding::new("alt-cmd-2", ShowMotion, None),
             KeyBinding::new("alt-cmd-3", ShowAssist, None),
             KeyBinding::new("cmd-]", NextStation, None),
+            KeyBinding::new("cmd-=", ZoomIn, None),
+            KeyBinding::new("cmd--", ZoomOut, None),
+            KeyBinding::new("cmd-0", ActualSize, None),
+            KeyBinding::new("alt-cmd-0", ZoomToFit, None),
         ]);
+        cx.on_action(|_: &ZoomIn, cx| with_project(cx, |p, cx| p.zoom_step(1.25, cx)));
+        cx.on_action(|_: &ZoomOut, cx| with_project(cx, |p, cx| p.zoom_step(1. / 1.25, cx)));
+        cx.on_action(|_: &ActualSize, cx| with_project(cx, |p, cx| p.actual_size(cx)));
+        cx.on_action(|_: &ZoomToFit, cx| with_project(cx, |p, cx| p.zoom_to_fit(cx)));
         cx.on_action(|_: &ToggleInspector, cx| with_project(cx, |p, cx| p.toggle_inspector(cx)));
         cx.on_action(|_: &TogglePlayback, cx| with_project(cx, |p, cx| p.toggle_playback(cx)));
         cx.on_action(|_: &ShowStyle, cx| with_project(cx, |p, cx| p.show_tab(0, cx)));
@@ -683,10 +893,15 @@ fn main() {
                 MenuCommand::separator(),
                 MenuCommand::new("Play/Pause", TogglePlayback).key("alt-cmd-p"),
                 MenuCommand::new("Next Station", NextStation).key("cmd-]"),
+                MenuCommand::separator(),
+                MenuCommand::new("Zoom In", ZoomIn).key("cmd-="),
+                MenuCommand::new("Zoom Out", ZoomOut).key("cmd--"),
+                MenuCommand::new("Actual Size", ActualSize).key("cmd-0"),
+                MenuCommand::new("Zoom to Fit", ZoomToFit).key("alt-cmd-0"),
             ],
         );
 
-        let ticking = stage.clone();
+        let ticking: Vec<_> = boards.iter().map(|b| b.stage.clone()).collect();
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds {
@@ -696,7 +911,14 @@ fn main() {
                 ..window_options()
             },
             move |_, cx| {
+                let first = &boards[0];
+                let (stage, station, stirred) = (first.stage.clone(), first.station, first.stirred);
                 let project = cx.new(|_| Project {
+                    boards,
+                    selected: 0,
+                    view: View { origin: (0., 0.), zoom: 1. },
+                    fit_mode: true,
+                    plane: (0., (0., 0.)),
                     stage,
                     groups,
                     sidebar: None,
@@ -705,12 +927,12 @@ fn main() {
                     inspector: true,
                     playing: true,
                     cap: 0,
-                    station: 0,
+                    station,
                     feel: 0,
                     duration: 0.55,
                     scroll: 0.0,
                     calm: false,
-                    stirred: true,
+                    stirred,
                     ask: Vec::new(),
                 });
                 PROJECT.with_borrow_mut(|p| *p = Some(project.downgrade()));
@@ -723,7 +945,11 @@ fn main() {
         cx.spawn(async move |cx| {
             loop {
                 cx.background_executor().timer(Duration::from_millis(8)).await;
-                cx.update(|_| ticking.borrow_mut().tick());
+                cx.update(|_| {
+                    for stage in &ticking {
+                        stage.borrow_mut().tick();
+                    }
+                });
             }
         })
         .detach();

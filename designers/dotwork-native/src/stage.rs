@@ -27,6 +27,8 @@ pub struct Stage {
     size_pts: (f64, f64),
     scale: f64,
     dirty: bool,
+    /// Off-screen artboards hold still: their clock stops and nothing draws.
+    pub visible: bool,
 }
 
 struct Gpu {
@@ -52,6 +54,7 @@ impl Stage {
             size_pts: (0.0, 0.0),
             scale: 2.0,
             dirty: true,
+            visible: true,
         })
     }
 
@@ -217,7 +220,7 @@ impl Stage {
         let now = Instant::now();
         let dt = (now - self.last).as_secs_f64();
         self.last = now;
-        if self.gpu.is_none() || self.size_pts.0 < 1.0 || self.size_pts.1 < 1.0 {
+        if !self.visible || self.gpu.is_none() || self.size_pts.0 < 1.0 || self.size_pts.1 < 1.0 {
             return;
         }
         match self.cap {
