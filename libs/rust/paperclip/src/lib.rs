@@ -54,7 +54,8 @@ pub use doc_diff::{
 };
 pub use eval::{
     eval_expr_with_props, eval_math_expr, evaluate_component, evaluate_node_by_id,
-    shaded_palette_hex, EvalContext, EvaluatedNode, EvaluatedValue, PropertyOrigin,
+    resolve_expr_member_path, shaded_palette_hex, EvalContext, EvaluatedNode, EvaluatedValue,
+    PropertyOrigin,
 };
 pub use expand::{
     collect_declared_slots, make_virt_id, partition_instance_slots, resolve_instance_component,

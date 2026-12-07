@@ -52,36 +52,36 @@ const _LeftSidebarCanvas = React.forwardRef<HTMLElement, BaseLeftSidebarCanvasPr
 </>} title={<>GlowOrb · Component
 </>} />
       <_treeBodyTag {..._omit(props.treeBody as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_LeftSidebarCanvas_div_7113d5a8_0", props.treeBody?.className].filter(Boolean).join(" ")}>
-        <sidebar.LayerRow $$scopeClassName="_pc_inst_a878ad19_0" depth="0" kind="canvas" activeCanvas={true} badge={<><ui.BadgePill $$scopeClassName="_pc_inst_3f3c7b8b_0" tone="active">
+        <sidebar.LayerRow $$scopeClassName="_pc_inst_a878ad19_0" depth={0} kind="canvas" activeCanvas={true} badge={<><ui.BadgePill $$scopeClassName="_pc_inst_3f3c7b8b_0" tone="active">
   Active
 </ui.BadgePill>
 </>} icon={<>◰
 </>}>
           Zero · Brilliant Nothing
         </sidebar.LayerRow>
-        <sidebar.LayerRow $$scopeClassName="_pc_inst_a878ad19_1" depth="1" kind="instance" selected={true} badge={<><ui.BadgePill $$scopeClassName="_pc_inst_63275020_0" tone="slot">
+        <sidebar.LayerRow $$scopeClassName="_pc_inst_a878ad19_1" depth={1} kind="instance" selected={true} badge={<><ui.BadgePill $$scopeClassName="_pc_inst_63275020_0" tone="slot">
   1 slot
 </ui.BadgePill>
 </>} icon={<>◇
 </>}>
           stillness_ripples
         </sidebar.LayerRow>
-        <sidebar.LayerRow $$scopeClassName="_pc_inst_a878ad19_2" depth="2" kind="insert" emptySlot={true} badge={<><ui.BadgePill $$scopeClassName="_pc_inst_d44632dd_0" tone="slot">
+        <sidebar.LayerRow $$scopeClassName="_pc_inst_a878ad19_2" depth={2} kind="insert" emptySlot={true} badge={<><ui.BadgePill $$scopeClassName="_pc_inst_d44632dd_0" tone="slot">
   + Fill
 </ui.BadgePill>
 </>} icon={<>↳
 </>}>
           children
         </sidebar.LayerRow>
-        <sidebar.LayerRow $$scopeClassName="_pc_inst_a878ad19_3" depth="1" drop="inside" kind="instance" icon={<>◇
+        <sidebar.LayerRow $$scopeClassName="_pc_inst_a878ad19_3" depth={1} drop="inside" kind="instance" icon={<>◇
 </>}>
           bindu_core
         </sidebar.LayerRow>
-        <sidebar.LayerRow $$scopeClassName="_pc_inst_a878ad19_4" depth="0" kind="canvas" icon={<>◰
+        <sidebar.LayerRow $$scopeClassName="_pc_inst_a878ad19_4" depth={0} kind="canvas" icon={<>◰
 </>}>
           Resistance · The Figure-8
         </sidebar.LayerRow>
-        <sidebar.LayerRow $$scopeClassName="_pc_inst_a878ad19_5" depth="0" kind="canvas" icon={<>◰
+        <sidebar.LayerRow $$scopeClassName="_pc_inst_a878ad19_5" depth={0} kind="canvas" icon={<>◰
 </>}>
           The Door · Neither Holding
         </sidebar.LayerRow>

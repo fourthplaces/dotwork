@@ -657,6 +657,20 @@ pub(crate) fn eval_expr_with_meta(
     (json_val, token_ref, prop_ref, from_instance)
 }
 
+/// Look up a nested field path (e.g. `["width"]` or `["inner", "color"]`) inside an [`Expr::Map`].
+pub fn resolve_expr_member_path(expr: &Expr, path: &[String]) -> Option<Expr> {
+    let mut cur = expr;
+    for seg in path {
+        match cur {
+            Expr::Map(entries) => {
+                cur = entries.iter().find(|(k, _)| k == seg).map(|(_, v)| v)?;
+            }
+            _ => return None,
+        }
+    }
+    Some(cur.clone())
+}
+
 pub(crate) fn substitute_expr(
     graph: &PcGraph,
     file: &str,
@@ -673,6 +687,14 @@ pub(crate) fn substitute_expr(
             if let Some(pb) = bindings.get(&key) {
                 return substitute_expr(graph, file, &pb.expr, bindings, depth + 1);
             }
+            if path.segments.len() >= 2 {
+                if let Some(pb) = bindings.get(&path.segments[0]) {
+                    let base = substitute_expr(graph, file, &pb.expr, bindings, depth + 1);
+                    if let Some(field_val) = resolve_expr_member_path(&base, &path.segments[1..]) {
+                        return substitute_expr(graph, file, &field_val, bindings, depth + 1);
+                    }
+                }
+            }
             if let Some((tok_file, tok)) = graph.resolve_token(file, path) {
                 return substitute_expr(graph, &tok_file, &tok.value, bindings, depth + 1);
             }
@@ -682,6 +704,14 @@ pub(crate) fn substitute_expr(
             let key = path.display();
             if let Some(pb) = bindings.get(&key) {
                 return substitute_expr(graph, file, &pb.expr, bindings, depth + 1);
+            }
+            if path.segments.len() >= 2 {
+                if let Some(pb) = bindings.get(&path.segments[0]) {
+                    let base = substitute_expr(graph, file, &pb.expr, bindings, depth + 1);
+                    if let Some(field_val) = resolve_expr_member_path(&base, &path.segments[1..]) {
+                        return substitute_expr(graph, file, &field_val, bindings, depth + 1);
+                    }
+                }
             }
             if let Some((tok_file, tok)) = graph.resolve_token(file, path) {
                 return substitute_expr(graph, &tok_file, &tok.value, bindings, depth + 1);

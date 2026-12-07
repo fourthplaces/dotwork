@@ -1,4 +1,3 @@
-import React from "react";
 import "./tokens.pc.css";
 
 export const bg = "var(--bg)";

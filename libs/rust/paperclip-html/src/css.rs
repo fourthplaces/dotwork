@@ -72,6 +72,8 @@ pub struct ReactComponentCall {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub static_args: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub static_expr_args: BTreeMap<String, Expr>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub prop_args: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub bool_variants: BTreeMap<String, bool>,
@@ -86,6 +88,8 @@ pub struct PcModuleImport {
     pub path: String,
     pub has_html_components: bool,
     pub has_tokens: bool,
+    #[serde(default)]
+    pub has_public_types: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -187,9 +191,23 @@ pub struct LoweredComponent {
     pub variants: Vec<VariantDecl>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub scripts: Vec<LoweredScript>,
-    /// `(prop_name, css_var_name)` pairs for `var(propName)` style bindings (`--pc-<prop>`).
+    /// `(prop_path, css_var_name)` pairs for dynamic prop/member style bindings (`--pc-<prop>`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dynamic_css_vars: Vec<(String, String)>,
+    /// CSS formatter helper kind per dynamic prop path (`"len"`, `"angle"`, `"insets"`, `"raw"`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub dynamic_var_formats: BTreeMap<String, String>,
+    /// Narrowing guard triggers for member-path dynamic vars declared inside prop-triggered variants.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub dynamic_var_guards: BTreeMap<String, Vec<Vec<TriggerAtom>>>,
+    /// Prop-derived boolean variants (`variant isFlex trigger { layout.display == "flex" }`)
+    /// computed from props rather than exposed as independent manual flags on `Base*Props`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub derived_variants: BTreeMap<String, Vec<Vec<TriggerAtom>>>,
+    /// Resolved default expressions for component props (used when emitting runtime defaults for
+    /// derived triggers and member-path bindings).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub resolved_prop_defaults: BTreeMap<String, Expr>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frame: Option<FrameBounds>,
     pub root: HtmlNode,
@@ -246,6 +264,12 @@ impl Default for HtmlLowerOptions<'static> {
 pub struct HtmlCssOutput {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub imports: Vec<PcModuleImport>,
+    /// Top-level `type` declarations in the entry file (emitted as `export type` / `type` in TS).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub types: Vec<TypeDecl>,
+    /// Namespaced `type` declarations in the entry file (`(namespace_path, types)`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub type_namespaces: Vec<(String, Vec<TypeDecl>)>,
     /// Public tokens declared directly in the entry file: `(name, css_var_name)`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub public_tokens: Vec<(String, String)>,
@@ -289,6 +313,8 @@ pub fn lower_html_css_with_options(
         rules: Vec::new(),
         keyframes: Vec::new(),
         current_dynamic_vars: BTreeMap::new(),
+        current_dynamic_var_formats: BTreeMap::new(),
+        current_dynamic_var_guards: BTreeMap::new(),
         active_components: BTreeSet::new(),
         emitted_component_css: BTreeSet::new(),
         component_dynamic_vars: BTreeMap::new(),
@@ -352,14 +378,19 @@ pub fn lower_html_css_with_options(
             continue;
         };
         ctx.current_dynamic_vars.clear();
+        ctx.current_dynamic_var_formats.clear();
+        ctx.current_dynamic_var_guards.clear();
         let frame = extract_frame_bounds(comp.doc.as_ref().or(render.doc.as_ref()));
         let root_class = scoped_class(&comp.name, &render.tag, &render.id);
         let mut default_props = BTreeMap::new();
+        let mut resolved_prop_defaults = BTreeMap::new();
         for (ns, p) in comp.all_props() {
             if let Some(ref def) = p.default {
                 let resolved = graph.resolve_expr(&graph.entry, def);
-                let val_str = expr_to_plain_text(&resolved);
+                resolved_prop_defaults.insert(p.name.clone(), resolved.clone());
+                let val_str = format_prop_css_value(&resolved);
                 default_props.insert(p.name.clone(), val_str.clone());
+                flatten_map_prop_strings(&p.name, &resolved, &mut default_props);
                 if let Some(ns_name) = ns {
                     default_props.insert(format!("{ns_name}.{}", p.name), val_str);
                 }
@@ -368,7 +399,7 @@ pub fn lower_html_css_with_options(
         let emit_base = ctx
             .emitted_component_css
             .insert((graph.entry.clone(), comp.name.clone()));
-        let root = ctx.lower_element(
+        let mut root = ctx.lower_element(
             &graph.entry,
             comp,
             render,
@@ -378,6 +409,28 @@ pub fn lower_html_css_with_options(
             &BTreeMap::new(),
             &[],
         );
+        // Activate prop-triggered derived variants on the live preview root element
+        let mut derived_variants = BTreeMap::new();
+        let mut active_derived_classes = Vec::new();
+        for v in &comp.variants {
+            if paperclip::is_prop_derived_variant(comp, v) {
+                if let VariantKind::Boolean { name, triggers } = &v.kind {
+                    derived_variants.insert(name.clone(), triggers.clone());
+                    if eval_prop_triggers(graph, &graph.entry, triggers, &resolved_prop_defaults) {
+                        active_derived_classes.push(format!("v-{}", sanitize_ident(name)));
+                    }
+                }
+            }
+        }
+        if !active_derived_classes.is_empty() {
+            if let HtmlNode::Element {
+                ref mut class_name, ..
+            } = root
+            {
+                class_name.push(' ');
+                class_name.push_str(&active_derived_classes.join(" "));
+            }
+        }
         if emit_base {
             ctx.emit_component_transitions(&graph.entry, comp, &root_class);
             ctx.emit_component_blends(&graph.entry, comp, &root_class);
@@ -402,6 +455,8 @@ pub fn lower_html_css_with_options(
             std::mem::take(&mut ctx.current_dynamic_vars)
                 .into_iter()
                 .collect();
+        let dynamic_var_formats = std::mem::take(&mut ctx.current_dynamic_var_formats);
+        let dynamic_var_guards = std::mem::take(&mut ctx.current_dynamic_var_guards);
         ctx.component_dynamic_vars.insert(
             (graph.entry.clone(), comp.name.clone()),
             dynamic_css_vars.clone(),
@@ -414,6 +469,10 @@ pub fn lower_html_css_with_options(
             variants: comp.variants.clone(),
             scripts,
             dynamic_css_vars,
+            dynamic_var_formats,
+            dynamic_var_guards,
+            derived_variants,
+            resolved_prop_defaults,
             frame,
             root,
             root_class,
@@ -456,7 +515,7 @@ pub fn lower_html_css_with_options(
         let resolved_imp = paperclip::semantic::normalize_path(
             &paperclip::semantic::resolve_relative_path(&graph.entry, &imp.path),
         );
-        let (has_html_components, has_tokens) = graph
+        let (has_html_components, has_tokens, has_public_types) = graph
             .documents
             .get(&resolved_imp)
             .map(|target_doc| {
@@ -469,14 +528,20 @@ pub fn lower_html_css_with_options(
                         .namespaces
                         .iter()
                         .any(|ns| !ns.tokens.is_empty());
-                (has_comps, has_toks)
+                let has_types = target_doc.types.iter().any(|td| td.is_public)
+                    || target_doc
+                        .namespaces
+                        .iter()
+                        .any(|ns| ns.is_public && ns_has_public_types(ns));
+                (has_comps, has_toks, has_types)
             })
-            .unwrap_or((false, false));
+            .unwrap_or((false, false, false));
         imports.push(PcModuleImport {
             namespace: imp.namespace.clone(),
             path: imp.path.clone(),
             has_html_components,
             has_tokens,
+            has_public_types,
         });
     }
 
@@ -753,8 +818,13 @@ pub fn lower_html_css_with_options(
         format!("{entry_font_css}\n{body_css}")
     };
 
+    let mut type_namespaces = Vec::new();
+    collect_doc_type_namespaces(&doc.namespaces, "", &mut type_namespaces);
+
     Ok(HtmlCssOutput {
         imports,
+        types: doc.types.clone(),
+        type_namespaces,
         public_tokens,
         fonts,
         global_styles,
@@ -873,6 +943,8 @@ struct CssLowerCtx<'a> {
     rules: Vec<CssRule>,
     keyframes: Vec<String>,
     current_dynamic_vars: BTreeMap<String, String>,
+    current_dynamic_var_formats: BTreeMap<String, String>,
+    current_dynamic_var_guards: BTreeMap<String, Vec<Vec<TriggerAtom>>>,
     active_components: BTreeSet<(String, String)>,
     emitted_component_css: BTreeSet<(String, String)>,
     component_dynamic_vars: BTreeMap<(String, String), Vec<(String, String)>>,
@@ -1151,6 +1223,218 @@ fn match_component_prop_name(owner_comp: &ComponentDecl, expr: &Expr) -> Option<
     None
 }
 
+/// Match either a bare component prop (`padding` -> `("padding", [])`) OR a member-path into a
+/// structured component prop (`layout.direction` -> `("layout", ["direction"])`).
+fn match_component_prop_path(
+    owner_comp: &ComponentDecl,
+    expr: &Expr,
+) -> Option<(String, Vec<String>)> {
+    if let Some(name) = match_component_prop_name(owner_comp, expr) {
+        return Some((name, Vec::new()));
+    }
+    if let Expr::Var(path) | Expr::Reference(path) = expr {
+        if path.segments.len() >= 2 {
+            let head = &path.segments[0];
+            if owner_comp
+                .all_props()
+                .into_iter()
+                .any(|(ns, p)| ns.is_none() && p.name == *head)
+            {
+                return Some((head.clone(), path.segments[1..].to_vec()));
+            }
+        }
+    }
+    None
+}
+
+fn ns_has_public_types(ns: &NamespaceDecl) -> bool {
+    ns.types.iter().any(|t| t.is_public)
+        || ns
+            .namespaces
+            .iter()
+            .any(|c| c.is_public && ns_has_public_types(c))
+}
+
+fn collect_doc_type_namespaces(
+    namespaces: &[NamespaceDecl],
+    prefix: &str,
+    out: &mut Vec<(String, Vec<TypeDecl>)>,
+) {
+    for ns in namespaces {
+        let next = if prefix.is_empty() {
+            ns.name.clone()
+        } else {
+            format!("{prefix}.{}", ns.name)
+        };
+        if !ns.types.is_empty() {
+            out.push((next.clone(), ns.types.clone()));
+        }
+        collect_doc_type_namespaces(&ns.namespaces, &next, out);
+    }
+}
+
+fn format_prop_css_value(expr: &Expr) -> String {
+    match expr {
+        Expr::Map(_) => format_css_value(expr),
+        other => expr_to_plain_text(other),
+    }
+}
+
+fn flatten_map_prop_strings(prefix: &str, expr: &Expr, out: &mut BTreeMap<String, String>) {
+    if let Expr::Map(entries) = expr {
+        for (k, v) in entries {
+            let key = format!("{prefix}.{k}");
+            out.insert(key.clone(), format_prop_css_value(v));
+            flatten_map_prop_strings(&key, v, out);
+        }
+    }
+}
+
+fn eval_prop_triggers(
+    graph: &PcGraph,
+    file: &str,
+    triggers: &[Vec<TriggerAtom>],
+    prop_exprs: &BTreeMap<String, Expr>,
+) -> bool {
+    triggers.iter().any(|combo| {
+        !combo.is_empty()
+            && combo.iter().all(|atom| match atom {
+                TriggerAtom::Compare { left, op, right } => {
+                    let Some(head) = left.segments.first() else {
+                        return false;
+                    };
+                    let Some(base_expr) = prop_exprs.get(head) else {
+                        return false;
+                    };
+                    let lhs = if left.segments.len() == 1 {
+                        base_expr.clone()
+                    } else if let Some(val) =
+                        paperclip::resolve_expr_member_path(base_expr, &left.segments[1..])
+                    {
+                        val
+                    } else {
+                        return false;
+                    };
+                    let rhs = graph.resolve_expr(file, right);
+                    match op.as_str() {
+                        "==" => expr_to_plain_text(&lhs) == expr_to_plain_text(&rhs),
+                        "!=" => expr_to_plain_text(&lhs) != expr_to_plain_text(&rhs),
+                        ">" => lhs.as_f64().zip(rhs.as_f64()).is_some_and(|(a, b)| a > b),
+                        ">=" => lhs.as_f64().zip(rhs.as_f64()).is_some_and(|(a, b)| a >= b),
+                        "<" => lhs.as_f64().zip(rhs.as_f64()).is_some_and(|(a, b)| a < b),
+                        "<=" => lhs.as_f64().zip(rhs.as_f64()).is_some_and(|(a, b)| a <= b),
+                        _ => false,
+                    }
+                }
+                TriggerAtom::Reference(path) => {
+                    let Some(head) = path.segments.first() else {
+                        return false;
+                    };
+                    let Some(base_expr) = prop_exprs.get(head) else {
+                        return false;
+                    };
+                    let val = if path.segments.len() == 1 {
+                        base_expr.clone()
+                    } else if let Some(v) =
+                        paperclip::resolve_expr_member_path(base_expr, &path.segments[1..])
+                    {
+                        v
+                    } else {
+                        return false;
+                    };
+                    !matches!(val, Expr::Bool(false))
+                        && !matches!(&val, Expr::Keyword(k) if k == "null" || k == "none")
+                }
+                _ => false,
+            })
+    })
+}
+
+fn css_format_kind_for_prop_path(
+    graph: &PcGraph,
+    from_file: &str,
+    owner_comp: &ComponentDecl,
+    prop_name: &str,
+    sub_path: &[String],
+) -> &'static str {
+    let Some((_, pdecl)) = owner_comp
+        .all_props()
+        .into_iter()
+        .find(|(_, p)| p.name == prop_name)
+    else {
+        return "raw";
+    };
+    let Some(ref ty) = pdecl.type_expr else {
+        return "raw";
+    };
+    css_format_kind_for_type_path(graph, from_file, ty, sub_path)
+}
+
+fn css_format_kind_for_type_path(
+    graph: &PcGraph,
+    from_file: &str,
+    ty: &TypeExpr,
+    sub_path: &[String],
+) -> &'static str {
+    let Some((owner, resolved)) = graph.resolve_type_expr(from_file, ty) else {
+        return "raw";
+    };
+    match resolved {
+        TypeExpr::Optional { inner } => {
+            css_format_kind_for_type_path(graph, &owner, &inner, sub_path)
+        }
+        TypeExpr::Primitive { primitive } if sub_path.is_empty() => match primitive {
+            PrimitiveType::Length => "len",
+            PrimitiveType::Angle => "angle",
+            PrimitiveType::Insets => "insets",
+            _ => "raw",
+        },
+        TypeExpr::Record { fields } if !sub_path.is_empty() => {
+            if let Some(field) = fields.iter().find(|f| f.name == sub_path[0]) {
+                css_format_kind_for_type_path(graph, &owner, &field.ty, &sub_path[1..])
+            } else {
+                "raw"
+            }
+        }
+        TypeExpr::Union { variants } if !sub_path.is_empty() => {
+            if let Some(du) = paperclip::extract_discriminated_union(graph, &owner, &variants) {
+                for (_, branch_owner, fields) in du.branches {
+                    if let Some(field) = fields.iter().find(|f| f.name == sub_path[0]) {
+                        let k =
+                            css_format_kind_for_type_path(graph, &branch_owner, &field.ty, &sub_path[1..]);
+                        if k != "raw" {
+                            return k;
+                        }
+                    }
+                }
+            }
+            "raw"
+        }
+        _ => "raw",
+    }
+}
+
+fn style_block_prop_trigger_guard(
+    owner_comp: &ComponentDecl,
+    style: &StyleBlock,
+) -> Option<Vec<Vec<TriggerAtom>>> {
+    if style.variant_combos.len() != 1 || style.variant_combos[0].len() != 1 {
+        return None;
+    }
+    let vname = &style.variant_combos[0][0];
+    let v = owner_comp.variants.iter().find(|v| match &v.kind {
+        VariantKind::Boolean { name, .. } => name == vname,
+        _ => false,
+    })?;
+    if !paperclip::is_prop_derived_variant(owner_comp, v) {
+        return None;
+    }
+    match &v.kind {
+        VariantKind::Boolean { triggers, .. } if !triggers.is_empty() => Some(triggers.clone()),
+        _ => None,
+    }
+}
+
 impl<'a> CssLowerCtx<'a> {
     #[allow(clippy::too_many_arguments)]
     fn lower_element(
@@ -1370,11 +1654,14 @@ impl<'a> CssLowerCtx<'a> {
                     };
                 }
                 let mut child_props = BTreeMap::new();
+                let mut child_expr_props = BTreeMap::new();
                 for (ns, p) in target_comp.all_props() {
                     if let Some(ref def) = p.default {
                         let resolved = self.graph.resolve_expr(&target_file, def);
-                        let val_str = expr_to_plain_text(&resolved);
+                        child_expr_props.insert(p.name.clone(), resolved.clone());
+                        let val_str = format_prop_css_value(&resolved);
                         child_props.insert(p.name.clone(), val_str.clone());
+                        flatten_map_prop_strings(&p.name, &resolved, &mut child_props);
                         if let Some(ns_name) = ns {
                             child_props.insert(format!("{ns_name}.{}", p.name), val_str);
                         }
@@ -1382,7 +1669,9 @@ impl<'a> CssLowerCtx<'a> {
                 }
                 for (k, v) in &el.args {
                     let resolved = self.graph.resolve_expr(file, v);
-                    child_props.insert(k.clone(), expr_to_plain_text(&resolved));
+                    child_expr_props.insert(k.clone(), resolved.clone());
+                    child_props.insert(k.clone(), format_prop_css_value(&resolved));
+                    flatten_map_prop_strings(k, &resolved, &mut child_props);
                 }
 
                 let mut child_slots: BTreeMap<String, (Option<String>, Vec<HtmlNode>)> =
@@ -1460,6 +1749,8 @@ impl<'a> CssLowerCtx<'a> {
                 // even when the component is imported from another `.pc` file!
                 let need_target_base_css = self.emitted_component_css.insert(comp_key.clone());
                 let saved_dynamic_vars = std::mem::take(&mut self.current_dynamic_vars);
+                let saved_dynamic_formats = std::mem::take(&mut self.current_dynamic_var_formats);
+                let saved_dynamic_guards = std::mem::take(&mut self.current_dynamic_var_guards);
                 // Legacy Paperclip provenance invariant:
                 // Slotted `insert` children above were lowered with `caller_stack` (preserving caller provenance),
                 // and NOW we push `el.id` before lowering `target_render` so every expanded shadow descendant
@@ -1488,6 +1779,8 @@ impl<'a> CssLowerCtx<'a> {
                         .insert(comp_key.clone(), child_dyn);
                 }
                 self.current_dynamic_vars = saved_dynamic_vars;
+                self.current_dynamic_var_formats = saved_dynamic_formats;
+                self.current_dynamic_var_guards = saved_dynamic_guards;
                 self.active_components.remove(&comp_key);
                 // Attach instance provenance (caller `source_id`, `virt_id`, `source_file`, `instance_path`,
                 // `component_ref`), scope class, explicit boolean & exclusive variant classes, dynamic CSS vars,
@@ -1516,8 +1809,17 @@ impl<'a> CssLowerCtx<'a> {
                     let mut bool_variants = BTreeMap::new();
                     for v in &target_comp.variants {
                         match &v.kind {
-                            VariantKind::Boolean { name, .. } => {
-                                if let Some((_, val)) = el.args.iter().find(|(k, _)| k == name) {
+                            VariantKind::Boolean { name, triggers } => {
+                                if paperclip::is_prop_derived_variant(target_comp, v) {
+                                    if eval_prop_triggers(
+                                        self.graph,
+                                        &target_file,
+                                        triggers,
+                                        &child_expr_props,
+                                    ) {
+                                        extra.push(format!("v-{}", sanitize_ident(name)));
+                                    }
+                                } else if let Some((_, val)) = el.args.iter().find(|(k, _)| k == name) {
                                     let is_on = matches!(
                                         self.graph.resolve_expr(file, val),
                                         Expr::Bool(true)
@@ -1588,6 +1890,7 @@ impl<'a> CssLowerCtx<'a> {
 
                     if target_file == self.graph.entry || import_namespace.is_some() {
                         let mut static_args = BTreeMap::new();
+                        let mut static_expr_args = BTreeMap::new();
                         let mut prop_args = BTreeMap::new();
                         for (k, v) in &el.args {
                             if bool_variants.contains_key(k) {
@@ -1598,6 +1901,7 @@ impl<'a> CssLowerCtx<'a> {
                             }
                             let resolved = self.graph.resolve_expr(file, v);
                             static_args.insert(k.clone(), expr_to_plain_text(&resolved));
+                            static_expr_args.insert(k.clone(), resolved);
                         }
                         *react_instance = Some(ReactComponentCall {
                             component_name: target_comp.name.clone(),
@@ -1605,6 +1909,7 @@ impl<'a> CssLowerCtx<'a> {
                             scope_class: inst_scope,
                             instance_name: el.name.clone(),
                             static_args,
+                            static_expr_args,
                             prop_args,
                             bool_variants,
                             slots: child_slots
@@ -1790,7 +2095,13 @@ impl<'a> CssLowerCtx<'a> {
                         prop_bindings.get(&r.display()).cloned().unwrap_or_default(),
                         Some(r.display()),
                     ),
-                    _ => (expr_to_plain_text(&resolved), None),
+                    _ => {
+                        if let Some(pname) = match_component_prop_name(owner_comp, &resolved) {
+                            (String::new(), Some(pname))
+                        } else {
+                            (expr_to_plain_text(&resolved), None)
+                        }
+                    }
                 };
                 let class_name = if styles.is_empty() {
                     None
@@ -2089,6 +2400,7 @@ impl<'a> CssLowerCtx<'a> {
                 self.flatten_style_css_inner(&target_file, owner_comp, mixin, out, visited);
             }
         }
+        let guard_triggers = style_block_prop_trigger_guard(owner_comp, style);
         for decl in &style.declarations {
             let mut resolved_override: Option<Expr> = None;
             let token_ref_path: Option<RefPath> = match &decl.value {
@@ -2106,17 +2418,47 @@ impl<'a> CssLowerCtx<'a> {
             let var_name = if let Some(ref path) = token_ref_path {
                 if let Some((_, canonical_var, _)) = self.graph.resolve_token_canonical(from_file, path) {
                     Some(canonical_var)
-                } else if let Some(prop_name) = match_component_prop_name(owner_comp, &decl.value) {
-                    let css_var = format!("pc-{}", sanitize_css_var(&prop_name));
+                } else if let Some((prop_name, sub_path)) =
+                    match_component_prop_path(owner_comp, &decl.value)
+                {
+                    let full_key = if sub_path.is_empty() {
+                        prop_name.clone()
+                    } else {
+                        format!("{prop_name}.{}", sub_path.join("."))
+                    };
+                    let css_var = format!("pc-{}", sanitize_css_var(&full_key.replace('.', "-")));
                     self.current_dynamic_vars
-                        .insert(prop_name.clone(), format!("--{css_var}"));
+                        .insert(full_key.clone(), format!("--{css_var}"));
+                    let fmt_kind = css_format_kind_for_prop_path(
+                        self.graph,
+                        from_file,
+                        owner_comp,
+                        &prop_name,
+                        &sub_path,
+                    );
+                    if fmt_kind != "raw" {
+                        self.current_dynamic_var_formats
+                            .insert(full_key.clone(), fmt_kind.to_string());
+                    }
+                    if let Some(ref g) = guard_triggers {
+                        self.current_dynamic_var_guards
+                            .entry(full_key.clone())
+                            .or_insert_with(|| g.clone());
+                    }
                     if let Some((_, pdecl)) = owner_comp
                         .all_props()
                         .into_iter()
                         .find(|(_, p)| p.name == prop_name)
                     {
                         if let Some(ref def) = pdecl.default {
-                            resolved_override = Some(self.graph.resolve_expr(from_file, def));
+                            let resolved_def = self.graph.resolve_expr(from_file, def);
+                            if sub_path.is_empty() {
+                                resolved_override = Some(resolved_def);
+                            } else if let Some(sub_val) =
+                                paperclip::resolve_expr_member_path(&resolved_def, &sub_path)
+                            {
+                                resolved_override = Some(self.graph.resolve_expr(from_file, &sub_val));
+                            }
                         }
                     }
                     Some(css_var)
@@ -2130,7 +2472,7 @@ impl<'a> CssLowerCtx<'a> {
                 if var_name.is_some() {
                     self.graph.resolve_expr(from_file, &decl.value)
                 } else {
-                    self.resolve_expr_for_css(from_file, owner_comp, &decl.value)
+                    self.resolve_expr_for_css(from_file, owner_comp, &decl.value, guard_triggers.as_deref())
                 }
             });
             out.insert(decl.name.clone(), (var_name, resolved));
@@ -2139,13 +2481,14 @@ impl<'a> CssLowerCtx<'a> {
 
     /// Recursively resolve expressions for CSS output, turning nested token references
     /// inside maps/lists/functions (e.g. `border: { color: theme.hot2 }`,
-    /// `linearGradient(135deg, theme.gap, theme.ink)`) AND bare component prop references
-    /// (e.g. `padding: { left: calc(4px + depth * 12px) }`) into CSS `var(--..., fallback)`.
+    /// `linearGradient(135deg, theme.gap, theme.ink)`) AND bare component prop / member references
+    /// (e.g. `padding: { left: calc(4px + depth * 12px) }`, `repeat(layout.columns, 1fr)`) into CSS `var(--..., fallback)`.
     fn resolve_expr_for_css(
         &mut self,
         from_file: &str,
         owner_comp: &ComponentDecl,
         expr: &Expr,
+        guard_triggers: Option<&[Vec<TriggerAtom>]>,
     ) -> Expr {
         match expr {
             Expr::Var(path) | Expr::Reference(path) => {
@@ -2157,8 +2500,14 @@ impl<'a> CssLowerCtx<'a> {
                         format_css_value(&resolved)
                     ));
                 }
-                if let Some(prop_name) = match_component_prop_name(owner_comp, expr) {
-                    return self.prop_css_var_expr(from_file, owner_comp, &prop_name);
+                if let Some((prop_name, sub_path)) = match_component_prop_path(owner_comp, expr) {
+                    return self.prop_path_css_var_expr(
+                        from_file,
+                        owner_comp,
+                        &prop_name,
+                        &sub_path,
+                        guard_triggers,
+                    );
                 }
                 self.graph.resolve_expr(from_file, expr)
             }
@@ -2174,21 +2523,32 @@ impl<'a> CssLowerCtx<'a> {
                         format_css_value(&resolved)
                     ));
                 }
-                if let Some(prop_name) = match_component_prop_name(owner_comp, expr) {
-                    return self.prop_css_var_expr(from_file, owner_comp, &prop_name);
+                if let Some((prop_name, sub_path)) = match_component_prop_path(owner_comp, expr) {
+                    return self.prop_path_css_var_expr(
+                        from_file,
+                        owner_comp,
+                        &prop_name,
+                        &sub_path,
+                        guard_triggers,
+                    );
                 }
                 expr.clone()
             }
             Expr::Map(entries) => Expr::Map(
                 entries
                     .iter()
-                    .map(|(k, v)| (k.clone(), self.resolve_expr_for_css(from_file, owner_comp, v)))
+                    .map(|(k, v)| {
+                        (
+                            k.clone(),
+                            self.resolve_expr_for_css(from_file, owner_comp, v, guard_triggers),
+                        )
+                    })
                     .collect(),
             ),
             Expr::List(items) => Expr::List(
                 items
                     .iter()
-                    .map(|i| self.resolve_expr_for_css(from_file, owner_comp, i))
+                    .map(|i| self.resolve_expr_for_css(from_file, owner_comp, i, guard_triggers))
                     .collect(),
             ),
             Expr::FunctionCall { name, args } => Expr::FunctionCall {
@@ -2197,24 +2557,29 @@ impl<'a> CssLowerCtx<'a> {
                     .iter()
                     .map(|a| CallArg {
                         name: a.name.clone(),
-                        value: self.resolve_expr_for_css(from_file, owner_comp, &a.value),
+                        value: self.resolve_expr_for_css(
+                            from_file,
+                            owner_comp,
+                            &a.value,
+                            guard_triggers,
+                        ),
                     })
                     .collect(),
             },
             Expr::Spaced(items) => Expr::Spaced(
                 items
                     .iter()
-                    .map(|i| self.resolve_expr_for_css(from_file, owner_comp, i))
+                    .map(|i| self.resolve_expr_for_css(from_file, owner_comp, i, guard_triggers))
                     .collect(),
             ),
             Expr::Comma(items) => Expr::Comma(
                 items
                     .iter()
-                    .map(|i| self.resolve_expr_for_css(from_file, owner_comp, i))
+                    .map(|i| self.resolve_expr_for_css(from_file, owner_comp, i, guard_triggers))
                     .collect(),
             ),
             Expr::Raw(raw) if raw.contains("calc(") => {
-                Expr::Raw(self.resolve_props_in_raw_css(from_file, owner_comp, raw))
+                Expr::Raw(self.resolve_props_in_raw_css(from_file, owner_comp, raw, guard_triggers))
             }
             other => self.graph.resolve_expr(from_file, other),
         }
@@ -2227,6 +2592,7 @@ impl<'a> CssLowerCtx<'a> {
         from_file: &str,
         owner_comp: &ComponentDecl,
         raw: &str,
+        guard_triggers: Option<&[Vec<TriggerAtom>]>,
     ) -> String {
         let prop_names: BTreeSet<String> = owner_comp
             .all_props()
@@ -2253,7 +2619,9 @@ impl<'a> CssLowerCtx<'a> {
                     start > 0 && matches!(bytes[start - 1], b'-' | b'.');
                 let next_is_paren = i < bytes.len() && bytes[i] == b'(';
                 if !prev_is_dash_or_dot && !next_is_paren && prop_names.contains(word) {
-                    if let Expr::Raw(v) = self.prop_css_var_expr(from_file, owner_comp, word) {
+                    if let Expr::Raw(v) =
+                        self.prop_path_css_var_expr(from_file, owner_comp, word, &[], guard_triggers)
+                    {
                         out.push_str(&v);
                         continue;
                     }
@@ -2268,23 +2636,51 @@ impl<'a> CssLowerCtx<'a> {
         out
     }
 
-    fn prop_css_var_expr(
+    fn prop_path_css_var_expr(
         &mut self,
         from_file: &str,
         owner_comp: &ComponentDecl,
         prop_name: &str,
+        sub_path: &[String],
+        guard_triggers: Option<&[Vec<TriggerAtom>]>,
     ) -> Expr {
-        let css_var = format!("pc-{}", sanitize_css_var(prop_name));
+        let full_key = if sub_path.is_empty() {
+            prop_name.to_string()
+        } else {
+            format!("{prop_name}.{}", sub_path.join("."))
+        };
+        let css_var = format!("pc-{}", sanitize_css_var(&full_key.replace('.', "-")));
         self.current_dynamic_vars
-            .insert(prop_name.to_string(), format!("--{css_var}"));
+            .insert(full_key.clone(), format!("--{css_var}"));
+        let fmt_kind = css_format_kind_for_prop_path(
+            self.graph,
+            from_file,
+            owner_comp,
+            prop_name,
+            sub_path,
+        );
+        if fmt_kind != "raw" {
+            self.current_dynamic_var_formats
+                .insert(full_key.clone(), fmt_kind.to_string());
+        }
+        if let Some(g) = guard_triggers {
+            self.current_dynamic_var_guards
+                .entry(full_key.clone())
+                .or_insert_with(|| g.to_vec());
+        }
         let fallback = owner_comp
             .all_props()
             .into_iter()
             .find(|(_, p)| p.name == prop_name)
             .and_then(|(_, p)| p.default.as_ref())
-            .map(|def| {
+            .and_then(|def| {
                 let resolved = self.graph.resolve_expr(from_file, def);
-                format_css_value(&resolved)
+                if sub_path.is_empty() {
+                    Some(format_css_value(&resolved))
+                } else {
+                    paperclip::resolve_expr_member_path(&resolved, sub_path)
+                        .map(|sub| format_css_value(&self.graph.resolve_expr(from_file, &sub)))
+                }
             })
             .unwrap_or_else(|| "0".to_string());
         Expr::Raw(format!("var(--{css_var}, {fallback})"))
@@ -3093,6 +3489,27 @@ fn format_css_value(expr: &Expr) -> String {
         Expr::Var(path) | Expr::Reference(path) => {
             format!("var(--{})", sanitize_css_var(&path.segments.join("-")))
         }
+        Expr::Map(entries) => {
+            // Format `insets` map `{ top, right, bottom, left }` cleanly as CSS 4-side shorthand
+            let get = |k: &str| {
+                entries
+                    .iter()
+                    .find(|(ek, _)| ek == k)
+                    .map(|(_, v)| format_css_value(v))
+            };
+            if entries
+                .iter()
+                .all(|(k, _)| matches!(k.as_str(), "top" | "right" | "bottom" | "left"))
+                && !entries.is_empty()
+            {
+                let t = get("top").unwrap_or_else(|| "0".to_string());
+                let r = get("right").unwrap_or_else(|| "0".to_string());
+                let b = get("bottom").unwrap_or_else(|| "0".to_string());
+                let l = get("left").unwrap_or_else(|| "0".to_string());
+                return format!("{t} {r} {b} {l}");
+            }
+            format_expr(expr)
+        }
         Expr::FunctionCall { name, args } => format!(
             "{}({})",
             css_function_name(name),
@@ -3312,30 +3729,360 @@ fn react_script_for_component(comp: &LoweredComponent) -> Option<&LoweredScript>
         .find(|s| s.target == "react" || s.target == "tsx")
 }
 
+#[derive(Default)]
+struct TsTypeUsage {
+    used_namespaces: BTreeSet<String>,
+    uses_len: bool,
+    uses_angle: bool,
+    uses_insets: bool,
+}
+
+fn collect_ts_type_usage(ty: &TypeExpr, import_aliases: &BTreeSet<String>, out: &mut TsTypeUsage) {
+    match ty {
+        TypeExpr::Primitive { primitive } => match primitive {
+            PrimitiveType::Length => out.uses_len = true,
+            PrimitiveType::Angle => out.uses_angle = true,
+            PrimitiveType::Insets => {
+                out.uses_insets = true;
+                out.uses_len = true;
+            }
+            _ => {}
+        },
+        TypeExpr::Named { path } => {
+            if path.segments.len() >= 2 && import_aliases.contains(&path.segments[0]) {
+                out.used_namespaces.insert(path.segments[0].clone());
+            }
+        }
+        TypeExpr::Record { fields } => {
+            for f in fields {
+                collect_ts_type_usage(&f.ty, import_aliases, out);
+            }
+        }
+        TypeExpr::Array { element } => collect_ts_type_usage(element, import_aliases, out),
+        TypeExpr::Tuple { elements } => {
+            for e in elements {
+                collect_ts_type_usage(e, import_aliases, out);
+            }
+        }
+        TypeExpr::Union { variants } => {
+            for v in variants {
+                collect_ts_type_usage(v, import_aliases, out);
+            }
+        }
+        TypeExpr::Optional { inner } => collect_ts_type_usage(inner, import_aliases, out),
+        TypeExpr::Literal { .. } => {}
+    }
+}
+
+fn collect_output_ts_type_usage(output: &HtmlCssOutput) -> TsTypeUsage {
+    let import_aliases: BTreeSet<String> =
+        output.imports.iter().map(|i| i.namespace.clone()).collect();
+    let mut usage = TsTypeUsage::default();
+    for td in &output.types {
+        collect_ts_type_usage(&td.ty, &import_aliases, &mut usage);
+    }
+    for (_, tds) in &output.type_namespaces {
+        for td in tds {
+            collect_ts_type_usage(&td.ty, &import_aliases, &mut usage);
+        }
+    }
+    for comp in &output.components {
+        for (_, prop, _) in &comp.props {
+            if let Some(ref te) = prop.type_expr {
+                collect_ts_type_usage(te, &import_aliases, &mut usage);
+            }
+        }
+        for fmt in comp.dynamic_var_formats.values() {
+            match fmt.as_str() {
+                "len" => usage.uses_len = true,
+                "angle" => usage.uses_angle = true,
+                "insets" => {
+                    usage.uses_insets = true;
+                    usage.uses_len = true;
+                }
+                _ => {}
+            }
+        }
+    }
+    usage
+}
+
+/// Convert a Paperclip [`TypeExpr`] to strongly typed TypeScript for `pc-react` `.pc.tsx` / `.d.ts`.
+fn type_expr_to_react_ts(ty: &TypeExpr) -> String {
+    match ty {
+        TypeExpr::Primitive { primitive } => match primitive {
+            PrimitiveType::String | PrimitiveType::Color | PrimitiveType::Asset => {
+                "string".to_string()
+            }
+            PrimitiveType::Seed => "string | number".to_string(),
+            PrimitiveType::Int | PrimitiveType::Number => "number".to_string(),
+            PrimitiveType::Bool => "boolean".to_string(),
+            PrimitiveType::Length => "PcLength".to_string(),
+            PrimitiveType::Percent => "number | string".to_string(),
+            PrimitiveType::Angle => "PcAngle".to_string(),
+            PrimitiveType::Insets => "PcInsets".to_string(),
+            PrimitiveType::Vec2 => "[number, number]".to_string(),
+            PrimitiveType::Vec3 => "[number, number, number]".to_string(),
+        },
+        TypeExpr::Literal { value } => value.format_inline(),
+        TypeExpr::Named { path } => path.display(),
+        TypeExpr::Record { fields } => {
+            if fields.is_empty() {
+                "Record<string, never>".to_string()
+            } else {
+                let parts: Vec<String> = fields
+                    .iter()
+                    .map(|f| {
+                        let opt = if f.optional { "?" } else { "" };
+                        format!("{}{}: {}", f.name, opt, type_expr_to_react_ts(&f.ty))
+                    })
+                    .collect();
+                format!("{{ {} }}", parts.join("; "))
+            }
+        }
+        TypeExpr::Array { element } => match element.as_ref() {
+            TypeExpr::Union { .. } | TypeExpr::Optional { .. } => {
+                format!("({})[]", type_expr_to_react_ts(element))
+            }
+            _ => format!("{}[]", type_expr_to_react_ts(element)),
+        },
+        TypeExpr::Tuple { elements } => format!(
+            "[{}]",
+            elements
+                .iter()
+                .map(type_expr_to_react_ts)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        TypeExpr::Union { variants } => variants
+            .iter()
+            .map(type_expr_to_react_ts)
+            .collect::<Vec<_>>()
+            .join(" | "),
+        TypeExpr::Optional { inner } => format!("{} | undefined", type_expr_to_react_ts(inner)),
+    }
+}
+
+fn write_ts_type_decls(out: &mut String, output: &HtmlCssOutput, usage: &TsTypeUsage) {
+    let mut wrote_any = false;
+    if usage.uses_len {
+        out.push_str("export type PcLength = number | string;\n");
+        wrote_any = true;
+    }
+    if usage.uses_angle {
+        out.push_str("export type PcAngle = number | string;\n");
+        wrote_any = true;
+    }
+    if usage.uses_insets {
+        out.push_str("export type PcInsets = PcLength | { top: PcLength; right: PcLength; bottom: PcLength; left: PcLength };\n");
+        wrote_any = true;
+    }
+    if wrote_any {
+        out.push('\n');
+    }
+    for td in &output.types {
+        let exp = if td.is_public { "export " } else { "" };
+        out.push_str(&format!(
+            "{exp}type {} = {};\n",
+            td.name,
+            type_expr_to_react_ts(&td.ty)
+        ));
+    }
+    if !output.types.is_empty() {
+        out.push('\n');
+    }
+    for (ns_path, tds) in &output.type_namespaces {
+        let segs: Vec<&str> = ns_path.split('.').collect();
+        for (depth, seg) in segs.iter().enumerate() {
+            out.push_str(&"  ".repeat(depth));
+            out.push_str(&format!("export namespace {seg} {{\n"));
+        }
+        let body_pad = "  ".repeat(segs.len());
+        for td in tds {
+            let exp = if td.is_public { "export " } else { "" };
+            out.push_str(&format!(
+                "{body_pad}{exp}type {} = {};\n",
+                td.name,
+                type_expr_to_react_ts(&td.ty)
+            ));
+        }
+        for depth in (0..segs.len()).rev() {
+            out.push_str(&"  ".repeat(depth));
+            out.push_str("}\n");
+        }
+        out.push('\n');
+    }
+}
+
+fn expr_to_ts_literal(expr: &Expr) -> String {
+    match expr {
+        Expr::Number(n) => {
+            if n.fract() == 0.0 && n.abs() < 1e12 {
+                format!("{}", *n as i64)
+            } else {
+                format!("{n}")
+            }
+        }
+        Expr::Bool(b) => b.to_string(),
+        Expr::Str(s) | Expr::HexColor(s) | Expr::Keyword(s) | Expr::Raw(s) => {
+            serde_json::to_string(s).unwrap_or_else(|_| "\"\"".to_string())
+        }
+        Expr::Measurement { value, unit } => {
+            let s = format!("{}{unit}", format_number(*value));
+            serde_json::to_string(&s).unwrap_or_else(|_| "\"0\"".to_string())
+        }
+        Expr::List(items) => format!(
+            "[{}]",
+            items
+                .iter()
+                .map(expr_to_ts_literal)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        Expr::Map(entries) => {
+            let parts: Vec<String> = entries
+                .iter()
+                .map(|(k, v)| format!("{k}: {}", expr_to_ts_literal(v)))
+                .collect();
+            format!("{{ {} }}", parts.join(", "))
+        }
+        Expr::Spaced(items) => {
+            let s = items
+                .iter()
+                .map(format_css_value)
+                .collect::<Vec<_>>()
+                .join(" ");
+            serde_json::to_string(&s).unwrap_or_else(|_| "\"\"".to_string())
+        }
+        other => serde_json::to_string(&format_css_value(other)).unwrap_or_else(|_| "\"\"".to_string()),
+    }
+}
+
+fn collect_trigger_referenced_props(triggers: &[Vec<TriggerAtom>], out: &mut BTreeSet<String>) {
+    for combo in triggers {
+        for atom in combo {
+            match atom {
+                TriggerAtom::Compare { left, .. } | TriggerAtom::Reference(left) => {
+                    if let Some(head) = left.segments.first() {
+                        out.insert(head.clone());
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+fn trigger_combos_to_ts_expr(
+    triggers: &[Vec<TriggerAtom>],
+    non_null_props: &BTreeSet<String>,
+) -> String {
+    let branches: Vec<String> = triggers
+        .iter()
+        .filter(|c| !c.is_empty())
+        .map(|combo| {
+            let parts: Vec<String> = combo
+                .iter()
+                .filter_map(|atom| match atom {
+                    TriggerAtom::Compare { left, op, right } => {
+                        let head = left.segments.first()?;
+                        let ts_op = match op.as_str() {
+                            "==" => "===",
+                            "!=" => "!==",
+                            other => other,
+                        };
+                        let rhs = expr_to_ts_literal(right);
+                        if left.segments.len() == 1 {
+                            Some(format!("_p_{head} {ts_op} {rhs}"))
+                        } else {
+                            let tail = left.segments[1..].join(".");
+                            if non_null_props.contains(head) {
+                                Some(format!("_p_{head}.{tail} {ts_op} {rhs}"))
+                            } else {
+                                Some(format!(
+                                    "_p_{head} !== undefined && _p_{head}.{tail} {ts_op} {rhs}"
+                                ))
+                            }
+                        }
+                    }
+                    TriggerAtom::Reference(path) => {
+                        let head = path.segments.first()?;
+                        if path.segments.len() == 1 {
+                            Some(format!("_p_{head} !== undefined"))
+                        } else {
+                            let tail = path.segments[1..].join(".");
+                            Some(format!(
+                                "_p_{head} !== undefined && _p_{head}.{tail} !== undefined"
+                            ))
+                        }
+                    }
+                    _ => None,
+                })
+                .collect();
+            if parts.is_empty() {
+                "false".to_string()
+            } else if parts.len() == 1 {
+                parts.into_iter().next().unwrap()
+            } else {
+                format!("({})", parts.join(" && "))
+            }
+        })
+        .collect();
+    if branches.is_empty() {
+        "false".to_string()
+    } else if branches.len() == 1 {
+        branches.into_iter().next().unwrap()
+    } else {
+        format!("({})", branches.join(" || "))
+    }
+}
+
+fn wrap_css_var_fmt(expr_ts: &str, fmt: Option<&str>) -> String {
+    match fmt {
+        Some("len") => format!("_pcLen({expr_ts})"),
+        Some("angle") => format!("_pcAngle({expr_ts})"),
+        Some("insets") => format!("_pcInsets({expr_ts})"),
+        _ => expr_ts.to_string(),
+    }
+}
+
 fn write_base_props_type(out: &mut String, comp: &LoweredComponent, meta: &ComponentReactMeta) {
     out.push_str(&format!("export type Base{}Props = {{\n", comp.name));
     let mut emitted_keys = BTreeSet::new();
     for (_ns, prop, inferred_ty) in &comp.props {
-        let is_dynamic_css = comp
-            .dynamic_css_vars
-            .iter()
-            .any(|(pname, _)| pname == &prop.name);
-        let ts_ty = if is_dynamic_css {
-            "string | number"
-        } else {
-            match inferred_ty.as_str() {
-                "number" | "angle" => "number",
-                "bool" | "boolean" => "boolean",
-                _ => "string",
+        if let Some(ref te) = prop.type_expr {
+            let ts_ty = type_expr_to_react_ts(te);
+            let is_required = !prop.optional && prop.default.is_none();
+            let opt = if is_required { "" } else { "?" };
+            if emitted_keys.insert(prop.name.clone()) {
+                out.push_str(&format!("  {}{opt}: {ts_ty};\n", prop.name));
             }
-        };
-        if emitted_keys.insert(prop.name.clone()) {
-            out.push_str(&format!("  {}?: {ts_ty};\n", prop.name));
+        } else {
+            let is_dynamic_css = comp
+                .dynamic_css_vars
+                .iter()
+                .any(|(pname, _)| pname == &prop.name);
+            let ts_ty = if is_dynamic_css {
+                "string | number"
+            } else {
+                match inferred_ty.as_str() {
+                    "number" | "angle" => "number",
+                    "bool" | "boolean" => "boolean",
+                    _ => "string",
+                }
+            };
+            if emitted_keys.insert(prop.name.clone()) {
+                out.push_str(&format!("  {}?: {ts_ty};\n", prop.name));
+            }
         }
     }
     for v in &comp.variants {
         match &v.kind {
             VariantKind::Boolean { name, .. } => {
+                // Derived prop-trigger variants are computed from props, never manual flags!
+                if comp.derived_variants.contains_key(name) {
+                    continue;
+                }
                 if emitted_keys.insert(name.clone()) {
                     out.push_str(&format!("  {name}?: boolean;\n"));
                 }
@@ -3550,7 +4297,9 @@ pub fn emit_react_tsx_with_options(
     opts: &ReactCodegenOptions,
 ) -> String {
     let mut out = String::new();
-    out.push_str("import React from \"react\";\n");
+    if !output.components.is_empty() {
+        out.push_str("import React from \"react\";\n");
+    }
     let mut mounted_refs = Vec::new();
     for comp in &output.components {
         collect_mounted_targets_rec(&comp.root, &mut mounted_refs);
@@ -3597,29 +4346,75 @@ pub fn emit_react_tsx_with_options(
         }
     }
 
-    if !css_import_path.is_empty() {
+    if !css_import_path.is_empty() && (!output.components.is_empty() || !output.public_tokens.is_empty()) {
         out.push_str(&format!("import \"{css_import_path}\";\n"));
     }
 
-    // Emit cross-file `.pc` component module imports only when referenced by JSX calls.
+    // Emit cross-file `.pc` component module imports only when referenced by JSX calls,
+    // and `import type * as ns` for type-only `.pc` imports!
     let mut used_namespaces = BTreeSet::new();
     for comp in &output.components {
         collect_used_import_namespaces(&comp.root, &mut used_namespaces);
     }
+    let ts_usage = collect_output_ts_type_usage(output);
     let mut emitted_pc_imports = BTreeSet::new();
     for imp in &output.imports {
+        let tsx_imp = if imp.path.ends_with(".pc") {
+            format!("{}.tsx", imp.path)
+        } else {
+            imp.path.clone()
+        };
         if imp.has_html_components && used_namespaces.contains(&imp.namespace) {
-            let tsx_imp = if imp.path.ends_with(".pc") {
-                format!("{}.tsx", imp.path)
-            } else {
-                imp.path.clone()
-            };
             if emitted_pc_imports.insert(imp.namespace.clone()) {
                 out.push_str(&format!("import * as {} from \"{tsx_imp}\";\n", imp.namespace));
             }
+        } else if imp.has_public_types && ts_usage.used_namespaces.contains(&imp.namespace) {
+            if emitted_pc_imports.insert(imp.namespace.clone()) {
+                out.push_str(&format!(
+                    "import type * as {} from \"{tsx_imp}\";\n",
+                    imp.namespace
+                ));
+            }
         }
     }
-    out.push('\n');
+    if !out.is_empty() && !out.ends_with("\n\n") {
+        out.push('\n');
+    }
+
+    // Emit TypeScript-lite `export type` aliases & shared `PcLength`/`PcAngle`/`PcInsets` aliases
+    write_ts_type_decls(&mut out, output, &ts_usage);
+
+    // Emit tiny on-demand runtime CSS formatting helpers ONLY when referenced by dynamic CSS vars
+    let need_len_helper = output
+        .components
+        .iter()
+        .any(|c| c.dynamic_var_formats.values().any(|f| f == "len" || f == "insets"));
+    let need_angle_helper = output
+        .components
+        .iter()
+        .any(|c| c.dynamic_var_formats.values().any(|f| f == "angle"));
+    let need_insets_helper = output
+        .components
+        .iter()
+        .any(|c| c.dynamic_var_formats.values().any(|f| f == "insets"));
+    let mut wrote_helpers = false;
+    if need_len_helper {
+        out.push_str("const _pcLen = (v: PcLength): string => (typeof v === \"number\" ? `${v}px` : v);\n");
+        wrote_helpers = true;
+    }
+    if need_angle_helper {
+        out.push_str("const _pcAngle = (v: PcAngle): string => (typeof v === \"number\" ? `${v}deg` : v);\n");
+        wrote_helpers = true;
+    }
+    if need_insets_helper {
+        out.push_str(
+            "const _pcInsets = (v: PcInsets): string => (typeof v === \"object\" && v !== null ? `${_pcLen(v.top)} ${_pcLen(v.right)} ${_pcLen(v.bottom)} ${_pcLen(v.left)}` : _pcLen(v));\n",
+        );
+        wrote_helpers = true;
+    }
+    if wrote_helpers {
+        out.push('\n');
+    }
 
     // Export public design tokens as CSS variable references (matching original Paperclip)
     if !output.public_tokens.is_empty() {
@@ -3684,14 +4479,64 @@ pub fn emit_react_tsx_with_options(
             _ => None,
         };
 
+        // Local resolved bindings for props referenced by derived triggers or member-path CSS vars
+        let mut needed_local_props = BTreeSet::new();
+        for triggers in comp.derived_variants.values() {
+            collect_trigger_referenced_props(triggers, &mut needed_local_props);
+        }
+        for triggers in comp.dynamic_var_guards.values() {
+            collect_trigger_referenced_props(triggers, &mut needed_local_props);
+        }
+        for (prop_path, _) in &comp.dynamic_css_vars {
+            if let Some((head, _)) = prop_path.split_once('.') {
+                needed_local_props.insert(head.to_string());
+            }
+        }
+        let mut non_null_local_props = BTreeSet::new();
+        for pname in &needed_local_props {
+            let pdecl = comp
+                .props
+                .iter()
+                .find(|(_, p, _)| p.name == *pname)
+                .map(|(_, p, _)| p);
+            let ts_ann = pdecl
+                .and_then(|p| p.type_expr.as_ref())
+                .map(type_expr_to_react_ts);
+            if let Some(def_expr) = comp.resolved_prop_defaults.get(pname) {
+                non_null_local_props.insert(pname.clone());
+                let def_lit = expr_to_ts_literal(def_expr);
+                if let Some(ty_str) = ts_ann {
+                    out.push_str(&format!(
+                        "  const _p_{pname}: {ty_str} = props.{pname} ?? {def_lit};\n"
+                    ));
+                } else {
+                    out.push_str(&format!("  const _p_{pname} = props.{pname} ?? {def_lit};\n"));
+                }
+            } else {
+                if pdecl.is_some_and(|p| !p.optional && p.type_expr.is_some()) {
+                    non_null_local_props.insert(pname.clone());
+                }
+                out.push_str(&format!("  const _p_{pname} = props.{pname};\n"));
+            }
+        }
+        for (vname, triggers) in &comp.derived_variants {
+            let cond = trigger_combos_to_ts_expr(triggers, &non_null_local_props);
+            out.push_str(&format!("  const _v_{} = {cond};\n", sanitize_ident(vname)));
+        }
+
         out.push_str(&format!("  const rootClasses = [\"{}\"", comp.root_class));
         for v in &comp.variants {
             match &v.kind {
                 VariantKind::Boolean { name, .. } => {
-                    out.push_str(&format!(
-                        ", props.{name} ? \"v-{}\" : \"\"",
-                        sanitize_ident(name)
-                    ));
+                    if comp.derived_variants.contains_key(name) {
+                        let s = sanitize_ident(name);
+                        out.push_str(&format!(", _v_{s} ? \"v-{s}\" : \"\""));
+                    } else {
+                        out.push_str(&format!(
+                            ", props.{name} ? \"v-{}\" : \"\"",
+                            sanitize_ident(name)
+                        ));
+                    }
                 }
                 VariantKind::Exclusive { group, initial, .. } => {
                     out.push_str(&format!(", `v-${{props.{group} ?? \"{initial}\"}}`"));
@@ -3706,10 +4551,33 @@ pub fn emit_react_tsx_with_options(
 
         if !comp.dynamic_css_vars.is_empty() {
             out.push_str("  const rootStyle = {\n");
-            for (prop_name, css_var) in &comp.dynamic_css_vars {
-                out.push_str(&format!(
-                    "    ...(props.{prop_name} !== undefined ? {{ \"{css_var}\": props.{prop_name} }} : {{}}),\n"
-                ));
+            for (prop_path, css_var) in &comp.dynamic_css_vars {
+                let fmt = comp.dynamic_var_formats.get(prop_path).map(String::as_str);
+                if let Some((head, tail)) = prop_path.split_once('.') {
+                    let access = format!("_p_{head}.{tail}");
+                    let val_expr = wrap_css_var_fmt(&access, fmt);
+                    if let Some(guard_triggers) = comp.dynamic_var_guards.get(prop_path) {
+                        let guard_ts =
+                            trigger_combos_to_ts_expr(guard_triggers, &non_null_local_props);
+                        out.push_str(&format!(
+                            "    ...({guard_ts} && {access} !== undefined ? {{ \"{css_var}\": {val_expr} }} : {{}}),\n"
+                        ));
+                    } else if non_null_local_props.contains(head) {
+                        out.push_str(&format!(
+                            "    ...({access} !== undefined ? {{ \"{css_var}\": {val_expr} }} : {{}}),\n"
+                        ));
+                    } else {
+                        out.push_str(&format!(
+                            "    ...(_p_{head} !== undefined && {access} !== undefined ? {{ \"{css_var}\": {val_expr} }} : {{}}),\n"
+                        ));
+                    }
+                } else {
+                    let access = format!("props.{prop_path}");
+                    let val_expr = wrap_css_var_fmt(&access, fmt);
+                    out.push_str(&format!(
+                        "    ...({access} !== undefined ? {{ \"{css_var}\": {val_expr} }} : {{}}),\n"
+                    ));
+                }
             }
             if let Some(rn) = root_named {
                 out.push_str(&format!("    ...props.{rn}?.style,\n"));
@@ -3762,7 +4630,22 @@ pub fn emit_react_tsx_with_options(
 /// Emit standalone `.d.ts` TypeScript declarations for a lowered [`HtmlCssOutput`].
 pub fn emit_react_dts(output: &HtmlCssOutput) -> String {
     let mut out = String::new();
-    out.push_str("import type React from \"react\";\n\n");
+    if !output.components.is_empty() {
+        out.push_str("import type React from \"react\";\n");
+    }
+    let ts_usage = collect_output_ts_type_usage(output);
+    for imp in &output.imports {
+        if imp.has_public_types && ts_usage.used_namespaces.contains(&imp.namespace) {
+            out.push_str(&format!(
+                "import type * as {} from \"{}\";\n",
+                imp.namespace, imp.path
+            ));
+        }
+    }
+    if !out.is_empty() {
+        out.push('\n');
+    }
+    write_ts_type_decls(&mut out, output, &ts_usage);
     for comp in &output.components {
         let mut meta = ComponentReactMeta::default();
         collect_component_react_meta(&comp.root, &mut meta);
@@ -3808,9 +4691,23 @@ fn write_jsx_node(
                 out.push_str(&format!(" $$scopeClassName=\"{}\"", call.scope_class));
                 for (k, v) in &call.static_args {
                     if let Some(pname) = call.prop_args.get(k) {
-                        let def_json =
-                            serde_json::to_string(v).unwrap_or_else(|_| "\"\"".to_string());
-                        out.push_str(&format!(" {k}={{props.{pname} ?? {def_json}}}"));
+                        let def_ts = call
+                            .static_expr_args
+                            .get(k)
+                            .map(expr_to_ts_literal)
+                            .unwrap_or_else(|| {
+                                serde_json::to_string(v).unwrap_or_else(|_| "\"\"".to_string())
+                            });
+                        out.push_str(&format!(" {k}={{props.{pname} ?? {def_ts}}}"));
+                    } else if let Some(expr) = call.static_expr_args.get(k) {
+                        match expr {
+                            Expr::Map(_) | Expr::List(_) | Expr::Number(_) | Expr::Bool(_) => {
+                                out.push_str(&format!(" {k}={{{}}}", expr_to_ts_literal(expr)));
+                            }
+                            _ => {
+                                out.push_str(&format!(" {k}=\"{}\"", escape_html(v)));
+                            }
+                        }
                     } else {
                         out.push_str(&format!(" {k}=\"{}\"", escape_html(v)));
                     }
