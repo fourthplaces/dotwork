@@ -23,10 +23,10 @@ button {
   cursor: pointer;
 }
 
-/* Docked Studio Sidebar layout migrated to studio-ui.dotproj/pc/stage-chrome.pc (FloatingPanelCard) */
+/* Unified sleek flush scrollbars across all Panel sections */
 .dw-floating-panel ::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+  width: 5px;
+  height: 5px;
 }
 
 .dw-floating-panel ::-webkit-scrollbar-track {
@@ -34,12 +34,20 @@ button {
 }
 
 .dw-floating-panel ::-webkit-scrollbar-thumb {
-  background: rgba(236, 235, 230, 0.12);
+  background: rgba(236, 235, 230, 0.1);
   border-radius: 999px;
 }
 
 .dw-floating-panel ::-webkit-scrollbar-thumb:hover {
-  background: rgba(236, 235, 230, 0.22);
+  background: rgba(236, 235, 230, 0.24);
+}
+
+[data-pc-variant~="light"] .dw-floating-panel ::-webkit-scrollbar-thumb {
+  background: rgba(15, 23, 42, 0.14);
+}
+
+[data-pc-variant~="light"] .dw-floating-panel ::-webkit-scrollbar-thumb:hover {
+  background: rgba(15, 23, 42, 0.28);
 }
 
 /* Circular IconButton migrated to studio-ui.dotproj/pc/modals.pc (IconCircleBtn) */

@@ -151,7 +151,7 @@
 
 ._pc_LayerRow_div_03130d5d_0 {
   align-items: center;
-  border: 1px solid transparent;
+  border: none;
   color: var(--prose, #d4d3ce);
   cursor: pointer;
   display: flex;
@@ -160,10 +160,10 @@
   letter-spacing: -0.01em;
   gap: 6px;
   min-height: 30px;
-  padding: 3px 8px 3px calc(8px + var(--pc-depth, 0) * 14px);
+  padding: 3px 12px 3px calc(12px + var(--pc-depth, 0) * 14px);
   position: relative;
-  border-radius: 7px;
-  transition: background 100ms ease, color 100ms ease, border-color 100ms ease;
+  border-radius: 0;
+  transition: background 100ms ease, color 100ms ease;
   user-select: none;
 }
 
@@ -194,14 +194,12 @@
 }
 
 ._pc_LayerRow_div_03130d5d_0.v-emptySlot {
-  background: rgba(96, 149, 255, 0.04);
-  border: 1px dashed rgba(96, 149, 255, 0.28);
+  background: rgba(96, 149, 255, 0.05);
   color: #93c5fd;
 }
 
 ._pc_LayerRow_div_03130d5d_0.v-emptySlot.v-hovered, ._pc_LayerRow_div_03130d5d_0.v-emptySlot:hover {
-  background: rgba(96, 149, 255, 0.1);
-  border: 1px dashed rgba(96, 149, 255, 0.54);
+  background: rgba(96, 149, 255, 0.11);
 }
 
 ._pc_LayerRow_div_03130d5d_0.v-activeCanvas {
@@ -210,19 +208,18 @@
 }
 
 ._pc_LayerRow_div_03130d5d_0.v-hovered, ._pc_LayerRow_div_03130d5d_0:hover {
-  background: rgba(255, 255, 255, 0.05);
+  background: rgba(255, 255, 255, 0.055);
   color: var(--ink, #f3f2ed);
 }
 
 ._pc_LayerRow_div_03130d5d_0.v-selected {
-  background: rgba(255, 255, 255, 0.095);
-  border-color: rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.1);
   color: var(--ink, #f3f2ed);
   font-weight: 540;
 }
 
 ._pc_LayerRow_div_03130d5d_0.v-selected.v-hovered, ._pc_LayerRow_div_03130d5d_0.v-selected:hover {
-  background: rgba(255, 255, 255, 0.125);
+  background: rgba(255, 255, 255, 0.13);
 }
 
 :host([data-pc-variant~="light"]) ._pc_LayerRow_div_03130d5d_0.v-hovered, :host([data-pc-variant~="light"]) ._pc_LayerRow_div_03130d5d_0:hover, [data-pc-variant~="light"] ._pc_LayerRow_div_03130d5d_0.v-hovered, [data-pc-variant~="light"] ._pc_LayerRow_div_03130d5d_0:hover {
@@ -232,7 +229,6 @@
 
 :host([data-pc-variant~="light"]) ._pc_LayerRow_div_03130d5d_0.v-selected, [data-pc-variant~="light"] ._pc_LayerRow_div_03130d5d_0.v-selected {
   background: rgba(15, 23, 42, 0.085);
-  border-color: rgba(15, 23, 42, 0.09);
   color: var(--ink, #f3f2ed);
 }
 
@@ -523,7 +519,7 @@
 
 ._pc_FileNavRow_div_9ddf544f_0 {
   align-items: center;
-  border: 1px solid transparent;
+  border: none;
   color: var(--prose, #d4d3ce);
   cursor: pointer;
   display: flex;
@@ -532,32 +528,31 @@
   letter-spacing: -0.01em;
   gap: 7px;
   min-height: 30px;
-  padding: 3px 8px 3px calc(8px + var(--pc-depth, 0) * 14px);
+  padding: 3px 12px 3px calc(14px + var(--pc-depth, 0) * 14px);
   position: relative;
-  border-radius: 7px;
-  transition: background 100ms ease, color 100ms ease, border-color 100ms ease;
+  border-radius: 0;
+  transition: background 100ms ease, color 100ms ease;
   user-select: none;
 }
 
 ._pc_FileNavRow_div_9ddf544f_0.v-hovered, ._pc_FileNavRow_div_9ddf544f_0:hover {
-  background: rgba(255, 255, 255, 0.05);
+  background: rgba(255, 255, 255, 0.055);
   color: var(--ink, #f3f2ed);
 }
 
 ._pc_FileNavRow_div_9ddf544f_0.v-preselected {
-  background: rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.085);
   color: var(--ink, #f3f2ed);
 }
 
 ._pc_FileNavRow_div_9ddf544f_0.v-active {
-  background: rgba(255, 255, 255, 0.095);
-  border-color: rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.1);
   color: var(--ink, #f3f2ed);
   font-weight: 540;
 }
 
 ._pc_FileNavRow_div_9ddf544f_0.v-active.v-hovered, ._pc_FileNavRow_div_9ddf544f_0.v-active:hover {
-  background: rgba(255, 255, 255, 0.125);
+  background: rgba(255, 255, 255, 0.13);
 }
 
 ._pc_FileNavRow_div_9ddf544f_0.v-component {
@@ -583,7 +578,6 @@
 
 :host([data-pc-variant~="light"]) ._pc_FileNavRow_div_9ddf544f_0.v-active, [data-pc-variant~="light"] ._pc_FileNavRow_div_9ddf544f_0.v-active {
   background: rgba(15, 23, 42, 0.085);
-  border-color: rgba(15, 23, 42, 0.09);
   color: var(--ink, #f3f2ed);
 }
 

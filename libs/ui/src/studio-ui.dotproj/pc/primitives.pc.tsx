@@ -151,6 +151,7 @@ export const Panel = React.memo(_Panel);
 export type BaseSidebarSectionPanelProps = {
   collapsed?: boolean;
   fill?: boolean;
+  flush?: boolean;
   inherited?: boolean;
   headHovered?: boolean;
   actions?: React.ReactNode;
@@ -177,7 +178,7 @@ const _SidebarSectionPanel = React.forwardRef<HTMLElement, BaseSidebarSectionPan
   const _rootTag = (props.root?.as ?? "section") as React.ElementType;
   const _summaryTextTag = (props.summaryText?.as ?? "span") as React.ElementType;
   const _toggleBtnTag = (props.toggleBtn?.as ?? "button") as React.ElementType;
-  const rootClasses = ["_pc_SidebarSectionPanel_section_13b1e5a1_0", props.collapsed ? "v-collapsed" : "", props.fill ? "v-fill" : "", props.inherited ? "v-inherited" : "", props.headHovered ? "v-headHovered" : "", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  const rootClasses = ["_pc_SidebarSectionPanel_section_13b1e5a1_0", props.collapsed ? "v-collapsed" : "", props.fill ? "v-fill" : "", props.flush ? "v-flush" : "", props.inherited ? "v-inherited" : "", props.headHovered ? "v-headHovered" : "", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
   return (
     <_rootTag ref={ref as React.Ref<never>} {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
       <_headerTag {..._omit(props.header as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_SidebarSectionPanel_div_6063aa49_0", props.header?.className].filter(Boolean).join(" ")}>

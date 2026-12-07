@@ -1074,6 +1074,7 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
             <SidebarSectionPanel
               key={sec.id}
               collapsed={secCollapsed}
+              flush
               root={{
                 'data-testid': `left-section-${sec.id}`,
                 'aria-label': sec.title,
@@ -1160,6 +1161,7 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
       <SidebarSectionPanel
         collapsed={layersCollapsed}
         fill={!layersCollapsed}
+        flush
         root={{ 'data-testid': 'left-layers-section' }}
         toggleBtn={{
           'aria-expanded': !layersCollapsed,
@@ -1846,18 +1848,7 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
                               }
                             },
                           }}
-                          guides={
-                            nestedLevel > 0
-                              ? Array.from({ length: nestedLevel }, (_, lvl) => (
-                                  <span
-                                    key={lvl}
-                                    className="dw-tree-guide"
-                                    style={{ left: `${15 + lvl * 14}px` }}
-                                    aria-hidden="true"
-                                  />
-                                ))
-                              : null
-                          }
+                          guides={null}
                           chevron={
                             hasAnyNested ? (
                               layer.hasChildren ? (
@@ -2065,6 +2056,7 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
         <SidebarSectionPanel
           collapsed={ui.componentsCollapsed}
           fill={!ui.componentsCollapsed}
+          flush
           root={{ 'data-testid': 'left-components-section' }}
           toggleBtn={{
             'aria-expanded': !ui.componentsCollapsed,
@@ -2110,7 +2102,7 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
           <div className="dw-comp-tab-body" data-testid="components-tab-list">
             {componentDefs.length > 0 &&
             (ui.componentSearchOpen || ui.componentSearch.trim().length > 0) ? (
-              <div style={{ padding: '0 4px 4px' }}>
+              <div style={{ padding: '4px 12px 6px' }}>
                 <FileNavSearch
                   ref={componentSearchInputRef as React.Ref<HTMLElement>}
                   root={{
@@ -2135,7 +2127,7 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
 
             <div
               className="dw-entity-list"
-              style={{ display: 'flex', flexDirection: 'column', gap: 8, padding: '6px 4px 12px' }}
+              style={{ display: 'flex', flexDirection: 'column', gap: 8, padding: '4px 12px 10px' }}
             >
               {filteredComponents.length === 0 ? (
                 <div className="dw-comp-empty">

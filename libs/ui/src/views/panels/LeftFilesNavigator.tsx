@@ -573,6 +573,7 @@ export function LeftFilesNavigator(props: LeftFilesNavigatorProps) {
   return (
     <SidebarSectionPanel
       collapsed={ui.collapsed}
+      flush
       root={{ 'data-testid': 'left-files-navigator' }}
       body={{ style: { maxHeight: '240px' } }}
       toggleBtn={{
@@ -623,7 +624,7 @@ export function LeftFilesNavigator(props: LeftFilesNavigatorProps) {
       }
     >
       {showSearchInput ? (
-        <div style={{ padding: '0 2px 4px' }}>
+        <div style={{ padding: '4px 12px 6px' }}>
           <FileNavSearch
             ref={searchInputRef as React.Ref<HTMLElement>}
             root={{
@@ -672,7 +673,7 @@ export function LeftFilesNavigator(props: LeftFilesNavigatorProps) {
             e.preventDefault();
             handleSubmitNewFile();
           }}
-          style={{ display: 'flex', gap: 4, padding: '0 2px 4px' }}
+          style={{ display: 'flex', gap: 4, padding: '4px 12px 6px' }}
         >
           <FileNavSearch
             root={{

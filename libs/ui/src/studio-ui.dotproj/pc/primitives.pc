@@ -235,6 +235,7 @@ public component Panel {
 public component SidebarSectionPanel {
   variant collapsed
   variant fill
+  variant flush
   variant inherited
   variant headHovered trigger { ":hover" }
 
@@ -332,6 +333,10 @@ public component SidebarSectionPanel {
         overflowY: auto
         overflowX: hidden
         padding: { top: 2px, right: 8px, bottom: 10px, left: 8px }
+      }
+      style variant flush {
+        gap: 0
+        padding: { top: 2px, right: 0, bottom: 8px, left: 0 }
       }
       style variant fill {
         flex: "1 1 0"
