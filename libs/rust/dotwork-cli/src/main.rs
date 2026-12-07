@@ -305,9 +305,45 @@ fn run_compile(arguments: &[String]) -> u8 {
     }
 
     let Some(input_path) = input else {
-        eprintln!("Usage: dotwork compile <skin dir or .dotwork> --out <file.dotwork> [options]");
+        eprintln!("Usage: dotwork compile <skin dir, .pc, or .dotwork> --out <file.dotwork> [--swift <out.swift>] [--kotlin <out.kt>] [options]");
         return exit::USAGE;
     };
+    let is_pc_file =
+        input_path.is_file() && input_path.extension().and_then(OsStr::to_str) == Some("pc");
+
+    // Native Portable Core compilation path for non-skin `.pc` files (`--swift`, `--kotlin`, or `.swift`/`.kt` `--out`).
+    if is_pc_file {
+        let out_ext = out_path
+            .as_ref()
+            .and_then(|p| p.extension())
+            .and_then(OsStr::to_str);
+        let wants_native_swift = swift_path.is_some() || out_ext == Some("swift");
+        let wants_native_kotlin = kotlin_path.is_some() || out_ext == Some("kt");
+        if wants_native_swift || wants_native_kotlin {
+            if let Ok(graph) = paperclip::PcGraph::load_fs(&input_path) {
+                let target_id = graph
+                    .entry_doc()
+                    .ok()
+                    .and_then(|d| d.target.as_deref())
+                    .unwrap_or("html");
+                if target_id != "dotwork/skin" {
+                    return run_compile_pc_native(
+                        &input_path,
+                        &graph,
+                        swift_path
+                            .as_deref()
+                            .or_else(|| (out_ext == Some("swift")).then(|| out_path.as_deref()).flatten()),
+                        kotlin_path
+                            .as_deref()
+                            .or_else(|| (out_ext == Some("kt")).then(|| out_path.as_deref()).flatten()),
+                        kotlin_package.as_deref(),
+                        print_receipt,
+                    );
+                }
+            }
+        }
+    }
+
     let Some(out_path) = out_path else {
         eprintln!("Missing required --out <file.dotwork>.");
         return exit::USAGE;
@@ -329,8 +365,6 @@ fn run_compile(arguments: &[String]) -> u8 {
         input_path.is_file() && input_path.file_name() == Some(OsStr::new(SKIN_FILE));
     let is_module_file =
         input_path.is_file() && input_path.file_name() == Some(OsStr::new("module.json"));
-    let is_pc_file =
-        input_path.is_file() && input_path.extension().and_then(OsStr::to_str) == Some("pc");
 
     let compiled: Result<(PackedBundle, dotwork_export::CompileReport), String> = if is_pc_file {
         let build_platforms =
@@ -649,6 +683,102 @@ pub(crate) fn check_path_value(path: &Path) -> Value {
     }
 }
 
+fn run_compile_pc_native(
+    input_path: &Path,
+    graph: &paperclip::PcGraph,
+    swift_out: Option<&Path>,
+    kotlin_out: Option<&Path>,
+    kotlin_package: Option<&str>,
+    print_receipt: bool,
+) -> u8 {
+    let reg = dotwork_paperclip::dotwork_schema_registry();
+    let diagnostics = paperclip::validate_graph(graph, &reg);
+    let errors: Vec<_> = diagnostics
+        .iter()
+        .filter(|d| matches!(d.severity, paperclip::DiagnosticSeverity::Error))
+        .collect();
+    if !errors.is_empty() {
+        for d in errors {
+            eprintln!(
+                "Compile failed: {}:{}:{}: [{}] {}",
+                d.file, d.line, d.col, d.code, d.message
+            );
+        }
+        return exit::COMMAND_ERROR;
+    }
+
+    let mut generated = Map::new();
+    let mut emitted_types: Vec<String> = Vec::new();
+    let mut emitted_components: Vec<String> = Vec::new();
+
+    if let Some(sw_path) = swift_out {
+        match paperclip_native::compile_swiftui(graph) {
+            Ok(out) => {
+                if let Err(e) = write_atomic(sw_path, out.swift.as_bytes()) {
+                    eprintln!("Failed to write {}: {e}", sw_path.display());
+                    return exit::COMMAND_ERROR;
+                }
+                emitted_types = out.emitted_types;
+                emitted_components = out.emitted_components;
+                generated.insert("swift".to_string(), json!(sw_path.display().to_string()));
+            }
+            Err(e) => {
+                eprintln!("SwiftUI compile failed: {e}");
+                return exit::COMMAND_ERROR;
+            }
+        }
+    }
+
+    if let Some(kt_path) = kotlin_out {
+        let opts = paperclip_native::ComposeOptions {
+            package: kotlin_package
+                .unwrap_or("paperclip.generated")
+                .to_string(),
+        };
+        match paperclip_native::compile_compose_with_options(graph, &opts) {
+            Ok(out) => {
+                if let Err(e) = write_atomic(kt_path, out.kotlin.as_bytes()) {
+                    eprintln!("Failed to write {}: {e}", kt_path.display());
+                    return exit::COMMAND_ERROR;
+                }
+                if emitted_types.is_empty() {
+                    emitted_types = out.emitted_types;
+                }
+                if emitted_components.is_empty() {
+                    emitted_components = out.emitted_components;
+                }
+                generated.insert("kotlin".to_string(), json!(kt_path.display().to_string()));
+            }
+            Err(e) => {
+                eprintln!("Jetpack Compose compile failed: {e}");
+                return exit::COMMAND_ERROR;
+            }
+        }
+    }
+
+    if print_receipt {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&json!({
+                "ok": true,
+                "kind": "paperclip-native",
+                "input": input_path.display().to_string(),
+                "emittedTypes": emitted_types,
+                "emittedComponents": emitted_components,
+                "generated": Value::Object(generated),
+            }))
+            .unwrap_or_else(|_| "{}".to_string())
+        );
+    } else {
+        for (k, v) in &generated {
+            if let Some(path) = v.as_str() {
+                println!("compiled {} -> {k}: {path}", input_path.display());
+            }
+        }
+    }
+    exit::DONE
+}
+
 fn pc_check(path: &Path) -> Value {
     match paperclip::PcGraph::load_fs(path) {
         Ok(graph) => {
@@ -665,6 +795,18 @@ fn pc_check(path: &Path) -> Value {
                 }
             };
             let target = doc.target.as_deref().unwrap_or("html");
+            let reg = dotwork_paperclip::dotwork_schema_registry();
+            let diags = paperclip::validate_graph(&graph, &reg);
+            let mut problems: Vec<String> = Vec::new();
+            let mut warnings: Vec<String> = Vec::new();
+            for d in diags {
+                let msg = format!("{}:{}:{}: [{}] {}", d.file, d.line, d.col, d.code, d.message);
+                match d.severity {
+                    paperclip::DiagnosticSeverity::Error => problems.push(msg),
+                    paperclip::DiagnosticSeverity::Warning => warnings.push(msg),
+                    paperclip::DiagnosticSeverity::Info => {}
+                }
+            }
             let lower_result: Result<(), String> = match target {
                 "dotwork/skin" => dotwork_paperclip::lower_skin(&graph, None)
                     .map(|_| ())
@@ -672,30 +814,29 @@ fn pc_check(path: &Path) -> Value {
                 "dotwork/brushwork" => dotwork_paperclip::lower_book(&graph, None)
                     .map(|_| ())
                     .map_err(|e| e.to_string()),
+                "swiftui" => paperclip_native::compile_swiftui(&graph)
+                    .map(|_| ())
+                    .map_err(|e| e.to_string()),
+                "compose" => paperclip_native::compile_compose(&graph)
+                    .map(|_| ())
+                    .map_err(|e| e.to_string()),
                 _ => paperclip_html::lower_html_css(&graph)
                     .map(|_| ())
                     .map_err(|e| e.to_string()),
             };
-            match lower_result {
-                Ok(()) => json!({
-                    "path": path.display().to_string(),
-                    "kind": "paperclip",
-                    "target": target,
-                    "ok": true,
-                    "components": doc.components.len(),
-                    "tokens": doc.tokens.len(),
-                    "problems": [],
-                    "warnings": [],
-                }),
-                Err(e) => json!({
-                    "path": path.display().to_string(),
-                    "kind": "paperclip",
-                    "target": target,
-                    "ok": false,
-                    "problems": [e],
-                    "warnings": [],
-                }),
+            if let Err(e) = lower_result {
+                problems.push(e);
             }
+            json!({
+                "path": path.display().to_string(),
+                "kind": "paperclip",
+                "target": target,
+                "ok": problems.is_empty(),
+                "components": doc.components.len(),
+                "tokens": doc.tokens.len(),
+                "problems": problems,
+                "warnings": warnings,
+            })
         }
         Err(e) => json!({
             "path": path.display().to_string(),

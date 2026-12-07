@@ -6,6 +6,8 @@
 //! `variant ... trigger { ... }` narrowing across Apple SwiftUI (Swift 6) and Android
 //! Jetpack Compose (Kotlin).
 
+#![forbid(unsafe_code)]
+
 pub mod cli;
 pub mod compose;
 pub mod schema;

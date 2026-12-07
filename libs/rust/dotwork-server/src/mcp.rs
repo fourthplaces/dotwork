@@ -850,7 +850,7 @@ pub fn tools_list() -> Value {
         }),
         json!({
             "name": "paperclip_verify",
-            "description": "AI-native compile + visual verify loop for Paperclip (`.pc`): parses, resolves multi-file imports (against an optional live `sessionId` workspace and/or inline `files`), validates with the real `paperclip` compiler (returning structured suggestive \"Did you mean?\" diagnostics immediately on any error), verifies target lowering (`html`, `dotwork/skin`, `dotwork/brushwork`), captures a live visual preview or motion filmstrip when a renderer is attached, and optionally stages the validated `.pc` into `StagingSet` (`stage: true`) for non-destructive Studio preview and 1-click user approval.",
+            "description": "AI-native compile + visual verify loop for Paperclip (`.pc`): parses, resolves multi-file imports (against an optional live `sessionId` workspace and/or inline `files`), validates with the real `paperclip` compiler (returning structured suggestive \"Did you mean?\" diagnostics immediately on any error), verifies target lowering (`html`, `swiftui`, `compose`, `dotwork/skin`, `dotwork/brushwork`), captures a live visual preview or motion filmstrip when a renderer is attached, and optionally stages the validated `.pc` into `StagingSet` (`stage: true`) for non-destructive Studio preview and 1-click user approval.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -2952,6 +2952,68 @@ async fn handle_paperclip_verify(
                     code: "pc.lower_error".to_string(),
                     message: err,
                     hint: Some("Inspect `dotwork://paperclip/spec` for `target dotwork/brushwork` schema.".to_string()),
+                };
+                return Ok(ToolReply::json(&json!({
+                    "ok": false,
+                    "valid": false,
+                    "stage": "lower",
+                    "path": clean_path,
+                    "target": target,
+                    "errorCount": 1,
+                    "warningCount": warning_count,
+                    "staged": false,
+                    "diagnostics": [diag],
+                })));
+            }
+        },
+        "swiftui" => match dotwork_paperclip::paperclip_native::compile_swiftui(&graph) {
+            Ok(out) => json!({
+                "target": "swiftui",
+                "emittedTypes": out.emitted_types,
+                "emittedComponents": out.emitted_components,
+                "swiftBytes": out.swift.len(),
+            }),
+            Err(err) => {
+                let diag = paperclip::Diagnostic {
+                    severity: paperclip::DiagnosticSeverity::Error,
+                    altitude: paperclip::DiagnosticAltitude::Target,
+                    file: clean_path.clone(),
+                    line: 1,
+                    col: 1,
+                    code: "pc.lower_error".to_string(),
+                    message: err,
+                    hint: Some("Inspect `dotwork://paperclip/spec` for `target swiftui` schema.".to_string()),
+                };
+                return Ok(ToolReply::json(&json!({
+                    "ok": false,
+                    "valid": false,
+                    "stage": "lower",
+                    "path": clean_path,
+                    "target": target,
+                    "errorCount": 1,
+                    "warningCount": warning_count,
+                    "staged": false,
+                    "diagnostics": [diag],
+                })));
+            }
+        },
+        "compose" => match dotwork_paperclip::paperclip_native::compile_compose(&graph) {
+            Ok(out) => json!({
+                "target": "compose",
+                "emittedTypes": out.emitted_types,
+                "emittedComponents": out.emitted_components,
+                "kotlinBytes": out.kotlin.len(),
+            }),
+            Err(err) => {
+                let diag = paperclip::Diagnostic {
+                    severity: paperclip::DiagnosticSeverity::Error,
+                    altitude: paperclip::DiagnosticAltitude::Target,
+                    file: clean_path.clone(),
+                    line: 1,
+                    col: 1,
+                    code: "pc.lower_error".to_string(),
+                    message: err,
+                    hint: Some("Inspect `dotwork://paperclip/spec` for `target compose` schema.".to_string()),
                 };
                 return Ok(ToolReply::json(&json!({
                     "ok": false,

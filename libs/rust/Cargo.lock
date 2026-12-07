@@ -675,6 +675,7 @@ dependencies = [
  "image",
  "paperclip",
  "paperclip-html",
+ "paperclip-native",
  "serde_json",
 ]
 
@@ -732,6 +733,7 @@ dependencies = [
  "paperclip",
  "paperclip-engine",
  "paperclip-html",
+ "paperclip-native",
  "serde",
  "serde_json",
 ]

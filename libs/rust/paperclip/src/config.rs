@@ -90,6 +90,14 @@ pub struct TargetEmitConfig {
     /// Per-target override for `assets.prefix`.
     #[serde(default, alias = "asset_prefix", skip_serializing_if = "Option::is_none")]
     pub asset_prefix: Option<String>,
+    /// Optional target package/module namespace (e.g. Kotlin `package` for `emit = ["compose"]`).
+    #[serde(
+        default,
+        alias = "kotlin_package",
+        alias = "kotlinPackage",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub package: Option<String>,
 }
 
 impl TargetEmitConfig {
@@ -400,6 +408,9 @@ impl DotworkProjectConfig {
                                     }
                                     "asset_prefix" | "assetPrefix" => {
                                         t.asset_prefix = parse_opt_string(&val);
+                                    }
+                                    "package" | "kotlin_package" | "kotlinPackage" => {
+                                        t.package = parse_opt_string(&val);
                                     }
                                     _ => {}
                                 }

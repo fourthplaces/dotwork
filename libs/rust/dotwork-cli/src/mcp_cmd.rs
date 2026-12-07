@@ -132,13 +132,14 @@ pub fn local_tools_list() -> Vec<Value> {
         }),
         json!({
             "name": "dotwork_compile",
-            "description": "Compile a skin folder, module folder, .pc skin, or remix an existing .dotwork bundle to a .dotwork output file.",
+            "description": "Compile a skin folder, module folder, .pc file (to .dotwork, SwiftUI .swift, or Jetpack Compose .kt), or remix an existing .dotwork bundle.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "input": { "type": "string", "description": "Path to skin dir, module dir, .pc file, or .dotwork bundle." },
-                    "out": { "type": "string", "description": "Output .dotwork file path." },
+                    "out": { "type": "string", "description": "Output .dotwork, .swift, or .kt file path." },
                     "targets": { "type": "string", "description": "Comma-separated platform list: web,ios,android (default web,ios,android)." },
+                    "package": { "type": "string", "description": "Optional Kotlin package name when compiling `.pc` -> `.kt`." },
                     "scene": { "type": "string" },
                     "seed": { "type": "string" },
                     "params": { "type": "object", "description": "Key-value parameter overrides." },
@@ -475,6 +476,65 @@ fn execute_local_tool(cfg: &McpBridgeConfig, name: &str, args: &Value) -> Result
         "dotwork_compile" => {
             let input = PathBuf::from(req_str("input")?);
             let out = PathBuf::from(req_str("out")?);
+            let out_ext = out.extension().and_then(|s| s.to_str());
+            if input.extension().and_then(|s| s.to_str()) == Some("pc")
+                && matches!(out_ext, Some("swift" | "kt"))
+            {
+                let graph = paperclip::PcGraph::load_fs(&input)
+                    .map_err(|e| format!("failed to load {}: {e}", input.display()))?;
+                let reg = dotwork_paperclip::dotwork_schema_registry();
+                let errors: Vec<String> = paperclip::validate_graph(&graph, &reg)
+                    .into_iter()
+                    .filter(|d| matches!(d.severity, paperclip::DiagnosticSeverity::Error))
+                    .map(|d| format!("{}:{}:{}: [{}] {}", d.file, d.line, d.col, d.code, d.message))
+                    .collect();
+                if !errors.is_empty() {
+                    return Err(errors.join("\n"));
+                }
+                let (target_label, code, emitted_types, emitted_components) =
+                    if out_ext == Some("swift") {
+                        let compiled = paperclip_native::compile_swiftui(&graph)?;
+                        (
+                            "swiftui",
+                            compiled.swift,
+                            compiled.emitted_types,
+                            compiled.emitted_components,
+                        )
+                    } else {
+                        let opts = paperclip_native::ComposeOptions {
+                            package: args
+                                .get("package")
+                                .and_then(Value::as_str)
+                                .unwrap_or("paperclip.generated")
+                                .to_string(),
+                        };
+                        let compiled =
+                            paperclip_native::compile_compose_with_options(&graph, &opts)?;
+                        (
+                            "compose",
+                            compiled.kotlin,
+                            compiled.emitted_types,
+                            compiled.emitted_components,
+                        )
+                    };
+                if let Some(parent) = out.parent() {
+                    if !parent.as_os_str().is_empty() {
+                        std::fs::create_dir_all(parent).map_err(|e| {
+                            format!("failed to create {}: {e}", parent.display())
+                        })?;
+                    }
+                }
+                std::fs::write(&out, &code)
+                    .map_err(|e| format!("failed to write {}: {e}", out.display()))?;
+                return Ok(text_block(&json!({
+                    "ok": true,
+                    "target": target_label,
+                    "out": out.display().to_string(),
+                    "emittedTypes": emitted_types,
+                    "emittedComponents": emitted_components,
+                    "bytes": code.len(),
+                })));
+            }
             let platforms = match args.get("targets").and_then(Value::as_str) {
                 Some(t) => parse_platforms(t).map_err(|e| e.to_string())?,
                 None => vec![Platform::Web, Platform::Ios, Platform::Android],

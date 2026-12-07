@@ -1,10 +1,11 @@
 [package]
 name = "paperclip-native"
+description = "First-party Native (Apple SwiftUI / Swift 6 and Android Jetpack Compose / Kotlin) target schemas and codegen for Paperclip (.pc)."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
-publish = false
+publish.workspace = true
 
 [dependencies]
 paperclip = { workspace = true }

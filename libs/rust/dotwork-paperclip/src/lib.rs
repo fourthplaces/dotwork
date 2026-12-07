@@ -12,6 +12,7 @@
 pub use paperclip;
 pub use paperclip_engine;
 pub use paperclip_html;
+pub use paperclip_native;
 
 pub mod book;
 pub mod engine;

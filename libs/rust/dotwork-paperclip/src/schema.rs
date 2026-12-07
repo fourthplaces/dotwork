@@ -3,12 +3,16 @@
 
 use paperclip::{ElementRole, ElementSchema, TargetSchema, TargetSchemaRegistry, TriggerSchema};
 use paperclip_html::html_target_schema;
+use paperclip_native::{compose_schema, swiftui_schema};
 
-/// Build a [`TargetSchemaRegistry`] preloaded with `html` (`paperclip-html`) plus
-/// Dotwork's `dotwork/skin` and `dotwork/brushwork` targets.
+/// Build a [`TargetSchemaRegistry`] preloaded with `html` (`paperclip-html`),
+/// `swiftui` and `compose` (`paperclip-native`), plus Dotwork's `dotwork/skin` and
+/// `dotwork/brushwork` targets.
 pub fn dotwork_schema_registry() -> TargetSchemaRegistry {
     let mut reg = TargetSchemaRegistry::new();
     reg.register(html_target_schema());
+    reg.register(swiftui_schema());
+    reg.register(compose_schema());
     reg.register(skin_target_schema());
     reg.register(brushwork_target_schema());
     reg
