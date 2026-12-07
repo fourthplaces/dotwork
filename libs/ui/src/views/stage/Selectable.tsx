@@ -322,16 +322,18 @@ export function Selectable({
         if (canInteract) e.stopPropagation();
       }}
     >
-      <span
-        className="dw-selectable-chip"
-        style={
-          variant === 'peer' && accentColor
-            ? { background: accentColor.chipBg, color: accentColor.chipInk }
-            : undefined
-        }
-      >
-        {label}
-      </span>
+      {variant !== 'hover' ? (
+        <span
+          className="dw-selectable-chip"
+          style={
+            variant === 'peer' && accentColor
+              ? { background: accentColor.chipBg, color: accentColor.chipInk }
+              : undefined
+          }
+        >
+          {label}
+        </span>
+      ) : null}
 
       {canInteract ? (
         <>

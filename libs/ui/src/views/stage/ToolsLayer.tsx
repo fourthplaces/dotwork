@@ -273,7 +273,9 @@ export function ToolsLayer(props: ToolsLayerProps) {
           setHoverOverlays([]);
           return;
         }
-        setHoverOverlays(res.target.overlays);
+        setHoverOverlays(
+          res.target.overlays.map((ov) => ({ ...ov, label: undefined })),
+        );
       });
   };
 
