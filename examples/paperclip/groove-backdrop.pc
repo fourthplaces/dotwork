@@ -1,0 +1,49 @@
+target dotwork/skin
+
+import "./groove-theme.pc" as theme
+
+/**
+ * Reactive OKLab concentric soundwave stage backdrop behind our dancing avatar.
+ * Reuses the compiled write-once `tide-wgsl` GPU module with live designer knobs.
+ * @id("tide-wgsl")
+ * @label("Groove Soundwave Backdrop")
+ */
+public component GrooveBackdrop {
+  namespace colour {
+    prop top = var(theme.accent) { label: "Ring Glow", role: accent }
+    prop bottom = var(theme.bg) { label: "Stage Base", role: paper }
+  }
+
+  namespace shape {
+    prop shape: choice = "rings" { label: "Pattern", options: ["rings", "bands"], control: "segmented" }
+    prop bands = 10 { label: "Sound Rings", range: 4..20, step: 1, sweet: 7..14 }
+    prop wobble = 0.36 { label: "Stage Wobble", range: 0..1, step: 0.02, sweet: 0.15..0.6 }
+    prop grain = true { label: "Film Grain" }
+    prop seed: seed = "groove" { label: "Seed" }
+    prop phase = 0 { label: "Phase", range: 0..1, step: 0.01, hidden: true }
+    prop lift = 0 { label: "Lift", range: 0..1, step: 0.01, hidden: true }
+    prop tilt = 0 { label: "Tilt", range: 0..1, step: 0.01, hidden: true }
+  }
+
+  variant clubPulse
+  variant chillWaves
+
+  render Skin(temporal: continuous, mixSpace: oklab) {
+    style variant clubPulse {
+      shape: "rings"
+      bands: 14
+      wobble: 0.52
+    }
+    style variant chillWaves {
+      shape: "bands"
+      bands: 7
+      wobble: 0.22
+    }
+
+    Pass main(
+      kind: wgsl,
+      entry: "../../libs/render-host/assets/compiled/tide-wgsl/shader.wgsl",
+      uses: ["lt::hash", "lt::noise", "lt::color"]
+    )
+  }
+}

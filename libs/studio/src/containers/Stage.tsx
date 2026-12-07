@@ -195,16 +195,12 @@ export function Stage(props: {
   const canResizeSelected = Boolean(selected && selectedEntitySize !== null);
 
   const isSurfaceEngine = isDomSurfaceProject(project);
-  const activeCaps = project?.targetId
-    ? props.engineRegistry?.get(project.targetId)?.capabilities ?? null
+  const activeCaps = activeScopeTargetId
+    ? props.engineRegistry?.get(activeScopeTargetId)?.capabilities ?? null
     : null;
-  const hasPlaybackClock = activeCaps
-    ? activeCaps.clockModel !== 'static'
-    : !isSurfaceEngine;
-  const hasSimulationReset =
-    Boolean(playtest) &&
-    (activeCaps ? activeCaps.clockModel === 'simulation' : !isSurfaceEngine);
-  const supportsTimelineTools = activeCaps ? activeCaps.supportsTimeline : !isSurfaceEngine;
+  const hasPlaybackClock = Boolean(activeCaps && activeCaps.clockModel !== 'static');
+  const hasSimulationReset = Boolean(playtest && activeCaps?.clockModel === 'simulation');
+  const supportsTimelineTools = Boolean(activeCaps?.supportsTimeline);
   const selectedHtmlFrameTargetId =
     isSurfaceEngine && selected && props.onPcLayerMutate
       ? resolveHtmlFrameTargetId(selected.entity.id, pcInterface, pcTree)
@@ -1293,9 +1289,6 @@ export function Stage(props: {
 
           <StageChrome
             playing={playing}
-            canvasTools={activeCanvasTools}
-            activeCanvasToolId={resolvedCanvasToolId}
-            onSelectCanvasTool={(toolId) => setSelectedCanvasToolId(toolId)}
             placingComment={placingComment}
             sketchingPath={sketchingPath}
             hasGesturePath={displayedGesturePath.length >= 2}

@@ -271,37 +271,52 @@ impl PaperclipTargetEngine for BrushworkTargetEngine {
         let mut nodes = Vec::new();
         // Emit per-scene containers carrying real `Scene` AST `source_id`s (so drilled-in canvas
         // tools know the exact parent `Scene` for live `insertChildElement` ops!), with per-hold
-        // children carrying both component & call-site AST provenance.
-        for (scene_idx, scene) in lowered.book.scenes.iter().enumerate() {
-            let mut hold_children = Vec::new();
-            if let Some(ref holds) = scene.holds {
-                for (hold_id, hold) in &holds.0 {
-                    let ent_key = hold
-                        .unknown
-                        .get("of")
-                        .and_then(serde_json::Value::as_str)
-                        .unwrap_or(hold_id.as_str());
-                    let inst_source_id = lowered
-                        .hold_source_ids
-                        .get(&(scene_idx, hold_id.clone()))
-                        .cloned();
-                    let ent_source_id = lowered
-                        .entity_source_ids
-                        .get(ent_key)
-                        .cloned()
-                        .or_else(|| inst_source_id.clone())
-                        .unwrap_or_else(|| hold_id.clone());
-                    hold_children.push(RenderedNode {
-                        id: format!("scene:{scene_idx}:hold:{hold_id}"),
-                        source_id: inst_source_id.clone().unwrap_or(ent_source_id),
-                        instance_id: inst_source_id,
-                        label: hold_id.clone(),
-                        kind: "brushwork:hold".to_string(),
-                        mount_target: None,
-                        children: Vec::new(),
-                    });
-                }
+        // children carrying both component & call-site AST provenance recursively for nested rigs.
+        fn build_hold_nodes(
+            holds: &[(String, dotwork_schema::book::BookHold)],
+            scene_idx: usize,
+            lowered: &crate::book::LoweredBook,
+        ) -> Vec<RenderedNode> {
+            let mut out = Vec::with_capacity(holds.len());
+            for (hold_id, hold) in holds {
+                let ent_key = hold
+                    .unknown
+                    .get("of")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or(hold_id.as_str());
+                let inst_source_id = lowered
+                    .hold_source_ids
+                    .get(&(scene_idx, hold_id.clone()))
+                    .cloned();
+                let ent_source_id = lowered
+                    .entity_source_ids
+                    .get(ent_key)
+                    .cloned()
+                    .or_else(|| inst_source_id.clone())
+                    .unwrap_or_else(|| hold_id.clone());
+                let children = hold
+                    .children
+                    .as_ref()
+                    .map(|ch| build_hold_nodes(&ch.0, scene_idx, lowered))
+                    .unwrap_or_default();
+                out.push(RenderedNode {
+                    id: format!("scene:{scene_idx}:hold:{hold_id}"),
+                    source_id: inst_source_id.clone().unwrap_or(ent_source_id),
+                    instance_id: inst_source_id,
+                    label: hold_id.clone(),
+                    kind: "brushwork:hold".to_string(),
+                    mount_target: None,
+                    children,
+                });
             }
+            out
+        }
+        for (scene_idx, scene) in lowered.book.scenes.iter().enumerate() {
+            let hold_children = scene
+                .holds
+                .as_ref()
+                .map(|holds| build_hold_nodes(&holds.0, scene_idx, &lowered))
+                .unwrap_or_default();
             let scene_source_id = lowered
                 .scene_source_ids
                 .get(scene_idx)

@@ -1426,6 +1426,12 @@ export function buildMountedInterfaceSections(
         ? { label: 'Override', kind: 'override', resettable: true }
         : { label: 'Default', kind: 'default', resettable: false };
 
+    const rawOptions = Array.isArray(p.constraints?.['options'])
+      ? (p.constraints!['options'] as unknown[]).filter((o): o is string => typeof o === 'string')
+      : p.name === 'scene' && Array.isArray(artifact.interface.scenes) && artifact.interface.scenes.length > 0
+        ? artifact.interface.scenes
+        : null;
+
     if (p.paramType === 'color' || typeof p.constraints?.['role'] === 'string') {
       controls.push({
         id,
@@ -1435,6 +1441,23 @@ export function buildMountedInterfaceSections(
         tokenSwatches: tokenSwatches.length > 0 ? tokenSwatches : undefined,
         provenance,
       });
+    } else if (rawOptions && rawOptions.length > 0) {
+      controls.push(
+        compileEnumToControl({
+          id,
+          label,
+          options: rawOptions,
+          rawVal: val,
+          constraints: {
+            control:
+              typeof p.constraints?.['control'] === 'string'
+                ? (p.constraints['control'] as string)
+                : undefined,
+          },
+          provenance,
+          preferSegmentedByDefault: true,
+        }),
+      );
     } else if (p.paramType === 'bool' || p.paramType === 'boolean') {
       controls.push({
         id,

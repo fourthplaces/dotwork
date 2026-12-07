@@ -1,0 +1,356 @@
+target dotwork/brushwork
+
+import "./groove-theme.pc" as theme
+
+/**
+ * Bop's glowing rounded torso core. Child limbs inherit its bounce, sway, and 3D spin.
+ */
+public component DancerTorso {
+  render Entity(label: "Torso", dots: 2600) {
+    style {
+      painting: {
+        shape: "ball"
+        size: 0.80
+        bands: 5
+        colours: [var(theme.body), var(theme.accent), "#ffffff"]
+      }
+      stroke: 0.72
+      solid: true
+    }
+  }
+}
+
+/**
+ * Cute oversized chibi head riding atop Bop's torso.
+ */
+public component DancerHead {
+  render Entity(label: "Head", dots: 2400) {
+    style {
+      painting: {
+        shape: "ball"
+        size: 0.78
+        bands: 4
+        colours: [var(theme.body), var(theme.glow), "#ffffff"]
+      }
+      stroke: 0.70
+      solid: true
+    }
+  }
+}
+
+/**
+ * Bright sparkling avatar eye anchored to the front of Bop's head.
+ */
+public component DancerEye {
+  render Entity(label: "Eye", dots: 420) {
+    style {
+      painting: {
+        shape: "ball"
+        size: 0.82
+        bands: 2
+        colours: ["#ffffff", var(theme.accent)]
+      }
+      stroke: 0.45
+      solid: true
+    }
+  }
+}
+
+/**
+ * Floating holographic halo crown spinning smoothly over Bop's head.
+ */
+public component DancerHalo {
+  render Entity(label: "Crown Halo", dots: 1500) {
+    style {
+      painting: {
+        shape: "torus"
+        size: 0.68
+        thick: 0.14
+        colours: [var(theme.glow), var(theme.accent), "#ffffff"]
+      }
+      stroke: 0.78
+    }
+  }
+}
+
+/**
+ * Articulated painterly arm capsule swinging from Bop's shoulder.
+ */
+public component DancerArm {
+  render Entity(label: "Arm", dots: 1100) {
+    style {
+      painting: {
+        shape: "ball"
+        size: 0.82
+        bands: 4
+        colours: [var(theme.accent), var(theme.glow), "#ffffff"]
+      }
+      stroke: 0.74
+      solid: true
+    }
+  }
+}
+
+/**
+ * Articulated painterly leg capsule stepping on the beat.
+ */
+public component DancerLeg {
+  render Entity(label: "Leg", dots: 1100) {
+    style {
+      painting: {
+        shape: "ball"
+        size: 0.82
+        bands: 4
+        colours: [var(theme.body), var(theme.floor), var(theme.accent)]
+      }
+      stroke: 0.72
+      solid: true
+    }
+  }
+}
+
+/**
+ * Swirling holographic dance-floor spotlight disc spinning beneath Bop's feet.
+ */
+public component DanceFloor {
+  render Entity(label: "Dance Floor", dots: 2600) {
+    style {
+      painting: {
+        shape: "galaxy"
+        arms: 4
+        colours: [var(theme.floor), var(theme.accent), var(theme.glow), "#ffffff"]
+      }
+      stroke: 0.80
+    }
+  }
+}
+
+/**
+ * Articulated 3D painterly dancing avatar ("Bop") with 4 live-morphing dance variations
+ * (`Bounce`, `Disco`, `Spin`, `Zen`), live tempo & brush knobs, and selectable body parts.
+ */
+public component GrooveBot {
+  prop scene: choice = "Bounce" { label: "Dance Move", options: ["Bounce", "Disco", "Spin", "Zen"], control: "segmented" }
+  prop speed = 1.0 { label: "Dance Tempo", range: 0.25..2.5, step: 0.05 }
+  prop density = 1.55 { label: "Paint Density", range: 0.5..2.2, step: 0.05 }
+  prop glow = 1.35 { label: "Aura Glow", range: 0.2..2.2, step: 0.05 }
+  prop fat = 1.15 { label: "Brush Size", range: 0.5..2.0, step: 0.05 }
+  prop flow = 1.10 { label: "Stroke Flow", range: 0.0..2.0, step: 0.05 }
+  prop body = var(theme.body) { role: "body", label: "Body Tint" }
+  prop accent = var(theme.accent) { role: "accent", label: "Accent Tint" }
+  prop halo = var(theme.glow) { role: "glow", label: "Halo Tint" }
+
+  render Book(name: "GrooveBot", transparent: true) {
+    // Variation 1: Classic upbeat two-step bounce
+    Scene bounce(name: "Bounce", change: { river: "wind", duration: 1.4, shows: 0.95 }) {
+      DanceFloor danceFloor(
+        at: [0.08, 0.27],
+        size: 0.54,
+        depth: 0.15,
+        turn: { axis: "across", angle: 1.18 },
+        spin: { duration: 9.0 }
+      )
+
+      DancerTorso dancer(
+        at: [0.08, 0.01],
+        size: 0.22,
+        stretch: [0.60, 0.80, 0.48],
+        swing: { about: [0, 0.30], angle: 0.15, duration: 0.84 }
+      ) {
+        Effect(move: [0, -0.042], duration: 0.42, returns: true)
+
+        DancerHead head(
+          at: [0, -0.68],
+          size: 0.94,
+          stretch: [1.0, 0.90, 0.88],
+          swing: { about: [0, 0.34], angle: 0.18, duration: 0.84, phase: 0.14 }
+        ) {
+          DancerEye leftEye(at: [-0.24, -0.02], size: 0.22, depth: -0.40)
+          DancerEye rightEye(at: [0.24, -0.02], size: 0.22, depth: -0.40)
+          DancerHalo crown(
+            at: [0, -0.58],
+            size: 0.92,
+            turn: { axis: "across", angle: 0.34 },
+            spin: { duration: 5.5 }
+          )
+        }
+
+        DancerArm leftArm(
+          at: [-0.52, -0.04],
+          size: 0.62,
+          stretch: [0.32, 0.88, 0.32],
+          turn: { axis: "depth", angle: 0.52 },
+          swing: { about: [0, -0.34], angle: 0.64, duration: 0.84, phase: 0.0 }
+        )
+
+        DancerArm rightArm(
+          at: [0.52, -0.04],
+          size: 0.62,
+          stretch: [0.32, 0.88, 0.32],
+          turn: { axis: "depth", angle: -0.52 },
+          swing: { about: [0, -0.34], angle: 0.64, duration: 0.84, phase: 0.5 }
+        )
+
+        DancerLeg leftLeg(
+          at: [-0.24, 0.66],
+          size: 0.64,
+          stretch: [0.34, 0.88, 0.34],
+          swing: { about: [0, -0.34], angle: 0.38, duration: 0.84, phase: 0.5 }
+        )
+
+        DancerLeg rightLeg(
+          at: [0.24, 0.66],
+          size: 0.64,
+          stretch: [0.34, 0.88, 0.34],
+          swing: { about: [0, -0.34], angle: 0.38, duration: 0.84, phase: 0.0 }
+        )
+      }
+    }
+
+    // Variation 2: Saturday Night Disco — pointing arm high, deep hip groove, turbo halo
+    Scene disco extends bounce(name: "Disco", change: { river: "whirl", duration: 1.5, shows: 0.95 }) {
+      DanceFloor danceFloor(
+        size: 0.62,
+        spin: { duration: 4.2 }
+      )
+
+      DancerTorso dancer(
+        swing: { about: [0, 0.32], angle: 0.25, duration: 0.66 }
+      ) {
+        Effect(move: [0.025, -0.052], duration: 0.33, returns: true)
+
+        DancerHead head(
+          swing: { about: [0, 0.34], angle: 0.24, duration: 0.66, phase: 0.2 }
+        ) {
+          DancerHalo crown(
+            size: 1.08,
+            spin: { duration: 2.4 }
+          )
+        }
+
+        DancerArm leftArm(
+          at: [-0.46, 0.08],
+          turn: { axis: "depth", angle: 0.92 },
+          swing: { about: [0, -0.34], angle: 0.26, duration: 0.66, phase: 0.25 }
+        )
+
+        DancerArm rightArm(
+          at: [0.46, -0.38],
+          turn: { axis: "depth", angle: -2.52 },
+          swing: { about: [0, 0.32], angle: 0.44, duration: 0.66, phase: 0.0 }
+        )
+
+        DancerLeg leftLeg(
+          turn: { axis: "depth", angle: 0.22 },
+          swing: { about: [0, -0.34], angle: 0.46, duration: 0.66, phase: 0.5 }
+        )
+
+        DancerLeg rightLeg(
+          turn: { axis: "depth", angle: -0.22 },
+          swing: { about: [0, -0.34], angle: 0.46, duration: 0.66, phase: 0.0 }
+        )
+      }
+    }
+
+    // Variation 3: Joyful 3D Pirouette — full 360-degree upright twirl with outstretched arms
+    Scene spin extends bounce(name: "Spin", change: { river: "whirl", duration: 1.4, shows: 0.98 }) {
+      DanceFloor danceFloor(
+        size: 0.66,
+        spin: { duration: 3.2 }
+      )
+
+      DancerTorso dancer(
+        at: [0.08, -0.02],
+        spin: { axis: "upright", duration: 2.6 },
+        swing: { about: [0, 0.30], angle: 0.10, duration: 0.72 }
+      ) {
+        Effect(move: [0, -0.055], duration: 0.48, returns: true)
+
+        DancerHead head(
+          swing: { about: [0, 0.34], angle: 0.12, duration: 0.72, phase: 0.1 }
+        ) {
+          DancerHalo crown(
+            size: 1.14,
+            turn: { axis: "across", angle: 0.18 },
+            spin: { duration: 1.8 }
+          )
+        }
+
+        DancerArm leftArm(
+          at: [-0.58, -0.14],
+          turn: { axis: "depth", angle: 1.38 },
+          swing: { about: [0, -0.34], angle: 0.30, duration: 0.72, phase: 0.0 }
+        )
+
+        DancerArm rightArm(
+          at: [0.58, -0.14],
+          turn: { axis: "depth", angle: -1.38 },
+          swing: { about: [0, -0.34], angle: 0.30, duration: 0.72, phase: 0.5 }
+        )
+
+        DancerLeg leftLeg(
+          at: [-0.28, 0.66],
+          turn: { axis: "depth", angle: 0.28 },
+          swing: { about: [0, -0.34], angle: 0.24, duration: 0.72, phase: 0.0 }
+        )
+
+        DancerLeg rightLeg(
+          at: [0.28, 0.66],
+          turn: { axis: "depth", angle: -0.28 },
+          swing: { about: [0, -0.34], angle: 0.24, duration: 0.72, phase: 0.5 }
+        )
+      }
+    }
+
+    // Variation 4: Serene Levitating Zen — floating higher with slow meditative sway
+    Scene zen extends bounce(name: "Zen", change: { river: "wind", duration: 1.8, shows: 0.92 }) {
+      DanceFloor danceFloor(
+        at: [0.08, 0.31],
+        size: 0.68,
+        spin: { duration: 18.0 }
+      )
+
+      DancerTorso dancer(
+        at: [0.08, -0.06],
+        swing: { about: [0, 0.30], angle: 0.08, duration: 2.6 }
+      ) {
+        Effect(move: [0, -0.065], duration: 2.2, returns: true)
+
+        DancerHead head(
+          swing: { about: [0, 0.34], angle: 0.09, duration: 2.6, phase: 0.25 }
+        ) {
+          DancerHalo crown(
+            at: [0, -0.66],
+            size: 1.24,
+            turn: { axis: "across", angle: 0.12 },
+            spin: { duration: 12.0 }
+          )
+        }
+
+        DancerArm leftArm(
+          at: [-0.54, 0.04],
+          turn: { axis: "depth", angle: 0.95 },
+          swing: { about: [0, -0.34], angle: 0.22, duration: 2.6, phase: 0.0 }
+        )
+
+        DancerArm rightArm(
+          at: [0.54, 0.04],
+          turn: { axis: "depth", angle: -0.95 },
+          swing: { about: [0, -0.34], angle: 0.22, duration: 2.6, phase: 0.0 }
+        )
+
+        DancerLeg leftLeg(
+          at: [-0.20, 0.56],
+          turn: { axis: "depth", angle: -0.58 },
+          swing: { about: [0, -0.34], angle: 0.10, duration: 2.6, phase: 0.0 }
+        )
+
+        DancerLeg rightLeg(
+          at: [0.20, 0.56],
+          turn: { axis: "depth", angle: 0.58 },
+          swing: { about: [0, -0.34], angle: 0.10, duration: 2.6, phase: 0.5 }
+        )
+      }
+    }
+  }
+}

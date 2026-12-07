@@ -1,5 +1,4 @@
 import { useEffect, useState } from 'react';
-import type { CanvasToolSpec } from '@dotwork/stage-protocol';
 import {
   IconComment,
   IconMinus,
@@ -58,10 +57,6 @@ export type StageChromeProps = {
   onUndo: () => void;
   onRedo: () => void;
   onScrubHistory: (cursor: number) => void;
-  /** Declarative engine-owned canvas tools for the active editing scope (`scopeStack` top). */
-  canvasTools?: readonly CanvasToolSpec[];
-  activeCanvasToolId?: string;
-  onSelectCanvasTool?: (toolId: string) => void;
 };
 
 export function StageChrome(props: StageChromeProps) {
@@ -365,27 +360,6 @@ export function StageChrome(props: StageChromeProps) {
                 <line x1="10" y1="3" x2="10" y2="13" stroke="currentColor" strokeWidth="1.2" />
               </svg>
             </StageToolBtn>
-          ) : null}
-
-          {props.canvasTools && props.canvasTools.length > 0 ? (
-            <>
-              {props.canvasTools.map((tool) => {
-                const isActive = (props.activeCanvasToolId ?? props.canvasTools![0]?.id) === tool.id;
-                return (
-                  <button
-                    key={tool.id}
-                    type="button"
-                    className={`dw-zoom-pct${isActive ? ' dw-tool-btn--active' : ''}`}
-                    title={tool.shortcut ? `${tool.label} (${tool.shortcut})` : tool.label}
-                    data-testid={`canvas-tool-${tool.id}`}
-                    onClick={() => props.onSelectCanvasTool?.(tool.id)}
-                  >
-                    {tool.label}
-                  </button>
-                );
-              })}
-              <StageToolSep root={{ 'aria-hidden': true }} />
-            </>
           ) : null}
 
           {total > 0 || props.canUndoOverride !== undefined || props.canRedoOverride !== undefined ? (

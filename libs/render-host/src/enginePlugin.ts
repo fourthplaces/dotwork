@@ -137,6 +137,14 @@ function extractSkinPayloadMeta(payload: unknown): {
   } = {};
   if (typeof obj['moduleId'] === 'string' && obj['moduleId']) {
     out.moduleId = obj['moduleId'];
+  } else if (typeof obj['id'] === 'string' && obj['id']) {
+    const rawId = obj['id'].trim();
+    const aliasKey = rawId.toLowerCase().replace(/[^a-z0-9]/g, '');
+    if (Object.values(COMPONENT_MODULE_ALIASES).includes(rawId)) {
+      out.moduleId = rawId;
+    } else if (COMPONENT_MODULE_ALIASES[aliasKey]) {
+      out.moduleId = COMPONENT_MODULE_ALIASES[aliasKey];
+    }
   }
   if (typeof obj['transparent'] === 'boolean') {
     out.transparent = obj['transparent'];

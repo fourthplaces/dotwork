@@ -1,0 +1,156 @@
+target html
+
+import "./groove-theme.pc" as theme
+import "./groove-backdrop.pc" as backdrop
+import "./groove-bot.pc" as bot
+
+/**
+ * Interactive Dancing Avatar Demo App:
+ * - Bottom layer: OKLab WGSL soundwave backdrop (`backdrop.GrooveBackdrop`)
+ * - Middle layer: Articulated 3D painterly Brushwork avatar (`bot.GrooveBot`)
+ * - Top layer: Frosted glass stage card displaying live avatar props
+ *
+ * Every knob (`move`, `tempo`, `glow`, `density`, `brushSize`, `stageRings`, `stageWobble`)
+ * and global theme variation (`sunset`, `neon`, `mint`) is registered directly on the
+ * components and accessible in Dotwork Studio's Design Panel.
+ * @frame(x: 40, y: 40, width: 960, height: 600)
+ */
+public component DanceStage {
+  prop avatarName = "Bop" { label: "Avatar Name" }
+  prop tagline = "Live multi-engine dancing avatar" { label: "Tagline" }
+  prop move: choice = "Bounce" { label: "Dance Move", options: ["Bounce", "Disco", "Spin", "Zen"], control: "segmented" }
+  prop tempo = 1.0 { label: "Dance Tempo", range: 0.25..2.5, step: 0.05 }
+  prop glow = 1.35 { label: "Avatar Glow", range: 0.2..2.2, step: 0.05 }
+  prop density = 1.55 { label: "Paint Density", range: 0.5..2.2, step: 0.05 }
+  prop brushSize = 1.15 { label: "Brush Size", range: 0.5..2.0, step: 0.05 }
+  prop stageRings = 10 { label: "Sound Rings", range: 4..20, step: 1 }
+  prop stageWobble = 0.36 { label: "Stage Wobble", range: 0..1, step: 0.02 }
+
+  variant compact
+
+  render section stage {
+    style {
+      position: relative
+      width: 960px
+      height: 600px
+      border-radius: 26px
+      overflow: hidden
+      background: var(theme.bg)
+      color: var(theme.ink)
+      font-family: Inter, -apple-system, BlinkMacSystemFont, sans-serif
+    }
+
+    // Layer 1: Reactive OKLab soundwave WGSL stage backdrop
+    div backdropLayer {
+      style {
+        position: absolute
+        inset: 0
+        z-index: 1
+      }
+      backdrop.GrooveBackdrop soundwave(
+        shape.shape: "rings",
+        shape.bands: stageRings,
+        shape.wobble: stageWobble,
+        colour.top: var(theme.accent),
+        colour.bottom: var(theme.bg)
+      ) {
+        style {
+          width: 100%
+          height: 100%
+        }
+      }
+    }
+
+    // Layer 2: Transparent articulated 3D Brushwork dancing avatar ("Bop")
+    div avatarLayer {
+      style {
+        position: absolute
+        inset: 0
+        z-index: 2
+      }
+      bot.GrooveBot avatar(
+        scene: move,
+        speed: tempo,
+        density: density,
+        glow: glow,
+        fat: brushSize,
+        body: var(theme.body),
+        accent: var(theme.accent),
+        halo: var(theme.glow)
+      ) {
+        style {
+          width: 100%
+          height: 100%
+        }
+      }
+    }
+
+    // Layer 3: Sleek corner glass stage card
+    div stageHud {
+      style {
+        position: relative
+        z-index: 3
+        margin: 28px
+        padding: 20px 24px
+        max-width: 296px
+        border-radius: 20px
+        background: var(theme.surface)
+        border: 1px solid var(theme.border)
+        backdrop-filter: blur(22px) saturate(145%)
+        display: flex
+        flex-direction: column
+        gap: 10px
+      }
+      style variant compact {
+        padding: 14px 18px
+        max-width: 232px
+      }
+
+      div titleRow {
+        style {
+          display: flex
+          align-items: center
+          justify-content: space-between
+          gap: 12px
+        }
+
+        text avatarName as name {
+          style {
+            font-size: 28px
+            font-weight: 700
+            letter-spacing: -0.03em
+            color: var(theme.ink)
+          }
+        }
+
+        div movePill {
+          style {
+            padding: 4px 11px
+            border-radius: 999px
+            background: var(theme.border)
+            border: 1px solid var(theme.accent)
+            display: flex
+            align-items: center
+          }
+          text move as moveLabel {
+            style {
+              font-size: 12px
+              font-weight: 600
+              letter-spacing: 0.04em
+              text-transform: uppercase
+              color: var(theme.accent)
+            }
+          }
+        }
+      }
+
+      text tagline as subtitle {
+        style {
+          font-size: 13px
+          line-height: 1.45
+          color: var(theme.muted)
+        }
+      }
+    }
+  }
+}

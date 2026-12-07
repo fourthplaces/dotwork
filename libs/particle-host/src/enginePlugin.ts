@@ -479,8 +479,14 @@ export function createBrushworkEnginePlugin(options?: MainStageHostOptions): Ren
           for (const l of listeners) l(fact);
         });
         const rect = container.getBoundingClientRect?.();
-        const width = Math.max(120, Math.round(rect?.width || 320));
-        const height = Math.max(120, Math.round(rect?.height || 180));
+        const width = Math.max(
+          120,
+          Math.round(container.clientWidth || container.offsetWidth || rect?.width || 320),
+        );
+        const height = Math.max(
+          120,
+          Math.round(container.clientHeight || container.offsetHeight || rect?.height || 180),
+        );
         stageWidth = width;
         stageHeight = height;
         const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
@@ -489,7 +495,11 @@ export function createBrushworkEnginePlugin(options?: MainStageHostOptions): Ren
           inner.send({ kind: 'setBook', book: pendingBook });
         }
         for (const [k, v] of pendingParamOverrides.entries()) {
-          inner.send({ kind: 'applyControl', control: { kind: 'param', id: k, value: v } });
+          if (k === 'scene' && typeof v === 'string') {
+            inner.send({ kind: 'applyControl', control: { kind: 'scene', id: v } });
+          } else {
+            inner.send({ kind: 'applyControl', control: { kind: 'param', id: k, value: v } });
+          }
         }
         for (const [role, colour] of pendingRoleOverrides.entries()) {
           inner.send({ kind: 'applyControl', control: { kind: 'role', role, colour } });

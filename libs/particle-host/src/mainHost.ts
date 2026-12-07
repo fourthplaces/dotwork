@@ -556,6 +556,7 @@ export function createMainStageHost(
   let cueLookOverrides: Record<string, unknown> | null = null;
   let highlightIds: string[] | null = null;
   let tick = 0;
+  let playbackSpeed = 1;
   let compileSeq = 0;
   let lastCompileSig = '';
   let disposed = false;
@@ -912,7 +913,7 @@ export function createMainStageHost(
       fpsAvg = fpsAvg * 0.9 + (1000 / dt) * 0.1;
     }
     lastFrameMs = nowMs;
-    tick += 1;
+    tick += playbackSpeed;
     try {
       const dotCount = paintAllSurfaces();
       statsCounter += 1;
@@ -2273,6 +2274,10 @@ export function createMainStageHost(
             return;
           }
           case 'param': {
+            if ((c.id === 'speed' || c.id === 'tempo') && typeof c.value === 'number' && Number.isFinite(c.value)) {
+              playbackSpeed = Math.max(0.1, Math.min(3.0, c.value));
+              return;
+            }
             const slot = getActiveSurface();
             if (slot && c.id in slot.style.knobs && typeof c.value === 'number') {
               slot.style = {

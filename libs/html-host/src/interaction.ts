@@ -91,8 +91,39 @@ function getSurfaceScale(rootEl: HTMLElement): {
     typeof rootEl.offsetWidth === 'number' && rootEl.offsetWidth > 0 ? rootEl.offsetWidth : 0;
   const offsetH =
     typeof rootEl.offsetHeight === 'number' && rootEl.offsetHeight > 0 ? rootEl.offsetHeight : 0;
-  const scaleX = offsetW > 0 && rootRect.width > 0 ? rootRect.width / offsetW : 1;
-  const scaleY = offsetH > 0 && rootRect.height > 0 ? rootRect.height / offsetH : scaleX;
+  let scaleX = offsetW > 0 && rootRect.width > 0 ? rootRect.width / offsetW : 0;
+  let scaleY = offsetH > 0 && rootRect.height > 0 ? rootRect.height / offsetH : 0;
+
+  // When `rootEl` wraps `position: absolute` artboard frames (`offsetWidth === 0`),
+  // derive the true canvas zoom scale from a transformed ancestor (e.g. `.dw-canvas-world`)
+  // or from the first non-zero-sized child frame so zoomed overlays & hit-testing never double-scale.
+  if (scaleX <= 0 || scaleY <= 0) {
+    const win = rootEl.ownerDocument?.defaultView;
+    let anc: HTMLElement | null = rootEl;
+    let parsedScaleX = 0;
+    let parsedScaleY = 0;
+    while (anc && anc !== rootEl.ownerDocument?.body) {
+      const raw =
+        (win && typeof win.getComputedStyle === 'function'
+          ? win.getComputedStyle(anc).transform
+          : anc.style?.transform) ?? '';
+      const mat = parseCssMatrix(raw);
+      if (mat) {
+        const sx = Math.hypot(mat.a, mat.b);
+        const sy = Math.hypot(mat.c, mat.d);
+        if (sx > 0 && sy > 0 && (Math.abs(sx - 1) > 1e-4 || Math.abs(sy - 1) > 1e-4)) {
+          parsedScaleX = parsedScaleX > 0 ? parsedScaleX * sx : sx;
+          parsedScaleY = parsedScaleY > 0 ? parsedScaleY * sy : sy;
+        }
+      }
+      anc = anc.parentElement;
+    }
+    if (scaleX <= 0 && parsedScaleX > 0) scaleX = parsedScaleX;
+    if (scaleY <= 0 && parsedScaleY > 0) scaleY = parsedScaleY;
+  }
+
+  if (scaleX <= 0) scaleX = 1;
+  if (scaleY <= 0) scaleY = scaleX;
   return { rootRect, scaleX, scaleY };
 }
 

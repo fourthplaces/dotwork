@@ -442,8 +442,13 @@ export class HtmlMountManager {
     for (const [k, v] of Object.entries(resolvedParams)) {
       mount.lastPushedValues.set(k, JSON.stringify(v));
     }
-    // Push any role-typed bindings immediately via `applyControl({ kind: 'role' })` if the artifact declares roles.
-    if (artifact?.interface?.params?.some((p) => typeof p.constraints?.['role'] === 'string')) {
+    // Push role-typed or scene bindings immediately so roles & initial scenes sync cleanly on mount.
+    if (
+      artifact?.interface?.params?.some(
+        (p) => typeof p.constraints?.['role'] === 'string' || p.name === 'scene' || p.bind === 'scene',
+      ) ||
+      'scene' in resolvedParams
+    ) {
       mount.lastPushedValues.clear();
       this.pushResolvedBindings(mount);
     }
@@ -548,9 +553,13 @@ export class HtmlMountManager {
 
   private setupObservers(mount: LiveChildMount): void {
     const win = this.doc.defaultView;
-    const initialRect = mount.container.getBoundingClientRect?.();
-    if (initialRect && initialRect.width > 0 && initialRect.height > 0) {
-      this.pushSurfaceSizing(mount, initialRect.width, initialRect.height);
+    const localW = mount.container.clientWidth || mount.container.offsetWidth || 0;
+    const localH = mount.container.clientHeight || mount.container.offsetHeight || 0;
+    const initialRect = localW > 0 && localH > 0 ? null : mount.container.getBoundingClientRect?.();
+    const initW = localW > 0 ? localW : (initialRect?.width ?? 0);
+    const initH = localH > 0 ? localH : (initialRect?.height ?? 0);
+    if (initW > 0 && initH > 0) {
+      this.pushSurfaceSizing(mount, initW, initH);
     }
     if (typeof win?.ResizeObserver === 'function') {
       const ro = new win.ResizeObserver((entries) => {
@@ -649,6 +658,9 @@ export class HtmlMountManager {
       const targetId = spec?.bind ?? name;
       if (roleName && typeof value === 'string') {
         const ctrl: MountControl = { kind: 'role', role: roleName, colour: value };
+        mount.host.send({ kind: 'applyControl', control: ctrl });
+      } else if ((name === 'scene' || targetId === 'scene') && typeof value === 'string') {
+        const ctrl: MountControl = { kind: 'scene', id: value };
         mount.host.send({ kind: 'applyControl', control: ctrl });
       } else {
         const ctrl: MountControl = { kind: 'param', id: targetId, value };

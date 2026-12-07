@@ -1,0 +1,54 @@
+target any
+
+// Shared cross-engine theme tokens & global mood variations for the Dancing Avatar demo.
+// Flipping `sunset`, `neon`, or `mint` in the Design Panel re-themes HTML, WGSL Soundwave,
+// and the Brushwork dancing character simultaneously at 60fps.
+public variant sunset
+public variant neon
+public variant mint
+
+public token bg #0c0a1d
+public token surface rgba(18, 16, 42, 0.62)
+public token border rgba(167, 139, 250, 0.24)
+public token ink #f8f7ff
+public token muted #c4b5fd
+public token body #818cf8
+public token accent #22d3ee
+public token glow #f472b6
+public token floor #4f46e5
+
+token variant sunset {
+  bg: #1c0b13
+  surface: rgba(42, 16, 26, 0.62)
+  border: rgba(251, 146, 60, 0.28)
+  ink: #fff7ed
+  muted: #fdba74
+  body: #fb7185
+  accent: #fbbf24
+  glow: #f97316
+  floor: #e11d48
+}
+
+token variant neon {
+  bg: #050814
+  surface: rgba(9, 17, 38, 0.66)
+  border: rgba(34, 211, 238, 0.30)
+  ink: #ecfeff
+  muted: #67e8f9
+  body: #38bdf8
+  accent: #a3e635
+  glow: #e879f9
+  floor: #06b6d4
+}
+
+token variant mint {
+  bg: #071917
+  surface: rgba(12, 38, 34, 0.64)
+  border: rgba(52, 211, 153, 0.28)
+  ink: #ecfdf5
+  muted: #6ee7b7
+  body: #34d399
+  accent: #facc15
+  glow: #2dd4bf
+  floor: #0d9488
+}
