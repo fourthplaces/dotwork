@@ -1,6 +1,6 @@
 # Dotwork, as if Apple designed it
 
-Status: draft, 2026-12-06, on branch `spike/native-gpui`. Built partly in `designers/dotwork-native`.
+Status: draft, 2026-12-07, on branch `spike/native-gpui`. Built partly in `designers/dotwork-native`; its README says how to build it and where the code is.
 
 Timmy's direction: "take the UI craig has, imagine it as if designed by Apple, read all my skills that might be related."
 
@@ -13,7 +13,7 @@ The inventory of Craig's UI this maps from: about 60 surfaces across a tab bar, 
 1. **Native containers first.** Sidebar, toolbar, inspector, sheets, popovers, menus. Custom UI only where Dotwork is unique: the canvas. (`native-app-design`)
 2. **Menus are the command architecture.** Every toolbar button also lives in a menu. The toolbar is a short list of frequent actions. (`macos-defaults`)
 3. **The art is the hero.** The canvas runs edge to edge, under the floating sidebar and toolbar. Chrome stays monochrome so the art carries the color. (HIG: sidebars, toolbars, Liquid Glass color)
-4. **Few navigation dimensions.** One window per document (system tabs), a sidebar with two levels at most, one inspector with tabs. No drawers, no second tab bar. (`spatial-interfaces`)
+4. **Few navigation dimensions.** One window per document (system tabs), a sidebar with two levels at most, one inspector with tabs. No drawers, no second tab bar. (`spatial-interfaces`) One drawer came back on 2026-12-07, at Timmy's direction: the timeline (see "Built in this pass").
 5. **Recoverable, not confirmed.** Autosave and Versions in place of manual checkpoints. Recently Deleted in place of Delete Permanently. Undo for everything. (`interface-integrity`, HIG: undo)
 6. **Say less.** Symbols with tooltips, title-case buttons and menus, no captions that restate a label. (`apple-ui-copy`, `clean-copy`)
 7. **Motion is rare and small on the Mac.** Springs only for state changes people cause; nothing animates on keyboard-driven actions. (`apple-native-motion`)
@@ -52,7 +52,7 @@ Every feature below attaches to one of those objects.
 └────────────────────────────┴──────────────────────────────────────────┴─────────────┘
 ```
 
-**Toolbar** (leading → trailing): sidebar toggle · Add (menu) · Comment · Explore · Share · inspector tabs. Search isn't needed at this scale. Play lives only in the playback bar (and Space, and the View menu).
+**Toolbar** (leading → trailing): sidebar toggle · Add (opens the New Canvas sheet) · Comment · Explore · Share · inspector tabs. Search isn't needed at this scale. Play lives only in the playback bar (and Space, and the View menu).
 
 Decision, 2026-12-06. Timmy, on the review's "no title in the window": "Thats what the left sidebar is for?" Reading: the project name heads the sidebar, so the toolbar carries no title.
 
@@ -106,18 +106,18 @@ In `designers/dotwork-native`, around the live canvas:
 - Floating sidebar: Canvases, each with its stations
 - Navigator at the foot of the sidebar, picked from three mocks (navigator, add by shape, recent looks). Timmy: "A". A map of the whole plane: each canvas in its frame shape, the selected one ringed in the accent, and a box for what's on screen. Drag the box to pan, click to jump there, pinch on the map to zoom. It's native, in the sidebar's bottom accessory (macOS 26), so it sits in the sidebar's glass. Canvases are flat shapes, not thumbnails; it hides while the plane is empty.
 - The plane: canvases you make, pan, pinch and menu zoom
-- Canvases are made, not shipped. Timmy: "the three canvases are hard-coded. Uh, dont do that?" A new project opens empty ("No Canvases" and a New Canvas button). Add (toolbar) and the Canvas menu make Landscape 16:9, Portrait 9:16, Square 1:1 or Portrait 4:5 canvases (⌘N for 16:9), placed to the right of the rest. Canvas → Duplicate (⌘D) copies the station and hand-set dials; Delete (⌫) removes the selected canvas. No saving yet.
+- Canvases are made, not shipped. Timmy: "the three canvases are hard-coded. Uh, dont do that?" A new project opens empty ("No Canvases" and a New Canvas button). New canvases come from the New Canvas sheet (below) and are placed to the right of the rest. Canvas → Duplicate (⌘D) copies the station and hand-set dials; Delete (⌫) removes the selected canvas. No saving yet.
 - Playback bar icons are plain glyphs, no box per icon. Timmy: "dont draw boxes around the icons, they're already on an island".
 - Inspector with the Style, Motion and Assist tabs, built from the bundle's real dials
 - Glass playback bar with play/pause, zoom steps (2% to 400%) and the frame cap
-- Inspector width drags between 280 and 420 and is remembered. Number dials show a typeable value; colours have a swatch (system colour panel) and a hex field; Seed has a field and a shuffle button.
-- Edit → Undo and Redo through AppKit's undo manager, named ("Undo Add Canvas"): add, duplicate, delete and rename canvases, station changes and Style dials. One slider drag is one step. Motion-tab changes aren't undoable yet.
+- Inspector width drags between 280 and 420 and is remembered. Number dials show a typeable value; colours have a swatch (it opens the picker described below) and a hex field; Seed has a field and a shuffle button.
+- Edit → Undo and Redo through AppKit's undo manager, named ("Undo Add Canvas"): add, duplicate, delete and rename canvases, station changes and Style dials. Changes to the same dials a moment apart are one step, so a slider or pad drag is one step. Motion-tab changes aren't undoable yet.
 - Menu items dim when they can't run; Show/Hide Inspector and Play/Pause flip their titles. The File menu (Export To) is spike-only: nothing exports yet.
 
 - Nothing names Currents. Stations, state layers, cues, drivers and dials are read from the bundle, so another look shows its own. Timmy: "Remember to remove anything hardcoded, if I loaded different dotwork projects in". Canvas ▸ New Canvas… (⌘N), the toolbar's + and the empty plane's button open one sheet: a Size menu of presets and Custom, Width and Height in points, Cancel and Create. Timmy, on the four New … Canvas menu items: "not ideal. make it a generic action with a UI pane for defining the canvas size before its made". File ▸ Open… (⌘O) opens a project into the selected canvas if it's empty, else into a new one; File ▸ Open Recent lists the last ten. A new canvas starts empty with a Load Project… button (also Canvas → Load Project…), and each canvas runs its own project, so one board can hold several looks. Timmy: "New Canvas does not open an empty new canvas, it loads a project". The Currents sample is a file in `assets/` now, loaded like any other. Canvas frames (16:9, 9:16, 1:1, 4:5) stay app presets, not the bundle's `sizes`.
 
 - Number dials are scrub fields, after a reference clip Timmy shared ("study this and design new components in GPUI"). Each is one full-width field: the name, then the value. Dragging across it makes it a slider, filled to the value with a handle at the pointer; a click without a drag types into it, with a focus ring. The separate slider under each name is gone. No icon per dial. Timmy: "Dont use a custom icon for each param, thats nuts".
-- The Assist tab follows Studio's chat (`RightDesignerPanel`), picked from three mocks. Timmy: "Yes, A like Craig's". Each canvas keeps its own thread with Claude and the looks Claude stages; picking a look shows it on the canvas, Keep sets its dials in one undo step, Dismiss puts the canvas back. No canned prompts: the empty tab says "Ask Claude to change this canvas." Timmy, on the old suggestions: "hard coded?" and "Dont repeat the mistake". Studio's copy is cut down ("Try a look live" is "Looks", "Keep this look" is "Keep"). Timmy: "Good chance his UI copy is too verbose. Be willing to cut it down". Nothing reaches Claude yet: a request gets "Not connected to Claude."
+- The Assist tab follows Studio's chat (`RightDesignerPanel`), picked from three mocks. Timmy: "Yes, A like Craig's". Each canvas keeps its own thread with Claude and the looks Claude stages; picking a look shows it on the canvas, Keep sets its dials in one undo step, Dismiss puts the canvas back. Nothing reaches Claude yet: dotwork-server's chat is what would fill the thread and the looks, so today a question is answered "Not connected to Claude." No canned prompts: the empty tab says "Ask Claude to change this canvas." Timmy, on the old suggestions: "hard coded?" and "Dont repeat the mistake". Studio's copy is cut down ("Try a look live" is "Looks", "Keep this look" is "Keep"). Timmy: "Good chance his UI copy is too verbose. Be willing to cut it down". Nothing reaches Claude yet: a request gets "Not connected to Claude."
 
 - Controls after DialKit (dialkit.dev). Timmy: "Study these controls, all of the sliders, colors, images, pads, and spring or easing controls. We need GPUI versions of each with the same finesse and detail of interaction." Read as: match DialKit's gestures and numbers (springs, thresholds, snapping), drawn in this app's system colors.
   - Control springs keep their speed when sent somewhere new mid-flight, as Motion's do (DialKit animates with Motion). They used to restart from rest. Timmy, asked whether that betrays Craig's intended use: "Not sure, does that betray craig's intended use?", then "Yes, port it". Reading: it only touches the spike's own control motion, not the engine's curves.
@@ -130,3 +130,32 @@ In `designers/dotwork-native`, around the live canvas:
 - Settings (⌘,), picked from three mocks (toolbar tabs, one pane, sidebar). Timmy first chose "C, native" (the sidebar), then "Eh, switch to B". So: one short window, no tabs, one rounded group of AppKit controls. Only settings that work: New canvases (the size the New Canvas sheet starts on) and Frame rate (what a new window starts at). Tabs come when a second area earns them. Engine status stays out of Settings, for the toolbar warning item, shown only when something's wrong.
 
 Not built yet: Gallery window, export sheet, Explore popover, comments, collaboration, saving, Versions.
+
+## Getting it ready for review
+
+2026-12-07. Timmy, after an audit of `designers/dotwork-native` listed 16 findings: "We're prepping for a PR. address all of this … and make sure to organize the code into clean and modular blocks, so craig can clearly understand what's going on. No cut corners, no hard coded values, good docs, etc."
+
+Reading:
+
+- "address all of this": fix every finding. One wasn't changed, and the reason is below.
+- "clean and modular blocks": one file per part of the window. `main.rs` went from about 1,400 lines to 60; the inspector and the timeline are folders. The README has the map.
+- "no hard coded values": two things. Nothing in the code names a particular look (already true; a test now loads the sample bundle to keep it so). And numbers that are design choices (sizes, radii, opacities, springs, thresholds) are named constants with a comment, colours are system colours, text sizes come from one file (`text.rs`), preference keys from another (`prefs.rs`). Plain arithmetic (0, 1, halving) stays as written. If Timmy meant something stricter, this is the line to change.
+- "good docs": the README, a module comment on every file, and this document brought up to date.
+
+What changed in behaviour:
+
+- Each canvas owns its state. The window used to keep a copy of the selected canvas's station, dials and timeline; edits now name the canvas they're for, so an edit that lands after the selection moved goes to the right canvas.
+- Loading a project onto a canvas that already has one resets that canvas's timeline and Assist thread and drops its dial and station undo steps, since they'd point at dials the new look may not have. The load itself is not undoable.
+- A look the native stage can't draw yet (more than one pass, or texture inputs) is refused with a message on the canvas, where before it drew wrong or not at all.
+- Numbers show the decimals their step has (a step of 0.25 shows 0.25, where it showed 0.2) and typed numbers are read strictly: "1,5" and "−3" work, "1e3" and stray text don't.
+- A range written backwards in a bundle (min above max) is put in order on read, where a clamp on it used to crash.
+- Delete and Space only act on the project window, and never while a value is being typed.
+- Removing a dial's last clip hands the dial back to its station.
+- Open Recent hides files that are gone.
+
+Left as it was, on purpose:
+
+- The inspector still asks the engine to evaluate a frame to show live values (finding 16). The engine's `last_frame()` only reflects `frame()`, which the native stage's fast path doesn't call, so reading it would show stale values. The cost is one small evaluation per inspector redraw.
+- The transition is one setting for the project, as in the design above, though each canvas could have its own.
+
+Needs trying by hand, since no test or screenshot can settle it: Undo while renaming a canvas in the sidebar's text field; Delete and Space while typing in a value; the feel of the fixes above.

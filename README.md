@@ -17,6 +17,7 @@ Visual particle & GPU shader engine, multi-target `.dotwork` compiler, native Sw
 | `libs/spices/` | Shared shader libraries (`wgsl/`, `glsl/`, `metal/`). |
 | `designers/dotwork-web/app` | Dotwork Web Designer (`@dotwork/studio`). |
 | `designers/dotwork-web/ui` | Pure React UI kit and styling (`@dotwork/ui`). |
+| `designers/dotwork-native/` | Spike: a native macOS designer (GPUI with AppKit controls, wgpu, `dotwork-player-ffi`). Its own Cargo workspace; see its README. |
 | `server/` | Local Python backend for projects, studio state, notes, and layered image decomposition. |
 | `scripts/check-walls.mjs` | Architectural boundary checker (walls 1–16). |
 | `docs/` | Architecture, skin DSL & springs, export & player API specs. |
