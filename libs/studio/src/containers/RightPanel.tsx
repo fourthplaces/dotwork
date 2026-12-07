@@ -12,9 +12,12 @@ import {
   type PcInspectorPseudoStyleGroup,
   type PcInspectorStyleItem,
   type PcInspectorUsedByItem,
+  type SaveColorTokenRequest,
+  type SaveColorTokenResult,
 } from '@dotwork/ui';
 import type { InspectorControlValue } from '@dotwork/stage-protocol';
 import { summarizeVariationChanges } from '../session/agentUi.ts';
+import { resolveCanonicalColorTokenTarget } from '../session/pcColorTokens.ts';
 import type { PcEvaluatedValue, PcExpr, PcMutationOp, PcProjectIndex } from '../session/types.ts';
 import { useDotwork, useSend } from '../app/hooks.ts';
 
@@ -91,6 +94,9 @@ export function RightPanel(props: {
   pcProjectIndex?: PcProjectIndex | null;
   activePcPagePath?: string | null;
   onSelectPcPage?: (path: string, focusComponent?: string, focusNodeId?: string) => void;
+  onSaveColorToken?: (
+    req: SaveColorTokenRequest,
+  ) => Promise<SaveColorTokenResult | void> | SaveColorTokenResult | void;
   onSendFeedback?: (
     message: string,
     options?: { category?: string; fileGithubIssue?: boolean; contextText?: string },
@@ -121,6 +127,7 @@ export function RightPanel(props: {
   const pcInspectedNode = useDotwork((s) => s.stage.pcInspectedNode);
   const pcInterface = useDotwork((s) => s.stage.pcInterface);
   const pcTree = useDotwork((s) => s.session.pcTree);
+  const pcPages = useDotwork((s) => s.session.pcPages);
   const stageRects = useDotwork((s) => s.stage.rects);
   const activeDocVariants = useDotwork((s) => s.stage.activeDocVariants);
 
@@ -203,7 +210,7 @@ export function RightPanel(props: {
 
   // Filter lifted primary controls out of generic dials; sections with `role: 'scenes'` live in Left Sidebar.
   // Keep Framer-style progressive optional sections even when inactive (`controls: []`).
-  const dialsSections = inspectorSections
+  const allControlSections = inspectorSections
     .filter((s) => !s.role || s.role === 'inputs' || s.role === 'dials')
     .map((sec) => {
       if (!liftedControlId) return sec;
@@ -211,7 +218,17 @@ export function RightPanel(props: {
       return remaining.length === sec.controls.length ? sec : { ...sec, controls: remaining };
     })
     .filter((sec) => sec.controls.length > 0 || Boolean(sec.optional));
-  const hasStructuredStyleSections = dialsSections.some((s) => Boolean(s.replacesRawStyles));
+
+  // Target-agnostic 3-tab routing:
+  // - Design tab: visual styling sections (`tab === 'design'`, `replacesRawStyles`, or `role === 'dials'`)
+  // - Properties tab: component props, instance args, mounted engine inputs (`tab === 'properties'` or `role === 'inputs'`)
+  const designSections = allControlSections.filter(
+    (sec) => sec.tab === 'design' || (!sec.tab && (Boolean(sec.replacesRawStyles) || sec.role === 'dials')),
+  );
+  const propertiesSections = allControlSections.filter(
+    (sec) => sec.tab === 'properties' || (!sec.tab && !sec.replacesRawStyles && sec.role !== 'dials'),
+  );
+  const hasStructuredStyleSections = designSections.some((s) => Boolean(s.replacesRawStyles));
 
   const transitionSections = inspectorSections.filter((s) => s.role === 'transition');
   const stateSections = inspectorSections.filter((s) => s.role === 'state');
@@ -385,6 +402,12 @@ export function RightPanel(props: {
       : null;
 
   const activeEntryFile = props.activePcPagePath ?? pcTree?.entry ?? pcInterface?.entry ?? null;
+  const canonicalColorTarget = resolveCanonicalColorTokenTarget(
+    pcInterface,
+    pcPages,
+    activeEntryFile,
+  );
+  const colorTokenTargetLabel = canonicalColorTarget?.displayFile ?? null;
   const activeStyleVariantCombo = (playtest?.variants ?? [])
     .filter((v) => v.active && v.kind === 'flag')
     .map((v) => v.id);
@@ -504,158 +527,144 @@ export function RightPanel(props: {
 
   const pcTokenSuggestions = (pcInterface?.tokens ?? []).map((t) => t.name);
 
+  const pcPanelSharedProps = {
+    nodeId: activePcSourceId,
+    nodeName: activePcNode?.name ?? '',
+    nodeTag: activePcNode?.tag ?? null,
+    activeVariantCombo: variantComboForEdit,
+    frameBounds: isRootFrameSelection ? selectedFrameRect : null,
+    styles: pcStyles,
+    pseudoStyles: pcPseudoStyles,
+    attributes: pcAttrs,
+    usedBy: pcUsedBy,
+    tokenSuggestions: pcTokenSuggestions,
+    isReadOnly: pcIsReadOnly,
+    isFallbackPreview: pcIsFallbackPreview,
+    slotInfo: pcSlotInfo,
+    textValue: pcTextValue,
+    warnings: pcWarnings,
+    diagnostics: pcDiagnostics,
+    styleSectionTitle: hasStructuredStyleSections ? 'All Declarations' : 'Style',
+    defaultStyleCollapsed: hasStructuredStyleSections,
+    onOverrideSlot: props.onOverridePcSlot,
+    onResetSlot: props.onPcLayerMutate
+      ? (insertId: string, slotName: string) =>
+          props.onPcLayerMutate!({ op: 'deleteNode', nodeId: insertId }, `Reset ${slotName} slot`)
+      : undefined,
+    onSetTextValue:
+      props.onPcLayerMutate && pcInspectedNode?.kind === 'text'
+        ? (textId: string, nextText: string) =>
+            props.onPcLayerMutate!(
+              { op: 'setTextValue', textId, value: { kind: 'str', value: nextText } },
+              'Edit text',
+            )
+        : undefined,
+    onRenameNode: props.onPcLayerMutate
+      ? (nodeId: string, nextName: string) =>
+          props.onPcLayerMutate!(
+            { op: 'renameNode', nodeId, name: nextName },
+            `Rename to ${nextName}`,
+          )
+      : undefined,
+    onSetFrameBounds: props.onPcLayerMutate
+      ? (nodeId: string, bounds: { x: number; y: number; width: number; height: number }) =>
+          props.onPcLayerMutate!(
+            {
+              op: 'setFrameBounds',
+              targetId: nodeId,
+              x: bounds.x,
+              y: bounds.y,
+              width: bounds.width,
+              height: bounds.height,
+            },
+            'Resize frame',
+          )
+      : undefined,
+    onSetStyleDecl: props.onPcLayerMutate
+      ? (elementId: string, property: string, rawValue: string) =>
+          props.onPcLayerMutate!(
+            {
+              op: 'setElementStyleDecl',
+              elementId,
+              ...(variantComboForEdit.length > 0 ? { variantCombo: variantComboForEdit } : {}),
+              property,
+              value: parseRawToPcExpr(rawValue),
+            },
+            `Set ${property}`,
+          )
+      : undefined,
+    onRemoveStyleDecl: props.onPcLayerMutate
+      ? (elementId: string, property: string) =>
+          props.onPcLayerMutate!(
+            {
+              op: 'removeElementStyleDecl',
+              elementId,
+              ...(variantComboForEdit.length > 0 ? { variantCombo: variantComboForEdit } : {}),
+              property,
+            },
+            `Remove ${property}`,
+          )
+      : undefined,
+    onSetPseudoStyleDecl: props.onPcLayerMutate
+      ? (elementId: string, pseudo: string, property: string, rawValue: string) =>
+          props.onPcLayerMutate!(
+            {
+              op: 'setElementPseudoStyleDecl',
+              elementId,
+              ...(variantComboForEdit.length > 0 ? { variantCombo: variantComboForEdit } : {}),
+              pseudo,
+              property,
+              value: parseRawToPcExpr(rawValue),
+            },
+            `Set ${pseudo} ${property}`,
+          )
+      : undefined,
+    onRemovePseudoStyleDecl: props.onPcLayerMutate
+      ? (elementId: string, pseudo: string, property: string) =>
+          props.onPcLayerMutate!(
+            {
+              op: 'removeElementPseudoStyleDecl',
+              elementId,
+              ...(variantComboForEdit.length > 0 ? { variantCombo: variantComboForEdit } : {}),
+              pseudo,
+              property,
+            },
+            `Remove ${pseudo} ${property}`,
+          )
+      : undefined,
+    onSetAttr: props.onPcLayerMutate
+      ? (elementId: string, arg: string, rawValue: string) =>
+          props.onPcLayerMutate!(
+            {
+              op: 'setElementArg',
+              elementId,
+              arg,
+              value: parseRawToPcExpr(rawValue),
+            },
+            `Set ${arg}`,
+          )
+      : undefined,
+    onRemoveAttr: props.onPcLayerMutate
+      ? (elementId: string, arg: string) =>
+          props.onPcLayerMutate!(
+            { op: 'removeElementArg', elementId, arg },
+            `Remove ${arg}`,
+          )
+      : undefined,
+    onJumpToUsage: props.onSelectPcPage
+      ? (file: string, comp?: string | null, nodeId?: string | null) =>
+          props.onSelectPcPage!(file, comp ?? undefined, nodeId ?? undefined)
+      : undefined,
+  };
+
+  const pcDesignNode =
+    activePcNode ? <PcPropertiesPanel mode="design" {...pcPanelSharedProps} /> : null;
   const pcPropertiesNode =
-    (activePcNode || pcUsedBy.length > 0) ? (
-      <PcPropertiesPanel
-        nodeId={activePcSourceId}
-        nodeName={activePcNode?.name ?? ''}
-        nodeTag={activePcNode?.tag ?? null}
-        activeVariantCombo={variantComboForEdit}
-        frameBounds={isRootFrameSelection ? selectedFrameRect : null}
-        styles={pcStyles}
-        pseudoStyles={pcPseudoStyles}
-        attributes={pcAttrs}
-        usedBy={pcUsedBy}
-        tokenSuggestions={pcTokenSuggestions}
-        isReadOnly={pcIsReadOnly}
-        isFallbackPreview={pcIsFallbackPreview}
-        slotInfo={pcSlotInfo}
-        textValue={pcTextValue}
-        warnings={pcWarnings}
-        diagnostics={pcDiagnostics}
-        styleSectionTitle={hasStructuredStyleSections ? 'All Declarations' : 'Style'}
-        defaultStyleCollapsed={hasStructuredStyleSections}
-        onOverrideSlot={props.onOverridePcSlot}
-        onResetSlot={
-          props.onPcLayerMutate
-            ? (insertId, slotName) =>
-                props.onPcLayerMutate!({ op: 'deleteNode', nodeId: insertId }, `Reset ${slotName} slot`)
-            : undefined
-        }
-        onSetTextValue={
-          props.onPcLayerMutate && pcInspectedNode?.kind === 'text'
-            ? (textId, nextText) =>
-                props.onPcLayerMutate!(
-                  { op: 'setTextValue', textId, value: { kind: 'str', value: nextText } },
-                  'Edit text',
-                )
-            : undefined
-        }
-        onRenameNode={
-          props.onPcLayerMutate
-            ? (nodeId, nextName) =>
-                props.onPcLayerMutate!({ op: 'renameNode', nodeId, name: nextName }, `Rename to ${nextName}`)
-            : undefined
-        }
-        onSetFrameBounds={
-          props.onPcLayerMutate
-            ? (nodeId, bounds) =>
-                props.onPcLayerMutate!(
-                  {
-                    op: 'setFrameBounds',
-                    targetId: nodeId,
-                    x: bounds.x,
-                    y: bounds.y,
-                    width: bounds.width,
-                    height: bounds.height,
-                  },
-                  'Resize frame',
-                )
-            : undefined
-        }
-        onSetStyleDecl={
-          props.onPcLayerMutate
-            ? (elementId, property, rawValue) =>
-                props.onPcLayerMutate!(
-                  {
-                    op: 'setElementStyleDecl',
-                    elementId,
-                    ...(variantComboForEdit.length > 0 ? { variantCombo: variantComboForEdit } : {}),
-                    property,
-                    value: parseRawToPcExpr(rawValue),
-                  },
-                  `Set ${property}`,
-                )
-            : undefined
-        }
-        onRemoveStyleDecl={
-          props.onPcLayerMutate
-            ? (elementId, property) =>
-                props.onPcLayerMutate!(
-                  {
-                    op: 'removeElementStyleDecl',
-                    elementId,
-                    ...(variantComboForEdit.length > 0 ? { variantCombo: variantComboForEdit } : {}),
-                    property,
-                  },
-                  `Remove ${property}`,
-                )
-            : undefined
-        }
-        onSetPseudoStyleDecl={
-          props.onPcLayerMutate
-            ? (elementId, pseudo, property, rawValue) =>
-                props.onPcLayerMutate!(
-                  {
-                    op: 'setElementPseudoStyleDecl',
-                    elementId,
-                    ...(variantComboForEdit.length > 0 ? { variantCombo: variantComboForEdit } : {}),
-                    pseudo,
-                    property,
-                    value: parseRawToPcExpr(rawValue),
-                  },
-                  `Set ${pseudo} ${property}`,
-                )
-            : undefined
-        }
-        onRemovePseudoStyleDecl={
-          props.onPcLayerMutate
-            ? (elementId, pseudo, property) =>
-                props.onPcLayerMutate!(
-                  {
-                    op: 'removeElementPseudoStyleDecl',
-                    elementId,
-                    ...(variantComboForEdit.length > 0 ? { variantCombo: variantComboForEdit } : {}),
-                    pseudo,
-                    property,
-                  },
-                  `Remove ${pseudo} ${property}`,
-                )
-            : undefined
-        }
-        onSetAttr={
-          props.onPcLayerMutate
-            ? (elementId, arg, rawValue) =>
-                props.onPcLayerMutate!(
-                  {
-                    op: 'setElementArg',
-                    elementId,
-                    arg,
-                    value: parseRawToPcExpr(rawValue),
-                  },
-                  `Set ${arg}`,
-                )
-            : undefined
-        }
-        onRemoveAttr={
-          props.onPcLayerMutate
-            ? (elementId, arg) =>
-                props.onPcLayerMutate!(
-                  { op: 'removeElementArg', elementId, arg },
-                  `Remove ${arg}`,
-                )
-            : undefined
-        }
-        onJumpToUsage={
-          props.onSelectPcPage
-            ? (file, comp, nodeId) =>
-                props.onSelectPcPage!(file, comp ?? undefined, nodeId ?? undefined)
-            : undefined
-        }
-      />
+    activePcNode || pcUsedBy.length > 0 ? (
+      <PcPropertiesPanel mode="properties" {...pcPanelSharedProps} />
     ) : null;
 
-  const combinedDialsFooter =
+  const combinedPropertiesFooter =
     pcPropertiesNode || dialsFooter ? (
       <>
         {pcPropertiesNode}
@@ -666,7 +675,7 @@ export function RightPanel(props: {
   return (
     <RightDesignerPanel
       open={open}
-      activeTab={props.hideChat ? 'design' : activeTab}
+      activeTab={props.hideChat && activeTab === 'chat' ? 'design' : activeTab}
       hideChat={props.hideChat}
       scopeTitle={scopeTitle}
       canStepBack={scope.kind !== 'project'}
@@ -719,11 +728,15 @@ export function RightPanel(props: {
         });
       }}
       onCancelTurn={() => send({ type: 'ui/turnCancelled' })}
-      inspectorSections={dialsSections}
+      inspectorSections={designSections}
+      propertiesSections={propertiesSections}
       statesSection={statesSection}
       transitionSection={transitionSection}
       designPopover={activePopoverNode}
-      dialsFooter={combinedDialsFooter}
+      dialsFooter={pcDesignNode ?? undefined}
+      propertiesFooter={combinedPropertiesFooter}
+      onSaveColorToken={props.onSaveColorToken}
+      colorTokenTargetLabel={colorTokenTargetLabel}
       onSelectTab={(tab) => send({ type: 'ui/rightTabSelected', tab })}
       onInspectorChange={handleInspectorChange}
       onInspectorReset={(targetId, controlId) =>

@@ -401,6 +401,7 @@ export type PcMutationOp =
   | { op: 'addVariant'; component: string; name: string; states?: string[] }
   | { op: 'removeVariant'; component: string; name: string }
   | { op: 'addToken'; name: string; isPublic?: boolean; value: PcExpr }
+  | { op: 'setToken'; name: string; value: PcExpr }
   | { op: 'removeToken'; name: string };
 
 export type PcRefactorDeletePolicy =

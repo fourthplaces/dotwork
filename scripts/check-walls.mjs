@@ -432,6 +432,7 @@ for (const f of all) {
     // render state; useEffect / useLayoutEffect is reserved strictly for audited DOM boundaries.
     if (f.rel.startsWith('libs/ui/src/')) {
       const UI_EFFECT_ALLOWLIST = new Set([
+        'libs/ui/src/primitives/AnchoredPopover.tsx', // Portal viewport positioning + ResizeObserver + Esc/outside-click boundary
         'libs/ui/src/views/board/BoardGraphView.tsx', // SVG connector rect layout measurement
         'libs/ui/src/views/panels/ComponentPreviewTile.tsx', // IntersectionObserver + preview lease
         'libs/ui/src/views/panels/LeftFilesNavigator.tsx', // Cmd+P search input .focus()

@@ -34,6 +34,8 @@ export type ProjectSummary = {
 
 export type DesignPopoverId = 'explore' | 'transition';
 
+export type RightPanelTab = 'design' | 'properties' | 'chat';
+
 export type PreviewViewport = 'fill' | '16:9' | 'desktop' | 'mobile';
 
 export type WorkspaceState = {
@@ -45,7 +47,7 @@ export type WorkspaceState = {
   leftPanelOpen: boolean;
   rightPanelOpen: boolean;
   viewportWidth: number;
-  rightPanelTab: 'chat' | 'design';
+  rightPanelTab: RightPanelTab;
   designPopover: DesignPopoverId | null;
   /** Interactive full-canvas Preview mode (Framer / Webflow / playable game mode). */
   previewMode: boolean;

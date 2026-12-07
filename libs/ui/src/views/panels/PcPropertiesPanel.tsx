@@ -66,7 +66,11 @@ export type PcInspectorPseudoStyleGroup = {
   styles: PcInspectorStyleItem[];
 };
 
+export type PcPropertiesPanelMode = 'all' | 'design' | 'properties';
+
 export type PcPropertiesPanelProps = {
+  /** Which slice of Paperclip node metadata to render (`'design'` = frame/styles/pseudo, `'properties'` = identity/text/attrs/slots/usedBy). */
+  mode?: PcPropertiesPanelMode;
   nodeId: string | null;
   nodeName: string;
   nodeTag: string | null;
@@ -280,6 +284,7 @@ function pcPropsUiReducer(state: PcPropsUiState, action: PcPropsUiAction): PcPro
 
 export function PcPropertiesPanel(props: PcPropertiesPanelProps) {
   const {
+    mode = 'all',
     nodeId,
     nodeName,
     nodeTag,
@@ -334,7 +339,19 @@ export function PcPropertiesPanel(props: PcPropertiesPanelProps) {
   const toggleSection = (key: string, current?: boolean) =>
     dispatch({ type: 'toggleSection', key, current });
 
+  const showDesign = mode === 'all' || mode === 'design';
+  const showProperties = mode === 'all' || mode === 'properties';
+
   if (!nodeId && !slotInfo && usedBy.length === 0) return null;
+  if (
+    mode === 'design' &&
+    !nodeId &&
+    styles.length === 0 &&
+    pseudoStyles.length === 0 &&
+    !frameBounds
+  ) {
+    return null;
+  }
 
   const tokenListId = 'dw-pc-token-suggestions';
 
@@ -387,7 +404,7 @@ export function PcPropertiesPanel(props: PcPropertiesPanelProps) {
       ) : null}
 
       {/* Slot Context & Copy-on-Write Fallback Banner (self-hosted in right-panel.pc) */}
-      {slotInfo || isReadOnly ? (
+      {showProperties && (slotInfo || isReadOnly) ? (
         <InspectorNoticeCard
           tone={isFallbackPreview || slotInfo?.canOverrideInInstance ? 'slot' : 'neutral'}
           root={{ 'data-testid': 'pc-slot-banner' }}
@@ -448,7 +465,7 @@ export function PcPropertiesPanel(props: PcPropertiesPanelProps) {
       ) : null}
 
       {/* Node-scoped Slot Warnings & AST Diagnostics (self-hosted in right-panel.pc) */}
-      {warnings.length > 0 ? (
+      {showProperties && warnings.length > 0 ? (
         <InspectorNoticeCard
           tone="warning"
           root={{ 'data-testid': 'pc-node-warnings' }}
@@ -460,7 +477,7 @@ export function PcPropertiesPanel(props: PcPropertiesPanelProps) {
         />
       ) : null}
 
-      {diagnostics.length > 0 ? (
+      {showProperties && diagnostics.length > 0 ? (
         <InspectorNoticeCard
           tone={diagnostics.some((d) => d.severity === 'error') ? 'error' : 'warning'}
           root={{ 'data-testid': 'pc-node-diagnostics' }}
@@ -475,13 +492,54 @@ export function PcPropertiesPanel(props: PcPropertiesPanelProps) {
         />
       ) : null}
 
-      {/* Node Identity & Frame Bounds */}
-      {nodeId ? (
+      {/* Frame Bounds in Design mode */}
+      {mode === 'design' && nodeId && frameBounds && onSetFrameBounds ? (
+        <SidebarSectionPanel
+          collapsed={Boolean(collapsedSections.frame)}
+          toggleBtn={{ onClick: () => toggleSection('frame') }}
+          chevron={<IconChevron open={!collapsedSections.frame} />}
+          title="Frame"
+          body={{ style: { gap: '6px', padding: '4px 10px 10px' } }}
+        >
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
+              gap: 6,
+            }}
+            data-testid="pc-prop-frame-bounds"
+          >
+            {(['x', 'y', 'width', 'height'] as const).map((field) => (
+              <div key={field} style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                <span
+                  style={{
+                    width: 14,
+                    fontSize: 10,
+                    textTransform: 'uppercase',
+                    opacity: 0.55,
+                    flexShrink: 0,
+                  }}
+                >
+                  {field === 'width' ? 'W' : field === 'height' ? 'H' : field.toUpperCase()}
+                </span>
+                <InlineValueInput
+                  value={String(Math.round(frameBounds[field]))}
+                  testId={`pc-frame-${field}`}
+                  onCommit={(val) => updateFrameField(field, val)}
+                />
+              </div>
+            ))}
+          </div>
+        </SidebarSectionPanel>
+      ) : null}
+
+      {/* Node Identity, Text & Frame Bounds (in Properties / All mode) */}
+      {showProperties && nodeId ? (
         <SidebarSectionPanel
           collapsed={Boolean(collapsedSections.props)}
           toggleBtn={{ onClick: () => toggleSection('props') }}
           chevron={<IconChevron open={!collapsedSections.props} />}
-          title="Properties"
+          title={mode === 'properties' ? 'Node' : 'Properties'}
           actions={nodeTag ? <BadgePill>{nodeTag}</BadgePill> : null}
           body={{ style: { gap: '6px', padding: '4px 10px 10px' } }}
         >
@@ -519,7 +577,7 @@ export function PcPropertiesPanel(props: PcPropertiesPanelProps) {
             </div>
           ) : null}
 
-          {frameBounds && onSetFrameBounds ? (
+          {mode === 'all' && frameBounds && onSetFrameBounds ? (
             <div
               style={{
                 display: 'grid',
@@ -555,7 +613,7 @@ export function PcPropertiesPanel(props: PcPropertiesPanelProps) {
       ) : null}
 
       {/* Style Declarations with Inherited / Overridden / Token Provenance */}
-      {nodeId && (styles.length > 0 || onSetStyleDecl) ? (
+      {showDesign && nodeId && (styles.length > 0 || onSetStyleDecl) ? (
         <SidebarSectionPanel
           collapsed={isStyleCollapsed}
           toggleBtn={{ onClick: () => toggleSection('style', isStyleCollapsed) }}
@@ -712,7 +770,7 @@ export function PcPropertiesPanel(props: PcPropertiesPanelProps) {
       ) : null}
 
       {/* Pseudo-element & Pseudo-class Styles (:hover, ::placeholder, :focus-visible, etc.) */}
-      {pseudoStyles.length > 0 || (nodeId && onSetPseudoStyleDecl) ? (
+      {showDesign && (pseudoStyles.length > 0 || (nodeId && onSetPseudoStyleDecl)) ? (
         <SidebarSectionPanel
           collapsed={Boolean(collapsedSections.pseudoStyles)}
           toggleBtn={{ onClick: () => toggleSection('pseudoStyles') }}
@@ -867,7 +925,7 @@ export function PcPropertiesPanel(props: PcPropertiesPanelProps) {
       ) : null}
 
       {/* Node Attributes / Args */}
-      {nodeId && (attributes.length > 0 || onSetAttr) ? (
+      {showProperties && nodeId && (attributes.length > 0 || onSetAttr) ? (
         <SidebarSectionPanel
           collapsed={Boolean(collapsedSections.attrs)}
           toggleBtn={{ onClick: () => toggleSection('attrs') }}
@@ -983,7 +1041,7 @@ export function PcPropertiesPanel(props: PcPropertiesPanelProps) {
       ) : null}
 
       {/* Used by (cross-file importers & component callers) */}
-      {usedBy.length > 0 ? (
+      {showProperties && usedBy.length > 0 ? (
         <SidebarSectionPanel
           collapsed={Boolean(collapsedSections.usedBy)}
           toggleBtn={{ onClick: () => toggleSection('usedBy') }}

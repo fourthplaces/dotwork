@@ -770,6 +770,10 @@ export type InspectorControlSpec =
       swatches?: string[];
       /** Live Paperclip color tokens from `theme.pc` (writing `var(...)` when selected). */
       tokenSwatches?: InspectorTokenSwatch[];
+      /** When true, the color picker exposes Solid | Gradient authoring (`linear`/`radial`/`conic`). */
+      allowGradient?: boolean;
+      /** Stream live 0ms preview updates while dragging inside the color/gradient picker. */
+      livePreview?: boolean;
       rowGroup?: string;
       locked?: boolean;
       lockable?: boolean;
@@ -847,6 +851,8 @@ export type InspectorSection = {
   title: string;
   scope: 'scene' | 'entity';
   role?: InspectorSectionRole;
+  /** Optional explicit tab placement in the 3-tab right panel (`'design'` vs `'properties'`). */
+  tab?: 'design' | 'properties';
   /** Optional concise 1-line summary (e.g. "Starry Wind · 4.8s") rendered on compact popover trigger rows. */
   summary?: string;
   targetId?: string | null;

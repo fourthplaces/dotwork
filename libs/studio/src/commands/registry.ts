@@ -471,10 +471,25 @@ export function createBuiltInStudioCommands(): StudioCommand[] {
       },
     },
     {
+      id: 'panel.properties',
+      label: 'Focus Properties Tab',
+      category: 'Panels & Tools',
+      shortcut: 'Alt+2',
+      aliases: ['P'],
+      when: 'canvas',
+      run: ({ state, dispatch }) => {
+        if (!state.workspace.rightPanelOpen) {
+          dispatch({ type: 'ui/panelToggled', side: 'right' });
+        }
+        dispatch({ type: 'ui/rightTabSelected', tab: 'properties' });
+        return true;
+      },
+    },
+    {
       id: 'panel.chat',
       label: 'Focus Chat Tab',
       category: 'Panels & Tools',
-      shortcut: 'Alt+2',
+      shortcut: 'Alt+3',
       aliases: ['T'],
       when: 'canvas',
       run: ({ state, dispatch }) => {

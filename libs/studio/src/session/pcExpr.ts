@@ -21,7 +21,8 @@ import type {
   PcPropConstraints,
 } from './types.ts';
 
-export const HEX_RE = /^#([0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
+export const HEX_RE = /^#([0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
+export const CSS_COLOR_OR_GRAD_RE = /^(#([0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})|(rgba?|hsla?|oklch|linear-gradient|radial-gradient|conic-gradient)\()/i;
 export const VAR_RE = /^var\(\s*([a-zA-Z0-9_.-]+)\s*\)$/;
 export const MEAS_RE = /^(-?\d+(?:\.\d+)?)\s*(px|rem|em|%|vw|vh|deg|rad|turn|s|ms)$/i;
 
@@ -369,7 +370,7 @@ export function extractPcTokenChips(iface: PcGraphInterface | null): PcTokenChip
     const cat = classifyFallbackCategory(tok, strVal);
 
     if (cat === 'color') {
-      if (HEX_RE.test(strVal) && !seenColor.has(tok.name)) {
+      if (CSS_COLOR_OR_GRAD_RE.test(strVal) && !seenColor.has(tok.name)) {
         seenColor.add(tok.name);
         colors.push({ name: tok.name, value: strVal, ref });
       }
@@ -397,16 +398,20 @@ export function extractColorTokenSwatches(iface: PcGraphInterface | null): Inspe
   const out: InspectorTokenSwatch[] = [];
   const seen = new Set<string>();
   for (const tok of iface.tokens) {
-    if (tok.category !== 'color' && tok.inferredType?.kind !== 'color' && tok.typeName !== 'color') continue;
     const raw = tok.value ?? tok.resolvedValue;
-    const hex = typeof raw === 'string' ? raw.trim() : '';
-    if (!HEX_RE.test(hex)) continue;
-    const key = `${tok.name}:${hex.toLowerCase()}`;
+    const val = typeof raw === 'string' ? raw.trim() : '';
+    const isColorTok =
+      tok.category === 'color' ||
+      tok.inferredType?.kind === 'color' ||
+      tok.typeName === 'color' ||
+      CSS_COLOR_OR_GRAD_RE.test(val);
+    if (!isColorTok || !CSS_COLOR_OR_GRAD_RE.test(val)) continue;
+    const key = `${tok.name}:${val.toLowerCase()}`;
     if (seen.has(key)) continue;
     seen.add(key);
     out.push({
       name: tok.name,
-      value: hex,
+      value: val,
       ref: `var(${tok.refPath ?? tok.name})`,
     });
   }

@@ -5,6 +5,8 @@ import {
   type LeftEngineOption,
   type LeftPcPageEntry,
   type LeftPcSearchSymbol,
+  type SaveColorTokenRequest,
+  type SaveColorTokenResult,
 } from '@dotwork/ui';
 import type {
   ComponentPreviewProvider,
@@ -62,6 +64,9 @@ export function App(props: {
   focusFilesSearchNonce?: number;
   onSelectPcPage?: (path: string, focusComponent?: string, focusNodeId?: string) => void;
   onCreatePcPage?: (relPath: string) => void;
+  onSaveColorToken?: (
+    req: SaveColorTokenRequest,
+  ) => Promise<SaveColorTokenResult | void> | SaveColorTokenResult | void;
   onSendFeedback?: (
     message: string,
     options?: { category?: string; fileGithubIssue?: boolean; contextText?: string },
@@ -158,6 +163,7 @@ export function App(props: {
               pcProjectIndex={props.pcProjectIndex}
               activePcPagePath={props.activePcPagePath}
               onSelectPcPage={props.onSelectPcPage}
+              onSaveColorToken={props.onSaveColorToken}
               onSendFeedback={props.onSendFeedback}
             />
           }

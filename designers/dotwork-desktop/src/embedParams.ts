@@ -4,7 +4,7 @@ export interface EmbedParams {
   layout: 'slim' | 'full' | 'canvas';
   chrome: 'auto' | 'fixed';
   showChat: boolean;
-  rightTab: 'design' | 'chat';
+  rightTab: 'design' | 'properties' | 'chat';
   server: string;
 }
 
@@ -33,7 +33,12 @@ export function parseEmbedParams(
       : chatRaw === '0' || chatRaw === 'false'
         ? false
         : rightTabRaw === 'chat';
-  const rightTab: 'design' | 'chat' = showChat && rightTabRaw === 'chat' ? 'chat' : 'design';
+  const rightTab: 'design' | 'properties' | 'chat' =
+    showChat && rightTabRaw === 'chat'
+      ? 'chat'
+      : rightTabRaw === 'properties'
+        ? 'properties'
+        : 'design';
 
   const explicitServer = qs.get('server')?.trim().replace(/\/+$/, '');
   const sameOriginStudio =

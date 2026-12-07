@@ -23,7 +23,7 @@ public component PanelTabsHead {
       style {
         display: flex
         alignItems: stretch
-        gap: theme.space05
+        gap: theme.space04
         height: 100%
         minWidth: 0
       }

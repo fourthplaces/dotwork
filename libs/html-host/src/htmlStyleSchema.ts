@@ -27,7 +27,8 @@ import type {
 export const PC_HTML_PREFIX = 'pc.html.';
 export const PC_HTML_SECTION_PREFIX = 'pc.html.section.';
 
-const HEX_RE = /^#([0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
+const HEX_RE = /^#([0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
+const CSS_COLOR_OR_GRAD_RE = /^(#([0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})|(rgba?|hsla?|oklch|linear-gradient|radial-gradient|conic-gradient)\()/i;
 const VAR_RE = /^var\(\s*([a-zA-Z0-9_.-]+)\s*\)$/;
 const MEASUREMENT_RE = /^(-?\d+(?:\.\d+)?)\s*(px|rem|em|%|vw|vh|deg|rad|turn|s|ms)?$/i;
 const ROTATE_RE = /^rotate\(\s*(-?\d+(?:\.\d+)?)\s*deg\s*\)$/i;
@@ -299,15 +300,7 @@ function describeStyleProvenance(
   }
 }
 
-function isSimpleColor(raw: string): boolean {
-  const s = raw.trim();
-  if (!s) return true;
-  if (HEX_RE.test(s) || VAR_RE.test(s)) return true;
-  if (/^(rgba?|hsla?|oklch|transparent|currentcolor)\b/i.test(s) && !s.includes('gradient')) {
-    return true;
-  }
-  return false;
-}
+
 
 // ── Token Chip Extraction ────────────────────────────────────────────────────
 
@@ -330,10 +323,15 @@ export function extractHtmlTokenChips(iface: PcGraphInterface | null): HtmlToken
   for (const tok of iface.tokens) {
     const raw = tok.value ?? tok.resolvedValue;
     const strVal = typeof raw === 'string' ? raw.trim() : typeof raw === 'number' ? String(raw) : '';
-    const ref = `var(${tok.name})`;
+    const ref = `var(${tok.refPath ?? tok.name})`;
 
-    if (tok.inferredType?.kind === 'color' || tok.typeName === 'color' || HEX_RE.test(strVal)) {
-      if (HEX_RE.test(strVal) && !seenColor.has(tok.name)) {
+    if (
+      tok.category === 'color' ||
+      tok.inferredType?.kind === 'color' ||
+      tok.typeName === 'color' ||
+      CSS_COLOR_OR_GRAD_RE.test(strVal)
+    ) {
+      if (CSS_COLOR_OR_GRAD_RE.test(strVal) && !seenColor.has(tok.name)) {
         seenColor.add(tok.name);
         colors.push({ name: tok.name, value: strVal, ref });
       }
@@ -728,8 +726,12 @@ export function buildHtmlStyleSections(
         kind: 'color',
         id: `${PC_HTML_PREFIX}color`,
         label: 'Color',
-        value: HEX_RE.test(textColorRaw) ? textColorRaw : '#ffffff',
+        value:
+          typeof styles.color?.value === 'string' && styles.color.value.trim()
+            ? styles.color.value.trim()
+            : textColorRaw || '#ffffff',
         tokenSwatches: chips.colors.length > 0 ? chips.colors : undefined,
+        livePreview: true,
         provenance: describeStyleProvenance(styles.color),
       },
       {
@@ -807,35 +809,27 @@ export function buildHtmlStyleSections(
   // ── 5. Fill & Corners ──────────────────────────────────────────────────────
   const bgEv = styles.background ?? styles['background-color'];
   const bgRaw = rawStyleString(bgEv);
-  const bgDisplayHex =
-    bgEv && typeof bgEv.value === 'string' && HEX_RE.test(bgEv.value.trim())
+  const bgResolved =
+    bgEv && typeof bgEv.value === 'string' && bgEv.value.trim()
       ? bgEv.value.trim()
-      : HEX_RE.test(bgRaw)
-        ? bgRaw
-        : '#1e1f24';
+      : bgRaw.trim();
+  const bgDisplayValue = bgResolved || '#1e1f24';
   const opacityEv = styles.opacity;
   const opacityParsed = parseMeasurement(opacityEv, '');
   const radiusParsed = parseNumberOrToken(styles['border-radius'], 0, 'px');
   const radiusChips = chips.radii.length > 0 ? chips.radii : chips.lengths;
 
   const fillControls: InspectorControlSpec[] = [
-    isSimpleColor(typeof bgEv?.value === 'string' ? bgEv.value : bgRaw)
-      ? {
-          kind: 'color',
-          id: `${PC_HTML_PREFIX}background`,
-          label: 'Background',
-          value: bgDisplayHex,
-          tokenSwatches: chips.colors.length > 0 ? chips.colors : undefined,
-          provenance: describeStyleProvenance(bgEv),
-        }
-      : {
-          kind: 'text',
-          id: `${PC_HTML_PREFIX}background`,
-          label: 'Background',
-          value: bgRaw,
-          placeholder: 'linear-gradient(...)',
-          provenance: describeStyleProvenance(bgEv),
-        },
+    {
+      kind: 'color',
+      id: `${PC_HTML_PREFIX}background`,
+      label: 'Background',
+      value: bgDisplayValue,
+      allowGradient: true,
+      livePreview: true,
+      tokenSwatches: chips.colors.length > 0 ? chips.colors : undefined,
+      provenance: describeStyleProvenance(bgEv),
+    },
     {
       kind: 'slider',
       id: `${PC_HTML_PREFIX}opacity`,
@@ -876,7 +870,7 @@ export function buildHtmlStyleSections(
 
   // ── 6. Border (Framer Progressive Optional Section) ────────────────────────
   const border = parseCssBorder(styles);
-  const borderColorHex = HEX_RE.test(border.color) ? border.color : '#3a3d46';
+  const borderColorVal = border.color.trim() || '#3a3d46';
   sections.push({
     id: 'pc.html.border',
     title: 'Border',
@@ -918,7 +912,8 @@ export function buildHtmlStyleSections(
             kind: 'color',
             id: `${PC_HTML_PREFIX}border.color`,
             label: 'Color',
-            value: borderColorHex,
+            value: borderColorVal,
+            livePreview: true,
             tokenSwatches: chips.colors.length > 0 ? chips.colors : undefined,
             provenance: describeStyleProvenance(styles['border-color'] ?? border.primaryEv),
           },
@@ -1207,12 +1202,18 @@ export function buildHtmlStyleMutation(
     return ops;
   }
 
-  // Color fields (`color`, `background`)
+  // Color & gradient fields (`color`, `background`)
   if (field === 'color' || field === 'background') {
+    const str = String(value).trim();
+    const isGrad = /^(linear|radial|conic)-gradient\(/i.test(str);
+    if (field === 'background' && isGrad) {
+      const ops: PcMutationOp[] = [setDecl('background', cssColorToPcExpr(str))];
+      if (styles['background-color']) ops.push(rmDecl('background-color'));
+      return ops;
+    }
     const prop = field === 'background' && !styles.background && styles['background-color']
       ? 'background-color'
       : field;
-    const str = String(value).trim();
     if (!str) return [rmDecl(prop)];
     return [setDecl(prop, cssColorToPcExpr(str))];
   }

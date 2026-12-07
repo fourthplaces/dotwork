@@ -61,7 +61,7 @@ export type DesktopEvent =
   | { type: 'ui/dotworkBundleExported'; result: ExportDotworkResult }
   // Studio -> Desktop callbacks
   | { type: 'ui/tabDirtyMarked'; sessionId: string }
-  | { type: 'ui/tabRightTabChanged'; sessionId: string; tab: 'chat' | 'design' }
+  | { type: 'ui/tabRightTabChanged'; sessionId: string; tab: 'design' | 'properties' | 'chat' }
   | {
       type: 'ui/sessionMutated';
       tab: OpenedTab;

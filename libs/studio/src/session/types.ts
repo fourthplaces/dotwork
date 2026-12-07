@@ -295,7 +295,7 @@ export interface StudioFocus {
   selectedLayerName?: string | null;
   selectedEntityId?: string | null;
   focusedEntityId?: string | null;
-  activeTab?: 'design' | 'chat';
+  activeTab?: 'design' | 'properties' | 'chat';
   activeStateLabel?: string | null;
   playback?: PlaybackFocus | null;
   pin?: { x: number; y: number; note?: string } | null;

@@ -427,9 +427,10 @@ export const selectInspectorSections = (s: DotworkState): InspectorSection[] => 
         return { ...ctrl, value: v };
       }
       if (ctrl.kind === 'color' && typeof v === 'string') {
-        const resolvedHex = swatchHexByRef.get(v) ?? (v.startsWith('#') ? v : ctrl.value);
+        const trimmed = v.trim();
+        const resolvedColor = swatchHexByRef.get(trimmed) ?? (trimmed || ctrl.value);
         changed = true;
-        return { ...ctrl, value: resolvedHex };
+        return { ...ctrl, value: resolvedColor };
       }
       if (ctrl.kind === 'toggle' && typeof v === 'boolean') {
         changed = true;

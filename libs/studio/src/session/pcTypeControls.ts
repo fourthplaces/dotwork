@@ -52,13 +52,15 @@ function compilePrimitiveToControls(args: {
   const rowGroup = constraints?.row;
 
   if (primitive === 'color' || ctrlOverride === 'color') {
-    const hex = typeof rawVal === 'string' && HEX_RE.test(rawVal) ? rawVal : '#e8c47a';
+    const colorVal =
+      typeof rawVal === 'string' && rawVal.trim().length > 0 ? rawVal.trim() : '#e8c47a';
     return [
       {
         kind: 'color',
         id,
         label,
-        value: hex,
+        value: colorVal,
+        livePreview: true,
         rowGroup,
         tokenSwatches: tokenSwatches.length > 0 ? tokenSwatches : undefined,
         provenance,
@@ -841,7 +843,8 @@ export function buildMountedInterfaceSections(
         id,
         label,
         kind: 'color',
-        value: typeof val === 'string' ? val : '#ffffff',
+        value: typeof val === 'string' && val.trim() ? val.trim() : '#ffffff',
+        livePreview: true,
         tokenSwatches: tokenSwatches.length > 0 ? tokenSwatches : undefined,
         provenance,
       });
@@ -908,6 +911,7 @@ export function buildMountedInterfaceSections(
         ? `${artifact.artifactKey.componentName} · ${category}`
         : `Mounted ${category} · ${artifact.artifactKey.componentName}`,
       scope: isDrilledIn ? 'scene' : 'entity',
+      role: 'inputs',
       controls,
     },
   ];

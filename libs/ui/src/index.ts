@@ -1,6 +1,11 @@
 // Single public front door for @dotwork/ui (enforced by scripts/check-walls.mjs).
 
 export { FloatingPanel, type FloatingPanelProps } from './primitives/FloatingPanel.tsx';
+export {
+  AnchoredPopover,
+  type AnchoredPopoverProps,
+  type AnchoredPopoverPlacement,
+} from './primitives/AnchoredPopover.tsx';
 export { IconButton, type IconButtonProps } from './primitives/IconButton.tsx';
 export { SegmentedControl, type SegmentedOption } from './primitives/SegmentedControl.tsx';
 export { MotesSpinner } from './primitives/MotesSpinner.tsx';
@@ -74,6 +79,7 @@ export {
 } from './views/panels/LeftEntitiesPanel.tsx';
 export {
   RightDesignerPanel,
+  type RightPanelTab,
   type RightDesignerPanelProps,
   type LiveChatOptionItem,
   type LiveChatOptionsProps,
@@ -85,7 +91,14 @@ export {
 } from './views/panels/RightDesignerPanel.tsx';
 export { InspectorView, type InspectorViewProps } from './views/panels/InspectorView.tsx';
 export {
+  ColorPickerControl,
+  type ColorPickerControlProps,
+  type SaveColorTokenRequest,
+  type SaveColorTokenResult,
+} from './views/panels/ColorPickerControl.tsx';
+export {
   PcPropertiesPanel,
+  type PcPropertiesPanelMode,
   type PcPropertiesPanelProps,
   type PcInspectorStyleItem,
   type PcInspectorAttrItem,

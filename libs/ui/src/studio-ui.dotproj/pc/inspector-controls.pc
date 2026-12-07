@@ -1400,3 +1400,518 @@ public component InspectorLinkToggle {
     }
   }
 }
+
+// ── Quiet Figma-Style Color & Gradient Picker (Self-Hosted with Mixins, Variants & Tokens) ──
+
+style colorFieldSurface {
+  height: 28px
+  border: { width: 1px, style: solid, color: theme.border }
+  radius: theme.radiusMd
+  background: theme.surface
+  color: theme.ink
+  transition: border-color 110ms ease, background 110ms ease
+}
+
+style colorCheckerPattern {
+  backgroundImage: "linear-gradient(45deg, rgba(255,255,255,0.14) 25%, transparent 25%), linear-gradient(-45deg, rgba(255,255,255,0.14) 25%, transparent 25%), linear-gradient(45deg, transparent 75%, rgba(255,255,255,0.14) 75%), linear-gradient(-45deg, transparent 75%, rgba(255,255,255,0.14) 75%)"
+  backgroundSize: 8px 8px
+  backgroundPosition: 0 0, 0 4px, 4px -4px, -4px 0
+}
+
+style colorMiniBtnSurface {
+  height: 24px
+  border: { width: 1px, style: solid, color: theme.border }
+  radius: theme.radiusSm
+  background: theme.surface
+  color: theme.muted
+  cursor: pointer
+  transition: background 110ms ease, border-color 110ms ease, color 110ms ease
+}
+
+/**
+ * Quiet single-row Figma color/gradient trigger field (replaces noisy inline swatch walls).
+ * @frame(x: 40, y: 1040, width: 260, height: 48)
+ */
+public component ColorFieldTrigger {
+  variant open
+  variant tokenized
+
+  render button root(type: "button") {
+    style extends colorFieldSurface {
+      width: 100%
+      padding: { top: 0, right: theme.space03, bottom: 0, left: theme.space02 }
+      display: flex
+      alignItems: center
+      gap: theme.space03
+      textAlign: left
+      cursor: pointer
+    }
+    style ":hover" {
+      background: theme.surfaceHover
+      borderColor: theme.borderStrong
+    }
+    style variant open {
+      borderColor: theme.accentBorderStrong
+      background: theme.accentSoft
+    }
+
+    span swatchBox {
+      style extends colorCheckerPattern {
+        position: relative
+        width: 16px
+        height: 16px
+        radius: theme.radiusSm
+        border: { width: 1px, style: solid, color: rgba(255, 255, 255, 0.24) }
+        overflow: hidden
+        flexShrink: 0
+      }
+      style variant theme.light {
+        borderColor: rgba(15, 23, 42, 0.2)
+      }
+      span swatchFill {
+        style {
+          position: absolute
+          inset: 0
+          background: theme.slotBlue
+        }
+      }
+    }
+
+    span valueText {
+      style {
+        flex: 1
+        minWidth: 0
+        font: { family: "ui-monospace, SFMono-Regular, Menlo, monospace", size: theme.textXs, weight: 500 }
+        fontVariantNumeric: tabular-nums
+        color: theme.ink
+        overflow: hidden
+        textOverflow: ellipsis
+        whiteSpace: nowrap
+      }
+      style variant tokenized {
+        color: theme.componentInk
+      }
+      slot value {
+        text "#6095FF"
+      }
+    }
+
+    span alphaText {
+      style {
+        font: { family: "ui-monospace, SFMono-Regular, Menlo, monospace", size: theme.text2xs, weight: 500 }
+        fontVariantNumeric: tabular-nums
+        color: theme.faint
+        flexShrink: 0
+      }
+      slot alpha {
+        text "100%"
+      }
+    }
+  }
+}
+
+/**
+ * Floating glass HUD card for the anchored Figma color & gradient picker.
+ * @frame(x: 340, y: 1040, width: 256, height: 360)
+ */
+public component ColorPopoverCard {
+  render div root {
+    style {
+      width: 248px
+      padding: theme.space04
+      radius: theme.radiusLg
+      border: { width: 1px, style: solid, color: theme.borderStrong }
+      background: theme.glass
+      boxShadow: 0 20px 52px rgba(0, 0, 0, 0.56)
+      backdropFilter: blur(22px)
+      display: flex
+      flexDirection: column
+      gap: theme.space03
+      color: theme.ink
+      font: { family: "Inter, -apple-system, BlinkMacSystemFont, sans-serif", size: theme.textXs }
+    }
+    slot children
+  }
+}
+
+/**
+ * Header row inside ColorPopoverCard holding title or Solid/Gradient mode switch + close button.
+ * @frame(x: 640, y: 1040, width: 248, height: 40)
+ */
+public component ColorPopoverHead {
+  render div root {
+    style {
+      display: flex
+      alignItems: center
+      justifyContent: space-between
+      gap: theme.space02
+    }
+    div left {
+      style {
+        display: flex
+        alignItems: center
+        gap: theme.space02
+        minWidth: 0
+        flex: 1
+      }
+      slot left {
+        span titleText {
+          style {
+            font: { size: theme.textXs, weight: 600 }
+            color: theme.ink
+          }
+          text "Color"
+        }
+      }
+    }
+    button closeBtn(type: "button") {
+      style {
+        width: 22px
+        height: 22px
+        padding: 0
+        border: none
+        radius: theme.radiusSm
+        background: transparent
+        color: theme.muted
+        display: inline-flex
+        alignItems: center
+        justifyContent: center
+        font: { size: 14px, weight: 500 }
+        cursor: pointer
+        flexShrink: 0
+        transition: background 100ms ease, color 100ms ease
+      }
+      style ":hover" {
+        background: theme.surfaceHover
+        color: theme.ink
+      }
+      slot closeIcon {
+        text "×"
+      }
+    }
+  }
+}
+
+/**
+ * Compact 2D Saturation/Value color canvas with draggable circular reticle.
+ * @frame(x: 640, y: 1100, width: 224, height: 156)
+ */
+public component ColorSvCanvas {
+  render div root {
+    style {
+      position: relative
+      width: 100%
+      height: 144px
+      radius: theme.radiusMd
+      border: { width: 1px, style: solid, color: theme.borderStrong }
+      overflow: hidden
+      cursor: crosshair
+      userSelect: none
+      touchAction: none
+    }
+    div whiteGrad {
+      style {
+        position: absolute
+        inset: 0
+        background: "linear-gradient(90deg, #ffffff 0%, rgba(255,255,255,0) 100%)"
+        pointerEvents: none
+      }
+    }
+    div blackGrad {
+      style {
+        position: absolute
+        inset: 0
+        background: "linear-gradient(180deg, rgba(0,0,0,0) 0%, #000000 100%)"
+        pointerEvents: none
+      }
+    }
+    div thumb {
+      style {
+        position: absolute
+        width: 13px
+        height: 13px
+        radius: theme.radiusPill
+        border: { width: 2px, style: solid, color: #ffffff }
+        boxShadow: 0 0 0 1px rgba(0, 0, 0, 0.55), 0 2px 6px rgba(0, 0, 0, 0.45)
+        transform: translate(-50%, -50%)
+        pointerEvents: none
+      }
+    }
+  }
+}
+
+/**
+ * Interactive horizontal gradient bar for Hue or Alpha sliders.
+ * @frame(x: 640, y: 1270, width: 200, height: 32)
+ */
+public component ColorSliderTrack {
+  variant alpha
+
+  render div root {
+    style {
+      position: relative
+      width: 100%
+      height: 12px
+      radius: theme.radiusPill
+      border: { width: 1px, style: solid, color: theme.borderStrong }
+      cursor: pointer
+      userSelect: none
+      touchAction: none
+    }
+    style variant alpha extends colorCheckerPattern {}
+    div fill {
+      style {
+        position: absolute
+        inset: 0
+        radius: theme.radiusPill
+        pointerEvents: none
+      }
+    }
+    div thumb {
+      style {
+        position: absolute
+        top: 50%
+        width: 13px
+        height: 13px
+        radius: theme.radiusPill
+        border: { width: 2px, style: solid, color: #ffffff }
+        boxShadow: 0 0 0 1px rgba(0, 0, 0, 0.55), 0 1px 4px rgba(0, 0, 0, 0.4)
+        transform: translate(-50%, -50%)
+        pointerEvents: none
+      }
+    }
+  }
+}
+
+/**
+ * Compact square eyedropper / tool button inside the color picker.
+ * @frame(x: 860, y: 1270, width: 32, height: 32)
+ */
+public component ColorToolBtn {
+  render button root(type: "button") {
+    style extends colorMiniBtnSurface {
+      width: 28px
+      height: 28px
+      padding: 0
+      display: inline-flex
+      alignItems: center
+      justifyContent: center
+      flexShrink: 0
+    }
+    style ":hover" {
+      background: theme.surfaceHover
+      borderColor: theme.borderStrong
+      color: theme.ink
+    }
+    slot children {
+      text "◎"
+    }
+  }
+}
+
+/**
+ * Interactive gradient stops editor bar with draggable stop handles.
+ * @frame(x: 920, y: 1100, width: 224, height: 48)
+ */
+public component ColorGradientBar {
+  render div root {
+    style {
+      position: relative
+      width: 100%
+      height: 24px
+      display: flex
+      alignItems: center
+      userSelect: none
+      touchAction: none
+    }
+    div track {
+      style extends colorCheckerPattern {
+        position: relative
+        width: 100%
+        height: 14px
+        radius: theme.radiusSm
+        border: { width: 1px, style: solid, color: theme.borderStrong }
+        cursor: crosshair
+        overflow: hidden
+      }
+      div fill {
+        style {
+          position: absolute
+          inset: 0
+          pointerEvents: none
+        }
+      }
+    }
+    slot handles
+  }
+}
+
+/**
+ * Draggable stop handle sitting over ColorGradientBar.
+ * @frame(x: 920, y: 1160, width: 28, height: 28)
+ */
+public component ColorGradientStopHandle {
+  variant active
+
+  render button root(type: "button") {
+    style {
+      position: absolute
+      top: 50%
+      width: 14px
+      height: 18px
+      padding: 2px
+      radius: theme.radiusSm
+      border: { width: 1.5px, style: solid, color: theme.borderStrong }
+      background: theme.surface
+      boxShadow: 0 2px 6px rgba(0, 0, 0, 0.45)
+      transform: translate(-50%, -50%)
+      cursor: ew-resize
+      display: inline-flex
+      alignItems: center
+      justifyContent: center
+      zIndex: 2
+      transition: border-color 100ms ease, transform 100ms ease
+    }
+    style variant active {
+      borderColor: theme.accent
+      boxShadow: 0 0 0 2px var(theme.accentGlow), 0 2px 8px rgba(0, 0, 0, 0.55)
+      zIndex: 3
+    }
+    span chip {
+      style {
+        width: 100%
+        height: 100%
+        radius: 2px
+        background: theme.slotBlue
+        pointerEvents: none
+      }
+    }
+  }
+}
+
+/**
+ * Inline Project Colors footer section inside the Custom color picker popover.
+ * @frame(x: 920, y: 1210, width: 224, height: 96)
+ */
+public component ColorTokensSection {
+  render div root {
+    style {
+      padding: { top: theme.space03, right: 0, bottom: 0, left: 0 }
+      borderTop: { width: 1px, style: solid, color: theme.border }
+      display: flex
+      flexDirection: column
+      gap: theme.space02
+    }
+    div head {
+      style {
+        display: flex
+        alignItems: center
+        justifyContent: space-between
+        gap: theme.space02
+      }
+      span title {
+        style {
+          font: { size: theme.text2xs, weight: 600, letterSpacing: 0.06em }
+          textTransform: uppercase
+          color: theme.muted
+        }
+        slot title {
+          text "Project Colors"
+        }
+      }
+      slot action
+    }
+    div swatches {
+      style {
+        display: flex
+        flexWrap: wrap
+        gap: theme.space02
+        maxHeight: 84px
+        overflowY: auto
+        padding: { top: theme.space01, right: 0, bottom: theme.space01, left: 0 }
+      }
+      slot swatches
+    }
+    slot saveForm
+  }
+}
+
+/**
+ * Single swatch button inside ColorTokensSection with active token ring.
+ * @frame(x: 920, y: 1320, width: 28, height: 28)
+ */
+public component ColorTokenSwatch {
+  variant active
+
+  render button root(type: "button") {
+    style extends colorCheckerPattern {
+      position: relative
+      width: 20px
+      height: 20px
+      padding: 0
+      radius: theme.radiusSm
+      border: { width: 1px, style: solid, color: rgba(255, 255, 255, 0.22) }
+      overflow: hidden
+      cursor: pointer
+      flexShrink: 0
+      transition: transform 100ms ease, border-color 100ms ease, box-shadow 100ms ease
+    }
+    style variant theme.light {
+      borderColor: rgba(15, 23, 42, 0.18)
+    }
+    style ":hover" {
+      transform: scale(1.12)
+      borderColor: theme.ink
+    }
+    style variant active {
+      borderColor: theme.ink
+      boxShadow: 0 0 0 1.5px var(theme.ink)
+    }
+    span fill {
+      style {
+        position: absolute
+        inset: 0
+        background: theme.slotBlue
+        pointerEvents: none
+      }
+    }
+  }
+}
+
+/**
+ * Quiet `+ Save token` trigger button in ColorTokensSection header.
+ * @frame(x: 960, y: 1320, width: 96, height: 28)
+ */
+public component ColorSaveTokenBtn {
+  variant active
+
+  render button root(type: "button") {
+    style {
+      height: 20px
+      padding: { x: theme.space02, y: 0 }
+      radius: theme.radiusSm
+      border: { width: 1px, style: solid, color: theme.border }
+      background: transparent
+      color: theme.muted
+      font: { family: inherit, size: theme.text2xs, weight: 550 }
+      display: inline-flex
+      alignItems: center
+      gap: theme.space01
+      cursor: pointer
+      transition: background 100ms ease, border-color 100ms ease, color 100ms ease
+    }
+    style ":hover" {
+      background: theme.surfaceHover
+      borderColor: theme.borderStrong
+      color: theme.ink
+    }
+    style variant active {
+      borderColor: theme.accentBorder
+      background: theme.accentSoft
+      color: theme.ink
+    }
+    slot children {
+      text "+ Save token"
+    }
+  }
+}

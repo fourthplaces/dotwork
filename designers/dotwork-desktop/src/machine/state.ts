@@ -22,7 +22,7 @@ export interface DesktopState {
   search: string;
   contextMenu: ContextMenuState | null;
   dirtyByTab: Record<string, boolean>;
-  rightTabByTab: Record<string, 'chat' | 'design'>;
+  rightTabByTab: Record<string, 'design' | 'properties' | 'chat'>;
   customPluginsBySession: Record<string, RenderEnginePlugin[]>;
   exportOpen: boolean;
   exportForm: ExportFormState;

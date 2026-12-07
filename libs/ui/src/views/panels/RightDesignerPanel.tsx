@@ -18,6 +18,8 @@ import {
   IconPlus,
 } from '../../primitives/Icons.tsx';
 import { InspectorView } from './InspectorView.tsx';
+import type { SaveColorTokenRequest, SaveColorTokenResult } from './ColorPickerControl.tsx';
+import { InspectorEmptyState } from '../../studio-ui.dotproj/pc/inspector-controls.pc.tsx';
 import {
   PanelTabsHead,
   PanelUnderlineTab,
@@ -99,10 +101,12 @@ export type LiveChatOptionsProps = {
   onDismiss: () => void;
 };
 
+export type RightPanelTab = 'design' | 'properties' | 'chat';
+
 export type RightDesignerPanelProps = {
   open: boolean;
-  activeTab: 'chat' | 'design';
-  /** Hide the Chat tab (a host app supplies its own agent chat); the panel stays on Design. */
+  activeTab: RightPanelTab;
+  /** Hide the Chat tab (a host app supplies its own agent chat); Design & Properties remain available. */
   hideChat?: boolean;
   scopeTitle: string;
   canStepBack: boolean;
@@ -120,12 +124,16 @@ export type RightDesignerPanelProps = {
   onRemoveQueuedMessage?: (queueId: string) => void;
   onSteerQueuedMessage?: (queueId: string) => void;
   onCancelTurn?: () => void;
+  /** Visual styling sections shown in the Design tab. */
   inspectorSections: InspectorSection[];
+  /** Node/component props, inputs, and engine controls shown in the Properties tab. */
+  propertiesSections?: InspectorSection[];
   statesSection?: ReactNode;
   transitionSection?: ReactNode;
   designPopover?: ReactNode;
   dialsFooter?: ReactNode;
-  onSelectTab: (tab: 'chat' | 'design') => void;
+  propertiesFooter?: ReactNode;
+  onSelectTab: (tab: RightPanelTab) => void;
   onInspectorChange: (
     targetId: string | null,
     controlId: string,
@@ -135,6 +143,10 @@ export type RightDesignerPanelProps = {
   onInspectorReset?: (targetId: string | null, controlId: string) => void;
   onInspectorLockToggle?: (targetId: string | null, controlId: string, locked: boolean) => void;
   onControlDragStateChange?: (controlId: string, dragging: boolean) => void;
+  onSaveColorToken?: (
+    req: SaveColorTokenRequest,
+  ) => Promise<SaveColorTokenResult | void> | SaveColorTokenResult | void;
+  colorTokenTargetLabel?: string | null;
   onToggleOpen: () => void;
   onStepBack: () => void;
   pinResolveAction?: {
@@ -261,7 +273,8 @@ const CHAT_STARTER_PROMPTS: ReadonlyArray<{ label: string; prompt: string }> = [
 ];
 
 export function RightDesignerPanel(props: RightDesignerPanelProps) {
-  const activeTab: 'chat' | 'design' = props.hideChat ? 'design' : props.activeTab;
+  const activeTab: RightPanelTab =
+    props.hideChat && props.activeTab === 'chat' ? 'design' : props.activeTab;
   const [draft, setDraft] = useState('');
   const [dragOver, setDragOver] = useState(false);
   const [lightbox, setLightbox] = useState<LightboxState | null>(null);
@@ -493,9 +506,13 @@ export function RightDesignerPanel(props: RightDesignerPanelProps) {
     setDraft('');
   };
 
+  const propertiesSections = props.propertiesSections ?? [];
+  const ariaLabel =
+    activeTab === 'design' ? 'Design' : activeTab === 'properties' ? 'Properties' : 'Chat';
+
   return (
     <>
-      <FloatingPanel side="right" ariaLabel={activeTab === 'design' ? 'Design' : 'Chat'}>
+      <FloatingPanel side="right" ariaLabel={ariaLabel}>
         <PanelTabsHead
           tabs={
             <>
@@ -509,6 +526,17 @@ export function RightDesignerPanel(props: RightDesignerPanelProps) {
                 }}
               >
                 Design
+              </PanelUnderlineTab>
+              <PanelUnderlineTab
+                active={activeTab === 'properties'}
+                root={{
+                  role: 'tab',
+                  'aria-selected': activeTab === 'properties',
+                  'data-testid': 'tab-properties',
+                  onClick: () => props.onSelectTab('properties'),
+                }}
+              >
+                Properties
               </PanelUnderlineTab>
               {props.hideChat ? null : (
                 <PanelUnderlineTab
@@ -542,17 +570,48 @@ export function RightDesignerPanel(props: RightDesignerPanelProps) {
           <div className="dw-design-body">
             <div className="dw-design-scroll">
               {props.statesSection}
-              {props.transitionSection}
-              {props.inspectorSections.length > 0 || !props.dialsFooter ? (
+              {props.inspectorSections.length > 0 ? (
                 <InspectorView
                   sections={props.inspectorSections}
                   onChange={props.onInspectorChange}
                   onReset={props.onInspectorReset}
                   onToggleLock={props.onInspectorLockToggle}
                   onControlDragStateChange={props.onControlDragStateChange}
+                  onSaveColorToken={props.onSaveColorToken}
+                  colorTokenTargetLabel={props.colorTokenTargetLabel}
                 />
+              ) : !props.dialsFooter ? (
+                <InspectorEmptyState>
+                  No visual style controls for this selection. Check Properties for inputs and
+                  parameters.
+                </InspectorEmptyState>
               ) : null}
               {props.dialsFooter}
+            </div>
+          </div>
+        ) : activeTab === 'properties' ? (
+          <div className="dw-design-body" data-testid="properties-tab-body">
+            <div className="dw-design-scroll">
+              {props.transitionSection}
+              {propertiesSections.length > 0 ? (
+                <InspectorView
+                  sections={propertiesSections}
+                  onChange={props.onInspectorChange}
+                  onReset={props.onInspectorReset}
+                  onToggleLock={props.onInspectorLockToggle}
+                  onControlDragStateChange={props.onControlDragStateChange}
+                  onSaveColorToken={props.onSaveColorToken}
+                  colorTokenTargetLabel={props.colorTokenTargetLabel}
+                />
+              ) : null}
+              {props.propertiesFooter}
+              {!props.transitionSection &&
+              propertiesSections.length === 0 &&
+              !props.propertiesFooter ? (
+                <InspectorEmptyState>
+                  No component properties, inputs, or attributes on this selection.
+                </InspectorEmptyState>
+              ) : null}
             </div>
           </div>
         ) : (

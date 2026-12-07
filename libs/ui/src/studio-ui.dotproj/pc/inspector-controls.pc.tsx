@@ -774,3 +774,309 @@ const _InspectorLinkToggle = React.forwardRef<HTMLElement, BaseInspectorLinkTogg
 export type InspectorLinkToggleProps = BaseInspectorLinkToggleProps;
 export const InspectorLinkToggle = React.memo(_InspectorLinkToggle);
 
+export type BaseColorFieldTriggerProps = {
+  open?: boolean;
+  tokenized?: boolean;
+  alpha?: React.ReactNode;
+  value?: React.ReactNode;
+  alphaText?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  root?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.ButtonHTMLAttributes<HTMLButtonElement>;
+  swatchBox?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  swatchFill?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  valueText?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  className?: string;
+  style?: React.CSSProperties;
+  $$scopeClassName?: string;
+  children?: React.ReactNode;
+};
+
+const _ColorFieldTrigger = React.forwardRef<HTMLElement, BaseColorFieldTriggerProps>(function _ColorFieldTrigger(props, ref) {
+  const _alphaTextTag = (props.alphaText?.as ?? "span") as React.ElementType;
+  const _rootTag = (props.root?.as ?? "button") as React.ElementType;
+  const _swatchBoxTag = (props.swatchBox?.as ?? "span") as React.ElementType;
+  const _swatchFillTag = (props.swatchFill?.as ?? "span") as React.ElementType;
+  const _valueTextTag = (props.valueText?.as ?? "span") as React.ElementType;
+  const rootClasses = ["_pc_ColorFieldTrigger_button_83137902_0", props.open ? "v-open" : "", props.tokenized ? "v-tokenized" : "", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  return (
+    <_rootTag ref={ref as React.Ref<never>} type="button" {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
+      <_swatchBoxTag {..._omit(props.swatchBox as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_ColorFieldTrigger_span_af1649c8_0", props.swatchBox?.className].filter(Boolean).join(" ")}>
+        <_swatchFillTag {..._omit(props.swatchFill as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_ColorFieldTrigger_span_fa9e6fe0_0", props.swatchFill?.className].filter(Boolean).join(" ")} />
+      </_swatchBoxTag>
+      <_valueTextTag {..._omit(props.valueText as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_ColorFieldTrigger_span_e0c25ca3_0", props.valueText?.className].filter(Boolean).join(" ")}>
+        {props.value}
+      </_valueTextTag>
+      <_alphaTextTag {..._omit(props.alphaText as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_ColorFieldTrigger_span_4734ee12_0", props.alphaText?.className].filter(Boolean).join(" ")}>
+        {props.alpha}
+      </_alphaTextTag>
+    </_rootTag>
+  );
+});
+
+export type ColorFieldTriggerProps = BaseColorFieldTriggerProps;
+export const ColorFieldTrigger = React.memo(_ColorFieldTrigger);
+
+export type BaseColorPopoverCardProps = {
+  root?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  className?: string;
+  style?: React.CSSProperties;
+  $$scopeClassName?: string;
+  children?: React.ReactNode;
+};
+
+const _ColorPopoverCard = React.forwardRef<HTMLElement, BaseColorPopoverCardProps>(function _ColorPopoverCard(props, ref) {
+  const _rootTag = (props.root?.as ?? "div") as React.ElementType;
+  const rootClasses = ["_pc_ColorPopoverCard_div_7be3b57e_0", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  return (
+    <_rootTag ref={ref as React.Ref<never>} {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
+      {props.children}
+    </_rootTag>
+  );
+});
+
+export type ColorPopoverCardProps = BaseColorPopoverCardProps;
+export const ColorPopoverCard = React.memo(_ColorPopoverCard);
+
+export type BaseColorPopoverHeadProps = {
+  closeIcon?: React.ReactNode;
+  left?: React.ReactNode;
+  closeBtn?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.ButtonHTMLAttributes<HTMLButtonElement>;
+  root?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  titleText?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  className?: string;
+  style?: React.CSSProperties;
+  $$scopeClassName?: string;
+  children?: React.ReactNode;
+};
+
+const _ColorPopoverHead = React.forwardRef<HTMLElement, BaseColorPopoverHeadProps>(function _ColorPopoverHead(props, ref) {
+  const _closeBtnTag = (props.closeBtn?.as ?? "button") as React.ElementType;
+  const _rootTag = (props.root?.as ?? "div") as React.ElementType;
+  const _titleTextTag = (props.titleText?.as ?? "span") as React.ElementType;
+  const rootClasses = ["_pc_ColorPopoverHead_div_e1df5daa_0", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  return (
+    <_rootTag ref={ref as React.Ref<never>} {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
+      <div className="_pc_ColorPopoverHead_div_9a0f4582_0">
+        {props.left}
+      </div>
+      <_closeBtnTag type="button" {..._omit(props.closeBtn as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_ColorPopoverHead_button_e84db710_0", props.closeBtn?.className].filter(Boolean).join(" ")}>
+        {props.closeIcon}
+      </_closeBtnTag>
+    </_rootTag>
+  );
+});
+
+export type ColorPopoverHeadProps = BaseColorPopoverHeadProps;
+export const ColorPopoverHead = React.memo(_ColorPopoverHead);
+
+export type BaseColorSvCanvasProps = {
+  blackGrad?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  root?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  thumb?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  whiteGrad?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  className?: string;
+  style?: React.CSSProperties;
+  $$scopeClassName?: string;
+  children?: React.ReactNode;
+};
+
+const _ColorSvCanvas = React.forwardRef<HTMLElement, BaseColorSvCanvasProps>(function _ColorSvCanvas(props, ref) {
+  const _blackGradTag = (props.blackGrad?.as ?? "div") as React.ElementType;
+  const _rootTag = (props.root?.as ?? "div") as React.ElementType;
+  const _thumbTag = (props.thumb?.as ?? "div") as React.ElementType;
+  const _whiteGradTag = (props.whiteGrad?.as ?? "div") as React.ElementType;
+  const rootClasses = ["_pc_ColorSvCanvas_div_d36b1a58_0", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  return (
+    <_rootTag ref={ref as React.Ref<never>} {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
+      <_whiteGradTag {..._omit(props.whiteGrad as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_ColorSvCanvas_div_17306ad5_0", props.whiteGrad?.className].filter(Boolean).join(" ")} />
+      <_blackGradTag {..._omit(props.blackGrad as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_ColorSvCanvas_div_66b66943_0", props.blackGrad?.className].filter(Boolean).join(" ")} />
+      <_thumbTag {..._omit(props.thumb as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_ColorSvCanvas_div_a58cf864_0", props.thumb?.className].filter(Boolean).join(" ")} />
+    </_rootTag>
+  );
+});
+
+export type ColorSvCanvasProps = BaseColorSvCanvasProps;
+export const ColorSvCanvas = React.memo(_ColorSvCanvas);
+
+export type BaseColorSliderTrackProps = {
+  alpha?: boolean;
+  fill?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  root?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  thumb?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  className?: string;
+  style?: React.CSSProperties;
+  $$scopeClassName?: string;
+  children?: React.ReactNode;
+};
+
+const _ColorSliderTrack = React.forwardRef<HTMLElement, BaseColorSliderTrackProps>(function _ColorSliderTrack(props, ref) {
+  const _fillTag = (props.fill?.as ?? "div") as React.ElementType;
+  const _rootTag = (props.root?.as ?? "div") as React.ElementType;
+  const _thumbTag = (props.thumb?.as ?? "div") as React.ElementType;
+  const rootClasses = ["_pc_ColorSliderTrack_div_4b22d369_0", props.alpha ? "v-alpha" : "", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  return (
+    <_rootTag ref={ref as React.Ref<never>} {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
+      <_fillTag {..._omit(props.fill as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_ColorSliderTrack_div_2dad075e_0", props.fill?.className].filter(Boolean).join(" ")} />
+      <_thumbTag {..._omit(props.thumb as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_ColorSliderTrack_div_cd90525d_0", props.thumb?.className].filter(Boolean).join(" ")} />
+    </_rootTag>
+  );
+});
+
+export type ColorSliderTrackProps = BaseColorSliderTrackProps;
+export const ColorSliderTrack = React.memo(_ColorSliderTrack);
+
+export type BaseColorToolBtnProps = {
+  root?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.ButtonHTMLAttributes<HTMLButtonElement>;
+  className?: string;
+  style?: React.CSSProperties;
+  $$scopeClassName?: string;
+  children?: React.ReactNode;
+};
+
+const _ColorToolBtn = React.forwardRef<HTMLElement, BaseColorToolBtnProps>(function _ColorToolBtn(props, ref) {
+  const _rootTag = (props.root?.as ?? "button") as React.ElementType;
+  const rootClasses = ["_pc_ColorToolBtn_button_b0a14ad8_0", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  return (
+    <_rootTag ref={ref as React.Ref<never>} type="button" {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
+      {props.children}
+    </_rootTag>
+  );
+});
+
+export type ColorToolBtnProps = BaseColorToolBtnProps;
+export const ColorToolBtn = React.memo(_ColorToolBtn);
+
+export type BaseColorGradientBarProps = {
+  handles?: React.ReactNode;
+  fill?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  root?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  track?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  className?: string;
+  style?: React.CSSProperties;
+  $$scopeClassName?: string;
+  children?: React.ReactNode;
+};
+
+const _ColorGradientBar = React.forwardRef<HTMLElement, BaseColorGradientBarProps>(function _ColorGradientBar(props, ref) {
+  const _fillTag = (props.fill?.as ?? "div") as React.ElementType;
+  const _rootTag = (props.root?.as ?? "div") as React.ElementType;
+  const _trackTag = (props.track?.as ?? "div") as React.ElementType;
+  const rootClasses = ["_pc_ColorGradientBar_div_b6451cb4_0", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  return (
+    <_rootTag ref={ref as React.Ref<never>} {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
+      <_trackTag {..._omit(props.track as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_ColorGradientBar_div_2a0ca126_0", props.track?.className].filter(Boolean).join(" ")}>
+        <_fillTag {..._omit(props.fill as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_ColorGradientBar_div_9e35be20_0", props.fill?.className].filter(Boolean).join(" ")} />
+      </_trackTag>
+      {props.handles}
+    </_rootTag>
+  );
+});
+
+export type ColorGradientBarProps = BaseColorGradientBarProps;
+export const ColorGradientBar = React.memo(_ColorGradientBar);
+
+export type BaseColorGradientStopHandleProps = {
+  active?: boolean;
+  chip?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  root?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.ButtonHTMLAttributes<HTMLButtonElement>;
+  className?: string;
+  style?: React.CSSProperties;
+  $$scopeClassName?: string;
+  children?: React.ReactNode;
+};
+
+const _ColorGradientStopHandle = React.forwardRef<HTMLElement, BaseColorGradientStopHandleProps>(function _ColorGradientStopHandle(props, ref) {
+  const _chipTag = (props.chip?.as ?? "span") as React.ElementType;
+  const _rootTag = (props.root?.as ?? "button") as React.ElementType;
+  const rootClasses = ["_pc_ColorGradientStopHandle_button_1cfa8bdc_0", props.active ? "v-active" : "", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  return (
+    <_rootTag ref={ref as React.Ref<never>} type="button" {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
+      <_chipTag {..._omit(props.chip as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_ColorGradientStopHandle_span_3e816978_0", props.chip?.className].filter(Boolean).join(" ")} />
+    </_rootTag>
+  );
+});
+
+export type ColorGradientStopHandleProps = BaseColorGradientStopHandleProps;
+export const ColorGradientStopHandle = React.memo(_ColorGradientStopHandle);
+
+export type BaseColorTokensSectionProps = {
+  action?: React.ReactNode;
+  saveForm?: React.ReactNode;
+  swatches?: React.ReactNode;
+  title?: React.ReactNode;
+  head?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  root?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  className?: string;
+  style?: React.CSSProperties;
+  $$scopeClassName?: string;
+  children?: React.ReactNode;
+};
+
+const _ColorTokensSection = React.forwardRef<HTMLElement, BaseColorTokensSectionProps>(function _ColorTokensSection(props, ref) {
+  const _headTag = (props.head?.as ?? "div") as React.ElementType;
+  const _rootTag = (props.root?.as ?? "div") as React.ElementType;
+  const rootClasses = ["_pc_ColorTokensSection_div_8a6d3928_0", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  return (
+    <_rootTag ref={ref as React.Ref<never>} {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
+      <_headTag {..._omit(props.head as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_ColorTokensSection_div_42d7e73f_0", props.head?.className].filter(Boolean).join(" ")}>
+        <span className="_pc_ColorTokensSection_span_bbee35da_0">
+          {props.title}
+        </span>
+        {props.action}
+      </_headTag>
+      <div className="_pc_ColorTokensSection_div_ba86b029_0">
+        {props.swatches}
+      </div>
+      {props.saveForm}
+    </_rootTag>
+  );
+});
+
+export type ColorTokensSectionProps = BaseColorTokensSectionProps;
+export const ColorTokensSection = React.memo(_ColorTokensSection);
+
+export type BaseColorTokenSwatchProps = {
+  active?: boolean;
+  fill?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  root?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.ButtonHTMLAttributes<HTMLButtonElement>;
+  className?: string;
+  style?: React.CSSProperties;
+  $$scopeClassName?: string;
+  children?: React.ReactNode;
+};
+
+const _ColorTokenSwatch = React.forwardRef<HTMLElement, BaseColorTokenSwatchProps>(function _ColorTokenSwatch(props, ref) {
+  const _fillTag = (props.fill?.as ?? "span") as React.ElementType;
+  const _rootTag = (props.root?.as ?? "button") as React.ElementType;
+  const rootClasses = ["_pc_ColorTokenSwatch_button_30b78189_0", props.active ? "v-active" : "", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  return (
+    <_rootTag ref={ref as React.Ref<never>} type="button" {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
+      <_fillTag {..._omit(props.fill as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_ColorTokenSwatch_span_7b535e6e_0", props.fill?.className].filter(Boolean).join(" ")} />
+    </_rootTag>
+  );
+});
+
+export type ColorTokenSwatchProps = BaseColorTokenSwatchProps;
+export const ColorTokenSwatch = React.memo(_ColorTokenSwatch);
+
+export type BaseColorSaveTokenBtnProps = {
+  active?: boolean;
+  root?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.ButtonHTMLAttributes<HTMLButtonElement>;
+  className?: string;
+  style?: React.CSSProperties;
+  $$scopeClassName?: string;
+  children?: React.ReactNode;
+};
+
+const _ColorSaveTokenBtn = React.forwardRef<HTMLElement, BaseColorSaveTokenBtnProps>(function _ColorSaveTokenBtn(props, ref) {
+  const _rootTag = (props.root?.as ?? "button") as React.ElementType;
+  const rootClasses = ["_pc_ColorSaveTokenBtn_button_84597a00_0", props.active ? "v-active" : "", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  return (
+    <_rootTag ref={ref as React.Ref<never>} type="button" {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
+      {props.children}
+    </_rootTag>
+  );
+});
+
+export type ColorSaveTokenBtnProps = BaseColorSaveTokenBtnProps;
+export const ColorSaveTokenBtn = React.memo(_ColorSaveTokenBtn);
+

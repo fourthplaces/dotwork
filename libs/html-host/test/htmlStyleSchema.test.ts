@@ -99,9 +99,13 @@ describe('Declarative HTML Style Schema (Slice 4)', () => {
       assert.equal(hCtrl.unit, '%');
     }
 
-    // Fill protects gradients by using a text input instead of clobbering with hex color
+    // Fill preserves gradients inside the unified Figma color+gradient picker (`allowGradient: true`)
     const bgCtrl = byId['pc.html.fill'].controls.find((c) => c.id === 'pc.html.background');
-    assert.equal(bgCtrl?.kind, 'text');
+    assert.equal(bgCtrl?.kind, 'color');
+    if (bgCtrl?.kind === 'color') {
+      assert.equal(bgCtrl.allowGradient, true);
+      assert.match(bgCtrl.value, /^linear-gradient\(/);
+    }
     const radiusCtrl = byId['pc.html.fill'].controls.find((c) => c.id === 'pc.html.border-radius');
     if (radiusCtrl?.kind === 'number') {
       assert.equal(radiusCtrl.tokenChips?.[0].name, 'theme.radiusLg');

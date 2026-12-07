@@ -10,7 +10,6 @@ import type {
 import {
   InspectorActionBtn,
   InspectorAngleField,
-  InspectorColorChip,
   InspectorEmptyState,
   InspectorLabel,
   InspectorLinkToggle,
@@ -30,14 +29,17 @@ import {
   InspectorSegmentedOption,
   InspectorSelect,
   InspectorSlider,
-  InspectorSwatchBtn,
-  InspectorSwatchGrid,
   InspectorTextInput,
   InspectorToggle,
   InspectorTokenChip,
   InspectorTokenChipBar,
   InspectorValue,
 } from '../../studio-ui.dotproj/pc/inspector-controls.pc.tsx';
+import {
+  ColorPickerControl,
+  type SaveColorTokenRequest,
+  type SaveColorTokenResult,
+} from './ColorPickerControl.tsx';
 
 export type InspectorViewProps = {
   sections: InspectorSectionSpec[];
@@ -51,6 +53,12 @@ export type InspectorViewProps = {
   onToggleLock?: (targetId: string | null, controlId: string, locked: boolean) => void;
   /** Fires when the user starts or finishes dragging/scrubbing a dial (for human-AI politeness). */
   onControlDragStateChange?: (controlId: string, dragging: boolean) => void;
+  /** Persist a new color/gradient token into the project's canonical token file. */
+  onSaveColorToken?: (
+    req: SaveColorTokenRequest,
+  ) => Promise<SaveColorTokenResult | void> | SaveColorTokenResult | void;
+  /** Display name of the canonical token file (e.g. `tokens.pc`, `groove-theme.pc`). */
+  colorTokenTargetLabel?: string | null;
 };
 
 type LabelOrigin = 'none' | 'local' | 'override' | 'token' | 'inherited';
@@ -485,10 +493,20 @@ function ColorControlRow(props: {
   onChange: InspectorViewProps['onChange'];
   onReset?: InspectorViewProps['onReset'];
   onToggleLock?: InspectorViewProps['onToggleLock'];
+  onControlDragStateChange?: InspectorViewProps['onControlDragStateChange'];
+  onSaveColorToken?: InspectorViewProps['onSaveColorToken'];
+  colorTokenTargetLabel?: string | null;
 }) {
-  const { targetId, control, onChange, onReset, onToggleLock } = props;
-  const pickSeqRef = useRef(0);
-  const currentHex = control.value.toLowerCase();
+  const {
+    targetId,
+    control,
+    onChange,
+    onReset,
+    onToggleLock,
+    onControlDragStateChange,
+    onSaveColorToken,
+    colorTokenTargetLabel,
+  } = props;
 
   return (
     <InspectorRow
@@ -510,7 +528,12 @@ function ColorControlRow(props: {
               />
             ) : null}
             {(() => {
-              const lp = buildLabelProvenanceAttrs(control.provenance, targetId, control.id, onReset);
+              const lp = buildLabelProvenanceAttrs(
+                control.provenance,
+                targetId,
+                control.id,
+                onReset,
+              );
               return (
                 <InspectorLabel
                   locked={Boolean(control.locked)}
@@ -524,83 +547,15 @@ function ColorControlRow(props: {
             })()}
           </>
         }
-        right={
-          <InspectorColorChip
-            root={{ title: 'Choose color' }}
-            dot={{ style: { background: control.value } }}
-            hex={control.value.toUpperCase()}
-            nativeInput={
-              <input
-                type="color"
-                value={control.value}
-                style={{
-                  position: 'absolute',
-                  inset: 0,
-                  opacity: 0,
-                  width: '100%',
-                  height: '100%',
-                  cursor: 'pointer',
-                }}
-                onClick={() => {
-                  pickSeqRef.current += 1;
-                }}
-                onChange={(e) => {
-                  onChange(
-                    targetId,
-                    control.id,
-                    e.target.value,
-                    `${targetId ?? 'scene'}:${control.id}:${pickSeqRef.current}`,
-                  );
-                }}
-              />
-            }
-          />
-        }
       />
-      {control.tokenSwatches && control.tokenSwatches.length > 0 ? (
-        <InspectorSwatchGrid root={{ 'data-testid': `inspector-token-swatches-${control.id}` }}>
-          {control.tokenSwatches.map((tok) => {
-            const active = tok.value.toLowerCase() === currentHex;
-            return (
-              <InspectorSwatchBtn
-                key={tok.ref}
-                active={active}
-                root={{
-                  style: { background: tok.value },
-                  title: `${tok.name} · ${tok.value.toUpperCase()}`,
-                  'aria-label': `${control.label} token ${tok.name}`,
-                  'aria-pressed': active,
-                  onClick: () =>
-                    onChange(
-                      targetId,
-                      control.id,
-                      control.id.startsWith('pc.') ? tok.ref : tok.value,
-                    ),
-                }}
-              />
-            );
-          })}
-        </InspectorSwatchGrid>
-      ) : control.swatches && control.swatches.length > 0 ? (
-        <InspectorSwatchGrid>
-          {control.swatches.map((hex) => {
-            const active = hex.toLowerCase() === currentHex;
-            return (
-              <InspectorSwatchBtn
-                key={hex}
-                active={active}
-                root={{
-                  style: { background: hex },
-                  title: hex.toUpperCase(),
-                  'aria-label': `${control.label} ${hex}`,
-                  'aria-pressed': active,
-                  onClick: () => onChange(targetId, control.id, hex),
-                }}
-              />
-            );
-          })}
-        </InspectorSwatchGrid>
-      ) : null}
+      <ColorPickerControl
+        targetId={targetId}
+        control={control}
+        onChange={onChange}
+        onControlDragStateChange={onControlDragStateChange}
+        onSaveColorToken={onSaveColorToken}
+        colorTokenTargetLabel={colorTokenTargetLabel}
+      />
     </InspectorRow>
   );
 }
@@ -1874,6 +1829,9 @@ export function InspectorView(props: InspectorViewProps) {
             onChange={props.onChange}
             onReset={props.onReset}
             onToggleLock={props.onToggleLock}
+            onControlDragStateChange={props.onControlDragStateChange}
+            onSaveColorToken={props.onSaveColorToken}
+            colorTokenTargetLabel={props.colorTokenTargetLabel}
           />
         );
       case 'toggle':

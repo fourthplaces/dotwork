@@ -10,8 +10,16 @@ import React, {
 import { createMachine, type Stamped } from '@fourthplaces/machine';
 import { MachineProvider } from '@fourthplaces/machine/react';
 import { loadCodeModule } from '@dotwork/code-runtime';
-import { ShortcutsModal } from '@dotwork/ui';
+import {
+  ShortcutsModal,
+  type SaveColorTokenRequest,
+  type SaveColorTokenResult,
+} from '@dotwork/ui';
 import { formatAgentStepBadge } from './session/agentUi.ts';
+import {
+  buildSaveColorTokenPlan,
+  resolveCanonicalColorTokenTarget,
+} from './session/pcColorTokens.ts';
 import {
   captureLivePcScreenMap,
   createLiveCssOverlayController,
@@ -61,7 +69,7 @@ import {
 } from './app/inspector.ts';
 import { rootReducer } from './app/reducer.ts';
 import { selectActiveProject, selectInspectorSections } from './app/selectors.ts';
-import type { ProjectSummary } from './domains/workspace/state.ts';
+import type { ProjectSummary, RightPanelTab } from './domains/workspace/state.ts';
 import { catalogEngine, type CatalogEngineDeps } from './domains/catalog/engine.ts';
 import { stageEngine, type StageEngineDeps } from './domains/stage/engine.ts';
 import {
@@ -545,10 +553,10 @@ export interface DotworkStudioProps {
   activeEngineId?: string | null;
   /** Called when the user switches rendering engines from the left sidebar Engine dropdown. */
   onSelectEngine?: (engineId: string) => void;
-  /** Optional initial right sidebar tab (`'design'` or `'chat'`), preserved across studio reloads. */
-  initialRightTab?: 'chat' | 'design';
-  /** Called whenever the user switches the right sidebar tab (`'design'` <-> `'chat'`). */
-  onRightTabChange?: (tab: 'chat' | 'design') => void;
+  /** Optional initial right sidebar tab (`'design' | 'properties' | 'chat'`), preserved across studio reloads. */
+  initialRightTab?: RightPanelTab;
+  /** Called whenever the user switches the right sidebar tab (`'design' | 'properties' | 'chat'`). */
+  onRightTabChange?: (tab: RightPanelTab) => void;
   /**
    * Explicit opt-in for live Paperclip self-host CSS HMR (e.g. when the host verifies the open
    * workspace is Dotwork Studio's own `libs/ui/src/studio-ui.dotproj`). Defaults to `false`.
@@ -1434,9 +1442,12 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
       if (project.pcPath && project.pcPath !== s.session.activePcPath) {
         machine.dispatch({ type: 'session/activePcPathChanged', path: project.pcPath });
       }
-      const targetTab = hideChat ? 'design' : initialRightTab;
+      const targetTab =
+        hideChat && initialRightTab === 'chat' ? 'design' : initialRightTab;
       if (targetTab && s.workspace.rightPanelTab !== targetTab) {
         machine.dispatch({ type: 'ui/rightTabSelected', tab: targetTab });
+      } else if (hideChat && s.workspace.rightPanelTab === 'chat') {
+        machine.dispatch({ type: 'ui/rightTabSelected', tab: 'design' });
       }
       const wantLeft = layout === 'full';
       const wantRight = layout !== 'canvas';
@@ -2685,6 +2696,80 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
       [sessionClient, machine, handleSelectPcPage],
     );
 
+    const handleSaveColorToken = useCallback(
+      async (req: SaveColorTokenRequest): Promise<SaveColorTokenResult | void> => {
+        if (!sessionClient) return;
+        const st = machine.getState();
+        const activePcPath =
+          st.session.activePcPath ??
+          st.session.pcTree?.entry ??
+          st.stage.pcInterface?.entry ??
+          projectRef.current.pcPath ??
+          null;
+        const target = resolveCanonicalColorTokenTarget(
+          st.stage.pcInterface,
+          st.session.pcPages,
+          activePcPath,
+        );
+        if (!target) return;
+        const plan = buildSaveColorTokenPlan({
+          rawName: req.name,
+          colorValue: req.value,
+          target,
+          iface: st.stage.pcInterface,
+        });
+        if (!plan) return;
+
+        const snap = await sessionClient.mutatePc(
+          target.filePath,
+          [plan.tokenOp],
+          'designer',
+          `Save color token ${plan.tokenName}`,
+        );
+        syncSnapshotRef.current?.(snap);
+
+        if (plan.ensureImportOp && activePcPath && target.filePath !== activePcPath) {
+          const importSnap = await sessionClient.mutatePc(
+            activePcPath,
+            [plan.ensureImportOp],
+            'designer',
+            `Import ${target.displayFile}`,
+          );
+          syncSnapshotRef.current?.(importSnap);
+        }
+
+        if (activePcPath) {
+          const refreshedIface = await sessionClient
+            .getPcInterface(activePcPath)
+            .catch(() => null);
+          if (refreshedIface) {
+            machine.dispatch({
+              type: 'stage/pcInterfaceSynced',
+              pcInterface: refreshedIface,
+            });
+          }
+        }
+
+        // Bind the edited control to the newly saved token automatically for Paperclip controls
+        if (req.controlId.startsWith('pc.')) {
+          machine.dispatch({
+            type: 'ui/inspectorControlChanged',
+            targetId: req.targetId,
+            controlId: req.controlId,
+            value: plan.varRef,
+          });
+        }
+
+        recordRecentEdit({ kind: 'dial', target: `Token ${plan.refPath}`, value: req.value });
+        return {
+          name: plan.refPath,
+          ref: plan.varRef,
+          file: target.displayFile,
+        };
+      },
+      [sessionClient, machine, recordRecentEdit],
+    );
+
     const handleSendFeedback = useCallback(
       async (
         message: string,
@@ -2775,6 +2860,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
             focusFilesSearchNonce={shell.focusFilesSearchNonce}
             onSelectPcPage={sessionClient ? handleSelectPcPage : undefined}
             onCreatePcPage={sessionClient ? handleCreatePcPage : undefined}
+            onSaveColorToken={sessionClient ? handleSaveColorToken : undefined}
             onSendFeedback={sessionClient ? handleSendFeedback : undefined}
             onPreviewVariation={(id) => {
               void sessionClient?.previewVariation(id).catch(() => {});

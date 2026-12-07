@@ -1,4 +1,9 @@
-import type { DesignPopoverId, PreviewViewport, ProjectSummary } from './state.ts';
+import type {
+  DesignPopoverId,
+  PreviewViewport,
+  ProjectSummary,
+  RightPanelTab,
+} from './state.ts';
 
 export type WorkspaceEvent =
   | {
@@ -11,7 +16,7 @@ export type WorkspaceEvent =
   | { type: 'ui/projectOpened'; projectId: string }
   | { type: 'ui/homePressed' }
   | { type: 'ui/panelToggled'; side: 'left' | 'right' }
-  | { type: 'ui/rightTabSelected'; tab: 'chat' | 'design' }
+  | { type: 'ui/rightTabSelected'; tab: RightPanelTab }
   | { type: 'ui/designPopoverToggled'; popover: DesignPopoverId | null }
   | { type: 'ui/panelsAllToggled' }
   | { type: 'ui/previewToggled'; active?: boolean }

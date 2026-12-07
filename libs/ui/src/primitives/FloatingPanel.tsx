@@ -13,7 +13,10 @@ export function FloatingPanel({ side, children, ariaLabel }: FloatingPanelProps)
     <FloatingPanelCard
       side={side}
       className="dw-floating-panel"
-      root={{ 'aria-label': ariaLabel }}
+      root={{
+        'aria-label': ariaLabel,
+        'data-floating-panel': side,
+      }}
     >
       {children}
     </FloatingPanelCard>

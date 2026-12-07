@@ -6,6 +6,7 @@
 import type { EngineCreator } from '@fourthplaces/machine';
 import type { DotworkState } from '../app/state.ts';
 import type { DotworkEvent } from '../app/events.ts';
+import type { RightPanelTab } from '../domains/workspace/state.ts';
 import { selectInspectorSections, selectSelectedEntity } from '../app/selectors.ts';
 import type { StudioRecentEdit, StudioTrigger } from './types.ts';
 
@@ -24,7 +25,7 @@ export type HostBridgeEngineDeps = {
   getProjectId?: () => string;
   enableSelfHostHmr?: boolean;
   onSelectionContext?: (ctx: HostSelectionContext) => void;
-  onRightTabChange?: (tab: 'chat' | 'design') => void;
+  onRightTabChange?: (tab: RightPanelTab) => void;
   onDirty?: () => void;
   onTriggersChange?: (triggers: StudioTrigger[]) => void;
   onSelectTrigger?: (triggerId: string) => void;
@@ -39,7 +40,7 @@ export const hostBridgeEngine: EngineCreator<DotworkState, DotworkEvent, HostBri
   let lastSelectionId: string | null = null;
   let lastTriggersKey = '';
   let lastActiveCanvas: string | null = null;
-  let lastRightTab: 'chat' | 'design' = initial.workspace.rightPanelTab;
+  let lastRightTab: RightPanelTab = initial.workspace.rightPanelTab;
   let lastControlVals = new Map<string, unknown>();
   let lastActiveVariantSig = '';
   let sawInitialSnap = false;
