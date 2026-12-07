@@ -26,8 +26,8 @@ pub fn damerau_levenshtein(a: &str, b: &str) -> usize {
     for i in 0..=n {
         dp[i * width] = i;
     }
-    for j in 0..=m {
-        dp[j] = j;
+    for (j, cell) in dp.iter_mut().enumerate().take(m + 1) {
+        *cell = j;
     }
 
     for i in 1..=n {

@@ -232,7 +232,7 @@ fn diff_components(old_doc: &Document, new_doc: &Document, changes: &mut Vec<Sem
                 0.0
             };
             let score = (sim + line_bonus + root_tag_bonus).min(1.0);
-            if score >= 0.65 && best.is_none_or(|(_, bs)| score > bs) {
+            if score >= 0.65 && best.map_or(true, |(_, bs)| score > bs) {
                 best = Some((ai, score));
             }
         }

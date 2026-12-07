@@ -12,6 +12,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use paperclip::ast::*;
+use paperclip::lower::{
+    collect_base_style_decls, collect_doc_tokens, collect_doc_types, collect_element_slots,
+    format_clean_number as format_num, index_discriminated_union_arms, literal_union_strings,
+    parse_hex_rgba, to_pascal_case as pascal_case, LoweredUnionArm,
+};
 use paperclip::semantic::PcGraph;
 use paperclip::serialize::format_expr;
 use paperclip::{extract_discriminated_union, is_literal_union, is_prop_derived_variant};
@@ -22,26 +27,6 @@ pub struct SwiftUiOutput {
     pub swift: String,
     pub emitted_types: Vec<String>,
     pub emitted_components: Vec<String>,
-}
-
-pub(crate) fn doc_types(doc: &Document) -> Vec<(Option<&str>, &TypeDecl)> {
-    let mut out: Vec<(Option<&str>, &TypeDecl)> = doc.types.iter().map(|t| (None, t)).collect();
-    for ns in &doc.namespaces {
-        for t in &ns.types {
-            out.push((Some(ns.name.as_str()), t));
-        }
-    }
-    out
-}
-
-pub(crate) fn doc_tokens(doc: &Document) -> Vec<(Option<&str>, &TokenDecl)> {
-    let mut out: Vec<(Option<&str>, &TokenDecl)> = doc.tokens.iter().map(|t| (None, t)).collect();
-    for ns in &doc.namespaces {
-        for t in &ns.tokens {
-            out.push((Some(ns.name.as_str()), t));
-        }
-    }
-    out
 }
 
 /// Compile a loaded [`PcGraph`] into idiomatic Swift 6 + SwiftUI source code.
@@ -68,7 +53,7 @@ struct SwiftCtx<'a> {
     emitted_components: Vec<String>,
     /// Named record structs that are arms of a discriminated union, storing their discriminator field
     /// name so the struct skips storing the redundant literal tag field (it exposes a computed `var`).
-    union_arm_discriminators: BTreeMap<(String, String), (String, String)>,
+    union_arms: BTreeMap<(String, String), LoweredUnionArm>,
     uses_simd: bool,
 }
 
@@ -79,38 +64,18 @@ impl<'a> SwiftCtx<'a> {
             token_refs: BTreeMap::new(),
             emitted_types: Vec::new(),
             emitted_components: Vec::new(),
-            union_arm_discriminators: BTreeMap::new(),
+            union_arms: BTreeMap::new(),
             uses_simd: false,
         }
     }
 
     fn compile(&mut self) -> Result<SwiftUiOutput, String> {
-        // 1. Scan for discriminated unions across all loaded files so record arms know their tag field.
-        for (file, doc) in &self.graph.documents {
-            for (_, td) in doc_types(doc) {
-                if let TypeExpr::Union { variants } = &td.ty {
-                    if let Some(du) = extract_discriminated_union(self.graph, file, variants) {
-                        for (idx, arm) in variants.iter().enumerate() {
-                            if let TypeExpr::Named { path } = arm {
-                                if let Some((arm_file, arm_td)) = self.graph.resolve_type(file, path)
-                                {
-                                    if let Some((tag, _, _)) = du.branches.get(idx) {
-                                        self.union_arm_discriminators.insert(
-                                            (arm_file, arm_td.name.clone()),
-                                            (du.discriminator.clone(), tag.clone()),
-                                        );
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        // 1. Index discriminated union arms via shared target-agnostic lowering IR.
+        self.union_arms = index_discriminated_union_arms(self.graph);
 
         // 2. Scan whether any prop or type uses `vec3` (needs `import simd`).
         for doc in self.graph.documents.values() {
-            for (_, td) in doc_types(doc) {
+            for (_, td) in collect_doc_types(doc) {
                 if type_expr_uses_vec3(&td.ty) {
                     self.uses_simd = true;
                 }
@@ -129,7 +94,7 @@ impl<'a> SwiftCtx<'a> {
         // 3. Emit design tokens for every file that declares tokens.
         let mut token_enums = String::new();
         for (file, doc) in &self.graph.documents {
-            let toks = doc_tokens(doc);
+            let toks = collect_doc_tokens(doc);
             if toks.is_empty() {
                 continue;
             }
@@ -166,7 +131,7 @@ impl<'a> SwiftCtx<'a> {
             let Some(doc) = self.graph.documents.get(file) else {
                 continue;
             };
-            for (_, td) in doc_types(doc) {
+            for (_, td) in collect_doc_types(doc) {
                 if !seen_type_names.insert(td.name.clone()) {
                     continue;
                 }
@@ -224,17 +189,15 @@ impl<'a> SwiftCtx<'a> {
 
         match &td.ty {
             TypeExpr::Record { fields } => {
-                let arm_disc = self
-                    .union_arm_discriminators
-                    .get(&(file.to_string(), td.name.clone()));
+                let arm_disc = self.union_arms.get(&(file.to_string(), td.name.clone()));
 
                 out.push_str(&format!("{vis}struct {name}: Equatable, Sendable {{\n"));
 
                 // Emit nested enums for any inline string-literal union fields
                 let mut nested_enum_names: BTreeMap<String, String> = BTreeMap::new();
                 for f in fields {
-                    if let Some((disc_name, _)) = arm_disc {
-                        if f.name == *disc_name {
+                    if let Some(arm) = arm_disc {
+                        if f.name == arm.discriminator {
                             continue;
                         }
                     }
@@ -259,10 +222,11 @@ impl<'a> SwiftCtx<'a> {
                 let mut init_params: Vec<String> = Vec::new();
                 let mut init_assigns: Vec<String> = Vec::new();
                 for f in fields {
-                    if let Some((disc_name, disc_val)) = arm_disc {
-                        if f.name == *disc_name {
+                    if let Some(arm) = arm_disc {
+                        if f.name == arm.discriminator {
                             out.push_str(&format!(
-                                "    {vis}var {disc_name}: String {{ \"{disc_val}\" }}\n"
+                                "    {vis}var {}: String {{ \"{}\" }}\n",
+                                arm.discriminator, arm.tag
                             ));
                             continue;
                         }
@@ -404,7 +368,7 @@ impl<'a> SwiftCtx<'a> {
         };
         let vis = if comp.is_public { "public " } else { "" };
         let name = sanitize_swift_type_name(&comp.name);
-        let slots = collect_slots(render);
+        let slots = collect_element_slots(render);
         let has_slot = !slots.is_empty();
 
         if has_slot {
@@ -1076,9 +1040,9 @@ impl<'a> SwiftCtx<'a> {
                             let entry_map: BTreeMap<&str, &Expr> =
                                 entries.iter().map(|(k, v)| (k.as_str(), v)).collect();
                             let disc_skip = self
-                                .union_arm_discriminators
+                                .union_arms
                                 .get(&(owner_file.clone(), td.name.clone()))
-                                .map(|(d, _)| d.as_str());
+                                .map(|arm| arm.discriminator.as_str());
                             let init_args = self.swift_record_init_args(
                                 file,
                                 &owner_file,
@@ -1328,47 +1292,6 @@ fn swift_color_literal(expr: &Expr) -> String {
     }
 }
 
-pub(crate) fn parse_hex_rgba(hex: &str) -> (f64, f64, f64, f64) {
-    let h = hex.trim().trim_start_matches('#');
-    let parse_byte = |s: &str| u8::from_str_radix(s, 16).unwrap_or(0) as f64 / 255.0;
-    match h.len() {
-        3 => {
-            let expand = |i: usize| {
-                let c = &h[i..i + 1];
-                parse_byte(&format!("{c}{c}"))
-            };
-            (expand(0), expand(1), expand(2), 1.0)
-        }
-        6 => (parse_byte(&h[0..2]), parse_byte(&h[2..4]), parse_byte(&h[4..6]), 1.0),
-        8 => (
-            parse_byte(&h[0..2]),
-            parse_byte(&h[2..4]),
-            parse_byte(&h[4..6]),
-            parse_byte(&h[6..8]),
-        ),
-        _ => (0.0, 0.0, 0.0, 1.0),
-    }
-}
-
-fn literal_union_strings(ty: &TypeExpr) -> Option<Vec<String>> {
-    match ty {
-        TypeExpr::Optional { inner } => literal_union_strings(inner),
-        TypeExpr::Union { variants } if is_literal_union(variants) => {
-            let opts: Vec<String> = variants
-                .iter()
-                .filter_map(|v| match v {
-                    TypeExpr::Literal {
-                        value: TypeLiteral::Str(s),
-                    } => Some(s.clone()),
-                    _ => None,
-                })
-                .collect();
-            if opts.is_empty() { None } else { Some(opts) }
-        }
-        _ => None,
-    }
-}
-
 fn type_expr_uses_vec3(ty: &TypeExpr) -> bool {
     match ty {
         TypeExpr::Primitive {
@@ -1385,41 +1308,6 @@ fn type_expr_uses_vec3(ty: &TypeExpr) -> bool {
     }
 }
 
-struct SlotInfo<'a> {
-    #[allow(dead_code)]
-    name: &'a str,
-    fallback: &'a [ChildNode],
-}
-
-fn collect_slots<'a>(el: &'a ElementNode) -> Vec<SlotInfo<'a>> {
-    let mut out = Vec::new();
-    for c in &el.children {
-        match c {
-            ChildNode::Slot { name, children, .. } => {
-                out.push(SlotInfo {
-                    name: name.as_str(),
-                    fallback: children.as_slice(),
-                });
-            }
-            ChildNode::Element(sub) => out.extend(collect_slots(sub)),
-            _ => {}
-        }
-    }
-    out
-}
-
-pub(crate) fn collect_base_style_decls(el: &ElementNode) -> BTreeMap<String, Expr> {
-    let mut map = BTreeMap::new();
-    for sb in &el.styles {
-        if sb.variant_combos.is_empty() && sb.pseudo.is_none() {
-            for d in &sb.declarations {
-                map.insert(d.name.clone(), d.value.clone());
-            }
-        }
-    }
-    map
-}
-
 fn token_enum_name_for_file(file: &str) -> String {
     let stem = file
         .rsplit('/')
@@ -1431,19 +1319,6 @@ fn token_enum_name_for_file(file: &str) -> String {
     } else {
         format!("{}Tokens", pascal_case(stem))
     }
-}
-
-pub(crate) fn pascal_case(s: &str) -> String {
-    s.split(|c: char| !c.is_ascii_alphanumeric())
-        .filter(|p| !p.is_empty())
-        .map(|part| {
-            let mut chars = part.chars();
-            match chars.next() {
-                Some(c) => format!("{}{}", c.to_ascii_uppercase(), chars.as_str()),
-                None => String::new(),
-            }
-        })
-        .collect()
 }
 
 fn sanitize_swift_type_name(name: &str) -> String {
@@ -1497,12 +1372,4 @@ fn escape_swift_str(s: &str) -> String {
     s.replace('\\', "\\\\")
         .replace('"', "\\\"")
         .replace('\n', "\\n")
-}
-
-pub(crate) fn format_num(n: f64) -> String {
-    if n.fract() == 0.0 && n.abs() < 1e12 {
-        format!("{}", n as i64)
-    } else {
-        format!("{n}")
-    }
 }

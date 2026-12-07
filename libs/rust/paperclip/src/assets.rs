@@ -182,7 +182,11 @@ fn build_emitted_asset(
         _ => file_rel.clone(),
     };
     let href = match policy.prefix.as_deref() {
-        Some(prefix) => format!("{}{}", prefix.trim_end_matches('/'), format!("/{}", file_rel.trim_start_matches('/'))),
+        Some(prefix) => format!(
+            "{}/{}",
+            prefix.trim_end_matches('/'),
+            file_rel.trim_start_matches('/')
+        ),
         None => file_rel,
     };
 

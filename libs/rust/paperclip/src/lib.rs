@@ -19,6 +19,7 @@ pub mod graph_mutate;
 pub mod index;
 pub mod infer;
 pub mod inspect;
+pub mod lower;
 pub mod mutate;
 pub mod outline;
 pub mod parser;

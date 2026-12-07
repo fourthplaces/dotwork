@@ -1450,8 +1450,11 @@ fn apply_graph_op_inner(
                     let doc = staged.documents.get_mut(&cur_file).expect("exists");
                     visit_instances_of_mut(before, &cur_file, doc, &f, component, &mut |el, _| {
                         el.children.retain(|c| {
-                            !matches!(c, ChildNode::Insert { name: n, .. } if n == name)
-                                && !(name == "children" && !matches!(c, ChildNode::Insert { .. }))
+                            let is_matching_insert =
+                                matches!(c, ChildNode::Insert { name: n, .. } if n == name);
+                            let is_implicit_children =
+                                name == "children" && !matches!(c, ChildNode::Insert { .. });
+                            !is_matching_insert && !is_implicit_children
                         });
                     });
                 }
@@ -4229,7 +4232,6 @@ fn rewrite_trigger_refs_in_doc(
             }
         }
     }
-    drop(rw_combos);
     for comp in &mut doc.components {
         for tr in &mut comp.transitions {
             if let Some(ref mut on_trig) = tr.on_trigger {

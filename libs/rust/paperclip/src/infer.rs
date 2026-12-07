@@ -357,6 +357,8 @@ pub struct ComponentInterface {
 #[serde(rename_all = "camelCase")]
 pub struct InferredToken {
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ref_path: Option<String>,
     pub inferred_type: InferredType,
     pub type_name: String,
     pub value: Value,
@@ -571,11 +573,12 @@ fn infer_graph_interface_inner(
 
     // 1. Collect all visible tokens with inferred types & resolved JSON values
     let mut tokens = Vec::new();
-    for (name, expr) in active_graph.collect_visible_tokens(&active_graph.entry) {
+    for (name, ref_path, expr) in active_graph.collect_visible_token_entries(&active_graph.entry) {
         let inferred_type = infer_type_from_expr(&expr);
         let type_name = inferred_type.as_type_name().to_string();
         tokens.push(InferredToken {
             name,
+            ref_path: Some(ref_path),
             inferred_type,
             type_name,
             value: expr_to_json_value(&expr),
@@ -1273,22 +1276,19 @@ fn walk_child_for_inference(
 }
 
 fn collect_nested_token_refs(expr: &Expr, prefix: &str, out: &mut BTreeMap<String, String>) {
-    match expr {
-        Expr::Map(entries) => {
-            for (k, v) in entries {
-                let path = if prefix.is_empty() {
-                    k.clone()
-                } else {
-                    format!("{prefix}.{k}")
-                };
-                if let Some(tok) = extract_token_ref_path(v) {
-                    out.insert(path, format!("var({tok})"));
-                } else {
-                    collect_nested_token_refs(v, &path, out);
-                }
+    if let Expr::Map(entries) = expr {
+        for (k, v) in entries {
+            let path = if prefix.is_empty() {
+                k.clone()
+            } else {
+                format!("{prefix}.{k}")
+            };
+            if let Some(tok) = extract_token_ref_path(v) {
+                out.insert(path, format!("var({tok})"));
+            } else {
+                collect_nested_token_refs(v, &path, out);
             }
         }
-        _ => {}
     }
 }
 
@@ -1463,11 +1463,9 @@ fn extract_constraints_from_decls_and_doc(
             .map(|c| graph.resolve_expr(file, &c.value))
     };
     let mut c = PropConstraints::default();
-    if let Some(v) = find_c("range") {
-        if let Expr::Range { min, max } = v {
-            c.min = min.as_f64();
-            c.max = max.as_f64();
-        }
+    if let Some(Expr::Range { min, max }) = find_c("range") {
+        c.min = min.as_f64();
+        c.max = max.as_f64();
     }
     if let Some(v) = find_c("min") {
         c.min = v.as_f64();

@@ -1178,8 +1178,8 @@ fn eval_pseudo_styles(
     out: &mut BTreeMap<String, BTreeMap<String, EvaluatedValue>>,
     resolved_tokens: &mut BTreeMap<String, Value>,
 ) {
-    let mut by_pseudo: BTreeMap<String, Vec<(usize, Option<Vec<String>>, &StyleBlock)>> =
-        BTreeMap::new();
+    type PseudoStyleEntry<'a> = (usize, Option<Vec<String>>, &'a StyleBlock);
+    let mut by_pseudo: BTreeMap<String, Vec<PseudoStyleEntry<'_>>> = BTreeMap::new();
     for st in raw_styles {
         let Some(ref pseudo) = st.pseudo else {
             continue;
