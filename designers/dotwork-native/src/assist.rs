@@ -5,7 +5,7 @@
 use gpui::Context;
 use serde_json::Value;
 
-use crate::{Project, undo};
+use crate::Project;
 
 pub enum Sender {
     You,
@@ -128,7 +128,9 @@ impl Project {
         stage.touch();
         drop(stage);
         let id = board.id;
-        self.record(name, undo::Op::Dials { board: id, values: before });
+        if let Some(u) = &mut self.undo {
+            u.record_dials(name, id, before);
+        }
         cx.notify();
     }
 }

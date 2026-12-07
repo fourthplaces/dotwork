@@ -43,7 +43,7 @@ pub fn install(app: AsyncApp) {
 pub struct Undo {
     manager: Retained<NSUndoManager>,
     target: Retained<NSObject>,
-    /// The last dial change recorded, so one slider drag is one undo step.
+    /// The last dial change recorded (its canvas and dial ids), so one drag is one undo step.
     last_param: Option<(u64, String, Instant)>,
 }
 
@@ -65,7 +65,7 @@ impl Undo {
 
     /// Record `op` as the way back from a change named `name`.
     pub fn record(&mut self, name: &str, op: Op) {
-        if !matches!(op, Op::Param { .. }) {
+        if !matches!(op, Op::Param { .. } | Op::Dials { .. }) {
             self.last_param = None;
         }
         let cell = RefCell::new(Some((name.to_owned(), op)));
@@ -88,16 +88,35 @@ impl Undo {
 
     /// Record a dial change unless it continues the last one (same dial, moments ago).
     pub fn record_param(&mut self, name: &str, board: u64, id: &str, before: Option<Value>) {
-        let now = Instant::now();
-        let continues = !self.is_reverting()
-            && self.last_param.as_ref().is_some_and(|(b, i, t)| *b == board && i == id && now - *t < COALESCE);
-        if continues {
-            if let Some(last) = &mut self.last_param {
-                last.2 = now;
-            }
-            return;
+        if !self.continues(board, id) {
+            self.record(name, Op::Param { board, id: id.to_owned(), value: before });
+            self.started(board, id);
         }
-        self.record(name, Op::Param { board, id: id.to_owned(), value: before });
-        self.last_param = (!self.is_reverting()).then(|| (board, id.to_owned(), now));
+    }
+
+    /// Record a change to several dials at once unless it continues the last one (the same
+    /// dials, moments ago), as a pad drag sends.
+    pub fn record_dials(&mut self, name: &str, board: u64, before: Vec<(String, Option<Value>)>) {
+        let ids = before.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>().join(" ");
+        if !self.continues(board, &ids) {
+            self.record(name, Op::Dials { board, values: before });
+            self.started(board, &ids);
+        }
+    }
+
+    fn continues(&mut self, board: u64, ids: &str) -> bool {
+        let now = Instant::now();
+        let reverting = self.is_reverting();
+        match &mut self.last_param {
+            Some((b, i, t)) if !reverting && *b == board && i == ids && now - *t < COALESCE => {
+                *t = now;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn started(&mut self, board: u64, ids: &str) {
+        self.last_param = (!self.is_reverting()).then(|| (board, ids.to_owned(), Instant::now()));
     }
 }

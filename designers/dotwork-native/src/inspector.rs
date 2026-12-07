@@ -16,9 +16,9 @@ use std::rc::Rc;
 
 use serde_json::{Value, json};
 
-use crate::model::{DialKind, format_number, hex, hex_of, normalize_hex, parse_number};
+use crate::model::{Dial, DialKind, format_number, hex, hex_of, normalize_hex, parse_number};
 use crate::assist::Sender;
-use crate::anim;
+use crate::{anim, pad};
 use crate::transition::{DURATION, Kind, MAX_BOUNCE, Transition, parse_ease};
 use crate::{FRAMES, Project};
 
@@ -146,6 +146,74 @@ impl Project {
     }
 
     /// The selected canvas: its name, which can be edited, and its frame.
+    /// Two dials that make one position, like a ball's across and down: both numbers side by
+    /// side over a pad to drag the point on. One drag is one undo step for both.
+    fn pad_row(&self, across: &Dial, x: Option<f64>, down: &Dial, y: Option<f64>, aspect: f32, cx: &mut Context<Self>) -> AnyElement {
+        let axis = |d: &Dial, v: Option<f64>| match &d.kind {
+            DialKind::Number { min, max, step, .. } => pad::Axis { value: v.unwrap_or(*min), min: *min, max: *max, step: *step },
+            _ => pad::Axis { value: 0., min: 0., max: 1., step: 0.01 },
+        };
+        let (ax, ay) = (axis(across, x), axis(down, y));
+        let (title, names) = pair_names(&across.label, &down.label);
+        let this = cx.entity().downgrade();
+        let ids = [across.id.clone(), down.id.clone()];
+        let undo_name = format!("Change {title}");
+        let set_both = Rc::new(move |values: [Option<f64>; 2], cx: &mut gpui::App| {
+            let (ids, name) = (ids.clone(), undo_name.clone());
+            this.update(cx, move |p, cx| {
+                let Some(i) = p.selected else { return };
+                let values = ids.into_iter().zip(values).map(|(id, v)| (id, v.map(|v| json!(v)))).collect();
+                p.set_dials(i, &name, values, cx);
+            })
+            .ok();
+        });
+        let field = |n: usize, dial: &Dial, a: pad::Axis| {
+            let unit = match &dial.kind {
+                DialKind::Number { unit, .. } => unit.clone(),
+                _ => None,
+            };
+            let other = if n == 0 { ay.value } else { ax.value };
+            let at = move |v: f64| if n == 0 { [Some(v), Some(other)] } else { [Some(other), Some(v)] };
+            let (slide, typed) = (set_both.clone(), set_both.clone());
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(scrub_field(
+                    &dial.id,
+                    &names[n],
+                    a.value,
+                    (a.min, a.max),
+                    Some(a.step),
+                    &format_number(a.value, a.step, unit.as_deref()),
+                    move |v, cx| slide(at(v), cx),
+                    move |text, cx| {
+                        if let Some(v) = parse_number(text) {
+                            typed(at(v.clamp(a.min, a.max)), cx);
+                        }
+                    },
+                ))
+        };
+        let (moved, reset) = (set_both.clone(), set_both.clone());
+        div()
+            .px(px(INSET))
+            .pb(px(6.))
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .child(div().flex().gap(px(6.)).child(field(0, across, ax)).child(field(1, down, ay)))
+            .child(pad::pad(
+                &format!("{}-{}", across.id, down.id),
+                aspect,
+                ax,
+                ay,
+                cx,
+                move |x, y, cx| moved([Some(x), Some(y)], cx),
+                // Back to what the station says.
+                move |cx| reset([None, None], cx),
+            ))
+            .into_any_element()
+    }
+
     fn canvas_header(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let i = self.selected.expect("header only with a selection");
         let board = &self.boards[i];
@@ -220,10 +288,25 @@ impl Project {
             overrides.get(&dial.id).cloned().or_else(|| plan.pass(&dial.node).and_then(|p| p.value(&dial.param)).cloned())
         };
 
+        let aspect = self.selected.map_or(1., |i| {
+            let [_, _, w, h] = self.boards[i].world;
+            (h / w.max(1.)).clamp(0.5, 1.)
+        });
         for group in &self.look.groups {
             out.push(rule());
             out.push(heading(&group.title));
-            for dial in &group.dials {
+            let mut paired = false;
+            for (k, dial) in group.dials.iter().enumerate() {
+                if std::mem::take(&mut paired) {
+                    continue;
+                }
+                // Two dials that make one position get a pad.
+                if let Some(down) = group.dials.get(k + 1).filter(|d| pair(dial, d)) {
+                    let value = |d: &crate::model::Dial| current(d).as_ref().and_then(Value::as_f64);
+                    out.push(self.pad_row(dial, value(dial), down, value(down), aspect, cx));
+                    paired = true;
+                    continue;
+                }
                 let value = current(dial);
                 let id = dial.id.clone();
                 let set = {
@@ -1323,6 +1406,32 @@ fn value_box(key: &str, shown: &str, width: f32, on_type: impl Fn(&str, &mut gpu
         .on_click(move |_, _, cx| set_editing(Some(key.clone()), cx))
         .child(div().w_full().text_size(px(12.)).text_color(system_color(SystemColor::Label)).child(shown.to_owned()))
         .into_any_element()
+}
+
+/// Whether `a` and `b` are one position's two numbers: ids that end in X and Y on one stem.
+fn pair(a: &Dial, b: &Dial) -> bool {
+    let number = |d: &Dial| matches!(d.kind, DialKind::Number { .. });
+    match (a.id.strip_suffix('X'), b.id.strip_suffix('Y')) {
+        (Some(x), Some(y)) => !x.is_empty() && x == y && number(a) && number(b),
+        _ => false,
+    }
+}
+
+/// A pair's shared name and each axis's own: "Ball across" and "Ball down" are Ball, Across
+/// and Down. Labels with nothing in common keep their whole labels.
+fn pair_names(a: &str, b: &str) -> (String, [String; 2]) {
+    let (wa, wb): (Vec<&str>, Vec<&str>) = (a.split_whitespace().collect(), b.split_whitespace().collect());
+    let shared = wa.iter().zip(&wb).take_while(|(x, y)| x.eq_ignore_ascii_case(y)).count();
+    let rest = |w: &[&str], whole: &str| {
+        let r = w[shared..].join(" ");
+        if r.is_empty() || shared == 0 {
+            return whole.to_owned();
+        }
+        let mut c = r.chars();
+        c.next().map_or(r.clone(), |f| f.to_uppercase().chain(c).collect())
+    };
+    let title = if shared == 0 { format!("{a} and {b}") } else { wa[..shared].join(" ") };
+    (title, [rest(&wa, a), rest(&wb, b)])
 }
 
 fn fresh_seed() -> String {

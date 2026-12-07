@@ -10,6 +10,7 @@ mod frame_clock;
 mod inspector;
 mod model;
 mod new_canvas;
+mod pad;
 mod plane;
 mod recent;
 mod stage;
