@@ -843,6 +843,8 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
       [],
     );
     const syncSnapshotRef = useRef<((snap: StudioSessionSnapshot) => void) | null>(null);
+    const projectRef = useRef(project);
+    projectRef.current = project;
 
     const machine = useMemo(() => {
       const kept: Stamped<DotworkEvent>[] = [];
@@ -1175,8 +1177,6 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
       });
     }, [project.id, project.renderModuleId, sessionClient, bookLoader, initialSnapshot, shell.machineBump]);
 
-    const projectRef = useRef(project);
-    projectRef.current = project;
     machineRef.current = machine;
     const disposedMachineRef = useRef<typeof machine | null>(null);
 

@@ -5251,8 +5251,8 @@ public component {comp_name} {{\n\
         paperclip::evaluate_node_by_id(&graph, target, &ctx)
     }
 
-    /// Tier 2 on-demand Designer node inspection (`paperclip::inspect_node`) keyed by canonical
-    /// opaque `virt_id` (or `frame:N` shorthand) and stamped with the session's monotonic `rev`.
+    /// Tier 2 on-demand Designer node inspection (`paperclip::inspect_node_with_registry`) keyed by
+    /// canonical opaque `virt_id` (or `frame:N` shorthand) and stamped with the session's monotonic `rev`.
     pub fn pc_inspect_node(
         &self,
         session_id: &str,
@@ -5260,32 +5260,37 @@ public component {comp_name} {{\n\
         virt_id: &str,
         active_variants: &[String],
     ) -> Result<paperclip::InspectedNode, String> {
-        let (rev, graph) = {
+        let (rev, graph, engine_files) = {
             let mut guard = self.sessions.write().expect("session lock");
             let s = guard
                 .get_mut(session_id)
                 .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
             let rev = s.rev;
             let files = s.effective_pc_files();
+            let engine_files = s.workspace.text_map_under("engines/");
             let entry = resolve_pc_entry_path(&s.pc_entries, &files, entry_path)?;
             let mut loader = paperclip::MemoryFileLoader::default();
             for (k, v) in files {
                 loader = loader.with_file(k, v);
             }
             let graph = paperclip::PcGraph::load_cached(&entry, &loader, &mut s.pc_ast_cache)?;
-            (rev, graph)
+            (rev, graph, engine_files)
         };
+        let reg = session_engine_registry(&engine_files);
+        let schemas = reg.schema_registry();
         let variant_set: std::collections::BTreeSet<String> =
             active_variants.iter().cloned().collect();
-        let mut inspected = paperclip::inspect_node(&graph, virt_id, &variant_set)?;
+        let mut inspected =
+            paperclip::inspect_node_with_registry(&graph, virt_id, &variant_set, Some(&schemas))?;
         inspected.revision = rev;
         Ok(inspected)
     }
 
-    /// Copy-on-Write *Override in this instance*: clones the defining component's fallback
-    /// children for `(instance_id, slot_name)` (across imports if needed) into an explicit
-    /// `insert <slot_name> { ... }` on the instance via an undoable `MutationOp::OverrideSlot`,
-    /// returning `(rev, outcome, id_remap)` so Studio selection follows the newly editable node.
+    /// Copy-on-Write *Override in this instance*: materializes the defining component's fallback
+    /// children for `(instance_id, slot_name)` (substituting props and qualifying/inlining
+    /// cross-file tokens, mixins, and components) into an explicit `insert <slot_name> { ... }`
+    /// on the instance via an undoable `MutationOp::OverrideSlot`, returning `(rev, outcome, id_remap)`
+    /// so Studio selection follows the newly editable node.
     pub fn pc_override_slot_with_fallback(
         &self,
         session_id: &str,
@@ -5313,32 +5318,25 @@ public component {comp_name} {{\n\
             let inst_el = find_element_in_doc_by_id(doc, instance_id).ok_or_else(|| {
                 format!("Instance \"{instance_id}\" not found in pc/{entry}.")
             })?;
-            let (_def_file, def_comp) =
+            let (def_file, def_comp) =
                 paperclip::expand::resolve_instance_component(&graph, &entry, inst_el)
                     .ok_or_else(|| {
                         format!("Could not resolve component definition for \"{}\".", inst_el.tag)
                     })?;
-            let declared = paperclip::expand::collect_declared_slots(def_comp);
-            let slot_decl = declared
-                .iter()
-                .find(|sl| sl.name == slot_name)
-                .ok_or_else(|| {
-                    format!(
-                        "Slot \"{slot_name}\" is not declared on component \"{}\".",
-                        def_comp.name
-                    )
-                })?;
 
-            let cloned: Vec<paperclip::ChildNode> = if slot_decl.fallback_children.is_empty() {
+            let materialized = paperclip::materialize_slot_fallback(
+                &graph, &entry, inst_el, &def_file, def_comp, slot_name,
+            )?;
+            let cloned: Vec<paperclip::ChildNode> = if materialized.is_empty() {
                 vec![paperclip::ChildNode::Text {
-                    id: format!("txt:ov:{instance_id}:{slot_name}"),
+                    id: String::new(),
                     name: None,
                     value: paperclip::Expr::Str(slot_name.to_string()),
                     styles: Vec::new(),
                     span: paperclip::Span::default(),
                 }]
             } else {
-                slot_decl.fallback_children.to_vec()
+                materialized
             };
             (entry, old_tree, cloned)
         };
@@ -9520,13 +9518,24 @@ fn find_element_in_doc_by_id<'a>(
     None
 }
 
-/// Structurally diff two `PcLayerTree`s before and after an AST mutation (such as `RenameNode` or
-/// `OverrideSlot`) to produce an explicit `old_virt_id -> new_virt_id` remap table so Studio's
-/// selection follows edited/materialized nodes deterministically.
+/// Structurally diff two `PcLayerTree`s before and after an AST mutation (such as `RenameNode`,
+/// `OverrideSlot`, or clearing a filled slot) to produce an explicit `old_virt_id -> new_virt_id`
+/// remap table so Studio's selection follows edited/materialized/reset nodes deterministically.
 fn compute_layer_tree_id_remap(
     old_tree: &paperclip::PcLayerTree,
     new_tree: &paperclip::PcLayerTree,
 ) -> BTreeMap<String, String> {
+    fn remap_subtree_to(
+        nodes: &[paperclip::PcLayerNode],
+        target_virt_id: &str,
+        out: &mut BTreeMap<String, String>,
+    ) {
+        for node in nodes {
+            out.insert(node.virt_id.clone(), target_virt_id.to_string());
+            remap_subtree_to(&node.children, target_virt_id, out);
+        }
+    }
+
     fn diff_lists(
         old_nodes: &[paperclip::PcLayerNode],
         new_nodes: &[paperclip::PcLayerNode],
@@ -9538,9 +9547,8 @@ fn compute_layer_tree_id_remap(
                     if o.virt_id != n.virt_id {
                         out.insert(o.virt_id.clone(), n.virt_id.clone());
                     }
-                    // When an InstanceSlot transitions from Fallback/Empty -> Filled, also remap
-                    // the slot's fallback preview children (and empty slot itself -> first child)
-                    // so Copy-on-Write selection lands directly on the newly editable node!
+                    // When an InstanceSlot transitions from Empty -> Filled, remap the slot
+                    // itself to its first materialized child so CoW selection lands on editable content.
                     if o.kind == paperclip::PcLayerKind::Insert
                         && o.slot_state == Some(paperclip::SlotState::Empty)
                         && n.slot_state == Some(paperclip::SlotState::Filled)
@@ -9548,6 +9556,37 @@ fn compute_layer_tree_id_remap(
                         if let Some(first) = n.children.first() {
                             out.insert(o.virt_id.clone(), first.virt_id.clone());
                         }
+                    }
+                    // When an InstanceSlot transitions Filled -> Fallback/Empty (cleared/reset),
+                    // remap any removed caller-inserted descendant back to the owning InstanceSlot!
+                    if o.kind == paperclip::PcLayerKind::Insert
+                        && o.slot_state == Some(paperclip::SlotState::Filled)
+                        && matches!(
+                            n.slot_state,
+                            Some(paperclip::SlotState::Fallback | paperclip::SlotState::Empty)
+                        )
+                    {
+                        remap_subtree_to(&o.children, &n.virt_id, out);
+                        continue;
+                    }
+                    // When an InstanceSlot transitions Fallback -> Filled with differing child counts,
+                    // pair by index for overlapping children and remap any extras to the slot/first child.
+                    if o.kind == paperclip::PcLayerKind::Insert
+                        && o.slot_state == Some(paperclip::SlotState::Fallback)
+                        && n.slot_state == Some(paperclip::SlotState::Filled)
+                        && o.children.len() != n.children.len()
+                    {
+                        let paired = o.children.len().min(n.children.len());
+                        diff_lists(&o.children[..paired], &n.children[..paired], out);
+                        if o.children.len() > paired {
+                            let fallback_target = n
+                                .children
+                                .first()
+                                .map(|c| c.virt_id.as_str())
+                                .unwrap_or(n.virt_id.as_str());
+                            remap_subtree_to(&o.children[paired..], fallback_target, out);
+                        }
+                        continue;
                     }
                     diff_lists(&o.children, &n.children, out);
                 }
@@ -9768,5 +9807,101 @@ mod brushwork_bundle_tests {
         // page.pc was NOT silently mutated mid-typing
         let page_still = store.read_pc_file(&sid, "page.pc").unwrap().unwrap();
         assert!(page_still.contains("ui.Card"));
+    }
+
+    #[test]
+    fn pc_inspect_and_override_slot_with_fallback_remaps_and_resets_cleanly() {
+        let store = test_session_store();
+        let (sid, _, _) = store
+            .open_session(OpenSessionInput {
+                title: Some("Inspect CoW Test".into()),
+                engine: Some("html".into()),
+                ..OpenSessionInput::default()
+            })
+            .expect("open session");
+
+        let tok_pc = "target html\npublic token accent #4f46e5\n";
+        let ui_pc = "target html\nimport \"./tokens.pc\" as t\npublic component Card {\n  prop label = \"Fallback\"\n  render div cardRoot {\n    style {\n      color: var(t.accent)\n    }\n    slot body {\n      span fallbackSpan {\n        style { color: var(t.accent) }\n        text label\n      }\n    }\n  }\n}\n";
+        let page_pc = "target html\nimport \"./tokens.pc\" as theme\nimport \"./ui.pc\" as ui\npublic component Page {\n  render main host {\n    ui.Card hero(label: \"Live Title\") {\n      style { padding: 8px }\n    }\n  }\n}\n";
+
+        store.write_pc_file(&sid, "tokens.pc", tok_pc, "designer").unwrap();
+        store.write_pc_file(&sid, "ui.pc", ui_pc, "designer").unwrap();
+        store.write_pc_file(&sid, "page.pc", page_pc, "designer").unwrap();
+
+        let tree = store.pc_layer_tree(&sid, Some("page.pc")).expect("layer tree");
+        let page_node = &tree.nodes[0];
+        let hero_inst = &page_node.children[0];
+        let body_slot = &hero_inst.children[0];
+        let fb_span = &body_slot.children[0];
+        let fb_text = &fb_span.children[0];
+
+        // 1. Inspect instance: inherited root style is tagged InheritedComponentStyle; local style is BaseStyle
+        let inst_insp = store
+            .pc_inspect_node(&sid, Some("page.pc"), &hero_inst.virt_id, &[])
+            .expect("inspect instance");
+        assert!(matches!(
+            inst_insp.styles["color"].origin,
+            paperclip::PropertyOrigin::InheritedComponentStyle { ref component, .. } if component == "Card"
+        ));
+        assert!(matches!(
+            inst_insp.styles["padding"].origin,
+            paperclip::PropertyOrigin::BaseStyle { .. }
+        ));
+
+        // 2. Inspect fallback text: read-only, fallback preview, prop substituted to "Live Title"
+        let fb_insp = store
+            .pc_inspect_node(&sid, Some("page.pc"), &fb_text.virt_id, &[])
+            .expect("inspect fallback text");
+        assert!(fb_insp.is_read_only);
+        assert!(fb_insp.is_fallback_preview);
+        assert_eq!(fb_insp.text.as_ref().unwrap().value, json!("Live Title"));
+        let sinfo = fb_insp.slot_info.as_ref().unwrap();
+        assert!(sinfo.can_override_in_instance);
+
+        // 3. Copy-on-Write materialize fallback into caller file + check id_remap follows the selected fallback text!
+        let (_rev, _outcome, id_remap) = store
+            .pc_override_slot_with_fallback(
+                &sid,
+                Some("page.pc"),
+                &sinfo.owner_instance_source_id,
+                &sinfo.slot_name,
+                "designer",
+            )
+            .expect("override slot with fallback");
+        let page_after = store.read_pc_file(&sid, "page.pc").unwrap().unwrap();
+        assert!(page_after.contains("insert body"), "page.pc:\n{page_after}");
+        assert!(page_after.contains("\"Live Title\""), "prop substituted:\n{page_after}");
+        assert!(page_after.contains("var(theme.accent)"), "token alias rewritten:\n{page_after}");
+
+        let new_text_virt = id_remap
+            .get(&fb_text.virt_id)
+            .expect("fallback text virt_id remapped to editable caller text");
+        let edited_insp = store
+            .pc_inspect_node(&sid, Some("page.pc"), new_text_virt, &[])
+            .expect("inspect remapped text");
+        assert!(!edited_insp.is_read_only);
+        assert!(!edited_insp.is_fallback_preview);
+        assert_eq!(edited_insp.text.as_ref().unwrap().value, json!("Live Title"));
+
+        // 4. Reset slot (delete explicit insert): verify id_remap sends the removed child back to the InstanceSlot!
+        let tree_filled = store.pc_layer_tree(&sid, Some("page.pc")).unwrap();
+        let filled_slot = &tree_filled.nodes[0].children[0].children[0];
+        let insert_id = filled_slot.source_id.clone().expect("explicit insert id");
+        store
+            .mutate_pc_file(
+                &sid,
+                "page.pc",
+                &[paperclip::MutationOp::DeleteNode { node_id: insert_id }],
+                "designer",
+                Some("Reset body slot"),
+            )
+            .expect("reset slot");
+        let tree_reset = store.pc_layer_tree(&sid, Some("page.pc")).unwrap();
+        let reset_remap = compute_layer_tree_id_remap(&tree_filled, &tree_reset);
+        assert_eq!(
+            reset_remap.get(new_text_virt).map(String::as_str),
+            Some(filled_slot.virt_id.as_str()),
+            "resetting slot must remap deleted child back to owning InstanceSlot"
+        );
     }
 }

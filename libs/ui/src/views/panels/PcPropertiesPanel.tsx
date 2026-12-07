@@ -5,6 +5,9 @@ import { BadgePill, SidebarSectionPanel } from '../../studio-ui.dotproj/pc/primi
 import {
   DeclOriginCard,
   DeclProvenancePill,
+  InspectorNoticeActionBtn,
+  InspectorNoticeCard,
+  PseudoStateHeader,
   UsedByRow,
 } from '../../studio-ui.dotproj/pc/right-panel.pc.tsx';
 
@@ -50,6 +53,19 @@ export type PcInspectorWarningItem = {
   message: string;
 };
 
+export type PcInspectorDiagnosticItem = {
+  severity: 'error' | 'warning' | 'info';
+  code: string;
+  message: string;
+  hint?: string | null;
+  line?: number;
+};
+
+export type PcInspectorPseudoStyleGroup = {
+  pseudo: string;
+  styles: PcInspectorStyleItem[];
+};
+
 export type PcPropertiesPanelProps = {
   nodeId: string | null;
   nodeName: string;
@@ -57,6 +73,7 @@ export type PcPropertiesPanelProps = {
   activeVariantCombo?: string[];
   frameBounds?: PcInspectorFrameBounds | null;
   styles: PcInspectorStyleItem[];
+  pseudoStyles?: PcInspectorPseudoStyleGroup[];
   attributes: PcInspectorAttrItem[];
   usedBy: PcInspectorUsedByItem[];
   tokenSuggestions?: string[];
@@ -65,6 +82,7 @@ export type PcPropertiesPanelProps = {
   slotInfo?: PcInspectorSlotInfo | null;
   textValue?: string | null;
   warnings?: PcInspectorWarningItem[];
+  diagnostics?: PcInspectorDiagnosticItem[];
   onRenameNode?: (nodeId: string, nextName: string) => void;
   onSetFrameBounds?: (nodeId: string, bounds: PcInspectorFrameBounds) => void;
   onSetStyleDecl?: (nodeId: string, property: string, rawValue: string) => void;
@@ -229,6 +247,7 @@ export function PcPropertiesPanel(props: PcPropertiesPanelProps) {
     activeVariantCombo = [],
     frameBounds,
     styles,
+    pseudoStyles = [],
     attributes,
     usedBy,
     tokenSuggestions = [],
@@ -237,6 +256,7 @@ export function PcPropertiesPanel(props: PcPropertiesPanelProps) {
     slotInfo = null,
     textValue = null,
     warnings = [],
+    diagnostics = [],
     onRenameNode: rawOnRenameNode,
     onSetFrameBounds: rawOnSetFrameBounds,
     onSetStyleDecl: rawOnSetStyleDecl,
@@ -307,31 +327,18 @@ export function PcPropertiesPanel(props: PcPropertiesPanelProps) {
         </datalist>
       ) : null}
 
-      {/* Slot Context & Copy-on-Write Fallback Banner */}
+      {/* Slot Context & Copy-on-Write Fallback Banner (self-hosted in right-panel.pc) */}
       {slotInfo || isReadOnly ? (
-        <div
-          data-testid="pc-slot-banner"
-          style={{
-            margin: '6px 10px 4px',
-            padding: '8px 10px',
-            borderRadius: 8,
-            border: '1px solid var(--dw-border, rgba(255,255,255,0.12))',
-            background: isFallbackPreview
-              ? 'rgba(139, 92, 246, 0.08)'
-              : 'rgba(255, 255, 255, 0.03)',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: 6,
-            fontSize: 11,
-          }}
-        >
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
-            <span style={{ fontWeight: 600 }}>
-              {slotInfo
-                ? `${slotInfo.ownerComponentName}.${slotInfo.slotName}`
-                : 'Read-only Instance Shadow'}
-            </span>
-            {slotInfo ? (
+        <InspectorNoticeCard
+          tone={isFallbackPreview || slotInfo?.canOverrideInInstance ? 'slot' : 'neutral'}
+          root={{ 'data-testid': 'pc-slot-banner' }}
+          title={
+            slotInfo
+              ? `${slotInfo.ownerComponentName}.${slotInfo.slotName}`
+              : 'Read-only Instance Shadow'
+          }
+          badge={
+            slotInfo ? (
               <BadgePill tone="slot">
                 {slotInfo.state === 'fallback'
                   ? 'Default'
@@ -343,79 +350,70 @@ export function PcPropertiesPanel(props: PcPropertiesPanelProps) {
               </BadgePill>
             ) : (
               <BadgePill>Read-only</BadgePill>
-            )}
-          </div>
-          {isReadOnly ? (
-            <div style={{ opacity: 0.72, lineHeight: 1.4 }}>
-              {isFallbackPreview
-                ? 'Showing default slot content from the Main Component. Override in this instance to edit safely.'
-                : slotInfo
-                  ? 'Unfilled slot preview. Override in this instance to customize its content.'
-                  : 'This element belongs to the Main Component definition and is read-only here.'}
-            </div>
-          ) : null}
-          {slotInfo?.canOverrideInInstance && onOverrideSlot ? (
-            <button
-              type="button"
-              data-testid="pc-override-slot-btn"
-              onClick={() => onOverrideSlot(slotInfo.ownerInstanceSourceId, slotInfo.slotName)}
-              style={{
-                alignSelf: 'flex-start',
-                padding: '4px 9px',
-                borderRadius: 6,
-                border: '1px solid rgba(167, 139, 250, 0.45)',
-                background: 'rgba(139, 92, 246, 0.18)',
-                color: 'inherit',
-                fontSize: 11,
-                fontWeight: 500,
-                cursor: 'pointer',
-              }}
-            >
-              Override in this instance
-            </button>
-          ) : null}
-          {slotInfo?.canClearSlot && slotInfo.explicitInsertId && onResetSlot ? (
-            <button
-              type="button"
-              data-testid="pc-reset-slot-btn"
-              onClick={() => onResetSlot(slotInfo.explicitInsertId!, slotInfo.slotName)}
-              style={{
-                alignSelf: 'flex-start',
-                padding: '4px 9px',
-                borderRadius: 6,
-                border: '1px solid var(--dw-border, rgba(255,255,255,0.16))',
-                background: 'rgba(255, 255, 255, 0.05)',
-                color: 'inherit',
-                fontSize: 11,
-                cursor: 'pointer',
-              }}
-            >
-              Reset to default
-            </button>
-          ) : null}
-        </div>
+            )
+          }
+          body={
+            isReadOnly ? (
+              <div>
+                {isFallbackPreview
+                  ? 'Showing default slot content from the Main Component. Override in this instance to edit safely.'
+                  : slotInfo
+                    ? 'Unfilled slot preview. Override in this instance to customize its content.'
+                    : 'This element belongs to the Main Component definition and is read-only here.'}
+              </div>
+            ) : null
+          }
+          action={
+            slotInfo?.canOverrideInInstance && onOverrideSlot ? (
+              <InspectorNoticeActionBtn
+                primary
+                root={{
+                  'data-testid': 'pc-override-slot-btn',
+                  onClick: () => onOverrideSlot(slotInfo.ownerInstanceSourceId, slotInfo.slotName),
+                }}
+              >
+                Override in this instance
+              </InspectorNoticeActionBtn>
+            ) : slotInfo?.canClearSlot && slotInfo.explicitInsertId && onResetSlot ? (
+              <InspectorNoticeActionBtn
+                root={{
+                  'data-testid': 'pc-reset-slot-btn',
+                  onClick: () => onResetSlot(slotInfo.explicitInsertId!, slotInfo.slotName),
+                }}
+              >
+                Reset to default
+              </InspectorNoticeActionBtn>
+            ) : null
+          }
+        />
       ) : null}
 
-      {/* Node-scoped Slot / AST Warnings */}
+      {/* Node-scoped Slot Warnings & AST Diagnostics (self-hosted in right-panel.pc) */}
       {warnings.length > 0 ? (
-        <div
-          data-testid="pc-node-warnings"
-          style={{
-            margin: '4px 10px',
-            padding: '6px 9px',
-            borderRadius: 7,
-            border: '1px solid rgba(245, 158, 11, 0.35)',
-            background: 'rgba(245, 158, 11, 0.08)',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: 4,
-            fontSize: 11,
-          }}
-        >
-          {warnings.map((w, idx) => (
+        <InspectorNoticeCard
+          tone="warning"
+          root={{ 'data-testid': 'pc-node-warnings' }}
+          title="Slot Warning"
+          badge={<BadgePill>{warnings.length}</BadgePill>}
+          body={warnings.map((w, idx) => (
             <div key={`${w.kind}-${idx}`}>{w.message}</div>
           ))}
-        </div>
+        />
+      ) : null}
+
+      {diagnostics.length > 0 ? (
+        <InspectorNoticeCard
+          tone={diagnostics.some((d) => d.severity === 'error') ? 'error' : 'warning'}
+          root={{ 'data-testid': 'pc-node-diagnostics' }}
+          title={diagnostics.some((d) => d.severity === 'error') ? 'Node Error' : 'Node Diagnostic'}
+          badge={<BadgePill>{diagnostics.length}</BadgePill>}
+          body={diagnostics.map((d, idx) => (
+            <div key={`${d.code}-${idx}`}>
+              <span>{d.message}</span>
+              {d.hint ? <div style={{ opacity: 0.72, marginTop: 2 }}>{d.hint}</div> : null}
+            </div>
+          ))}
+        />
       ) : null}
 
       {/* Node Identity & Frame Bounds */}
@@ -651,6 +649,56 @@ export function PcPropertiesPanel(props: PcPropertiesPanelProps) {
           {styles.length === 0 && !addingStyle ? (
             <div style={{ fontSize: 11, opacity: 0.5 }}>No authored styles on this node</div>
           ) : null}
+        </SidebarSectionPanel>
+      ) : null}
+
+      {/* Pseudo-element & Pseudo-class Styles (:hover, ::placeholder, :focus-visible, etc.) */}
+      {pseudoStyles.length > 0 ? (
+        <SidebarSectionPanel
+          collapsed={Boolean(collapsedSections.pseudoStyles)}
+          toggleBtn={{ onClick: () => toggleSection('pseudoStyles') }}
+          chevron={<IconChevron open={!collapsedSections.pseudoStyles} />}
+          title="Pseudo States"
+          count={<BadgePill>{pseudoStyles.length}</BadgePill>}
+          body={{ style: { gap: '8px', padding: '4px 10px 10px' } }}
+        >
+          {pseudoStyles.map((group) => (
+            <div
+              key={group.pseudo}
+              data-testid={`pc-pseudo-group-${group.pseudo}`}
+              style={{ display: 'flex', flexDirection: 'column', gap: 4 }}
+            >
+              <PseudoStateHeader
+                selector={group.pseudo}
+                count={<BadgePill>{group.styles.length}</BadgePill>}
+              />
+              {group.styles.map((st) => (
+                <div
+                  key={`${group.pseudo}:${st.property}`}
+                  style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}
+                >
+                  <DeclProvenancePill
+                    origin={st.originKind}
+                    root={{ title: st.originSummary }}
+                  >
+                    {st.property}
+                  </DeclProvenancePill>
+                  <span
+                    style={{
+                      fontSize: 11,
+                      fontFamily: 'ui-monospace, SFMono-Regular, monospace',
+                      opacity: 0.85,
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
+                    {st.displayValue}
+                  </span>
+                </div>
+              ))}
+            </div>
+          ))}
         </SidebarSectionPanel>
       ) : null}
 

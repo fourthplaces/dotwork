@@ -63,7 +63,7 @@ pub struct DeclaredSlot<'a> {
 
 /// Warning emitted when an instance's slot fills are ambiguous or target an undeclared slot.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "camelCase")]
+#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum SlotFillWarning {
     /// Multiple `insert <name>` blocks on the same instance (renderer keeps the last one).
     DuplicateInsert { slot_name: String, insert_id: String },

@@ -513,6 +513,7 @@ export interface PcGraphInterface {
 
 export type PcPropertyOrigin =
   | { kind: 'baseStyle'; styleId: string }
+  | { kind: 'inheritedComponentStyle'; component: string; styleId: string }
   | { kind: 'variantStyle'; combo: string[]; styleId: string }
   | { kind: 'mixin'; mixinPath: string }
   | { kind: 'elementArg'; argName: string }
@@ -571,10 +572,12 @@ export interface PcInspectedNode {
   slotInfo?: PcInspectedSlotInfo | null;
   args: Record<string, PcEvaluatedValue>;
   styles: Record<string, PcEvaluatedValue>;
+  pseudoStyles?: Record<string, Record<string, PcEvaluatedValue>>;
   text?: PcEvaluatedValue | null;
   activeVariants?: string[];
   resolvedTokens?: Record<string, unknown>;
   warnings?: PcSlotFillWarning[];
+  diagnostics?: PcDiagnosticItem[];
 }
 
 export type PcExpr =

@@ -17,9 +17,10 @@ use crate::eval::{
     eval_expr_with_meta, substitute_expr, EvaluatedValue, PropBinding, PropertyOrigin,
 };
 use crate::expand::{
-    make_virt_id, partition_instance_slots, resolve_instance_component, CycleStack,
-    SlotFillWarning, SlotState,
+    collect_declared_slots, make_virt_id, partition_instance_slots, resolve_instance_component,
+    CycleStack, SlotFillWarning, SlotState,
 };
+use crate::schema::{validate_graph, Diagnostic, TargetSchema, TargetSchemaRegistry};
 use crate::semantic::PcGraph;
 use crate::tree::PcLayerKind;
 
@@ -74,6 +75,9 @@ pub struct InspectedNode {
     pub args: BTreeMap<String, EvaluatedValue>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub styles: BTreeMap<String, EvaluatedValue>,
+    /// Evaluated element-local pseudo-element / pseudo-class styles (e.g. `":hover"`, `"::placeholder"`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub pseudo_styles: BTreeMap<String, BTreeMap<String, EvaluatedValue>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<EvaluatedValue>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -82,11 +86,15 @@ pub struct InspectedNode {
     pub resolved_tokens: BTreeMap<String, Value>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<SlotFillWarning>,
+    /// Graph/validator diagnostics scoped strictly to this node's own source lines.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub diagnostics: Vec<Diagnostic>,
 }
 
 #[derive(Clone)]
 struct ScopeCtx<'a> {
     file: &'a str,
+    registry: Option<&'a TargetSchemaRegistry>,
     instance_stack: Vec<String>,
     active_variants: BTreeSet<String>,
     bindings: BTreeMap<String, PropBinding>,
@@ -105,6 +113,19 @@ pub fn inspect_node(
     graph: &PcGraph,
     virt_id: &str,
     global_active_variants: &BTreeSet<String>,
+) -> Result<InspectedNode, String> {
+    inspect_node_with_registry(graph, virt_id, global_active_variants, None)
+}
+
+/// Inspect a single node with an optional [`TargetSchemaRegistry`] for full target-specific
+/// diagnostic validation (e.g. HTML + Dotwork target schemas). When `registry` is `None`,
+/// graph-level diagnostics (unresolved tokens, unknown slots/overrides/variants/components)
+/// still run via a permissive per-target schema.
+pub fn inspect_node_with_registry(
+    graph: &PcGraph,
+    virt_id: &str,
+    global_active_variants: &BTreeSet<String>,
+    registry: Option<&TargetSchemaRegistry>,
 ) -> Result<InspectedNode, String> {
     let doc = graph.entry_doc()?;
 
@@ -146,6 +167,7 @@ pub fn inspect_node(
         let bindings = build_prop_bindings(comp, &BTreeMap::new());
         let ctx = ScopeCtx {
             file: &graph.entry,
+            registry,
             instance_stack: Vec::new(),
             active_variants: global_active_variants.clone(),
             bindings,
@@ -183,10 +205,12 @@ pub fn inspect_node(
                 slot_info: None,
                 args: BTreeMap::new(),
                 styles: BTreeMap::new(),
+                pseudo_styles: BTreeMap::new(),
                 text: None,
                 active_variants: global_active_variants.iter().cloned().collect(),
                 resolved_tokens: BTreeMap::new(),
                 warnings: Vec::new(),
+                diagnostics: Vec::new(),
             });
         }
 
@@ -205,6 +229,7 @@ pub fn inspect_node(
     for frame in &doc.frames {
         let ctx = ScopeCtx {
             file: &graph.entry,
+            registry,
             instance_stack: Vec::new(),
             active_variants: global_active_variants.clone(),
             bindings: BTreeMap::new(),
@@ -268,6 +293,7 @@ fn search_element(
 
         let inner_ctx = ScopeCtx {
             file: &target_file,
+            registry: ctx.registry,
             instance_stack: partition.inner_instance_stack.clone(),
             active_variants: inst_variants.clone(),
             bindings: inst_bindings,
@@ -326,7 +352,7 @@ fn search_element(
                     name: Some(slot.slot_name.to_string()),
                     revision: 0,
                     is_read_only: ctx.is_read_only || slot.state != SlotState::Filled,
-                    is_fallback_preview: false,
+                    is_fallback_preview: ctx.is_fallback_preview,
                     owner_instance_virt_id: Some(el_virt.clone()),
                     owner_instance_source_id: Some(el.id.clone()),
                     component_ref: Some(target_comp.name.clone()),
@@ -334,10 +360,12 @@ fn search_element(
                     slot_info: Some(slot_info),
                     args: BTreeMap::new(),
                     styles: BTreeMap::new(),
+                    pseudo_styles: BTreeMap::new(),
                     text: None,
                     active_variants: inst_variants.iter().cloned().collect(),
                     resolved_tokens: BTreeMap::new(),
                     warnings: slot_warnings,
+                    diagnostics: Vec::new(),
                 });
             }
 
@@ -391,6 +419,7 @@ fn search_element(
                             slot_info: None,
                             args: BTreeMap::new(),
                             styles: BTreeMap::new(),
+                            pseudo_styles: BTreeMap::new(),
                             text: None,
                             active_variants: ctx.active_variants.iter().cloned().collect(),
                             resolved_tokens: BTreeMap::new(),
@@ -400,6 +429,7 @@ fn search_element(
                                 .filter(|w| matches!(w, SlotFillWarning::UnknownSlot { insert_id, .. } if insert_id == id))
                                 .cloned()
                                 .collect(),
+                            diagnostics: Vec::new(),
                         });
                     }
                     for ch in *children {
@@ -464,11 +494,21 @@ fn search_child(
             name,
             value,
             styles,
+            span,
             ..
         } => {
             let text_virt = make_virt_id(id, &ctx.instance_stack);
             if text_virt == target_virt_id {
-                return Some(eval_text_node(graph, id, name, value, styles, ctx, text_virt));
+                return Some(eval_text_node(
+                    graph,
+                    id,
+                    name,
+                    value,
+                    styles,
+                    span,
+                    ctx,
+                    text_virt,
+                ));
             }
             None
         }
@@ -476,10 +516,15 @@ fn search_child(
             id,
             name,
             children,
+            span,
             ..
         } => {
             let slot_virt = make_virt_id(id, &ctx.instance_stack);
             if slot_virt == target_virt_id {
+                let mut lines = BTreeSet::new();
+                if span.line > 0 {
+                    lines.insert(span.line);
+                }
                 return Some(InspectedNode {
                     virt_id: slot_virt,
                     source_id: Some(id.clone()),
@@ -497,10 +542,12 @@ fn search_child(
                     slot_info: ctx.enclosing_slot_info.clone(),
                     args: BTreeMap::new(),
                     styles: BTreeMap::new(),
+                    pseudo_styles: BTreeMap::new(),
                     text: None,
                     active_variants: ctx.active_variants.iter().cloned().collect(),
                     resolved_tokens: BTreeMap::new(),
                     warnings: Vec::new(),
+                    diagnostics: collect_node_diagnostics(graph, ctx.file, &lines, ctx.registry),
                 });
             }
             for sub in children {
@@ -514,10 +561,15 @@ fn search_child(
             id,
             name,
             children,
+            span,
             ..
         } => {
             let ins_virt = make_virt_id(id, &ctx.instance_stack);
             if ins_virt == target_virt_id {
+                let mut lines = BTreeSet::new();
+                if span.line > 0 {
+                    lines.insert(span.line);
+                }
                 return Some(InspectedNode {
                     virt_id: ins_virt,
                     source_id: Some(id.clone()),
@@ -535,10 +587,12 @@ fn search_child(
                     slot_info: ctx.enclosing_slot_info.clone(),
                     args: BTreeMap::new(),
                     styles: BTreeMap::new(),
+                    pseudo_styles: BTreeMap::new(),
                     text: None,
                     active_variants: ctx.active_variants.iter().cloned().collect(),
                     resolved_tokens: BTreeMap::new(),
                     warnings: Vec::new(),
+                    diagnostics: collect_node_diagnostics(graph, ctx.file, &lines, ctx.registry),
                 });
             }
             for sub in children {
@@ -635,21 +689,41 @@ fn eval_instance_node(
         build_instance_scope(graph, caller_ctx, instance, target_comp);
     let mut resolved_tokens = BTreeMap::new();
     let mut styles = BTreeMap::new();
+    let mut pseudo_styles = BTreeMap::new();
 
-    // 1. Defining component's root styles under per-instance variants + prop bindings
+    // 1. Defining component's root styles under per-instance variants + prop bindings,
+    //    explicitly tagged as `InheritedComponentStyle` so Studio never treats them as removable local decls!
     if let Some(ref def_root) = target_comp.render {
+        let mut comp_root_styles = BTreeMap::new();
         eval_element_styles(
             graph,
             target_file,
             &def_root.styles,
             &inst_variants,
             &inst_bindings,
-            &mut styles,
+            &mut comp_root_styles,
             &mut resolved_tokens,
         );
+        tag_inherited_component_styles(&mut comp_root_styles, &target_comp.name);
+        styles.extend(comp_root_styles);
+
+        let mut comp_root_pseudo = BTreeMap::new();
+        eval_pseudo_styles(
+            graph,
+            target_file,
+            &def_root.styles,
+            &inst_variants,
+            &inst_bindings,
+            &mut comp_root_pseudo,
+            &mut resolved_tokens,
+        );
+        for decls in comp_root_pseudo.values_mut() {
+            tag_inherited_component_styles(decls, &target_comp.name);
+        }
+        pseudo_styles = comp_root_pseudo;
     }
 
-    // 2. Instance's own `style {}` block layered on top (caller scope)
+    // 2. Instance's own `style {}` block layered on top (caller scope — local & removable!)
     eval_element_styles(
         graph,
         caller_ctx.file,
@@ -657,6 +731,15 @@ fn eval_instance_node(
         &caller_ctx.active_variants,
         &caller_ctx.bindings,
         &mut styles,
+        &mut resolved_tokens,
+    );
+    eval_pseudo_styles(
+        graph,
+        caller_ctx.file,
+        &instance.styles,
+        &caller_ctx.active_variants,
+        &caller_ctx.bindings,
+        &mut pseudo_styles,
         &mut resolved_tokens,
     );
 
@@ -683,6 +766,8 @@ fn eval_instance_node(
         &mut styles,
         &mut resolved_tokens,
     );
+    let node_lines = collect_element_lines(&instance.span, &instance.styles);
+    let diagnostics = collect_node_diagnostics(graph, caller_ctx.file, &node_lines, caller_ctx.registry);
 
     InspectedNode {
         virt_id,
@@ -701,10 +786,12 @@ fn eval_instance_node(
         slot_info: caller_ctx.enclosing_slot_info.clone(),
         args,
         styles,
+        pseudo_styles,
         text: text_override,
         active_variants: inst_variants.into_iter().collect(),
         resolved_tokens,
         warnings: partition.warnings,
+        diagnostics,
     }
 }
 
@@ -724,6 +811,7 @@ fn eval_single_element(
         &mut resolved_tokens,
     );
     let mut styles = BTreeMap::new();
+    let mut pseudo_styles = BTreeMap::new();
     eval_element_styles(
         graph,
         ctx.file,
@@ -731,6 +819,15 @@ fn eval_single_element(
         &ctx.active_variants,
         &ctx.bindings,
         &mut styles,
+        &mut resolved_tokens,
+    );
+    eval_pseudo_styles(
+        graph,
+        ctx.file,
+        &el.styles,
+        &ctx.active_variants,
+        &ctx.bindings,
+        &mut pseudo_styles,
         &mut resolved_tokens,
     );
 
@@ -749,6 +846,8 @@ fn eval_single_element(
         &mut styles,
         &mut resolved_tokens,
     );
+    let node_lines = collect_element_lines(&el.span, &el.styles);
+    let diagnostics = collect_node_diagnostics(graph, ctx.file, &node_lines, ctx.registry);
 
     InspectedNode {
         virt_id,
@@ -767,19 +866,23 @@ fn eval_single_element(
         slot_info: ctx.enclosing_slot_info.clone(),
         args,
         styles,
+        pseudo_styles,
         text: text_override,
         active_variants: ctx.active_variants.iter().cloned().collect(),
         resolved_tokens,
         warnings: Vec::new(),
+        diagnostics,
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn eval_text_node(
     graph: &PcGraph,
     id: &str,
     name: &Option<String>,
     value: &Expr,
     tstyles: &[StyleBlock],
+    span: &Span,
     ctx: &ScopeCtx<'_>,
     virt_id: String,
 ) -> InspectedNode {
@@ -800,6 +903,7 @@ fn eval_text_node(
         }
     };
     let mut styles = BTreeMap::new();
+    let mut pseudo_styles = BTreeMap::new();
     eval_element_styles(
         graph,
         ctx.file,
@@ -807,6 +911,15 @@ fn eval_text_node(
         &ctx.active_variants,
         &ctx.bindings,
         &mut styles,
+        &mut resolved_tokens,
+    );
+    eval_pseudo_styles(
+        graph,
+        ctx.file,
+        tstyles,
+        &ctx.active_variants,
+        &ctx.bindings,
+        &mut pseudo_styles,
         &mut resolved_tokens,
     );
 
@@ -826,6 +939,8 @@ fn eval_text_node(
         &mut styles,
         &mut resolved_tokens,
     );
+    let node_lines = collect_element_lines(span, tstyles);
+    let diagnostics = collect_node_diagnostics(graph, ctx.file, &node_lines, ctx.registry);
 
     InspectedNode {
         virt_id,
@@ -844,6 +959,7 @@ fn eval_text_node(
         slot_info: ctx.enclosing_slot_info.clone(),
         args,
         styles,
+        pseudo_styles,
         text: text_override.or(Some(EvaluatedValue {
             value: val,
             origin,
@@ -853,6 +969,7 @@ fn eval_text_node(
         active_variants: ctx.active_variants.iter().cloned().collect(),
         resolved_tokens,
         warnings: Vec::new(),
+        diagnostics,
     }
 }
 
@@ -1004,6 +1121,580 @@ fn apply_external_overrides(
     text_override
 }
 
+/// Tag styles originating from the defining component's `render` root as
+/// `InheritedComponentStyle` so Studio displays them as inherited and non-removable on instances.
+fn tag_inherited_component_styles(
+    decls: &mut BTreeMap<String, EvaluatedValue>,
+    component_name: &str,
+) {
+    for ev in decls.values_mut() {
+        ev.origin = match &ev.origin {
+            PropertyOrigin::BaseStyle { style_id }
+            | PropertyOrigin::VariantStyle { style_id, .. } => {
+                PropertyOrigin::InheritedComponentStyle {
+                    component: component_name.to_string(),
+                    style_id: style_id.clone(),
+                }
+            }
+            PropertyOrigin::Mixin { mixin_path } => PropertyOrigin::InheritedComponentStyle {
+                component: component_name.to_string(),
+                style_id: format!("mixin:{mixin_path}"),
+            },
+            other => other.clone(),
+        };
+    }
+}
+
+/// Evaluate self-targeting pseudo-element / pseudo-class style blocks (`style ":hover"`,
+/// `style "::placeholder"`, etc.) under the current active variants and prop bindings.
+#[allow(clippy::too_many_arguments)]
+fn eval_pseudo_styles(
+    graph: &PcGraph,
+    file: &str,
+    raw_styles: &[StyleBlock],
+    active_variants: &BTreeSet<String>,
+    bindings: &BTreeMap<String, PropBinding>,
+    out: &mut BTreeMap<String, BTreeMap<String, EvaluatedValue>>,
+    resolved_tokens: &mut BTreeMap<String, Value>,
+) {
+    let mut by_pseudo: BTreeMap<String, Vec<(usize, Option<Vec<String>>, &StyleBlock)>> =
+        BTreeMap::new();
+    for st in raw_styles {
+        let Some(ref pseudo) = st.pseudo else {
+            continue;
+        };
+        if st.variant_combos.is_empty() {
+            by_pseudo
+                .entry(pseudo.clone())
+                .or_default()
+                .push((0, None, st));
+        } else if let Some(best_combo) = best_matching_combo(&st.variant_combos, active_variants) {
+            by_pseudo
+                .entry(pseudo.clone())
+                .or_default()
+                .push((best_combo.len(), Some(best_combo), st));
+        }
+    }
+    for (pseudo, mut matched) in by_pseudo {
+        matched.sort_by_key(|(spec, _, _)| *spec);
+        let entry = out.entry(pseudo.clone()).or_default();
+        for (_spec, combo, st) in matched {
+            apply_style_block_with_provenance(
+                graph,
+                file,
+                st,
+                combo.as_deref(),
+                bindings,
+                entry,
+                resolved_tokens,
+                &mut BTreeSet::new(),
+            );
+        }
+        if entry.is_empty() {
+            out.remove(&pseudo);
+        }
+    }
+}
+
+/// Collect exact 1-based source line numbers belonging directly to a node (its own tag/text span
+/// plus its own `style {}` blocks and declarations — never child elements) for precise diagnostic scoping.
+fn collect_element_lines(span: &Span, styles: &[StyleBlock]) -> BTreeSet<usize> {
+    let mut lines = BTreeSet::new();
+    if span.line > 0 {
+        lines.insert(span.line);
+    }
+    for st in styles {
+        if st.span.line > 0 {
+            lines.insert(st.span.line);
+        }
+        for d in &st.declarations {
+            if d.span.line > 0 {
+                lines.insert(d.span.line);
+            }
+        }
+    }
+    lines
+}
+
+/// Build a permissive fallback registry for every target present in `graph` so graph-level
+/// rules (unresolved tokens, unknown slots/overrides/components/variants) run even when no
+/// external target schema adapter is supplied.
+fn build_permissive_registry(graph: &PcGraph) -> TargetSchemaRegistry {
+    let mut reg = TargetSchemaRegistry::new();
+    for doc in graph.documents.values() {
+        if let Some(ref target) = doc.target {
+            if reg.get(target).is_none() {
+                reg.register(TargetSchema {
+                    id: target.clone(),
+                    label: target.clone(),
+                    description: String::new(),
+                    allow_unknown_elements: true,
+                    supports_child_mounts: true,
+                    elements: Vec::new(),
+                    triggers: Vec::new(),
+                });
+            }
+        }
+    }
+    reg
+}
+
+/// Collect graph validation diagnostics scoped strictly to `file` and `lines`.
+fn collect_node_diagnostics(
+    graph: &PcGraph,
+    file: &str,
+    lines: &BTreeSet<usize>,
+    registry: Option<&TargetSchemaRegistry>,
+) -> Vec<Diagnostic> {
+    if lines.is_empty() {
+        return Vec::new();
+    }
+    let fallback;
+    let reg = match registry {
+        Some(r) => r,
+        None => {
+            fallback = build_permissive_registry(graph);
+            &fallback
+        }
+    };
+    validate_graph(graph, reg)
+        .into_iter()
+        .filter(|d| d.file == file && lines.contains(&d.line))
+        .collect()
+}
+
+/// Materialize a declared slot's fallback children for Copy-on-Write insertion (`OverrideSlot`)
+/// into `caller_file` on `inst_el`:
+/// - Substitutes component prop references (`prop` defaults and `inst_el.args`) so no unbound
+///   component-local prop identifiers leak into the caller document,
+/// - Rewrites cross-file `var(...)` token references to the caller's import alias when imported,
+///   or inlines the resolved literal value when the token's file isn't imported by `caller_file`,
+/// - Rewrites cross-file component tags & `style extends` mixins to caller-visible namespaces
+///   (flattening unreachable cross-file mixins into explicit declarations),
+/// - Clears AST `id`s and spans so the parser/mutator stamps clean canonical caller-file IDs.
+pub fn materialize_slot_fallback(
+    graph: &PcGraph,
+    caller_file: &str,
+    inst_el: &ElementNode,
+    def_file: &str,
+    def_comp: &ComponentDecl,
+    slot_name: &str,
+) -> Result<Vec<ChildNode>, String> {
+    let declared = collect_declared_slots(def_comp);
+    let slot_decl = declared
+        .into_iter()
+        .find(|s| s.name == slot_name)
+        .ok_or_else(|| format!("component `{}` has no slot `{slot_name}`", def_comp.name))?;
+
+    let mut inst_args = BTreeMap::new();
+    for (k, v) in &inst_el.args {
+        inst_args.insert(k.clone(), v.clone());
+    }
+    let bindings = build_prop_bindings(def_comp, &inst_args);
+
+    Ok(slot_decl
+        .fallback_children
+        .iter()
+        .map(|ch| materialize_child(graph, caller_file, def_file, ch, &bindings))
+        .collect())
+}
+
+fn find_caller_import_alias(graph: &PcGraph, caller_file: &str, target_file: &str) -> Option<String> {
+    let caller_doc = graph.documents.get(caller_file)?;
+    for imp in &caller_doc.imports {
+        if let Some((resolved_file, _)) = graph.resolve_import_doc(caller_file, &imp.namespace) {
+            if resolved_file == target_file {
+                return Some(imp.namespace.clone());
+            }
+        }
+    }
+    None
+}
+
+fn substitute_props_only(
+    expr: &Expr,
+    bindings: &BTreeMap<String, PropBinding>,
+    depth: usize,
+) -> Expr {
+    if depth > 16 {
+        return expr.clone();
+    }
+    match expr {
+        Expr::Reference(path) => {
+            let key = path.display();
+            if let Some(pb) = bindings.get(&key) {
+                substitute_props_only(&pb.expr, bindings, depth + 1)
+            } else {
+                expr.clone()
+            }
+        }
+        Expr::Var(path) => {
+            // Only substitute if it matches a component prop binding; preserve token `var(...)` intact!
+            let key = path.display();
+            if let Some(pb) = bindings.get(&key) {
+                substitute_props_only(&pb.expr, bindings, depth + 1)
+            } else {
+                expr.clone()
+            }
+        }
+        Expr::Keyword(word) => {
+            let key = word.strip_prefix('$').unwrap_or(word);
+            if let Some(pb) = bindings.get(key) {
+                substitute_props_only(&pb.expr, bindings, depth + 1)
+            } else {
+                expr.clone()
+            }
+        }
+        Expr::FunctionCall { name, args } => Expr::FunctionCall {
+            name: name.clone(),
+            args: args
+                .iter()
+                .map(|a| CallArg {
+                    name: a.name.clone(),
+                    value: substitute_props_only(&a.value, bindings, depth + 1),
+                })
+                .collect(),
+        },
+        Expr::List(items) => Expr::List(
+            items
+                .iter()
+                .map(|i| substitute_props_only(i, bindings, depth + 1))
+                .collect(),
+        ),
+        Expr::Map(entries) => Expr::Map(
+            entries
+                .iter()
+                .map(|(k, v)| (k.clone(), substitute_props_only(v, bindings, depth + 1)))
+                .collect(),
+        ),
+        Expr::Spaced(items) => Expr::Spaced(
+            items
+                .iter()
+                .map(|i| substitute_props_only(i, bindings, depth + 1))
+                .collect(),
+        ),
+        Expr::Comma(items) => Expr::Comma(
+            items
+                .iter()
+                .map(|i| substitute_props_only(i, bindings, depth + 1))
+                .collect(),
+        ),
+        Expr::Range { min, max } => Expr::Range {
+            min: Box::new(substitute_props_only(min, bindings, depth + 1)),
+            max: Box::new(substitute_props_only(max, bindings, depth + 1)),
+        },
+        _ => expr.clone(),
+    }
+}
+
+fn materialize_expr(
+    graph: &PcGraph,
+    caller_file: &str,
+    def_file: &str,
+    expr: &Expr,
+    bindings: &BTreeMap<String, PropBinding>,
+) -> Expr {
+    let substituted = substitute_props_only(expr, bindings, 0);
+    if caller_file == def_file {
+        return substituted;
+    }
+    rewrite_expr_for_caller(graph, caller_file, def_file, &substituted)
+}
+
+fn rewrite_expr_for_caller(
+    graph: &PcGraph,
+    caller_file: &str,
+    def_file: &str,
+    expr: &Expr,
+) -> Expr {
+    match expr {
+        Expr::Var(path) => {
+            if let Some((owner_file, tok)) = graph.resolve_token(def_file, path) {
+                if owner_file == caller_file {
+                    // Strip leading import alias if `def_file` referenced `caller_file` via import
+                    let local_segs = if path.segments.len() >= 2
+                        && graph
+                            .resolve_import_doc(def_file, &path.segments[0])
+                            .is_some_and(|(f, _)| f == caller_file)
+                    {
+                        path.segments[1..].to_vec()
+                    } else {
+                        path.segments.clone()
+                    };
+                    return Expr::Var(RefPath {
+                        segments: local_segs,
+                    });
+                }
+                if let Some(caller_ns) = find_caller_import_alias(graph, caller_file, &owner_file) {
+                    let inner_segs = if path.segments.len() >= 2
+                        && graph
+                            .resolve_import_doc(def_file, &path.segments[0])
+                            .is_some_and(|(f, _)| f == owner_file)
+                    {
+                        path.segments[1..].to_vec()
+                    } else {
+                        path.segments.clone()
+                    };
+                    let mut out_segs = Vec::with_capacity(inner_segs.len() + 1);
+                    out_segs.push(caller_ns);
+                    out_segs.extend(inner_segs);
+                    return Expr::Var(RefPath { segments: out_segs });
+                }
+                // Token owner file isn't imported by caller: inline its resolved value so we never emit a broken ref.
+                return graph.resolve_expr(&owner_file, &tok.value);
+            }
+            expr.clone()
+        }
+        Expr::FunctionCall { name, args } => Expr::FunctionCall {
+            name: name.clone(),
+            args: args
+                .iter()
+                .map(|a| CallArg {
+                    name: a.name.clone(),
+                    value: rewrite_expr_for_caller(graph, caller_file, def_file, &a.value),
+                })
+                .collect(),
+        },
+        Expr::List(items) => Expr::List(
+            items
+                .iter()
+                .map(|i| rewrite_expr_for_caller(graph, caller_file, def_file, i))
+                .collect(),
+        ),
+        Expr::Map(entries) => Expr::Map(
+            entries
+                .iter()
+                .map(|(k, v)| {
+                    (
+                        k.clone(),
+                        rewrite_expr_for_caller(graph, caller_file, def_file, v),
+                    )
+                })
+                .collect(),
+        ),
+        Expr::Spaced(items) => Expr::Spaced(
+            items
+                .iter()
+                .map(|i| rewrite_expr_for_caller(graph, caller_file, def_file, i))
+                .collect(),
+        ),
+        Expr::Comma(items) => Expr::Comma(
+            items
+                .iter()
+                .map(|i| rewrite_expr_for_caller(graph, caller_file, def_file, i))
+                .collect(),
+        ),
+        Expr::Range { min, max } => Expr::Range {
+            min: Box::new(rewrite_expr_for_caller(graph, caller_file, def_file, min)),
+            max: Box::new(rewrite_expr_for_caller(graph, caller_file, def_file, max)),
+        },
+        _ => expr.clone(),
+    }
+}
+
+fn materialize_style_block(
+    graph: &PcGraph,
+    caller_file: &str,
+    def_file: &str,
+    st: &StyleBlock,
+    bindings: &BTreeMap<String, PropBinding>,
+) -> StyleBlock {
+    let mut extends = Vec::new();
+    let mut flattened_decls: Vec<Decl> = Vec::new();
+
+    for ext in &st.extends {
+        if caller_file == def_file {
+            extends.push(ext.clone());
+            continue;
+        }
+        if let Some((owner_file, mixin_block)) = graph.resolve_style_mixin(def_file, ext) {
+            if owner_file == caller_file {
+                let segs = if ext.segments.len() >= 2
+                    && graph
+                        .resolve_import_doc(def_file, &ext.segments[0])
+                        .is_some_and(|(f, _)| f == caller_file)
+                {
+                    ext.segments[1..].to_vec()
+                } else {
+                    ext.segments.clone()
+                };
+                extends.push(RefPath { segments: segs });
+            } else if let Some(caller_ns) =
+                find_caller_import_alias(graph, caller_file, &owner_file)
+            {
+                let inner = if ext.segments.len() >= 2
+                    && graph
+                        .resolve_import_doc(def_file, &ext.segments[0])
+                        .is_some_and(|(f, _)| f == owner_file)
+                {
+                    ext.segments[1..].to_vec()
+                } else {
+                    ext.segments.clone()
+                };
+                let mut segs = Vec::with_capacity(inner.len() + 1);
+                segs.push(caller_ns);
+                segs.extend(inner);
+                extends.push(RefPath { segments: segs });
+            } else {
+                // Mixin owner isn't imported by caller: inline its declarations directly!
+                for d in &mixin_block.declarations {
+                    flattened_decls.push(Decl {
+                        id: String::new(),
+                        name: d.name.clone(),
+                        value: materialize_expr(graph, caller_file, &owner_file, &d.value, bindings),
+                        span: Span::default(),
+                    });
+                }
+            }
+        }
+    }
+
+    let mut declarations = flattened_decls;
+    for d in &st.declarations {
+        declarations.push(Decl {
+            id: String::new(),
+            name: d.name.clone(),
+            value: materialize_expr(graph, caller_file, def_file, &d.value, bindings),
+            span: Span::default(),
+        });
+    }
+
+    StyleBlock {
+        id: String::new(),
+        is_public: false,
+        name: st.name.clone(),
+        variant_combos: st.variant_combos.clone(),
+        pseudo: st.pseudo.clone(),
+        extends,
+        declarations,
+        span: Span::default(),
+    }
+}
+
+fn materialize_element(
+    graph: &PcGraph,
+    caller_file: &str,
+    def_file: &str,
+    el: &ElementNode,
+    bindings: &BTreeMap<String, PropBinding>,
+) -> ElementNode {
+    let mut namespace = el.namespace.clone();
+    let mut tag = el.tag.clone();
+    if caller_file != def_file {
+        if let Some((comp_file, comp_decl)) = resolve_instance_component(graph, def_file, el) {
+            if comp_file == caller_file {
+                namespace = None;
+                tag = comp_decl.name.clone();
+            } else if let Some(caller_ns) = find_caller_import_alias(graph, caller_file, &comp_file)
+            {
+                namespace = Some(caller_ns);
+                tag = comp_decl.name.clone();
+            }
+        }
+    }
+
+    ElementNode {
+        id: String::new(),
+        namespace,
+        tag,
+        name: el.name.clone(),
+        extends: el.extends.clone(),
+        args: el
+            .args
+            .iter()
+            .map(|(k, v)| (k.clone(), materialize_expr(graph, caller_file, def_file, v, bindings)))
+            .collect(),
+        styles: el
+            .styles
+            .iter()
+            .map(|st| materialize_style_block(graph, caller_file, def_file, st, bindings))
+            .collect(),
+        overrides: el
+            .overrides
+            .iter()
+            .map(|ov| OverrideNode {
+                id: String::new(),
+                path: ov.path.clone(),
+                attrs: ov
+                    .attrs
+                    .iter()
+                    .map(|(k, v)| {
+                        (
+                            k.clone(),
+                            materialize_expr(graph, caller_file, def_file, v, bindings),
+                        )
+                    })
+                    .collect(),
+                styles: ov
+                    .styles
+                    .iter()
+                    .map(|st| materialize_style_block(graph, caller_file, def_file, st, bindings))
+                    .collect(),
+                variants: ov.variants.clone(),
+                text: ov
+                    .text
+                    .as_ref()
+                    .map(|t| materialize_expr(graph, caller_file, def_file, t, bindings)),
+                span: Span::default(),
+            })
+            .collect(),
+        children: el
+            .children
+            .iter()
+            .map(|ch| materialize_child(graph, caller_file, def_file, ch, bindings))
+            .collect(),
+        doc: None,
+        span: Span::default(),
+    }
+}
+
+fn materialize_child(
+    graph: &PcGraph,
+    caller_file: &str,
+    def_file: &str,
+    child: &ChildNode,
+    bindings: &BTreeMap<String, PropBinding>,
+) -> ChildNode {
+    match child {
+        ChildNode::Element(el) => {
+            ChildNode::Element(materialize_element(graph, caller_file, def_file, el, bindings))
+        }
+        ChildNode::Text {
+            name,
+            value,
+            styles,
+            ..
+        } => ChildNode::Text {
+            id: String::new(),
+            name: name.clone(),
+            value: materialize_expr(graph, caller_file, def_file, value, bindings),
+            styles: styles
+                .iter()
+                .map(|st| materialize_style_block(graph, caller_file, def_file, st, bindings))
+                .collect(),
+            span: Span::default(),
+        },
+        ChildNode::Slot { name, children, .. } => ChildNode::Slot {
+            id: String::new(),
+            name: name.clone(),
+            children: children
+                .iter()
+                .map(|ch| materialize_child(graph, caller_file, def_file, ch, bindings))
+                .collect(),
+            span: Span::default(),
+        },
+        ChildNode::Insert { name, children, .. } => ChildNode::Insert {
+            id: String::new(),
+            name: name.clone(),
+            children: children
+                .iter()
+                .map(|ch| materialize_child(graph, caller_file, def_file, ch, bindings))
+                .collect(),
+            span: Span::default(),
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1068,8 +1759,25 @@ public component Demo {
         assert!(on_insp.active_variants.contains(&"active".to_string()));
         assert!(on_insp.active_variants.contains(&"lg".to_string()));
         assert_eq!(on_insp.styles["background"].value, serde_json::json!("#4f46e5"));
+        assert!(matches!(
+            on_insp.styles["background"].origin,
+            PropertyOrigin::InheritedComponentStyle { ref component, .. } if component == "Pill"
+        ));
         assert_eq!(on_insp.styles["padding"].value, serde_json::json!(14));
+        assert!(matches!(
+            on_insp.styles["padding"].origin,
+            PropertyOrigin::InheritedComponentStyle { ref component, .. } if component == "Pill"
+        ));
         assert_eq!(on_insp.styles["borderRadius"].value, serde_json::json!(99));
+        assert!(matches!(
+            on_insp.styles["borderRadius"].origin,
+            PropertyOrigin::BaseStyle { .. }
+        ));
+        // Wire JSON contract: struct-variant fields serialize in camelCase (`styleId`, not `style_id`)!
+        let wire_json = serde_json::to_value(&on_insp).unwrap();
+        assert!(wire_json["styles"]["background"]["origin"]["styleId"].is_string());
+        assert!(wire_json["styles"]["background"]["origin"]["style_id"].is_null());
+        assert_eq!(wire_json["styles"]["background"]["origin"]["component"], "Pill");
 
         // Inspect unfilled fallback slot on offPill (`label`) and its fallback text child!
         let off_label_slot = off_pill
@@ -1138,5 +1846,199 @@ public component Card {
         assert_eq!(insp.kind, PcLayerKind::Component);
         assert_eq!(insp.name.as_deref(), Some("Card"));
         assert_eq!(insp.styles["display"].value, serde_json::json!("flex"));
+    }
+
+    #[test]
+    fn inspects_pseudo_styles_and_node_scoped_diagnostics() {
+        let src = r#"
+target html
+
+public component InputField {
+  render div wrap {
+    input field {
+      style {
+        color: #fff
+      }
+      style "::placeholder" {
+        color: #888
+      }
+      style ":hover" {
+        borderColor: #4f46e5
+      }
+    }
+    div brokenSibling {
+      style {
+        background: var(doesNotExistToken)
+      }
+    }
+  }
+}
+"#;
+        let loader = MemoryFileLoader::default().with_file("input.pc", src);
+        let graph = PcGraph::load("input.pc", &loader).unwrap();
+        let tree = project_layer_tree(&graph);
+        let wrap = &tree.nodes[0];
+        let field = &wrap.children[0];
+        let broken = &wrap.children[1];
+
+        let field_insp = inspect_node(&graph, &field.virt_id, &BTreeSet::new()).unwrap();
+        assert_eq!(
+            field_insp.pseudo_styles["::placeholder"]["color"].value,
+            serde_json::json!("#888")
+        );
+        assert_eq!(
+            field_insp.pseudo_styles[":hover"]["borderColor"].value,
+            serde_json::json!("#4f46e5")
+        );
+        assert!(
+            field_insp.diagnostics.is_empty(),
+            "healthy sibling must not receive diagnostics from brokenSibling: {:?}",
+            field_insp.diagnostics
+        );
+
+        let broken_insp = inspect_node(&graph, &broken.virt_id, &BTreeSet::new()).unwrap();
+        assert!(
+            !broken_insp.diagnostics.is_empty(),
+            "brokenSibling must surface its own unresolved token diagnostic"
+        );
+    }
+
+    #[test]
+    fn materialize_slot_fallback_substitutes_props_cross_file_tokens_and_components_and_roundtrips_undo() {
+        use crate::mutate::{apply_mutation_with_inverse, MutationOp};
+        use crate::serialize::serialize_document;
+
+        let tokens_src = r#"
+target html
+public token accent #4f46e5
+"#;
+        let private_tokens_src = r#"
+target html
+public token secretTint #ff00aa
+public style secretPill {
+  borderRadius: 12px
+}
+"#;
+        let card_src = r#"
+target html
+import "./tokens.pc" as tok
+import "./private-tokens.pc" as priv
+
+public component Badge {
+  render span badgeRoot {
+    text "B"
+  }
+}
+
+public component Card {
+  prop heading = "Fallback Heading"
+  render div root {
+    slot header {
+      div headerBox {
+        style extends priv.secretPill {
+          color: var(tok.accent)
+          background: var(priv.secretTint)
+        }
+        Badge icon {}
+        text heading
+      }
+    }
+  }
+}
+"#;
+        let page_src = r#"
+target html
+import "./tokens.pc" as theme
+import "./card.pc" as ui
+
+public component Page {
+  render div host {
+    ui.Card hero(heading: "Custom Title") {}
+  }
+}
+"#;
+        let loader = MemoryFileLoader::default()
+            .with_file("tokens.pc", tokens_src)
+            .with_file("private-tokens.pc", private_tokens_src)
+            .with_file("card.pc", card_src)
+            .with_file("page.pc", page_src);
+        let graph = PcGraph::load("page.pc", &loader).unwrap();
+        let page_doc = graph.documents.get("page.pc").unwrap().clone();
+        let card_doc = graph.documents.get("card.pc").unwrap();
+        let card_comp = &card_doc.components[1];
+        let hero_el = match &page_doc.components[0].render.as_ref().unwrap().children[0] {
+            ChildNode::Element(el) => el,
+            _ => panic!("expected hero element"),
+        };
+
+        let materialized = materialize_slot_fallback(
+            &graph,
+            "page.pc",
+            hero_el,
+            "card.pc",
+            card_comp,
+            "header",
+        )
+        .expect("materialize succeeds");
+
+        // Apply MutationOp::OverrideSlot and verify serialized output + zero validation errors + algebraic undo!
+        let mut mutated = page_doc.clone();
+        let inverse = apply_mutation_with_inverse(
+            &mut mutated,
+            &MutationOp::OverrideSlot {
+                instance_id: hero_el.id.clone(),
+                slot_name: "header".to_string(),
+                children: materialized,
+            },
+        )
+        .expect("OverrideSlot succeeds");
+
+        let serialized = serialize_document(&mutated);
+        assert!(
+            serialized.contains("insert header"),
+            "must emit insert header: {serialized}"
+        );
+        assert!(
+            serialized.contains("\"Custom Title\""),
+            "must substitute instance prop `heading`: {serialized}"
+        );
+        assert!(
+            serialized.contains("var(theme.accent)"),
+            "must rewrite imported token to caller alias `theme.accent`: {serialized}"
+        );
+        assert!(
+            serialized.contains("#ff00aa"),
+            "must inline unimported token `priv.secretTint` as literal: {serialized}"
+        );
+        assert!(
+            serialized.contains("borderRadius: 12px"),
+            "must flatten unimported mixin `priv.secretPill`: {serialized}"
+        );
+        assert!(
+            serialized.contains("ui.Badge"),
+            "must qualify cross-file component `Badge` as `ui.Badge`: {serialized}"
+        );
+
+        // Reload full graph with mutated page.pc and verify ZERO validation diagnostics!
+        let updated_loader = MemoryFileLoader::default()
+            .with_file("tokens.pc", tokens_src)
+            .with_file("private-tokens.pc", private_tokens_src)
+            .with_file("card.pc", card_src)
+            .with_file("page.pc", &serialized);
+        let updated_graph = PcGraph::load("page.pc", &updated_loader).expect("updated graph parses");
+        let reg = build_permissive_registry(&updated_graph);
+        let diags = validate_graph(&updated_graph, &reg);
+        assert!(
+            diags.is_empty(),
+            "materialized page.pc must have 0 diagnostics, got: {diags:?}"
+        );
+
+        // Apply algebraic inverse (undo) and confirm page.pc returns to its exact original serialized form!
+        apply_mutation_with_inverse(&mut mutated, &inverse).expect("inverse undo succeeds");
+        assert_eq!(
+            serialize_document(&mutated),
+            serialize_document(&page_doc),
+            "undoing OverrideSlot must restore exact original document"
+        );
     }
 }

@@ -85,6 +85,8 @@ export {
   type PcInspectorFrameBounds,
   type PcInspectorSlotInfo,
   type PcInspectorWarningItem,
+  type PcInspectorDiagnosticItem,
+  type PcInspectorPseudoStyleGroup,
 } from './views/panels/PcPropertiesPanel.tsx';
 export {
   StatesSection,

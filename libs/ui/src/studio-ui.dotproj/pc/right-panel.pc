@@ -416,3 +416,156 @@ public component UsedByRow {
     }
   }
 }
+
+public component InspectorNoticeCard {
+  variant tone = neutral | slot | warning | error
+
+  render div root {
+    style {
+      margin: { top: theme.space02, right: 10px, bottom: theme.space01, left: 10px }
+      padding: { top: theme.space03, right: 10px, bottom: theme.space03, left: 10px }
+      radius: theme.radiusMd
+      border: { width: 1px, style: solid, color: theme.border }
+      background: rgba(255, 255, 255, 0.03)
+      display: flex
+      flexDirection: column
+      gap: theme.space02
+      font: { size: 11px }
+      color: theme.ink
+    }
+    style variant theme.light {
+      background: rgba(15, 23, 42, 0.03)
+    }
+    style variant slot {
+      border: { width: 1px, style: solid, color: rgba(167, 139, 250, 0.34) }
+      background: rgba(139, 92, 246, 0.09)
+    }
+    style variant theme.light + slot {
+      border: { width: 1px, style: solid, color: rgba(124, 58, 237, 0.28) }
+      background: rgba(139, 92, 246, 0.08)
+    }
+    style variant warning {
+      border: { width: 1px, style: solid, color: rgba(245, 158, 11, 0.38) }
+      background: rgba(245, 158, 11, 0.09)
+    }
+    style variant theme.light + warning {
+      border: { width: 1px, style: solid, color: rgba(217, 119, 6, 0.32) }
+      background: rgba(245, 158, 11, 0.1)
+    }
+    style variant error {
+      border: { width: 1px, style: solid, color: rgba(244, 63, 94, 0.42) }
+      background: rgba(244, 63, 94, 0.1)
+    }
+    style variant theme.light + error {
+      border: { width: 1px, style: solid, color: rgba(225, 29, 72, 0.34) }
+      background: rgba(244, 63, 94, 0.08)
+    }
+
+    div header {
+      style {
+        display: flex
+        alignItems: center
+        justifyContent: space-between
+        gap: theme.space02
+      }
+
+      span title {
+        style {
+          font: { size: 11px, weight: 600 }
+          color: theme.ink
+          overflow: hidden
+          textOverflow: ellipsis
+          whiteSpace: nowrap
+        }
+        slot title {
+          text "Slot"
+        }
+      }
+
+      slot badge
+    }
+
+    div body {
+      style {
+        display: flex
+        flexDirection: column
+        gap: theme.space01
+        font: { size: 11px }
+        lineHeight: 1.4
+        color: theme.prose
+      }
+      slot body
+    }
+
+    slot action
+  }
+}
+
+public component InspectorNoticeActionBtn {
+  variant primary
+  variant hovered trigger { hover }
+
+  render button root(type: "button") {
+    style {
+      alignSelf: flex-start
+      padding: { top: theme.space01, right: 9px, bottom: theme.space01, left: 9px }
+      radius: theme.radiusSm
+      border: { width: 1px, style: solid, color: theme.border }
+      background: rgba(255, 255, 255, 0.05)
+      color: theme.ink
+      font: { family: inherit, size: 11px, weight: 500 }
+      cursor: pointer
+      transition: background 100ms ease, border-color 100ms ease
+    }
+    style variant theme.light {
+      background: rgba(15, 23, 42, 0.05)
+    }
+    style variant hovered {
+      background: theme.surfaceHover
+    }
+    style variant primary {
+      border: { width: 1px, style: solid, color: rgba(167, 139, 250, 0.48) }
+      background: rgba(139, 92, 246, 0.2)
+    }
+    style variant primary + hovered {
+      background: rgba(139, 92, 246, 0.3)
+    }
+    style variant theme.light + primary {
+      border: { width: 1px, style: solid, color: rgba(124, 58, 237, 0.4) }
+      background: rgba(139, 92, 246, 0.14)
+      color: #5b21b6
+    }
+
+    slot children {
+      text "Override in this instance"
+    }
+  }
+}
+
+public component PseudoStateHeader {
+  render div root {
+    style {
+      display: flex
+      alignItems: center
+      justifyContent: space-between
+      gap: theme.space02
+      padding: { top: 2px, right: 0px, bottom: 2px, left: 0px }
+      font: { family: ui-monospace, size: 10.5px, weight: 600 }
+      color: theme.muted
+    }
+
+    span selector {
+      style {
+        color: #c4b5fd
+      }
+      style variant theme.light {
+        color: #6d28d9
+      }
+      slot selector {
+        text ":hover"
+      }
+    }
+
+    slot count
+  }
+}

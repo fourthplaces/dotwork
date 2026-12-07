@@ -287,3 +287,89 @@ const _UsedByRow = React.forwardRef<HTMLElement, BaseUsedByRowProps>(function _U
 export type UsedByRowProps = BaseUsedByRowProps;
 export const UsedByRow = React.memo(_UsedByRow);
 
+export type BaseInspectorNoticeCardProps = {
+  tone?: "neutral" | "slot" | "warning" | "error";
+  action?: React.ReactNode;
+  badge?: React.ReactNode;
+  body?: React.ReactNode;
+  title?: React.ReactNode;
+  header?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  root?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  className?: string;
+  style?: React.CSSProperties;
+  $$scopeClassName?: string;
+  children?: React.ReactNode;
+};
+
+const _InspectorNoticeCard = React.forwardRef<HTMLElement, BaseInspectorNoticeCardProps>(function _InspectorNoticeCard(props, ref) {
+  const _headerTag = (props.header?.as ?? "div") as React.ElementType;
+  const _rootTag = (props.root?.as ?? "div") as React.ElementType;
+  const rootClasses = ["_pc_InspectorNoticeCard_div_f17d6ab2_0", `v-${props.tone ?? "neutral"}`, props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  return (
+    <_rootTag ref={ref as React.Ref<never>} {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
+      <_headerTag {..._omit(props.header as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_InspectorNoticeCard_div_4be0a052_0", props.header?.className].filter(Boolean).join(" ")}>
+        <span className="_pc_InspectorNoticeCard_span_f86d0c6f_0">
+          {props.title}
+        </span>
+        {props.badge}
+      </_headerTag>
+      <div className="_pc_InspectorNoticeCard_div_ca70e10b_0">
+        {props.body}
+      </div>
+      {props.action}
+    </_rootTag>
+  );
+});
+
+export type InspectorNoticeCardProps = BaseInspectorNoticeCardProps;
+export const InspectorNoticeCard = React.memo(_InspectorNoticeCard);
+
+export type BaseInspectorNoticeActionBtnProps = {
+  primary?: boolean;
+  hovered?: boolean;
+  root?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.ButtonHTMLAttributes<HTMLButtonElement>;
+  className?: string;
+  style?: React.CSSProperties;
+  $$scopeClassName?: string;
+  children?: React.ReactNode;
+};
+
+const _InspectorNoticeActionBtn = React.forwardRef<HTMLElement, BaseInspectorNoticeActionBtnProps>(function _InspectorNoticeActionBtn(props, ref) {
+  const _rootTag = (props.root?.as ?? "button") as React.ElementType;
+  const rootClasses = ["_pc_InspectorNoticeActionBtn_button_93dbd249_0", props.primary ? "v-primary" : "", props.hovered ? "v-hovered" : "", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  return (
+    <_rootTag ref={ref as React.Ref<never>} type="button" {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
+      {props.children}
+    </_rootTag>
+  );
+});
+
+export type InspectorNoticeActionBtnProps = BaseInspectorNoticeActionBtnProps;
+export const InspectorNoticeActionBtn = React.memo(_InspectorNoticeActionBtn);
+
+export type BasePseudoStateHeaderProps = {
+  count?: React.ReactNode;
+  selector?: React.ReactNode;
+  root?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  className?: string;
+  style?: React.CSSProperties;
+  $$scopeClassName?: string;
+  children?: React.ReactNode;
+};
+
+const _PseudoStateHeader = React.forwardRef<HTMLElement, BasePseudoStateHeaderProps>(function _PseudoStateHeader(props, ref) {
+  const _rootTag = (props.root?.as ?? "div") as React.ElementType;
+  const rootClasses = ["_pc_PseudoStateHeader_div_2faeab73_0", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  return (
+    <_rootTag ref={ref as React.Ref<never>} {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
+      <span className="_pc_PseudoStateHeader_span_c233d8c8_0">
+        {props.selector}
+      </span>
+      {props.count}
+    </_rootTag>
+  );
+});
+
+export type PseudoStateHeaderProps = BasePseudoStateHeaderProps;
+export const PseudoStateHeader = React.memo(_PseudoStateHeader);
+

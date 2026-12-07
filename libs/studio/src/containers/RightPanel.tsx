@@ -8,6 +8,8 @@ import {
   type EntityStatesScope,
   type LiveChatOptionsProps,
   type PcInspectorAttrItem,
+  type PcInspectorDiagnosticItem,
+  type PcInspectorPseudoStyleGroup,
   type PcInspectorStyleItem,
   type PcInspectorUsedByItem,
 } from '@dotwork/ui';
@@ -38,6 +40,8 @@ function classifyPcOrigin(val: PcEvaluatedValue): {
   }
   const o = val.origin;
   switch (o.kind) {
+    case 'inheritedComponentStyle':
+      return { kind: 'inherited', summary: `Inherited from ${o.component}` };
     case 'mixin':
       return { kind: 'inherited', summary: `Inherited from mixin ${o.mixinPath}` };
     case 'propDefault':
@@ -117,7 +121,6 @@ export function RightPanel(props: {
   const morphAlpha = useDotwork((s) => s.stage.morphAlpha);
   const coreMLAvailable = useDotwork((s) => s.stage.coreMLAvailable);
   const cutoutBusy = useDotwork((s) => s.stage.cutoutBusy);
-  const pcEvaluatedNode = useDotwork((s) => s.stage.pcEvaluatedNode);
   const pcInspectedNode = useDotwork((s) => s.stage.pcInspectedNode);
   const pcInterface = useDotwork((s) => s.stage.pcInterface);
   const pcTree = useDotwork((s) => s.session.pcTree);
@@ -471,10 +474,8 @@ export function RightPanel(props: {
   const variantComboForEdit =
     activeStyleVariantCombo.length > 0 ? activeStyleVariantCombo : activeDocVariants;
 
-  const activePcNode = pcInspectedNode ?? pcEvaluatedNode;
-  const activePcSourceId = pcInspectedNode
-    ? (pcInspectedNode.sourceId ?? null)
-    : (pcEvaluatedNode?.sourceId ?? null);
+  const activePcNode = pcInspectedNode;
+  const activePcSourceId = pcInspectedNode?.sourceId ?? null;
   const pcIsReadOnly = Boolean(pcInspectedNode?.isReadOnly);
   const pcIsFallbackPreview = Boolean(pcInspectedNode?.isFallbackPreview);
   const pcSlotInfo = pcInspectedNode?.slotInfo ?? null;
@@ -501,6 +502,17 @@ export function RightPanel(props: {
     };
   });
 
+  const pcDiagnostics: PcInspectorDiagnosticItem[] = (pcInspectedNode?.diagnostics ?? []).map(
+    (d) => ({
+      severity:
+        d.severity === 'error' ? 'error' : d.severity === 'info' ? 'info' : 'warning',
+      code: d.code,
+      message: d.message,
+      hint: d.hint ?? null,
+      line: d.line,
+    }),
+  );
+
   const pcStyles: PcInspectorStyleItem[] = activePcNode
     ? Object.entries(activePcNode.styles ?? {}).map(([property, val]) => {
         const cls = classifyPcOrigin(val);
@@ -514,6 +526,22 @@ export function RightPanel(props: {
             (val.origin.kind === 'baseStyle' || val.origin.kind === 'variantStyle'),
         };
       })
+    : [];
+
+  const pcPseudoStyles: PcInspectorPseudoStyleGroup[] = activePcNode?.pseudoStyles
+    ? Object.entries(activePcNode.pseudoStyles).map(([pseudo, decls]) => ({
+        pseudo,
+        styles: Object.entries(decls).map(([property, val]) => {
+          const cls = classifyPcOrigin(val);
+          return {
+            property,
+            displayValue: formatPcValue(val),
+            originKind: cls.kind,
+            originSummary: cls.summary,
+            removable: false,
+          };
+        }),
+      }))
     : [];
 
   const pcAttrs: PcInspectorAttrItem[] = activePcNode
@@ -566,6 +594,7 @@ export function RightPanel(props: {
         activeVariantCombo={variantComboForEdit}
         frameBounds={isRootFrameSelection ? selectedFrameRect : null}
         styles={pcStyles}
+        pseudoStyles={pcPseudoStyles}
         attributes={pcAttrs}
         usedBy={pcUsedBy}
         tokenSuggestions={pcTokenSuggestions}
@@ -574,6 +603,7 @@ export function RightPanel(props: {
         slotInfo={pcSlotInfo}
         textValue={pcTextValue}
         warnings={pcWarnings}
+        diagnostics={pcDiagnostics}
         onOverrideSlot={props.onOverridePcSlot}
         onResetSlot={
           props.onPcLayerMutate

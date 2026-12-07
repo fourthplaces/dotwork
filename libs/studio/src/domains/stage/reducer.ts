@@ -649,10 +649,6 @@ export const stageReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) =
       st.pcInterface = event.pcInterface;
       return;
     }
-    case 'stage/pcEvaluatedSynced': {
-      st.pcEvaluatedNode = event.pcEvaluatedNode;
-      return;
-    }
     case 'stage/pcInspectedSynced': {
       const prev = st.pcInspectedNode;
       const next = event.pcInspectedNode;

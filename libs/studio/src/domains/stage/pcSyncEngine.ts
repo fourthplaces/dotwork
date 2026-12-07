@@ -1,12 +1,11 @@
 // Stage session/Paperclip sync engine — owns initial session snapshot hydration
 // (`stage/sessionSynced`), Paperclip interface hydration (`stage/pcInterfaceSynced`), and
-// live selected-node evaluation (`stage/pcEvaluatedSynced`). Dispatches ONLY `stage/*` events.
+// live selected-node Tier 2 inspection (`stage/pcInspectedSynced`). Dispatches ONLY `stage/*` events.
 
 import type { EngineCreator } from '@fourthplaces/machine';
 import type { DotworkState } from '../../app/state.ts';
 import type { DotworkEvent } from '../../app/events.ts';
 import type { DotworkSessionClient } from '../../session/client.ts';
-import { resolvePcNodeByRuntimeId } from '../../session/pcLayerTree.ts';
 import type { StudioSessionSnapshot } from '../../session/types.ts';
 
 export type StageSessionSyncDeps = {
@@ -117,31 +116,15 @@ export const stageSessionSyncEngine: EngineCreator<
       })
       .then((inspected) => {
         if (disposed || lastEvalKey !== evalKey) return;
-        if (inspected) {
-          dispatch({ type: 'stage/pcInspectedSynced', pcInspectedNode: inspected });
-          return;
-        }
-        // Graceful fallback to legacy `/pc/eval` if inspecting a non-expanded sourceId
-        let selectedId = rawSelectedId;
-        const resolvedPcNode = resolvePcNodeByRuntimeId(state.session.pcTree, rawSelectedId);
-        if (resolvedPcNode?.sourceId) {
-          selectedId = resolvedPcNode.sourceId;
-        } else if (resolvedPcNode?.kind === 'insert' && resolvedPcNode.slotDefId) {
-          selectedId = resolvedPcNode.slotDefId;
-        }
-        return client
-          .evalPcNode({
-            file: entry,
-            nodeId: selectedId,
-            activeVariants: activeVariants.length > 0 ? activeVariants : undefined,
-          })
-          .then((evaluated) => {
-            if (!disposed && lastEvalKey === evalKey) {
-              dispatch({ type: 'stage/pcEvaluatedSynced', pcEvaluatedNode: evaluated });
-            }
-          });
+        // Always sync (including `null` on miss/deletion) so deleted nodes never leave a stale Right Panel.
+        dispatch({ type: 'stage/pcInspectedSynced', pcInspectedNode: inspected ?? null });
       })
-      .catch((err) => logWarn('inspectPcNode failed', err));
+      .catch((err) => {
+        logWarn('inspectPcNode failed', err);
+        if (!disposed && lastEvalKey === evalKey) {
+          dispatch({ type: 'stage/pcInspectedSynced', pcInspectedNode: null });
+        }
+      });
   };
 
   // Boot: hydrate initial session snapshot and Paperclip interface

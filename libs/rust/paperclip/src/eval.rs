@@ -20,9 +20,10 @@ use crate::semantic::PcGraph;
 
 /// Provenance explaining where an evaluated property value originated.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "camelCase")]
+#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum PropertyOrigin {
     BaseStyle { style_id: String },
+    InheritedComponentStyle { component: String, style_id: String },
     Mixin { mixin_path: String },
     VariantStyle { combo: Vec<String>, style_id: String },
     ElementArg { arg_name: String },
