@@ -230,8 +230,13 @@ impl Project {
             .detach();
         }
         if let Some(view) = sidebar.window_frame_window().and_then(|w| w.contentView()) {
+            // AppKit can fire the link mid-update, while a sheet slides in from inside one, so a
+            // busy app skips the frame (`update_window` tries the borrow) instead of panicking.
             let app = cx.to_async();
-            self.clock = Some(frame_clock::start(&view, move || app.update(on_frame)));
+            let handle = window.window_handle();
+            self.clock = Some(frame_clock::start(&view, move || {
+                app.clone().update_window(handle, |_, _, cx| on_frame(cx)).ok();
+            }));
         }
         self.sidebar = Some(sidebar);
         self.sync_sidebar();
