@@ -18,7 +18,7 @@ use gpui::{
     App, AnyElement, Bounds, Context, KeyBinding, Render, SharedString, WeakEntity, Window, WindowBounds,
     WindowOptions, actions, div, point, prelude::*, px, size,
 };
-use native_gpui::sidebar::{NativeSidebar, SidebarMetrics, SidebarOptions, sidebar_group, sidebar_item};
+use native_gpui::sidebar::{NativeSidebar, SidebarIcon, SidebarMetrics, SidebarOptions, sidebar_group, sidebar_item};
 use native_gpui::tokens::{SystemColor, system_color};
 use native_gpui::{
     ButtonBezel, ControlSize, MenuCommand, MenuEntry, MenuSection, ToolbarItem, ToolbarSegment, ToolbarStyle,
@@ -27,11 +27,31 @@ use native_gpui::{
 use serde_json::Value;
 
 use crate::canvas::metal_canvas;
-use crate::model::{Group, STATIONS, groups};
+use crate::model::Look;
 use crate::plane::{Board, TITLE_ROOM, View, extent, intersects};
 use crate::stage::{Cap, Stage};
 
-const BUNDLE: &str = include_str!("../assets/currents.bundle.json");
+/// The look a new project opens with when none is named.
+const SAMPLE_BUNDLE: &str = include_str!("../assets/currents.bundle.json");
+
+/// The look's bundle: the `.json` path given at launch, else the sample.
+fn bundle() -> &'static str {
+    static BUNDLE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    BUNDLE.get_or_init(|| {
+        let path = std::env::args().skip(1).find(|a| a.ends_with(".json"));
+        match path.map(|p| (std::fs::read_to_string(&p), p)) {
+            Some((Ok(json), _)) => json,
+            Some((Err(e), p)) => {
+                eprintln!("{p}: {e}; opening the sample look");
+                SAMPLE_BUNDLE.to_owned()
+            }
+            None => SAMPLE_BUNDLE.to_owned(),
+        }
+    })
+}
+
+/// Sidebar symbol for a station row. Bundles don't name one, so every station shares it.
+const STATION_SYMBOL: &str = "paintpalette";
 
 actions!(
     dotwork,
@@ -58,11 +78,11 @@ const CAPS: &[(&str, Cap)] = &[("Live", Cap::Live), ("24 fps", Cap::Fps(24)), ("
 const FEELS: &[(&str, f64)] = &[("Smooth", 0.0), ("Snappy", 0.15), ("Bouncy", 0.3)];
 const TABS: &[(&str, &str)] = &[("paintbrush", "Style"), ("wind", "Motion"), ("sparkles", "Assist")];
 // Example requests, so written the way a person would type them.
-const SUGGESTIONS: &[&str] = &["Make the motion calmer", "Try three palettes", "Add a glow to the ball"];
+const SUGGESTIONS: &[&str] = &["Make the motion calmer", "Try three palettes", "Make it feel warmer"];
 
 struct Project {
     /// Every artboard on the plane, in the order they were added. The fields below from
-    /// `stage` to `stirred` mirror the selected one, so the inspector code reads one canvas.
+    /// `stage` to `states` mirror the selected one, so the inspector code reads one canvas.
     boards: Vec<Board>,
     selected: Option<usize>,
     /// Next canvas id and next "Canvas N" number. Ids never repeat, so a canvas keeps its
@@ -74,7 +94,7 @@ struct Project {
     /// Last laid-out plane: left edge in the window, and size.
     plane: (f32, (f32, f32)),
     stage: Option<Rc<RefCell<Stage>>>,
-    groups: Vec<Group>,
+    look: Look,
     sidebar: Option<NativeSidebar>,
     toolbar_key: Option<(usize, bool, bool)>,
     tab: usize,
@@ -84,9 +104,11 @@ struct Project {
     station: usize,
     feel: usize,
     duration: f64,
-    scroll: f64,
+    /// Each driver's value, in `look.drivers` order.
+    drivers: Vec<f64>,
     calm: bool,
-    stirred: bool,
+    /// Each state layer's state, in `look.layers` order.
+    states: Vec<usize>,
     ask: Vec<String>,
     /// The project's name. No documents yet, so every project is Untitled.
     name: String,
@@ -105,6 +127,8 @@ struct MenuState {
     inspector: bool,
     selection: bool,
     playing: bool,
+    /// Whether there's anything on the plane to play or zoom.
+    canvases: bool,
 }
 
 thread_local! {
@@ -153,15 +177,23 @@ impl Project {
     /// Rebuild the sidebar from the canvases and show the selection.
     fn sync_sidebar(&self) {
         let Some(sidebar) = &self.sidebar else { return };
-        // The canvas row holds the selection; under it, the station it rests on keeps an accent
-        // icon while the window is key, and the others go grey (`muted`).
+        // The canvas row holds the selection; under it, the station it rests on has an accent
+        // icon. (`muted` greys the others only in a key window, too faint to read as a mark.)
         let boards = self.boards.iter().enumerate().map(|(i, board)| {
             let active = if Some(i) == self.selected { self.station } else { board.station };
             sidebar_item(format!("board/{}", board.id), board.title.clone()).symbol(board.symbol).children(
-                STATIONS
+                self.look
+                    .stations
                     .iter()
                     .enumerate()
-                    .map(|(s, st)| sidebar_item(row_id(board.id, s), st.title).symbol(st.symbol).muted(s != active)),
+                    .map(|(s, st)| {
+                        let row = sidebar_item(row_id(board.id, s), st.title.clone());
+                        if s == active {
+                            row.icon(SidebarIcon::TintedSymbol(STATION_SYMBOL.into(), SystemColor::ControlAccent))
+                        } else {
+                            row.symbol(STATION_SYMBOL)
+                        }
+                    }),
             )
         });
         // The project's name heads the sidebar; the window has no other title.
@@ -189,7 +221,7 @@ impl Project {
 
     /// Make a canvas. With `copy`, it starts from that canvas's station and dial values.
     fn place(&mut self, symbol: &'static str, w: f32, h: f32, copy: Option<usize>, cx: &mut Context<Self>) {
-        let mut stage = match Stage::load(BUNDLE) {
+        let mut stage = match Stage::load(bundle()) {
             Ok(stage) => stage,
             Err(e) => {
                 eprintln!("bundle: {e}");
@@ -210,8 +242,10 @@ impl Project {
         for (id, v) in &overrides {
             stage.player.set_param(id, v.clone()).ok();
         }
-        if let Err(e) = stage.player.go_to_scene(STATIONS[station].id, None) {
-            eprintln!("station: {e}");
+        if let Some(st) = self.look.stations.get(station) {
+            if let Err(e) = stage.player.go_to_scene(&st.id, None) {
+                eprintln!("station: {e}");
+            }
         }
         let x = self.boards.iter().map(|b| b.world[0] + b.world[2] + GAP).fold(0., f32::max);
         // Canvases share a bottom edge, like slides on a light table.
@@ -225,9 +259,9 @@ impl Project {
             stage: Rc::new(RefCell::new(stage)),
             world: [x, y, w, h],
             station,
-            stirred: true,
+            states: self.look.layers.iter().map(|l| l.initial).collect(),
             calm: false,
-            scroll: 0.0,
+            drivers: self.look.drivers.iter().map(|d| d.min).collect(),
             overrides,
         });
         self.record(if copy.is_some() { "Duplicate Canvas" } else { "Add Canvas" }, undo::Op::Remove(id));
@@ -335,7 +369,9 @@ impl Project {
     fn save_selected(&mut self) {
         if let Some(i) = self.selected {
             let b = &mut self.boards[i];
-            (b.station, b.stirred, b.calm, b.scroll) = (self.station, self.stirred, self.calm, self.scroll);
+            (b.station, b.calm) = (self.station, self.calm);
+            b.states.clone_from(&self.states);
+            b.drivers.clone_from(&self.drivers);
         }
     }
 
@@ -353,8 +389,10 @@ impl Project {
         };
         let Some(stage) = self.stage.clone() else { return };
         let mut stage = stage.borrow_mut();
-        if let Err(e) = stage.player.go_to_scene(STATIONS[station].id, Some(&request)) {
-            eprintln!("station: {e}");
+        if let Some(st) = self.look.stations.get(station) {
+            if let Err(e) = stage.player.go_to_scene(&st.id, Some(&request)) {
+                eprintln!("station: {e}");
+            }
         }
         stage.touch();
         drop(stage);
@@ -366,7 +404,7 @@ impl Project {
         let Some(stage) = self.stage.clone() else { return };
         if let Some(i) = self.selected {
             let before = self.boards[i].overrides.insert(id.to_owned(), value.clone());
-            let label = self.groups.iter().flat_map(|g| &g.dials).find(|d| d.id == id).map_or(id, |d| d.label.as_str());
+            let label = self.look.groups.iter().flat_map(|g| &g.dials).find(|d| d.id == id).map_or(id, |d| d.label.as_str());
             let name = format!("Change {label}");
             let board = self.boards[i].id;
             if let Some(u) = &mut self.undo {
@@ -400,7 +438,9 @@ impl Project {
         self.selected = index;
         match index.map(|i| &self.boards[i]) {
             Some(new) => {
-                (self.station, self.stirred, self.calm, self.scroll) = (new.station, new.stirred, new.calm, new.scroll);
+                (self.station, self.calm) = (new.station, new.calm);
+                self.states.clone_from(&new.states);
+                self.drivers.clone_from(&new.drivers);
                 self.stage = Some(new.stage.clone());
             }
             None => self.stage = None,
@@ -498,8 +538,9 @@ fn slot(width: f32, child: AnyElement) -> AnyElement {
 }
 
 /// A borderless symbol button for the playback bar.
-fn bar_button(id: &'static str, symbol: &str, click: impl Fn(&mut App) + 'static) -> AnyElement {
+fn bar_button(id: &'static str, symbol: &str, enabled: bool, click: impl Fn(&mut App) + 'static) -> AnyElement {
     native_button(id, "")
+        .enabled(enabled)
         .symbol(symbol)
         .bezel_style(ButtonBezel::Toolbar)
         // The glass bar is already the container; no box per icon until hover.
@@ -652,7 +693,8 @@ impl Render for Project {
             self.install(window, cx);
         }
         self.sync_toolbar(window, cx);
-        MENU.set(MenuState { inspector: self.inspector, selection: self.selected.is_some(), playing: self.playing });
+        let canvases = !self.boards.is_empty();
+        MENU.set(MenuState { inspector: self.inspector, selection: self.selected.is_some(), playing: self.playing, canvases });
         let metrics = cx.try_global::<SidebarMetrics>().copied().unwrap_or_default();
         let this = cx.entity().downgrade();
 
@@ -677,11 +719,11 @@ impl Render for Project {
                     .items_center()
                     .gap_2()
                     .child(div().absolute().inset_0().child(glass("playbar-glass").frosting_desktop().corner_radius(px(22.))))
-                    .child(slot(28., bar_button("playpause", if self.playing { "pause.fill" } else { "play.fill" }, {
+                    .child(slot(28., bar_button("playpause", if self.playing { "pause.fill" } else { "play.fill" }, canvases, {
                         let this = this.clone();
                         move |cx| { this.update(cx, |p, cx| p.toggle_playback(cx)).ok(); }
                     })))
-                    .child(slot(28., bar_button("zoom-out", "minus.magnifyingglass", {
+                    .child(slot(28., bar_button("zoom-out", "minus.magnifyingglass", canvases, {
                         let this = this.clone();
                         move |cx| { this.update(cx, |p, cx| p.zoom_step(false, cx)).ok(); }
                     })))
@@ -690,10 +732,11 @@ impl Render for Project {
                         native_label("zoom-value", &format!("{:.0}%", self.view.zoom * 100.))
                             .font_size(px(12.))
                             .tabular(true)
+                            .disabled(!canvases)
                             .align(native_gpui::LabelAlign::Center)
                             .into_any_element(),
                     ))
-                    .child(slot(28., bar_button("zoom-in", "plus.magnifyingglass", {
+                    .child(slot(28., bar_button("zoom-in", "plus.magnifyingglass", canvases, {
                         let this = this.clone();
                         move |cx| { this.update(cx, |p, cx| p.zoom_step(true, cx)).ok(); }
                     })))
@@ -701,6 +744,7 @@ impl Render for Project {
                     .child(slot(
                         92.,
                         native_popup("cap", self.cap)
+                            .enabled(canvases)
                             .items(CAPS.iter().map(|(l, _)| *l))
                             .control_size(ControlSize::Small)
                             .on_change(move |i, _, cx| {
@@ -737,10 +781,15 @@ impl Render for Project {
 }
 
 fn main() {
-    let bundle: Value = serde_json::from_str(BUNDLE).expect("bundle json");
-    let groups = groups(&bundle);
+    let look = match serde_json::from_str::<Value>(bundle()) {
+        Ok(json) => Look::read(&json),
+        Err(e) => {
+            eprintln!("bundle: {e}");
+            std::process::exit(1);
+        }
+    };
     // Fail at launch, not on the first New Canvas, if the look can't load.
-    if let Err(e) = Stage::load(BUNDLE) {
+    if let Err(e) = Stage::load(bundle()) {
         eprintln!("bundle: {e}");
         std::process::exit(1);
     }
@@ -810,6 +859,9 @@ fn main() {
             if is::<DuplicateCanvas>(a) || is::<DeleteCanvas>(a) || is::<NextStation>(a) {
                 return m.selection;
             }
+            if is::<TogglePlayback>(a) || is::<ZoomIn>(a) || is::<ZoomOut>(a) || is::<ActualSize>(a) || is::<ZoomToFit>(a) {
+                return m.canvases;
+            }
             !(is::<AddComment>(a)
                 || is::<ExploreVariations>(a)
                 || is::<ExportMovie>(a)
@@ -839,8 +891,10 @@ fn main() {
         cx.on_action(|_: &ShowAssist, cx| with_project(cx, |p, cx| p.show_tab(2, cx)));
         cx.on_action(|_: &NextStation, cx| {
             with_project(cx, |p, cx| {
-                let next = (p.station + 1) % STATIONS.len();
-                p.go_to(next, cx);
+                let count = p.look.stations.len();
+                if count > 0 {
+                    p.go_to((p.station + 1) % count, cx);
+                }
             })
         });
         extend_menu(
@@ -878,7 +932,7 @@ fn main() {
                     fit_mode: true,
                     plane: (0., (0., 0.)),
                     stage: None,
-                    groups,
+                    look,
                     sidebar: None,
                     toolbar_key: None,
                     tab: 0,
@@ -888,9 +942,9 @@ fn main() {
                     station: 0,
                     feel: 0,
                     duration: 0.55,
-                    scroll: 0.0,
+                    drivers: Vec::new(),
                     calm: false,
-                    stirred: true,
+                    states: Vec::new(),
                     ask: Vec::new(),
                     name: "Untitled".into(),
                     inspector_width: inspector::saved_width(),

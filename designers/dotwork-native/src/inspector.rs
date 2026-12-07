@@ -13,7 +13,7 @@ use native_gpui::{
 };
 use serde_json::{Value, json};
 
-use crate::model::{DialKind, STATIONS, format_number, hex, hex_of, normalize_hex, parse_number};
+use crate::model::{DialKind, format_number, hex, hex_of, normalize_hex, parse_number};
 use crate::{FEELS, FRAMES, Project, SUGGESTIONS};
 
 pub const MIN_WIDTH: f32 = 280.;
@@ -49,7 +49,10 @@ impl Project {
         let body = match self.selected {
             None => vec![
                 div()
-                    .pt(px(48.))
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
                     .px(px(INSET))
                     .child(
                         native_label("no-selection", "No Selection")
@@ -117,7 +120,7 @@ impl Project {
             .map_or_else(|| format!("{w:.0} × {h:.0}"), |f| format!("{} · {w:.0} × {h:.0}", f.0));
         let this = cx.entity().downgrade();
         div()
-            .px(px(INSET - 4.))
+            .px(px(INSET))
             .pt(px(INSET))
             .pb(px(12.))
             .flex()
@@ -152,12 +155,14 @@ impl Project {
 
     fn style_tab(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let this = cx.entity().downgrade();
-        let mut out = vec![
+        let mut out = Vec::new();
+        if !self.look.stations.is_empty() {
+            out.extend([
             rule(),
             heading("Station"),
             full(
                 native_popup("station", self.station)
-                    .items(STATIONS.iter().map(|s| s.title))
+                    .items(self.look.stations.iter().map(|s| s.title.clone()))
                     .control_size(ControlSize::Small)
                     .on_change({
                         let this = this.clone();
@@ -167,19 +172,19 @@ impl Project {
                     })
                     .into_any_element(),
             ),
-        ];
+            ]);
+        }
 
         let Some(stage) = self.stage.clone() else { return out };
         let mut stage = stage.borrow_mut();
         let plan = stage.player.frame();
-        let main = plan.pass("main");
-        let current = |id: &str| main.and_then(|p| p.value(id)).cloned();
+        let current = |dial: &crate::model::Dial| plan.pass(&dial.node).and_then(|p| p.value(&dial.param)).cloned();
 
-        for group in &self.groups {
+        for group in &self.look.groups {
             out.push(rule());
             out.push(heading(&group.title));
             for dial in &group.dials {
-                let value = current(&dial.id);
+                let value = current(dial);
                 let id = dial.id.clone();
                 let set = {
                     let this = this.clone();
@@ -284,13 +289,10 @@ impl Project {
 
     fn motion_tab(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let this = cx.entity().downgrade();
-        let tap = this.clone();
-        let water = this.clone();
-        let scroll = this.clone();
         let calm = this.clone();
         let feel = this.clone();
         let duration = this.clone();
-        vec![
+        let mut out = vec![
             rule(),
             heading("Transition"),
             labeled(
@@ -336,65 +338,9 @@ impl Project {
                     }
                 },
             ),
-            rule(),
-            heading("Water"),
-            full(
-                native_segmented("water", usize::from(self.stirred))
-                    .segments(["Calm", "Stirred"])
-                    .control_size(ControlSize::Small)
-                    .on_change(move |i, _, cx| {
-                        water
-                            .update(cx, |p, cx| {
-                                p.stirred = *i == 1;
-                                let Some(stage) = p.stage.clone() else { return };
-                                let mut stage = stage.borrow_mut();
-                                let state = if p.stirred { "stirred" } else { "calm" };
-                                if let Err(e) = stage.player.set_states(&[("water", state)]) {
-                                    eprintln!("water: {e}");
-                                }
-                                stage.touch();
-                                cx.notify();
-                            })
-                            .ok();
-                    })
-                    .into_any_element(),
-            ),
-            rule(),
-            heading("Triggers"),
-            line_row(
-                "tap",
-                "Tap",
-                native_button("tap", "Send Tap")
-                    .control_size(ControlSize::Small)
-                    .on_click(move |_, _, cx| {
-                        tap.update(cx, |p, _| {
-                            let Some(stage) = p.stage.clone() else { return };
-                            let mut stage = stage.borrow_mut();
-                            if let Err(e) = stage.player.fire_cue("tap") {
-                                eprintln!("tap: {e}");
-                            }
-                            stage.touch();
-                        })
-                        .ok();
-                    })
-                    .into_any_element(),
-            ),
-            number_row(
-                "scroll",
-                "Scroll",
-                self.scroll,
-                (0.0, 1.0),
-                &format_number(self.scroll, 0.01, None),
-                {
-                    let scroll = scroll.clone();
-                    move |v, cx| set_scroll(&scroll, v, cx)
-                },
-                move |t, cx| {
-                    if let Some(v) = parse_number(t) {
-                        set_scroll(&scroll, v.clamp(0., 1.), cx)
-                    }
-                },
-            ),
+        ];
+        out.extend(self.look_inputs(cx));
+        out.extend([
             rule(),
             heading("Accessibility"),
             // The engine's calm mode is reduced motion: transitions land at once and ambient
@@ -417,7 +363,105 @@ impl Project {
                     })
                     .into_any_element(),
             ),
-        ]
+        ]);
+        out
+    }
+
+    /// The look's own inputs: a section per state layer, then its cues and drivers.
+    fn look_inputs(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let this = cx.entity().downgrade();
+        let mut out = Vec::new();
+        for (l, layer) in self.look.layers.iter().enumerate() {
+            let this = this.clone();
+            out.push(rule());
+            out.push(heading(&layer.title));
+            out.push(full(
+                native_segmented(SharedString::from(format!("layer-{}", layer.id)), self.states.get(l).copied().unwrap_or(0))
+                    .segments(layer.states.iter().map(|s| s.1.clone()))
+                    .control_size(ControlSize::Small)
+                    .on_change(move |i, _, cx| {
+                        let i = *i;
+                        this.update(cx, |p, cx| p.set_state(l, i, cx)).ok();
+                    })
+                    .into_any_element(),
+            ));
+        }
+        if self.look.cues.is_empty() && self.look.drivers.is_empty() {
+            return out;
+        }
+        out.push(rule());
+        out.push(heading("Triggers"));
+        for cue in &self.look.cues {
+            let (this, id) = (this.clone(), cue.id.clone());
+            out.push(line_row(
+                &format!("cue-{}", cue.id),
+                &cue.title,
+                native_button(SharedString::from(format!("send-{}", cue.id)), "Send")
+                    .control_size(ControlSize::Small)
+                    .on_click(move |_, _, cx| {
+                        let id = id.clone();
+                        this.update(cx, |p, _| {
+                            let Some(stage) = p.stage.clone() else { return };
+                            let mut stage = stage.borrow_mut();
+                            if let Err(e) = stage.player.fire_cue(&id) {
+                                eprintln!("{id}: {e}");
+                            }
+                            stage.touch();
+                        })
+                        .ok();
+                    })
+                    .into_any_element(),
+            ));
+        }
+        for (d, driver) in self.look.drivers.iter().enumerate() {
+            let (slide, typed) = (this.clone(), this.clone());
+            let (min, max) = (driver.min, driver.max);
+            let v = self.drivers.get(d).copied().unwrap_or(min);
+            out.push(number_row(
+                &format!("driver-{}", driver.id),
+                &driver.title,
+                v,
+                (min, max),
+                &format_number(v, (max - min) / 100., None),
+                move |v, cx| {
+                    slide.update(cx, |p, cx| p.set_driver(d, v, cx)).ok();
+                },
+                move |t, cx| {
+                    if let Some(v) = parse_number(t) {
+                        typed.update(cx, |p, cx| p.set_driver(d, v.clamp(min, max), cx)).ok();
+                    }
+                },
+            ));
+        }
+        out
+    }
+
+    fn set_state(&mut self, layer: usize, state: usize, cx: &mut Context<Self>) {
+        let Some(slot) = self.states.get_mut(layer) else { return };
+        *slot = state;
+        let l = &self.look.layers[layer];
+        if let Some(stage) = self.stage.clone() {
+            let mut stage = stage.borrow_mut();
+            if let Err(e) = stage.player.set_states(&[(l.id.as_str(), l.states[state].0.as_str())]) {
+                eprintln!("{}: {e}", l.id);
+            }
+            stage.touch();
+        }
+        cx.notify();
+    }
+
+    fn set_driver(&mut self, driver: usize, v: f64, cx: &mut Context<Self>) {
+        let Some(slot) = self.drivers.get_mut(driver) else { return };
+        *slot = v;
+        if let Some(stage) = self.stage.clone() {
+            let mut stage = stage.borrow_mut();
+            let id = &self.look.drivers[driver].id;
+            if let Err(e) = stage.player.set_driver(id, v) {
+                eprintln!("{id}: {e}");
+            }
+            stage.touch();
+        }
+        cx.notify();
     }
 
     fn assist_tab(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -519,20 +563,6 @@ impl Project {
             )
             .into_any_element()
     }
-}
-
-fn set_scroll(this: &gpui::WeakEntity<Project>, v: f64, cx: &mut gpui::App) {
-    this.update(cx, |p, cx| {
-        p.scroll = v;
-        let Some(stage) = p.stage.clone() else { return };
-        let mut stage = stage.borrow_mut();
-        if let Err(e) = stage.player.set_driver("scroll", v) {
-            eprintln!("scroll: {e}");
-        }
-        stage.touch();
-        cx.notify();
-    })
-    .ok();
 }
 
 /// A section's bold title.

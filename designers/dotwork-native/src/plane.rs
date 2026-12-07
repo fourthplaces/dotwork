@@ -15,9 +15,10 @@ pub struct Board {
     /// x, y, width, height in world points.
     pub world: [f32; 4],
     pub station: usize,
-    pub stirred: bool,
+    /// Each state layer's state and each driver's value, in the look's order.
+    pub states: Vec<usize>,
     pub calm: bool,
-    pub scroll: f64,
+    pub drivers: Vec<f64>,
     /// Dials changed by hand, which hold their value across stations.
     pub overrides: std::collections::HashMap<String, serde_json::Value>,
 }

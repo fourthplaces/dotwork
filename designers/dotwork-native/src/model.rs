@@ -1,19 +1,124 @@
-//! What the window shows, read from the bundle: stations (moods) and dials (the look's params).
+//! What the window shows, read from the bundle: stations (moods), state layers, cues and
+//! drivers, and dials (the look's params). Nothing here names a particular look.
 
 use serde_json::Value;
 
+/// A station: one of the look's moods, which a canvas springs between.
 pub struct Station {
-    pub id: &'static str,
-    pub title: &'static str,
-    pub symbol: &'static str,
+    pub id: String,
+    pub title: String,
 }
 
-/// The bundle's moods. Its other scenes are internal states, so they aren't stations.
-pub const STATIONS: &[Station] = &[
-    Station { id: "currents-classic", title: "Classic", symbol: "water.waves" },
-    Station { id: "cyan-wake", title: "Cyan Wake", symbol: "drop" },
-    Station { id: "amber-dusk", title: "Amber Dusk", symbol: "sun.horizon" },
-];
+/// A layer of discrete states the look can sit in, like water that's calm or stirred.
+pub struct StateLayer {
+    pub id: String,
+    pub title: String,
+    /// State ids and their labels, in the bundle's order.
+    pub states: Vec<(String, String)>,
+    pub initial: usize,
+}
+
+/// An input the look reacts to: a cue fires once, a driver holds a number.
+pub struct Cue {
+    pub id: String,
+    pub title: String,
+}
+
+pub struct Driver {
+    pub id: String,
+    pub title: String,
+    pub min: f64,
+    pub max: f64,
+}
+
+/// Everything the window shows about the loaded look, read from its bundle so any look works.
+pub struct Look {
+    pub stations: Vec<Station>,
+    pub layers: Vec<StateLayer>,
+    pub cues: Vec<Cue>,
+    pub drivers: Vec<Driver>,
+    pub groups: Vec<Group>,
+}
+
+impl Look {
+    pub fn read(bundle: &Value) -> Self {
+        let recipe = &bundle["skin"]["recipe"];
+        let scenes = bundle.pointer("/skin/document/scenes").and_then(Value::as_array);
+        let scene_label = |id: &str| {
+            scenes?.iter().find(|s| s["id"] == id).and_then(|s| s["label"].as_str()).map(str::to_owned)
+        };
+        let list = |v: &Value| v.as_array().cloned().unwrap_or_default();
+
+        // The recipe's scenes are the moods; the document's other scenes are internal states.
+        let stations = list(&recipe["scenes"])
+            .iter()
+            .filter_map(|s| {
+                let id = s["id"].as_str()?;
+                let title = s["label"].as_str().map(str::to_owned).or_else(|| scene_label(id)).unwrap_or_else(|| title_case(id));
+                Some(Station { id: id.to_owned(), title })
+            })
+            .collect();
+
+        // A layer blended by a driver follows that driver, so only free layers get a picker.
+        let states = list(&recipe["states"]);
+        let layers = list(&recipe["layers"])
+            .iter()
+            .filter(|l| l.get("blend").is_none())
+            .filter_map(|l| {
+                let id = l["id"].as_str()?;
+                let states: Vec<(String, String)> = states
+                    .iter()
+                    .filter(|s| s["layer"] == id)
+                    .filter_map(|s| {
+                        let sid = s["id"].as_str()?;
+                        let label = scene_label(&format!("state-{id}-{sid}")).unwrap_or_else(|| title_case(sid));
+                        Some((sid.to_owned(), label))
+                    })
+                    .collect();
+                if states.len() < 2 {
+                    return None;
+                }
+                let initial = l["initial"].as_str().and_then(|i| states.iter().position(|s| s.0 == i)).unwrap_or(0);
+                let title = l["label"].as_str().map_or_else(|| title_case(id), str::to_owned);
+                Some(StateLayer { id: id.to_owned(), title, states, initial })
+            })
+            .collect();
+
+        let signals = list(&recipe["signals"]);
+        let signal = |s: &Value| {
+            let id = s["id"].as_str()?.to_owned();
+            let title = s["label"].as_str().map_or_else(|| title_case(&id), str::to_owned);
+            Some((id, title))
+        };
+        let cues = signals
+            .iter()
+            .filter(|s| s["kind"] == "cue")
+            .filter_map(|s| signal(s).map(|(id, title)| Cue { id, title }))
+            .collect();
+        let drivers = signals
+            .iter()
+            .filter(|s| s["kind"] == "driver")
+            .filter_map(|s| {
+                let (id, title) = signal(s)?;
+                Some(Driver { id, title, min: s["min"].as_f64().unwrap_or(0.0), max: s["max"].as_f64().unwrap_or(1.0) })
+            })
+            .collect();
+
+        Self { stations, layers, cues, drivers, groups: groups(bundle) }
+    }
+}
+
+/// `scroll_sweep` to "Scroll Sweep", for ids that came without a label.
+fn title_case(id: &str) -> String {
+    id.split(['_', '-', ' '])
+        .filter(|w| !w.is_empty())
+        .map(|w| {
+            let mut c = w.chars();
+            c.next().map_or_else(String::new, |f| f.to_uppercase().chain(c).collect())
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
 
 #[derive(Clone)]
 pub enum DialKind {
@@ -26,6 +131,9 @@ pub enum DialKind {
 #[derive(Clone)]
 pub struct Dial {
     pub id: String,
+    /// Where the engine keeps its value: a node (pass) and that node's param.
+    pub node: String,
+    pub param: String,
     pub label: String,
     pub kind: DialKind,
 }
@@ -36,10 +144,20 @@ pub struct Group {
 }
 
 /// The look's params, in the bundle's own groups and order.
-pub fn groups(bundle: &Value) -> Vec<Group> {
+fn groups(bundle: &Value) -> Vec<Group> {
     let mut out: Vec<Group> = Vec::new();
     let Some(modules) = bundle.pointer("/skin/modules").and_then(Value::as_object) else {
         return out;
+    };
+    // The document's interface says which node and param each dial drives; without an entry,
+    // the dial is assumed to be a param of the same name on the first node.
+    let interface = bundle.pointer("/skin/document/interface/params").and_then(Value::as_array);
+    let first_node = bundle.pointer("/skin/document/nodes/0/id").and_then(Value::as_str).unwrap_or_default();
+    let target = |id: &str| {
+        interface
+            .and_then(|ps| ps.iter().find(|p| p["id"] == id))
+            .and_then(|p| Some((p["target"]["node"].as_str()?.to_owned(), p["target"]["param"].as_str()?.to_owned())))
+            .unwrap_or_else(|| (first_node.to_owned(), id.to_owned()))
     };
     for module in modules.values() {
         for p in module["params"].as_array().into_iter().flatten() {
@@ -59,7 +177,8 @@ pub fn groups(bundle: &Value) -> Vec<Group> {
                 Some("seed") => DialKind::Seed,
                 _ => continue,
             };
-            let dial = Dial { id: id.to_owned(), label: p["label"].as_str().unwrap_or(id).to_owned(), kind };
+            let (node, param) = target(id);
+            let dial = Dial { id: id.to_owned(), node, param, label: p["label"].as_str().unwrap_or(id).to_owned(), kind };
             let title = p["group"].as_str().unwrap_or("Other").to_owned();
             match out.iter_mut().find(|g| g.title == title) {
                 Some(g) => g.dials.push(dial),
