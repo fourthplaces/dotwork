@@ -853,4 +853,76 @@ describe('Dotwork domains & reducers', () => {
 
     assert.deepEqual(log.reduce(rootReducer, initialState), machine.getState());
   });
+
+  it('auto-centers and zooms out all Paperclip frames on initial load and file switch without yanking on later edits', () => {
+    const htmlProject: ProjectSummary = {
+      id: 'studio-ui',
+      title: 'Dotwork Studio UI',
+      collectionTitle: 'Studio',
+      bookId: 'studio-ui',
+      sceneIndex: 0,
+      defaultLook: 'brushed',
+      targetId: 'html',
+      surfaceKind: 'dom',
+      pcPath: 'studio-showcase.pc',
+      pipeline: { canvas: true, illustration: null, sketch: null },
+    };
+    const machine = createMachine({
+      initialState: {
+        ...initialState,
+        workspace: { ...initialState.workspace, projects: [htmlProject] },
+      },
+      reducer: rootReducer,
+    });
+    machine.dispatch({ type: 'ui/projectOpened', projectId: 'studio-ui' });
+
+    // Wide multi-artboard file (4540 x 2160) arrives BEFORE canvasResized
+    const wideRects = {
+      'frame:0': { x: 60, y: 40, width: 1200, height: 800 },
+      'frame:1': { x: 1400, y: 40, width: 3200, height: 2160 },
+    };
+    machine.dispatch({ type: 'stage/rectsCaptured', rects: wideRects });
+    // Even before resize, it already zoomed out below 0.2 to fit all frames!
+    assert.ok(machine.getState().canvas.transform.z < 0.2);
+    assert.ok(machine.getState().canvas.transform.z >= 0.05);
+
+    // First real viewport measurement re-fits cleanly to exact screen dimensions (1440 x 900)
+    machine.dispatch({
+      type: 'ui/canvasResized',
+      size: { width: 1440, height: 900 },
+      viewportWidth: 1440,
+    });
+    const fitted = machine.getState().canvas.transform;
+    assert.equal(machine.getState().canvas.pendingFit, null);
+    assert.ok(fitted.z < 0.2 && fitted.z > 0.1, `expected wide showcase zoom ~0.169, got ${fitted.z}`);
+    // Verify union left/right edges sit comfortably between left (268) and right (1440-320=1120) sidebars!
+    const leftScreen = 60 * fitted.z + fitted.x;
+    const rightScreen = 4600 * fitted.z + fitted.x;
+    assert.ok(leftScreen >= 268, `left edge ${leftScreen} should clear left sidebar`);
+    assert.ok(rightScreen <= 1120, `right edge ${rightScreen} should clear right sidebar`);
+
+    // User pans manually; subsequent live edit rects must NOT yank the camera back
+    machine.dispatch({
+      type: 'ui/canvasPanned',
+      delta: { x: 50, y: 30 },
+      mousePosition: { x: 700, y: 450 },
+      metaKey: false,
+      ctrlKey: false,
+    });
+    const panned = { ...machine.getState().canvas.transform };
+    machine.dispatch({ type: 'stage/rectsCaptured', rects: wideRects });
+    assert.deepEqual(machine.getState().canvas.transform, panned);
+
+    // Switching to a smaller file re-arms auto-fit and centers it at 100% zoom!
+    machine.dispatch({ type: 'ui/canvasAutoFitRequested', target: { kind: 'all' } });
+    machine.dispatch({
+      type: 'stage/rectsCaptured',
+      rects: { 'frame:0': { x: 40, y: 40, width: 320, height: 220 } },
+    });
+    const smallFit = machine.getState().canvas.transform;
+    assert.equal(smallFit.z, 1);
+    assert.equal(machine.getState().canvas.pendingFit, null);
+    const smallCenterX = (40 + 160) * smallFit.z + smallFit.x;
+    assert.ok(Math.abs(smallCenterX - 694) <= 2, `expected centered around 694, got ${smallCenterX}`);
+  });
 });

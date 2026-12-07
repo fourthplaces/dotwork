@@ -2381,6 +2381,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
         if (sessionClient && targetCaps?.surfaceKind === 'dom' && initialPcPath) {
           void sessionClient.compilePcFile(initialPcPath).then((compiled) => {
             if (compiled && hostRef.current === created) {
+              machine.dispatch({ type: 'ui/canvasAutoFitRequested', target: { kind: 'all' } });
               created.send({ kind: 'applyPayload', payload: compiled.payload });
               if (Array.isArray(compiled.diagnostics)) {
                 machine.dispatch({
@@ -2577,6 +2578,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
           targetEntry.target !== currentTarget &&
           onSelectEngine
         ) {
+          machine.dispatch({ type: 'ui/canvasAutoFitRequested', target: { kind: 'all' } });
           onSelectEngine(targetEntry.target);
           return;
         }
@@ -2585,17 +2587,13 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
           .compilePcFile(clean)
           .then((compiled) => {
             if (compiled?.payload && activePcPathRef.current === clean) {
-              hostRef.current?.send({ kind: 'applyPayload', payload: compiled.payload });
-              if (Array.isArray(compiled.diagnostics)) {
-                machine.dispatch({
-                  type: 'stage/pcDiagnosticsSynced',
-                  diagnostics:
-                    compiled.diagnostics as import('./session/types.ts').PcDiagnosticItem[],
-                });
-              }
               let targetFrameId: string | null = null;
+              let pendingTarget: import('./domains/canvas/state.ts').PendingCanvasFit = {
+                kind: 'all',
+              };
               if (focusNodeId) {
                 machine.dispatch({ type: 'ui/entitySelected', entityId: focusNodeId });
+                pendingTarget = { kind: 'target', targetId: focusNodeId, fitZoom: false };
               } else if (focusComponent) {
                 const payloadObj = compiled.payload as { components?: Array<{ name: string }> };
                 const compIdx = (payloadObj.components ?? []).findIndex(
@@ -2604,51 +2602,20 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
                 if (compIdx >= 0) {
                   targetFrameId = `frame:${compIdx}`;
                   machine.dispatch({ type: 'ui/entitySelected', entityId: targetFrameId });
+                  pendingTarget = { kind: 'target', targetId: targetFrameId, fitZoom: true };
                 }
               }
-              // Auto-fit & center the newly switched page's target instance or artboards once DOM rects settle
-              void waitAnimationFrames(2, 160).then(() => {
-                if (activePcPathRef.current !== clean) return;
-                const rects = machine.getState().stage.rects;
-                if (focusNodeId && rects[focusNodeId]) {
-                  machine.dispatch({
-                    type: 'ui/canvasCenterBox',
-                    box: rects[focusNodeId],
-                    fitZoom: false,
-                  });
-                  return;
-                }
-                if (targetFrameId && rects[targetFrameId]) {
-                  machine.dispatch({
-                    type: 'ui/canvasCenterBox',
-                    box: rects[targetFrameId],
-                    fitZoom: true,
-                  });
-                  return;
-                }
-                const frameBoxes = Object.entries(rects)
-                  .filter(([k]) => /^frame:\d+$/.test(k))
-                  .map(([, b]) => b);
-                if (frameBoxes.length > 0) {
-                  let minX = Infinity;
-                  let minY = Infinity;
-                  let maxX = -Infinity;
-                  let maxY = -Infinity;
-                  for (const b of frameBoxes) {
-                    minX = Math.min(minX, b.x);
-                    minY = Math.min(minY, b.y);
-                    maxX = Math.max(maxX, b.x + b.width);
-                    maxY = Math.max(maxY, b.y + b.height);
-                  }
-                  if (Number.isFinite(minX) && maxX > minX && maxY > minY) {
-                    machine.dispatch({
-                      type: 'ui/canvasCenterBox',
-                      box: { x: minX, y: minY, width: maxX - minX, height: maxY - minY },
-                      fitZoom: true,
-                    });
-                  }
-                }
-              });
+              // Arm reactive auto-center + zoom-to-fit BEFORE `applyPayload` so the very first
+              // `stage/rectsCaptured` emission centers all artboards cleanly with zero flash.
+              machine.dispatch({ type: 'ui/canvasAutoFitRequested', target: pendingTarget });
+              hostRef.current?.send({ kind: 'applyPayload', payload: compiled.payload });
+              if (Array.isArray(compiled.diagnostics)) {
+                machine.dispatch({
+                  type: 'stage/pcDiagnosticsSynced',
+                  diagnostics:
+                    compiled.diagnostics as import('./session/types.ts').PcDiagnosticItem[],
+                });
+              }
             }
           })
           .catch(() => {});

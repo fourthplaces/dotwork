@@ -1,4 +1,5 @@
 import type { Box, Point, Size } from '@dotwork/stage-protocol';
+import type { PendingCanvasFit } from './state.ts';
 
 export type CanvasEvent =
   | { type: 'ui/canvasResized'; size: Size; viewportWidth?: number }
@@ -14,5 +15,6 @@ export type CanvasEvent =
   | { type: 'ui/canvasZoomStepped'; direction: 'in' | 'out' }
   | { type: 'ui/canvasZoomReset' }
   | { type: 'ui/canvasCenterBox'; box: Box; fitZoom?: boolean }
+  | { type: 'ui/canvasAutoFitRequested'; target?: PendingCanvasFit }
   | { type: 'ui/commentModeToggled' }
   | { type: 'canvas/targetFocused'; targetId: string; select?: boolean };

@@ -8,12 +8,61 @@ import {
 import type { DotworkState } from '../../app/state.ts';
 import type { DotworkEvent } from '../../app/events.ts';
 
-const MIN_ZOOM = 0.2;
+const MIN_ZOOM = 0.05;
 const MAX_ZOOM = 6;
 const ZOOM_EXP_SENSITIVITY = 0.01;
 const ZOOM_STEP = 1.25;
+const FRAME_HEADER_STRIP_HEIGHT = 24;
 
 const clampZoom = (z: number) => Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, z));
+
+function computeViewportInsets(
+  w: number,
+  h: number,
+  leftOpen: boolean,
+  rightOpen: boolean,
+): { visibleW: number; visibleH: number; centerX: number; centerY: number } {
+  // Frame into the unobstructed glass viewport between floating sidebars & below top toolbar.
+  const leftInset = leftOpen && w > 720 ? 268 : 24;
+  const rightInset = rightOpen && w > 720 ? 320 : 24;
+  const topInset = h > 360 ? 64 : 24;
+  const bottomInset = 28;
+  const visibleW = Math.max(220, w - leftInset - rightInset);
+  const visibleH = Math.max(160, h - topInset - bottomInset);
+  return {
+    visibleW,
+    visibleH,
+    centerX: leftInset + visibleW / 2,
+    centerY: topInset + visibleH / 2,
+  };
+}
+
+function fitBoxIntoCanvas(
+  cv: DotworkState['canvas'],
+  box: Box,
+  leftOpen = true,
+  rightOpen = true,
+  preserveLowerZoom = false,
+): void {
+  const w = Math.max(240, cv.size.width || 1000);
+  const h = Math.max(200, cv.size.height || 700);
+  const { visibleW, visibleH, centerX: visibleCenterX, centerY: visibleCenterY } =
+    computeViewportInsets(w, h, leftOpen, rightOpen);
+  const fitZ = Math.min(
+    1,
+    box.width > 0 ? (visibleW * 0.9) / box.width : 1,
+    box.height > 0 ? (visibleH * 0.88) / box.height : 1,
+  );
+  const targetZ = preserveLowerZoom ? Math.min(cv.transform.z || 1, fitZ) : fitZ;
+  const z = clampZoom(Number(targetZ.toFixed(3)));
+  const centerX = box.x + box.width / 2;
+  const centerY = box.y + box.height / 2;
+  cv.transform = {
+    x: Math.round(visibleCenterX - centerX * z),
+    y: Math.round(visibleCenterY - centerY * z),
+    z,
+  };
+}
 
 function frameBoxIntoCanvas(
   cv: DotworkState['canvas'],
@@ -21,26 +70,74 @@ function frameBoxIntoCanvas(
   leftOpen = true,
   rightOpen = true,
 ): void {
-  const w = Math.max(240, cv.size.width || 1000);
-  const h = Math.max(200, cv.size.height || 700);
-  // Frame into the unobstructed glass viewport between floating sidebars when open.
-  const leftInset = leftOpen && w > 720 ? 268 : 24;
-  const rightInset = rightOpen && w > 720 ? 320 : 24;
-  const visibleW = Math.max(220, w - leftInset - rightInset);
-  const visibleCenterX = leftInset + visibleW / 2;
-  const fitZ = Math.min(
-    1,
-    box.width > 0 ? (visibleW * 0.86) / box.width : 1,
-    box.height > 0 ? (h * 0.78) / box.height : 1,
+  fitBoxIntoCanvas(cv, box, leftOpen, rightOpen, true);
+}
+
+/** Union bounding box of all top-level artboard frames (`frame:N`), including their 24px title strips. */
+function computeAllFramesUnionBox(rects: Record<string, Box>): Box | null {
+  const frameBoxes = Object.entries(rects)
+    .filter(([k, b]) => /^frame:\d+$/.test(k) && b.width > 0 && b.height > 0)
+    .map(([, b]) => b);
+  if (frameBoxes.length === 0) return null;
+
+  let minX = Number.POSITIVE_INFINITY;
+  let minY = Number.POSITIVE_INFINITY;
+  let maxX = Number.NEGATIVE_INFINITY;
+  let maxY = Number.NEGATIVE_INFINITY;
+  for (const b of frameBoxes) {
+    minX = Math.min(minX, b.x);
+    minY = Math.min(minY, b.y - FRAME_HEADER_STRIP_HEIGHT);
+    maxX = Math.max(maxX, b.x + b.width);
+    maxY = Math.max(maxY, b.y + b.height);
+  }
+  if (!Number.isFinite(minX) || maxX <= minX || maxY <= minY) return null;
+  return { x: minX, y: minY, width: maxX - minX, height: maxY - minY };
+}
+
+/** Fulfill `cv.pendingFit` if artboard/target rects are available. Returns true when applied. */
+function tryApplyPendingFit(
+  draft: DotworkState,
+  rects: Record<string, Box>,
+  clearWhenApplied: boolean,
+): boolean {
+  const cv = draft.canvas;
+  if (!cv.pendingFit) return false;
+  if (draft.session.followingPeerId) {
+    cv.pendingFit = null;
+    return false;
+  }
+  const proj = draft.workspace.projects.find((p) => p.id === draft.workspace.openProjectId);
+  if (proj && !isDomSurfaceProject(proj)) {
+    return false;
+  }
+
+  let targetBox: Box | null = null;
+  let preserveLowerZoom = false;
+  if (cv.pendingFit.kind === 'target') {
+    const direct = rects[cv.pendingFit.targetId];
+    if (direct && direct.width > 0 && direct.height > 0) {
+      targetBox = direct;
+      preserveLowerZoom = !cv.pendingFit.fitZoom;
+    } else {
+      // Fallback to all frames if the requested target isn't in this file
+      targetBox = computeAllFramesUnionBox(rects);
+    }
+  } else {
+    targetBox = computeAllFramesUnionBox(rects);
+  }
+
+  if (!targetBox) return false;
+  fitBoxIntoCanvas(
+    cv,
+    targetBox,
+    draft.workspace.leftPanelOpen,
+    draft.workspace.rightPanelOpen,
+    preserveLowerZoom,
   );
-  const z = clampZoom(Math.min(cv.transform.z || 1, Number(fitZ.toFixed(3))));
-  const centerX = box.x + box.width / 2;
-  const centerY = box.y + box.height / 2;
-  cv.transform = {
-    x: Math.round(visibleCenterX - centerX * z),
-    y: Math.round(h / 2 - centerY * z),
-    z,
-  };
+  if (clearWhenApplied) {
+    cv.pendingFit = null;
+  }
+  return true;
 }
 
 function frameFollowedPeer(
@@ -104,16 +201,28 @@ export const canvasReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) 
   switch (event.type) {
     case 'ui/canvasResized': {
       cv.size = event.size;
+      const wasUnmeasured = !cv.hasMeasuredSize;
+      cv.hasMeasuredSize = true;
+      // If a file loaded before the viewport was measured, re-fit once to the real screen dimensions.
+      if (wasUnmeasured && cv.pendingFit) {
+        tryApplyPendingFit(draft, draft.stage.rects, true);
+      }
       return;
     }
     case 'ui/projectOpened': {
       cv.transform = { ...DEFAULT_TRANSFORM };
+      cv.pendingFit = { kind: 'all' };
       cv.placingComment = false;
       cv.frames = [];
       cv.activeFrameId = null;
       return;
     }
+    case 'ui/canvasAutoFitRequested': {
+      cv.pendingFit = event.target ?? { kind: 'all' };
+      return;
+    }
     case 'ui/homePressed': {
+      cv.pendingFit = null;
       cv.frames = [];
       cv.activeFrameId = null;
       return;
@@ -150,6 +259,7 @@ export const canvasReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) 
       return;
     }
     case 'ui/canvasPanned': {
+      cv.pendingFit = null;
       if (
         typeof event.zoomFactor === 'number' &&
         Number.isFinite(event.zoomFactor) &&
@@ -171,35 +281,41 @@ export const canvasReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) 
       return;
     }
     case 'ui/canvasZoomStepped': {
+      cv.pendingFit = null;
       const factor = event.direction === 'in' ? ZOOM_STEP : 1 / ZOOM_STEP;
       const nextZoom = clampZoom(+(cv.transform.z * factor).toFixed(3));
       cv.transform = centerTransformZoom(cv.transform, cv.size, nextZoom);
       return;
     }
     case 'ui/canvasZoomReset': {
-      cv.transform = { ...DEFAULT_TRANSFORM };
+      cv.pendingFit = null;
+      const proj = draft.workspace.projects.find((p) => p.id === draft.workspace.openProjectId);
+      const allFramesBox =
+        proj && isDomSurfaceProject(proj) ? computeAllFramesUnionBox(draft.stage.rects) : null;
+      if (allFramesBox) {
+        fitBoxIntoCanvas(
+          cv,
+          allFramesBox,
+          draft.workspace.leftPanelOpen,
+          draft.workspace.rightPanelOpen,
+          false,
+        );
+      } else {
+        cv.transform = { ...DEFAULT_TRANSFORM };
+      }
       return;
     }
     case 'ui/canvasCenterBox': {
+      cv.pendingFit = null;
       const box = event.box;
       if (event.fitZoom) {
-        const w = Math.max(240, cv.size.width || 1000);
-        const h = Math.max(200, cv.size.height || 700);
-        const leftInset = draft.workspace.leftPanelOpen && w > 720 ? 268 : 24;
-        const rightInset = draft.workspace.rightPanelOpen && w > 720 ? 320 : 24;
-        const visibleW = Math.max(220, w - leftInset - rightInset);
-        const visibleCenterX = leftInset + visibleW / 2;
-        const fitZ = Math.min(
-          1,
-          box.width > 0 ? (visibleW * 0.86) / box.width : 1,
-          box.height > 0 ? (h * 0.78) / box.height : 1,
+        fitBoxIntoCanvas(
+          cv,
+          box,
+          draft.workspace.leftPanelOpen,
+          draft.workspace.rightPanelOpen,
+          false,
         );
-        const z = clampZoom(Number(fitZ.toFixed(3)));
-        cv.transform = {
-          x: Math.round(visibleCenterX - (box.x + box.width / 2) * z),
-          y: Math.round(h / 2 - (box.y + box.height / 2) * z),
-          z,
-        };
       } else {
         frameBoxIntoCanvas(
           cv,
@@ -211,6 +327,7 @@ export const canvasReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) 
       return;
     }
     case 'session/followPeerToggled': {
+      cv.pendingFit = null;
       const nextFollowId =
         event.peerId === null || draft.session.followingPeerId === event.peerId
           ? null
@@ -235,6 +352,11 @@ export const canvasReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) 
       return;
     }
     case 'stage/rectsCaptured': {
+      if (cv.pendingFit) {
+        // Fit immediately on the first valid rects; if viewport hasn't reported its measured size
+        // yet, keep `pendingFit` armed so the first `ui/canvasResized` snaps to exact screen dims.
+        tryApplyPendingFit(draft, event.rects, cv.hasMeasuredSize);
+      }
       frameFollowedPeer(
         draft,
         draft.session.collaborators,
