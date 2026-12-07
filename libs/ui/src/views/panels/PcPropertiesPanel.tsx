@@ -336,6 +336,8 @@ export function PcPropertiesPanel(props: PcPropertiesPanelProps) {
   const addingAttr = sameNode && ui.adding === 'attr';
   const collapsedSections = ui.collapsedSections;
   const isStyleCollapsed = collapsedSections.style ?? Boolean(defaultStyleCollapsed);
+  const isPseudoCollapsed =
+    collapsedSections.pseudoStyles ?? (mode === 'design' && pseudoStyles.length === 0);
   const toggleSection = (key: string, current?: boolean) =>
     dispatch({ type: 'toggleSection', key, current });
 
@@ -772,9 +774,9 @@ export function PcPropertiesPanel(props: PcPropertiesPanelProps) {
       {/* Pseudo-element & Pseudo-class Styles (:hover, ::placeholder, :focus-visible, etc.) */}
       {showDesign && (pseudoStyles.length > 0 || (nodeId && onSetPseudoStyleDecl)) ? (
         <SidebarSectionPanel
-          collapsed={Boolean(collapsedSections.pseudoStyles)}
-          toggleBtn={{ onClick: () => toggleSection('pseudoStyles') }}
-          chevron={<IconChevron open={!collapsedSections.pseudoStyles} />}
+          collapsed={isPseudoCollapsed}
+          toggleBtn={{ onClick: () => toggleSection('pseudoStyles', isPseudoCollapsed) }}
+          chevron={<IconChevron open={!isPseudoCollapsed} />}
           title="Pseudo States"
           count={pseudoStyles.length > 0 ? <BadgePill>{pseudoStyles.length}</BadgePill> : null}
           body={{ style: { gap: '8px', padding: '4px 10px 10px' } }}

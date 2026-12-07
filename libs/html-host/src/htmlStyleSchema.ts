@@ -475,7 +475,7 @@ export function buildHtmlStyleSections(
         step: 1,
         unit: gap.unit || 'px',
         units: ['px', 'rem'],
-        livePreview: false,
+        livePreview: true,
         tokenChips: chips.lengths.length > 0 ? chips.lengths : undefined,
         provenance: describeStyleProvenance(styles.gap),
       },
@@ -509,7 +509,7 @@ export function buildHtmlStyleSections(
         step: 1,
         unit: gap.unit || 'px',
         units: ['px', 'rem'],
-        livePreview: false,
+        livePreview: true,
         tokenChips: chips.lengths.length > 0 ? chips.lengths : undefined,
         provenance: describeStyleProvenance(styles.gap),
       },
@@ -544,7 +544,7 @@ export function buildHtmlStyleSections(
         max: 256,
         step: 1,
         unit: pad.unit,
-        livePreview: false,
+        livePreview: true,
         tokenChips: chips.lengths.length > 0 ? chips.lengths : undefined,
         provenance: describeStyleProvenance(pad.primaryEv),
       },
@@ -557,7 +557,7 @@ export function buildHtmlStyleSections(
         max: 256,
         step: 1,
         unit: mar.unit,
-        livePreview: false,
+        livePreview: true,
         tokenChips: chips.lengths.length > 0 ? chips.lengths : undefined,
         provenance: describeStyleProvenance(mar.primaryEv),
       },
@@ -586,7 +586,7 @@ export function buildHtmlStyleSections(
       step: 1,
       unit: w.unit || undefined,
       units: ['px', '%', 'rem', 'auto'],
-      livePreview: false,
+      livePreview: true,
       provenance: describeStyleProvenance(styles.width),
     },
     {
@@ -601,7 +601,7 @@ export function buildHtmlStyleSections(
       step: 1,
       unit: h.unit || undefined,
       units: ['px', '%', 'rem', 'auto'],
-      livePreview: false,
+      livePreview: true,
       provenance: describeStyleProvenance(styles.height),
     },
   ];
@@ -620,7 +620,7 @@ export function buildHtmlStyleSections(
         step: 1,
         unit: minW.unit || 'px',
         units: ['px', '%', 'rem'],
-        livePreview: false,
+        livePreview: true,
         provenance: describeStyleProvenance(styles['min-width']),
       },
       {
@@ -635,7 +635,7 @@ export function buildHtmlStyleSections(
         step: 1,
         unit: minH.unit || 'px',
         units: ['px', '%', 'rem'],
-        livePreview: false,
+        livePreview: true,
         provenance: describeStyleProvenance(styles['min-height']),
       },
     );
@@ -655,7 +655,7 @@ export function buildHtmlStyleSections(
         step: 1,
         unit: maxW.unit || 'px',
         units: ['px', '%', 'rem'],
-        livePreview: false,
+        livePreview: true,
         provenance: describeStyleProvenance(styles['max-width']),
       },
       {
@@ -670,7 +670,7 @@ export function buildHtmlStyleSections(
         step: 1,
         unit: maxH.unit || 'px',
         units: ['px', '%', 'rem'],
-        livePreview: false,
+        livePreview: true,
         provenance: describeStyleProvenance(styles['max-height']),
       },
     );
@@ -680,10 +680,11 @@ export function buildHtmlStyleSections(
     kind: 'segmented',
     id: `${PC_HTML_PREFIX}overflow`,
     label: 'Overflow',
-    value: ['visible', 'hidden', 'auto'].includes(overflowRaw) ? overflowRaw : 'visible',
+    value: ['visible', 'hidden', 'scroll', 'auto'].includes(overflowRaw) ? overflowRaw : 'visible',
     options: [
       { value: 'visible', label: 'Visible' },
       { value: 'hidden', label: 'Hidden' },
+      { value: 'scroll', label: 'Scroll' },
       { value: 'auto', label: 'Auto' },
     ],
     provenance: describeStyleProvenance(styles.overflow),
@@ -698,20 +699,131 @@ export function buildHtmlStyleSections(
     controls: sizeControls,
   });
 
-  // ── 4. Typography ──────────────────────────────────────────────────────────
-  const hasTypography = Boolean(
-    styles.color ||
-      styles['font-size'] ||
-      styles['font-weight'] ||
-      styles['line-height'] ||
-      styles['letter-spacing'] ||
-      styles['text-align'],
-  );
+  // ── 4. Position (Webflow / Figma canonical) ────────────────────────────────
+  const positionRaw = rawStyleString(styles.position).toLowerCase() || 'static';
+  const normalizedPosition = ['static', 'relative', 'absolute', 'fixed', 'sticky'].includes(positionRaw)
+    ? positionRaw
+    : 'static';
+  const hasExplicitPosition =
+    normalizedPosition !== 'static' ||
+    Boolean(styles.top || styles.right || styles.bottom || styles.left || styles['z-index']);
+  const posControls: InspectorControlSpec[] = [
+    {
+      kind: 'select',
+      id: `${PC_HTML_PREFIX}position`,
+      label: 'Position',
+      value: normalizedPosition,
+      options: [
+        { value: 'static', label: 'Static' },
+        { value: 'relative', label: 'Relative' },
+        { value: 'absolute', label: 'Absolute' },
+        { value: 'fixed', label: 'Fixed' },
+        { value: 'sticky', label: 'Sticky' },
+      ],
+      provenance: describeStyleProvenance(styles.position),
+    },
+  ];
+  if (normalizedPosition !== 'static') {
+    const posTop = parseNumberOrToken(styles.top, 0, 'px');
+    const posRight = parseNumberOrToken(styles.right, 0, 'px');
+    const posBottom = parseNumberOrToken(styles.bottom, 0, 'px');
+    const posLeft = parseNumberOrToken(styles.left, 0, 'px');
+    const zIndex = parseMeasurement(styles['z-index'], '');
+    posControls.push(
+      {
+        kind: 'number',
+        id: `${PC_HTML_PREFIX}top`,
+        label: 'Top',
+        prefix: 'T',
+        rowGroup: 'pos-tr',
+        value: styles.top ? posTop.value : 'auto',
+        min: -2000,
+        max: 2000,
+        step: 1,
+        unit: posTop.unit || undefined,
+        units: ['px', '%', 'auto'],
+        livePreview: true,
+        provenance: describeStyleProvenance(styles.top),
+      },
+      {
+        kind: 'number',
+        id: `${PC_HTML_PREFIX}right`,
+        label: 'Right',
+        prefix: 'R',
+        rowGroup: 'pos-tr',
+        value: styles.right ? posRight.value : 'auto',
+        min: -2000,
+        max: 2000,
+        step: 1,
+        unit: posRight.unit || undefined,
+        units: ['px', '%', 'auto'],
+        livePreview: true,
+        provenance: describeStyleProvenance(styles.right),
+      },
+      {
+        kind: 'number',
+        id: `${PC_HTML_PREFIX}bottom`,
+        label: 'Bottom',
+        prefix: 'B',
+        rowGroup: 'pos-bl',
+        value: styles.bottom ? posBottom.value : 'auto',
+        min: -2000,
+        max: 2000,
+        step: 1,
+        unit: posBottom.unit || undefined,
+        units: ['px', '%', 'auto'],
+        livePreview: true,
+        provenance: describeStyleProvenance(styles.bottom),
+      },
+      {
+        kind: 'number',
+        id: `${PC_HTML_PREFIX}left`,
+        label: 'Left',
+        prefix: 'L',
+        rowGroup: 'pos-bl',
+        value: styles.left ? posLeft.value : 'auto',
+        min: -2000,
+        max: 2000,
+        step: 1,
+        unit: posLeft.unit || undefined,
+        units: ['px', '%', 'auto'],
+        livePreview: true,
+        provenance: describeStyleProvenance(styles.left),
+      },
+      {
+        kind: 'number',
+        id: `${PC_HTML_PREFIX}z-index`,
+        label: 'Z-Index',
+        prefix: 'Z',
+        value: zIndex?.value ?? 0,
+        min: -999,
+        max: 9999,
+        step: 1,
+        livePreview: true,
+        provenance: describeStyleProvenance(styles['z-index']),
+      },
+    );
+  }
+  sections.push({
+    id: 'pc.html.position',
+    title: 'Position',
+    scope: 'entity',
+    role: 'dials',
+    targetId,
+    defaultCollapsed: !hasExplicitPosition,
+    controls: posControls,
+  });
+
+  // ── 5. Typography (Figma / Webflow canonical) ──────────────────────────────
+  const fontFamilyRaw = rawStyleString(styles['font-family']);
   const fontSize = parseMeasurement(styles['font-size'], 'px');
   const lineHeight = parseMeasurement(styles['line-height'], '');
   const letterSpacing = parseMeasurement(styles['letter-spacing'], 'px');
   const fontWeightRaw = rawStyleString(styles['font-weight']) || '400';
+  const fontStyleRaw = rawStyleString(styles['font-style']).toLowerCase() || 'normal';
   const textAlignRaw = rawStyleString(styles['text-align']).toLowerCase() || 'left';
+  const textTransformRaw = rawStyleString(styles['text-transform']).toLowerCase() || 'none';
+  const textDecorationRaw = rawStyleString(styles['text-decoration']).toLowerCase() || 'none';
   const textColorRaw = rawStyleString(styles.color);
 
   sections.push({
@@ -720,19 +832,33 @@ export function buildHtmlStyleSections(
     scope: 'entity',
     role: 'dials',
     targetId,
-    defaultCollapsed: !hasTypography,
+    defaultCollapsed: false,
     controls: [
       {
-        kind: 'color',
-        id: `${PC_HTML_PREFIX}color`,
-        label: 'Color',
-        value:
-          typeof styles.color?.value === 'string' && styles.color.value.trim()
-            ? styles.color.value.trim()
-            : textColorRaw || '#ffffff',
-        tokenSwatches: chips.colors.length > 0 ? chips.colors : undefined,
-        livePreview: true,
-        provenance: describeStyleProvenance(styles.color),
+        kind: 'text',
+        id: `${PC_HTML_PREFIX}font-family`,
+        label: 'Font',
+        value: fontFamilyRaw,
+        placeholder: 'Inter, system-ui, sans-serif',
+        provenance: describeStyleProvenance(styles['font-family']),
+      },
+      {
+        kind: 'select',
+        id: `${PC_HTML_PREFIX}font-weight`,
+        label: 'Weight',
+        value: fontWeightRaw,
+        options: [
+          { value: '100', label: '100 · Thin' },
+          { value: '200', label: '200 · ExtraLight' },
+          { value: '300', label: '300 · Light' },
+          { value: '400', label: '400 · Regular' },
+          { value: '500', label: '500 · Medium' },
+          { value: '600', label: '600 · SemiBold' },
+          { value: '700', label: '700 · Bold' },
+          { value: '800', label: '800 · ExtraBold' },
+          { value: '900', label: '900 · Black' },
+        ],
+        provenance: describeStyleProvenance(styles['font-weight']),
       },
       {
         kind: 'number',
@@ -746,7 +872,7 @@ export function buildHtmlStyleSections(
         step: 1,
         unit: fontSize?.unit ?? 'px',
         units: ['px', 'rem'],
-        livePreview: false,
+        livePreview: true,
         provenance: describeStyleProvenance(styles['font-size']),
       },
       {
@@ -760,53 +886,95 @@ export function buildHtmlStyleSections(
         max: 4,
         step: 0.05,
         unit: lineHeight?.unit || undefined,
-        livePreview: false,
+        livePreview: true,
         provenance: describeStyleProvenance(styles['line-height']),
       },
       {
-        kind: 'select',
-        id: `${PC_HTML_PREFIX}font-weight`,
-        label: 'Weight',
-        value: fontWeightRaw,
+        kind: 'color',
+        id: `${PC_HTML_PREFIX}color`,
+        label: 'Color',
+        value:
+          typeof styles.color?.value === 'string' && styles.color.value.trim()
+            ? styles.color.value.trim()
+            : textColorRaw || '#ffffff',
+        tokenSwatches: chips.colors.length > 0 ? chips.colors : undefined,
+        livePreview: true,
+        provenance: describeStyleProvenance(styles.color),
+      },
+      {
+        kind: 'segmented',
+        id: `${PC_HTML_PREFIX}text-align`,
+        label: 'Align',
+        value: ['left', 'center', 'right', 'justify'].includes(textAlignRaw)
+          ? textAlignRaw
+          : 'left',
         options: [
-          { value: '300', label: '300 · Light' },
-          { value: '400', label: '400 · Regular' },
-          { value: '500', label: '500 · Medium' },
-          { value: '600', label: '600 · SemiBold' },
-          { value: '700', label: '700 · Bold' },
-          { value: '800', label: '800 · ExtraBold' },
+          { value: 'left', label: 'Left' },
+          { value: 'center', label: 'Center' },
+          { value: 'right', label: 'Right' },
+          { value: 'justify', label: 'Justify' },
         ],
-        provenance: describeStyleProvenance(styles['font-weight']),
+        provenance: describeStyleProvenance(styles['text-align']),
       },
       {
         kind: 'number',
         id: `${PC_HTML_PREFIX}letter-spacing`,
-        label: 'Tracking',
+        label: 'Letter Spacing',
         value: letterSpacing?.value ?? 0,
         min: -4,
         max: 24,
         step: 0.1,
         unit: letterSpacing?.unit ?? 'px',
         units: ['px', 'em'],
-        livePreview: false,
+        livePreview: true,
         provenance: describeStyleProvenance(styles['letter-spacing']),
       },
       {
         kind: 'segmented',
-        id: `${PC_HTML_PREFIX}text-align`,
-        label: 'Align',
-        value: ['left', 'center', 'right'].includes(textAlignRaw) ? textAlignRaw : 'left',
+        id: `${PC_HTML_PREFIX}font-style`,
+        label: 'Style',
+        value: fontStyleRaw === 'italic' ? 'italic' : 'normal',
         options: [
-          { value: 'left', label: 'Left' },
-          { value: 'center', label: 'Center' },
-          { value: 'right', label: 'Right' },
+          { value: 'normal', label: 'Normal' },
+          { value: 'italic', label: 'Italic' },
         ],
-        provenance: describeStyleProvenance(styles['text-align']),
+        provenance: describeStyleProvenance(styles['font-style']),
+      },
+      {
+        kind: 'segmented',
+        id: `${PC_HTML_PREFIX}text-transform`,
+        label: 'Case',
+        value: ['none', 'uppercase', 'lowercase', 'capitalize'].includes(textTransformRaw)
+          ? textTransformRaw
+          : 'none',
+        options: [
+          { value: 'none', label: '—' },
+          { value: 'uppercase', label: 'AA' },
+          { value: 'lowercase', label: 'aa' },
+          { value: 'capitalize', label: 'Aa' },
+        ],
+        provenance: describeStyleProvenance(styles['text-transform']),
+      },
+      {
+        kind: 'segmented',
+        id: `${PC_HTML_PREFIX}text-decoration`,
+        label: 'Decoration',
+        value: textDecorationRaw.includes('underline')
+          ? 'underline'
+          : textDecorationRaw.includes('line-through')
+            ? 'line-through'
+            : 'none',
+        options: [
+          { value: 'none', label: 'None' },
+          { value: 'underline', label: 'Underline' },
+          { value: 'line-through', label: 'Strike' },
+        ],
+        provenance: describeStyleProvenance(styles['text-decoration']),
       },
     ],
   });
 
-  // ── 5. Fill & Corners ──────────────────────────────────────────────────────
+  // ── 6. Fill & Corners ──────────────────────────────────────────────────────
   const bgEv = styles.background ?? styles['background-color'];
   const bgRaw = rawStyleString(bgEv);
   const bgResolved =
@@ -840,7 +1008,7 @@ export function buildHtmlStyleSections(
       max: 1,
       step: 0.01,
       sweetRange: [0.1, 1],
-      livePreview: false,
+      livePreview: true,
       provenance: describeStyleProvenance(opacityEv),
     },
     {
@@ -853,7 +1021,7 @@ export function buildHtmlStyleSections(
       step: 1,
       unit: radiusParsed.unit || 'px',
       units: ['px', '%', 'rem'],
-      livePreview: false,
+      livePreview: true,
       tokenChips: radiusChips.length > 0 ? radiusChips : undefined,
       provenance: describeStyleProvenance(styles['border-radius']),
     },
@@ -921,12 +1089,14 @@ export function buildHtmlStyleSections(
       : [],
   });
 
-  // ── 7. Effects (Framer Progressive Optional Section) ───────────────────────
+  // ── 8. Effects (Framer Progressive Optional Section) ───────────────────────
   const shadowEv = styles['box-shadow'];
   const backdropEv = styles['backdrop-filter'];
   const transformEv = styles.transform;
   const filterEv = styles.filter;
-  const effectsActive = Boolean(shadowEv || backdropEv || transformEv || filterEv);
+  const cursorEv = styles.cursor;
+  const cursorRaw = rawStyleString(cursorEv).toLowerCase() || 'auto';
+  const effectsActive = Boolean(shadowEv || backdropEv || transformEv || filterEv || cursorEv);
   const transformRaw = rawStyleString(transformEv);
   const rotMatch = ROTATE_RE.exec(transformRaw);
   const canEditRotate = !transformRaw || Boolean(rotMatch);
@@ -958,7 +1128,7 @@ export function buildHtmlStyleSections(
         label: 'Rotate',
         value: rotMatch ? Number(rotMatch[1]) : 0,
         step: 1,
-        livePreview: false,
+        livePreview: true,
         provenance: describeStyleProvenance(transformEv),
       });
     } else {
@@ -970,6 +1140,24 @@ export function buildHtmlStyleSections(
         provenance: describeStyleProvenance(transformEv),
       });
     }
+    effectControls.push({
+      kind: 'select',
+      id: `${PC_HTML_PREFIX}cursor`,
+      label: 'Cursor',
+      value: ['auto', 'default', 'pointer', 'grab', 'text', 'move', 'not-allowed'].includes(cursorRaw)
+        ? cursorRaw
+        : 'auto',
+      options: [
+        { value: 'auto', label: 'Auto' },
+        { value: 'default', label: 'Default' },
+        { value: 'pointer', label: 'Pointer' },
+        { value: 'grab', label: 'Grab' },
+        { value: 'text', label: 'Text' },
+        { value: 'move', label: 'Move' },
+        { value: 'not-allowed', label: 'Not Allowed' },
+      ],
+      provenance: describeStyleProvenance(cursorEv),
+    });
   }
 
   sections.push({
@@ -998,8 +1186,13 @@ const CSS_KEYWORD_PROPS = new Set([
   'justify-content',
   'flex-wrap',
   'overflow',
+  'position',
+  'font-style',
   'text-align',
+  'text-transform',
+  'text-decoration',
   'border-style',
+  'cursor',
 ]);
 
 const CSS_PX_PROPS = new Set([
@@ -1010,12 +1203,16 @@ const CSS_PX_PROPS = new Set([
   'min-height',
   'max-width',
   'max-height',
+  'top',
+  'right',
+  'bottom',
+  'left',
   'font-size',
   'letter-spacing',
   'border-radius',
 ]);
 
-const CSS_UNITLESS_PROPS = new Set(['opacity', 'line-height', 'font-weight']);
+const CSS_UNITLESS_PROPS = new Set(['opacity', 'line-height', 'font-weight', 'z-index']);
 
 function cssSideToPcExpr(side: number | string, defaultUnit: string): PcExpr {
   if (typeof side === 'number' && Number.isFinite(side)) {

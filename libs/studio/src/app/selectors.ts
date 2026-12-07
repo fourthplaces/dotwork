@@ -376,14 +376,11 @@ export const selectInspectorSections = (s: DotworkState): InspectorSection[] => 
       })
     : [];
 
-  // Component instances with typed component props render their own crisp Component Inspector
-  // (plus the collapsed `All Declarations` escape hatch) rather than duplicating engine-level
-  // raw element style blocks below.
-  const suppressEngineStyleSections =
-    s.stage.pcInspectedNode?.kind === 'instance' && pcSections.length > 0;
+  // Component props live in the Properties tab, so Design always exposes the consistent
+  // Figma/Webflow style sections for every editable element and component instance.
   const styleSchema = getPcStyleSchema(activeStyleTarget);
   const engineStyleSections =
-    styleSchema && s.stage.pcInspectedNode && !suppressEngineStyleSections
+    styleSchema && s.stage.pcInspectedNode
       ? styleSchema.buildSections({
           node: s.stage.pcInspectedNode,
           iface: s.stage.pcInterface,

@@ -111,6 +111,39 @@ describe('Declarative HTML Style Schema (Slice 4)', () => {
       assert.equal(radiusCtrl.tokenChips?.[0].name, 'theme.radiusLg');
     }
 
+    // Canonical Figma/Webflow section order is preserved consistently on every element
+    assert.deepEqual(
+      sections.map((s) => s.id),
+      [
+        'pc.html.layout',
+        'pc.html.spacing',
+        'pc.html.size',
+        'pc.html.position',
+        'pc.html.typography',
+        'pc.html.fill',
+        'pc.html.border',
+        'pc.html.effects',
+      ],
+    );
+
+    // Position stays collapsed by default when static, and Typography exposes full font controls
+    assert.equal(byId['pc.html.position'].defaultCollapsed, true);
+    const typeIds = byId['pc.html.typography'].controls.map((c) => c.id);
+    for (const id of [
+      'pc.html.font-family',
+      'pc.html.font-weight',
+      'pc.html.font-size',
+      'pc.html.line-height',
+      'pc.html.color',
+      'pc.html.text-align',
+      'pc.html.letter-spacing',
+      'pc.html.font-style',
+      'pc.html.text-transform',
+      'pc.html.text-decoration',
+    ]) {
+      assert.ok(typeIds.includes(id), `Expected typography control ${id}`);
+    }
+
     // Border & Effects start as quiet progressive optional sections when unset
     assert.equal(byId['pc.html.border'].optional?.active, false);
     assert.equal(byId['pc.html.border'].controls.length, 0);
