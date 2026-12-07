@@ -228,6 +228,14 @@ pub struct ComponentInterface {
     pub root_source_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub import_alias: Option<String>,
+    /// Relative import path from the active entrypoint when this component lives in another file
+    /// (e.g. `"./primitives.pc"`), enabling 1-click auto-import when inserting global components.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suggested_import_path: Option<String>,
+    /// Collision-free import namespace alias for the active entrypoint (equals `import_alias` when
+    /// already imported, or a clean derived identifier like `"primitives"` when unimported).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suggested_import_alias: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub doc_text: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -312,13 +320,119 @@ pub struct GraphInterface {
 }
 
 /// Infer the complete [`GraphInterface`] for `graph`'s entry document and its visible imports.
+/// Normalize a Paperclip target identifier for compatibility comparisons.
+fn normalize_target_id(target: &str) -> String {
+    let lower = target.trim().to_ascii_lowercase();
+    match lower.as_str() {
+        "" | "any" | "*" => "any".to_string(),
+        "brushwork" | "dotwork/brushwork" => "dotwork/brushwork".to_string(),
+        "skin" | "dotwork/skin" => "dotwork/skin".to_string(),
+        other => other.to_string(),
+    }
+}
+
+/// Returns `true` when a component authored for `component_target` can be instantiated directly
+/// inside a document targeting `active_target`.
+///
+/// Exact target matches and target-agnostic (`"any"`) components/documents are compatible;
+/// distinct engine targets (e.g. `dotwork/brushwork` vs `html`) are filtered out.
+pub fn is_target_compatible(active_target: &str, component_target: &str) -> bool {
+    let active = normalize_target_id(active_target);
+    let comp = normalize_target_id(component_target);
+    active == "any" || comp == "any" || active == comp
+}
+
+fn derive_unique_import_alias(file_path: &str, used: &mut BTreeSet<String>) -> String {
+    let stem = std::path::Path::new(file_path)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("lib");
+    let mut base = String::new();
+    let mut upper_next = false;
+    for ch in stem.chars() {
+        if ch.is_ascii_alphanumeric() {
+            if base.is_empty() {
+                if ch.is_ascii_alphabetic() {
+                    base.push(ch.to_ascii_lowercase());
+                } else {
+                    base.push_str("pc");
+                    base.push(ch);
+                }
+                upper_next = false;
+            } else if upper_next {
+                base.push(ch.to_ascii_uppercase());
+                upper_next = false;
+            } else {
+                base.push(ch);
+            }
+        } else if !base.is_empty() {
+            upper_next = true;
+        }
+    }
+    if base.is_empty() {
+        base = "lib".to_string();
+    }
+    const RESERVED: &[&str] = &[
+        "as", "blend", "component", "extends", "false", "font", "frame", "import", "insert",
+        "namespace", "override", "prop", "public", "render", "slot", "style", "target", "text",
+        "token", "transition", "trigger", "true", "variant",
+    ];
+    if RESERVED.contains(&base.as_str()) {
+        base.push_str("Lib");
+    }
+    if used.insert(base.clone()) {
+        return base;
+    }
+    let mut n = 2usize;
+    loop {
+        let cand = format!("{base}{n}");
+        if used.insert(cand.clone()) {
+            return cand;
+        }
+        n += 1;
+    }
+}
+
 pub fn infer_graph_interface(graph: &PcGraph) -> Result<GraphInterface, String> {
-    let entry_doc = graph.entry_doc()?;
+    infer_graph_interface_inner(graph, None)
+}
+
+/// Infer the complete [`GraphInterface`] for `graph.entry` enriched with **all target-compatible
+/// global `public component`s** across every `.pc` document in `workspace_docs` (including files
+/// not yet imported by `graph.entry`), plus cross-workspace where-used references and collision-free
+/// suggested import paths/aliases for 1-click insertion.
+pub fn infer_workspace_graph_interface(
+    graph: &PcGraph,
+    workspace_docs: &BTreeMap<String, Document>,
+) -> Result<GraphInterface, String> {
+    infer_graph_interface_inner(graph, Some(workspace_docs))
+}
+
+fn infer_graph_interface_inner(
+    graph: &PcGraph,
+    workspace_docs: Option<&BTreeMap<String, Document>>,
+) -> Result<GraphInterface, String> {
+    // When workspace_docs are supplied, build a merged PcGraph view so inference resolves tokens,
+    // props, slots, and where-used references across EVERY `.pc` file in the project!
+    let merged_holder: Option<PcGraph> = workspace_docs.map(|extra| {
+        let mut docs = graph.documents.clone();
+        for (path, doc) in extra {
+            let norm = crate::semantic::normalize_path(path);
+            docs.entry(norm).or_insert_with(|| doc.clone());
+        }
+        PcGraph {
+            entry: graph.entry.clone(),
+            documents: docs,
+        }
+    });
+    let active_graph = merged_holder.as_ref().unwrap_or(graph);
+
+    let entry_doc = active_graph.entry_doc()?;
     let target = entry_doc.effective_target().to_string();
 
     // 1. Collect all visible tokens with inferred types & resolved JSON values
     let mut tokens = Vec::new();
-    for (name, expr) in graph.collect_visible_tokens(&graph.entry) {
+    for (name, expr) in active_graph.collect_visible_tokens(&active_graph.entry) {
         let inferred_type = infer_type_from_expr(&expr);
         let type_name = inferred_type.as_type_name().to_string();
         tokens.push(InferredToken {
@@ -329,45 +443,104 @@ pub fn infer_graph_interface(graph: &PcGraph) -> Result<GraphInterface, String> 
         });
     }
 
-    // 2. Collect local components + public imported components (for Designer instantiation palette!)
+    // 2. Collect local components + imported public components + all workspace-global public components
+    //    filtered strictly by `is_target_compatible(&target, comp_target)`.
     let mut components = Vec::new();
     let mut token_dependents: BTreeMap<String, Vec<TokenDependent>> = BTreeMap::new();
+    let mut visited_files: BTreeSet<String> = BTreeSet::new();
+    visited_files.insert(active_graph.entry.clone());
+
+    let mut used_aliases: BTreeSet<String> = BTreeSet::new();
+    for imp in &entry_doc.imports {
+        used_aliases.insert(imp.namespace.clone());
+    }
+    for ns in &entry_doc.namespaces {
+        used_aliases.insert(ns.name.clone());
+    }
 
     for comp in &entry_doc.components {
-        let ci = infer_component_interface(graph, &graph.entry, comp, None, &mut token_dependents, 0);
+        let ci = infer_component_interface(
+            active_graph,
+            &active_graph.entry,
+            comp,
+            None,
+            &mut token_dependents,
+            0,
+        );
         components.push(ci);
     }
+
     for imp in &entry_doc.imports {
-        if let Some((imp_file, imp_doc)) = graph.resolve_import_doc(&graph.entry, &imp.namespace) {
+        if let Some((imp_file, imp_doc)) =
+            active_graph.resolve_import_doc(&active_graph.entry, &imp.namespace)
+        {
+            visited_files.insert(imp_file.clone());
+            if !is_target_compatible(&target, imp_doc.effective_target()) {
+                continue;
+            }
             for comp in &imp_doc.components {
                 if comp.is_public {
-                    let ci = infer_component_interface(
-                        graph,
+                    let mut ci = infer_component_interface(
+                        active_graph,
                         &imp_file,
                         comp,
                         Some(imp.namespace.clone()),
                         &mut token_dependents,
                         0,
                     );
+                    ci.suggested_import_path = Some(imp.path.clone());
+                    ci.suggested_import_alias = Some(imp.namespace.clone());
                     components.push(ci);
                 }
             }
         }
     }
 
-    let named_transitions = graph
-        .collect_local_transitions(&graph.entry)
+    // Scan remaining unimported workspace `.pc` files for target-compatible global public components
+    if workspace_docs.is_some() {
+        for (doc_file, doc) in &active_graph.documents {
+            if visited_files.contains(doc_file) {
+                continue;
+            }
+            if !is_target_compatible(&target, doc.effective_target()) {
+                continue;
+            }
+            let public_comps: Vec<&ComponentDecl> =
+                doc.components.iter().filter(|c| c.is_public).collect();
+            if public_comps.is_empty() {
+                continue;
+            }
+            let rel_path = crate::graph_mutate::compute_relative_import(&active_graph.entry, doc_file);
+            let alias = derive_unique_import_alias(doc_file, &mut used_aliases);
+            for comp in public_comps {
+                let mut ci = infer_component_interface(
+                    active_graph,
+                    doc_file,
+                    comp,
+                    None,
+                    &mut token_dependents,
+                    0,
+                );
+                ci.suggested_import_path = Some(rel_path.clone());
+                ci.suggested_import_alias = Some(alias.clone());
+                components.push(ci);
+            }
+        }
+    }
+
+    let named_transitions = active_graph
+        .collect_local_transitions(&active_graph.entry)
         .into_iter()
         .map(|(name, _)| name)
         .collect();
 
-    // 3. Collect where-used reverse references for every component across all loaded files
+    // 3. Collect where-used reverse references for every component across ALL workspace files
     let mut component_usages: BTreeMap<String, Vec<ComponentUsage>> = BTreeMap::new();
-    for (doc_file, doc) in &graph.documents {
+    for (doc_file, doc) in &active_graph.documents {
         for comp in &doc.components {
             if let Some(ref render) = comp.render {
                 collect_component_usages_in_el(
-                    graph,
+                    active_graph,
                     doc_file,
                     Some(&comp.name),
                     render,
@@ -376,19 +549,27 @@ pub fn infer_graph_interface(graph: &PcGraph) -> Result<GraphInterface, String> 
             }
         }
         for frame in &doc.frames {
-            collect_component_usages_in_el(graph, doc_file, None, frame, &mut component_usages);
+            collect_component_usages_in_el(
+                active_graph,
+                doc_file,
+                None,
+                frame,
+                &mut component_usages,
+            );
         }
     }
 
     // 4. Collect visible document-level variants (`light`, `compact`, `mobile`) + override counts
-    let all_tv = graph.collect_all_token_variants();
+    let all_tv = active_graph.collect_all_token_variants();
     let mut doc_variants = Vec::new();
-    for (qualified_name, owner_file, dv) in graph.collect_visible_doc_variants(&graph.entry) {
+    for (qualified_name, owner_file, dv) in
+        active_graph.collect_visible_doc_variants(&active_graph.entry)
+    {
         let mut override_count = 0usize;
         for (tv_file, block) in &all_tv {
             let hits = block.variant_combos.iter().any(|group| {
                 group.iter().any(|vp| {
-                    graph
+                    active_graph
                         .resolve_doc_variant(tv_file, vp)
                         .is_some_and(|(rf, rdv)| rf == owner_file && rdv.name == dv.name)
                 })
@@ -413,7 +594,7 @@ pub fn infer_graph_interface(graph: &PcGraph) -> Result<GraphInterface, String> 
     }
 
     Ok(GraphInterface {
-        entry: graph.entry.clone(),
+        entry: active_graph.entry.clone(),
         target,
         tokens,
         doc_variants,
@@ -638,6 +819,8 @@ pub fn infer_component_interface(
         root_tag: comp.render.as_ref().map(|r| r.tag.clone()),
         root_source_id: comp.render.as_ref().map(|r| r.id.clone()),
         import_alias,
+        suggested_import_path: None,
+        suggested_import_alias: None,
         doc_text,
         props,
         variants,

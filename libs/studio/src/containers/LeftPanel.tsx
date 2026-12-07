@@ -21,6 +21,7 @@ import {
   buildFallbackSceneLayers,
   findRuntimeIdForPcNode,
   listAvailableComponents,
+  resolveComponentInsertPlan,
   splitPcLayerTree,
 } from '../session/pcLayerTree.ts';
 import type { PcMutationOp } from '../session/types.ts';
@@ -41,7 +42,7 @@ export function LeftPanel(
     onComponentDragStart?: (source: DropSource) => void;
     onComponentDragEnd?: () => void;
     onSelectEngine?: (engineId: string) => void;
-    onPcLayerMutate?: (op: PcMutationOp, label?: string) => void;
+    onPcLayerMutate?: (op: PcMutationOp | PcMutationOp[], label?: string) => void;
     pcPages?: LeftPcPageEntry[];
     activePcPagePath?: string | null;
     pcSearchSymbols?: LeftPcSearchSymbol[];
@@ -166,9 +167,15 @@ export function LeftPanel(
         send({ type: 'canvas/targetFocused', targetId: runtimeId, select: true });
       }
     },
-    onGoToMainComponent: (componentSourceId) => {
+    onGoToMainComponent: (componentSourceId, componentName, componentFile) => {
+      if (componentFile && effectiveActivePcPath && componentFile !== effectiveActivePcPath) {
+        props.onSelectPcPage?.(componentFile, componentName);
+        return;
+      }
       const compNode = pcTree?.nodes.find(
-        (n) => n.kind === 'component' && n.sourceId === componentSourceId,
+        (n) =>
+          n.kind === 'component' &&
+          (n.sourceId === componentSourceId || n.label === componentName),
       );
       send({ type: 'ui/entitySelected', entityId: compNode?.virtId ?? componentSourceId });
     },
@@ -198,42 +205,63 @@ export function LeftPanel(
             ),
           onAddSlot: (parentId, name) =>
             mutate({ op: 'addSlot', parentId, name }, `Add slot ${name}`),
-          onInsertIntoSlot: (instanceId, slotName, componentName) =>
-            mutate(
-              {
-                op: 'insertIntoSlot',
-                instanceId,
-                slotName,
+          onInsertIntoSlot: (instanceId, slotName, componentName, componentFile) => {
+            const plan = resolveComponentInsertPlan(
+              componentName,
+              pcInterface,
+              pcTree?.entry ?? effectiveActivePcPath,
+              componentFile,
+            );
+            const ops: PcMutationOp[] = [];
+            if (plan.ensureImport) ops.push(plan.ensureImport);
+            ops.push({
+              op: 'insertIntoSlot',
+              instanceId,
+              slotName,
+              element: {
+                id: nextElementId(componentName.toLowerCase()),
+                ...(plan.namespace ? { namespace: plan.namespace } : {}),
+                tag: plan.tag,
+                name: null,
+                args: [],
+                styles: [],
+                overrides: [],
+                children: [],
+              },
+            });
+            mutate(ops, `Insert ${componentName} into ${slotName}`);
+          },
+          onInsertComponent: (componentName, targetParentId, componentFile) => {
+            const plan = resolveComponentInsertPlan(
+              componentName,
+              pcInterface,
+              pcTree?.entry ?? effectiveActivePcPath,
+              componentFile,
+            );
+            const fallbackParentId =
+              targetParentId ??
+              split.canvasLayers?.find((l) => l.kind === 'component' && Boolean(l.sourceId))
+                ?.sourceId ??
+              pcTree?.nodes?.[0]?.sourceId ??
+              undefined;
+            if (fallbackParentId) {
+              const ops: PcMutationOp[] = [];
+              if (plan.ensureImport) ops.push(plan.ensureImport);
+              ops.push({
+                op: 'insertChildElement',
+                parentId: fallbackParentId,
                 element: {
                   id: nextElementId(componentName.toLowerCase()),
-                  tag: componentName,
+                  ...(plan.namespace ? { namespace: plan.namespace } : {}),
+                  tag: plan.tag,
                   name: null,
                   args: [],
                   styles: [],
                   overrides: [],
                   children: [],
                 },
-              },
-              `Insert ${componentName} into ${slotName}`,
-            ),
-          onInsertComponent: (componentName, targetParentId) => {
-            if (targetParentId) {
-              mutate(
-                {
-                  op: 'insertChildElement',
-                  parentId: targetParentId,
-                  element: {
-                    id: nextElementId(componentName.toLowerCase()),
-                    tag: componentName,
-                    name: null,
-                    args: [],
-                    styles: [],
-                    overrides: [],
-                    children: [],
-                  },
-                },
-                `Insert ${componentName}`,
-              );
+              });
+              mutate(ops, `Insert ${componentName}`);
             } else {
               send({ type: 'ui/pcComponentInserted', componentName });
             }

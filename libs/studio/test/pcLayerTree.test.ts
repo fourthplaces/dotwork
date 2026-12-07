@@ -4,12 +4,14 @@ import {
   buildFallbackSceneLayers,
   flattenPcLayerTree,
   isDescendantLayer,
+  isTargetCompatible,
   listAvailableComponents,
+  resolveComponentInsertPlan,
   resolvePcNodeByRuntimeId,
   splitPcLayerTree,
 } from '../src/session/pcLayerTree.ts';
 import { selectHtmlCanvasCommand } from '../src/session/pcHtmlUpdate.ts';
-import type { PcLayerTree } from '../src/session/types.ts';
+import type { PcGraphInterface, PcLayerTree } from '../src/session/types.ts';
 
 describe('Paperclip Figma-style Layers AST projection', () => {
   it('flattens Components, Instances with virtual Insert slots, Scenes, and overlays live entities', () => {
@@ -374,5 +376,113 @@ describe('Paperclip Figma-style Layers AST projection', () => {
     // Top-level frame (`frame:0`) and direct `virtId` resolve cleanly
     assert.equal(resolvePcNodeByRuntimeId(htmlTree, 'frame:0')?.virtId, 'pane-root');
     assert.equal(resolvePcNodeByRuntimeId(htmlTree, 'sec-1.txt-chev')?.virtId, 'sec-1.txt-chev');
+  });
+
+  it('filters global workspace components by target compatibility and plans auto-imports cleanly', () => {
+    assert.equal(isTargetCompatible('html', 'html'), true);
+    assert.equal(isTargetCompatible('html', 'any'), true);
+    assert.equal(isTargetCompatible('dotwork/brushwork', 'brushwork'), true);
+    assert.equal(isTargetCompatible('html', 'dotwork/brushwork'), false);
+
+    const htmlTree: PcLayerTree = {
+      entry: 'page.pc',
+      target: 'html',
+      nodes: [
+        {
+          virtId: 'page-root',
+          sourceId: 'page-root',
+          kind: 'component',
+          label: 'Page',
+          tagType: 'div',
+          isPublic: true,
+          children: [],
+        },
+      ],
+    };
+
+    const iface: PcGraphInterface = {
+      entry: 'page.pc',
+      target: 'html',
+      components: [
+        { file: 'page.pc', name: 'Page', isPublic: true, target: 'html', rootSourceId: 'page-root' },
+        {
+          file: 'primitives.pc',
+          name: 'BadgePill',
+          isPublic: true,
+          target: 'html',
+          importAlias: 'prim',
+          suggestedImportPath: './primitives.pc',
+          suggestedImportAlias: 'prim',
+        },
+        {
+          file: 'ui/buttons.pc',
+          name: 'PrimaryButton',
+          isPublic: true,
+          target: 'html',
+          importAlias: null,
+          suggestedImportPath: './ui/buttons.pc',
+          suggestedImportAlias: 'buttons',
+        },
+        {
+          file: 'shared.pc',
+          name: 'SharedNote',
+          isPublic: true,
+          target: 'any',
+          importAlias: null,
+          suggestedImportPath: './shared.pc',
+          suggestedImportAlias: 'shared',
+        },
+        {
+          file: 'scene.pc',
+          name: 'Fireflies',
+          isPublic: true,
+          target: 'dotwork/brushwork',
+          importAlias: null,
+          suggestedImportPath: './scene.pc',
+          suggestedImportAlias: 'scene',
+        },
+      ],
+    };
+
+    const split = splitPcLayerTree(htmlTree, iface, {
+      entities: [],
+      selectedEntityId: null,
+      focusedEntityId: null,
+      activeSceneIndex: 0,
+    });
+    const compNames = split.components.map((c) => c.name);
+    assert.deepEqual(compNames, ['Page', 'BadgePill', 'PrimaryButton', 'SharedNote']);
+    assert.ok(!compNames.includes('Fireflies'), 'incompatible brushwork component excluded');
+
+    const availNames = listAvailableComponents(htmlTree, iface).map((c) => c.name);
+    assert.ok(availNames.includes('PrimaryButton'));
+    assert.ok(!availNames.includes('Fireflies'));
+
+    // 1. Local component: no namespace, no ensureImport
+    assert.deepEqual(resolveComponentInsertPlan('Page', iface, 'page.pc'), {
+      tag: 'Page',
+      namespace: null,
+      ensureImport: null,
+      component: iface.components![0],
+    });
+
+    // 2. Already-imported global component: uses existing importAlias, no ensureImport
+    const importedPlan = resolveComponentInsertPlan('BadgePill', iface, 'page.pc', 'primitives.pc');
+    assert.equal(importedPlan.namespace, 'prim');
+    assert.equal(importedPlan.ensureImport, null);
+
+    // 3. Unimported global component: emits ensureImport + collision-free namespace alias!
+    const unimportedPlan = resolveComponentInsertPlan(
+      'PrimaryButton',
+      iface,
+      'page.pc',
+      'ui/buttons.pc',
+    );
+    assert.equal(unimportedPlan.namespace, 'buttons');
+    assert.deepEqual(unimportedPlan.ensureImport, {
+      op: 'ensureImport',
+      path: './ui/buttons.pc',
+      namespace: 'buttons',
+    });
   });
 });

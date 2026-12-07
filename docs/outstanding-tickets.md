@@ -518,7 +518,7 @@ Connecting an iPhone running Mothership to a remote/local Mothership computer le
 
 ---
 
-## T31 — Global Workspace AST Component Library & Target Compatibility Filtering
+## T31 — Global Workspace AST Component Library & Target Compatibility Filtering *(Landed)*
 **Priority:** P1 · **Size:** M  
 **Scope:** `libs/rust/paperclip`, `libs/rust/dotwork-server`, `libs/studio/src/session/`, `libs/studio/src/containers/LeftPanel.tsx`, `libs/ui/src/views/panels/LeftEntitiesPanel.tsx`
 

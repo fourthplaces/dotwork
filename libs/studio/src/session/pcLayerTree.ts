@@ -1,6 +1,12 @@
 import type { LayerNode, VariantItem } from '@dotwork/stage-protocol';
 import type { LeftComponentDefinition, LeftEntityItem } from '@dotwork/ui';
-import type { PcGraphInterface, PcLayerNode, PcLayerTree } from './types.ts';
+import type {
+  PcComponentInterface,
+  PcGraphInterface,
+  PcLayerNode,
+  PcLayerTree,
+  PcMutationOp,
+} from './types.ts';
 
 export type AvailableComponentOption = {
   name: string;
@@ -9,7 +15,82 @@ export type AvailableComponentOption = {
   slotCount?: number;
   sourceId?: string;
   isPublic?: boolean;
+  file?: string;
+  target?: string;
 };
+
+function normalizePcTarget(target?: string | null): string {
+  const lower = (target ?? '').trim().toLowerCase();
+  if (!lower || lower === 'any' || lower === '*') return 'any';
+  if (lower === 'brushwork' || lower === 'dotwork/brushwork') return 'dotwork/brushwork';
+  if (lower === 'skin' || lower === 'dotwork/skin') return 'dotwork/skin';
+  return lower;
+}
+
+/**
+ * Target compatibility guard mirroring Rust `paperclip::is_target_compatible`:
+ * returns true when `componentTarget` can be instantiated directly inside `activeTarget`.
+ */
+export function isTargetCompatible(
+  activeTarget?: string | null,
+  componentTarget?: string | null,
+): boolean {
+  const a = normalizePcTarget(activeTarget);
+  const c = normalizePcTarget(componentTarget);
+  return a === 'any' || c === 'any' || a === c;
+}
+
+/**
+ * Resolve a component from the workspace `PcGraphInterface` and build the minimal atomic batch
+ * of `PcMutationOp`s needed to instantiate it — automatically prepending `ensureImport` and
+ * attaching `namespace` when instantiating an unimported global component from another `.pc` file.
+ */
+export function resolveComponentInsertPlan(
+  componentName: string,
+  pcInterface: PcGraphInterface | null | undefined,
+  activeEntry?: string | null,
+  componentFile?: string | null,
+): {
+  tag: string;
+  namespace: string | null;
+  ensureImport: Extract<PcMutationOp, { op: 'ensureImport' }> | null;
+  component: PcComponentInterface | null;
+} {
+  const comps = pcInterface?.components ?? [];
+  const entry = activeEntry ?? pcInterface?.entry ?? null;
+  const matched =
+    (componentFile
+      ? comps.find((c) => c.name === componentName && c.file === componentFile)
+      : null) ??
+    (entry ? comps.find((c) => c.name === componentName && c.file === entry) : null) ??
+    comps.find((c) => c.name === componentName) ??
+    null;
+
+  if (!matched || !entry || matched.file === entry) {
+    return { tag: componentName, namespace: null, ensureImport: null, component: matched };
+  }
+  if (matched.importAlias) {
+    return {
+      tag: componentName,
+      namespace: matched.importAlias,
+      ensureImport: null,
+      component: matched,
+    };
+  }
+  if (matched.suggestedImportPath && matched.suggestedImportAlias) {
+    return {
+      tag: componentName,
+      namespace: matched.suggestedImportAlias,
+      ensureImport: {
+        op: 'ensureImport',
+        path: matched.suggestedImportPath,
+        namespace: matched.suggestedImportAlias,
+      },
+      component: matched,
+    };
+  }
+  return { tag: componentName, namespace: null, ensureImport: null, component: matched };
+}
 
 export type FlattenPcTreeOptions = {
   entities: LeftEntityItem[];
@@ -485,22 +566,27 @@ export function splitPcLayerTree(
     };
   });
 
-  // Also include public Global Components from other `.pc` files in the workspace graph!
+  // Also include ALL target-compatible public Global Components across the entire workspace AST!
+  const seenGlobalKeys = new Set<string>();
   for (const ifaceComp of pcInterface?.components ?? []) {
-    if (localNames.has(ifaceComp.name)) continue;
     if (ifaceComp.file && ifaceComp.file === tree.entry) continue;
     if (ifaceComp.isPublic === false) continue;
+    if (!isTargetCompatible(tree.target, ifaceComp.target)) continue;
+    const globalKey = `${ifaceComp.file ?? 'lib'}::${ifaceComp.name}`;
+    if (seenGlobalKeys.has(globalKey)) continue;
+    seenGlobalKeys.add(globalKey);
+    if (localNames.has(ifaceComp.name)) continue;
     const graphUsages = pcInterface?.componentUsages?.[ifaceComp.name] ?? [];
     components.push({
       id: `global:${ifaceComp.file ?? 'lib'}:${ifaceComp.name}`,
       name: ifaceComp.name,
-      tagType: null,
+      tagType: ifaceComp.rootTag ?? null,
       propCount: ifaceComp.props?.length ?? 0,
       slotNames: (ifaceComp.slots ?? []).map((s) => s.name),
       usageCount: graphUsages.length,
       isPublic: true,
       scope: 'global',
-      targetId: pcInterface?.target ?? tree.target,
+      targetId: ifaceComp.target ?? pcInterface?.target ?? tree.target,
       docText: ifaceComp.docText,
       file: ifaceComp.file,
       usedIn: graphUsages.map((u) => ({
@@ -596,15 +682,20 @@ export function isDescendantLayer(
   return false;
 }
 
-/** Collect reusable Paperclip components from the live AST tree and inferred interface. */
+/** Collect target-compatible reusable Paperclip components from the live AST tree and workspace interface. */
 export function listAvailableComponents(
   tree: PcLayerTree | null,
   pcInterface: PcGraphInterface | null,
 ): AvailableComponentOption[] {
+  const activeTarget = tree?.target ?? pcInterface?.target ?? 'any';
   const byName = new Map<string, AvailableComponentOption>();
 
   for (const comp of pcInterface?.components ?? []) {
     if (comp.rootTag === 'Book' || comp.rootTag === 'Skin') continue;
+    if (!isTargetCompatible(activeTarget, comp.target)) continue;
+    const isLocal = Boolean(tree?.entry && comp.file === tree.entry);
+    const existing = byName.get(comp.name);
+    if (existing && !isLocal) continue;
     byName.set(comp.name, {
       name: comp.name,
       label: comp.label ?? comp.name,
@@ -612,6 +703,8 @@ export function listAvailableComponents(
       slotCount: comp.slots?.length ?? 0,
       sourceId: comp.rootSourceId ?? undefined,
       isPublic: comp.isPublic,
+      file: comp.file,
+      target: comp.target,
     });
   }
 

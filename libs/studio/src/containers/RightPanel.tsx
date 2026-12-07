@@ -87,7 +87,7 @@ export function RightPanel(props: {
   onKeepVariation?: (variationId: string, label: string) => void;
   onDismissVariations?: () => void;
   onApplyMotionPreset?: (preset: MotionFeelPreset) => void;
-  onPcLayerMutate?: (op: PcMutationOp, label?: string) => void;
+  onPcLayerMutate?: (op: PcMutationOp | PcMutationOp[], label?: string) => void;
   onOverridePcSlot?: (instanceId: string, slotName: string) => void;
   pcProjectIndex?: PcProjectIndex | null;
   activePcPagePath?: string | null;

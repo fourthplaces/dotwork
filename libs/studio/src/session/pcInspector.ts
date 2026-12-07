@@ -364,13 +364,14 @@ export function buildPcResetMutation(
 export function buildInsertComponentOp(
   parentId: string,
   componentName: string,
-  options?: { alias?: string; args?: Array<[string, PcExpr]> },
+  options?: { namespace?: string | null; alias?: string; args?: Array<[string, PcExpr]> },
 ): PcMutationOp {
   return {
     op: 'insertChildElement',
     parentId,
     element: {
       id: '',
+      ...(options?.namespace ? { namespace: options.namespace } : {}),
       tag: componentName,
       name: options?.alias ?? null,
       args: options?.args ?? [],

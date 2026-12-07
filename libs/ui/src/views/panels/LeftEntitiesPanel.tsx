@@ -73,6 +73,8 @@ export type LeftAvailableComponent = {
   propCount: number;
   slotCount?: number;
   sourceId?: string;
+  file?: string;
+  target?: string;
 };
 
 export type LeftComponentUsage = {
@@ -106,8 +108,17 @@ export type LeftLayerTreeActions = {
   onDetachInstance?: (instanceId: string) => void;
   onConvertToSlot?: (nodeId: string, name: string) => void;
   onAddSlot?: (parentId: string, name: string) => void;
-  onInsertIntoSlot?: (instanceId: string, slotName: string, componentName: string) => void;
-  onInsertComponent?: (componentName: string, targetParentId?: string) => void;
+  onInsertIntoSlot?: (
+    instanceId: string,
+    slotName: string,
+    componentName: string,
+    componentFile?: string,
+  ) => void;
+  onInsertComponent?: (
+    componentName: string,
+    targetParentId?: string,
+    componentFile?: string,
+  ) => void;
   onInsertElement?: (tag: string, targetParentId?: string) => void;
   onMoveLayerNode?: (
     nodeId: string,
@@ -116,7 +127,11 @@ export type LeftLayerTreeActions = {
   ) => void;
   onRenameLayerNode?: (nodeId: string, name: string) => void;
   onDeleteLayerNode?: (nodeId: string) => void;
-  onGoToMainComponent?: (componentSourceId: string, componentName: string) => void;
+  onGoToMainComponent?: (
+    componentSourceId: string,
+    componentName: string,
+    componentFile?: string,
+  ) => void;
   onCenterInCanvas?: (nodeId: string) => void;
   onSelectSceneIndex?: (sceneIndex: number) => void;
   onPreviewCanvas?: (sceneIndex: number) => void;
@@ -815,7 +830,7 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
     dispatch({ type: 'closeMenu' });
   };
 
-  const handleInsertComponentFromAddMenu = (componentName: string) => {
+  const handleInsertComponentFromAddMenu = (componentName: string, componentFile?: string) => {
     if (
       activeSelectedLayer?.kind === 'insert' &&
       activeSelectedLayer.instanceId &&
@@ -826,21 +841,35 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
         activeSelectedLayer.instanceId,
         activeSelectedLayer.slotName,
         componentName,
+        componentFile,
       );
     } else {
-      actions?.onInsertComponent?.(componentName, defaultInsertParentId);
+      actions?.onInsertComponent?.(componentName, defaultInsertParentId, componentFile);
     }
     dispatch({ type: 'closeMenu' });
   };
 
-  const drillIntoComponent = (componentSourceId: string, componentName?: string) => {
+  const drillIntoComponent = (
+    componentSourceId: string,
+    componentName?: string,
+    componentFile?: string,
+  ) => {
     const found =
       componentDefs.find((c) => c.id === componentSourceId) ??
-      (componentName ? componentDefs.find((c) => c.name === componentName) : undefined);
-    if (found) {
+      (componentName
+        ? componentDefs.find(
+            (c) => c.name === componentName && (!componentFile || c.file === componentFile),
+          )
+        : undefined);
+    const resolvedFile = componentFile ?? found?.file;
+    if (found && found.scope !== 'global') {
       dispatch({ type: 'setEditingComponent', id: found.id, selectionSig: selectedSignature });
     }
-    actions?.onGoToMainComponent?.(componentSourceId, componentName ?? found?.name ?? '');
+    actions?.onGoToMainComponent?.(
+      componentSourceId,
+      componentName ?? found?.name ?? '',
+      resolvedFile,
+    );
   };
 
   const filteredComponents = ui.componentSearch.trim()
@@ -1317,7 +1346,8 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
                                   root={{
                                     role: 'menuitem',
                                     'data-testid': `add-menu-insert-${comp.name}`,
-                                    onClick: () => handleInsertComponentFromAddMenu(comp.name),
+                                    onClick: () =>
+                                      handleInsertComponentFromAddMenu(comp.name, comp.file),
                                   }}
                                   icon={<LayerKindIcon kind="instance" />}
                                   meta={
@@ -2058,11 +2088,15 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
                           previewProvider={props.previewProvider}
                           previewRevision={props.previewRevision}
                           previewEnvironmentKey={props.previewEnvironmentKey}
-                          onInspect={() => drillIntoComponent(comp.id, comp.name)}
+                          onInspect={() => drillIntoComponent(comp.id, comp.name, comp.file)}
                           onQuickInsert={
                             actions?.onInsertComponent
                               ? () => {
-                                  actions.onInsertComponent!(comp.name, defaultInsertParentId);
+                                  actions.onInsertComponent!(
+                                    comp.name,
+                                    defaultInsertParentId,
+                                    comp.file,
+                                  );
                                   dispatch({
                                     type: 'expandLayers',
                                     selectionSig: selectedSignature,
@@ -2090,11 +2124,15 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
                           previewProvider={props.previewProvider}
                           previewRevision={props.previewRevision}
                           previewEnvironmentKey={props.previewEnvironmentKey}
-                          onInspect={() => drillIntoComponent(comp.id, comp.name)}
+                          onInspect={() => drillIntoComponent(comp.id, comp.name, comp.file)}
                           onQuickInsert={
                             actions?.onInsertComponent
                               ? () => {
-                                  actions.onInsertComponent!(comp.name, defaultInsertParentId);
+                                  actions.onInsertComponent!(
+                                    comp.name,
+                                    defaultInsertParentId,
+                                    comp.file,
+                                  );
                                   dispatch({
                                     type: 'expandLayers',
                                     selectionSig: selectedSignature,
@@ -2337,9 +2375,14 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
                             contextMenu.layer.instanceId,
                             contextMenu.layer.slotName,
                             comp.name,
+                            comp.file,
                           );
                         } else {
-                          actions.onInsertComponent?.(comp.name, contextMenu.layer.sourceId);
+                          actions.onInsertComponent?.(
+                            comp.name,
+                            contextMenu.layer.sourceId,
+                            comp.file,
+                          );
                         }
                         dispatch({ type: 'closeMenu' });
                       },

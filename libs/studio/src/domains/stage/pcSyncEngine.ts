@@ -59,6 +59,7 @@ export const stageSessionSyncEngine: EngineCreator<
 
   let disposed = false;
   let lastInterfaceEntry: string | undefined = undefined;
+  let lastInterfaceRev = -1;
   let interfaceFetchGen = 0;
   let lastEvalKey = '';
 
@@ -68,9 +69,10 @@ export const stageSessionSyncEngine: EngineCreator<
     }
   };
 
-  const fetchPcInterface = (entry: string | undefined) => {
+  const fetchPcInterface = (entry: string | undefined, rev: number) => {
     if (disposed) return;
     lastInterfaceEntry = entry;
+    lastInterfaceRev = rev;
     const gen = ++interfaceFetchGen;
     void client
       .getPcInterface(entry)
@@ -138,16 +140,26 @@ export const stageSessionSyncEngine: EngineCreator<
     .catch((err) => logWarn('getSnapshot failed', err));
 
   const bootState = getState();
-  fetchPcInterface(bootState.session.activePcPath ?? deps.getFallbackPcPath?.() ?? undefined);
+  fetchPcInterface(
+    bootState.session.activePcPath ?? deps.getFallbackPcPath?.() ?? undefined,
+    bootState.session.pcTree?.revision ?? 0,
+  );
 
   return {
     handleEvent(event, state) {
       if (disposed) return;
-      if (event.type === 'session/activePcPathChanged' || event.type === 'session/pcPagesLoaded') {
+      if (
+        event.type === 'session/activePcPathChanged' ||
+        event.type === 'session/pcPagesLoaded' ||
+        event.type === 'session/pcTreeUpdated'
+      ) {
         const entry = state.session.activePcPath ?? deps.getFallbackPcPath?.() ?? undefined;
-        if (entry !== lastInterfaceEntry) {
-          lastEvalKey = '';
-          fetchPcInterface(entry);
+        const rev = state.session.pcTree?.revision ?? 0;
+        if (entry !== lastInterfaceEntry || (rev > 0 && rev !== lastInterfaceRev)) {
+          if (entry !== lastInterfaceEntry) {
+            lastEvalKey = '';
+          }
+          fetchPcInterface(entry, rev);
         }
       }
       syncSelectedEval(state);

@@ -4198,28 +4198,41 @@ public component {comp_name} {{\n\
         paperclip::outline_graph(&graph, opts)
     }
 
-    /// Infer the complete target-agnostic [`paperclip::GraphInterface`] (components, usage-inferred
-    /// prop types & constraints, variants, slots, named nodes, drivers, visible tokens, and
-    /// reverse token dependents) for the session's active (or specified) `.pc` entrypoint.
+    /// Infer the complete target-agnostic [`paperclip::GraphInterface`] (components across the
+    /// ENTIRE workspace AST filtered by target compatibility, usage-inferred prop types &
+    /// constraints, variants, slots, named nodes, drivers, visible tokens, suggested auto-import
+    /// paths/aliases, and cross-workspace where-used references) for the active `.pc` entrypoint.
     pub fn pc_interface(
         &self,
         session_id: &str,
         entry_path: Option<&str>,
     ) -> Result<paperclip::GraphInterface, String> {
-        let graph = {
+        let (graph, workspace_docs) = {
             let mut guard = self.sessions.write().expect("session lock");
             let s = guard
                 .get_mut(session_id)
                 .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
-            let files = s.workspace.text_map_under("pc/");
+            let files = s.effective_pc_files();
             let entry = resolve_pc_entry_path(&s.pc_entries, &files, entry_path)?;
             let mut loader = paperclip::MemoryFileLoader::default();
-            for (k, v) in files {
-                loader = loader.with_file(k, v);
+            for (k, v) in &files {
+                loader = loader.with_file(k.clone(), v.clone());
             }
-            paperclip::PcGraph::load_cached(&entry, &loader, &mut s.pc_ast_cache)?
+            let graph = paperclip::PcGraph::load_cached(&entry, &loader, &mut s.pc_ast_cache)?;
+            let mut workspace_docs = BTreeMap::new();
+            for (rel_path, src) in &files {
+                if !rel_path.ends_with(".pc") {
+                    continue;
+                }
+                if let Ok(doc) = s.pc_ast_cache.parse_cached(rel_path, src, &loader) {
+                    workspace_docs.insert(rel_path.clone(), doc.clone());
+                } else if let Ok((doc, _)) = paperclip::parse_document_streaming(src, rel_path) {
+                    workspace_docs.insert(rel_path.clone(), doc);
+                }
+            }
+            (graph, workspace_docs)
         };
-        paperclip::infer_graph_interface(&graph)
+        paperclip::infer_workspace_graph_interface(&graph, &workspace_docs)
     }
 
     /// Build the multi-file semantic index (`PcSemanticIndex`) across ALL `.pc` files in the
@@ -9903,5 +9916,84 @@ mod brushwork_bundle_tests {
             Some(filled_slot.virt_id.as_str()),
             "resetting slot must remap deleted child back to owning InstanceSlot"
         );
+    }
+
+    #[test]
+    fn pc_interface_scans_all_workspace_components_filtered_by_target_and_auto_imports() {
+        let store = test_session_store();
+        let (sid, _, _) = store
+            .open_session(OpenSessionInput {
+                title: Some("Global Component Catalog Test".into()),
+                engine: Some("html".into()),
+                ..OpenSessionInput::default()
+            })
+            .expect("open session");
+
+        let page_pc = "target html\npublic component Page {\n  render main host {\n    text \"Hi\"\n  }\n}\n";
+        let kit_pc = "target html\npublic component Pill {\n  render span pillRoot {\n    text \"Pill\"\n  }\n}\n";
+        let bw_pc = "target dotwork/brushwork\npublic component Spark {\n  render Entity sparkRoot\n}\n";
+
+        store.write_pc_file(&sid, "page.pc", page_pc, "designer").unwrap();
+        store.write_pc_file(&sid, "kit.pc", kit_pc, "designer").unwrap();
+        store.write_pc_file(&sid, "spark.pc", bw_pc, "designer").unwrap();
+
+        let iface = store.pc_interface(&sid, Some("page.pc")).expect("pc_interface");
+        let names: Vec<&str> = iface.components.iter().map(|c| c.name.as_str()).collect();
+        assert!(names.contains(&"Page"), "local component present: {names:?}");
+        assert!(names.contains(&"Pill"), "unimported compatible HTML component present: {names:?}");
+        assert!(!names.contains(&"Spark"), "incompatible brushwork component filtered out: {names:?}");
+
+        let pill = iface.components.iter().find(|c| c.name == "Pill").unwrap();
+        assert_eq!(pill.import_alias, None);
+        assert_eq!(pill.suggested_import_path.as_deref(), Some("./kit.pc"));
+        assert_eq!(pill.suggested_import_alias.as_deref(), Some("kit"));
+
+        let page_root_id = iface
+            .components
+            .iter()
+            .find(|c| c.name == "Page")
+            .and_then(|c| c.root_source_id.clone())
+            .expect("Page root id");
+
+        store
+            .mutate_pc_file(
+                &sid,
+                "page.pc",
+                &[
+                    paperclip::MutationOp::EnsureImport {
+                        path: pill.suggested_import_path.clone().unwrap(),
+                        namespace: pill.suggested_import_alias.clone().unwrap(),
+                    },
+                    paperclip::MutationOp::InsertChildElement {
+                        parent_id: page_root_id,
+                        index: None,
+                        element: Box::new(paperclip::ElementNode {
+                            id: "drop-pill".to_string(),
+                            namespace: pill.suggested_import_alias.clone(),
+                            tag: "Pill".to_string(),
+                            name: None,
+                            extends: None,
+                            args: Vec::new(),
+                            styles: Vec::new(),
+                            overrides: Vec::new(),
+                            children: Vec::new(),
+                            doc: None,
+                            span: paperclip::Span::default(),
+                        }),
+                    },
+                ],
+                "designer",
+                Some("Insert Pill"),
+            )
+            .expect("atomic auto-import insert");
+
+        let updated = store.read_pc_file(&sid, "page.pc").unwrap().unwrap();
+        assert!(updated.contains("import \"./kit.pc\" as kit"), "{updated}");
+        assert!(updated.contains("kit.Pill"), "{updated}");
+
+        // After insertion, pc_interface reports `import_alias: Some("kit")` (no duplicate import!)
+        let refreshed = store.pc_interface(&sid, Some("page.pc")).expect("refreshed interface");
+        let refreshed_pill = refreshed.components.iter().find(|c| c.name == "Pill").unwrap();
+        assert_eq!(refreshed_pill.import_alias.as_deref(), Some("kit"));
     }
 }

@@ -59,7 +59,7 @@ export function Stage(props: {
   onBoardCanvasElement: (canvasId: string, el: HTMLCanvasElement | null) => void;
   onCaptureFilmstrip?: () => void;
   onScrubFilmstripTime?: (timeSecs: number) => void;
-  onPcLayerMutate?: (op: PcMutationOp, label?: string) => void;
+  onPcLayerMutate?: (op: PcMutationOp | PcMutationOp[], label?: string) => void;
   onSelectPcPage?: (path: string, focusComponent?: string, focusNodeId?: string) => void;
   engineRegistry?: RenderEngineRegistry;
   stageHost?: StageHost | null;

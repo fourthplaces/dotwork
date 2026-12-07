@@ -1,9 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use paperclip::{
-    apply_mutation_with_inverse, evaluate_component, infer_graph_interface, outline_graph,
-    parse_document, serialize_document, ElementNode, EvalContext, Expr, InferredType,
-    MemoryFileLoader, MutationOp, OutlineOptions, PcGraph, PropertyOrigin, Span, TypeOrigin,
+    apply_mutation_with_inverse, evaluate_component, infer_graph_interface,
+    infer_workspace_graph_interface, outline_graph, parse_document, serialize_document,
+    ElementNode, EvalContext, Expr, InferredType, MemoryFileLoader, MutationOp, OutlineOptions,
+    PcGraph, PropertyOrigin, Span, TypeOrigin,
 };
 
 #[test]
@@ -388,5 +389,133 @@ public component Header {
     assert_eq!(usages.len(), 2);
     assert_eq!(usages[0].file, "page.pc");
     assert_eq!(usages[0].in_component.as_deref(), Some("Header"));
+}
+
+#[test]
+fn infer_workspace_graph_interface_discovers_unimported_global_components_and_filters_by_target() {
+    let page_src = r#"
+target html
+
+public component HomePage {
+  render div pageRoot {
+    text "Home"
+  }
+}
+"#;
+    let buttons_src = r#"
+target html
+
+public component PrimaryButton {
+  prop label = "Save"
+  render button btnRoot {
+    text label
+  }
+}
+
+component InternalHelper {
+  render span helperRoot {
+    text "private"
+  }
+}
+"#;
+    let scene_src = r#"
+target dotwork/brushwork
+
+public component Fireflies {
+  render Entity firefliesRoot
+}
+"#;
+    let shared_src = r#"
+target any
+
+public component SharedMeta {
+  render div metaRoot
+}
+"#;
+
+    let loader = MemoryFileLoader::default()
+        .with_file("page.pc", page_src)
+        .with_file("ui/buttons.pc", buttons_src)
+        .with_file("scene.pc", scene_src)
+        .with_file("shared.pc", shared_src);
+
+    let mut workspace_docs = BTreeMap::new();
+    for (p, s) in [
+        ("page.pc", page_src),
+        ("ui/buttons.pc", buttons_src),
+        ("scene.pc", scene_src),
+        ("shared.pc", shared_src),
+    ] {
+        workspace_docs.insert(p.to_string(), parse_document(s, p).expect("parse"));
+    }
+
+    // 1. HTML entry sees local HomePage + unimported HTML PrimaryButton + target-any SharedMeta,
+    //    and strictly EXCLUDES private InternalHelper and dotwork/brushwork Fireflies!
+    let html_graph = PcGraph::load("page.pc", &loader).expect("load html");
+    let html_iface = infer_workspace_graph_interface(&html_graph, &workspace_docs).expect("infer");
+    let names: Vec<&str> = html_iface.components.iter().map(|c| c.name.as_str()).collect();
+    assert!(names.contains(&"HomePage"), "missing local component: {names:?}");
+    assert!(names.contains(&"PrimaryButton"), "missing unimported html component: {names:?}");
+    assert!(names.contains(&"SharedMeta"), "missing target-any component: {names:?}");
+    assert!(!names.contains(&"InternalHelper"), "must exclude private component: {names:?}");
+    assert!(!names.contains(&"Fireflies"), "must exclude incompatible brushwork target: {names:?}");
+
+    let btn = html_iface.components.iter().find(|c| c.name == "PrimaryButton").unwrap();
+    assert_eq!(btn.import_alias, None);
+    assert_eq!(btn.suggested_import_path.as_deref(), Some("./ui/buttons.pc"));
+    assert_eq!(btn.suggested_import_alias.as_deref(), Some("buttons"));
+
+    // 2. Brushwork entry sees Fireflies + SharedMeta and strictly EXCLUDES HTML PrimaryButton & HomePage!
+    let bw_graph = PcGraph::load("scene.pc", &loader).expect("load brushwork");
+    let bw_iface = infer_workspace_graph_interface(&bw_graph, &workspace_docs).expect("infer bw");
+    let bw_names: Vec<&str> = bw_iface.components.iter().map(|c| c.name.as_str()).collect();
+    assert!(bw_names.contains(&"Fireflies"));
+    assert!(bw_names.contains(&"SharedMeta"));
+    assert!(!bw_names.contains(&"PrimaryButton"));
+    assert!(!bw_names.contains(&"HomePage"));
+
+    // 3. Auto-import (`EnsureImport`) + namespaced `InsertChildElement` round-trips cleanly on Undo!
+    let mut page_doc = parse_document(page_src, "page.pc").expect("parse");
+    let original = serialize_document(&page_doc);
+    let root_id = page_doc.components[0].render.as_ref().unwrap().id.clone();
+
+    let inv_imp = apply_mutation_with_inverse(
+        &mut page_doc,
+        &MutationOp::EnsureImport {
+            path: btn.suggested_import_path.clone().unwrap(),
+            namespace: btn.suggested_import_alias.clone().unwrap(),
+        },
+    )
+    .expect("EnsureImport");
+    let inv_ins = apply_mutation_with_inverse(
+        &mut page_doc,
+        &MutationOp::InsertChildElement {
+            parent_id: root_id,
+            index: None,
+            element: Box::new(ElementNode {
+                id: "inst-btn".to_string(),
+                namespace: btn.suggested_import_alias.clone(),
+                tag: "PrimaryButton".to_string(),
+                name: None,
+                extends: None,
+                args: Vec::new(),
+                styles: Vec::new(),
+                overrides: Vec::new(),
+                children: Vec::new(),
+                doc: None,
+                span: Span::default(),
+            }),
+        },
+    )
+    .expect("InsertChildElement");
+
+    let mutated_src = serialize_document(&page_doc);
+    assert!(mutated_src.contains("import \"./ui/buttons.pc\" as buttons"), "{mutated_src}");
+    assert!(mutated_src.contains("buttons.PrimaryButton"), "{mutated_src}");
+
+    // Undo in reverse restores exact original page.pc
+    apply_mutation_with_inverse(&mut page_doc, &inv_ins).expect("undo insert");
+    apply_mutation_with_inverse(&mut page_doc, &inv_imp).expect("undo import");
+    assert_eq!(serialize_document(&page_doc), original);
 }
 

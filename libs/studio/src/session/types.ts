@@ -470,6 +470,10 @@ export interface PcComponentInterface {
   file: string;
   name: string;
   isPublic: boolean;
+  target?: string;
+  importAlias?: string | null;
+  suggestedImportPath?: string | null;
+  suggestedImportAlias?: string | null;
   label?: string;
   docText?: string;
   rootTag?: string;
@@ -612,6 +616,7 @@ export type PcMutationOp =
       index?: number;
       element: {
         id: string;
+        namespace?: string | null;
         tag: string;
         name?: string | null;
         args: Array<[string, PcExpr]>;
@@ -634,6 +639,7 @@ export type PcMutationOp =
       index?: number;
       element: {
         id: string;
+        namespace?: string | null;
         tag: string;
         name?: string | null;
         args: Array<[string, PcExpr]>;
@@ -647,7 +653,9 @@ export type PcMutationOp =
   | { op: 'deleteNode'; nodeId: string }
   | { op: 'setFrameBounds'; targetId: string; x: number; y: number; width: number; height: number }
   | { op: 'removeFrameBounds'; targetId: string }
-  | { op: 'setTextValue'; textId: string; value: PcExpr };
+  | { op: 'setTextValue'; textId: string; value: PcExpr }
+  | { op: 'ensureImport'; path: string; namespace: string }
+  | { op: 'removeImport'; path: string; namespace: string };
 
 export type PcLayerKind =
   | 'component'

@@ -51,7 +51,7 @@ export function App(props: {
   onCaptureFilmstrip?: () => void;
   onScrubFilmstripTime?: (timeSecs: number) => void;
   onApplyMotionPreset?: (preset: MotionFeelPreset) => void;
-  onPcLayerMutate?: (op: PcMutationOp, label?: string) => void;
+  onPcLayerMutate?: (op: PcMutationOp | PcMutationOp[], label?: string) => void;
   onOverridePcSlot?: (instanceId: string, slotName: string) => void;
   pcPages?: LeftPcPageEntry[];
   activePcPagePath?: string | null;

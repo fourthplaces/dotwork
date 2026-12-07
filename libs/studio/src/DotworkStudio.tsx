@@ -84,7 +84,11 @@ import { SessionOverlays } from './containers/SessionOverlays.tsx';
 import { DotworkSessionClient } from './session/client.ts';
 import { hostBridgeEngine, type HostBridgeEngineDeps } from './session/hostBridgeEngine.ts';
 import { selectHtmlCanvasCommand } from './session/pcHtmlUpdate.ts';
-import { findRuntimeIdForPcNode, resolvePcNodeByRuntimeId } from './session/pcLayerTree.ts';
+import {
+  findRuntimeIdForPcNode,
+  resolveComponentInsertPlan,
+  resolvePcNodeByRuntimeId,
+} from './session/pcLayerTree.ts';
 import {
   buildInsertComponentOp,
   buildPcControlMutation,
@@ -1076,13 +1080,21 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
             const pcPath = iface?.entry ?? projectRef.current.pcPath ?? 'brushwork.pc';
             const comps = iface?.components ?? [];
             const rootComp =
-              comps.find((c) => c.rootTag === 'Book' || c.rootTag === 'Skin') ??
-              comps.find((c) => c.isPublic) ??
+              comps.find((c) => c.file === pcPath && (c.rootTag === 'Book' || c.rootTag === 'Skin')) ??
+              comps.find((c) => c.file === pcPath && c.isPublic) ??
+              comps.find((c) => c.file === pcPath) ??
               comps[0];
             const parentId = rootComp?.rootSourceId;
             if (!parentId) return;
-            const op = buildInsertComponentOp(parentId, componentName);
-            const snap = await sessionClient.mutatePc(pcPath, [op]);
+            const plan = resolveComponentInsertPlan(componentName, iface, pcPath);
+            const ops: PcMutationOp[] = [];
+            if (plan.ensureImport) ops.push(plan.ensureImport);
+            ops.push(
+              buildInsertComponentOp(parentId, plan.tag, {
+                namespace: plan.namespace,
+              }),
+            );
+            const snap = await sessionClient.mutatePc(pcPath, ops, 'designer', `Insert ${componentName}`);
             syncSnapshotRef.current?.(snap);
             const refreshed = await sessionClient.getPcInterface(pcPath);
             if (refreshed) {
@@ -1758,6 +1770,9 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
 
         const elId = `drop-${source.name.toLowerCase().replace(/[^a-z0-9]+/g, '')}-${Math.random().toString(36).slice(2, 6)}`;
         const isCrossMount = target.acceptance.composition === 'mount';
+        const plan = !isCrossMount
+          ? resolveComponentInsertPlan(source.name, st.stage.pcInterface, pcPath, source.file)
+          : null;
         const element: Extract<PcMutationOp, { op: 'insertChildElement' }>['element'] = isCrossMount
           ? {
               id: elId,
@@ -1781,7 +1796,8 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
             }
           : {
               id: elId,
-              tag: source.name,
+              ...(plan?.namespace ? { namespace: plan.namespace } : {}),
+              tag: plan?.tag ?? source.name,
               name: null,
               args: [],
               styles: [],
@@ -1790,6 +1806,9 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
             };
 
         const ops: PcMutationOp[] = [];
+        if (plan?.ensureImport) {
+          ops.push(plan.ensureImport);
+        }
         const p = target.placement;
         if (p.kind === 'inside' && p.slot && p.owner.sourceId) {
           ops.push({
@@ -1860,8 +1879,10 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
     );
 
     const handlePcLayerMutate = useCallback(
-      (op: PcMutationOp, label?: string) => {
+      (op: PcMutationOp | PcMutationOp[], label?: string) => {
         if (!sessionClient) return;
+        const ops = Array.isArray(op) ? op : [op];
+        if (ops.length === 0) return;
         const st = machine.getState();
         const activeProj = selectActiveProject(st) ?? projectRef.current;
         const pcPath =
@@ -1870,7 +1891,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
           activeProj.pcPath ??
           'scene.pc';
         void sessionClient
-          .mutatePc(pcPath, [op], 'designer', label)
+          .mutatePc(pcPath, ops, 'designer', label)
           .then((snap) => {
             syncSnapshotRef.current?.(snap);
             if (snap.idRemap) {
@@ -1879,7 +1900,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
                 machine.dispatch({ type: 'ui/entitySelected', entityId: snap.idRemap[curSel] });
               }
             }
-            recordRecentEdit({ kind: 'dial', target: label ?? op.op });
+            recordRecentEdit({ kind: 'dial', target: label ?? ops[ops.length - 1]!.op });
             void sessionClient
               .getPcInterface(pcPath)
               .then((iface) => {

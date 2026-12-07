@@ -244,6 +244,11 @@ pub enum MutationOp {
         #[serde(alias = "nodeId")]
         node_id: String,
     },
+    /// Ensure `import "<path>" as <namespace>` exists in the document (idempotent if already
+    /// imported by `path` or `namespace`). Returns exact inverse `RemoveImport` when newly added.
+    EnsureImport { path: String, namespace: String },
+    /// Remove an `import` matching `namespace` (exact inverse of a newly added `EnsureImport`).
+    RemoveImport { path: String, namespace: String },
 }
 
 fn default_true() -> bool {
@@ -454,6 +459,10 @@ impl MutationOp {
             }
             MutationOp::DeleteNode { node_id } => {
                 vec!["delete".to_string(), node_id.clone()]
+            }
+            MutationOp::EnsureImport { namespace, .. }
+            | MutationOp::RemoveImport { namespace, .. } => {
+                vec!["import".to_string(), namespace.clone()]
             }
         }
     }
@@ -1262,6 +1271,44 @@ pub fn apply_mutation_with_inverse(doc: &mut Document, op: &MutationOp) -> Optio
                 });
             }
             None
+        }
+        MutationOp::EnsureImport { path, namespace } => {
+            let clean_ns = sanitize_ident(namespace);
+            if path.trim().is_empty() || clean_ns.is_empty() {
+                return None;
+            }
+            if doc
+                .imports
+                .iter()
+                .any(|imp| imp.path == *path || imp.namespace == clean_ns)
+            {
+                // Already imported: idempotent no-op whose inverse leaves the existing import intact!
+                return Some(MutationOp::EnsureImport {
+                    path: path.clone(),
+                    namespace: clean_ns,
+                });
+            }
+            doc.imports.push(ImportDecl {
+                id: format!("imp:{clean_ns}"),
+                path: path.clone(),
+                namespace: clean_ns.clone(),
+                span: Span::default(),
+            });
+            Some(MutationOp::RemoveImport {
+                path: path.clone(),
+                namespace: clean_ns,
+            })
+        }
+        MutationOp::RemoveImport { path, namespace } => {
+            let idx = doc
+                .imports
+                .iter()
+                .position(|imp| imp.namespace == *namespace || imp.path == *path)?;
+            let removed = doc.imports.remove(idx);
+            Some(MutationOp::EnsureImport {
+                path: removed.path,
+                namespace: removed.namespace,
+            })
         }
     }
 }
