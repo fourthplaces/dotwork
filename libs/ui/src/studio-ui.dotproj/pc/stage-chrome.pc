@@ -9,26 +9,47 @@ import "./tokens.pc" as theme
  */
 
 /**
- * Floating bottom canvas toolbar pill housing Play/Pause, Comment pin, Doodle, Zoom, and Preview controls.
- * @aka("bottom toolbar", "stage toolbar", "canvas tools")
+ * Shared floating control-bar surface reused identically by BOTH the Top Navigation Bar
+ * and Bottom Canvas Toolbar (`42px` height, `12px` radius, `7px` inner controls).
+ */
+style stageControlBar {
+  pointerEvents: auto
+  display: inline-flex
+  alignItems: center
+  gap: theme.space02
+  height: 42px
+  padding: { top: theme.space02, right: 6px, bottom: theme.space02, left: 6px }
+  radius: 12px
+  background: theme.glass
+  backdropFilter: blur(24px)
+  border: { width: 1px, style: solid, color: theme.border }
+  shadow: { x: 0, y: 8px, blur: 24px, color: rgba(0, 0, 0, 0.32) }
+}
+
+style stageControlBtn {
+  height: 30px
+  radius: 7px
+  border: none
+  background: transparent
+  display: inline-flex
+  alignItems: center
+  justifyContent: center
+  color: theme.prose
+  cursor: pointer
+  transition: background 110ms ease, color 110ms ease
+}
+
+/**
+ * Unified floating control bar housing Top Navigation (Design | Preview + Presence)
+ * and Bottom Canvas Toolbar (Comment, Doodle, Zoom).
+ * @aka("control bar", "bottom toolbar", "top toolbar", "stage toolbar", "canvas tools")
  * @region("bottom-toolbar")
  */
 public component StageToolbarPill {
   render div root {
-    style {
-      display: inline-flex
-      alignItems: center
-      gap: theme.space02
-      height: 42px
-      padding: { x: theme.space03, y: theme.space02 }
-      radius: 12px
-      background: theme.glass
-      backdropFilter: blur(24px)
-      border: { width: 1px, style: solid, color: theme.border }
-      shadow: { x: 0, y: 12px, blur: 32px, color: rgba(0, 0, 0, 0.48) }
-    }
+    style extends stageControlBar {}
     style variant theme.light {
-      shadow: { x: 0, y: 8px, blur: 24px, color: rgba(15, 23, 42, 0.1) }
+      shadow: { x: 0, y: 6px, blur: 18px, color: rgba(15, 23, 42, 0.08) }
     }
 
     slot children
@@ -36,7 +57,7 @@ public component StageToolbarPill {
 }
 
 /**
- * Individual icon tool button inside the bottom stage toolbar (Play, Reset, Comment pin bubble, Doodle, Undo/Redo, Zoom).
+ * Individual icon tool button inside `StageToolbarPill`.
  * @aka("toolbar button", "tool button", "chat bubble tool", "comment tool button")
  * @region("bottom-toolbar")
  */
@@ -47,18 +68,8 @@ public component StageToolBtn {
   variant hovered trigger { hovered }
 
   render button root(type: "button") {
-    style {
+    style extends stageControlBtn {
       width: 30px
-      height: 30px
-      radius: 7px
-      border: none
-      background: transparent
-      display: inline-flex
-      alignItems: center
-      justifyContent: center
-      color: theme.prose
-      cursor: pointer
-      transition: background 110ms ease, color 110ms ease
     }
     style variant compact {
       width: 26px
@@ -94,28 +105,31 @@ public component StageToolSep {
 }
 
 /**
- * Webflow-style upper chrome Design | Preview mode switcher pill, driven declaratively
- * by the active engine's `EngineCapabilities.modes`.
+ * Inline presence avatar group seated natively inside the unified top `StageToolbarPill`.
+ * @region("top-chrome")
+ */
+public component StagePresenceGroup {
+  render div root {
+    style {
+      display: inline-flex
+      alignItems: center
+      gap: theme.space02
+      padding: { x: theme.space02, y: 0 }
+    }
+    slot children
+  }
+}
+
+/**
+ * Upper chrome Design | Preview mode switcher bar, unified with `StageToolbarPill`.
  * @aka("mode switcher", "design preview toggle", "top mode bar")
  * @region("top-chrome")
  */
 public component StageModeSegmented {
   render div root {
-    style {
-      pointerEvents: auto
-      display: inline-flex
-      alignItems: center
-      gap: 3px
-      height: 32px
-      padding: 3px
-      radius: theme.radiusPill
-      background: theme.panelGlass
-      backdropFilter: "blur(24px) saturate(1.35)"
-      border: { width: 1px, style: solid, color: theme.borderStrong }
-      boxShadow: "0 8px 24px rgba(0, 0, 0, 0.36)"
-    }
+    style extends stageControlBar {}
     style variant theme.light {
-      boxShadow: "0 6px 18px rgba(15, 23, 42, 0.08)"
+      shadow: { x: 0, y: 6px, blur: 18px, color: rgba(15, 23, 42, 0.08) }
     }
 
     slot children
@@ -127,28 +141,21 @@ public component StageModeBtn {
   variant hovered trigger { hover }
 
   render button root(type: "button") {
-    style {
-      display: inline-flex
-      alignItems: center
-      gap: 5px
-      height: 24px
+    style extends stageControlBtn {
+      gap: 6px
       padding: { x: theme.space04, y: 0 }
-      radius: theme.radiusPill
-      border: none
-      background: transparent
       color: theme.muted
-      font: { family: inherit, size: 11px, weight: 560, letterSpacing: -0.005em }
-      cursor: pointer
+      font: { family: inherit, size: theme.textXs, weight: 550, letterSpacing: -0.005em }
       whiteSpace: nowrap
-      transition: background 110ms ease, color 110ms ease
     }
     style variant hovered {
       color: theme.ink
-      background: rgba(255, 255, 255, 0.06)
+      background: rgba(236, 235, 230, 0.09)
     }
     style variant active {
       background: theme.ink
       color: theme.bg
+      font: { weight: 600 }
     }
 
     slot children {

@@ -245,11 +245,26 @@ export function RightPanel(props: {
     (playtest?.drivers?.length ?? 0) > 0 ||
     (playtest?.cues?.length ?? 0) > 0;
 
+  const docVariants = pcInterface?.docVariants ?? [];
+  const baseVariants = playtest?.variants ?? [];
+  const mergedVariants = [
+    ...baseVariants,
+    ...docVariants
+      .filter((dv) => !baseVariants.some((v) => v.id === dv.name || v.id === `docVariant:${dv.name}`))
+      .map((dv) => ({
+        id: `docVariant:${dv.name}`,
+        label: dv.name.charAt(0).toUpperCase() + dv.name.slice(1),
+        lifecycle: 'builtIn' as const,
+        kind: 'flag' as const,
+        active: activeDocVariants.includes(dv.name),
+      })),
+  ];
+
   const statesSection = (
     <StatesSection
       isEntityScope={isEntityScope}
       entityStates={entityStates}
-      variants={playtest?.variants ?? []}
+      variants={mergedVariants}
       variantCombos={playtest?.variantCombos ?? []}
       supportsExplore={Boolean(playtest && (playtest.supportsRoll || playtest.supportsSweep))}
       supportsSave={Boolean(playtest?.supportsSaveVariant)}
@@ -257,9 +272,13 @@ export function RightPanel(props: {
       activePopover={designPopover}
       onTogglePopover={(popover) => send({ type: 'ui/designPopoverToggled', popover })}
       onSelectVariant={(variantIndex) => send({ type: 'ui/sceneTapped', sceneIndex: variantIndex })}
-      onToggleVariant={(variantId, active, group) =>
-        send({ type: 'ui/variantToggled', variantId, active, group })
-      }
+      onToggleVariant={(variantId, active, group) => {
+        if (variantId.startsWith('docVariant:')) {
+          send({ type: 'ui/docVariantToggled', name: variantId.slice('docVariant:'.length) });
+          return;
+        }
+        send({ type: 'ui/variantToggled', variantId, active, group });
+      }}
       onSelectVariantCombo={(variantIds) =>
         send({ type: 'ui/variantComboSelected', variantIds })
       }

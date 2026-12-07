@@ -1,20 +1,17 @@
-import { useRef, useState } from 'react';
+import { useState } from 'react';
 import type { EngineModeSpec, RenderEngineRegistry } from '@dotwork/stage-protocol';
 import {
   BadgePill,
   DiagnosticRow,
   DiagnosticsBadge,
   DiagnosticsPopover,
-  GlobalModePill,
   InspectorNoticeActionBtn,
   InspectorNoticeCard,
-  PcCodeModal,
   PresenceAvatar,
-  PresenceCluster,
   StageModeBtn,
-  StageModeSegmented,
-  type PcCodeTarget,
-  type PcCompiledFileView,
+  StagePresenceGroup,
+  StageToolbarPill,
+  StageToolSep,
 } from '@dotwork/ui';
 import { useDotwork, useSend } from '../app/hooks.ts';
 import { selectActiveProject } from '../app/selectors.ts';
@@ -78,44 +75,9 @@ export function SessionOverlays(props: {
   const staging = useDotwork((s) => s.session.staging);
   const refactorSuggestions = useDotwork((s) => s.session.refactorSuggestions);
   const pcDiagnostics = useDotwork((s) => s.stage.pcDiagnostics);
-  const pcInterface = useDotwork((s) => s.stage.pcInterface);
-  const pcTree = useDotwork((s) => s.session.pcTree);
-  const docVariants = pcInterface?.docVariants ?? [];
-  const activeDocVariants = useDotwork((s) => s.stage.activeDocVariants);
   const [diagOpen, setDiagOpen] = useState(false);
-  const [codeOpen, setCodeOpen] = useState(false);
-  const [codeTarget, setCodeTarget] = useState<PcCodeTarget>('swiftui');
-  const [codeFiles, setCodeFiles] = useState<PcCompiledFileView[]>([]);
-  const [codeTypes, setCodeTypes] = useState<string[]>([]);
-  const [codeComponents, setCodeComponents] = useState<string[]>([]);
-  const [codeLoading, setCodeLoading] = useState(false);
-  const [codeError, setCodeError] = useState<string | null>(null);
   const [openPeerId, setOpenPeerId] = useState<string | null>(null);
   const { sessionClient, onRecordRecentEdit } = props;
-  const activePcEntry = pcTree?.entry ?? pcInterface?.entry ?? null;
-  const compileSeqRef = useRef(0);
-
-  const loadCompiledCode = (target: PcCodeTarget) => {
-    if (!sessionClient || !activePcEntry) return;
-    const seq = ++compileSeqRef.current;
-    setCodeTarget(target);
-    setCodeLoading(true);
-    setCodeError(null);
-    void sessionClient
-      .compilePcTarget(target, { entry: activePcEntry })
-      .then((res) => {
-        if (compileSeqRef.current !== seq) return;
-        setCodeFiles(res.files);
-        setCodeTypes(res.emittedTypes);
-        setCodeComponents(res.emittedComponents);
-        setCodeLoading(false);
-      })
-      .catch((err: unknown) => {
-        if (compileSeqRef.current !== seq) return;
-        setCodeError(err instanceof Error ? err.message : String(err));
-        setCodeLoading(false);
-      });
-  };
 
   const followedPeer = followingPeerId
     ? collaborators.find((p) => p.id === followingPeerId) ?? null
@@ -128,167 +90,16 @@ export function SessionOverlays(props: {
 
   const errCount = pcDiagnostics.filter((d) => d.severity === 'error').length;
   const warnCount = pcDiagnostics.filter((d) => d.severity === 'warning').length;
-  const infoCount = pcDiagnostics.filter((d) => d.severity === 'info').length;
+  const hasVisibleDiagnostics = errCount > 0 || warnCount > 0;
   const badgeLabel =
     errCount > 0
       ? `${errCount} err${warnCount > 0 ? ` · ${warnCount} warn` : ''}`
-      : warnCount > 0
-        ? `${warnCount} warn${infoCount > 0 ? ` · ${infoCount} hint` : ''}`
-        : infoCount > 0
-          ? `${infoCount} lint hint${infoCount === 1 ? '' : 's'}`
-          : '0 issues';
+      : `${warnCount} warn`;
 
   return (
     <>
       {!previewMode ? (
       <div className="dw-presence-bar" role="status" aria-live="polite" data-testid="presence-bar">
-        {stageModes.length > 1 ? (
-          <StageModeSegmented
-            root={{
-              role: 'group',
-              'aria-label': 'Stage mode',
-              'data-testid': 'stage-mode-switcher',
-            }}
-          >
-            {stageModes.map((mode) => {
-              const isActive = mode.id === 'preview' ? previewMode : !previewMode;
-              return (
-                <StageModeBtn
-                  key={mode.id}
-                  active={isActive}
-                  root={{
-                    'data-testid': mode.id === 'preview' ? 'stage-preview-btn' : 'stage-design-btn',
-                    'aria-pressed': isActive,
-                    title:
-                      mode.id === 'preview'
-                        ? 'Interactive Preview Mode (⌘P)'
-                        : 'Design Mode (⌘P)',
-                    onClick: () =>
-                      send({ type: 'ui/previewToggled', active: mode.id === 'preview' }),
-                  }}
-                >
-                  {mode.label}
-                </StageModeBtn>
-              );
-            })}
-          </StageModeSegmented>
-        ) : null}
-
-        {docVariants.length > 0 ? (
-          <div
-            style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}
-            role="group"
-            aria-label="Global theme and mode variants"
-            data-testid="doc-variants-bar"
-          >
-            {docVariants.map((dv) => {
-              const isActive = activeDocVariants.includes(dv.name);
-              const label = dv.name.charAt(0).toUpperCase() + dv.name.slice(1);
-              const tip = [
-                dv.docText || `Toggle global variant "${dv.name}"`,
-                dv.overrideCount > 0 ? `${dv.overrideCount} token override${dv.overrideCount === 1 ? '' : 's'}` : null,
-              ]
-                .filter(Boolean)
-                .join(' · ');
-              return (
-                <GlobalModePill
-                  key={dv.qualifiedName}
-                  active={isActive}
-                  root={{
-                    'data-testid': `doc-variant-pill-${dv.name}`,
-                    'aria-pressed': isActive,
-                    title: tip,
-                    onClick: () => send({ type: 'ui/docVariantToggled', name: dv.name }),
-                  }}
-                >
-                  {label}
-                </GlobalModePill>
-              );
-            })}
-          </div>
-        ) : null}
-
-        {sessionClient && activePcEntry ? (
-          <GlobalModePill
-            active={codeOpen}
-            root={{
-              'data-testid': 'pc-code-btn',
-              'aria-pressed': codeOpen,
-              title: 'Export live React TSX, SwiftUI (Swift 6), Jetpack Compose, and Design Tokens',
-              onClick: () => {
-                const nextOpen = !codeOpen;
-                setCodeOpen(nextOpen);
-                if (nextOpen) {
-                  loadCompiledCode(codeTarget);
-                }
-              },
-            }}
-          >
-            Code
-          </GlobalModePill>
-        ) : null}
-
-        <div style={{ position: 'relative', display: 'inline-flex', alignItems: 'center' }}>
-          <DiagnosticsBadge
-            clean={errCount === 0 && warnCount === 0}
-            warn={errCount === 0 && warnCount > 0}
-            error={errCount > 0}
-            root={{
-              'data-testid': 'pc-diagnostics-badge',
-              'aria-expanded': diagOpen,
-              title: 'Live Paperclip evaluator & lint diagnostics',
-              onClick: () => setDiagOpen((v) => !v),
-            }}
-          >
-            {badgeLabel}
-          </DiagnosticsBadge>
-          {diagOpen ? (
-            <div style={{ position: 'absolute', top: 'calc(100% + 8px)', right: 0, zIndex: 40 }}>
-              <DiagnosticsPopover
-                root={{ 'data-testid': 'pc-diagnostics-popover' }}
-                header={
-                  <>
-                    <span>Paperclip Diagnostics · {pcDiagnostics.length}</span>
-                    <button
-                      type="button"
-                      style={{
-                        background: 'none',
-                        border: 0,
-                        color: 'inherit',
-                        cursor: 'pointer',
-                        fontSize: 11,
-                        padding: 0,
-                      }}
-                      onClick={() => setDiagOpen(false)}
-                    >
-                      Close
-                    </button>
-                  </>
-                }
-              >
-                {pcDiagnostics.length === 0 ? (
-                  <DiagnosticRow info>
-                    All Paperclip graphs, tokens, and component slots passed with 0 issues.
-                  </DiagnosticRow>
-                ) : (
-                  pcDiagnostics.slice(0, 30).map((d, idx) => (
-                    <DiagnosticRow
-                      key={`${d.file}:${d.line}:${d.col}:${d.code}:${idx}`}
-                      error={d.severity === 'error'}
-                      warning={d.severity === 'warning'}
-                      info={d.severity === 'info'}
-                      meta={`${d.file}:${d.line} · ${d.code}`}
-                      hint={d.hint ?? undefined}
-                    >
-                      {d.message}
-                    </DiagnosticRow>
-                  ))
-                )}
-              </DiagnosticsPopover>
-            </div>
-          ) : null}
-        </div>
-
         {openPeerId ? (
           <div
             style={{ position: 'fixed', inset: 0, zIndex: 35, pointerEvents: 'auto' }}
@@ -296,118 +107,218 @@ export function SessionOverlays(props: {
             aria-hidden="true"
           />
         ) : null}
-        <div style={{ position: 'relative', display: 'inline-flex', alignItems: 'center', pointerEvents: 'auto', zIndex: 36 }}>
-        <PresenceCluster root={{ 'data-testid': 'presence-cluster' }}>
-          <PresenceAvatar
-            self
-            root={{
-              'data-testid': 'presence-avatar-self',
-              title: 'Profile · Online in this room',
-              'aria-label': 'Profile online',
-            }}
-          >
-            <svg
-              width="13"
-              height="13"
-              viewBox="0 0 16 16"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.5"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              data-icon="user-profile"
-              aria-hidden="true"
+
+        <StageToolbarPill
+          root={{
+            role: 'toolbar',
+            'aria-label': 'Stage navigation',
+            'data-testid': 'stage-top-bar',
+            style: { position: 'relative', zIndex: 36 },
+          }}
+        >
+          {stageModes.length > 1 ? (
+            <div
+              role="group"
+              aria-label="Stage mode"
+              data-testid="stage-mode-switcher"
+              style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
             >
-              <circle cx="8" cy="5.4" r="2.6" />
-              <path d="M3.2 13.4c.7-2.2 2.4-3.4 4.8-3.4s4.1 1.2 4.8 3.4" />
-            </svg>
-          </PresenceAvatar>
-          {collaborators.map((peer) => {
-            const isFollowing = followingPeerId === peer.id;
-            const isMenuOpen = openPeerId === peer.id;
-            const isAgent = peer.kind === 'agent';
-            const statusText = peer.activity?.label || peer.activity?.status || 'Online';
-            const fileText = peer.focus?.activePcPath ?? null;
-            const scopeText =
-              peer.focus?.selectedLayerName ||
-              peer.activity?.targetScope ||
-              peer.focus?.activeStateLabel ||
-              null;
-            const initials = peerInitials(peer.name, peer.kind);
-            const accent = peerAccentColor(peer.id);
-            return (
-              <div key={`avatar-${peer.id}`} style={{ position: 'relative', display: 'inline-flex' }}>
-                <PresenceAvatar
-                  agent={isAgent}
-                  following={isFollowing}
+              {stageModes.map((mode) => {
+                const isActive = mode.id === 'preview' ? previewMode : !previewMode;
+                return (
+                  <StageModeBtn
+                    key={mode.id}
+                    active={isActive}
+                    root={{
+                      'data-testid': mode.id === 'preview' ? 'stage-preview-btn' : 'stage-design-btn',
+                      'aria-pressed': isActive,
+                      title:
+                        mode.id === 'preview'
+                          ? 'Interactive Preview Mode (⌘P)'
+                          : 'Design Mode (⌘P)',
+                      onClick: () =>
+                        send({ type: 'ui/previewToggled', active: mode.id === 'preview' }),
+                    }}
+                  >
+                    {mode.label}
+                  </StageModeBtn>
+                );
+              })}
+            </div>
+          ) : null}
+
+          {stageModes.length > 1 ? <StageToolSep root={{ 'aria-hidden': true }} /> : null}
+
+          <StagePresenceGroup root={{ 'data-testid': 'presence-cluster' }}>
+            <PresenceAvatar
+              self
+              root={{
+                'data-testid': 'presence-avatar-self',
+                title: 'Profile · Online in this room',
+                'aria-label': 'Profile online',
+              }}
+            >
+              <svg
+                width="13"
+                height="13"
+                viewBox="0 0 16 16"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.5"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                data-icon="user-profile"
+                aria-hidden="true"
+              >
+                <circle cx="8" cy="5.4" r="2.6" />
+                <path d="M3.2 13.4c.7-2.2 2.4-3.4 4.8-3.4s4.1 1.2 4.8 3.4" />
+              </svg>
+            </PresenceAvatar>
+            {collaborators.map((peer) => {
+              const isFollowing = followingPeerId === peer.id;
+              const isMenuOpen = openPeerId === peer.id;
+              const isAgent = peer.kind === 'agent';
+              const statusText = peer.activity?.label || peer.activity?.status || 'Online';
+              const fileText = peer.focus?.activePcPath ?? null;
+              const scopeText =
+                peer.focus?.selectedLayerName ||
+                peer.activity?.targetScope ||
+                peer.focus?.activeStateLabel ||
+                null;
+              const initials = peerInitials(peer.name, peer.kind);
+              const accent = peerAccentColor(peer.id);
+              return (
+                <div key={`avatar-${peer.id}`} style={{ position: 'relative', display: 'inline-flex' }}>
+                  <PresenceAvatar
+                    agent={isAgent}
+                    following={isFollowing}
+                    root={{
+                      'data-testid': `presence-avatar-${peer.id}`,
+                      title: isFollowing
+                        ? `Following ${peer.name} · ${statusText} (click for options)`
+                        : `${peer.name}${isAgent ? ' (Agent)' : ''} · ${statusText} (click to follow)`,
+                      'aria-pressed': isFollowing,
+                      'aria-expanded': isMenuOpen,
+                      style: !isAgent
+                        ? {
+                            borderColor: isFollowing ? accent.stroke : undefined,
+                            boxShadow: isFollowing ? `0 0 0 2px ${accent.stroke}` : undefined,
+                          }
+                        : isFollowing
+                          ? { boxShadow: `0 0 0 2px ${accent.stroke}` }
+                          : undefined,
+                      onClick: () => setOpenPeerId((cur) => (cur === peer.id ? null : peer.id)),
+                    }}
+                  >
+                    {isAgent ? <BotGlyph size={14} /> : initials}
+                  </PresenceAvatar>
+                  {isMenuOpen ? (
+                    <div
+                      className="dw-peer-popover"
+                      role="dialog"
+                      aria-label={`${peer.name} presence`}
+                      data-testid={`presence-popover-${peer.id}`}
+                    >
+                      <div className="dw-peer-popover-head">
+                        <span
+                          className={`dw-peer-popover-badge${isAgent ? ' dw-peer-popover-badge--agent' : ''}`}
+                          style={!isAgent ? { borderColor: accent.stroke, color: accent.stroke } : undefined}
+                        >
+                          {isAgent ? <BotGlyph size={13} /> : initials}
+                        </span>
+                        <div className="dw-peer-popover-title-wrap">
+                          <div className="dw-peer-popover-name">
+                            <span>{peer.name}</span>
+                            <span className="dw-peer-popover-kind">{isAgent ? 'Agent' : 'Human'}</span>
+                          </div>
+                          <div className="dw-peer-popover-status">{statusText}</div>
+                        </div>
+                      </div>
+                      {fileText || scopeText ? (
+                        <div className="dw-peer-popover-meta">
+                          {fileText ? <span className="dw-peer-popover-tag">{fileText}</span> : null}
+                          {scopeText && scopeText !== fileText ? (
+                            <span className="dw-peer-popover-tag">{scopeText}</span>
+                          ) : null}
+                        </div>
+                      ) : null}
+                      <button
+                        type="button"
+                        className={`dw-peer-popover-btn${isFollowing ? ' dw-peer-popover-btn--active' : ''}`}
+                        data-testid={`presence-follow-btn-${peer.id}`}
+                        onClick={() => {
+                          send({ type: 'session/followPeerToggled', peerId: peer.id });
+                          setOpenPeerId(null);
+                        }}
+                      >
+                        {isFollowing ? `Stop following ${peer.name}` : `Follow ${peer.name}`}
+                      </button>
+                    </div>
+                  ) : null}
+                </div>
+              );
+            })}
+          </StagePresenceGroup>
+
+          {hasVisibleDiagnostics ? (
+            <>
+              <StageToolSep root={{ 'aria-hidden': true }} />
+              <div style={{ position: 'relative', display: 'inline-flex', alignItems: 'center' }}>
+                <DiagnosticsBadge
+                  warn={errCount === 0 && warnCount > 0}
+                  error={errCount > 0}
                   root={{
-                    'data-testid': `presence-avatar-${peer.id}`,
-                    title: isFollowing
-                      ? `Following ${peer.name} · ${statusText} (click for options)`
-                      : `${peer.name}${isAgent ? ' (Agent)' : ''} · ${statusText} (click to follow)`,
-                    'aria-pressed': isFollowing,
-                    'aria-expanded': isMenuOpen,
-                    style: !isAgent
-                      ? {
-                          borderColor: isFollowing ? accent.stroke : undefined,
-                          boxShadow: isFollowing ? `0 0 0 2px ${accent.stroke}` : undefined,
-                        }
-                      : isFollowing
-                        ? { boxShadow: `0 0 0 2px ${accent.stroke}` }
-                        : undefined,
-                    onClick: () => setOpenPeerId((cur) => (cur === peer.id ? null : peer.id)),
+                    'data-testid': 'pc-diagnostics-badge',
+                    'aria-expanded': diagOpen,
+                    title: 'Live Paperclip evaluator & lint diagnostics',
+                    onClick: () => setDiagOpen((v) => !v),
                   }}
                 >
-                  {isAgent ? <BotGlyph size={14} /> : initials}
-                </PresenceAvatar>
-                {isMenuOpen ? (
-                  <div
-                    className="dw-peer-popover"
-                    role="dialog"
-                    aria-label={`${peer.name} presence`}
-                    data-testid={`presence-popover-${peer.id}`}
-                  >
-                    <div className="dw-peer-popover-head">
-                      <span
-                        className={`dw-peer-popover-badge${isAgent ? ' dw-peer-popover-badge--agent' : ''}`}
-                        style={!isAgent ? { borderColor: accent.stroke, color: accent.stroke } : undefined}
-                      >
-                        {isAgent ? <BotGlyph size={13} /> : initials}
-                      </span>
-                      <div className="dw-peer-popover-title-wrap">
-                        <div className="dw-peer-popover-name">
-                          <span>{peer.name}</span>
-                          <span className="dw-peer-popover-kind">{isAgent ? 'Agent' : 'Human'}</span>
-                        </div>
-                        <div className="dw-peer-popover-status">{statusText}</div>
-                      </div>
-                    </div>
-                    {fileText || scopeText ? (
-                      <div className="dw-peer-popover-meta">
-                        {fileText ? <span className="dw-peer-popover-tag">{fileText}</span> : null}
-                        {scopeText && scopeText !== fileText ? (
-                          <span className="dw-peer-popover-tag">{scopeText}</span>
-                        ) : null}
-                      </div>
-                    ) : null}
-                    <button
-                      type="button"
-                      className={`dw-peer-popover-btn${isFollowing ? ' dw-peer-popover-btn--active' : ''}`}
-                      data-testid={`presence-follow-btn-${peer.id}`}
-                      onClick={() => {
-                        send({ type: 'session/followPeerToggled', peerId: peer.id });
-                        setOpenPeerId(null);
-                      }}
+                  {badgeLabel}
+                </DiagnosticsBadge>
+                {diagOpen ? (
+                  <div style={{ position: 'absolute', top: 'calc(100% + 10px)', right: 0, zIndex: 40 }}>
+                    <DiagnosticsPopover
+                      root={{ 'data-testid': 'pc-diagnostics-popover' }}
+                      header={
+                        <>
+                          <span>Paperclip Diagnostics · {pcDiagnostics.length}</span>
+                          <button
+                            type="button"
+                            style={{
+                              background: 'none',
+                              border: 0,
+                              color: 'inherit',
+                              cursor: 'pointer',
+                              fontSize: 11,
+                              padding: 0,
+                            }}
+                            onClick={() => setDiagOpen(false)}
+                          >
+                            Close
+                          </button>
+                        </>
+                      }
                     >
-                      {isFollowing ? `Stop following ${peer.name}` : `Follow ${peer.name}`}
-                    </button>
+                      {pcDiagnostics.slice(0, 30).map((d, idx) => (
+                        <DiagnosticRow
+                          key={`${d.file}:${d.line}:${d.col}:${d.code}:${idx}`}
+                          error={d.severity === 'error'}
+                          warning={d.severity === 'warning'}
+                          info={d.severity === 'info'}
+                          meta={`${d.file}:${d.line} · ${d.code}`}
+                          hint={d.hint ?? undefined}
+                        >
+                          {d.message}
+                        </DiagnosticRow>
+                      ))}
+                    </DiagnosticsPopover>
                   </div>
                 ) : null}
               </div>
-            );
-          })}
-        </PresenceCluster>
-        </div>
+            </>
+          ) : null}
+        </StageToolbarPill>
 
         {collaborators.map((peer) => {
           const scopeLabel =
@@ -665,19 +576,6 @@ export function SessionOverlays(props: {
         </div>
       ) : null}
 
-      {codeOpen && activePcEntry ? (
-        <PcCodeModal
-          entry={activePcEntry}
-          target={codeTarget}
-          onSelectTarget={loadCompiledCode}
-          files={codeFiles}
-          emittedTypes={codeTypes}
-          emittedComponents={codeComponents}
-          loading={codeLoading}
-          error={codeError}
-          onClose={() => setCodeOpen(false)}
-        />
-      ) : null}
     </>
   );
 }

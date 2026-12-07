@@ -226,8 +226,16 @@ export {
   type DesktopWindowProps,
 } from './studio-ui.dotproj/pc/desktop-window.pc.tsx';
 export {
+  StageToolbarPill,
+  StageToolBtn,
+  StageToolSep,
+  StagePresenceGroup,
   StageModeSegmented,
   StageModeBtn,
+  type StageToolbarPillProps,
+  type StageToolBtnProps,
+  type StageToolSepProps,
+  type StagePresenceGroupProps,
   type StageModeSegmentedProps,
   type StageModeBtnProps,
 } from './studio-ui.dotproj/pc/stage-chrome.pc.tsx';

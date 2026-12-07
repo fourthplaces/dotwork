@@ -6,8 +6,6 @@ import {
   IconPencil,
   IconPlay,
   IconPlus,
-  IconRedo,
-  IconUndo,
 } from '../../primitives/Icons.tsx';
 import {
   StageToolbarPill,
@@ -270,33 +268,20 @@ export function StageChrome(props: StageChromeProps) {
         <StageToolbarPill
           root={{ role: 'toolbar', 'aria-label': 'Canvas tools', 'data-testid': 'stage-toolbar' }}
         >
-          {props.onTogglePlay ? (
-            <StageToolBtn
-              root={{
-                title: props.playing ? 'Pause (Space)' : 'Play (Space)',
-                'aria-label': props.playing ? 'Pause' : 'Play',
-                onClick: props.onTogglePlay,
-              }}
-            >
-              {props.playing ? <IconPause /> : <IconPlay />}
-            </StageToolBtn>
-          ) : null}
-
           {props.onResetSim ? (
-            <StageToolBtn
-              root={{
-                title: 'Reset simulation',
-                'aria-label': 'Reset simulation',
-                'data-testid': 'transport-reset-sim',
-                onClick: props.onResetSim,
-              }}
-            >
-              <span className="dw-reset-glyph" aria-hidden="true">↺</span>
-            </StageToolBtn>
-          ) : null}
-
-          {props.onTogglePlay || props.onResetSim ? (
-            <StageToolSep root={{ 'aria-hidden': true }} />
+            <>
+              <StageToolBtn
+                root={{
+                  title: 'Reset simulation',
+                  'aria-label': 'Reset simulation',
+                  'data-testid': 'transport-reset-sim',
+                  onClick: props.onResetSim,
+                }}
+              >
+                <span className="dw-reset-glyph" aria-hidden="true">↺</span>
+              </StageToolBtn>
+              <StageToolSep root={{ 'aria-hidden': true }} />
+            </>
           ) : null}
 
           <StageToolBtn
@@ -362,50 +347,18 @@ export function StageChrome(props: StageChromeProps) {
             </StageToolBtn>
           ) : null}
 
-          {total > 0 || props.canUndoOverride !== undefined || props.canRedoOverride !== undefined ? (
+          {total > 0 ? (
             <>
               <StageToolSep root={{ 'aria-hidden': true }} />
-              <StageToolBtn
-                disabled={props.canUndoOverride !== undefined ? !props.canUndoOverride : cursor <= 0}
-                root={{
-                  title: 'Undo (⌘Z)',
-                  'aria-label': 'Undo',
-                  'data-testid': 'history-undo',
-                  disabled: props.canUndoOverride !== undefined ? !props.canUndoOverride : cursor <= 0,
-                  onClick: () => {
-                    setReplaying(false);
-                    props.onUndo();
-                  },
-                }}
+              <button
+                type="button"
+                className={`dw-zoom-pct${historyOpen ? ' dw-tool-btn--active' : ''}`}
+                title="History"
+                data-testid="history-toggle"
+                onClick={() => setHistoryOpen((o) => !o)}
               >
-                <IconUndo />
-              </StageToolBtn>
-              <StageToolBtn
-                disabled={props.canRedoOverride !== undefined ? !props.canRedoOverride : cursor >= total}
-                root={{
-                  title: 'Redo (⇧⌘Z)',
-                  'aria-label': 'Redo',
-                  'data-testid': 'history-redo',
-                  disabled: props.canRedoOverride !== undefined ? !props.canRedoOverride : cursor >= total,
-                  onClick: () => {
-                    setReplaying(false);
-                    props.onRedo();
-                  },
-                }}
-              >
-                <IconRedo />
-              </StageToolBtn>
-              {total > 0 ? (
-                <button
-                  type="button"
-                  className={`dw-zoom-pct${historyOpen ? ' dw-tool-btn--active' : ''}`}
-                  title="History"
-                  data-testid="history-toggle"
-                  onClick={() => setHistoryOpen((o) => !o)}
-                >
-                  {cursor}/{total}
-                </button>
-              ) : null}
+                {cursor}/{total}
+              </button>
             </>
           ) : null}
 

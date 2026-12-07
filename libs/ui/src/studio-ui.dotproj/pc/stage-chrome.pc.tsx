@@ -75,6 +75,27 @@ const _StageToolSep = React.forwardRef<HTMLElement, BaseStageToolSepProps>(funct
 export type StageToolSepProps = BaseStageToolSepProps;
 export const StageToolSep = React.memo(_StageToolSep);
 
+export type BaseStagePresenceGroupProps = {
+  root?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  className?: string;
+  style?: React.CSSProperties;
+  $$scopeClassName?: string;
+  children?: React.ReactNode;
+};
+
+const _StagePresenceGroup = React.forwardRef<HTMLElement, BaseStagePresenceGroupProps>(function _StagePresenceGroup(props, ref) {
+  const _rootTag = (props.root?.as ?? "div") as React.ElementType;
+  const rootClasses = ["_pc_StagePresenceGroup_div_7dcef1dd_0", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  return (
+    <_rootTag ref={ref as React.Ref<never>} {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
+      {props.children}
+    </_rootTag>
+  );
+});
+
+export type StagePresenceGroupProps = BaseStagePresenceGroupProps;
+export const StagePresenceGroup = React.memo(_StagePresenceGroup);
+
 export type BaseStageModeSegmentedProps = {
   root?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
   className?: string;
