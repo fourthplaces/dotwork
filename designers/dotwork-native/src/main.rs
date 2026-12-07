@@ -19,7 +19,7 @@ use gpui::{
     App, AnyElement, Bounds, Context, KeyBinding, Render, SharedString, WeakEntity, Window, WindowBounds,
     WindowOptions, actions, div, point, prelude::*, px, size,
 };
-use native_gpui::sidebar::{NativeSidebar, SidebarIcon, SidebarMetrics, SidebarOptions, sidebar_group, sidebar_item};
+use native_gpui::sidebar::{NativeSidebar, SidebarMetrics, SidebarOptions, sidebar_group, sidebar_item};
 use native_gpui::tokens::{SystemColor, system_color};
 use native_gpui::{
     ButtonBezel, ControlSize, MenuCommand, MenuEntry, MenuSection, ToolbarItem, ToolbarSegment, ToolbarStyle,
@@ -32,8 +32,6 @@ use crate::model::Look;
 use crate::plane::{Board, TITLE_ROOM, View, extent, intersects};
 use crate::stage::{Cap, Stage};
 
-/// Sidebar symbol for a station row. Bundles don't name one, so every station shares it.
-const STATION_SYMBOL: &str = "paintpalette";
 
 actions!(
     dotwork,
@@ -140,12 +138,6 @@ impl Project {
             let index_of = |this: &Project, board: u64| this.boards.iter().position(|b| b.id == board);
             if let Some(i) = id.strip_prefix("board/").and_then(|b| b.parse().ok()).and_then(|b| index_of(this, b)) {
                 this.select(Some(i), cx);
-            } else if let Some((board, station)) = parse_row(id) {
-                let Some(i) = index_of(this, board) else { return };
-                this.select(Some(i), cx);
-                if station != this.station {
-                    this.go_to(station, cx);
-                }
             }
         }));
         if let Some(manager) = sidebar.window_frame_window().and_then(|w| w.undoManager()) {
@@ -160,33 +152,12 @@ impl Project {
     /// Rebuild the sidebar from the canvases and show the selection.
     fn sync_sidebar(&self) {
         let Some(sidebar) = &self.sidebar else { return };
-        // The canvas row holds the selection; under it, the station it rests on has an accent
-        // icon. (`muted` greys the others only in a key window, too faint to read as a mark.)
-        let boards = self.boards.iter().enumerate().map(|(i, board)| {
-            let active = if Some(i) == self.selected { self.station } else { board.station };
-            sidebar_item(format!("board/{}", board.id), board.title.clone()).symbol(board.symbol).children(
-                board
-                    .look
-                    .stations
-                    .iter()
-                    .enumerate()
-                    .map(|(s, st)| {
-                        let row = sidebar_item(row_id(board.id, s), st.title.clone());
-                        if s == active {
-                            row.icon(SidebarIcon::TintedSymbol(STATION_SYMBOL.into(), SystemColor::ControlAccent))
-                        } else {
-                            row.symbol(STATION_SYMBOL)
-                        }
-                    }),
-            )
-        });
+        // One row per canvas, like LayerThing's sidebar; stations are picked in the inspector.
+        let boards = self.boards.iter().map(|board| sidebar_item(format!("board/{}", board.id), board.title.clone()).symbol(board.symbol));
         // The project's name heads the sidebar; the window has no other title.
         sidebar.update(&[sidebar_group("canvases", self.name.clone()).children(boards)]);
         match self.selected.map(|i| self.boards[i].id) {
-            Some(id) => {
-                sidebar.set_expanded(&format!("board/{id}"), true);
-                sidebar.set_selected(Some(&format!("board/{id}")));
-            }
+            Some(id) => sidebar.set_selected(Some(&format!("board/{id}"))),
             None => sidebar.set_selected(None),
         }
     }
@@ -622,16 +593,6 @@ fn empty_canvas(board: &Board, cx: &mut Context<Project>) -> AnyElement {
         );
     }
     column.into_any_element()
-}
-
-/// Sidebar row id for a station on an artboard.
-fn row_id(board: u64, station: usize) -> String {
-    format!("{board}/{station}")
-}
-
-fn parse_row(id: &str) -> Option<(u64, usize)> {
-    let (b, s) = id.split_once('/')?;
-    Some((b.parse().ok()?, s.parse().ok()?))
 }
 
 impl Project {

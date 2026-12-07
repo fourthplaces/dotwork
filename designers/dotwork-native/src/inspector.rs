@@ -256,18 +256,11 @@ impl Project {
                                         .on_change(move |c, _, cx| set_well(json!(hex_of(*c)), cx)),
                                     ),
                                 )
-                                .child(
-                                    div().w(px(76.)).child(
-                                        native_text_field(SharedString::from(format!("hex-{}", dial.id)), &text.to_uppercase())
-                                            .control_size(ControlSize::Small)
-                                            .font_size(11.)
-                                            .on_submit(move |t, _, cx| {
-                                                if let Some(h) = normalize_hex(t) {
-                                                    set(json!(h), cx);
-                                                }
-                                            }),
-                                    ),
-                                )
+                                .child(value_box(&format!("hex-{}", dial.id), &text.to_uppercase(), 80., false, move |t, cx| {
+                                    if let Some(h) = normalize_hex(t) {
+                                        set(json!(h), cx);
+                                    }
+                                }))
                                 .into_any_element(),
                         )
                     }
@@ -281,19 +274,12 @@ impl Project {
                                 .flex()
                                 .items_center()
                                 .gap(px(4.))
-                                .child(
-                                    div().w(px(110.)).child(
-                                        native_text_field(SharedString::from(format!("seed-{}", dial.id)), &text)
-                                            .control_size(ControlSize::Small)
-                                            .font_size(11.)
-                                            .on_submit(move |t, _, cx| {
-                                                let t = t.trim();
-                                                if !t.is_empty() {
-                                                    set_field(json!(t), cx);
-                                                }
-                                            }),
-                                    ),
-                                )
+                                .child(value_box(&format!("seed-{}", dial.id), &text, 110., false, move |t, cx| {
+                                    let t = t.trim();
+                                    if !t.is_empty() {
+                                        set_field(json!(t), cx);
+                                    }
+                                }))
                                 .child(
                                     native_button(SharedString::from(format!("shuffle-{}", dial.id)), "")
                                         .symbol("shuffle")
@@ -667,14 +653,7 @@ fn number_row(
                 .items_center()
                 .gap(px(8.))
                 .child(div().flex_1().min_w_0().child(name(key, label)))
-                .child(
-                    div().flex_none().w(px(64.)).child(
-                        native_text_field(SharedString::from(format!("value-{key}")), shown)
-                            .control_size(ControlSize::Small)
-                            .font_size(11.)
-                            .on_submit(move |t, _, cx| on_type(t, cx)),
-                    ),
-                ),
+                .child(value_box(&format!("value-{key}"), shown, 72., true, on_type)),
         )
         .child(
             div().w_full().h(px(18.)).child(
@@ -684,6 +663,54 @@ fn number_row(
                     .on_change(move |v, _, cx| on_slide(*v, cx)),
             ),
         )
+        .into_any_element()
+}
+
+thread_local! {
+    /// The value being typed into, by key. Only one field edits at a time, and the rows are built
+    /// by free functions, so it lives here rather than threaded through every row.
+    static EDITING: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+fn set_editing(key: Option<String>, cx: &mut gpui::App) {
+    EDITING.with_borrow_mut(|e| *e = key);
+    crate::with_project(cx, |_, cx| cx.notify());
+}
+
+/// A value at rest: filled, with its text aligned like LayerThing's fields (numbers to the right).
+/// A click turns it into a field with the text selected; Return applies it, Escape leaves it.
+fn value_box(key: &str, shown: &str, width: f32, numeric: bool, on_type: impl Fn(&str, &mut gpui::App) + 'static) -> AnyElement {
+    let base = div()
+        .flex_none()
+        .w(px(width))
+        .h(px(22.))
+        .px(px(6.))
+        .flex()
+        .items_center()
+        .rounded(px(5.))
+        .bg(system_color(SystemColor::TertiarySystemFill));
+    if EDITING.with_borrow(|e| e.as_deref() == Some(key)) {
+        return base
+            .child(
+                native_text_field(SharedString::from(format!("edit-{key}")), shown)
+                    .borderless()
+                    .font_size(12.)
+                    .stretch()
+                    .editing(0..shown.encode_utf16().count())
+                    .on_submit(move |t, _, cx| {
+                        on_type(t, cx);
+                        set_editing(None, cx);
+                    })
+                    .on_cancel(|_, _, cx| set_editing(None, cx)),
+            )
+            .into_any_element();
+    }
+    let key = key.to_owned();
+    let text = div().w_full().text_size(px(12.)).text_color(system_color(SystemColor::Label)).child(shown.to_owned());
+    base.id(SharedString::from(format!("box-{key}")))
+        .cursor_text()
+        .on_click(move |_, _, cx| set_editing(Some(key.clone()), cx))
+        .child(if numeric { text.text_right() } else { text })
         .into_any_element()
 }
 

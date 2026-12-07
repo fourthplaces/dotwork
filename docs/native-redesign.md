@@ -56,7 +56,7 @@ Every feature below attaches to one of those objects.
 
 Decision, 2026-12-06. Timmy, on the review's "no title in the window": "Thats what the left sidebar is for?" Reading: the project name heads the sidebar, so the toolbar carries no title.
 
-**Sidebar:** one group, titled with the project name. Each canvas is a row (its symbol shows its frame shape) with its stations under it; the selected canvas is expanded and its active station's icon is in the accent colour. Layers come back as children once a canvas has more than one. Components move to a Library popover from Add, like Keynote's shape picker.
+**Sidebar:** one group, titled with the project name, and one row per canvas (its symbol shows its frame shape). Stations are picked in the inspector. Timmy, showing LayerThing's inspector: "sidebars are still worse than layerthing. look at theirs". LayerThing's canvas list is flat, so ours is too. Layers come back as children once a canvas has more than one. Components move to a Library popover from Add, like Keynote's shape picker.
 
 **Inspector:** three tabs, chosen from the toolbar the way Keynote does Format / Animate / Document.
 - **Style:** the station picker, then dials grouped by the bundle's own groups. Reset and Lock live in each dial's context menu, not as inline icons.
