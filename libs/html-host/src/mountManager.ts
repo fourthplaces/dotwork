@@ -226,14 +226,21 @@ export class HtmlMountManager {
     this.mountsByVirtId.set(spec.virtId, mount);
     this.mountsByElement.set(mountEl, mount);
 
-    // Apply low-specificity intrinsic aspect-ratio fallback so flex/grid mounts never collapse to 0x0.
+    // Apply low-specificity intrinsic aspect-ratio fallback ONLY when CSS / parent layout
+    // hasn't already given the mount an explicit height (avoiding clobbering `height: 100%`).
     const pluginCaps = artifact?.capabilities ?? this.registry.get(spec.target)?.capabilities;
     const intrinsicAspect = pluginCaps?.composition?.intrinsicAspect;
     if (intrinsicAspect && Number.isFinite(intrinsicAspect) && intrinsicAspect > 0) {
-      if (!mountEl.style.aspectRatio && !mountEl.style.height) {
+      const rect = mountEl.getBoundingClientRect();
+      const cs = mountEl.ownerDocument?.defaultView?.getComputedStyle?.(mountEl);
+      const hasExplicitHeight = Boolean(
+        mountEl.style.height ||
+          (rect.height >= 4 && cs && cs.height && cs.height !== 'auto' && cs.height !== '0px'),
+      );
+      if (!mountEl.style.aspectRatio && !hasExplicitHeight) {
         mountEl.style.aspectRatio = String(intrinsicAspect);
       }
-      if (!mountEl.style.minHeight) {
+      if (!mountEl.style.minHeight && !hasExplicitHeight) {
         mountEl.style.minHeight = '120px';
       }
     }

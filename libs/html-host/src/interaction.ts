@@ -567,13 +567,29 @@ export function createHtmlInteractionHost(opts: {
         }
       }
 
-      // 2. Collect all hitting elements AND comment-anchor slots sorted root -> deepest.
+      // 2. Collect all hitting elements AND comment-anchor slots sorted root -> deepest / paint order.
       const doc = surface.getDocument();
+      const win = doc.defaultView;
+      const computeStackZ = (el: HTMLElement): number => {
+        if (!win?.getComputedStyle) return 0;
+        let cur: HTMLElement | null = el;
+        let best = 0;
+        while (cur && cur !== rootEl) {
+          const zRaw = win.getComputedStyle(cur).zIndex;
+          const z = Number.parseInt(zRaw, 10);
+          if (Number.isFinite(z) && z !== 0) {
+            best = z;
+          }
+          cur = cur.parentElement;
+        }
+        return best;
+      };
       const matched: Array<{
         kind: 'el';
         el: HTMLElement;
         box: Box;
         depth: number;
+        stackZ: number;
         order: number;
       }> = [];
       allEls.forEach((el, order) => {
@@ -586,7 +602,7 @@ export function createHtmlInteractionHost(opts: {
           depth += 1;
           cur = cur.parentElement;
         }
-        matched.push({ kind: 'el', el, box, depth, order });
+        matched.push({ kind: 'el', el, box, depth, stackZ: computeStackZ(el), order });
       });
 
       const matchedSlots: Array<{
@@ -594,6 +610,7 @@ export function createHtmlInteractionHost(opts: {
         anchor: SlotAnchorInfo;
         box: Box;
         depth: number;
+        stackZ: number;
         order: number;
       }> = [];
       const slotAnchors = surface.listSlotAnchors();
@@ -607,6 +624,7 @@ export function createHtmlInteractionHost(opts: {
           box,
           // Place slot anchor logically between its parent element and enclosed children
           depth: anchor.parentDepth + 0.5 + anchor.nestDepth * 0.01,
+          stackZ: 0,
           order: allEls.length + order,
         });
       });
@@ -615,8 +633,25 @@ export function createHtmlInteractionHost(opts: {
         return { requestId: request.requestId, revision, target: null, path: [] };
       }
 
-      // Sort root -> deepest; for siblings at equal depth, later paint order / smaller area is deeper.
+      const isAncestor = (ancestor: HTMLElement, descendant: HTMLElement): boolean => {
+        if (ancestor === descendant) return true;
+        if (typeof ancestor.contains === 'function') return ancestor.contains(descendant);
+        let cur: HTMLElement | null = descendant.parentElement;
+        while (cur) {
+          if (cur === ancestor) return true;
+          cur = cur.parentElement;
+        }
+        return false;
+      };
+
+      // Sort root -> deepest respecting DOM containment & CSS z-index stacking order first,
+      // then depth, smaller area, and later paint order.
       const combined = [...matched, ...matchedSlots].sort((a, b) => {
+        if (a.kind === 'el' && b.kind === 'el' && a.el !== b.el) {
+          if (isAncestor(a.el, b.el)) return -1;
+          if (isAncestor(b.el, a.el)) return 1;
+        }
+        if (a.stackZ !== b.stackZ) return a.stackZ - b.stackZ;
         if (a.depth !== b.depth) return a.depth - b.depth;
         const areaDiff = boxArea(b.box) - boxArea(a.box);
         if (Math.abs(areaDiff) > 1) return areaDiff;
@@ -635,8 +670,19 @@ export function createHtmlInteractionHost(opts: {
             ),
       );
 
-      // 3. Check if a nested `<Mount>` boundary is on the hit path and the user wants deep/drill-in.
-      const mountIdx = path.findIndex((c) => c.role === 'mount');
+      // 3. Check if the TOPMOST hit candidate IS a `<Mount>` (or inside a `<Mount>`'s DOM subtree).
+      //    Lower z-index sibling mounts behind foreground HTML chrome must NEVER hijack foreground hits!
+      const topEntry = combined[combined.length - 1]!;
+      let mountIdx = -1;
+      for (let i = combined.length - 1; i >= 0; i--) {
+        if (path[i]!.role !== 'mount') continue;
+        const candidateEntry = combined[i]!;
+        if (candidateEntry.kind !== 'el') continue;
+        if (topEntry.kind === 'el' && isAncestor(candidateEntry.el, topEntry.el)) {
+          mountIdx = i;
+          break;
+        }
+      }
       if (mountIdx >= 0) {
         const mountEntry = combined[mountIdx]!;
         const mountCand = path[mountIdx]!;

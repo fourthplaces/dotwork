@@ -543,13 +543,15 @@ export function RightDesignerPanel(props: RightDesignerPanelProps) {
             <div className="dw-design-scroll">
               {props.statesSection}
               {props.transitionSection}
-              <InspectorView
-                sections={props.inspectorSections}
-                onChange={props.onInspectorChange}
-                onReset={props.onInspectorReset}
-                onToggleLock={props.onInspectorLockToggle}
-                onControlDragStateChange={props.onControlDragStateChange}
-              />
+              {props.inspectorSections.length > 0 || !props.dialsFooter ? (
+                <InspectorView
+                  sections={props.inspectorSections}
+                  onChange={props.onInspectorChange}
+                  onReset={props.onInspectorReset}
+                  onToggleLock={props.onInspectorLockToggle}
+                  onControlDragStateChange={props.onControlDragStateChange}
+                />
+              ) : null}
               {props.dialsFooter}
             </div>
           </div>

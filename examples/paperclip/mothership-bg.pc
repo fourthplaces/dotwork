@@ -3,6 +3,41 @@ target dotwork/brushwork
 import "./mothership-theme.pc" as theme
 
 /**
+ * Luminous floating orbital sphere rendered as painterly particle strokes.
+ */
+public component AuraHalo {
+  render Entity(kind: "ball", label: "Aura Halo") {
+    style {
+      shape: "earth"
+      density: 1.35
+      scatter: 0.22
+      spin: { axis: [0.18, 1, 0.12], speed: 0.26 }
+      solid: { depth: 0.72, rim: var(theme.accent) }
+      color: var(theme.accent)
+      ink: var(theme.accent)
+      role: "ink"
+    }
+  }
+}
+
+/**
+ * Swirling painterly star constellation layered in transparent screen-blend mode.
+ */
+public component AuraConstellation {
+  render Entity(kind: "galaxy", label: "Aura Constellation") {
+    style {
+      arms: 3
+      density: 1.4
+      spin: { axis: [0.22, 0.85, 0.35], speed: 0.12 }
+      ink: var(theme.glow)
+      core: var(theme.accent)
+      color: var(theme.glow)
+      role: "glow"
+    }
+  }
+}
+
+/**
  * Transparent painterly Brushwork layer designed to stack over WGSL shaders
  * and beneath translucent HTML glass UI. Theme `roles` update at 60fps via GPU LUT.
  */
@@ -13,17 +48,17 @@ public component MothershipAura {
   prop turbulence = 0.45 { range: [0.0, 1.5], step: 0.05, label: "Turbulence" }
 
   render Book(name: "MothershipAura", transparent: true) {
-    Entity(id: "halo", kind: "disc", color: ink)
-    Entity(id: "constellation", kind: "galaxy", color: glow)
-
-    Scene(name: "Ambient") {
-      Hold(entity: "halo", x: 0.5, y: 0.46, r: 0.28)
-      Hold(entity: "constellation", x: 0.52, y: 0.48, r: 0.36)
+    Scene ambient(name: "Ambient") {
+      style {
+        wind: "tide"
+      }
+      AuraHalo halo(at: [0.68, 0.48], size: 0.32)
+      AuraConstellation constellation(at: [0.56, 0.54], size: 0.44)
     }
 
-    Scene(name: "Active") {
-      Hold(entity: "halo", x: 0.5, y: 0.42, r: 0.34)
-      Hold(entity: "constellation", x: 0.48, y: 0.46, r: 0.44)
+    Scene active extends ambient(name: "Active") {
+      AuraHalo halo(at: [0.72, 0.44], size: 0.38)
+      AuraConstellation constellation(at: [0.52, 0.50], size: 0.52)
     }
   }
 }

@@ -26,7 +26,12 @@ import {
   type StageFrameHeader,
 } from '@dotwork/ui';
 import { gesturePathToSvgD, simplifyGesturePath } from '../session/agentUi.ts';
-import { resolvePcNodeByRuntimeId, splitPcLayerTree } from '../session/pcLayerTree.ts';
+import {
+  bareComponentName,
+  findMountedArtifactEntry,
+  resolvePcNodeByRuntimeId,
+  splitPcLayerTree,
+} from '../session/pcLayerTree.ts';
 import { isDomSurfaceProject, peerAccentColor, resolveHtmlFrameTargetId } from '../session/peerSelection.ts';
 import { buildHtmlPinAnchor, resolveHtmlPinWorldPosition } from '../session/roomAnchors.ts';
 import type { PcMutationOp } from '../session/types.ts';
@@ -605,45 +610,48 @@ export function Stage(props: {
             }
             onDoubleClickRef={(ref) => {
               // Double-click a cross-target `<Mount>` -> drill directly into the child engine scope!
-              const node = pcTree ? resolvePcNodeByRuntimeId(pcTree, ref.virtId ?? ref.runtimeId) : null;
+              const mountLookupId =
+                ref.mountPath.length > 0
+                  ? ref.mountPath[ref.mountPath.length - 1]!
+                  : (ref.virtId ?? ref.runtimeId);
+              const node = pcTree ? resolvePcNodeByRuntimeId(pcTree, mountLookupId) : null;
               const mountCompName =
                 ref.componentRef?.name ?? node?.componentRef ?? node?.tagType ?? null;
-              if (mountCompName) {
-                const matchedArtifact = Object.entries(mountedArtifacts).find(
-                  ([, art]) => art.artifactKey.componentName === mountCompName,
-                );
-                if (matchedArtifact && matchedArtifact[1].capabilities.interaction?.drillIn) {
-                  const [artifactKey, artifact] = matchedArtifact;
-                  const usageCount =
-                    pcInterface?.componentUsages?.[mountCompName]?.length ?? 1;
-                  if (scopeStack.length === 0) {
-                    send({
-                      type: 'ui/scopeReset',
-                      root: {
-                        instanceVirtId: null,
-                        artifactKey: null,
-                        targetId: project?.targetId ?? pcTree?.target ?? 'any',
-                        label: pcTree?.entry ?? project?.title ?? 'Canvas',
-                        sourceFile: pcTree?.entry ?? project?.pcPath ?? '',
-                        readOnly: false,
-                        usageCount: 1,
-                      },
-                    });
-                  }
+              const matchedArtifact = findMountedArtifactEntry(mountedArtifacts, mountCompName);
+              if (matchedArtifact && matchedArtifact[1].capabilities.interaction?.drillIn) {
+                const [artifactKey, artifact] = matchedArtifact;
+                const bareName = bareComponentName(mountCompName) ?? artifact.artifactKey.componentName;
+                const usageCount =
+                  pcInterface?.componentUsages?.[bareName]?.length ??
+                  pcInterface?.componentUsages?.[mountCompName ?? '']?.length ??
+                  1;
+                if (scopeStack.length === 0) {
                   send({
-                    type: 'ui/scopePushed',
-                    scope: {
-                      instanceVirtId: ref.virtId ?? ref.runtimeId,
-                      artifactKey,
-                      targetId: artifact.targetId,
-                      label: artifact.artifactKey.componentName,
-                      sourceFile: artifact.artifactKey.sourceFile,
-                      readOnly: Boolean(artifact.readOnly),
-                      usageCount: Math.max(1, usageCount),
+                    type: 'ui/scopeReset',
+                    root: {
+                      instanceVirtId: null,
+                      artifactKey: null,
+                      targetId: project?.targetId ?? pcTree?.target ?? 'any',
+                      label: pcTree?.entry ?? project?.title ?? 'Canvas',
+                      sourceFile: pcTree?.entry ?? project?.pcPath ?? '',
+                      readOnly: false,
+                      usageCount: 1,
                     },
                   });
-                  return;
                 }
+                send({
+                  type: 'ui/scopePushed',
+                  scope: {
+                    instanceVirtId: mountLookupId,
+                    artifactKey,
+                    targetId: artifact.targetId,
+                    label: artifact.artifactKey.componentName,
+                    sourceFile: artifact.artifactKey.sourceFile,
+                    readOnly: Boolean(artifact.readOnly),
+                    usageCount: Math.max(1, usageCount),
+                  },
+                });
+                return;
               }
 
               if (!props.onPcLayerMutate || !pcTree) return;
@@ -992,12 +1000,13 @@ export function Stage(props: {
             return (
               <div
                 className="dw-drill-breadcrumb"
+                data-testid="drill-in-breadcrumb"
                 style={{
                   position: 'absolute',
-                  top: 12,
+                  top: 52,
                   left: '50%',
                   transform: 'translateX(-50%)',
-                  zIndex: 40,
+                  zIndex: 55,
                   display: 'inline-flex',
                   alignItems: 'center',
                   gap: 8,

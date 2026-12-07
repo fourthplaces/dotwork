@@ -211,19 +211,43 @@ function countComponentUsages(nodes: PcLayerNode[]): Map<string, number> {
   return counts;
 }
 
+/** Strip optional import namespace prefix (`aura.MothershipAura` -> `MothershipAura`). */
+export function bareComponentName(raw?: string | null): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const dot = trimmed.lastIndexOf('.');
+  return dot >= 0 ? trimmed.slice(dot + 1) : trimmed;
+}
+
+/**
+ * Look up a precompiled cross-target mount artifact entry `[artifactKey, CompiledMountArtifact]`
+ * by either exact or namespace-qualified component name (`aura.MothershipAura` -> `MothershipAura`).
+ */
+export function findMountedArtifactEntry(
+  artifacts: Record<string, CompiledMountArtifact> | undefined,
+  rawName?: string | null,
+): [string, CompiledMountArtifact] | null {
+  if (!artifacts || !rawName) return null;
+  const bare = bareComponentName(rawName);
+  if (!bare) return null;
+  for (const [key, artifact] of Object.entries(artifacts)) {
+    if (
+      artifact.artifactKey.componentName === rawName ||
+      artifact.artifactKey.componentName === bare
+    ) {
+      return [key, artifact];
+    }
+  }
+  return null;
+}
+
 function findMountedArtifactForNode(
   node: PcLayerNode,
   artifacts: Record<string, CompiledMountArtifact> | undefined,
 ): CompiledMountArtifact | null {
-  if (!artifacts) return null;
   const compName = node.componentRef || node.tagType || node.label;
-  if (!compName) return null;
-  for (const artifact of Object.values(artifacts)) {
-    if (artifact.artifactKey.componentName === compName) {
-      return artifact;
-    }
-  }
-  return null;
+  return findMountedArtifactEntry(artifacts, compName)?.[1] ?? null;
 }
 
 function projectMountedRenderedNodes(

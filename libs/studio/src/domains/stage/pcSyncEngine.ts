@@ -6,6 +6,7 @@ import type { EngineCreator } from '@fourthplaces/machine';
 import type { DotworkState } from '../../app/state.ts';
 import type { DotworkEvent } from '../../app/events.ts';
 import type { DotworkSessionClient } from '../../session/client.ts';
+import { resolvePcNodeByRuntimeId } from '../../session/pcLayerTree.ts';
 import type { StudioSessionSnapshot } from '../../session/types.ts';
 
 export type StageSessionSyncDeps = {
@@ -92,7 +93,18 @@ export const stageSessionSyncEngine: EngineCreator<
       deps.getFallbackPcPath?.() ??
       null;
     const rawSelectedId = state.selection.focusedEntityId ?? state.selection.entityId ?? null;
-    if (!entry || !rawSelectedId) {
+    const inspectVirtId = rawSelectedId
+      ? rawSelectedId.includes('::')
+        ? rawSelectedId.split('::')[0]!
+        : state.selection.selectedRef?.mountPath.length
+          ? state.selection.selectedRef.mountPath[0]!
+          : rawSelectedId
+      : null;
+    const existsInTree =
+      !inspectVirtId ||
+      !state.session.pcTree ||
+      Boolean(resolvePcNodeByRuntimeId(state.session.pcTree, inspectVirtId));
+    if (!entry || !inspectVirtId || !existsInTree) {
       if (lastEvalKey !== '') {
         lastEvalKey = '';
         dispatch({ type: 'stage/pcInspectedSynced', pcInspectedNode: null });
@@ -106,14 +118,14 @@ export const stageSessionSyncEngine: EngineCreator<
       ]),
     );
     const treeRev = state.session.pcTree?.revision ?? 0;
-    const evalKey = `${entry}::${rawSelectedId}::${activeVariants.join(',')}::rev=${treeRev}`;
+    const evalKey = `${entry}::${inspectVirtId}::${activeVariants.join(',')}::rev=${treeRev}`;
     if (evalKey === lastEvalKey) return;
     lastEvalKey = evalKey;
 
     void client
       .inspectPcNode({
         entry,
-        virtId: rawSelectedId,
+        virtId: inspectVirtId,
         activeVariants: activeVariants.length > 0 ? activeVariants : undefined,
       })
       .then((inspected) => {

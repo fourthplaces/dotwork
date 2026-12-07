@@ -47,6 +47,10 @@
   max-width: min(740px, calc(100vw - 580px));
 }
 
+.dw-presence-bar > * {
+  pointer-events: auto;
+}
+
 .dw-presence-chip {
   pointer-events: auto;
   cursor: pointer;

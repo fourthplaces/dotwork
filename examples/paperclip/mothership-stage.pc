@@ -42,7 +42,12 @@ public component MothershipStage {
         flow.lines: 120,
         ink.lines: var(theme.accent),
         cyanWake: true
-      )
+      ) {
+        style {
+          width: 100%
+          height: 100%
+        }
+      }
     }
 
     // Layer 2: Transparent Brushwork painterly layer with live theme roles
@@ -57,7 +62,12 @@ public component MothershipStage {
         ink: var(theme.accent),
         glow: var(theme.glow),
         density: density
-      )
+      ) {
+        style {
+          width: 100%
+          height: 100%
+        }
+      }
     }
 
     // Layer 3: HTML frosted glass HUD composited cleanly above both GPU canvases

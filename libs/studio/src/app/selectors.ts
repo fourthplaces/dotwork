@@ -17,7 +17,7 @@ import {
   resolvePeerSelectionBoxes,
   type ResolvedPeerSelection,
 } from '../session/peerSelection.ts';
-import { resolvePcNodeByRuntimeId } from '../session/pcLayerTree.ts';
+import { findMountedArtifactEntry, resolvePcNodeByRuntimeId } from '../session/pcLayerTree.ts';
 import type { DotworkState } from './state.ts';
 import { getInspectorAdapter } from './inspector.ts';
 import {
@@ -337,19 +337,20 @@ export const selectInspectorSections = (s: DotworkState): InspectorSection[] => 
       tokenSwatches,
     );
   } else if (targetId && Object.keys(mountedArtifacts).length > 0) {
-    const selNode = resolvePcNodeByRuntimeId(s.session.pcTree, targetId);
+    const outerMountId = targetId.includes('::')
+      ? targetId.split('::')[0]!
+      : s.selection.selectedRef?.mountPath.length
+        ? s.selection.selectedRef.mountPath[0]!
+        : targetId;
+    const selNode = resolvePcNodeByRuntimeId(s.session.pcTree, outerMountId);
     const compName =
       selNode?.componentRef ??
       selNode?.tagType ??
       s.stage.pcEvaluatedNode?.tag ??
       null;
-    if (compName) {
-      const matched = Object.values(mountedArtifacts).find(
-        (a) => a.artifactKey.componentName === compName,
-      );
-      if (matched) {
-        mountSections = buildMountedInterfaceSections(matched, callSiteArgs, false, tokenSwatches);
-      }
+    const matched = findMountedArtifactEntry(mountedArtifacts, compName)?.[1] ?? null;
+    if (matched) {
+      mountSections = buildMountedInterfaceSections(matched, callSiteArgs, false, tokenSwatches);
     }
   }
 
