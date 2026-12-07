@@ -137,7 +137,7 @@ export const windowEngine: EngineCreator<DotworkState, DotworkEvent, WindowEngin
     else if (key === 'Space') dispatch({ type: 'ui/playToggled' });
     else if (key === 'DeleteSelected') {
       const s = getState();
-      if (s.workspace.screen === 'workspace' && s.selection.entityId) {
+      if (s.workspace.screen === 'workspace' && s.selection.entityId && !s.session.pcTree) {
         dispatch({ type: 'ui/entityDeleted', entityId: s.selection.entityId });
       }
     } else if (key === 'Undo') {

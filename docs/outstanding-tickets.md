@@ -302,3 +302,169 @@ Dress up and unify Dotwork Studio's right-hand Design Inspector across all engin
 
 ### Done when
 All 4 slices in [docs/right-panel-lego-inspector-plan.md](./right-panel-lego-inspector-plan.md) land: legacy `.dw-insp-*` CSS is replaced by `inspector-controls.pc` (Dark/Light/Compact parity), `.pc` props honor `@control`/`@section`/`@row` + `range`, Brushwork/Render-Module use paired Lego rows (`vec2`/`angle`), and HTML elements render editable typed Layout/Spacing/Typography/Fill/Props sections instead of raw text boxes.
+
+---
+
+## T17 — Drag & Move Artboard Frames on the Canvas *(Landed)*
+**Priority:** P1 · **Size:** M  
+**Scope:** `libs/ui/src/views/stage/ToolsLayer.tsx`, `libs/studio/src/containers/Stage.tsx`, `libs/studio/src/DotworkStudio.tsx`, `libs/rust/paperclip/src/mutate.rs`
+
+### Goal
+Let designers drag artboard frames freely around the infinite canvas (by their frame header or frame body) and persist updated `@frame(x, y, width, height)` doc-comment coordinates cleanly back into the `.pc` source with undo support.
+
+### Done when
+- [x] Dragging any artboard frame header smoothly repositions the frame with a live ghost outline & `(x, y)` readout at 60 fps and commits updated `@frame(...)` coordinates on mouse-up via a single undoable `setFrameBounds` AST mutation.
+
+---
+
+## T18 — Direct Slot Selection on Canvas & in Layers (Paperclip Slot Semantics)
+**Priority:** P1 · **Size:** M  
+**Scope:** `libs/rust/paperclip-html`, `libs/html-host`, `libs/ui/src/views/stage/ToolsLayer.tsx`, `libs/studio/src/containers/Stage.tsx`, `libs/studio/src/views/` (Layers)
+
+### Goal
+Allow clicking and selecting a Paperclip `slot` (both empty and filled, and `insert` blocks on component instances) directly on the canvas and in the Layers tree, following Paperclip's native slot model so designers can inspect, fill, clear, or replace slot contents directly.
+
+### Done when
+Clicking a slot region on the canvas or in Layers highlights the slot with a distinct slot-blue selection outline, exposes slot metadata/actions in the right panel, and supports dropping or inserting a component directly into the selected slot.
+
+---
+
+## T19 — Delete Selected Canvas Item (`Delete` / `Backspace`) *(Landed)*
+**Priority:** P1 · **Size:** S *(Quick Win)*  
+**Scope:** `libs/studio/src/domains/window/engine.ts`, `libs/studio/src/DotworkStudio.tsx`, `libs/rust/paperclip/src/mutate.rs`
+
+### Goal
+Select any element, component instance, or artboard frame on the canvas and press `Delete` or `Backspace` (when not typing in an input) to remove it immediately via an undoable AST mutation.
+
+### Done when
+- [x] Fixed `windowEngine` prematurely clearing `selection.entityId` via Brushwork's `ui/entityDeleted` before `bindStudioKeymap` ran `deleteSelectedPcNode()`, so `Delete`/`Backspace` on any selected Paperclip element or frame removes it immediately with full `⌘Z` undo.
+
+---
+
+## T20 — Direct-Manipulation Canvas Controls for Moving & Reordering Elements
+**Priority:** P3 · **Size:** XL  
+**Scope:** `libs/html-host`, `libs/ui/src/views/stage/ToolsLayer.tsx`, `libs/studio/src/containers/Stage.tsx`, `libs/rust/paperclip/src/mutate.rs`
+
+### Goal
+Provide rock-solid on-canvas handles and drag-to-reorder / drag-to-reparent guides for moving elements inside HTML flex, grid, and absolute layouts without breaking layout flow or corrupting `.pc` AST structure.
+
+### Background
+Chewy, high-bar interaction problem: flex/grid insertion lines, margin/padding handles, absolute vs. flow positioning, and nested component boundaries must feel completely rock-solid before shipping. Lower priority until core selection, deletion, and inspector flows are buttoned up.
+
+### Done when
+Dragging any element shows accurate insertion indicators across flex/grid/block containers, commits clean AST move/reparent ops on drop, and handles edge cases (nested instances, slots, scrolled frames, zoomed canvas) without flicker or mis-drops.
+
+---
+
+## T21 — Visual CSS Styles Representation in the Right Panel
+**Priority:** P1 · **Size:** XL *(Builds on T16)*  
+**Scope:** `libs/ui/src/studio-ui.dotproj/pc/inspector-controls.pc`, `libs/ui/src/views/panels/`, `libs/studio/src/session/pcInspector.ts`, `libs/rust/paperclip`
+
+### Goal
+Represent ~99% of CSS / Paperclip styles visually in the Right Panel rather than as raw property/value text boxes — including visual Flex/Grid direction & alignment grids, interactive Box Model (padding/margin quad), visual Typography controls, Fill/Gradient/Border/Shadow editors, and token pickers.
+
+### Done when
+Inspecting any styled `.pc` element presents cohesive visual Lego sections (Layout, Spacing, Size, Typography, Background, Borders, Effects) that read and write real `.pc` `style` declarations + tokens with bidirectional sync.
+
+---
+
+## T22 — Right Panel Information Architecture Audit (Motion Feel Presets / Output / Triggers)
+**Priority:** P2 · **Size:** M  
+**Scope:** `libs/studio/src/containers/RightPanel.tsx`, `libs/ui/src/views/panels/RightDesignerPanel.tsx`
+
+### Goal
+Audit and declutter what lives in the Right Panel. Sections like *Motion Feel Presets*, *Output*, and *Triggers & Playback* currently feel slopped together and show up even when irrelevant (e.g. on static HTML/Paperclip pages).
+
+### Done when
+Every Right Panel section is strictly scoped to the active engine & selection context, non-design export/output actions move to the proper chrome/menu location, and remaining sections follow one cohesive visual hierarchy.
+
+---
+
+## T23 — Webflow-Style Inline Errors & Diagnostics in the Styles / Inspector Panel
+**Priority:** P1 · **Size:** M  
+**Scope:** `libs/studio/src/containers/SessionOverlays.tsx`, `libs/studio/src/containers/RightPanel.tsx`, `libs/ui/src/views/panels/InspectorView.tsx`, `libs/ui/src/studio-ui.dotproj/pc/inspector-controls.pc`
+
+### Goal
+Move Paperclip errors/warnings closer to where fixes happen: surface a clean diagnostic banner/badge at the top of the Styles/Inspector panel, highlight the exact offending property fields in red with inline hints, and let designers step through and knock out errors one by one (Webflow style).
+
+### Done when
+Diagnostics affecting the active file/selection appear at the top of the Inspector panel with click-to-jump navigation, offending style/prop rows highlight in red with inline error text and quick-fix hints, and resolving them clears the badge live.
+
+---
+
+## T24 — Redesign Left Sidebar: Unified Tree for Pages & Layers
+**Priority:** P1 · **Size:** M  
+**Scope:** `libs/ui/src/studio-ui.dotproj/pc/left-sidebar.pc`, `libs/ui/src/views/panels/LeftSidebar.tsx`, `libs/studio/src/containers/LeftPanel.tsx`
+
+### Goal
+Completely redo the Pages panel UI using the exact same collapsible nested tree component as Layers (supporting real folder/page hierarchy), and clean up the Layers tree & left sidebar visual framing so the whole left rail feels crisp and unified.
+
+### Done when
+Pages renders nested folders and `.pc` files with the shared tree component, Layers has clean indentation/guides/icons without awkward sidebar chrome, and both share identical selection, hover, and collapse styling in `.pc`.
+
+---
+
+## T25 — Webflow-Style Top Title Bar Redesign
+**Priority:** P1 · **Size:** M  
+**Scope:** `libs/ui/src/studio-ui.dotproj/pc/stage-chrome.pc`, `libs/ui/src/studio-ui.dotproj/pc/desktop-chrome.pc`, `libs/studio/src/containers/SessionOverlays.tsx`, `libs/ui/src/styles/stage.css`
+
+### Goal
+Completely redesign the top title bar into a cohesive, docked Webflow-caliber header — cleanly unifying project/page breadcrumb, `Design` / `Preview` switcher, responsive/theme controls, diagnostics indicator, presence avatars, and export/share actions instead of overlapping floating pills.
+
+### Done when
+The top bar is a single structured horizontal chrome bar designed in `.pc` with zero overlapping controls across narrow and wide viewports, clear visual hierarchy, and crisp Dark/Light parity.
+
+---
+
+## T26 — Rich Collapsible Chat UI (Structured Tool, Code & Diff Cards)
+**Priority:** P2 · **Size:** M  
+**Scope:** `libs/ui/src/studio-ui.dotproj/pc/chat-room.pc`, `libs/ui/src/views/panels/ChatPanel.tsx`, `libs/studio/src/containers/ChatPane.tsx`
+
+### Goal
+Upgrade Studio Chat beyond raw markdown dumps: render agent tool steps, Paperclip/CSS code blocks with syntax highlighting, and file/AST diffs as clean, collapsible structured cards so conversations stay scannable and pleasant to read.
+
+### Done when
+Chat messages render syntax-colored code blocks, collapsible tool-call/edit summaries (collapsed by default or compact one-liners with click-to-expand), and crisp message typography without raw markdown noise.
+
+---
+
+## T27 — Design System Consistency Pass: Tokens, Spacing Components & Empty States
+**Priority:** P2 · **Size:** M *(Empty states are a Quick Win)*  
+**Scope:** `libs/ui/src/studio-ui.dotproj/pc/tokens.pc`, `libs/ui/src/studio-ui.dotproj/pc/primitives.pc`, `libs/ui/src/studio-ui.dotproj/pc/inspector-controls.pc`, `libs/ui/src/views/`
+
+### Goal
+Audit and unify Studio's design tokens (fixing lingering undefined tokens like `theme.inkDim`), standardize spacing components/primitives, and replace bare-text empty states (e.g. `"No controls exposed for this selection."`) with intentional icon + concise guidance + helpful action empty states.
+
+### Done when
+All Studio `.pc` files report 0 token errors/lints, spacing uses canonical `tokens.pc` primitives consistently, and every panel empty state (Inspector, Layers, Pages, Components, Chat) has a cohesive icon + styled empty state component.
+
+---
+
+## T28 — Theme System (Light / Dark) & Project Settings Panel
+**Priority:** P3 · **Size:** M  
+**Scope:** `libs/ui/src/studio-ui.dotproj/pc/tokens.pc`, `libs/ui/src/styles/`, `libs/studio/src/`
+
+### Goal
+Formally define Studio's Light and Dark themes end-to-end (eliminating dark-only CSS leaks) and add a Project Settings surface where designers can switch theme/density mode and inspect/edit project-level config (`dotwork.toml` / `.dotproj` fonts, assets, targets).
+
+### Done when
+Light and Dark modes render cleanly across every Studio surface (chrome, sidebars, inspector, popovers, chat, canvas stage) and can be toggled from a dedicated Project Settings view persisted per workspace/user.
+
+---
+
+## T29 — Persistent Canvas Doodles & AST-Anchored Metadata Layer in Paperclip
+**Priority:** P3 · **Size:** XL  
+**Scope:** `libs/rust/paperclip` (doc-comment metadata / AST anchoring), `libs/ui/src/views/stage/ToolsLayer.tsx`, `libs/studio/src/DotworkStudio.tsx`, `libs/rust/dotwork-server`
+
+### Goal
+Let designers draw persistent freehand doodles directly onto the Tools Layer over any artboard or element, backed by a durable metadata layer (similar to comments) that stays attached to the right AST node even as nodes move or refactor across edits.
+
+### Background & Design Considerations
+Two persistence strategies to weigh during design:
+1. **Inline Paperclip doc-comment metadata** (like `@frame(...)` / `@pin(...)` / `@doodle(...)`) directly on the target AST node — travels naturally when nodes move/refactor and stays versioned in `.pc` Git diffs.
+2. **Sidecar `.dotproj` metadata** referencing stable Paperclip `source_id`s — keeps `.pc` source pristine and avoids large stroke arrays cluttering `.pc` files, while still resolving back to moved AST nodes via `source_id`.
+
+Hybrid option: lightweight `@note(id: "...")` / `@doodle(id: "...")` anchor on the AST node pointing to stroke geometry stored in `.dotproj/annotations.json`. Substantial complexity — punt until core authoring is rock-solid.
+
+### Done when
+Drawing with the Doodle tool on the Tools Layer persists strokes across reloads, stays anchored to its target AST node when that node moves/renames, supports toggling visibility & clearing per doodle, and is readable by AI agents via `session_observe`.

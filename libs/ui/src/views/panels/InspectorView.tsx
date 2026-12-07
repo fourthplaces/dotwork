@@ -6,6 +6,7 @@ import type {
   InspectorSection,
 } from '@dotwork/stage-protocol';
 import { InspectorSwatchChip } from '../../studio-ui.dotproj/pc/inspector-board.pc.tsx';
+import { InspectorEmptyState } from '../../studio-ui.dotproj/pc/inspector-controls.pc.tsx';
 
 export type InspectorViewProps = {
   sections: InspectorSection[];
@@ -784,9 +785,29 @@ function ActionControlRow(props: {
 export function InspectorView(props: InspectorViewProps) {
   if (props.sections.length === 0) {
     return (
-      <div className="dw-insp-empty" data-testid="design-inspector-empty">
-        No controls exposed for this selection.
-      </div>
+      <InspectorEmptyState root={{ 'data-testid': 'design-inspector-empty' }}>
+        <svg
+          width="22"
+          height="22"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.5"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          style={{ opacity: 0.48, marginBottom: 4 }}
+          aria-hidden="true"
+        >
+          <rect x="3" y="3" width="7" height="7" rx="1.5" />
+          <rect x="14" y="3" width="7" height="7" rx="1.5" />
+          <rect x="3" y="14" width="7" height="7" rx="1.5" />
+          <path d="M14 17.5h7M17.5 14v7" />
+        </svg>
+        <span style={{ fontWeight: 560, color: 'var(--dw-prose)' }}>Nothing selected</span>
+        <span style={{ fontSize: 11, opacity: 0.72, maxWidth: 200, lineHeight: 1.45 }}>
+          Select a layer or artboard on the canvas to inspect and edit its properties.
+        </span>
+      </InspectorEmptyState>
     );
   }
 

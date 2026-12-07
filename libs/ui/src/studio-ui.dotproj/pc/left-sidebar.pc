@@ -595,7 +595,7 @@ public component FileNavRow {
       minHeight: 24px
       padding: { top: 2px, right: 7px, bottom: 2px, left: "calc(8px + var(--depth, 0) * 14px)" }
       radius: theme.radiusSm
-      color: theme.inkDim
+      color: theme.prose
       font: { size: 11.5px, weight: 480 }
       cursor: pointer
       userSelect: none

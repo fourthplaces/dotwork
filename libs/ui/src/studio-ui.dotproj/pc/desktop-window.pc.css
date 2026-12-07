@@ -342,7 +342,7 @@
 
 ._pc_FileNavRow_div_9ddf544f_0 {
   align-items: center;
-  color: var(--theme-inkDim);
+  color: var(--prose, #d4d3ce);
   cursor: pointer;
   display: flex;
   font-size: 11.5px;

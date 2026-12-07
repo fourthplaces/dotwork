@@ -335,7 +335,7 @@
   align-items: center;
   background: rgba(0, 0, 0, 0.28);
   border: 1px solid var(--border, #24242c);
-  color: var(--theme-inkDim);
+  color: var(--prose, #d4d3ce);
   display: flex;
   font-size: 10.5px;
   gap: var(--space03, 8px);
@@ -352,7 +352,7 @@
   align-items: center;
   background: transparent;
   border: none;
-  color: var(--theme-inkDim);
+  color: var(--prose, #d4d3ce);
   cursor: pointer;
   display: flex;
   font-family: inherit;

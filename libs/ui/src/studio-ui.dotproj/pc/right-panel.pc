@@ -355,7 +355,7 @@ public component DeclOriginCard {
       background: rgba(0, 0, 0, 0.28)
       border: { width: 1px, style: solid, color: theme.border }
       font: { size: 10.5px }
-      color: theme.inkDim
+      color: theme.prose
     }
     style variant theme.light {
       background: rgba(15, 23, 42, 0.04)
@@ -379,7 +379,7 @@ public component UsedByRow {
       border: none
       radius: theme.radiusSm
       background: transparent
-      color: theme.inkDim
+      color: theme.prose
       font: { family: inherit, size: 11px, weight: 500 }
       cursor: pointer
       textAlign: left

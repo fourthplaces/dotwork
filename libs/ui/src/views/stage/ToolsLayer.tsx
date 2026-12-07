@@ -88,6 +88,8 @@ export type ToolsLayerProps = {
   onSelectRef?: (ref: NodeRef | null, label?: string) => void;
   /** Invoked when a frame header strip is clicked. */
   onSelectFrame?: (frameId: string) => void;
+  /** Invoked when a frame header strip is dragged to a new canvas position. */
+  onMoveFrame?: (frameId: string, nextBox: Box, label: string) => void;
   /** Invoked when dragging a component card over the canvas enters/exits (for drag-lock). */
   onDragActiveChange?: (dragging: boolean) => void;
   /** Invoked when a valid component drop is released onto a resolved `DropTarget`. */
@@ -147,6 +149,13 @@ export function ToolsLayer(props: ToolsLayerProps) {
   const [observedOverlays, setObservedOverlays] = useState<OverlayPrimitive[]>([]);
   const [dropTarget, setDropTarget] = useState<DropTarget | null>(null);
   const [altHeld, setAltHeld] = useState(false);
+  const [draggingFrame, setDraggingFrame] = useState<{
+    id: string;
+    label: string;
+    box: Box;
+    dxWorld: number;
+    dyWorld: number;
+  } | null>(null);
 
   const hoverRefCurrent = useRef<NodeRef | null>(null);
   const hoverReqSeqRef = useRef(0);
@@ -464,25 +473,104 @@ export function ToolsLayer(props: ToolsLayerProps) {
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
     >
-      {/* Crisp artboard frame title strips (Paperclip / Figma style) */}
+      {/* Crisp artboard frame title strips (Paperclip / Figma style — click to select, drag to move) */}
       {(props.frameHeaders ?? []).map((fh) => {
-        const left = fh.box.x * props.transform.z + props.transform.x;
-        const top = fh.box.y * props.transform.z + props.transform.y - 22;
+        const isDraggingThis = draggingFrame?.id === fh.id;
+        const dxW = isDraggingThis ? draggingFrame.dxWorld : 0;
+        const dyW = isDraggingThis ? draggingFrame.dyWorld : 0;
+        const left = (fh.box.x + dxW) * props.transform.z + props.transform.x;
+        const top = (fh.box.y + dyW) * props.transform.z + props.transform.y - 22;
         return (
           <button
             key={`fh-${fh.id}`}
             type="button"
-            className={`dw-frame-header${fh.selected ? ' dw-frame-header--selected' : ''}`}
-            style={{ left: `${left}px`, top: `${top}px` }}
+            className={`dw-frame-header${fh.selected || isDraggingThis ? ' dw-frame-header--selected' : ''}`}
+            style={{
+              left: `${left}px`,
+              top: `${top}px`,
+              cursor: props.onMoveFrame ? (isDraggingThis ? 'grabbing' : 'grab') : 'pointer',
+            }}
+            onMouseDown={(e) => {
+              if (e.button !== 0 || !props.onMoveFrame) return;
+              e.stopPropagation();
+              const startX = e.clientX;
+              const startY = e.clientY;
+              const scale = Math.max(0.1, props.transform.z || 1);
+              let moved = false;
+              let latestDx = 0;
+              let latestDy = 0;
+
+              const onMove = (ev: MouseEvent) => {
+                const dxScreen = ev.clientX - startX;
+                const dyScreen = ev.clientY - startY;
+                if (!moved && Math.hypot(dxScreen, dyScreen) < 3) return;
+                moved = true;
+                latestDx = Math.round(dxScreen / scale);
+                latestDy = Math.round(dyScreen / scale);
+                setDraggingFrame({
+                  id: fh.id,
+                  label: fh.label,
+                  box: fh.box,
+                  dxWorld: latestDx,
+                  dyWorld: latestDy,
+                });
+              };
+
+              const onUp = () => {
+                window.removeEventListener('mousemove', onMove);
+                window.removeEventListener('mouseup', onUp);
+                setDraggingFrame(null);
+                props.onSelectFrame?.(fh.id);
+                if (moved && (latestDx !== 0 || latestDy !== 0)) {
+                  props.onMoveFrame?.(
+                    fh.id,
+                    {
+                      x: Math.round(fh.box.x + latestDx),
+                      y: Math.round(fh.box.y + latestDy),
+                      width: Math.max(80, Math.round(fh.box.width)),
+                      height: Math.max(40, Math.round(fh.box.height)),
+                    },
+                    fh.label,
+                  );
+                }
+              };
+
+              window.addEventListener('mousemove', onMove);
+              window.addEventListener('mouseup', onUp);
+            }}
             onClick={(e) => {
               e.stopPropagation();
-              props.onSelectFrame?.(fh.id);
+              if (!props.onMoveFrame) {
+                props.onSelectFrame?.(fh.id);
+              }
             }}
           >
             {fh.label}
+            {isDraggingThis
+              ? ` · ${Math.round(fh.box.x + dxW)}, ${Math.round(fh.box.y + dyW)}`
+              : ''}
           </button>
         );
       })}
+
+      {/* Live ghost preview outline while dragging an artboard frame */}
+      {draggingFrame ? (
+        <div
+          data-testid="frame-drag-ghost"
+          style={{
+            position: 'absolute',
+            left: `${(draggingFrame.box.x + draggingFrame.dxWorld) * props.transform.z + props.transform.x}px`,
+            top: `${(draggingFrame.box.y + draggingFrame.dyWorld) * props.transform.z + props.transform.y}px`,
+            width: `${draggingFrame.box.width * props.transform.z}px`,
+            height: `${draggingFrame.box.height * props.transform.z}px`,
+            border: '1.5px dashed #6095ff',
+            background: 'rgba(96, 149, 255, 0.08)',
+            borderRadius: 8,
+            pointerEvents: 'none',
+            zIndex: 20,
+          }}
+        />
+      ) : null}
 
       {/* Target-agnostic SVG + badge overlay layer (hover, measurements, slots, drop beams, quads, 60fps tracking) */}
       <OverlayRenderer

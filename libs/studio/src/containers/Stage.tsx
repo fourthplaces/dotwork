@@ -490,6 +490,29 @@ export function Stage(props: {
             onSelectFrame={(frameId) =>
               send({ type: 'ui/entitySelected', entityId: frameId })
             }
+            onMoveFrame={
+              props.onPcLayerMutate
+                ? (frameId, nextBox, label) => {
+                    const targetId = resolveHtmlFrameTargetId(
+                      frameId,
+                      pcInterface,
+                      pcTree,
+                    );
+                    if (!targetId) return;
+                    props.onPcLayerMutate?.(
+                      {
+                        op: 'setFrameBounds',
+                        targetId,
+                        x: nextBox.x,
+                        y: nextBox.y,
+                        width: nextBox.width,
+                        height: nextBox.height,
+                      },
+                      `Move frame ${label}`,
+                    );
+                  }
+                : undefined
+            }
             onDragActiveChange={props.onDragActiveChange}
             onDropTargetCommit={props.onDropTargetCommit}
             onMoveSelected={
