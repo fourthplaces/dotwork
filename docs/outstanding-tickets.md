@@ -317,15 +317,16 @@ Let designers drag artboard frames freely around the infinite canvas (by their f
 
 ---
 
-## T18 — Direct Slot Selection on Canvas & in Layers (Paperclip Slot Semantics)
-**Priority:** P1 · **Size:** M  
-**Scope:** `libs/rust/paperclip-html`, `libs/html-host`, `libs/ui/src/views/stage/ToolsLayer.tsx`, `libs/studio/src/containers/Stage.tsx`, `libs/studio/src/views/` (Layers)
+## T18 — Unified Paperclip Designer Evaluator (`InspectorTree`) & Direct Slot Selection
+**Priority:** P1 · **Size:** L  
+**Scope:** `libs/rust/paperclip/src/designer.rs`, `libs/rust/paperclip-html`, `libs/html-host`, `libs/rust/dotwork-server`, `libs/studio/src/session/`  
+**Design Doc & Pressure Test:** [docs/designer-evaluator-architecture.md](./designer-evaluator-architecture.md)
 
 ### Goal
-Allow clicking and selecting a Paperclip `slot` (both empty and filled, and `insert` blocks on component instances) directly on the canvas and in the Layers tree, following Paperclip's native slot model so designers can inspect, fill, clear, or replace slot contents directly.
+Replace the 3 disconnected projections (`tree.rs`, `paperclip-html`, `pcInspector.ts`) with a unified Two-Tier Rust Designer Evaluator (`DesignerTree` + on-demand `inspect_node(virt_id)`) keyed by one universal `virt_id`, so slots show what is actually rendered inside them (filled vs. fallback vs. empty), phantom slots never leak from fallbacks, slots are directly selectable on canvas & in Layers, and Styles/Props/Diagnostics stay 100% in sync with the AST.
 
 ### Done when
-Clicking a slot region on the canvas or in Layers highlights the slot with a distinct slot-blue selection outline, exposes slot metadata/actions in the right panel, and supports dropping or inserting a component directly into the selected slot.
+Both slices in [docs/designer-evaluator-architecture.md](./designer-evaluator-architecture.md) land: zero phantom slots, fallback slot contents visible & read-only with 1-click override, slot union rects working safely across normal HTML + `<select>`/`<svg>`, direct slot selection on canvas & in Layers with zero ID collisions, and on-demand `inspect_node(virt_id)` powering the Right Panel.
 
 ---
 
