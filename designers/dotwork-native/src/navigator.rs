@@ -15,9 +15,14 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{MainThreadMarker, NSObject, NSPoint, NSRect, NSSize, NSString};
 
-/// The map's height, and the margin from its edge to the plane's extent.
+/// The card's height, and the margin from its edge to the plane's extent.
 const HEIGHT: f64 = 120.;
 const PAD: f64 = 8.;
+/// Room under the card. AppKit insets the accessory 10 pt at the sides but leaves the card on the
+/// glass's bottom edge, so this makes the bottom match the sides.
+const FOOT: f64 = 9.;
+/// The sidebar glass's corner (about 18 pt, measured) less the 10 pt inset, so the corners nest.
+const RADIUS: f64 = 8.;
 
 /// One canvas on the map.
 #[derive(Clone, Copy, PartialEq)]
@@ -203,9 +208,15 @@ define_class!(
 );
 
 impl Map {
-    /// The map area: the view less its margin.
+    /// The card: the view less the room under it.
+    fn card(&self) -> NSRect {
+        let b = self.bounds();
+        NSRect::new(b.origin, NSSize::new(b.size.width, (b.size.height - FOOT).max(0.)))
+    }
+
+    /// The map area: the card less its margin.
     fn area(&self) -> NSRect {
-        grow(self.bounds(), -PAD)
+        grow(self.card(), -PAD)
     }
 
     /// The frozen frame mid-drag, so the map doesn't rescale under the pointer; else a fresh fit.
@@ -235,8 +246,7 @@ impl Map {
     }
 
     fn draw(&self) {
-        let bounds = self.bounds();
-        let well = rounded(bounds, 10.);
+        let well = rounded(self.card(), RADIUS);
         NSColor::quaternarySystemFillColor().setFill();
         well.fill();
         well.addClip();
@@ -290,10 +300,10 @@ impl Navigator {
             drag: Cell::new(None),
             on_move: Box::new(on_move),
         });
-        let frame = NSRect::new(NSPoint::ZERO, NSSize::new(200., HEIGHT));
+        let frame = NSRect::new(NSPoint::ZERO, NSSize::new(200., HEIGHT + FOOT));
         let map: Retained<Map> = unsafe { msg_send![super(map), initWithFrame: frame] };
         // AppKit sizes the accessory by Auto Layout, so the height is a constraint.
-        map.heightAnchor().constraintEqualToConstant(HEIGHT).setActive(true);
+        map.heightAnchor().constraintEqualToConstant(HEIGHT + FOOT).setActive(true);
         map.setAccessibilityElement(true);
         map.setAccessibilityRole(Some(unsafe { NSAccessibilityImageRole }));
         map.setAccessibilityLabel(Some(&NSString::from_str("Navigator")));
