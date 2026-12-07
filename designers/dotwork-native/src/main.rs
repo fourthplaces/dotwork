@@ -29,7 +29,7 @@ use gpui::{
     App, AnyElement, Bounds, Context, KeyBinding, Render, SharedString, WeakEntity, Window, WindowBounds,
     WindowOptions, actions, div, point, prelude::*, px, size,
 };
-use native_gpui::sidebar::{NativeSidebar, SidebarOptions, sidebar_group, sidebar_item};
+use native_gpui::sidebar::{NativeSidebar, SidebarIcon, SidebarOptions, sidebar_group, sidebar_item};
 use native_gpui::tokens::{SystemColor, system_color};
 use native_gpui::{
     ButtonBezel, ControlSize, MenuCommand, MenuEntry, MenuSection, ToolbarItem, ToolbarSegment, ToolbarStyle,
@@ -102,6 +102,9 @@ struct Project {
     playing: bool,
     cap: usize,
     station: usize,
+    /// Whether the sidebar highlights the station row rather than its canvas: true after a
+    /// station row is picked, so the arrow keys walk the stations.
+    station_row: bool,
     /// How the canvas moves to a new station.
     transition: transition::Transition,
     /// Each driver's value, in `look.drivers` order.
@@ -201,16 +204,77 @@ fn with_project(cx: &mut App, f: impl FnOnce(&mut Project, &mut Context<Project>
     }
 }
 
+/// A sidebar row: a canvas, or one of its stations.
+#[derive(Clone, Copy)]
+enum Row {
+    Canvas(u64),
+    Station(u64, usize),
+}
+
+impl Row {
+    fn id(self) -> String {
+        match self {
+            Row::Canvas(board) => format!("board/{board}"),
+            Row::Station(board, station) => format!("board/{board}/{station}"),
+        }
+    }
+
+    fn parse(id: &str) -> Option<Row> {
+        let mut parts = id.strip_prefix("board/")?.split('/');
+        let board = parts.next()?.parse().ok()?;
+        match parts.next() {
+            None => Some(Row::Canvas(board)),
+            Some(s) => Some(Row::Station(board, s.parse().ok()?)),
+        }
+    }
+
+    fn board(self) -> u64 {
+        match self {
+            Row::Canvas(board) | Row::Station(board, _) => board,
+        }
+    }
+}
+
 impl Project {
     fn install(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let sidebar = NativeSidebar::install(window, cx, SidebarOptions::default());
         sidebar.on_select(cx.listener(|this, id: &Option<SharedString>, _, cx| {
-            let Some(id) = id.as_deref() else { return };
-            let index_of = |this: &Project, board: u64| this.boards.iter().position(|b| b.id == board);
-            if let Some(i) = id.strip_prefix("board/").and_then(|b| b.parse().ok()).and_then(|b| index_of(this, b)) {
-                this.select(Some(i), cx);
+            let Some(row) = id.as_deref().and_then(Row::parse) else { return };
+            let Some(i) = this.index_of(row.board()) else { return };
+            this.select(Some(i), cx);
+            this.station_row = matches!(row, Row::Station(..));
+            if let Row::Station(_, station) = row {
+                if station != this.station {
+                    this.go_to(station, cx);
+                }
             }
+            this.sync_sidebar();
         }));
+        // Right-click acts on the row clicked, as in Finder, and selects its canvas first.
+        sidebar.on_menu(
+            |id| match Row::parse(id) {
+                Some(Row::Canvas(_)) => vec![
+                    MenuEntry::item("Duplicate"),
+                    MenuEntry::item("Load Project…"),
+                    MenuEntry::separator(),
+                    MenuEntry::item("Delete"),
+                ],
+                _ => Vec::new(),
+            },
+            |id, picked, _, cx| {
+                let Some(Row::Canvas(board)) = Row::parse(id) else { return };
+                with_project(cx, move |p, cx| {
+                    let Some(i) = p.index_of(board) else { return };
+                    p.select(Some(i), cx);
+                    match picked {
+                        0 => p.duplicate_canvas(cx),
+                        1 => p.choose_project(board, cx),
+                        3 => p.delete_canvas(cx),
+                        _ => {}
+                    }
+                });
+            },
+        );
         if let Some(manager) = sidebar.window_frame_window().and_then(|w| w.undoManager()) {
             self.undo = Some(undo::Undo::new(manager));
         }
@@ -248,12 +312,36 @@ impl Project {
     /// Rebuild the sidebar from the canvases and show the selection.
     fn sync_sidebar(&self) {
         let Some(sidebar) = &self.sidebar else { return };
-        // One row per canvas, like LayerThing's sidebar; stations are picked in the inspector.
-        let boards = self.boards.iter().map(|board| sidebar_item(format!("board/{}", board.id), board.title.clone()).symbol(board.symbol));
+        // Each canvas, with its stations under it. A station's mark works like a radio button:
+        // filled in the accent color for the one the canvas rests on.
+        let boards = self.boards.iter().enumerate().map(|(i, board)| {
+            let look = if Some(i) == self.selected { &self.look } else { &board.look };
+            let active = if Some(i) == self.selected { self.station } else { board.station };
+            sidebar_item(Row::Canvas(board.id).id(), board.title.clone()).symbol(board.symbol).children(
+                look.stations.iter().enumerate().map(|(s, station)| {
+                    let row = sidebar_item(Row::Station(board.id, s).id(), station.title.clone());
+                    if s == active {
+                        row.icon(SidebarIcon::TintedSymbol("circle.inset.filled".into(), SystemColor::ControlAccent))
+                    } else {
+                        row.symbol("circle")
+                    }
+                }),
+            )
+        });
         // The project's name heads the sidebar; the window has no other title.
         sidebar.update(&[sidebar_group("canvases", self.name.clone()).children(boards)]);
         match self.selected.map(|i| self.boards[i].id) {
-            Some(id) => sidebar.set_selected(Some(&format!("board/{id}"))),
+            Some(id) => {
+                // The canvas being worked on shows its stations; others stay as they were left.
+                sidebar.set_expanded(&Row::Canvas(id).id(), true);
+                // A highlighted station follows the station the canvas moves to (⌘], undo).
+                let row = if self.station_row && self.station < self.look.stations.len() {
+                    Row::Station(id, self.station)
+                } else {
+                    Row::Canvas(id)
+                };
+                sidebar.set_selected(Some(&row.id()));
+            }
             None => sidebar.set_selected(None),
         }
     }
@@ -594,6 +682,8 @@ impl Project {
         }
         self.save_selected();
         self.selected = index;
+        // Picking a canvas anywhere but its station rows highlights the canvas row.
+        self.station_row = false;
         match index.map(|i| &self.boards[i]) {
             Some(new) => {
                 (self.station, self.calm) = (new.station, new.calm);
@@ -1205,6 +1295,7 @@ fn open_window(cx: &mut App) {
                 playing: true,
                 cap: settings::frame_rate(),
                 station: 0,
+                station_row: false,
                 transition: Default::default(),
                 drivers: Vec::new(),
                 calm: false,
@@ -1228,5 +1319,20 @@ fn open_window(cx: &mut App) {
 fn ensure_window(cx: &mut App) {
     if cx.windows().is_empty() {
         open_window(cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Row;
+
+    #[test]
+    fn sidebar_rows_round_trip() {
+        for row in [Row::Canvas(7), Row::Station(7, 0), Row::Station(12, 3)] {
+            let back = Row::parse(&row.id()).expect("parses");
+            assert_eq!(back.id(), row.id());
+        }
+        assert!(Row::parse("canvases").is_none());
+        assert!(Row::parse("board/x").is_none());
     }
 }

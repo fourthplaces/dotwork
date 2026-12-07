@@ -8,7 +8,7 @@
 use gpui::{AnyElement, Context, IntoElement, ParentElement, SharedString, Styled, div, prelude::*, px};
 use native_gpui::tokens::{SystemColor, system_color};
 use native_gpui::{
-    ButtonBezel, ControlSize, LabelAlign, native_button, native_label, native_popup,
+    ButtonBezel, ControlSize, LabelAlign, native_button, native_label,
     native_segmented, native_switch, native_text_field,
 };
 use std::cell::{Cell, RefCell};
@@ -262,25 +262,8 @@ impl Project {
 
     fn style_tab(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let this = cx.entity().downgrade();
+        // Stations are picked in the sidebar, under their canvas.
         let mut out = Vec::new();
-        if !self.look.stations.is_empty() {
-            out.extend([
-            rule(),
-            heading("Station"),
-            full(
-                native_popup("station", self.station)
-                    .items(self.look.stations.iter().map(|s| s.title.clone()))
-                    .control_size(ControlSize::Small)
-                    .on_change({
-                        let this = this.clone();
-                        move |i, _, cx| {
-                            this.update(cx, |p, cx| p.go_to(*i, cx)).ok();
-                        }
-                    })
-                    .into_any_element(),
-            ),
-            ]);
-        }
 
         let Some(stage) = self.stage.clone() else { return out };
         let mut stage = stage.borrow_mut();

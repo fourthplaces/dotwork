@@ -56,10 +56,12 @@ Every feature below attaches to one of those objects.
 
 Decision, 2026-12-06. Timmy, on the review's "no title in the window": "Thats what the left sidebar is for?" Reading: the project name heads the sidebar, so the toolbar carries no title.
 
-**Sidebar:** one group, titled with the project name, and one row per canvas (its symbol shows its frame shape). Stations are picked in the inspector. Timmy, showing LayerThing's inspector: "sidebars are still worse than layerthing. look at theirs". LayerThing's canvas list is flat, so ours is too. Layers come back as children once a canvas has more than one. Components move to a Library popover from Add, like Keynote's shape picker.
+**Sidebar:** one group, titled with the project name, and one row per canvas (its symbol shows its frame shape) with its stations under it. A station's mark works like a radio button: a filled accent circle for the station the canvas rests on, empty circles for the rest. Clicking a station picks its canvas and moves to it; the highlight stays on that row, so the arrow keys walk the stations. The selected canvas opens to show its stations; others stay as left. Right-click a canvas for Duplicate, Load Project… and Delete.
+
+Decision, 2026-12-07. Stations had moved to the inspector after Timmy showed LayerThing's inspector ("sidebars are still worse than layerthing. look at theirs"), read then as "make the canvas list flat like LayerThing's". Timmy: "Why do we even represent stations in the right sidebar. They feel like children of the canvas and could be indented in the left bar, no?", then "Move it back". Layers come back as children once a canvas has more than one; how they sit beside stations is open. Components move to a Library popover from Add, like Keynote's shape picker.
 
 **Inspector:** three tabs, chosen from the toolbar the way Keynote does Format / Animate / Document.
-- **Style:** the station picker, then dials grouped by the bundle's own groups. Reset and Lock live in each dial's context menu, not as inline icons.
+- **Style:** dials grouped by the bundle's own groups (stations are picked in the sidebar). Reset and Lock live in each dial's context menu, not as inline icons.
 - **Motion:** transition (Smooth / Snappy / Bouncy and a duration), a section per state layer the look has (Currents: Water, Calm / Stirred), triggers for its cues and drivers, and Reduce Motion under Accessibility.
 - **Assist:** the AI chat, scoped to the selection, with suggestions in the empty state.
 
