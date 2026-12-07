@@ -219,13 +219,6 @@ pub fn parse_number(text: &str) -> Option<f64> {
     t.parse().ok()
 }
 
-/// A colour as `#rrggbb`.
-pub fn hex_of(c: gpui::Hsla) -> String {
-    let c = gpui::Rgba::from(c);
-    let b = |v: f32| (v.clamp(0., 1.) * 255.).round() as u8;
-    format!("#{:02x}{:02x}{:02x}", b(c.r), b(c.g), b(c.b))
-}
-
 /// `#rgb` or `#rrggbb`, with or without the `#`, as `#rrggbb`.
 pub fn normalize_hex(text: &str) -> Option<String> {
     let t = text.trim().trim_start_matches('#');

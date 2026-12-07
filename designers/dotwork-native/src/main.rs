@@ -5,6 +5,7 @@
 mod anim;
 mod assist;
 mod canvas;
+mod color_picker;
 mod curve_graph;
 mod frame_clock;
 mod inspector;

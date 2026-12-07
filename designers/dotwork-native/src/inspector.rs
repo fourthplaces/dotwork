@@ -8,7 +8,7 @@
 use gpui::{AnyElement, Context, IntoElement, ParentElement, SharedString, Styled, div, prelude::*, px};
 use native_gpui::tokens::{SystemColor, system_color};
 use native_gpui::{
-    ButtonBezel, ColorWellStyle, ControlSize, LabelAlign, native_button, native_color_well, native_label, native_popup,
+    ButtonBezel, ControlSize, LabelAlign, native_button, native_label, native_popup,
     native_segmented, native_switch, native_text_field,
 };
 use std::cell::{Cell, RefCell};
@@ -16,9 +16,9 @@ use std::rc::Rc;
 
 use serde_json::{Value, json};
 
-use crate::model::{Dial, DialKind, format_number, hex, hex_of, normalize_hex, parse_number};
+use crate::model::{Dial, DialKind, format_number, hex, normalize_hex, parse_number};
 use crate::assist::Sender;
-use crate::{anim, pad};
+use crate::{anim, color_picker, pad};
 use crate::transition::{DURATION, Kind, MAX_BOUNCE, Transition, parse_ease};
 use crate::{FRAMES, Project};
 
@@ -338,32 +338,27 @@ impl Project {
                     }
                     DialKind::Color => {
                         let text = value.as_ref().and_then(Value::as_str).unwrap_or("#000000").to_owned();
-                        let set_well = set.clone();
-                        line_row(
+                        let rgb = hex(&text).map_or([0; 3], |c| [c.r, c.g, c.b].map(|v| (v * 255.).round() as u8));
+                        let set_pick = set.clone();
+                        let row = line_row(
                             &dial.id,
                             &dial.label,
                             div()
                                 .flex()
                                 .items_center()
                                 .gap(px(6.))
-                                .child(
-                                    // The well's own size: a fixed slot narrower than it lets it spill into the field.
-                                    div().flex_none().child(
-                                        native_color_well(
-                                            SharedString::from(format!("well-{}", dial.id)),
-                                            hex(&text).unwrap_or(gpui::rgb(0)).into(),
-                                        )
-                                        .style(ColorWellStyle::Minimal)
-                                        .on_change(move |c, _, cx| set_well(json!(hex_of(*c)), cx)),
-                                    ),
-                                )
+                                .child(color_picker::swatch(&dial.id, rgb))
                                 .child(value_box(&format!("hex-{}", dial.id), &text.to_uppercase(), 80., move |t, cx| {
                                     if let Some(h) = normalize_hex(t) {
                                         set(json!(h), cx);
                                     }
                                 }))
                                 .into_any_element(),
-                        )
+                        );
+                        match color_picker::picker(&dial.id, rgb, move |h, cx| set_pick(json!(h), cx)) {
+                            Some(picker) => div().child(row).child(div().px(px(INSET)).pb(px(8.)).child(picker)).into_any_element(),
+                            None => row,
+                        }
                     }
                     DialKind::Seed => {
                         let text = value.as_ref().map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_owned)).unwrap_or_default();
