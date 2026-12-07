@@ -641,6 +641,20 @@ export type InspectorControlProvenance = {
   resettable?: boolean;
 };
 
+export type TokenValueType =
+  | 'color'
+  | 'spacing'
+  | 'radius'
+  | 'length'
+  | 'typography'
+  | 'fontFamily'
+  | 'duration'
+  | 'angle'
+  | 'shadow'
+  | 'number'
+  | 'keyword'
+  | 'string';
+
 export type InspectorTokenSwatch = {
   /** Human-readable token name (e.g. `theme.coral`, `theme.space03`). */
   name: string;
@@ -648,6 +662,10 @@ export type InspectorTokenSwatch = {
   value: string;
   /** Symbolic Paperclip reference written when clicked (e.g. `var(theme.coral)`). */
   ref: string;
+  /** Primary inferred token value type for visual preview & filtering. */
+  valueType?: TokenValueType;
+  /** Short basename of the token's declaring file (e.g. `tokens.pc`). */
+  sourceFile?: string;
 };
 
 export type InspectorControlSpec =
@@ -685,8 +703,10 @@ export type InspectorControlSpec =
       placeholder?: string;
       /** Consecutive controls sharing a `rowGroup` pair horizontally in an `InspectorPairedGrid`. */
       rowGroup?: string;
-      /** Matching spacing/radius/length tokens for 1-click `var(...)` binding. */
+      /** Compatible design tokens offered via inline input autocomplete (`var(...)` binding). */
       tokenChips?: InspectorTokenSwatch[];
+      /** Declarative expected value types for automatic type-inferred token autocomplete. */
+      acceptedTokenTypes?: TokenValueType[];
       locked?: boolean;
       lockable?: boolean;
       livePreview?: boolean;
@@ -729,8 +749,10 @@ export type InspectorControlSpec =
       min?: number;
       max?: number;
       step?: number;
-      /** Matching spacing/radius tokens for 1-click `var(...)` binding. */
+      /** Compatible design tokens offered via inline input autocomplete (`var(...)` binding). */
       tokenChips?: InspectorTokenSwatch[];
+      /** Declarative expected value types for automatic type-inferred token autocomplete. */
+      acceptedTokenTypes?: TokenValueType[];
       rowGroup?: string;
       locked?: boolean;
       lockable?: boolean;
@@ -743,6 +765,8 @@ export type InspectorControlSpec =
       label: string;
       value: number;
       step?: number;
+      tokenChips?: InspectorTokenSwatch[];
+      acceptedTokenTypes?: TokenValueType[];
       rowGroup?: string;
       locked?: boolean;
       lockable?: boolean;
@@ -805,6 +829,10 @@ export type InspectorControlSpec =
       label: string;
       value: string;
       placeholder?: string;
+      /** Compatible design tokens offered via inline input autocomplete (`var(...)` binding). */
+      tokenChips?: InspectorTokenSwatch[];
+      /** Declarative expected value types for automatic type-inferred token autocomplete. */
+      acceptedTokenTypes?: TokenValueType[];
       rowGroup?: string;
       provenance?: InspectorControlProvenance;
     }

@@ -476,6 +476,7 @@ export function buildHtmlStyleSections(
         unit: gap.unit || 'px',
         units: ['px', 'rem'],
         livePreview: true,
+        acceptedTokenTypes: ['spacing', 'length'],
         tokenChips: chips.lengths.length > 0 ? chips.lengths : undefined,
         provenance: describeStyleProvenance(styles.gap),
       },
@@ -510,6 +511,7 @@ export function buildHtmlStyleSections(
         unit: gap.unit || 'px',
         units: ['px', 'rem'],
         livePreview: true,
+        acceptedTokenTypes: ['spacing', 'length'],
         tokenChips: chips.lengths.length > 0 ? chips.lengths : undefined,
         provenance: describeStyleProvenance(styles.gap),
       },
@@ -545,6 +547,7 @@ export function buildHtmlStyleSections(
         step: 1,
         unit: pad.unit,
         livePreview: true,
+        acceptedTokenTypes: ['spacing', 'length'],
         tokenChips: chips.lengths.length > 0 ? chips.lengths : undefined,
         provenance: describeStyleProvenance(pad.primaryEv),
       },
@@ -558,6 +561,7 @@ export function buildHtmlStyleSections(
         step: 1,
         unit: mar.unit,
         livePreview: true,
+        acceptedTokenTypes: ['spacing', 'length'],
         tokenChips: chips.lengths.length > 0 ? chips.lengths : undefined,
         provenance: describeStyleProvenance(mar.primaryEv),
       },
@@ -587,6 +591,7 @@ export function buildHtmlStyleSections(
       unit: w.unit || undefined,
       units: ['px', '%', 'rem', 'auto'],
       livePreview: true,
+      acceptedTokenTypes: ['length', 'spacing'],
       provenance: describeStyleProvenance(styles.width),
     },
     {
@@ -602,6 +607,7 @@ export function buildHtmlStyleSections(
       unit: h.unit || undefined,
       units: ['px', '%', 'rem', 'auto'],
       livePreview: true,
+      acceptedTokenTypes: ['length', 'spacing'],
       provenance: describeStyleProvenance(styles.height),
     },
   ];
@@ -840,6 +846,7 @@ export function buildHtmlStyleSections(
         label: 'Font',
         value: fontFamilyRaw,
         placeholder: 'Inter, system-ui, sans-serif',
+        acceptedTokenTypes: ['fontFamily', 'typography'],
         provenance: describeStyleProvenance(styles['font-family']),
       },
       {
@@ -873,6 +880,7 @@ export function buildHtmlStyleSections(
         unit: fontSize?.unit ?? 'px',
         units: ['px', 'rem'],
         livePreview: true,
+        acceptedTokenTypes: ['typography', 'length'],
         provenance: describeStyleProvenance(styles['font-size']),
       },
       {
@@ -887,6 +895,7 @@ export function buildHtmlStyleSections(
         step: 0.05,
         unit: lineHeight?.unit || undefined,
         livePreview: true,
+        acceptedTokenTypes: ['number'],
         provenance: describeStyleProvenance(styles['line-height']),
       },
       {
@@ -1022,6 +1031,7 @@ export function buildHtmlStyleSections(
       unit: radiusParsed.unit || 'px',
       units: ['px', '%', 'rem'],
       livePreview: true,
+      acceptedTokenTypes: ['radius', 'length'],
       tokenChips: radiusChips.length > 0 ? radiusChips : undefined,
       provenance: describeStyleProvenance(styles['border-radius']),
     },
@@ -1110,6 +1120,7 @@ export function buildHtmlStyleSections(
         label: 'Shadow',
         value: rawStyleString(shadowEv),
         placeholder: '0 8px 24px rgba(0,0,0,0.24)',
+        acceptedTokenTypes: ['shadow', 'color'],
         provenance: describeStyleProvenance(shadowEv),
       },
       {

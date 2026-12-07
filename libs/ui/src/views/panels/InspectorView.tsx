@@ -1,4 +1,4 @@
-import { useReducer, useRef } from 'react';
+import { useReducer, useRef, useState } from 'react';
 import type {
   InspectorControlProvenance,
   InspectorControlSpec,
@@ -7,6 +7,10 @@ import type {
   InspectorSection as InspectorSectionSpec,
   InspectorTokenSwatch,
 } from '@dotwork/stage-protocol';
+import {
+  TokenAutocompleteMenu,
+  filterTokenSuggestions,
+} from '../../primitives/TokenAutocompleteMenu.tsx';
 import {
   InspectorActionBtn,
   InspectorAngleField,
@@ -31,8 +35,6 @@ import {
   InspectorSlider,
   InspectorTextInput,
   InspectorToggle,
-  InspectorTokenChip,
-  InspectorTokenChipBar,
   InspectorValue,
 } from '../../studio-ui.dotproj/pc/inspector-controls.pc.tsx';
 import {
@@ -700,6 +702,20 @@ function TextControlRow(props: {
   onReset?: InspectorViewProps['onReset'];
 }) {
   const { targetId, control, onChange, onReset } = props;
+  const tokens = control.tokenChips ?? [];
+  const inputRef = useRef<HTMLElement | null>(null);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [anchorEl, setAnchorEl] = useState<HTMLElement | null>(null);
+  const [activeIndex, setActiveIndex] = useState(-1);
+
+  const filtered = menuOpen && tokens.length > 0 ? filterTokenSuggestions(tokens, control.value) : [];
+  const clampedIdx = activeIndex >= filtered.length ? (filtered.length > 0 ? 0 : -1) : activeIndex;
+
+  const pickToken = (tok: InspectorTokenSwatch) => {
+    onChange(targetId, control.id, tok.ref);
+    setMenuOpen(false);
+    setActiveIndex(-1);
+  };
 
   return (
     <InspectorRow
@@ -727,12 +743,67 @@ function TextControlRow(props: {
         }
       />
       <InspectorTextInput
+        ref={inputRef}
         root={{
           id: `dw-ctl-${control.id}`,
           value: control.value,
           placeholder: control.placeholder ?? '',
           'data-testid': `inspector-text-${control.id}`,
-          onChange: (e) => onChange(targetId, control.id, e.target.value),
+          autoComplete: 'off',
+          onFocus: (e) => {
+            if (tokens.length > 0) {
+              setAnchorEl(e.currentTarget);
+              setMenuOpen(true);
+              setActiveIndex(-1);
+            }
+          },
+          onBlur: () => {
+            setMenuOpen(false);
+            setActiveIndex(-1);
+          },
+          onChange: (e) => {
+            const nextVal = e.target.value;
+            onChange(targetId, control.id, nextVal);
+            if (tokens.length > 0) {
+              setAnchorEl(e.currentTarget);
+              setMenuOpen(true);
+              setActiveIndex(nextVal.trim() ? 0 : -1);
+            }
+          },
+          onKeyDown: (e) => {
+            if (!menuOpen || filtered.length === 0) return;
+            if (e.key === 'ArrowDown') {
+              e.preventDefault();
+              setActiveIndex((cur) => (cur + 1) % filtered.length);
+            } else if (e.key === 'ArrowUp') {
+              e.preventDefault();
+              setActiveIndex((cur) => (cur <= 0 ? filtered.length - 1 : cur - 1));
+            } else if ((e.key === 'Enter' || e.key === 'Tab') && clampedIdx >= 0) {
+              const chosen = filtered[clampedIdx];
+              if (chosen) {
+                e.preventDefault();
+                pickToken(chosen);
+              }
+            } else if (e.key === 'Escape') {
+              e.stopPropagation();
+              setMenuOpen(false);
+              setActiveIndex(-1);
+            }
+          },
+        }}
+      />
+      <TokenAutocompleteMenu
+        open={menuOpen && filtered.length > 0}
+        anchorEl={anchorEl ?? inputRef.current}
+        items={filtered}
+        activeIndex={clampedIdx}
+        currentValue={control.value}
+        controlId={control.id}
+        onHoverIndex={setActiveIndex}
+        onSelect={pickToken}
+        onClose={() => {
+          setMenuOpen(false);
+          setActiveIndex(-1);
         }}
       />
     </InspectorRow>
@@ -899,50 +970,6 @@ function clampOptional(val: number, min?: number, max?: number): number {
   return out;
 }
 
-function normalizeTokenKey(raw: string): string {
-  return raw
-    .trim()
-    .replace(/^var\(\s*/, '')
-    .replace(/\s*\)$/, '')
-    .replace(/^--/, '')
-    .replace(/-/g, '.');
-}
-
-function TokenChipBar(props: {
-  tokens?: InspectorTokenSwatch[];
-  currentValue: string;
-  controlId: string;
-  onSelect: (ref: string) => void;
-}) {
-  const { tokens, currentValue, controlId, onSelect } = props;
-  if (!tokens || tokens.length === 0) return null;
-  const curNorm = currentValue ? normalizeTokenKey(currentValue) : '';
-  return (
-    <InspectorTokenChipBar root={{ 'data-testid': `inspector-tokens-${controlId}` }}>
-      {tokens.slice(0, 8).map((tok) => {
-        const shortName = tok.name.replace(/^[a-zA-Z0-9_]+[.-]/, '');
-        const isActive =
-          currentValue === tok.ref ||
-          currentValue === tok.value ||
-          (curNorm !== '' && curNorm === normalizeTokenKey(tok.name));
-        return (
-          <InspectorTokenChip
-            key={tok.ref}
-            active={isActive}
-            root={{
-              title: `${tok.name} (${tok.value})`,
-              'data-testid': `inspector-token-chip-${controlId}-${shortName}`,
-              onClick: () => onSelect(tok.ref),
-            }}
-          >
-            <span>{shortName}</span>
-          </InspectorTokenChip>
-        );
-      })}
-    </InspectorTokenChipBar>
-  );
-}
-
 type ScrubNumberInputProps = {
   id: string;
   prefix?: string;
@@ -955,6 +982,8 @@ type ScrubNumberInputProps = {
   placeholder?: string;
   numericOnly?: boolean;
   coalesceKey?: string;
+  /** Type-compatible project design tokens offered via inline autocomplete dropdown on focus/typing. */
+  tokens?: InspectorTokenSwatch[];
   onCommit: (next: number | string, coalesceKey?: string) => void;
   onDragStateChange?: (dragging: boolean) => void;
 };
@@ -972,6 +1001,7 @@ function ScrubNumberInput(props: ScrubNumberInputProps) {
     placeholder,
     numericOnly = false,
     coalesceKey,
+    tokens,
     onCommit,
     onDragStateChange,
   } = props;
@@ -980,7 +1010,21 @@ function ScrubNumberInput(props: ScrubNumberInputProps) {
     (_prev: string | null, next: string | null) => next,
     null,
   );
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [anchorEl, setAnchorEl] = useState<HTMLElement | null>(null);
+  const [activeIndex, setActiveIndex] = useState(-1);
+  const boxRef = useRef<HTMLElement | null>(null);
   const dragRef = useRef<{ startX: number; startNum: number; activeUnit: string } | null>(null);
+
+  const availableTokens = !numericOnly && tokens && tokens.length > 0 ? tokens : [];
+  // When just focused without editing, show all compatible tokens; as user types, filter live!
+  const queryText = draft !== null && draft !== parsed.display ? draft : '';
+  const filteredTokens =
+    menuOpen && availableTokens.length > 0
+      ? filterTokenSuggestions(availableTokens, queryText)
+      : [];
+  const clampedIdx =
+    activeIndex >= filteredTokens.length ? (filteredTokens.length > 0 ? 0 : -1) : activeIndex;
 
   const emitNumeric = (nextNum: number, activeUnit: string, ck?: string) => {
     const clamped = roundToPrecision(clampOptional(nextNum, min, max), step);
@@ -1018,6 +1062,13 @@ function ScrubNumberInput(props: ScrubNumberInputProps) {
     setDraft(null);
   };
 
+  const pickToken = (tok: InspectorTokenSwatch) => {
+    setDraft(null);
+    setMenuOpen(false);
+    setActiveIndex(-1);
+    onCommit(tok.ref);
+  };
+
   const cycleUnit = () => {
     if (!units || units.length < 2) return;
     const current = parsed.unit || units[0];
@@ -1034,103 +1085,173 @@ function ScrubNumberInput(props: ScrubNumberInputProps) {
   const activeUnitLabel = parsed.num === null ? '' : parsed.unit || (unit ?? '');
 
   return (
-    <InspectorNumberBox
-      focused={draft !== null}
-      root={{ 'data-testid': `inspector-numbox-${id}` }}
-      prefix={
-        prefix ? (
-          <span
-            title="Drag horizontally to scrub (Shift 10×, Alt 0.1×)"
-            data-testid={`inspector-scrub-${id}`}
-            onPointerDown={(e) => {
-              e.preventDefault();
-              e.currentTarget.setPointerCapture(e.pointerId);
-              dragRef.current = {
-                startX: e.clientX,
-                startNum: parsed.num ?? 0,
-                activeUnit: parsed.unit || unit || '',
-              };
-              onDragStateChange?.(true);
-            }}
-            onPointerMove={(e) => {
-              const d = dragRef.current;
-              if (!d) return;
-              const mult = e.shiftKey ? 10 : e.altKey ? 0.1 : 1;
-              const dx = e.clientX - d.startX;
-              const nextNum = d.startNum + Math.round(dx / 2) * step * mult;
-              emitNumeric(nextNum, d.activeUnit, coalesceKey ?? `scrub:${id}`);
-            }}
-            onPointerUp={(e) => {
-              if (!dragRef.current) return;
-              dragRef.current = null;
-              try {
-                e.currentTarget.releasePointerCapture(e.pointerId);
-              } catch {
-                // ignore if pointer capture already released
-              }
-              onDragStateChange?.(false);
-            }}
-            onPointerCancel={() => {
-              if (!dragRef.current) return;
-              dragRef.current = null;
-              onDragStateChange?.(false);
-            }}
-          >
-            {prefix}
-          </span>
-        ) : null
-      }
-      field={{
-        value: draft ?? parsed.display,
-        placeholder: placeholder ?? '0',
-        'aria-label': prefix ? `${id} ${prefix}` : id,
-        'data-testid': `inspector-number-input-${id}`,
-        onFocus: () => setDraft(parsed.display),
-        onChange: (e) => setDraft(e.currentTarget.value),
-        onBlur: (e) => commitDraftText(e.currentTarget.value),
-        onKeyDown: (e) => {
-          if (e.key === 'Enter') {
+    <>
+      <InspectorNumberBox
+        ref={boxRef}
+        focused={draft !== null}
+        root={{ 'data-testid': `inspector-numbox-${id}` }}
+        prefix={
+          prefix ? (
+            <span
+              title="Drag horizontally to scrub (Shift 10×, Alt 0.1×)"
+              data-testid={`inspector-scrub-${id}`}
+              onPointerDown={(e) => {
+                e.preventDefault();
+                e.currentTarget.setPointerCapture(e.pointerId);
+                setMenuOpen(false);
+                dragRef.current = {
+                  startX: e.clientX,
+                  startNum: parsed.num ?? 0,
+                  activeUnit: parsed.unit || unit || '',
+                };
+                onDragStateChange?.(true);
+              }}
+              onPointerMove={(e) => {
+                const d = dragRef.current;
+                if (!d) return;
+                const mult = e.shiftKey ? 10 : e.altKey ? 0.1 : 1;
+                const dx = e.clientX - d.startX;
+                const nextNum = d.startNum + Math.round(dx / 2) * step * mult;
+                emitNumeric(nextNum, d.activeUnit, coalesceKey ?? `scrub:${id}`);
+              }}
+              onPointerUp={(e) => {
+                if (!dragRef.current) return;
+                dragRef.current = null;
+                try {
+                  e.currentTarget.releasePointerCapture(e.pointerId);
+                } catch {
+                  // ignore if pointer capture already released
+                }
+                onDragStateChange?.(false);
+              }}
+              onPointerCancel={() => {
+                if (!dragRef.current) return;
+                dragRef.current = null;
+                onDragStateChange?.(false);
+              }}
+            >
+              {prefix}
+            </span>
+          ) : null
+        }
+        field={{
+          value: draft ?? parsed.display,
+          placeholder: placeholder ?? '0',
+          autoComplete: 'off',
+          'aria-label': prefix ? `${id} ${prefix}` : id,
+          'data-testid': `inspector-number-input-${id}`,
+          onFocus: () => {
+            setDraft(parsed.display);
+            if (availableTokens.length > 0) {
+              setAnchorEl(boxRef.current);
+              setMenuOpen(true);
+              setActiveIndex(-1);
+            }
+          },
+          onChange: (e) => {
+            const nextVal = e.currentTarget.value;
+            setDraft(nextVal);
+            if (availableTokens.length > 0) {
+              setAnchorEl(boxRef.current);
+              setMenuOpen(true);
+              const trimmed = nextVal.trim();
+              const isPlainNumber = /^-?\d*(?:\.\d*)?(?:px|rem|em|%)?$/i.test(trimmed);
+              setActiveIndex(trimmed && !isPlainNumber ? 0 : -1);
+            }
+          },
+          onBlur: (e) => {
+            setMenuOpen(false);
+            setActiveIndex(-1);
             commitDraftText(e.currentTarget.value);
-            e.currentTarget.blur();
-          } else if (e.key === 'Escape') {
-            setDraft(null);
-            e.currentTarget.blur();
-          } else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
-            e.preventDefault();
-            const mult = e.shiftKey ? 10 : e.altKey ? 0.1 : 1;
-            const delta = (e.key === 'ArrowUp' ? 1 : -1) * step * mult;
-            const base = parsed.num ?? 0;
-            emitNumeric(base + delta, parsed.unit);
-            setDraft(null);
-          }
-        },
-      }}
-      unit={
-        parsed.num !== null && units && units.length > 1 ? (
-          <button
-            type="button"
-            title="Cycle unit"
-            data-testid={`inspector-unit-${id}`}
-            onClick={(e) => {
-              e.stopPropagation();
-              cycleUnit();
-            }}
-            style={{
-              border: 'none',
-              background: 'transparent',
-              color: 'inherit',
-              font: 'inherit',
-              padding: 0,
-              cursor: 'pointer',
-            }}
-          >
-            {activeUnitLabel || units[0]}
-          </button>
-        ) : activeUnitLabel ? (
-          <span>{activeUnitLabel}</span>
-        ) : null
-      }
-    />
+          },
+          onKeyDown: (e) => {
+            if (menuOpen && filteredTokens.length > 0) {
+              if (e.key === 'ArrowDown' && !e.shiftKey && !e.altKey) {
+                e.preventDefault();
+                setActiveIndex((cur) => (cur + 1) % filteredTokens.length);
+                return;
+              }
+              if (e.key === 'ArrowUp' && clampedIdx >= 0 && !e.shiftKey && !e.altKey) {
+                e.preventDefault();
+                setActiveIndex((cur) => (cur <= 0 ? -1 : cur - 1));
+                return;
+              }
+              if ((e.key === 'Enter' || e.key === 'Tab') && clampedIdx >= 0) {
+                const chosen = filteredTokens[clampedIdx];
+                if (chosen) {
+                  e.preventDefault();
+                  pickToken(chosen);
+                  e.currentTarget.blur();
+                  return;
+                }
+              }
+              if (e.key === 'Escape') {
+                e.preventDefault();
+                e.stopPropagation();
+                setMenuOpen(false);
+                setActiveIndex(-1);
+                return;
+              }
+            }
+            if (e.key === 'Enter') {
+              setMenuOpen(false);
+              commitDraftText(e.currentTarget.value);
+              e.currentTarget.blur();
+            } else if (e.key === 'Escape') {
+              setDraft(null);
+              setMenuOpen(false);
+              e.currentTarget.blur();
+            } else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+              e.preventDefault();
+              const mult = e.shiftKey ? 10 : e.altKey ? 0.1 : 1;
+              const delta = (e.key === 'ArrowUp' ? 1 : -1) * step * mult;
+              const base = parsed.num ?? 0;
+              emitNumeric(base + delta, parsed.unit);
+              setDraft(null);
+            }
+          },
+        }}
+        unit={
+          parsed.num !== null && units && units.length > 1 ? (
+            <button
+              type="button"
+              title="Cycle unit"
+              data-testid={`inspector-unit-${id}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                cycleUnit();
+              }}
+              style={{
+                border: 'none',
+                background: 'transparent',
+                color: 'inherit',
+                font: 'inherit',
+                padding: 0,
+                cursor: 'pointer',
+              }}
+            >
+              {activeUnitLabel || units[0]}
+            </button>
+          ) : activeUnitLabel ? (
+            <span>{activeUnitLabel}</span>
+          ) : null
+        }
+      />
+      <TokenAutocompleteMenu
+        open={menuOpen && filteredTokens.length > 0}
+        anchorEl={anchorEl ?? boxRef.current}
+        items={filteredTokens}
+        activeIndex={clampedIdx}
+        currentValue={String(value)}
+        controlId={id}
+        onHoverIndex={setActiveIndex}
+        onSelect={pickToken}
+        onClose={() => {
+          setMenuOpen(false);
+          setActiveIndex(-1);
+        }}
+      />
+    </>
   );
 }
 
@@ -1145,7 +1266,6 @@ function NumberControlRow(props: {
 }) {
   const { targetId, control, compact = false, onChange, onReset, onToggleLock, onControlDragStateChange } = props;
   const prov = control.provenance;
-  const currentStr = String(control.value);
 
   return (
     <InspectorRow
@@ -1194,15 +1314,10 @@ function NumberControlRow(props: {
         unit={control.unit}
         units={control.units}
         placeholder={control.placeholder}
+        tokens={control.tokenChips}
         coalesceKey={`num:${control.id}`}
         onCommit={(next, ck) => onChange(targetId, control.id, next, ck)}
         onDragStateChange={(dragging) => onControlDragStateChange?.(control.id, dragging)}
-      />
-      <TokenChipBar
-        tokens={control.tokenChips}
-        currentValue={currentStr}
-        controlId={control.id}
-        onSelect={(ref) => onChange(targetId, control.id, ref)}
       />
     </InspectorRow>
   );
@@ -1476,6 +1591,7 @@ function QuadControlRow(props: {
           max={control.max}
           step={control.step ?? 1}
           unit={control.unit ?? 'px'}
+          tokens={control.tokenChips}
           coalesceKey={`quad:${control.id}`}
           onCommit={(next, ck) => commitAll(next, ck)}
           onDragStateChange={(d) => onControlDragStateChange?.(control.id, d)}
@@ -1490,6 +1606,7 @@ function QuadControlRow(props: {
             max={control.max}
             step={control.step ?? 1}
             unit={control.unit ?? 'px'}
+            tokens={control.tokenChips}
             coalesceKey={`quad:${control.id}.top`}
             onCommit={(next, ck) => commitSide('top', next, ck)}
             onDragStateChange={(d) => onControlDragStateChange?.(control.id, d)}
@@ -1502,6 +1619,7 @@ function QuadControlRow(props: {
             max={control.max}
             step={control.step ?? 1}
             unit={control.unit ?? 'px'}
+            tokens={control.tokenChips}
             coalesceKey={`quad:${control.id}.right`}
             onCommit={(next, ck) => commitSide('right', next, ck)}
             onDragStateChange={(d) => onControlDragStateChange?.(control.id, d)}
@@ -1514,6 +1632,7 @@ function QuadControlRow(props: {
             max={control.max}
             step={control.step ?? 1}
             unit={control.unit ?? 'px'}
+            tokens={control.tokenChips}
             coalesceKey={`quad:${control.id}.bottom`}
             onCommit={(next, ck) => commitSide('bottom', next, ck)}
             onDragStateChange={(d) => onControlDragStateChange?.(control.id, d)}
@@ -1526,18 +1645,13 @@ function QuadControlRow(props: {
             max={control.max}
             step={control.step ?? 1}
             unit={control.unit ?? 'px'}
+            tokens={control.tokenChips}
             coalesceKey={`quad:${control.id}.left`}
             onCommit={(next, ck) => commitSide('left', next, ck)}
             onDragStateChange={(d) => onControlDragStateChange?.(control.id, d)}
           />
         </InspectorPairedGrid>
       )}
-      <TokenChipBar
-        tokens={control.tokenChips}
-        currentValue={String(q.top)}
-        controlId={control.id}
-        onSelect={(ref) => commitAll(ref)}
-      />
     </InspectorRow>
   );
 }

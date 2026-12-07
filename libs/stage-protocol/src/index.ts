@@ -6,3 +6,4 @@ export * from './paperclip.ts';
 export * from './protocol.ts';
 export * from './sampler.ts';
 export * from './schema.ts';
+export * from './tokenMatch.ts';

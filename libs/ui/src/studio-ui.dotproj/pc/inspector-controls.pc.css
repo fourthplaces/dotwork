@@ -1207,7 +1207,7 @@
   font-size: var(--textXs, 11.5px);
   gap: var(--space03, 8px);
   padding: var(--space04, 12px);
-  border-radius: var(--theme-radiusLg);
+  border-radius: var(--radiusMd, 8px);
   width: 248px;
 }
 

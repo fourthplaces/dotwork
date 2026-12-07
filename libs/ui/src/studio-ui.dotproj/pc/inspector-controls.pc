@@ -1519,7 +1519,7 @@ public component ColorPopoverCard {
     style {
       width: 248px
       padding: theme.space04
-      radius: theme.radiusLg
+      radius: theme.radiusMd
       border: { width: 1px, style: solid, color: theme.borderStrong }
       background: theme.glass
       boxShadow: 0 20px 52px rgba(0, 0, 0, 0.56)

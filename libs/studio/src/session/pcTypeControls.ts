@@ -1,12 +1,14 @@
 // Declarative Lego-block Inspector compilers for Paperclip components,
 // typed `InferredTypeSchema` props, Component Palette items, and cross-target mounts.
 
-import type {
-  CompiledMountArtifact,
-  InspectorControlProvenance,
-  InspectorControlSpec,
-  InspectorSection,
-  InspectorTokenSwatch,
+import {
+  matchCompatibleTokens,
+  type CompiledMountArtifact,
+  type InspectorControlProvenance,
+  type InspectorControlSpec,
+  type InspectorSection,
+  type InspectorTokenSwatch,
+  type PcInferredToken,
 } from '@dotwork/stage-protocol';
 import type {
   PcComponentInterface,
@@ -756,19 +758,37 @@ export function buildPcInspectorSections(
   return sections;
 }
 
-/** Enrich any engine-emitted color controls across existing sections with live `theme.pc` token swatches. */
+/**
+ * Enrich any engine-emitted inspector controls across existing sections with:
+ * 1. Live color token swatches on `kind: 'color'` controls
+ * 2. Type-inferred compatible design tokens on any control declaring `acceptedTokenTypes`
+ *    (so every engine gets Paperclip-style token autocomplete automatically with zero coupling).
+ */
 export function enrichSectionsWithTokenSwatches(
   sections: InspectorSection[],
   swatches: InspectorTokenSwatch[],
+  allTokens?: readonly PcInferredToken[],
 ): InspectorSection[] {
-  if (swatches.length === 0) return sections;
+  if (swatches.length === 0 && (!allTokens || allTokens.length === 0)) return sections;
   return sections.map((sec) => ({
     ...sec,
-    controls: sec.controls.map((ctrl) =>
-      ctrl.kind === 'color' && (!ctrl.tokenSwatches || ctrl.tokenSwatches.length === 0)
-        ? { ...ctrl, tokenSwatches: swatches }
-        : ctrl,
-    ),
+    controls: sec.controls.map((ctrl) => {
+      if (ctrl.kind === 'color' && (!ctrl.tokenSwatches || ctrl.tokenSwatches.length === 0)) {
+        return swatches.length > 0 ? { ...ctrl, tokenSwatches: swatches } : ctrl;
+      }
+      if (
+        (ctrl.kind === 'number' || ctrl.kind === 'quad' || ctrl.kind === 'text' || ctrl.kind === 'angle') &&
+        ctrl.acceptedTokenTypes &&
+        ctrl.acceptedTokenTypes.length > 0 &&
+        (!ctrl.tokenChips || ctrl.tokenChips.length === 0) &&
+        allTokens &&
+        allTokens.length > 0
+      ) {
+        const matched = matchCompatibleTokens(allTokens, ctrl.acceptedTokenTypes);
+        return matched.length > 0 ? { ...ctrl, tokenChips: matched } : ctrl;
+      }
+      return ctrl;
+    }),
   }));
 }
 

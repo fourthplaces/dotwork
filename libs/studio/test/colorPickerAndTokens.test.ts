@@ -19,6 +19,12 @@ import {
   sampleGradientColor,
   serializeCssGradient,
 } from '../../ui/src/primitives/ColorMath.ts';
+import {
+  filterTokenSuggestions,
+  inferTokenValueTypes,
+  matchCompatibleTokens,
+  type PcInferredToken,
+} from '@dotwork/stage-protocol';
 import type { PcGraphInterface } from '../src/session/types.ts';
 import type { PcPageLike } from '../src/session/pcColorTokens.ts';
 
@@ -175,5 +181,71 @@ describe('pcColorTokens canonical token destination & mutation planning', () => 
       namespace: 'theme',
     });
     assert.equal(plan.tokenOp.op, 'addToken');
+  });
+});
+
+describe('stage-protocol tokenMatch type inference & autocomplete filtering', () => {
+  const sampleTokens: PcInferredToken[] = [
+    {
+      name: 'theme-space03',
+      refPath: 'theme.space03',
+      file: 'tokens.pc',
+      category: 'spacing',
+      inferredType: { kind: 'length', unit: 'px' },
+      value: '8px',
+    },
+    {
+      name: 'theme-radiusMd',
+      refPath: 'theme.radiusMd',
+      file: 'tokens.pc',
+      category: 'radius',
+      inferredType: { kind: 'length', unit: 'px' },
+      value: '6px',
+    },
+    {
+      name: 'theme-accent',
+      refPath: 'theme.accent',
+      file: 'tokens.pc',
+      category: 'color',
+      inferredType: { kind: 'color' },
+      value: '#6095ff',
+    },
+    {
+      name: 'theme-fontSans',
+      refPath: 'theme.fontSans',
+      file: 'tokens.pc',
+      inferredType: { kind: 'string' },
+      value: 'Inter, system-ui, sans-serif',
+    },
+  ];
+
+  it('infers compatible TokenValueTypes and prioritizes primary semantic category', () => {
+    assert.ok(inferTokenValueTypes(sampleTokens[0]!).includes('spacing'));
+    assert.ok(inferTokenValueTypes(sampleTokens[1]!).includes('radius'));
+    assert.ok(inferTokenValueTypes(sampleTokens[2]!).includes('color'));
+    assert.ok(inferTokenValueTypes(sampleTokens[3]!).includes('fontFamily'));
+
+    const spacingMatches = matchCompatibleTokens(sampleTokens, ['spacing', 'length']);
+    assert.equal(spacingMatches.length, 2);
+    assert.equal(spacingMatches[0]!.ref, 'var(theme.space03)');
+    assert.equal(spacingMatches[0]!.sourceFile, 'tokens.pc');
+    // Color and font tokens are excluded from spacing/length inputs
+    assert.ok(!spacingMatches.some((t) => t.ref === 'var(theme.accent)'));
+    assert.ok(!spacingMatches.some((t) => t.ref === 'var(theme.fontSans)'));
+
+    const radiusMatches = matchCompatibleTokens(sampleTokens, ['radius', 'length']);
+    assert.equal(radiusMatches[0]!.ref, 'var(theme.radiusMd)');
+
+    const fontMatches = matchCompatibleTokens(sampleTokens, ['fontFamily', 'typography']);
+    assert.equal(fontMatches.length, 1);
+    assert.equal(fontMatches[0]!.ref, 'var(theme.fontSans)');
+  });
+
+  it('filters autocomplete suggestions by token name, var(...) syntax, and resolved value', () => {
+    const spacingMatches = matchCompatibleTokens(sampleTokens, ['spacing', 'length']);
+    assert.equal(filterTokenSuggestions(spacingMatches, 'space')[0]!.ref, 'var(theme.space03)');
+    assert.equal(filterTokenSuggestions(spacingMatches, '8px')[0]!.ref, 'var(theme.space03)');
+    assert.equal(filterTokenSuggestions(spacingMatches, 'var(theme.rad')[0]!.ref, 'var(theme.radiusMd)');
+    assert.equal(filterTokenSuggestions(spacingMatches, 'nonexistent').length, 0);
   });
 });

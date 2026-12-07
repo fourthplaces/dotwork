@@ -6,6 +6,10 @@ export {
   type AnchoredPopoverProps,
   type AnchoredPopoverPlacement,
 } from './primitives/AnchoredPopover.tsx';
+export {
+  TokenAutocompleteMenu,
+  type TokenAutocompleteMenuProps,
+} from './primitives/TokenAutocompleteMenu.tsx';
 export { IconButton, type IconButtonProps } from './primitives/IconButton.tsx';
 export { SegmentedControl, type SegmentedOption } from './primitives/SegmentedControl.tsx';
 export { MotesSpinner } from './primitives/MotesSpinner.tsx';
@@ -228,11 +232,13 @@ export {
   type StageModeBtnProps,
 } from './studio-ui.dotproj/pc/stage-chrome.pc.tsx';
 export {
+  Panel,
   PopoverSurface,
   MenuRow,
   MenuDivider,
   BadgePill,
   SidebarSectionPanel,
+  type PanelProps,
   type PopoverSurfaceProps,
   type MenuRowProps,
   type BadgePillProps,

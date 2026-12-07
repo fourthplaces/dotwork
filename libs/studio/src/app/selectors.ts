@@ -392,7 +392,11 @@ export const selectInspectorSections = (s: DotworkState): InspectorSection[] => 
     mountSections.length > 0 || pcSections.length > 0 || engineStyleSections.length > 0
       ? [...mountSections, ...pcSections, ...engineStyleSections, ...baseSections]
       : baseSections;
-  const enriched = enrichSectionsWithTokenSwatches(merged, tokenSwatches);
+  const enriched = enrichSectionsWithTokenSwatches(
+    merged,
+    tokenSwatches,
+    s.stage.pcInterface?.tokens,
+  );
   const liveOverrides = s.stage.liveControlOverrides;
   if (!liveOverrides || Object.keys(liveOverrides).length === 0) {
     return enriched;
