@@ -10,7 +10,8 @@
   flex-shrink: 0;
 }
 
-/* Schema-driven Figma-style Design Inspector */
+/* Core InspectorView controls migrated to studio-ui.dotproj/pc/inspector-controls.pc.
+   Remaining .dw-insp-* rules below are kept for RightPanel, StatesSection, DesignPopover, and BoardDialsPanel. */
 .dw-insp {
   flex: 1;
   min-height: 0;
@@ -146,89 +147,7 @@
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.5);
 }
 
-.dw-insp-select {
-  height: 26px;
-  min-width: 116px;
-  max-width: 148px;
-  padding: 0 8px;
-  border-radius: 6px;
-  border: 1px solid var(--dw-border);
-  background: rgba(255, 255, 255, 0.04);
-  color: var(--dw-ink);
-  font-family: inherit;
-  font-size: 11.5px;
-  cursor: pointer;
-  outline: none;
-}
-
-.dw-insp-select:hover,
-.dw-insp-select:focus {
-  border-color: var(--dw-border-strong);
-  background: rgba(255, 255, 255, 0.07);
-}
-
-.dw-insp-select option {
-  background: #14151a;
-  color: #f0f0ec;
-}
-
-.dw-insp-color-chip {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 3px 7px 3px 5px;
-  border-radius: 6px;
-  border: 1px solid var(--dw-border);
-  background: rgba(255, 255, 255, 0.04);
-  cursor: pointer;
-}
-
-.dw-insp-color-chip:hover {
-  border-color: var(--dw-border-strong);
-}
-
-.dw-insp-color-dot {
-  width: 12px;
-  height: 12px;
-  border-radius: 3px;
-  border: 1px solid rgba(255, 255, 255, 0.24);
-  flex-shrink: 0;
-}
-
-.dw-insp-color-native {
-  position: absolute;
-  inset: 0;
-  opacity: 0;
-  width: 100%;
-  height: 100%;
-  cursor: pointer;
-}
-
-.dw-insp-swatches {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(15px, 1fr));
-  gap: 5px;
-}
-
-.dw-insp-swatch {
-  width: 100%;
-  aspect-ratio: 1;
-  max-width: 18px;
-  border-radius: 4px;
-  border: 1px solid rgba(255, 255, 255, 0.18);
-  transition: transform 0.12s ease, border-color 0.12s ease;
-}
-
-.dw-insp-swatch:hover {
-  transform: scale(1.14);
-  border-color: rgba(255, 255, 255, 0.55);
-}
-
-.dw-insp-swatch--active {
-  border-color: var(--dw-ivory);
-  box-shadow: 0 0 0 1px var(--dw-ivory);
-}
+/* Select, ColorChip, and Swatch grid migrated to studio-ui.dotproj/pc/inspector-controls.pc */
 
 .dw-insp-switch {
   width: 30px;
