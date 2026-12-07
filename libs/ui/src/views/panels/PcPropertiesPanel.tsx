@@ -83,6 +83,8 @@ export type PcPropertiesPanelProps = {
   textValue?: string | null;
   warnings?: PcInspectorWarningItem[];
   diagnostics?: PcInspectorDiagnosticItem[];
+  styleSectionTitle?: string;
+  defaultStyleCollapsed?: boolean;
   onRenameNode?: (nodeId: string, nextName: string) => void;
   onSetFrameBounds?: (nodeId: string, bounds: PcInspectorFrameBounds) => void;
   onSetStyleDecl?: (nodeId: string, property: string, rawValue: string) => void;
@@ -175,7 +177,7 @@ type PcPropsUiState = {
 };
 
 type PcPropsUiAction =
-  | { type: 'toggleSection'; key: string }
+  | { type: 'toggleSection'; key: string; current?: boolean }
   | { type: 'toggleDecl'; nodeId: string | null; property: string }
   | { type: 'toggleAdd'; nodeId: string | null; kind: 'style' | 'pseudo' | 'attr' }
   | { type: 'closeAdd' }
@@ -217,14 +219,19 @@ const COMMON_PSEUDO_SELECTORS = [
 
 function pcPropsUiReducer(state: PcPropsUiState, action: PcPropsUiAction): PcPropsUiState {
   switch (action.type) {
-    case 'toggleSection':
+    case 'toggleSection': {
+      const prev =
+        state.collapsedSections[action.key] !== undefined
+          ? state.collapsedSections[action.key]
+          : Boolean(action.current);
       return {
         ...state,
         collapsedSections: {
           ...state.collapsedSections,
-          [action.key]: !state.collapsedSections[action.key],
+          [action.key]: !prev,
         },
       };
+    }
     case 'toggleDecl': {
       const sameNode = state.forNodeId === action.nodeId;
       const cur = sameNode ? state.expandedDecl : null;
@@ -289,6 +296,8 @@ export function PcPropertiesPanel(props: PcPropertiesPanelProps) {
     textValue = null,
     warnings = [],
     diagnostics = [],
+    styleSectionTitle = 'Style',
+    defaultStyleCollapsed = false,
     onRenameNode: rawOnRenameNode,
     onSetFrameBounds: rawOnSetFrameBounds,
     onSetStyleDecl: rawOnSetStyleDecl,
@@ -321,7 +330,9 @@ export function PcPropertiesPanel(props: PcPropertiesPanelProps) {
   const addingPseudo = sameNode && ui.adding === 'pseudo';
   const addingAttr = sameNode && ui.adding === 'attr';
   const collapsedSections = ui.collapsedSections;
-  const toggleSection = (key: string) => dispatch({ type: 'toggleSection', key });
+  const isStyleCollapsed = collapsedSections.style ?? Boolean(defaultStyleCollapsed);
+  const toggleSection = (key: string, current?: boolean) =>
+    dispatch({ type: 'toggleSection', key, current });
 
   if (!nodeId && !slotInfo && usedBy.length === 0) return null;
 
@@ -546,10 +557,10 @@ export function PcPropertiesPanel(props: PcPropertiesPanelProps) {
       {/* Style Declarations with Inherited / Overridden / Token Provenance */}
       {nodeId && (styles.length > 0 || onSetStyleDecl) ? (
         <SidebarSectionPanel
-          collapsed={Boolean(collapsedSections.style)}
-          toggleBtn={{ onClick: () => toggleSection('style') }}
-          chevron={<IconChevron open={!collapsedSections.style} />}
-          title="Style"
+          collapsed={isStyleCollapsed}
+          toggleBtn={{ onClick: () => toggleSection('style', isStyleCollapsed) }}
+          chevron={<IconChevron open={!isStyleCollapsed} />}
+          title={styleSectionTitle}
           count={styles.length > 0 ? <BadgePill>{styles.length}</BadgePill> : null}
           body={{ style: { gap: '6px', padding: '4px 10px 10px' } }}
           actions={

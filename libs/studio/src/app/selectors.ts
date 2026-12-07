@@ -26,6 +26,7 @@ import {
   enrichSectionsWithTokenSwatches,
   extractColorTokenSwatches,
 } from '../session/pcInspector.ts';
+import { buildHtmlStyleSections } from '../session/htmlStyleSchema.ts';
 import type { ProjectSummary } from '../domains/workspace/state.ts';
 import type { ProjectOverrides } from '../domains/stage/state.ts';
 import {
@@ -354,9 +355,18 @@ export const selectInspectorSections = (s: DotworkState): InspectorSection[] => 
     }
   }
 
-  // Layer the target-agnostic Paperclip language layer (inferred props + live token swatches + provenance)
+  // Layer the target-agnostic Paperclip language layer (inferred typed props + docco controls)
+  // AND the declarative Framer-style DOM style schema when inspecting a DOM-surface Paperclip node.
+  const activePcNode = s.stage.pcInspectedNode ?? s.stage.pcEvaluatedNode;
+  const isDomSurface = isDomSurfaceProject(activeProject);
+  const htmlStyleSections =
+    isDomSurface && s.stage.pcInspectedNode
+      ? buildHtmlStyleSections(s.stage.pcInspectedNode, s.stage.pcInterface)
+      : [];
+
   if (!s.stage.pcInterface) {
-    return mountSections.length > 0 ? [...mountSections, ...baseSections] : baseSections;
+    const mergedNoIface = [...mountSections, ...htmlStyleSections, ...baseSections];
+    return mergedNoIface.length > 0 ? mergedNoIface : baseSections;
   }
   const existingControlIds = new Set<string>();
   for (const sec of [...mountSections, ...baseSections]) {
@@ -365,13 +375,13 @@ export const selectInspectorSections = (s: DotworkState): InspectorSection[] => 
     }
   }
   const selectedRow = targetId ? selectEntityRows(s).find((e) => e.id === targetId) : null;
-  const pcSections = buildPcInspectorSections(s.stage.pcInterface, s.stage.pcEvaluatedNode, {
+  const pcSections = buildPcInspectorSections(s.stage.pcInterface, activePcNode, {
     selectedLabel: selectedRow?.name ?? targetId,
     existingControlIds,
   });
   const merged =
-    mountSections.length > 0 || pcSections.length > 0
-      ? [...mountSections, ...pcSections, ...baseSections]
+    mountSections.length > 0 || pcSections.length > 0 || htmlStyleSections.length > 0
+      ? [...mountSections, ...pcSections, ...htmlStyleSections, ...baseSections]
       : baseSections;
   return enrichSectionsWithTokenSwatches(merged, tokenSwatches);
 };

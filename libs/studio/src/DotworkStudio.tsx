@@ -94,8 +94,8 @@ import {
 } from './session/pcLayerTree.ts';
 import {
   buildInsertComponentOp,
-  buildPcControlMutation,
-  buildPcResetMutation,
+  buildPcControlMutations,
+  buildPcResetMutations,
   findComponentForSelection,
 } from './session/pcInspector.ts';
 import type {
@@ -1054,26 +1054,49 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
             if (!sessionClient) return;
             const st = machineRef.current?.getState();
             const iface = st?.stage.pcInterface ?? null;
+            const inspected = st?.stage.pcInspectedNode ?? null;
             const evaluated = st?.stage.pcEvaluatedNode ?? null;
-            const parentPcPath = iface?.entry ?? projectRef.current.pcPath ?? 'brushwork.pc';
+            const activeNode = inspected ?? evaluated;
+            const parentPcPath =
+              st?.session.pcTree?.entry ??
+              iface?.entry ??
+              projectRef.current.pcPath ??
+              'brushwork.pc';
             const scopeStack = st?.selection.scopeStack ?? [];
             const activeScope = scopeStack.length > 1 ? scopeStack[scopeStack.length - 1] : null;
-            const editingChildProp = Boolean(activeScope && controlId.startsWith('pc.prop:'));
-            if (editingChildProp && activeScope?.readOnly) {
+            const isPropDefControl =
+              controlId.startsWith('pc.prop:') ||
+              controlId.startsWith('pc.optprop:') ||
+              controlId.startsWith('pc.unionprop:');
+            const editingChildProp = Boolean(activeScope && isPropDefControl);
+            if ((editingChildProp || controlId.startsWith('pc.html.')) && activeScope?.readOnly) {
               console.warn(`[dotwork] Blocked mutation on read-only external mount "${activeScope.sourceFile}".`);
               return;
             }
-            const targetPcPath = editingChildProp && activeScope ? activeScope.sourceFile : parentPcPath;
-            const match = findComponentForSelection(iface, evaluated, targetId);
-            const op = buildPcControlMutation(controlId, value, {
-              elementId: evaluated?.sourceId ?? targetId,
+            const targetPcPath =
+              (editingChildProp || controlId.startsWith('pc.html.')) && activeScope?.sourceFile
+                ? activeScope.sourceFile
+                : parentPcPath;
+            const activeStyleVariants = (st?.stage.playtest?.variants ?? [])
+              .filter((v) => v.active && v.kind === 'flag')
+              .map((v) => v.id);
+            const variantCombo =
+              activeStyleVariants.length > 0
+                ? activeStyleVariants
+                : (st?.stage.activeDocVariants ?? []);
+            const match = findComponentForSelection(iface, activeNode, targetId);
+            const ops = buildPcControlMutations(controlId, value, {
+              elementId: inspected?.sourceId ?? evaluated?.sourceId ?? targetId,
               componentName:
                 editingChildProp && activeScope
                   ? activeScope.label
                   : (match?.component.name ?? targetId),
+              iface,
+              node: activeNode,
+              variantCombo,
             });
-            if (!op) return;
-            const snap = await sessionClient.mutatePc(targetPcPath, [op]);
+            if (ops.length === 0) return;
+            const snap = await sessionClient.mutatePc(targetPcPath, ops);
             syncSnapshotRef.current?.(snap);
             const refreshed = await sessionClient.getPcInterface(parentPcPath);
             if (refreshed) {
@@ -1084,8 +1107,14 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
             if (!sessionClient) return;
             const st = machineRef.current?.getState();
             const iface = st?.stage.pcInterface ?? null;
+            const inspected = st?.stage.pcInspectedNode ?? null;
             const evaluated = st?.stage.pcEvaluatedNode ?? null;
-            const parentPcPath = iface?.entry ?? projectRef.current.pcPath ?? 'brushwork.pc';
+            const activeNode = inspected ?? evaluated;
+            const parentPcPath =
+              st?.session.pcTree?.entry ??
+              iface?.entry ??
+              projectRef.current.pcPath ??
+              'brushwork.pc';
             const scopeStack = st?.selection.scopeStack ?? [];
             const activeScope = scopeStack.length > 1 ? scopeStack[scopeStack.length - 1] : null;
             // Resetting an "Overridden at call site" prop while drilled in clears the outer mount's call-site arg!
@@ -1096,11 +1125,27 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
             const outerMountNode = activeScope?.instanceVirtId
               ? resolvePcNodeByRuntimeId(st?.session.pcTree, activeScope.instanceVirtId)
               : null;
-            const op = buildPcResetMutation(effectiveControlId, {
-              elementId: outerMountNode?.sourceId ?? evaluated?.sourceId ?? targetId,
+            const activeStyleVariants = (st?.stage.playtest?.variants ?? [])
+              .filter((v) => v.active && v.kind === 'flag')
+              .map((v) => v.id);
+            const variantCombo =
+              activeStyleVariants.length > 0
+                ? activeStyleVariants
+                : (st?.stage.activeDocVariants ?? []);
+            const ops = buildPcResetMutations(effectiveControlId, {
+              elementId:
+                controlId.startsWith('pc.html.')
+                  ? (inspected?.sourceId ?? targetId)
+                  : (outerMountNode?.sourceId ?? inspected?.sourceId ?? evaluated?.sourceId ?? targetId),
+              node: activeNode,
+              variantCombo,
             });
-            if (!op) return;
-            const snap = await sessionClient.mutatePc(parentPcPath, [op]);
+            if (ops.length === 0) return;
+            const targetPcPath =
+              controlId.startsWith('pc.html.') && activeScope?.sourceFile
+                ? activeScope.sourceFile
+                : parentPcPath;
+            const snap = await sessionClient.mutatePc(targetPcPath, ops);
             syncSnapshotRef.current?.(snap);
             const refreshed = await sessionClient.getPcInterface(parentPcPath);
             if (refreshed) {

@@ -205,7 +205,8 @@ export function RightPanel(props: {
     }
   }
 
-  // Filter lifted primary controls out of generic dials; sections with `role: 'scenes'` live in Left Sidebar
+  // Filter lifted primary controls out of generic dials; sections with `role: 'scenes'` live in Left Sidebar.
+  // Keep Framer-style progressive optional sections even when inactive (`controls: []`).
   const dialsSections = inspectorSections
     .filter((s) => !s.role || s.role === 'inputs' || s.role === 'dials')
     .map((sec) => {
@@ -213,7 +214,8 @@ export function RightPanel(props: {
       const remaining = sec.controls.filter((c) => c.id !== liftedControlId);
       return remaining.length === sec.controls.length ? sec : { ...sec, controls: remaining };
     })
-    .filter((sec) => sec.controls.length > 0);
+    .filter((sec) => sec.controls.length > 0 || Boolean(sec.optional));
+  const hasHtmlLegoStyleSections = dialsSections.some((s) => s.id.startsWith('pc.html.'));
 
   const transitionSections = inspectorSections.filter((s) => s.role === 'transition');
   const stateSections = inspectorSections.filter((s) => s.role === 'state');
@@ -607,6 +609,8 @@ export function RightPanel(props: {
         textValue={pcTextValue}
         warnings={pcWarnings}
         diagnostics={pcDiagnostics}
+        styleSectionTitle={hasHtmlLegoStyleSections ? 'All Declarations' : 'Style'}
+        defaultStyleCollapsed={hasHtmlLegoStyleSections}
         onOverrideSlot={props.onOverridePcSlot}
         onResetSlot={
           props.onPcLayerMutate

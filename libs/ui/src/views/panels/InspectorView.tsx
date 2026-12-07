@@ -932,6 +932,15 @@ function clampOptional(val: number, min?: number, max?: number): number {
   return out;
 }
 
+function normalizeTokenKey(raw: string): string {
+  return raw
+    .trim()
+    .replace(/^var\(\s*/, '')
+    .replace(/\s*\)$/, '')
+    .replace(/^--/, '')
+    .replace(/-/g, '.');
+}
+
 function TokenChipBar(props: {
   tokens?: InspectorTokenSwatch[];
   currentValue: string;
@@ -940,11 +949,15 @@ function TokenChipBar(props: {
 }) {
   const { tokens, currentValue, controlId, onSelect } = props;
   if (!tokens || tokens.length === 0) return null;
+  const curNorm = currentValue ? normalizeTokenKey(currentValue) : '';
   return (
     <InspectorTokenChipBar root={{ 'data-testid': `inspector-tokens-${controlId}` }}>
       {tokens.slice(0, 8).map((tok) => {
-        const shortName = tok.name.includes('.') ? tok.name.split('.').pop() ?? tok.name : tok.name;
-        const isActive = currentValue === tok.ref || currentValue === tok.value;
+        const shortName = tok.name.replace(/^[a-zA-Z0-9_]+[.-]/, '');
+        const isActive =
+          currentValue === tok.ref ||
+          currentValue === tok.value ||
+          (curNorm !== '' && curNorm === normalizeTokenKey(tok.name));
         return (
           <InspectorTokenChip
             key={tok.ref}
@@ -1051,7 +1064,7 @@ function ScrubNumberInput(props: ScrubNumberInputProps) {
     }
   };
 
-  const activeUnitLabel = parsed.unit || (units && units.length > 0 && parsed.num === null ? '' : unit ?? '');
+  const activeUnitLabel = parsed.num === null ? '' : parsed.unit || (unit ?? '');
 
   return (
     <InspectorNumberBox
@@ -1126,7 +1139,7 @@ function ScrubNumberInput(props: ScrubNumberInputProps) {
         },
       }}
       unit={
-        units && units.length > 1 ? (
+        parsed.num !== null && units && units.length > 1 ? (
           <button
             type="button"
             title="Cycle unit"

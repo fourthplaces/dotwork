@@ -407,10 +407,27 @@ export interface StudioExportProgress {
 
 // ── Paperclip Language Inference, Evaluation & AST Mutation DTOs ─────────────
 
+export type PcPrimitiveType =
+  | 'string'
+  | 'int'
+  | 'number'
+  | 'bool'
+  | 'color'
+  | 'length'
+  | 'percent'
+  | 'angle'
+  | 'insets'
+  | 'vec2'
+  | 'vec3'
+  | 'seed'
+  | 'asset';
+
 export type PcInferredType =
-  | { kind: 'number' }
+  | { kind: 'number'; unit?: string | null }
+  | { kind: 'angle'; unit?: string | null }
   | { kind: 'length'; unit?: string }
   | { kind: 'color' }
+  | { kind: 'bool' }
   | { kind: 'boolean' }
   | { kind: 'string' }
   | { kind: 'enum'; options: string[] }
@@ -418,6 +435,7 @@ export type PcInferredType =
   | { kind: 'vec2' }
   | { kind: 'vec3' }
   | { kind: 'list' }
+  | { kind: 'object' }
   | { kind: 'map' }
   | { kind: 'unknown' };
 
@@ -427,26 +445,85 @@ export interface PcPropConstraints {
   step?: number;
   unit?: string;
   sweet?: [number, number];
+  options?: string[];
+  label?: string;
   group?: string;
+  hidden?: boolean;
+  role?: string;
+  /** Explicit Designer control kind override from `/** @control("slider") *\/` or `where { control: "..." }`. */
+  control?: string;
+  /** Paired horizontal row group key from `/** @row("size") *\/` (e.g. Width + Height 2-up). */
+  row?: string;
+}
+
+export interface PcInferredTypeField {
+  name: string;
+  optional?: boolean;
+  typeExpr?: unknown;
+  schema: PcInferredTypeSchema;
+  constraints?: PcPropConstraints;
+  docText?: string;
+}
+
+export interface PcInferredUnionBranch {
+  tag: string;
+  fields: PcInferredTypeField[];
+}
+
+export type PcInferredTypeSchema =
+  | { kind: 'primitive'; primitive: PcPrimitiveType }
+  | { kind: 'enum'; options: string[] }
+  | { kind: 'record'; name?: string; fields: PcInferredTypeField[] }
+  | {
+      kind: 'discriminatedUnion';
+      name?: string;
+      discriminator: string;
+      branches: PcInferredUnionBranch[];
+    }
+  | { kind: 'array'; element: PcInferredTypeSchema }
+  | { kind: 'tuple'; elements: PcInferredTypeSchema[] }
+  | { kind: 'optional'; inner: PcInferredTypeSchema }
+  | { kind: 'ref'; name: string };
+
+export interface PcInferredTypeDecl {
+  name: string;
+  qualifiedName: string;
+  file: string;
+  isPublic: boolean;
+  typeExpr?: unknown;
+  schema: PcInferredTypeSchema;
+  docText?: string;
 }
 
 export interface PcInferredProp {
+  id?: string;
   name: string;
   label?: string;
   namespace?: string;
+  sourceId?: string;
+  optional?: boolean;
   inferredType: PcInferredType;
+  typeName?: string;
+  tsType?: string;
+  typeExpr?: unknown;
+  typeSchema?: PcInferredTypeSchema;
   typeOrigin?: string;
   defaultValue?: unknown;
+  defaultToken?: string;
   constraints?: PcPropConstraints;
   required?: boolean;
 }
 
 export interface PcInferredVariant {
+  id?: string;
   name: string;
   kind: 'boolean' | 'exclusive';
+  group?: string;
   states?: string[];
   initial?: string;
   triggers?: string[];
+  /** True when triggered automatically by component props (e.g. `trigger { layout.display == "flex" }`). */
+  derived?: boolean;
 }
 
 export interface PcInferredToken {
@@ -509,6 +586,7 @@ export interface PcGraphInterface {
   entry: string;
   target: string;
   tokens?: PcInferredToken[];
+  types?: PcInferredTypeDecl[];
   docVariants?: PcInferredDocVariant[];
   components?: PcComponentInterface[];
   /** Cross-target public components mountable inside the active entry target (filtered by engine capabilities). */
@@ -588,14 +666,20 @@ export interface PcInspectedNode {
 
 export type PcExpr =
   | { kind: 'number'; value: number }
+  | { kind: 'measurement'; value: { value: number; unit: string } }
   | { kind: 'hexColor'; value: string }
   | { kind: 'bool'; value: boolean }
   | { kind: 'str'; value: string }
+  | { kind: 'keyword'; value: string }
   | { kind: 'var'; value: { segments: string[] } }
-  | { kind: 'list'; value: PcExpr[] };
+  | { kind: 'list'; value: PcExpr[] }
+  | { kind: 'map'; value: Array<[string, PcExpr]> }
+  | { kind: 'spaced'; value: PcExpr[] }
+  | { kind: 'raw'; value: string };
 
 export type PcMutationOp =
   | { op: 'setPropDefault'; component: string; prop: string; value: PcExpr }
+  | { op: 'setPropDefaultSubKey'; component: string; prop: string; path: string[]; value: PcExpr }
   | { op: 'clearPropDefault'; component: string; prop: string }
   | { op: 'setElementArg'; elementId: string; arg: string; path?: string[]; value: PcExpr }
   | { op: 'removeElementArg'; elementId: string; arg: string; path?: string[] }
@@ -605,6 +689,21 @@ export type PcMutationOp =
       variantCombo?: string[];
       property: string;
       value: PcExpr;
+    }
+  | {
+      op: 'setElementStyleSubKey';
+      elementId: string;
+      variantCombo?: string[];
+      property: string;
+      path: string[];
+      value: PcExpr;
+    }
+  | {
+      op: 'removeElementStyleSubKey';
+      elementId: string;
+      variantCombo?: string[];
+      property: string;
+      path: string[];
     }
   | {
       op: 'removeElementStyleDecl';

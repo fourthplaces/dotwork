@@ -5,6 +5,7 @@ import {
   buildComponentPaletteItems,
   buildInsertComponentOp,
   buildPcControlMutation,
+  buildPcControlMutations,
   buildPcInspectorSections,
   buildPcResetMutation,
   enrichSectionsWithTokenSwatches,
@@ -226,6 +227,229 @@ describe('Paperclip Studio Inspector & Component Palette Adapter', () => {
     assert.deepEqual(
       buildPcInspectorSections(sparseInterface, null, { selectedLabel: 'TheLuminousCenterSeed' }),
       [],
+    );
+  });
+
+  it('compiles Slice 1 TypeScript-lite schemas (discriminated union, optional record, insets, vec2, angle, docco controls)', () => {
+    const typedInterface: PcGraphInterface = {
+      entry: 'card.pc',
+      target: 'html',
+      tokens: [
+        {
+          name: 'theme.spaceMd',
+          inferredType: { kind: 'number', unit: 'px' },
+          typeName: 'length',
+          value: '16px',
+        },
+      ],
+      components: [
+        {
+          file: 'card.pc',
+          name: 'SmartCard',
+          isPublic: true,
+          rootTag: 'div',
+          rootSourceId: 'SmartCard/div',
+          props: [
+            {
+              name: 'layout',
+              inferredType: { kind: 'object' },
+              typeSchema: {
+                kind: 'discriminatedUnion',
+                name: 'Layout',
+                discriminator: 'display',
+                branches: [
+                  {
+                    tag: 'flex',
+                    fields: [
+                      {
+                        name: 'direction',
+                        schema: { kind: 'enum', options: ['row', 'column'] },
+                      },
+                      {
+                        name: 'gap',
+                        schema: { kind: 'primitive', primitive: 'length' },
+                        constraints: { unit: 'px' },
+                      },
+                    ],
+                  },
+                  {
+                    tag: 'grid',
+                    fields: [
+                      {
+                        name: 'columns',
+                        schema: { kind: 'primitive', primitive: 'int' },
+                        constraints: { min: 1, max: 12 },
+                      },
+                      {
+                        name: 'gap',
+                        schema: { kind: 'primitive', primitive: 'length' },
+                        constraints: { unit: 'px' },
+                      },
+                    ],
+                  },
+                ],
+              },
+              defaultValue: { display: 'flex', direction: 'row', gap: 12 },
+            },
+            {
+              name: 'border',
+              optional: true,
+              inferredType: { kind: 'object' },
+              typeSchema: {
+                kind: 'optional',
+                inner: {
+                  kind: 'record',
+                  name: 'Border',
+                  fields: [
+                    {
+                      name: 'width',
+                      schema: { kind: 'primitive', primitive: 'length' },
+                      constraints: { min: 1, unit: 'px' },
+                    },
+                    {
+                      name: 'color',
+                      schema: { kind: 'primitive', primitive: 'color' },
+                    },
+                  ],
+                },
+              },
+            },
+            {
+              name: 'padding',
+              inferredType: { kind: 'object' },
+              typeSchema: { kind: 'primitive', primitive: 'insets' },
+              defaultValue: { top: 12, right: 16, bottom: 12, left: 16 },
+            },
+            {
+              name: 'offset',
+              inferredType: { kind: 'vec2' },
+              typeSchema: { kind: 'primitive', primitive: 'vec2' },
+              defaultValue: [4, 8],
+            },
+            {
+              name: 'tilt',
+              inferredType: { kind: 'angle' },
+              typeSchema: { kind: 'primitive', primitive: 'angle' },
+              defaultValue: 15,
+              constraints: { group: 'Motion' },
+            },
+            {
+              name: 'internalId',
+              inferredType: { kind: 'string' },
+              typeSchema: { kind: 'primitive', primitive: 'string' },
+              constraints: { hidden: true },
+            },
+          ],
+        },
+      ],
+    };
+
+    const sections = buildPcInspectorSections(typedInterface, null, {
+      selectedLabel: 'SmartCard',
+    });
+    const byId = Object.fromEntries(sections.map((s) => [s.id, s]));
+
+    // Hidden prop excluded; Motion group gets its own section with angle dial
+    const motionSec = byId['pc.props.SmartCard.motion'];
+    assert.ok(motionSec);
+    assert.equal(motionSec.controls[0].kind, 'angle');
+    assert.equal(motionSec.controls[0].id, 'pc.prop:tilt');
+
+    // Default props section has quad (insets) + vec2 (offset), no hidden internalId
+    const baseSec = byId['pc.props.SmartCard'];
+    assert.deepEqual(
+      baseSec.controls.map((c) => `${c.id}:${c.kind}`),
+      ['pc.prop:padding:quad', 'pc.prop:offset:vec2'],
+    );
+
+    // Discriminated union shows discriminator segmented + ONLY active flex branch fields
+    const layoutSec = byId['pc.props.SmartCard.layout'];
+    assert.deepEqual(
+      layoutSec.controls.map((c) => `${c.id}:${c.kind}`),
+      [
+        'pc.unionprop:layout:display:segmented',
+        'pc.prop:layout.direction:segmented',
+        'pc.prop:layout.gap:number',
+      ],
+    );
+
+    // Optional record border starts inactive as a Framer progressive `+ Border` row
+    const borderSec = byId['pc.props.SmartCard.border'];
+    assert.equal(borderSec.optional?.active, false);
+    assert.equal(borderSec.optional?.controlId, 'pc.optprop:border');
+    assert.equal(borderSec.controls.length, 0);
+
+    // Atomic branch switch from flex -> grid preserves shared `gap` and synthesizes `columns`
+    const switchOps = buildPcControlMutations('pc.unionprop:layout:display', 'grid', {
+      componentName: 'SmartCard',
+      iface: typedInterface,
+    });
+    assert.deepEqual(switchOps, [
+      {
+        op: 'setPropDefault',
+        component: 'SmartCard',
+        prop: 'layout',
+        value: {
+          kind: 'map',
+          value: [
+            ['display', { kind: 'str', value: 'grid' }],
+            ['columns', { kind: 'number', value: 1 }],
+            ['gap', { kind: 'measurement', value: { value: 12, unit: 'px' } }],
+          ],
+        },
+      },
+    ]);
+
+    // Activating optional `border` synthesizes a complete valid record
+    const addBorderOps = buildPcControlMutations('pc.optprop:border', true, {
+      componentName: 'SmartCard',
+      iface: typedInterface,
+    });
+    assert.deepEqual(addBorderOps, [
+      {
+        op: 'setPropDefault',
+        component: 'SmartCard',
+        prop: 'border',
+        value: {
+          kind: 'map',
+          value: [
+            ['width', { kind: 'measurement', value: { value: 1, unit: 'px' } }],
+            ['color', { kind: 'hexColor', value: '#888888' }],
+          ],
+        },
+      },
+    ]);
+
+    // Nested field edit on component prop uses invertible `setPropDefaultSubKey` with length unit
+    const subKeyOps = buildPcControlMutations('pc.prop:layout.gap', 24, {
+      componentName: 'SmartCard',
+      iface: typedInterface,
+    });
+    assert.deepEqual(subKeyOps, [
+      {
+        op: 'setPropDefaultSubKey',
+        component: 'SmartCard',
+        prop: 'layout',
+        path: ['gap'],
+        value: { kind: 'measurement', value: { value: 24, unit: 'px' } },
+      },
+    ]);
+
+    // Insets quad value serializes to Paperclip Map with token preservation
+    assert.deepEqual(
+      toPcExpr(
+        { top: 'var(theme.spaceMd)', right: 16, bottom: 'var(theme.spaceMd)', left: 16 },
+        { primitive: 'insets', unit: 'px' },
+      ),
+      {
+        kind: 'map',
+        value: [
+          ['top', { kind: 'var', value: { segments: ['theme', 'spaceMd'] } }],
+          ['right', { kind: 'measurement', value: { value: 16, unit: 'px' } }],
+          ['bottom', { kind: 'var', value: { segments: ['theme', 'spaceMd'] } }],
+          ['left', { kind: 'measurement', value: { value: 16, unit: 'px' } }],
+        ],
+      },
     );
   });
 });
