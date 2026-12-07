@@ -1,0 +1,654 @@
+//! The inspector: the selected canvas's dials (Style), its motion (Motion) and the assistant
+//! (Assist), in a column GPUI draws over a native sidebar material.
+//!
+//! Layout, the same on every tab: the canvas header at one top inset, then sections with a
+//! bold heading, separated by hairline rules. Number rows stack the name and value over a
+//! full-width slider, so a long name never truncates. Labels from the bundle show as written.
+
+use gpui::{AnyElement, Context, IntoElement, ParentElement, SharedString, Styled, div, prelude::*, px};
+use native_gpui::tokens::{SystemColor, system_color};
+use native_gpui::{
+    ButtonBezel, ColorWellStyle, ControlSize, LabelAlign, native_button, native_color_well, native_label, native_popup,
+    native_segmented, native_slider, native_switch, native_text_field,
+};
+use serde_json::{Value, json};
+
+use crate::model::{DialKind, STATIONS, format_number, hex, hex_of, normalize_hex, parse_number};
+use crate::{FEELS, FRAMES, Project, SUGGESTIONS};
+
+pub const MIN_WIDTH: f32 = 280.;
+pub const MAX_WIDTH: f32 = 420.;
+pub const DEFAULT_WIDTH: f32 = 300.;
+const INSET: f32 = 16.;
+const WIDTH_KEY: &str = "InspectorWidth";
+
+impl Project {
+    /// The column's width now: zero while hidden.
+    pub fn inspector_px(&self) -> f32 {
+        if self.inspector { self.inspector_width } else { 0. }
+    }
+
+    pub fn inspector_element(&mut self, top: gpui::Pixels, cx: &mut Context<Self>) -> AnyElement {
+        let width = self.inspector_px();
+        let mut column = div()
+            .absolute()
+            .top_0()
+            .right_0()
+            .bottom_0()
+            .w(px(width))
+            .pt(top)
+            .flex()
+            .flex_col()
+            .border_l_1()
+            .border_color(system_color(SystemColor::Separator))
+            .child(div().absolute().inset_0().child(native_gpui::material("inspector-bg", native_gpui::Material::Sidebar)));
+        if !self.inspector {
+            return column.into_any_element();
+        }
+
+        let body = match self.selected {
+            None => vec![
+                div()
+                    .pt(px(48.))
+                    .px(px(INSET))
+                    .child(
+                        native_label("no-selection", "No Selection")
+                            .font_size(px(13.))
+                            .color(SystemColor::SecondaryLabel)
+                            .align(LabelAlign::Center),
+                    )
+                    .into_any_element(),
+            ],
+            Some(_) => {
+                let mut body = vec![self.canvas_header(cx)];
+                body.extend(match self.tab {
+                    0 => self.style_tab(cx),
+                    1 => self.motion_tab(cx),
+                    _ => self.assist_tab(cx),
+                });
+                body
+            }
+        };
+        column = column.child(div().id("inspector-scroll").flex_1().overflow_y_scroll().pb(px(24.)).children(body));
+        if self.tab == 2 && self.selected.is_some() {
+            column = column.child(self.ask_field(cx));
+        }
+
+        // The leading edge drags to resize, like a split view's divider.
+        column = column.child(
+            div()
+                .id("inspector-edge")
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left(px(-3.))
+                .w(px(6.))
+                .cursor_col_resize()
+                .on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, _: &gpui::MouseDownEvent, _, cx| {
+                    this.resizing = true;
+                    cx.stop_propagation();
+                })),
+        );
+        column.into_any_element()
+    }
+
+    /// Called from the window's mouse moves while the edge is held.
+    pub fn drag_inspector(&mut self, window_width: f32, x: f32, cx: &mut Context<Self>) {
+        self.inspector_width = (window_width - x).clamp(MIN_WIDTH, MAX_WIDTH).round();
+        cx.notify();
+    }
+
+    pub fn end_inspector_drag(&mut self) {
+        if std::mem::take(&mut self.resizing) {
+            save_width(self.inspector_width);
+        }
+    }
+
+    // MARK: Pieces
+
+    /// The selected canvas: its name, which can be edited, and its frame.
+    fn canvas_header(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let i = self.selected.expect("header only with a selection");
+        let board = &self.boards[i];
+        let (w, h) = (board.world[2], board.world[3]);
+        let frame = FRAMES
+            .iter()
+            .find(|f| f.2 == w && f.3 == h)
+            .map_or_else(|| format!("{w:.0} × {h:.0}"), |f| format!("{} · {w:.0} × {h:.0}", f.0));
+        let this = cx.entity().downgrade();
+        div()
+            .px(px(INSET - 4.))
+            .pt(px(INSET))
+            .pb(px(12.))
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .child(
+                div().h(px(24.)).child(
+                    native_text_field(("canvas-name", board.id as usize), &board.title)
+                        .borderless()
+                        .font_size(15.)
+                        .stretch()
+                        .on_submit(move |text, _, cx| {
+                            let name = text.trim().to_owned();
+                            this.update(cx, |p, cx| {
+                                if let (Some(i), false) = (p.selected, name.is_empty()) {
+                                    p.boards[i].title = name;
+                                    p.sync_sidebar();
+                                    cx.notify();
+                                }
+                            })
+                            .ok();
+                        }),
+                ),
+            )
+            .child(
+                div().child(
+                    native_label("canvas-frame", &frame).font_size(px(11.)).color(SystemColor::SecondaryLabel),
+                ),
+            )
+            .into_any_element()
+    }
+
+    fn style_tab(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let this = cx.entity().downgrade();
+        let mut out = vec![
+            rule(),
+            heading("Station"),
+            full(
+                native_popup("station", self.station)
+                    .items(STATIONS.iter().map(|s| s.title))
+                    .control_size(ControlSize::Small)
+                    .on_change({
+                        let this = this.clone();
+                        move |i, _, cx| {
+                            this.update(cx, |p, cx| p.go_to(*i, cx)).ok();
+                        }
+                    })
+                    .into_any_element(),
+            ),
+        ];
+
+        let Some(stage) = self.stage.clone() else { return out };
+        let mut stage = stage.borrow_mut();
+        let plan = stage.player.frame();
+        let main = plan.pass("main");
+        let current = |id: &str| main.and_then(|p| p.value(id)).cloned();
+
+        for group in &self.groups {
+            out.push(rule());
+            out.push(heading(&group.title));
+            for dial in &group.dials {
+                let value = current(&dial.id);
+                let id = dial.id.clone();
+                let set = {
+                    let this = this.clone();
+                    move |v: Value, cx: &mut gpui::App| {
+                        let id = id.clone();
+                        this.update(cx, |p, cx| p.set_param(&id, v, cx)).ok();
+                    }
+                };
+                out.push(match &dial.kind {
+                    DialKind::Number { min, max, step, unit } => {
+                        let (min, max, step) = (*min, *max, *step);
+                        let v = value.as_ref().and_then(Value::as_f64).unwrap_or(min);
+                        let set_field = set.clone();
+                        number_row(
+                            &dial.id,
+                            &dial.label,
+                            v,
+                            (min, max),
+                            &format_number(v, step, unit.as_deref()),
+                            move |v, cx| set(json!(v), cx),
+                            move |text, cx| {
+                                if let Some(v) = parse_number(text) {
+                                    set_field(json!(v.clamp(min, max)), cx);
+                                }
+                            },
+                        )
+                    }
+                    DialKind::Color => {
+                        let text = value.as_ref().and_then(Value::as_str).unwrap_or("#000000").to_owned();
+                        let set_well = set.clone();
+                        line_row(
+                            &dial.id,
+                            &dial.label,
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .child(
+                                    div().w(px(38.)).h(px(22.)).child(
+                                        native_color_well(
+                                            SharedString::from(format!("well-{}", dial.id)),
+                                            hex(&text).unwrap_or(gpui::rgb(0)).into(),
+                                        )
+                                        .style(ColorWellStyle::Minimal)
+                                        .on_change(move |c, _, cx| set_well(json!(hex_of(*c)), cx)),
+                                    ),
+                                )
+                                .child(
+                                    div().w(px(76.)).child(
+                                        native_text_field(SharedString::from(format!("hex-{}", dial.id)), &text.to_uppercase())
+                                            .control_size(ControlSize::Small)
+                                            .font_size(11.)
+                                            .on_submit(move |t, _, cx| {
+                                                if let Some(h) = normalize_hex(t) {
+                                                    set(json!(h), cx);
+                                                }
+                                            }),
+                                    ),
+                                )
+                                .into_any_element(),
+                        )
+                    }
+                    DialKind::Seed => {
+                        let text = value.as_ref().map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_owned)).unwrap_or_default();
+                        let set_field = set.clone();
+                        line_row(
+                            &dial.id,
+                            &dial.label,
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(4.))
+                                .child(
+                                    div().w(px(110.)).child(
+                                        native_text_field(SharedString::from(format!("seed-{}", dial.id)), &text)
+                                            .control_size(ControlSize::Small)
+                                            .font_size(11.)
+                                            .on_submit(move |t, _, cx| {
+                                                let t = t.trim();
+                                                if !t.is_empty() {
+                                                    set_field(json!(t), cx);
+                                                }
+                                            }),
+                                    ),
+                                )
+                                .child(
+                                    native_button(SharedString::from(format!("shuffle-{}", dial.id)), "")
+                                        .symbol("shuffle")
+                                        .bezel_style(ButtonBezel::Toolbar)
+                                        .border_on_hover(true)
+                                        .square(24.)
+                                        .on_click(move |_, _, cx| set(json!(fresh_seed()), cx)),
+                                )
+                                .into_any_element(),
+                        )
+                    }
+                });
+            }
+        }
+        out
+    }
+
+    fn motion_tab(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let this = cx.entity().downgrade();
+        let tap = this.clone();
+        let water = this.clone();
+        let scroll = this.clone();
+        let calm = this.clone();
+        let feel = this.clone();
+        let duration = this.clone();
+        vec![
+            rule(),
+            heading("Transition"),
+            labeled(
+                "feel",
+                "Feel",
+                native_segmented("feel", self.feel)
+                    .segments(FEELS.iter().map(|(l, _)| *l))
+                    .control_size(ControlSize::Small)
+                    .on_change(move |i, _, cx| {
+                        feel.update(cx, |p, cx| {
+                            p.feel = *i;
+                            cx.notify();
+                        })
+                        .ok();
+                    })
+                    .into_any_element(),
+            ),
+            number_row(
+                "duration",
+                "Duration",
+                self.duration,
+                (0.2, 2.0),
+                &format_number(self.duration, 0.05, Some("s")),
+                {
+                    let duration = duration.clone();
+                    move |v, cx| {
+                        duration
+                            .update(cx, |p, cx| {
+                                p.duration = v;
+                                cx.notify();
+                            })
+                            .ok();
+                    }
+                },
+                move |t, cx| {
+                    if let Some(v) = parse_number(t) {
+                        duration
+                            .update(cx, |p, cx| {
+                                p.duration = v.clamp(0.2, 2.0);
+                                cx.notify();
+                            })
+                            .ok();
+                    }
+                },
+            ),
+            rule(),
+            heading("Water"),
+            full(
+                native_segmented("water", usize::from(self.stirred))
+                    .segments(["Calm", "Stirred"])
+                    .control_size(ControlSize::Small)
+                    .on_change(move |i, _, cx| {
+                        water
+                            .update(cx, |p, cx| {
+                                p.stirred = *i == 1;
+                                let Some(stage) = p.stage.clone() else { return };
+                                let mut stage = stage.borrow_mut();
+                                let state = if p.stirred { "stirred" } else { "calm" };
+                                if let Err(e) = stage.player.set_states(&[("water", state)]) {
+                                    eprintln!("water: {e}");
+                                }
+                                stage.touch();
+                                cx.notify();
+                            })
+                            .ok();
+                    })
+                    .into_any_element(),
+            ),
+            rule(),
+            heading("Triggers"),
+            line_row(
+                "tap",
+                "Tap",
+                native_button("tap", "Send Tap")
+                    .control_size(ControlSize::Small)
+                    .on_click(move |_, _, cx| {
+                        tap.update(cx, |p, _| {
+                            let Some(stage) = p.stage.clone() else { return };
+                            let mut stage = stage.borrow_mut();
+                            if let Err(e) = stage.player.fire_cue("tap") {
+                                eprintln!("tap: {e}");
+                            }
+                            stage.touch();
+                        })
+                        .ok();
+                    })
+                    .into_any_element(),
+            ),
+            number_row(
+                "scroll",
+                "Scroll",
+                self.scroll,
+                (0.0, 1.0),
+                &format_number(self.scroll, 0.01, None),
+                {
+                    let scroll = scroll.clone();
+                    move |v, cx| set_scroll(&scroll, v, cx)
+                },
+                move |t, cx| {
+                    if let Some(v) = parse_number(t) {
+                        set_scroll(&scroll, v.clamp(0., 1.), cx)
+                    }
+                },
+            ),
+            rule(),
+            heading("Accessibility"),
+            // The engine's calm mode is reduced motion: transitions land at once and ambient
+            // motion stops. Apple's name for it, so it isn't confused with calm water.
+            line_row(
+                "reduce-motion",
+                "Reduce Motion",
+                native_switch("calm", self.calm)
+                    .control_size(ControlSize::Small)
+                    .on_change(move |on, _, cx| {
+                        calm.update(cx, |p, cx| {
+                            p.calm = *on;
+                            let Some(stage) = p.stage.clone() else { return };
+                            let mut stage = stage.borrow_mut();
+                            stage.player.set_calm(*on);
+                            stage.touch();
+                            cx.notify();
+                        })
+                        .ok();
+                    })
+                    .into_any_element(),
+            ),
+        ]
+    }
+
+    fn assist_tab(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let this = cx.entity().downgrade();
+        let mut out = vec![rule()];
+        if self.ask.is_empty() {
+            out.push(heading("Suggestions"));
+            for (i, s) in SUGGESTIONS.iter().enumerate() {
+                let this = this.clone();
+                let text = s.to_string();
+                // A suggestion fills the field; nothing runs until it's sent.
+                out.push(
+                    div()
+                        .px(px(INSET - 6.))
+                        .child(
+                            native_button(("suggest", i), *s)
+                                .bezel_style(ButtonBezel::Toolbar)
+                                .border_on_hover(true)
+                                .control_size(ControlSize::Small)
+                                .on_click(move |_, _, cx| {
+                                    let text = text.clone();
+                                    this.update(cx, |p, cx| {
+                                        p.draft = text;
+                                        cx.notify();
+                                    })
+                                    .ok();
+                                }),
+                        )
+                        .into_any_element(),
+                );
+            }
+        } else {
+            out.push(heading("Requests"));
+            for (i, m) in self.ask.iter().enumerate() {
+                out.push(
+                    div()
+                        .px(px(INSET))
+                        .py(px(6.))
+                        .flex()
+                        .flex_col()
+                        .items_end()
+                        .gap_1()
+                        .child(
+                            div()
+                                .px(px(10.))
+                                .py(px(6.))
+                                .rounded(px(12.))
+                                .bg(system_color(SystemColor::ControlAccent))
+                                .child(
+                                    native_label(("ask", i), m)
+                                        .font_size(px(12.))
+                                        .color(SystemColor::AlternateSelectedControlText)
+                                        .wraps(true),
+                                ),
+                        )
+                        .child(
+                            native_label(("ask-status", i), "The assistant isn't connected in this build.")
+                                .font_size(px(11.))
+                                .color(SystemColor::TertiaryLabel)
+                                .wraps(true),
+                        )
+                        .into_any_element(),
+                );
+            }
+        }
+        out
+    }
+
+    /// The request field, pinned under the Assist tab's scroll.
+    fn ask_field(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let this = cx.entity().downgrade();
+        let edit = this.clone();
+        div()
+            .flex_none()
+            .border_t_1()
+            .border_color(system_color(SystemColor::Separator))
+            .px(px(INSET))
+            .py(px(12.))
+            .child(
+                native_text_field("ask-field", &self.draft)
+                    .placeholder("Describe a change")
+                    .stretch()
+                    .on_change(move |t, _, cx| {
+                        let t = t.clone();
+                        edit.update(cx, |p, _| p.draft = t).ok();
+                    })
+                    .on_submit(move |text, _, cx| {
+                        let text = text.trim().to_owned();
+                        if text.is_empty() {
+                            return;
+                        }
+                        this.update(cx, |p, cx| {
+                            p.ask.push(text);
+                            p.draft.clear();
+                            cx.notify();
+                        })
+                        .ok();
+                    }),
+            )
+            .into_any_element()
+    }
+}
+
+fn set_scroll(this: &gpui::WeakEntity<Project>, v: f64, cx: &mut gpui::App) {
+    this.update(cx, |p, cx| {
+        p.scroll = v;
+        let Some(stage) = p.stage.clone() else { return };
+        let mut stage = stage.borrow_mut();
+        if let Err(e) = stage.player.set_driver("scroll", v) {
+            eprintln!("scroll: {e}");
+        }
+        stage.touch();
+        cx.notify();
+    })
+    .ok();
+}
+
+/// A section's bold title.
+fn heading(title: &str) -> AnyElement {
+    div()
+        .px(px(INSET))
+        .pt(px(12.))
+        .pb(px(8.))
+        .child(
+            native_label(SharedString::from(format!("heading-{title}")), title)
+                .font_size(px(12.))
+                .weight(gpui::FontWeight::BOLD),
+        )
+        .into_any_element()
+}
+
+/// A hairline between sections.
+fn rule() -> AnyElement {
+    div().mx(px(INSET)).mt(px(8.)).h(px(1.)).bg(system_color(SystemColor::Separator)).into_any_element()
+}
+
+/// A control the column's full width.
+fn full(control: AnyElement) -> AnyElement {
+    div().px(px(INSET)).pb(px(6.)).child(control).into_any_element()
+}
+
+fn name(key: &str, label: &str) -> AnyElement {
+    // Single line: a wrapping label has no width of its own inside a flexible row. Number
+    // rows give the name the whole line, so it only shares space in one-line rows.
+    native_label(SharedString::from(format!("name-{key}")), label).font_size(px(12.)).into_any_element()
+}
+
+/// Name over a full-width control.
+fn labeled(key: &str, label: &str, control: AnyElement) -> AnyElement {
+    div()
+        .px(px(INSET))
+        .pb(px(8.))
+        .flex()
+        .flex_col()
+        .gap(px(4.))
+        .child(name(key, label))
+        .child(control)
+        .into_any_element()
+}
+
+/// Name on the leading side, a compact control on the trailing side, one line.
+fn line_row(key: &str, label: &str, control: AnyElement) -> AnyElement {
+    div()
+        .px(px(INSET))
+        .pb(px(8.))
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .child(div().flex_1().min_w_0().child(name(key, label)))
+        .child(div().flex_none().child(control))
+        .into_any_element()
+}
+
+/// Name and a typed value on one line, the slider under them at full width.
+fn number_row(
+    key: &str,
+    label: &str,
+    value: f64,
+    range: (f64, f64),
+    shown: &str,
+    on_slide: impl Fn(f64, &mut gpui::App) + 'static,
+    on_type: impl Fn(&str, &mut gpui::App) + 'static,
+) -> AnyElement {
+    div()
+        .px(px(INSET))
+        .pb(px(8.))
+        .flex()
+        .flex_col()
+        .gap(px(2.))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(div().flex_1().min_w_0().child(name(key, label)))
+                .child(
+                    div().flex_none().w(px(64.)).child(
+                        native_text_field(SharedString::from(format!("value-{key}")), shown)
+                            .control_size(ControlSize::Small)
+                            .font_size(11.)
+                            .on_submit(move |t, _, cx| on_type(t, cx)),
+                    ),
+                ),
+        )
+        .child(
+            div().w_full().h(px(18.)).child(
+                native_slider(SharedString::from(format!("slider-{key}")), value)
+                    .range(range.0, range.1)
+                    .control_size(ControlSize::Small)
+                    .on_change(move |v, _, cx| on_slide(*v, cx)),
+            ),
+        )
+        .into_any_element()
+}
+
+fn fresh_seed() -> String {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.subsec_nanos())
+        .unwrap_or(7);
+    format!("s{nanos:x}")
+}
+
+/// The inspector width someone last dragged to, or the default.
+pub fn saved_width() -> f32 {
+    use objc2_foundation::{NSString, NSUserDefaults};
+    let v = NSUserDefaults::standardUserDefaults().doubleForKey(&NSString::from_str(WIDTH_KEY)) as f32;
+    if v >= MIN_WIDTH && v <= MAX_WIDTH { v } else { DEFAULT_WIDTH }
+}
+
+fn save_width(width: f32) {
+    use objc2_foundation::{NSString, NSUserDefaults};
+    NSUserDefaults::standardUserDefaults().setDouble_forKey(width as f64, &NSString::from_str(WIDTH_KEY));
+}

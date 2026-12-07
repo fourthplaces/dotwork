@@ -24,7 +24,7 @@ pub struct Board {
 
 /// Room above each artboard for its title.
 pub const TITLE_ROOM: f32 = 24.;
-pub const MIN_ZOOM: f32 = 0.1;
+pub const MIN_ZOOM: f32 = 0.02;
 pub const MAX_ZOOM: f32 = 4.;
 
 /// What part of the plane the window shows: the world point at the view's top-left, and scale.
