@@ -32,6 +32,8 @@ pub struct Driver {
 }
 
 /// Everything the window shows about the loaded look, read from its bundle so any look works.
+/// An empty canvas has the default: no stations, layers, inputs or dials.
+#[derive(Default)]
 pub struct Look {
     pub stations: Vec<Station>,
     pub layers: Vec<StateLayer>,

@@ -11,7 +11,13 @@ pub struct Board {
     pub id: u64,
     pub title: String,
     pub symbol: &'static str,
-    pub stage: Rc<RefCell<Stage>>,
+    /// What the canvas runs. An empty canvas has no stage, the default look and no bundle.
+    pub stage: Option<Rc<RefCell<Stage>>>,
+    pub look: Rc<crate::model::Look>,
+    /// The bundle it was loaded from, so a duplicate can load the same project.
+    pub bundle: Option<Rc<str>>,
+    /// Why the last load failed, shown on the canvas.
+    pub problem: Option<String>,
     /// x, y, width, height in world points.
     pub world: [f32; 4],
     pub station: usize,

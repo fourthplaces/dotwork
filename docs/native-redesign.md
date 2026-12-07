@@ -111,6 +111,6 @@ In `designers/dotwork-native`, around the live canvas:
 - Edit → Undo and Redo through AppKit's undo manager, named ("Undo Add Canvas"): add, duplicate, delete and rename canvases, station changes and Style dials. One slider drag is one step. Motion-tab changes aren't undoable yet.
 - Menu items dim when they can't run; Show/Hide Inspector and Play/Pause flip their titles. The File menu (Export To) is spike-only: nothing exports yet.
 
-- Nothing names Currents. Stations, state layers, cues, drivers and dials are read from the bundle, so another look shows its own. Timmy: "Remember to remove anything hardcoded, if I loaded different dotwork projects in". Open another look by passing its bundle's `.json` path at launch; with none, the Currents sample opens. Canvas frames (16:9, 9:16, 1:1, 4:5) stay app presets, not the bundle's `sizes`.
+- Nothing names Currents. Stations, state layers, cues, drivers and dials are read from the bundle, so another look shows its own. Timmy: "Remember to remove anything hardcoded, if I loaded different dotwork projects in". A new canvas starts empty with a Load Project… button (also Canvas → Load Project…), and each canvas runs its own project, so one board can hold several looks. Timmy: "New Canvas does not open an empty new canvas, it loads a project". The Currents sample is a file in `assets/` now, loaded like any other. Canvas frames (16:9, 9:16, 1:1, 4:5) stay app presets, not the bundle's `sizes`.
 
 Not built yet: Gallery window, export sheet, Explore popover, comments, collaboration, saving, Versions.

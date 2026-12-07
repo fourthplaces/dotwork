@@ -62,6 +62,7 @@ impl Project {
                     )
                     .into_any_element(),
             ],
+            Some(i) if self.stage.is_none() => vec![self.canvas_header(cx), self.no_project(self.boards[i].id, cx)],
             Some(_) => {
                 let mut body = vec![self.canvas_header(cx)];
                 body.extend(match self.tab {
@@ -73,7 +74,7 @@ impl Project {
             }
         };
         column = column.child(div().id("inspector-scroll").flex_1().overflow_y_scroll().pb(px(24.)).children(body));
-        if self.tab == 2 && self.selected.is_some() {
+        if self.tab == 2 && self.stage.is_some() {
             column = column.child(self.ask_field(cx));
         }
 
@@ -108,6 +109,28 @@ impl Project {
     }
 
     // MARK: Pieces
+
+    /// What an empty canvas's inspector shows: a way to load a project.
+    fn no_project(&mut self, board: u64, cx: &mut Context<Self>) -> AnyElement {
+        let this = cx.entity().downgrade();
+        div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap_3()
+            .pt(px(48.))
+            .px(px(INSET))
+            .child(
+                native_label("no-project", "No Project")
+                    .font_size(px(13.))
+                    .color(SystemColor::SecondaryLabel)
+                    .align(LabelAlign::Center),
+            )
+            .child(native_button("inspector-load", "Load Project…").on_click(move |_, _, cx| {
+                this.update(cx, |p, cx| p.choose_project(board, cx)).ok();
+            }))
+            .into_any_element()
+    }
 
     /// The selected canvas: its name, which can be edited, and its frame.
     fn canvas_header(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -223,7 +246,8 @@ impl Project {
                                 .items_center()
                                 .gap(px(6.))
                                 .child(
-                                    div().w(px(38.)).h(px(22.)).child(
+                                    // The well's own size: a fixed slot narrower than it lets it spill into the field.
+                                    div().flex_none().child(
                                         native_color_well(
                                             SharedString::from(format!("well-{}", dial.id)),
                                             hex(&text).unwrap_or(gpui::rgb(0)).into(),
