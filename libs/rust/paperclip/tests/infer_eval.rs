@@ -4,7 +4,7 @@ use paperclip::{
     apply_mutation_with_inverse, evaluate_component, infer_graph_interface,
     infer_workspace_graph_interface, outline_graph, parse_document, serialize_document,
     ElementNode, EvalContext, Expr, InferredType, MemoryFileLoader, MutationOp, OutlineOptions,
-    PcGraph, PropertyOrigin, Span, TypeOrigin,
+    PcGraph, PropertyOrigin, Span, TokenCategory, TypeOrigin,
 };
 
 #[test]
@@ -71,8 +71,16 @@ public component Card {
     let iface = infer_graph_interface(&graph).expect("infer succeeds");
 
     assert_eq!(iface.target, "html");
-    assert!(iface.tokens.iter().any(|t| t.name == "theme-palette-accent" && t.type_name == "color"));
-    assert!(iface.tokens.iter().any(|t| t.name == "theme-palette-spacing" && t.type_name == "number"));
+    assert!(iface.tokens.iter().any(|t| {
+        t.name == "theme-palette-accent"
+            && t.type_name == "color"
+            && t.category == TokenCategory::Color
+    }));
+    assert!(iface.tokens.iter().any(|t| {
+        t.name == "theme-palette-spacing"
+            && t.type_name == "number"
+            && t.category == TokenCategory::Spacing
+    }));
 
     let card = iface.components.iter().find(|c| c.name == "Card").expect("Card present");
 

@@ -352,6 +352,69 @@ pub struct ComponentInterface {
     pub referenced_tokens: Vec<String>,
 }
 
+/// Semantic design-token category derived once by the compiler so Studio, LSP,
+/// and exporters share one canonical classification without string-matching duplication.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TokenCategory {
+    Color,
+    Radius,
+    Spacing,
+    Typography,
+    Length,
+    Angle,
+    Duration,
+    Number,
+    #[default]
+    Other,
+}
+
+/// Classify a resolved design token into its canonical semantic [`TokenCategory`].
+pub fn classify_token_category(name: &str, inferred_type: &InferredType) -> TokenCategory {
+    let lower = name.to_ascii_lowercase();
+    match inferred_type {
+        InferredType::Color => TokenCategory::Color,
+        InferredType::Number {
+            unit: Some(unit), ..
+        } => {
+            let u = unit.to_ascii_lowercase();
+            if matches!(u.as_str(), "deg" | "rad" | "turn") {
+                return TokenCategory::Angle;
+            }
+            if matches!(u.as_str(), "s" | "ms") {
+                return TokenCategory::Duration;
+            }
+            if matches!(u.as_str(), "px" | "rem" | "em" | "%" | "vw" | "vh") {
+                if lower.contains("radius") || lower.contains("round") || lower.contains("corner") {
+                    return TokenCategory::Radius;
+                }
+                if lower.contains("font")
+                    || lower.contains("text")
+                    || lower.contains("leading")
+                    || lower.contains("tracking")
+                    || lower.contains("lineheight")
+                    || lower.contains("line_height")
+                {
+                    return TokenCategory::Typography;
+                }
+                if lower.contains("spac")
+                    || lower.contains("gap")
+                    || lower.contains("pad")
+                    || lower.contains("margin")
+                    || lower.contains("inset")
+                {
+                    return TokenCategory::Spacing;
+                }
+                return TokenCategory::Length;
+            }
+            TokenCategory::Number
+        }
+        InferredType::Number { unit: None, .. } => TokenCategory::Number,
+        InferredType::String if lower.contains("font") => TokenCategory::Typography,
+        _ => TokenCategory::Other,
+    }
+}
+
 /// Visible resolved design token ready for Designer swatches & token pickers.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -361,6 +424,8 @@ pub struct InferredToken {
     pub ref_path: Option<String>,
     pub inferred_type: InferredType,
     pub type_name: String,
+    #[serde(default)]
+    pub category: TokenCategory,
     pub value: Value,
 }
 
@@ -576,11 +641,13 @@ fn infer_graph_interface_inner(
     for (name, ref_path, expr) in active_graph.collect_visible_token_entries(&active_graph.entry) {
         let inferred_type = infer_type_from_expr(&expr);
         let type_name = inferred_type.as_type_name().to_string();
+        let category = classify_token_category(&name, &inferred_type);
         tokens.push(InferredToken {
             name,
             ref_path: Some(ref_path),
             inferred_type,
             type_name,
+            category,
             value: expr_to_json_value(&expr),
         });
     }

@@ -74,13 +74,14 @@ pub use index::{
     SearchResponse, ShowcaseUsage,
 };
 pub use infer::{
-    infer_component_interface, infer_graph_interface, infer_type_from_expr,
-    infer_workspace_graph_interface, infer_workspace_graph_interface_with_mounts,
-    infer_workspace_graph_interface_with_schemas, is_target_compatible, type_expr_to_ts_type,
-    ComponentInterface, ComponentUsage, GraphInterface, InferredDocVariant, InferredDriver,
-    InferredNamedNode, InferredProp, InferredSlot, InferredToken, InferredTransition, InferredType,
-    InferredTypeDecl, InferredTypeField, InferredTypeSchema, InferredUnionBranch, InferredVariant,
-    PropConstraints, PropUsage, TokenDependent, TypeOrigin,
+    classify_token_category, infer_component_interface, infer_graph_interface,
+    infer_type_from_expr, infer_workspace_graph_interface,
+    infer_workspace_graph_interface_with_mounts, infer_workspace_graph_interface_with_schemas,
+    is_target_compatible, type_expr_to_ts_type, ComponentInterface, ComponentUsage, GraphInterface,
+    InferredDocVariant, InferredDriver, InferredNamedNode, InferredProp, InferredSlot,
+    InferredToken, InferredTransition, InferredType, InferredTypeDecl, InferredTypeField,
+    InferredTypeSchema, InferredUnionBranch, InferredVariant, PropConstraints, PropUsage,
+    TokenCategory, TokenDependent, TypeOrigin,
 };
 pub use inspect::{
     inspect_node, inspect_node_with_registry, materialize_slot_fallback, InspectedNode,
