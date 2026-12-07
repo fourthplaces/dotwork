@@ -588,3 +588,27 @@ Make native Swift 6 + SwiftUI verification first-class in both the CLI and a sta
 
 ### Done when
 `pc-swift --typecheck <file.pc>` verifies emitted Swift 6 code directly on macOS and `examples/swiftui-showcase` compiles cleanly with `swift build` from `dotwork build`-generated artifacts.
+
+---
+
+## T35 — Framer-Style Reusable Cross-Platform Typography Inspector (Text Selection + Style Presets)
+**Priority:** P2 · **Size:** M  
+**Scope:** `examples/paperclip/typography-panel-mockup.pc`, `libs/html-host/src/htmlStyleSchema.ts`, `libs/ui/src/studio-ui.dotproj/pc/inspector-controls.pc`, `libs/ui/src/views/panels/InspectorView.tsx`, `libs/studio/src/containers/RightPanel.tsx`, `libs/rust/paperclip-native/src/{swift,compose}.rs`
+
+### Goal
+Wire up a single, reusable Framer-inspired **Typography** inspector component in the Right Sidebar that works natively when selecting `text` nodes (currently short-circuited by `if (node.kind === 'text') return []` in `htmlStyleSchema.ts`) as well as text-bearing containers, backed by a platform-agnostic Typography model portable across Web (HTML/CSS), Apple (SwiftUI), and Android (Jetpack Compose).
+
+### Design Reference
+- 4-artboard Paperclip mockup: `examples/paperclip/typography-panel-mockup.pc` (`TextSelectedPanel`, `TextStylePickerPopover`, `TypographyExpandedMore`, `CrossPlatformTargetMap`).
+
+### Requirements
+- **Enable `text` node styling in the Right Sidebar:** Remove the `node.kind === 'text'` early return in `buildHtmlStyleSections` (Paperclip's `ChildNode::Text` AST, evaluator, and CSS compiler already support `style { ... }` blocks with zero DSL changes). Selecting a `text` node shows focused `Content` + `Typography` controls (inheriting parent container font defaults as provenance until overridden).
+- **Framer 2-column Typography UI (`inspector-controls.pc` + `InspectorView.tsx`):**
+  - Primary rows (`74px` label | compact `28px` control): **Style** (reusable Text Style preset pill + `+ Style`), **Font** (with token autocomplete), **Weight**, **Color** (swatch + Figma Color Picker popover), **Size** (scrubbable number + inline slider), **Letter**, **Line**, and 4-way **Align** segmented control.
+  - Progressive disclosure `Decoration, Case & Truncate` tray: **Case** (`— | AA | aa | Aa`), **Italic** (`Normal | Italic`), **Decor** (`None | U | S`), and **Max Lines / Ellipsis** (`lineClamp`).
+  - Clear token (violet) and local-override (blue + `↺ Reset`) provenance states.
+- **Reusable Text Styles backed by Paperclip `style` mixins:** Popover listing project typography mixins (`Display / Hero`, `Heading / H2`, `Body / Regular`, etc.) with live `Aa` preview and `family · size · weight · line` summary, supporting Apply (`style extends`), `+ New Style`, and `Detach` with zero DSL changes.
+- **Cross-platform native emission (`paperclip-native`):** Emit portable typography declarations (`font` family/size/weight/lineHeight/letterSpacing, `color`, `textAlign`, `fontStyle`, `textDecoration`, `textTransform`, `lineClamp`) cleanly to SwiftUI (`.font`, `.kerning`, `.lineSpacing`, `.foregroundStyle`, `.multilineTextAlignment`, `.italic`, `.underline`, `.textCase`, `.lineLimit`) and Jetpack Compose (`TextStyle`, `maxLines`, `TextOverflow.Ellipsis`).
+
+### Done when
+Selecting any `text` node in Studio opens the Framer-style `Content` + `Typography` right-sidebar view, reusable Text Styles apply/create/detach cleanly via Paperclip `style` mixins with live provenance, and the exact same typography declarations emit cleanly across Web, SwiftUI, and Jetpack Compose.

@@ -1,0 +1,1376 @@
+target html
+
+/**
+ * Framer-Inspired Cross-Platform Typography Inspector — Paperclip Design Mockups.
+ *
+ * Reusable across Web (HTML/CSS), Apple (SwiftUI), and Android (Jetpack Compose).
+ * Open in Dotwork Studio to inspect all 4 artboards side by side:
+ *   1. TextSelectedPanel       — Default state when selecting a `text` node in the right sidebar
+ *   2. TextStylePickerPopover  — Reusable Text Style presets (backed by Paperclip `style` mixins)
+ *   3. TypographyExpandedMore  — Expanded `More` controls + override/token provenance states
+ *   4. CrossPlatformTargetMap  — 1:1 portable mapping to Web CSS, SwiftUI, and Jetpack Compose
+ */
+
+public token {
+  // Surfaces & Borders (matching Dotwork Studio flat shadow-free Panel chrome)
+  canvasBg: #09090c
+  panelBg: #0d0f14
+  popoverBg: #14161e
+  surface: rgba(255, 255, 255, 0.045)
+  surfaceStrong: rgba(255, 255, 255, 0.085)
+  surfaceHover: rgba(255, 255, 255, 0.07)
+  border: rgba(236, 235, 230, 0.085)
+  borderStrong: rgba(236, 235, 230, 0.16)
+
+  // Ink & Accents
+  ink: #f0efe9
+  prose: rgba(240, 239, 233, 0.86)
+  muted: rgba(240, 239, 233, 0.54)
+  faint: rgba(240, 239, 233, 0.34)
+  accent: #818cf8
+  accentSoft: rgba(129, 140, 248, 0.14)
+  accentBorder: rgba(129, 140, 248, 0.4)
+  tokenInk: #dfc3ff
+  tokenSoft: rgba(167, 139, 250, 0.14)
+  tokenBorder: rgba(167, 139, 250, 0.36)
+  overrideInk: #93c5fd
+  overrideSoft: rgba(96, 149, 255, 0.14)
+  overrideBorder: rgba(96, 149, 255, 0.36)
+  mint: #6ee7b7
+  mintSoft: rgba(110, 231, 183, 0.12)
+  amber: #fbbf24
+
+  // Spacing Scale
+  space01: 2px
+  space02: 4px
+  space03: 8px
+  space04: 12px
+  space05: 16px
+
+  // Radii & Typography
+  radiusSm: 6px
+  radiusMd: 8px
+  radiusPanel: 14px
+  fontSans: "'Geist', -apple-system, BlinkMacSystemFont, 'Inter', sans-serif"
+  fontMono: "'Geist Mono', ui-monospace, SFMono-Regular, Menlo, monospace"
+}
+
+// ── Shared Mixins ──
+
+style panelShell {
+  width: 300px
+  background: var(panelBg)
+  border: 1px solid var(borderStrong)
+  borderRadius: var(radiusPanel)
+  color: var(ink)
+  fontFamily: var(fontSans)
+  display: flex
+  flexDirection: column
+  overflow: hidden
+}
+
+style fieldBox {
+  height: 28px
+  padding: 0 9px
+  borderRadius: var(radiusSm)
+  border: 1px solid var(border)
+  background: var(surface)
+  color: var(ink)
+  fontSize: 12px
+  display: flex
+  alignItems: center
+  justifyContent: space-between
+  gap: 6px
+  boxSizing: border-box
+}
+
+style segGroup {
+  height: 28px
+  padding: 2px
+  borderRadius: var(radiusSm)
+  border: 1px solid var(border)
+  background: rgba(255, 255, 255, 0.03)
+  display: grid
+  gap: 2px
+  boxSizing: border-box
+}
+
+style segItem {
+  borderRadius: 4px
+  display: flex
+  alignItems: center
+  justifyContent: center
+  fontSize: 11.5px
+  fontWeight: 500
+  color: var(muted)
+}
+
+style segItemActive {
+  borderRadius: 4px
+  background: var(surfaceStrong)
+  color: var(ink)
+  display: flex
+  alignItems: center
+  justifyContent: center
+  fontSize: 11.5px
+  fontWeight: 600
+}
+
+// ── Reusable Inspector Primitives ──
+
+public component FramerPropRow {
+  variant overridden
+  variant tokenized
+
+  render div root {
+    style {
+      display: grid
+      gridTemplateColumns: "74px 1fr"
+      alignItems: center
+      gap: 8px
+      minHeight: 28px
+    }
+
+    div labelWrap {
+      style {
+        display: flex
+        alignItems: center
+        gap: 5px
+        minWidth: 0
+      }
+
+      span labelText {
+        style {
+          fontSize: 12px
+          fontWeight: 450
+          color: var(muted)
+          whiteSpace: nowrap
+          overflow: hidden
+          textOverflow: ellipsis
+        }
+        style variant overridden {
+          color: var(overrideInk)
+        }
+        style variant tokenized {
+          color: var(tokenInk)
+        }
+        slot label {
+          text "Property"
+        }
+      }
+    }
+
+    div controlWrap {
+      style {
+        minWidth: 0
+        display: flex
+        alignItems: center
+        gap: 6px
+      }
+      slot control
+    }
+  }
+}
+
+public component NumericPill {
+  variant tokenized
+  variant overridden
+
+  render div root {
+    style extends fieldBox {
+      flex: 1
+      minWidth: 0
+      padding: { top: 0, right: 7px, bottom: 0, left: 8px }
+    }
+    style variant tokenized {
+      background: var(tokenSoft)
+      borderColor: var(tokenBorder)
+    }
+    style variant overridden {
+      borderColor: var(overrideBorder)
+    }
+
+    span val {
+      style {
+        fontSize: 12px
+        fontWeight: 500
+        color: var(ink)
+        fontVariantNumeric: tabular-nums
+        overflow: hidden
+        textOverflow: ellipsis
+        whiteSpace: nowrap
+      }
+      style variant tokenized {
+        color: var(tokenInk)
+        fontFamily: var(fontMono)
+        fontSize: 11px
+      }
+      slot value {
+        text "16"
+      }
+    }
+
+    span unit {
+      style {
+        fontSize: 10.5px
+        color: var(faint)
+        flexShrink: 0
+      }
+      slot unit {
+        text "px"
+      }
+    }
+  }
+}
+
+public component StylePresetRow {
+  variant active
+
+  render div root {
+    style {
+      display: flex
+      alignItems: center
+      gap: 10px
+      padding: { top: 7px, right: 10px, bottom: 7px, left: 10px }
+      borderRadius: 7px
+      cursor: pointer
+    }
+    style variant active {
+      background: var(accentSoft)
+    }
+
+    div glyphBox {
+      style {
+        width: 30px
+        height: 30px
+        borderRadius: 6px
+        background: rgba(255, 255, 255, 0.05)
+        border: 1px solid var(border)
+        display: flex
+        alignItems: center
+        justifyContent: center
+        flexShrink: 0
+        color: var(ink)
+      }
+      style variant active {
+        background: rgba(129, 140, 248, 0.2)
+        borderColor: var(accentBorder)
+      }
+      slot glyph {
+        text "Aa"
+      }
+    }
+
+    div info {
+      style {
+        flex: 1
+        minWidth: 0
+        display: flex
+        flexDirection: column
+        gap: 2px
+      }
+      span name {
+        style {
+          fontSize: 12.5px
+          fontWeight: 550
+          color: var(ink)
+          lineHeight: 1.2
+        }
+        slot name {
+          text "Heading / H2"
+        }
+      }
+      span spec {
+        style {
+          fontSize: 10.5px
+          fontFamily: var(fontMono)
+          color: var(muted)
+          lineHeight: 1.2
+        }
+        slot spec {
+          text "Geist · 24 · 600 · 1.2"
+        }
+      }
+    }
+
+    span check {
+      style {
+        fontSize: 12px
+        color: var(accent)
+        flexShrink: 0
+      }
+      slot check
+    }
+  }
+}
+
+// ============================================================================
+// ARTBOARD 1 — Default State When Selecting a `text` Element in Right Sidebar
+// ============================================================================
+
+/**
+ * Artboard 1: Framer-Style Typography Section (Text Element Selected)
+ * Shows selecting `text {title}` directly in Layers or Canvas:
+ *   - Reusable Text Style preset pill at top (`Heading / H2`)
+ *   - Inline Content binding row (`{title}`)
+ *   - Clean 2-column Framer grid: Font, Weight, Color, Size, Letter + Line, Align
+ *   - Progressive disclosure `More ▸` for Case, Decoration, Italic, Truncate
+ * @frame(x: 40, y: 40, width: 300, height: 540)
+ */
+public component TextSelectedPanel {
+  render aside panel {
+    style extends panelShell {}
+
+    // Right Panel Top Tabs
+    div tabsHead {
+      style {
+        height: 44px
+        padding: { top: 0, right: 12px, bottom: 0, left: 14px }
+        borderBottom: 1px solid var(border)
+        display: flex
+        alignItems: center
+        justifyContent: space-between
+      }
+      div tabs {
+        style {
+          display: flex
+          alignItems: center
+          gap: 16px
+          height: 100%
+        }
+        span tabActive {
+          style {
+            fontSize: 12.5px
+            fontWeight: 600
+            color: var(ink)
+            height: 100%
+            display: inline-flex
+            alignItems: center
+            borderBottom: 2px solid var(ink)
+            boxSizing: border-box
+          }
+          text "Design"
+        }
+        span tabProps {
+          style {
+            fontSize: 12.5px
+            fontWeight: 480
+            color: var(muted)
+          }
+          text "Properties"
+        }
+        span tabChat {
+          style {
+            fontSize: 12.5px
+            fontWeight: 480
+            color: var(muted)
+          }
+          text "Chat"
+        }
+      }
+    }
+
+    // Selected Text Node Context Bar
+    div scopeBar {
+      style {
+        padding: { top: 9px, right: 14px, bottom: 9px, left: 14px }
+        borderBottom: 1px solid var(border)
+        display: flex
+        alignItems: center
+        justifyContent: space-between
+        gap: 8px
+      }
+      div scopeLeft {
+        style {
+          display: flex
+          alignItems: center
+          gap: 7px
+        }
+        span textBadge {
+          style {
+            width: 20px
+            height: 20px
+            borderRadius: 5px
+            background: var(surfaceStrong)
+            color: var(ink)
+            fontSize: 11px
+            fontWeight: 650
+            display: inline-flex
+            alignItems: center
+            justifyContent: center
+          }
+          text "T"
+        }
+        span nodeName {
+          style {
+            fontSize: 12.5px
+            fontWeight: 560
+            color: var(ink)
+          }
+          text "title"
+        }
+      }
+      span targetPill {
+        style {
+          fontSize: 10.5px
+          fontFamily: var(fontMono)
+          color: var(muted)
+          padding: { top: 2px, right: 6px, bottom: 2px, left: 6px }
+          borderRadius: 5px
+          background: rgba(255, 255, 255, 0.04)
+          border: 1px solid var(border)
+        }
+        text "Text"
+      }
+    }
+
+    // Content Section (Text Value / Prop Binding)
+    div contentSec {
+      style {
+        padding: { top: 12px, right: 14px, bottom: 12px, left: 14px }
+        borderBottom: 1px solid var(border)
+        display: flex
+        flexDirection: column
+        gap: 8px
+      }
+      FramerPropRow {
+        insert label {
+          text "Content"
+        }
+        insert control {
+          div contentField {
+            style extends fieldBox {
+              flex: 1
+            }
+            span exprChip {
+              style {
+                fontFamily: var(fontMono)
+                fontSize: 11px
+                color: var(tokenInk)
+                background: var(tokenSoft)
+                border: 1px solid var(tokenBorder)
+                padding: { top: 1px, right: 6px, bottom: 1px, left: 6px }
+                borderRadius: 4px
+              }
+              text "{title}"
+            }
+            span bindIcon {
+              style {
+                fontSize: 10.5px
+                color: var(faint)
+              }
+              text "fx"
+            }
+          }
+        }
+      }
+    }
+
+    // Typography Section (Framer-Style Reusable Component)
+    div typoSec {
+      style {
+        padding: { top: 12px, right: 14px, bottom: 14px, left: 14px }
+        display: flex
+        flexDirection: column
+        gap: 10px
+      }
+
+      // Section Header
+      div secHead {
+        style {
+          display: flex
+          alignItems: center
+          justifyContent: space-between
+        }
+        span secTitle {
+          style {
+            fontSize: 12px
+            fontWeight: 600
+            letterSpacing: -0.01em
+            color: var(ink)
+          }
+          text "Typography"
+        }
+        span addStyleBtn {
+          style {
+            fontSize: 11px
+            color: var(muted)
+            padding: { top: 2px, right: 6px, bottom: 2px, left: 6px }
+            borderRadius: 5px
+            background: rgba(255, 255, 255, 0.04)
+          }
+          text "+ Style"
+        }
+      }
+
+      // 1. Reusable Text Style Preset (Framer signature row)
+      FramerPropRow(tokenized: true) {
+        insert label {
+          text "Style"
+        }
+        insert control {
+          div stylePill {
+            style extends fieldBox {
+              flex: 1
+              background: var(tokenSoft)
+              borderColor: var(tokenBorder)
+            }
+            div styleLeft {
+              style {
+                display: flex
+                alignItems: center
+                gap: 6px
+                minWidth: 0
+              }
+              span aa {
+                style {
+                  fontSize: 11px
+                  fontWeight: 650
+                  color: var(tokenInk)
+                }
+                text "Aa"
+              }
+              span presetName {
+                style {
+                  fontSize: 12px
+                  fontWeight: 540
+                  color: var(ink)
+                  whiteSpace: nowrap
+                  overflow: hidden
+                  textOverflow: ellipsis
+                }
+                text "Heading / H2"
+              }
+            }
+            span chev {
+              style {
+                fontSize: 10px
+                color: var(tokenInk)
+              }
+              text "▾"
+            }
+          }
+        }
+      }
+
+      // 2. Font Family
+      FramerPropRow {
+        insert label {
+          text "Font"
+        }
+        insert control {
+          div fontBox {
+            style extends fieldBox {
+              flex: 1
+            }
+            span fontName {
+              style {
+                fontSize: 12px
+                fontWeight: 500
+                color: var(ink)
+              }
+              text "Geist"
+            }
+            span chev {
+              style {
+                fontSize: 10px
+                color: var(faint)
+              }
+              text "▾"
+            }
+          }
+        }
+      }
+
+      // 3. Weight
+      FramerPropRow {
+        insert label {
+          text "Weight"
+        }
+        insert control {
+          div weightBox {
+            style extends fieldBox {
+              flex: 1
+            }
+            span weightVal {
+              style {
+                fontSize: 12px
+                fontWeight: 500
+                color: var(ink)
+              }
+              text "SemiBold"
+            }
+            span weightNum {
+              style {
+                fontSize: 10.5px
+                fontFamily: var(fontMono)
+                color: var(faint)
+              }
+              text "600 ▾"
+            }
+          }
+        }
+      }
+
+      // 4. Color (Token Swatch + Hex)
+      FramerPropRow(tokenized: true) {
+        insert label {
+          text "Color"
+        }
+        insert control {
+          div colorBox {
+            style extends fieldBox {
+              flex: 1
+            }
+            div swatchGroup {
+              style {
+                display: flex
+                alignItems: center
+                gap: 7px
+              }
+              span swatch {
+                style {
+                  width: 14px
+                  height: 14px
+                  borderRadius: 4px
+                  background: #f0efe9
+                  border: 1px solid rgba(255, 255, 255, 0.22)
+                  flexShrink: 0
+                }
+              }
+              span colorTok {
+                style {
+                  fontSize: 11.5px
+                  fontFamily: var(fontMono)
+                  color: var(tokenInk)
+                }
+                text "theme.ink"
+              }
+            }
+            span opacity {
+              style {
+                fontSize: 10.5px
+                color: var(faint)
+                fontVariantNumeric: tabular-nums
+              }
+              text "100%"
+            }
+          }
+        }
+      }
+
+      // 5. Size (Framer-style number pill + subtle scrub bar)
+      FramerPropRow {
+        insert label {
+          text "Size"
+        }
+        insert control {
+          NumericPill {
+            insert value {
+              text "24"
+            }
+            insert unit {
+              text "px"
+            }
+          }
+          div sizeSlider {
+            style {
+              flex: 1
+              height: 28px
+              display: flex
+              alignItems: center
+              padding: { top: 0, right: 2px, bottom: 0, left: 2px }
+            }
+            div track {
+              style {
+                width: 100%
+                height: 3px
+                borderRadius: 999px
+                background: rgba(255, 255, 255, 0.1)
+                position: relative
+              }
+              div fill {
+                style {
+                  width: 34%
+                  height: 100%
+                  borderRadius: 999px
+                  background: var(ink)
+                }
+              }
+              div thumb {
+                style {
+                  position: absolute
+                  left: 34%
+                  top: -4px
+                  width: 11px
+                  height: 11px
+                  borderRadius: 999px
+                  background: var(ink)
+                  transform: translateX(-50%)
+                }
+              }
+            }
+          }
+        }
+      }
+
+      // 6. Letter Spacing
+      FramerPropRow {
+        insert label {
+          text "Letter"
+        }
+        insert control {
+          NumericPill {
+            insert value {
+              text "-0.02"
+            }
+            insert unit {
+              text "em"
+            }
+          }
+        }
+      }
+
+      // 7. Line Height
+      FramerPropRow {
+        insert label {
+          text "Line"
+        }
+        insert control {
+          NumericPill {
+            insert value {
+              text "1.25"
+            }
+            insert unit {
+              text "×"
+            }
+          }
+        }
+      }
+
+      // 8. Alignment (4-way Segmented Icon Control)
+      FramerPropRow {
+        insert label {
+          text "Align"
+        }
+        insert control {
+          div alignSeg {
+            style extends segGroup {
+              flex: 1
+              gridTemplateColumns: "repeat(4, 1fr)"
+            }
+            div alLeft {
+              style extends segItemActive {}
+              text "≡"
+            }
+            div alCenter {
+              style extends segItem {}
+              text "≣"
+            }
+            div alRight {
+              style extends segItem {}
+              text "≡"
+            }
+            div alJust {
+              style extends segItem {}
+              text "☰"
+            }
+          }
+        }
+      }
+
+      // 9. Progressive Disclosure Footer (`More`)
+      div moreBar {
+        style {
+          marginTop: 2px
+          paddingTop: 10px
+          borderTop: 1px solid var(border)
+          display: flex
+          alignItems: center
+          justifyContent: space-between
+        }
+        span moreLabel {
+          style {
+            fontSize: 11.5px
+            fontWeight: 500
+            color: var(muted)
+          }
+          text "Decoration, Case & Truncate"
+        }
+        span moreChev {
+          style {
+            fontSize: 11px
+            color: var(faint)
+          }
+          text "▸"
+        }
+      }
+    }
+  }
+}
+
+// ============================================================================
+// ARTBOARD 2 — Reusable Text Style Picker Popover (Framer `Styles` Model)
+// ============================================================================
+
+/**
+ * Artboard 2: Reusable Cross-Platform Text Styles Picker Popover
+ * Docked left of the Right Sidebar when clicking the `Style` row.
+ * Each preset is a Paperclip `style` mixin usable across Web, SwiftUI, and Compose.
+ * @frame(x: 380, y: 40, width: 280, height: 420)
+ */
+public component TextStylePickerPopover {
+  render div pop {
+    style {
+      width: 280px
+      background: var(popoverBg)
+      border: 1px solid var(borderStrong)
+      borderRadius: 12px
+      color: var(ink)
+      fontFamily: var(fontSans)
+      display: flex
+      flexDirection: column
+      overflow: hidden
+    }
+
+    div head {
+      style {
+        padding: { top: 10px, right: 12px, bottom: 10px, left: 12px }
+        borderBottom: 1px solid var(border)
+        display: flex
+        alignItems: center
+        justifyContent: space-between
+      }
+      span title {
+        style {
+          fontSize: 12px
+          fontWeight: 600
+          color: var(ink)
+        }
+        text "Text Styles"
+      }
+      span newBtn {
+        style {
+          fontSize: 11px
+          fontWeight: 550
+          color: var(accent)
+          padding: { top: 3px, right: 8px, bottom: 3px, left: 8px }
+          borderRadius: 5px
+          background: var(accentSoft)
+        }
+        text "+ New Style"
+      }
+    }
+
+    div searchWrap {
+      style {
+        padding: { top: 8px, right: 10px, bottom: 4px, left: 10px }
+      }
+      div searchInput {
+        style extends fieldBox {
+          color: var(faint)
+        }
+        text "Filter text styles…"
+      }
+    }
+
+    div list {
+      style {
+        padding: { top: 4px, right: 6px, bottom: 8px, left: 6px }
+        display: flex
+        flexDirection: column
+        gap: 2px
+      }
+
+      StylePresetRow {
+        insert glyph {
+          span g {
+            style {
+              fontSize: 15px
+              fontWeight: 700
+              letterSpacing: -0.03em
+            }
+            text "Aa"
+          }
+        }
+        insert name { text "Display / Hero" }
+        insert spec { text "Geist · 40 · 700 · 1.1" }
+      }
+
+      StylePresetRow {
+        insert glyph {
+          span g {
+            style {
+              fontSize: 14px
+              fontWeight: 650
+              letterSpacing: -0.02em
+            }
+            text "Aa"
+          }
+        }
+        insert name { text "Heading / H1" }
+        insert spec { text "Geist · 32 · 650 · 1.15" }
+      }
+
+      StylePresetRow(active: true) {
+        insert glyph {
+          span g {
+            style {
+              fontSize: 13px
+              fontWeight: 600
+              letterSpacing: -0.02em
+            }
+            text "Aa"
+          }
+        }
+        insert name { text "Heading / H2" }
+        insert spec { text "Geist · 24 · 600 · 1.25" }
+        insert check { text "✓" }
+      }
+
+      StylePresetRow {
+        insert glyph {
+          span g {
+            style {
+              fontSize: 12px
+              fontWeight: 450
+            }
+            text "Aa"
+          }
+        }
+        insert name { text "Body / Regular" }
+        insert spec { text "Geist · 14 · 450 · 1.5" }
+      }
+
+      StylePresetRow {
+        insert glyph {
+          span g {
+            style {
+              fontSize: 11px
+              fontWeight: 500
+              fontFamily: var(fontMono)
+            }
+            text "Aa"
+          }
+        }
+        insert name { text "Caption / Mono" }
+        insert spec { text "Geist Mono · 11 · 500 · 1.4" }
+      }
+    }
+
+    div foot {
+      style {
+        padding: { top: 8px, right: 12px, bottom: 9px, left: 12px }
+        borderTop: 1px solid var(border)
+        display: flex
+        alignItems: center
+        justifyContent: space-between
+      }
+      span hint {
+        style {
+          fontSize: 11px
+          color: var(faint)
+        }
+        text "Backed by style mixins"
+      }
+      span detach {
+        style {
+          fontSize: 11px
+          color: var(muted)
+        }
+        text "Detach"
+      }
+    }
+  }
+}
+
+// ============================================================================
+// ARTBOARD 3 — Expanded `More` Controls + Local Override Provenance
+// ============================================================================
+
+/**
+ * Artboard 3: Expanded `More` Options & Override Provenance
+ * Shows local overrides on top of a linked Text Style (`Heading / H2 · edited`)
+ * plus cross-platform Case, Style, Decoration, and Line-Limit Truncation.
+ * @frame(x: 700, y: 40, width: 300, height: 470)
+ */
+public component TypographyExpandedMore {
+  render aside panel {
+    style extends panelShell {}
+
+    div typoSec {
+      style {
+        padding: { top: 14px, right: 14px, bottom: 14px, left: 14px }
+        display: flex
+        flexDirection: column
+        gap: 10px
+      }
+
+      div secHead {
+        style {
+          display: flex
+          alignItems: center
+          justifyContent: space-between
+        }
+        div titleLeft {
+          style {
+            display: flex
+            alignItems: center
+            gap: 6px
+          }
+          span secTitle {
+            style {
+              fontSize: 12px
+              fontWeight: 600
+              color: var(ink)
+            }
+            text "Typography"
+          }
+          span editedPill {
+            style {
+              fontSize: 10px
+              fontWeight: 550
+              color: var(overrideInk)
+              background: var(overrideSoft)
+              border: 1px solid var(overrideBorder)
+              padding: { top: 1px, right: 6px, bottom: 1px, left: 6px }
+              borderRadius: 999px
+            }
+            text "2 overrides"
+          }
+        }
+        span resetBtn {
+          style {
+            fontSize: 11px
+            color: var(overrideInk)
+          }
+          text "↺ Reset"
+        }
+      }
+
+      // Overridden Color Row
+      FramerPropRow(overridden: true) {
+        insert label { text "Color" }
+        insert control {
+          div colorBox {
+            style extends fieldBox {
+              flex: 1
+              borderColor: var(overrideBorder)
+            }
+            div left {
+              style {
+                display: flex
+                alignItems: center
+                gap: 7px
+              }
+              span sw {
+                style {
+                  width: 14px
+                  height: 14px
+                  borderRadius: 4px
+                  background: #818cf8
+                }
+              }
+              span hex {
+                style {
+                  fontSize: 12px
+                  fontFamily: var(fontMono)
+                  color: var(ink)
+                }
+                text "#818cf8"
+              }
+            }
+            span op {
+              style {
+                fontSize: 10.5px
+                color: var(faint)
+              }
+              text "100%"
+            }
+          }
+        }
+      }
+
+      // Token-bound Size Row
+      FramerPropRow(tokenized: true) {
+        insert label { text "Size" }
+        insert control {
+          NumericPill(tokenized: true) {
+            insert value { text "theme.textLg" }
+            insert unit { text "18px" }
+          }
+        }
+      }
+
+      // Expanded `More` Divider
+      div moreHead {
+        style {
+          marginTop: 4px
+          paddingTop: 10px
+          borderTop: 1px solid var(border)
+          display: flex
+          alignItems: center
+          justifyContent: space-between
+        }
+        span lbl {
+          style {
+            fontSize: 11.5px
+            fontWeight: 550
+            color: var(prose)
+          }
+          text "Decoration, Case & Truncate"
+        }
+        span chev {
+          style {
+            fontSize: 11px
+            color: var(muted)
+          }
+          text "▾"
+        }
+      }
+
+      // Transform / Case
+      FramerPropRow(overridden: true) {
+        insert label { text "Case" }
+        insert control {
+          div caseSeg {
+            style extends segGroup {
+              flex: 1
+              gridTemplateColumns: "repeat(4, 1fr)"
+            }
+            div c0 {
+              style extends segItem {}
+              text "—"
+            }
+            div c1 {
+              style extends segItemActive {}
+              text "AA"
+            }
+            div c2 {
+              style extends segItem {}
+              text "aa"
+            }
+            div c3 {
+              style extends segItem {}
+              text "Aa"
+            }
+          }
+        }
+      }
+
+      // Style (Regular / Italic)
+      FramerPropRow {
+        insert label { text "Italic" }
+        insert control {
+          div styleSeg {
+            style extends segGroup {
+              flex: 1
+              gridTemplateColumns: "repeat(2, 1fr)"
+            }
+            div s0 {
+              style extends segItemActive {}
+              text "Normal"
+            }
+            div s1 {
+              style extends segItem { fontStyle: italic }
+              text "Italic"
+            }
+          }
+        }
+      }
+
+      // Decoration
+      FramerPropRow {
+        insert label { text "Decor" }
+        insert control {
+          div decSeg {
+            style extends segGroup {
+              flex: 1
+              gridTemplateColumns: "repeat(3, 1fr)"
+            }
+            div d0 {
+              style extends segItemActive {}
+              text "None"
+            }
+            div d1 {
+              style extends segItem { textDecoration: underline }
+              text "U"
+            }
+            div d2 {
+              style extends segItem { textDecoration: line-through }
+              text "S"
+            }
+          }
+        }
+      }
+
+      // Truncate / Max Lines (Universal: CSS line-clamp, SwiftUI .lineLimit, Compose maxLines)
+      FramerPropRow {
+        insert label { text "Max Lines" }
+        insert control {
+          NumericPill {
+            insert value { text "2" }
+            insert unit { text "lines" }
+          }
+          div truncChip {
+            style extends fieldBox {
+              padding: { top: 0, right: 8px, bottom: 0, left: 8px }
+              background: var(surfaceStrong)
+              color: var(ink)
+              fontSize: 11px
+              fontWeight: 550
+            }
+            text "Ellipsis …"
+          }
+        }
+      }
+    }
+  }
+}
+
+// ============================================================================
+// ARTBOARD 4 — Cross-Platform Target Portability Matrix
+// ============================================================================
+
+/**
+ * Artboard 4: One Portable Typography Model -> Web, SwiftUI, Jetpack Compose
+ * Demonstrates that every primary control in the Framer-style Typography component
+ * maps cleanly with zero platform leakage across all Dotwork targets.
+ * @frame(x: 1040, y: 40, width: 340, height: 500)
+ */
+public component CrossPlatformTargetMap {
+  render aside panel {
+    style extends panelShell { width: 340px }
+
+    div head {
+      style {
+        padding: { top: 12px, right: 14px, bottom: 12px, left: 14px }
+        borderBottom: 1px solid var(border)
+        display: flex
+        alignItems: center
+        justifyContent: space-between
+      }
+      span title {
+        style {
+          fontSize: 12.5px
+          fontWeight: 600
+          color: var(ink)
+        }
+        text "Portable Typography -> Targets"
+      }
+      span badge {
+        style {
+          fontSize: 10px
+          fontWeight: 600
+          color: var(mint)
+          background: var(mintSoft)
+          padding: { top: 2px, right: 7px, bottom: 2px, left: 7px }
+          borderRadius: 999px
+        }
+        text "1 Model · 3 Targets"
+      }
+    }
+
+    div body {
+      style {
+        padding: 14px
+        display: flex
+        flexDirection: column
+        gap: 12px
+      }
+
+      // Web CSS Card
+      div webCard {
+        style {
+          padding: 11px
+          borderRadius: 9px
+          background: var(surface)
+          border: 1px solid var(border)
+          display: flex
+          flexDirection: column
+          gap: 6px
+        }
+        span h {
+          style {
+            fontSize: 11px
+            fontWeight: 600
+            color: var(ink)
+          }
+          text "Web · HTML / CSS"
+        }
+        span code {
+          style {
+            fontSize: 10.5px
+            fontFamily: var(fontMono)
+            color: var(muted)
+            lineHeight: 1.55
+            whiteSpace: pre-wrap
+          }
+          text "font: { family: Geist, size: 24px, weight: 600 }\nlineHeight: 1.25  letterSpacing: -0.02em\ncolor: theme.ink  textAlign: left  lineClamp: 2"
+        }
+      }
+
+      // Apple SwiftUI Card
+      div swiftCard {
+        style {
+          padding: 11px
+          borderRadius: 9px
+          background: var(surface)
+          border: 1px solid var(border)
+          display: flex
+          flexDirection: column
+          gap: 6px
+        }
+        span h {
+          style {
+            fontSize: 11px
+            fontWeight: 600
+            color: #93c5fd
+          }
+          text "Apple · SwiftUI"
+        }
+        span code {
+          style {
+            fontSize: 10.5px
+            fontFamily: var(fontMono)
+            color: var(muted)
+            lineHeight: 1.55
+            whiteSpace: pre-wrap
+          }
+          text ".font(.custom(\"Geist\", size: 24).weight(.semibold))\n.kerning(-0.48)  .lineSpacing(6)\n.foregroundStyle(Theme.ink)  .lineLimit(2)"
+        }
+      }
+
+      // Android Compose Card
+      div composeCard {
+        style {
+          padding: 11px
+          borderRadius: 9px
+          background: var(surface)
+          border: 1px solid var(border)
+          display: flex
+          flexDirection: column
+          gap: 6px
+        }
+        span h {
+          style {
+            fontSize: 11px
+            fontWeight: 600
+            color: var(mint)
+          }
+          text "Android · Jetpack Compose"
+        }
+        span code {
+          style {
+            fontSize: 10.5px
+            fontFamily: var(fontMono)
+            color: var(muted)
+            lineHeight: 1.55
+            whiteSpace: pre-wrap
+          }
+          text "TextStyle(fontFamily = Geist, fontSize = 24.sp,\n  fontWeight = SemiBold, lineHeight = 30.sp,\n  letterSpacing = (-0.02).em, color = Theme.ink)"
+        }
+      }
+    }
+  }
+}
