@@ -11,7 +11,8 @@ use gpui::{
     Styled, div, point, px, size,
 };
 use native_gpui::tokens::{SystemColor, system_color};
-use std::cell::Cell;
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use crate::transition::{EASE_Y, Kind, Transition};
@@ -24,11 +25,12 @@ const DOT: f32 = 10.;
 /// Tangent lines stop this short of the handle's center, so they don't cross its ring.
 const TANGENT_GAP: f32 = 5.;
 
-/// What a handle drag carries: which handle, 0 or 1.
-pub struct Handle(usize);
+/// What a handle drag carries: the graph's key and which handle, 0 or 1.
+pub struct Handle(String, usize);
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Press {
+    key: String,
     handle: usize,
     start: [f64; 4],
     unit: f32,
@@ -36,13 +38,13 @@ struct Press {
 }
 
 thread_local! {
-    /// The graph's bounds as last painted.
-    static BOUNDS: Cell<Option<Bounds<Pixels>>> = const { Cell::new(None) };
-    static HOVER: Cell<Option<usize>> = const { Cell::new(None) };
+    /// Each graph's bounds as last painted.
+    static BOUNDS: RefCell<HashMap<String, Bounds<Pixels>>> = RefCell::new(HashMap::new());
+    static HOVER: RefCell<Option<(String, usize)>> = const { RefCell::new(None) };
     /// Where the pointer went down on a handle, until a drag takes it over.
-    static DOWN: Cell<Option<Press>> = const { Cell::new(None) };
+    static DOWN: RefCell<Option<Press>> = const { RefCell::new(None) };
     /// The handle being dragged.
-    static PRESS: Cell<Option<Press>> = const { Cell::new(None) };
+    static PRESS: RefCell<Option<Press>> = const { RefCell::new(None) };
 }
 
 /// The 0-1 square inside a `w`×`h` graph holding values from `lo` to `hi`.
@@ -86,18 +88,20 @@ fn round2(v: f64) -> f64 {
     (v * 100.).round() / 100.
 }
 
-/// The graph for `t`. In Easing, dragging a handle calls `on_ease` with the new four numbers.
-pub fn graph(t: Transition, cx: &App, on_ease: impl Fn([f64; 4], &mut App) + 'static) -> AnyElement {
+/// The graph for `t`, kept apart from others by `key`. In Easing, dragging a handle calls
+/// `on_ease` with the new four numbers.
+pub fn graph(key: &str, t: Transition, cx: &App, on_ease: impl Fn([f64; 4], &mut App) + 'static) -> AnyElement {
     if !cx.has_active_drag() {
         PRESS.set(None);
     }
-    let dragging = PRESS.get().map(|p| p.handle);
-    let width = BOUNDS.get().map_or(268., |b| f32::from(b.size.width));
+    let dragging = PRESS.with_borrow(|p| p.as_ref().filter(|p| p.key == key).map(|p| p.handle));
+    let hover = HOVER.with_borrow(|h| h.as_ref().filter(|(k, _)| k == key).map(|(_, i)| *i));
+    let width = BOUNDS.with_borrow(|b| b.get(key).map_or(268., |b| f32::from(b.size.width)));
     let (lo, hi) = extent(t);
     let fit = Fit::new(width, HEIGHT, lo, hi);
 
     let mut el = div()
-        .id("curve-graph")
+        .id(gpui::SharedString::from(format!("curve-graph-{key}")))
         .relative()
         .w_full()
         .h(px(HEIGHT))
@@ -106,8 +110,11 @@ pub fn graph(t: Transition, cx: &App, on_ease: impl Fn([f64; 4], &mut App) + 'st
         .bg(system_color(SystemColor::TertiarySystemFill))
         .child(
             gpui::canvas(
-                |b, _, _| BOUNDS.set(Some(b)),
-                move |b, _, window, _| paint(t, b, Fit::new(f32::from(b.size.width), HEIGHT, lo, hi), dragging, window),
+                {
+                    let key = key.to_owned();
+                    move |b, _, _| BOUNDS.with_borrow_mut(|m| { m.insert(key, b); })
+                },
+                move |b, _, window, _| paint(t, b, Fit::new(f32::from(b.size.width), HEIGHT, lo, hi), dragging, hover, window),
             )
             .absolute()
             .size_full(),
@@ -116,9 +123,10 @@ pub fn graph(t: Transition, cx: &App, on_ease: impl Fn([f64; 4], &mut App) + 'st
     if t.kind == Kind::Easing {
         for i in 0..2 {
             let c = fit.at(t.ease[i * 2], t.ease[i * 2 + 1]);
+            let (hk, dk) = (key.to_owned(), key.to_owned());
             el = el.child(
                 div()
-                    .id(("curve-handle", i))
+                    .id(gpui::SharedString::from(format!("curve-handle-{key}-{i}")))
                     .absolute()
                     .left(c.x - px(HIT / 2.))
                     .top(c.y - px(HIT / 2.))
@@ -126,18 +134,20 @@ pub fn graph(t: Transition, cx: &App, on_ease: impl Fn([f64; 4], &mut App) + 'st
                     .rounded_full()
                     .cursor(if dragging == Some(i) { gpui::CursorStyle::ClosedHand } else { gpui::CursorStyle::OpenHand })
                     .on_hover(move |over, window, _| {
-                        if *over {
-                            HOVER.set(Some(i));
-                        } else if HOVER.get() == Some(i) {
-                            HOVER.set(None);
-                        }
+                        HOVER.with_borrow_mut(|h| {
+                            if *over {
+                                *h = Some((hk.clone(), i));
+                            } else if h.as_ref().is_some_and(|(k, j)| *k == hk && *j == i) {
+                                *h = None;
+                            }
+                        });
                         window.refresh();
                     })
                     .on_mouse_down(gpui::MouseButton::Left, move |e, _, cx| {
-                        DOWN.set(Some(Press { handle: i, start: t.ease, unit: fit.unit, at: e.position }));
+                        DOWN.set(Some(Press { key: dk.clone(), handle: i, start: t.ease, unit: fit.unit, at: e.position }));
                         cx.stop_propagation();
                     })
-                    .on_drag(Handle(i), |_, _, _, cx| {
+                    .on_drag(Handle(key.to_owned(), i), |_, _, _, cx| {
                         PRESS.set(DOWN.take());
                         cx.new(|_| crate::inspector::NoGhost)
                     }),
@@ -145,8 +155,9 @@ pub fn graph(t: Transition, cx: &App, on_ease: impl Fn([f64; 4], &mut App) + 'st
         }
         let on_ease = Rc::new(on_ease);
         el = el.on_drag_move::<Handle>(move |e, window, cx| {
-            let Some(p) = PRESS.get() else { return };
-            if e.drag(cx).0 != p.handle {
+            let Some(p) = PRESS.with_borrow(Clone::clone) else { return };
+            let d = e.drag(cx);
+            if d.0 != p.key || d.1 != p.handle {
                 return;
             }
             if cx.active_drag_cursor_style() != Some(gpui::CursorStyle::ClosedHand) {
@@ -168,7 +179,7 @@ pub fn graph(t: Transition, cx: &App, on_ease: impl Fn([f64; 4], &mut App) + 'st
     el.into_any_element()
 }
 
-fn paint(t: Transition, b: Bounds<Pixels>, fit: Fit, dragging: Option<usize>, window: &mut gpui::Window) {
+fn paint(t: Transition, b: Bounds<Pixels>, fit: Fit, dragging: Option<usize>, hover: Option<usize>, window: &mut gpui::Window) {
     let at = |x: f64, y: f64| b.origin + fit.at(x, y);
     let faint = system_color(SystemColor::Separator);
     let tertiary = system_color(SystemColor::TertiaryLabel);
@@ -236,7 +247,6 @@ fn paint(t: Transition, b: Bounds<Pixels>, fit: Fit, dragging: Option<usize>, wi
         dot(window, c, 5., secondary, None);
     }
     if t.kind == Kind::Easing {
-        let hover = HOVER.get();
         for i in 0..2 {
             let lit = hover == Some(i) || dragging == Some(i);
             let ring = if lit { ink } else { secondary };

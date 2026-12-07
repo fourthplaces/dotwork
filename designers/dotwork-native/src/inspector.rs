@@ -286,8 +286,14 @@ impl Project {
         let plan = stage.player.frame();
         // A value set by hand is shown as set: the frame is only drawn on the next tick.
         let overrides = self.selected.map(|i| self.boards[i].overrides.clone()).unwrap_or_default();
+        // A dial the timeline moves shows where the playhead has it.
+        let animated = self.selected.map(|i| crate::timeline::animated(&self.boards[i])).unwrap_or_default();
         let current = |dial: &crate::model::Dial| {
-            overrides.get(&dial.id).cloned().or_else(|| plan.pass(&dial.node).and_then(|p| p.value(&dial.param)).cloned())
+            animated
+                .get(&dial.id)
+                .map(|v| json!(v))
+                .or_else(|| overrides.get(&dial.id).cloned())
+                .or_else(|| plan.pass(&dial.node).and_then(|p| p.value(&dial.param)).cloned())
         };
 
         let aspect = self.selected.map_or(1., |i| {
@@ -398,89 +404,16 @@ impl Project {
     fn motion_tab(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let this = cx.entity().downgrade();
         let calm = this.clone();
-        let t = self.transition;
         // Every edit goes through here: the next station change plays it.
-        let set = {
-            let this = this.clone();
-            move |f: &dyn Fn(&mut Transition), cx: &mut gpui::App| {
-                this.update(cx, |p, cx| {
-                    f(&mut p.transition);
-                    cx.notify();
-                })
-                .ok();
-            }
-        };
-        let set = Rc::new(set);
-        let mut out = vec![
-            rule(),
-            heading("Transition"),
-            full({
-                let set = set.clone();
-                crate::curve_graph::graph(t, cx, move |ease, cx| set(&|t| t.ease = ease, cx))
-            }),
-            full({
-                let set = set.clone();
-                native_segmented("transition-kind", if t.kind == Kind::Easing { 0 } else { 1 })
-                    .segments(["Easing", "Spring"])
-                    .control_size(ControlSize::Small)
-                    .on_change(move |i, _, cx| {
-                        let kind = if *i == 0 { Kind::Easing } else { Kind::Spring };
-                        set(&|t| t.kind = kind, cx)
-                    })
-                    .into_any_element()
-            }),
-        ];
-        match t.kind {
-            Kind::Spring => out.push(number_row(
-                "bounce",
-                "Bounce",
-                t.bounce,
-                (0., MAX_BOUNCE),
-                Some(0.05),
-                &format_number(t.bounce, 0.05, None),
-                {
-                    let set = set.clone();
-                    move |v, cx| set(&|t| t.bounce = v, cx)
-                },
-                {
-                    let set = set.clone();
-                    move |text, cx| {
-                        if let Some(v) = parse_number(text) {
-                            set(&|t| t.bounce = v.clamp(0., MAX_BOUNCE), cx)
-                        }
-                    }
-                },
-            )),
-            Kind::Easing => out.push(line_row(
-                "ease",
-                "Ease",
-                {
-                    let set = set.clone();
-                    value_box("ease", &t.ease_text(), 150., move |text, cx| {
-                        if let Some(ease) = parse_ease(text) {
-                            set(&|t| t.ease = ease, cx)
-                        }
-                    })
-                },
-            )),
-        }
-        out.push(number_row(
-            "duration",
-            "Duration",
-            t.duration,
-            DURATION,
-            Some(0.05),
-            &format_number(t.duration, 0.05, Some("s")),
-            {
-                let set = set.clone();
-                move |v, cx| set(&|t| t.duration = v, cx)
-            },
-            move |text, cx| {
-                if let Some(v) = parse_number(text) {
-                    set(&|t| t.duration = v.clamp(DURATION.0, DURATION.1), cx)
-                }
-            },
-        ));
+        let set: SetTransition = Rc::new(move |f, cx| {
+            this.update(cx, |p, cx| {
+                f(&mut p.transition);
+                cx.notify();
+            })
+            .ok();
+        });
+        let mut out = vec![rule(), heading("Transition")];
+        out.extend(transition_rows("station", self.transition, DURATION, cx, set));
         out.extend(self.look_inputs(cx));
         out.extend([
             rule(),
@@ -848,8 +781,81 @@ impl Project {
     }
 }
 
+/// Changes a transition in place.
+pub(crate) type SetTransition = Rc<dyn Fn(&dyn Fn(&mut Transition), &mut gpui::App)>;
+
+/// A transition's editor: its graph, Easing or Spring, Bounce or the typed Ease, and Duration
+/// within `durations`. `key` keeps two editors on screen apart.
+pub(crate) fn transition_rows(key: &str, t: Transition, durations: (f64, f64), cx: &gpui::App, set: SetTransition) -> Vec<AnyElement> {
+    let mut out = vec![
+        full({
+            let set = set.clone();
+            crate::curve_graph::graph(key, t, cx, move |ease, cx| set(&|t| t.ease = ease, cx))
+        }),
+        full({
+            let set = set.clone();
+            native_segmented(SharedString::from(format!("{key}-kind")), if t.kind == Kind::Easing { 0 } else { 1 })
+                .segments(["Easing", "Spring"])
+                .control_size(ControlSize::Small)
+                .on_change(move |i, _, cx| {
+                    let kind = if *i == 0 { Kind::Easing } else { Kind::Spring };
+                    set(&|t| t.kind = kind, cx)
+                })
+                .into_any_element()
+        }),
+    ];
+    match t.kind {
+        Kind::Spring => out.push(number_row(
+            &format!("{key}-bounce"),
+            "Bounce",
+            t.bounce,
+            (0., MAX_BOUNCE),
+            Some(0.05),
+            &format_number(t.bounce, 0.05, None),
+            {
+                let set = set.clone();
+                move |v, cx| set(&|t| t.bounce = v, cx)
+            },
+            {
+                let set = set.clone();
+                move |text, cx| {
+                    if let Some(v) = parse_number(text) {
+                        set(&|t| t.bounce = v.clamp(0., MAX_BOUNCE), cx)
+                    }
+                }
+            },
+        )),
+        Kind::Easing => out.push(line_row(&format!("{key}-ease"), "Ease", {
+            let set = set.clone();
+            value_box(&format!("{key}-ease"), &t.ease_text(), 150., move |text, cx| {
+                if let Some(ease) = parse_ease(text) {
+                    set(&|t| t.ease = ease, cx)
+                }
+            })
+        })),
+    }
+    out.push(number_row(
+        &format!("{key}-duration"),
+        "Duration",
+        t.duration,
+        durations,
+        Some(0.05),
+        &format_number(t.duration, 0.05, Some("s")),
+        {
+            let set = set.clone();
+            move |v, cx| set(&|t| t.duration = v, cx)
+        },
+        move |text, cx| {
+            if let Some(v) = parse_number(text) {
+                set(&|t| t.duration = v.clamp(durations.0, durations.1), cx)
+            }
+        },
+    ));
+    out
+}
+
 /// A section's bold title.
-fn heading(title: &str) -> AnyElement {
+pub(crate) fn heading(title: &str) -> AnyElement {
     div()
         .px(px(INSET))
         .pt(px(12.))
@@ -863,12 +869,12 @@ fn heading(title: &str) -> AnyElement {
 }
 
 /// A hairline between sections.
-fn rule() -> AnyElement {
+pub(crate) fn rule() -> AnyElement {
     div().mx(px(INSET)).mt(px(8.)).h(px(1.)).bg(system_color(SystemColor::Separator)).into_any_element()
 }
 
 /// A control the column's full width.
-fn full(control: AnyElement) -> AnyElement {
+pub(crate) fn full(control: AnyElement) -> AnyElement {
     div().px(px(INSET)).pb(px(6.)).child(control).into_any_element()
 }
 
@@ -879,7 +885,7 @@ fn name(key: &str, label: &str) -> AnyElement {
 }
 
 /// Name on the leading side, a compact control on the trailing side, one line.
-fn line_row(key: &str, label: &str, control: AnyElement) -> AnyElement {
+pub(crate) fn line_row(key: &str, label: &str, control: AnyElement) -> AnyElement {
     div()
         .px(px(INSET))
         .pb(px(8.))
@@ -893,7 +899,7 @@ fn line_row(key: &str, label: &str, control: AnyElement) -> AnyElement {
 
 /// A number as one full-width field: name, value. Drag across it to scrub, click to type.
 #[allow(clippy::too_many_arguments)]
-fn number_row(
+pub(crate) fn number_row(
     key: &str,
     label: &str,
     value: f64,
@@ -1392,7 +1398,7 @@ fn right_align(field: &objc2_app_kit::NSTextField) {
 }
 
 /// A value at rest: a filled box. A click turns it into a field with the text selected.
-fn value_box(key: &str, shown: &str, width: f32, on_type: impl Fn(&str, &mut gpui::App) + 'static) -> AnyElement {
+pub(crate) fn value_box(key: &str, shown: &str, width: f32, on_type: impl Fn(&str, &mut gpui::App) + 'static) -> AnyElement {
     ORDER.with_borrow_mut(|o| o.push(key.to_owned()));
     let base = div()
         .flex_none()

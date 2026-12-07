@@ -15,6 +15,7 @@ mod pad;
 mod plane;
 mod recent;
 mod stage;
+mod timeline;
 mod transition;
 mod undo;
 
@@ -44,7 +45,7 @@ use crate::stage::{Cap, Stage};
 actions!(
     dotwork,
     [
-        ToggleInspector, TogglePlayback, ShowStyle, ShowMotion, ShowAssist, NextStation, ZoomIn, ZoomOut, ActualSize,
+        ToggleInspector, ToggleTimeline, TogglePlayback, ShowStyle, ShowMotion, ShowAssist, NextStation, ZoomIn, ZoomOut, ActualSize,
         ZoomToFit, NewCanvas, Open, ClearRecent, DuplicateCanvas, DeleteCanvas, LoadProject, AddComment,
         ExploreVariations, ExportMovie, ExportGif, ExportImage, ExportWebPage, ExportBundle
     ]
@@ -112,6 +113,9 @@ struct Project {
     /// Inspector column width, and whether its edge is being dragged.
     inspector_width: f32,
     resizing: bool,
+    /// Whether the timeline shelf shows, and how tall it is.
+    shelf: bool,
+    shelf_height: f32,
     /// The window's undo manager, once the window exists.
     undo: Option<undo::Undo>,
     /// The New Canvas sheet while it's up.
@@ -124,6 +128,7 @@ struct Project {
 #[derive(Clone, Copy, Default)]
 struct MenuState {
     inspector: bool,
+    timeline: bool,
     selection: bool,
     playing: bool,
     /// Whether there's anything on the plane to play or zoom.
@@ -325,6 +330,7 @@ impl Project {
             drivers: Vec::new(),
             overrides: Default::default(),
             assist: Default::default(),
+            timeline: Default::default(),
         });
         if let Some((bundle, station, overrides)) = source {
             let last = self.boards.len() - 1;
@@ -748,7 +754,7 @@ impl Project {
         self.plane = (f32::from(left), size);
         if self.fit_mode && size.0 > 100. && !self.boards.is_empty() {
             // Clear the toolbar at the top and the playback bar at the bottom.
-            self.view = View::fit(extent(&self.boards), size, (f32::from(top), 62.));
+            self.view = View::fit(extent(&self.boards), size, (f32::from(top), 62. + self.timeline_px()));
         }
         let screen = [0., 0., size.0, size.1];
         // Accent while the window is key, like a selection in any Mac list.
@@ -872,19 +878,22 @@ impl Render for Project {
         }
         self.sync_toolbar(window, cx);
         let canvases = !self.boards.is_empty();
-        MENU.set(MenuState { inspector: self.inspector, selection: self.selected.is_some(), playing: self.playing, canvases });
+        MENU.set(MenuState { inspector: self.inspector, timeline: self.shelf, selection: self.selected.is_some(), playing: self.playing, canvases });
         let metrics = cx.try_global::<SidebarMetrics>().copied().unwrap_or_default();
         let this = cx.entity().downgrade();
 
         let right = px(self.inspector_px());
+        self.tick_timeline(window);
         let inspector = self.inspector_element(metrics.top, cx);
         // The plane first: fitting sets the zoom the playback bar shows.
         let plane = self.plane_element(window, metrics.left, right, metrics.top, cx);
 
         // The glass playback bar, floating over the bottom of the canvas like QuickTime's.
+        let shelf = self.timeline_element(metrics.left, right, window, cx);
+        let toggle_shelf = this.clone();
         let playbar = div()
             .absolute()
-            .bottom(px(18.))
+            .bottom(px(18. + self.timeline_px()))
             .left(metrics.left + px(18.))
             .right(right + px(18.))
             .flex()
@@ -940,7 +949,11 @@ impl Render for Project {
                                 .ok();
                             })
                             .into_any_element(),
-                    )),
+                    ))
+                    .child(div().flex_none().w(px(1.)).h(px(20.)).mx(px(4.)).bg(system_color(SystemColor::Separator)))
+                    .child(slot(28., bar_button("timeline", "timeline.selection", self.selected.is_some(), move |cx| {
+                        toggle_shelf.update(cx, |p, cx| p.toggle_timeline(cx)).ok();
+                    }))),
             );
 
         // A control still springing or fading draws again next frame.
@@ -957,11 +970,16 @@ impl Render for Project {
                         this.drag_inspector(width, f32::from(e.position.x), cx);
                     }
                 }))
-                .on_mouse_up(gpui::MouseButton::Left, cx.listener(|this, _: &gpui::MouseUpEvent, _, _| this.end_inspector_drag()))
+                .on_mouse_up(gpui::MouseButton::Left, cx.listener(|this, _: &gpui::MouseUpEvent, _, cx| {
+                    this.end_inspector_drag();
+                    this.end_timeline_scrub(cx);
+                }))
                 // A click anywhere GPUI draws ends typing in a value field, as in any Mac form.
                 .capture_any_mouse_down(|_, window, cx| inspector::click_outside_field(window, cx))
                 .child(plane)
-                .child(playbar)
+                .children(shelf)
+                // Native views draw over GPUI's, so the bar steps aside for a clip's editor.
+                .when(!self.clip_editor_open(), |el| el.child(playbar))
                 .child(inspector),
         )
     }
@@ -981,6 +999,7 @@ fn main() {
         install_menus(cx);
         cx.bind_keys([
             KeyBinding::new("alt-cmd-i", ToggleInspector, None),
+            KeyBinding::new("alt-cmd-t", ToggleTimeline, None),
             KeyBinding::new("space", TogglePlayback, None),
             KeyBinding::new("alt-cmd-1", ShowStyle, None),
             KeyBinding::new("alt-cmd-2", ShowMotion, None),
@@ -1077,7 +1096,7 @@ fn main() {
             if is::<ClearRecent>(a) {
                 return !recent::list().is_empty();
             }
-            if is::<DuplicateCanvas>(a) || is::<DeleteCanvas>(a) || is::<NextStation>(a) || is::<LoadProject>(a) {
+            if is::<DuplicateCanvas>(a) || is::<DeleteCanvas>(a) || is::<ToggleTimeline>(a) || is::<NextStation>(a) || is::<LoadProject>(a) {
                 return m.selection;
             }
             if is::<TogglePlayback>(a) || is::<ZoomIn>(a) || is::<ZoomOut>(a) || is::<ActualSize>(a) || is::<ZoomToFit>(a) {
@@ -1096,6 +1115,9 @@ fn main() {
             if is::<ToggleInspector>(a) {
                 return Some(if m.inspector { "Hide Inspector" } else { "Show Inspector" }.into());
             }
+            if is::<ToggleTimeline>(a) {
+                return Some(if m.timeline { "Hide Timeline" } else { "Show Timeline" }.into());
+            }
             if is::<TogglePlayback>(a) {
                 return Some(if m.playing { "Pause" } else { "Play" }.into());
             }
@@ -1106,6 +1128,7 @@ fn main() {
         cx.on_action(|_: &ActualSize, cx| with_project(cx, |p, cx| p.actual_size(cx)));
         cx.on_action(|_: &ZoomToFit, cx| with_project(cx, |p, cx| p.zoom_to_fit(cx)));
         cx.on_action(|_: &ToggleInspector, cx| with_project(cx, |p, cx| p.toggle_inspector(cx)));
+        cx.on_action(|_: &ToggleTimeline, cx| with_project(cx, |p, cx| p.toggle_timeline(cx)));
         cx.on_action(|_: &TogglePlayback, cx| with_project(cx, |p, cx| p.toggle_playback(cx)));
         cx.on_action(|_: &ShowStyle, cx| with_project(cx, |p, cx| p.show_tab(0, cx)));
         cx.on_action(|_: &ShowMotion, cx| with_project(cx, |p, cx| p.show_tab(1, cx)));
@@ -1122,6 +1145,7 @@ fn main() {
             MenuSection::View,
             [
                 MenuCommand::new("Show Inspector", ToggleInspector).key("alt-cmd-i"),
+                MenuCommand::new("Show Timeline", ToggleTimeline).key("alt-cmd-t"),
                 MenuCommand::new("Style", ShowStyle).key("alt-cmd-1"),
                 MenuCommand::new("Motion", ShowMotion).key("alt-cmd-2"),
                 MenuCommand::new("Assist", ShowAssist).key("alt-cmd-3"),
@@ -1176,6 +1200,8 @@ fn open_window(cx: &mut App) {
                 name: "Untitled".into(),
                 inspector_width: inspector::saved_width(),
                 resizing: false,
+                shelf: false,
+                shelf_height: timeline::DEFAULT_HEIGHT,
                 undo: None,
                 sheet: None,
                 clock: None,
