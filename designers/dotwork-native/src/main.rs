@@ -136,6 +136,30 @@ fn is<A: gpui::Action>(action: &dyn gpui::Action) -> bool {
 }
 
 thread_local! {
+    static OPENING: RefCell<Vec<std::path::PathBuf>> = const { RefCell::new(Vec::new()) };
+}
+
+/// A `file://` URL as a path, with its percent escapes undone.
+fn file_path(url: &str) -> Option<std::path::PathBuf> {
+    let rest = url.strip_prefix("file://")?;
+    let bytes = rest.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(b) = u8::from_str_radix(std::str::from_utf8(&bytes[i + 1..i + 3]).ok()?, 16) {
+                out.push(b);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    Some(std::path::PathBuf::from(String::from_utf8(out).ok()?))
+}
+
+thread_local! {
     static PROJECT: RefCell<Option<WeakEntity<Project>>> = const { RefCell::new(None) };
 }
 
@@ -884,7 +908,13 @@ impl Render for Project {
 }
 
 fn main() {
-    gpui_platform::application().run(move |cx: &mut App| {
+    let app = gpui_platform::application();
+    // Files sent from Finder, the Dock or `open -a`, opened on the next tick once there's a window.
+    app.on_open_urls(|urls| {
+        let paths = urls.iter().filter_map(|u| file_path(u));
+        OPENING.with_borrow_mut(|q| q.extend(paths));
+    });
+    app.run(move |cx: &mut App| {
         tokens::init(cx);
         install_menus(cx);
         cx.bind_keys([
@@ -1087,6 +1117,14 @@ fn main() {
                 cx.background_executor().timer(Duration::from_millis(8)).await;
                 cx.update(|cx| {
                     let Some(project) = PROJECT.with_borrow(|p| p.clone()).and_then(|p| p.upgrade()) else { return };
+                    let opening = OPENING.with_borrow_mut(std::mem::take);
+                    if !opening.is_empty() {
+                        project.update(cx, |p, cx| {
+                            for path in &opening {
+                                p.open_path(path, cx);
+                            }
+                        });
+                    }
                     for stage in project.read(cx).boards.iter().filter_map(|b| b.stage.as_ref()) {
                         stage.borrow_mut().tick();
                     }
