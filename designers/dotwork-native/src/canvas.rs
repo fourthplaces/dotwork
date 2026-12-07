@@ -1,0 +1,116 @@
+//! A GPUI element that hosts an NSView backed by a `CAMetalLayer`, beneath GPUI's own view.
+//!
+//! NativeGPUI places native views at an element's bounds each frame (`NativeHost::place`). With
+//! `Layer::Below`, GPUI's transparent window paints its chrome over the canvas and keeps input.
+
+use std::cell::RefCell;
+use std::ffi::c_void;
+use std::rc::Rc;
+
+use gpui::{
+    App, Bounds, ElementId, GlobalElementId, InspectorElementId, IntoElement, LayoutId, Pixels, Style, Window,
+};
+use native_gpui::{Layer, NativeHost, element_key};
+use objc2::rc::Retained;
+use objc2::{MainThreadOnly, msg_send};
+use objc2_app_kit::NSView;
+use objc2_foundation::{NSRect, NSSize};
+use objc2_quartz_core::CAMetalLayer;
+
+use crate::stage::Stage;
+
+pub fn metal_canvas(id: impl Into<ElementId>, stage: Rc<RefCell<Stage>>) -> MetalCanvas {
+    MetalCanvas { id: id.into(), stage }
+}
+
+pub struct MetalCanvas {
+    id: ElementId,
+    stage: Rc<RefCell<Stage>>,
+}
+
+fn layer_of(view: &NSView) -> Option<Retained<CAMetalLayer>> {
+    let layer = view.layer()?;
+    layer.downcast::<CAMetalLayer>().ok()
+}
+
+impl gpui::Element for MetalCanvas {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        Some(self.id.clone())
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        let style = Style { size: gpui::Size::full(), ..Default::default() };
+        (window.request_layout(style, [], cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        _: &mut Window,
+        _: &mut App,
+    ) {
+    }
+
+    fn paint(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let mask = window.content_mask().bounds;
+        let view = NativeHost::get(window, cx).place(element_key(id), Layer::Below, bounds, mask, |mtm, _| {
+            let view: Retained<NSView> =
+                unsafe { msg_send![NSView::alloc(mtm), initWithFrame: NSRect::ZERO] };
+            let layer = CAMetalLayer::new();
+            // Layer-hosting: set the layer before asking for one.
+            view.setLayer(Some(&layer));
+            view.setWantsLayer(true);
+            view
+        });
+
+        let scale = window.scale_factor() as f64;
+        let (w, h) = (f64::from(bounds.size.width), f64::from(bounds.size.height));
+        let mut stage = self.stage.borrow_mut();
+        let Some(layer) = layer_of(&view) else { return };
+        if !stage.is_attached() {
+            let ptr = Retained::as_ptr(&layer) as *mut c_void;
+            // The hosted view keeps the layer alive for the window's life.
+            if let Err(e) = unsafe { stage.attach(ptr) } {
+                eprintln!("canvas: {e}");
+                return;
+            }
+        }
+        layer.setContentsScale(scale);
+        stage.resize(w, h, scale);
+        let (pw, ph) = stage.drawable_size();
+        layer.setDrawableSize(NSSize::new(pw as f64, ph as f64));
+    }
+}
+
+impl IntoElement for MetalCanvas {
+    type Element = Self;
+
+    fn into_element(self) -> Self {
+        self
+    }
+}

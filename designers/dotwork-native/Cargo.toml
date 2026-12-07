@@ -1,0 +1,29 @@
+[package]
+name = "dotwork-native"
+description = "Spike: a native macOS Dotwork designer. NativeGPUI (GPUI + real AppKit controls) for the chrome, a hosted Metal view drawn by wgpu for the canvas, dotwork-player-ffi for the engine."
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# Its own workspace: GPUI pins its own dependency tree, kept apart from libs/rust.
+[workspace]
+
+[dependencies]
+dotwork-player-ffi = { path = "../../libs/rust/dotwork-player-ffi" }
+serde_json = "1"
+
+# GPUI and NativeGPUI must agree on one zed revision; the same pins as Wizard/cc.
+gpui = { git = "https://github.com/zed-industries/zed", rev = "90d8514059561f0e44af0a32e84e1c329cef3232" }
+gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "90d8514059561f0e44af0a32e84e1c329cef3232", features = ["font-kit"] }
+native-gpui = { git = "https://github.com/Cafekery/NativeGPUI", rev = "63a384ce8b479c70a97db5cc7a47e638d0f891c9" }
+
+wgpu = { version = "29", default-features = false, features = ["metal", "wgsl"] }
+pollster = "0.4"
+objc2 = "0.6"
+objc2-app-kit = "0.3.2"
+objc2-foundation = "0.3.2"
+objc2-quartz-core = { version = "0.3.2", features = ["CALayer", "CAMetalLayer"] }
+
+# NativeGPUI's gpui_macos is zed's at the same rev plus seven patches.
+[patch."https://github.com/zed-industries/zed"]
+gpui_macos = { git = "https://github.com/Cafekery/NativeGPUI", rev = "63a384ce8b479c70a97db5cc7a47e638d0f891c9" }
