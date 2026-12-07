@@ -7,7 +7,9 @@ import type {
 } from 'react';
 import type {
   Box,
+  CanvasToolEvent,
   CanvasToolGesture,
+  CanvasToolMode,
   DropSource,
   DropTarget,
   NodeRef,
@@ -137,6 +139,9 @@ export type ToolsLayerProps = {
   activeCanvasToolCursor?: string;
   /** Stage-space bounding box of the active drilled-in scope (or full stage when at root). */
   activeScopeBox?: Box | null;
+  /** Optional declarative canvas tool statechart mode (T4) gating hover & gesture exclusivity. */
+  toolMode?: CanvasToolMode;
+  onToolEvent?: (event: CanvasToolEvent) => void;
   /** Invoked when a non-select canvas tool gesture completes (coordinates normalized to active scope). */
   onCanvasToolGesture?: (gesture: CanvasToolGesture) => void;
 };
@@ -249,8 +254,11 @@ export function ToolsLayer(props: ToolsLayerProps) {
     };
   }, []);
 
+  const hoverAllowed =
+    !props.toolMode || props.toolMode === 'idle' || props.toolMode === 'selecting';
+
   const runHoverHitTest = (screenPt: Point) => {
-    if (!props.interaction?.hitTest || props.placingComment) return;
+    if (!props.interaction?.hitTest || props.placingComment || !hoverAllowed || draggingFrame) return;
     const surfacePt = toSurfacePoint(screenPt, props.transform);
     const reqId = ++hoverReqSeqRef.current;
     void props.interaction
@@ -405,6 +413,10 @@ export function ToolsLayer(props: ToolsLayerProps) {
     ev.dataTransfer.dropEffect =
       dropTarget?.acceptance.status === 'rejected' ? 'none' : 'copy';
     props.onDragActiveChange?.(true);
+    props.onToolEvent?.({
+      type: 'dropEnter',
+      targetId: dropTarget?.id ?? null,
+    });
 
     const source = readDragSource(ev);
     if (!source || !props.interaction?.resolveDropTargets) return;
@@ -432,6 +444,7 @@ export function ToolsLayer(props: ToolsLayerProps) {
     dropReqSeqRef.current += 1;
     setDropTarget(null);
     props.onDragActiveChange?.(false);
+    props.onToolEvent?.({ type: 'dropEnd' });
   };
 
   const handleDrop = (ev: ReactDragEvent<HTMLDivElement>) => {
@@ -440,6 +453,7 @@ export function ToolsLayer(props: ToolsLayerProps) {
     ev.preventDefault();
     ev.stopPropagation();
     props.onDragActiveChange?.(false);
+    props.onToolEvent?.({ type: 'dropEnd' });
 
     const currentTarget = dropTarget;
     setDropTarget(null);
@@ -504,6 +518,11 @@ export function ToolsLayer(props: ToolsLayerProps) {
     toolDrawingRef.current = true;
     toolStrokeRef.current = [screenPt];
     setLiveToolStroke([screenPt]);
+    props.onToolEvent?.({
+      type: 'drawStart',
+      toolId: props.activeCanvasToolId ?? 'draw',
+      point: screenPt,
+    });
   };
 
   const handleToolPointerMove = (ev: ReactPointerEvent<HTMLDivElement>) => {
@@ -515,6 +534,7 @@ export function ToolsLayer(props: ToolsLayerProps) {
     if (!prev || Math.hypot(screenPt[0] - prev[0], screenPt[1] - prev[1]) >= 4) {
       toolStrokeRef.current = [...toolStrokeRef.current, screenPt];
       setLiveToolStroke(toolStrokeRef.current);
+      props.onToolEvent?.({ type: 'drawMove', point: screenPt });
     }
   };
 
@@ -525,6 +545,7 @@ export function ToolsLayer(props: ToolsLayerProps) {
     const rawScreenPts = toolStrokeRef.current;
     toolStrokeRef.current = [];
     setLiveToolStroke(null);
+    props.onToolEvent?.({ type: 'drawEnd' });
     if (!props.activeCanvasToolId || !props.onCanvasToolGesture || rawScreenPts.length === 0) return;
     const normPts = rawScreenPts.map(([sx, sy]) =>
       normalizeSurfacePointForScope(toSurfacePoint({ x: sx, y: sy }, props.transform)),

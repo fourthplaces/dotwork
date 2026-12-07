@@ -1,14 +1,17 @@
 import { useMemo, useRef, useState } from 'react';
-import type {
-  Box,
-  DropSource,
-  DropTarget,
-  NodeRef,
-  Point,
-  RenderEngineRegistry,
-  SelectionManipulatorContext,
-  SelectionTransformPlan,
-  StageHost,
+import {
+  IDLE_CANVAS_TOOL_STATE,
+  transitionCanvasToolState,
+  type Box,
+  type CanvasToolEvent,
+  type DropSource,
+  type DropTarget,
+  type NodeRef,
+  type Point,
+  type RenderEngineRegistry,
+  type SelectionManipulatorContext,
+  type SelectionTransformPlan,
+  type StageHost,
 } from '@dotwork/stage-protocol';
 import {
   BadgePill,
@@ -156,6 +159,9 @@ export function Stage(props: {
     ref: NodeRef | null;
   } | null>(null);
   const [selectedCanvasToolId, setSelectedCanvasToolId] = useState<string>('select');
+  const [canvasToolState, setCanvasToolState] = useState(IDLE_CANVAS_TOOL_STATE);
+  const dispatchCanvasTool = (event: CanvasToolEvent) =>
+    setCanvasToolState((prev) => transitionCanvasToolState(prev, event));
 
   const activeScopeTargetId =
     (scopeStack.length > 1 ? scopeStack[scopeStack.length - 1]!.targetId : null) ??
@@ -401,6 +407,7 @@ export function Stage(props: {
       previewViewport={previewViewport}
       smoothCamera={followingPeer && !previewMode}
       onWheel={previewMode ? undefined : (payload) => send({ type: 'ui/canvasPanned', ...payload })}
+      onDoubleTapZoomFit={previewMode ? undefined : () => send({ type: 'ui/canvasAutoFitRequested' })}
       onBackgroundClick={
         previewMode ? undefined : () => send({ type: 'ui/entitySelected', entityId: null })
       }
@@ -509,6 +516,8 @@ export function Stage(props: {
                 : null
             }
             onCanvasClick={(point, altKey) => send({ type: 'ui/canvasClicked', point, altKey })}
+            toolMode={inlineTextEdit ? 'textEditing' : canvasToolState.mode}
+            onToolEvent={dispatchCanvasTool}
             activeCanvasToolId={resolvedCanvasToolId}
             activeCanvasToolCursor={
               activeCanvasTools?.find((t) => t.id === resolvedCanvasToolId)?.cursor

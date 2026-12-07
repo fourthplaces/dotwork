@@ -916,6 +916,92 @@ function ImageControlRow(props: {
   );
 }
 
+function AlignMatrixControlRow(props: {
+  targetId: string | null;
+  control: Extract<InspectorControlSpec, { kind: 'alignMatrix' }>;
+  onChange: InspectorViewProps['onChange'];
+  onReset?: InspectorViewProps['onReset'];
+}) {
+  const { targetId, control, onChange, onReset } = props;
+  const slots = ['start', 'center', 'end'] as const;
+  return (
+    <InspectorRow
+      layout="inline"
+      overridden={control.provenance?.kind === 'override'}
+      root={{ 'data-testid': `inspector-control-${control.id}` }}
+    >
+      <InspectorLabel
+        {...buildLabelProvenanceAttrs(
+          control.provenance,
+          targetId,
+          control.id,
+          onReset,
+          'Click any of the 9 alignment dots to position flex children',
+        )}
+      >
+        {control.label}
+      </InspectorLabel>
+      <div
+        role="radiogroup"
+        aria-label={control.label}
+        data-testid={`inspector-align-matrix-${control.id}`}
+        style={{
+          display: 'grid',
+          gridTemplateColumns: 'repeat(3, 20px)',
+          gridTemplateRows: 'repeat(3, 18px)',
+          gap: 2,
+          padding: 4,
+          borderRadius: 7,
+          border: '1px solid var(--border, var(--dw-border))',
+          background: 'var(--surface, var(--dw-surface))',
+        }}
+      >
+        {slots.map((v) =>
+          slots.map((h) => {
+            const key = `${h}:${v}`;
+            const active = control.value === key;
+            return (
+              <button
+                key={key}
+                type="button"
+                role="radio"
+                aria-checked={active}
+                aria-label={`Align ${h} ${v}`}
+                data-testid={`inspector-align-cell-${h}-${v}`}
+                onClick={() => onChange(targetId, control.id, key)}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  border: 'none',
+                  borderRadius: 4,
+                  padding: 0,
+                  cursor: 'pointer',
+                  background: active
+                    ? 'var(--accentSoft, rgba(129, 140, 248, 0.22))'
+                    : 'transparent',
+                }}
+              >
+                <span
+                  style={{
+                    width: active ? 7 : 4,
+                    height: active ? 7 : 4,
+                    borderRadius: 999,
+                    background: active
+                      ? 'var(--accent, #818cf8)'
+                      : 'var(--muted, rgba(148, 163, 184, 0.55))',
+                    transition: 'width 100ms ease, height 100ms ease, background 100ms ease',
+                  }}
+                />
+              </button>
+            );
+          }),
+        )}
+      </div>
+    </InspectorRow>
+  );
+}
+
 function ActionControlRow(props: {
   targetId: string | null;
   control: Extract<InspectorControlSpec, { kind: 'action' }>;
@@ -1605,18 +1691,46 @@ function QuadControlRow(props: {
           onDragStateChange={(d) => onControlDragStateChange?.(control.id, d)}
         />
       ) : (
-        <InspectorPairedGrid columns="two" root={{ 'data-testid': `inspector-quad-${control.id}` }}>
+        <div
+          data-testid={`inspector-quad-${control.id}`}
+          style={{
+            display: 'grid',
+            gridTemplateColumns: '1fr 1fr',
+            gap: 6,
+            padding: 6,
+            borderRadius: 8,
+            border: '1px dashed var(--borderStrong, var(--dw-border))',
+            background: 'var(--surface, rgba(128, 128, 128, 0.05))',
+          }}
+        >
+          <div style={{ gridColumn: '1 / -1', display: 'flex', justifyContent: 'center' }}>
+            <div style={{ width: '62%' }}>
+              <ScrubNumberInput
+                id={`${control.id}.top`}
+                prefix="T"
+                value={q.top}
+                min={control.min}
+                max={control.max}
+                step={control.step ?? 1}
+                unit={control.unit ?? 'px'}
+                tokens={control.tokenChips}
+                coalesceKey={`quad:${control.id}.top`}
+                onCommit={(next, ck) => commitSide('top', next, ck)}
+                onDragStateChange={(d) => onControlDragStateChange?.(control.id, d)}
+              />
+            </div>
+          </div>
           <ScrubNumberInput
-            id={`${control.id}.top`}
-            prefix="T"
-            value={q.top}
+            id={`${control.id}.left`}
+            prefix="L"
+            value={q.left}
             min={control.min}
             max={control.max}
             step={control.step ?? 1}
             unit={control.unit ?? 'px'}
             tokens={control.tokenChips}
-            coalesceKey={`quad:${control.id}.top`}
-            onCommit={(next, ck) => commitSide('top', next, ck)}
+            coalesceKey={`quad:${control.id}.left`}
+            onCommit={(next, ck) => commitSide('left', next, ck)}
             onDragStateChange={(d) => onControlDragStateChange?.(control.id, d)}
           />
           <ScrubNumberInput
@@ -1632,33 +1746,24 @@ function QuadControlRow(props: {
             onCommit={(next, ck) => commitSide('right', next, ck)}
             onDragStateChange={(d) => onControlDragStateChange?.(control.id, d)}
           />
-          <ScrubNumberInput
-            id={`${control.id}.bottom`}
-            prefix="B"
-            value={q.bottom}
-            min={control.min}
-            max={control.max}
-            step={control.step ?? 1}
-            unit={control.unit ?? 'px'}
-            tokens={control.tokenChips}
-            coalesceKey={`quad:${control.id}.bottom`}
-            onCommit={(next, ck) => commitSide('bottom', next, ck)}
-            onDragStateChange={(d) => onControlDragStateChange?.(control.id, d)}
-          />
-          <ScrubNumberInput
-            id={`${control.id}.left`}
-            prefix="L"
-            value={q.left}
-            min={control.min}
-            max={control.max}
-            step={control.step ?? 1}
-            unit={control.unit ?? 'px'}
-            tokens={control.tokenChips}
-            coalesceKey={`quad:${control.id}.left`}
-            onCommit={(next, ck) => commitSide('left', next, ck)}
-            onDragStateChange={(d) => onControlDragStateChange?.(control.id, d)}
-          />
-        </InspectorPairedGrid>
+          <div style={{ gridColumn: '1 / -1', display: 'flex', justifyContent: 'center' }}>
+            <div style={{ width: '62%' }}>
+              <ScrubNumberInput
+                id={`${control.id}.bottom`}
+                prefix="B"
+                value={q.bottom}
+                min={control.min}
+                max={control.max}
+                step={control.step ?? 1}
+                unit={control.unit ?? 'px'}
+                tokens={control.tokenChips}
+                coalesceKey={`quad:${control.id}.bottom`}
+                onCommit={(next, ck) => commitSide('bottom', next, ck)}
+                onDragStateChange={(d) => onControlDragStateChange?.(control.id, d)}
+              />
+            </div>
+          </div>
+        </div>
       )}
     </InspectorRow>
   );
@@ -2418,6 +2523,16 @@ export function InspectorView(props: InspectorViewProps) {
       case 'stylePreset':
         return (
           <StylePresetControlRow
+            key={rowKey}
+            targetId={targetId}
+            control={control}
+            onChange={props.onChange}
+            onReset={props.onReset}
+          />
+        );
+      case 'alignMatrix':
+        return (
+          <AlignMatrixControlRow
             key={rowKey}
             targetId={targetId}
             control={control}

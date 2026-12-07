@@ -108,6 +108,25 @@ public component ComponentDrillBar {
   }
 }
 
+/**
+ * Shared tree row rhythm reused by both `LayerRow` (Layers) and `FileNavRow` (Pages)
+ * so both left-sidebar trees have identical height, spacing, hover, and Light/Dark selection.
+ */
+style treeRowBase {
+  position: relative
+  display: flex
+  alignItems: center
+  gap: 6px
+  minHeight: 30px
+  radius: 0
+  border: none
+  color: theme.prose
+  font: { size: 13px, weight: 440, letterSpacing: -0.01em }
+  cursor: pointer
+  userSelect: none
+  transition: background 100ms ease, color 100ms ease
+}
+
 public component LayerRow {
   prop depth = 0
   variant kind = canvas | component | instance | slot | insert | element | text | plane | state | pass | mask | input | entity
@@ -120,20 +139,8 @@ public component LayerRow {
   variant focused trigger { ":focus-within" }
 
   render div root {
-    style {
-      position: relative
-      display: flex
-      alignItems: center
-      gap: 6px
-      minHeight: 30px
+    style extends treeRowBase {
       padding: { top: 3px, right: 12px, bottom: 3px, left: calc(12px + depth * 14px) }
-      radius: 0
-      border: none
-      color: theme.prose
-      font: { size: 13px, weight: 440, letterSpacing: -0.01em }
-      cursor: pointer
-      userSelect: none
-      transition: background 100ms ease, color 100ms ease
     }
     style variant canvas {
       font: { weight: 540 }
@@ -551,20 +558,8 @@ public component FileNavRow {
   variant focused trigger { ":focus-within" }
 
   render div root {
-    style {
-      position: relative
-      display: flex
-      alignItems: center
-      gap: 7px
-      minHeight: 30px
-      padding: { top: 3px, right: 12px, bottom: 3px, left: calc(14px + depth * 14px) }
-      radius: 0
-      border: none
-      color: theme.prose
-      font: { size: 13px, weight: 440, letterSpacing: -0.01em }
-      cursor: pointer
-      userSelect: none
-      transition: background 100ms ease, color 100ms ease
+    style extends treeRowBase {
+      padding: { top: 3px, right: 12px, bottom: 3px, left: calc(12px + depth * 14px) }
     }
     style variant hovered {
       background: rgba(255, 255, 255, 0.055)

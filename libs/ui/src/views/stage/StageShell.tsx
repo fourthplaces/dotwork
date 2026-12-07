@@ -26,6 +26,8 @@ export function StageShell(props: {
   previewViewport?: 'fill' | '16:9' | 'desktop' | 'mobile';
   smoothCamera?: boolean;
   onWheel?: (payload: StageWheelPayload) => void;
+  /** Fired on touch double-tap over the canvas to trigger zoom-to-fit (`T12`). */
+  onDoubleTapZoomFit?: () => void;
   onBackgroundClick?: () => void;
   renderLayer: ReactNode;
   boardLayer?: ReactNode;
@@ -35,6 +37,8 @@ export function StageShell(props: {
   const shellRef = useRef<HTMLDivElement | null>(null);
   const onWheelRef = useRef(props.onWheel);
   onWheelRef.current = props.onWheel;
+  const onDoubleTapRef = useRef(props.onDoubleTapZoomFit);
+  onDoubleTapRef.current = props.onDoubleTapZoomFit;
 
   useEffect(() => {
     const el = shellRef.current;
@@ -45,9 +49,122 @@ export function StageShell(props: {
     let lastPointerClient: Point = { x: 0, y: 0 };
     let hasPointer = false;
 
+    // Multi-touch gesture tracking (`T12`: 1-finger pan, 2-finger pinch-zoom, double-tap fit)
+    const activeTouches = new Map<number, Point>();
+    let touchPanStart: Point | null = null;
+    let touchPanning = false;
+    let lastPinchDist = 0;
+    let lastPinchMid: Point | null = null;
+    let lastTapAt = 0;
+    let lastTapPt: Point | null = null;
+
+    const handlePointerDown = (ev: PointerEvent) => {
+      if (ev.pointerType !== 'touch' || !onWheelRef.current) return;
+      activeTouches.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
+      if (activeTouches.size === 1) {
+        touchPanStart = { x: ev.clientX, y: ev.clientY };
+        touchPanning = false;
+        lastPinchDist = 0;
+        lastPinchMid = null;
+      } else if (activeTouches.size === 2) {
+        const pts = [...activeTouches.values()];
+        lastPinchDist = Math.hypot(pts[1]!.x - pts[0]!.x, pts[1]!.y - pts[0]!.y);
+        lastPinchMid = {
+          x: (pts[0]!.x + pts[1]!.x) * 0.5,
+          y: (pts[0]!.y + pts[1]!.y) * 0.5,
+        };
+        touchPanning = true;
+      }
+    };
+
     const handlePointerMove = (ev: PointerEvent) => {
       lastPointerClient = { x: ev.clientX, y: ev.clientY };
       hasPointer = true;
+      if (ev.pointerType !== 'touch' || !onWheelRef.current || !activeTouches.has(ev.pointerId)) {
+        return;
+      }
+      const prev = activeTouches.get(ev.pointerId)!;
+      const cur: Point = { x: ev.clientX, y: ev.clientY };
+      activeTouches.set(ev.pointerId, cur);
+      const rect = el.getBoundingClientRect();
+
+      if (activeTouches.size === 1) {
+        if (!touchPanning && touchPanStart) {
+          if (Math.hypot(cur.x - touchPanStart.x, cur.y - touchPanStart.y) < 6) {
+            return;
+          }
+          touchPanning = true;
+        }
+        const dx = cur.x - prev.x;
+        const dy = cur.y - prev.y;
+        if (Math.abs(dx) > 0.1 || Math.abs(dy) > 0.1) {
+          onWheelRef.current({
+            delta: { x: -dx, y: -dy },
+            mousePosition: { x: cur.x - rect.left, y: cur.y - rect.top },
+            metaKey: false,
+            ctrlKey: false,
+          });
+        }
+      } else if (activeTouches.size === 2) {
+        const pts = [...activeTouches.values()];
+        const dist = Math.hypot(pts[1]!.x - pts[0]!.x, pts[1]!.y - pts[0]!.y);
+        const mid: Point = {
+          x: (pts[0]!.x + pts[1]!.x) * 0.5,
+          y: (pts[0]!.y + pts[1]!.y) * 0.5,
+        };
+        const ratio = lastPinchDist > 4 ? dist / lastPinchDist : 1;
+        const midDx = lastPinchMid ? mid.x - lastPinchMid.x : 0;
+        const midDy = lastPinchMid ? mid.y - lastPinchMid.y : 0;
+        lastPinchDist = dist;
+        lastPinchMid = mid;
+        if (Math.abs(midDx) > 0.1 || Math.abs(midDy) > 0.1) {
+          onWheelRef.current({
+            delta: { x: -midDx, y: -midDy },
+            mousePosition: { x: mid.x - rect.left, y: mid.y - rect.top },
+            metaKey: false,
+            ctrlKey: false,
+          });
+        }
+        if (Number.isFinite(ratio) && Math.abs(ratio - 1) >= 1e-3) {
+          onWheelRef.current({
+            delta: { x: 0, y: 0 },
+            mousePosition: { x: mid.x - rect.left, y: mid.y - rect.top },
+            metaKey: false,
+            ctrlKey: true,
+            zoomFactor: ratio,
+          });
+        }
+      }
+    };
+
+    const handlePointerUp = (ev: PointerEvent) => {
+      if (ev.pointerType !== 'touch') return;
+      const wasSingleTap = activeTouches.size === 1 && !touchPanning;
+      activeTouches.delete(ev.pointerId);
+      if (activeTouches.size < 2) {
+        lastPinchDist = 0;
+        lastPinchMid = null;
+      }
+      if (activeTouches.size === 0) {
+        touchPanStart = null;
+        touchPanning = false;
+        if (wasSingleTap) {
+          const now = ev.timeStamp;
+          const pt: Point = { x: ev.clientX, y: ev.clientY };
+          if (
+            lastTapPt &&
+            now - lastTapAt < 300 &&
+            Math.hypot(pt.x - lastTapPt.x, pt.y - lastTapPt.y) < 28
+          ) {
+            lastTapAt = 0;
+            lastTapPt = null;
+            onDoubleTapRef.current?.();
+          } else {
+            lastTapAt = now;
+            lastTapPt = pt;
+          }
+        }
+      }
     };
 
     const handleWheel = (ev: WheelEvent) => {
@@ -111,13 +228,19 @@ export function StageShell(props: {
       lastGestureScale = 1;
     };
 
+    el.addEventListener('pointerdown', handlePointerDown, { passive: true });
     el.addEventListener('pointermove', handlePointerMove, { passive: true });
+    el.addEventListener('pointerup', handlePointerUp, { passive: true });
+    el.addEventListener('pointercancel', handlePointerUp, { passive: true });
     el.addEventListener('wheel', handleWheel, { passive: false });
     el.addEventListener('gesturestart', handleGestureStart, { passive: false });
     el.addEventListener('gesturechange', handleGestureChange, { passive: false });
     el.addEventListener('gestureend', handleGestureEnd, { passive: false });
     return () => {
+      el.removeEventListener('pointerdown', handlePointerDown);
       el.removeEventListener('pointermove', handlePointerMove);
+      el.removeEventListener('pointerup', handlePointerUp);
+      el.removeEventListener('pointercancel', handlePointerUp);
       el.removeEventListener('wheel', handleWheel);
       el.removeEventListener('gesturestart', handleGestureStart);
       el.removeEventListener('gesturechange', handleGestureChange);

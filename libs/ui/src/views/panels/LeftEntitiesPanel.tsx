@@ -2132,10 +2132,28 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
               style={{ display: 'flex', flexDirection: 'column', gap: 8, padding: '4px 12px 10px' }}
             >
               {filteredComponents.length === 0 ? (
-                <div className="dw-comp-empty">
-                  {componentDefs.length === 0
-                    ? 'No reusable components yet. Press + or ⌥⌘K on any layer.'
-                    : 'No components match that filter.'}
+                <div
+                  className="dw-comp-empty"
+                  style={{
+                    display: 'flex',
+                    flexDirection: 'column',
+                    alignItems: 'center',
+                    gap: 6,
+                    padding: '24px 14px',
+                    textAlign: 'center',
+                  }}
+                >
+                  <svg width="20" height="20" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" style={{ opacity: 0.46 }} aria-hidden="true">
+                    <path d="M8 1.8 14.2 8 8 14.2 1.8 8 8 1.8Z" />
+                  </svg>
+                  <span style={{ fontWeight: 560, fontSize: 12, color: 'var(--ink, var(--dw-prose))' }}>
+                    {componentDefs.length === 0 ? 'No components yet' : 'No matching components'}
+                  </span>
+                  <span style={{ fontSize: 11, opacity: 0.72, lineHeight: 1.4 }}>
+                    {componentDefs.length === 0
+                      ? 'Press + or ⌥⌘K on any layer to turn it into a reusable component.'
+                      : 'Try clearing or broadening the filter above.'}
+                  </span>
                 </div>
               ) : (
                 <>

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import type { EngineModeSpec, RenderEngineRegistry } from '@dotwork/stage-protocol';
 import {
   BadgePill,
@@ -7,11 +7,14 @@ import {
   DiagnosticsPopover,
   InspectorNoticeActionBtn,
   InspectorNoticeCard,
+  PcCodeModal,
   PresenceAvatar,
   StageModeBtn,
   StagePresenceGroup,
   StageToolbarPill,
   StageToolSep,
+  type PcCodeTarget,
+  type PcCompiledFileView,
 } from '@dotwork/ui';
 import { useDotwork, useSend } from '../app/hooks.ts';
 import { selectActiveProject } from '../app/selectors.ts';
@@ -66,6 +69,7 @@ function peerInitials(name: string, kind: string): string {
  */
 export function StageTopBar(props: {
   engineRegistry?: RenderEngineRegistry;
+  sessionClient?: DotworkSessionClient | null;
   activePcPagePath?: string | null;
   onSelectPcPage?: (path: string, componentName?: string, nodeId?: string) => void;
 }) {
@@ -75,9 +79,80 @@ export function StageTopBar(props: {
   const collaborators = useDotwork((s) => s.session.collaborators);
   const followingPeerId = useDotwork((s) => s.session.followingPeerId);
   const pcDiagnostics = useDotwork((s) => s.stage.pcDiagnostics);
+  const pcTree = useDotwork((s) => s.session.pcTree);
+  const sessionRev = useDotwork((s) => s.session.pcTree?.revision ?? 0);
   const scopeStack = useDotwork((s) => s.selection.scopeStack);
   const [diagOpen, setDiagOpen] = useState(false);
   const [openPeerId, setOpenPeerId] = useState<string | null>(null);
+  const [codeModal, setCodeModal] = useState<{
+    open: boolean;
+    target: PcCodeTarget;
+    packageName: string;
+    entry: string;
+    files: PcCompiledFileView[];
+    emittedTypes: string[];
+    emittedComponents: string[];
+    compiledRev: number;
+    loading: boolean;
+    error: string | null;
+  }>({
+    open: false,
+    target: 'react',
+    packageName: 'com.dotwork.ui',
+    entry: '',
+    files: [],
+    emittedTypes: [],
+    emittedComponents: [],
+    compiledRev: 0,
+    loading: false,
+    error: null,
+  });
+  const compileSeqRef = useRef(0);
+
+  const runCompile = useCallback(
+    (target: PcCodeTarget, packageName: string) => {
+      if (!props.sessionClient) return;
+      const entry =
+        props.activePcPagePath ?? pcTree?.entry ?? project?.pcPath ?? 'page.pc';
+      const seq = ++compileSeqRef.current;
+      setCodeModal((prev) => ({
+        ...prev,
+        open: true,
+        target,
+        packageName,
+        entry,
+        loading: true,
+        error: null,
+      }));
+      void props.sessionClient
+        .compilePcTarget(target, {
+          entry,
+          ...(target === 'compose' && packageName.trim() ? { packageName: packageName.trim() } : {}),
+        })
+        .then((res) => {
+          if (seq !== compileSeqRef.current) return;
+          setCodeModal((prev) => ({
+            ...prev,
+            entry: res.entry || entry,
+            files: res.files,
+            emittedTypes: res.emittedTypes,
+            emittedComponents: res.emittedComponents,
+            compiledRev: res.revision || sessionRev,
+            loading: false,
+            error: null,
+          }));
+        })
+        .catch((err) => {
+          if (seq !== compileSeqRef.current) return;
+          setCodeModal((prev) => ({
+            ...prev,
+            loading: false,
+            error: err instanceof Error ? err.message : String(err),
+          }));
+        });
+    },
+    [props.sessionClient, props.activePcPagePath, pcTree?.entry, project?.pcPath, sessionRev],
+  );
 
   if (previewMode) return null;
 
@@ -116,9 +191,58 @@ export function StageTopBar(props: {
             role: 'toolbar',
             'aria-label': 'Stage navigation',
             'data-testid': 'stage-top-bar',
-            style: { position: 'relative', zIndex: 36 },
+            style: { position: 'relative', zIndex: 36, maxWidth: 'calc(100vw - 24px)' },
           }}
         >
+          {project?.title || props.activePcPagePath ? (
+            <>
+              <div
+                data-testid="stage-top-breadcrumb"
+                title={
+                  props.activePcPagePath
+                    ? `${project?.title ?? 'Project'} / ${props.activePcPagePath}`
+                    : (project?.title ?? '')
+                }
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 5,
+                  padding: '0 6px',
+                  maxWidth: 210,
+                  minWidth: 0,
+                  fontSize: 12,
+                  color: 'var(--muted, var(--dw-muted))',
+                  whiteSpace: 'nowrap',
+                  overflow: 'hidden',
+                }}
+              >
+                <span
+                  style={{
+                    color: 'var(--ink, var(--dw-ink))',
+                    fontWeight: 560,
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                  }}
+                >
+                  {project?.title ?? 'Studio'}
+                </span>
+                {props.activePcPagePath ? (
+                  <>
+                    <span style={{ opacity: 0.45 }}>/</span>
+                    <span
+                      style={{
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                      }}
+                    >
+                      {props.activePcPagePath.replace(/^\/+/, '').replace(/^pc\//, '').replace(/\.pc$/i, '')}
+                    </span>
+                  </>
+                ) : null}
+              </div>
+              <StageToolSep root={{ 'aria-hidden': true }} />
+            </>
+          ) : null}
           {stageModes.length > 1 ? (
             <div
               role="group"
@@ -353,7 +477,43 @@ export function StageTopBar(props: {
               </div>
             </>
           ) : null}
+          {props.sessionClient ? (
+            <>
+              <StageToolSep root={{ 'aria-hidden': true }} />
+              <StageModeBtn
+                active={codeModal.open}
+                root={{
+                  'data-testid': 'stage-code-btn',
+                  title: 'Inspect compiled React TSX, SwiftUI, Jetpack Compose, and Design Tokens',
+                  onClick: () => runCompile(codeModal.target, codeModal.packageName),
+                }}
+              >
+                Code
+              </StageModeBtn>
+            </>
+          ) : null}
         </StageToolbarPill>
+
+        {codeModal.open ? (
+          <PcCodeModal
+            entry={codeModal.entry}
+            target={codeModal.target}
+            onSelectTarget={(nextTarget) => runCompile(nextTarget, codeModal.packageName)}
+            files={codeModal.files}
+            emittedTypes={codeModal.emittedTypes}
+            emittedComponents={codeModal.emittedComponents}
+            loading={codeModal.loading}
+            error={codeModal.error}
+            packageName={codeModal.packageName}
+            onPackageNameChange={(nextPkg) => runCompile('compose', nextPkg)}
+            diagnosticCounts={
+              errCount > 0 || warnCount > 0 ? { errors: errCount, warnings: warnCount } : null
+            }
+            stale={codeModal.compiledRev > 0 && sessionRev > codeModal.compiledRev}
+            onRefresh={() => runCompile(codeModal.target, codeModal.packageName)}
+            onClose={() => setCodeModal((prev) => ({ ...prev, open: false }))}
+          />
+        ) : null}
 
         {collaborators.map((peer) => {
           const scopeLabel =

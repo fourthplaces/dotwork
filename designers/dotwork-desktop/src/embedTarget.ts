@@ -18,6 +18,7 @@ export interface EmbedTarget {
   sessionId: string | null;
   openPath: string | null;
   layout: 'slim' | 'full';
+  viewport: 'auto' | 'mobile' | 'desktop';
   hideChat: boolean;
   hostHandler: string | null;
 }
@@ -30,14 +31,26 @@ export function readEmbedTarget(search: string, origin: string, pathname: string
     const v = q.get(key)?.trim();
     return v ? v : null;
   };
-  const servedByServer = /^https?:/.test(origin) && pathname.startsWith('/studio');
-  const server = (text('server') ?? (servedByServer ? origin : DEFAULT_SERVER)).replace(/\/+$/, '');
+  // Preserve any reverse-proxy prefix before `/studio` (e.g. Tailscale HTTPS proxy paths
+  // like `https://host.tailnet/proxy/surfaces/123/studio/`) so API + WebSocket URLs stay relative.
+  const studioIdx = pathname.indexOf('/studio');
+  const servedByServer = /^https?:/.test(origin) && studioIdx >= 0;
+  const derivedBase = servedByServer ? `${origin}${pathname.slice(0, studioIdx)}` : DEFAULT_SERVER;
+  const server = (text('server') ?? derivedBase).replace(/\/+$/, '');
   const embed = text('embed');
+  const rawViewport = text('viewport');
+  const viewport: 'auto' | 'mobile' | 'desktop' =
+    rawViewport === 'mobile' || rawViewport === 'compact'
+      ? 'mobile'
+      : rawViewport === 'desktop'
+        ? 'desktop'
+        : 'auto';
   return {
     server,
     sessionId: text('session'),
     openPath: text('open'),
     layout: text('layout') === 'full' ? 'full' : 'slim',
+    viewport,
     hideChat: embed !== null || text('chat') === 'hidden',
     hostHandler: embed && /^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(embed) ? embed : null,
   };

@@ -88,7 +88,11 @@ function EmbeddedStudio({ target }: { target: EmbedTarget }): React.ReactElement
     );
   }
   return (
-    <div className="desk-studio-frame" style={{ display: 'flex', height: '100%' }}>
+    <div
+      className="desk-studio-frame"
+      data-dw-viewport={target.viewport}
+      style={{ display: 'flex', height: '100%' }}
+    >
       <DotworkStudio
         project={project}
         sessionId={state.tab.sessionId}

@@ -1272,3 +1272,59 @@
   backdrop-filter: blur(8px);
   pointer-events: none;
 }
+
+/* T12 — Responsive & Mobile-Ready Embedded Studio (touch canvas + bottom-sheet Inspector + safe areas) */
+.dw-stage-shell {
+  touch-action: none;
+}
+
+@media (max-width: 768px) {
+  .dw-presence-bar {
+    padding-top: env(safe-area-inset-top, 0px);
+  }
+  .dw-floating-panel,
+  [data-testid='left-entities-panel'],
+  [data-testid='right-designer-panel'] {
+    position: fixed !important;
+    left: 8px !important;
+    right: 8px !important;
+    top: auto !important;
+    bottom: calc(8px + env(safe-area-inset-bottom, 0px)) !important;
+    width: auto !important;
+    max-width: none !important;
+    max-height: 52vh !important;
+    border-radius: 16px !important;
+    z-index: 30 !important;
+  }
+  .dw-staging-bar {
+    bottom: calc(58px + env(safe-area-inset-bottom, 0px));
+    max-width: calc(100vw - 16px);
+  }
+}
+
+[data-dw-viewport='mobile'] .dw-floating-panel,
+[data-dw-viewport='mobile'] [data-testid='left-entities-panel'],
+[data-dw-viewport='mobile'] [data-testid='right-designer-panel'] {
+  position: fixed !important;
+  left: 8px !important;
+  right: 8px !important;
+  top: auto !important;
+  bottom: calc(8px + env(safe-area-inset-bottom, 0px)) !important;
+  width: auto !important;
+  max-width: none !important;
+  max-height: 52vh !important;
+  border-radius: 16px !important;
+  z-index: 30 !important;
+}
+
+@media (pointer: coarse) {
+  .dw-staging-chip,
+  .dw-staging-apply,
+  [data-testid='stage-design-btn'],
+  [data-testid='stage-preview-btn'],
+  [data-testid='stage-code-btn'] {
+    min-height: 40px;
+    padding-left: 12px;
+    padding-right: 12px;
+  }
+}

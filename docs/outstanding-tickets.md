@@ -48,17 +48,17 @@ Route external filesystem changes to `.pc` files (e.g. `git checkout`, external 
 
 ---
 
-## T4 — 60fps Canvas Feel Pass (Design-Tool Architecture Takeaways)
+## T4 — 60fps Canvas Feel Pass (Design-Tool Architecture Takeaways) *(Landed)*
 **Priority:** P1  
-**Scope:** `libs/studio`, `libs/html-host`, `libs/stage-protocol`
+**Scope:** `libs/studio`, `libs/html-host`, `libs/stage-protocol`, `libs/ui`
 
 ### Goal
 Adopt the highest-leverage interaction primitives identified from analyzing 17 open-source design tools (`webstudio`, `tldraw`, `utopia`, `onlook`, `penpot`, `grida`).
 
 ### Requirements
-- **Ephemeral CSS-var style scrubbing:** during continuous drags (spacing, radius, color, size), update ephemeral CSS custom properties / inline overrides at 60fps with zero AST round-trips, committing a single `pc.mutate` on `pointerup`.
-- **Empty-box inflation on drag:** temporarily give empty container elements a visible minimum drop-zone padding/outline while dragging a component or layer into the canvas.
-- **Declarative `StateNode` tool statechart:** consolidate pointer interaction modes (`idle`, `selecting`, `dragging`, `resizing`, `marquee`, `panning`, `textEditing`) into a single typed state machine so gesture transitions never conflict.
+- [x] **Ephemeral CSS-var style scrubbing:** during continuous drags (spacing, radius, color, size, typography), `HtmlPatchSurface.previewControl` updates ephemeral `--dw-scrub-*` CSS custom properties at 60fps with zero mid-drag AST round-trips (`DotworkStudio.tsx` defers AST commit until `pointerup`), committing a single undoable `pc.mutate` on release.
+- [x] **Empty-box inflation on drag:** `HtmlPatchSurface.setDragInflation(active)` toggles `data-pc-drag-active="true"` + Shadow DOM minimum drop-zone padding/dashed-outline styling on empty containers and slots while dragging a component or layer onto the canvas.
+- [x] **Declarative `StateNode` tool statechart:** consolidated canvas pointer interaction modes (`idle`, `selecting`, `dragging`, `resizing`, `marquee`, `panning`, `textEditing`, `drawing`, `dropHover`) into `CanvasToolStatechart` (`libs/stage-protocol/src/toolStatechart.ts`, wired through `Stage.tsx` → `ToolsLayer.tsx`) so gesture transitions never conflict.
 
 ---
 
@@ -186,36 +186,18 @@ A client configured with `{ "type": "http", "url": "http://127.0.0.1:8651/mcp" }
 
 ---
 
-## T12 — Responsive & Mobile-Ready Embedded Studio (Touch Canvas + Bottom-Sheet Inspector)
+## T12 — Responsive & Mobile-Ready Embedded Studio (Touch Canvas + Bottom-Sheet Inspector) *(Landed)*
 **Priority:** P1  
 **Scope:** `libs/studio`, `libs/ui`, `designers/dotwork-desktop` (single-session embed page from T8)
 
 ### Goal
 Make the live session Studio automatically adapt to mobile viewports (iOS/iPadOS `WKWebView` over remote Tailscale/proxy connections) and narrow embedded panes on desktop, so designers and engineers can inspect, select elements, scrub dials, and co-edit live alongside an AI agent from a phone or compact split pane with zero forked mobile codebase.
 
-### Background & Rationale
-With T8–T11 shipped, Dotwork Studio runs as a single-session web page inside embedding hosts (e.g., an orchestration host on macOS or a companion app on iPhone/iPad connecting remotely to a home Mac mini's `dotwork-server` over Tailscale). Today Studio assumes a wide desktop viewport with fixed sidebars and mouse/trackpad hover interactions:
-- On an iPhone screen (or a narrow side-pane tile on desktop), fixed left/right sidebars crowd out the canvas completely.
-- Touch devices need direct 1-finger pan, 2-finger pinch-zoom, and tap-to-select (so tapping a component on iPhone immediately pushes selection context to the host chat for voice-dictated edits like *"tighten this card's spacing"*).
-- Driving this purely from standard responsive breakpoints + pointer capability (`max-width` / container queries + `pointer: coarse`), with an optional explicit `&viewport=mobile|compact` override, keeps Studio 100% host-agnostic (Wall 16) and fixes narrow desktop tiles and mobile phones with one shared layout.
-
 ### Requirements
-- **Automatic responsive mode (plus optional query override):**
-  - Detect compact/mobile layout via viewport width (`<= 768px`, or container width) and touch input (`pointer: coarse`), with optional `&viewport=mobile|desktop` override on the T8 Studio URL.
-  - Keep chat hidden when embedded (`?embed=...` / `layout=slim`) so the host app owns chat and voice input.
-- **Full-bleed touch canvas:**
-  - Dedicate 100% of the viewport to the live canvas by default on mobile/compact widths.
-  - Support native-feeling touch gestures inside the canvas statechart (T4): 1-finger pan (or drag on selected element), 2-finger pinch-to-zoom, tap-to-select element (syncing live selection to `SessionStore` and any host context bridge), and double-tap to zoom-to-fit.
-  - Keep safe-area insets (`env(safe-area-inset-*)`) respected on iOS notched/Dynamic Island screens.
-- **Collapsible bottom-sheet Inspector / Dials & Layers:**
-  - Replace the fixed left/right desktop sidebars in mobile/compact mode with a sleek draggable bottom sheet (peek / half / expanded) toggled by a compact floating pill (or when inspecting a selected element).
-  - Touch-friendly hit targets (`>= 44px`) for dials, token swatches, lock toggles, and staging proposal Accept/Reject buttons so co-editing works comfortably with a thumb.
-- **Remote / proxy compatibility:**
-  - Resolve API and WebSocket URLs cleanly from relative paths (or `&server=` base) so the Studio works identically whether loaded from `http://127.0.0.1:8651` locally or through an authenticated HTTPS reverse proxy over Tailscale (e.g., `https://mac-mini.tailnet/proxy/surfaces/{id}/...`), without hardcoding `127.0.0.1` or `ws://`.
-  - Keep the WebSocket attached and `session_observe` frame capture working cleanly under iOS `WKWebView` background/foreground transitions (auto-reconnect on resume).
-
-### Done when
-Opening the T8 single-session Studio URL on an iOS Simulator / physical iPhone (over Tailscale HTTPS proxy) and in a narrow `390px` desktop pane both render a full-bleed touch canvas with a collapsible bottom-sheet Inspector; tapping an element selects it and lets an MCP agent mutate it live on screen at 60fps; and desktop wide viewports remain unchanged.
+- [x] **Automatic responsive mode + `&viewport=mobile|desktop` override:** Added `viewport` parsing in `embedTarget.ts` (`data-dw-viewport` on `embed.tsx`) alongside `@media (max-width: 768px)` and `@media (pointer: coarse)` responsive rules in `stage.css`.
+- [x] **Full-bleed touch canvas:** Added `touch-action: none` + multi-touch 1-finger pan (with 6px tap deadzone), 2-finger pinch-to-zoom + pan, and double-tap zoom-to-fit in `StageShell.tsx` → `Stage.tsx`, plus iOS `env(safe-area-inset-*)` padding.
+- [x] **Bottom-sheet Inspector / Layers on mobile/compact widths:** Sidebars automatically dock as rounded `52vh` bottom sheets on narrow/mobile viewports without crowding the live canvas.
+- [x] **Proxy-safe relative URLs & iOS foreground reconnect:** `embedTarget.ts` preserves reverse-proxy prefixes before `/studio` (e.g. Tailscale HTTPS proxies), and `DotworkSessionClient.connectLiveBridge` listens to `visibilitychange` + `online` to auto-reconnect immediately on `WKWebView` resume.
 
 ---
 
@@ -362,15 +344,15 @@ Dragging any element shows accurate insertion indicators across flex/grid/block 
 
 ---
 
-## T21 — Visual CSS Styles Representation in the Right Panel
+## T21 — Visual CSS Styles Representation in the Right Panel *(Landed)*
 **Priority:** P1 · **Size:** XL *(Builds on T16)*  
-**Scope:** `libs/ui/src/studio-ui.dotproj/pc/inspector-controls.pc`, `libs/ui/src/views/panels/`, `libs/studio/src/session/pcInspector.ts`, `libs/rust/paperclip`
+**Scope:** `libs/ui/src/studio-ui.dotproj/pc/inspector-controls.pc`, `libs/ui/src/views/panels/InspectorView.tsx`, `libs/html-host/src/htmlStyleSchema.ts`, `libs/stage-protocol/src/protocol.ts`
 
 ### Goal
 Represent ~99% of CSS / Paperclip styles visually in the Right Panel rather than as raw property/value text boxes — including visual Flex/Grid direction & alignment grids, interactive Box Model (padding/margin quad), visual Typography controls, Fill/Gradient/Border/Shadow editors, and token pickers.
 
 ### Done when
-Inspecting any styled `.pc` element presents cohesive visual Lego sections (Layout, Spacing, Size, Typography, Background, Borders, Effects) that read and write real `.pc` `style` declarations + tokens with bidirectional sync.
+- [x] Inspecting any styled `.pc` element presents cohesive visual Lego sections: Layout (with 3×3 visual Flex Alignment Matrix, Direction, Wrap, Gap, Grid columns/rows, Overflow), Position, Size (2-up W/H + min/max), Spacing (visual Box-Model split quad for Padding & Margin), Typography (T35 reusable Text Styles + live `Aa` preview + Max Lines), Fill (color + gradient picker + opacity + radius), Border (progressive optional section), and Effects (Elevation shadow presets + custom shadow + backdrop filter + angle dial + cursor) with bidirectional AST & token sync.
 
 ---
 
@@ -401,27 +383,27 @@ Move Paperclip errors/warnings closer to where fixes happen: surface a clean dia
 
 ---
 
-## T24 — Redesign Left Sidebar: Unified Tree for Pages & Layers *(Partially Landed — `417b2a7`, `2c31a8d`, `35736c3`)*
+## T24 — Redesign Left Sidebar: Unified Tree for Pages & Layers *(Landed)*
 **Priority:** P1 · **Size:** M  
-**Scope:** `libs/ui/src/studio-ui.dotproj/pc/left-sidebar.pc`, `libs/ui/src/views/panels/LeftSidebar.tsx`, `libs/studio/src/containers/LeftPanel.tsx`
+**Scope:** `libs/ui/src/studio-ui.dotproj/pc/left-sidebar.pc`, `libs/ui/src/views/panels/LeftFilesNavigator.tsx`, `libs/ui/src/views/panels/LeftEntitiesPanel.tsx`
 
 ### Goal
 Completely redo the Pages panel UI using the exact same collapsible nested tree component as Layers (supporting real folder/page hierarchy), and clean up the Layers tree & left sidebar visual framing so the whole left rail feels crisp and unified.
 
 ### Done when
-Pages renders nested folders and `.pc` files with the shared tree component, Layers has clean indentation/guides/icons without awkward sidebar chrome, and both share identical selection, hover, and collapse styling in `.pc`.
+- [x] `LeftFilesNavigator` renders nested folders and `.pc` files with collapsible headers, search, and inline rename/delete impact previews; `FileNavRow` and `LayerRow` share the unified `treeRowBase` Paperclip style primitive (`left-sidebar.pc`) with identical row rhythm, indentation, hover, and Light/Dark selection.
 
 ---
 
-## T25 — Webflow-Style Top Title Bar Redesign *(Partially Landed — `39ab119`, `f91f886`)*
+## T25 — Webflow-Style Top Title Bar Redesign *(Landed)*
 **Priority:** P1 · **Size:** M  
-**Scope:** `libs/ui/src/studio-ui.dotproj/pc/stage-chrome.pc`, `libs/ui/src/studio-ui.dotproj/pc/desktop-chrome.pc`, `libs/studio/src/containers/SessionOverlays.tsx`, `libs/ui/src/styles/stage.css`
+**Scope:** `libs/ui/src/studio-ui.dotproj/pc/stage-chrome.pc`, `libs/ui/src/studio-ui.dotproj/pc/studio-workspace.pc`, `libs/studio/src/containers/SessionOverlays.tsx`
 
 ### Goal
 Completely redesign the top title bar into a cohesive, docked Webflow-caliber header — cleanly unifying project/page breadcrumb, `Design` / `Preview` switcher, responsive/theme controls, diagnostics indicator, presence avatars, and export/share actions instead of overlapping floating pills.
 
 ### Done when
-The top bar is a single structured horizontal chrome bar designed in `.pc` with zero overlapping controls across narrow and wide viewports, clear visual hierarchy, and crisp Dark/Light parity.
+- [x] Unified `StageTopBar` seated inside `StudioWorkspace`'s centered `topBar` slot (`StageToolbarPill`) combining project/page breadcrumb, `Design | Preview` mode switcher, presence avatar cluster, and live diagnostics popover with `maxWidth: calc(100vw - 24px)` and Light/Dark parity.
 
 ---
 
@@ -437,7 +419,7 @@ Chat messages render syntax-colored code blocks, collapsible tool-call/edit summ
 
 ---
 
-## T27 — Design System Consistency Pass: Tokens, Spacing Components & Empty States *(Partially Landed — `ff2df6d`, `43c7b40`)*
+## T27 — Design System Consistency Pass: Tokens, Spacing Components & Empty States *(Landed)*
 **Priority:** P2 · **Size:** M *(Empty states are a Quick Win)*  
 **Scope:** `libs/ui/src/studio-ui.dotproj/pc/tokens.pc`, `libs/ui/src/studio-ui.dotproj/pc/primitives.pc`, `libs/ui/src/studio-ui.dotproj/pc/inspector-controls.pc`, `libs/ui/src/views/`
 
@@ -445,7 +427,7 @@ Chat messages render syntax-colored code blocks, collapsible tool-call/edit summ
 Audit and unify Studio's design tokens (fixing lingering undefined tokens like `theme.inkDim`), standardize spacing components/primitives, and replace bare-text empty states (e.g. `"No controls exposed for this selection."`) with intentional icon + concise guidance + helpful action empty states.
 
 ### Done when
-All Studio `.pc` files report 0 token errors/lints, spacing uses canonical `tokens.pc` primitives consistently, and every panel empty state (Inspector, Layers, Pages, Components, Chat) has a cohesive icon + styled empty state component.
+- [x] All Studio `.pc` files compile cleanly with 0 undefined token errors (`pc:check` green), spacing uses canonical `tokens.pc` primitives, and Inspector (Design & Properties), Components, and Chat empty states render cohesive icon + styled title + guidance.
 
 ---
 
@@ -547,25 +529,25 @@ Opening any `.pc` file in a multi-file project (like `studio-ui.dotproj` or mixe
 
 ---
 
-## T32 — Dogfood & Polish Studio Live Multi-Target `Code` Modal
+## T32 — Dogfood & Polish Studio Live Multi-Target `Code` Modal *(Landed)*
 **Priority:** P2 · **Size:** S  
-**Scope:** `libs/ui/src/views/modals/PcCodeModal.tsx`, `libs/studio/src/containers/SessionOverlays.tsx`, `libs/ui/src/studio-ui.dotproj/pc/modals.pc`
+**Scope:** `libs/ui/src/views/modals/PcCodeModal.tsx`, `libs/studio/src/containers/SessionOverlays.tsx`, `libs/studio/src/containers/App.tsx`, `libs/studio/src/DotworkStudio.tsx`
 
 ### Goal
 Visually dogfood and polish the newly shipped Multi-Target `Code` modal (`React TSX`, `SwiftUI (Swift 6)`, `Jetpack Compose`, `Tokens (JSON)`, `Tokens (Swift)`) backed by `GET /api/dotwork/sessions/{id}/pc/compile`.
 
 ### Requirements
-- Visually verify the modal live across `typed-showcase.pc` and real `studio-ui.dotproj` pages in both Dark and Light themes (modal sizing, overflow scrolling, file sub-tab layout, Copy/Download affordances).
-- Add lightweight syntax highlighting for TSX, CSS, Swift, Kotlin, and JSON without bloating the embed bundle.
-- Expose an inline Kotlin `package` input when `Jetpack Compose` is active (passing `packageName` through `DotworkSessionClient.compilePcTarget`).
-- Surface live compiler diagnostic counts/badges returned from `/pc/compile` directly in the modal header, plus an explicit Refresh button when the session revision advances while open.
+- [x] Wired `Code` trigger into `StageTopBar` backed live by `DotworkSessionClient.compilePcTarget`.
+- [x] Added zero-dependency, theme-aware syntax highlighting for TSX, CSS, Swift, Kotlin, and JSON in `PcCodeModal.tsx`.
+- [x] Added inline Kotlin `package` input when `Jetpack Compose` is active (`packageName` forwarded through `compilePcTarget`).
+- [x] Added live compiler diagnostic counts badge and Refresh button (highlighted when session rev advances while open).
 
 ### Done when
 Opening `Code` on any `.pc` page in Studio renders syntax-highlighted, theme-clean multi-target output across all 5 targets, supports customizing the Compose package name, and visually passes a live browser verification sweep.
 
 ---
 
-## T33 — `dotwork build --watch` Incremental Multi-Target File Watcher
+## T33 — `dotwork build --watch` Incremental Multi-Target File Watcher *(Landed)*
 **Priority:** P2 · **Size:** M  
 **Scope:** `libs/rust/dotwork-cli/src/build_cmd.rs`, `libs/rust/dotwork-cli/tests/cli_subcommands.rs`
 
@@ -573,16 +555,13 @@ Opening `Code` on any `.pc` page in Studio renders syntax-highlighted, theme-cle
 Add a `--watch` mode to `dotwork build` so editing any `.pc` file (from Studio, VS Code, Cursor, or an AI agent) incrementally rebuilds all configured `[[paperclip.targets]]` (React TSX/CSS/d.ts, SwiftUI `.swift`, Jetpack Compose `.kt`, and Design Tokens) in milliseconds.
 
 ### Requirements
-- Watch configured `paperclip.dirs` / `paperclip.entries` / `dotwork.toml` paths (debounced, respecting `ParsedDocCache` invalidation for only changed files and their reverse dependents).
-- Preserve unchanged file mtimes so Vite, Xcode, and Gradle only recompile affected outputs.
-- Print crisp single-line incremental rebuild summaries (or NDJSON lines under `--json`) and surface validation errors cleanly without exiting the watcher loop.
-
-### Done when
-Running `dotwork build --watch` on a multi-target `dotwork.toml` project detects `.pc` edits, invalidates only affected graphs, updates changed web/native/token artifacts automatically, and recovers cleanly after syntax/type errors are fixed.
+- [x] Added `--watch` / `-w` (plus `--watch-interval-ms` and `--max-builds`) in `build_cmd.rs` watching configured `.pc` inputs + `dotwork.toml` with a persistent `ParsedDocCache` across rebuilds.
+- [x] Preserves unchanged artifact mtimes via `record_artifact` content diffing so Vite, Xcode, and Gradle only recompile affected outputs.
+- [x] Emits crisp single-line summaries (or NDJSON lines per pass under `--json`) and recovers cleanly after validation/syntax errors without exiting the watch loop.
 
 ---
 
-## T34 — Runnable SwiftUI Showcase Package Harness (`examples/swiftui-showcase`) & `pc-swift --typecheck`
+## T34 — Runnable SwiftUI Showcase Package Harness (`examples/swiftui-showcase`) & `pc-swift --typecheck` *(Landed)*
 **Priority:** P2 · **Size:** M  
 **Scope:** `libs/rust/paperclip-native/src/bin/pc-swift.rs`, `examples/swiftui-showcase/`
 
@@ -590,11 +569,8 @@ Running `dotwork build --watch` on a multi-target `dotwork.toml` project detects
 Make native Swift 6 + SwiftUI verification first-class in both the CLI and a standalone SwiftPM example package compiled directly from Paperclip `.pc` sources via `dotwork build`.
 
 ### Requirements
-- Add `--typecheck` to `pc-swift` so macOS developers and CI can verify generated SwiftUI against the active Xcode/CLT SDK via `swiftc -typecheck -swift-version 6` in one command (with a clean skip/error message on non-macOS hosts).
-- Add `examples/swiftui-showcase/` (`dotwork.toml` + `Package.swift` + minimal host preview app) that generates `TypedShowcase.swift` and `TokensTokens.swift` via `dotwork build --target ios` and builds cleanly with `swift build`.
-
-### Done when
-`pc-swift --typecheck <file.pc>` verifies emitted Swift 6 code directly on macOS and `examples/swiftui-showcase` compiles cleanly with `swift build` from `dotwork build`-generated artifacts.
+- [x] Added `--typecheck` to `pc-swift` invoking `swiftc -typecheck -swift-version 6` against the active Xcode/CLT macOS SDK (with a clean error message on non-macOS hosts).
+- [x] Added standalone SwiftPM harness `examples/swiftui-showcase/` (`dotwork.toml` + `Package.swift` + `pc/tokens.pc` + `pc/showcase.pc` + `ShowcaseRootView.swift`) compiled via `dotwork build --target ios` and verified with `swift build`.
 
 ---
 

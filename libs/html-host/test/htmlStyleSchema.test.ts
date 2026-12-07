@@ -587,5 +587,51 @@ describe('Declarative HTML Style Schema (Slice 4)', () => {
         },
       ],
     );
+
+    // T21: Visual 3x3 flex alignment matrix sets both justify-content and align-items respecting flex-direction
+    const colFlexNode = makeNode({
+      display: { value: 'flex', origin: { kind: 'baseStyle', styleId: 's1' } },
+      'flex-direction': { value: 'column', origin: { kind: 'baseStyle', styleId: 's1' } },
+    });
+    assert.deepEqual(
+      buildHtmlStyleMutation('pc.html.flex-align-matrix', 'end:center', { node: colFlexNode }),
+      [
+        {
+          op: 'setElementStyleDecl',
+          elementId: 'Card/div#root',
+          property: 'justify-content',
+          value: { kind: 'keyword', value: 'center' },
+        },
+        {
+          op: 'setElementStyleDecl',
+          elementId: 'Card/div#root',
+          property: 'align-items',
+          value: { kind: 'keyword', value: 'flex-end' },
+        },
+      ],
+    );
+
+    // T21: Elevation shadow presets emit canonical box-shadow or remove on `none`
+    assert.deepEqual(
+      buildHtmlStyleMutation('pc.html.shadow-preset', 'float', { node: colFlexNode }),
+      [
+        {
+          op: 'setElementStyleDecl',
+          elementId: 'Card/div#root',
+          property: 'box-shadow',
+          value: { kind: 'raw', value: '0 18px 48px rgba(0, 0, 0, 0.38)' },
+        },
+      ],
+    );
+    assert.deepEqual(
+      buildHtmlStyleMutation('pc.html.shadow-preset', 'none', { node: colFlexNode }),
+      [
+        {
+          op: 'removeElementStyleDecl',
+          elementId: 'Card/div#root',
+          property: 'box-shadow',
+        },
+      ],
+    );
   });
 });

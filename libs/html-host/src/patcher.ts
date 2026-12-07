@@ -32,6 +32,14 @@ import type {
   HtmlSlotState,
 } from './types.ts';
 
+const DRAG_INFLATION_BASE_CSS =
+  ':host { display: block; box-sizing: border-box; } *, *::before, *::after { box-sizing: border-box; } ' +
+  '[data-pc-drag-active="true"] [data-pc-virt-id]:empty:not(img):not(input):not(hr):not(br):not(svg):not(canvas), ' +
+  '[data-pc-drag-active="true"] [data-pc-slot]:empty { ' +
+  'min-width: 36px !important; min-height: 28px !important; padding: 8px !important; ' +
+  'outline: 1.5px dashed rgba(129, 140, 248, 0.72) !important; outline-offset: -2px !important; ' +
+  'background-color: rgba(129, 140, 248, 0.08) !important; border-radius: 4px; }';
+
 export interface SlotAnchorInfo {
   virtId: string;
   sourceId?: string;
@@ -281,9 +289,7 @@ export class HtmlPatchSurface {
       typeof CSSStyleSheet.prototype.replaceSync === 'function'
     ) {
       const baseSheet = new CSSStyleSheet();
-      baseSheet.replaceSync(
-        ':host { display: block; box-sizing: border-box; } *, *::before, *::after { box-sizing: border-box; }',
-      );
+      baseSheet.replaceSync(DRAG_INFLATION_BASE_CSS);
       this.adoptedTokenSheet = new CSSStyleSheet();
       this.adoptedRulesSheet = new CSSStyleSheet();
       (mountParent as ShadowRoot).adoptedStyleSheets = [
@@ -293,6 +299,10 @@ export class HtmlPatchSurface {
       ];
       mountParent.appendChild(this.rootEl);
     } else {
+      const baseStyleEl = this.doc.createElement('style');
+      baseStyleEl.setAttribute('data-pc-sheet', 'base');
+      baseStyleEl.textContent = DRAG_INFLATION_BASE_CSS;
+      mountParent.appendChild(baseStyleEl);
       mountParent.appendChild(this.tokenStyleEl);
       mountParent.appendChild(this.rulesStyleEl);
       mountParent.appendChild(this.rootEl);
@@ -409,11 +419,15 @@ export class HtmlPatchSurface {
             this.livePreviewStyles.set(el, props);
           }
           for (const d of decls) {
+            const scrubVar = `--dw-scrub-${d.property.replace(/[^a-zA-Z0-9_-]/g, '-')}`;
             props.add(d.property);
+            props.add(scrubVar);
             if (d.value === null) {
               el.style.removeProperty(d.property);
+              el.style.removeProperty(scrubVar);
             } else {
-              el.style.setProperty(d.property, d.value);
+              el.style.setProperty(scrubVar, d.value);
+              el.style.setProperty(d.property, `var(${scrubVar})`);
             }
           }
           return true;
@@ -421,6 +435,19 @@ export class HtmlPatchSurface {
       }
     }
     return false;
+  }
+
+  /**
+   * Toggle temporary empty-container / empty-slot drop-zone inflation while dragging a component
+   * or layer onto the canvas so zero-size empty boxes become visible, hit-testable drop targets.
+   */
+  setDragInflation(active: boolean): void {
+    if (active) {
+      this.rootEl.setAttribute('data-pc-drag-active', 'true');
+    } else {
+      this.rootEl.removeAttribute('data-pc-drag-active');
+    }
+    this.relayoutFrames();
   }
 
   /** Clear transient inline live-preview CSS properties after authoritative CSSOM patches arrive. */

@@ -724,9 +724,33 @@ export class DotworkSessionClient {
       };
     };
 
+    const handleResume = () => {
+      if (closed) return;
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      if (!ws || ws.readyState === WebSocket.CLOSED || ws.readyState === WebSocket.CLOSING) {
+        if (retryTimer) {
+          clearTimeout(retryTimer);
+          retryTimer = null;
+        }
+        connect();
+      }
+    };
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleResume);
+    }
+    if (typeof window !== 'undefined') {
+      window.addEventListener('online', handleResume);
+    }
+
     connect();
     return () => {
       closed = true;
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleResume);
+      }
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('online', handleResume);
+      }
       if (retryTimer) clearTimeout(retryTimer);
       if (this.activeWs === ws) this.activeWs = null;
       try {

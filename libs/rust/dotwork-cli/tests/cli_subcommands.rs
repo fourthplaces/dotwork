@@ -878,3 +878,75 @@ out_dir = "dist/tokens"
     assert_eq!(drift_res["ok"], json!(false));
     assert_eq!(drift_res["drifted"].as_array().unwrap().len(), 1);
 }
+
+#[test]
+fn dotwork_build_watch_rebuilds_incrementally_and_emits_ndjson() {
+    let work = scratch("build-watch");
+    let pc_dir = work.join("pc");
+    std::fs::create_dir_all(&pc_dir).unwrap();
+    let card_pc = pc_dir.join("card.pc");
+    std::fs::write(
+        &card_pc,
+        "target html\npublic component WatchCard {\n  render div {\n    text \"v1\"\n  }\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        work.join("dotwork.toml"),
+        r#"[paperclip]
+dirs = ["pc"]
+
+[[paperclip.targets]]
+name = "web"
+emit = ["react.tsx", "css"]
+out_dir = "dist/web"
+"#,
+    )
+    .unwrap();
+
+    let mut child = Command::new(bin())
+        .args([
+            "build",
+            "--watch",
+            "--watch-interval-ms",
+            "40",
+            "--max-builds",
+            "2",
+            "--json",
+            work.to_str().unwrap(),
+        ])
+        .current_dir(repo_root())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn dotwork build --watch");
+
+    let stdout = child.stdout.take().unwrap();
+    let mut reader = BufReader::new(stdout);
+    let mut first_line = String::new();
+    let n1 = reader.read_line(&mut first_line).unwrap();
+    assert!(n1 > 0, "expected initial NDJSON build line");
+    let v1: Value = serde_json::from_str(&first_line).expect("valid NDJSON line 1");
+    assert_eq!(v1["ok"], json!(true));
+    let out_tsx = work.join("dist/web/pc/card.pc.tsx");
+    assert!(std::fs::read_to_string(&out_tsx).unwrap().contains("v1"));
+
+    // Modify `.pc` file on disk and verify watcher triggers rebuild #2 cleanly!
+    std::thread::sleep(std::time::Duration::from_millis(60));
+    std::fs::write(
+        &card_pc,
+        "target html\npublic component WatchCard {\n  render div {\n    text \"v2-watched\"\n  }\n}\n",
+    )
+    .unwrap();
+
+    let mut second_line = String::new();
+    let n2 = reader.read_line(&mut second_line).unwrap();
+    assert!(n2 > 0, "expected second NDJSON build line after edit");
+    let v2: Value = serde_json::from_str(&second_line).expect("valid NDJSON line 2");
+    assert_eq!(v2["ok"], json!(true));
+    assert!(std::fs::read_to_string(&out_tsx)
+        .unwrap()
+        .contains("v2-watched"));
+
+    let status = child.wait().unwrap();
+    assert!(status.success(), "dotwork build --watch exited with {status}");
+}

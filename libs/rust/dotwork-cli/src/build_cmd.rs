@@ -9,9 +9,10 @@
 //! Only writes files whose contents changed (preserving mtimes for Vite/Xcode/Gradle), and
 //! supports `--check` for zero-drift CI gates and `--target <name>` filtering.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, UNIX_EPOCH};
 
 use dotwork_paperclip::dotwork_schema_registry;
 use paperclip::lower::to_pascal_case;
@@ -29,11 +30,14 @@ use serde_json::{json, Value};
 use crate::exit;
 
 const BUILD_USAGE: &str = "\
-Usage: dotwork build [--target <name>] [--check] [--json] [<dir-or-dotwork.toml-or-file.pc>]";
+Usage: dotwork build [--target <name>] [--check] [--watch] [--json] [<dir-or-dotwork.toml-or-file.pc>]";
 
 pub(crate) fn run_build_cli(arguments: &[String]) -> u8 {
     let mut target_filter: Option<String> = None;
     let mut check_only = false;
+    let mut watch_mode = false;
+    let mut watch_interval_ms: u64 = 250;
+    let mut max_builds: Option<usize> = None;
     let mut json_output = false;
     let mut explicit_path: Option<PathBuf> = None;
 
@@ -49,6 +53,35 @@ pub(crate) fn run_build_cli(arguments: &[String]) -> u8 {
                 target_filter = Some(val.clone());
             }
             "--check" | "-c" => check_only = true,
+            "--watch" | "-w" => watch_mode = true,
+            "--watch-interval-ms" => {
+                i += 1;
+                let Some(val) = arguments.get(i) else {
+                    eprintln!("dotwork build: --watch-interval-ms requires a millisecond value.");
+                    return exit::USAGE;
+                };
+                match val.parse::<u64>() {
+                    Ok(ms) if ms >= 25 => watch_interval_ms = ms,
+                    _ => {
+                        eprintln!("dotwork build: invalid --watch-interval-ms `{val}` (must be >= 25).");
+                        return exit::USAGE;
+                    }
+                }
+            }
+            "--max-builds" => {
+                i += 1;
+                let Some(val) = arguments.get(i) else {
+                    eprintln!("dotwork build: --max-builds requires a positive integer.");
+                    return exit::USAGE;
+                };
+                match val.parse::<usize>() {
+                    Ok(n) if n >= 1 => max_builds = Some(n),
+                    _ => {
+                        eprintln!("dotwork build: invalid --max-builds `{val}`.");
+                        return exit::USAGE;
+                    }
+                }
+            }
             "--json" => json_output = true,
             "-h" | "--help" => {
                 println!("{BUILD_USAGE}");
@@ -69,13 +102,110 @@ pub(crate) fn run_build_cli(arguments: &[String]) -> u8 {
         i += 1;
     }
 
+    let mut cache = ParsedDocCache::default();
+    if !watch_mode {
+        return run_build_once(
+            explicit_path.as_ref(),
+            target_filter.as_deref(),
+            check_only,
+            json_output,
+            false,
+            &mut cache,
+        );
+    }
+
+    // T33 incremental watch loop: preserves `ParsedDocCache` across passes, watches all
+    // configured `.pc` inputs + `dotwork.toml`, emits NDJSON lines under `--json`, and recovers
+    // cleanly after validation/syntax errors without exiting.
+    let mut builds_done = 0usize;
+    let mut last_sigs = snapshot_watch_sigs(explicit_path.as_ref());
+    let _ = run_build_once(
+        explicit_path.as_ref(),
+        target_filter.as_deref(),
+        check_only,
+        json_output,
+        true,
+        &mut cache,
+    );
+    builds_done += 1;
+    if max_builds.is_some_and(|m| builds_done >= m) {
+        return exit::DONE;
+    }
+
+    let interval = Duration::from_millis(watch_interval_ms);
+    loop {
+        std::thread::sleep(interval);
+        let next_sigs = snapshot_watch_sigs(explicit_path.as_ref());
+        if next_sigs == last_sigs {
+            continue;
+        }
+        last_sigs = next_sigs;
+        let _ = run_build_once(
+            explicit_path.as_ref(),
+            target_filter.as_deref(),
+            check_only,
+            json_output,
+            true,
+            &mut cache,
+        );
+        builds_done += 1;
+        if max_builds.is_some_and(|m| builds_done >= m) {
+            return exit::DONE;
+        }
+    }
+}
+
+fn file_sig(path: &Path) -> Option<(u64, u128)> {
+    let meta = fs::metadata(path).ok()?;
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    Some((meta.len(), mtime))
+}
+
+fn snapshot_watch_sigs(explicit_path: Option<&PathBuf>) -> BTreeMap<PathBuf, (u64, u128)> {
     let start_dir = explicit_path
-        .clone()
+        .cloned()
+        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+    let cfg = DotworkProjectConfig::load(&start_dir);
+    let mut sigs = BTreeMap::new();
+    if let Some(ref cfg_path) = cfg.config_path {
+        if let Some(sig) = file_sig(cfg_path) {
+            sigs.insert(cfg_path.clone(), sig);
+        }
+    }
+    let files: Vec<PathBuf> = match explicit_path {
+        Some(p) if p.is_file() && p.extension().and_then(|s| s.to_str()) == Some("pc") => {
+            vec![p.clone()]
+        }
+        _ => cfg.collect_pc_files().unwrap_or_default(),
+    };
+    for p in files {
+        if let Some(sig) = file_sig(&p) {
+            sigs.insert(p, sig);
+        }
+    }
+    sigs
+}
+
+fn run_build_once(
+    explicit_path: Option<&PathBuf>,
+    target_filter: Option<&str>,
+    check_only: bool,
+    json_output: bool,
+    ndjson_line: bool,
+    cache: &mut ParsedDocCache,
+) -> u8 {
+    let start_dir = explicit_path
+        .cloned()
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
     let project_cfg = DotworkProjectConfig::load(&start_dir);
 
     let files: Vec<PathBuf> = match explicit_path {
-        Some(ref p) if p.is_file() && p.extension().and_then(|s| s.to_str()) == Some("pc") => {
+        Some(p) if p.is_file() && p.extension().and_then(|s| s.to_str()) == Some("pc") => {
             vec![p.clone()]
         }
         _ => match project_cfg.collect_pc_files() {
@@ -99,11 +229,7 @@ pub(crate) fn run_build_cli(arguments: &[String]) -> u8 {
             .paperclip
             .targets
             .iter()
-            .filter(|t| {
-                target_filter
-                    .as_deref()
-                    .is_none_or(|want| t.name.as_deref() == Some(want))
-            })
+            .filter(|t| target_filter.is_none_or(|want| t.name.as_deref() == Some(want)))
             .cloned()
             .collect();
         if filtered.is_empty() {
@@ -127,15 +253,14 @@ pub(crate) fn run_build_cli(arguments: &[String]) -> u8 {
         }]
     };
 
-    // Load & validate every `.pc` graph once via a shared AST cache.
-    let mut cache = ParsedDocCache::default();
+    // Load & validate every `.pc` graph once via the shared AST cache.
     let registry = dotwork_schema_registry();
     let mut graphs: Vec<(PathBuf, PcGraph)> = Vec::with_capacity(files.len());
     let mut validation_errors: Vec<String> = Vec::new();
 
     for path in &files {
         let path_str = path.to_string_lossy().into_owned();
-        match PcGraph::load_cached(&path_str, &FsFileLoader, &mut cache) {
+        match PcGraph::load_cached(&path_str, &FsFileLoader, cache) {
             Ok(graph) => {
                 for d in validate_graph(&graph, &registry) {
                     if matches!(d.severity, DiagnosticSeverity::Error) {
@@ -155,15 +280,17 @@ pub(crate) fn run_build_cli(arguments: &[String]) -> u8 {
 
     if !validation_errors.is_empty() {
         if json_output {
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&json!({
-                    "ok": false,
-                    "stage": "validate",
-                    "errors": validation_errors,
-                }))
-                .unwrap_or_else(|_| "{}".to_string())
-            );
+            let payload = json!({
+                "ok": false,
+                "stage": "validate",
+                "errors": validation_errors,
+            });
+            let encoded = if ndjson_line {
+                serde_json::to_string(&payload)
+            } else {
+                serde_json::to_string_pretty(&payload)
+            };
+            println!("{}", encoded.unwrap_or_else(|_| "{}".to_string()));
         } else {
             for err in &validation_errors {
                 eprintln!("dotwork build: {err}");
@@ -426,20 +553,24 @@ pub(crate) fn run_build_cli(arguments: &[String]) -> u8 {
     let ok = compile_errors.is_empty() && drifted.is_empty();
 
     if json_output {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&json!({
-                "ok": ok,
-                "config": project_cfg.config_path.as_ref().map(|p| p.display().to_string()),
-                "checkOnly": check_only,
-                "inputCount": graphs.len(),
-                "targetCount": active_targets.len(),
-                "files": emitted_reports,
-                "drifted": drifted,
-                "errors": compile_errors,
-            }))
-            .unwrap_or_else(|_| "{}".to_string())
-        );
+        let payload = json!({
+            "ok": ok,
+            "config": project_cfg.config_path.as_ref().map(|p| p.display().to_string()),
+            "checkOnly": check_only,
+            "inputCount": graphs.len(),
+            "targetCount": active_targets.len(),
+            "cacheHits": cache.parse_hits(),
+            "cacheMisses": cache.parse_misses(),
+            "files": emitted_reports,
+            "drifted": drifted,
+            "errors": compile_errors,
+        });
+        let encoded = if ndjson_line {
+            serde_json::to_string(&payload)
+        } else {
+            serde_json::to_string_pretty(&payload)
+        };
+        println!("{}", encoded.unwrap_or_else(|_| "{}".to_string()));
     } else {
         for err in &compile_errors {
             eprintln!("dotwork build: {err}");

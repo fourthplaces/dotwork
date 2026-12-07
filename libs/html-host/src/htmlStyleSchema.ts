@@ -922,22 +922,42 @@ export function buildHtmlStyleSections(
 
   if (normalizedDisplay === 'flex') {
     const dir = rawStyleString(styles['flex-direction']).toLowerCase() || 'row';
+    const isCol = dir === 'column' || dir === 'column-reverse';
     const align = rawStyleString(styles['align-items']).toLowerCase() || 'stretch';
     const justify = rawStyleString(styles['justify-content']).toLowerCase() || 'flex-start';
     const wrap = rawStyleString(styles['flex-wrap']).toLowerCase() || 'nowrap';
     const gap = parseNumberOrToken(styles.gap, 0, 'px');
+    const toSlot = (v: string): 'start' | 'center' | 'end' | '' =>
+      v === 'flex-start' || v === 'start'
+        ? 'start'
+        : v === 'center'
+          ? 'center'
+          : v === 'flex-end' || v === 'end'
+            ? 'end'
+            : '';
+    const hSlot = isCol ? toSlot(align) : toSlot(justify);
+    const vSlot = isCol ? toSlot(justify) : toSlot(align);
+    const matrixVal = hSlot && vSlot ? `${hSlot}:${vSlot}` : '';
 
     layoutControls.push(
       {
         kind: 'segmented',
         id: `${PC_HTML_PREFIX}flex-direction`,
         label: 'Direction',
-        value: dir === 'column' || dir === 'column-reverse' ? 'column' : 'row',
+        value: isCol ? 'column' : 'row',
         options: [
           { value: 'row', label: 'Row →' },
           { value: 'column', label: 'Col ↓' },
         ],
         provenance: describeStyleProvenance(styles['flex-direction']),
+      },
+      {
+        kind: 'alignMatrix',
+        id: `${PC_HTML_PREFIX}flex-align-matrix`,
+        label: 'Position',
+        value: matrixVal,
+        direction: isCol ? 'column' : 'row',
+        provenance: describeStyleProvenance(styles['align-items'] ?? styles['justify-content']),
       },
       {
         kind: 'select',
@@ -1467,12 +1487,37 @@ export function buildHtmlStyleSections(
 
   const effectControls: InspectorControlSpec[] = [];
   if (effectsActive) {
+    const shadowRaw = rawStyleString(shadowEv);
+    const shadowPreset = !shadowRaw
+      ? 'none'
+      : shadowRaw.includes('0 2px 6px')
+        ? 'subtle'
+        : shadowRaw.includes('0 8px 24px')
+          ? 'card'
+          : shadowRaw.includes('0 18px 48px')
+            ? 'float'
+            : shadowRaw.includes('0 0 24px')
+              ? 'glow'
+              : '';
     effectControls.push(
+      {
+        kind: 'pills',
+        id: `${PC_HTML_PREFIX}shadow-preset`,
+        label: 'Elevation',
+        value: shadowPreset,
+        options: [
+          { value: 'none', label: 'None' },
+          { value: 'subtle', label: 'Subtle' },
+          { value: 'card', label: 'Card' },
+          { value: 'float', label: 'Float' },
+          { value: 'glow', label: 'Glow' },
+        ],
+      },
       {
         kind: 'text',
         id: `${PC_HTML_PREFIX}box-shadow`,
         label: 'Shadow',
-        value: rawStyleString(shadowEv),
+        value: shadowRaw,
         placeholder: '0 8px 24px rgba(0,0,0,0.24)',
         acceptedTokenTypes: ['shadow', 'color'],
         provenance: describeStyleProvenance(shadowEv),
@@ -1816,6 +1861,39 @@ export function buildHtmlStyleMutation(
         mixins: nextMixins,
       },
     ];
+  }
+
+  // Visual 3×3 Flex Alignment Matrix (`flex-align-matrix` -> sets both `align-items` and `justify-content`)
+  if (field === 'flex-align-matrix') {
+    const [hRaw, vRaw] = String(value ?? '').split(':');
+    const toCss = (slot: string | undefined) =>
+      slot === 'start' ? 'flex-start' : slot === 'center' ? 'center' : slot === 'end' ? 'flex-end' : null;
+    const hCss = toCss(hRaw);
+    const vCss = toCss(vRaw);
+    if (!hCss || !vCss) return [];
+    const dir = rawStyleString(styles['flex-direction']).toLowerCase() || 'row';
+    const isCol = dir === 'column' || dir === 'column-reverse';
+    const nextJustify = isCol ? vCss : hCss;
+    const nextAlign = isCol ? hCss : vCss;
+    return [
+      setDecl('justify-content', { kind: 'keyword', value: nextJustify }),
+      setDecl('align-items', { kind: 'keyword', value: nextAlign }),
+    ];
+  }
+
+  // Elevation shadow presets (`shadow-preset` -> `box-shadow`)
+  if (field === 'shadow-preset') {
+    const presetMap: Record<string, string | null> = {
+      none: null,
+      subtle: '0 2px 6px rgba(0, 0, 0, 0.14)',
+      card: '0 8px 24px rgba(0, 0, 0, 0.24)',
+      float: '0 18px 48px rgba(0, 0, 0, 0.38)',
+      glow: '0 0 24px rgba(129, 140, 248, 0.34)',
+    };
+    const presetVal = presetMap[String(value ?? '')];
+    if (presetVal === undefined) return [];
+    if (presetVal === null) return [rmDecl('box-shadow')];
+    return [setDecl('box-shadow', { kind: 'raw', value: presetVal })];
   }
 
   // Max Lines / Ellipsis (`line-clamp` -> `-webkit-box` multi-line truncation)

@@ -315,9 +315,9 @@
   font-size: 13px;
   font-weight: 440;
   letter-spacing: -0.01em;
-  gap: 7px;
+  gap: 6px;
   min-height: 30px;
-  padding: 3px 12px 3px calc(14px + var(--pc-depth, 0) * 14px);
+  padding: 3px 12px 3px calc(12px + var(--pc-depth, 0) * 14px);
   position: relative;
   border-radius: 0;
   transition: background 100ms ease, color 100ms ease;

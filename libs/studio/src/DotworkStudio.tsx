@@ -1211,6 +1211,23 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
 
             if (coalesceKey && draggingControlsRef.current.has(controlId)) {
               queue.pending = { targetId, controlId, value, seq };
+              // T4 60fps fast-lane: when the live surface already handles ephemeral CSS-var
+              // previewing synchronously (`previewControl`), defer AST commits completely until
+              // `pointerup` (`handleControlDragStateChange(controlId, false)`) for zero mid-drag
+              // AST round-trips and a single atomic undoable commit on release!
+              const liveTarget = machineRef.current?.getState()?.stage.pcInterface?.target;
+              const hasLiveCssScrub =
+                Boolean(hostRef.current?.authoring?.previewControl) &&
+                (Boolean(findStyleSchemaForControl(controlId, liveTarget)) ||
+                  controlId.startsWith('pc.arg:') ||
+                  controlId.startsWith('pc.prop:'));
+              if (hasLiveCssScrub) {
+                if (queue.timer) {
+                  clearTimeout(queue.timer);
+                  queue.timer = null;
+                }
+                return;
+              }
               if (queue.timer) clearTimeout(queue.timer);
               queue.timer = setTimeout(() => {
                 queue.timer = null;
@@ -1963,6 +1980,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
     const handleDragActiveChange = useCallback(
       (dragging: boolean) => {
         dragLockedRef.current = dragging;
+        hostRef.current?.authoring?.setDragInflation?.(dragging);
         if (!dragging) {
           flushBufferedHostCommands();
         }
@@ -1973,17 +1991,20 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
     const handleComponentDragStart = useCallback((source: DropSource) => {
       dispatchShell({ type: 'setActiveDragSource', source });
       dragLockedRef.current = true;
+      hostRef.current?.authoring?.setDragInflation?.(true);
     }, []);
 
     const handleComponentDragEnd = useCallback(() => {
       dispatchShell({ type: 'setActiveDragSource', source: null });
       dragLockedRef.current = false;
+      hostRef.current?.authoring?.setDragInflation?.(false);
       flushBufferedHostCommands();
     }, [flushBufferedHostCommands]);
 
     const handleDropTargetCommit = useCallback(
       (target: DropTarget, source: DropSource) => {
         dragLockedRef.current = false;
+        hostRef.current?.authoring?.setDragInflation?.(false);
         dispatchShell({ type: 'setActiveDragSource', source: null });
         flushBufferedHostCommands();
         if (target.acceptance.status !== 'accepted') return;
@@ -2844,6 +2865,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
             engines={engines}
             activeEngineId={activeEngineId}
             engineRegistry={engineRegistry}
+            sessionClient={sessionClient}
             stageHost={shell.activeHost}
             previewProvider={previewProvider}
             activeDragSource={shell.activeDragSource}

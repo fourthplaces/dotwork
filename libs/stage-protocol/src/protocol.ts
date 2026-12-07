@@ -548,6 +548,8 @@ export type AuthoringHost = {
   ) => boolean;
   /** Clear any transient live-preview override after authoritative compiled state reconciles. */
   clearPreviewControl?: (controlId?: string, targetEntityId?: string | null) => void;
+  /** Toggle temporary empty-container / empty-slot drop-zone inflation during canvas drag-and-drop. */
+  setDragInflation?: (active: boolean) => void;
   setParam?: (paramId: string, value: unknown) => void;
   applyPreset?: (presetId: string) => void;
   rollParams?: (mode?: RollMode, groupId?: string | null) => void;
@@ -890,6 +892,17 @@ export type InspectorControlSpec = (
       createPlaceholder?: string;
       /** Existing style mixin names (for inline duplicate-name validation before creation). */
       existingNames?: string[];
+      rowGroup?: string;
+      provenance?: InspectorControlProvenance;
+    }
+  | {
+      kind: 'alignMatrix';
+      id: string;
+      label: string;
+      /** Encoded `"<h>:<v>"` where h,v in `start | center | end` (empty when stretched/custom). */
+      value: string;
+      /** Current flex direction so axis guides reflect row vs column orientation. */
+      direction?: 'row' | 'column';
       rowGroup?: string;
       provenance?: InspectorControlProvenance;
     }

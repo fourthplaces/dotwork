@@ -37,6 +37,7 @@ export function App(props: {
   engines?: LeftEngineOption[];
   activeEngineId?: string | null;
   engineRegistry?: RenderEngineRegistry;
+  sessionClient?: import('../session/client.ts').DotworkSessionClient | null;
   stageHost?: StageHost | null;
   previewProvider?: ComponentPreviewProvider | null;
   previewRevision?: number;
@@ -117,6 +118,7 @@ export function App(props: {
           topBar={
             <StageTopBar
               engineRegistry={props.engineRegistry}
+              sessionClient={props.sessionClient}
               activePcPagePath={props.activePcPagePath}
               onSelectPcPage={props.onSelectPcPage}
             />

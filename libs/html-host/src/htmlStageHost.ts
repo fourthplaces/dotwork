@@ -340,6 +340,12 @@ export function createHtmlStageHost(
         s.clearPreviewStyles();
       }
     },
+    setDragInflation: (active) => {
+      for (const s of surfaces.values()) {
+        s.setDragInflation(active);
+      }
+      emitRectsAll();
+    },
     attachSurfaceElement,
   };
 

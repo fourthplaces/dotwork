@@ -1,0 +1,41 @@
+target html
+
+import "./tokens.pc" as theme
+
+public style HeadingLarge {
+  font-size: 24px
+  font-weight: 700
+  line-height: 1.25
+  color: theme.ink
+}
+
+public style BodyCopy {
+  font-size: 14px
+  font-weight: 400
+  line-height: 1.5
+  color: theme.muted
+}
+
+public component ShowcaseCard {
+  prop title: string = "Paperclip -> SwiftUI"
+  prop summary: string = "Compiled directly from .pc to Swift 6 with zero hand-editing."
+
+  render div card {
+    style {
+      display: flex
+      flex-direction: column
+      gap: 10px
+      padding: theme.spaceMd
+      background: theme.surface
+      border-radius: theme.radiusMd
+    }
+    text title {
+      style extends HeadingLarge {}
+    }
+    text summary {
+      style extends BodyCopy {
+        line-clamp: 2
+      }
+    }
+  }
+}
