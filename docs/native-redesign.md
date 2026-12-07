@@ -1,0 +1,103 @@
+# Dotwork, as if Apple designed it
+
+Status: draft, 2026-12-06, on branch `spike/native-gpui`. Built partly in `designers/dotwork-native`.
+
+Timmy's direction: "take the UI craig has, imagine it as if designed by Apple, read all my skills that might be related."
+
+Reading: keep Craig's feature set and drop his layout. Design it the way Apple's own pro apps work (Keynote, Motion, Final Cut Pro, Freeform), using the HIG and Timmy's skills: `native-app-design`, `apple-hig`, `macos-defaults` (+ visual language), `macos-liquid-glass`, `spatial-interfaces`, `interface-integrity`, `transitional-interfaces`, `apple-native-motion`, `apple-ui-copy`, `clean-copy`. The web-only `better-*` skills were skipped.
+
+The inventory of Craig's UI this maps from: about 60 surfaces across a tab bar, gallery, two sidebars, a bottom toolbar, a right panel with Design and Chat, presence bar, Preview HUD, board screen, drawers and modals.
+
+## Principles taken from the skills
+
+1. **Native containers first.** Sidebar, toolbar, inspector, sheets, popovers, menus. Custom UI only where Dotwork is unique: the canvas. (`native-app-design`)
+2. **Menus are the command architecture.** Every toolbar button also lives in a menu. The toolbar is a short list of frequent actions. (`macos-defaults`)
+3. **The art is the hero.** The canvas runs edge to edge, under the floating sidebar and toolbar. Chrome stays monochrome so the art carries the color. (HIG: sidebars, toolbars, Liquid Glass color)
+4. **Few navigation dimensions.** One window per document (system tabs), a sidebar with two levels at most, one inspector with tabs. No drawers, no second tab bar. (`spatial-interfaces`)
+5. **Recoverable, not confirmed.** Autosave and Versions in place of manual checkpoints. Recently Deleted in place of Delete Permanently. Undo for everything. (`interface-integrity`, HIG: undo)
+6. **Say less.** Symbols with tooltips, title-case buttons and menus, no captions that restate a label. (`apple-ui-copy`, `clean-copy`)
+7. **Motion is rare and small on the Mac.** Springs only for state changes people cause; nothing animates on keyboard-driven actions. (`apple-native-motion`)
+
+## Object model
+
+A **project** holds **canvases**. A canvas has **stations** (the resting states, Craig's scenes and variants) and **layers** (looks, media, type, finishing passes). Each layer has **dials**. **Triggers** (tap, scroll, beat) move between stations along **transitions**. **Comments** pin to the canvas. The **assistant** proposes changes to any of these.
+
+Every feature below attaches to one of those objects.
+
+## The windows
+
+### 1. Gallery (like Keynote's document browser)
+
+| Craig's | Apple-style |
+|---|---|
+| Home tab inside the tab bar | Its own window: the app's document browser, opened with ⌘1 or at launch |
+| Filters: All, Recents, Local Folder, Archive | Sidebar: Recents, Projects, Shared, Recently Deleted |
+| Delete Permanently, Empty Archive (no confirmation) | Move to Recently Deleted (undoable), emptied after 30 days or with a confirmed Empty |
+| "New Project" makes "Untitled N" | **New** opens a look chooser sheet (like Keynote's theme chooser): starter looks + "From Media…" |
+| "Local Engine" status in the sidebar | Settings → Engine, and a status item only when something's wrong |
+
+### 2. Project window
+
+```
+┌─ toolbar (Liquid Glass) ────────────────────────────────────────────────────┐
+│ ◧  Currents          ▶ Play   ＋ 💬 🎲 ⇪          [Style|Motion|Assist]   │
+├─ sidebar (floating glass) ─┬─ canvas (edge to edge, under the glass) ─┬─ inspector ─┤
+│ Stations                   │                                          │  tabbed     │
+│   ≈ Classic                │                                          │  sections   │
+│   ◊ Cyan Wake              │              live art                    │  with       │
+│   ☼ Amber Dusk             │                                          │  native     │
+│ Layers                     │                                          │  controls   │
+│   ▢ Currents               │   ┌ glass playback bar ────────────┐     │             │
+│                            │   │ ⏯  Live ▾  100%                │     │             │
+└────────────────────────────┴──────────────────────────────────────────┴─────────────┘
+```
+
+**Toolbar** (leading → trailing): sidebar toggle · title and subtitle · Play · Add (menu) · Comment · Explore · Share · inspector tabs. Search isn't needed at this scale.
+
+**Sidebar:** Stations and Layers, two levels. Components move to a Library popover from Add, like Keynote's shape picker.
+
+**Inspector:** three tabs, chosen from the toolbar the way Keynote does Format / Animate / Document.
+- **Style:** the station picker, then dials grouped by the bundle's own groups. Reset and Lock live in each dial's context menu, not as inline icons.
+- **Motion:** transition (Smooth / Snappy / Bouncy and a duration), triggers (Tap, Scroll, Calm Motion), motion preset.
+- **Assist:** the AI chat, scoped to the selection, with suggestions in the empty state.
+
+**Canvas:** live, edge to edge. A floating glass playback bar sits at the bottom like QuickTime: play/pause, frame rate (Live, 24, 12), zoom. Craig's fps and dot-count telemetry go to View → Show Frame Rate.
+
+### Where each of Craig's features goes
+
+| Craig's surface | Apple-style home | Why |
+|---|---|---|
+| Custom tab bar | System window tabs (Window → Merge All Windows) | Native, free, restorable |
+| Design / Preview segmented control | **Play** button (⌥⌘P), like Keynote. Esc to stop | Preview is a mode you enter and leave, not a peer view |
+| Engine dropdown in the sidebar | Canvas → Engine submenu | Rare, so it doesn't earn sidebar space |
+| Layers / Components tabs | Layers in the sidebar; Components in the Add → Library popover | No tabs inside the sidebar |
+| + menu (New Component, Add Slot, Add Element, Add Canvas) | Add toolbar menu + Insert menu | Same commands, one home each |
+| Layer row icons (preview, eye, delete, slot) | Context menu + Arrange menu + keys | Rows stay calm; actions stay findable in menus |
+| Variants list + Roll / Sweep / Morph | Stations in the sidebar; **Explore** popover for Roll / Sweep / Morph | Stations are places; exploring is a tool |
+| Inspector provenance chips and lock icons | Dial context menu: Reset to Default, Lock During Roll | Less chrome per row |
+| Triggers & Playback footer | Inspector → Motion | Groups motion with transitions |
+| Motion Feel Presets | Inspector → Motion → Preset pop-up | Same |
+| Output row (Cutout, PNG, .rlbundle, Embed) + Export popover | File → Export To ▸ Movie…, Animated GIF…, Images…, Web Page…, Dotwork Bundle… and the Share button | One export path, Keynote's |
+| Bottom toolbar undo / redo / history | Edit menu; history becomes File → Revert To → Browse All Versions | Versions is Apple's checkpoint history |
+| Zoom − % + | View menu, pinch, and the % in the playback bar | Pinch is native on a trackpad |
+| Comment pin tool (C) | Comment toolbar button + Insert → Comment (C) | Same as Pages / Freeform |
+| Presence bar avatars + Follow | Share button becomes the collaboration button; follow from its popover | Apple's collaboration pattern |
+| AI Variations tray + "Try a look live" | Explore popover: proposals as tiles, **Keep** / **Discard** | One place to accept or reject |
+| Chat tab | Inspector → Assist | Scoped to the selection, beside the art |
+| Diagnostics badge "0 issues" | A warning toolbar item, only when there are issues | Don't show what's fine |
+| Paperclip text editor (hidden drawer) | Developer → Show Source (hidden until enabled in Settings) | Pro feature, out of the way |
+| Pipeline strip, Doodle, Multiplane Layers drawer | Steps of the From Media… sheet; Doodle as Insert → Sketch | Drawers removed |
+| Keyboard Shortcuts modal | Help menu + the shortcuts in every menu | The menu bar *is* the shortcut list |
+| Close dirty tab without asking; delete without asking | Autosave; Recently Deleted; undo | Recoverable instead of confirmed |
+
+## Built in this pass
+
+In `designers/dotwork-native`, around the live canvas:
+
+- Unified toolbar with the items above
+- Floating sidebar with Stations and Layers from the bundle
+- Edge-to-edge canvas running under the sidebar
+- Inspector with the Style, Motion and Assist tabs, built from the bundle's real dials
+- Glass playback bar with play/pause and the frame cap
+
+Not built yet: Gallery window, export sheet, Explore popover, comments, collaboration, menus beyond the defaults, Versions.
