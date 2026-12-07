@@ -114,7 +114,9 @@ impl Render for Settings {
             div()
                 .relative()
                 .size_full()
-                .child(div().absolute().inset_0().child(material("settings-bg", Material::WindowBackground)))
+                // The material sizes itself, like Found'er's: wrapped in a div it had no size, and the
+                // transparent window showed through.
+                .child(material("settings-bg", Material::WindowBackground).absolute().inset_0())
                 .child(div().absolute().inset_0().p(px(PAD)).child(group(rows))),
         )
     }
