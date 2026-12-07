@@ -100,31 +100,4 @@ impl Project {
         self.boards[i].assist.looks.clear();
         cx.notify();
     }
-
-    /// Set several dials on canvas `i` as one undo step; `None` hands a dial back to the station.
-    pub fn set_dials(&mut self, i: usize, name: &str, values: Vec<(String, Option<Value>)>, cx: &mut Context<Self>) {
-        let board = &mut self.boards[i];
-        let Some(stage) = board.stage.clone() else { return };
-        let before = values.iter().map(|(id, _)| (id.clone(), board.overrides.get(id).cloned())).collect();
-        let mut stage = stage.borrow_mut();
-        for (id, v) in values {
-            match v {
-                Some(v) => {
-                    stage.player.set_param(&id, v.clone()).ok();
-                    board.overrides.insert(id, v);
-                }
-                None => {
-                    stage.player.clear_param(&id).ok();
-                    board.overrides.remove(&id);
-                }
-            }
-        }
-        stage.touch();
-        drop(stage);
-        let id = board.id;
-        if let Some(u) = &mut self.undo {
-            u.record_dials(name, id, before);
-        }
-        cx.notify();
-    }
 }

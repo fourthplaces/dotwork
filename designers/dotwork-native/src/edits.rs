@@ -90,4 +90,84 @@ impl Project {
             }
         }
     }
+
+    /// Set several dials on canvas `i` as one undo step; `None` hands a dial back to the station.
+    pub fn set_dials(&mut self, i: usize, name: &str, values: Vec<(String, Option<Value>)>, cx: &mut Context<Self>) {
+        let board = &mut self.boards[i];
+        let Some(stage) = board.stage.clone() else { return };
+        let before = values.iter().map(|(id, _)| (id.clone(), board.overrides.get(id).cloned())).collect();
+        let mut stage = stage.borrow_mut();
+        for (id, v) in values {
+            match v {
+                Some(v) => {
+                    stage.player.set_param(&id, v.clone()).ok();
+                    board.overrides.insert(id, v);
+                }
+                None => {
+                    stage.player.clear_param(&id).ok();
+                    board.overrides.remove(&id);
+                }
+            }
+        }
+        stage.touch();
+        drop(stage);
+        let id = board.id;
+        if let Some(u) = &mut self.undo {
+            u.record_dials(name, id, before);
+        }
+        cx.notify();
+    }
+
+    /// Put state layer `layer` of the canvas with id `board` in its state number `state`.
+    pub fn set_state(&mut self, board: u64, layer: usize, state: usize, cx: &mut Context<Self>) {
+        let Some(b) = self.index_of(board).map(|i| &mut self.boards[i]) else { return };
+        let (Some(slot), Some(l)) = (b.states.get_mut(layer), b.look.layers.get(layer)) else { return };
+        let Some((state_id, _)) = l.states.get(state) else { return };
+        *slot = state;
+        if let Some(stage) = &b.stage {
+            let mut stage = stage.borrow_mut();
+            if let Err(e) = stage.player.set_states(&[(l.id.as_str(), state_id.as_str())]) {
+                eprintln!("{}: {e}", l.id);
+            }
+            stage.touch();
+        }
+        cx.notify();
+    }
+
+    /// Hold driver number `driver` of the canvas with id `board` at `v`.
+    pub fn set_driver(&mut self, board: u64, driver: usize, v: f64, cx: &mut Context<Self>) {
+        let Some(b) = self.index_of(board).map(|i| &mut self.boards[i]) else { return };
+        let (Some(slot), Some(d)) = (b.drivers.get_mut(driver), b.look.drivers.get(driver)) else { return };
+        *slot = v;
+        if let Some(stage) = &b.stage {
+            let mut stage = stage.borrow_mut();
+            if let Err(e) = stage.player.set_driver(&d.id, v) {
+                eprintln!("{}: {e}", d.id);
+            }
+            stage.touch();
+        }
+        cx.notify();
+    }
+
+    /// Fire cue `cue` on the canvas with id `board`.
+    pub fn fire_cue(&mut self, board: u64, cue: &str) {
+        let Some(stage) = self.index_of(board).and_then(|i| self.boards[i].stage.clone()) else { return };
+        let mut stage = stage.borrow_mut();
+        if let Err(e) = stage.player.fire_cue(cue) {
+            eprintln!("{cue}: {e}");
+        }
+        stage.touch();
+    }
+
+    /// Turn the canvas with id `board`'s Reduce Motion on or off.
+    pub fn set_calm(&mut self, board: u64, on: bool, cx: &mut Context<Self>) {
+        let Some(b) = self.index_of(board).map(|i| &mut self.boards[i]) else { return };
+        b.calm = on;
+        if let Some(stage) = &b.stage {
+            let mut stage = stage.borrow_mut();
+            stage.player.set_calm(on);
+            stage.touch();
+        }
+        cx.notify();
+    }
 }
