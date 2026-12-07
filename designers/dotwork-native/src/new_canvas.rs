@@ -112,6 +112,19 @@ impl Project {
                         }
                     });
                 }
+                for field in [&width, &height] {
+                    if let Some(cell) = field.cell() {
+                        cell.setSendsActionOnEndEditing(true);
+                    }
+                    let (popup, width, height) = (popup.clone(), width.clone(), height.clone());
+                    actions.on_action(field, move |_, _| {
+                        let preset = usize::try_from(popup.indexOfSelectedItem()).ok().and_then(|i| FRAMES.get(i));
+                        let typed = read(&width).zip(read(&height));
+                        if preset.is_some_and(|&(_, _, w, h)| typed.is_some_and(|t| t != (w, h))) {
+                            popup.selectItemAtIndex(popup.numberOfItems() - 1);
+                        }
+                    });
+                }
 
                 let cancel = push_button(mtm, "Cancel", "\u{1b}", rect(WIDTH - 20. - 88. - 12. - 88., 16., 88., 32.));
                 {

@@ -204,6 +204,22 @@ impl Project {
         if let Some(manager) = sidebar.window_frame_window().and_then(|w| w.undoManager()) {
             self.undo = Some(undo::Undo::new(manager));
         }
+        if let Some(ns_window) = sidebar.window_frame_window() {
+            // A closed window keeps its frame name, and a window opened after it couldn't take it.
+            let closing = ns_window.clone();
+            window.on_window_should_close(cx, move |_, _| {
+                closing.setFrameAutosaveName(&objc2_foundation::NSString::from_str(""));
+                true
+            });
+            // AppKit keeps the window's size and place between launches. Off this update, so
+            // the resize it makes can reach gpui.
+            cx.spawn(async move |_, _| {
+                let name = objc2_foundation::NSString::from_str("Project");
+                ns_window.setFrameUsingName(&name);
+                ns_window.setFrameAutosaveName(&name);
+            })
+            .detach();
+        }
         if let Some(view) = sidebar.window_frame_window().and_then(|w| w.contentView()) {
             let app = cx.to_async();
             self.clock = Some(frame_clock::start(&view, move || app.update(on_frame)));
@@ -328,6 +344,11 @@ impl Project {
         let look = Rc::new(Look::read(&value));
         let mut stage = Stage::load(&json)?;
         stage.set_cap(CAPS[self.cap].1);
+        // A canvas starts out following the system's Reduce Motion; its own switch can differ.
+        let calm = objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion();
+        if calm {
+            stage.player.set_calm(true);
+        }
         if !self.playing {
             stage.player.pause();
         }
@@ -342,7 +363,7 @@ impl Project {
         let b = &mut self.boards[i];
         b.states = look.layers.iter().map(|l| l.initial).collect();
         b.drivers = look.drivers.iter().map(|d| d.min).collect();
-        (b.station, b.overrides, b.calm) = (station, overrides, false);
+        (b.station, b.overrides, b.calm) = (station, overrides, calm);
         (b.stage, b.look, b.bundle, b.problem) = (Some(Rc::new(RefCell::new(stage))), look, Some(json), None);
         Ok(())
     }
@@ -945,6 +966,8 @@ fn main() {
         let paths = urls.iter().filter_map(|u| file_path(u));
         OPENING.with_borrow_mut(|q| q.extend(paths));
     });
+    // Clicking the Dock icon with the window closed brings one back.
+    app.on_reopen(open_window);
     app.run(move |cx: &mut App| {
         tokens::init(cx);
         install_menus(cx);
@@ -965,12 +988,19 @@ fn main() {
             KeyBinding::new("backspace", DeleteCanvas, None),
         ]);
         cx.on_action(|_: &NewCanvas, cx| {
-            if let Some(window) = cx.active_window() {
+            // With no window, a new one is the place to make a canvas.
+            if cx.windows().is_empty() {
+                open_window(cx);
+            } else if let Some(window) = cx.active_window() {
                 window.update(cx, |_, window, cx| with_project_in(window, cx, |p, window, cx| p.new_canvas_sheet(window, cx))).ok();
             }
         });
-        cx.on_action(|_: &Open, cx| with_project(cx, |p, cx| p.open_dialog(cx)));
+        cx.on_action(|_: &Open, cx| {
+            ensure_window(cx);
+            with_project(cx, |p, cx| p.open_dialog(cx))
+        });
         cx.on_action(|a: &OpenRecent, cx| {
+            ensure_window(cx);
             let path = a.path.clone();
             with_project(cx, move |p, cx| p.open_path(&path, cx))
         });
@@ -1098,49 +1128,60 @@ fn main() {
         );
 
         undo::install(cx.to_async());
-        cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(Bounds {
-                    origin: point(px(120.), px(90.)),
-                    size: size(px(1320.), px(820.)),
-                })),
-                ..window_options()
-            },
-            move |_, cx| {
-                let project = cx.new(|_| Project {
-                    boards: Vec::new(),
-                    selected: None,
-                    next_id: 0,
-                    view: View { origin: (0., 0.), zoom: 1. },
-                    fit_mode: true,
-                    plane: (0., (0., 0.)),
-                    stage: None,
-                    look: Rc::new(Look::default()),
-                    sidebar: None,
-                    toolbar_key: None,
-                    tab: 0,
-                    inspector: true,
-                    playing: true,
-                    cap: 0,
-                    station: 0,
-                    feel: 0,
-                    duration: 0.55,
-                    drivers: Vec::new(),
-                    calm: false,
-                    states: Vec::new(),
-                    name: "Untitled".into(),
-                    inspector_width: inspector::saved_width(),
-                    resizing: false,
-                    undo: None,
-                    sheet: None,
-                    clock: None,
-                });
-                PROJECT.with_borrow_mut(|p| *p = Some(project.downgrade()));
-                project
-            },
-        )
-        .unwrap();
+        open_window(cx);
 
         cx.activate(true);
     });
+}
+
+/// The project window, as it opens at launch and after it's been closed.
+fn open_window(cx: &mut App) {
+    cx.open_window(
+        WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds {
+                origin: point(px(120.), px(90.)),
+                size: size(px(1320.), px(820.)),
+            })),
+            ..window_options()
+        },
+        move |_, cx| {
+            let project = cx.new(|_| Project {
+                boards: Vec::new(),
+                selected: None,
+                next_id: 0,
+                view: View { origin: (0., 0.), zoom: 1. },
+                fit_mode: true,
+                plane: (0., (0., 0.)),
+                stage: None,
+                look: Rc::new(Look::default()),
+                sidebar: None,
+                toolbar_key: None,
+                tab: 0,
+                inspector: true,
+                playing: true,
+                cap: 0,
+                station: 0,
+                feel: 0,
+                duration: 0.55,
+                drivers: Vec::new(),
+                calm: false,
+                states: Vec::new(),
+                name: "Untitled".into(),
+                inspector_width: inspector::saved_width(),
+                resizing: false,
+                undo: None,
+                sheet: None,
+                clock: None,
+            });
+            PROJECT.with_borrow_mut(|p| *p = Some(project.downgrade()));
+            project
+        },
+    )
+    .unwrap();
+}
+
+fn ensure_window(cx: &mut App) {
+    if cx.windows().is_empty() {
+        open_window(cx);
+    }
 }
