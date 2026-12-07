@@ -52,7 +52,7 @@ function extractPcTokenChips(iface: PcGraphInterface | null): PcTokenChipBuckets
   for (const tok of iface.tokens) {
     const raw = tok.value ?? tok.resolvedValue;
     const strVal = typeof raw === 'string' ? raw.trim() : typeof raw === 'number' ? String(raw) : '';
-    const ref = `var(${tok.name})`;
+    const ref = `var(${tok.refPath ?? tok.name})`;
     if (tok.inferredType?.kind === 'color' || tok.typeName === 'color' || HEX_RE.test(strVal)) {
       if (HEX_RE.test(strVal) && !seenColor.has(tok.name)) {
         seenColor.add(tok.name);
@@ -661,23 +661,23 @@ function compilePrimitiveToControls(args: {
       ];
     }
 
-    return [
-      {
-        kind: 'slider',
-        id,
-        label,
-        value: num,
-        defaultValue: typeof defaultVal === 'number' ? defaultVal : undefined,
-        min,
-        max,
-        step,
-        unit,
-        sweetRange: sweet,
-        rowGroup,
-        livePreview: false,
-        provenance,
-      },
-    ];
+      return [
+        {
+          kind: 'slider',
+          id,
+          label,
+          value: num,
+          defaultValue: typeof defaultVal === 'number' ? defaultVal : undefined,
+          min,
+          max,
+          step,
+          unit,
+          sweetRange: sweet,
+          rowGroup,
+          livePreview: true,
+          provenance,
+        },
+      ];
   }
 
   return [
@@ -1650,6 +1650,7 @@ export function buildMountedInterfaceSections(
         min,
         max,
         step,
+        livePreview: true,
         provenance,
       });
     } else {

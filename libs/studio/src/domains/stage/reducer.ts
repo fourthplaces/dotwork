@@ -180,6 +180,7 @@ export const stageReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) =
       st.progressText = 'Opening project';
       st.progressDetail = 'Preparing workspace…';
       st.progressValue = 0.08;
+      st.liveControlOverrides = {};
       st.loadedBranchKey = null;
       st.baseBook = null;
       st.entities = [];
@@ -392,10 +393,6 @@ export const stageReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) =
       st.coreMLAvailable = event.coreMLAvailable;
       return;
     }
-    case 'stage/cutoutStarted': {
-      st.cutoutBusy = true;
-      return;
-    }
     case 'stage/cutoutFinished': {
       st.cutoutBusy = false;
       return;
@@ -533,8 +530,26 @@ export const stageReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) =
       }
       return;
     }
+    case 'session/activePcPathChanged': {
+      st.liveControlOverrides = {};
+      return;
+    }
+    case 'stage/liveControlCommitted': {
+      if (st.liveControlOverrides[event.key]?.seq === event.seq) {
+        delete st.liveControlOverrides[event.key];
+      }
+      return;
+    }
+    case 'ui/inspectorControlReset': {
+      const resetKey = `${event.targetId ?? ''}|${event.controlId}`;
+      delete st.liveControlOverrides[resetKey];
+      return;
+    }
     case 'ui/inspectorControlChanged': {
       if (event.controlId.startsWith('pc.')) {
+        const key = `${event.targetId ?? ''}|${event.controlId}`;
+        st.liveControlSeq += 1;
+        st.liveControlOverrides[key] = { value: event.value, seq: st.liveControlSeq };
         return;
       }
       const pid = draft.workspace.openProjectId;

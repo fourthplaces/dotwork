@@ -639,6 +639,124 @@ export class HtmlMountManager {
     return out;
   }
 
+  private resolvePreviewValue(
+    mount: LiveChildMount,
+    rawValue: unknown,
+    artifact?: CompiledMountArtifact,
+  ): unknown {
+    if (typeof rawValue === 'string') {
+      const m = /^var\(\s*([a-zA-Z0-9_.-]+)\s*\)$/.exec(rawValue.trim());
+      if (m) {
+        const ref = m[1]!;
+        const hyphenated = ref.replace(/\./g, '-');
+        const leaf = ref.includes('.') ? ref.split('.').pop()! : ref;
+        const win = this.doc.defaultView;
+        if (win && typeof win.getComputedStyle === 'function') {
+          try {
+            const cs = win.getComputedStyle(mount.container);
+            for (const cand of [hyphenated, leaf]) {
+              const raw = cs.getPropertyValue(`--${cand}`).trim();
+              if (raw) return normalizeCssColorPreservingAlpha(raw);
+            }
+          } catch {
+            // ignore in headless mock DOMs
+          }
+        }
+        if (artifact?.tokenMatrix) {
+          for (const variantId of [...this.activeDocVariants, '']) {
+            const row = artifact.tokenMatrix[variantId];
+            if (!row) continue;
+            for (const cand of [hyphenated, leaf, ref]) {
+              if (row[cand] !== undefined) return normalizeCssColorPreservingAlpha(row[cand]);
+            }
+          }
+        }
+      }
+      return normalizeCssColorPreservingAlpha(rawValue);
+    }
+    return rawValue;
+  }
+
+  private pushSingleParam(
+    mount: LiveChildMount,
+    name: string,
+    value: unknown,
+    paramSpecMap: Map<string, NonNullable<NonNullable<CompiledMountArtifact['interface']>['params']>[number]>,
+  ): boolean {
+    if (!mount.host) return false;
+    const sig = JSON.stringify(value);
+    if (mount.lastPushedValues.get(name) === sig) return true;
+    mount.lastPushedValues.set(name, sig);
+    const spec = paramSpecMap.get(name);
+    const roleName =
+      spec?.constraints && typeof spec.constraints['role'] === 'string'
+        ? (spec.constraints['role'] as string)
+        : null;
+    const targetId = spec?.bind ?? name;
+    if (roleName && typeof value === 'string') {
+      const ctrl: MountControl = { kind: 'role', role: roleName, colour: value };
+      mount.host.send({ kind: 'applyControl', control: ctrl });
+    } else if ((name === 'scene' || targetId === 'scene') && typeof value === 'string') {
+      const ctrl: MountControl = { kind: 'scene', id: value };
+      mount.host.send({ kind: 'applyControl', control: ctrl });
+    } else {
+      const ctrl: MountControl = { kind: 'param', id: targetId, value };
+      mount.host.send({ kind: 'applyControl', control: ctrl });
+      mount.host.authoring?.setParam?.(targetId, value);
+    }
+    return true;
+  }
+
+  /**
+   * 0ms live preview of a single call-site arg on a mounted child engine (addressed by
+   * `virtId`, `nodeId`, or `data-pc-source-id`), pushing canonical `MountControl` straight
+   * into the live child WebGL/WGSL host without waiting for `.pc` AST persistence.
+   */
+  previewMountParam(targetId: string | null | undefined, paramName: string, rawValue: unknown): boolean {
+    if (!targetId) return false;
+    const outerId = targetId.includes('::') ? targetId.split('::')[0]! : targetId;
+    let mount: LiveChildMount | undefined = this.mountsByVirtId.get(outerId);
+    if (!mount) {
+      for (const candidate of this.mountsByVirtId.values()) {
+        if (
+          candidate.nodeId === outerId ||
+          candidate.container.getAttribute?.('data-pc-source-id') === outerId ||
+          candidate.container.getAttribute?.('data-pc-virt-id') === outerId
+        ) {
+          mount = candidate;
+          break;
+        }
+      }
+    }
+    if (!mount?.host) return false;
+    const artifact = this.artifacts.get(mount.lookupKey);
+    const paramSpecMap = new Map((artifact?.interface?.params ?? []).map((p) => [p.name, p]));
+    const resolved = this.resolvePreviewValue(mount, rawValue, artifact);
+    return this.pushSingleParam(mount, paramName, resolved, paramSpecMap);
+  }
+
+  /**
+   * 0ms live preview of an enclosing HTML component `prop` fanned out to every mounted child
+   * engine whose `BindingSource` references `{ kind: 'hostProp', prop: propName }`.
+   */
+  previewHostProp(propName: string, rawValue: unknown): boolean {
+    let handled = false;
+    for (const mount of this.mountsByVirtId.values()) {
+      if (!mount.host) continue;
+      const artifact = this.artifacts.get(mount.lookupKey);
+      const paramSpecMap = new Map((artifact?.interface?.params ?? []).map((p) => [p.name, p]));
+      for (const [paramKey, binding] of Object.entries(mount.bindings)) {
+        if (binding.kind === 'hostProp' && binding.prop === propName) {
+          const resolved = this.resolvePreviewValue(mount, rawValue, artifact);
+          if (this.pushSingleParam(mount, paramKey, resolved, paramSpecMap)) {
+            handled = true;
+          }
+        }
+      }
+    }
+    return handled;
+  }
+
   private pushResolvedBindings(mount: LiveChildMount): void {
     if (!mount.host) return;
     const artifact = this.artifacts.get(mount.lookupKey);
@@ -647,26 +765,7 @@ export class HtmlMountManager {
 
     const resolved = this.resolveParamsForMount(mount, artifact);
     for (const [name, value] of Object.entries(resolved)) {
-      const sig = JSON.stringify(value);
-      if (mount.lastPushedValues.get(name) === sig) continue;
-      mount.lastPushedValues.set(name, sig);
-      const spec = paramSpecMap.get(name);
-      const roleName =
-        spec?.constraints && typeof spec.constraints['role'] === 'string'
-          ? (spec.constraints['role'] as string)
-          : null;
-      const targetId = spec?.bind ?? name;
-      if (roleName && typeof value === 'string') {
-        const ctrl: MountControl = { kind: 'role', role: roleName, colour: value };
-        mount.host.send({ kind: 'applyControl', control: ctrl });
-      } else if ((name === 'scene' || targetId === 'scene') && typeof value === 'string') {
-        const ctrl: MountControl = { kind: 'scene', id: value };
-        mount.host.send({ kind: 'applyControl', control: ctrl });
-      } else {
-        const ctrl: MountControl = { kind: 'param', id: targetId, value };
-        mount.host.send({ kind: 'applyControl', control: ctrl });
-        mount.host.authoring?.setParam?.(targetId, value);
-      }
+      this.pushSingleParam(mount, name, value, paramSpecMap);
     }
   }
 

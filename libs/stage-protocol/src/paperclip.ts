@@ -123,6 +123,8 @@ export interface PcInferredVariant {
 
 export interface PcInferredToken {
   name: string;
+  /** Dot-separated Paperclip reference path (e.g. `theme.body`) for emitting valid `var(...)` expressions. */
+  refPath?: string;
   file?: string;
   isPublic?: boolean;
   typeName?: string;

@@ -238,22 +238,39 @@ const RIBBON = `
        light it was), how far onto a rainbow that lies across the page */
     vec3 c = vec3(r, g, b) / 255.0;
     if (roleCount > 0) {
+      float curL = dot(c, vec3(0.299, 0.587, 0.114));
+      float curMax = max(c.r, max(c.g, c.b));
+      float curMin = min(c.r, min(c.g, c.b));
+      float curSat = curMax > 0.001 ? (curMax - curMin) / curMax : 0.0;
+      vec3 cChrom = c / max(curL, 0.12);
       float bestDist = 10.0;
       int bestIdx = -1;
       for (int i = 0; i < 8; i++) {
         if (i >= roleCount) break;
-        vec3 d = c - roleFrom[i];
-        float dist = sqrt(dot(d * d, vec3(0.299, 0.587, 0.114)));
+        vec3 rf = roleFrom[i];
+        float rfL = dot(rf, vec3(0.299, 0.587, 0.114));
+        float rfMax = max(rf.r, max(rf.g, rf.b));
+        float rfMin = min(rf.r, min(rf.g, rf.b));
+        float rfSat = rfMax > 0.001 ? (rfMax - rfMin) / rfMax : 0.0;
+        vec3 rgbD = c - rf;
+        float rgbDist = sqrt(dot(rgbD * rgbD, vec3(0.299, 0.587, 0.114)));
+        // For chromatic dots on 3D shaded shapes, compare normalized chromaticity + gentle luminance
+        // so shaded sides of a ball remap cleanly while preserving near-white highlights.
+        float dist = rgbDist;
+        if (rfSat > 0.12 && curSat > 0.10) {
+          vec3 chD = cChrom - (rf / max(rfL, 0.12));
+          float chDist = length(chD) * 0.34 + abs(curL - rfL) * 0.18;
+          dist = min(rgbDist, chDist);
+        }
         if (dist < bestDist) {
           bestDist = dist;
           bestIdx = i;
         }
       }
-      if (bestIdx >= 0 && bestDist < 0.36) {
-        float w = smoothstep(0.36, 0.04, bestDist);
+      if (bestIdx >= 0 && bestDist < 0.42) {
+        float w = smoothstep(0.42, 0.06, bestDist);
         float srcL = max(0.05, dot(roleFrom[bestIdx], vec3(0.299, 0.587, 0.114)));
-        float curL = dot(c, vec3(0.299, 0.587, 0.114));
-        float shade = clamp(curL / srcL, 0.45, 1.55);
+        float shade = clamp(curL / srcL, 0.35, 1.55);
         c = mix(c, clamp(roleTo[bestIdx] * shade, 0.0, 1.0), w);
       }
     }
@@ -909,10 +926,12 @@ function strokePainter(canvas, told = {}) {
         roleRemapTo[i * 3 + 2] = toRgb[2];
       }
       fresh = true;
+      painterly.reset();
     },
     setTransparent(enabled) {
       transparentGround = Boolean(enabled);
       fresh = true;
+      painterly.reset();
     },
     get card() {
       return cardOf();

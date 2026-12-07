@@ -127,6 +127,16 @@ export type StageState = {
   activeDocVariants: string[];
   /** Compiled cross-target child artifacts keyed by `sourceFile::componentName`. */
   mountedArtifacts: Record<string, CompiledMountArtifact>;
+  /**
+   * Sequence-fenced transient optimistic control values (`${targetId ?? ''}|${controlId}`)
+   * held while live scrubbing or async `.pc` AST persistence is in flight so sliders, swatches,
+   * and toggles NEVER jump back to stale server state.
+   */
+  liveControlOverrides: Record<
+    string,
+    { value: import('@dotwork/stage-protocol').InspectorControlValue; seq: number }
+  >;
+  liveControlSeq: number;
 };
 
 export const initialStageState: StageState = {
@@ -169,4 +179,6 @@ export const initialStageState: StageState = {
   pcDiagnostics: [],
   activeDocVariants: [],
   mountedArtifacts: {},
+  liveControlOverrides: {},
+  liveControlSeq: 0,
 };

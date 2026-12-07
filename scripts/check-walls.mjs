@@ -143,7 +143,7 @@ for (const f of all) {
       );
     }
     const rootTagCheck = f.code.match(
-      /\b(?:tagType|rootTag)\s*[!=]==?\s*['"](?:Book|Skin)['"]/,
+      /\b(?:tagType|rootTag)\s*[!=]==?\s*['"](?:Book|Skin|Entity)['"]/,
     );
     if (rootTagCheck) {
       fail(
@@ -172,6 +172,18 @@ for (const f of all) {
           f,
           `hardcodes engine manipulation detail (${manipLeak[0]}); delegate via RenderEnginePlugin.selectionManipulator instead`,
         );
+      }
+      if (f.rel === 'libs/studio/src/containers/RightPanel.tsx') {
+        const boltedOnSection = f.code.match(
+          /\bMOTION_FEEL_PRESETS\b|['"](?:design-motion-presets|dials-export-footer|design-calm)['"]/,
+        );
+        if (boltedOnSection) {
+          fail(
+            20,
+            f,
+            `RightPanel.tsx renders bolted-on non-engine section (${boltedOnSection[0]}); inspector sections must be emitted by the engine`,
+          );
+        }
       }
       if (f.rel === 'libs/studio/src/containers/Stage.tsx') {
         const stageFrameLeak = f.code.match(/['"]setFrameBounds['"]|\/\^frame:/);

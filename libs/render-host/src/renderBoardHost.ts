@@ -1021,6 +1021,20 @@ export function createRenderBoardHost(options: RenderBoardHostOptions): StageHos
     setControl(controlId, value) {
       applyControl(controlId, value);
     },
+    previewControl(controlId, value) {
+      const propName = controlId.startsWith('pc.prop:')
+        ? controlId.slice('pc.prop:'.length)
+        : controlId.startsWith('pc.arg:')
+          ? controlId.slice('pc.arg:'.length)
+          : null;
+      if (!propName) return false;
+      const slot = getActiveSlot();
+      if (!slot) return false;
+      const leaf = propName.includes('.') ? propName.split('.').pop()! : propName;
+      slot.session.setParam(leaf, value);
+      drawAllSlots();
+      return true;
+    },
     setParam(paramId, value) {
       const slot = getActiveSlot();
       if (!slot) return;

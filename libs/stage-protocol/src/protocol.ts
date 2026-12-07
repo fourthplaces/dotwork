@@ -536,6 +536,18 @@ export type AuthoringHost = {
   undo?: () => void;
   redo?: () => void;
   setControl?: (controlId: string, value: InspectorControlValue, targetEntityId?: string | null) => void;
+  /**
+   * Fast-lane synchronous live preview of a Paperclip prop/arg/style edit directly on the
+   * active live surface (0ms, in-process, before async AST persistence commits). Returns true
+   * when handled live in-place.
+   */
+  previewControl?: (
+    controlId: string,
+    value: InspectorControlValue,
+    targetEntityId?: string | null,
+  ) => boolean;
+  /** Clear any transient live-preview override after authoritative compiled state reconciles. */
+  clearPreviewControl?: (controlId?: string, targetEntityId?: string | null) => void;
   setParam?: (paramId: string, value: unknown) => void;
   applyPreset?: (presetId: string) => void;
   rollParams?: (mode?: RollMode, groupId?: string | null) => void;

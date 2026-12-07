@@ -325,6 +325,21 @@ export function createHtmlStageHost(
       emitRectsAll();
       emitPlaytest();
     },
+    previewControl: (controlId, value, targetEntityId) => {
+      let handled = false;
+      for (const s of surfaces.values()) {
+        if (s.previewControl(controlId, value, targetEntityId)) {
+          handled = true;
+        }
+      }
+      if (handled) emitRectsAll();
+      return handled;
+    },
+    clearPreviewControl: () => {
+      for (const s of surfaces.values()) {
+        s.clearPreviewStyles();
+      }
+    },
     attachSurfaceElement,
   };
 

@@ -1309,6 +1309,48 @@ export function buildHtmlStyleResetMutation(
   return [rmDecl(field)];
 }
 
+function formatPcExprForLiveCss(expr: PcExpr): string {
+  switch (expr.kind) {
+    case 'hexColor':
+    case 'raw':
+    case 'str':
+      return expr.value;
+    case 'number':
+      return String(expr.value);
+    case 'bool':
+      return expr.value ? 'true' : 'false';
+    case 'measurement':
+      return `${expr.value.value}${expr.value.unit}`;
+    case 'var':
+      return `var(--${expr.value.segments.join('-')})`;
+    case 'spaced':
+      return expr.value.map(formatPcExprForLiveCss).join(' ');
+    default:
+      return '';
+  }
+}
+
+/**
+ * Translate a `pc.html.*` control edit into immediate inline CSS declarations for 0ms live
+ * DOM preview while `.pc` AST persistence commits asynchronously.
+ */
+export function buildHtmlLiveCssPreview(
+  controlId: string,
+  value: InspectorControlValue,
+): Array<{ property: string; value: string | null }> {
+  const ops = buildHtmlStyleMutation(controlId, value, { elementId: '__preview__' });
+  const out: Array<{ property: string; value: string | null }> = [];
+  for (const op of ops) {
+    if (op.op === 'setElementStyleDecl') {
+      const cssVal = formatPcExprForLiveCss(op.value).trim();
+      if (cssVal) out.push({ property: op.property, value: cssVal });
+    } else if (op.op === 'removeElementStyleDecl') {
+      out.push({ property: op.property, value: null });
+    }
+  }
+  return out;
+}
+
 /** Registered HTML/CSS Paperclip structured style schema mounted on `htmlEnginePlugin.pcStyleSchema`. */
 export const htmlPcStyleSchema: EnginePcStyleSchema = {
   ownsControl: isHtmlStyleControlId,

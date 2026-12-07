@@ -674,12 +674,15 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
 
     const pcScrubQueueRef = useRef<{
       inFlight: boolean;
+      timer: ReturnType<typeof setTimeout> | null;
+      flush: (() => void) | null;
       pending: {
         targetId: string | null;
         controlId: string;
         value: import('@dotwork/stage-protocol').InspectorControlValue;
+        seq?: number;
       } | null;
-    }>({ inFlight: false, pending: null });
+    }>({ inFlight: false, timer: null, flush: null, pending: null });
 
     const handleControlDragStateChange = useCallback((controlId: string, dragging: boolean) => {
       if (dragging) {
@@ -687,6 +690,13 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
         return;
       }
       draggingControlsRef.current.delete(controlId);
+      // Immediately flush any trailing debounced Paperclip AST commit when drag ends.
+      const queue = pcScrubQueueRef.current;
+      if (queue.timer) {
+        clearTimeout(queue.timer);
+        queue.timer = null;
+      }
+      queue.flush?.();
       const host = hostRef.current;
       if (!host?.authoring) return;
       const ctrlBare = controlId.includes('.') ? (controlId.split('.').pop() ?? controlId) : controlId;
@@ -1049,12 +1059,13 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
               notifySessionMutated(res.snapshot, 'restored');
             }
           },
-          onPcControlChange: async (targetId, controlId, value, coalesceKey) => {
+          onPcControlChange: async (targetId, controlId, value, coalesceKey, seq) => {
             if (!sessionClient) return;
             const executePcControlChange = async (
               tId: string | null,
               cId: string,
               val: import('@dotwork/stage-protocol').InspectorControlValue,
+              commitSeq?: number,
             ) => {
               const st = machineRef.current?.getState();
               const iface = st?.stage.pcInterface ?? null;
@@ -1107,36 +1118,104 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
                 variantCombo,
                 styleSchema: activeStyleSchema,
               });
-              if (ops.length === 0) return;
+              const overrideKey = `${tId ?? ''}|${cId}`;
+              if (ops.length === 0) {
+                if (typeof commitSeq === 'number') {
+                  machineRef.current?.dispatch({
+                    type: 'stage/liveControlCommitted',
+                    key: overrideKey,
+                    seq: commitSeq,
+                  });
+                }
+                return;
+              }
               const snap = await sessionClient.mutatePc(targetPcPath, ops);
               syncSnapshotRef.current?.(snap);
-              const refreshed = await sessionClient.getPcInterface(parentPcPath);
-              if (refreshed) {
+              const inspectVirtId =
+                inspected?.virtId ??
+                (tId ? (tId.includes('::') ? tId.split('::')[0]! : tId) : null);
+              const activeVariants = Array.from(
+                new Set([
+                  ...(st?.stage.activeDocVariants ?? []),
+                  ...activeStyleVariants,
+                ]),
+              );
+              const [refreshedIface, refreshedInspected] = await Promise.all([
+                sessionClient.getPcInterface(parentPcPath),
+                inspectVirtId
+                  ? sessionClient
+                      .inspectPcNode({
+                        entry: parentPcPath,
+                        virtId: inspectVirtId,
+                        activeVariants: activeVariants.length > 0 ? activeVariants : undefined,
+                      })
+                      .catch(() => null)
+                  : Promise.resolve(null),
+              ]);
+              if (refreshedIface) {
                 machineRef.current?.dispatch({
                   type: 'stage/pcInterfaceSynced',
-                  pcInterface: refreshed,
+                  pcInterface: refreshedIface,
+                });
+              }
+              if (refreshedInspected) {
+                machineRef.current?.dispatch({
+                  type: 'stage/pcInspectedSynced',
+                  pcInspectedNode: refreshedInspected,
+                });
+              }
+              if (typeof commitSeq === 'number') {
+                const latestSeq =
+                  machineRef.current?.getState().stage.liveControlOverrides[overrideKey]?.seq;
+                if (latestSeq === commitSeq) {
+                  hostRef.current?.authoring?.clearPreviewControl?.(cId, tId);
+                }
+                machineRef.current?.dispatch({
+                  type: 'stage/liveControlCommitted',
+                  key: overrideKey,
+                  seq: commitSeq,
                 });
               }
             };
 
-            // Coalesce high-frequency scrub / rotary / slider drags so at most 1 mutation is
-            // in flight and the final pointer value ALWAYS commits cleanly with zero out-of-order writes.
+            // Two-lane persistence: live preview runs synchronously at 0ms in stageEngine, while
+            // AST writes are trailing-debounced during active drags (140ms) and single-flight
+            // coalesced so pointer release always commits cleanly with zero slider jumps.
             const queue = pcScrubQueueRef.current;
-            if (coalesceKey && queue.inFlight) {
-              queue.pending = { targetId, controlId, value };
+            const drainQueue = async () => {
+              if (queue.inFlight) return;
+              queue.inFlight = true;
+              try {
+                while (queue.pending) {
+                  const next = queue.pending;
+                  queue.pending = null;
+                  await executePcControlChange(next.targetId, next.controlId, next.value, next.seq);
+                }
+              } finally {
+                queue.inFlight = false;
+              }
+            };
+            queue.flush = () => {
+              if (queue.pending && !queue.inFlight) {
+                void drainQueue();
+              }
+            };
+
+            if (coalesceKey && draggingControlsRef.current.has(controlId)) {
+              queue.pending = { targetId, controlId, value, seq };
+              if (queue.timer) clearTimeout(queue.timer);
+              queue.timer = setTimeout(() => {
+                queue.timer = null;
+                void drainQueue();
+              }, 140);
               return;
             }
-            queue.inFlight = true;
-            try {
-              await executePcControlChange(targetId, controlId, value);
-              while (queue.pending) {
-                const next = queue.pending;
-                queue.pending = null;
-                await executePcControlChange(next.targetId, next.controlId, next.value);
-              }
-            } finally {
-              queue.inFlight = false;
+            if (queue.timer) {
+              clearTimeout(queue.timer);
+              queue.timer = null;
             }
+            queue.pending = { targetId, controlId, value, seq };
+            await drainQueue();
           },
           onPcControlReset: async (targetId, controlId) => {
             if (!sessionClient) return;

@@ -399,11 +399,9 @@ function projectNodes(
 
     // Avoid redundant tagType noise when icon already communicates Canvas/Component
     const displayTagType =
-      node.kind === 'scene'
+      node.kind === 'scene' || node.kind === 'component'
         ? null
-        : node.kind === 'component' && node.tagType === 'Entity'
-          ? null
-          : (node.tagType ?? null);
+        : (node.tagType ?? null);
 
     const slotBadge =
       node.kind === 'insert'

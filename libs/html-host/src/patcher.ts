@@ -15,10 +15,12 @@ import type {
   CompiledMountArtifact,
   ComputedNodeState,
   GpuBudgetManager,
+  InspectorControlValue,
   InspectorSection,
   NodeRect,
   RenderEngineRegistry,
 } from '@dotwork/stage-protocol';
+import { buildHtmlLiveCssPreview, isHtmlStyleControlId } from './htmlStyleSchema.ts';
 import { HtmlMountManager, type LiveChildMount } from './mountManager.ts';
 import type {
   HtmlCompiledFont,
@@ -216,6 +218,7 @@ export class HtmlPatchSurface {
   private frameEls: HTMLElement[] = [];
   private frameBounds: Array<HtmlFrameBounds | null> = [];
   private readonly mountManager: HtmlMountManager;
+  private readonly livePreviewStyles = new Map<HTMLElement, Set<string>>();
   private backingMounts: Array<{
     handle: GuardedBackingHandle;
     props: Record<string, unknown>;
@@ -369,6 +372,66 @@ export class HtmlPatchSurface {
 
   getMountManager(): HtmlMountManager {
     return this.mountManager;
+  }
+
+  /**
+   * 0ms synchronous live preview of Paperclip props, mounted child args, and HTML CSS style
+   * controls directly on the live DOM / mounted child GPU surfaces.
+   */
+  previewControl(
+    controlId: string,
+    value: InspectorControlValue,
+    targetId?: string | null,
+  ): boolean {
+    if (controlId.startsWith('pc.arg:')) {
+      const argName = controlId.slice('pc.arg:'.length);
+      if (this.mountManager.previewMountParam(targetId, argName, value)) {
+        return true;
+      }
+    }
+    if (controlId.startsWith('pc.prop:')) {
+      const propName = controlId.slice('pc.prop:'.length);
+      if (this.mountManager.previewHostProp(propName, value)) {
+        return true;
+      }
+    }
+    if (isHtmlStyleControlId(controlId) && targetId) {
+      const el =
+        (this.rootEl.querySelector(`[data-pc-virt-id="${targetId}"]`) as HTMLElement | null) ??
+        (this.rootEl.querySelector(`[data-pc-node-id="${targetId}"]`) as HTMLElement | null) ??
+        (this.rootEl.querySelector(`[data-pc-source-id="${targetId}"]`) as HTMLElement | null);
+      if (el) {
+        const decls = buildHtmlLiveCssPreview(controlId, value);
+        if (decls.length > 0) {
+          let props = this.livePreviewStyles.get(el);
+          if (!props) {
+            props = new Set<string>();
+            this.livePreviewStyles.set(el, props);
+          }
+          for (const d of decls) {
+            props.add(d.property);
+            if (d.value === null) {
+              el.style.removeProperty(d.property);
+            } else {
+              el.style.setProperty(d.property, d.value);
+            }
+          }
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  /** Clear transient inline live-preview CSS properties after authoritative CSSOM patches arrive. */
+  clearPreviewStyles(): void {
+    if (this.livePreviewStyles.size === 0) return;
+    for (const [el, props] of this.livePreviewStyles.entries()) {
+      for (const prop of props) {
+        el.style.removeProperty(prop);
+      }
+    }
+    this.livePreviewStyles.clear();
   }
 
   private syncDocVariants(): void {

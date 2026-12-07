@@ -32,6 +32,7 @@ export type StageEngineDeps = {
     controlId: string,
     value: InspectorControlValue,
     coalesceKey?: string,
+    seq?: number,
   ) => void | Promise<void>;
   onPcControlReset?: (targetId: string | null, controlId: string) => void | Promise<void>;
   onPcComponentInsert?: (componentName: string) => void | Promise<void>;
@@ -478,9 +479,6 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
         case 'ui/driverChanged':
           host.send({ kind: 'setDriver', driver: event.driver, value: event.value });
           return;
-        case 'ui/calmToggled':
-          host.send({ kind: 'setCalm', calm: event.calm });
-          return;
         case 'ui/simReset':
           host.send({ kind: 'resetSim' });
           return;
@@ -584,19 +582,6 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
           host.authoring?.toggleParamLock?.(event.controlId, event.locked);
           return;
         }
-        case 'ui/stillExportRequested':
-          host.send({ kind: 'captureOutput', requestId: `req-${++exportSeq}`, format: 'png' });
-          return;
-        case 'ui/bundleExportRequested':
-          host.authoring?.exportBundle?.(`req-${++exportSeq}`, 'download');
-          return;
-        case 'ui/embedRequested':
-          host.authoring?.exportBundle?.(`req-${++exportSeq}`, 'embed');
-          return;
-        case 'ui/cutoutRequested':
-          dispatch({ type: 'stage/cutoutStarted' });
-          host.authoring?.readSourceSlot?.(`req-${++exportSeq}`);
-          return;
         case 'ui/candidateSwept':
           host.authoring?.sweepCandidates?.(event.count, event.explore, state.stage.rollMode);
           return;
@@ -632,11 +617,17 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
           return;
         case 'ui/inspectorControlChanged': {
           if (event.controlId.startsWith('pc.')) {
+            // Lane 1 (0ms synchronous): stream live prop/arg/style preview straight into the active engine host.
+            host.authoring?.previewControl?.(event.controlId, event.value, event.targetId);
+            // Lane 2 (async coalesced): persist clean `.pc` AST mutation tagged with optimistic sequence fence.
+            const key = `${event.targetId ?? ''}|${event.controlId}`;
+            const seq = state.stage.liveControlOverrides[key]?.seq;
             void deps.onPcControlChange?.(
               event.targetId,
               event.controlId,
               event.value,
               event.coalesceKey,
+              seq,
             );
             return;
           }

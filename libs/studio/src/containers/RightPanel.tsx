@@ -15,7 +15,6 @@ import {
 } from '@dotwork/ui';
 import type { InspectorControlValue } from '@dotwork/stage-protocol';
 import { summarizeVariationChanges } from '../session/agentUi.ts';
-import { MOTION_FEEL_PRESETS, type MotionFeelPreset } from '../session/motionChoreography.ts';
 import type { PcEvaluatedValue, PcExpr, PcMutationOp, PcProjectIndex } from '../session/types.ts';
 import { useDotwork, useSend } from '../app/hooks.ts';
 
@@ -87,7 +86,6 @@ export function RightPanel(props: {
   onPreviewVariation?: (variationId: string | null) => void;
   onKeepVariation?: (variationId: string, label: string) => void;
   onDismissVariations?: () => void;
-  onApplyMotionPreset?: (preset: MotionFeelPreset) => void;
   onPcLayerMutate?: (op: PcMutationOp | PcMutationOp[], label?: string) => void;
   onOverridePcSlot?: (instanceId: string, slotName: string) => void;
   pcProjectIndex?: PcProjectIndex | null;
@@ -120,8 +118,6 @@ export function RightPanel(props: {
   const rollMode = useDotwork((s) => s.stage.rollMode);
   const lastCueFlash = useDotwork((s) => s.stage.lastCueFlash);
   const morphAlpha = useDotwork((s) => s.stage.morphAlpha);
-  const coreMLAvailable = useDotwork((s) => s.stage.coreMLAvailable);
-  const cutoutBusy = useDotwork((s) => s.stage.cutoutBusy);
   const pcInspectedNode = useDotwork((s) => s.stage.pcInspectedNode);
   const pcInterface = useDotwork((s) => s.stage.pcInterface);
   const pcTree = useDotwork((s) => s.session.pcTree);
@@ -230,8 +226,7 @@ export function RightPanel(props: {
   const hasPlaybackSection =
     stateSections.length > 0 ||
     (playtest?.drivers?.length ?? 0) > 0 ||
-    (playtest?.cues?.length ?? 0) > 0 ||
-    Boolean(playtest);
+    (playtest?.cues?.length ?? 0) > 0;
 
   const statesSection = (
     <StatesSection
@@ -272,17 +267,17 @@ export function RightPanel(props: {
       />
     ) : null;
 
-  const dialsFooter = playtest ? (
-    <>
-      {hasPlaybackSection ? (
-        <section className="dw-insp-section" data-testid="design-triggers-section">
-          <div className="dw-insp-section-title">Triggers &amp; Playback</div>
-          {stateSections.length > 0 ? (
-            <InspectorView
-              sections={stateSections}
-              onChange={handleInspectorChange}
-            />
-          ) : null}
+  const dialsFooter =
+    playtest && hasPlaybackSection ? (
+      <section className="dw-insp-section" data-testid="design-triggers-section">
+        <div className="dw-insp-section-title">Triggers &amp; Playback</div>
+        {stateSections.length > 0 ? (
+          <InspectorView
+            sections={stateSections}
+            onChange={handleInspectorChange}
+          />
+        ) : null}
+        {(playtest.drivers?.length ?? 0) > 0 || (playtest.cues?.length ?? 0) > 0 ? (
           <div className="dw-insp-controls">
             {(playtest.drivers ?? []).map((driver) => {
               const pct = Math.round(Math.max(0, Math.min(1, driver.value)) * 100);
@@ -336,91 +331,10 @@ export function RightPanel(props: {
                 })}
               </div>
             ) : null}
-
-            <div className="dw-insp-row dw-insp-row--inline">
-              <span className="dw-insp-label">Calm Mode</span>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={playtest.calm}
-                data-testid="design-calm"
-                className={`dw-insp-switch${playtest.calm ? ' dw-insp-switch--on' : ''}`}
-                onClick={() => send({ type: 'ui/calmToggled', calm: !playtest.calm })}
-              >
-                <span className="dw-insp-switch-thumb" />
-              </button>
-            </div>
           </div>
-        </section>
-      ) : null}
-
-      {props.onApplyMotionPreset ? (
-        <section className="dw-insp-section" data-testid="design-motion-presets">
-          <div className="dw-insp-section-title">Motion Feel Presets</div>
-          <div className="dw-motion-preset-grid">
-            {MOTION_FEEL_PRESETS.map((preset) => (
-              <button
-                key={preset.id}
-                type="button"
-                className="dw-motion-preset-btn"
-                title={preset.description}
-                data-testid={`motion-preset-${preset.id}`}
-                onClick={() => props.onApplyMotionPreset?.(preset)}
-              >
-                {preset.label}
-              </button>
-            ))}
-          </div>
-        </section>
-      ) : null}
-
-      <section className="dw-insp-section dw-dials-footer" data-testid="dials-export-footer">
-        <div className="dw-insp-section-title">Output</div>
-        <div className="dw-wb-btn-row">
-          {playtest.supportsCutout && coreMLAvailable ? (
-            <button
-              type="button"
-              className={`dw-wb-btn${cutoutBusy ? ' dw-wb-btn--active' : ''}`}
-              disabled={cutoutBusy}
-              data-testid="design-cutout"
-              title="Run native Core ML foreground subject cutout"
-              onClick={() => send({ type: 'ui/cutoutRequested' })}
-            >
-              {cutoutBusy ? 'Cutout…' : 'Cutout'}
-            </button>
-          ) : null}
-          <button
-            type="button"
-            className="dw-wb-btn"
-            data-testid="design-export-png"
-            onClick={() => send({ type: 'ui/stillExportRequested' })}
-          >
-            PNG
-          </button>
-          {playtest.supportsExportBundle ? (
-            <button
-              type="button"
-              className="dw-wb-btn"
-              data-testid="design-export-bundle"
-              onClick={() => send({ type: 'ui/bundleExportRequested' })}
-            >
-              .rlbundle
-            </button>
-          ) : null}
-          {playtest.supportsExportBundle ? (
-            <button
-              type="button"
-              className="dw-wb-btn"
-              data-testid="design-open-embed"
-              onClick={() => send({ type: 'ui/embedRequested' })}
-            >
-              Embed
-            </button>
-          ) : null}
-        </div>
+        ) : null}
       </section>
-    </>
-  ) : undefined;
+    ) : undefined;
 
   const activePopoverNode =
     designPopover &&

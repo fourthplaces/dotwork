@@ -644,6 +644,35 @@ export function createBrushworkEnginePlugin(options?: MainStageHostOptions): Ren
         setControl(controlId, value, targetEntityId) {
           inner?.authoring?.setControl?.(controlId, value, targetEntityId);
         },
+        previewControl(controlId, value) {
+          const propName = controlId.startsWith('pc.prop:')
+            ? controlId.slice('pc.prop:'.length)
+            : controlId.startsWith('pc.arg:')
+              ? controlId.slice('pc.arg:'.length)
+              : null;
+          if (!propName) return false;
+          const rawBook = pendingBook as unknown as Record<string, unknown> | null;
+          const iface = rawBook?.['interface'] as
+            | { roles?: Array<{ role: string; targets?: Array<{ param?: string }> }> }
+            | undefined;
+          const matchedRole =
+            iface?.roles?.find(
+              (r) => r.role === propName || r.targets?.some((t) => t.param === propName),
+            )?.role ?? null;
+          if (matchedRole && typeof value === 'string' && value.startsWith('#')) {
+            pendingRoleOverrides.set(matchedRole, value);
+            inner?.send({ kind: 'applyControl', control: { kind: 'role', role: matchedRole, colour: value } });
+            return true;
+          }
+          if (propName === 'scene' && typeof value === 'string') {
+            pendingParamOverrides.set('scene', value);
+            inner?.send({ kind: 'applyControl', control: { kind: 'scene', id: value } });
+            return true;
+          }
+          pendingParamOverrides.set(propName, value);
+          inner?.send({ kind: 'applyControl', control: { kind: 'param', id: propName, value } });
+          return true;
+        },
         undo() {
           inner?.authoring?.undo?.();
         },

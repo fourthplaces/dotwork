@@ -28,7 +28,6 @@ export type StageEvent =
   | { type: 'ui/sceneTapped'; sceneIndex: number }
   | { type: 'ui/cueFired'; cueId: string }
   | { type: 'ui/driverChanged'; driver: string; value: number }
-  | { type: 'ui/calmToggled'; calm: boolean }
   | { type: 'ui/simReset' }
   | { type: 'ui/paramsRolled'; mode?: RollMode; groupId?: string | null }
   | { type: 'ui/rollModeChanged'; mode: RollMode }
@@ -42,10 +41,6 @@ export type StageEvent =
   | { type: 'ui/variantRemoved'; variantId: string }
   | { type: 'ui/variantOpenedAsCanvas'; variantId: string }
   | { type: 'ui/inspectorLockToggled'; targetId: string | null; controlId: string; locked: boolean }
-  | { type: 'ui/stillExportRequested' }
-  | { type: 'ui/bundleExportRequested' }
-  | { type: 'ui/embedRequested' }
-  | { type: 'ui/cutoutRequested' }
   | { type: 'ui/candidateSwept'; count: number; explore: boolean }
   | { type: 'ui/candidatePreviewed'; candidateId: string | null }
   | { type: 'ui/candidateApplied'; candidateId: string; subset?: string[] }
@@ -99,6 +94,6 @@ export type StageEvent =
   | { type: 'stage/pcDiagnosticsSynced'; diagnostics: import('../../session/types.ts').PcDiagnosticItem[] }
   | { type: 'stage/mountedArtifactsSynced'; artifacts: Record<string, CompiledMountArtifact>; merge?: boolean }
   | { type: 'ui/docVariantToggled'; name: string }
-  | { type: 'stage/cutoutStarted' }
+  | { type: 'stage/liveControlCommitted'; key: string; seq: number }
   | { type: 'stage/cutoutFinished'; ok: boolean; text: string }
   | { type: 'stage/exportFinished'; ok: boolean; text: string };

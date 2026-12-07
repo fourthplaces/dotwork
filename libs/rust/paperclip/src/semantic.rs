@@ -831,15 +831,23 @@ impl PcGraph {
     }
 
     /// Collect all tokens visible from `from_file` (local + imported public tokens, including nested namespaces)
-    /// as `(css_var_name, resolved_expr)` pairs for `:root` CSS custom property emission.
-    pub fn collect_visible_tokens(&self, from_file: &str) -> Vec<(String, Expr)> {
+    /// as `(css_var_name, pc_ref_path, resolved_expr)` tuples.
+    ///
+    /// `css_var_name` uses `-` separators for CSS custom properties (`theme-body`), whereas
+    /// `pc_ref_path` preserves dot-separated Paperclip reference paths (`theme.body`) so Designer
+    /// token pickers emit valid `var(theme.body)` expressions.
+    pub fn collect_visible_token_entries(&self, from_file: &str) -> Vec<(String, String, Expr)> {
         let mut out = Vec::new();
         if let Some(doc) = self.documents.get(from_file) {
             for tok in &doc.tokens {
-                out.push((tok.name.clone(), self.resolve_expr(from_file, &tok.value)));
+                out.push((
+                    tok.name.clone(),
+                    tok.name.clone(),
+                    self.resolve_expr(from_file, &tok.value),
+                ));
             }
             for ns in &doc.namespaces {
-                self.collect_ns_tokens(from_file, ns, &ns.name, false, &mut out);
+                self.collect_ns_token_entries(from_file, ns, &ns.name, &ns.name, false, &mut out);
             }
             for imp in &doc.imports {
                 if let Some((imp_file, imp_doc)) = self.resolve_import_doc(from_file, &imp.namespace)
@@ -848,14 +856,23 @@ impl PcGraph {
                         if tok.is_public {
                             out.push((
                                 format!("{}-{}", imp.namespace, tok.name),
+                                format!("{}.{}", imp.namespace, tok.name),
                                 self.resolve_expr(&imp_file, &tok.value),
                             ));
                         }
                     }
                     for ns in &imp_doc.namespaces {
                         if ns.is_public {
-                            let prefix = format!("{}-{}", imp.namespace, ns.name);
-                            self.collect_ns_tokens(&imp_file, ns, &prefix, true, &mut out);
+                            let css_prefix = format!("{}-{}", imp.namespace, ns.name);
+                            let ref_prefix = format!("{}.{}", imp.namespace, ns.name);
+                            self.collect_ns_token_entries(
+                                &imp_file,
+                                ns,
+                                &css_prefix,
+                                &ref_prefix,
+                                true,
+                                &mut out,
+                            );
                         }
                     }
                 }
@@ -864,26 +881,45 @@ impl PcGraph {
         out
     }
 
-    fn collect_ns_tokens(
+    /// Collect all tokens visible from `from_file` (local + imported public tokens, including nested namespaces)
+    /// as `(css_var_name, resolved_expr)` pairs for `:root` CSS custom property emission.
+    pub fn collect_visible_tokens(&self, from_file: &str) -> Vec<(String, Expr)> {
+        self.collect_visible_token_entries(from_file)
+            .into_iter()
+            .map(|(css_name, _, expr)| (css_name, expr))
+            .collect()
+    }
+
+    fn collect_ns_token_entries(
         &self,
         from_file: &str,
         ns: &NamespaceDecl,
-        prefix: &str,
+        css_prefix: &str,
+        ref_prefix: &str,
         require_public: bool,
-        out: &mut Vec<(String, Expr)>,
+        out: &mut Vec<(String, String, Expr)>,
     ) {
         for tok in &ns.tokens {
             if !require_public || tok.is_public {
                 out.push((
-                    format!("{prefix}-{}", tok.name),
+                    format!("{css_prefix}-{}", tok.name),
+                    format!("{ref_prefix}.{}", tok.name),
                     self.resolve_expr(from_file, &tok.value),
                 ));
             }
         }
         for child in &ns.namespaces {
             if !require_public || child.is_public {
-                let next = format!("{prefix}-{}", child.name);
-                self.collect_ns_tokens(from_file, child, &next, require_public, out);
+                let next_css = format!("{css_prefix}-{}", child.name);
+                let next_ref = format!("{ref_prefix}.{}", child.name);
+                self.collect_ns_token_entries(
+                    from_file,
+                    child,
+                    &next_css,
+                    &next_ref,
+                    require_public,
+                    out,
+                );
             }
         }
     }

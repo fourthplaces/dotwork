@@ -13,7 +13,6 @@ import type {
   RenderEngineRegistry,
   StageHost,
 } from '@dotwork/stage-protocol';
-import type { MotionFeelPreset } from '../session/motionChoreography.ts';
 import type { PcMutationOp, PcProjectIndex, PcRefactorResult } from '../session/types.ts';
 import { useDotwork, useSend } from '../app/hooks.ts';
 import { workspaceCards } from '../domains/board/view.ts';
@@ -50,7 +49,6 @@ export function App(props: {
   onDismissVariations?: () => void;
   onCaptureFilmstrip?: () => void;
   onScrubFilmstripTime?: (timeSecs: number) => void;
-  onApplyMotionPreset?: (preset: MotionFeelPreset) => void;
   onPcLayerMutate?: (op: PcMutationOp | PcMutationOp[], label?: string) => void;
   onPcRefactor?: (
     op: Record<string, unknown>,
@@ -155,7 +153,6 @@ export function App(props: {
               onPreviewVariation={props.onPreviewVariation}
               onKeepVariation={props.onKeepVariation}
               onDismissVariations={props.onDismissVariations}
-              onApplyMotionPreset={props.onApplyMotionPreset}
               onPcLayerMutate={props.onPcLayerMutate}
               onOverridePcSlot={props.onOverridePcSlot}
               pcProjectIndex={props.pcProjectIndex}

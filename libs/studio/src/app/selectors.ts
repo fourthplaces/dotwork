@@ -395,7 +395,58 @@ export const selectInspectorSections = (s: DotworkState): InspectorSection[] => 
     mountSections.length > 0 || pcSections.length > 0 || engineStyleSections.length > 0
       ? [...mountSections, ...pcSections, ...engineStyleSections, ...baseSections]
       : baseSections;
-  return enrichSectionsWithTokenSwatches(merged, tokenSwatches);
+  const enriched = enrichSectionsWithTokenSwatches(merged, tokenSwatches);
+  const liveOverrides = s.stage.liveControlOverrides;
+  if (!liveOverrides || Object.keys(liveOverrides).length === 0) {
+    return enriched;
+  }
+  const swatchHexByRef = new Map<string, string>();
+  for (const sw of tokenSwatches) {
+    swatchHexByRef.set(sw.ref, sw.value);
+  }
+  return enriched.map((sec) => {
+    const secTarget = sec.targetId ?? targetId ?? '';
+    let changed = false;
+    const nextControls = sec.controls.map((ctrl) => {
+      const ov =
+        liveOverrides[`${secTarget}|${ctrl.id}`] ??
+        (targetId ? liveOverrides[`${targetId}|${ctrl.id}`] : undefined) ??
+        liveOverrides[`|${ctrl.id}`];
+      if (!ov) return ctrl;
+      const v = ov.value;
+      if (ctrl.kind === 'slider' && typeof v === 'number' && Number.isFinite(v)) {
+        changed = true;
+        return { ...ctrl, value: v };
+      }
+      if (ctrl.kind === 'angle' && typeof v === 'number' && Number.isFinite(v)) {
+        changed = true;
+        return { ...ctrl, value: v };
+      }
+      if (ctrl.kind === 'number' && (typeof v === 'number' || typeof v === 'string')) {
+        changed = true;
+        return { ...ctrl, value: v };
+      }
+      if (ctrl.kind === 'color' && typeof v === 'string') {
+        const resolvedHex = swatchHexByRef.get(v) ?? (v.startsWith('#') ? v : ctrl.value);
+        changed = true;
+        return { ...ctrl, value: resolvedHex };
+      }
+      if (ctrl.kind === 'toggle' && typeof v === 'boolean') {
+        changed = true;
+        return { ...ctrl, value: v };
+      }
+      if (ctrl.kind === 'select' && typeof v === 'string') {
+        changed = true;
+        return { ...ctrl, value: v };
+      }
+      if (ctrl.kind === 'text' && typeof v === 'string') {
+        changed = true;
+        return { ...ctrl, value: v };
+      }
+      return ctrl;
+    });
+    return changed ? { ...sec, controls: nextControls } : sec;
+  });
 };
 
 export const selectIsPending = (s: DotworkState): boolean =>
