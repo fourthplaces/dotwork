@@ -250,6 +250,25 @@ function findMountedArtifactForNode(
   return findMountedArtifactEntry(artifacts, compName)?.[1] ?? null;
 }
 
+/**
+ * Parse a projected nested mounted-engine layer id (`<mountVirtId>::<renderedNodeId>`)
+ * into its outer mount `virtId` and child engine `runtimeId` (stripping `scene:N:hold:` / `entity:`).
+ */
+export function parseMountedChildLayerId(
+  rawId?: string | null,
+): { mountVirtId: string; childRuntimeId: string; rawNodeId: string } | null {
+  if (!rawId) return null;
+  const sep = rawId.indexOf('::');
+  if (sep <= 0) return null;
+  const mountVirtId = rawId.slice(0, sep);
+  const rawNodeId = rawId.slice(sep + 2);
+  if (!mountVirtId || !rawNodeId) return null;
+  const holdMatch = /^scene:\d+:hold:(.+)$/.exec(rawNodeId);
+  const entMatch = /^entity:(.+)$/.exec(rawNodeId);
+  const childRuntimeId = holdMatch?.[1] ?? entMatch?.[1] ?? rawNodeId;
+  return { mountVirtId, childRuntimeId, rawNodeId };
+}
+
 function projectMountedRenderedNodes(
   nodes: readonly RenderedNode[],
   mountId: string,
@@ -262,6 +281,8 @@ function projectMountedRenderedNodes(
 ): void {
   for (const rn of nodes) {
     const childId = `${mountId}::${rn.id}`;
+    const parsed = parseMountedChildLayerId(childId);
+    const runtimeKey = parsed?.childRuntimeId ?? rn.id;
     const childList = rn.children ?? [];
     out.push({
       id: childId,
@@ -276,8 +297,16 @@ function projectMountedRenderedNodes(
       indent: startIndent,
       hasChildren: childList.length > 0,
       hidden: false,
-      selected: selectedEntityId === childId || selectedEntityId === rn.id,
-      focused: focusedEntityId === childId || focusedEntityId === rn.id,
+      selected:
+        selectedEntityId === childId ||
+        selectedEntityId === rn.id ||
+        selectedEntityId === runtimeKey ||
+        selectedEntityId === rn.label,
+      focused:
+        focusedEntityId === childId ||
+        focusedEntityId === rn.id ||
+        focusedEntityId === runtimeKey ||
+        focusedEntityId === rn.label,
       toggleable: false,
       focusable: true,
       deletable: false,

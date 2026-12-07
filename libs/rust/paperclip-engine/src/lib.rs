@@ -17,8 +17,8 @@ pub use protocol::{
     ArtifactKey, BindingSource, Box2D, BoxInsets, ClockModel, CompiledMountArtifact,
     ComponentPreviewPolicy, ComputedNodeState, EngineCapabilities, EngineCompileOutput,
     EngineCompositionCapabilities, EngineInteractionCapabilities, EngineModeSpec,
-    EngineSurfaceKind, MountInterface, MountParamSpec, MountVariantSpec, NodeRect, RenderedNode,
-    VariantPin,
+    EngineSurfaceKind, MountInterface, MountParamSpec, MountSizing, MountVariantSpec, NodeRect,
+    RenderedNode, VariantPin,
 };
 pub use traits::{
     default_mount_interface, EngineCompileContext, EngineRegistry, PaperclipTargetEngine,

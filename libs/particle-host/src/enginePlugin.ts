@@ -693,7 +693,19 @@ export function createBrushworkEnginePlugin(options?: MainStageHostOptions): Ren
             documentRevision += 1;
             pendingBook = command.book;
           } else if (command.kind === 'applyControl') {
-            if (command.control.kind === 'role') {
+            if (command.control.kind === 'surface') {
+              const { width, height, backingScale } = command.control.surface;
+              stageWidth = Math.max(1, Math.round(width));
+              stageHeight = Math.max(1, Math.round(height));
+              inner?.send({
+                kind: 'resize',
+                width: stageWidth,
+                height: stageHeight,
+                dpr: backingScale ?? 1,
+              });
+              notifySelectionObservers();
+              return;
+            } else if (command.control.kind === 'role') {
               pendingRoleOverrides.set(command.control.role, command.control.colour);
             } else if (command.control.kind === 'param') {
               pendingParamOverrides.set(command.control.id, command.control.value);

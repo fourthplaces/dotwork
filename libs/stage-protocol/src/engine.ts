@@ -255,9 +255,19 @@ export type MountVariantSpec = {
   initial?: string;
 };
 
+/**
+ * Per-component sizing rule produced by the mounted component's engine so the host sizes its
+ * backing buffer without distortion and without engine-specific branching in the designer.
+ */
+export type MountSizing =
+  | { mode: 'responsive'; minWidth?: number; minHeight?: number }
+  | { mode: 'fixedAspect'; aspect: number; fit?: 'contain' | 'cover' }
+  | { mode: 'fixedSize'; width: number; height: number; fit?: 'contain' | 'cover' };
+
 export type MountInterface = {
   targetId: string;
   componentName: string;
+  sizing?: MountSizing;
   params?: MountParamSpec[];
   variants?: MountVariantSpec[];
   scenes?: string[];

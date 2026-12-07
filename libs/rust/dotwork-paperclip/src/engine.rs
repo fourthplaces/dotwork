@@ -7,8 +7,8 @@ use paperclip::{PcGraph, TargetSchema};
 use paperclip_engine::{
     default_mount_interface, ClockModel, ComponentPreviewPolicy, EngineCapabilities,
     EngineCompileOutput, EngineCompositionCapabilities, EngineInteractionCapabilities,
-    EngineModeSpec, EngineRegistry, EngineSurfaceKind, MountInterface, PaperclipTargetEngine,
-    RenderedNode,
+    EngineModeSpec, EngineRegistry, EngineSurfaceKind, MountInterface, MountSizing,
+    PaperclipTargetEngine, RenderedNode,
 };
 use paperclip_html::{HtmlTargetEngine, MountCodegen};
 
@@ -239,6 +239,10 @@ impl PaperclipTargetEngine for SkinTargetEngine {
                 }
             }
         }
+        iface.sizing = Some(MountSizing::Responsive {
+            min_width: None,
+            min_height: None,
+        });
         if let Ok(skin) = lower_skin(graph, None) {
             iface.scenes = skin.scenes.into_iter().map(|s| s.id).collect();
         }
@@ -352,6 +356,10 @@ impl PaperclipTargetEngine for BrushworkTargetEngine {
         component: &str,
     ) -> Result<MountInterface, String> {
         let mut iface = default_mount_interface(graph, component)?;
+        iface.sizing = Some(MountSizing::Responsive {
+            min_width: None,
+            min_height: None,
+        });
         if let Ok(lowered) = lower_book_with_source_map(graph, None, &serde_json::Map::new()) {
             iface.scenes = lowered
                 .book

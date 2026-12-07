@@ -388,6 +388,17 @@ export function createSkinEnginePlugin(options?: SkinEnginePluginOptions): Rende
             }
             return;
           }
+          if (command.kind === 'applyControl' && command.control.kind === 'surface') {
+            const { width, height, backingScale } = command.control.surface;
+            const dpr = backingScale ?? 1;
+            inner.send({ kind: 'resize', width, height, dpr });
+            inner.send({
+              kind: 'resizeSurface',
+              surfaceId: 'canvas-1',
+              viewport: { width, height, dpr },
+            });
+            return;
+          }
           inner.send(command);
         },
         subscribe: inner.subscribe,

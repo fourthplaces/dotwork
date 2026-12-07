@@ -122,6 +122,7 @@ pub fn default_mount_interface(
     Ok(MountInterface {
         target_id,
         component_name: comp.name.clone(),
+        sizing: None,
         params,
         variants,
         scenes: Vec::new(),

@@ -761,15 +761,20 @@ export function createRenderBoardHost(options: RenderBoardHostOptions): StageHos
             if (i === 0) activeCanvasId = slot.id;
           });
         } else {
-          const heroW = Math.max(480, Math.min(820, Math.round(stageWidth - 520)));
-          const heroH = Math.max(360, Math.min(580, Math.round(stageHeight - 170)));
+          const isMountedChild = Boolean(options.useSharedContext);
+          const heroW = isMountedChild
+            ? Math.max(64, Math.round(stageWidth))
+            : Math.max(480, Math.min(820, Math.round(stageWidth - 520)));
+          const heroH = isMountedChild
+            ? Math.max(64, Math.round(stageHeight))
+            : Math.max(360, Math.min(580, Math.round(stageHeight - 170)));
           const firstPid = rawPresetIds[0] ?? null;
           const label = (firstPid && mod.manifest.presets[firstPid]?.label) || mod.spec.title;
           const slot = createSlot(mod, {
             title: label,
             presetId: firstPid,
-            x: Math.round((stageWidth - heroW) / 2),
-            y: Math.round((stageHeight - heroH) / 2) - 10,
+            x: isMountedChild ? 0 : Math.round((stageWidth - heroW) / 2),
+            y: isMountedChild ? 0 : Math.round((stageHeight - heroH) / 2) - 10,
             width: heroW,
             height: heroH,
           });
@@ -1405,12 +1410,18 @@ export function createRenderBoardHost(options: RenderBoardHostOptions): StageHos
     switch (cmd.kind) {
       case 'mount':
       case 'resize':
-        stageWidth = Math.max(320, Math.round(cmd.width));
-        stageHeight = Math.max(240, Math.round(cmd.height));
+        stageWidth = Math.max(64, Math.round(cmd.width));
+        stageHeight = Math.max(64, Math.round(cmd.height));
         dpr = Math.max(1, Math.min(2, cmd.dpr || 1));
         if (!loaded && slots.size === 0) {
           void bootModule(activeModuleId);
         } else {
+          if (options.useSharedContext) {
+            for (const slot of slots.values()) {
+              slot.width = stageWidth;
+              slot.height = stageHeight;
+            }
+          }
           drawAllSlots();
         }
         return;

@@ -272,9 +272,19 @@ export function Stage(props: {
 
   const stageRects = useDotwork((s) => s.stage.rects);
   const selectedEntityId = useDotwork((s) => s.selection.entityId);
+  const storeSelectedRef = useDotwork((s) => s.selection.selectedRef);
   const selectedRef: NodeRef | null = useMemo(() => {
+    if (storeSelectedRef && storeSelectedRef.mountPath.length > 0) {
+      return storeSelectedRef;
+    }
     const id = selected?.entity.id ?? selectedEntityId;
     if (!id) return null;
+    if (
+      storeSelectedRef &&
+      (storeSelectedRef.virtId === id || storeSelectedRef.runtimeId === id)
+    ) {
+      return storeSelectedRef;
+    }
     return {
       targetId: project?.targetId ?? activeCaps?.targetId ?? 'unknown',
       surfaceId: 'main',
@@ -283,7 +293,13 @@ export function Stage(props: {
       virtId: id,
       sourceId: id,
     };
-  }, [selected?.entity.id, selectedEntityId, project?.targetId, activeCaps?.targetId]);
+  }, [
+    storeSelectedRef,
+    selected?.entity.id,
+    selectedEntityId,
+    project?.targetId,
+    activeCaps?.targetId,
+  ]);
 
   const frameHeaders: StageFrameHeader[] = useMemo(() => {
     if (!isSurfaceEngine) return [];

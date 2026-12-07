@@ -21,9 +21,12 @@ import {
 } from '../app/selectors.ts';
 import {
   buildFallbackSceneLayers,
+  findMountedArtifactEntry,
   findRuntimeIdForPcNode,
   listAvailableComponents,
+  parseMountedChildLayerId,
   resolveComponentInsertPlan,
+  resolvePcNodeByRuntimeId,
   splitPcLayerTree,
 } from '../session/pcLayerTree.ts';
 import type { PcMutationOp, PcRefactorResult } from '../session/types.ts';
@@ -448,7 +451,27 @@ export function LeftPanel(
       onToggleOpen={() => send({ type: 'ui/panelToggled', side: 'left' })}
       onBackHome={backHome}
       onExitFocus={() => send({ type: 'ui/entityFocusExited' })}
-      onSelectEntity={(entityId) => send({ type: 'ui/entitySelected', entityId })}
+      onSelectEntity={(entityId) => {
+        const parsedMountChild = parseMountedChildLayerId(entityId);
+        if (parsedMountChild) {
+          const mountNode = resolvePcNodeByRuntimeId(pcTree, parsedMountChild.mountVirtId);
+          const compName = mountNode?.componentRef ?? mountNode?.tagType ?? null;
+          const matchedArt = findMountedArtifactEntry(mountedArtifacts, compName)?.[1] ?? null;
+          const layerRow = split.canvasLayers?.find((l) => l.id === entityId) ?? null;
+          send({
+            type: 'ui/nodeRefSelected',
+            ref: {
+              targetId: matchedArt?.targetId ?? 'unknown',
+              surfaceId: 'main',
+              mountPath: [parsedMountChild.mountVirtId],
+              runtimeId: parsedMountChild.childRuntimeId,
+              sourceId: layerRow?.sourceId ?? parsedMountChild.childRuntimeId,
+            },
+          });
+          return;
+        }
+        send({ type: 'ui/entitySelected', entityId });
+      }}
       onDeselectEntity={() => send({ type: 'ui/entitySelected', entityId: null })}
       onHoverEntity={(entityId) => send({ type: 'ui/entityHovered', entityId })}
       onToggleFocus={(entityId) => send({ type: 'ui/entityFocusToggled', entityId })}

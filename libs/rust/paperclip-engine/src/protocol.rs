@@ -263,12 +263,41 @@ pub struct MountVariantSpec {
     pub initial: Option<String>,
 }
 
+/// Per-component sizing rule advertised by a compiled mounted component so the enclosing host
+/// adapts or fits the mount's backing buffer cleanly with zero distortion and zero designer branching.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "camelCase")]
+pub enum MountSizing {
+    /// Component adapts its projection/layout dynamically to any container `(width, height)` 1:1.
+    Responsive {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        min_width: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        min_height: Option<f64>,
+    },
+    /// Component renders at an intrinsic aspect ratio; host fits via `contain` or `cover` (never stretched).
+    FixedAspect {
+        aspect: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fit: Option<String>,
+    },
+    /// Component renders at an explicit pixel size; host fits via `contain` or `cover` (never stretched).
+    FixedSize {
+        width: f64,
+        height: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fit: Option<String>,
+    },
+}
+
 /// Child-engine-owned public interface for a mountable component.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MountInterface {
     pub target_id: String,
     pub component_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sizing: Option<MountSizing>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub params: Vec<MountParamSpec>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

@@ -538,6 +538,9 @@ export function createHtmlInteractionHost(opts: {
             mountCand,
           ]);
           if (tunneled) return tunneled;
+          if (pointInBox(request.point, mountBox)) {
+            return { requestId: request.requestId, revision, target: null, path: [mountCand] };
+          }
         }
       }
 

@@ -10,6 +10,7 @@ import {
   type CompiledMountArtifact,
   type GpuBudgetManager,
   type MountControl,
+  type MountSizing,
   type RenderEngineRegistry,
   type StageHost,
   type VariantPin,
@@ -93,6 +94,51 @@ export function normalizeCssColorPreservingAlpha(raw: unknown): unknown {
   return raw;
 }
 
+/**
+ * Pure declarative sizing rule keyed solely off a compiled component's `MountInterface.sizing`.
+ * Guarantees zero stretched pixels: responsive components render 1:1 to the container box, while
+ * fixed-aspect and fixed-size components lock their backing ratio and fit via `contain`/`cover`.
+ */
+export function resolveSurfaceForSizing(
+  containerWidth: number,
+  containerHeight: number,
+  dpr: number,
+  sizing?: MountSizing | null,
+): { width: number; height: number; backingScale: number; objectFit: 'fill' | 'contain' | 'cover' } {
+  const w = Math.max(1, Math.round(containerWidth));
+  const h = Math.max(1, Math.round(containerHeight));
+  const backingScale = Math.max(1, Math.min(2, dpr || 1));
+  if (!sizing || sizing.mode === 'responsive') {
+    return {
+      width: Math.max(Math.round(sizing?.minWidth ?? 1), w),
+      height: Math.max(Math.round(sizing?.minHeight ?? 1), h),
+      backingScale,
+      objectFit: 'fill',
+    };
+  }
+  if (sizing.mode === 'fixedSize') {
+    return {
+      width: Math.max(1, Math.round(sizing.width)),
+      height: Math.max(1, Math.round(sizing.height)),
+      backingScale,
+      objectFit: sizing.fit === 'cover' ? 'cover' : 'contain',
+    };
+  }
+  // `fixedAspect`: compute an exact aspect-preserving backing buffer fitting the container.
+  const aspect = Number.isFinite(sizing.aspect) && sizing.aspect > 0 ? sizing.aspect : w / h;
+  const fit = sizing.fit === 'cover' ? 'cover' : 'contain';
+  const containerAspect = w / h;
+  const targetW =
+    (fit === 'cover' ? containerAspect > aspect : containerAspect < aspect)
+      ? w
+      : Math.max(1, Math.round(h * aspect));
+  const targetH =
+    (fit === 'cover' ? containerAspect > aspect : containerAspect < aspect)
+      ? Math.max(1, Math.round(w / aspect))
+      : h;
+  return { width: targetW, height: targetH, backingScale, objectFit: fit };
+}
+
 function lookupKeyOf(sourceFile: string, componentName: string): string {
   return `${sourceFile}::${componentName}`;
 }
@@ -173,6 +219,10 @@ export class HtmlMountManager {
         if (mount.lookupKey === key) {
           if (mount.host) {
             mount.host.send({ kind: 'applyPayload', payload: artifact.payload });
+            const rect = mount.container.getBoundingClientRect?.();
+            if (rect && rect.width > 0 && rect.height > 0) {
+              this.pushSurfaceSizing(mount, rect.width, rect.height);
+            }
             this.pushResolvedBindings(mount);
           } else {
             // Re-try mounting if plugin is now available
@@ -469,25 +519,46 @@ export class HtmlMountManager {
     }
   }
 
+  private pushSurfaceSizing(mount: LiveChildMount, width: number, height: number): void {
+    if (width <= 0 || height <= 0 || !mount.host) return;
+    const win = this.doc.defaultView;
+    const artifact = this.artifacts.get(mount.lookupKey);
+    const resolved = resolveSurfaceForSizing(
+      width,
+      height,
+      win?.devicePixelRatio || 1,
+      artifact?.interface?.sizing,
+    );
+    const canvas = mount.container.querySelector?.('canvas') as HTMLCanvasElement | null;
+    if (canvas && canvas.style) {
+      canvas.style.objectFit = resolved.objectFit;
+    }
+    mount.host.send({
+      kind: 'applyControl',
+      control: {
+        kind: 'surface',
+        surface: {
+          width: resolved.width,
+          height: resolved.height,
+          backingScale: resolved.backingScale,
+        },
+      },
+    });
+  }
+
   private setupObservers(mount: LiveChildMount): void {
     const win = this.doc.defaultView;
+    const initialRect = mount.container.getBoundingClientRect?.();
+    if (initialRect && initialRect.width > 0 && initialRect.height > 0) {
+      this.pushSurfaceSizing(mount, initialRect.width, initialRect.height);
+    }
     if (typeof win?.ResizeObserver === 'function') {
       const ro = new win.ResizeObserver((entries) => {
         const entry = entries[0];
         if (!entry) return;
         const { width, height } = entry.contentRect;
         if (width > 0 && height > 0) {
-          mount.host?.send({
-            kind: 'applyControl',
-            control: {
-              kind: 'surface',
-              surface: {
-                width: Math.round(width),
-                height: Math.round(height),
-                backingScale: win.devicePixelRatio || 1,
-              },
-            },
-          });
+          this.pushSurfaceSizing(mount, width, height);
           this.pushResolvedBindings(mount);
         }
       });
