@@ -236,6 +236,7 @@ impl DotworkSessionService for GrpcSessionServer {
                 rev: s.rev,
                 active_design_id: s.active_design_id,
                 design_count: s.design_count as u32,
+                source_path: s.source_path.unwrap_or_default(),
             })
             .collect();
         Ok(Response::new(SessionListReply { sessions }))

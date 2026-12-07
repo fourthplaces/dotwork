@@ -1264,6 +1264,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
                 ? (inspected?.sourceId ?? targetId)
                 : (outerMountNode?.sourceId ?? inspected?.sourceId ?? evaluated?.sourceId ?? targetId),
               node: activeNode,
+              iface,
               variantCombo,
               styleSchema: activeStyleSchema,
               targetId: activeScope?.targetId ?? iface?.target,

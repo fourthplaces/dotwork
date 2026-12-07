@@ -16,6 +16,13 @@
   --slotText: #bfdbfe;
   --canvasGreen: #6ee7b7;
   --dangerInk: #fca5a5;
+  --dangerBg: rgba(224, 92, 92, 0.22);
+  --accent: #818cf8;
+  --accentSoft: rgba(129, 140, 248, 0.14);
+  --accentSoftHover: rgba(129, 140, 248, 0.22);
+  --accentBorder: rgba(129, 140, 248, 0.44);
+  --accentBorderStrong: rgba(129, 140, 248, 0.64);
+  --accentGlow: rgba(129, 140, 248, 0.24);
   --space01: 2px;
   --space02: 4px;
   --space03: 8px;
@@ -54,6 +61,13 @@
   --slotText: #1d4ed8;
   --canvasGreen: #059669;
   --dangerInk: #dc2626;
+  --dangerBg: rgba(220, 38, 38, 0.12);
+  --accent: #4f46e5;
+  --accentSoft: rgba(79, 70, 229, 0.1);
+  --accentSoftHover: rgba(79, 70, 229, 0.16);
+  --accentBorder: rgba(79, 70, 229, 0.36);
+  --accentBorderStrong: rgba(79, 70, 229, 0.56);
+  --accentGlow: rgba(79, 70, 229, 0.2);
 }
 
 :root[data-pc-variant~="compact"], :host([data-pc-variant~="compact"]), [data-pc-variant~="compact"] {

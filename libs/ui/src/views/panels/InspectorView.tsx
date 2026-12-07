@@ -15,6 +15,7 @@ import {
   InspectorActionBtn,
   InspectorAngleField,
   InspectorEmptyState,
+  InspectorInlineDiagnostic,
   InspectorLabel,
   InspectorLinkToggle,
   InspectorLockBtn,
@@ -748,9 +749,15 @@ function TextControlRow(props: {
           id: `dw-ctl-${control.id}`,
           value: control.value,
           placeholder: control.placeholder ?? '',
+          readOnly: Boolean(control.readOnly),
+          disabled: Boolean(control.readOnly),
+          title: control.readOnly
+            ? 'Bound to a prop or token — edit the binding in Properties or source'
+            : undefined,
           'data-testid': `inspector-text-${control.id}`,
           autoComplete: 'off',
           onFocus: (e) => {
+            if (control.readOnly) return;
             if (tokens.length > 0) {
               setAnchorEl(e.currentTarget);
               setMenuOpen(true);
@@ -762,6 +769,7 @@ function TextControlRow(props: {
             setActiveIndex(-1);
           },
           onChange: (e) => {
+            if (control.readOnly) return;
             const nextVal = e.target.value;
             onChange(targetId, control.id, nextVal);
             if (tokens.length > 0) {
@@ -1775,6 +1783,409 @@ function AngleControlRow(props: {
   );
 }
 
+// Mirrors `sanitizeStyleMixinName` in `@dotwork/stage-protocol` (Wall 4: `@dotwork/ui` uses type-only protocol imports).
+function sanitizeStyleMixinName(raw: string): string {
+  const words = raw
+    .trim()
+    .split(/[^a-zA-Z0-9]+/)
+    .filter(Boolean);
+  if (words.length === 0) return '';
+  const pascal = words.map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join('');
+  return /^[0-9]/.test(pascal) ? `Style${pascal}` : pascal;
+}
+
+function slugifyTestId(label: string): string {
+  return label
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+}
+
+function StylePresetControlRow(props: {
+  targetId: string | null;
+  control: Extract<InspectorControlSpec, { kind: 'stylePreset' }>;
+  onChange: InspectorViewProps['onChange'];
+  onReset?: InspectorViewProps['onReset'];
+}) {
+  const { targetId, control, onChange, onReset } = props;
+  const [open, setOpen] = useState(false);
+  const [draftName, setDraftName] = useState('');
+  const activePreset = control.presets.find((p) => p.value === control.value);
+  const hasActive = Boolean(control.value);
+
+  const candidateId = sanitizeStyleMixinName(draftName);
+  const existingLower = new Set((control.existingNames ?? []).map((n) => n.toLowerCase()));
+  const isDuplicateName = Boolean(candidateId && existingLower.has(candidateId.toLowerCase()));
+
+  const commitCreate = () => {
+    const trimmed = draftName.trim();
+    if (!trimmed || !candidateId || isDuplicateName) return;
+    onChange(targetId, control.id, { kind: 'createStyle', name: trimmed });
+    setDraftName('');
+    setOpen(false);
+  };
+
+  return (
+    <InspectorRow>
+      <InspectorRowHeader>
+        <InspectorLabel
+          {...buildLabelProvenanceAttrs(
+            control.provenance,
+            targetId,
+            control.id,
+            onReset,
+            control.label,
+          )}
+        >
+          {control.label}
+        </InspectorLabel>
+      </InspectorRowHeader>
+      {open ? (
+        <div
+          aria-hidden="true"
+          style={{ position: 'fixed', inset: 0, zIndex: 35 }}
+          onPointerDown={() => setOpen(false)}
+        />
+      ) : null}
+      <div
+        style={{
+          position: 'relative',
+          zIndex: open ? 36 : undefined,
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 6,
+        }}
+        onKeyDown={(e) => {
+          if (e.key === 'Escape' && open) {
+            e.preventDefault();
+            e.stopPropagation();
+            setOpen(false);
+          }
+        }}
+      >
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: 4,
+            minHeight: 28,
+            padding: '2px 4px',
+            borderRadius: 6,
+            border: hasActive
+              ? '1px solid var(--accentBorder, var(--dw-accent-border))'
+              : '1px solid var(--border, var(--dw-border))',
+            background: hasActive
+              ? 'var(--accentSoft, var(--dw-accent-soft))'
+              : 'var(--surface, var(--dw-surface))',
+          }}
+        >
+          <button
+            type="button"
+            data-testid={`inspector-style-preset-${control.id}`}
+            aria-haspopup="listbox"
+            aria-expanded={open}
+            onClick={() => setOpen((v) => !v)}
+            style={{
+              flex: 1,
+              minWidth: 0,
+              display: 'flex',
+              alignItems: 'center',
+              gap: 7,
+              background: 'transparent',
+              border: 'none',
+              padding: '2px 4px',
+              color: 'inherit',
+              cursor: 'pointer',
+              textAlign: 'left',
+              fontSize: 11.5,
+            }}
+          >
+            <span
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                width: 22,
+                height: 18,
+                borderRadius: 4,
+                fontSize: 10.5,
+                fontWeight: 600,
+                background: hasActive
+                  ? 'var(--accentSoftHover, rgba(129, 140, 248, 0.22))'
+                  : 'var(--surfaceStrong, rgba(128, 128, 128, 0.14))',
+                color: hasActive ? 'var(--accent, #818cf8)' : 'var(--muted, var(--dw-muted))',
+                flexShrink: 0,
+                ...(activePreset?.previewStyle
+                  ? {
+                      fontFamily: activePreset.previewStyle.fontFamily,
+                      fontWeight: activePreset.previewStyle.fontWeight,
+                      fontStyle: activePreset.previewStyle.fontStyle,
+                    }
+                  : {}),
+              }}
+            >
+              {activePreset?.previewText ?? 'Aa'}
+            </span>
+            <span
+              style={{
+                flex: 1,
+                minWidth: 0,
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                whiteSpace: 'nowrap',
+                fontWeight: hasActive ? 560 : 450,
+                color: hasActive ? 'var(--ink, var(--dw-ink))' : 'var(--muted, var(--dw-muted))',
+              }}
+            >
+              {activePreset ? activePreset.label : hasActive ? control.value : 'Custom / None'}
+            </span>
+            <svg
+              width="10"
+              height="10"
+              viewBox="0 0 12 12"
+              fill="none"
+              aria-hidden="true"
+              style={{
+                flexShrink: 0,
+                opacity: 0.72,
+                transform: open ? 'rotate(180deg)' : 'rotate(0deg)',
+                transition: 'transform 120ms ease',
+              }}
+            >
+              <path
+                d="M3 4.5L6 7.5L9 4.5"
+                stroke="currentColor"
+                strokeWidth="1.5"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
+          </button>
+          {hasActive ? (
+            <button
+              type="button"
+              data-testid={`inspector-style-preset-detach-${control.id}`}
+              title="Detach text style"
+              aria-label="Detach text style"
+              onClick={() => {
+                onChange(targetId, control.id, '');
+                setOpen(false);
+              }}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                width: 20,
+                height: 20,
+                borderRadius: 4,
+                border: 'none',
+                background: 'transparent',
+                color: 'var(--muted, var(--dw-muted))',
+                cursor: 'pointer',
+                fontSize: 12,
+                lineHeight: 1,
+                flexShrink: 0,
+              }}
+            >
+              ×
+            </button>
+          ) : null}
+        </div>
+
+        {open ? (
+          <div
+            role="listbox"
+            aria-label={control.label}
+            data-testid={`inspector-style-preset-menu-${control.id}`}
+            style={{
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 4,
+              padding: 6,
+              borderRadius: 8,
+              border: '1px solid var(--borderStrong, var(--dw-border))',
+              background: 'var(--panelBg, var(--dw-panel-bg, var(--surface)))',
+            }}
+          >
+            {control.presets.length > 0 ? (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 2, maxHeight: 196, overflowY: 'auto' }}>
+                {control.presets.map((preset) => {
+                  const isSelected = preset.value === control.value;
+                  return (
+                    <button
+                      key={preset.value}
+                      type="button"
+                      role="option"
+                      aria-selected={isSelected}
+                      data-testid={`inspector-style-preset-opt-${preset.value}`}
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => {
+                        onChange(targetId, control.id, preset.value);
+                        setOpen(false);
+                      }}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: 8,
+                        padding: '5px 6px',
+                        borderRadius: 6,
+                        border: isSelected
+                          ? '1px solid var(--accentBorder, var(--dw-accent-border))'
+                          : '1px solid transparent',
+                        background: isSelected
+                          ? 'var(--accentSoft, var(--dw-accent-soft))'
+                          : 'transparent',
+                        color: 'inherit',
+                        cursor: 'pointer',
+                        textAlign: 'left',
+                      }}
+                    >
+                      <span
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          width: 28,
+                          height: 24,
+                          borderRadius: 5,
+                          background: 'var(--surface, rgba(128, 128, 128, 0.1))',
+                          color: 'var(--ink, var(--dw-ink))',
+                          fontSize: preset.previewStyle?.fontSize ?? '12px',
+                          fontFamily: preset.previewStyle?.fontFamily,
+                          fontWeight: preset.previewStyle?.fontWeight ?? 600,
+                          fontStyle: preset.previewStyle?.fontStyle,
+                          flexShrink: 0,
+                          overflow: 'hidden',
+                        }}
+                      >
+                        {preset.previewText ?? 'Aa'}
+                      </span>
+                      <span style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 1 }}>
+                        <span
+                          style={{
+                            fontSize: 11.5,
+                            fontWeight: 550,
+                            color: 'var(--ink, var(--dw-ink))',
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          {preset.label}
+                        </span>
+                        {preset.summary ? (
+                          <span
+                            style={{
+                              fontSize: 10,
+                              color: 'var(--muted, var(--dw-muted))',
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                              whiteSpace: 'nowrap',
+                            }}
+                          >
+                            {preset.summary}
+                          </span>
+                        ) : null}
+                      </span>
+                      {isSelected ? (
+                        <span style={{ fontSize: 11, color: 'var(--accent, #818cf8)', flexShrink: 0 }}>✓</span>
+                      ) : null}
+                    </button>
+                  );
+                })}
+              </div>
+            ) : (
+              <div
+                style={{
+                  fontSize: 10.5,
+                  color: 'var(--muted, var(--dw-muted))',
+                  padding: '4px 6px',
+                }}
+              >
+                No reusable text styles yet. Save current styling below.
+              </div>
+            )}
+
+            {control.allowCreate ? (
+              <div
+                style={{
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 4,
+                  paddingTop: 5,
+                  marginTop: 2,
+                  borderTop: '1px solid var(--border, var(--dw-border))',
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                  <input
+                    type="text"
+                    data-testid={`inspector-style-preset-create-input-${control.id}`}
+                    aria-invalid={isDuplicateName}
+                    value={draftName}
+                    placeholder={control.createPlaceholder ?? 'Style name…'}
+                    onChange={(e) => setDraftName(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        commitCreate();
+                      }
+                    }}
+                    style={{
+                      flex: 1,
+                      minWidth: 0,
+                      height: 26,
+                      padding: '0 8px',
+                      borderRadius: 5,
+                      border: isDuplicateName
+                        ? '1px solid var(--dangerInk, #fca5a5)'
+                        : '1px solid var(--border, var(--dw-border))',
+                      background: 'var(--surface, var(--dw-surface))',
+                      color: 'var(--ink, var(--dw-ink))',
+                      fontSize: 11,
+                      outline: 'none',
+                    }}
+                  />
+                  <button
+                    type="button"
+                    data-testid={`inspector-style-preset-create-btn-${control.id}`}
+                    disabled={!candidateId || isDuplicateName}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={commitCreate}
+                    style={{
+                      height: 26,
+                      padding: '0 8px',
+                      borderRadius: 5,
+                      border: '1px solid var(--accentBorder, var(--dw-accent-border))',
+                      background: 'var(--accentSoft, var(--dw-accent-soft))',
+                      color: 'var(--accent, #818cf8)',
+                      fontSize: 11,
+                      fontWeight: 560,
+                      cursor: candidateId && !isDuplicateName ? 'pointer' : 'not-allowed',
+                      opacity: candidateId && !isDuplicateName ? 1 : 0.45,
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
+                    + Style
+                  </button>
+                </div>
+                {isDuplicateName ? (
+                  <span
+                    role="alert"
+                    style={{ fontSize: 10, color: 'var(--dangerInk, #fca5a5)', paddingLeft: 2 }}
+                  >
+                    Style “{candidateId}” already exists.
+                  </span>
+                ) : null}
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
+    </InspectorRow>
+  );
+}
+
 type ControlRenderCluster =
   | { kind: 'single'; control: InspectorControlSpec }
   | { kind: 'rowGroup'; groupKey: string; controls: InspectorControlSpec[] };
@@ -1815,6 +2226,13 @@ export function InspectorView(props: InspectorViewProps) {
     }),
     {},
   );
+  const [disclosureCollapsedById, toggleDisclosureAction] = useReducer(
+    (prev: Record<string, boolean>, action: { trayKey: string; current: boolean }) => ({
+      ...prev,
+      [action.trayKey]: !action.current,
+    }),
+    {},
+  );
 
   if (props.sections.length === 0) {
     return (
@@ -1844,7 +2262,7 @@ export function InspectorView(props: InspectorViewProps) {
     );
   }
 
-  const renderControl = (
+  const renderControlInner = (
     control: InspectorControlSpec,
     targetId: string | null,
     compact = false,
@@ -1997,6 +2415,16 @@ export function InspectorView(props: InspectorViewProps) {
             onChange={props.onChange}
           />
         );
+      case 'stylePreset':
+        return (
+          <StylePresetControlRow
+            key={rowKey}
+            targetId={targetId}
+            control={control}
+            onChange={props.onChange}
+            onReset={props.onReset}
+          />
+        );
       case 'action':
         return (
           <ActionControlRow
@@ -2007,6 +2435,48 @@ export function InspectorView(props: InspectorViewProps) {
           />
         );
     }
+  };
+
+  const renderControl = (
+    control: InspectorControlSpec,
+    targetId: string | null,
+    compactNumber: boolean,
+  ) => {
+    const inner = renderControlInner(control, targetId, compactNumber);
+    const diag = control.diagnostic;
+    if (!diag) return inner;
+    const diagKey = `${targetId ?? 'scene'}:${control.id}:diag`;
+    return (
+      <div
+        key={diagKey}
+        data-testid={`inspector-diagnostic-row-${control.id}`}
+        data-diagnostic-severity={diag.severity}
+        style={{
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 4,
+          padding: 4,
+          borderRadius: 6,
+          border:
+            diag.severity === 'error'
+              ? '1px solid var(--dangerInk, rgba(244, 63, 94, 0.5))'
+              : '1px solid rgba(245, 158, 11, 0.45)',
+          background:
+            diag.severity === 'error'
+              ? 'var(--dangerBg, rgba(244, 63, 94, 0.08))'
+              : 'rgba(245, 158, 11, 0.08)',
+        }}
+      >
+        {inner}
+        <InspectorInlineDiagnostic
+          tone={diag.severity}
+          root={{ 'data-testid': `inspector-inline-diagnostic-${control.id}` }}
+          hint={diag.hint ?? undefined}
+        >
+          {diag.message}
+        </InspectorInlineDiagnostic>
+      </div>
+    );
   };
 
   return (
@@ -2033,8 +2503,46 @@ export function InspectorView(props: InspectorViewProps) {
           );
         }
 
-        const isCollapsed = collapsedById[section.id] ?? Boolean(section.defaultCollapsed);
-        const clusters = clusterControlsByRowGroup(section.controls);
+        const hasDiagError = section.controls.some((c) => c.diagnostic?.severity === 'error');
+        const hasDiagWarn = section.controls.some((c) => c.diagnostic?.severity === 'warning');
+        const isCollapsed =
+          collapsedById[section.id] ?? (hasDiagError ? false : Boolean(section.defaultCollapsed));
+
+        const primaryControls = section.controls.filter((c) => !c.disclosureGroup);
+        const disclosureBuckets: Array<{ label: string; controls: InspectorControlSpec[] }> = [];
+        const bucketMap = new Map<string, InspectorControlSpec[]>();
+        for (const c of section.controls) {
+          if (!c.disclosureGroup) continue;
+          let list = bucketMap.get(c.disclosureGroup);
+          if (!list) {
+            list = [];
+            bucketMap.set(c.disclosureGroup, list);
+            disclosureBuckets.push({ label: c.disclosureGroup, controls: list });
+          }
+          list.push(c);
+        }
+
+        const renderClusters = (list: InspectorControlSpec[]) =>
+          clusterControlsByRowGroup(list).map((cluster) => {
+            if (cluster.kind === 'single') {
+              return renderControl(cluster.control, targetId, false);
+            }
+            const cols =
+              cluster.controls.length >= 4
+                ? 'four'
+                : cluster.controls.length === 3
+                  ? 'three'
+                  : 'two';
+            return (
+              <InspectorPairedGrid
+                key={`${targetId ?? 'scene'}:rg:${cluster.groupKey}`}
+                columns={cols}
+                root={{ 'data-testid': `inspector-rowgroup-${cluster.groupKey}` }}
+              >
+                {cluster.controls.map((c) => renderControl(c, targetId, c.kind === 'number'))}
+              </InspectorPairedGrid>
+            );
+          });
 
         return (
           <InspectorSection
@@ -2049,6 +2557,23 @@ export function InspectorView(props: InspectorViewProps) {
             title={section.title}
             meta={
               <>
+                {hasDiagError || hasDiagWarn ? (
+                  <span
+                    role="img"
+                    aria-label={hasDiagError ? 'Section contains errors' : 'Section contains warnings'}
+                    data-testid={`inspector-section-diag-dot-${section.id}`}
+                    title={hasDiagError ? 'Section contains errors' : 'Section contains warnings'}
+                    style={{
+                      width: 6,
+                      height: 6,
+                      borderRadius: 999,
+                      background: hasDiagError
+                        ? 'var(--dangerInk, #f43f5e)'
+                        : 'var(--warnInk, #f59e0b)',
+                      display: 'inline-block',
+                    }}
+                  />
+                ) : null}
                 {section.controls.length > 0 ? <span>{section.controls.length}</span> : null}
                 {section.optional?.active ? (
                   <span
@@ -2086,24 +2611,99 @@ export function InspectorView(props: InspectorViewProps) {
               </>
             }
           >
-            {clusters.map((cluster) => {
-              if (cluster.kind === 'single') {
-                return renderControl(cluster.control, targetId, false);
-              }
-              const cols =
-                cluster.controls.length >= 4
-                  ? 'four'
-                  : cluster.controls.length === 3
-                    ? 'three'
-                    : 'two';
+            {renderClusters(primaryControls)}
+            {disclosureBuckets.map((bucket) => {
+              const trayKey = `${targetId ?? 'scene'}:${section.id}:${bucket.label}`;
+              const hasTrayError = bucket.controls.some((c) => c.diagnostic?.severity === 'error');
+              const hasLocalOrDiag = bucket.controls.some((c) => {
+                if (c.diagnostic) return true;
+                if ('provenance' in c && c.provenance) {
+                  return (
+                    c.provenance.kind === 'override' ||
+                    c.provenance.kind === 'variant' ||
+                    c.provenance.kind === 'token'
+                  );
+                }
+                return false;
+              });
+              const trayCollapsed = hasTrayError
+                ? false
+                : (disclosureCollapsedById[trayKey] ?? !hasLocalOrDiag);
               return (
-                <InspectorPairedGrid
-                  key={`${targetId ?? 'scene'}:rg:${cluster.groupKey}`}
-                  columns={cols}
-                  root={{ 'data-testid': `inspector-rowgroup-${cluster.groupKey}` }}
+                <div
+                  key={trayKey}
+                  style={{
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 8,
+                    paddingTop: 4,
+                    marginTop: 2,
+                    borderTop: '1px solid var(--border, var(--dw-border))',
+                  }}
                 >
-                  {cluster.controls.map((c) => renderControl(c, targetId, c.kind === 'number'))}
-                </InspectorPairedGrid>
+                  <button
+                    type="button"
+                    data-testid={`inspector-disclosure-${section.id}-${slugifyTestId(bucket.label)}`}
+                    aria-expanded={!trayCollapsed}
+                    title={hasTrayError ? 'Expanded while errors are present in this group' : undefined}
+                    onClick={() => {
+                      if (hasTrayError) return;
+                      toggleDisclosureAction({ trayKey, current: trayCollapsed });
+                    }}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 6,
+                      padding: '3px 2px',
+                      border: 'none',
+                      background: 'transparent',
+                      color: 'var(--muted, var(--dw-muted))',
+                      fontSize: 11,
+                      fontWeight: 520,
+                      cursor: 'pointer',
+                      textAlign: 'left',
+                    }}
+                  >
+                    <svg
+                      width="10"
+                      height="10"
+                      viewBox="0 0 12 12"
+                      fill="none"
+                      aria-hidden="true"
+                      style={{
+                        flexShrink: 0,
+                        opacity: 0.72,
+                        transform: trayCollapsed ? 'rotate(-90deg)' : 'rotate(0deg)',
+                        transition: 'transform 120ms ease',
+                      }}
+                    >
+                      <path
+                        d="M3 4.5L6 7.5L9 4.5"
+                        stroke="currentColor"
+                        strokeWidth="1.5"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      />
+                    </svg>
+                    <span style={{ flex: 1 }}>{bucket.label}</span>
+                    {hasLocalOrDiag ? (
+                      <span
+                        role="img"
+                        aria-label="Contains active overrides"
+                        style={{
+                          width: 5,
+                          height: 5,
+                          borderRadius: 999,
+                          background: hasTrayError
+                            ? 'var(--dangerInk, #f43f5e)'
+                            : 'var(--accent, #818cf8)',
+                          display: 'inline-block',
+                        }}
+                      />
+                    ) : null}
+                  </button>
+                  {!trayCollapsed ? renderClusters(bucket.controls) : null}
+                </div>
               );
             })}
           </InspectorSection>

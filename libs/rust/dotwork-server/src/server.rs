@@ -11,9 +11,12 @@ use tokio::runtime::Runtime;
 use tokio::sync::oneshot;
 
 use crate::config::ServerConfig;
+use crate::designer::LlmDesignerProvider;
 use crate::events::Hub;
 use crate::host::StudioHost;
 use crate::routes::{self, App};
+use crate::sessions::SessionStore;
+use crate::vision::AutoVisionProvider;
 use crate::watch;
 
 /// Why [`Server::bind`] couldn't start.
@@ -48,6 +51,7 @@ pub struct Server {
     host: StudioHost,
     hub: Hub,
     ticks: Arc<AtomicU64>,
+    sessions: Arc<SessionStore>,
 }
 
 impl Server {
@@ -62,11 +66,21 @@ impl Server {
             }
         })?;
         listener.set_nonblocking(true).map_err(|error| StartError::Io(error.to_string()))?;
+        let local_addr = listener.local_addr().unwrap_or(config.bind);
         let config = Arc::new(config);
         let hub = Hub::new();
         let host = StudioHost::start(&config, hub.clone()).map_err(StartError::Config)?;
         let ticks = Arc::new(AtomicU64::new(0));
-        Ok(Server { config, listener, host, hub, ticks })
+        let sessions = SessionStore::new(
+            LlmDesignerProvider::from_env(),
+            AutoVisionProvider::from_env(),
+            false,
+        );
+        sessions.set_allowed_roots(config.roots.clone());
+        sessions.set_server_mode("standalone");
+        sessions.set_studio_ui_dir(config.resolved_ui_dir());
+        sessions.set_http_base(format!("http://{local_addr}"));
+        Ok(Server { config, listener, host, hub, ticks, sessions })
     }
 
     pub fn local_addr(&self) -> SocketAddr {
@@ -85,11 +99,19 @@ impl Server {
         &self.hub
     }
 
+    pub fn sessions(&self) -> &Arc<SessionStore> {
+        &self.sessions
+    }
+
     /// An axum `Router` over this server's studio. Mount it in a larger router to add your own
     /// routes; otherwise call [`serve`](Self::serve) or [`run`](Self::run).
     pub fn router(&self) -> axum::Router {
-        let app = App::new(self.config.clone(), self.host.clone(), self.ticks.clone());
-        app.sessions().set_http_base(format!("http://{}", self.local_addr()));
+        let app = App::with_sessions(
+            self.config.clone(),
+            self.host.clone(),
+            self.ticks.clone(),
+            self.sessions.clone(),
+        );
         routes::router(app)
     }
 
@@ -153,7 +175,13 @@ impl Server {
 
     fn start_watcher(&self) -> Option<watch::Watching> {
         let interval = self.config.poll_interval?;
-        Some(watch::start(self.host.clone(), self.config.gallery_every, interval, self.ticks.clone()))
+        Some(watch::start(
+            self.host.clone(),
+            Some(self.sessions.clone()),
+            self.config.gallery_every,
+            interval,
+            self.ticks.clone(),
+        ))
     }
 }
 

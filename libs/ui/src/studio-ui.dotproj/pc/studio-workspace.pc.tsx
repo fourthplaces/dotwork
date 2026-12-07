@@ -4,6 +4,7 @@ import * as ui from "./primitives.pc.tsx";
 import * as sidebar from "./left-sidebar.pc.tsx";
 import * as rightPanel from "./right-panel.pc.tsx";
 import * as chrome from "./stage-chrome.pc.tsx";
+import * as room from "./chat-room.pc.tsx";
 import * as insp from "./inspector-board.pc.tsx";
 import * as preview from "./preview-hud.pc.tsx";
 

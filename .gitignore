@@ -15,3 +15,6 @@ libs/swift/Artifacts/
 *.xcworkspace/
 designers/dotwork-desktop/src-tauri/gen/
 dist-embed/
+**/*.dotproj/conversations/
+**/*.dotproj/room/
+**/*.dotproj/preview.png

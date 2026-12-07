@@ -98,6 +98,7 @@ export const tauriDesktopEngine: EngineCreator<DesktopState, DesktopEvent, Deskt
         sessionId: tab.sessionId,
         path: tab.path,
         previewPngBase64: preview,
+        explicit: true,
       });
       dispatch({ type: 'desktop/tabSaved', sessionId: tab.sessionId });
       flashNotice(`Saved ${tab.path.split('/').pop()}`);

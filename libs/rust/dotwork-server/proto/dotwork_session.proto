@@ -51,6 +51,7 @@ message SessionSummary {
   uint64 rev = 3;
   string active_design_id = 4;
   uint32 design_count = 5;
+  string source_path = 6;
 }
 
 message SessionListReply {

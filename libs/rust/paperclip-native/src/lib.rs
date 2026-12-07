@@ -12,6 +12,7 @@ pub mod cli;
 pub mod compose;
 pub mod schema;
 pub mod swift;
+mod typography;
 
 pub use compose::{compile_compose, compile_compose_with_options, ComposeOptions, ComposeOutput};
 pub use schema::{compose_schema, swiftui_schema};

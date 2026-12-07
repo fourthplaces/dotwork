@@ -405,3 +405,133 @@ public component PillShowcase {
         kt_out.kotlin
     );
 }
+
+#[test]
+fn cross_platform_typography_and_text_style_mixins_emit_to_swift6_and_compose() {
+    let typo_pc = r#"target html
+
+public style HeadingH2 {
+    font-family: "Inter, system-ui, sans-serif"
+    font-size: 24px
+    font-weight: 700
+    line-height: 1.25
+    letter-spacing: -0.5px
+    text-align: center
+}
+
+public component PromoBanner {
+    prop title: string = "Hello Portable Type"
+
+    render div {
+        text title {
+            style extends HeadingH2 {
+                color: #f8fafc
+                font-style: italic
+                text-decoration: underline
+                text-transform: uppercase
+                line-clamp: 2
+            }
+        }
+        text subtitle "Monospace note" {
+            style {
+                font-family: "monospace"
+                font-size: 13px
+                font-weight: 500
+                text-decoration: line-through
+                line-clamp: 1
+            }
+        }
+    }
+}
+"#;
+
+    let loader = MemoryFileLoader::default().with_file("promo.pc", typo_pc);
+    let graph = PcGraph::load("promo.pc", &loader).expect("load typography graph");
+
+    // 1. SwiftUI emission + real Swift 6 typecheck on macOS
+    let swift_out = compile_swiftui(&graph).expect("compile SwiftUI typography");
+    for expected in [
+        ".font(.custom(\"Inter\", size: 24))",
+        ".fontWeight(.bold)",
+        ".foregroundStyle(Color(red:",
+        ".italic()",
+        ".underline()",
+        ".kerning(-0.5)",
+        ".lineSpacing(6)",
+        ".multilineTextAlignment(.center)",
+        ".textCase(.uppercase)",
+        ".lineLimit(2)",
+        ".font(.system(size: 13, weight: .medium, design: .monospaced))",
+        ".strikethrough()",
+        ".lineLimit(1)",
+    ] {
+        assert!(
+            swift_out.swift.contains(expected),
+            "expected SwiftUI typography modifier `{expected}`:\n{}",
+            swift_out.swift
+        );
+    }
+
+    if cfg!(target_os = "macos") {
+        let sdk = Command::new("xcrun")
+            .args(["--show-sdk-path"])
+            .output()
+            .expect("xcrun --show-sdk-path");
+        if sdk.status.success() {
+            let sdk_path = String::from_utf8_lossy(&sdk.stdout).trim().to_string();
+            let tmp_swift = std::env::temp_dir().join("paperclip_typography_check.swift");
+            std::fs::write(&tmp_swift, &swift_out.swift).expect("write temp swift file");
+            let status = Command::new("swiftc")
+                .args([
+                    "-typecheck",
+                    "-swift-version",
+                    "6",
+                    "-sdk",
+                    &sdk_path,
+                    tmp_swift.to_str().unwrap(),
+                ])
+                .output()
+                .expect("run swiftc -typecheck");
+            let _ = std::fs::remove_file(&tmp_swift);
+            assert!(
+                status.status.success(),
+                "Swift 6 typecheck FAILED on typography!\n--- stderr ---\n{}\n--- swift ---\n{}",
+                String::from_utf8_lossy(&status.stderr),
+                swift_out.swift
+            );
+        }
+    }
+
+    // 2. Jetpack Compose emission
+    let kt_out = compile_compose(&graph).expect("compile Compose typography");
+    for expected in [
+        "import androidx.compose.ui.text.TextStyle",
+        "import androidx.compose.ui.text.font.FontFamily",
+        "import androidx.compose.ui.text.font.FontStyle",
+        "import androidx.compose.ui.text.font.FontWeight",
+        "import androidx.compose.ui.text.style.TextAlign",
+        "import androidx.compose.ui.text.style.TextDecoration",
+        "import androidx.compose.ui.text.style.TextOverflow",
+        "import androidx.compose.ui.unit.sp",
+        "text = (title).uppercase()",
+        "fontSize = 24.sp",
+        "fontWeight = FontWeight.Bold",
+        "fontStyle = FontStyle.Italic",
+        "fontFamily = FontFamily.SansSerif",
+        "letterSpacing = -0.5.sp",
+        "lineHeight = 30.sp",
+        "textAlign = TextAlign.Center",
+        "textDecoration = TextDecoration.Underline",
+        "maxLines = 2",
+        "overflow = TextOverflow.Ellipsis",
+        "fontFamily = FontFamily.Monospace",
+        "textDecoration = TextDecoration.LineThrough",
+        "maxLines = 1",
+    ] {
+        assert!(
+            kt_out.kotlin.contains(expected),
+            "expected Compose typography output `{expected}`:\n{}",
+            kt_out.kotlin
+        );
+    }
+}

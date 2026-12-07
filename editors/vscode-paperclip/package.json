@@ -50,6 +50,16 @@
           "type": "string",
           "default": "http://localhost:5173",
           "description": "Base URL of the local Dotwork Studio web designer used by CodeLens actions."
+        },
+        "paperclip.grpcEndpoint": {
+          "type": "string",
+          "default": "",
+          "description": "Optional gRPC address of a live dotwork-server (e.g. `http://127.0.0.1:50051`) to enable zero-disk-churn StreamPc live canvas patching and shared RefactorPc atomic renames."
+        },
+        "paperclip.sessionId": {
+          "type": "string",
+          "default": "",
+          "description": "Optional Dotwork Studio session ID on the gRPC server. When empty, pc-lsp attaches to the active session automatically."
         }
       }
     },

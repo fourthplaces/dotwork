@@ -105,6 +105,7 @@ export function buildPcControlMutations(
     return styleSchema.buildMutations(controlId, value, {
       elementId: context.elementId,
       node: context.node ?? null,
+      iface: context.iface ?? null,
       variantCombo: context.variantCombo,
     });
   }
@@ -330,6 +331,7 @@ export function buildPcResetMutations(
   context: {
     elementId?: string | null;
     node?: PcInspectableNode | null;
+    iface?: PcGraphInterface | null;
     variantCombo?: string[];
     styleSchema?: EnginePcStyleSchema | null;
     targetId?: string | null;
@@ -342,6 +344,7 @@ export function buildPcResetMutations(
     return styleSchema.buildResetMutations(controlId, {
       elementId: context.elementId,
       node: context.node ?? null,
+      iface: context.iface ?? null,
       variantCombo: context.variantCombo,
     });
   }

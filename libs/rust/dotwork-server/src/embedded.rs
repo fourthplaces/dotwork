@@ -35,6 +35,7 @@ use crate::server::StartError;
 use crate::session_routes::standalone_session_router;
 use crate::sessions::{OpenSessionInput, ServerCapabilities, SessionStore};
 use crate::vision::{AutoVisionProvider, VisionCapabilities};
+use crate::watch;
 
 /// A running in-process loopback session server exposing HTTP/SSE/WS/MCP and `tonic` gRPC.
 ///
@@ -45,6 +46,7 @@ pub struct EmbeddedSessionServer {
     grpc_addr: SocketAddr,
     stop_http: Option<oneshot::Sender<()>>,
     stop_grpc: Option<oneshot::Sender<()>>,
+    watcher: Option<watch::Watching>,
     tasks: Vec<tokio::task::JoinHandle<()>>,
     runtime: Option<Runtime>,
 }
@@ -126,12 +128,20 @@ impl EmbeddedSessionServer {
                 .await;
         });
 
+        let watch_ms = std::env::var("DOTWORK_WATCH_MS")
+            .ok()
+            .and_then(|raw| raw.trim().parse::<u64>().ok())
+            .unwrap_or(300);
+        let watcher = (watch_ms > 0)
+            .then(|| watch::start_session_pc_watcher(store.clone(), Duration::from_millis(watch_ms.max(20))));
+
         Ok(Self {
             store,
             http_addr,
             grpc_addr,
             stop_http: Some(stop_http),
             stop_grpc: Some(stop_grpc),
+            watcher,
             tasks: vec![http_task, grpc_task],
             runtime: Some(runtime),
         })
@@ -174,6 +184,7 @@ impl EmbeddedSessionServer {
 
     /// Gracefully stops both HTTP and gRPC listeners and drains the background runtime.
     pub fn stop(&mut self) {
+        self.watcher.take();
         if let Some(tx) = self.stop_http.take() {
             let _ = tx.send(());
         }

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
+  buildHtmlLiveCssPreview,
   buildHtmlStyleMutation,
   buildHtmlStyleResetMutation,
   buildHtmlStyleSections,
@@ -28,6 +29,43 @@ const THEME_IFACE: PcGraphInterface = {
       inferredType: { kind: 'number', unit: 'px' },
       typeName: 'length',
       value: '12px',
+    },
+  ],
+  styleMixins: [
+    {
+      name: 'HeadingH2',
+      qualifiedName: 'typo.HeadingH2',
+      file: 'typo.pc',
+      isPublic: true,
+      isTypography: true,
+      summary: 'Inter · 24px · 700',
+      preview: {
+        fontFamily: 'Inter',
+        fontSize: '24px',
+        fontWeight: '700',
+      },
+      properties: ['font-family', 'font-size', 'font-weight', 'line-height'],
+    },
+    {
+      name: 'BodyRegular',
+      qualifiedName: 'BodyRegular',
+      file: 'card.pc',
+      isPublic: false,
+      isTypography: true,
+      summary: '14px · 400 · 1.5',
+      preview: {
+        fontSize: '14px',
+        fontWeight: '400',
+      },
+      properties: ['font-size', 'font-weight', 'line-height'],
+    },
+    {
+      name: 'CardSurface',
+      qualifiedName: 'CardSurface',
+      file: 'card.pc',
+      isPublic: true,
+      isTypography: false,
+      properties: ['background', 'border-radius'],
     },
   ],
 };
@@ -293,14 +331,261 @@ describe('Declarative HTML Style Schema (Slice 4)', () => {
     ]);
   });
 
-  it('respects read-only and text node boundaries', () => {
+  it('respects read-only boundary and renders focused Content + Typography inspector for text nodes with Text Styles and Max Lines', () => {
     assert.deepEqual(
       buildHtmlStyleSections(makeNode({}, { isReadOnly: true }), THEME_IFACE),
       [],
     );
+
+    const textNode = makeNode(
+      {
+        'font-size': { value: '24px', origin: { kind: 'mixin', mixinPath: 'typo.HeadingH2' } },
+        'font-weight': { value: 450, origin: { kind: 'baseStyle', styleId: 's1' } },
+        color: { value: '#f8fafc', origin: { kind: 'baseStyle', styleId: 's1' } },
+        'line-clamp': { value: 2, origin: { kind: 'baseStyle', styleId: 's1' } },
+      },
+      {
+        virtId: 'Card/text#headline',
+        sourceId: 'Card/text#headline',
+        kind: 'text',
+        tag: 'text',
+        name: 'headline',
+        styleExtends: ['CardSurface', 'typo.HeadingH2'],
+        text: {
+          value: 'Hello Typography',
+          origin: { kind: 'elementArg', argName: 'text' },
+        },
+      },
+    );
+
+    const sections = buildHtmlStyleSections(textNode, THEME_IFACE);
     assert.deepEqual(
-      buildHtmlStyleSections(makeNode({}, { kind: 'text', tag: 'text' }), THEME_IFACE),
+      sections.map((s) => s.id),
+      ['pc.html.text-content', 'pc.html.typography'],
+    );
+    assert.equal(sections[0].replacesRawStyles, true);
+
+    const contentCtrl = sections[0].controls[0];
+    assert.equal(contentCtrl?.id, 'pc.html.text-content');
+    assert.equal(contentCtrl?.kind === 'text' ? contentCtrl.value : null, 'Hello Typography');
+
+    const typeControls = sections[1].controls;
+    const styleCtrl = typeControls.find((c) => c.id === 'pc.html.text-style');
+    assert.equal(styleCtrl?.kind, 'stylePreset');
+    if (styleCtrl?.kind === 'stylePreset') {
+      assert.equal(styleCtrl.value, 'typo.HeadingH2');
+      assert.equal(styleCtrl.allowCreate, true);
+      // Only typography mixins appear, not non-typography CardSurface
+      assert.deepEqual(
+        styleCtrl.presets.map((p) => p.value),
+        ['typo.HeadingH2', 'BodyRegular'],
+      );
+      assert.equal(styleCtrl.presets[0]?.previewStyle?.fontFamily, 'Inter');
+      assert.equal(styleCtrl.presets[0]?.previewStyle?.fontWeight, 700);
+      assert.equal(styleCtrl.provenance?.resettable, true);
+    }
+
+    // Non-standard variable font weight (450) is preserved in the Weight select options
+    const weightCtrl = typeControls.find((c) => c.id === 'pc.html.font-weight');
+    assert.equal(weightCtrl?.kind, 'select');
+    if (weightCtrl?.kind === 'select') {
+      assert.ok(weightCtrl.options.some((o) => o.value === '450'));
+    }
+
+    const clampCtrl = typeControls.find((c) => c.id === 'pc.html.line-clamp');
+    assert.equal(clampCtrl?.kind, 'number');
+    assert.equal(clampCtrl?.disclosureGroup, 'Decoration, Case & Truncate');
+    if (clampCtrl?.kind === 'number') {
+      assert.equal(clampCtrl.value, 2);
+    }
+
+    // Text node with non-typography styles (background) keeps raw styles visible (replacesRawStyles: false)
+    const boxedText = makeNode(
+      { background: { value: '#111', origin: { kind: 'baseStyle', styleId: 's1' } } },
+      { kind: 'text', tag: 'text' },
+    );
+    assert.equal(buildHtmlStyleSections(boxedText, THEME_IFACE)[0]?.replacesRawStyles, false);
+
+    // Mutating text content emits setTextValue
+    assert.deepEqual(
+      buildHtmlStyleMutation('pc.html.text-content', 'Updated title', { node: textNode }),
+      [
+        {
+          op: 'setTextValue',
+          textId: 'Card/text#headline',
+          value: { kind: 'str', value: 'Updated title' },
+        },
+      ],
+    );
+
+    // Switching or detaching Text Style PRESERVES non-typography mixin `CardSurface`!
+    assert.deepEqual(
+      buildHtmlStyleMutation('pc.html.text-style', 'BodyRegular', {
+        node: textNode,
+        iface: THEME_IFACE,
+      }),
+      [
+        {
+          op: 'setStyleExtends',
+          elementId: 'Card/text#headline',
+          mixins: ['CardSurface', 'BodyRegular'],
+        },
+      ],
+    );
+    assert.deepEqual(
+      buildHtmlStyleResetMutation('pc.html.text-style', {
+        node: textNode,
+        iface: THEME_IFACE,
+      }),
+      [
+        {
+          op: 'setStyleExtends',
+          elementId: 'Card/text#headline',
+          mixins: ['CardSurface'],
+        },
+      ],
+    );
+
+    // Creating a new Text Style captures ONLY local decls (not mixin font-size), removes promoted
+    // locals so they don't shadow the new mixin, and preserves `CardSurface`!
+    const createOps = buildHtmlStyleMutation(
+      'pc.html.text-style',
+      { kind: 'createStyle', name: 'Card Caption' },
+      { node: textNode, iface: THEME_IFACE },
+    );
+    assert.equal(createOps[0]?.op, 'addStyleMixin');
+    if (createOps[0]?.op === 'addStyleMixin') {
+      assert.equal(createOps[0].name, 'CardCaption');
+      assert.equal(createOps[0].isPublic, true);
+      // Inherited/mixin font-size is NOT copied; local font-weight, color, line-clamp ARE copied
+      assert.ok(!createOps[0].declarations.some(([k]) => k === 'font-size'));
+      assert.ok(createOps[0].declarations.some(([k]) => k === 'font-weight'));
+      assert.ok(createOps[0].declarations.some(([k]) => k === 'line-clamp'));
+    }
+    assert.deepEqual(createOps[1], {
+      op: 'setStyleExtends',
+      elementId: 'Card/text#headline',
+      mixins: ['CardSurface', 'CardCaption'],
+    });
+    assert.ok(
+      createOps.some((op) => op.op === 'removeElementStyleDecl' && op.property === 'line-clamp'),
+      'promoted local decls must be removed so they do not shadow the new mixin',
+    );
+
+    // Duplicate mixin name collision (`Body Regular` -> `BodyRegular`) is refused cleanly
+    assert.deepEqual(
+      buildHtmlStyleMutation(
+        'pc.html.text-style',
+        { kind: 'createStyle', name: 'Body Regular' },
+        { node: textNode, iface: THEME_IFACE },
+      ),
       [],
+    );
+
+    // Max Lines emits line-clamp number decl (or removes at 0) and previews -webkit-box clamp CSS
+    assert.deepEqual(buildHtmlStyleMutation('pc.html.line-clamp', 3, { node: textNode }), [
+      {
+        op: 'setElementStyleDecl',
+        elementId: 'Card/text#headline',
+        property: 'line-clamp',
+        value: { kind: 'number', value: 3 },
+      },
+    ]);
+    assert.deepEqual(buildHtmlStyleMutation('pc.html.line-clamp', 0, { node: textNode }), [
+      {
+        op: 'removeElementStyleDecl',
+        elementId: 'Card/text#headline',
+        property: 'line-clamp',
+      },
+    ]);
+    assert.deepEqual(buildHtmlLiveCssPreview('pc.html.line-clamp', 2), [
+      { property: 'display', value: '-webkit-box' },
+      { property: '-webkit-box-orient', value: 'vertical' },
+      { property: '-webkit-line-clamp', value: '2' },
+      { property: 'line-clamp', value: '2' },
+      { property: 'overflow', value: 'hidden' },
+    ]);
+    // Removing line-clamp in live preview clears display + overflow too so layout is never stuck
+    assert.deepEqual(buildHtmlLiveCssPreview('pc.html.line-clamp', 0), [
+      { property: 'display', value: null },
+      { property: '-webkit-box-orient', value: null },
+      { property: '-webkit-line-clamp', value: null },
+      { property: 'line-clamp', value: null },
+      { property: 'overflow', value: null },
+    ]);
+
+    // Bound text (`propRef`) is marked readOnly and refuses literal text-content overwrite
+    const boundTextNode: PcInspectedNode = {
+      ...textNode,
+      text: {
+        value: 'Dynamic Title',
+        propRef: 'title',
+        origin: { kind: 'propDefault', propName: 'title' },
+      },
+    };
+    const boundSections = buildHtmlStyleSections(boundTextNode, THEME_IFACE);
+    const boundTextCtrl = boundSections[0]!.controls[0]!;
+    assert.equal(boundTextCtrl.kind === 'text' ? boundTextCtrl.readOnly : false, true);
+    assert.deepEqual(
+      buildHtmlStyleMutation('pc.html.text-content', 'Hardcoded', { node: boundTextNode }),
+      [],
+    );
+
+    // Variant-scoped Text Style promotion promotes ONLY variant-block declarations (NEVER deleting
+    // base-block declarations from the default state!) and attaches cleanly to the variant block!
+    const variantTextNode: PcInspectedNode = {
+      ...textNode,
+      styles: {
+        'font-weight': { value: 700, origin: { kind: 'baseStyle', styleId: 's-base' } },
+        color: { value: '#ff0000', origin: { kind: 'variantStyle', styleId: 's-var', combo: ['hover'] } },
+      },
+    };
+    const varCreateOps = buildHtmlStyleMutation(
+      'pc.html.text-style',
+      { kind: 'createStyle', name: 'Hover Title' },
+      { node: variantTextNode, iface: THEME_IFACE, variantCombo: ['hover'] },
+    );
+    assert.equal(varCreateOps[0]?.op, 'addStyleMixin');
+    if (varCreateOps[0]?.op === 'addStyleMixin') {
+      assert.deepEqual(
+        varCreateOps[0].declarations.map(([k]) => k),
+        ['color'],
+        'variant promotion must capture ONLY variant-origin decls',
+      );
+    }
+    assert.deepEqual(varCreateOps[1], {
+      op: 'setStyleExtends',
+      elementId: 'Card/text#headline',
+      variantCombo: ['hover'],
+      mixins: ['HoverTitle'],
+    });
+    assert.equal(
+      varCreateOps.some((o) => o.op === 'removeElementStyleDecl' && o.property === 'font-weight'),
+      false,
+      'variant promotion must NEVER delete base-block declarations',
+    );
+    const rmColor = varCreateOps.find(
+      (o) => o.op === 'removeElementStyleDecl' && o.property === 'color',
+    );
+    assert.deepEqual(
+      rmColor?.op === 'removeElementStyleDecl' ? rmColor.variantCombo : null,
+      ['hover'],
+    );
+    // Resetting text-style under an active variant matches detach (`mixins: []` on variant, never copying base mixins)
+    assert.deepEqual(
+      buildHtmlStyleResetMutation('pc.html.text-style', {
+        node: variantTextNode,
+        iface: THEME_IFACE,
+        variantCombo: ['hover'],
+      }),
+      [
+        {
+          op: 'setStyleExtends',
+          elementId: 'Card/text#headline',
+          variantCombo: ['hover'],
+          mixins: [],
+        },
+      ],
     );
   });
 });

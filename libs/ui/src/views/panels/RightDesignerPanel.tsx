@@ -130,6 +130,8 @@ export type RightDesignerPanelProps = {
   inspectorSections: InspectorSection[];
   /** Node/component props, inputs, and engine controls shown in the Properties tab. */
   propertiesSections?: InspectorSection[];
+  /** Webflow-style top-of-inspector diagnostic summary & step-through bar. */
+  diagnosticsBanner?: ReactNode;
   statesSection?: ReactNode;
   transitionSection?: ReactNode;
   designPopover?: ReactNode;
@@ -567,6 +569,12 @@ export function RightDesignerPanel(props: RightDesignerPanelProps) {
             </button>
           }
         />
+
+        {activeTab !== 'chat' && props.diagnosticsBanner ? (
+          <div style={{ padding: '8px 10px 0 10px', flexShrink: 0 }}>
+            {props.diagnosticsBanner}
+          </div>
+        ) : null}
 
         {activeTab === 'design' ? (
           <div className="dw-design-body">

@@ -612,8 +612,14 @@ fn write_element_inline(out: &mut String, el: &ElementNode, level: usize) {
     if let Some(ref ns) = el.namespace {
         out.push_str(ns);
         out.push('.');
+        out.push_str(&el.tag);
+    } else if crate::parser::RESERVED_CHILD_KEYWORDS.contains(&el.tag.as_str()) {
+        out.push('`');
+        out.push_str(&el.tag);
+        out.push('`');
+    } else {
+        out.push_str(&el.tag);
     }
-    out.push_str(&el.tag);
     if let Some(ref name) = el.name {
         out.push(' ');
         out.push_str(name);

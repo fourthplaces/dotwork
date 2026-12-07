@@ -16,6 +16,7 @@ import {
 import { useDotwork, useSend } from '../app/hooks.ts';
 import { selectActiveProject } from '../app/selectors.ts';
 import type { DotworkSessionClient } from '../session/client.ts';
+import { isPropDiagnosticCode } from '../session/pcDiagnostics.ts';
 import { peerAccentColor } from '../session/peerSelection.ts';
 import type { PcRefactorResult, StudioRecentEdit } from '../session/types.ts';
 
@@ -63,7 +64,11 @@ function peerInitials(name: string, kind: string): string {
  * so it automatically stays equidistantly centered between the left and right sidebars
  * as they open, close, or resize.
  */
-export function StageTopBar(props: { engineRegistry?: RenderEngineRegistry }) {
+export function StageTopBar(props: {
+  engineRegistry?: RenderEngineRegistry;
+  activePcPagePath?: string | null;
+  onSelectPcPage?: (path: string, componentName?: string, nodeId?: string) => void;
+}) {
   const send = useSend();
   const project = useDotwork(selectActiveProject);
   const previewMode = useDotwork((s) => s.workspace.previewMode);
@@ -298,7 +303,26 @@ export function StageTopBar(props: { engineRegistry?: RenderEngineRegistry }) {
                         </>
                       }
                     >
-                      {pcDiagnostics.slice(0, 30).map((d, idx) => (
+                      {pcDiagnostics.slice(0, 30).map((d, idx) => {
+                        const jumpToDiag = () => {
+                          setDiagOpen(false);
+                          const activeNorm = (props.activePcPagePath ?? '')
+                            .trim()
+                            .replace(/^\/+/, '')
+                            .replace(/^pc\//, '');
+                          const diagNorm = (d.file ?? '')
+                            .trim()
+                            .replace(/^\/+/, '')
+                            .replace(/^pc\//, '');
+                          if (diagNorm && diagNorm !== activeNorm && props.onSelectPcPage) {
+                            props.onSelectPcPage(d.file);
+                          }
+                          send({
+                            type: 'ui/rightTabSelected',
+                            tab: isPropDiagnosticCode(d.code) ? 'properties' : 'design',
+                          });
+                        };
+                        return (
                         <DiagnosticRow
                           key={`${d.file}:${d.line}:${d.col}:${d.code}:${idx}`}
                           error={d.severity === 'error'}
@@ -306,10 +330,23 @@ export function StageTopBar(props: { engineRegistry?: RenderEngineRegistry }) {
                           info={d.severity === 'info'}
                           meta={`${d.file}:${d.line} · ${d.code}`}
                           hint={d.hint ?? undefined}
+                          root={{
+                            role: 'button',
+                            tabIndex: 0,
+                            style: { cursor: 'pointer' },
+                            onClick: jumpToDiag,
+                            onKeyDown: (e) => {
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault();
+                                jumpToDiag();
+                              }
+                            },
+                          }}
                         >
                           {d.message}
                         </DiagnosticRow>
-                      ))}
+                        );
+                      })}
                     </DiagnosticsPopover>
                   </div>
                 ) : null}

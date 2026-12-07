@@ -90,6 +90,16 @@ pub enum MutationOp {
         variant_combo: Vec<String>,
         property: String,
     },
+    /// Replace the `extends` style mixin list on an element or `text` node's base or variant
+    /// `style` block (used for applying / switching / detaching reusable Text Styles).
+    SetStyleExtends {
+        #[serde(alias = "elementId")]
+        element_id: String,
+        #[serde(default, alias = "variantCombo")]
+        variant_combo: Vec<String>,
+        #[serde(default)]
+        mixins: Vec<String>,
+    },
     /// Update a top-level or namespaced `token` value.
     SetToken { name: String, value: Expr },
     /// Update `@frame(x, y, width, height)` docco metadata on a component or standalone frame.
@@ -313,6 +323,22 @@ pub enum MutationOp {
     },
     /// Remove a top-level `token` declaration. Exact inverse is `AddToken`.
     RemoveToken { name: String },
+    /// Add a new top-level reusable `style <name> { ... }` mixin. Exact inverse is `RemoveStyleMixin`.
+    AddStyleMixin {
+        name: String,
+        #[serde(default = "default_true", alias = "isPublic")]
+        is_public: bool,
+        #[serde(default)]
+        declarations: Vec<(String, Expr)>,
+    },
+    /// Remove a top-level reusable `style <name>` mixin. Exact inverse is `RestoreStyleMixin`.
+    RemoveStyleMixin { name: String },
+    /// Exact inverse of `RemoveStyleMixin`: restores the full `StyleBlock` at its original index
+    /// (preserving `extends`, `variant_combos`, `pseudo`, `doc`, and document order).
+    RestoreStyleMixin {
+        index: usize,
+        block: Box<StyleBlock>,
+    },
 }
 
 fn default_true() -> bool {
@@ -375,6 +401,18 @@ impl MutationOp {
                 segs.push("style".to_string());
                 segs.push(combo_key(variant_combo));
                 segs.push(property.clone());
+                segs
+            }
+            MutationOp::SetStyleExtends {
+                element_id,
+                variant_combo,
+                ..
+            } => {
+                let mut segs = vec!["el".to_string()];
+                segs.extend(element_id.split('/').map(str::to_string));
+                segs.push("style".to_string());
+                segs.push(combo_key(variant_combo));
+                segs.push("extends".to_string());
                 segs
             }
             MutationOp::SetElementStyleSubKey {
@@ -576,6 +614,15 @@ impl MutationOp {
                 segs.extend(name.split('.').map(str::to_string));
                 segs
             }
+            MutationOp::AddStyleMixin { name, .. } | MutationOp::RemoveStyleMixin { name } => {
+                vec!["styleMixin".to_string(), name.clone()]
+            }
+            MutationOp::RestoreStyleMixin { block, .. } => {
+                vec![
+                    "styleMixin".to_string(),
+                    block.name.clone().unwrap_or_default(),
+                ]
+            }
         }
     }
 }
@@ -675,9 +722,8 @@ pub fn apply_mutation_with_inverse(doc: &mut Document, op: &MutationOp) -> Optio
             value,
         } => {
             let target_combos = combos_for(variant_combo);
-            let el = find_element_mut(doc, element_id)?;
-            if let Some(style) = el
-                .styles
+            let (node_id, styles) = find_styled_node_styles_mut(doc, element_id)?;
+            if let Some(style) = styles
                 .iter_mut()
                 .find(|s| s.variant_combos == target_combos && s.pseudo.is_none())
             {
@@ -697,15 +743,16 @@ pub fn apply_mutation_with_inverse(doc: &mut Document, op: &MutationOp) -> Optio
                     span: Span::default(),
                 });
             } else {
-                el.styles.push(StyleBlock {
-                    id: format!("{}:style:{}", el.id, el.styles.len()),
+                let block_id = next_unique_style_id(&node_id, styles);
+                styles.push(StyleBlock {
+                    id: block_id,
                     is_public: false,
                     name: None,
                     variant_combos: target_combos,
                     pseudo: None,
                     extends: Vec::new(),
                     declarations: vec![Decl {
-                        id: format!("{}:decl:{property}", el.id),
+                        id: format!("{node_id}:decl:{property}"),
                         name: property.clone(),
                         value: value.clone(),
                         span: Span::default(),
@@ -738,16 +785,16 @@ pub fn apply_mutation_with_inverse(doc: &mut Document, op: &MutationOp) -> Optio
                 );
             }
             let target_combos = combos_for(variant_combo);
-            let el = find_element_mut(doc, element_id)?;
-            let style = if let Some(existing) = el
-                .styles
+            let (node_id, styles) = find_styled_node_styles_mut(doc, element_id)?;
+            let style = if let Some(existing) = styles
                 .iter_mut()
                 .find(|s| s.variant_combos == target_combos && s.pseudo.is_none())
             {
                 existing
             } else {
-                el.styles.push(StyleBlock {
-                    id: format!("{}:style:{}", el.id, el.styles.len()),
+                let block_id = next_unique_style_id(&node_id, styles);
+                styles.push(StyleBlock {
+                    id: block_id,
                     is_public: false,
                     name: None,
                     variant_combos: target_combos,
@@ -756,7 +803,7 @@ pub fn apply_mutation_with_inverse(doc: &mut Document, op: &MutationOp) -> Optio
                     declarations: Vec::new(),
                     span: Span::default(),
                 });
-                el.styles.last_mut().unwrap()
+                styles.last_mut().unwrap()
             };
             if let Some(decl) = style.declarations.iter_mut().find(|d| d.name == *property) {
                 return match patch_expr_path_with_prev(&mut decl.value, path, value)? {
@@ -806,11 +853,10 @@ pub fn apply_mutation_with_inverse(doc: &mut Document, op: &MutationOp) -> Optio
                 );
             }
             let target_combos = combos_for(variant_combo);
-            let el = find_element_mut(doc, element_id)?;
-            let style = el
-                .styles
+            let (_, styles) = find_styled_node_styles_mut(doc, element_id)?;
+            let style = styles
                 .iter_mut()
-                .find(|s| s.variant_combos == target_combos)?;
+                .find(|s| s.variant_combos == target_combos && s.pseudo.is_none())?;
             let decl = style.declarations.iter_mut().find(|d| d.name == *property)?;
             let removed = remove_expr_path(&mut decl.value, path)?;
             Some(MutationOp::SetElementStyleSubKey {
@@ -900,18 +946,77 @@ pub fn apply_mutation_with_inverse(doc: &mut Document, op: &MutationOp) -> Optio
             property,
         } => {
             let target_combos = combos_for(variant_combo);
-            let el = find_element_mut(doc, element_id)?;
-            let style = el
-                .styles
-                .iter_mut()
-                .find(|s| s.variant_combos == target_combos)?;
-            let idx = style.declarations.iter().position(|d| d.name == *property)?;
-            let removed = style.declarations.remove(idx);
+            let (_, styles) = find_styled_node_styles_mut(doc, element_id)?;
+            let style_idx = styles
+                .iter()
+                .position(|s| s.variant_combos == target_combos && s.pseudo.is_none())?;
+            let idx = styles[style_idx]
+                .declarations
+                .iter()
+                .position(|d| d.name == *property)?;
+            let removed = styles[style_idx].declarations.remove(idx);
+            // Only prune an empty style block when it is the sole/last block so multi-block
+            // ordering and deterministic style IDs are never perturbed on undo.
+            if styles[style_idx].declarations.is_empty()
+                && styles[style_idx].extends.is_empty()
+                && style_idx + 1 == styles.len()
+            {
+                styles.remove(style_idx);
+            }
             Some(MutationOp::SetElementStyleDecl {
                 element_id: element_id.clone(),
                 variant_combo: variant_combo.clone(),
                 property: property.clone(),
                 value: removed.value,
+            })
+        }
+        MutationOp::SetStyleExtends {
+            element_id,
+            variant_combo,
+            mixins,
+        } => {
+            let target_combos = combos_for(variant_combo);
+            let (node_id, styles) = find_styled_node_styles_mut(doc, element_id)?;
+            let next_refs: Vec<RefPath> = mixins
+                .iter()
+                .map(|m| m.trim())
+                .filter(|m| !m.is_empty())
+                .map(|m| RefPath {
+                    segments: m.split('.').map(str::to_string).collect(),
+                })
+                .collect();
+            let prev_mixins: Vec<String> = if let Some(style_idx) = styles
+                .iter()
+                .position(|s| s.variant_combos == target_combos && s.pseudo.is_none())
+            {
+                let old = std::mem::replace(&mut styles[style_idx].extends, next_refs);
+                if styles[style_idx].declarations.is_empty()
+                    && styles[style_idx].extends.is_empty()
+                    && style_idx + 1 == styles.len()
+                {
+                    styles.remove(style_idx);
+                }
+                old.into_iter().map(|r| r.display()).collect()
+            } else {
+                if !next_refs.is_empty() {
+                    let next_id = next_unique_style_id(&node_id, styles);
+                    styles.push(StyleBlock {
+                        id: next_id,
+                        is_public: false,
+                        name: None,
+                        variant_combos: target_combos,
+                        pseudo: None,
+                        extends: next_refs,
+                        declarations: Vec::new(),
+                        span: Span::default(),
+                    });
+                }
+                Vec::new()
+            };
+            Some(MutationOp::SetStyleExtends {
+                element_id: element_id.clone(),
+                variant_combo: variant_combo.clone(),
+                mixins: prev_mixins,
             })
         }
         MutationOp::SetFrameBounds {
@@ -1721,7 +1826,227 @@ pub fn apply_mutation_with_inverse(doc: &mut Document, op: &MutationOp) -> Optio
                 value: removed.value,
             })
         }
+        MutationOp::AddStyleMixin {
+            name,
+            is_public,
+            declarations,
+        } => {
+            let clean = sanitize_ident(name);
+            if clean.is_empty() {
+                return None;
+            }
+            if doc
+                .styles
+                .iter()
+                .any(|s| s.name.as_deref() == Some(clean.as_str()))
+            {
+                return None;
+            }
+            let decls = declarations
+                .iter()
+                .map(|(prop, val)| Decl {
+                    id: format!("style:{clean}:decl:{prop}"),
+                    name: prop.clone(),
+                    value: val.clone(),
+                    span: Span::default(),
+                })
+                .collect();
+            doc.styles.push(StyleBlock {
+                id: format!("style:{clean}"),
+                is_public: *is_public,
+                name: Some(clean.clone()),
+                variant_combos: Vec::new(),
+                pseudo: None,
+                extends: Vec::new(),
+                declarations: decls,
+                span: Span::default(),
+            });
+            Some(MutationOp::RemoveStyleMixin { name: clean })
+        }
+        MutationOp::RemoveStyleMixin { name } => {
+            let idx = doc
+                .styles
+                .iter()
+                .position(|s| s.name.as_deref() == Some(name.as_str()))?;
+            let removed = doc.styles.remove(idx);
+            Some(MutationOp::RestoreStyleMixin {
+                index: idx,
+                block: Box::new(removed),
+            })
+        }
+        MutationOp::RestoreStyleMixin { index, block } => {
+            let name = block.name.clone().unwrap_or_default();
+            let pos = (*index).min(doc.styles.len());
+            doc.styles.insert(pos, (**block).clone());
+            Some(MutationOp::RemoveStyleMixin { name })
+        }
     }
+}
+
+fn next_unique_style_id(node_id: &str, styles: &[StyleBlock]) -> String {
+    let mut idx = styles.len();
+    loop {
+        let candidate = format!("{node_id}:style:{idx}");
+        if !styles.iter().any(|s| s.id == candidate) {
+            return candidate;
+        }
+        idx += 1;
+    }
+}
+
+fn count_text_by_id(children: &[ChildNode], text_id: &str) -> usize {
+    let mut count = 0;
+    for child in children {
+        match child {
+            ChildNode::Text { id, .. } if id == text_id => count += 1,
+            ChildNode::Element(ce) => count += count_text_by_id(&ce.children, text_id),
+            ChildNode::Slot { children, .. } | ChildNode::Insert { children, .. } => {
+                count += count_text_by_id(children, text_id);
+            }
+            _ => {}
+        }
+    }
+    count
+}
+
+fn count_text_by_name(children: &[ChildNode], target_name: &str) -> usize {
+    let mut count = 0;
+    for child in children {
+        match child {
+            ChildNode::Text { name, .. } if name.as_deref() == Some(target_name) => count += 1,
+            ChildNode::Element(ce) => count += count_text_by_name(&ce.children, target_name),
+            ChildNode::Slot { children, .. } | ChildNode::Insert { children, .. } => {
+                count += count_text_by_name(children, target_name);
+            }
+            _ => {}
+        }
+    }
+    count
+}
+
+fn find_text_styles_mut<'a>(
+    doc: &'a mut Document,
+    text_id: &str,
+) -> Option<(String, &'a mut Vec<StyleBlock>)> {
+    fn walk_by_id<'a>(
+        children: &'a mut [ChildNode],
+        text_id: &str,
+    ) -> Option<(String, &'a mut Vec<StyleBlock>)> {
+        for child in children {
+            match child {
+                ChildNode::Text { id, styles, .. } if id == text_id => {
+                    return Some((id.clone(), styles));
+                }
+                ChildNode::Element(ce) => {
+                    if let Some(found) = walk_by_id(&mut ce.children, text_id) {
+                        return Some(found);
+                    }
+                }
+                ChildNode::Slot { children, .. } | ChildNode::Insert { children, .. } => {
+                    if let Some(found) = walk_by_id(children, text_id) {
+                        return Some(found);
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
+    fn walk_by_name<'a>(
+        children: &'a mut [ChildNode],
+        target_name: &str,
+    ) -> Option<(String, &'a mut Vec<StyleBlock>)> {
+        for child in children {
+            match child {
+                ChildNode::Text {
+                    id, name, styles, ..
+                } if name.as_deref() == Some(target_name) => {
+                    return Some((id.clone(), styles));
+                }
+                ChildNode::Element(ce) => {
+                    if let Some(found) = walk_by_name(&mut ce.children, target_name) {
+                        return Some(found);
+                    }
+                }
+                ChildNode::Slot { children, .. } | ChildNode::Insert { children, .. } => {
+                    if let Some(found) = walk_by_name(children, target_name) {
+                        return Some(found);
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
+    // Pass 1: exact AST `id` match (recursing cleanly through Elements, Slots, and Inserts).
+    let has_id = doc.components.iter().any(|c| {
+        c.render
+            .as_ref()
+            .is_some_and(|r| count_text_by_id(&r.children, text_id) > 0)
+    }) || doc
+        .frames
+        .iter()
+        .any(|f| count_text_by_id(&f.children, text_id) > 0);
+    if has_id {
+        for comp in &mut doc.components {
+            if let Some(ref mut root) = comp.render {
+                if let Some(found) = walk_by_id(&mut root.children, text_id) {
+                    return Some(found);
+                }
+            }
+        }
+        for frame in &mut doc.frames {
+            if let Some(found) = walk_by_id(&mut frame.children, text_id) {
+                return Some(found);
+            }
+        }
+        return None;
+    }
+
+    // Pass 2: allow `name` lookup ONLY when unambiguous across the entire document.
+    let name_matches: usize = doc
+        .components
+        .iter()
+        .filter_map(|c| c.render.as_ref())
+        .map(|r| count_text_by_name(&r.children, text_id))
+        .sum::<usize>()
+        + doc
+            .frames
+            .iter()
+            .map(|f| count_text_by_name(&f.children, text_id))
+            .sum::<usize>();
+    if name_matches != 1 {
+        return None;
+    }
+    for comp in &mut doc.components {
+        if let Some(ref mut root) = comp.render {
+            if let Some(found) = walk_by_name(&mut root.children, text_id) {
+                return Some(found);
+            }
+        }
+    }
+    for frame in &mut doc.frames {
+        if let Some(found) = walk_by_name(&mut frame.children, text_id) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+/// Find the mutable `styles` vector for either an `ElementNode` OR a `ChildNode::Text` by ID.
+fn find_styled_node_styles_mut<'a>(
+    doc: &'a mut Document,
+    node_id: &str,
+) -> Option<(String, &'a mut Vec<StyleBlock>)> {
+    let has_el = find_element_mut(doc, node_id).is_some();
+    if has_el {
+        let el = find_element_mut(doc, node_id)?;
+        let id = el.id.clone();
+        return Some((id, &mut el.styles));
+    }
+    find_text_styles_mut(doc, node_id)
 }
 
 fn find_text_value_mut<'a>(doc: &'a mut Document, text_id: &str) -> Option<&'a mut Expr> {
@@ -3216,6 +3541,100 @@ public component Card {
         apply_mutation_with_inverse(&mut doc, &inv_prop).expect("undo prop");
         apply_mutation_with_inverse(&mut doc, &inv_dup).expect("undo dup");
         apply_mutation_with_inverse(&mut doc, &inv_pseudo).expect("undo pseudo");
+        assert_eq!(serialize_document(&doc), original);
+    }
+
+    #[test]
+    fn text_node_style_mutation_and_style_extends_round_trip() {
+        let src = r#"target html
+
+public style HeadingH2 {
+    font-family: "Inter"
+    font-size: 24px
+    font-weight: 700
+    line-height: 1.2
+}
+
+public component Hero {
+    render div {
+        text headline "Hello World"
+    }
+}
+"#;
+        let mut doc = parse_document(src, "hero.pc").expect("parse");
+        let original = serialize_document(&doc);
+
+        let text_id = match &doc.components[0].render.as_ref().unwrap().children[0] {
+            ChildNode::Text { id, .. } => id.clone(),
+            other => panic!("expected text node, got {other:?}"),
+        };
+
+        // 1. Apply a reusable Text Style mixin directly onto the `text` node
+        let inv_ext = apply_mutation_with_inverse(
+            &mut doc,
+            &MutationOp::SetStyleExtends {
+                element_id: text_id.clone(),
+                variant_combo: Vec::new(),
+                mixins: vec!["HeadingH2".to_string()],
+            },
+        )
+        .expect("set style extends on text node");
+
+        // 2. Add a local override declaration (`line-clamp: 2`) on the `text` node
+        let inv_decl = apply_mutation_with_inverse(
+            &mut doc,
+            &MutationOp::SetElementStyleDecl {
+                element_id: text_id.clone(),
+                variant_combo: Vec::new(),
+                property: "line-clamp".to_string(),
+                value: Expr::Number(2.0),
+            },
+        )
+        .expect("set style decl on text node");
+
+        let mid = serialize_document(&doc);
+        assert!(mid.contains("style extends HeadingH2"), "{mid}");
+        assert!(mid.contains("line-clamp: 2"), "{mid}");
+
+        // 3. Undo both mutations -> returns cleanly to original AST without empty style block
+        apply_mutation_with_inverse(&mut doc, &inv_decl).expect("undo decl");
+        apply_mutation_with_inverse(&mut doc, &inv_ext).expect("undo extends");
+        assert_eq!(serialize_document(&doc), original);
+
+        // 4. Create a brand-new reusable Text Style mixin + apply it, then undo both!
+        let inv_new_style = apply_mutation_with_inverse(
+            &mut doc,
+            &MutationOp::AddStyleMixin {
+                name: "CaptionSmall".to_string(),
+                is_public: true,
+                declarations: vec![
+                    (
+                        "font-size".to_string(),
+                        Expr::Measurement {
+                            value: 12.0,
+                            unit: "px".to_string(),
+                        },
+                    ),
+                    ("font-weight".to_string(), Expr::Number(500.0)),
+                ],
+            },
+        )
+        .expect("AddStyleMixin");
+        let inv_apply_new = apply_mutation_with_inverse(
+            &mut doc,
+            &MutationOp::SetStyleExtends {
+                element_id: text_id,
+                variant_combo: Vec::new(),
+                mixins: vec!["CaptionSmall".to_string()],
+            },
+        )
+        .expect("apply new style mixin");
+        let with_new = serialize_document(&doc);
+        assert!(with_new.contains("public style CaptionSmall"), "{with_new}");
+        assert!(with_new.contains("style extends CaptionSmall"), "{with_new}");
+
+        apply_mutation_with_inverse(&mut doc, &inv_apply_new).expect("undo apply new");
+        apply_mutation_with_inverse(&mut doc, &inv_new_style).expect("undo add style mixin");
         assert_eq!(serialize_document(&doc), original);
     }
 }

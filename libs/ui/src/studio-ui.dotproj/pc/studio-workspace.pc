@@ -5,6 +5,7 @@ import "./primitives.pc" as ui
 import "./left-sidebar.pc" as sidebar
 import "./right-panel.pc" as rightPanel
 import "./stage-chrome.pc" as chrome
+import "./chat-room.pc" as room
 import "./inspector-board.pc" as insp
 import "./preview-hud.pc" as preview
 
@@ -203,7 +204,7 @@ public component StudioWorkspace {
               }
               chrome.StageToolSep
               chrome.StagePresenceGroup {
-                chrome.PresenceAvatar(self: true) {
+                room.PresenceAvatar(self: true) {
                   text "C"
                 }
               }

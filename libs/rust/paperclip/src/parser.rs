@@ -22,6 +22,12 @@ impl std::fmt::Display for ParseError {
 
 impl std::error::Error for ParseError {}
 
+/// Reserved child-block keywords inside an element body. Shared between the parser and
+/// `serialize.rs` (`write_element_inline`) so colliding element tags (e.g. SVG `<text>`)
+/// always round-trip cleanly with backtick escaping.
+pub(crate) const RESERVED_CHILD_KEYWORDS: &[&str] =
+    &["text", "style", "slot", "insert", "override", "omit"];
+
 /// Parse a `.pc` source string into a [`Document`] with deterministic node IDs.
 pub fn parse_document(source: &str, file_id: &str) -> Result<Document, ParseError> {
     let mut parser = Parser::new(source, file_id);
@@ -1774,12 +1780,19 @@ impl<'a> Parser<'a> {
     fn parse_element(&mut self, doc: Option<DocComment>) -> Result<ElementNode, ParseError> {
         self.skip_ws_and_comments();
         let start = self.span_here();
-        let first = self.parse_decl_key()?;
-        let (namespace, tag) = if self.peek() == Some('.') {
+        let (namespace, tag) = if self.peek() == Some('`') {
             self.advance();
-            (Some(first), self.parse_decl_key()?)
+            let escaped = self.parse_decl_key()?;
+            self.expect_char('`')?;
+            (None, escaped)
         } else {
-            (None, first)
+            let first = self.parse_decl_key()?;
+            if self.peek() == Some('.') {
+                self.advance();
+                (Some(first), self.parse_decl_key()?)
+            } else {
+                (None, first)
+            }
         };
 
         let mut extends = None;
@@ -1899,7 +1912,7 @@ impl<'a> Parser<'a> {
                             span: self.span_from(c_start),
                         }));
                     })
-                } else if self.eat_keyword("text") {
+                } else if !self.peek_is_text_element() && self.eat_keyword("text") {
                     self.parse_text(c_start).map(|t| children.push(t))
                 } else {
                     self.parse_element(child_doc)
@@ -2020,13 +2033,24 @@ impl<'a> Parser<'a> {
                 children.push(self.parse_slot(c_start)?);
             } else if self.eat_keyword("insert") {
                 children.push(self.parse_insert(c_start)?);
-            } else if self.eat_keyword("text") {
+            } else if !self.peek_is_text_element() && self.eat_keyword("text") {
                 children.push(self.parse_text(c_start)?);
             } else {
                 children.push(ChildNode::Element(self.parse_element(child_doc)?));
             }
         }
         Ok(children)
+    }
+
+    /// Returns `true` when `text` at the cursor starts an element (such as SVG `<text>`)
+    /// rather than a Paperclip `ChildNode::Text`: `text(x: "4", y: "8") { ... }` or `text { ... }`.
+    fn peek_is_text_element(&self) -> bool {
+        if !self.peek_keyword("text") {
+            return false;
+        }
+        let rest = &self.src[self.pos + "text".len()..];
+        let trimmed = rest.trim_start_matches([' ', '\t', '\r', '\n']);
+        trimmed.starts_with('(') || trimmed.starts_with('{')
     }
 
     fn parse_text(&mut self, start: Span) -> Result<ChildNode, ParseError> {
@@ -2237,8 +2261,16 @@ impl<'a> Parser<'a> {
             Some('#') => self.parse_hex_color(),
             Some('[') => self.parse_list(),
             Some('{') => self.parse_map(),
-            Some(c) if c.is_ascii_digit() || (c == '-' && self.peek_digit_after_minus()) => {
+            Some(c)
+                if c.is_ascii_digit()
+                    || (c == '.' && self.peek_digit_after_dot())
+                    || (c == '-' && self.peek_digit_after_minus()) =>
+            {
                 self.parse_number_or_measurement()
+            }
+            Some('/') if !self.peek_str("//") && !self.peek_str("/*") => {
+                self.advance();
+                Ok(Expr::Keyword("/".to_string()))
             }
             Some(c) if is_decl_key_start(c) => self.parse_word_or_call_or_ref(),
             Some(c) => Err(self.err(format!("unexpected character `{c}` in expression"))),
@@ -2255,10 +2287,20 @@ impl<'a> Parser<'a> {
         Ok(expr)
     }
 
+    fn peek_digit_after_dot(&self) -> bool {
+        let mut chars = self.src[self.pos..].chars();
+        chars.next(); // '.'
+        matches!(chars.next(), Some(c) if c.is_ascii_digit())
+    }
+
     fn peek_digit_after_minus(&self) -> bool {
         let mut chars = self.src[self.pos..].chars();
         chars.next(); // '-'
-        matches!(chars.next(), Some(c) if c.is_ascii_digit() || c == '.')
+        match chars.next() {
+            Some(c) if c.is_ascii_digit() => true,
+            Some('.') => matches!(chars.next(), Some(d) if d.is_ascii_digit()),
+            _ => false,
+        }
     }
 
     fn parse_hex_color(&mut self) -> Result<Expr, ParseError> {

@@ -173,6 +173,8 @@ public component InspectorRow {
   variant overridden
   variant tokenized
   variant locked
+  variant error
+  variant warning
 
   render div root {
     style {
@@ -189,6 +191,26 @@ public component InspectorRow {
     }
     style variant locked {
       opacity: 0.9
+    }
+    style variant error {
+      padding: { top: theme.space02, right: theme.space02, bottom: theme.space02, left: theme.space02 }
+      radius: theme.radiusMd
+      background: rgba(244, 63, 94, 0.1)
+      border: { width: 1px, style: solid, color: rgba(244, 63, 94, 0.42) }
+    }
+    style variant theme.light + error {
+      background: rgba(244, 63, 94, 0.08)
+      border: { width: 1px, style: solid, color: rgba(225, 29, 72, 0.34) }
+    }
+    style variant warning {
+      padding: { top: theme.space02, right: theme.space02, bottom: theme.space02, left: theme.space02 }
+      radius: theme.radiusMd
+      background: rgba(245, 158, 11, 0.09)
+      border: { width: 1px, style: solid, color: rgba(245, 158, 11, 0.38) }
+    }
+    style variant theme.light + warning {
+      background: rgba(245, 158, 11, 0.1)
+      border: { width: 1px, style: solid, color: rgba(217, 119, 6, 0.32) }
     }
     slot children {
       InspectorRowHeader
@@ -1912,6 +1934,242 @@ public component ColorSaveTokenBtn {
     }
     slot children {
       text "+ Save token"
+    }
+  }
+}
+
+/**
+ * Inline Webflow-style diagnostic callout rendered directly beneath an offending property row.
+ * @frame(x: 40, y: 1420, width: 260, height: 64)
+ */
+public component InspectorInlineDiagnostic {
+  variant tone = error | warning
+
+  render div root {
+    style {
+      display: flex
+      flexDirection: column
+      gap: 2px
+      padding: { top: theme.space01, right: theme.space02, bottom: theme.space01, left: theme.space02 }
+      radius: theme.radiusSm
+      font: { size: theme.text2xs, lineHeight: 1.35 }
+      color: theme.dangerInk
+      wordBreak: break-word
+    }
+    style variant warning {
+      color: #fbbf24
+    }
+    style variant theme.light + warning {
+      color: #b45309
+    }
+    div message {
+      style {
+        font: { weight: 520 }
+      }
+      slot children {
+        text "Unknown token reference"
+      }
+    }
+    div hint {
+      style {
+        opacity: 0.78
+        font: { size: theme.text2xs }
+      }
+      slot hint
+    }
+  }
+}
+
+/**
+ * Compact step-through / toggle micro button inside the Inspector Diagnostics Banner.
+ * @frame(x: 348, y: 1420, width: 44, height: 28)
+ */
+public component InspectorDiagStepBtn {
+  render button root(type: "button") {
+    style {
+      height: 20px
+      minWidth: 20px
+      padding: { x: theme.space01, y: 0 }
+      radius: theme.radiusSm
+      border: { width: 1px, style: solid, color: theme.border }
+      background: transparent
+      color: inherit
+      font: { family: inherit, size: theme.text2xs, weight: 550 }
+      display: inline-flex
+      alignItems: center
+      justifyContent: center
+      cursor: pointer
+      transition: background 100ms ease, border-color 100ms ease
+    }
+    style ":hover" {
+      background: theme.surfaceHover
+      borderColor: theme.borderStrong
+    }
+    slot children {
+      text "›"
+    }
+  }
+}
+
+/**
+ * Clickable diagnostic item row inside the top-of-inspector Diagnostics Banner.
+ * @frame(x: 420, y: 1420, width: 260, height: 72)
+ */
+public component InspectorDiagItemRow {
+  variant tone = error | warning
+  variant active
+
+  render button root(type: "button") {
+    style {
+      width: 100%
+      textAlign: left
+      padding: { top: theme.space02, right: theme.space02, bottom: theme.space02, left: theme.space02 }
+      radius: theme.radiusSm
+      border: { width: 1px, style: solid, color: transparent }
+      background: transparent
+      color: theme.ink
+      display: flex
+      flexDirection: column
+      gap: 2px
+      cursor: pointer
+      transition: background 100ms ease, border-color 100ms ease
+    }
+    style ":hover" {
+      background: theme.surfaceHover
+    }
+    style variant active {
+      background: rgba(244, 63, 94, 0.12)
+      borderColor: rgba(244, 63, 94, 0.36)
+    }
+    style variant warning + active {
+      background: rgba(245, 158, 11, 0.12)
+      borderColor: rgba(245, 158, 11, 0.36)
+    }
+    div meta {
+      style {
+        display: flex
+        alignItems: center
+        justifyContent: space-between
+        gap: theme.space02
+        font: { family: theme.fontMono, size: theme.text2xs }
+        color: theme.dangerInk
+      }
+      style variant warning {
+        color: #fbbf24
+      }
+      style variant theme.light + warning {
+        color: #b45309
+      }
+      slot meta {
+        text "page.pc:14 · pc.unknown_token"
+      }
+    }
+    div body {
+      style {
+        font: { size: theme.textXs, lineHeight: 1.35 }
+        color: theme.ink
+        wordBreak: break-word
+      }
+      slot children {
+        text "Unknown token `theme.inkDim`"
+      }
+    }
+    div hint {
+      style {
+        font: { size: theme.text2xs, lineHeight: 1.3 }
+        color: theme.muted
+        wordBreak: break-word
+      }
+      slot hint
+    }
+  }
+}
+
+/**
+ * Webflow-style top-of-inspector Diagnostics Banner with live counts, step-through controls,
+ * and click-to-jump navigation to offending files/properties.
+ * @frame(x: 720, y: 1420, width: 280, height: 140)
+ */
+public component InspectorDiagnosticsBanner {
+  variant tone = error | warning
+
+  render div root {
+    style {
+      margin: { top: theme.space02, right: 10px, bottom: theme.space02, left: 10px }
+      padding: { top: theme.space02, right: theme.space02, bottom: theme.space02, left: theme.space02 }
+      radius: theme.radiusMd
+      border: { width: 1px, style: solid, color: rgba(244, 63, 94, 0.42) }
+      background: rgba(244, 63, 94, 0.09)
+      display: flex
+      flexDirection: column
+      gap: theme.space02
+      color: theme.ink
+    }
+    style variant theme.light {
+      border: { width: 1px, style: solid, color: rgba(225, 29, 72, 0.34) }
+      background: rgba(244, 63, 94, 0.07)
+    }
+    style variant warning {
+      border: { width: 1px, style: solid, color: rgba(245, 158, 11, 0.38) }
+      background: rgba(245, 158, 11, 0.09)
+    }
+    style variant theme.light + warning {
+      border: { width: 1px, style: solid, color: rgba(217, 119, 6, 0.32) }
+      background: rgba(245, 158, 11, 0.08)
+    }
+    div header {
+      style {
+        display: flex
+        alignItems: center
+        justifyContent: space-between
+        gap: theme.space02
+        minWidth: 0
+      }
+      div summary {
+        style {
+          display: inline-flex
+          alignItems: center
+          gap: theme.space02
+          minWidth: 0
+          font: { size: theme.textXs, weight: 600 }
+          color: theme.dangerInk
+        }
+        style variant warning {
+          color: #fbbf24
+        }
+        style variant theme.light + warning {
+          color: #b45309
+        }
+        slot summary {
+          text "2 errors · 1 warning"
+        }
+      }
+      div controls {
+        style {
+          display: inline-flex
+          alignItems: center
+          gap: theme.space01
+          flexShrink: 0
+        }
+        slot controls {
+          InspectorDiagStepBtn {
+            text "‹"
+          }
+          InspectorDiagStepBtn {
+            text "›"
+          }
+        }
+      }
+    }
+    div list {
+      style {
+        display: flex
+        flexDirection: column
+        gap: theme.space01
+      }
+      slot children {
+        InspectorDiagItemRow(active: true)
+      }
     }
   }
 }

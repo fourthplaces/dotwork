@@ -20,6 +20,7 @@ pub mod diagnostics;
 pub mod navigation;
 pub mod protocol;
 pub mod server;
+pub mod studio_grpc;
 pub mod symbols;
 pub mod text_index;
 pub mod workspace;

@@ -125,6 +125,17 @@ export {
   TransitionSection,
   type TransitionSectionProps,
 } from './views/panels/TransitionSection.tsx';
+export {
+  TriggersPlaybackSection,
+  type PlaybackCueItem,
+  type PlaybackDriverItem,
+  type TriggersPlaybackSectionProps,
+} from './views/panels/TriggersPlaybackSection.tsx';
+export {
+  InspectorDiagnosticsBar,
+  type InspectorDiagnosticEntry,
+  type InspectorDiagnosticsBarProps,
+} from './views/panels/InspectorDiagnosticsBar.tsx';
 export { DesignPopover, type DesignPopoverProps } from './views/panels/DesignPopover.tsx';
 export {
   HomeLibrary,

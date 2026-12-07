@@ -20,9 +20,11 @@ import type {
   PcEvaluatedValue,
   PcExpr,
   PcGraphInterface,
+  PcInferredStyleMixin,
   PcInspectedNode,
   PcMutationOp,
 } from '@dotwork/stage-protocol';
+import { sanitizeStyleMixinName } from '@dotwork/stage-protocol';
 
 export const PC_HTML_PREFIX = 'pc.html.';
 export const PC_HTML_SECTION_PREFIX = 'pc.html.section.';
@@ -361,6 +363,463 @@ export function extractHtmlTokenChips(iface: PcGraphInterface | null): HtmlToken
   return { colors, lengths, radii };
 }
 
+// ── Shared Typography Section Builder ────────────────────────────────────────
+
+function isTypographyMixinRef(
+  ref: string,
+  iface: PcGraphInterface | null | undefined,
+): boolean {
+  const mixins = iface?.styleMixins;
+  if (!mixins || mixins.length === 0) return false;
+  const match = mixins.find((m) => m.qualifiedName === ref || m.name === ref);
+  return Boolean(match?.isTypography);
+}
+
+/**
+ * Collect the ordered list of `style extends` mixins on `node`, using authoritative
+ * `node.styleExtends` when present (falling back to evaluated `origin.kind === 'mixin'` entries).
+ */
+function collectNodeStyleExtends(
+  node: PcInspectedNode | null | undefined,
+  styles: Record<string, PcEvaluatedValue>,
+): string[] {
+  if (node?.styleExtends && node.styleExtends.length > 0) {
+    return [...node.styleExtends];
+  }
+  const seen: string[] = [];
+  for (const ev of Object.values(styles)) {
+    if (ev.origin.kind === 'mixin' && ev.origin.mixinPath && !seen.includes(ev.origin.mixinPath)) {
+      seen.push(ev.origin.mixinPath);
+    }
+  }
+  return seen;
+}
+
+/**
+ * Find the active *typography* mixin on this node (never grabbing non-typography mixins like `Card`).
+ */
+function findActiveTypographyMixin(
+  node: PcInspectedNode | null | undefined,
+  styles: Record<string, PcEvaluatedValue>,
+  typographyMixins: PcInferredStyleMixin[],
+): string {
+  const extendsList = collectNodeStyleExtends(node, styles);
+  for (const ref of extendsList) {
+    const match = typographyMixins.find((m) => m.qualifiedName === ref || m.name === ref);
+    if (match) return match.qualifiedName;
+  }
+  return '';
+}
+
+/**
+ * Compute the next `style extends` list when applying/switching/detaching a Text Style,
+ * strictly preserving all non-typography mixins (e.g. `Card`, `PanelShell`) on the node.
+ */
+function mergeTypographyStyleExtends(
+  node: PcInspectedNode | null | undefined,
+  styles: Record<string, PcEvaluatedValue>,
+  iface: PcGraphInterface | null | undefined,
+  nextTypographyMixin: string,
+): string[] {
+  const current = collectNodeStyleExtends(node, styles);
+  const preservedNonTypography = current.filter((ref) => !isTypographyMixinRef(ref, iface));
+  const cleanNext = nextTypographyMixin.trim();
+  if (!cleanNext) return preservedNonTypography;
+  if (preservedNonTypography.includes(cleanNext)) return preservedNonTypography;
+  return [...preservedNonTypography, cleanNext];
+}
+
+function clampPreviewFontSize(raw?: string): string | undefined {
+  if (!raw) return undefined;
+  const m = /^(\d+(?:\.\d+)?)(px|rem)?$/i.exec(raw.trim());
+  if (!m) return undefined;
+  const num = Number(m[1]);
+  if (!Number.isFinite(num) || num <= 0) return undefined;
+  const px = m[2]?.toLowerCase() === 'rem' ? num * 16 : num;
+  return `${Math.max(11, Math.min(20, Math.round(px * 0.72)))}px`;
+}
+
+function buildPresetPreviewStyle(mixin: PcInferredStyleMixin): {
+  fontFamily?: string;
+  fontSize?: string;
+  fontWeight?: string | number;
+  fontStyle?: string;
+} | undefined {
+  const prev = mixin.preview;
+  if (!prev) return undefined;
+  const out: {
+    fontFamily?: string;
+    fontSize?: string;
+    fontWeight?: string | number;
+    fontStyle?: string;
+  } = {};
+  if (prev.fontFamily) out.fontFamily = prev.fontFamily;
+  const clamped = clampPreviewFontSize(prev.fontSize);
+  if (clamped) out.fontSize = clamped;
+  if (prev.fontWeight) {
+    const n = Number(prev.fontWeight);
+    out.fontWeight = Number.isFinite(n) ? n : prev.fontWeight;
+  }
+  if (prev.fontStyle === 'italic' || prev.fontStyle === 'oblique') {
+    out.fontStyle = 'italic';
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function isLocalStyleOrigin(ev: PcEvaluatedValue | undefined): boolean {
+  if (!ev) return false;
+  return ev.origin.kind === 'baseStyle' || ev.origin.kind === 'variantStyle';
+}
+
+type CapturedLocalProp = {
+  propName: string;
+  originKind: 'baseStyle' | 'variantStyle';
+  variantCombo?: string[];
+};
+
+/**
+ * Capture ONLY local typography declarations declared directly on this node (never inherited
+ * ancestor values, and never fabricating fake defaults), returning both the declarations for
+ * `AddStyleMixin` and the exact local properties + their originating scope (`baseStyle` vs
+ * `variantStyle`) so removals target the exact style block where each declaration lives.
+ */
+function captureLocalTypographyDecls(
+  styles: Record<string, PcEvaluatedValue>,
+  rawStyles: Record<string, PcEvaluatedValue>,
+  activeVariantCombo?: string[],
+): { declarations: Array<[string, PcExpr]>; localPropsToRemove: CapturedLocalProp[] } {
+  const declarations: Array<[string, PcExpr]> = [];
+  const localPropsToRemove: CapturedLocalProp[] = [];
+
+  const push = (kebabProp: string, ev: PcEvaluatedValue | undefined, expr: PcExpr) => {
+    if (!ev || !isLocalStyleOrigin(ev)) return;
+    const propName = resolveWritePropName(rawStyles, kebabProp);
+    declarations.push([propName, expr]);
+    if (ev.origin.kind === 'variantStyle') {
+      const originCombo =
+        'combo' in ev.origin && Array.isArray(ev.origin.combo) && ev.origin.combo.length > 0
+          ? ev.origin.combo
+          : activeVariantCombo;
+      localPropsToRemove.push({
+        propName,
+        originKind: 'variantStyle',
+        variantCombo: originCombo && originCombo.length > 0 ? originCombo : undefined,
+      });
+    } else {
+      localPropsToRemove.push({
+        propName,
+        originKind: 'baseStyle',
+      });
+    }
+  };
+
+  if (isLocalStyleOrigin(styles['font-family'])) {
+    const ff = rawStyleString(styles['font-family']);
+    if (ff) {
+      const vm = VAR_RE.exec(ff);
+      push(
+        'font-family',
+        styles['font-family'],
+        vm ? { kind: 'var', value: { segments: vm[1]!.split('.') } } : { kind: 'str', value: ff },
+      );
+    }
+  }
+  if (isLocalStyleOrigin(styles['font-size'])) {
+    const fs = parseMeasurement(styles['font-size'], 'px');
+    if (styles['font-size']?.tokenRef) {
+      const vm = VAR_RE.exec(styles['font-size'].tokenRef);
+      if (vm) push('font-size', styles['font-size'], { kind: 'var', value: { segments: vm[1]!.split('.') } });
+    } else if (fs) {
+      push('font-size', styles['font-size'], { kind: 'measurement', value: { value: fs.value, unit: fs.unit } });
+    }
+  }
+  if (isLocalStyleOrigin(styles['font-weight'])) {
+    const fw = rawStyleString(styles['font-weight']);
+    if (fw) {
+      const n = Number(fw);
+      push(
+        'font-weight',
+        styles['font-weight'],
+        Number.isFinite(n) ? { kind: 'number', value: n } : { kind: 'keyword', value: fw },
+      );
+    }
+  }
+  if (isLocalStyleOrigin(styles['line-height'])) {
+    const lh = parseMeasurement(styles['line-height'], '');
+    if (lh) {
+      push(
+        'line-height',
+        styles['line-height'],
+        lh.unit
+          ? { kind: 'measurement', value: { value: lh.value, unit: lh.unit } }
+          : { kind: 'number', value: lh.value },
+      );
+    }
+  }
+  if (isLocalStyleOrigin(styles['letter-spacing'])) {
+    const ls = parseMeasurement(styles['letter-spacing'], 'px');
+    if (ls && Math.abs(ls.value) > 1e-6) {
+      push('letter-spacing', styles['letter-spacing'], {
+        kind: 'measurement',
+        value: { value: ls.value, unit: ls.unit },
+      });
+    }
+  }
+  if (isLocalStyleOrigin(styles.color)) {
+    const col = rawStyleString(styles.color);
+    if (col) push('color', styles.color, cssColorToPcExpr(col));
+  }
+  for (const kwProp of ['text-align', 'font-style', 'text-transform', 'text-decoration']) {
+    if (isLocalStyleOrigin(styles[kwProp])) {
+      const v = rawStyleString(styles[kwProp]).toLowerCase();
+      if (v) {
+        push(kwProp, styles[kwProp], { kind: 'keyword', value: v });
+      }
+    }
+  }
+  const lcEv = styles['line-clamp'] ?? styles['-webkit-line-clamp'];
+  if (isLocalStyleOrigin(lcEv)) {
+    const lc = parseMeasurement(lcEv, '');
+    if (lc && lc.value >= 1) {
+      push('line-clamp', lcEv, { kind: 'number', value: Math.round(lc.value) });
+    }
+  }
+  return { declarations, localPropsToRemove };
+}
+
+function buildTypographySection(
+  node: PcInspectedNode,
+  targetId: string,
+  styles: Record<string, PcEvaluatedValue>,
+  chips: HtmlTokenChipBuckets,
+  iface: PcGraphInterface | null,
+): InspectorSection {
+  const fontFamilyRaw = rawStyleString(styles['font-family']);
+  const fontSize = parseMeasurement(styles['font-size'], 'px');
+  const lineHeight = parseMeasurement(styles['line-height'], '');
+  const letterSpacing = parseMeasurement(styles['letter-spacing'], 'px');
+  const fontWeightRaw = rawStyleString(styles['font-weight']) || '400';
+  const fontStyleRaw = rawStyleString(styles['font-style']).toLowerCase() || 'normal';
+  const textAlignRaw = rawStyleString(styles['text-align']).toLowerCase() || 'left';
+  const textTransformRaw = rawStyleString(styles['text-transform']).toLowerCase() || 'none';
+  const textDecorationRaw = rawStyleString(styles['text-decoration']).toLowerCase() || 'none';
+  const textColorRaw = rawStyleString(styles.color);
+  const lineClampEv = styles['line-clamp'] ?? styles['-webkit-line-clamp'];
+  const lineClamp = parseMeasurement(lineClampEv, '');
+
+  const typographyMixins = (iface?.styleMixins ?? []).filter((m) => m.isTypography);
+  const activeMixin = findActiveTypographyMixin(node, styles, typographyMixins);
+  const existingNames = (iface?.styleMixins ?? []).map((m) => m.name);
+
+  const presets: Array<{
+    value: string;
+    label: string;
+    summary?: string;
+    previewText?: string;
+    previewStyle?: {
+      fontFamily?: string;
+      fontSize?: string;
+      fontWeight?: string | number;
+      fontStyle?: string;
+    };
+  }> = typographyMixins.map((m) => ({
+    value: m.qualifiedName,
+    label: m.name,
+    summary: m.summary,
+    previewText: 'Aa',
+    previewStyle: buildPresetPreviewStyle(m),
+  }));
+
+  const weightOptions: Array<{ value: string; label: string }> = [
+    { value: '100', label: '100 · Thin' },
+    { value: '200', label: '200 · ExtraLight' },
+    { value: '300', label: '300 · Light' },
+    { value: '400', label: '400 · Regular' },
+    { value: '500', label: '500 · Medium' },
+    { value: '600', label: '600 · SemiBold' },
+    { value: '700', label: '700 · Bold' },
+    { value: '800', label: '800 · ExtraBold' },
+    { value: '900', label: '900 · Black' },
+  ];
+  if (fontWeightRaw && !weightOptions.some((o) => o.value === fontWeightRaw)) {
+    weightOptions.push({ value: fontWeightRaw, label: fontWeightRaw });
+  }
+
+  const controls: InspectorControlSpec[] = [
+    {
+      kind: 'stylePreset',
+      id: `${PC_HTML_PREFIX}text-style`,
+      label: 'Text Style',
+      value: activeMixin,
+      presets,
+      allowCreate: true,
+      createPlaceholder: 'Style name…',
+      existingNames,
+      provenance: activeMixin
+        ? { label: `Style · ${activeMixin}`, kind: 'mixin', resettable: true }
+        : undefined,
+    },
+  ];
+
+  controls.push(
+    {
+      kind: 'text',
+      id: `${PC_HTML_PREFIX}font-family`,
+      label: 'Font',
+      value: fontFamilyRaw,
+      placeholder: 'Inter, system-ui, sans-serif',
+      acceptedTokenTypes: ['fontFamily', 'typography'],
+      provenance: describeStyleProvenance(styles['font-family']),
+    },
+    {
+      kind: 'select',
+      id: `${PC_HTML_PREFIX}font-weight`,
+      label: 'Weight',
+      value: fontWeightRaw,
+      options: weightOptions,
+      provenance: describeStyleProvenance(styles['font-weight']),
+    },
+    {
+      kind: 'number',
+      id: `${PC_HTML_PREFIX}font-size`,
+      label: 'Size',
+      prefix: 'Size',
+      rowGroup: 'type-size',
+      value: fontSize?.value ?? 14,
+      min: 6,
+      max: 192,
+      step: 1,
+      unit: fontSize?.unit ?? 'px',
+      units: ['px', 'rem'],
+      livePreview: true,
+      acceptedTokenTypes: ['typography', 'length'],
+      provenance: describeStyleProvenance(styles['font-size']),
+    },
+    {
+      kind: 'number',
+      id: `${PC_HTML_PREFIX}line-height`,
+      label: 'Line Height',
+      prefix: 'LH',
+      rowGroup: 'type-size',
+      value: lineHeight?.value ?? 1.4,
+      min: 0.5,
+      max: 4,
+      step: 0.05,
+      unit: lineHeight?.unit || undefined,
+      livePreview: true,
+      acceptedTokenTypes: ['number'],
+      provenance: describeStyleProvenance(styles['line-height']),
+    },
+    {
+      kind: 'color',
+      id: `${PC_HTML_PREFIX}color`,
+      label: 'Color',
+      value:
+        typeof styles.color?.value === 'string' && styles.color.value.trim()
+          ? styles.color.value.trim()
+          : textColorRaw || '#ffffff',
+      tokenSwatches: chips.colors.length > 0 ? chips.colors : undefined,
+      livePreview: true,
+      provenance: describeStyleProvenance(styles.color),
+    },
+    {
+      kind: 'segmented',
+      id: `${PC_HTML_PREFIX}text-align`,
+      label: 'Align',
+      value: ['left', 'center', 'right', 'justify'].includes(textAlignRaw)
+        ? textAlignRaw
+        : 'left',
+      options: [
+        { value: 'left', label: 'Left' },
+        { value: 'center', label: 'Center' },
+        { value: 'right', label: 'Right' },
+        { value: 'justify', label: 'Justify' },
+      ],
+      provenance: describeStyleProvenance(styles['text-align']),
+    },
+    {
+      kind: 'number',
+      id: `${PC_HTML_PREFIX}letter-spacing`,
+      label: 'Letter Spacing',
+      value: letterSpacing?.value ?? 0,
+      min: -4,
+      max: 24,
+      step: 0.1,
+      unit: letterSpacing?.unit ?? 'px',
+      units: ['px', 'em'],
+      livePreview: true,
+      provenance: describeStyleProvenance(styles['letter-spacing']),
+    },
+    {
+      kind: 'segmented',
+      id: `${PC_HTML_PREFIX}font-style`,
+      label: 'Italic',
+      value: fontStyleRaw === 'italic' ? 'italic' : 'normal',
+      options: [
+        { value: 'normal', label: 'Normal' },
+        { value: 'italic', label: 'Italic' },
+      ],
+      provenance: describeStyleProvenance(styles['font-style']),
+      disclosureGroup: 'Decoration, Case & Truncate',
+    },
+    {
+      kind: 'segmented',
+      id: `${PC_HTML_PREFIX}text-transform`,
+      label: 'Case',
+      value: ['none', 'uppercase', 'lowercase', 'capitalize'].includes(textTransformRaw)
+        ? textTransformRaw
+        : 'none',
+      options: [
+        { value: 'none', label: '—' },
+        { value: 'uppercase', label: 'AA' },
+        { value: 'lowercase', label: 'aa' },
+        { value: 'capitalize', label: 'Aa' },
+      ],
+      provenance: describeStyleProvenance(styles['text-transform']),
+      disclosureGroup: 'Decoration, Case & Truncate',
+    },
+    {
+      kind: 'segmented',
+      id: `${PC_HTML_PREFIX}text-decoration`,
+      label: 'Decoration',
+      value: textDecorationRaw.includes('underline')
+        ? 'underline'
+        : textDecorationRaw.includes('line-through')
+          ? 'line-through'
+          : 'none',
+      options: [
+        { value: 'none', label: 'None' },
+        { value: 'underline', label: 'Underline' },
+        { value: 'line-through', label: 'Strike' },
+      ],
+      provenance: describeStyleProvenance(styles['text-decoration']),
+      disclosureGroup: 'Decoration, Case & Truncate',
+    },
+    {
+      kind: 'number',
+      id: `${PC_HTML_PREFIX}line-clamp`,
+      label: 'Max Lines',
+      value: lineClamp && lineClamp.value > 0 ? Math.round(lineClamp.value) : 0,
+      min: 0,
+      max: 12,
+      step: 1,
+      livePreview: true,
+      provenance: describeStyleProvenance(lineClampEv),
+      disclosureGroup: 'Decoration, Case & Truncate',
+    },
+  );
+
+  return {
+    id: 'pc.html.typography',
+    title: 'Typography',
+    scope: 'entity',
+    role: 'dials',
+    targetId,
+    defaultCollapsed: false,
+    controls,
+  };
+}
+
 // ── Section Builder ──────────────────────────────────────────────────────────
 
 export function buildHtmlStyleSections(
@@ -369,11 +828,66 @@ export function buildHtmlStyleSections(
 ): InspectorSection[] {
   if (!node || !node.sourceId) return [];
   if (node.isReadOnly) return [];
-  if (node.kind === 'text') return [];
 
   const styles = normalizeStyleLookup(node.styles ?? {});
   const targetId = node.sourceId;
   const chips = extractHtmlTokenChips(iface);
+
+  // Focused Framer-style Text Inspector: Content + Typography (with Text Style presets & Max Lines).
+  // If the text node also carries non-typography styles (e.g. background/padding/border), do NOT
+  // collapse `All Declarations` so those properties remain immediately editable with zero loss.
+  if (node.kind === 'text') {
+    const textValue = node.text ? rawStyleString(node.text) : '';
+    const isBoundText = Boolean(node.text?.propRef || node.text?.tokenRef);
+    const textProvenance: InspectorControlProvenance | undefined = node.text?.propRef
+      ? { label: `Prop · ${node.text.propRef}`, kind: 'prop', resettable: false }
+      : node.text?.tokenRef
+        ? { label: node.text.tokenRef, kind: 'token', resettable: false }
+        : undefined;
+    const contentSection: InspectorSection = {
+      id: 'pc.html.text-content',
+      title: 'Content',
+      scope: 'entity',
+      role: 'dials',
+      targetId,
+      defaultCollapsed: false,
+      controls: [
+        {
+          kind: 'text',
+          id: `${PC_HTML_PREFIX}text-content`,
+          label: 'Text',
+          value: textValue,
+          placeholder: 'Text content...',
+          readOnly: isBoundText,
+          provenance: textProvenance,
+        },
+      ],
+    };
+    const typographySection = buildTypographySection(node, targetId, styles, chips, iface);
+    const hasNonTypographyStyles = Object.keys(node.styles ?? {}).some((k) => {
+      const kebab = camelToKebab(k).toLowerCase();
+      return ![
+        'font',
+        'font-family',
+        'font-size',
+        'font-weight',
+        'font-style',
+        'line-height',
+        'letter-spacing',
+        'color',
+        'text-align',
+        'text-transform',
+        'text-decoration',
+        'line-clamp',
+        '-webkit-line-clamp',
+      ].includes(kebab);
+    });
+    return [contentSection, typographySection].map((sec) => ({
+      ...sec,
+      replacesRawStyles: !hasNonTypographyStyles,
+    }));
+  }
+
   const sections: InspectorSection[] = [];
 
   // ── 1. Layout ──────────────────────────────────────────────────────────────
@@ -820,168 +1334,8 @@ export function buildHtmlStyleSections(
     controls: posControls,
   });
 
-  // ── 5. Typography (Figma / Webflow canonical) ──────────────────────────────
-  const fontFamilyRaw = rawStyleString(styles['font-family']);
-  const fontSize = parseMeasurement(styles['font-size'], 'px');
-  const lineHeight = parseMeasurement(styles['line-height'], '');
-  const letterSpacing = parseMeasurement(styles['letter-spacing'], 'px');
-  const fontWeightRaw = rawStyleString(styles['font-weight']) || '400';
-  const fontStyleRaw = rawStyleString(styles['font-style']).toLowerCase() || 'normal';
-  const textAlignRaw = rawStyleString(styles['text-align']).toLowerCase() || 'left';
-  const textTransformRaw = rawStyleString(styles['text-transform']).toLowerCase() || 'none';
-  const textDecorationRaw = rawStyleString(styles['text-decoration']).toLowerCase() || 'none';
-  const textColorRaw = rawStyleString(styles.color);
-
-  sections.push({
-    id: 'pc.html.typography',
-    title: 'Typography',
-    scope: 'entity',
-    role: 'dials',
-    targetId,
-    defaultCollapsed: false,
-    controls: [
-      {
-        kind: 'text',
-        id: `${PC_HTML_PREFIX}font-family`,
-        label: 'Font',
-        value: fontFamilyRaw,
-        placeholder: 'Inter, system-ui, sans-serif',
-        acceptedTokenTypes: ['fontFamily', 'typography'],
-        provenance: describeStyleProvenance(styles['font-family']),
-      },
-      {
-        kind: 'select',
-        id: `${PC_HTML_PREFIX}font-weight`,
-        label: 'Weight',
-        value: fontWeightRaw,
-        options: [
-          { value: '100', label: '100 · Thin' },
-          { value: '200', label: '200 · ExtraLight' },
-          { value: '300', label: '300 · Light' },
-          { value: '400', label: '400 · Regular' },
-          { value: '500', label: '500 · Medium' },
-          { value: '600', label: '600 · SemiBold' },
-          { value: '700', label: '700 · Bold' },
-          { value: '800', label: '800 · ExtraBold' },
-          { value: '900', label: '900 · Black' },
-        ],
-        provenance: describeStyleProvenance(styles['font-weight']),
-      },
-      {
-        kind: 'number',
-        id: `${PC_HTML_PREFIX}font-size`,
-        label: 'Size',
-        prefix: 'Size',
-        rowGroup: 'type-size',
-        value: fontSize?.value ?? 14,
-        min: 6,
-        max: 192,
-        step: 1,
-        unit: fontSize?.unit ?? 'px',
-        units: ['px', 'rem'],
-        livePreview: true,
-        acceptedTokenTypes: ['typography', 'length'],
-        provenance: describeStyleProvenance(styles['font-size']),
-      },
-      {
-        kind: 'number',
-        id: `${PC_HTML_PREFIX}line-height`,
-        label: 'Line Height',
-        prefix: 'LH',
-        rowGroup: 'type-size',
-        value: lineHeight?.value ?? 1.4,
-        min: 0.5,
-        max: 4,
-        step: 0.05,
-        unit: lineHeight?.unit || undefined,
-        livePreview: true,
-        acceptedTokenTypes: ['number'],
-        provenance: describeStyleProvenance(styles['line-height']),
-      },
-      {
-        kind: 'color',
-        id: `${PC_HTML_PREFIX}color`,
-        label: 'Color',
-        value:
-          typeof styles.color?.value === 'string' && styles.color.value.trim()
-            ? styles.color.value.trim()
-            : textColorRaw || '#ffffff',
-        tokenSwatches: chips.colors.length > 0 ? chips.colors : undefined,
-        livePreview: true,
-        provenance: describeStyleProvenance(styles.color),
-      },
-      {
-        kind: 'segmented',
-        id: `${PC_HTML_PREFIX}text-align`,
-        label: 'Align',
-        value: ['left', 'center', 'right', 'justify'].includes(textAlignRaw)
-          ? textAlignRaw
-          : 'left',
-        options: [
-          { value: 'left', label: 'Left' },
-          { value: 'center', label: 'Center' },
-          { value: 'right', label: 'Right' },
-          { value: 'justify', label: 'Justify' },
-        ],
-        provenance: describeStyleProvenance(styles['text-align']),
-      },
-      {
-        kind: 'number',
-        id: `${PC_HTML_PREFIX}letter-spacing`,
-        label: 'Letter Spacing',
-        value: letterSpacing?.value ?? 0,
-        min: -4,
-        max: 24,
-        step: 0.1,
-        unit: letterSpacing?.unit ?? 'px',
-        units: ['px', 'em'],
-        livePreview: true,
-        provenance: describeStyleProvenance(styles['letter-spacing']),
-      },
-      {
-        kind: 'segmented',
-        id: `${PC_HTML_PREFIX}font-style`,
-        label: 'Style',
-        value: fontStyleRaw === 'italic' ? 'italic' : 'normal',
-        options: [
-          { value: 'normal', label: 'Normal' },
-          { value: 'italic', label: 'Italic' },
-        ],
-        provenance: describeStyleProvenance(styles['font-style']),
-      },
-      {
-        kind: 'segmented',
-        id: `${PC_HTML_PREFIX}text-transform`,
-        label: 'Case',
-        value: ['none', 'uppercase', 'lowercase', 'capitalize'].includes(textTransformRaw)
-          ? textTransformRaw
-          : 'none',
-        options: [
-          { value: 'none', label: '—' },
-          { value: 'uppercase', label: 'AA' },
-          { value: 'lowercase', label: 'aa' },
-          { value: 'capitalize', label: 'Aa' },
-        ],
-        provenance: describeStyleProvenance(styles['text-transform']),
-      },
-      {
-        kind: 'segmented',
-        id: `${PC_HTML_PREFIX}text-decoration`,
-        label: 'Decoration',
-        value: textDecorationRaw.includes('underline')
-          ? 'underline'
-          : textDecorationRaw.includes('line-through')
-            ? 'line-through'
-            : 'none',
-        options: [
-          { value: 'none', label: 'None' },
-          { value: 'underline', label: 'Underline' },
-          { value: 'line-through', label: 'Strike' },
-        ],
-        provenance: describeStyleProvenance(styles['text-decoration']),
-      },
-    ],
-  });
+  // ── 5. Typography (Figma / Webflow / Framer canonical) ─────────────────────
+  sections.push(buildTypographySection(node, targetId, styles, chips, iface));
 
   // ── 6. Fill & Corners ──────────────────────────────────────────────────────
   const bgEv = styles.background ?? styles['background-color'];
@@ -1312,6 +1666,7 @@ export function buildHtmlStyleMutation(
   context: {
     elementId?: string | null;
     node?: PcInspectedNode | null;
+    iface?: PcGraphInterface | null;
     variantCombo?: string[];
   },
 ): PcMutationOp[] {
@@ -1356,6 +1711,130 @@ export function buildHtmlStyleMutation(
   }
 
   const field = controlId.slice(PC_HTML_PREFIX.length);
+
+  // Text node content edit (`setTextValue`) — never overwrite prop/token bindings with literals!
+  if (field === 'text-content') {
+    if (context.node?.text?.propRef || context.node?.text?.tokenRef) {
+      return [];
+    }
+    return [
+      {
+        op: 'setTextValue',
+        textId: elementId,
+        value: { kind: 'str', value: String(value ?? '') },
+      },
+    ];
+  }
+
+  // Reusable Text Style preset (`style extends <mixin>`) or typed `+ New Style` creation.
+  // Preserves all non-typography mixins (e.g. `Card`) on base edits, and scopes variant edits
+  // accurately without copying base mixins into variant blocks or stranding base declarations.
+  if (field === 'text-style') {
+    const hasVariant = Boolean(variantCombo && variantCombo.length > 0);
+    const isCreateAction =
+      typeof value === 'object' &&
+      value !== null &&
+      !Array.isArray(value) &&
+      'kind' in value &&
+      value.kind === 'createStyle';
+
+    if (isCreateAction) {
+      const styleName = sanitizeStyleMixinName(value.name);
+      if (!styleName) return [];
+      const existingLower = new Set(
+        (context.iface?.styleMixins ?? []).map((m) => m.name.toLowerCase()),
+      );
+      if (existingLower.has(styleName.toLowerCase())) {
+        return [];
+      }
+      const { declarations: allDecls, localPropsToRemove: allLocals } = captureLocalTypographyDecls(
+        styles,
+        rawStyles,
+        variantCombo,
+      );
+      const hasVariantOriginDecl =
+        hasVariant && allLocals.some((p) => p.originKind === 'variantStyle');
+      // Only promote & remove declarations belonging to the EXACT block we attach the new mixin to:
+      // - If the user authored typography inside an active variant, promote ONLY those variant-block
+      //   declarations and attach the mixin to that variant block (never deleting base declarations!).
+      // - Otherwise, promote ONLY base-block declarations and attach to the base block (preserving
+      //   non-typography base mixins).
+      const targetOrigin: 'baseStyle' | 'variantStyle' = hasVariantOriginDecl
+        ? 'variantStyle'
+        : 'baseStyle';
+      const declarations: Array<[string, PcExpr]> = [];
+      const localPropsToRemove: CapturedLocalProp[] = [];
+      for (let i = 0; i < allLocals.length; i += 1) {
+        const item = allLocals[i]!;
+        if (item.originKind === targetOrigin) {
+          declarations.push(allDecls[i]!);
+          localPropsToRemove.push(item);
+        }
+      }
+      const nextMixins = hasVariantOriginDecl
+        ? [styleName]
+        : mergeTypographyStyleExtends(context.node, styles, context.iface, styleName);
+      const ops: PcMutationOp[] = [
+        {
+          op: 'addStyleMixin',
+          name: styleName,
+          isPublic: true,
+          declarations,
+        },
+        {
+          op: 'setStyleExtends',
+          elementId,
+          ...(hasVariantOriginDecl && variantCombo ? { variantCombo } : {}),
+          mixins: nextMixins,
+        },
+      ];
+      // Remove promoted local declarations ONLY from the block where the new mixin was attached.
+      for (const item of localPropsToRemove) {
+        ops.push(
+          removeStyleDeclOp(
+            elementId,
+            item.propName,
+            hasVariantOriginDecl ? item.variantCombo : undefined,
+            rawStyles,
+          ),
+        );
+      }
+      return ops;
+    }
+
+    const rawVal = typeof value === 'string' ? value.trim() : '';
+    const nextMixins = hasVariant
+      ? rawVal
+        ? [rawVal]
+        : []
+      : mergeTypographyStyleExtends(context.node, styles, context.iface, rawVal);
+    return [
+      {
+        op: 'setStyleExtends',
+        elementId,
+        ...(hasVariant && variantCombo ? { variantCombo } : {}),
+        mixins: nextMixins,
+      },
+    ];
+  }
+
+  // Max Lines / Ellipsis (`line-clamp` -> `-webkit-box` multi-line truncation)
+  if (field === 'line-clamp') {
+    const n = Number(value);
+    if (!Number.isFinite(n) || n <= 0) {
+      const ops: PcMutationOp[] = [rmDecl('line-clamp')];
+      if (isLocalStyleOrigin(styles['-webkit-line-clamp'])) {
+        ops.push(rmDecl('-webkit-line-clamp'));
+      }
+      return ops;
+    }
+    const ops: PcMutationOp[] = [setDecl('line-clamp', { kind: 'number', value: Math.round(n) })];
+    // Clean up any legacy local `-webkit-line-clamp` so it cannot stay stale beside `line-clamp`.
+    if (isLocalStyleOrigin(styles['-webkit-line-clamp'])) {
+      ops.push(rmDecl('-webkit-line-clamp'));
+    }
+    return ops;
+  }
 
   // Border composite fields (`border.width`, `border.style`, `border.color`)
   if (field === 'border.width' || field === 'border.style' || field === 'border.color') {
@@ -1478,6 +1957,7 @@ export function buildHtmlStyleResetMutation(
   context: {
     elementId?: string | null;
     node?: PcInspectedNode | null;
+    iface?: PcGraphInterface | null;
     variantCombo?: string[];
   },
 ): PcMutationOp[] {
@@ -1488,6 +1968,28 @@ export function buildHtmlStyleResetMutation(
   const styles = normalizeStyleLookup(rawStyles);
   const variantCombo = context.variantCombo;
   const rmDecl = (prop: string) => removeStyleDeclOp(elementId, prop, variantCombo, rawStyles);
+
+  if (field === 'text-style') {
+    const hasVariant = Boolean(variantCombo && variantCombo.length > 0);
+    // Match detach (`''`) semantics identically: never copy base mixins into a variant block!
+    const preserved = hasVariant
+      ? []
+      : mergeTypographyStyleExtends(context.node, styles, context.iface, '');
+    return [
+      {
+        op: 'setStyleExtends',
+        elementId,
+        ...(hasVariant && variantCombo ? { variantCombo } : {}),
+        mixins: preserved,
+      },
+    ];
+  }
+
+  if (field === 'line-clamp') {
+    const ops: PcMutationOp[] = [rmDecl('line-clamp')];
+    if (isLocalStyleOrigin(styles['-webkit-line-clamp'])) ops.push(rmDecl('-webkit-line-clamp'));
+    return ops;
+  }
 
   if (field === 'padding' || field === 'margin') {
     const ops: PcMutationOp[] = [];
@@ -1551,9 +2053,32 @@ export function buildHtmlLiveCssPreview(
   const out: Array<{ property: string; value: string | null }> = [];
   for (const op of ops) {
     if (op.op === 'setElementStyleDecl') {
+      if (op.property === 'line-clamp' || op.property === 'lineClamp') {
+        const cssVal = formatPcExprForLiveCss(op.value).trim();
+        if (cssVal) {
+          out.push(
+            { property: 'display', value: '-webkit-box' },
+            { property: '-webkit-box-orient', value: 'vertical' },
+            { property: '-webkit-line-clamp', value: cssVal },
+            { property: 'line-clamp', value: cssVal },
+            { property: 'overflow', value: 'hidden' },
+          );
+        }
+        continue;
+      }
       const cssVal = formatPcExprForLiveCss(op.value).trim();
       if (cssVal) out.push({ property: op.property, value: cssVal });
     } else if (op.op === 'removeElementStyleDecl') {
+      if (op.property === 'line-clamp' || op.property === 'lineClamp') {
+        out.push(
+          { property: 'display', value: null },
+          { property: '-webkit-box-orient', value: null },
+          { property: '-webkit-line-clamp', value: null },
+          { property: 'line-clamp', value: null },
+          { property: 'overflow', value: null },
+        );
+        continue;
+      }
       out.push({ property: op.property, value: null });
     }
   }
@@ -1572,12 +2097,14 @@ export const htmlPcStyleSchema: EnginePcStyleSchema = {
     buildHtmlStyleMutation(controlId, value, {
       elementId: ctx.elementId,
       node: ctx.node && 'virtId' in ctx.node ? ctx.node : null,
+      iface: ctx.iface ?? null,
       variantCombo: ctx.variantCombo,
     }),
   buildResetMutations: (controlId, ctx) =>
     buildHtmlStyleResetMutation(controlId, {
       elementId: ctx.elementId,
       node: ctx.node && 'virtId' in ctx.node ? ctx.node : null,
+      iface: ctx.iface ?? null,
       variantCombo: ctx.variantCombo,
     }),
 };

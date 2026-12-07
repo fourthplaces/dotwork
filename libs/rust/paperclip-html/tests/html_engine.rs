@@ -1050,3 +1050,171 @@ public component DualStage {
         "expected pc.invalid_variant_value error for `calm: focused`, got: {diags:?}"
     );
 }
+
+#[test]
+fn svg_text_element_and_css_slash_and_leading_dot_decimals_round_trip() {
+    let tokens_pc = r#"
+public token sans = "Manrope", sans-serif
+public token label = "Token Label"
+"#;
+    let chart_pc = r#"
+target html
+import "./tokens.pc" as t
+
+public component ChartCard {
+  render div root {
+    style {
+      font: 600 12.5px/1.4 t.sans
+      aspect-ratio: 860 / 230
+      grid-area: 1 / 3
+      grid-column: 1 / -1
+      letter-spacing: .06em
+      opacity: .85
+      margin-top: -.5rem
+      background-color: rgba(0, 0, 0, .25)
+      color: rgb(255 255 255 / .9)
+    }
+    p {
+      text "Plain text"
+      text var(t.label)
+    }
+    svg(viewBox: "0 0 100 40") {
+      text(x: "4", y: "14") {
+        text "Direct SVG"
+      }
+      `text` axisLabel(x: "4", y: "28") {
+        style {
+          font: 500 10px/1.2 Manrope
+        }
+        text "Escaped SVG"
+      }
+      `text` {
+        text "Bare SVG"
+      }
+    }
+  }
+}
+"#;
+    let mem = MemoryFileLoader::default()
+        .with_file("tokens.pc", tokens_pc)
+        .with_file("chart.pc", chart_pc);
+    let graph = PcGraph::load("chart.pc", &mem).expect("load chart graph");
+
+    // Must validate cleanly with zero errors
+    let mut reg = paperclip::TargetSchemaRegistry::default();
+    reg.register(paperclip_html::html_target_schema());
+    let diags = paperclip::validate_graph(&graph, &reg);
+    let errors: Vec<_> = diags
+        .iter()
+        .filter(|d| d.severity == paperclip::DiagnosticSeverity::Error)
+        .collect();
+    assert!(errors.is_empty(), "expected zero validation errors: {errors:?}");
+
+    let out = lower_html_css(&graph).expect("lower html");
+    assert!(out.css.contains("aspect-ratio: 860 / 230;"), "{}", out.css);
+    assert!(out.css.contains("grid-area: 1 / 3;"), "{}", out.css);
+    assert!(out.css.contains("grid-column: 1 / -1;"), "{}", out.css);
+    assert!(out.css.contains("letter-spacing: 0.06em;"), "{}", out.css);
+    assert!(out.css.contains("opacity: 0.85;"), "{}", out.css);
+    assert!(out.css.contains("margin-top: -0.5rem;"), "{}", out.css);
+    assert!(
+        out.css.contains("background-color: rgba(0, 0, 0, 0.25);"),
+        "{}",
+        out.css
+    );
+    assert!(
+        out.css.contains("color: rgb(255 255 255 / 0.9);"),
+        "{}",
+        out.css
+    );
+    assert!(
+        out.css.contains("font: 600 12.5px / 1.4 var(--sans,"),
+        "{}",
+        out.css
+    );
+    assert!(
+        out.css.contains("font: 500 10px / 1.2 Manrope;"),
+        "{}",
+        out.css
+    );
+
+    let html = paperclip_html::emit_html_preview(&out, "ChartCard");
+    assert!(
+        html.contains("<text class=\"_pc_ChartCard_text_") && html.contains("x=\"4\" y=\"14\">Direct SVG</text>"),
+        "{html}"
+    );
+    assert!(html.contains("x=\"4\" y=\"28\">Escaped SVG</text>"), "{html}");
+    assert!(html.contains(">Bare SVG</text>"), "{html}");
+    assert!(html.contains("Plain textToken Label"), "{html}");
+
+    // Format round-trip idempotency
+    let f1 = paperclip::format_source(chart_pc, "chart.pc").expect("fmt1");
+    let f2 = paperclip::format_source(&f1, "chart.pc").expect("fmt2");
+    assert_eq!(f1, f2, "formatter round-trip must be idempotent");
+    assert!(f1.contains("`text`(x: \"4\", y: \"14\")"), "{f1}");
+    assert!(f1.contains("`text` axisLabel(x: \"4\", y: \"28\")"), "{f1}");
+}
+
+#[test]
+fn text_node_typography_mixin_and_line_clamp_expansion() {
+    let pc = r#"target html
+
+public style HeadingH2 {
+    font-family: "Inter"
+    font-size: 24px
+    font-weight: 700
+    line-height: 1.25
+    letter-spacing: -0.4px
+}
+
+public style Surface {
+    background: #111827
+    border-radius: 8px
+}
+
+public component ArticleCard {
+    render div {
+        text title "A long headline that truncates cleanly" {
+            style extends HeadingH2 {
+                color: #f8fafc
+                line-clamp: 2
+            }
+        }
+    }
+}
+"#;
+    let mem = MemoryFileLoader::default().with_file("article.pc", pc);
+    let graph = PcGraph::load("article.pc", &mem).expect("load article");
+
+    // Inference exposes typography vs non-typography style mixins
+    let iface = paperclip::infer::infer_graph_interface(&graph).expect("infer graph");
+    let heading = iface
+        .style_mixins
+        .iter()
+        .find(|m| m.qualified_name == "HeadingH2")
+        .expect("HeadingH2 style mixin inferred");
+    assert!(heading.is_typography);
+    assert!(
+        heading.summary.as_deref().unwrap_or("").contains("24px"),
+        "expected summary with size: {:?}",
+        heading.summary
+    );
+    let surface = iface
+        .style_mixins
+        .iter()
+        .find(|m| m.qualified_name == "Surface")
+        .expect("Surface style mixin inferred");
+    assert!(!surface.is_typography);
+
+    // HTML/CSS lowering expands line-clamp on styled text node into -webkit-box truncation
+    let out = lower_html_css(&graph).expect("lower html");
+    assert!(out.css.contains("display: -webkit-box;"), "{}", out.css);
+    assert!(
+        out.css.contains("-webkit-box-orient: vertical;"),
+        "{}",
+        out.css
+    );
+    assert!(out.css.contains("-webkit-line-clamp: 2;"), "{}", out.css);
+    assert!(out.css.contains("overflow: hidden;"), "{}", out.css);
+    assert!(out.css.contains("font-size: 24px;"), "{}", out.css);
+}

@@ -22,6 +22,8 @@ use paperclip::semantic::PcGraph;
 use paperclip::serialize::format_expr;
 use paperclip::{extract_discriminated_union, is_literal_union, is_prop_derived_variant};
 
+use crate::typography::{extract_typography, ResolvedTypography};
+
 /// Compiled SwiftUI output for a Paperclip entry file.
 #[derive(Debug, Clone)]
 pub struct SwiftUiOutput {
@@ -554,7 +556,7 @@ impl<'a> SwiftCtx<'a> {
         let pad = "    ".repeat(indent);
         match child {
             ChildNode::Element(el) => self.emit_element_view(file, comp, el, indent, prop_types, out),
-            ChildNode::Text { value, .. } => {
+            ChildNode::Text { value, styles, .. } => {
                 let text_expr = match value {
                     Expr::Keyword(name) if comp.all_props().iter().any(|(_, p)| p.name == *name) => {
                         escape_swift_ident(name)
@@ -565,7 +567,10 @@ impl<'a> SwiftCtx<'a> {
                     Expr::Str(s) => format!("\"{}\"", escape_swift_str(s)),
                     other => format!("\"{}\"", escape_swift_str(&format_expr(other))),
                 };
-                out.push_str(&format!("{pad}Text({text_expr})\n"));
+                out.push_str(&format!("{pad}Text({text_expr})"));
+                let typo = extract_typography(self.graph, file, styles);
+                self.emit_swift_typography_modifiers(comp, &typo, indent, prop_types, true, true, out);
+                out.push('\n');
             }
             ChildNode::Slot { .. } => {
                 out.push_str(&format!("{pad}content()\n"));
@@ -790,7 +795,7 @@ impl<'a> SwiftCtx<'a> {
             out.push_str(&format!("\n{pad}.background({bg_s})"));
         }
 
-        if let Some(fg_s) = self.swift_layered_style_expr(
+        let emitted_fg = if let Some(fg_s) = self.swift_layered_style_expr(
             file,
             comp,
             el,
@@ -800,7 +805,13 @@ impl<'a> SwiftCtx<'a> {
             prop_types,
         ) {
             out.push_str(&format!("\n{pad}.foregroundStyle({fg_s})"));
-        }
+            true
+        } else {
+            false
+        };
+
+        let typo = extract_typography(self.graph, file, &el.styles);
+        self.emit_swift_typography_modifiers(comp, &typo, indent, prop_types, !emitted_fg, false, out);
 
         let radius_expr = self.swift_layered_style_expr(
             file,
@@ -847,6 +858,125 @@ impl<'a> SwiftCtx<'a> {
             prop_types,
         ) {
             out.push_str(&format!("\n{pad}.opacity({op_s})"));
+        }
+    }
+
+    fn emit_swift_typography_modifiers(
+        &self,
+        comp: &ComponentDecl,
+        typo: &ResolvedTypography<'_>,
+        indent: usize,
+        prop_types: &BTreeMap<String, (Option<TypeExpr>, String)>,
+        emit_color: bool,
+        is_text_node: bool,
+        out: &mut String,
+    ) {
+        if typo.is_empty() {
+            return;
+        }
+        let pad = "    ".repeat(indent);
+
+        let weight_tok = typo.font_weight.map(swift_font_weight);
+        let family_lower = typo
+            .font_family
+            .as_deref()
+            .map(|f| f.trim().to_ascii_lowercase());
+        match family_lower.as_deref() {
+            Some("monospace" | "ui-monospace" | "sf mono" | "menlo" | "courier") => {
+                let sz = format_num(typo.font_size_pt.unwrap_or(14.0));
+                if let Some(w) = weight_tok {
+                    out.push_str(&format!(
+                        "\n{pad}.font(.system(size: {sz}, weight: {w}, design: .monospaced))"
+                    ));
+                } else {
+                    out.push_str(&format!(
+                        "\n{pad}.font(.system(size: {sz}, design: .monospaced))"
+                    ));
+                }
+            }
+            Some("serif" | "ui-serif" | "georgia" | "new york") => {
+                let sz = format_num(typo.font_size_pt.unwrap_or(14.0));
+                if let Some(w) = weight_tok {
+                    out.push_str(&format!(
+                        "\n{pad}.font(.system(size: {sz}, weight: {w}, design: .serif))"
+                    ));
+                } else {
+                    out.push_str(&format!("\n{pad}.font(.system(size: {sz}, design: .serif))"));
+                }
+            }
+            None | Some("system-ui" | "sans-serif" | "-apple-system" | "sf pro") => {
+                if let Some(sz_val) = typo.font_size_pt {
+                    let sz = format_num(sz_val);
+                    if let Some(w) = weight_tok {
+                        out.push_str(&format!("\n{pad}.font(.system(size: {sz}, weight: {w}))"));
+                    } else {
+                        out.push_str(&format!("\n{pad}.font(.system(size: {sz}))"));
+                    }
+                } else if let Some(w) = weight_tok {
+                    out.push_str(&format!("\n{pad}.fontWeight({w})"));
+                }
+            }
+            Some(_) => {
+                if let Some(ref fam) = typo.font_family {
+                    let sz = format_num(typo.font_size_pt.unwrap_or(14.0));
+                    out.push_str(&format!(
+                        "\n{pad}.font(.custom(\"{}\", size: {sz}))",
+                        escape_swift_str(fam)
+                    ));
+                }
+                if let Some(w) = weight_tok {
+                    out.push_str(&format!("\n{pad}.fontWeight({w})"));
+                }
+            }
+        }
+
+        if emit_color {
+            if let Some(ref c) = typo.color {
+                let fg_s =
+                    self.swift_style_value(&c.file, comp, c.expr, PrimitiveType::Color, prop_types);
+                out.push_str(&format!("\n{pad}.foregroundStyle({fg_s})"));
+            }
+        }
+
+        if typo.italic == Some(true) {
+            out.push_str(&format!("\n{pad}.italic()"));
+        }
+        if let Some(ref dec) = typo.text_decoration {
+            if dec == "underline" {
+                out.push_str(&format!("\n{pad}.underline()"));
+            } else if dec == "line-through" {
+                out.push_str(&format!("\n{pad}.strikethrough()"));
+            }
+        }
+        if let Some(ls) = typo.resolved_letter_spacing_pt() {
+            if ls.abs() > 1e-6 {
+                out.push_str(&format!("\n{pad}.kerning({})", format_num(ls)));
+            }
+        }
+        if let Some(lh_pt) = typo.resolved_line_height_pt() {
+            let base = typo.font_size_pt.unwrap_or(14.0);
+            let extra = ((lh_pt - base).max(0.0) * 100.0).round() / 100.0;
+            out.push_str(&format!("\n{pad}.lineSpacing({})", format_num(extra)));
+        }
+        if let Some(ref al) = typo.text_align {
+            let swift_al = match al.as_str() {
+                "center" => ".center",
+                "right" | "end" => ".trailing",
+                _ => ".leading",
+            };
+            out.push_str(&format!("\n{pad}.multilineTextAlignment({swift_al})"));
+        }
+        if let Some(ref tt) = typo.text_transform {
+            match tt.as_str() {
+                "uppercase" => out.push_str(&format!("\n{pad}.textCase(.uppercase)")),
+                "lowercase" => out.push_str(&format!("\n{pad}.textCase(.lowercase)")),
+                _ => {}
+            }
+        }
+        if is_text_node {
+            if let Some(lines) = typo.line_clamp {
+                out.push_str(&format!("\n{pad}.lineLimit({lines})"));
+            }
         }
     }
 
@@ -1543,6 +1673,20 @@ fn swift_variant_combos_cond(comp: &ComponentDecl, combos: &[Vec<String>]) -> Op
         Some(or_parts[0].clone())
     } else {
         Some(format!("({})", or_parts.join(" || ")))
+    }
+}
+
+fn swift_font_weight(weight: u16) -> &'static str {
+    match weight {
+        0..=149 => ".ultraLight",
+        150..=249 => ".thin",
+        250..=349 => ".light",
+        350..=449 => ".regular",
+        450..=549 => ".medium",
+        550..=649 => ".semibold",
+        650..=749 => ".bold",
+        750..=849 => ".heavy",
+        _ => ".black",
     }
 }
 

@@ -979,28 +979,9 @@ export class HtmlPatchSurface {
     };
 
     const sections: InspectorSection[] = [];
-    // Variant toggles from lowered components
-    const variantNames = new Set<string>();
-    for (const comp of this.lastOutput?.components ?? []) {
-      for (const v of comp.variants ?? []) {
-        const name = typeof v['name'] === 'string' ? (v['name'] as string) : null;
-        if (name) variantNames.add(name);
-      }
-    }
-    if (variantNames.size > 0) {
-      sections.push({
-        id: 'html-variants',
-        title: 'Variants',
-        scope: 'scene',
-        role: 'state',
-        controls: Array.from(variantNames).map((name) => ({
-          kind: 'toggle',
-          id: `variant:${name}`,
-          label: name,
-          value: Boolean(this.forcedVariants[name]),
-        })),
-      });
-    }
+    // HTML component & document variants are canonically surfaced in StatesSection (`playtest.variants`
+    // + `pcInterface.docVariants`), so we do NOT emit a duplicate `role: 'state'` section here
+    // (which would surface a spurious "Triggers & Playback" section on static HTML pages).
     if (Object.keys(properties).length > 0) {
       sections.push({
         id: 'html-computed',

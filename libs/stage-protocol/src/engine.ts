@@ -431,6 +431,7 @@ export interface EnginePcStyleSchema {
     ctx: {
       elementId: string;
       node?: PcInspectedNode | PcEvaluatedNode | null;
+      iface?: PcGraphInterface | null;
       variantCombo?: string[];
     },
   ) => PcMutationOp[];
@@ -440,6 +441,7 @@ export interface EnginePcStyleSchema {
     ctx: {
       elementId: string;
       node?: PcInspectedNode | PcEvaluatedNode | null;
+      iface?: PcGraphInterface | null;
       variantCombo?: string[];
     },
   ) => PcMutationOp[];

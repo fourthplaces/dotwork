@@ -328,7 +328,7 @@ export function compileSchemaToControls(
       case 'quad': {
         const coerced = coerceSchemaValue(schema, key, resolved[key]);
         const val: InspectorQuadValue =
-          typeof coerced === 'object' && coerced !== null && !Array.isArray(coerced)
+          typeof coerced === 'object' && coerced !== null && !Array.isArray(coerced) && 'top' in coerced
             ? coerced
             : def.defaultValue;
         controls.push({

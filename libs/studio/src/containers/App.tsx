@@ -114,7 +114,13 @@ export function App(props: {
       ) : (
         <StudioWorkspace
           previewMode={previewMode}
-          topBar={<StageTopBar engineRegistry={props.engineRegistry} />}
+          topBar={
+            <StageTopBar
+              engineRegistry={props.engineRegistry}
+              activePcPagePath={props.activePcPagePath}
+              onSelectPcPage={props.onSelectPcPage}
+            />
+          }
           bottomDock={
             <StageBottomBar
               onCaptureFilmstrip={props.onCaptureFilmstrip}

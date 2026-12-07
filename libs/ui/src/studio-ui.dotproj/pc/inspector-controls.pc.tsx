@@ -103,6 +103,8 @@ export type BaseInspectorRowProps = {
   overridden?: boolean;
   tokenized?: boolean;
   locked?: boolean;
+  error?: boolean;
+  warning?: boolean;
   root?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
   className?: string;
   style?: React.CSSProperties;
@@ -112,7 +114,7 @@ export type BaseInspectorRowProps = {
 
 const _InspectorRow = React.forwardRef<HTMLElement, BaseInspectorRowProps>(function _InspectorRow(props, ref) {
   const _rootTag = (props.root?.as ?? "div") as React.ElementType;
-  const rootClasses = ["_pc_InspectorRow_div_44303dbf_0", `v-${props.layout ?? "stack"}`, props.overridden ? "v-overridden" : "", props.tokenized ? "v-tokenized" : "", props.locked ? "v-locked" : "", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  const rootClasses = ["_pc_InspectorRow_div_44303dbf_0", `v-${props.layout ?? "stack"}`, props.overridden ? "v-overridden" : "", props.tokenized ? "v-tokenized" : "", props.locked ? "v-locked" : "", props.error ? "v-error" : "", props.warning ? "v-warning" : "", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
   return (
     <_rootTag ref={ref as React.Ref<never>} {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
       {props.children}
@@ -1079,4 +1081,128 @@ const _ColorSaveTokenBtn = React.forwardRef<HTMLElement, BaseColorSaveTokenBtnPr
 
 export type ColorSaveTokenBtnProps = BaseColorSaveTokenBtnProps;
 export const ColorSaveTokenBtn = React.memo(_ColorSaveTokenBtn);
+
+export type BaseInspectorInlineDiagnosticProps = {
+  tone?: "error" | "warning";
+  hint?: React.ReactNode;
+  message?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  root?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  className?: string;
+  style?: React.CSSProperties;
+  $$scopeClassName?: string;
+  children?: React.ReactNode;
+};
+
+const _InspectorInlineDiagnostic = React.forwardRef<HTMLElement, BaseInspectorInlineDiagnosticProps>(function _InspectorInlineDiagnostic(props, ref) {
+  const _messageTag = (props.message?.as ?? "div") as React.ElementType;
+  const _rootTag = (props.root?.as ?? "div") as React.ElementType;
+  const rootClasses = ["_pc_InspectorInlineDiagnostic_div_eb1c56ed_0", `v-${props.tone ?? "error"}`, props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  return (
+    <_rootTag ref={ref as React.Ref<never>} {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
+      <_messageTag {..._omit(props.message as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_InspectorInlineDiagnostic_div_6a9f61d7_0", props.message?.className].filter(Boolean).join(" ")}>
+        {props.children}
+      </_messageTag>
+      <div className="_pc_InspectorInlineDiagnostic_div_b8c03f19_0">
+        {props.hint}
+      </div>
+    </_rootTag>
+  );
+});
+
+export type InspectorInlineDiagnosticProps = BaseInspectorInlineDiagnosticProps;
+export const InspectorInlineDiagnostic = React.memo(_InspectorInlineDiagnostic);
+
+export type BaseInspectorDiagStepBtnProps = {
+  root?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.ButtonHTMLAttributes<HTMLButtonElement>;
+  className?: string;
+  style?: React.CSSProperties;
+  $$scopeClassName?: string;
+  children?: React.ReactNode;
+};
+
+const _InspectorDiagStepBtn = React.forwardRef<HTMLElement, BaseInspectorDiagStepBtnProps>(function _InspectorDiagStepBtn(props, ref) {
+  const _rootTag = (props.root?.as ?? "button") as React.ElementType;
+  const rootClasses = ["_pc_InspectorDiagStepBtn_button_fed8e8dd_0", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  return (
+    <_rootTag ref={ref as React.Ref<never>} type="button" {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
+      {props.children}
+    </_rootTag>
+  );
+});
+
+export type InspectorDiagStepBtnProps = BaseInspectorDiagStepBtnProps;
+export const InspectorDiagStepBtn = React.memo(_InspectorDiagStepBtn);
+
+export type BaseInspectorDiagItemRowProps = {
+  tone?: "error" | "warning";
+  active?: boolean;
+  hint?: React.ReactNode;
+  meta?: React.ReactNode;
+  body?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  root?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.ButtonHTMLAttributes<HTMLButtonElement>;
+  className?: string;
+  style?: React.CSSProperties;
+  $$scopeClassName?: string;
+  children?: React.ReactNode;
+};
+
+const _InspectorDiagItemRow = React.forwardRef<HTMLElement, BaseInspectorDiagItemRowProps>(function _InspectorDiagItemRow(props, ref) {
+  const _bodyTag = (props.body?.as ?? "div") as React.ElementType;
+  const _rootTag = (props.root?.as ?? "button") as React.ElementType;
+  const rootClasses = ["_pc_InspectorDiagItemRow_button_c22b5f64_0", `v-${props.tone ?? "error"}`, props.active ? "v-active" : "", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  return (
+    <_rootTag ref={ref as React.Ref<never>} type="button" {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
+      <div className="_pc_InspectorDiagItemRow_div_e4534a16_0">
+        {props.meta}
+      </div>
+      <_bodyTag {..._omit(props.body as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_InspectorDiagItemRow_div_5dad5f33_0", props.body?.className].filter(Boolean).join(" ")}>
+        {props.children}
+      </_bodyTag>
+      <div className="_pc_InspectorDiagItemRow_div_36a1c52a_0">
+        {props.hint}
+      </div>
+    </_rootTag>
+  );
+});
+
+export type InspectorDiagItemRowProps = BaseInspectorDiagItemRowProps;
+export const InspectorDiagItemRow = React.memo(_InspectorDiagItemRow);
+
+export type BaseInspectorDiagnosticsBannerProps = {
+  tone?: "error" | "warning";
+  controls?: React.ReactNode;
+  summary?: React.ReactNode;
+  header?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  list?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  root?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  className?: string;
+  style?: React.CSSProperties;
+  $$scopeClassName?: string;
+  children?: React.ReactNode;
+};
+
+const _InspectorDiagnosticsBanner = React.forwardRef<HTMLElement, BaseInspectorDiagnosticsBannerProps>(function _InspectorDiagnosticsBanner(props, ref) {
+  const _headerTag = (props.header?.as ?? "div") as React.ElementType;
+  const _listTag = (props.list?.as ?? "div") as React.ElementType;
+  const _rootTag = (props.root?.as ?? "div") as React.ElementType;
+  const rootClasses = ["_pc_InspectorDiagnosticsBanner_div_d857d519_0", `v-${props.tone ?? "error"}`, props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  return (
+    <_rootTag ref={ref as React.Ref<never>} {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
+      <_headerTag {..._omit(props.header as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_InspectorDiagnosticsBanner_div_bb6b25a5_0", props.header?.className].filter(Boolean).join(" ")}>
+        <div className="_pc_InspectorDiagnosticsBanner_div_d1fda213_0">
+          {props.summary}
+        </div>
+        <div className="_pc_InspectorDiagnosticsBanner_div_5ccb0f17_0">
+          {props.controls}
+        </div>
+      </_headerTag>
+      <_listTag {..._omit(props.list as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_InspectorDiagnosticsBanner_div_0b2a11b8_0", props.list?.className].filter(Boolean).join(" ")}>
+        {props.children}
+      </_listTag>
+    </_rootTag>
+  );
+});
+
+export type InspectorDiagnosticsBannerProps = BaseInspectorDiagnosticsBannerProps;
+export const InspectorDiagnosticsBanner = React.memo(_InspectorDiagnosticsBanner);
 

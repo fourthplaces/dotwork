@@ -732,6 +732,67 @@
   width: 1px;
 }
 
+._pc_PresenceAvatar_button_176f7cfd_0 {
+  align-items: center;
+  background: var(--surfaceHover, #1c1c22);
+  border: 1.5px solid var(--borderStrong, #343440);
+  color: var(--ink, #f3f2ed);
+  cursor: pointer;
+  display: inline-flex;
+  font-family: inherit;
+  font-size: 10px;
+  font-weight: 650;
+  letter-spacing: 0.02em;
+  height: 28px;
+  justify-content: center;
+  padding: 0;
+  position: relative;
+  border-radius: var(--radiusPill, 999px);
+  transition: transform 110ms ease, border-color 110ms ease, background 110ms ease;
+  width: 28px;
+}
+
+._pc_PresenceAvatar_button_176f7cfd_0.v-self {
+  background: var(--surfaceHover, #1c1c22);
+  border-color: var(--borderStrong, #343440);
+  color: var(--ink, #f3f2ed);
+  cursor: default;
+}
+
+._pc_PresenceAvatar_button_176f7cfd_0.v-agent {
+  background: rgba(110, 231, 183, 0.14);
+  border-color: rgba(110, 231, 183, 0.48);
+  color: var(--canvasGreen, #6ee7b7);
+}
+
+._pc_PresenceAvatar_button_176f7cfd_0.v-following {
+  background: rgba(110, 231, 183, 0.24);
+  border-color: var(--canvasGreen, #6ee7b7);
+  color: var(--ink, #f3f2ed);
+}
+
+._pc_PresenceAvatar_button_176f7cfd_0.v-hovered, ._pc_PresenceAvatar_button_176f7cfd_0:hover {
+  border-color: var(--ink, #f3f2ed);
+}
+
+._pc_PresenceAvatar_span_a897e9da_0 {
+  align-items: center;
+  display: inline-flex;
+  justify-content: center;
+  line-height: 1;
+}
+
+._pc_PresenceAvatar_span_7a5cb41f_0 {
+  background: var(--canvasGreen, #6ee7b7);
+  border: 1.5px solid var(--surface, #121216);
+  bottom: -1px;
+  height: 8px;
+  position: absolute;
+  border-radius: var(--radiusPill, 999px);
+  right: -1px;
+  width: 8px;
+}
+
 ._pc_StagePresenceGroup_div_7dcef1dd_0 {
   align-items: center;
   display: inline-flex;

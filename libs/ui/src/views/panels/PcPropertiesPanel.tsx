@@ -1,5 +1,7 @@
 import { useReducer } from 'react';
+import type { InspectorControlDiagnostic } from '@dotwork/stage-protocol';
 import { IconChevron, IconPlus } from '../../primitives/Icons.tsx';
+import { InspectorInlineDiagnostic } from '../../studio-ui.dotproj/pc/inspector-controls.pc.tsx';
 import { RowIconAction } from '../../studio-ui.dotproj/pc/left-sidebar.pc.tsx';
 import { BadgePill, SidebarSectionPanel } from '../../studio-ui.dotproj/pc/primitives.pc.tsx';
 import {
@@ -17,12 +19,14 @@ export type PcInspectorStyleItem = {
   originKind: 'local' | 'inherited' | 'overridden' | 'token';
   originSummary: string;
   removable: boolean;
+  diagnostic?: InspectorControlDiagnostic | null;
 };
 
 export type PcInspectorAttrItem = {
   name: string;
   displayValue: string;
   originSummary: string;
+  diagnostic?: InspectorControlDiagnostic | null;
 };
 
 export type PcInspectorUsedByItem = {
@@ -87,6 +91,8 @@ export type PcPropertiesPanelProps = {
   textValue?: string | null;
   warnings?: PcInspectorWarningItem[];
   diagnostics?: PcInspectorDiagnosticItem[];
+  /** Suppress duplicate node-diagnostics notice card when top-of-inspector DiagnosticsBar already renders them. */
+  suppressDiagnosticsCard?: boolean;
   styleSectionTitle?: string;
   defaultStyleCollapsed?: boolean;
   onRenameNode?: (nodeId: string, nextName: string) => void;
@@ -301,6 +307,7 @@ export function PcPropertiesPanel(props: PcPropertiesPanelProps) {
     textValue = null,
     warnings = [],
     diagnostics = [],
+    suppressDiagnosticsCard = false,
     styleSectionTitle = 'Style',
     defaultStyleCollapsed = false,
     onRenameNode: rawOnRenameNode,
@@ -479,7 +486,7 @@ export function PcPropertiesPanel(props: PcPropertiesPanelProps) {
         />
       ) : null}
 
-      {showProperties && diagnostics.length > 0 ? (
+      {showProperties && !suppressDiagnosticsCard && diagnostics.length > 0 ? (
         <InspectorNoticeCard
           tone={diagnostics.some((d) => d.severity === 'error') ? 'error' : 'warning'}
           root={{ 'data-testid': 'pc-node-diagnostics' }}
@@ -648,10 +655,30 @@ export function PcPropertiesPanel(props: PcPropertiesPanelProps) {
         >
           {styles.map((item) => {
             const isExpanded = expandedDecl === item.property;
+            const diag = item.diagnostic ?? null;
             return (
               <div
                 key={item.property}
-                style={{ display: 'flex', flexDirection: 'column', gap: 4 }}
+                data-testid={diag ? `pc-decl-diag-${item.property}` : undefined}
+                style={{
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 4,
+                  ...(diag
+                    ? {
+                        padding: 5,
+                        borderRadius: 6,
+                        background:
+                          diag.severity === 'error'
+                            ? 'rgba(244, 63, 94, 0.1)'
+                            : 'rgba(245, 158, 11, 0.09)',
+                        border:
+                          diag.severity === 'error'
+                            ? '1px solid rgba(244, 63, 94, 0.42)'
+                            : '1px solid rgba(245, 158, 11, 0.38)',
+                      }
+                    : null),
+                }}
               >
                 <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                   <DeclProvenancePill
@@ -703,6 +730,16 @@ export function PcPropertiesPanel(props: PcPropertiesPanelProps) {
                     </RowIconAction>
                   ) : null}
                 </div>
+
+                {diag ? (
+                  <InspectorInlineDiagnostic
+                    tone={diag.severity}
+                    root={{ 'data-testid': `pc-decl-inline-diag-${item.property}` }}
+                    hint={diag.hint ?? undefined}
+                  >
+                    {diag.message}
+                  </InspectorInlineDiagnostic>
+                ) : null}
 
                 {isExpanded ? (
                   <DeclOriginCard root={{ 'data-testid': `pc-decl-origin-${item.property}` }}>
@@ -953,45 +990,81 @@ export function PcPropertiesPanel(props: PcPropertiesPanelProps) {
             ) : null
           }
         >
-          {attributes.map((attr) => (
-            <div key={attr.name} style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-              <span
+          {attributes.map((attr) => {
+            const diag = attr.diagnostic ?? null;
+            return (
+              <div
+                key={attr.name}
+                data-testid={diag ? `pc-attr-diag-${attr.name}` : undefined}
                 style={{
-                  width: 82,
-                  fontSize: 11,
-                  fontFamily: 'ui-monospace, monospace',
-                  opacity: 0.72,
-                  overflow: 'hidden',
-                  textOverflow: 'ellipsis',
-                  whiteSpace: 'nowrap',
-                  flexShrink: 0,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 4,
+                  ...(diag
+                    ? {
+                        padding: 5,
+                        borderRadius: 6,
+                        background:
+                          diag.severity === 'error'
+                            ? 'rgba(244, 63, 94, 0.1)'
+                            : 'rgba(245, 158, 11, 0.09)',
+                        border:
+                          diag.severity === 'error'
+                            ? '1px solid rgba(244, 63, 94, 0.42)'
+                            : '1px solid rgba(245, 158, 11, 0.38)',
+                      }
+                    : null),
                 }}
-                title={attr.originSummary}
               >
-                {attr.name}
-              </span>
-              {onSetAttr ? (
-                <InlineValueInput
-                  value={attr.displayValue}
-                  testId={`pc-attr-val-${attr.name}`}
-                  onCommit={(val) => onSetAttr(nodeId, attr.name, val)}
-                />
-              ) : (
-                <span style={{ fontSize: 11 }}>{attr.displayValue}</span>
-              )}
-              {onRemoveAttr ? (
-                <RowIconAction
-                  tone="danger"
-                  root={{
-                    title: `Remove ${attr.name}`,
-                    onClick: () => onRemoveAttr(nodeId, attr.name),
-                  }}
-                >
-                  ×
-                </RowIconAction>
-              ) : null}
-            </div>
-          ))}
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <span
+                    style={{
+                      width: 82,
+                      fontSize: 11,
+                      fontFamily: 'ui-monospace, monospace',
+                      opacity: 0.72,
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      whiteSpace: 'nowrap',
+                      flexShrink: 0,
+                    }}
+                    title={attr.originSummary}
+                  >
+                    {attr.name}
+                  </span>
+                  {onSetAttr ? (
+                    <InlineValueInput
+                      value={attr.displayValue}
+                      testId={`pc-attr-val-${attr.name}`}
+                      onCommit={(val) => onSetAttr(nodeId, attr.name, val)}
+                    />
+                  ) : (
+                    <span style={{ fontSize: 11 }}>{attr.displayValue}</span>
+                  )}
+                  {onRemoveAttr ? (
+                    <RowIconAction
+                      tone="danger"
+                      root={{
+                        title: `Remove ${attr.name}`,
+                        onClick: () => onRemoveAttr(nodeId, attr.name),
+                      }}
+                    >
+                      ×
+                    </RowIconAction>
+                  ) : null}
+                </div>
+                {diag ? (
+                  <InspectorInlineDiagnostic
+                    tone={diag.severity}
+                    root={{ 'data-testid': `pc-attr-inline-diag-${attr.name}` }}
+                    hint={diag.hint ?? undefined}
+                  >
+                    {diag.message}
+                  </InspectorInlineDiagnostic>
+                ) : null}
+              </div>
+            );
+          })}
 
           {addingAttr && onSetAttr ? (
             <form

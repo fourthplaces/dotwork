@@ -314,7 +314,7 @@ fn gallery_list(state: State<'_, DesktopState>) -> Result<Vec<GalleryProjectCard
     // 1. Recents first (preserving MRU order, from anywhere on disk)
     for r in &recents {
         let p = PathBuf::from(r);
-        if p.is_file() && seen.insert(r.clone()) {
+        if (p.is_file() || p.is_dir()) && seen.insert(r.clone()) {
             ordered_paths.push(p);
         }
     }
@@ -340,7 +340,7 @@ fn gallery_list(state: State<'_, DesktopState>) -> Result<Vec<GalleryProjectCard
     // 3. Any archived external projects still present on disk
     for a in &archived {
         let p = PathBuf::from(a);
-        if p.is_file() && seen.insert(a.clone()) {
+        if (p.is_file() || p.is_dir()) && seen.insert(a.clone()) {
             ordered_paths.push(p);
         }
     }
@@ -699,10 +699,18 @@ fn create_from_attachment_inputs(
 fn write_dotproj_atomic(server: &SessionBackend, session_id: &str, path: &str) -> Result<(), String> {
     let bytes = server.export_dotproj(session_id, None)?;
     let dst = PathBuf::from(path);
+    if dst.is_dir() {
+        let archive = DotprojArchive::from_bytes(&bytes)?;
+        archive.write_dir_with_options(
+            &dst,
+            dotwork_server::dotproj::ActivePreservation::PreserveExisting,
+        )?;
+        return Ok(());
+    }
     if let Some(parent) = dst.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
-    let tmp = dst.with_extension("dotproj.tmp");
+    let tmp = dst.with_extension(format!("dotproj.{}.tmp", std::process::id()));
     std::fs::write(&tmp, bytes).map_err(|e| format!("write {}: {e}", tmp.display()))?;
     std::fs::rename(&tmp, &dst).map_err(|e| format!("rename to {path}: {e}"))?;
     Ok(())
@@ -874,6 +882,7 @@ fn gallery_save(
     session_id: String,
     path: String,
     preview_png_base64: Option<String>,
+    explicit: Option<bool>,
 ) -> Result<(), String> {
     let preview = preview_png_base64.and_then(|b64| {
         let clean = b64.split(',').next_back().unwrap_or(&b64);
@@ -886,7 +895,12 @@ fn gallery_save(
     }
     if dst.is_dir() {
         let archive = DotprojArchive::from_bytes(&bytes)?;
-        archive.write_dir(&dst)?;
+        let preservation = if explicit.unwrap_or(false) {
+            dotwork_server::dotproj::ActivePreservation::ExplicitSave
+        } else {
+            dotwork_server::dotproj::ActivePreservation::PreserveExisting
+        };
+        archive.write_dir_with_options(&dst, preservation)?;
     } else {
         if let Some(parent) = dst.parent() {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;

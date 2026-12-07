@@ -4,9 +4,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use paperclip::serialize::format_expr;
 use paperclip::{
-    extract_discriminated_union, infer_component_interface, ChildNode, ComponentDecl, Document,
-    ElementNode, Expr, NamespaceDecl, PcGraph, PropDecl, RefPath, Span, StyleBlock, TokenDecl,
-    TriggerDecl, TypeDecl, TypeExpr, VariantDecl, VariantKind,
+    apply_graph_op, extract_discriminated_union, infer_component_interface, parse_document,
+    serialize_document, ChildNode, ComponentDecl, Document, ElementNode, Expr, GraphMutationOp,
+    NamespaceDecl, PcGraph, PropDecl, RefPath, Span, StyleBlock, TokenDecl, TriggerDecl, TypeDecl,
+    TypeExpr, VariantDecl, VariantKind,
 };
 
 use crate::protocol::{
@@ -699,6 +700,288 @@ pub fn rename(
         changes.insert(ws.uri_for_path(&file), edits);
     }
 
+    Ok(WorkspaceEdit { changes })
+}
+
+/// Resolve the symbol under cursor into a portable [`paperclip::GraphMutationOp`] suitable for
+/// `DotworkSessionService.RefactorPc`, using `to_rel_path` to convert absolute workspace paths to
+/// session-relative `.pc` paths.
+pub fn rename_graph_op<F>(
+    ws: &mut Workspace,
+    doc_path: &str,
+    pos: Position,
+    new_name: &str,
+    mut to_rel_path: F,
+) -> Result<GraphMutationOp, String>
+where
+    F: FnMut(&str) -> String,
+{
+    if !is_valid_pc_ident(new_name) {
+        return Err(format!("`{new_name}` is not a valid Paperclip identifier"));
+    }
+    let Some((target, _, _)) = resolve_rename_target(ws, doc_path, pos) else {
+        return Err("No renameable Paperclip symbol at cursor".to_string());
+    };
+    let op = match target {
+        RenameTarget::Token {
+            owner_file,
+            ns_path,
+            name,
+        } => GraphMutationOp::RenameToken {
+            file: to_rel_path(&owner_file),
+            namespace_path: ns_path,
+            old_name: name,
+            new_name: new_name.to_string(),
+        },
+        RenameTarget::Component { owner_file, name } => GraphMutationOp::RenameComponent {
+            file: to_rel_path(&owner_file),
+            old_name: name,
+            new_name: new_name.to_string(),
+        },
+        RenameTarget::StyleMixin {
+            owner_file,
+            ns_path,
+            name,
+        } => GraphMutationOp::RenameMixin {
+            file: to_rel_path(&owner_file),
+            namespace_path: ns_path,
+            old_name: name,
+            new_name: new_name.to_string(),
+        },
+        RenameTarget::ComponentVariant {
+            owner_file,
+            component_name,
+            name,
+        } => GraphMutationOp::RenameVariant {
+            file: to_rel_path(&owner_file),
+            component: component_name,
+            old_name: name,
+            new_name: new_name.to_string(),
+        },
+        RenameTarget::DocVariant {
+            owner_file,
+            ns_path,
+            name,
+        } => GraphMutationOp::RenameDocVariant {
+            file: to_rel_path(&owner_file),
+            namespace_path: ns_path,
+            old_name: name,
+            new_name: new_name.to_string(),
+        },
+        RenameTarget::Trigger {
+            owner_file,
+            ns_path,
+            name,
+        } => GraphMutationOp::RenameTrigger {
+            file: to_rel_path(&owner_file),
+            namespace_path: ns_path,
+            old_name: name,
+            new_name: new_name.to_string(),
+        },
+    };
+    Ok(op)
+}
+
+/// Build a full-document `TextEdit` replacing `old_src` with `new_src`.
+fn full_doc_replace_edit(old_src: &str, new_src: String) -> TextEdit {
+    let idx = LineIndex::new(old_src);
+    let end = idx.position_at(old_src, old_src.len());
+    TextEdit {
+        range: Range {
+            start: Position {
+                line: 0,
+                character: 0,
+            },
+            end,
+        },
+        new_text: new_src,
+    }
+}
+
+/// Compute cross-file import rewrites for `workspace/willRenameFiles` using Paperclip's unified
+/// [`GraphMutationOp::RenameFile`] AST engine.
+///
+/// Per the LSP spec, edits to the file being renamed target `old_uri` (applied by the editor
+/// immediately before moving the file on disk), while edits to importers target their own URIs.
+pub fn will_rename_files_edit(
+    ws: &mut Workspace,
+    renames: &[(String, String)],
+) -> Result<WorkspaceEdit, String> {
+    let mut pc_renames: Vec<(String, String)> = Vec::new();
+    for (old_path, new_path) in renames {
+        let old_norm = normalize_path(old_path);
+        let new_norm = normalize_path(new_path);
+        if old_norm.ends_with(".pc") && new_norm.ends_with(".pc") && old_norm != new_norm {
+            pc_renames.push((old_norm, new_norm));
+        }
+    }
+    if pc_renames.is_empty() {
+        return Ok(WorkspaceEdit {
+            changes: BTreeMap::new(),
+        });
+    }
+
+    let anchor = pc_renames[0].0.clone();
+    let files = ws.discover_workspace_pc_files(&anchor);
+    let mut sources: BTreeMap<String, String> = BTreeMap::new();
+    let mut docs: BTreeMap<String, Document> = BTreeMap::new();
+    for file in files {
+        let Ok(src) = ws.read_source(&file) else {
+            continue;
+        };
+        if let Ok(doc) = parse_document(&src, &file) {
+            docs.insert(file.clone(), doc);
+            sources.insert(file, src);
+        }
+    }
+    if docs.is_empty() {
+        return Ok(WorkspaceEdit {
+            changes: BTreeMap::new(),
+        });
+    }
+
+    let mut graph = PcGraph {
+        entry: anchor,
+        documents: docs,
+        ..Default::default()
+    };
+
+    // Track current_path -> original_path so edits to a renamed file target `old_uri`.
+    let mut original_for_current: BTreeMap<String, String> = BTreeMap::new();
+    let mut touched_current: BTreeSet<String> = BTreeSet::new();
+
+    for (old_norm, new_norm) in &pc_renames {
+        if !graph.documents.contains_key(old_norm) {
+            continue;
+        }
+        let op = GraphMutationOp::RenameFile {
+            from_file: old_norm.clone(),
+            to_file: new_norm.clone(),
+        };
+        let outcome = apply_graph_op(&mut graph, &op).map_err(|e| e.to_string())?;
+        let orig = original_for_current
+            .remove(old_norm)
+            .unwrap_or_else(|| old_norm.clone());
+        original_for_current.insert(new_norm.clone(), orig);
+        for f in outcome.changed_files.into_iter().chain(outcome.added_files) {
+            touched_current.insert(f);
+        }
+    }
+
+    let mut changes: BTreeMap<String, Vec<TextEdit>> = BTreeMap::new();
+    for cur_path in touched_current {
+        let Some(doc) = graph.documents.get(&cur_path) else {
+            continue;
+        };
+        let target_path = original_for_current
+            .get(&cur_path)
+            .cloned()
+            .unwrap_or_else(|| cur_path.clone());
+        let Some(old_src) = sources.get(&target_path) else {
+            continue;
+        };
+        let new_src = serialize_document(doc);
+        if new_src != *old_src {
+            changes.insert(
+                ws.uri_for_path(&target_path),
+                vec![full_doc_replace_edit(old_src, new_src)],
+            );
+        }
+    }
+
+    Ok(WorkspaceEdit { changes })
+}
+
+/// Apply an arbitrary [`GraphMutationOp`] (with session-relative paths resolved against `pc_root`)
+/// against the local workspace graph and return an LSP [`WorkspaceEdit`] for every changed file.
+pub fn apply_graph_op_workspace_edit(
+    ws: &mut Workspace,
+    anchor_path: &str,
+    rel_to_abs: impl Fn(&str) -> String,
+    op: &GraphMutationOp,
+) -> Result<WorkspaceEdit, String> {
+    let files = ws.discover_workspace_pc_files(anchor_path);
+    let mut abs_to_rel: BTreeMap<String, String> = BTreeMap::new();
+    let mut rel_to_abs_map: BTreeMap<String, String> = BTreeMap::new();
+    let mut sources: BTreeMap<String, String> = BTreeMap::new();
+    let mut docs: BTreeMap<String, Document> = BTreeMap::new();
+
+    for abs in files {
+        let Ok(src) = ws.read_source(&abs) else {
+            continue;
+        };
+        // Compute relative key matching `rel_to_abs` inverse when possible.
+        let rel = normalize_path(&abs);
+        if let Ok(doc) = parse_document(&src, &rel) {
+            abs_to_rel.insert(abs.clone(), rel.clone());
+            rel_to_abs_map.insert(rel.clone(), abs.clone());
+            docs.insert(rel, doc);
+            sources.insert(abs, src);
+        }
+    }
+
+    // Re-key the graph by session-relative paths if `op.primary_file()` matches `rel_to_abs`.
+    let primary_abs = normalize_path(&rel_to_abs(&op.primary_file()));
+    let use_rel_keys = primary_abs != normalize_path(&op.primary_file()) && sources.contains_key(&primary_abs);
+
+    let (mut graph, key_to_abs): (PcGraph, BTreeMap<String, String>) = if use_rel_keys {
+        // Infer common prefix from `primary_abs` minus `op.primary_file()`.
+        let primary_rel = normalize_path(&op.primary_file());
+        let prefix = primary_abs
+            .strip_suffix(&primary_rel)
+            .unwrap_or("")
+            .to_string();
+        let mut rel_docs = BTreeMap::new();
+        let mut map = BTreeMap::new();
+        for (abs, src) in &sources {
+            if let Some(rel) = abs.strip_prefix(&prefix) {
+                let rel_clean = normalize_path(rel.trim_start_matches('/'));
+                if let Ok(doc) = parse_document(src, &rel_clean) {
+                    rel_docs.insert(rel_clean.clone(), doc);
+                    map.insert(rel_clean, abs.clone());
+                }
+            }
+        }
+        (
+            PcGraph {
+                entry: primary_rel,
+                documents: rel_docs,
+                ..Default::default()
+            },
+            map,
+        )
+    } else {
+        (
+            PcGraph {
+                entry: normalize_path(anchor_path),
+                documents: docs,
+                ..Default::default()
+            },
+            rel_to_abs_map,
+        )
+    };
+
+    let outcome = apply_graph_op(&mut graph, op).map_err(|e| e.to_string())?;
+    let mut changes: BTreeMap<String, Vec<TextEdit>> = BTreeMap::new();
+    for changed in outcome.changed_files {
+        let Some(doc) = graph.documents.get(&changed) else {
+            continue;
+        };
+        let abs = key_to_abs
+            .get(&changed)
+            .cloned()
+            .unwrap_or_else(|| normalize_path(&rel_to_abs(&changed)));
+        let Some(old_src) = sources.get(&abs) else {
+            continue;
+        };
+        let new_src = serialize_document(doc);
+        if new_src != *old_src {
+            changes.insert(
+                ws.uri_for_path(&abs),
+                vec![full_doc_replace_edit(old_src, new_src)],
+            );
+        }
+    }
     Ok(WorkspaceEdit { changes })
 }
 

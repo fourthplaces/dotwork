@@ -22,29 +22,29 @@ Connect the already-shipped `SessionClient.refactorPc` (`pc.refactor`) and `refa
 
 ---
 
-## T2 — Wire `pc-lsp` & VS Code Extension to gRPC `StreamPc` and `RefactorPc`
+## T2 — Wire `pc-lsp` & VS Code Extension to gRPC `StreamPc` and `RefactorPc` *(Landed)*
 **Priority:** P0  
-**Scope:** `libs/rust/paperclip-lsp` (or `pc-lsp`), VS Code extension, `libs/rust/dotwork-server`
+**Scope:** `libs/rust/paperclip-lsp`, `editors/vscode-paperclip`, `libs/rust/dotwork-server`
 
 ### Goal
 Close the loop between external code editors and the live Dotwork Studio canvas using the newly added gRPC RPCs in `libs/rust/dotwork-server/proto/dotwork_session.proto`.
 
 ### Requirements
-- Connect the editor extension to `DotworkSessionService.StreamPc` (bidirectional HTTP/2 gRPC stream) on `didChange` for `.pc` buffers so keystrokes patch the live Shadow DOM canvas sub-millisecond with zero disk churn, committing on save and auto-aborting on buffer close.
-- Back LSP `textDocument/rename` and `workspace/willRenameFiles` with `DotworkSessionService.RefactorPc` (dry-run validation + atomic multi-file commit) so IDE refactors and Studio refactors share one AST engine.
+- [x] Connected `pc-lsp` (`studio_grpc.rs`) and `editors/vscode-paperclip` (`paperclip.grpcEndpoint` / `paperclip.sessionId`) to `DotworkSessionService.StreamPc` (persistent bidirectional HTTP/2 gRPC stream) on `didChange` (`replace`), `didSave` (`commit` + `paperclip/refactorSuggestions` quick-fix toast), and `didClose` (`abort`).
+- [x] Backed LSP `textDocument/rename`, `workspace/willRenameFiles`, and `paperclip/applyRefactor` with `DotworkSessionService.RefactorPc` (dry-run validation + atomic multi-file commit) so IDE and Studio share one AST engine, verified end-to-end in `libs/rust/dotwork-server/tests/lsp_grpc_bridge.rs`.
 
 ---
 
-## T3 — Wire `watch.rs` Disk Watcher to `SessionStore::ingest_external_pc_change`
+## T3 — Wire `watch.rs` Disk Watcher to `SessionStore::ingest_external_pc_change` *(Landed)*
 **Priority:** P1  
-**Scope:** `libs/rust/dotwork-server/src/watch.rs`, `libs/rust/dotwork-server/src/sessions.rs`
+**Scope:** `libs/rust/dotwork-server/src/watch.rs`, `libs/rust/dotwork-server/src/sessions.rs`, `libs/rust/dotwork-server/src/server.rs`, `libs/rust/dotwork-server/src/embedded.rs`
 
 ### Goal
 Route external filesystem changes to `.pc` files (e.g. `git checkout`, external editors saving directly to disk) through `SessionStore::ingest_external_pc_change`.
 
 ### Requirements
-- Replace any raw disk reload path for `.pc` files in `watch.rs` with `ingest_external_pc_change` so SHA-256 self-echo suppression prevents feedback loops when Studio writes to disk.
-- Emit `refactorSuggestions` over the session event stream (`SubscribeEvents` / WebSocket) when an external disk edit renames or removes a referenced symbol.
+- [x] Replace raw disk reload path for `.pc` files owned by active sessions in `watch.rs` with `SessionPcWatcher` / `ingest_external_pc_path` → `ingest_external_pc_change` (wired into both standalone `Server` and `EmbeddedSessionServer`), with SHA-256 self-echo suppression preventing feedback loops when Studio writes to disk.
+- [x] Attach `refactorSuggestions` directly onto emitted `pc_updated` events over the session event stream (`SubscribeEvents` / WebSocket) when an external disk edit renames or removes a referenced symbol.
 
 ---
 
@@ -62,9 +62,12 @@ Adopt the highest-leverage interaction primitives identified from analyzing 17 o
 
 ---
 
-## T5 — Complete Studio UI Self-Hosting & Collapsible Panel Consistency
+## T5 — Complete Studio UI Self-Hosting & Collapsible Panel Consistency *(Landed)*
 **Priority:** P1  
 **Scope:** `libs/ui/src/studio-ui.dotproj/pc/`, `libs/ui/src/views/`, `libs/studio`
+
+### Status
+Unified onto shadow-free `Panel` + `SidebarSectionPanel` primitives across Pages, Layers, Components, and Right Panel (`e590f4a`, `1032bb3`, `2c31a8d`).
 
 ### Goal
 Ensure every Studio sidebar and inspector panel uses one consistent, Paperclip-authored collapsible panel shell.
@@ -89,7 +92,7 @@ Expand fuzzing and static guarantees for complex multi-hop component hierarchies
 
 ---
 
-## T7 — `.dotproj` Fixture Runtime-State Hygiene
+## T7 — `.dotproj` Fixture Runtime-State Hygiene *(Landed)*
 **Priority:** P2  
 **Scope:** `.gitignore`, `designers/dotwork-desktop`, `libs/rust/dotwork-server/src/dotproj.rs`
 
@@ -97,11 +100,12 @@ Expand fuzzing and static guarantees for complex multi-hop component hierarchies
 Prevent opening repo fixture projects (like `libs/ui/src/studio-ui.dotproj`) in Dotwork Desktop from leaving noisy untracked runtime files in `git status`.
 
 ### Requirements
-- Either add `.dotproj` runtime subdirectories (`conversations/`, `room/`, `preview.png`) to `.gitignore` or store ephemeral session state for repo fixtures outside the `.dotproj` source folder, and avoid mutating `project.json` `active` flags on read-only preview switches unless explicitly saved.
+- [x] Ignore exploded `.dotproj` runtime subdirectories/artifacts (`**/*.dotproj/conversations/`, `**/*.dotproj/room/`, `**/*.dotproj/preview.png`) in `.gitignore`.
+- [x] Preserve existing `project.json` `active` flags (`pcEntries[].active`, `activeDesignId`) on implicit exploded-directory autosaves (`write_dir_with_options`), updating them only on explicit user saves (`explicit: true`).
 
 ---
 
-## T8 — Open a Live Session Studio in a Plain Browser Page
+## T8 — Open a Live Session Studio in a Plain Browser Page *(Landed — `47b090d`)*
 **Priority:** P0  
 **Scope:** `designers/dotwork-desktop` (or a new thin host under `designers/`), `libs/studio`
 
@@ -125,7 +129,7 @@ With `dotwork-serve --port 8651` running, opening `…/?open=/path/to/project.do
 
 ---
 
-## T9 — One Stable Server Address for Agents and Views
+## T9 — One Stable Server Address for Agents and Views *(Landed — `47b090d`)*
 **Priority:** P1  
 **Scope:** `libs/rust/dotwork-server/src/embedded.rs`, `designers/dotwork-desktop/src-tauri`, `libs/rust/dotwork-cli`
 
@@ -144,7 +148,7 @@ With the port set, the desktop app and an MCP client list the same sessions in `
 
 ---
 
-## T10 — `session_open` MCP Tool
+## T10 — `session_open` MCP Tool *(Landed — `47b090d`)*
 **Priority:** P2  
 **Scope:** `libs/rust/dotwork-server/src/mcp.rs`
 
@@ -163,7 +167,7 @@ An MCP client can go from a project path to a live session and its Studio URL in
 
 ---
 
-## T11 — Streamable-HTTP MCP Compliance for Notifications
+## T11 — Streamable-HTTP MCP Compliance for Notifications *(Landed — `47b090d`)*
 **Priority:** P2  
 **Scope:** `libs/rust/dotwork-server/src/session_routes.rs` (`mcp_rpc`), `libs/rust/dotwork-server/src/mcp.rs`
 
@@ -238,7 +242,7 @@ A prototype SwiftUI iOS/macOS view connects to a remote `dotwork-server` over Ta
 
 ---
 
-## T14 — Paperclip Gaps Found Converting Real HTML Designs (Fonts, Pseudo-Elements, SVG `text`, CSS Values)
+## T14 — Paperclip Gaps Found Converting Real HTML Designs (Fonts, Pseudo-Elements, SVG `text`, CSS Values) *(Landed)*
 **Priority:** P1  
 **Scope:** `libs/rust/paperclip` (parser, `pc-spec`), `libs/rust/paperclip-html`, `designers/dotwork-desktop` (embed Studio)
 
@@ -257,9 +261,9 @@ The 23 Mothership macOS app mockups were converted from HTML to `.pc` (`fourthpl
 ### Requirements
 - [x] A portable font declaration (e.g. `public font manrope { src: "https://fonts.googleapis.com/css2?family=Manrope:wght@400;600;700" }`, or `@font-face` fields) that `paperclip-html` emits as a `<link>`/`@font-face` in previews and React output, and that the native targets can map to bundled fonts.
 - [x] Element-scoped state and pseudo-element styles, e.g. `style "::placeholder" { color: ... }` or `style variant hovered` on any named descendant, lowered to `.el::placeholder` / `.el:hover`.
-- [ ] A way to write the SVG `text` element (an escape such as `` `text`(x: ...) `` or `svg.text`), without changing what `text "..."` means.
-- [ ] Parse `/` in CSS values and `.5`-style numbers as CSS does; keep them verbatim in the lowered CSS.
-- [ ] Find why the embed Studio draws nothing for these sessions, and fix it or document what a project needs to show its artboards.
+- [x] A way to write the SVG `text` element (`text(...) { ... }`, `text { ... }`, or backtick-escaped `` `text` `` with lossless serializer round-tripping), without changing what `text "..."` means.
+- [x] Parse `/` in CSS values (`font`, `aspect-ratio`, `grid-area`, `rgb(... / ...)`) and `.5`-style leading-dot decimals as CSS does, preserving tokens and emitting valid CSS.
+- [x] Verified `/studio/` embed page renders artboards cleanly for both `studio-ui.dotproj` and `mothership.dotproj` (resolved by shared-WS LiveViews `17c686b` + auto-fit framing `080e569`; also fixed `embed.tsx` fallback engine inference when `engine` is omitted and fixed `studio-workspace.pc` `room.PresenceAvatar` import).
 
 ### Done when
 The Mothership converter drops its workarounds for items 1–4, `design/tools/compare.sh` still reports every board within 0.15% with fonts loaded by the `.pc` files themselves, and `mothership.dotproj` shows its 23 artboards in the embed Studio.
@@ -292,7 +296,7 @@ A small vertical slice (~12 native primitives + `tokens.pc`) compiles a `.pc` sc
 
 ---
 
-## T16 — Unified Right-Panel "Lego-Block" Inspector & Paperclip Control Kit
+## T16 — Unified Right-Panel "Lego-Block" Inspector & Paperclip Control Kit *(Landed — `368d65f`..`179e2c3`)*
 **Priority:** P1  
 **Scope:** `libs/ui/src/studio-ui.dotproj/pc/`, `libs/ui/src/views/panels/`, `libs/stage-protocol`, `libs/rust/paperclip/src/infer.rs`, `libs/studio/src/session/pcInspector.ts`, `libs/particle-host`, `libs/html-host`  
 **Design Doc:** [docs/right-panel-lego-inspector-plan.md](./right-panel-lego-inspector-plan.md)
@@ -370,31 +374,34 @@ Inspecting any styled `.pc` element presents cohesive visual Lego sections (Layo
 
 ---
 
-## T22 — Right Panel Information Architecture Audit (Motion Feel Presets / Output / Triggers)
+## T22 — Right Panel Information Architecture Audit (Motion Feel Presets / Output / Triggers) *(Landed)*
 **Priority:** P2 · **Size:** M  
-**Scope:** `libs/studio/src/containers/RightPanel.tsx`, `libs/ui/src/views/panels/RightDesignerPanel.tsx`
+**Scope:** `libs/studio/src/containers/RightPanel.tsx`, `libs/ui/src/views/panels/RightDesignerPanel.tsx`, `libs/ui/src/views/panels/TriggersPlaybackSection.tsx`, `libs/html-host/src/patcher.ts`
 
 ### Goal
 Audit and declutter what lives in the Right Panel. Sections like *Motion Feel Presets*, *Output*, and *Triggers & Playback* currently feel slopped together and show up even when irrelevant (e.g. on static HTML/Paperclip pages).
 
 ### Done when
-Every Right Panel section is strictly scoped to the active engine & selection context, non-design export/output actions move to the proper chrome/menu location, and remaining sections follow one cohesive visual hierarchy.
+- [x] Removed duplicate `html-variants` `role: 'state'` section from `html-host` so static HTML/Paperclip pages never surface a spurious *Triggers & Playback* section.
+- [x] Upgraded *Triggers & Playback* onto a unified collapsible `SidebarSectionPanel` (`TriggersPlaybackSection`) matching `TransitionSection` and `PcPropertiesPanel`, strictly scoped to active drivers/cues/state controls.
 
 ---
 
-## T23 — Webflow-Style Inline Errors & Diagnostics in the Styles / Inspector Panel
+## T23 — Webflow-Style Inline Errors & Diagnostics in the Styles / Inspector Panel *(Landed)*
 **Priority:** P1 · **Size:** M  
-**Scope:** `libs/studio/src/containers/SessionOverlays.tsx`, `libs/studio/src/containers/RightPanel.tsx`, `libs/ui/src/views/panels/InspectorView.tsx`, `libs/ui/src/studio-ui.dotproj/pc/inspector-controls.pc`
+**Scope:** `libs/stage-protocol/src/protocol.ts`, `libs/studio/src/session/pcDiagnostics.ts`, `libs/studio/src/containers/SessionOverlays.tsx`, `libs/studio/src/containers/RightPanel.tsx`, `libs/ui/src/views/panels/InspectorDiagnosticsBar.tsx`, `libs/ui/src/views/panels/InspectorView.tsx`, `libs/ui/src/views/panels/PcPropertiesPanel.tsx`, `libs/ui/src/studio-ui.dotproj/pc/inspector-controls.pc`
 
 ### Goal
 Move Paperclip errors/warnings closer to where fixes happen: surface a clean diagnostic banner/badge at the top of the Styles/Inspector panel, highlight the exact offending property fields in red with inline hints, and let designers step through and knock out errors one by one (Webflow style).
 
 ### Done when
-Diagnostics affecting the active file/selection appear at the top of the Inspector panel with click-to-jump navigation, offending style/prop rows highlight in red with inline error text and quick-fix hints, and resolving them clears the badge live.
+- [x] Added self-hosted `.pc` primitives (`InspectorDiagnosticsBanner`, `InspectorInlineDiagnostic`, `InspectorDiagStepBtn`, `InspectorDiagItemRow`, and `InspectorRow` `error`/`warning` variants) in `inspector-controls.pc`.
+- [x] Surfaced `InspectorDiagnosticsBar` at the top of Design/Properties tabs with live counts, `‹ 1/N ›` step-through, click-to-jump across files/tabs, and auto-clearing on fix.
+- [x] Attached node-scoped diagnostics directly onto offending structured Inspector controls and raw Style/Attribute rows (`pcDiagnostics.ts`) with red/amber highlights, auto-expanded error sections, and inline error/hint callouts.
 
 ---
 
-## T24 — Redesign Left Sidebar: Unified Tree for Pages & Layers
+## T24 — Redesign Left Sidebar: Unified Tree for Pages & Layers *(Partially Landed — `417b2a7`, `2c31a8d`, `35736c3`)*
 **Priority:** P1 · **Size:** M  
 **Scope:** `libs/ui/src/studio-ui.dotproj/pc/left-sidebar.pc`, `libs/ui/src/views/panels/LeftSidebar.tsx`, `libs/studio/src/containers/LeftPanel.tsx`
 
@@ -406,7 +413,7 @@ Pages renders nested folders and `.pc` files with the shared tree component, Lay
 
 ---
 
-## T25 — Webflow-Style Top Title Bar Redesign
+## T25 — Webflow-Style Top Title Bar Redesign *(Partially Landed — `39ab119`, `f91f886`)*
 **Priority:** P1 · **Size:** M  
 **Scope:** `libs/ui/src/studio-ui.dotproj/pc/stage-chrome.pc`, `libs/ui/src/studio-ui.dotproj/pc/desktop-chrome.pc`, `libs/studio/src/containers/SessionOverlays.tsx`, `libs/ui/src/styles/stage.css`
 
@@ -430,7 +437,7 @@ Chat messages render syntax-colored code blocks, collapsible tool-call/edit summ
 
 ---
 
-## T27 — Design System Consistency Pass: Tokens, Spacing Components & Empty States
+## T27 — Design System Consistency Pass: Tokens, Spacing Components & Empty States *(Partially Landed — `ff2df6d`, `43c7b40`)*
 **Priority:** P2 · **Size:** M *(Empty states are a Quick Win)*  
 **Scope:** `libs/ui/src/studio-ui.dotproj/pc/tokens.pc`, `libs/ui/src/studio-ui.dotproj/pc/primitives.pc`, `libs/ui/src/studio-ui.dotproj/pc/inspector-controls.pc`, `libs/ui/src/views/`
 
@@ -591,24 +598,20 @@ Make native Swift 6 + SwiftUI verification first-class in both the CLI and a sta
 
 ---
 
-## T35 — Framer-Style Reusable Cross-Platform Typography Inspector (Text Selection + Style Presets)
+## T35 — Framer-Style Reusable Cross-Platform Typography Inspector (Text Selection + Style Presets) *(Landed)*
 **Priority:** P2 · **Size:** M  
-**Scope:** `examples/paperclip/typography-panel-mockup.pc`, `libs/html-host/src/htmlStyleSchema.ts`, `libs/ui/src/studio-ui.dotproj/pc/inspector-controls.pc`, `libs/ui/src/views/panels/InspectorView.tsx`, `libs/studio/src/containers/RightPanel.tsx`, `libs/rust/paperclip-native/src/{swift,compose}.rs`
+**Scope:** `libs/rust/paperclip/src/{mutate,infer}.rs`, `libs/rust/paperclip-html/src/css.rs`, `libs/rust/paperclip-native/src/{typography,swift,compose}.rs`, `libs/stage-protocol/src/paperclip.ts`, `libs/html-host/src/htmlStyleSchema.ts`, `libs/studio/src/containers/RightPanel.tsx`
 
 ### Goal
-Wire up a single, reusable Framer-inspired **Typography** inspector component in the Right Sidebar that works natively when selecting `text` nodes (currently short-circuited by `if (node.kind === 'text') return []` in `htmlStyleSchema.ts`) as well as text-bearing containers, backed by a platform-agnostic Typography model portable across Web (HTML/CSS), Apple (SwiftUI), and Android (Jetpack Compose).
+Wire up a single, reusable Framer-inspired **Typography** inspector component in the Right Sidebar that works natively when selecting `text` nodes as well as text-bearing containers, backed by a platform-agnostic Typography model portable across Web (HTML/CSS), Apple (SwiftUI), and Android (Jetpack Compose).
 
 ### Design Reference
 - 4-artboard Paperclip mockup: `examples/paperclip/typography-panel-mockup.pc` (`TextSelectedPanel`, `TextStylePickerPopover`, `TypographyExpandedMore`, `CrossPlatformTargetMap`).
 
 ### Requirements
-- **Enable `text` node styling in the Right Sidebar:** Remove the `node.kind === 'text'` early return in `buildHtmlStyleSections` (Paperclip's `ChildNode::Text` AST, evaluator, and CSS compiler already support `style { ... }` blocks with zero DSL changes). Selecting a `text` node shows focused `Content` + `Typography` controls (inheriting parent container font defaults as provenance until overridden).
-- **Framer 2-column Typography UI (`inspector-controls.pc` + `InspectorView.tsx`):**
-  - Primary rows (`74px` label | compact `28px` control): **Style** (reusable Text Style preset pill + `+ Style`), **Font** (with token autocomplete), **Weight**, **Color** (swatch + Figma Color Picker popover), **Size** (scrubbable number + inline slider), **Letter**, **Line**, and 4-way **Align** segmented control.
-  - Progressive disclosure `Decoration, Case & Truncate` tray: **Case** (`— | AA | aa | Aa`), **Italic** (`Normal | Italic`), **Decor** (`None | U | S`), and **Max Lines / Ellipsis** (`lineClamp`).
-  - Clear token (violet) and local-override (blue + `↺ Reset`) provenance states.
-- **Reusable Text Styles backed by Paperclip `style` mixins:** Popover listing project typography mixins (`Display / Hero`, `Heading / H2`, `Body / Regular`, etc.) with live `Aa` preview and `family · size · weight · line` summary, supporting Apply (`style extends`), `+ New Style`, and `Detach` with zero DSL changes.
-- **Cross-platform native emission (`paperclip-native`):** Emit portable typography declarations (`font` family/size/weight/lineHeight/letterSpacing, `color`, `textAlign`, `fontStyle`, `textDecoration`, `textTransform`, `lineClamp`) cleanly to SwiftUI (`.font`, `.kerning`, `.lineSpacing`, `.foregroundStyle`, `.multilineTextAlignment`, `.italic`, `.underline`, `.textCase`, `.lineLimit`) and Jetpack Compose (`TextStyle`, `maxLines`, `TextOverflow.Ellipsis`).
+- [x] **Enable `text` node styling in the Right Sidebar:** Removed the `node.kind === 'text'` early return in `buildHtmlStyleSections` and extended `paperclip::mutate` (`find_styled_node_styles_mut`) so style declarations and `SetStyleExtends` mutate `ChildNode::Text` nodes with algebraic undo. Selecting a `text` node renders focused `Content` + `Typography` controls (suppressing the duplicate legacy text input in `RightPanel.tsx`).
+- [x] **Reusable Text Styles & Max Lines (`line-clamp`):** Added `InferredStyleMixin` (`styleMixins`) on `GraphInterface`, `MutationOp::SetStyleExtends` (`setStyleExtends`) for applying/switching/detaching typography `style` mixins (`style extends <mixin>`), and `line-clamp` (`Max Lines`) with `-webkit-box` CSS expansion in `paperclip-html` + 0ms live DOM preview in `htmlStyleSchema.ts`.
+- [x] **Cross-platform native emission (`paperclip-native`):** Added shared `typography.rs` mixin-aware extractor and emitted portable typography declarations (`font` family/size/weight/lineHeight/letterSpacing, `color`, `textAlign`, `fontStyle`, `textDecoration`, `textTransform`, `lineClamp`) to SwiftUI (`.font`, `.fontWeight`, `.foregroundStyle`, `.kerning`, `.lineSpacing`, `.multilineTextAlignment`, `.italic`, `.underline`, `.strikethrough`, `.textCase`, `.lineLimit` — verified with Swift 6 `swiftc -typecheck`) and Jetpack Compose (`TextStyle`, `maxLines`, `TextOverflow.Ellipsis`, conditional imports).
 
 ### Done when
 Selecting any `text` node in Studio opens the Framer-style `Content` + `Typography` right-sidebar view, reusable Text Styles apply/create/detach cleanly via Paperclip `style` mixins with live provenance, and the exact same typography declarations emit cleanly across Web, SwiftUI, and Jetpack Compose.

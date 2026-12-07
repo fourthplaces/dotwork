@@ -162,6 +162,10 @@ pub struct Session {
     pub awareness: AwarenessState,
     pub staging: StagingSet,
     pub reconciler: SessionReconciler,
+    /// Bounded history of recent Studio-authored `.pc` SHA-256 digests per relative `.pc` path,
+    /// used to suppress both self-echoes and stale-disk ABA reverts when disk flushes lag behind
+    /// rapid Studio commits (A -> B in memory while flush A arrives on disk).
+    pub recent_studio_pc_hashes: BTreeMap<String, std::collections::VecDeque<String>>,
     last_style_id: Option<String>,
 }
 
@@ -173,6 +177,8 @@ pub struct SessionSummaryInfo {
     pub rev: u64,
     pub active_design_id: String,
     pub design_count: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_path: Option<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -202,6 +208,20 @@ pub struct ProjectSourcesListing {
     pub sources: Vec<ProjectSourceItem>,
     pub suggestions: StyleSuggestionSet,
     pub files: BTreeMap<String, Vec<u8>>,
+}
+
+/// Disk `.pc` watching target for an active filesystem-backed session.
+#[derive(Clone, Debug)]
+pub struct WatchedPcTarget {
+    pub session_id: String,
+    pub root_dir: PathBuf,
+    pub canonical_root_dir: PathBuf,
+    pub only_rel_paths: Option<Vec<String>>,
+}
+
+fn has_parent_dir_component(path: &Path) -> bool {
+    path.components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
 }
 
 /// Outcome of writing & validating a `.pc` source file inside a session.
@@ -872,6 +892,9 @@ impl SessionStore {
                     .and_then(|tid| self.resolve_pc_file_for_target(session_id, tid))
             })
             .or_else(|| {
+                if target_id.is_none() {
+                    return None;
+                }
                 let now = now_epoch_ms();
                 let guard = self.sessions.read().expect("session lock");
                 guard.get(session_id).and_then(|s| {
@@ -1044,6 +1067,10 @@ impl SessionStore {
                 rev: s.rev,
                 active_design_id: s.active_design_id.clone(),
                 design_count: s.designs.len(),
+                source_path: s
+                    .source_path
+                    .as_ref()
+                    .map(|p| p.to_string_lossy().to_string()),
             })
             .collect();
         out.sort_by(|a, b| a.session_id.cmp(&b.session_id));
@@ -1368,6 +1395,7 @@ impl SessionStore {
             awareness: AwarenessState::default(),
             staging: StagingSet::default(),
             reconciler: SessionReconciler::new(),
+            recent_studio_pc_hashes: BTreeMap::new(),
             last_style_id: None,
         };
         let initial_meta = session.capture_meta();
@@ -2795,13 +2823,14 @@ impl SessionStore {
                     let graph_before = paperclip::PcGraph {
                         entry: paperclip::semantic::normalize_path(clean),
                         documents: docs,
+                        ..Default::default()
                     };
                     paperclip::suggest_graph_refactors(&graph_before, clean, &new_doc)
                 })
                 .unwrap_or_default()
         };
         let label = format!("Edited pc/{clean}");
-        let outcome = self.reconcile_batch(
+        let outcome = self.reconcile_batch_core(
             session_id,
             actor,
             &label,
@@ -2811,13 +2840,16 @@ impl SessionStore {
                 content: content.to_string(),
             }],
             policy,
+            None,
+            None,
+            true,
+            refactor_suggestions,
         )?;
         match outcome.status {
             ReconcileStatus::Committed { .. } => {
-                let mut write_out = outcome.write_outcome.ok_or_else(|| {
+                let write_out = outcome.write_outcome.ok_or_else(|| {
                     format!("Reconciler did not produce WritePcOutcome for pc/{clean}.")
                 })?;
-                write_out.refactor_suggestions = refactor_suggestions;
                 Ok(write_out)
             }
             ReconcileStatus::Blocked { conflicts } => {
@@ -2833,9 +2865,153 @@ impl SessionStore {
         }
     }
 
+    /// Disk `.pc` roots for all open sessions backed by a filesystem path (exploded `.dotproj`,
+    /// single `.pc` file, or folder). Used by [`crate::watch`] to poll external `.pc` edits and
+    /// route them through [`Self::ingest_external_pc_change`].
+    /// List all filesystem-backed sessions and the `.pc` roots/files they own so `watch.rs` can
+    /// poll them and route external edits through [`Self::ingest_external_pc_change`].
+    /// Performs all filesystem `stat` calls OUTSIDE the `sessions` read lock and avoids cloning
+    /// file contents when listing single-file session paths.
+    pub fn watched_pc_targets(&self) -> Vec<WatchedPcTarget> {
+        let snapshots: Vec<(String, PathBuf, Vec<String>)> = {
+            let guard = self.sessions.read().expect("session lock");
+            guard
+                .iter()
+                .filter_map(|(session_id, s)| {
+                    let src_path = s.source_path.as_ref()?.clone();
+                    let pc_paths: Vec<String> = s
+                        .workspace
+                        .list_all()
+                        .into_iter()
+                        .filter_map(|e| e.path.strip_prefix("pc/").map(str::to_string))
+                        .collect();
+                    Some((session_id.clone(), src_path, pc_paths))
+                })
+                .collect()
+        };
+
+        let mut out = Vec::new();
+        for (session_id, src_path, pc_paths) in snapshots {
+            let push_target = |out: &mut Vec<WatchedPcTarget>,
+                               session_id: String,
+                               root_dir: PathBuf,
+                               only_rel_paths: Option<Vec<String>>| {
+                let canonical_root_dir =
+                    std::fs::canonicalize(&root_dir).unwrap_or_else(|_| root_dir.clone());
+                out.push(WatchedPcTarget {
+                    session_id,
+                    root_dir,
+                    canonical_root_dir,
+                    only_rel_paths,
+                });
+            };
+            if src_path.is_dir() && src_path.join("project.json").is_file() {
+                push_target(&mut out, session_id, src_path.join("pc"), None);
+            } else if src_path.is_file()
+                && src_path.extension().and_then(OsStr::to_str) == Some("pc")
+            {
+                if let Some(parent) = src_path.parent() {
+                    push_target(&mut out, session_id, parent.to_path_buf(), Some(pc_paths));
+                }
+            } else if src_path.is_dir() {
+                let pc_sub = src_path.join("pc");
+                let root_dir = if pc_sub.is_dir() { pc_sub } else { src_path };
+                push_target(&mut out, session_id, root_dir, None);
+            }
+        }
+        out
+    }
+
+    /// Return `true` if `abs_path` is a `.pc` file owned by at least one active session target
+    /// (without reading disk content or mutating session state).
+    pub fn owns_external_pc_path_with_targets(
+        abs_path: &Path,
+        targets: &[WatchedPcTarget],
+    ) -> bool {
+        if abs_path.extension().and_then(OsStr::to_str) != Some("pc") {
+            return false;
+        }
+        let abs_canon = std::fs::canonicalize(abs_path).unwrap_or_else(|_| abs_path.to_path_buf());
+        for target in targets {
+            let Ok(rel_os) = abs_canon.strip_prefix(&target.canonical_root_dir) else {
+                continue;
+            };
+            if has_parent_dir_component(rel_os) {
+                continue;
+            }
+            let rel = rel_os.to_string_lossy().replace('\\', "/");
+            if rel.is_empty() {
+                continue;
+            }
+            if let Some(ref allowed) = target.only_rel_paths {
+                if !allowed.iter().any(|p| p == &rel) {
+                    continue;
+                }
+            }
+            return true;
+        }
+        false
+    }
+
+    /// Route an absolute disk `.pc` path through [`Self::ingest_external_pc_change`] using a
+    /// pre-fetched slice of [`WatchedPcTarget`]s (avoiding redundant scans inside tight loops).
+    pub fn ingest_external_pc_path_with_targets(
+        &self,
+        abs_path: &Path,
+        targets: &[WatchedPcTarget],
+    ) -> bool {
+        if abs_path.extension().and_then(OsStr::to_str) != Some("pc") {
+            return false;
+        }
+        let abs_canon = std::fs::canonicalize(abs_path).unwrap_or_else(|_| abs_path.to_path_buf());
+        let mut matched = false;
+        let mut cached_content: Option<String> = None;
+        for target in targets {
+            let Ok(rel_os) = abs_canon.strip_prefix(&target.canonical_root_dir) else {
+                continue;
+            };
+            if has_parent_dir_component(rel_os) {
+                continue;
+            }
+            let rel = rel_os.to_string_lossy().replace('\\', "/");
+            if rel.is_empty() {
+                continue;
+            }
+            if let Some(ref allowed) = target.only_rel_paths {
+                if !allowed.iter().any(|p| p == &rel) {
+                    continue;
+                }
+            }
+            matched = true;
+            if cached_content.is_none() {
+                cached_content = std::fs::read_to_string(abs_path).ok();
+            }
+            if let Some(ref content) = cached_content {
+                let _ = self.ingest_external_pc_change(&target.session_id, &rel, content);
+            }
+        }
+        matched
+    }
+
+    /// Route an absolute disk `.pc` path through [`Self::ingest_external_pc_change`] for every
+    /// active session that owns it. Returns `true` if at least one session matched (so legacy raw
+    /// disk reload paths can skip `.pc` files already governed by `SessionStore`).
+    pub fn ingest_external_pc_path(&self, abs_path: &Path) -> bool {
+        if abs_path.extension().and_then(OsStr::to_str) != Some("pc") {
+            return false;
+        }
+        let targets = self.watched_pc_targets();
+        self.ingest_external_pc_path_with_targets(abs_path, &targets)
+    }
+
     /// Ingest an external disk edit to `pc/<rel_path>` (VS Code save, `git checkout`, etc.)
-    /// into the authoritative Studio session with SHA-256 self-echo suppression.
-    /// Returns `Ok(None)` when disk content matches Studio's current committed content.
+    /// into the authoritative Studio session with ordered SHA-256 self-echo and stale-disk ABA
+    /// suppression:
+    /// - When disk matches Studio's current committed source, the pending Studio hash frontier for
+    ///   this file is cleared (confirming disk caught up, so any subsequent legitimate external
+    ///   revert via `git checkout` or IDE undo IS ingested).
+    /// - When disk matches an older hash still in the pending Studio frontier (before disk caught
+    ///   up), entries up through that hash are drained and the stale flush is suppressed.
     pub fn ingest_external_pc_change(
         &self,
         session_id: &str,
@@ -2843,22 +3019,44 @@ impl SessionStore {
         content: &str,
     ) -> Result<Option<WritePcOutcome>, String> {
         let clean = rel_path.trim_start_matches('/').trim_start_matches("pc/");
-        if clean.is_empty() || clean.contains("..") {
+        if clean.is_empty() || has_parent_dir_component(Path::new(clean)) {
             return Err(format!("Invalid .pc path \"{rel_path}\"."));
         }
-        let is_same = {
-            let guard = self.sessions.read().expect("session lock");
+        let incoming_hash = crate::dotproj::sha256_hex(content.as_bytes());
+        let is_echo_or_stale = {
+            let mut guard = self.sessions.write().expect("session lock");
             let s = guard
-                .get(session_id)
+                .get_mut(session_id)
                 .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
-            s.workspace
+            let matches_current = s
+                .workspace
                 .read_text(&format!("pc/{clean}"))
                 .is_some_and(|existing| {
-                    crate::dotproj::sha256_hex(existing.as_bytes())
-                        == crate::dotproj::sha256_hex(content.as_bytes())
-                })
+                    crate::dotproj::sha256_hex(existing.as_bytes()) == incoming_hash
+                });
+            if matches_current {
+                // Disk caught up to Studio's current committed state: clear pending frontier so
+                // future legitimate external reverts (e.g. `git checkout` back to an older state)
+                // are never mistakenly treated as stale flushes.
+                s.recent_studio_pc_hashes.remove(clean);
+                true
+            } else if let Some(hist) = s.recent_studio_pc_hashes.get_mut(clean) {
+                if let Some(pos) = hist.iter().position(|h| h == &incoming_hash) {
+                    // Disk reported an earlier in-flight Studio commit before catching up to head.
+                    // Drain up through `pos` so even older flushes cannot replay either.
+                    hist.drain(..=pos);
+                    if hist.is_empty() {
+                        s.recent_studio_pc_hashes.remove(clean);
+                    }
+                    true
+                } else {
+                    false
+                }
+            } else {
+                false
+            }
         };
-        if is_same {
+        if is_echo_or_stale {
             return Ok(None);
         }
         let outcome = self.write_pc_file_reconciled(
@@ -2934,6 +3132,7 @@ impl SessionStore {
                 paperclip::PcGraph {
                     entry,
                     documents: docs,
+                    ..Default::default()
                 },
                 s.rev,
                 snap,
@@ -3102,6 +3301,34 @@ impl SessionStore {
         reverts_tx_id: Option<String>,
         mark_undone: Option<(String, bool)>,
         emit_tx_event: bool,
+    ) -> Result<ReconcileOutcome, String> {
+        self.reconcile_batch_core(
+            session_id,
+            actor,
+            label,
+            base_rev,
+            ops,
+            policy,
+            reverts_tx_id,
+            mark_undone,
+            emit_tx_event,
+            Vec::new(),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn reconcile_batch_core(
+        &self,
+        session_id: &str,
+        actor: Actor,
+        label: &str,
+        base_rev: Option<u64>,
+        ops: Vec<StateOp>,
+        policy: ConflictPolicy,
+        reverts_tx_id: Option<String>,
+        mark_undone: Option<(String, bool)>,
+        emit_tx_event: bool,
+        refactor_suggestions: Vec<paperclip::RefactorSuggestion>,
     ) -> Result<ReconcileOutcome, String> {
         if ops.is_empty() {
             return Err("reconcile_batch requires at least one StateOp.".to_string());
@@ -3296,6 +3523,8 @@ impl SessionStore {
                         WorkspaceTransaction::new(actor.id.clone(), actor.history_by(), label);
                     tx.style_id = s.last_style_id.clone();
                     let mut changed_paths = Vec::new();
+                    let mut committed_pc_hashes: Vec<(String, String)> = Vec::new();
+                    let mut touched_pc_paths: Vec<String> = Vec::new();
                     for (clean, doc) in &staged_pc {
                         let full = format!("pc/{clean}");
                         let target = doc.effective_target().to_string();
@@ -3315,9 +3544,17 @@ impl SessionStore {
                                 active: false,
                             });
                         }
+                        let serialized = paperclip::serialize_document(doc);
+                        touched_pc_paths.push(clean.clone());
+                        if actor.id != "tool:fs-watch" {
+                            committed_pc_hashes.push((
+                                clean.clone(),
+                                crate::dotproj::sha256_hex(serialized.as_bytes()),
+                            ));
+                        }
                         tx.ops.push(DocOp::PutText {
                             path: full.clone(),
-                            content: paperclip::serialize_document(doc),
+                            content: serialized,
                             media_type: None,
                             retention: Some(RetentionPolicy::Versioned),
                         });
@@ -3344,6 +3581,13 @@ impl SessionStore {
                                 });
                             }
                         }
+                        touched_pc_paths.push(clean.clone());
+                        if actor.id != "tool:fs-watch" {
+                            committed_pc_hashes.push((
+                                clean.clone(),
+                                crate::dotproj::sha256_hex(raw.as_bytes()),
+                            ));
+                        }
                         tx.ops.push(DocOp::PutText {
                             path: full.clone(),
                             content: raw.clone(),
@@ -3355,12 +3599,36 @@ impl SessionStore {
                     for clean in &staged_pc_removed {
                         let full = format!("pc/{clean}");
                         s.pc_entries.retain(|e| e.path != *clean);
+                        touched_pc_paths.push(clean.clone());
                         tx.ops.push(DocOp::Delete { path: full.clone() });
                         changed_paths.push(full);
                     }
                     tx.next_meta = Some(s.capture_meta());
                     let commit = s.workspace.commit(tx)?;
                     s.rev = commit.rev;
+
+                    // Update pending Studio hash frontier ONLY AFTER `workspace.commit` succeeded.
+                    if actor.id == "tool:fs-watch" {
+                        for clean in touched_pc_paths {
+                            s.recent_studio_pc_hashes.remove(&clean);
+                        }
+                    } else {
+                        for clean in &staged_pc_removed {
+                            s.recent_studio_pc_hashes.remove(clean);
+                        }
+                        for (clean, h) in committed_pc_hashes {
+                            let hist = s
+                                .recent_studio_pc_hashes
+                                .entry(clean)
+                                .or_default();
+                            if hist.back() != Some(&h) {
+                                hist.push_back(h);
+                                while hist.len() > 16 {
+                                    hist.pop_front();
+                                }
+                            }
+                        }
+                    }
 
                     let report = if changed_paths.is_empty() {
                         ReactorReport::default()
@@ -3413,7 +3681,7 @@ impl SessionStore {
                             html_patches_by_canvas: report.html_patches_by_canvas,
                             mounted_artifacts_updated: report.mounted_artifacts_updated,
                             nodes: report.nodes,
-                            refactor_suggestions: Vec::new(),
+                            refactor_suggestions: refactor_suggestions.clone(),
                         })
                     };
                     let mut all_events = report.events;
@@ -3438,7 +3706,16 @@ impl SessionStore {
         };
 
         for ev in &reactor_events {
-            self.emit(session_id, &ev.event_type, rev, ev.payload.clone());
+            let mut payload = ev.payload.clone();
+            if ev.event_type == "pc_updated" && !refactor_suggestions.is_empty() {
+                if let Some(obj) = payload.as_object_mut() {
+                    obj.insert(
+                        "refactorSuggestions".to_string(),
+                        json!(&refactor_suggestions),
+                    );
+                }
+            }
+            self.emit(session_id, &ev.event_type, rev, payload);
         }
         match &status {
             ReconcileStatus::Committed {
@@ -4921,7 +5198,11 @@ public component {comp_name} {{\n\
                     "diagnostics": diagnostics,
                     "htmlOutput": batch.html_output,
                     "htmlOutputsByCanvas": batch.html_outputs_by_canvas,
-                    "htmlPatches": batch.html_patches,
+                    "htmlPatches": if batch.html_patches_by_canvas.is_empty() {
+                        batch.html_patches
+                    } else {
+                        None
+                    },
                     "htmlPatchesByCanvas": batch.html_patches_by_canvas,
                     "mountedArtifactsUpdated": mounted_artifacts_updated,
                     "liveEnvelopes": batch.live_envelopes,

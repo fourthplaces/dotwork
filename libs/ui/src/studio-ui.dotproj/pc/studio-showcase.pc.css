@@ -2783,6 +2783,30 @@
   opacity: 0.9;
 }
 
+._pc_InspectorRow_div_44303dbf_0.v-error {
+  background: rgba(244, 63, 94, 0.1);
+  border: 1px solid rgba(244, 63, 94, 0.42);
+  padding: var(--space02, 4px) var(--space02, 4px) var(--space02, 4px) var(--space02, 4px);
+  border-radius: var(--radiusMd, 8px);
+}
+
+:host([data-pc-variant~="light"]) ._pc_InspectorRow_div_44303dbf_0.v-error, [data-pc-variant~="light"] ._pc_InspectorRow_div_44303dbf_0.v-error {
+  background: rgba(244, 63, 94, 0.08);
+  border: 1px solid rgba(225, 29, 72, 0.34);
+}
+
+._pc_InspectorRow_div_44303dbf_0.v-warning {
+  background: rgba(245, 158, 11, 0.09);
+  border: 1px solid rgba(245, 158, 11, 0.38);
+  padding: var(--space02, 4px) var(--space02, 4px) var(--space02, 4px) var(--space02, 4px);
+  border-radius: var(--radiusMd, 8px);
+}
+
+:host([data-pc-variant~="light"]) ._pc_InspectorRow_div_44303dbf_0.v-warning, [data-pc-variant~="light"] ._pc_InspectorRow_div_44303dbf_0.v-warning {
+  background: rgba(245, 158, 11, 0.1);
+  border: 1px solid rgba(217, 119, 6, 0.32);
+}
+
 ._pc_InspectorSection_section_def30304_0 {
   background: var(--surface, #121216);
   border-bottom: 1px solid var(--border, #24242c);

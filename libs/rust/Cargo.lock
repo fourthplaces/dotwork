@@ -776,6 +776,7 @@ dependencies = [
  "paperclip-engine",
  "paperclip-html",
  "paperclip-live",
+ "paperclip-lsp",
  "prost",
  "reqwest",
  "serde",
@@ -2180,8 +2181,13 @@ version = "0.1.0"
 dependencies = [
  "dotwork-paperclip",
  "paperclip",
+ "prost",
  "serde",
  "serde_json",
+ "tokio",
+ "tokio-stream",
+ "tonic",
+ "tonic-build",
 ]
 
 [[package]]

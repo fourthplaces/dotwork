@@ -1161,6 +1161,7 @@ dependencies = [
  "paperclip",
  "paperclip-engine",
  "paperclip-html",
+ "paperclip-native",
  "serde",
  "serde_json",
 ]
@@ -3102,6 +3103,13 @@ dependencies = [
  "paperclip",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "paperclip-native"
+version = "0.1.0"
+dependencies = [
+ "paperclip",
 ]
 
 [[package]]

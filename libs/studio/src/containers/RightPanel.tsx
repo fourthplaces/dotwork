@@ -1,11 +1,13 @@
 import {
   DesignPopover,
-  InspectorView,
+  InspectorDiagnosticsBar,
   PcPropertiesPanel,
   RightDesignerPanel,
   StatesSection,
   TransitionSection,
+  TriggersPlaybackSection,
   type EntityStatesScope,
+  type InspectorDiagnosticEntry,
   type LiveChatOptionsProps,
   type PcInspectorAttrItem,
   type PcInspectorDiagnosticItem,
@@ -18,6 +20,13 @@ import {
 import type { InspectorControlValue } from '@dotwork/stage-protocol';
 import { summarizeVariationChanges } from '../session/agentUi.ts';
 import { resolveCanonicalColorTokenTarget } from '../session/pcColorTokens.ts';
+import {
+  attachDiagnosticsToSections,
+  collectInspectorDiagnostics,
+  isPropDiagnosticCode,
+  matchAttrDiagnostic,
+  matchStyleDiagnostic,
+} from '../session/pcDiagnostics.ts';
 import type { PcEvaluatedValue, PcExpr, PcMutationOp, PcProjectIndex } from '../session/types.ts';
 import { useDotwork, useSend } from '../app/hooks.ts';
 
@@ -127,6 +136,7 @@ export function RightPanel(props: {
   const morphAlpha = useDotwork((s) => s.stage.morphAlpha);
   const pcInspectedNode = useDotwork((s) => s.stage.pcInspectedNode);
   const pcInterface = useDotwork((s) => s.stage.pcInterface);
+  const workspacePcDiagnostics = useDotwork((s) => s.stage.pcDiagnostics);
   const pcTree = useDotwork((s) => s.session.pcTree);
   const pcPages = useDotwork((s) => s.session.pcPages);
   const stageRects = useDotwork((s) => s.stage.rects);
@@ -241,10 +251,10 @@ export function RightPanel(props: {
     isEntityScope ? `Transition · ${scope.entity.name}` : 'Transition';
 
   const crossingFlash = lastCueFlash?.source === 'crossing';
+  const playbackDrivers = playtest?.drivers ?? [];
+  const playbackCues = playtest?.cues ?? [];
   const hasPlaybackSection =
-    stateSections.length > 0 ||
-    (playtest?.drivers?.length ?? 0) > 0 ||
-    (playtest?.cues?.length ?? 0) > 0;
+    stateSections.length > 0 || playbackDrivers.length > 0 || playbackCues.length > 0;
 
   const docVariants = pcInterface?.docVariants ?? [];
   const baseVariants = playtest?.variants ?? [];
@@ -306,71 +316,18 @@ export function RightPanel(props: {
 
   const dialsFooter =
     playtest && hasPlaybackSection ? (
-      <section className="dw-insp-section" data-testid="design-triggers-section">
-        <div className="dw-insp-section-title">Triggers &amp; Playback</div>
-        {stateSections.length > 0 ? (
-          <InspectorView
-            sections={stateSections}
-            onChange={handleInspectorChange}
-          />
-        ) : null}
-        {(playtest.drivers?.length ?? 0) > 0 || (playtest.cues?.length ?? 0) > 0 ? (
-          <div className="dw-insp-controls">
-            {(playtest.drivers ?? []).map((driver) => {
-              const pct = Math.round(Math.max(0, Math.min(1, driver.value)) * 100);
-              return (
-                <div key={driver.id} className="dw-insp-row dw-insp-row--stack">
-                  <div className="dw-insp-label-row">
-                    <span className="dw-insp-label-wrap">
-                      <span className="dw-insp-label">{driver.label}</span>
-                      {crossingFlash ? (
-                        <span className="dw-playtest-cross-dot" title="Driver threshold crossed" />
-                      ) : null}
-                    </span>
-                    <span className="dw-insp-val">{pct}%</span>
-                  </div>
-                  <input
-                    type="range"
-                    className="dw-insp-slider"
-                    min={0}
-                    max={1}
-                    step={0.01}
-                    value={driver.value}
-                    aria-label={driver.label}
-                    data-testid={`design-driver-${driver.id}`}
-                    onChange={(e) =>
-                      send({
-                        type: 'ui/driverChanged',
-                        driver: driver.id,
-                        value: Number(e.target.value),
-                      })
-                    }
-                  />
-                </div>
-              );
-            })}
-
-            {(playtest.cues ?? []).length > 0 ? (
-              <div className="dw-wb-btn-row">
-                {playtest.cues.map((cue) => {
-                  const flashed = lastCueFlash?.cueId === cue.id;
-                  return (
-                    <button
-                      key={cue.id}
-                      type="button"
-                      className={`dw-wb-btn${flashed ? ' dw-wb-btn--active' : ''}`}
-                      data-testid={`design-cue-${cue.id}`}
-                      onClick={() => send({ type: 'ui/cueFired', cueId: cue.id })}
-                    >
-                      {cue.label}
-                    </button>
-                  );
-                })}
-              </div>
-            ) : null}
-          </div>
-        ) : null}
-      </section>
+      <TriggersPlaybackSection
+        stateSections={stateSections}
+        drivers={playbackDrivers}
+        cues={playbackCues}
+        crossingFlash={crossingFlash}
+        flashedCueId={lastCueFlash?.cueId ?? null}
+        onInspectorChange={handleInspectorChange}
+        onDriverChange={(driver, value) =>
+          send({ type: 'ui/driverChanged', driver, value })
+        }
+        onFireCue={(cueId) => send({ type: 'ui/cueFired', cueId })}
+      />
     ) : undefined;
 
   const activePopoverNode =
@@ -462,7 +419,8 @@ export function RightPanel(props: {
     };
   });
 
-  const pcDiagnostics: PcInspectorDiagnosticItem[] = (pcInspectedNode?.diagnostics ?? []).map(
+  const rawNodeDiagnostics = pcInspectedNode?.diagnostics ?? [];
+  const pcDiagnostics: PcInspectorDiagnosticItem[] = rawNodeDiagnostics.map(
     (d) => ({
       severity:
         d.severity === 'error' ? 'error' : d.severity === 'info' ? 'info' : 'warning',
@@ -473,17 +431,49 @@ export function RightPanel(props: {
     }),
   );
 
+  const annotatedDesignSections = attachDiagnosticsToSections(designSections, rawNodeDiagnostics);
+  const annotatedPropertiesSections = attachDiagnosticsToSections(
+    propertiesSections,
+    rawNodeDiagnostics,
+  );
+  const inspectorDiagnostics = collectInspectorDiagnostics(
+    workspacePcDiagnostics,
+    activeEntryFile,
+    rawNodeDiagnostics,
+  );
+
+  const handleJumpToDiagnostic = (item: InspectorDiagnosticEntry) => {
+    const activeNorm = (activeEntryFile ?? '').trim().replace(/^\/+/, '').replace(/^pc\//, '');
+    if (item.file && item.file !== activeNorm && props.onSelectPcPage) {
+      props.onSelectPcPage(item.rawFile || item.file);
+    }
+    send({
+      type: 'ui/rightTabSelected',
+      tab: isPropDiagnosticCode(item.code) ? 'properties' : 'design',
+    });
+  };
+
+  const diagnosticsBanner =
+    inspectorDiagnostics.length > 0 ? (
+      <InspectorDiagnosticsBar
+        diagnostics={inspectorDiagnostics}
+        onJumpToDiagnostic={handleJumpToDiagnostic}
+      />
+    ) : null;
+
   const pcStyles: PcInspectorStyleItem[] = activePcNode
     ? Object.entries(activePcNode.styles ?? {}).map(([property, val]) => {
         const cls = classifyPcOrigin(val);
+        const displayValue = formatPcValue(val);
         return {
           property,
-          displayValue: formatPcValue(val),
+          displayValue,
           originKind: cls.kind,
           originSummary: cls.summary,
           removable:
             !pcIsReadOnly &&
             (val.origin.kind === 'baseStyle' || val.origin.kind === 'variantStyle'),
+          diagnostic: matchStyleDiagnostic(property, displayValue, rawNodeDiagnostics),
         };
       })
     : [];
@@ -493,14 +483,16 @@ export function RightPanel(props: {
         pseudo,
         styles: Object.entries(decls).map(([property, val]) => {
           const cls = classifyPcOrigin(val);
+          const displayValue = formatPcValue(val);
           return {
             property,
-            displayValue: formatPcValue(val),
+            displayValue,
             originKind: cls.kind,
             originSummary: cls.summary,
             removable:
               !pcIsReadOnly &&
               (val.origin.kind === 'baseStyle' || val.origin.kind === 'variantStyle'),
+            diagnostic: matchStyleDiagnostic(property, displayValue, rawNodeDiagnostics),
           };
         }),
       }))
@@ -509,10 +501,12 @@ export function RightPanel(props: {
   const pcAttrs: PcInspectorAttrItem[] = activePcNode
     ? Object.entries(activePcNode.args ?? {}).map(([name, val]) => {
         const cls = classifyPcOrigin(val);
+        const displayValue = formatPcValue(val);
         return {
           name,
-          displayValue: formatPcValue(val),
+          displayValue,
           originSummary: cls.summary,
+          diagnostic: matchAttrDiagnostic(name, displayValue, rawNodeDiagnostics),
         };
       })
     : [];
@@ -561,9 +555,16 @@ export function RightPanel(props: {
     isReadOnly: pcIsReadOnly,
     isFallbackPreview: pcIsFallbackPreview,
     slotInfo: pcSlotInfo,
-    textValue: pcTextValue,
+    textValue: pcInspectedNode?.kind === 'text' && hasStructuredStyleSections ? null : pcTextValue,
     warnings: pcWarnings,
-    diagnostics: pcDiagnostics,
+    // When the top banner already displays errors/warnings, keep only `info` items in the node card
+    // so errors/warnings are never duplicated while node `info` diagnostics remain visible.
+    diagnostics:
+      inspectorDiagnostics.length > 0
+        ? pcDiagnostics.filter((d) => d.severity === 'info')
+        : pcDiagnostics,
+    suppressDiagnosticsCard:
+      inspectorDiagnostics.length > 0 && !pcDiagnostics.some((d) => d.severity === 'info'),
     styleSectionTitle: hasStructuredStyleSections ? 'All Declarations' : 'Style',
     defaultStyleCollapsed: hasStructuredStyleSections,
     onOverrideSlot: props.onOverridePcSlot,
@@ -750,8 +751,9 @@ export function RightPanel(props: {
         });
       }}
       onCancelTurn={() => send({ type: 'ui/turnCancelled' })}
-      inspectorSections={designSections}
-      propertiesSections={propertiesSections}
+      inspectorSections={annotatedDesignSections}
+      propertiesSections={annotatedPropertiesSections}
+      diagnosticsBanner={diagnosticsBanner}
       statesSection={statesSection}
       transitionSection={transitionSection}
       designPopover={activePopoverNode}

@@ -3458,6 +3458,28 @@ fn expand_structured_css_decl(prop: &str, expr: &Expr, out: &mut Vec<(String, St
                 out.push(("letter-spacing".to_string(), css_atom_unquoted(v)));
             }
         }
+        ("line-clamp" | "-webkit-line-clamp", expr) => {
+            if expr
+                .as_str_like()
+                .is_some_and(|s| matches!(s.trim().to_ascii_lowercase().as_str(), "none" | "unset"))
+                || expr.as_f64().is_some_and(|n| n <= 0.0)
+            {
+                out.push(("-webkit-line-clamp".to_string(), "unset".to_string()));
+                out.push(("line-clamp".to_string(), "none".to_string()));
+                out.push(("overflow".to_string(), "visible".to_string()));
+            } else if let Some(n) = expr.as_f64() {
+                if n >= 1.0 {
+                    let lines = n.round() as u32;
+                    if !out.iter().any(|(k, _)| k == "display") {
+                        out.push(("display".to_string(), "-webkit-box".to_string()));
+                    }
+                    out.push(("-webkit-box-orient".to_string(), "vertical".to_string()));
+                    out.push(("-webkit-line-clamp".to_string(), lines.to_string()));
+                    out.push(("line-clamp".to_string(), lines.to_string()));
+                    out.push(("overflow".to_string(), "hidden".to_string()));
+                }
+            }
+        }
         ("transform", Expr::Map(entries)) => {
             let mut parts = Vec::new();
             let tx = map_lookup(entries, "x");

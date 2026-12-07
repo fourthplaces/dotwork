@@ -210,6 +210,76 @@ function activate(context) {
   const toVscodeRange = (r) => new vscode.Range(toVscodePos(r.start), toVscodePos(r.end));
   const fromVscodePos = (p) => ({ line: p.line, character: p.character });
   const fromVscodeRange = (r) => ({ start: fromVscodePos(r.start), end: fromVscodePos(r.end) });
+  const toWorkspaceEdit = (res) => {
+    if (!res) return null;
+    const edit = new vscode.WorkspaceEdit();
+    let hasEdits = false;
+    // Prefer `documentChanges` when present (per LSP spec, never apply both `documentChanges` and `changes`).
+    if (Array.isArray(res.documentChanges) && res.documentChanges.length > 0) {
+      for (const change of res.documentChanges) {
+        if (!change) continue;
+        if (change.kind === 'create' && change.uri) {
+          edit.createFile(vscode.Uri.parse(change.uri), {
+            overwrite: Boolean(change.options && change.options.overwrite),
+            ignoreIfExists: Boolean(change.options && change.options.ignoreIfExists),
+          });
+          hasEdits = true;
+        } else if (change.kind === 'rename' && change.oldUri && change.newUri) {
+          edit.renameFile(vscode.Uri.parse(change.oldUri), vscode.Uri.parse(change.newUri), {
+            overwrite: Boolean(change.options && change.options.overwrite),
+            ignoreIfExists: Boolean(change.options && change.options.ignoreIfExists),
+          });
+          hasEdits = true;
+        } else if (change.kind === 'delete' && change.uri) {
+          edit.deleteFile(vscode.Uri.parse(change.uri), {
+            recursive: Boolean(change.options && change.options.recursive),
+            ignoreIfNotExists: Boolean(change.options && change.options.ignoreIfNotExists),
+          });
+          hasEdits = true;
+        } else if (change.textDocument && change.textDocument.uri && Array.isArray(change.edits)) {
+          const uri = vscode.Uri.parse(change.textDocument.uri);
+          for (const e of change.edits) {
+            edit.replace(uri, toVscodeRange(e.range), e.newText);
+            hasEdits = true;
+          }
+        }
+      }
+      return hasEdits ? edit : null;
+    }
+    if (res.changes && typeof res.changes === 'object') {
+      for (const [uriStr, edits] of Object.entries(res.changes)) {
+        const uri = vscode.Uri.parse(uriStr);
+        for (const e of edits || []) {
+          edit.replace(uri, toVscodeRange(e.range), e.newText);
+          hasEdits = true;
+        }
+      }
+    }
+    return hasEdits ? edit : null;
+  };
+
+  const shownRefactorSuggestions = new Set();
+
+  function collectPcFilesInDir(dirPath, out = []) {
+    let entries;
+    try {
+      entries = fs.readdirSync(dirPath, { withFileTypes: true });
+    } catch {
+      return out;
+    }
+    for (const ent of entries) {
+      if (ent.name.startsWith('.') || ent.name === 'node_modules' || ent.name === 'target') {
+        continue;
+      }
+      const full = path.join(dirPath, ent.name);
+      if (ent.isDirectory()) {
+        collectPcFilesInDir(full, out);
+      } else if (ent.isFile() && ent.name.endsWith('.pc')) {
+        out.push(full);
+      }
+    }
+    return out;
+  }
 
   async function startServer() {
     if (activeClient) {
@@ -243,12 +313,51 @@ function activate(context) {
             return diag;
           });
           diagnostics.set(uri, list);
+        } else if (method === 'paperclip/refactorSuggestions' && params && Array.isArray(params.suggestions)) {
+          const anchorDoc = vscode.workspace.textDocuments.find((d) => d.uri.toString() === params.uri);
+          const anchorVersion = anchorDoc ? anchorDoc.version : null;
+          for (const sugg of params.suggestions) {
+            const label = sugg.title || sugg.summary || 'Apply cross-file Paperclip refactor?';
+            const dedupeKey = `${params.uri || ''}:${label}:${JSON.stringify(sugg.op || null)}`;
+            if (shownRefactorSuggestions.has(dedupeKey)) continue;
+            shownRefactorSuggestions.add(dedupeKey);
+            void vscode.window.showInformationMessage(label, 'Apply Refactor').then(async (choice) => {
+              shownRefactorSuggestions.delete(dedupeKey);
+              if (choice !== 'Apply Refactor' || !activeClient || !sugg.op) return;
+              if (anchorVersion !== null) {
+                const liveDoc = vscode.workspace.textDocuments.find((d) => d.uri.toString() === params.uri);
+                if (liveDoc && liveDoc.version !== anchorVersion) {
+                  vscode.window.showWarningMessage(
+                    'Document changed since refactor suggestion was created — save again to refresh.',
+                  );
+                  return;
+                }
+              }
+              try {
+                const editRes = await activeClient.request('paperclip/applyRefactor', {
+                  uri: params.uri,
+                  op: sugg.op,
+                });
+                const wsEdit = toWorkspaceEdit(editRes);
+                if (wsEdit) {
+                  const applied = await vscode.workspace.applyEdit(wsEdit);
+                  if (!applied) {
+                    vscode.window.showErrorMessage('Paperclip refactor edits could not be applied to workspace.');
+                  }
+                }
+              } catch (err) {
+                vscode.window.showErrorMessage(`Paperclip refactor failed: ${err.message}`);
+              }
+            });
+          }
         }
       },
     });
     client.start();
     activeClient = client;
 
+    const grpcEndpoint = (cfg.get('grpcEndpoint', '') || '').trim();
+    const sessionId = (cfg.get('sessionId', '') || '').trim();
     await client.request('initialize', {
       processId: process.pid,
       rootUri: folders[0] ? pathToFileURL(folders[0]).toString() : null,
@@ -256,6 +365,10 @@ function activate(context) {
         uri: pathToFileURL(f).toString(),
         name: path.basename(f),
       })),
+      initializationOptions: {
+        ...(grpcEndpoint ? { grpcEndpoint } : {}),
+        ...(sessionId ? { sessionId } : {}),
+      },
       capabilities: {},
     });
     client.notify('initialized', {});
@@ -412,15 +525,163 @@ function activate(context) {
           position: fromVscodePos(pos),
           newName,
         });
-        if (!res || !res.changes) return null;
-        const edit = new vscode.WorkspaceEdit();
-        for (const [uriStr, edits] of Object.entries(res.changes)) {
-          const uri = vscode.Uri.parse(uriStr);
-          for (const e of edits) {
-            edit.replace(uri, toVscodeRange(e.range), e.newText);
+        return toWorkspaceEdit(res);
+      },
+    }),
+    vscode.workspace.onWillRenameFiles((ev) => {
+      if (!activeClient) return;
+      const pcFiles = [];
+      for (const f of ev.files) {
+        const oldFs = f.oldUri.fsPath;
+        const newFs = f.newUri.fsPath;
+        if (oldFs.endsWith('.pc') && newFs.endsWith('.pc')) {
+          pcFiles.push({ oldUri: f.oldUri.toString(), newUri: f.newUri.toString() });
+        } else {
+          try {
+            if (fs.existsSync(oldFs) && fs.statSync(oldFs).isDirectory()) {
+              for (const childOld of collectPcFilesInDir(oldFs)) {
+                const rel = path.relative(oldFs, childOld);
+                const childNew = path.join(newFs, rel);
+                pcFiles.push({
+                  oldUri: pathToFileURL(childOld).toString(),
+                  newUri: pathToFileURL(childNew).toString(),
+                });
+              }
+            }
+          } catch {
+            // Ignore stat errors on virtual/inaccessible paths.
           }
         }
-        return edit;
+      }
+      if (pcFiles.length === 0) return;
+      ev.waitUntil(
+        activeClient
+          .request('workspace/willRenameFiles', { files: pcFiles })
+          .then((res) => toWorkspaceEdit(res) || new vscode.WorkspaceEdit())
+          .catch((err) => {
+            output.appendLine(`[pc-lsp] willRenameFiles failed: ${err.message}`);
+            return new vscode.WorkspaceEdit();
+          }),
+      );
+    }),
+    vscode.workspace.onDidRenameFiles((ev) => {
+      if (!activeClient) return;
+      const pcFiles = [];
+      for (const f of ev.files) {
+        const oldFs = f.oldUri.fsPath;
+        const newFs = f.newUri.fsPath;
+        if (oldFs.endsWith('.pc') && newFs.endsWith('.pc')) {
+          pcFiles.push({ oldUri: f.oldUri.toString(), newUri: f.newUri.toString() });
+        } else {
+          try {
+            if (fs.existsSync(newFs) && fs.statSync(newFs).isDirectory()) {
+              for (const childNew of collectPcFilesInDir(newFs)) {
+                const rel = path.relative(newFs, childNew);
+                const childOld = path.join(oldFs, rel);
+                pcFiles.push({
+                  oldUri: pathToFileURL(childOld).toString(),
+                  newUri: pathToFileURL(childNew).toString(),
+                });
+              }
+            }
+          } catch {
+            // Ignore stat errors on virtual/inaccessible paths.
+          }
+        }
+      }
+      if (pcFiles.length === 0) return;
+      activeClient.notify('workspace/didRenameFiles', { files: pcFiles });
+    }),
+    vscode.workspace.onDidChangeConfiguration((ev) => {
+      if (!activeClient) return;
+      if (
+        ev.affectsConfiguration('paperclip.grpcEndpoint') ||
+        ev.affectsConfiguration('paperclip.sessionId')
+      ) {
+        const cfg = vscode.workspace.getConfiguration('paperclip');
+        void activeClient
+          .request('paperclip/connectStudio', {
+            grpcEndpoint: (cfg.get('grpcEndpoint', '') || '').trim(),
+            sessionId: (cfg.get('sessionId', '') || '').trim(),
+          })
+          .then((res) => {
+            if (res && res.connected === false && res.error) {
+              output.appendLine(`[pc-lsp] connectStudio failed: ${res.error}`);
+            }
+          })
+          .catch((err) => {
+            output.appendLine(`[pc-lsp] connectStudio error: ${err.message}`);
+          });
+      }
+    }),
+    vscode.languages.registerCodeActionsProvider(selector, {
+      async provideCodeActions(doc, range, ctx, token) {
+        if (!activeClient || (token && token.isCancellationRequested)) return [];
+        const ctxDiags = ctx && Array.isArray(ctx.diagnostics) ? ctx.diagnostics : [];
+        const onlyStr = ctx && ctx.only && typeof ctx.only.value === 'string' ? ctx.only.value : null;
+        const wantsRefactor = Boolean(onlyStr && (onlyStr.startsWith('refactor') || onlyStr.startsWith('source')));
+        if (
+          ctxDiags.length === 0 &&
+          !wantsRefactor &&
+          (!ctx || ctx.triggerKind === vscode.CodeActionTriggerKind.Automatic)
+        ) {
+          return [];
+        }
+        const lspDiagnostics = ctxDiags.map((d) => ({
+          range: fromVscodeRange(d.range),
+          severity:
+            d.severity === vscode.DiagnosticSeverity.Error
+              ? 1
+              : d.severity === vscode.DiagnosticSeverity.Warning
+                ? 2
+                : d.severity === vscode.DiagnosticSeverity.Information
+                  ? 3
+                  : 4,
+          code: typeof d.code === 'object' && d.code !== null ? d.code.value : d.code,
+          source: d.source || 'pc-lsp',
+          message: d.message,
+        }));
+        const res = await activeClient.request('textDocument/codeAction', {
+          textDocument: { uri: doc.uri.toString() },
+          range: fromVscodeRange(range),
+          context: {
+            diagnostics: lspDiagnostics,
+            ...(onlyStr ? { only: [onlyStr] } : {}),
+            ...(ctx && ctx.triggerKind ? { triggerKind: ctx.triggerKind } : {}),
+          },
+        });
+        if (token && token.isCancellationRequested) return [];
+        return (res || []).map((a) => {
+          const kind =
+            typeof a.kind === 'string' && a.kind
+              ? vscode.CodeActionKind.Empty.append(a.kind)
+              : vscode.CodeActionKind.QuickFix;
+          const action = new vscode.CodeAction(a.title, kind);
+          if (a.edit) {
+            action.edit = toWorkspaceEdit(a.edit);
+          }
+          if (typeof a.command === 'string') {
+            action.command = { title: a.title, command: a.command, arguments: a.arguments };
+          } else if (a.command && typeof a.command === 'object' && typeof a.command.command === 'string') {
+            action.command = a.command;
+          }
+          if (Array.isArray(a.diagnostics) && a.diagnostics.length > 0) {
+            action.diagnostics = a.diagnostics.map((d) => {
+              const sev =
+                d.severity === 1
+                  ? vscode.DiagnosticSeverity.Error
+                  : d.severity === 2
+                    ? vscode.DiagnosticSeverity.Warning
+                    : vscode.DiagnosticSeverity.Information;
+              const diag = new vscode.Diagnostic(toVscodeRange(d.range), d.message, sev);
+              if (d.code) diag.code = d.code;
+              if (d.source) diag.source = d.source;
+              return diag;
+            });
+          }
+          if (a.isPreferred) action.isPreferred = true;
+          return action;
+        });
       },
     }),
     vscode.languages.registerDocumentFormattingEditProvider(selector, {

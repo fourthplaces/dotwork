@@ -707,7 +707,7 @@ async fn multimedia_attachment_ingest_mcp_synthesis_and_dotproj_roundtrip() {
     assert!(paintings_obj.contains_key("src.sunrise.subject"));
     assert!(paintings_obj.contains_key("src.ocean.env"));
 
-    // Verify `dotwork_target_schemas` MCP tool returns all 3 built-in schemas
+    // Verify `dotwork_target_schemas` MCP tool returns all 5 built-in schemas
     let schemas_rpc = mcp::handle_rpc(
         store.clone(),
         json!({
@@ -721,7 +721,7 @@ async fn multimedia_attachment_ingest_mcp_synthesis_and_dotproj_roundtrip() {
     assert_eq!(schemas_rpc["result"]["isError"], false, "{schemas_rpc}");
     let schemas_json: Value =
         serde_json::from_str(schemas_rpc["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
-    assert_eq!(schemas_json["schemas"].as_array().unwrap().len(), 3);
+    assert_eq!(schemas_json["schemas"].as_array().unwrap().len(), 5);
 
     // Live .pc hot-reload: edit `pc/brushwork.pc` and confirm `hotReloaded: true` while preserving all 4 paintings!
     let existing_bw = store.read_pc_file(&sid, "brushwork.pc").unwrap().unwrap();
@@ -3382,7 +3382,7 @@ async fn opening_exploded_studio_ui_dotproj_exposes_active_pc_path_and_streams_l
 
     // 1. Server is the single source of truth for `activePcPath`
     assert_eq!(snap["engine"], json!("html"));
-    assert_eq!(snap["activePcPath"], json!("studio-showcase.pc"));
+    assert_eq!(snap["activePcPath"], json!("desktop-window.pc"));
 
     // 2. Initial compile succeeds cleanly and seeds `html_cache`
     let compiled = store

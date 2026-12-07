@@ -37,13 +37,26 @@ async function openOrWait(t: EmbedTarget, signal: AbortSignal, onWait: (msg: str
   }
   const s = snap as Record<string, unknown>;
   const str = (k: string): string | null => (typeof s[k] === 'string' && s[k] ? (s[k] as string) : null);
+  const pcEntries = Array.isArray(s['pcEntries'])
+    ? (s['pcEntries'] as Array<{ target?: unknown; active?: unknown }>)
+    : [];
+  const activeHtmlEntry = pcEntries.some((e) => e?.active === true && e?.target === 'html');
+  const anyActiveEntry = pcEntries.some((e) => e?.active === true);
+  const fallbackHtmlEntry = !anyActiveEntry && pcEntries[0]?.target === 'html';
+  const inferredEngine =
+    str('engine') ??
+    (str('renderModuleId')
+      ? 'render-module'
+      : activeHtmlEntry || fallbackHtmlEntry
+        ? 'html'
+        : 'particle');
   return {
     path: t.openPath ?? str('title') ?? sessionId,
     title: str('title') ?? 'Dotwork Project',
     sessionId,
     endpoint: `${t.server}/api/dotwork/sessions/${encodeURIComponent(sessionId)}`,
     renderModuleId: str('renderModuleId'),
-    engine: str('engine') ?? (str('renderModuleId') ? 'render-module' : 'particle'),
+    engine: inferredEngine,
     activePcPath: str('activePcPath') ?? undefined,
   };
 }

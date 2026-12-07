@@ -464,6 +464,37 @@ pub struct InferredDocVariant {
     pub override_count: usize,
 }
 
+/// Structured typography preview metadata for reusable Text Style pickers (no string parsing).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InferredTypographyPreview {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font_family: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font_size: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font_weight: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font_style: Option<String>,
+}
+
+/// Inferred reusable Paperclip `style` mixin (for Text Styles & shared style presets).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InferredStyleMixin {
+    pub name: String,
+    pub qualified_name: String,
+    pub file: String,
+    pub is_public: bool,
+    pub is_typography: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview: Option<InferredTypographyPreview>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub properties: Vec<String>,
+}
+
 /// Complete inferred interface for an entire multi-file [`PcGraph`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -474,6 +505,8 @@ pub struct GraphInterface {
     pub tokens: Vec<InferredToken>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub types: Vec<InferredTypeDecl>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub style_mixins: Vec<InferredStyleMixin>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub doc_variants: Vec<InferredDocVariant>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -629,6 +662,7 @@ fn infer_graph_interface_inner(
         PcGraph {
             entry: graph.entry.clone(),
             documents: docs,
+            resolved_imports: graph.resolved_imports.clone(),
         }
     });
     let active_graph = merged_holder.as_ref().unwrap_or(graph);
@@ -827,12 +861,14 @@ fn infer_graph_interface_inner(
     }
 
     let types = collect_visible_inferred_types(active_graph, &active_graph.entry);
+    let style_mixins = collect_visible_style_mixins(active_graph, &active_graph.entry);
 
     Ok(GraphInterface {
         entry: active_graph.entry.clone(),
         target,
         tokens,
         types,
+        style_mixins,
         doc_variants,
         components,
         mountable_components,
@@ -840,6 +876,239 @@ fn infer_graph_interface_inner(
         token_dependents,
         component_usages,
     })
+}
+
+fn is_typography_decl_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "font"
+            | "fontfamily"
+            | "font-family"
+            | "fontsize"
+            | "font-size"
+            | "fontweight"
+            | "font-weight"
+            | "fontstyle"
+            | "font-style"
+            | "lineheight"
+            | "line-height"
+            | "letterspacing"
+            | "letter-spacing"
+            | "textalign"
+            | "text-align"
+            | "texttransform"
+            | "text-transform"
+            | "textdecoration"
+            | "text-decoration"
+            | "lineclamp"
+            | "line-clamp"
+            | "-webkit-line-clamp"
+    )
+}
+
+fn collect_flattened_mixin_decls<'a>(
+    graph: &'a PcGraph,
+    file: &str,
+    sb: &'a StyleBlock,
+    visited: &mut BTreeSet<(String, String)>,
+    out: &mut Vec<(String, &'a crate::ast::Decl)>,
+) {
+    for ext in &sb.extends {
+        if let Some((target_file, parent)) = graph.resolve_style_mixin(file, ext) {
+            let key = (target_file.clone(), parent.id.clone());
+            if visited.insert(key) {
+                collect_flattened_mixin_decls(graph, &target_file, parent, visited, out);
+            }
+        }
+    }
+    for d in &sb.declarations {
+        out.push((file.to_string(), d));
+    }
+}
+
+fn extract_typography_preview(
+    graph: &PcGraph,
+    file: &str,
+    sb: &StyleBlock,
+) -> Option<InferredTypographyPreview> {
+    let mut visited = BTreeSet::new();
+    visited.insert((file.to_string(), sb.id.clone()));
+    let mut decls = Vec::new();
+    collect_flattened_mixin_decls(graph, file, sb, &mut visited, &mut decls);
+
+    let mut prev = InferredTypographyPreview::default();
+    for (decl_file, d) in decls {
+        let lower = d.name.to_ascii_lowercase();
+        let resolved = graph.resolve_expr(&decl_file, &d.value);
+        if lower == "font" {
+            if let Expr::Map(entries) = resolved {
+                for (k, v) in entries {
+                    match k.to_ascii_lowercase().as_str() {
+                        "family" => {
+                            if let Some(s) = v.as_str_like() {
+                                prev.font_family = Some(
+                                    s.split(',')
+                                        .next()
+                                        .unwrap_or(s)
+                                        .trim()
+                                        .trim_matches('"')
+                                        .trim_matches('\'')
+                                        .to_string(),
+                                );
+                            }
+                        }
+                        "size" => prev.font_size = Some(crate::serialize::format_expr(&v)),
+                        "weight" => prev.font_weight = Some(crate::serialize::format_expr(&v)),
+                        "style" => {
+                            if let Some(s) = v.as_str_like() {
+                                prev.font_style = Some(s.trim().to_ascii_lowercase());
+                            }
+                        }
+                        "italic" => {
+                            if matches!(v, Expr::Bool(true)) {
+                                prev.font_style = Some("italic".to_string());
+                            } else if matches!(v, Expr::Bool(false)) {
+                                prev.font_style = Some("normal".to_string());
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        } else if lower == "font-family" || lower == "fontfamily" {
+            if let Some(s) = resolved.as_str_like() {
+                prev.font_family = Some(
+                    s.split(',')
+                        .next()
+                        .unwrap_or(s)
+                        .trim()
+                        .trim_matches('"')
+                        .trim_matches('\'')
+                        .to_string(),
+                );
+            }
+        } else if lower == "font-size" || lower == "fontsize" {
+            prev.font_size = Some(crate::serialize::format_expr(&resolved));
+        } else if lower == "font-weight" || lower == "fontweight" {
+            prev.font_weight = Some(crate::serialize::format_expr(&resolved));
+        } else if lower == "font-style" || lower == "fontstyle" {
+            if let Some(s) = resolved.as_str_like() {
+                prev.font_style = Some(s.trim().to_ascii_lowercase());
+            }
+        }
+    }
+    if prev.font_family.is_some()
+        || prev.font_size.is_some()
+        || prev.font_weight.is_some()
+        || prev.font_style.is_some()
+    {
+        Some(prev)
+    } else {
+        None
+    }
+}
+
+fn summarize_style_mixin(graph: &PcGraph, file: &str, sb: &StyleBlock) -> Option<String> {
+    let mut visited = BTreeSet::new();
+    visited.insert((file.to_string(), sb.id.clone()));
+    let mut decls = Vec::new();
+    collect_flattened_mixin_decls(graph, file, sb, &mut visited, &mut decls);
+
+    let mut parts = Vec::new();
+    for (_decl_file, d) in decls {
+        if parts.len() >= 4 {
+            break;
+        }
+        if d.name == "font" {
+            if let Expr::Map(entries) = &d.value {
+                for (k, v) in entries {
+                    if parts.len() >= 4 {
+                        break;
+                    }
+                    if matches!(
+                        k.as_str(),
+                        "family" | "size" | "weight" | "lineHeight" | "line-height"
+                    ) {
+                        parts.push(crate::serialize::format_expr(v));
+                    }
+                }
+            }
+        } else if is_typography_decl_name(&d.name) {
+            parts.push(crate::serialize::format_expr(&d.value));
+        }
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join(" · "))
+    }
+}
+
+fn collect_visible_style_mixins(graph: &PcGraph, entry: &str) -> Vec<InferredStyleMixin> {
+    let Some(entry_doc) = graph.documents.get(entry) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let mut seen = BTreeSet::new();
+
+    let build_mixin = |file: &str, name: &str, qualified: String, st: &StyleBlock| {
+        let mut visited = BTreeSet::new();
+        visited.insert((file.to_string(), st.id.clone()));
+        let mut flat = Vec::new();
+        collect_flattened_mixin_decls(graph, file, st, &mut visited, &mut flat);
+        let mut prop_set = BTreeSet::new();
+        let mut props = Vec::new();
+        for (_f, d) in &flat {
+            if prop_set.insert(d.name.clone()) {
+                props.push(d.name.clone());
+            }
+        }
+        let is_typography = props.iter().any(|p| is_typography_decl_name(p));
+        InferredStyleMixin {
+            name: name.to_string(),
+            qualified_name: qualified,
+            file: file.to_string(),
+            is_public: st.is_public,
+            is_typography,
+            summary: summarize_style_mixin(graph, file, st),
+            preview: if is_typography {
+                extract_typography_preview(graph, file, st)
+            } else {
+                None
+            },
+            properties: props,
+        }
+    };
+
+    // 1. Entry document named styles
+    for st in &entry_doc.styles {
+        let Some(ref name) = st.name else { continue };
+        if !seen.insert(name.clone()) {
+            continue;
+        }
+        out.push(build_mixin(entry, name, name.clone(), st));
+    }
+
+    // 2. Imported public styles (`alias.styleName`)
+    for imp in &entry_doc.imports {
+        let Some((imp_file, imp_doc)) = graph.resolve_import_doc(entry, &imp.namespace) else {
+            continue;
+        };
+        for st in &imp_doc.styles {
+            if !st.is_public {
+                continue;
+            }
+            let Some(ref name) = st.name else { continue };
+            let qualified = format!("{}.{name}", imp.namespace);
+            if !seen.insert(qualified.clone()) {
+                continue;
+            }
+            out.push(build_mixin(&imp_file, name, qualified, st));
+        }
+    }
+
+    out
 }
 
 fn collect_component_usages_in_el(

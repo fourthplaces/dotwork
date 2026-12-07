@@ -49,6 +49,7 @@ tonic-build = "0.12"
 
 [dev-dependencies]
 tokio-tungstenite = "0.26"
+paperclip-lsp.workspace = true
 
 [lints.rust]
 unsafe_code = "forbid"

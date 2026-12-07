@@ -628,17 +628,30 @@ export type InspectorQuadValue = {
   left: number | string;
 };
 
+export type InspectorStylePresetAction = {
+  kind: 'createStyle';
+  name: string;
+};
+
 export type InspectorControlValue =
   | number
   | string
   | boolean
   | [number, number]
-  | InspectorQuadValue;
+  | InspectorQuadValue
+  | InspectorStylePresetAction;
 
 export type InspectorControlProvenance = {
   label: string;
   kind: 'token' | 'variant' | 'mixin' | 'override' | 'prop' | 'default';
   resettable?: boolean;
+};
+
+export type InspectorControlDiagnostic = {
+  severity: 'error' | 'warning';
+  code?: string;
+  message: string;
+  hint?: string | null;
 };
 
 export type TokenValueType =
@@ -668,7 +681,7 @@ export type InspectorTokenSwatch = {
   sourceFile?: string;
 };
 
-export type InspectorControlSpec =
+export type InspectorControlSpec = (
   | {
       kind: 'slider';
       id: string;
@@ -829,6 +842,8 @@ export type InspectorControlSpec =
       label: string;
       value: string;
       placeholder?: string;
+      /** When true, the text value is bound (e.g. `{props.title}` or token ref) and cannot be overwritten as a literal. */
+      readOnly?: boolean;
       /** Compatible design tokens offered via inline input autocomplete (`var(...)` binding). */
       tokenChips?: InspectorTokenSwatch[];
       /** Declarative expected value types for automatic type-inferred token autocomplete. */
@@ -853,6 +868,32 @@ export type InspectorControlSpec =
       rowGroup?: string;
     }
   | {
+      kind: 'stylePreset';
+      id: string;
+      label: string;
+      /** Currently active preset value (empty string = Custom / None). */
+      value: string;
+      presets: Array<{
+        value: string;
+        label: string;
+        summary?: string;
+        previewText?: string;
+        previewStyle?: {
+          fontFamily?: string;
+          fontSize?: string;
+          fontWeight?: string | number;
+          fontStyle?: string;
+        };
+      }>;
+      /** Allow creating a new reusable style preset directly from the popover (`{ kind: 'createStyle', name }`). */
+      allowCreate?: boolean;
+      createPlaceholder?: string;
+      /** Existing style mixin names (for inline duplicate-name validation before creation). */
+      existingNames?: string[];
+      rowGroup?: string;
+      provenance?: InspectorControlProvenance;
+    }
+  | {
       kind: 'action';
       id: string;
       label: string;
@@ -861,7 +902,13 @@ export type InspectorControlSpec =
       busy?: boolean;
       accent?: boolean;
       rowGroup?: string;
-    };
+    }
+) & {
+  /** Optional inline Paperclip diagnostic highlighting this offending property row (Webflow style). */
+  diagnostic?: InspectorControlDiagnostic;
+  /** Optional progressive-disclosure sub-tray label inside a section (e.g. `"Decoration, Case & Truncate"`). */
+  disclosureGroup?: string;
+};
 
 export type InspectorSectionRole = 'dials' | 'inputs' | 'state' | 'transition' | 'scenes';
 

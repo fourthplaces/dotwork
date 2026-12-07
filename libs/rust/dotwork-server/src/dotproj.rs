@@ -302,6 +302,15 @@ fn decode_jsonl(text: &str) -> Vec<ConversationMessage> {
         .collect()
 }
 
+/// Controls whether `DotprojArchive::write_dir_with_options` updates on-disk active entry / design
+/// pointers (`ExplicitSave`) or preserves the existing manifest's active selection during implicit
+/// autosaves so read-only preview switches do not dirty tracked fixture manifests.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActivePreservation {
+    ExplicitSave,
+    PreserveExisting,
+}
+
 impl DotprojArchive {
     pub fn new(id: impl Into<String>, title: impl Into<String>) -> Self {
         Self {
@@ -525,13 +534,64 @@ impl DotprojArchive {
 
     /// Write this project as an exploded, Git-friendly directory with identical layout.
     pub fn write_dir(&self, dir: &Path) -> Result<(), String> {
+        self.write_dir_with_options(dir, ActivePreservation::ExplicitSave)
+    }
+
+    /// Write this project as an exploded directory. Under [`ActivePreservation::PreserveExisting`],
+    /// existing `pcEntries[].active` flags (and `activeDesignId`) are preserved when the previously
+    /// active entry/design still exists and no brand-new entry was added as active.
+    pub fn write_dir_with_options(
+        &self,
+        dir: &Path,
+        preservation: ActivePreservation,
+    ) -> Result<(), String> {
         std::fs::create_dir_all(dir).map_err(|e| format!("mkdir {}: {e}", dir.display()))?;
         let mut manifest = self.manifest.clone();
         if manifest.conversations.is_empty() && !self.conversation_logs.is_empty() {
             manifest.conversations = self.conversation_logs.keys().cloned().collect();
         }
+        if preservation == ActivePreservation::PreserveExisting {
+            if let Ok(raw) = std::fs::read_to_string(dir.join("project.json")) {
+                if let Ok(existing) = serde_json::from_str::<DotprojManifest>(&raw) {
+                    let existing_active: std::collections::HashMap<&str, bool> = existing
+                        .pc_entries
+                        .iter()
+                        .map(|e| (e.path.as_str(), e.active))
+                        .collect();
+                    let has_surviving_old_active = manifest
+                        .pc_entries
+                        .iter()
+                        .any(|e| existing_active.get(e.path.as_str()).copied() == Some(true));
+                    let has_new_active = manifest
+                        .pc_entries
+                        .iter()
+                        .any(|e| !existing_active.contains_key(e.path.as_str()) && e.active);
+                    if has_surviving_old_active && !has_new_active {
+                        for entry in &mut manifest.pc_entries {
+                            entry.active = existing_active
+                                .get(entry.path.as_str())
+                                .copied()
+                                .unwrap_or(false);
+                        }
+                    }
+                    if let Some(ref prev_design_id) = existing.active_design_id {
+                        let prev_survives = manifest.designs.iter().any(|d| &d.id == prev_design_id);
+                        let active_is_new_design = manifest
+                            .active_design_id
+                            .as_ref()
+                            .is_some_and(|id| !existing.designs.iter().any(|d| &d.id == id));
+                        if prev_survives && !active_is_new_design {
+                            manifest.active_design_id = Some(prev_design_id.clone());
+                        }
+                    }
+                }
+            }
+        }
         let manifest_json = serde_json::to_vec_pretty(&manifest).map_err(|e| e.to_string())?;
-        std::fs::write(dir.join("project.json"), manifest_json).map_err(|e| e.to_string())?;
+        let manifest_dst = dir.join("project.json");
+        let manifest_tmp = dir.join(format!("project.json.{}.tmp", std::process::id()));
+        std::fs::write(&manifest_tmp, manifest_json).map_err(|e| e.to_string())?;
+        std::fs::rename(&manifest_tmp, &manifest_dst).map_err(|e| e.to_string())?;
         if let Some(ref png) = self.preview_png {
             std::fs::write(dir.join("preview.png"), png).map_err(|e| e.to_string())?;
         }
@@ -979,5 +1039,80 @@ mod tests {
         assert_eq!(from_dir.code_files, restored.code_files);
         assert_eq!(from_dir.conversation_logs, restored.conversation_logs);
         assert_eq!(from_dir.sources_files, restored.sources_files);
+    }
+
+    #[test]
+    fn write_dir_preserves_existing_active_flags_unless_explicit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("fixture.dotproj");
+
+        let mut initial = DotprojArchive::new("fixture", "Fixture");
+        initial.manifest.pc_entries = vec![
+            PcEntrypoint {
+                id: "a".into(),
+                path: "a.pc".into(),
+                target: "html".into(),
+                label: "A".into(),
+                active: true,
+            },
+            PcEntrypoint {
+                id: "b".into(),
+                path: "b.pc".into(),
+                target: "html".into(),
+                label: "B".into(),
+                active: false,
+            },
+        ];
+        initial.write_dir(&dir).unwrap();
+
+        // Simulate preview switch to b.pc followed by implicit autosave.
+        let mut switched = initial.clone();
+        switched.manifest.pc_entries[0].active = false;
+        switched.manifest.pc_entries[1].active = true;
+        switched
+            .write_dir_with_options(&dir, ActivePreservation::PreserveExisting)
+            .unwrap();
+
+        let after_implicit = DotprojArchive::from_dir(&dir).unwrap();
+        assert!(after_implicit.manifest.pc_entries[0].active);
+        assert!(!after_implicit.manifest.pc_entries[1].active);
+
+        // Deleting the previously active entry must NOT leave zero active entries.
+        let mut deleted_old_active = switched.clone();
+        deleted_old_active.manifest.pc_entries.retain(|e| e.path != "a.pc");
+        deleted_old_active
+            .write_dir_with_options(&dir, ActivePreservation::PreserveExisting)
+            .unwrap();
+        let after_del = DotprojArchive::from_dir(&dir).unwrap();
+        assert_eq!(after_del.manifest.pc_entries.len(), 1);
+        assert!(
+            after_del.manifest.pc_entries[0].active,
+            "surviving entry must remain active when prior active entry was deleted"
+        );
+
+        // Restore baseline, then verify a newly created active entry is not forced inactive.
+        initial.write_dir(&dir).unwrap();
+        let mut with_new_active = initial.clone();
+        with_new_active.manifest.pc_entries[0].active = false;
+        with_new_active.manifest.pc_entries.push(PcEntrypoint {
+            id: "c".into(),
+            path: "c.pc".into(),
+            target: "html".into(),
+            label: "C".into(),
+            active: true,
+        });
+        with_new_active
+            .write_dir_with_options(&dir, ActivePreservation::PreserveExisting)
+            .unwrap();
+        let after_new = DotprojArchive::from_dir(&dir).unwrap();
+        assert!(after_new.manifest.pc_entries.iter().any(|e| e.path == "c.pc" && e.active));
+
+        // Explicit save updates the active flag on disk.
+        switched
+            .write_dir_with_options(&dir, ActivePreservation::ExplicitSave)
+            .unwrap();
+        let after_explicit = DotprojArchive::from_dir(&dir).unwrap();
+        assert!(!after_explicit.manifest.pc_entries[0].active);
+        assert!(after_explicit.manifest.pc_entries[1].active);
     }
 }

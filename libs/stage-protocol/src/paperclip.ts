@@ -194,12 +194,31 @@ export interface PcInferredDocVariant {
   overrideCount: number;
 }
 
+export interface PcInferredTypographyPreview {
+  fontFamily?: string;
+  fontSize?: string;
+  fontWeight?: string;
+  fontStyle?: string;
+}
+
+export interface PcInferredStyleMixin {
+  name: string;
+  qualifiedName: string;
+  file: string;
+  isPublic: boolean;
+  isTypography: boolean;
+  summary?: string;
+  preview?: PcInferredTypographyPreview;
+  properties?: string[];
+}
+
 export interface PcGraphInterface {
   entry: string;
   target: string;
   tokens?: PcInferredToken[];
   types?: PcInferredTypeDecl[];
   docVariants?: PcInferredDocVariant[];
+  styleMixins?: PcInferredStyleMixin[];
   components?: PcComponentInterface[];
   /** Cross-target public components mountable inside the active entry target (filtered by engine capabilities). */
   mountableComponents?: PcComponentInterface[];
@@ -280,6 +299,7 @@ export interface PcInspectedNode {
   args: Record<string, PcEvaluatedValue>;
   styles: Record<string, PcEvaluatedValue>;
   pseudoStyles?: Record<string, Record<string, PcEvaluatedValue>>;
+  styleExtends?: string[];
   text?: PcEvaluatedValue | null;
   activeVariants?: string[];
   resolvedTokens?: Record<string, unknown>;
@@ -333,6 +353,12 @@ export type PcMutationOp =
       elementId: string;
       variantCombo?: string[];
       property: string;
+    }
+  | {
+      op: 'setStyleExtends';
+      elementId: string;
+      variantCombo?: string[];
+      mixins: string[];
     }
   | {
       op: 'insertChildElement';
@@ -402,7 +428,14 @@ export type PcMutationOp =
   | { op: 'removeVariant'; component: string; name: string }
   | { op: 'addToken'; name: string; isPublic?: boolean; value: PcExpr }
   | { op: 'setToken'; name: string; value: PcExpr }
-  | { op: 'removeToken'; name: string };
+  | { op: 'removeToken'; name: string }
+  | {
+      op: 'addStyleMixin';
+      name: string;
+      isPublic?: boolean;
+      declarations: Array<[string, PcExpr]>;
+    }
+  | { op: 'removeStyleMixin'; name: string };
 
 export type PcRefactorDeletePolicy =
   | 'refuseIfUsed'
@@ -502,4 +535,18 @@ export interface PcFilesListing {
   entries: PcEntryInfo[];
   files: Record<string, string>;
   index?: PcProjectIndex;
+}
+
+/**
+ * Shared canonical sanitizer turning a user-entered Text Style name (e.g. `"hero title"` or
+ * `"2xl-heading"`) into a valid PascalCase Paperclip `style` identifier.
+ */
+export function sanitizeStyleMixinName(raw: string): string {
+  const words = raw
+    .trim()
+    .split(/[^a-zA-Z0-9]+/)
+    .filter(Boolean);
+  if (words.length === 0) return '';
+  const pascal = words.map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join('');
+  return /^[0-9]/.test(pascal) ? `Style${pascal}` : pascal;
 }

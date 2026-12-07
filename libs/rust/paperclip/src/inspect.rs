@@ -79,6 +79,10 @@ pub struct InspectedNode {
     /// Evaluated element-local pseudo-element / pseudo-class styles (e.g. `":hover"`, `"::placeholder"`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub pseudo_styles: BTreeMap<String, BTreeMap<String, EvaluatedValue>>,
+    /// Ordered list of active `style extends <mixin>` names declared directly on this node
+    /// (preserving non-typography mixins when switching or detaching a Text Style).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub style_extends: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<EvaluatedValue>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -215,6 +219,7 @@ pub fn inspect_node_with_registry(
                 args: BTreeMap::new(),
                 styles: BTreeMap::new(),
                 pseudo_styles: BTreeMap::new(),
+                style_extends: Vec::new(),
                 text: None,
                 active_variants: global_active_variants.iter().cloned().collect(),
                 resolved_tokens: BTreeMap::new(),
@@ -370,6 +375,7 @@ fn search_element(
                     args: BTreeMap::new(),
                     styles: BTreeMap::new(),
                     pseudo_styles: BTreeMap::new(),
+                    style_extends: Vec::new(),
                     text: None,
                     active_variants: inst_variants.iter().cloned().collect(),
                     resolved_tokens: BTreeMap::new(),
@@ -429,6 +435,7 @@ fn search_element(
                             args: BTreeMap::new(),
                             styles: BTreeMap::new(),
                             pseudo_styles: BTreeMap::new(),
+                            style_extends: Vec::new(),
                             text: None,
                             active_variants: ctx.active_variants.iter().cloned().collect(),
                             resolved_tokens: BTreeMap::new(),
@@ -552,6 +559,7 @@ fn search_child(
                     args: BTreeMap::new(),
                     styles: BTreeMap::new(),
                     pseudo_styles: BTreeMap::new(),
+                    style_extends: Vec::new(),
                     text: None,
                     active_variants: ctx.active_variants.iter().cloned().collect(),
                     resolved_tokens: BTreeMap::new(),
@@ -597,6 +605,7 @@ fn search_child(
                     args: BTreeMap::new(),
                     styles: BTreeMap::new(),
                     pseudo_styles: BTreeMap::new(),
+                    style_extends: Vec::new(),
                     text: None,
                     active_variants: ctx.active_variants.iter().cloned().collect(),
                     resolved_tokens: BTreeMap::new(),
@@ -787,6 +796,7 @@ fn eval_instance_node(
         &mut styles,
         &mut resolved_tokens,
     );
+    let style_extends = collect_active_style_extends(&instance.styles, &caller_ctx.active_variants);
     let node_lines = collect_element_lines(&instance.span, &instance.styles);
     let diagnostics = collect_node_diagnostics(graph, caller_ctx.file, &node_lines, caller_ctx.registry);
 
@@ -808,6 +818,7 @@ fn eval_instance_node(
         args,
         styles,
         pseudo_styles,
+        style_extends,
         text: text_override,
         active_variants: inst_variants.into_iter().collect(),
         resolved_tokens,
@@ -867,6 +878,7 @@ fn eval_single_element(
         &mut styles,
         &mut resolved_tokens,
     );
+    let style_extends = collect_active_style_extends(&el.styles, &ctx.active_variants);
     let node_lines = collect_element_lines(&el.span, &el.styles);
     let diagnostics = collect_node_diagnostics(graph, ctx.file, &node_lines, ctx.registry);
 
@@ -888,6 +900,7 @@ fn eval_single_element(
         args,
         styles,
         pseudo_styles,
+        style_extends,
         text: text_override,
         active_variants: ctx.active_variants.iter().cloned().collect(),
         resolved_tokens,
@@ -960,6 +973,7 @@ fn eval_text_node(
         &mut styles,
         &mut resolved_tokens,
     );
+    let style_extends = collect_active_style_extends(tstyles, &ctx.active_variants);
     let node_lines = collect_element_lines(span, tstyles);
     let diagnostics = collect_node_diagnostics(graph, ctx.file, &node_lines, ctx.registry);
 
@@ -981,6 +995,7 @@ fn eval_text_node(
         args,
         styles,
         pseudo_styles,
+        style_extends,
         text: text_override.or(Some(EvaluatedValue {
             value: val,
             origin,
@@ -992,6 +1007,33 @@ fn eval_text_node(
         warnings: Vec::new(),
         diagnostics,
     }
+}
+
+fn collect_active_style_extends(
+    styles: &[StyleBlock],
+    active_variants: &BTreeSet<String>,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    for sb in styles {
+        if sb.pseudo.is_some() {
+            continue;
+        }
+        let matches_active = sb.variant_combos.is_empty()
+            || sb
+                .variant_combos
+                .iter()
+                .any(|combo| combo.iter().all(|v| active_variants.contains(v)));
+        if !matches_active {
+            continue;
+        }
+        for ext in &sb.extends {
+            let disp = ext.display();
+            if !out.contains(&disp) {
+                out.push(disp);
+            }
+        }
+    }
+    out
 }
 
 fn eval_element_args(
