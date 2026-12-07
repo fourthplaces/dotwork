@@ -7,7 +7,9 @@ use crate::stage::Stage;
 
 /// One artboard: a canvas running a look, at a place and size on the plane.
 pub struct Board {
-    pub title: &'static str,
+    /// Stable for the canvas's life; indexes shift when canvases are deleted.
+    pub id: u64,
+    pub title: String,
     pub symbol: &'static str,
     pub stage: Rc<RefCell<Stage>>,
     /// x, y, width, height in world points.
@@ -16,6 +18,8 @@ pub struct Board {
     pub stirred: bool,
     pub calm: bool,
     pub scroll: f64,
+    /// Dials changed by hand, which hold their value across stations.
+    pub overrides: std::collections::HashMap<String, serde_json::Value>,
 }
 
 /// Room above each artboard for its title.

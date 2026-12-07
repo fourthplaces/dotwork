@@ -100,7 +100,9 @@ In `designers/dotwork-native`, around the live canvas:
 
 - Unified toolbar with the items above
 - Floating sidebar: Canvases, each with its stations
-- The plane: three canvases of Currents (Hero 16:9, Story 9:16, Square 1:1), pan, pinch and menu zoom
+- The plane: canvases you make, pan, pinch and menu zoom
+- Canvases are made, not shipped. Timmy: "the three canvases are hard-coded. Uh, dont do that?" A new project opens empty ("No Canvases" and a New Canvas button). Add (toolbar) and the Canvas menu make Landscape 16:9, Portrait 9:16, Square 1:1 or Portrait 4:5 canvases (⌘N for 16:9), placed to the right of the rest. Canvas → Duplicate (⌘D) copies the station and hand-set dials; Delete (⌫) removes the selected canvas. No undo or saving yet.
+- Playback bar icons are plain glyphs, no box per icon. Timmy: "dont draw boxes around the icons, they're already on an island".
 - Inspector with the Style, Motion and Assist tabs, built from the bundle's real dials
 - Glass playback bar with play/pause and the frame cap
 

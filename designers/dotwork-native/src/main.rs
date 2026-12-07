@@ -16,11 +16,11 @@ use gpui::{
     App, AnyElement, Bounds, Context, KeyBinding, Render, SharedString, WeakEntity, Window, WindowBounds,
     WindowOptions, actions, div, point, prelude::*, px, rgb, size,
 };
-use native_gpui::sidebar::{NativeSidebar, SidebarItem, SidebarMetrics, SidebarOptions, sidebar_group, sidebar_item};
+use native_gpui::sidebar::{NativeSidebar, SidebarMetrics, SidebarOptions, sidebar_group, sidebar_item};
 use native_gpui::tokens::{SystemColor, system_color};
 use native_gpui::{
     ButtonBezel, ControlSize, MenuCommand, MenuEntry, MenuSection, ToolbarItem, ToolbarSegment, ToolbarStyle,
-    extend_menu, glass, install_menus, native_button, native_label, native_popup, native_root, native_segmented,
+    add_menu, extend_menu, glass, install_menus, native_button, native_label, native_popup, native_root, native_segmented,
     native_slider, native_switch, native_text_field, set_toolbar, tokens, window_options,
 };
 use serde_json::{Value, json};
@@ -32,7 +32,23 @@ use crate::stage::{Cap, Stage};
 
 const BUNDLE: &str = include_str!("../assets/currents.bundle.json");
 
-actions!(dotwork, [ToggleInspector, TogglePlayback, ShowStyle, ShowMotion, ShowAssist, NextStation, ZoomIn, ZoomOut, ActualSize, ZoomToFit]);
+actions!(
+    dotwork,
+    [
+        ToggleInspector, TogglePlayback, ShowStyle, ShowMotion, ShowAssist, NextStation, ZoomIn, ZoomOut, ActualSize,
+        ZoomToFit, NewLandscape, NewPortrait, NewSquare, NewTall, DuplicateCanvas, DeleteCanvas
+    ]
+);
+
+/// Frames a new canvas can take: menu title, sidebar symbol, size in points.
+const FRAMES: &[(&str, &str, f32, f32)] = &[
+    ("Landscape 16:9", "rectangle", 960., 540.),
+    ("Portrait 9:16", "rectangle.portrait", 304., 540.),
+    ("Square 1:1", "square", 540., 540.),
+    ("Portrait 4:5", "rectangle.portrait", 432., 540.),
+];
+/// Space between canvases placed side by side.
+const GAP: f32 = 60.;
 
 const CAPS: &[(&str, Cap)] = &[("Live", Cap::Live), ("24 fps", Cap::Fps(24)), ("12 fps", Cap::Fps(12))];
 const FEELS: &[(&str, f64)] = &[("Smooth", 0.0), ("Snappy", 0.15), ("Bouncy", 0.3)];
@@ -41,16 +57,19 @@ const SUGGESTIONS: &[&str] = &["Make the Motion Calmer", "Try Three Palettes", "
 const INSPECTOR_WIDTH: f32 = 300.;
 
 struct Project {
-    /// Every artboard on the plane. The fields below from `stage` to `stirred` mirror the
-    /// selected one, so the inspector code reads a single canvas.
+    /// Every artboard on the plane, in the order they were added. The fields below from
+    /// `stage` to `stirred` mirror the selected one, so the inspector code reads one canvas.
     boards: Vec<Board>,
-    selected: usize,
+    selected: Option<usize>,
+    /// Next canvas id and next "Canvas N" number. Ids never repeat, so a canvas keeps its
+    /// own Metal view when others are deleted.
+    next_id: u64,
     view: View,
     /// Keep refitting (as the window and sidebars settle) until someone pans or zooms.
     fit_mode: bool,
     /// Last laid-out plane: left edge in the window, and size.
     plane: (f32, (f32, f32)),
-    stage: Rc<RefCell<Stage>>,
+    stage: Option<Rc<RefCell<Stage>>>,
     groups: Vec<Group>,
     sidebar: Option<NativeSidebar>,
     toolbar_key: Option<(usize, bool, bool)>,
@@ -82,26 +101,123 @@ impl Project {
         let sidebar = NativeSidebar::install(window, cx, SidebarOptions::default());
         sidebar.on_select(cx.listener(|this, id: &Option<SharedString>, _, cx| {
             let Some(id) = id.as_deref() else { return };
-            if let Some(board) = id.strip_prefix("board/").and_then(|b| b.parse().ok()) {
-                this.select(board, cx);
+            let index_of = |this: &Project, board: u64| this.boards.iter().position(|b| b.id == board);
+            if let Some(i) = id.strip_prefix("board/").and_then(|b| b.parse().ok()).and_then(|b| index_of(this, b)) {
+                this.select(Some(i), cx);
             } else if let Some((board, station)) = parse_row(id) {
-                this.select(board, cx);
+                let Some(i) = index_of(this, board) else { return };
+                this.select(Some(i), cx);
                 if station != this.station {
                     this.go_to(station, cx);
                 }
             }
         }));
-        let boards = self.boards.iter().enumerate().map(|(b, board)| {
-            sidebar_item(format!("board/{b}"), board.title).symbol(board.symbol).children(
-                STATIONS.iter().enumerate().map(|(s, st)| sidebar_item(row_id(b, s), st.title).symbol(st.symbol)),
+        self.sidebar = Some(sidebar);
+        self.sync_sidebar();
+        window.set_window_title("Currents");
+    }
+
+    /// Rebuild the sidebar from the canvases and show the selection.
+    fn sync_sidebar(&self) {
+        let Some(sidebar) = &self.sidebar else { return };
+        let boards = self.boards.iter().map(|board| {
+            sidebar_item(format!("board/{}", board.id), board.title.clone()).symbol(board.symbol).children(
+                STATIONS
+                    .iter()
+                    .enumerate()
+                    .map(|(s, st)| sidebar_item(row_id(board.id, s), st.title).symbol(st.symbol)),
             )
         });
-        let items = vec![sidebar_group("canvases", "Canvases").children(boards)];
-        sidebar.update(&items);
-        sidebar.set_expanded(&format!("board/{}", self.selected), true);
-        sidebar.set_selected(Some(&row_id(self.selected, self.station)));
-        self.sidebar = Some(sidebar);
-        window.set_window_title("Currents");
+        sidebar.update(&[sidebar_group("canvases", "Canvases").children(boards)]);
+        match self.selected.map(|i| self.boards[i].id) {
+            Some(id) => {
+                sidebar.set_expanded(&format!("board/{id}"), true);
+                sidebar.set_selected(Some(&row_id(id, self.station)));
+            }
+            None => sidebar.set_selected(None),
+        }
+    }
+
+    /// Put a new canvas of `frame` to the right of the others and select it.
+    fn add_canvas(&mut self, frame: usize, cx: &mut Context<Self>) {
+        let (_, symbol, w, h) = FRAMES[frame];
+        self.place(symbol, w, h, None, cx);
+    }
+
+    fn duplicate_canvas(&mut self, cx: &mut Context<Self>) {
+        let Some(i) = self.selected else { return };
+        let (symbol, w, h) = (self.boards[i].symbol, self.boards[i].world[2], self.boards[i].world[3]);
+        self.place(symbol, w, h, Some(i), cx);
+    }
+
+    /// Make a canvas. With `copy`, it starts from that canvas's station and dial values.
+    fn place(&mut self, symbol: &'static str, w: f32, h: f32, copy: Option<usize>, cx: &mut Context<Self>) {
+        let mut stage = match Stage::load(BUNDLE) {
+            Ok(stage) => stage,
+            Err(e) => {
+                eprintln!("bundle: {e}");
+                return;
+            }
+        };
+        stage.set_cap(CAPS[self.cap].1);
+        if !self.playing {
+            stage.player.pause();
+        }
+        self.save_selected();
+        // A copy takes the station and only the dials someone changed by hand; the rest keep
+        // following the station, as they do on the original.
+        let (station, overrides) = match copy {
+            Some(src) => (self.boards[src].station, self.boards[src].overrides.clone()),
+            None => (0, Default::default()),
+        };
+        for (id, v) in &overrides {
+            stage.player.set_param(id, v.clone()).ok();
+        }
+        if let Err(e) = stage.player.go_to_scene(STATIONS[station].id, None) {
+            eprintln!("station: {e}");
+        }
+        let x = self.boards.iter().map(|b| b.world[0] + b.world[2] + GAP).fold(0., f32::max);
+        // Canvases share a bottom edge, like slides on a light table.
+        let y = self.boards.first().map_or(0., |b| b.world[1] + b.world[3]) - h;
+        let id = self.next_id;
+        self.next_id += 1;
+        self.boards.push(Board {
+            id,
+            title: format!("Canvas {}", id + 1),
+            symbol,
+            stage: Rc::new(RefCell::new(stage)),
+            world: [x, y, w, h],
+            station,
+            stirred: true,
+            calm: false,
+            scroll: 0.0,
+            overrides,
+        });
+        self.selected = None;
+        self.select(Some(self.boards.len() - 1), cx);
+        // Show the new canvas: refit while the view hasn't been moved by hand, else refit too,
+        // since a canvas placed off-screen would look like nothing happened.
+        self.fit_mode = true;
+        self.sync_sidebar();
+        cx.notify();
+    }
+
+    fn delete_canvas(&mut self, cx: &mut Context<Self>) {
+        let Some(i) = self.selected else { return };
+        self.boards.remove(i);
+        self.selected = None;
+        let next = if self.boards.is_empty() { None } else { Some(i.min(self.boards.len() - 1)) };
+        self.select(next, cx);
+        self.sync_sidebar();
+        cx.notify();
+    }
+
+    /// Copy the inspector's mirror of the selected canvas back into it.
+    fn save_selected(&mut self) {
+        if let Some(i) = self.selected {
+            let b = &mut self.boards[i];
+            (b.station, b.stirred, b.calm, b.scroll) = (self.station, self.stirred, self.calm, self.scroll);
+        }
     }
 
     fn go_to(&mut self, station: usize, cx: &mut Context<Self>) {
@@ -111,20 +227,25 @@ impl Project {
             curve: Curve::Spring { bounce: FEELS[self.feel].1 },
             mode: "auto".into(),
         };
-        let mut stage = self.stage.borrow_mut();
+        let Some(stage) = self.stage.clone() else { return };
+        let mut stage = stage.borrow_mut();
         if let Err(e) = stage.player.go_to_scene(STATIONS[station].id, Some(&request)) {
             eprintln!("station: {e}");
         }
         stage.touch();
         drop(stage);
-        if let Some(s) = &self.sidebar {
-            s.set_selected(Some(&row_id(self.selected, station)));
+        if let (Some(s), Some(i)) = (&self.sidebar, self.selected) {
+            s.set_selected(Some(&row_id(self.boards[i].id, station)));
         }
         cx.notify();
     }
 
     fn set_param(&mut self, id: &str, value: Value, cx: &mut Context<Self>) {
-        let mut stage = self.stage.borrow_mut();
+        let Some(stage) = self.stage.clone() else { return };
+        if let Some(i) = self.selected {
+            self.boards[i].overrides.insert(id.to_owned(), value.clone());
+        }
+        let mut stage = stage.borrow_mut();
         if let Err(e) = stage.player.set_param(id, value) {
             eprintln!("{id}: {e}");
         }
@@ -143,19 +264,27 @@ impl Project {
     }
 
     /// Make another artboard the one the inspector edits.
-    fn select(&mut self, index: usize, cx: &mut Context<Self>) {
-        if index == self.selected || index >= self.boards.len() {
+    fn select(&mut self, index: Option<usize>, cx: &mut Context<Self>) {
+        if index == self.selected || index.is_some_and(|i| i >= self.boards.len()) {
             return;
         }
-        let old = &mut self.boards[self.selected];
-        (old.station, old.stirred, old.calm, old.scroll) = (self.station, self.stirred, self.calm, self.scroll);
+        self.save_selected();
         self.selected = index;
-        let new = &self.boards[index];
-        (self.station, self.stirred, self.calm, self.scroll) = (new.station, new.stirred, new.calm, new.scroll);
-        self.stage = new.stage.clone();
-        if let Some(s) = &self.sidebar {
-            s.set_expanded(&format!("board/{index}"), true);
-            s.set_selected(Some(&row_id(index, self.station)));
+        match index.map(|i| &self.boards[i]) {
+            Some(new) => {
+                (self.station, self.stirred, self.calm, self.scroll) = (new.station, new.stirred, new.calm, new.scroll);
+                self.stage = Some(new.stage.clone());
+                if let Some(s) = &self.sidebar {
+                    s.set_expanded(&format!("board/{}", new.id), true);
+                    s.set_selected(Some(&row_id(new.id, self.station)));
+                }
+            }
+            None => {
+                self.stage = None;
+                if let Some(s) = &self.sidebar {
+                    s.set_selected(None);
+                }
+            }
         }
         cx.notify();
     }
@@ -195,14 +324,8 @@ impl Project {
             return;
         }
         self.toolbar_key = Some(key);
-        let add = [
-            MenuEntry::item("Layer").symbol("square.3.layers.3d"),
-            MenuEntry::item("Station").symbol("mappin.and.ellipse"),
-            MenuEntry::item("Media…").symbol("photo"),
-            MenuEntry::item("Text").symbol("textformat"),
-            MenuEntry::separator(),
-            MenuEntry::item("Component Library…").symbol("square.grid.2x2"),
-        ];
+        let add: Vec<MenuEntry> =
+            FRAMES.iter().map(|(title, symbol, _, _)| MenuEntry::item(format!("{title} Canvas")).symbol(*symbol)).collect();
         let share = [
             MenuEntry::item("Movie…").symbol("film"),
             MenuEntry::item("Animated GIF…").symbol("photo.stack"),
@@ -217,7 +340,9 @@ impl Project {
                 .tool_tip(if self.playing { "Pause" } else { "Play" })
                 .on_click(|_, cx| with_project(cx, |p, cx| p.toggle_playback(cx))),
             ToolbarItem::space(),
-            ToolbarItem::menu("add", "plus", "Add", add).tool_tip("Add"),
+            ToolbarItem::menu("add", "plus", "Add", add)
+                .tool_tip("Add Canvas")
+                .on_select(|i, _, cx| with_project(cx, move |p, cx| p.add_canvas(i, cx))),
             ToolbarItem::symbol("comment", "text.bubble", "Comment").tool_tip("Add Comment"),
             ToolbarItem::symbol("explore", "dice", "Explore").tool_tip("Explore Variations"),
             ToolbarItem::menu("share", "square.and.arrow.up", "Share", share).tool_tip("Export"),
@@ -255,7 +380,8 @@ impl Project {
             ),
         );
 
-        let mut stage = self.stage.borrow_mut();
+        let Some(stage) = self.stage.clone() else { return out };
+        let mut stage = stage.borrow_mut();
         let plan = stage.player.frame();
         let main = plan.pass("main");
         let current = |id: &str| main.and_then(|p| p.value(id)).cloned();
@@ -382,7 +508,8 @@ impl Project {
                         move |i, _, cx| {
                             this.update(cx, |p, cx| {
                                 p.stirred = *i == 1;
-                                let mut stage = p.stage.borrow_mut();
+                                let Some(stage) = p.stage.clone() else { return };
+                                let mut stage = stage.borrow_mut();
                                 let state = if p.stirred { "stirred" } else { "calm" };
                                 if let Err(e) = stage.player.set_states(&[("water", state)]) {
                                     eprintln!("water: {e}");
@@ -404,7 +531,8 @@ impl Project {
                         let this = this.clone();
                         move |_, _, cx| {
                             this.update(cx, |p, _| {
-                                let mut stage = p.stage.borrow_mut();
+                                let Some(stage) = p.stage.clone() else { return };
+                                let mut stage = stage.borrow_mut();
                                 if let Err(e) = stage.player.fire_cue("tap") {
                                     eprintln!("tap: {e}");
                                 }
@@ -425,7 +553,8 @@ impl Project {
                         move |v, _, cx| {
                             this.update(cx, |p, cx| {
                                 p.scroll = *v;
-                                let mut stage = p.stage.borrow_mut();
+                                let Some(stage) = p.stage.clone() else { return };
+                                let mut stage = stage.borrow_mut();
                                 if let Err(e) = stage.player.set_driver("scroll", *v) {
                                     eprintln!("scroll: {e}");
                                 }
@@ -444,7 +573,8 @@ impl Project {
                     .on_change(move |on, _, cx| {
                         this.update(cx, |p, cx| {
                             p.calm = *on;
-                            let mut stage = p.stage.borrow_mut();
+                            let Some(stage) = p.stage.clone() else { return };
+                            let mut stage = stage.borrow_mut();
                             stage.player.set_calm(*on);
                             stage.touch();
                             cx.notify();
@@ -543,17 +673,19 @@ fn bar_button(id: &'static str, symbol: &str, click: impl Fn(&mut App) + 'static
     native_button(id, "")
         .symbol(symbol)
         .bezel_style(ButtonBezel::Toolbar)
+        // The glass bar is already the container; no box per icon until hover.
+        .border_on_hover(true)
         .square(28.)
         .on_click(move |_, _, cx| click(cx))
         .into_any_element()
 }
 
 /// Sidebar row id for a station on an artboard.
-fn row_id(board: usize, station: usize) -> String {
+fn row_id(board: u64, station: usize) -> String {
     format!("{board}/{station}")
 }
 
-fn parse_row(id: &str) -> Option<(usize, usize)> {
+fn parse_row(id: &str) -> Option<(u64, usize)> {
     let (b, s) = id.split_once('/')?;
     Some((b.parse().ok()?, s.parse().ok()?))
 }
@@ -606,7 +738,7 @@ impl Project {
         let viewport = window.viewport_size();
         let size = (f32::from(viewport.width - left - right), f32::from(viewport.height));
         self.plane = (f32::from(left), size);
-        if self.fit_mode && size.0 > 100. {
+        if self.fit_mode && size.0 > 100. && !self.boards.is_empty() {
             // Clear the toolbar at the top and the playback bar at the bottom.
             self.view = View::fit(extent(&self.boards), size, (f32::from(top), 62.));
         }
@@ -651,7 +783,7 @@ impl Project {
             if !visible {
                 continue;
             }
-            let selected = i == self.selected;
+            let selected = Some(i) == self.selected;
             out = out.child(
                 div()
                     .absolute()
@@ -660,11 +792,11 @@ impl Project {
                     .h(px(TITLE_ROOM - 8.))
                     .text_size(px(12.))
                     .text_color(system_color(if selected { SystemColor::Label } else { SystemColor::SecondaryLabel }))
-                    .child(board.title),
+                    .child(board.title.clone()),
             );
             out = out.child(
                 div()
-                    .id(("board", i))
+                    .id(("board", board.id as usize))
                     .absolute()
                     .left(px(r[0]))
                     .top(px(r[1]))
@@ -672,9 +804,9 @@ impl Project {
                     .h(px(r[3]))
                     .on_mouse_down(
                         gpui::MouseButton::Left,
-                        cx.listener(move |this, _: &gpui::MouseDownEvent, _, cx| this.select(i, cx)),
+                        cx.listener(move |this, _: &gpui::MouseDownEvent, _, cx| this.select(Some(i), cx)),
                     )
-                    .child(metal_canvas(("canvas", i), board.stage.clone(), (board.world[2] as f64, board.world[3] as f64))),
+                    .child(metal_canvas(("canvas", board.id as usize), board.stage.clone(), (board.world[2] as f64, board.world[3] as f64))),
             );
             if selected {
                 // GPUI paints over the Metal views, so the ring sits on top of the art.
@@ -691,6 +823,30 @@ impl Project {
                 );
             }
         }
+        if self.boards.is_empty() {
+            out = out.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap_3()
+                    .child(
+                        div().w(px(200.)).child(
+                            native_label("empty-plane", "No Canvases")
+                                .font_size(px(15.))
+                                .color(SystemColor::SecondaryLabel)
+                                .align(native_gpui::LabelAlign::Center),
+                        ),
+                    )
+                    .child(
+                        native_button("empty-add", "New Canvas")
+                            .on_click(cx.listener(|this, _, _, cx| this.add_canvas(0, cx))),
+                    ),
+            );
+        }
         out.into_any_element()
     }
 }
@@ -705,6 +861,18 @@ impl Render for Project {
         let this = cx.entity().downgrade();
 
         let body = match self.tab {
+            _ if self.selected.is_none() => vec![
+                div()
+                    .pt(px(48.))
+                    .px(px(16.))
+                    .child(
+                        native_label("no-selection", "No Selection")
+                            .font_size(px(13.))
+                            .color(SystemColor::SecondaryLabel)
+                            .align(native_gpui::LabelAlign::Center),
+                    )
+                    .into_any_element(),
+            ],
             0 => self.style_tab(cx),
             1 => self.motion_tab(cx),
             _ => self.assist_tab(cx),
@@ -832,26 +1000,11 @@ impl Render for Project {
 fn main() {
     let bundle: Value = serde_json::from_str(BUNDLE).expect("bundle json");
     let groups = groups(&bundle);
-    // Three canvases of the one look, framed for different places it ships, each resting on
-    // its own station.
-    let layout: [(&str, &str, [f32; 4], usize); 3] = [
-        ("Hero", "rectangle", [0., 0., 960., 540.], 0),
-        ("Story", "rectangle.portrait", [1020., 0., 304., 540.], 1),
-        ("Square", "square", [1384., 0., 540., 540.], 2),
-    ];
-    let boards: Vec<Board> = layout
-        .iter()
-        .map(|&(title, symbol, world, station)| {
-            let mut stage = Stage::load(BUNDLE).unwrap_or_else(|e| {
-                eprintln!("bundle: {e}");
-                std::process::exit(1);
-            });
-            if let Err(e) = stage.player.go_to_scene(STATIONS[station].id, None) {
-                eprintln!("station: {e}");
-            }
-            Board { title, symbol, stage: Rc::new(RefCell::new(stage)), world, station, stirred: true, calm: false, scroll: 0.0 }
-        })
-        .collect();
+    // Fail at launch, not on the first New Canvas, if the look can't load.
+    if let Err(e) = Stage::load(BUNDLE) {
+        eprintln!("bundle: {e}");
+        std::process::exit(1);
+    }
 
     gpui_platform::application().run(move |cx: &mut App| {
         tokens::init(cx);
@@ -867,7 +1020,30 @@ fn main() {
             KeyBinding::new("cmd--", ZoomOut, None),
             KeyBinding::new("cmd-0", ActualSize, None),
             KeyBinding::new("alt-cmd-0", ZoomToFit, None),
+            KeyBinding::new("cmd-n", NewLandscape, None),
+            KeyBinding::new("cmd-d", DuplicateCanvas, None),
+            KeyBinding::new("backspace", DeleteCanvas, None),
         ]);
+        cx.on_action(|_: &NewLandscape, cx| with_project(cx, |p, cx| p.add_canvas(0, cx)));
+        cx.on_action(|_: &NewPortrait, cx| with_project(cx, |p, cx| p.add_canvas(1, cx)));
+        cx.on_action(|_: &NewSquare, cx| with_project(cx, |p, cx| p.add_canvas(2, cx)));
+        cx.on_action(|_: &NewTall, cx| with_project(cx, |p, cx| p.add_canvas(3, cx)));
+        cx.on_action(|_: &DuplicateCanvas, cx| with_project(cx, |p, cx| p.duplicate_canvas(cx)));
+        cx.on_action(|_: &DeleteCanvas, cx| with_project(cx, |p, cx| p.delete_canvas(cx)));
+        add_menu(
+            "Canvas",
+            [
+                MenuCommand::new(format!("New {} Canvas", FRAMES[0].0), NewLandscape).key("cmd-n"),
+                MenuCommand::new(format!("New {} Canvas", FRAMES[1].0), NewPortrait),
+                MenuCommand::new(format!("New {} Canvas", FRAMES[2].0), NewSquare),
+                MenuCommand::new(format!("New {} Canvas", FRAMES[3].0), NewTall),
+                MenuCommand::separator(),
+                MenuCommand::new("Duplicate", DuplicateCanvas).key("cmd-d"),
+                MenuCommand::new("Delete", DeleteCanvas).key("backspace"),
+                MenuCommand::separator(),
+                MenuCommand::new("Next Station", NextStation).key("cmd-]"),
+            ],
+        );
         cx.on_action(|_: &ZoomIn, cx| with_project(cx, |p, cx| p.zoom_step(1.25, cx)));
         cx.on_action(|_: &ZoomOut, cx| with_project(cx, |p, cx| p.zoom_step(1. / 1.25, cx)));
         cx.on_action(|_: &ActualSize, cx| with_project(cx, |p, cx| p.actual_size(cx)));
@@ -892,7 +1068,6 @@ fn main() {
                 MenuCommand::new("Assist", ShowAssist).key("alt-cmd-3"),
                 MenuCommand::separator(),
                 MenuCommand::new("Play/Pause", TogglePlayback).key("alt-cmd-p"),
-                MenuCommand::new("Next Station", NextStation).key("cmd-]"),
                 MenuCommand::separator(),
                 MenuCommand::new("Zoom In", ZoomIn).key("cmd-="),
                 MenuCommand::new("Zoom Out", ZoomOut).key("cmd--"),
@@ -901,7 +1076,6 @@ fn main() {
             ],
         );
 
-        let ticking: Vec<_> = boards.iter().map(|b| b.stage.clone()).collect();
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds {
@@ -911,15 +1085,14 @@ fn main() {
                 ..window_options()
             },
             move |_, cx| {
-                let first = &boards[0];
-                let (stage, station, stirred) = (first.stage.clone(), first.station, first.stirred);
                 let project = cx.new(|_| Project {
-                    boards,
-                    selected: 0,
+                    boards: Vec::new(),
+                    selected: None,
+                    next_id: 0,
                     view: View { origin: (0., 0.), zoom: 1. },
                     fit_mode: true,
                     plane: (0., (0., 0.)),
-                    stage,
+                    stage: None,
                     groups,
                     sidebar: None,
                     toolbar_key: None,
@@ -927,12 +1100,12 @@ fn main() {
                     inspector: true,
                     playing: true,
                     cap: 0,
-                    station,
+                    station: 0,
                     feel: 0,
                     duration: 0.55,
                     scroll: 0.0,
                     calm: false,
-                    stirred,
+                    stirred: true,
                     ask: Vec::new(),
                 });
                 PROJECT.with_borrow_mut(|p| *p = Some(project.downgrade()));
@@ -945,9 +1118,10 @@ fn main() {
         cx.spawn(async move |cx| {
             loop {
                 cx.background_executor().timer(Duration::from_millis(8)).await;
-                cx.update(|_| {
-                    for stage in &ticking {
-                        stage.borrow_mut().tick();
+                cx.update(|cx| {
+                    let Some(project) = PROJECT.with_borrow(|p| p.clone()).and_then(|p| p.upgrade()) else { return };
+                    for board in &project.read(cx).boards {
+                        board.stage.borrow_mut().tick();
                     }
                 });
             }
