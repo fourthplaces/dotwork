@@ -700,6 +700,8 @@ impl Render for Project {
 
         let right = px(self.inspector_px());
         let inspector = self.inspector_element(metrics.top, cx);
+        // The plane first: fitting sets the zoom the playback bar shows.
+        let plane = self.plane_element(window, metrics.left, right, metrics.top, cx);
 
         // The glass playback bar, floating over the bottom of the canvas like QuickTime's.
         let playbar = div()
@@ -761,7 +763,6 @@ impl Render for Project {
                     )),
             );
 
-        let plane = self.plane_element(window, metrics.left, right, metrics.top, cx);
         native_root(
             div()
                 .relative()
