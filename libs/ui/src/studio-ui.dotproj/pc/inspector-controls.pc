@@ -187,14 +187,6 @@ public component InspectorRow {
       justifyContent: space-between
       gap: theme.space03
     }
-    style variant overridden {
-      padding: { left: 7px }
-      borderLeft: { width: 2px, style: solid, color: theme.slotBlue }
-    }
-    style variant tokenized {
-      padding: { left: 7px }
-      borderLeft: { width: 2px, style: solid, color: theme.componentInk }
-    }
     style variant locked {
       opacity: 0.9
     }
@@ -248,12 +240,25 @@ public component InspectorRowHeader {
 }
 
 /**
- * Property label supporting pointer-scrubbing (`ew-resize`) and locked emphasis.
+ * Shared Webflow-style property label highlight mixin (uses theme colors & spacing tokens).
+ */
+style inspectorLabelHighlight {
+  padding: { x: theme.space02, y: theme.space01 }
+  radius: theme.radiusSm
+  background: theme.accentSoft
+  font: { weight: 520 }
+}
+
+/**
+ * Property label supporting pointer-scrubbing (`ew-resize`), locked emphasis,
+ * and Webflow-style provenance highlights (`local`, `override`, `token`, `inherited`).
  * @frame(x: 656, y: 260, width: 130, height: 48)
  */
 public component InspectorLabel {
   variant scrub
   variant locked
+  variant origin = none | local | override | token | inherited
+  variant resettable
 
   render label root {
     style {
@@ -263,7 +268,9 @@ public component InspectorLabel {
       whiteSpace: nowrap
       overflow: hidden
       textOverflow: ellipsis
-      transition: color 100ms ease
+      display: inline-flex
+      alignItems: center
+      transition: color 100ms ease, background 100ms ease
     }
     style variant scrub {
       cursor: ew-resize
@@ -274,6 +281,28 @@ public component InspectorLabel {
     style variant locked {
       color: theme.ink
       font: { weight: 520 }
+    }
+    style variant local extends inspectorLabelHighlight {
+      color: theme.slotText
+    }
+    style variant override extends inspectorLabelHighlight {
+      color: theme.slotText
+    }
+    style variant theme.light + local {
+      color: theme.accent
+    }
+    style variant theme.light + override {
+      color: theme.accent
+    }
+    style variant token extends inspectorLabelHighlight {
+      color: theme.componentInk
+    }
+    style variant inherited {
+      color: theme.canvasGreen
+    }
+    style variant resettable ":hover" {
+      background: theme.accentSoftHover
+      cursor: pointer
     }
     slot children {
       text "Property"

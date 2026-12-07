@@ -16,6 +16,13 @@
   --slotText: #bfdbfe;
   --canvasGreen: #6ee7b7;
   --dangerInk: #fca5a5;
+  --dangerBg: rgba(224, 92, 92, 0.22);
+  --accent: #818cf8;
+  --accentSoft: rgba(129, 140, 248, 0.14);
+  --accentSoftHover: rgba(129, 140, 248, 0.22);
+  --accentBorder: rgba(129, 140, 248, 0.44);
+  --accentBorderStrong: rgba(129, 140, 248, 0.64);
+  --accentGlow: rgba(129, 140, 248, 0.24);
   --space01: 2px;
   --space02: 4px;
   --space03: 8px;
@@ -54,6 +61,13 @@
   --slotText: #1d4ed8;
   --canvasGreen: #059669;
   --dangerInk: #dc2626;
+  --dangerBg: rgba(220, 38, 38, 0.12);
+  --accent: #4f46e5;
+  --accentSoft: rgba(79, 70, 229, 0.1);
+  --accentSoftHover: rgba(79, 70, 229, 0.16);
+  --accentBorder: rgba(79, 70, 229, 0.36);
+  --accentBorderStrong: rgba(79, 70, 229, 0.56);
+  --accentGlow: rgba(79, 70, 229, 0.2);
 }
 
 :root[data-pc-variant~="compact"], :host([data-pc-variant~="compact"]), [data-pc-variant~="compact"] {
@@ -196,12 +210,14 @@
 }
 
 ._pc_InspectorLabel_label_44176baa_0 {
+  align-items: center;
   color: var(--prose, #d4d3ce);
+  display: inline-flex;
   font-size: var(--textXs, 11.5px);
   font-weight: 460;
   overflow: hidden;
   text-overflow: ellipsis;
-  transition: color 100ms ease;
+  transition: color 100ms ease, background 100ms ease;
   user-select: none;
   white-space: nowrap;
 }
@@ -217,6 +233,47 @@
 ._pc_InspectorLabel_label_44176baa_0.v-locked {
   color: var(--ink, #f3f2ed);
   font-weight: 520;
+}
+
+._pc_InspectorLabel_label_44176baa_0.v-local {
+  background: var(--accentSoft, rgba(129, 140, 248, 0.14));
+  color: var(--slotText, #bfdbfe);
+  font-weight: 520;
+  padding: var(--space01, 2px) var(--space02, 4px);
+  border-radius: var(--radiusSm, 5px);
+}
+
+._pc_InspectorLabel_label_44176baa_0.v-override {
+  background: var(--accentSoft, rgba(129, 140, 248, 0.14));
+  color: var(--slotText, #bfdbfe);
+  font-weight: 520;
+  padding: var(--space01, 2px) var(--space02, 4px);
+  border-radius: var(--radiusSm, 5px);
+}
+
+:host([data-pc-variant~="light"]) ._pc_InspectorLabel_label_44176baa_0.v-local, [data-pc-variant~="light"] ._pc_InspectorLabel_label_44176baa_0.v-local {
+  color: var(--accent, #818cf8);
+}
+
+:host([data-pc-variant~="light"]) ._pc_InspectorLabel_label_44176baa_0.v-override, [data-pc-variant~="light"] ._pc_InspectorLabel_label_44176baa_0.v-override {
+  color: var(--accent, #818cf8);
+}
+
+._pc_InspectorLabel_label_44176baa_0.v-token {
+  background: var(--accentSoft, rgba(129, 140, 248, 0.14));
+  color: var(--componentInk, #e9d5ff);
+  font-weight: 520;
+  padding: var(--space01, 2px) var(--space02, 4px);
+  border-radius: var(--radiusSm, 5px);
+}
+
+._pc_InspectorLabel_label_44176baa_0.v-inherited {
+  color: var(--canvasGreen, #6ee7b7);
+}
+
+._pc_InspectorLabel_label_44176baa_0.v-resettable:hover {
+  background: var(--accentSoftHover, rgba(129, 140, 248, 0.22));
+  cursor: pointer;
 }
 
 ._pc_InspectorRowHeader_div_928becef_0 {
@@ -256,16 +313,6 @@
   flex-direction: row;
   gap: var(--space03, 8px);
   justify-content: space-between;
-}
-
-._pc_InspectorRow_div_44303dbf_0.v-overridden {
-  border-left: 2px solid var(--slotBlue, #6095ff);
-  padding-left: 7px;
-}
-
-._pc_InspectorRow_div_44303dbf_0.v-tokenized {
-  border-left: 2px solid var(--componentInk, #e9d5ff);
-  padding-left: 7px;
 }
 
 ._pc_InspectorRow_div_44303dbf_0.v-locked {

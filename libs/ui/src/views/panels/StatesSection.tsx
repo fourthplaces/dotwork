@@ -4,6 +4,19 @@ import { IconCheck, IconPlus, IconTrash } from '../../primitives/Icons.tsx';
 import {
   SegmentedPillBtn,
   SegmentedPillGroup,
+  VariantBarDot,
+  VariantBarSection,
+  VariantBarTrigger,
+  VariantExploreBtn,
+  VariantPopoverAddBtn,
+  VariantPopoverCard,
+  VariantPopoverCheck,
+  VariantPopoverDivider,
+  VariantPopoverHead,
+  VariantPopoverMiniBtn,
+  VariantPopoverResetBtn,
+  VariantPopoverRow,
+  VariantPopoverRowBtn,
 } from '../../studio-ui.dotproj/pc/right-panel.pc.tsx';
 
 export type EntityStateOption = {
@@ -296,10 +309,11 @@ export function StatesSection(props: StatesSectionProps) {
     activeComposableLabels.push(f.label);
   }
 
-  const isBaseActive = activeCheckedVariants.length === 0;
+  const isBaseActive = activeComposableLabels.length === 0;
   const isComboActive = activeComposableLabels.length >= 2;
   const variantCombos = props.variantCombos ?? [];
   const activeComboRecord = variantCombos.find((c) => c.active) ?? null;
+  const triggerLabel = isBaseActive ? 'Base' : activeComposableLabels.join(' + ');
 
   const commitAdd = () => {
     props.onSaveCurrentVariant(ui.draftName.trim() || undefined);
@@ -324,6 +338,7 @@ export function StatesSection(props: StatesSectionProps) {
     if (active && activeCheckedVariants.length === 1) {
       // Clicking the sole active variant again returns cleanly to Base
       props.onResetVariants?.();
+      dispatch({ type: 'closeMenu' });
       return;
     }
     if (props.onSelectVariantCombo) {
@@ -331,293 +346,415 @@ export function StatesSection(props: StatesSectionProps) {
     } else {
       props.onToggleVariant?.(variant.id, !active, null);
     }
+    dispatch({ type: 'closeMenu' });
   };
 
   return (
-    <section className="dw-insp-section dw-states-section" data-testid="states-section">
-      <div className="dw-insp-section-head">
-        <span className="dw-insp-section-title">Variants</span>
-        <div className="dw-states-head-actions">
-          {props.supportsSave ? (
-            <button
-              type="button"
-              className={`dw-states-icon-btn${ui.adding ? ' dw-states-icon-btn--active' : ''}`}
-              title="Add variant"
-              aria-label="Add variant"
-              aria-pressed={ui.adding}
-              data-testid="save-current-variant"
-              onClick={() => dispatch({ type: 'toggleAdding' })}
-            >
-              <IconPlus />
-            </button>
+    <VariantBarSection
+      root={{
+        'data-testid': 'states-section',
+        onKeyDown: (e) => {
+          if (e.key === 'Escape' && ui.menuOpen) {
+            e.stopPropagation();
+            dispatch({ type: 'closeMenu' });
+          }
+        },
+      }}
+      label="Variant"
+      dropdown={
+        <>
+          {ui.menuOpen ? (
+            <div
+              aria-hidden="true"
+              onMouseDown={() => dispatch({ type: 'closeMenu' })}
+              style={{ position: 'fixed', inset: 0, zIndex: 18 }}
+            />
           ) : null}
-          {props.supportsExplore ? (
-            <button
-              type="button"
-              className={`dw-states-icon-btn${props.activePopover === 'explore' ? ' dw-states-icon-btn--active' : ''}`}
-              title="Explore variations (Roll, Sweep, Morph)"
-              aria-label="Explore variations"
-              aria-pressed={props.activePopover === 'explore'}
-              data-testid="toggle-explore-popover"
-              onClick={() => props.onTogglePopover('explore')}
-            >
-              ✦
-            </button>
-          ) : null}
-        </div>
-      </div>
 
-      {ui.adding && props.supportsSave ? (
-        <div className="dw-states-menu-add-form" data-testid="save-variant-form">
-          <input
-            type="text"
-            className="dw-insp-text"
-            value={ui.draftName}
-            placeholder="Variant name (e.g. Dusk, Storm)…"
-            data-testid="save-variant-input"
-            autoFocus
-            onChange={(e) => dispatch({ type: 'setDraftName', value: e.target.value })}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') {
-                e.preventDefault();
-                commitAdd();
-              } else if (e.key === 'Escape') {
-                e.stopPropagation();
-                dispatch({ type: 'closeAdding' });
-              }
+          <VariantBarTrigger
+            active={!isBaseActive}
+            open={ui.menuOpen}
+            root={{
+              'aria-haspopup': 'listbox',
+              'aria-expanded': ui.menuOpen,
+              'data-testid': 'variants-dropdown-trigger',
+              title: isBaseActive
+                ? 'Switch or combine variants'
+                : `Editing variant: ${triggerLabel} · Click to switch or reset`,
+              onClick: () => dispatch({ type: 'toggleMenu' }),
             }}
+            dot={<VariantBarDot active={!isBaseActive} />}
+            label={
+              <>
+                {triggerLabel}
+                {activeComboRecord ? ` · ${activeComboRecord.overrideCount}` : ''}
+              </>
+            }
+            chevron={<ChevronDown open={ui.menuOpen} />}
           />
-          <button
-            type="button"
-            className="dw-wb-mini dw-wb-mini--active"
-            data-testid="save-variant-confirm"
-            onClick={commitAdd}
-          >
-            Add
-          </button>
-        </div>
-      ) : null}
 
-      {groupedVariants.size > 0 ? (
-        <div className="dw-variant-groups" data-testid="variant-groups">
-          {Array.from(groupedVariants.entries()).map(([groupName, items]) => (
-            <div key={groupName} className="dw-variant-group-row" data-testid={`variant-group-${groupName}`}>
-              <span className="dw-variant-group-label">{groupName}</span>
-              <SegmentedPillGroup root={{ role: 'radiogroup', 'aria-label': groupName }}>
-                {items.map((item) => {
-                  const active = Boolean(item.active);
-                  return (
-                    <SegmentedPillBtn
-                      key={item.id}
-                      active={active}
+          {ui.menuOpen ? (
+            <VariantPopoverCard
+              root={{
+                role: 'dialog',
+                'aria-label': 'Variants',
+                'data-testid': 'variant-flags-list',
+              }}
+            >
+              <VariantPopoverHead
+                title="Switch or combine"
+                action={
+                  !isBaseActive && props.onResetVariants ? (
+                    <VariantPopoverResetBtn
                       root={{
-                        role: 'radio',
-                        'aria-checked': active,
-                        'data-testid': `variant-group-option-${item.id}`,
-                        onClick: () => props.onToggleVariant?.(item.id, true, groupName),
+                        'data-testid': 'variants-reset-btn',
+                        onClick: () => {
+                          props.onResetVariants?.();
+                          dispatch({ type: 'closeMenu' });
+                        },
                       }}
                     >
-                      {item.label}
-                    </SegmentedPillBtn>
+                      Reset
+                    </VariantPopoverResetBtn>
+                  ) : null
+                }
+              />
+
+              {groupedVariants.size > 0 ? (
+                <div
+                  style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space02, 4px)' }}
+                  data-testid="variant-groups"
+                >
+                  {Array.from(groupedVariants.entries()).map(([groupName, items]) => (
+                    <div
+                      key={groupName}
+                      className="dw-variant-group-row"
+                      data-testid={`variant-group-${groupName}`}
+                    >
+                      <span className="dw-variant-group-label">{groupName}</span>
+                      <SegmentedPillGroup root={{ role: 'radiogroup', 'aria-label': groupName }}>
+                        {items.map((item) => {
+                          const active = Boolean(item.active);
+                          return (
+                            <SegmentedPillBtn
+                              key={item.id}
+                              active={active}
+                              root={{
+                                role: 'radio',
+                                'aria-checked': active,
+                                'data-testid': `variant-group-option-${item.id}`,
+                                onClick: () => props.onToggleVariant?.(item.id, true, groupName),
+                              }}
+                            >
+                              {item.label}
+                            </SegmentedPillBtn>
+                          );
+                        })}
+                      </SegmentedPillGroup>
+                    </div>
+                  ))}
+                </div>
+              ) : null}
+
+              <div
+                role="listbox"
+                aria-label="Variants"
+                style={{
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 'var(--space01, 2px)',
+                  maxHeight: 240,
+                  overflowY: 'auto',
+                }}
+              >
+                <VariantPopoverRow
+                  active={isBaseActive}
+                  subtle={!isBaseActive}
+                  main={
+                    <VariantPopoverRowBtn
+                      root={{
+                        role: 'option',
+                        'aria-selected': isBaseActive,
+                        'data-testid': 'variant-base-row',
+                        onClick: () => {
+                          props.onResetVariants?.();
+                          dispatch({ type: 'closeMenu' });
+                        },
+                      }}
+                    >
+                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        Base (Default)
+                      </span>
+                    </VariantPopoverRowBtn>
+                  }
+                  actions={
+                    isBaseActive ? (
+                      <VariantPopoverCheck>
+                        <IconCheck />
+                      </VariantPopoverCheck>
+                    ) : null
+                  }
+                />
+
+                {checkableVariants.map((variant) => {
+                  const active = Boolean(variant.active);
+                  const isSaved = variant.lifecycle === 'saved';
+                  const isRenaming = activeRenamingId === variant.id;
+                  const triggerBadge = variant.triggers?.[0] ?? null;
+
+                  return (
+                    <VariantPopoverRow
+                      key={variant.id}
+                      active={active}
+                      root={{ 'data-testid': `variant-row-${variant.id}` }}
+                      main={
+                        isRenaming ? (
+                          <input
+                            type="text"
+                            className="dw-variant-rename-input"
+                            value={ui.renameDraft}
+                            autoFocus
+                            data-testid={`variant-rename-input-${variant.id}`}
+                            onChange={(e) => dispatch({ type: 'setRenameDraft', value: e.target.value })}
+                            onBlur={() => commitRename(variant.id)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                commitRename(variant.id);
+                              } else if (e.key === 'Escape') {
+                                e.stopPropagation();
+                                dispatch({ type: 'cancelRename' });
+                              }
+                            }}
+                          />
+                        ) : (
+                          <VariantPopoverRowBtn
+                            root={{
+                              role: 'option',
+                              'aria-selected': active,
+                              title: isSaved
+                                ? `${variant.label} · Click to edit · ⌘-click to combine · Double-click to rename`
+                                : `${variant.label} · Click to edit · ⌘-click to combine`,
+                              'data-testid': `variant-flag-${variant.id}`,
+                              onClick: (e) =>
+                                handleVariantClick(variant, e.metaKey || e.ctrlKey || e.shiftKey),
+                              onDoubleClick: (e) => {
+                                if (isSaved && props.onRenameVariant) {
+                                  e.stopPropagation();
+                                  dispatch({
+                                    type: 'startRename',
+                                    id: variant.id,
+                                    label: variant.label,
+                                  });
+                                }
+                              },
+                            }}
+                          >
+                            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                              {variant.label}
+                            </span>
+                            {variant.modified ? (
+                              <span className="dw-variant-modified-dot" title="Has custom overrides" />
+                            ) : null}
+                            {triggerBadge ? (
+                              <span className="dw-variant-chip-trigger">{triggerBadge}</span>
+                            ) : null}
+                          </VariantPopoverRowBtn>
+                        )
+                      }
+                      actions={
+                        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 2, flexShrink: 0 }}>
+                          {checkableVariants.length > 1 ? (
+                            <VariantPopoverMiniBtn
+                              active={active}
+                              root={{
+                                title: active
+                                  ? `Unstack ${variant.label}`
+                                  : `Combine with ${variant.label}`,
+                                'aria-label': active
+                                  ? `Unstack ${variant.label}`
+                                  : `Combine with ${variant.label}`,
+                                'data-testid': `variant-stack-${variant.id}`,
+                                onClick: (e) => {
+                                  e.stopPropagation();
+                                  props.onToggleVariant?.(variant.id, !active, null);
+                                },
+                              }}
+                            >
+                              {active ? <IconCheck /> : <IconPlus />}
+                            </VariantPopoverMiniBtn>
+                          ) : active ? (
+                            <VariantPopoverCheck>
+                              <IconCheck />
+                            </VariantPopoverCheck>
+                          ) : null}
+                          {props.supportsMultiSurface ? (
+                            <VariantPopoverMiniBtn
+                              root={{
+                                title: `Open "${variant.label}" side-by-side`,
+                                'aria-label': `Open ${variant.label} as canvas`,
+                                'data-testid': `variant-spawn-${variant.id}`,
+                                onClick: (e) => {
+                                  e.stopPropagation();
+                                  props.onOpenVariantAsCanvas(variant.id);
+                                  dispatch({ type: 'closeMenu' });
+                                },
+                              }}
+                            >
+                              <DuplicateIcon />
+                            </VariantPopoverMiniBtn>
+                          ) : null}
+                          {isSaved ? (
+                            <VariantPopoverMiniBtn
+                              danger
+                              root={{
+                                title: `Delete ${variant.label}`,
+                                'aria-label': `Remove ${variant.label}`,
+                                'data-testid': `variant-remove-${variant.id}`,
+                                onClick: (e) => {
+                                  e.stopPropagation();
+                                  props.onRemoveVariant(variant.id);
+                                },
+                              }}
+                            >
+                              <IconTrash />
+                            </VariantPopoverMiniBtn>
+                          ) : null}
+                        </div>
+                      }
+                    />
                   );
                 })}
-              </SegmentedPillGroup>
-            </div>
-          ))}
-        </div>
-      ) : null}
-
-      {checkableVariants.length > 0 ? (
-        <div
-          className="dw-variant-list"
-          role="listbox"
-          aria-label="Variants"
-          data-testid="variant-flags-list"
-        >
-          <button
-            type="button"
-            role="option"
-            aria-selected={isBaseActive}
-            className={`dw-var-row${isBaseActive ? ' dw-var-row--active' : ''}`}
-            data-testid="variant-base-row"
-            onClick={() => props.onResetVariants?.()}
-          >
-            <span className={`dw-var-dot${isBaseActive ? ' dw-var-dot--active' : ''}`} />
-            <span className="dw-var-label">Base</span>
-          </button>
-
-          {checkableVariants.map((variant) => {
-            const active = Boolean(variant.active);
-            const isSaved = variant.lifecycle === 'saved';
-            const isRenaming = activeRenamingId === variant.id;
-            const triggerBadge = variant.triggers?.[0] ?? null;
-
-            return (
-              <div
-                key={variant.id}
-                className={`dw-var-row${active ? ' dw-var-row--active' : ''}`}
-                data-testid={`variant-row-${variant.id}`}
-              >
-                {isRenaming ? (
-                  <input
-                    type="text"
-                    className="dw-variant-rename-input"
-                    value={ui.renameDraft}
-                    autoFocus
-                    data-testid={`variant-rename-input-${variant.id}`}
-                    onChange={(e) => dispatch({ type: 'setRenameDraft', value: e.target.value })}
-                    onBlur={() => commitRename(variant.id)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
-                        e.preventDefault();
-                        commitRename(variant.id);
-                      } else if (e.key === 'Escape') {
-                        e.stopPropagation();
-                        dispatch({ type: 'cancelRename' });
-                      }
-                    }}
-                  />
-                ) : (
-                  <button
-                    type="button"
-                    role="option"
-                    aria-selected={active}
-                    className="dw-var-select-btn"
-                    title={
-                      isSaved
-                        ? `${variant.label} · Click to edit · ⌘-click to combine · Double-click to rename`
-                        : `${variant.label} · Click to edit · ⌘-click to combine`
-                    }
-                    data-testid={`variant-flag-${variant.id}`}
-                    onClick={(e) => handleVariantClick(variant, e.metaKey || e.ctrlKey || e.shiftKey)}
-                    onDoubleClick={(e) => {
-                      if (isSaved && props.onRenameVariant) {
-                        e.stopPropagation();
-                        dispatch({ type: 'startRename', id: variant.id, label: variant.label });
-                      }
-                    }}
-                  >
-                    <span className={`dw-var-dot${active ? ' dw-var-dot--active' : ''}`} />
-                    <span className="dw-var-label">{variant.label}</span>
-                    {variant.modified ? (
-                      <span className="dw-variant-modified-dot" title="Has custom overrides" />
-                    ) : null}
-                    {triggerBadge ? (
-                      <span className="dw-variant-chip-trigger">{triggerBadge}</span>
-                    ) : null}
-                  </button>
-                )}
-
-                <div className="dw-var-actions">
-                  {checkableVariants.length > 1 ? (
-                    <button
-                      type="button"
-                      className={`dw-var-mini${active && isComboActive ? ' dw-var-mini--on' : ''}`}
-                      title={active ? `Unstack ${variant.label}` : `Combine with ${variant.label}`}
-                      aria-label={active ? `Unstack ${variant.label}` : `Combine with ${variant.label}`}
-                      data-testid={`variant-stack-${variant.id}`}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        props.onToggleVariant?.(variant.id, !active, null);
-                      }}
-                    >
-                      {active ? <IconCheck /> : <IconPlus />}
-                    </button>
-                  ) : null}
-                  {props.supportsMultiSurface ? (
-                    <button
-                      type="button"
-                      className="dw-var-mini"
-                      title={`Open "${variant.label}" side-by-side`}
-                      aria-label={`Open ${variant.label} as canvas`}
-                      data-testid={`variant-spawn-${variant.id}`}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        props.onOpenVariantAsCanvas(variant.id);
-                      }}
-                    >
-                      <DuplicateIcon />
-                    </button>
-                  ) : null}
-                  {isSaved ? (
-                    <button
-                      type="button"
-                      className="dw-var-mini dw-var-mini--danger"
-                      title={`Delete ${variant.label}`}
-                      aria-label={`Remove ${variant.label}`}
-                      data-testid={`variant-remove-${variant.id}`}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        props.onRemoveVariant(variant.id);
-                      }}
-                    >
-                      <IconTrash />
-                    </button>
-                  ) : null}
-                </div>
               </div>
-            );
-          })}
-        </div>
-      ) : null}
 
-      {isComboActive ? (
-        <div className="dw-var-combo-active" data-testid="variants-combo-badge">
-          <span className="dw-var-combo-active-text">
-            {activeComposableLabels.join(' + ')}
-            {activeComboRecord ? ` · ${activeComboRecord.overrideCount}` : ''}
-          </span>
-          {props.onResetVariants ? (
-            <button
-              type="button"
-              className="dw-var-combo-clear"
-              title="Back to Base"
-              aria-label="Reset combination back to Base"
-              data-testid="variants-reset-btn"
-              onClick={props.onResetVariants}
-            >
-              ×
-            </button>
+              {variantCombos.length > 0 ? (
+                <>
+                  <VariantPopoverDivider />
+                  <div
+                    style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space02, 4px)' }}
+                    data-testid="variant-combos-list"
+                  >
+                    <VariantPopoverHead title="Saved combinations" />
+                    <div className="dw-variant-chip-list">
+                      {variantCombos.map((combo) => (
+                        <div
+                          key={combo.id}
+                          className={`dw-variant-combo-pill${
+                            combo.active ? ' dw-variant-combo-pill--active' : ''
+                          }`}
+                          data-testid={`variant-combo-${combo.id}`}
+                        >
+                          <button
+                            type="button"
+                            className="dw-variant-combo-select"
+                            title={`Activate ${combo.label} (${combo.overrideCount} override${
+                              combo.overrideCount === 1 ? '' : 's'
+                            })`}
+                            onClick={() => {
+                              props.onSelectVariantCombo?.(combo.variantIds);
+                              dispatch({ type: 'closeMenu' });
+                            }}
+                          >
+                            <span>{combo.label}</span>
+                            <span className="dw-variant-combo-count">{combo.overrideCount}</span>
+                          </button>
+                          {props.onRemoveVariantCombo ? (
+                            <button
+                              type="button"
+                              className="dw-variant-combo-remove"
+                              title={`Clear overrides for ${combo.label}`}
+                              aria-label={`Clear ${combo.label} overrides`}
+                              data-testid={`variant-combo-remove-${combo.id}`}
+                              onClick={() => props.onRemoveVariantCombo?.(combo.id)}
+                            >
+                              ×
+                            </button>
+                          ) : null}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </>
+              ) : null}
+
+              {props.supportsSave ? (
+                <>
+                  <VariantPopoverDivider />
+                  {ui.adding ? (
+                    <div
+                      style={{ display: 'flex', alignItems: 'center', gap: 'var(--space02, 4px)' }}
+                      data-testid="save-variant-form"
+                    >
+                      <input
+                        type="text"
+                        className="dw-insp-text"
+                        value={ui.draftName}
+                        placeholder="Variant name (e.g. Dusk, Storm)…"
+                        data-testid="save-variant-input"
+                        autoFocus
+                        onChange={(e) => dispatch({ type: 'setDraftName', value: e.target.value })}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            commitAdd();
+                          } else if (e.key === 'Escape') {
+                            e.stopPropagation();
+                            dispatch({ type: 'closeAdding' });
+                          }
+                        }}
+                      />
+                      <button
+                        type="button"
+                        className="dw-wb-mini dw-wb-mini--active"
+                        data-testid="save-variant-confirm"
+                        onClick={commitAdd}
+                      >
+                        Add
+                      </button>
+                    </div>
+                  ) : (
+                    <VariantPopoverAddBtn
+                      root={{
+                        'data-testid': 'save-current-variant',
+                        onClick: () => dispatch({ type: 'toggleAdding' }),
+                      }}
+                    >
+                      <IconPlus />
+                      <span>New variant…</span>
+                    </VariantPopoverAddBtn>
+                  )}
+                </>
+              ) : null}
+            </VariantPopoverCard>
           ) : null}
-        </div>
-      ) : null}
-
-      {variantCombos.length > 0 ? (
-        <div className="dw-variant-combos" data-testid="variant-combos-list">
-          <span className="dw-variant-group-label">Saved combinations</span>
-          <div className="dw-variant-chip-list">
-            {variantCombos.map((combo) => (
-              <div
-                key={combo.id}
-                className={`dw-variant-combo-pill${combo.active ? ' dw-variant-combo-pill--active' : ''}`}
-                data-testid={`variant-combo-${combo.id}`}
-              >
-                <button
-                  type="button"
-                  className="dw-variant-combo-select"
-                  title={`Activate ${combo.label} (${combo.overrideCount} override${combo.overrideCount === 1 ? '' : 's'})`}
-                  onClick={() => props.onSelectVariantCombo?.(combo.variantIds)}
-                >
-                  <span>{combo.label}</span>
-                  <span className="dw-variant-combo-count">{combo.overrideCount}</span>
-                </button>
-                {props.onRemoveVariantCombo ? (
-                  <button
-                    type="button"
-                    className="dw-variant-combo-remove"
-                    title={`Clear overrides for ${combo.label}`}
-                    aria-label={`Clear ${combo.label} overrides`}
-                    data-testid={`variant-combo-remove-${combo.id}`}
-                    onClick={() => props.onRemoveVariantCombo?.(combo.id)}
-                  >
-                    ×
-                  </button>
-                ) : null}
-              </div>
-            ))}
-          </div>
-        </div>
-      ) : null}
-    </section>
+        </>
+      }
+      trailing={
+        props.supportsExplore ? (
+          <VariantExploreBtn
+            active={props.activePopover === 'explore'}
+            root={{
+              title: 'Explore variations (Roll, Sweep, Morph)',
+              'aria-label': 'Explore variations',
+              'aria-pressed': props.activePopover === 'explore',
+              'data-testid': 'toggle-explore-popover',
+              onClick: () => props.onTogglePopover('explore'),
+            }}
+          >
+            ✦
+          </VariantExploreBtn>
+        ) : null
+      }
+      extra={
+        isComboActive ? (
+          <span
+            style={{ position: 'absolute', width: 1, height: 1, overflow: 'hidden', clip: 'rect(0,0,0,0)' }}
+            data-testid="variants-combo-badge"
+          >
+            {triggerLabel}
+          </span>
+        ) : null
+      }
+    />
   );
 }

@@ -158,6 +158,8 @@ export const InspectorRowHeader = React.memo(_InspectorRowHeader);
 export type BaseInspectorLabelProps = {
   scrub?: boolean;
   locked?: boolean;
+  origin?: "none" | "local" | "override" | "token" | "inherited";
+  resettable?: boolean;
   root?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.LabelHTMLAttributes<HTMLLabelElement>;
   className?: string;
   style?: React.CSSProperties;
@@ -167,7 +169,7 @@ export type BaseInspectorLabelProps = {
 
 const _InspectorLabel = React.forwardRef<HTMLElement, BaseInspectorLabelProps>(function _InspectorLabel(props, ref) {
   const _rootTag = (props.root?.as ?? "label") as React.ElementType;
-  const rootClasses = ["_pc_InspectorLabel_label_44176baa_0", props.scrub ? "v-scrub" : "", props.locked ? "v-locked" : "", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  const rootClasses = ["_pc_InspectorLabel_label_44176baa_0", props.scrub ? "v-scrub" : "", props.locked ? "v-locked" : "", `v-${props.origin ?? "none"}`, props.resettable ? "v-resettable" : "", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
   return (
     <_rootTag ref={ref as React.Ref<never>} {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
       {props.children}

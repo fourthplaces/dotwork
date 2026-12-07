@@ -22,7 +22,6 @@ import {
   InspectorPanelRoot,
   InspectorPill,
   InspectorPillGroup,
-  InspectorProvenanceChip,
   InspectorRow,
   InspectorRowHeader,
   InspectorSection,
@@ -54,57 +53,50 @@ export type InspectorViewProps = {
   onControlDragStateChange?: (controlId: string, dragging: boolean) => void;
 };
 
-function mapProvenanceKind(
-  kind: InspectorControlProvenance['kind'],
-): 'local' | 'inherited' | 'override' | 'token' {
-  if (kind === 'override' || kind === 'token') return kind;
-  if (kind === 'mixin' || kind === 'variant') return 'inherited';
-  return 'local';
+type LabelOrigin = 'none' | 'local' | 'override' | 'token' | 'inherited';
+
+function mapLabelOrigin(provenance?: InspectorControlProvenance): LabelOrigin {
+  if (!provenance) return 'none';
+  switch (provenance.kind) {
+    case 'override':
+    case 'variant':
+      return 'override';
+    case 'token':
+      return 'token';
+    case 'mixin':
+      return 'inherited';
+    default:
+      return 'none';
+  }
 }
 
-function ProvenanceChip(props: {
-  provenance?: InspectorControlProvenance;
-  targetId: string | null;
-  controlId: string;
-  onReset?: InspectorViewProps['onReset'];
-}) {
-  const { provenance, targetId, controlId, onReset } = props;
-  if (!provenance) return null;
-  return (
-    <InspectorProvenanceChip
-      kind={mapProvenanceKind(provenance.kind)}
-      root={{
-        title: provenance.label,
-        'data-testid': `inspector-provenance-${controlId}`,
-      }}
-      label={<span>{provenance.label}</span>}
-      action={
-        provenance.resettable && onReset ? (
-          <button
-            type="button"
-            title="Reset to inherited value"
-            aria-label={`Reset ${controlId}`}
-            data-testid={`inspector-reset-${controlId}`}
-            onClick={(e) => {
-              e.stopPropagation();
-              onReset(targetId, controlId);
-            }}
-            style={{
-              border: 'none',
-              background: 'transparent',
-              color: 'inherit',
-              padding: 0,
-              cursor: 'pointer',
-              fontSize: '11px',
-              lineHeight: 1,
-            }}
-          >
-            ↺
-          </button>
-        ) : null
-      }
-    />
-  );
+function buildLabelProvenanceAttrs(
+  provenance: InspectorControlProvenance | undefined,
+  targetId: string | null,
+  controlId: string,
+  onReset?: InspectorViewProps['onReset'],
+  baseTitle?: string,
+) {
+  const origin = mapLabelOrigin(provenance);
+  const resettable = Boolean(provenance?.resettable && onReset);
+  const parts: string[] = [];
+  if (provenance?.label && origin !== 'none') parts.push(provenance.label);
+  if (baseTitle) parts.push(baseTitle);
+  if (resettable) parts.push('Alt-click to reset');
+  return {
+    origin,
+    resettable,
+    title: parts.length > 0 ? parts.join(' · ') : undefined,
+    onClick: resettable
+      ? (e: React.MouseEvent) => {
+          if (e.altKey) {
+            e.preventDefault();
+            e.stopPropagation();
+            onReset?.(targetId, controlId);
+          }
+        }
+      : undefined,
+  };
 }
 
 function formatSliderValue(value: number, step: number, unit?: string): string {
@@ -306,31 +298,39 @@ function SliderControlRow(props: {
                 onToggle={() => onToggleLock(targetId, control.id, !control.locked)}
               />
             ) : null}
-            <InspectorLabel
-              scrub
-              locked={Boolean(control.locked)}
-              root={{
-                htmlFor: `dw-ctl-${control.id}`,
-                title: 'Drag left/right to scrub (Shift for fine control) · Double-click to reset',
-                onPointerDown: handleLabelPointerDown,
-                onPointerMove: handleLabelPointerMove,
-                onPointerUp: (e) => finishLabelScrub(e, true),
-                onPointerCancel: (e) => finishLabelScrub(e, false),
-                onLostPointerCapture: (e) => finishLabelScrub(e, false),
-                onDoubleClick: (e) => {
-                  e.preventDefault();
-                  resetToDefault();
-                },
-              }}
-            >
-              {control.label}
-            </InspectorLabel>
-            <ProvenanceChip
-              provenance={control.provenance}
-              targetId={targetId}
-              controlId={control.id}
-              onReset={onReset}
-            />
+            {(() => {
+              const lp = buildLabelProvenanceAttrs(
+                control.provenance,
+                targetId,
+                control.id,
+                onReset,
+                'Drag left/right to scrub (Shift for fine control) · Double-click to reset',
+              );
+              return (
+                <InspectorLabel
+                  scrub
+                  locked={Boolean(control.locked)}
+                  origin={lp.origin}
+                  resettable={lp.resettable}
+                  root={{
+                    htmlFor: `dw-ctl-${control.id}`,
+                    title: lp.title,
+                    onClick: lp.onClick,
+                    onPointerDown: handleLabelPointerDown,
+                    onPointerMove: handleLabelPointerMove,
+                    onPointerUp: (e) => finishLabelScrub(e, true),
+                    onPointerCancel: (e) => finishLabelScrub(e, false),
+                    onLostPointerCapture: (e) => finishLabelScrub(e, false),
+                    onDoubleClick: (e) => {
+                      e.preventDefault();
+                      resetToDefault();
+                    },
+                  }}
+                >
+                  {control.label}
+                </InspectorLabel>
+              );
+            })()}
           </>
         }
         right={
@@ -448,18 +448,19 @@ function SelectControlRow(props: {
             onToggle={() => onToggleLock(targetId, control.id, !control.locked)}
           />
         ) : null}
-        <InspectorLabel
-          locked={Boolean(control.locked)}
-          root={{ htmlFor: `dw-ctl-${control.id}` }}
-        >
-          {control.label}
-        </InspectorLabel>
-        <ProvenanceChip
-          provenance={control.provenance}
-          targetId={targetId}
-          controlId={control.id}
-          onReset={onReset}
-        />
+        {(() => {
+          const lp = buildLabelProvenanceAttrs(control.provenance, targetId, control.id, onReset);
+          return (
+            <InspectorLabel
+              locked={Boolean(control.locked)}
+              origin={lp.origin}
+              resettable={lp.resettable}
+              root={{ htmlFor: `dw-ctl-${control.id}`, title: lp.title, onClick: lp.onClick }}
+            >
+              {control.label}
+            </InspectorLabel>
+          );
+        })()}
       </span>
       <InspectorSelect
         root={{
@@ -508,15 +509,19 @@ function ColorControlRow(props: {
                 onToggle={() => onToggleLock(targetId, control.id, !control.locked)}
               />
             ) : null}
-            <InspectorLabel locked={Boolean(control.locked)} root={{ as: 'span' }}>
-              {control.label}
-            </InspectorLabel>
-            <ProvenanceChip
-              provenance={control.provenance}
-              targetId={targetId}
-              controlId={control.id}
-              onReset={onReset}
-            />
+            {(() => {
+              const lp = buildLabelProvenanceAttrs(control.provenance, targetId, control.id, onReset);
+              return (
+                <InspectorLabel
+                  locked={Boolean(control.locked)}
+                  origin={lp.origin}
+                  resettable={lp.resettable}
+                  root={{ as: 'span', title: lp.title, onClick: lp.onClick }}
+                >
+                  {control.label}
+                </InspectorLabel>
+              );
+            })()}
           </>
         }
         right={
@@ -625,15 +630,19 @@ function ToggleControlRow(props: {
             onToggle={() => onToggleLock(targetId, control.id, !control.locked)}
           />
         ) : null}
-        <InspectorLabel locked={Boolean(control.locked)} root={{ as: 'span' }}>
-          {control.label}
-        </InspectorLabel>
-        <ProvenanceChip
-          provenance={control.provenance}
-          targetId={targetId}
-          controlId={control.id}
-          onReset={onReset}
-        />
+        {(() => {
+          const lp = buildLabelProvenanceAttrs(control.provenance, targetId, control.id, onReset);
+          return (
+            <InspectorLabel
+              locked={Boolean(control.locked)}
+              origin={lp.origin}
+              resettable={lp.resettable}
+              root={{ as: 'span', title: lp.title, onClick: lp.onClick }}
+            >
+              {control.label}
+            </InspectorLabel>
+          );
+        })()}
       </span>
       <InspectorToggle
         on={control.value}
@@ -747,15 +756,18 @@ function TextControlRow(props: {
       <InspectorRowHeader
         left={
           <>
-            <InspectorLabel root={{ htmlFor: `dw-ctl-${control.id}` }}>
-              {control.label}
-            </InspectorLabel>
-            <ProvenanceChip
-              provenance={control.provenance}
-              targetId={targetId}
-              controlId={control.id}
-              onReset={onReset}
-            />
+            {(() => {
+              const lp = buildLabelProvenanceAttrs(control.provenance, targetId, control.id, onReset);
+              return (
+                <InspectorLabel
+                  origin={lp.origin}
+                  resettable={lp.resettable}
+                  root={{ htmlFor: `dw-ctl-${control.id}`, title: lp.title, onClick: lp.onClick }}
+                >
+                  {control.label}
+                </InspectorLabel>
+              );
+            })()}
           </>
         }
       />
@@ -1200,13 +1212,18 @@ function NumberControlRow(props: {
                   onToggle={() => onToggleLock(targetId, control.id, !control.locked)}
                 />
               )}
-              <InspectorLabel>{control.label}</InspectorLabel>
-              <ProvenanceChip
-                provenance={prov}
-                targetId={targetId}
-                controlId={control.id}
-                onReset={onReset}
-              />
+              {(() => {
+                const lp = buildLabelProvenanceAttrs(prov, targetId, control.id, onReset);
+                return (
+                  <InspectorLabel
+                    origin={lp.origin}
+                    resettable={lp.resettable}
+                    root={{ title: lp.title, onClick: lp.onClick }}
+                  >
+                    {control.label}
+                  </InspectorLabel>
+                );
+              })()}
             </>
           }
           right={null}
@@ -1265,13 +1282,18 @@ function SegmentedControlRow(props: {
                 onToggle={() => onToggleLock(targetId, control.id, !control.locked)}
               />
             )}
-            <InspectorLabel>{control.label}</InspectorLabel>
-            <ProvenanceChip
-              provenance={prov}
-              targetId={targetId}
-              controlId={control.id}
-              onReset={onReset}
-            />
+            {(() => {
+              const lp = buildLabelProvenanceAttrs(prov, targetId, control.id, onReset);
+              return (
+                <InspectorLabel
+                  origin={lp.origin}
+                  resettable={lp.resettable}
+                  root={{ title: lp.title, onClick: lp.onClick }}
+                >
+                  {control.label}
+                </InspectorLabel>
+              );
+            })()}
           </>
         }
         right={null}
@@ -1351,13 +1373,18 @@ function Vec2ControlRow(props: {
                 onToggle={() => onToggleLock(targetId, control.id, !control.locked)}
               />
             )}
-            <InspectorLabel>{control.label}</InspectorLabel>
-            <ProvenanceChip
-              provenance={prov}
-              targetId={targetId}
-              controlId={control.id}
-              onReset={onReset}
-            />
+            {(() => {
+              const lp = buildLabelProvenanceAttrs(prov, targetId, control.id, onReset);
+              return (
+                <InspectorLabel
+                  origin={lp.origin}
+                  resettable={lp.resettable}
+                  root={{ title: lp.title, onClick: lp.onClick }}
+                >
+                  {control.label}
+                </InspectorLabel>
+              );
+            })()}
           </>
         }
         right={
@@ -1457,13 +1484,18 @@ function QuadControlRow(props: {
                 onToggle={() => onToggleLock(targetId, control.id, !control.locked)}
               />
             )}
-            <InspectorLabel>{control.label}</InspectorLabel>
-            <ProvenanceChip
-              provenance={prov}
-              targetId={targetId}
-              controlId={control.id}
-              onReset={onReset}
-            />
+            {(() => {
+              const lp = buildLabelProvenanceAttrs(prov, targetId, control.id, onReset);
+              return (
+                <InspectorLabel
+                  origin={lp.origin}
+                  resettable={lp.resettable}
+                  root={{ title: lp.title, onClick: lp.onClick }}
+                >
+                  {control.label}
+                </InspectorLabel>
+              );
+            })()}
           </>
         }
         right={
@@ -1600,13 +1632,18 @@ function AngleControlRow(props: {
                 onToggle={() => onToggleLock(targetId, control.id, !control.locked)}
               />
             )}
-            <InspectorLabel>{control.label}</InspectorLabel>
-            <ProvenanceChip
-              provenance={prov}
-              targetId={targetId}
-              controlId={control.id}
-              onReset={onReset}
-            />
+            {(() => {
+              const lp = buildLabelProvenanceAttrs(prov, targetId, control.id, onReset);
+              return (
+                <InspectorLabel
+                  origin={lp.origin}
+                  resettable={lp.resettable}
+                  root={{ title: lp.title, onClick: lp.onClick }}
+                >
+                  {control.label}
+                </InspectorLabel>
+              );
+            })()}
           </>
         }
         right={null}

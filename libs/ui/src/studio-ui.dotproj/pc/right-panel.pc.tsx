@@ -373,3 +373,324 @@ const _PseudoStateHeader = React.forwardRef<HTMLElement, BasePseudoStateHeaderPr
 export type PseudoStateHeaderProps = BasePseudoStateHeaderProps;
 export const PseudoStateHeader = React.memo(_PseudoStateHeader);
 
+export type BaseVariantBarSectionProps = {
+  dropdown?: React.ReactNode;
+  extra?: React.ReactNode;
+  label?: React.ReactNode;
+  trailing?: React.ReactNode;
+  dropdownWrap?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  root?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  row?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  className?: string;
+  style?: React.CSSProperties;
+  $$scopeClassName?: string;
+  children?: React.ReactNode;
+};
+
+const _VariantBarSection = React.forwardRef<HTMLElement, BaseVariantBarSectionProps>(function _VariantBarSection(props, ref) {
+  const _dropdownWrapTag = (props.dropdownWrap?.as ?? "div") as React.ElementType;
+  const _rootTag = (props.root?.as ?? "section") as React.ElementType;
+  const _rowTag = (props.row?.as ?? "div") as React.ElementType;
+  const rootClasses = ["_pc_VariantBarSection_section_54f8cc18_0", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  return (
+    <_rootTag ref={ref as React.Ref<never>} {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
+      <_rowTag {..._omit(props.row as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_VariantBarSection_div_e0bf5a72_0", props.row?.className].filter(Boolean).join(" ")}>
+        <span className="_pc_VariantBarSection_span_0f444feb_0">
+          {props.label}
+        </span>
+        <_dropdownWrapTag {..._omit(props.dropdownWrap as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_VariantBarSection_div_8cb99e43_0", props.dropdownWrap?.className].filter(Boolean).join(" ")}>
+          {props.dropdown}
+        </_dropdownWrapTag>
+        {props.trailing}
+      </_rowTag>
+      {props.extra}
+    </_rootTag>
+  );
+});
+
+export type VariantBarSectionProps = BaseVariantBarSectionProps;
+export const VariantBarSection = React.memo(_VariantBarSection);
+
+export type BaseVariantBarTriggerProps = {
+  active?: boolean;
+  open?: boolean;
+  hovered?: boolean;
+  chevron?: React.ReactNode;
+  dot?: React.ReactNode;
+  label?: React.ReactNode;
+  labelText?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  left?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  root?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.ButtonHTMLAttributes<HTMLButtonElement>;
+  className?: string;
+  style?: React.CSSProperties;
+  $$scopeClassName?: string;
+  children?: React.ReactNode;
+};
+
+const _VariantBarTrigger = React.forwardRef<HTMLElement, BaseVariantBarTriggerProps>(function _VariantBarTrigger(props, ref) {
+  const _labelTextTag = (props.labelText?.as ?? "span") as React.ElementType;
+  const _leftTag = (props.left?.as ?? "span") as React.ElementType;
+  const _rootTag = (props.root?.as ?? "button") as React.ElementType;
+  const rootClasses = ["_pc_VariantBarTrigger_button_67eaf738_0", props.active ? "v-active" : "", props.open ? "v-open" : "", props.hovered ? "v-hovered" : "", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  return (
+    <_rootTag ref={ref as React.Ref<never>} type="button" {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
+      <_leftTag {..._omit(props.left as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_VariantBarTrigger_span_7d065a3e_0", props.left?.className].filter(Boolean).join(" ")}>
+        {props.dot}
+        <_labelTextTag {..._omit(props.labelText as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_VariantBarTrigger_span_c8e3d0ed_0", props.labelText?.className].filter(Boolean).join(" ")}>
+          {props.label}
+        </_labelTextTag>
+      </_leftTag>
+      {props.chevron}
+    </_rootTag>
+  );
+});
+
+export type VariantBarTriggerProps = BaseVariantBarTriggerProps;
+export const VariantBarTrigger = React.memo(_VariantBarTrigger);
+
+export type BaseVariantBarDotProps = {
+  active?: boolean;
+  root?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  className?: string;
+  style?: React.CSSProperties;
+  $$scopeClassName?: string;
+  children?: React.ReactNode;
+};
+
+const _VariantBarDot = React.forwardRef<HTMLElement, BaseVariantBarDotProps>(function _VariantBarDot(props, ref) {
+  const _rootTag = (props.root?.as ?? "span") as React.ElementType;
+  const rootClasses = ["_pc_VariantBarDot_span_f01e20cd_0", props.active ? "v-active" : "", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  return (
+    <_rootTag ref={ref as React.Ref<never>} {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }} />
+  );
+});
+
+export type VariantBarDotProps = BaseVariantBarDotProps;
+export const VariantBarDot = React.memo(_VariantBarDot);
+
+export type BaseVariantExploreBtnProps = {
+  active?: boolean;
+  hovered?: boolean;
+  root?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.ButtonHTMLAttributes<HTMLButtonElement>;
+  className?: string;
+  style?: React.CSSProperties;
+  $$scopeClassName?: string;
+  children?: React.ReactNode;
+};
+
+const _VariantExploreBtn = React.forwardRef<HTMLElement, BaseVariantExploreBtnProps>(function _VariantExploreBtn(props, ref) {
+  const _rootTag = (props.root?.as ?? "button") as React.ElementType;
+  const rootClasses = ["_pc_VariantExploreBtn_button_94f5ad5a_0", props.active ? "v-active" : "", props.hovered ? "v-hovered" : "", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  return (
+    <_rootTag ref={ref as React.Ref<never>} type="button" {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
+      {props.children}
+    </_rootTag>
+  );
+});
+
+export type VariantExploreBtnProps = BaseVariantExploreBtnProps;
+export const VariantExploreBtn = React.memo(_VariantExploreBtn);
+
+export type BaseVariantPopoverCardProps = {
+  root?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  className?: string;
+  style?: React.CSSProperties;
+  $$scopeClassName?: string;
+  children?: React.ReactNode;
+};
+
+const _VariantPopoverCard = React.forwardRef<HTMLElement, BaseVariantPopoverCardProps>(function _VariantPopoverCard(props, ref) {
+  const _rootTag = (props.root?.as ?? "div") as React.ElementType;
+  const rootClasses = ["_pc_VariantPopoverCard_div_9e28cf69_0", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  return (
+    <_rootTag ref={ref as React.Ref<never>} {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
+      {props.children}
+    </_rootTag>
+  );
+});
+
+export type VariantPopoverCardProps = BaseVariantPopoverCardProps;
+export const VariantPopoverCard = React.memo(_VariantPopoverCard);
+
+export type BaseVariantPopoverHeadProps = {
+  action?: React.ReactNode;
+  title?: React.ReactNode;
+  root?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  className?: string;
+  style?: React.CSSProperties;
+  $$scopeClassName?: string;
+  children?: React.ReactNode;
+};
+
+const _VariantPopoverHead = React.forwardRef<HTMLElement, BaseVariantPopoverHeadProps>(function _VariantPopoverHead(props, ref) {
+  const _rootTag = (props.root?.as ?? "div") as React.ElementType;
+  const rootClasses = ["_pc_VariantPopoverHead_div_719b90d5_0", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  return (
+    <_rootTag ref={ref as React.Ref<never>} {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
+      <span className="_pc_VariantPopoverHead_span_3c7302a1_0">
+        {props.title}
+      </span>
+      {props.action}
+    </_rootTag>
+  );
+});
+
+export type VariantPopoverHeadProps = BaseVariantPopoverHeadProps;
+export const VariantPopoverHead = React.memo(_VariantPopoverHead);
+
+export type BaseVariantPopoverResetBtnProps = {
+  hovered?: boolean;
+  root?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.ButtonHTMLAttributes<HTMLButtonElement>;
+  className?: string;
+  style?: React.CSSProperties;
+  $$scopeClassName?: string;
+  children?: React.ReactNode;
+};
+
+const _VariantPopoverResetBtn = React.forwardRef<HTMLElement, BaseVariantPopoverResetBtnProps>(function _VariantPopoverResetBtn(props, ref) {
+  const _rootTag = (props.root?.as ?? "button") as React.ElementType;
+  const rootClasses = ["_pc_VariantPopoverResetBtn_button_6020b15f_0", props.hovered ? "v-hovered" : "", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  return (
+    <_rootTag ref={ref as React.Ref<never>} type="button" {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
+      {props.children}
+    </_rootTag>
+  );
+});
+
+export type VariantPopoverResetBtnProps = BaseVariantPopoverResetBtnProps;
+export const VariantPopoverResetBtn = React.memo(_VariantPopoverResetBtn);
+
+export type BaseVariantPopoverRowProps = {
+  active?: boolean;
+  subtle?: boolean;
+  hovered?: boolean;
+  actions?: React.ReactNode;
+  main?: React.ReactNode;
+  root?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  className?: string;
+  style?: React.CSSProperties;
+  $$scopeClassName?: string;
+  children?: React.ReactNode;
+};
+
+const _VariantPopoverRow = React.forwardRef<HTMLElement, BaseVariantPopoverRowProps>(function _VariantPopoverRow(props, ref) {
+  const _rootTag = (props.root?.as ?? "div") as React.ElementType;
+  const rootClasses = ["_pc_VariantPopoverRow_div_fac6ef43_0", props.active ? "v-active" : "", props.subtle ? "v-subtle" : "", props.hovered ? "v-hovered" : "", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  return (
+    <_rootTag ref={ref as React.Ref<never>} {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
+      {props.main}
+      {props.actions}
+    </_rootTag>
+  );
+});
+
+export type VariantPopoverRowProps = BaseVariantPopoverRowProps;
+export const VariantPopoverRow = React.memo(_VariantPopoverRow);
+
+export type BaseVariantPopoverRowBtnProps = {
+  root?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.ButtonHTMLAttributes<HTMLButtonElement>;
+  className?: string;
+  style?: React.CSSProperties;
+  $$scopeClassName?: string;
+  children?: React.ReactNode;
+};
+
+const _VariantPopoverRowBtn = React.forwardRef<HTMLElement, BaseVariantPopoverRowBtnProps>(function _VariantPopoverRowBtn(props, ref) {
+  const _rootTag = (props.root?.as ?? "button") as React.ElementType;
+  const rootClasses = ["_pc_VariantPopoverRowBtn_button_d4abd870_0", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  return (
+    <_rootTag ref={ref as React.Ref<never>} type="button" {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
+      {props.children}
+    </_rootTag>
+  );
+});
+
+export type VariantPopoverRowBtnProps = BaseVariantPopoverRowBtnProps;
+export const VariantPopoverRowBtn = React.memo(_VariantPopoverRowBtn);
+
+export type BaseVariantPopoverMiniBtnProps = {
+  active?: boolean;
+  danger?: boolean;
+  hovered?: boolean;
+  root?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.ButtonHTMLAttributes<HTMLButtonElement>;
+  className?: string;
+  style?: React.CSSProperties;
+  $$scopeClassName?: string;
+  children?: React.ReactNode;
+};
+
+const _VariantPopoverMiniBtn = React.forwardRef<HTMLElement, BaseVariantPopoverMiniBtnProps>(function _VariantPopoverMiniBtn(props, ref) {
+  const _rootTag = (props.root?.as ?? "button") as React.ElementType;
+  const rootClasses = ["_pc_VariantPopoverMiniBtn_button_37a905df_0", props.active ? "v-active" : "", props.danger ? "v-danger" : "", props.hovered ? "v-hovered" : "", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  return (
+    <_rootTag ref={ref as React.Ref<never>} type="button" {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
+      {props.children}
+    </_rootTag>
+  );
+});
+
+export type VariantPopoverMiniBtnProps = BaseVariantPopoverMiniBtnProps;
+export const VariantPopoverMiniBtn = React.memo(_VariantPopoverMiniBtn);
+
+export type BaseVariantPopoverCheckProps = {
+  root?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  className?: string;
+  style?: React.CSSProperties;
+  $$scopeClassName?: string;
+  children?: React.ReactNode;
+};
+
+const _VariantPopoverCheck = React.forwardRef<HTMLElement, BaseVariantPopoverCheckProps>(function _VariantPopoverCheck(props, ref) {
+  const _rootTag = (props.root?.as ?? "span") as React.ElementType;
+  const rootClasses = ["_pc_VariantPopoverCheck_span_0eb6b198_0", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  return (
+    <_rootTag ref={ref as React.Ref<never>} {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
+      {props.children}
+    </_rootTag>
+  );
+});
+
+export type VariantPopoverCheckProps = BaseVariantPopoverCheckProps;
+export const VariantPopoverCheck = React.memo(_VariantPopoverCheck);
+
+export type BaseVariantPopoverDividerProps = {
+  root?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  className?: string;
+  style?: React.CSSProperties;
+  $$scopeClassName?: string;
+  children?: React.ReactNode;
+};
+
+const _VariantPopoverDivider = React.forwardRef<HTMLElement, BaseVariantPopoverDividerProps>(function _VariantPopoverDivider(props, ref) {
+  const _rootTag = (props.root?.as ?? "div") as React.ElementType;
+  const rootClasses = ["_pc_VariantPopoverDivider_div_8b31ff72_0", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  return (
+    <_rootTag ref={ref as React.Ref<never>} {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }} />
+  );
+});
+
+export type VariantPopoverDividerProps = BaseVariantPopoverDividerProps;
+export const VariantPopoverDivider = React.memo(_VariantPopoverDivider);
+
+export type BaseVariantPopoverAddBtnProps = {
+  hovered?: boolean;
+  root?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.ButtonHTMLAttributes<HTMLButtonElement>;
+  className?: string;
+  style?: React.CSSProperties;
+  $$scopeClassName?: string;
+  children?: React.ReactNode;
+};
+
+const _VariantPopoverAddBtn = React.forwardRef<HTMLElement, BaseVariantPopoverAddBtnProps>(function _VariantPopoverAddBtn(props, ref) {
+  const _rootTag = (props.root?.as ?? "button") as React.ElementType;
+  const rootClasses = ["_pc_VariantPopoverAddBtn_button_cad91473_0", props.hovered ? "v-hovered" : "", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  return (
+    <_rootTag ref={ref as React.Ref<never>} type="button" {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
+      {props.children}
+    </_rootTag>
+  );
+});
+
+export type VariantPopoverAddBtnProps = BaseVariantPopoverAddBtnProps;
+export const VariantPopoverAddBtn = React.memo(_VariantPopoverAddBtn);
+

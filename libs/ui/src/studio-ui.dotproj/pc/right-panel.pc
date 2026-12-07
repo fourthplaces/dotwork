@@ -569,3 +569,390 @@ public component PseudoStateHeader {
     slot count
   }
 }
+
+// ── Option C Variant Picker (Self-Hosted in Paperclip with Mixins, Variants & Tokens) ──
+
+style variantControlSurface {
+  height: 28px
+  border: { width: 1px, style: solid, color: theme.border }
+  radius: theme.radiusMd
+  background: theme.surface
+  color: theme.ink
+  cursor: pointer
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease
+}
+
+style variantAccentActive {
+  border: { width: 1px, style: solid, color: theme.accentBorder }
+  background: theme.accentSoft
+  color: theme.ink
+}
+
+style variantUppercaseMeta {
+  font: { size: theme.text2xs, weight: 600, letterSpacing: 0.07em }
+  textTransform: uppercase
+  color: theme.muted
+}
+
+style variantPopoverRowBase {
+  display: flex
+  alignItems: center
+  justifyContent: space-between
+  gap: theme.space02
+  minHeight: 28px
+  padding: { top: 0, right: theme.space02, bottom: 0, left: theme.space03 }
+  radius: theme.radiusSm
+  border: { width: 1px, style: solid, color: transparent }
+  background: transparent
+  color: theme.prose
+  font: { family: inherit, size: theme.textXs, weight: 500 }
+  textAlign: left
+  transition: background 110ms ease, color 110ms ease
+}
+
+public component VariantBarSection {
+  render section root {
+    style {
+      padding: { x: theme.space05, y: theme.space03 }
+      borderBottom: { width: 1px, style: solid, color: theme.border }
+      display: flex
+      flexDirection: column
+      gap: theme.space03
+    }
+
+    div row {
+      style {
+        display: flex
+        alignItems: center
+        gap: theme.space03
+      }
+
+      span label {
+        style {
+          font: { size: theme.textXs, weight: 500 }
+          color: theme.muted
+          flexShrink: 0
+        }
+        slot label {
+          text "Variant"
+        }
+      }
+
+      div dropdownWrap {
+        style {
+          position: relative
+          flex: 1
+          minWidth: 0
+        }
+        slot dropdown
+      }
+
+      slot trailing
+    }
+
+    slot extra
+  }
+}
+
+public component VariantBarTrigger {
+  variant active
+  variant open
+  variant hovered trigger { hovered }
+
+  render button root(type: "button") {
+    style extends variantControlSurface {
+      width: 100%
+      padding: { x: theme.space03, y: 0 }
+      display: flex
+      alignItems: center
+      justifyContent: space-between
+      gap: theme.space03
+      font: { family: inherit, size: theme.textXs, weight: 500 }
+    }
+    style variant hovered {
+      background: theme.surfaceHover
+      border: { width: 1px, style: solid, color: theme.borderStrong }
+    }
+    style variant open {
+      background: theme.surfaceHover
+      border: { width: 1px, style: solid, color: theme.borderStrong }
+    }
+    style variant active extends variantAccentActive {
+      font: { weight: 600 }
+    }
+    style variant active + hovered {
+      background: theme.accentSoftHover
+      border: { width: 1px, style: solid, color: theme.accentBorderStrong }
+    }
+
+    span left {
+      style {
+        display: inline-flex
+        alignItems: center
+        gap: theme.space03
+        minWidth: 0
+        flex: 1
+      }
+      slot dot
+      span labelText {
+        style {
+          overflow: hidden
+          textOverflow: ellipsis
+          whiteSpace: nowrap
+        }
+        slot label {
+          text "Base"
+        }
+      }
+    }
+
+    slot chevron
+  }
+}
+
+public component VariantBarDot {
+  variant active
+
+  render span root {
+    style {
+      width: 6px
+      height: 6px
+      radius: theme.radiusPill
+      background: theme.faint
+      flexShrink: 0
+    }
+    style variant active {
+      background: theme.accent
+      boxShadow: 0 0 0 2px var(theme.accentGlow)
+    }
+  }
+}
+
+public component VariantExploreBtn {
+  variant active
+  variant hovered trigger { hovered }
+
+  render button root(type: "button") {
+    style extends variantControlSurface {
+      width: 28px
+      padding: 0
+      display: inline-flex
+      alignItems: center
+      justifyContent: center
+      font: { size: theme.textSm }
+      color: theme.muted
+      flexShrink: 0
+    }
+    style variant hovered {
+      background: theme.surfaceHover
+      border: { width: 1px, style: solid, color: theme.borderStrong }
+      color: theme.ink
+    }
+    style variant active extends variantAccentActive {
+      color: theme.accent
+    }
+
+    slot children {
+      text "✦"
+    }
+  }
+}
+
+public component VariantPopoverCard {
+  render div root {
+    style {
+      position: absolute
+      top: calc(100% + 6px)
+      left: 0
+      right: 0
+      zIndex: 40
+      padding: theme.space03
+      radius: theme.radiusMd
+      border: { width: 1px, style: solid, color: theme.borderStrong }
+      background: theme.glass
+      boxShadow: 0 16px 40px rgba(0, 0, 0, 0.55)
+      backdropFilter: blur(18px)
+      display: flex
+      flexDirection: column
+      gap: theme.space02
+    }
+
+    slot children
+  }
+}
+
+public component VariantPopoverHead {
+  render div root {
+    style {
+      display: flex
+      alignItems: center
+      justifyContent: space-between
+      padding: { x: theme.space02, y: theme.space01 }
+      gap: theme.space02
+    }
+
+    span title {
+      style extends variantUppercaseMeta {}
+      slot title {
+        text "Switch or combine"
+      }
+    }
+
+    slot action
+  }
+}
+
+public component VariantPopoverResetBtn {
+  variant hovered trigger { hovered }
+
+  render button root(type: "button") {
+    style {
+      border: none
+      background: transparent
+      padding: { x: theme.space01, y: 0 }
+      font: { family: inherit, size: theme.text2xs, weight: 600 }
+      color: theme.accent
+      cursor: pointer
+    }
+    style variant hovered {
+      textDecoration: underline
+    }
+
+    slot children {
+      text "Reset"
+    }
+  }
+}
+
+public component VariantPopoverRow {
+  variant active
+  variant subtle
+  variant hovered trigger { hovered }
+
+  render div root {
+    style extends variantPopoverRowBase {}
+    style variant subtle {
+      color: theme.muted
+    }
+    style variant hovered {
+      background: theme.surfaceHover
+      color: theme.ink
+    }
+    style variant active extends variantAccentActive {
+      font: { weight: 600 }
+    }
+    style variant active + hovered {
+      background: theme.accentSoftHover
+      border: { width: 1px, style: solid, color: theme.accentBorderStrong }
+    }
+
+    slot main
+    slot actions
+  }
+}
+
+public component VariantPopoverRowBtn {
+  render button root(type: "button") {
+    style {
+      flex: 1
+      minWidth: 0
+      height: 28px
+      padding: 0
+      border: none
+      background: transparent
+      color: inherit
+      font: inherit
+      textAlign: left
+      display: inline-flex
+      alignItems: center
+      gap: theme.space02
+      cursor: pointer
+    }
+
+    slot children
+  }
+}
+
+public component VariantPopoverMiniBtn {
+  variant active
+  variant danger
+  variant hovered trigger { hovered }
+
+  render button root(type: "button") {
+    style {
+      width: 20px
+      height: 20px
+      padding: 0
+      radius: theme.radiusSm
+      border: none
+      background: transparent
+      color: theme.muted
+      display: inline-flex
+      alignItems: center
+      justifyContent: center
+      cursor: pointer
+      flexShrink: 0
+      transition: background 110ms ease, color 110ms ease
+    }
+    style variant hovered {
+      background: theme.surfaceHover
+      color: theme.ink
+    }
+    style variant active {
+      color: theme.accent
+    }
+    style variant danger + hovered {
+      background: theme.dangerBg
+      color: theme.dangerInk
+    }
+
+    slot children
+  }
+}
+
+public component VariantPopoverCheck {
+  render span root {
+    style {
+      width: 18px
+      height: 18px
+      display: inline-flex
+      alignItems: center
+      justifyContent: center
+      color: theme.accent
+      flexShrink: 0
+    }
+
+    slot children
+  }
+}
+
+public component VariantPopoverDivider {
+  render div root {
+    style {
+      height: 1px
+      background: theme.border
+      margin: { top: theme.space01, right: 0, bottom: theme.space01, left: 0 }
+    }
+  }
+}
+
+public component VariantPopoverAddBtn {
+  variant hovered trigger { hovered }
+
+  render button root(type: "button") {
+    style extends variantPopoverRowBase {
+      width: 100%
+      justifyContent: flex-start
+      color: theme.muted
+      cursor: pointer
+    }
+    style variant hovered {
+      background: theme.surfaceHover
+      color: theme.ink
+    }
+
+    slot children {
+      text "+ New variant…"
+    }
+  }
+}
