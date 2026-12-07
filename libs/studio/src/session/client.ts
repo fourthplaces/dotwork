@@ -73,6 +73,25 @@ export class DotworkSessionClient {
   private readonly http: typeof globalThis.fetch;
   private readonly defaultHeaders: Record<string, string>;
   private activeWs: WebSocket | null = null;
+  private readonly liveSignalListeners = new Set<() => void>();
+
+  /** Subscribe to session change signals pushed over the single shared WebSocket or local mutations. */
+  onLiveSignal(listener: () => void): () => void {
+    this.liveSignalListeners.add(listener);
+    return () => {
+      this.liveSignalListeners.delete(listener);
+    };
+  }
+
+  private emitLiveSignal(): void {
+    for (const listener of this.liveSignalListeners) {
+      try {
+        listener();
+      } catch {
+        /* ignore subscriber error */
+      }
+    }
+  }
 
   constructor(options: {
     endpoint: string;
@@ -119,6 +138,7 @@ export class DotworkSessionClient {
     if (!body.ok || !body.snapshot) {
       throw new Error(body.error ?? `Failed to load session snapshot (HTTP ${res.status})`);
     }
+    this.emitLiveSignal();
     return body.snapshot;
   }
 
@@ -147,6 +167,7 @@ export class DotworkSessionClient {
     if (!body.ok || !body.snapshot) {
       throw new Error(body.error ?? `Command "${command}" failed`);
     }
+    this.emitLiveSignal();
     return body.snapshot;
   }
 
@@ -164,6 +185,7 @@ export class DotworkSessionClient {
     if (!body.ok || !body.snapshot) {
       throw new Error(body.error ?? `Failed to import "${filename}"`);
     }
+    this.emitLiveSignal();
     return body.snapshot;
   }
 
@@ -693,6 +715,7 @@ export class DotworkSessionClient {
           return;
         }
         handlers.onEvent?.(parsed as unknown as StudioEvent);
+        this.emitLiveSignal();
       };
       ws.onclose = () => {
         if (this.activeWs === ws) this.activeWs = null;

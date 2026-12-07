@@ -198,10 +198,73 @@ export function watchLiveView<Q, S, P = never>(
     onRevoked?: () => void;
     onError?: (err: unknown) => void;
     retryDelayMs?: number;
+    /**
+     * Optional push wakeup source (e.g. shared session WebSocket). When supplied, `watchLiveView`
+     * performs short-lived `view.read()` calls on mount and on each signal instead of holding an
+     * extra permanent HTTP/1.1 SSE socket open per view (preventing 6-connection browser deadlocks).
+     */
+    signalStream?: (notify: () => void) => () => void;
   },
 ): () => void {
   const controller = new AbortController();
   const retryDelayMs = handlers.retryDelayMs ?? 1500;
+
+  if (handlers.signalStream) {
+    let lastCursor: Cursor | undefined;
+    let inFlight = false;
+    let queued = false;
+    let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const refresh = async () => {
+      if (controller.signal.aborted) return;
+      if (inFlight) {
+        queued = true;
+        return;
+      }
+      inFlight = true;
+      try {
+        do {
+          queued = false;
+          const snap = await view.read(query, { signal: controller.signal });
+          if (controller.signal.aborted) return;
+          if (snap.cursor !== lastCursor) {
+            lastCursor = snap.cursor;
+            handlers.onSnapshot(snap);
+          }
+        } while (queued && !controller.signal.aborted);
+      } catch (err) {
+        if (!controller.signal.aborted) {
+          handlers.onError?.(err);
+        }
+      } finally {
+        inFlight = false;
+      }
+    };
+
+    const scheduleRefresh = () => {
+      if (controller.signal.aborted) return;
+      if (debounceTimer) return;
+      debounceTimer = setTimeout(() => {
+        debounceTimer = null;
+        void refresh();
+      }, 40);
+    };
+
+    void refresh();
+    const unsubSignal = handlers.signalStream(scheduleRefresh);
+    const heartbeat = setInterval(() => {
+      if (typeof document === 'undefined' || document.visibilityState !== 'hidden') {
+        void refresh();
+      }
+    }, 8000);
+
+    return () => {
+      controller.abort();
+      unsubSignal();
+      if (debounceTimer) clearTimeout(debounceTimer);
+      clearInterval(heartbeat);
+    };
+  }
 
   void (async () => {
     let current: Snapshot<S> | undefined;

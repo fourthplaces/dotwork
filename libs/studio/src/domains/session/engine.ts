@@ -41,8 +41,14 @@ export const sessionEngine: EngineCreator<DotworkState, DotworkEvent, SessionEng
     }
   };
 
+  const signalStream =
+    typeof client.onLiveSignal === 'function'
+      ? (notify: () => void) => client.onLiveSignal(notify)
+      : undefined;
+
   // 1. LiveView: Staging proposals stream
   const unsubStaging = watchLiveView(client.stagingLiveView(), {}, {
+    signalStream,
     onSnapshot: (snap) => {
       if (disposed) return;
       const val = snap.value;
@@ -68,6 +74,7 @@ export const sessionEngine: EngineCreator<DotworkState, DotworkEvent, SessionEng
       client.pcTreeLiveView(),
       entry ? { entry } : {},
       {
+        signalStream,
         onSnapshot: (snap) => {
           if (disposed) return;
           dispatch({

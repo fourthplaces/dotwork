@@ -53,13 +53,20 @@ export const roomEngine: EngineCreator<DotworkState, DotworkEvent, RoomEngineDep
       });
     };
 
+    const signalStream =
+      typeof client.onLiveSignal === 'function'
+        ? (notify: () => void) => client.onLiveSignal(notify)
+        : undefined;
+
     unsubThreads = watchLiveView(client.roomThreadsLiveView(), {}, {
+      signalStream,
       onSnapshot: (snap) => {
         latestThreads = Array.isArray(snap.value) ? snap.value : [];
         dispatchRoomSync();
       },
     });
     unsubMessages = watchLiveView(client.roomMessagesLiveView(), {}, {
+      signalStream,
       onSnapshot: (snap) => {
         latestMessages = Array.isArray(snap.value) ? snap.value : [];
         dispatchRoomSync();
