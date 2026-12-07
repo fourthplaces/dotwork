@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useReducer } from 'react';
 import { IconChevron, IconPlus } from '../../primitives/Icons.tsx';
 import { RowIconAction } from '../../studio-ui.dotproj/pc/left-sidebar.pc.tsx';
 import { BadgePill, SidebarSectionPanel } from '../../studio-ui.dotproj/pc/primitives.pc.tsx';
@@ -68,6 +68,14 @@ const INPUT_STYLE: React.CSSProperties = {
   outline: 'none',
 };
 
+type InlineDraftAction =
+  | { type: 'edit'; value: string }
+  | { type: 'clear' };
+
+function inlineDraftReducer(_state: string | null, action: InlineDraftAction): string | null {
+  return action.type === 'edit' ? action.value : null;
+}
+
 function InlineValueInput(props: {
   value: string;
   placeholder?: string;
@@ -75,17 +83,15 @@ function InlineValueInput(props: {
   testId?: string;
   onCommit: (next: string) => void;
 }) {
-  const [draft, setDraft] = useState(props.value);
-  useEffect(() => {
-    setDraft(props.value);
-  }, [props.value]);
+  // Pure `null`-when-idle draft: renders `props.value` directly with ZERO useEffect sync!
+  const [draft, dispatch] = useReducer(inlineDraftReducer, null);
+  const shown = draft ?? props.value;
 
   const commit = () => {
-    const trimmed = draft.trim();
+    const trimmed = shown.trim();
+    dispatch({ type: 'clear' });
     if (trimmed && trimmed !== props.value) {
       props.onCommit(trimmed);
-    } else {
-      setDraft(props.value);
     }
   };
 
@@ -93,22 +99,103 @@ function InlineValueInput(props: {
     <input
       type="text"
       list={props.listId}
-      value={draft}
+      value={shown}
       placeholder={props.placeholder}
       data-testid={props.testId}
       style={INPUT_STYLE}
-      onChange={(e) => setDraft(e.target.value)}
+      onChange={(e) => dispatch({ type: 'edit', value: e.target.value })}
       onBlur={commit}
       onKeyDown={(e) => {
         if (e.key === 'Enter') {
           e.currentTarget.blur();
         } else if (e.key === 'Escape') {
-          setDraft(props.value);
+          dispatch({ type: 'clear' });
           e.currentTarget.blur();
         }
       }}
     />
   );
+}
+
+type PcPropsUiState = {
+  forNodeId: string | null;
+  expandedDecl: string | null;
+  collapsedSections: Record<string, boolean>;
+  adding: 'style' | 'attr' | null;
+  newPropName: string;
+  newPropVal: string;
+  newAttrName: string;
+  newAttrVal: string;
+};
+
+type PcPropsUiAction =
+  | { type: 'toggleSection'; key: string }
+  | { type: 'toggleDecl'; nodeId: string | null; property: string }
+  | { type: 'toggleAdd'; nodeId: string | null; kind: 'style' | 'attr' }
+  | { type: 'closeAdd' }
+  | { type: 'setNewPropName'; value: string }
+  | { type: 'setNewPropVal'; value: string }
+  | { type: 'resetNewStyle' }
+  | { type: 'setNewAttrName'; value: string }
+  | { type: 'setNewAttrVal'; value: string }
+  | { type: 'resetNewAttr' };
+
+const INITIAL_PC_PROPS_UI: PcPropsUiState = {
+  forNodeId: null,
+  expandedDecl: null,
+  collapsedSections: {},
+  adding: null,
+  newPropName: '',
+  newPropVal: '',
+  newAttrName: '',
+  newAttrVal: '',
+};
+
+function pcPropsUiReducer(state: PcPropsUiState, action: PcPropsUiAction): PcPropsUiState {
+  switch (action.type) {
+    case 'toggleSection':
+      return {
+        ...state,
+        collapsedSections: {
+          ...state.collapsedSections,
+          [action.key]: !state.collapsedSections[action.key],
+        },
+      };
+    case 'toggleDecl': {
+      const sameNode = state.forNodeId === action.nodeId;
+      const cur = sameNode ? state.expandedDecl : null;
+      return {
+        ...state,
+        forNodeId: action.nodeId,
+        expandedDecl: cur === action.property ? null : action.property,
+      };
+    }
+    case 'toggleAdd': {
+      const sameNode = state.forNodeId === action.nodeId;
+      const curAdding = sameNode ? state.adding : null;
+      const sectionKey = action.kind === 'style' ? 'style' : 'attrs';
+      return {
+        ...state,
+        forNodeId: action.nodeId,
+        collapsedSections: { ...state.collapsedSections, [sectionKey]: false },
+        adding: curAdding === action.kind ? null : action.kind,
+      };
+    }
+    case 'closeAdd':
+      return { ...state, adding: null };
+    case 'setNewPropName':
+      return { ...state, newPropName: action.value };
+    case 'setNewPropVal':
+      return { ...state, newPropVal: action.value };
+    case 'resetNewStyle':
+      return { ...state, adding: null, newPropName: '', newPropVal: '' };
+    case 'setNewAttrName':
+      return { ...state, newAttrName: action.value };
+    case 'setNewAttrVal':
+      return { ...state, newAttrVal: action.value };
+    case 'resetNewAttr':
+      return { ...state, adding: null, newAttrName: '', newAttrVal: '' };
+  }
 }
 
 export function PcPropertiesPanel(props: PcPropertiesPanelProps) {
@@ -131,22 +218,13 @@ export function PcPropertiesPanel(props: PcPropertiesPanelProps) {
     onJumpToUsage,
   } = props;
 
-  const [expandedDecl, setExpandedDecl] = useState<string | null>(null);
-  const [collapsedSections, setCollapsedSections] = useState<Record<string, boolean>>({});
-  const toggleSection = (key: string) =>
-    setCollapsedSections((prev) => ({ ...prev, [key]: !prev[key] }));
-  const [addingStyle, setAddingStyle] = useState(false);
-  const [newPropName, setNewPropName] = useState('');
-  const [newPropVal, setNewPropVal] = useState('');
-  const [addingAttr, setAddingAttr] = useState(false);
-  const [newAttrName, setNewAttrName] = useState('');
-  const [newAttrVal, setNewAttrVal] = useState('');
-
-  useEffect(() => {
-    setExpandedDecl(null);
-    setAddingStyle(false);
-    setAddingAttr(false);
-  }, [nodeId]);
+  const [ui, dispatch] = useReducer(pcPropsUiReducer, INITIAL_PC_PROPS_UI);
+  const sameNode = ui.forNodeId === nodeId;
+  const expandedDecl = sameNode ? ui.expandedDecl : null;
+  const addingStyle = sameNode && ui.adding === 'style';
+  const addingAttr = sameNode && ui.adding === 'attr';
+  const collapsedSections = ui.collapsedSections;
+  const toggleSection = (key: string) => dispatch({ type: 'toggleSection', key });
 
   if (!nodeId && usedBy.length === 0) return null;
 
@@ -154,25 +232,21 @@ export function PcPropertiesPanel(props: PcPropertiesPanelProps) {
 
   const commitNewStyle = () => {
     if (!nodeId || !onSetStyleDecl) return;
-    const p = newPropName.trim();
-    const v = newPropVal.trim();
+    const p = ui.newPropName.trim();
+    const v = ui.newPropVal.trim();
     if (p && v) {
       onSetStyleDecl(nodeId, p, v);
-      setNewPropName('');
-      setNewPropVal('');
-      setAddingStyle(false);
+      dispatch({ type: 'resetNewStyle' });
     }
   };
 
   const commitNewAttr = () => {
     if (!nodeId || !onSetAttr) return;
-    const k = newAttrName.trim();
-    const v = newAttrVal.trim();
+    const k = ui.newAttrName.trim();
+    const v = ui.newAttrVal.trim();
     if (k && v) {
       onSetAttr(nodeId, k, v);
-      setNewAttrName('');
-      setNewAttrVal('');
-      setAddingAttr(false);
+      dispatch({ type: 'resetNewAttr' });
     }
   };
 
@@ -276,8 +350,7 @@ export function PcPropertiesPanel(props: PcPropertiesPanelProps) {
                     'data-testid': 'pc-style-add-btn',
                     onClick: (e) => {
                       e.stopPropagation();
-                      setCollapsedSections((p) => ({ ...p, style: false }));
-                      setAddingStyle((v) => !v);
+                      dispatch({ type: 'toggleAdd', nodeId, kind: 'style' });
                     },
                   }}
                 >
@@ -301,7 +374,7 @@ export function PcPropertiesPanel(props: PcPropertiesPanelProps) {
                       title: `${item.property} · ${item.originSummary} (click for provenance)`,
                       'data-testid': `pc-decl-pill-${item.property}`,
                       onClick: () =>
-                        setExpandedDecl((prev) => (prev === item.property ? null : item.property)),
+                        dispatch({ type: 'toggleDecl', nodeId, property: item.property }),
                     }}
                   >
                     {item.property}
@@ -367,24 +440,24 @@ export function PcPropertiesPanel(props: PcPropertiesPanelProps) {
                 type="text"
                 autoFocus
                 placeholder="property"
-                value={newPropName}
+                value={ui.newPropName}
                 data-testid="pc-style-new-prop"
                 style={{ ...INPUT_STYLE, maxWidth: 94 }}
-                onChange={(e) => setNewPropName(e.target.value)}
+                onChange={(e) => dispatch({ type: 'setNewPropName', value: e.target.value })}
                 onKeyDown={(e) => {
-                  if (e.key === 'Escape') setAddingStyle(false);
+                  if (e.key === 'Escape') dispatch({ type: 'closeAdd' });
                 }}
               />
               <input
                 type="text"
                 list={tokenSuggestions.length > 0 ? tokenListId : undefined}
                 placeholder="value / theme.*"
-                value={newPropVal}
+                value={ui.newPropVal}
                 data-testid="pc-style-new-val"
                 style={INPUT_STYLE}
-                onChange={(e) => setNewPropVal(e.target.value)}
+                onChange={(e) => dispatch({ type: 'setNewPropVal', value: e.target.value })}
                 onKeyDown={(e) => {
-                  if (e.key === 'Escape') setAddingStyle(false);
+                  if (e.key === 'Escape') dispatch({ type: 'closeAdd' });
                 }}
               />
               <button
@@ -430,8 +503,7 @@ export function PcPropertiesPanel(props: PcPropertiesPanelProps) {
                   'data-testid': 'pc-attr-add-btn',
                   onClick: (e) => {
                     e.stopPropagation();
-                    setCollapsedSections((p) => ({ ...p, attrs: false }));
-                    setAddingAttr((v) => !v);
+                    dispatch({ type: 'toggleAdd', nodeId, kind: 'attr' });
                   },
                 }}
               >
@@ -492,21 +564,21 @@ export function PcPropertiesPanel(props: PcPropertiesPanelProps) {
                 type="text"
                 autoFocus
                 placeholder="name"
-                value={newAttrName}
+                value={ui.newAttrName}
                 style={{ ...INPUT_STYLE, maxWidth: 84 }}
-                onChange={(e) => setNewAttrName(e.target.value)}
+                onChange={(e) => dispatch({ type: 'setNewAttrName', value: e.target.value })}
                 onKeyDown={(e) => {
-                  if (e.key === 'Escape') setAddingAttr(false);
+                  if (e.key === 'Escape') dispatch({ type: 'closeAdd' });
                 }}
               />
               <input
                 type="text"
                 placeholder="value"
-                value={newAttrVal}
+                value={ui.newAttrVal}
                 style={INPUT_STYLE}
-                onChange={(e) => setNewAttrVal(e.target.value)}
+                onChange={(e) => dispatch({ type: 'setNewAttrVal', value: e.target.value })}
                 onKeyDown={(e) => {
-                  if (e.key === 'Escape') setAddingAttr(false);
+                  if (e.key === 'Escape') dispatch({ type: 'closeAdd' });
                 }}
               />
               <button

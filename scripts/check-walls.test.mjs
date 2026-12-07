@@ -138,3 +138,16 @@ test('wall 5 rejects deep imports into any shared library internal src/ or wasm/
   assert.equal(run.status, 1, run.output);
   assert.equal((run.output.match(/wall 5 /g) ?? []).length, 2, run.output);
 });
+
+test('wall 21 rejects useEffect in non-allowlisted libs/ui views and allows pure useReducer', () => {
+  const bad = check({
+    'libs/ui/src/views/panels/InspectorView.tsx': 'export function InspectorView() { useEffect(() => {}, []); return null; }\n',
+  });
+  assert.equal(bad.status, 1, bad.output);
+  assert.match(bad.output, /wall 21 /);
+
+  const good = check({
+    'libs/ui/src/views/panels/InspectorView.tsx': 'export function InspectorView() { const [s, d] = useReducer((x) => x, 0); return [s, d]; }\n',
+  });
+  assert.equal(good.status, 0, good.output);
+});

@@ -20,6 +20,13 @@ export {
   type StudioProject,
 } from './DotworkStudio.tsx';
 
+export {
+  createMachineHooks,
+  useInlineMachine,
+  useRecipe,
+  type InlineMachineOptions,
+} from './app/hooks.ts';
+
 export { DotworkSessionClient } from './session/client.ts';
 export {
   httpLiveView,

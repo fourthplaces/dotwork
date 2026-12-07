@@ -353,6 +353,30 @@ for (const f of all) {
         }
       }
     }
+    // Wall 21 (Rare useEffect in dumb UI): libs/ui views must use pure useReducer + derived
+    // render state; useEffect / useLayoutEffect is reserved strictly for audited DOM boundaries.
+    if (f.rel.startsWith('libs/ui/src/')) {
+      const UI_EFFECT_ALLOWLIST = new Set([
+        'libs/ui/src/views/board/BoardGraphView.tsx', // SVG connector rect layout measurement
+        'libs/ui/src/views/panels/ComponentPreviewTile.tsx', // IntersectionObserver + preview lease
+        'libs/ui/src/views/panels/LeftFilesNavigator.tsx', // Cmd+P search input .focus()
+        'libs/ui/src/views/panels/RightDesignerPanel.tsx', // Chat feed auto-scroll + textarea resize
+        'libs/ui/src/views/stage/PreviewHud.tsx', // Fullscreen preview HUD auto-hide + Esc
+        'libs/ui/src/views/stage/Selectable.tsx', // Canvas selection pointer/resize DOM boundary
+        'libs/ui/src/views/stage/StageChrome.tsx', // Stage chrome measurement & shortcut boundary
+        'libs/ui/src/views/stage/StageShell.tsx', // ResizeObserver + non-passive wheel/gesture
+        'libs/ui/src/views/stage/ToolsLayer.tsx', // Canvas drag/marquee DOM pointer boundary
+      ]);
+      if (!UI_EFFECT_ALLOWLIST.has(f.rel)) {
+        for (const m of f.code.matchAll(/\buse(Layout)?Effect\b/g)) {
+          fail(
+            21,
+            f,
+            `uses ${m[0]} outside audited DOM-boundary allowlist (use useReducer + derived render state)`,
+          );
+        }
+      }
+    }
   }
 
   // Walls 5–10 & 12 inside libs/studio/src/ and designers/dotwork-web/app/src/
@@ -446,9 +470,9 @@ for (const f of all) {
       }
     }
 
-    // Wall 10: engines own effects & truth of origin; createMachine only in composition roots
-    if (!isMain && /\bcreateMachine\(/.test(f.code)) {
-      fail(10, f, 'calls createMachine() outside composition roots (DotworkStudio.tsx / main.tsx)');
+    // Wall 10: engines own effects & truth of origin; createMachine only in composition roots / hooks
+    if (!isMain && !isHooks && /\bcreateMachine\(/.test(f.code)) {
+      fail(10, f, 'calls createMachine() outside composition roots (DotworkStudio.tsx / main.tsx / app/hooks.ts)');
     }
     if (isEngine) {
       if (domainName !== 'window' && /dispatch\(\s*\{\s*type:\s*['"]ui\//.test(f.code)) {
@@ -507,4 +531,4 @@ if (broken.length > 0) {
   process.exit(1);
 }
 
-console.log(`The walls hold: ${all.length} files checked across ${TARGET_ROOTS.length} web packages (walls 1–20).`);
+console.log(`The walls hold: ${all.length} files checked across ${TARGET_ROOTS.length} web packages (walls 1–21).`);

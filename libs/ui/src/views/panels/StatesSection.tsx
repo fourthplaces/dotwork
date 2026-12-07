@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useReducer } from 'react';
 import type { VariantComboItem, VariantItem } from '@dotwork/stage-protocol';
 import { IconCheck, IconPlus, IconTrash } from '../../primitives/Icons.tsx';
 import {
@@ -91,38 +91,57 @@ function DuplicateIcon() {
   );
 }
 
+type StatesUiState = {
+  menuOpen: boolean;
+  adding: boolean;
+  draftName: string;
+  renamingId: string | null;
+  renameDraft: string;
+};
+
+type StatesUiAction =
+  | { type: 'toggleMenu' }
+  | { type: 'closeMenu' }
+  | { type: 'toggleAdding' }
+  | { type: 'setDraftName'; value: string }
+  | { type: 'closeAdding' }
+  | { type: 'startRename'; id: string; label: string }
+  | { type: 'setRenameDraft'; value: string }
+  | { type: 'cancelRename' };
+
+const INITIAL_STATES_UI: StatesUiState = {
+  menuOpen: false,
+  adding: false,
+  draftName: '',
+  renamingId: null,
+  renameDraft: '',
+};
+
+function statesUiReducer(state: StatesUiState, action: StatesUiAction): StatesUiState {
+  switch (action.type) {
+    case 'toggleMenu':
+      return { ...state, menuOpen: !state.menuOpen };
+    case 'closeMenu':
+      return state.menuOpen ? { ...state, menuOpen: false } : state;
+    case 'toggleAdding':
+      return { ...state, adding: !state.adding, draftName: '' };
+    case 'setDraftName':
+      return { ...state, draftName: action.value };
+    case 'closeAdding':
+      return { ...state, adding: false, draftName: '' };
+    case 'startRename':
+      return { ...state, renamingId: action.id, renameDraft: action.label };
+    case 'setRenameDraft':
+      return { ...state, renameDraft: action.value };
+    case 'cancelRename':
+      return { ...state, renamingId: null, renameDraft: '' };
+  }
+}
+
 export function StatesSection(props: StatesSectionProps) {
-  const [menuOpen, setMenuOpen] = useState(false);
-  const [adding, setAdding] = useState(false);
-  const [draftName, setDraftName] = useState('');
-  const [renamingId, setRenamingId] = useState<string | null>(null);
-  const [renameDraft, setRenameDraft] = useState('');
-  const wrapRef = useRef<HTMLDivElement | null>(null);
-
-  useEffect(() => {
-    if (renamingId && !props.variants.some((v) => v.id === renamingId)) {
-      setRenamingId(null);
-      setRenameDraft('');
-    }
-  }, [renamingId, props.variants]);
-
-  useEffect(() => {
-    if (!menuOpen) return;
-    const onPointerDown = (e: MouseEvent) => {
-      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) {
-        setMenuOpen(false);
-      }
-    };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setMenuOpen(false);
-    };
-    window.addEventListener('mousedown', onPointerDown);
-    window.addEventListener('keydown', onKeyDown);
-    return () => {
-      window.removeEventListener('mousedown', onPointerDown);
-      window.removeEventListener('keydown', onKeyDown);
-    };
-  }, [menuOpen]);
+  const [ui, dispatch] = useReducer(statesUiReducer, INITIAL_STATES_UI);
+  const activeRenamingId =
+    ui.renamingId && props.variants.some((v) => v.id === ui.renamingId) ? ui.renamingId : null;
 
   // 1. Entity-scoped Form switcher (segmented pills for <=3 options, sleek dropdown for 4+)
   if (props.isEntityScope || (props.entityStates && props.entityStates.options.length > 0)) {
@@ -166,28 +185,44 @@ export function StatesSection(props: StatesSectionProps) {
             })}
           </SegmentedPillGroup>
         ) : (
-          <div className="dw-states-dropdown" ref={wrapRef}>
+          <div
+            className="dw-states-dropdown"
+            onKeyDown={(e) => {
+              if (e.key === 'Escape' && ui.menuOpen) {
+                e.stopPropagation();
+                dispatch({ type: 'closeMenu' });
+              }
+            }}
+          >
+            {ui.menuOpen ? (
+              <div
+                aria-hidden="true"
+                onMouseDown={() => dispatch({ type: 'closeMenu' })}
+                style={{ position: 'fixed', inset: 0, zIndex: 18 }}
+              />
+            ) : null}
             <button
               type="button"
-              className={`dw-states-trigger${menuOpen ? ' dw-states-trigger--open' : ''}`}
+              className={`dw-states-trigger${ui.menuOpen ? ' dw-states-trigger--open' : ''}`}
               aria-haspopup="listbox"
-              aria-expanded={menuOpen}
+              aria-expanded={ui.menuOpen}
               data-testid="states-dropdown-trigger"
-              onClick={() => setMenuOpen((v) => !v)}
+              onClick={() => dispatch({ type: 'toggleMenu' })}
             >
               <span className="dw-states-trigger-left">
                 <span className="dw-variant-dot" />
                 <span className="dw-states-trigger-label">{current?.label ?? 'Default'}</span>
               </span>
-              <ChevronDown open={menuOpen} />
+              <ChevronDown open={ui.menuOpen} />
             </button>
 
-            {menuOpen ? (
+            {ui.menuOpen ? (
               <div
                 className="dw-states-menu"
                 role="listbox"
                 aria-label={`${scopeLabel} forms`}
                 data-testid="entity-states-list"
+                style={{ position: 'relative', zIndex: 19 }}
               >
                 {options.map((opt) => {
                   const active = opt.value === activeValue;
@@ -201,7 +236,7 @@ export function StatesSection(props: StatesSectionProps) {
                       data-testid={`entity-state-${opt.value}`}
                       onClick={() => {
                         onSelect(opt.value);
-                        setMenuOpen(false);
+                        dispatch({ type: 'closeMenu' });
                       }}
                     >
                       <span className="dw-states-menu-item-main">
@@ -267,15 +302,13 @@ export function StatesSection(props: StatesSectionProps) {
   const activeComboRecord = variantCombos.find((c) => c.active) ?? null;
 
   const commitAdd = () => {
-    props.onSaveCurrentVariant(draftName.trim() || undefined);
-    setDraftName('');
-    setAdding(false);
+    props.onSaveCurrentVariant(ui.draftName.trim() || undefined);
+    dispatch({ type: 'closeAdding' });
   };
 
   const commitRename = (variantId: string) => {
-    const clean = renameDraft.trim();
-    setRenamingId(null);
-    setRenameDraft('');
+    const clean = ui.renameDraft.trim();
+    dispatch({ type: 'cancelRename' });
     if (clean && props.onRenameVariant) {
       props.onRenameVariant(variantId, clean);
     }
@@ -308,12 +341,12 @@ export function StatesSection(props: StatesSectionProps) {
           {props.supportsSave ? (
             <button
               type="button"
-              className={`dw-states-icon-btn${adding ? ' dw-states-icon-btn--active' : ''}`}
+              className={`dw-states-icon-btn${ui.adding ? ' dw-states-icon-btn--active' : ''}`}
               title="Add variant"
               aria-label="Add variant"
-              aria-pressed={adding}
+              aria-pressed={ui.adding}
               data-testid="save-current-variant"
-              onClick={() => setAdding((v) => !v)}
+              onClick={() => dispatch({ type: 'toggleAdding' })}
             >
               <IconPlus />
             </button>
@@ -334,24 +367,23 @@ export function StatesSection(props: StatesSectionProps) {
         </div>
       </div>
 
-      {adding && props.supportsSave ? (
+      {ui.adding && props.supportsSave ? (
         <div className="dw-states-menu-add-form" data-testid="save-variant-form">
           <input
             type="text"
             className="dw-insp-text"
-            value={draftName}
+            value={ui.draftName}
             placeholder="Variant name (e.g. Dusk, Storm)…"
             data-testid="save-variant-input"
             autoFocus
-            onChange={(e) => setDraftName(e.target.value)}
+            onChange={(e) => dispatch({ type: 'setDraftName', value: e.target.value })}
             onKeyDown={(e) => {
               if (e.key === 'Enter') {
                 e.preventDefault();
                 commitAdd();
               } else if (e.key === 'Escape') {
                 e.stopPropagation();
-                setAdding(false);
-                setDraftName('');
+                dispatch({ type: 'closeAdding' });
               }
             }}
           />
@@ -417,7 +449,7 @@ export function StatesSection(props: StatesSectionProps) {
           {checkableVariants.map((variant) => {
             const active = Boolean(variant.active);
             const isSaved = variant.lifecycle === 'saved';
-            const isRenaming = renamingId === variant.id;
+            const isRenaming = activeRenamingId === variant.id;
             const triggerBadge = variant.triggers?.[0] ?? null;
 
             return (
@@ -430,10 +462,10 @@ export function StatesSection(props: StatesSectionProps) {
                   <input
                     type="text"
                     className="dw-variant-rename-input"
-                    value={renameDraft}
+                    value={ui.renameDraft}
                     autoFocus
                     data-testid={`variant-rename-input-${variant.id}`}
-                    onChange={(e) => setRenameDraft(e.target.value)}
+                    onChange={(e) => dispatch({ type: 'setRenameDraft', value: e.target.value })}
                     onBlur={() => commitRename(variant.id)}
                     onKeyDown={(e) => {
                       if (e.key === 'Enter') {
@@ -441,8 +473,7 @@ export function StatesSection(props: StatesSectionProps) {
                         commitRename(variant.id);
                       } else if (e.key === 'Escape') {
                         e.stopPropagation();
-                        setRenamingId(null);
-                        setRenameDraft('');
+                        dispatch({ type: 'cancelRename' });
                       }
                     }}
                   />
@@ -462,8 +493,7 @@ export function StatesSection(props: StatesSectionProps) {
                     onDoubleClick={(e) => {
                       if (isSaved && props.onRenameVariant) {
                         e.stopPropagation();
-                        setRenamingId(variant.id);
-                        setRenameDraft(variant.label);
+                        dispatch({ type: 'startRename', id: variant.id, label: variant.label });
                       }
                     }}
                   >

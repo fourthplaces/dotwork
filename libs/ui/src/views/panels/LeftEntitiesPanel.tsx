@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useMemo, useReducer, useRef } from 'react';
 import type {
   BoardCanvasItem,
   ComponentPreviewProvider,
@@ -391,139 +391,201 @@ type DropIndicatorState = {
   position: 'before' | 'inside' | 'after';
 };
 
-export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
-  const [layersCollapsed, setLayersCollapsed] = useState(false);
-  const [componentsCollapsed, setComponentsCollapsed] = useState(false);
-  const [editingComponentId, setEditingComponentId] = useState<string | null>(null);
-  const [componentSearch, setComponentSearch] = useState('');
-  const [userCollapsed, setUserCollapsed] = useState<Record<string, boolean>>({});
-  const [engineMenuOpen, setEngineMenuOpen] = useState(false);
-  const [addMenuOpen, setAddMenuOpen] = useState(false);
-  const [newCompName, setNewCompName] = useState('');
-  const [newSlotName, setNewSlotName] = useState('');
-  const [addMenuMode, setAddMenuMode] = useState<'main' | 'component' | 'slot'>('main');
-  const [contextMenu, setContextMenu] = useState<LayerContextMenuState | null>(null);
-  const [slotFillMenu, setSlotFillMenu] = useState<SlotFillMenuState | null>(null);
-  const [renamingKey, setRenamingKey] = useState<string | null>(null);
-  const [renameDraft, setRenameDraft] = useState('');
-  const [draggedLayer, setDraggedLayer] = useState<{ frameId: string; id: string; sourceId: string } | null>(null);
-  const [dropIndicator, setDropIndicator] = useState<DropIndicatorState | null>(null);
+type CollapseEntry = {
+  collapsed: boolean;
+  selectionSig: string;
+};
 
-  const engineMenuRef = useRef<HTMLDivElement | null>(null);
-  const addMenuRef = useRef<HTMLDivElement | null>(null);
-  const ctxMenuRef = useRef<HTMLElement | null>(null);
-  const slotFillMenuRef = useRef<HTMLElement | null>(null);
-  const selectedLayerElRef = useRef<HTMLElement | null>(null);
+type OpenMenuState =
+  | null
+  | { kind: 'engine' }
+  | { kind: 'add'; mode: 'main' | 'component' | 'slot'; compName: string; slotName: string }
+  | { kind: 'context'; menu: LayerContextMenuState }
+  | { kind: 'slotFill'; menu: SlotFillMenuState };
+
+type DraggedLayerState = {
+  frameId: string;
+  id: string;
+  sourceId: string;
+};
+
+type LeftEntitiesUiState = {
+  layersCollapsed: CollapseEntry | null;
+  componentsCollapsed: boolean;
+  editingComponentId: string | null;
+  componentSearch: string;
+  userCollapsed: Record<string, CollapseEntry>;
+  openMenu: OpenMenuState;
+  renaming: { key: string; draft: string } | null;
+  draggedLayer: DraggedLayerState | null;
+  dropIndicator: DropIndicatorState | null;
+};
+
+type LeftEntitiesUiAction =
+  | { type: 'toggleLayers'; currentCollapsed: boolean; selectionSig: string }
+  | { type: 'expandLayers'; selectionSig: string }
+  | { type: 'toggleComponents' }
+  | { type: 'setEditingComponent'; id: string | null; selectionSig?: string }
+  | { type: 'setComponentSearch'; value: string }
+  | { type: 'setCollapsed'; key: string; collapsed: boolean; selectionSig: string }
+  | { type: 'toggleEngineMenu' }
+  | { type: 'toggleAddMenu'; selectionSig: string }
+  | { type: 'setAddMenuMode'; mode: 'main' | 'component' | 'slot'; preset?: string }
+  | { type: 'setAddCompName'; value: string }
+  | { type: 'setAddSlotName'; value: string }
+  | { type: 'openContextMenu'; menu: LayerContextMenuState }
+  | { type: 'openSlotFillMenu'; menu: SlotFillMenuState }
+  | { type: 'closeMenu' }
+  | { type: 'startRename'; key: string; draft: string }
+  | { type: 'setRenameDraft'; draft: string }
+  | { type: 'clearRename' }
+  | { type: 'startDrag'; layer: DraggedLayerState }
+  | { type: 'setDropIndicator'; indicator: DropIndicatorState | null }
+  | { type: 'clearDropIfTarget'; targetId: string }
+  | { type: 'endDrag' };
+
+const INITIAL_LEFT_ENTITIES_UI: LeftEntitiesUiState = {
+  layersCollapsed: null,
+  componentsCollapsed: false,
+  editingComponentId: null,
+  componentSearch: '',
+  userCollapsed: {},
+  openMenu: null,
+  renaming: null,
+  draggedLayer: null,
+  dropIndicator: null,
+};
+
+function leftEntitiesUiReducer(
+  state: LeftEntitiesUiState,
+  action: LeftEntitiesUiAction,
+): LeftEntitiesUiState {
+  switch (action.type) {
+    case 'toggleLayers':
+      return {
+        ...state,
+        layersCollapsed: { collapsed: !action.currentCollapsed, selectionSig: action.selectionSig },
+      };
+    case 'expandLayers':
+      return {
+        ...state,
+        layersCollapsed: { collapsed: false, selectionSig: action.selectionSig },
+      };
+    case 'toggleComponents':
+      return { ...state, componentsCollapsed: !state.componentsCollapsed };
+    case 'setEditingComponent':
+      return {
+        ...state,
+        editingComponentId: action.id,
+        layersCollapsed:
+          action.id !== null
+            ? { collapsed: false, selectionSig: action.selectionSig ?? '' }
+            : state.layersCollapsed,
+      };
+    case 'setComponentSearch':
+      return { ...state, componentSearch: action.value };
+    case 'setCollapsed':
+      return {
+        ...state,
+        userCollapsed: {
+          ...state.userCollapsed,
+          [action.key]: { collapsed: action.collapsed, selectionSig: action.selectionSig },
+        },
+      };
+    case 'toggleEngineMenu':
+      return {
+        ...state,
+        openMenu: state.openMenu?.kind === 'engine' ? null : { kind: 'engine' },
+      };
+    case 'toggleAddMenu':
+      return {
+        ...state,
+        layersCollapsed: { collapsed: false, selectionSig: action.selectionSig },
+        openMenu:
+          state.openMenu?.kind === 'add'
+            ? null
+            : { kind: 'add', mode: 'main', compName: '', slotName: '' },
+      };
+    case 'setAddMenuMode':
+      if (state.openMenu?.kind !== 'add') return state;
+      return {
+        ...state,
+        openMenu: {
+          ...state.openMenu,
+          mode: action.mode,
+          compName: action.mode === 'component' ? (action.preset ?? '') : state.openMenu.compName,
+          slotName: action.mode === 'slot' ? (action.preset ?? '') : state.openMenu.slotName,
+        },
+      };
+    case 'setAddCompName':
+      if (state.openMenu?.kind !== 'add') return state;
+      return { ...state, openMenu: { ...state.openMenu, compName: action.value } };
+    case 'setAddSlotName':
+      if (state.openMenu?.kind !== 'add') return state;
+      return { ...state, openMenu: { ...state.openMenu, slotName: action.value } };
+    case 'openContextMenu':
+      return { ...state, openMenu: { kind: 'context', menu: action.menu } };
+    case 'openSlotFillMenu':
+      return { ...state, openMenu: { kind: 'slotFill', menu: action.menu } };
+    case 'closeMenu':
+      return state.openMenu === null ? state : { ...state, openMenu: null };
+    case 'startRename':
+      return {
+        ...state,
+        renaming: { key: action.key, draft: action.draft },
+        openMenu: null,
+      };
+    case 'setRenameDraft':
+      if (!state.renaming) return state;
+      return { ...state, renaming: { ...state.renaming, draft: action.draft } };
+    case 'clearRename':
+      return state.renaming === null ? state : { ...state, renaming: null };
+    case 'startDrag':
+      return { ...state, draggedLayer: action.layer };
+    case 'setDropIndicator': {
+      const prev = state.dropIndicator;
+      const next = action.indicator;
+      if (
+        prev &&
+        next &&
+        prev.frameId === next.frameId &&
+        prev.targetId === next.targetId &&
+        prev.position === next.position
+      ) {
+        return state;
+      }
+      if (prev === null && next === null) return state;
+      return { ...state, dropIndicator: next };
+    }
+    case 'clearDropIfTarget':
+      return state.dropIndicator && state.dropIndicator.targetId === action.targetId
+        ? { ...state, dropIndicator: null }
+        : state;
+    case 'endDrag':
+      return state.draggedLayer === null && state.dropIndicator === null
+        ? state
+        : { ...state, draggedLayer: null, dropIndicator: null };
+  }
+}
+
+export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
+  const [ui, dispatch] = useReducer(leftEntitiesUiReducer, INITIAL_LEFT_ENTITIES_UI);
+  const lastScrolledSigRef = useRef<string>('');
 
   const componentDefs = props.componentDefinitions ?? [];
+  // Pure derivation: if the isolated component was deleted, editingComponent becomes null cleanly
   const editingComponent = useMemo(
-    () => (editingComponentId ? componentDefs.find((c) => c.id === editingComponentId) ?? null : null),
-    [editingComponentId, componentDefs],
+    () =>
+      ui.editingComponentId
+        ? componentDefs.find((c) => c.id === ui.editingComponentId) ?? null
+        : null,
+    [ui.editingComponentId, componentDefs],
   );
-
-  // If the component being isolated was deleted, exit isolation cleanly
-  useEffect(() => {
-    if (editingComponentId && !editingComponent) {
-      setEditingComponentId(null);
-    }
-  }, [editingComponentId, editingComponent]);
-
-  useEffect(() => {
-    if (!engineMenuOpen) return;
-    const onPointerDown = (e: MouseEvent) => {
-      if (engineMenuRef.current && !engineMenuRef.current.contains(e.target as Node)) {
-        setEngineMenuOpen(false);
-      }
-    };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setEngineMenuOpen(false);
-    };
-    window.addEventListener('mousedown', onPointerDown);
-    window.addEventListener('keydown', onKeyDown);
-    return () => {
-      window.removeEventListener('mousedown', onPointerDown);
-      window.removeEventListener('keydown', onKeyDown);
-    };
-  }, [engineMenuOpen]);
-
-  useEffect(() => {
-    if (!addMenuOpen) return;
-    const onPointerDown = (e: MouseEvent) => {
-      if (addMenuRef.current && !addMenuRef.current.contains(e.target as Node)) {
-        setAddMenuOpen(false);
-        setAddMenuMode('main');
-      }
-    };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setAddMenuOpen(false);
-        setAddMenuMode('main');
-      }
-    };
-    window.addEventListener('mousedown', onPointerDown);
-    window.addEventListener('keydown', onKeyDown);
-    return () => {
-      window.removeEventListener('mousedown', onPointerDown);
-      window.removeEventListener('keydown', onKeyDown);
-    };
-  }, [addMenuOpen]);
-
-  useEffect(() => {
-    if (!contextMenu) return;
-    const onPointerDown = (e: MouseEvent) => {
-      if (ctxMenuRef.current && !ctxMenuRef.current.contains(e.target as Node)) {
-        setContextMenu(null);
-      }
-    };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setContextMenu(null);
-    };
-    window.addEventListener('mousedown', onPointerDown);
-    window.addEventListener('keydown', onKeyDown);
-    return () => {
-      window.removeEventListener('mousedown', onPointerDown);
-      window.removeEventListener('keydown', onKeyDown);
-    };
-  }, [contextMenu]);
-
-  useEffect(() => {
-    if (!slotFillMenu) return;
-    const onPointerDown = (e: MouseEvent) => {
-      if (slotFillMenuRef.current && !slotFillMenuRef.current.contains(e.target as Node)) {
-        setSlotFillMenu(null);
-      }
-    };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setSlotFillMenu(null);
-    };
-    window.addEventListener('mousedown', onPointerDown);
-    window.addEventListener('keydown', onKeyDown);
-    return () => {
-      window.removeEventListener('mousedown', onPointerDown);
-      window.removeEventListener('keydown', onKeyDown);
-    };
-  }, [slotFillMenu]);
 
   const defaultCollapsedSet = useMemo(
     () => new Set(props.defaultCollapsedIds ?? []),
     [props.defaultCollapsedIds],
   );
-
-  const isKeyCollapsed = (frameId: string, nodeId: string): boolean => {
-    const key = `${frameId}:${nodeId}`;
-    if (key in userCollapsed) return Boolean(userCollapsed[key]);
-    return defaultCollapsedSet.has(nodeId);
-  };
-
-  const toggleCollapse = (frameId: string, nodeId: string) => {
-    const key = `${frameId}:${nodeId}`;
-    const cur = isKeyCollapsed(frameId, nodeId);
-    setUserCollapsed((prev) => ({ ...prev, [key]: !cur }));
-  };
-
-  const toggleSectionCollapse = (key: string) => {
-    setUserCollapsed((prev) => ({ ...prev, [key]: !prev[key] }));
-  };
 
   const useAstLayers = Boolean(props.astLayers && props.astLayers.length > 0);
   const hasRealCanvases = Boolean(props.canvases && props.canvases.length > 0);
@@ -604,55 +666,61 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
     props.projectTitle,
   ]);
 
-  // Auto-expand ancestors whenever a nested layer becomes selected
-  const selectedSignature = useMemo(() => {
+  // Derive active selection signature and all ancestor keys so ancestors auto-expand purely in render
+  // whenever selection changes, while still allowing the user to manually collapse an ancestor afterwards.
+  const { selectedSignature, selectedAncestors } = useMemo(() => {
+    let sig = '';
+    const ancestors = new Set<string>();
     for (const f of frames) {
       const sel = f.layers.find((l) => l.selected);
-      if (sel) return `${f.id}:${sel.id}`;
+      if (!sel) continue;
+      if (!sig) sig = `${f.id}:${sel.id}`;
+      ancestors.add(`canvas:${f.id}`);
+      const byId = new Map(f.layers.map((l) => [l.id, l]));
+      let pid = sel.parentId ?? null;
+      const seen = new Set<string>();
+      while (pid && !seen.has(pid)) {
+        seen.add(pid);
+        ancestors.add(`${f.id}:${pid}`);
+        pid = byId.get(pid)?.parentId ?? null;
+      }
     }
-    return '';
+    return { selectedSignature: sig, selectedAncestors: ancestors };
   }, [frames]);
 
-  useEffect(() => {
-    if (!selectedSignature) return;
-    setLayersCollapsed(false);
-    setUserCollapsed((prev) => {
-      let changed = false;
-      const next = { ...prev };
-      for (const f of frames) {
-        const byId = new Map(f.layers.map((l) => [l.id, l]));
-        const sel = f.layers.find((l) => l.selected);
-        if (!sel) continue;
-        const canvasKey = `canvas:${f.id}`;
-        if (next[canvasKey]) {
-          next[canvasKey] = false;
-          changed = true;
-        }
-        let pid = sel.parentId ?? null;
-        const seen = new Set<string>();
-        while (pid && !seen.has(pid)) {
-          seen.add(pid);
-          const key = `${f.id}:${pid}`;
-          const currentlyCollapsed = key in next ? next[key] : defaultCollapsedSet.has(pid);
-          if (currentlyCollapsed) {
-            next[key] = false;
-            changed = true;
-          }
-          pid = byId.get(pid)?.parentId ?? null;
-        }
-      }
-      return changed ? next : prev;
-    });
-    const raf1 = requestAnimationFrame(() => {
-      requestAnimationFrame(() => {
-        selectedLayerElRef.current?.scrollIntoView({
-          block: 'nearest',
-          behavior: 'smooth',
-        });
-      });
-    });
-    return () => cancelAnimationFrame(raf1);
-  }, [selectedSignature, frames, defaultCollapsedSet]);
+  const layersCollapsed = Boolean(
+    ui.layersCollapsed?.collapsed &&
+      (!selectedSignature || ui.layersCollapsed.selectionSig === selectedSignature),
+  );
+
+  const isKeyCollapsed = (frameId: string, nodeId: string): boolean => {
+    const key = `${frameId}:${nodeId}`;
+    const entry = ui.userCollapsed[key];
+    if (selectedSignature && selectedAncestors.has(key)) {
+      return entry && entry.selectionSig === selectedSignature ? entry.collapsed : false;
+    }
+    if (entry) return entry.collapsed;
+    return defaultCollapsedSet.has(nodeId);
+  };
+
+  const isSectionCollapsed = (key: string): boolean => {
+    const entry = ui.userCollapsed[key];
+    if (selectedSignature && selectedAncestors.has(key)) {
+      return entry && entry.selectionSig === selectedSignature ? entry.collapsed : false;
+    }
+    return Boolean(entry?.collapsed);
+  };
+
+  const toggleCollapse = (frameId: string, nodeId: string) => {
+    const key = `${frameId}:${nodeId}`;
+    const cur = isKeyCollapsed(frameId, nodeId);
+    dispatch({ type: 'setCollapsed', key, collapsed: !cur, selectionSig: selectedSignature });
+  };
+
+  const toggleSectionCollapse = (key: string) => {
+    const cur = isSectionCollapsed(key);
+    dispatch({ type: 'setCollapsed', key, collapsed: !cur, selectionSig: selectedSignature });
+  };
 
   if (!props.open) {
     return (
@@ -668,6 +736,11 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
       </div>
     );
   }
+
+  const engineMenuOpen = ui.openMenu?.kind === 'engine';
+  const addMenu = ui.openMenu?.kind === 'add' ? ui.openMenu : null;
+  const contextMenu = ui.openMenu?.kind === 'context' ? ui.openMenu.menu : null;
+  const slotFillMenu = ui.openMenu?.kind === 'slotFill' ? ui.openMenu.menu : null;
 
   const actions = props.layerActions;
   const availableComponents = actions?.availableComponents ?? [];
@@ -718,35 +791,28 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
 
   const startRename = (frameId: string, layer: LayerNode) => {
     if (!actions?.onRenameLayerNode || !layer.sourceId || layer.kind === 'insert') return;
-    setRenamingKey(`${frameId}:${layer.id}`);
-    setRenameDraft(layer.name);
-    setContextMenu(null);
+    dispatch({ type: 'startRename', key: `${frameId}:${layer.id}`, draft: layer.name });
   };
 
   const commitRename = (layer: LayerNode) => {
-    const clean = renameDraft.trim();
-    setRenamingKey(null);
-    setRenameDraft('');
+    const clean = (ui.renaming?.draft ?? '').trim();
+    dispatch({ type: 'clearRename' });
     if (clean && clean !== layer.name && layer.sourceId && actions?.onRenameLayerNode) {
       actions.onRenameLayerNode(layer.sourceId, clean);
     }
   };
 
   const handleSubmitNewComponent = () => {
-    const name = toPascalIdentifier(newCompName.trim(), 'Component');
+    const name = toPascalIdentifier((addMenu?.compName ?? '').trim(), 'Component');
     actions?.onCreateComponent?.(name);
-    setNewCompName('');
-    setAddMenuMode('main');
-    setAddMenuOpen(false);
+    dispatch({ type: 'closeMenu' });
   };
 
   const handleSubmitNewSlot = () => {
     if (!defaultSlotParentId) return;
-    const name = toCamelIdentifier(newSlotName.trim(), 'children');
+    const name = toCamelIdentifier((addMenu?.slotName ?? '').trim(), 'children');
     actions?.onAddSlot?.(defaultSlotParentId, name);
-    setNewSlotName('');
-    setAddMenuMode('main');
-    setAddMenuOpen(false);
+    dispatch({ type: 'closeMenu' });
   };
 
   const handleInsertComponentFromAddMenu = (componentName: string) => {
@@ -764,8 +830,7 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
     } else {
       actions?.onInsertComponent?.(componentName, defaultInsertParentId);
     }
-    setAddMenuOpen(false);
-    setAddMenuMode('main');
+    dispatch({ type: 'closeMenu' });
   };
 
   const drillIntoComponent = (componentSourceId: string, componentName?: string) => {
@@ -773,15 +838,14 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
       componentDefs.find((c) => c.id === componentSourceId) ??
       (componentName ? componentDefs.find((c) => c.name === componentName) : undefined);
     if (found) {
-      setEditingComponentId(found.id);
-      setLayersCollapsed(false);
+      dispatch({ type: 'setEditingComponent', id: found.id, selectionSig: selectedSignature });
     }
     actions?.onGoToMainComponent?.(componentSourceId, componentName ?? found?.name ?? '');
   };
 
-  const filteredComponents = componentSearch.trim()
+  const filteredComponents = ui.componentSearch.trim()
     ? componentDefs.filter((c) => {
-        const q = componentSearch.trim().toLowerCase();
+        const q = ui.componentSearch.trim().toLowerCase();
         return (
           c.name.toLowerCase().includes(q) ||
           Boolean(c.docText?.toLowerCase().includes(q)) ||
@@ -828,7 +892,15 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
           <div className="dw-section-label">
             <span>Engine</span>
           </div>
-          <div className="dw-states-dropdown" ref={engineMenuRef}>
+          <div
+            className="dw-states-dropdown"
+            onKeyDown={(e) => {
+              if (e.key === 'Escape' && engineMenuOpen) {
+                e.stopPropagation();
+                dispatch({ type: 'closeMenu' });
+              }
+            }}
+          >
             {(() => {
               const activeEngine =
                 props.engines.find((e) => e.id === props.activeEngineId) ?? props.engines[0];
@@ -841,7 +913,7 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
                     aria-expanded={engineMenuOpen}
                     aria-label="Rendering engine"
                     data-testid="left-engine-trigger"
-                    onClick={() => setEngineMenuOpen((v) => !v)}
+                    onClick={() => dispatch({ type: 'toggleEngineMenu' })}
                   >
                     <span className="dw-states-trigger-left">
                       <span className="dw-variant-dot" />
@@ -870,42 +942,53 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
                   </button>
 
                   {engineMenuOpen ? (
-                    <div
-                      className="dw-states-menu"
-                      role="listbox"
-                      aria-label="Rendering engines"
-                      data-testid="left-engine-menu"
-                    >
-                      <div className="dw-states-menu-list">
-                        {props.engines.map((eng) => {
-                          const isActive = eng.id === activeEngine?.id;
-                          return (
-                            <button
-                              key={eng.id}
-                              type="button"
-                              role="option"
-                              aria-selected={isActive}
-                              className={`dw-states-menu-item${isActive ? ' dw-states-menu-item--active' : ''}`}
-                              data-testid={`left-engine-option-${eng.id}`}
-                              onClick={() => {
-                                setEngineMenuOpen(false);
-                                if (!isActive) props.onSelectEngine?.(eng.id);
-                              }}
-                            >
-                              <span className="dw-states-menu-item-main">
-                                <span className="dw-variant-dot" />
-                                <span className="dw-variant-label">{eng.label}</span>
-                              </span>
-                              {isActive ? (
-                                <span className="dw-states-menu-check">
-                                  <IconCheck />
+                    <>
+                      <div
+                        aria-hidden="true"
+                        style={{
+                          position: 'fixed',
+                          inset: 0,
+                          zIndex: 'calc(var(--z-panels) + 5)' as unknown as number,
+                        }}
+                        onMouseDown={() => dispatch({ type: 'closeMenu' })}
+                      />
+                      <div
+                        className="dw-states-menu"
+                        role="listbox"
+                        aria-label="Rendering engines"
+                        data-testid="left-engine-menu"
+                      >
+                        <div className="dw-states-menu-list">
+                          {props.engines.map((eng) => {
+                            const isActive = eng.id === activeEngine?.id;
+                            return (
+                              <button
+                                key={eng.id}
+                                type="button"
+                                role="option"
+                                aria-selected={isActive}
+                                className={`dw-states-menu-item${isActive ? ' dw-states-menu-item--active' : ''}`}
+                                data-testid={`left-engine-option-${eng.id}`}
+                                onClick={() => {
+                                  dispatch({ type: 'closeMenu' });
+                                  if (!isActive) props.onSelectEngine?.(eng.id);
+                                }}
+                              >
+                                <span className="dw-states-menu-item-main">
+                                  <span className="dw-variant-dot" />
+                                  <span className="dw-variant-label">{eng.label}</span>
                                 </span>
-                              ) : null}
-                            </button>
-                          );
-                        })}
+                                {isActive ? (
+                                  <span className="dw-states-menu-check">
+                                    <IconCheck />
+                                  </span>
+                                ) : null}
+                              </button>
+                            );
+                          })}
+                        </div>
                       </div>
-                    </div>
+                    </>
                   ) : null}
                 </>
               );
@@ -928,7 +1011,7 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
       {(props.sections ?? [])
         .filter((sec) => sec.items.length > 0)
         .map((sec) => {
-          const secCollapsed = Boolean(userCollapsed[`sec:${sec.id}`]);
+          const secCollapsed = isSectionCollapsed(`sec:${sec.id}`);
           return (
             <section
               key={sec.id}
@@ -1028,204 +1111,230 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
         toggleBtn={{
           'aria-expanded': !layersCollapsed,
           'data-testid': 'left-tab-layers',
-          onClick: () => setLayersCollapsed((c) => !c),
+          onClick: () =>
+            dispatch({
+              type: 'toggleLayers',
+              currentCollapsed: layersCollapsed,
+              selectionSig: selectedSignature,
+            }),
         }}
         chevron={<IconChevron open={!layersCollapsed} />}
         title="Layers"
         count={totalLayerCount > 0 ? <BadgePill>{totalLayerCount}</BadgePill> : null}
         actions={
           hasAstAddMenu ? (
-            <div className="dw-layer-add-wrap" ref={addMenuRef}>
+            <div
+              className="dw-layer-add-wrap"
+              onKeyDown={(e) => {
+                if (e.key === 'Escape' && addMenu) {
+                  e.stopPropagation();
+                  dispatch({ type: 'closeMenu' });
+                }
+              }}
+            >
               <button
                 type="button"
                 className="dw-section-add-btn"
                 title="Add component, slot, or element"
                 aria-label="Add layer"
                 aria-haspopup="menu"
-                aria-expanded={addMenuOpen}
+                aria-expanded={Boolean(addMenu)}
                 data-testid="add-layer-btn"
                 onClick={(e) => {
                   e.stopPropagation();
-                  setLayersCollapsed(false);
-                  setAddMenuOpen((v) => !v);
-                  setAddMenuMode('main');
+                  dispatch({ type: 'toggleAddMenu', selectionSig: selectedSignature });
                 }}
               >
                 <IconPlus />
               </button>
 
-                {addMenuOpen ? (
-                  <PopoverSurface
-                    placement="absolute"
-                    root={{ role: 'menu', 'data-testid': 'add-layer-menu' }}
-                  >
-                    {addMenuMode === 'component' ? (
-                      <form
-                        className="dw-layer-popover-form"
-                        onSubmit={(e) => {
-                          e.preventDefault();
-                          handleSubmitNewComponent();
-                        }}
-                      >
-                        <div className="dw-layer-popover-label">New Component</div>
-                        <input
-                          type="text"
-                          className="dw-layer-popover-input"
-                          placeholder="e.g. GlowOrb"
-                          value={newCompName}
-                          autoFocus
-                          data-testid="new-component-name-input"
-                          onChange={(e) => setNewCompName(e.target.value)}
-                        />
-                        <div className="dw-layer-popover-actions">
-                          <button
-                            type="button"
-                            className="dw-layer-popover-btn"
-                            onClick={() => setAddMenuMode('main')}
-                          >
-                            Back
-                          </button>
-                          <button
-                            type="submit"
-                            className="dw-layer-popover-btn dw-layer-popover-btn--primary"
-                            data-testid="confirm-new-component-btn"
-                          >
-                            Create
-                          </button>
-                        </div>
-                      </form>
-                    ) : addMenuMode === 'slot' ? (
-                      <form
-                        className="dw-layer-popover-form"
-                        onSubmit={(e) => {
-                          e.preventDefault();
-                          handleSubmitNewSlot();
-                        }}
-                      >
-                        <div className="dw-layer-popover-label">Add Slot</div>
-                        <input
-                          type="text"
-                          className="dw-layer-popover-input"
-                          placeholder="e.g. children, header"
-                          value={newSlotName}
-                          autoFocus
-                          data-testid="new-slot-name-input"
-                          onChange={(e) => setNewSlotName(e.target.value)}
-                        />
-                        <div className="dw-layer-popover-actions">
-                          <button
-                            type="button"
-                            className="dw-layer-popover-btn"
-                            onClick={() => setAddMenuMode('main')}
-                          >
-                            Back
-                          </button>
-                          <button
-                            type="submit"
-                            className="dw-layer-popover-btn dw-layer-popover-btn--primary"
-                            data-testid="confirm-new-slot-btn"
-                          >
-                            Add
-                          </button>
-                        </div>
-                      </form>
-                    ) : (
-                      <>
-                        {actions?.onCreateComponent ? (
-                          <MenuRow
-                            root={{
-                              role: 'menuitem',
-                              'data-testid': 'add-menu-new-component',
-                              onClick: () => {
-                                setNewCompName('');
-                                setAddMenuMode('component');
-                              },
-                            }}
-                            icon={<LayerKindIcon kind="component" />}
-                          >
-                            New Component…
-                          </MenuRow>
-                        ) : null}
+                {addMenu ? (
+                  <>
+                    <div
+                      aria-hidden="true"
+                      style={{ position: 'fixed', inset: 0, zIndex: 59 }}
+                      onMouseDown={() => dispatch({ type: 'closeMenu' })}
+                    />
+                    <PopoverSurface
+                      placement="absolute"
+                      root={{ role: 'menu', 'data-testid': 'add-layer-menu' }}
+                    >
+                      {addMenu.mode === 'component' ? (
+                        <form
+                          className="dw-layer-popover-form"
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            handleSubmitNewComponent();
+                          }}
+                        >
+                          <div className="dw-layer-popover-label">New Component</div>
+                          <input
+                            type="text"
+                            className="dw-layer-popover-input"
+                            placeholder="e.g. GlowOrb"
+                            value={addMenu.compName}
+                            autoFocus
+                            data-testid="new-component-name-input"
+                            onChange={(e) =>
+                              dispatch({ type: 'setAddCompName', value: e.target.value })
+                            }
+                          />
+                          <div className="dw-layer-popover-actions">
+                            <button
+                              type="button"
+                              className="dw-layer-popover-btn"
+                              onClick={() => dispatch({ type: 'setAddMenuMode', mode: 'main' })}
+                            >
+                              Back
+                            </button>
+                            <button
+                              type="submit"
+                              className="dw-layer-popover-btn dw-layer-popover-btn--primary"
+                              data-testid="confirm-new-component-btn"
+                            >
+                              Create
+                            </button>
+                          </div>
+                        </form>
+                      ) : addMenu.mode === 'slot' ? (
+                        <form
+                          className="dw-layer-popover-form"
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            handleSubmitNewSlot();
+                          }}
+                        >
+                          <div className="dw-layer-popover-label">Add Slot</div>
+                          <input
+                            type="text"
+                            className="dw-layer-popover-input"
+                            placeholder="e.g. children, header"
+                            value={addMenu.slotName}
+                            autoFocus
+                            data-testid="new-slot-name-input"
+                            onChange={(e) =>
+                              dispatch({ type: 'setAddSlotName', value: e.target.value })
+                            }
+                          />
+                          <div className="dw-layer-popover-actions">
+                            <button
+                              type="button"
+                              className="dw-layer-popover-btn"
+                              onClick={() => dispatch({ type: 'setAddMenuMode', mode: 'main' })}
+                            >
+                              Back
+                            </button>
+                            <button
+                              type="submit"
+                              className="dw-layer-popover-btn dw-layer-popover-btn--primary"
+                              data-testid="confirm-new-slot-btn"
+                            >
+                              Add
+                            </button>
+                          </div>
+                        </form>
+                      ) : (
+                        <>
+                          {actions?.onCreateComponent ? (
+                            <MenuRow
+                              root={{
+                                role: 'menuitem',
+                                'data-testid': 'add-menu-new-component',
+                                onClick: () =>
+                                  dispatch({
+                                    type: 'setAddMenuMode',
+                                    mode: 'component',
+                                    preset: '',
+                                  }),
+                              }}
+                              icon={<LayerKindIcon kind="component" />}
+                            >
+                              New Component…
+                            </MenuRow>
+                          ) : null}
 
-                        {actions?.onAddSlot && defaultSlotParentId ? (
-                          <MenuRow
-                            root={{
-                              role: 'menuitem',
-                              'data-testid': 'add-menu-add-slot',
-                              onClick: () => {
-                                setNewSlotName('children');
-                                setAddMenuMode('slot');
-                              },
-                            }}
-                            icon={<LayerKindIcon kind="slot" />}
-                          >
-                            Add Slot…
-                          </MenuRow>
-                        ) : null}
+                          {actions?.onAddSlot && defaultSlotParentId ? (
+                            <MenuRow
+                              root={{
+                                role: 'menuitem',
+                                'data-testid': 'add-menu-add-slot',
+                                onClick: () =>
+                                  dispatch({
+                                    type: 'setAddMenuMode',
+                                    mode: 'slot',
+                                    preset: 'children',
+                                  }),
+                              }}
+                              icon={<LayerKindIcon kind="slot" />}
+                            >
+                              Add Slot…
+                            </MenuRow>
+                          ) : null}
 
-                        {actions?.onInsertElement ? (
-                          <MenuRow
-                            root={{
-                              role: 'menuitem',
-                              'data-testid': 'add-menu-add-element',
-                              onClick: () => {
-                                actions.onInsertElement?.('Entity', defaultInsertParentId);
-                                setAddMenuOpen(false);
-                              },
-                            }}
-                            icon={<LayerKindIcon kind="element" />}
-                          >
-                            Add Element
-                          </MenuRow>
-                        ) : null}
+                          {actions?.onInsertElement ? (
+                            <MenuRow
+                              root={{
+                                role: 'menuitem',
+                                'data-testid': 'add-menu-add-element',
+                                onClick: () => {
+                                  actions.onInsertElement?.('Entity', defaultInsertParentId);
+                                  dispatch({ type: 'closeMenu' });
+                                },
+                              }}
+                              icon={<LayerKindIcon kind="element" />}
+                            >
+                              Add Element
+                            </MenuRow>
+                          ) : null}
 
-                        {hasRealCanvases && props.onAddCanvas ? (
-                          <MenuRow
-                            root={{
-                              role: 'menuitem',
-                              'data-testid': 'add-canvas-btn',
-                              onClick: () => {
-                                props.onAddCanvas?.();
-                                setAddMenuOpen(false);
-                              },
-                            }}
-                            icon={<LayerKindIcon kind="entity" isFrame />}
-                          >
-                            Add Canvas
-                          </MenuRow>
-                        ) : null}
+                          {hasRealCanvases && props.onAddCanvas ? (
+                            <MenuRow
+                              root={{
+                                role: 'menuitem',
+                                'data-testid': 'add-canvas-btn',
+                                onClick: () => {
+                                  props.onAddCanvas?.();
+                                  dispatch({ type: 'closeMenu' });
+                                },
+                              }}
+                              icon={<LayerKindIcon kind="entity" isFrame />}
+                            >
+                              Add Canvas
+                            </MenuRow>
+                          ) : null}
 
-                        {availableComponents.length > 0 && actions?.onInsertComponent ? (
-                          <>
-                            <MenuDivider />
-                            <MenuHeading>
-                              {activeSelectedLayer?.kind === 'insert'
-                                ? `Fill ${activeSelectedLayer.slotName ?? 'slot'}`
-                                : 'Insert Component'}
-                            </MenuHeading>
-                            {availableComponents.slice(0, 8).map((comp) => (
-                              <MenuRow
-                                key={comp.name}
-                                root={{
-                                  role: 'menuitem',
-                                  'data-testid': `add-menu-insert-${comp.name}`,
-                                  onClick: () => handleInsertComponentFromAddMenu(comp.name),
-                                }}
-                                icon={<LayerKindIcon kind="instance" />}
-                                meta={
-                                  comp.propCount > 0 ? (
-                                    <BadgePill>{comp.propCount}p</BadgePill>
-                                  ) : null
-                                }
-                              >
-                                {comp.label}
-                              </MenuRow>
-                            ))}
-                          </>
-                        ) : null}
-                      </>
-                    )}
-                  </PopoverSurface>
+                          {availableComponents.length > 0 && actions?.onInsertComponent ? (
+                            <>
+                              <MenuDivider />
+                              <MenuHeading>
+                                {activeSelectedLayer?.kind === 'insert'
+                                  ? `Fill ${activeSelectedLayer.slotName ?? 'slot'}`
+                                  : 'Insert Component'}
+                              </MenuHeading>
+                              {availableComponents.slice(0, 8).map((comp) => (
+                                <MenuRow
+                                  key={comp.name}
+                                  root={{
+                                    role: 'menuitem',
+                                    'data-testid': `add-menu-insert-${comp.name}`,
+                                    onClick: () => handleInsertComponentFromAddMenu(comp.name),
+                                  }}
+                                  icon={<LayerKindIcon kind="instance" />}
+                                  meta={
+                                    comp.propCount > 0 ? (
+                                      <BadgePill>{comp.propCount}p</BadgePill>
+                                    ) : null
+                                  }
+                                >
+                                  {comp.label}
+                                </MenuRow>
+                              ))}
+                            </>
+                          ) : null}
+                        </>
+                      )}
+                    </PopoverSurface>
+                  </>
                 ) : null}
               </div>
             ) : hasRealCanvases && props.onAddCanvas ? (
@@ -1251,7 +1360,7 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
               <RowIconAction
                 root={{
                   title: 'Back to Canvases',
-                  onClick: () => setEditingComponentId(null),
+                  onClick: () => dispatch({ type: 'setEditingComponent', id: null }),
                 }}
               >
                 ←
@@ -1326,7 +1435,7 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
           }}
         >
           {frames.map((frame) => {
-            const canvasExpanded = !userCollapsed[`canvas:${frame.id}`];
+            const canvasExpanded = !isSectionCollapsed(`canvas:${frame.id}`);
             const byId = new Map(frame.layers.map((l) => [l.id, l]));
             const hasAnyNested = frame.layers.some((l) => l.hasChildren || (l.indent ?? 0) > 0);
             const hasSelectedLayer = frame.layers.some((l) => Boolean(l.selected));
@@ -1461,7 +1570,7 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
                             : 0;
                       const layerKey = `${frame.id}:${layer.id}`;
                       const layerExpanded = !isKeyCollapsed(frame.id, layer.id);
-                      const isRenaming = renamingKey === layerKey;
+                      const isRenaming = ui.renaming?.key === layerKey;
                       const canDrag = Boolean(
                         actions?.onMoveLayerNode &&
                           layer.sourceId &&
@@ -1470,10 +1579,10 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
                           !isRenaming,
                       );
                       const dropPos =
-                        dropIndicator &&
-                        dropIndicator.frameId === frame.id &&
-                        dropIndicator.targetId === layer.id
-                          ? dropIndicator.position
+                        ui.dropIndicator &&
+                        ui.dropIndicator.frameId === frame.id &&
+                        ui.dropIndicator.targetId === layer.id
+                          ? ui.dropIndicator.position
                           : null;
 
                       const pcKind = layer.kind === 'scene' ? 'canvas' : layer.kind;
@@ -1490,7 +1599,12 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
                         ) {
                           actions.onSelectSceneIndex(layer.sceneIndex);
                           // Expand the newly activated Canvas cleanly
-                          setUserCollapsed((prev) => ({ ...prev, [layerKey]: false }));
+                          dispatch({
+                            type: 'setCollapsed',
+                            key: layerKey,
+                            collapsed: false,
+                            selectionSig: selectedSignature,
+                          });
                         }
                         if (isSelectableAstKind) {
                           props.onSelectEntity(layer.id);
@@ -1502,10 +1616,10 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
                       };
 
                       const handleDragOver = (e: React.DragEvent<HTMLElement>) => {
-                        if (!draggedLayer || !actions?.onMoveLayerNode) return;
-                        if (draggedLayer.frameId !== frame.id) return;
-                        if (draggedLayer.id === layer.id) return;
-                        if (isDescendant(byId, layer.id, draggedLayer.id)) return;
+                        if (!ui.draggedLayer || !actions?.onMoveLayerNode) return;
+                        if (ui.draggedLayer.frameId !== frame.id) return;
+                        if (ui.draggedLayer.id === layer.id) return;
+                        if (isDescendant(byId, layer.id, ui.draggedLayer.id)) return;
                         const targetRef =
                           layer.kind === 'insert' ? (layer.virtId ?? layer.id) : layer.sourceId;
                         if (!targetRef) return;
@@ -1526,39 +1640,33 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
                         } else {
                           position = relY < 0.5 ? 'before' : 'after';
                         }
-                        setDropIndicator((prev) =>
-                          prev &&
-                          prev.frameId === frame.id &&
-                          prev.targetId === layer.id &&
-                          prev.position === position
-                            ? prev
-                            : { frameId: frame.id, targetId: layer.id, position },
-                        );
+                        dispatch({
+                          type: 'setDropIndicator',
+                          indicator: { frameId: frame.id, targetId: layer.id, position },
+                        });
                       };
 
                       const handleDropOnRow = (e: React.DragEvent<HTMLElement>) => {
                         e.preventDefault();
-                        if (!draggedLayer || !dropIndicator || !actions?.onMoveLayerNode) {
-                          setDraggedLayer(null);
-                          setDropIndicator(null);
+                        if (!ui.draggedLayer || !ui.dropIndicator || !actions?.onMoveLayerNode) {
+                          dispatch({ type: 'endDrag' });
                           return;
                         }
                         if (
-                          draggedLayer.id !== layer.id &&
-                          !isDescendant(byId, layer.id, draggedLayer.id)
+                          ui.draggedLayer.id !== layer.id &&
+                          !isDescendant(byId, layer.id, ui.draggedLayer.id)
                         ) {
                           const targetRef =
                             layer.kind === 'insert'
                               ? (layer.virtId ?? layer.id)
                               : (layer.sourceId ?? layer.id);
                           actions.onMoveLayerNode(
-                            draggedLayer.sourceId,
+                            ui.draggedLayer.sourceId,
                             targetRef,
-                            dropIndicator.position,
+                            ui.dropIndicator.position,
                           );
                         }
-                        setDraggedLayer(null);
-                        setDropIndicator(null);
+                        dispatch({ type: 'endDrag' });
                       };
 
                       const handleContextMenu = (e: React.MouseEvent<HTMLElement>) => {
@@ -1569,7 +1677,10 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
                         const menuH = 260;
                         const x = Math.max(8, Math.min(e.clientX, window.innerWidth - menuW));
                         const y = Math.max(8, Math.min(e.clientY, window.innerHeight - menuH));
-                        setContextMenu({ x, y, frameId: frame.id, layer });
+                        dispatch({
+                          type: 'openContextMenu',
+                          menu: { x, y, frameId: frame.id, layer },
+                        });
                       };
 
                       return (
@@ -1578,7 +1689,13 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
                           ref={
                             layer.selected
                               ? (el) => {
-                                  selectedLayerElRef.current = el;
+                                  if (el && lastScrolledSigRef.current !== layerKey) {
+                                    lastScrolledSigRef.current = layerKey;
+                                    el.scrollIntoView({
+                                      block: 'nearest',
+                                      behavior: 'smooth',
+                                    });
+                                  }
                                 }
                               : undefined
                           }
@@ -1641,23 +1758,23 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
                               ? (e) => {
                                   e.dataTransfer.effectAllowed = 'move';
                                   e.dataTransfer.setData('text/plain', layer.sourceId ?? layer.id);
-                                  setDraggedLayer({
-                                    frameId: frame.id,
-                                    id: layer.id,
-                                    sourceId: layer.sourceId!,
+                                  dispatch({
+                                    type: 'startDrag',
+                                    layer: {
+                                      frameId: frame.id,
+                                      id: layer.id,
+                                      sourceId: layer.sourceId!,
+                                    },
                                   });
                                 }
                               : undefined,
                             onDragOver: handleDragOver,
                             onDragLeave: () => {
-                              setDropIndicator((prev) =>
-                                prev && prev.targetId === layer.id ? null : prev,
-                              );
+                              dispatch({ type: 'clearDropIfTarget', targetId: layer.id });
                             },
                             onDrop: handleDropOnRow,
                             onDragEnd: () => {
-                              setDraggedLayer(null);
-                              setDropIndicator(null);
+                              dispatch({ type: 'endDrag' });
                             },
                             onKeyDown: (e) => {
                               if (isRenaming) return;
@@ -1779,16 +1896,19 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
                                     title: `Insert into ${layer.slotName} slot`,
                                     'aria-label': `Fill ${layer.slotName} slot`,
                                     'data-testid': `fill-slot-${layer.id}`,
-                                    onClick: (e) => {
-                                      e.stopPropagation();
-                                      const rect = e.currentTarget.getBoundingClientRect();
-                                      setSlotFillMenu({
-                                        x: Math.min(rect.right + 6, window.innerWidth - 210),
-                                        y: Math.min(rect.top, window.innerHeight - 240),
-                                        instanceId: layer.instanceId!,
-                                        slotName: layer.slotName!,
-                                      });
-                                    },
+                                      onClick: (e) => {
+                                        e.stopPropagation();
+                                        const rect = e.currentTarget.getBoundingClientRect();
+                                        dispatch({
+                                          type: 'openSlotFillMenu',
+                                          menu: {
+                                            x: Math.min(rect.right + 6, window.innerWidth - 210),
+                                            y: Math.min(rect.top, window.innerHeight - 240),
+                                            instanceId: layer.instanceId!,
+                                            slotName: layer.slotName!,
+                                          },
+                                        });
+                                      },
                                   }}
                                 >
                                   <IconPlus />
@@ -1846,18 +1966,19 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
                             <input
                               type="text"
                               className="dw-layer-rename-input"
-                              value={renameDraft}
+                              value={ui.renaming?.draft ?? ''}
                               autoFocus
                               onClick={(e) => e.stopPropagation()}
-                              onChange={(e) => setRenameDraft(e.target.value)}
+                              onChange={(e) =>
+                                dispatch({ type: 'setRenameDraft', draft: e.target.value })
+                              }
                               onBlur={() => commitRename(layer)}
                               onKeyDown={(e) => {
                                 e.stopPropagation();
                                 if (e.key === 'Enter') {
                                   commitRename(layer);
                                 } else if (e.key === 'Escape') {
-                                  setRenamingKey(null);
-                                  setRenameDraft('');
+                                  dispatch({ type: 'clearRename' });
                                 }
                               }}
                             />
@@ -1884,15 +2005,15 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
       {/* Unified Collapsible Components Library Panel (Live Previews & Drag-and-Drop) */}
       {showSegmentedTabs ? (
         <SidebarSectionPanel
-          collapsed={componentsCollapsed}
-          fill={!componentsCollapsed}
+          collapsed={ui.componentsCollapsed}
+          fill={!ui.componentsCollapsed}
           root={{ 'data-testid': 'left-components-section' }}
           toggleBtn={{
-            'aria-expanded': !componentsCollapsed,
+            'aria-expanded': !ui.componentsCollapsed,
             'data-testid': 'left-tab-components',
-            onClick: () => setComponentsCollapsed((c) => !c),
+            onClick: () => dispatch({ type: 'toggleComponents' }),
           }}
-          chevron={<IconChevron open={!componentsCollapsed} />}
+          chevron={<IconChevron open={!ui.componentsCollapsed} />}
           title="Components"
           count={componentDefs.length > 0 ? <BadgePill>{componentDefs.length}</BadgePill> : null}
         >
@@ -1903,9 +2024,11 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
                   type="text"
                   className="dw-comp-search-input"
                   placeholder="Search components, slots, or files…"
-                  value={componentSearch}
+                  value={ui.componentSearch}
                   data-testid="components-search-input"
-                  onChange={(e) => setComponentSearch(e.target.value)}
+                  onChange={(e) =>
+                    dispatch({ type: 'setComponentSearch', value: e.target.value })
+                  }
                 />
               </div>
             ) : null}
@@ -1940,7 +2063,10 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
                             actions?.onInsertComponent
                               ? () => {
                                   actions.onInsertComponent!(comp.name, defaultInsertParentId);
-                                  setLayersCollapsed(false);
+                                  dispatch({
+                                    type: 'expandLayers',
+                                    selectionSig: selectedSignature,
+                                  });
                                 }
                               : undefined
                           }
@@ -1969,7 +2095,10 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
                             actions?.onInsertComponent
                               ? () => {
                                   actions.onInsertComponent!(comp.name, defaultInsertParentId);
-                                  setLayersCollapsed(false);
+                                  dispatch({
+                                    type: 'expandLayers',
+                                    selectionSig: selectedSignature,
+                                  });
                                 }
                               : undefined
                           }
@@ -1988,244 +2117,282 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
 
       {/* Inline 1-click Slot Fill Picker */}
       {slotFillMenu && actions?.onInsertIntoSlot ? (
-        <PopoverSurface
-          ref={slotFillMenuRef}
-          placement="fixed"
-          style={{ left: `${slotFillMenu.x}px`, top: `${slotFillMenu.y}px` }}
-          root={{ role: 'menu', 'data-testid': 'slot-fill-menu' }}
-        >
-          <MenuHeading>Fill "{slotFillMenu.slotName}"</MenuHeading>
-          {availableComponents.slice(0, 10).map((comp) => (
-            <MenuRow
-              key={comp.name}
-              root={{
-                role: 'menuitem',
-                onClick: () => {
-                  actions.onInsertIntoSlot!(
-                    slotFillMenu.instanceId,
-                    slotFillMenu.slotName,
-                    comp.name,
-                  );
-                  setSlotFillMenu(null);
-                },
-              }}
-              icon={<LayerKindIcon kind="instance" />}
-            >
-              {comp.label}
-            </MenuRow>
-          ))}
-        </PopoverSurface>
+        <>
+          <div
+            aria-hidden="true"
+            style={{ position: 'fixed', inset: 0, zIndex: 119 }}
+            onMouseDown={() => dispatch({ type: 'closeMenu' })}
+          />
+          <PopoverSurface
+            ref={(el) => {
+              el?.focus();
+            }}
+            placement="fixed"
+            style={{ left: `${slotFillMenu.x}px`, top: `${slotFillMenu.y}px`, outline: 'none' }}
+            root={{
+              role: 'menu',
+              tabIndex: -1,
+              'data-testid': 'slot-fill-menu',
+              onKeyDown: (e) => {
+                if (e.key === 'Escape') {
+                  e.stopPropagation();
+                  dispatch({ type: 'closeMenu' });
+                }
+              },
+            }}
+          >
+            <MenuHeading>Fill "{slotFillMenu.slotName}"</MenuHeading>
+            {availableComponents.slice(0, 10).map((comp) => (
+              <MenuRow
+                key={comp.name}
+                root={{
+                  role: 'menuitem',
+                  onClick: () => {
+                    actions.onInsertIntoSlot!(
+                      slotFillMenu.instanceId,
+                      slotFillMenu.slotName,
+                      comp.name,
+                    );
+                    dispatch({ type: 'closeMenu' });
+                  },
+                }}
+                icon={<LayerKindIcon kind="instance" />}
+              >
+                {comp.label}
+              </MenuRow>
+            ))}
+          </PopoverSurface>
+        </>
       ) : null}
 
       {/* Right-click AST Context Menu */}
       {contextMenu && actions ? (
-        <PopoverSurface
-          ref={ctxMenuRef}
-          placement="fixed"
-          style={{ left: `${contextMenu.x}px`, top: `${contextMenu.y}px` }}
-          root={{ role: 'menu', 'data-testid': 'layer-context-menu' }}
-        >
-          {actions.onCenterInCanvas ? (
-            <MenuRow
-              root={{
-                role: 'menuitem',
-                'data-testid': 'ctx-center-in-canvas',
-                onClick: () => {
-                  actions.onCenterInCanvas!(contextMenu.layer.sourceId ?? contextMenu.layer.id);
-                  setContextMenu(null);
-                },
-              }}
-              icon={<IconEye hidden={false} />}
-            >
-              Center in Canvas
-            </MenuRow>
-          ) : null}
+        <>
+          <div
+            aria-hidden="true"
+            style={{ position: 'fixed', inset: 0, zIndex: 119 }}
+            onMouseDown={() => dispatch({ type: 'closeMenu' })}
+          />
+          <PopoverSurface
+            ref={(el) => {
+              el?.focus();
+            }}
+            placement="fixed"
+            style={{ left: `${contextMenu.x}px`, top: `${contextMenu.y}px`, outline: 'none' }}
+            root={{
+              role: 'menu',
+              tabIndex: -1,
+              'data-testid': 'layer-context-menu',
+              onKeyDown: (e) => {
+                if (e.key === 'Escape') {
+                  e.stopPropagation();
+                  dispatch({ type: 'closeMenu' });
+                }
+              },
+            }}
+          >
+            {actions.onCenterInCanvas ? (
+              <MenuRow
+                root={{
+                  role: 'menuitem',
+                  'data-testid': 'ctx-center-in-canvas',
+                  onClick: () => {
+                    actions.onCenterInCanvas!(contextMenu.layer.sourceId ?? contextMenu.layer.id);
+                    dispatch({ type: 'closeMenu' });
+                  },
+                }}
+                icon={<IconEye hidden={false} />}
+              >
+                Center in Canvas
+              </MenuRow>
+            ) : null}
 
-          {contextMenu.layer.sourceId &&
-          actions.onConvertToComponent &&
-          (contextMenu.layer.kind === 'element' ||
-            contextMenu.layer.kind === 'entity' ||
-            contextMenu.layer.kind === 'instance' ||
-            contextMenu.layer.kind === 'scene') ? (
-            <MenuRow
-              root={{
-                role: 'menuitem',
-                'data-testid': 'ctx-create-component',
-                onClick: () => {
-                  const name = toPascalIdentifier(contextMenu.layer.name, 'Component');
-                  actions.onConvertToComponent!(contextMenu.layer.sourceId!, name);
-                  setContextMenu(null);
-                },
-              }}
-              icon={<LayerKindIcon kind="component" />}
-              meta={<BadgePill>⌥⌘K</BadgePill>}
-            >
-              Create Component
-            </MenuRow>
-          ) : null}
+            {contextMenu.layer.sourceId &&
+            actions.onConvertToComponent &&
+            (contextMenu.layer.kind === 'element' ||
+              contextMenu.layer.kind === 'entity' ||
+              contextMenu.layer.kind === 'instance' ||
+              contextMenu.layer.kind === 'scene') ? (
+              <MenuRow
+                root={{
+                  role: 'menuitem',
+                  'data-testid': 'ctx-create-component',
+                  onClick: () => {
+                    const name = toPascalIdentifier(contextMenu.layer.name, 'Component');
+                    actions.onConvertToComponent!(contextMenu.layer.sourceId!, name);
+                    dispatch({ type: 'closeMenu' });
+                  },
+                }}
+                icon={<LayerKindIcon kind="component" />}
+                meta={<BadgePill>⌥⌘K</BadgePill>}
+              >
+                Create Component
+              </MenuRow>
+            ) : null}
 
-          {contextMenu.layer.sourceId &&
-          contextMenu.layer.inComponent &&
-          actions.onConvertToSlot &&
-          (contextMenu.layer.kind === 'element' ||
-            contextMenu.layer.kind === 'entity' ||
-            contextMenu.layer.kind === 'instance') ? (
-            <MenuRow
-              root={{
-                role: 'menuitem',
-                'data-testid': 'ctx-convert-to-slot',
-                onClick: () => {
-                  const name = toCamelIdentifier(contextMenu.layer.name, 'children');
-                  actions.onConvertToSlot!(contextMenu.layer.sourceId!, name);
-                  setContextMenu(null);
-                },
-              }}
-              icon={<LayerKindIcon kind="slot" />}
-            >
-              Convert to Slot
-            </MenuRow>
-          ) : null}
+            {contextMenu.layer.sourceId &&
+            contextMenu.layer.inComponent &&
+            actions.onConvertToSlot &&
+            (contextMenu.layer.kind === 'element' ||
+              contextMenu.layer.kind === 'entity' ||
+              contextMenu.layer.kind === 'instance') ? (
+              <MenuRow
+                root={{
+                  role: 'menuitem',
+                  'data-testid': 'ctx-convert-to-slot',
+                  onClick: () => {
+                    const name = toCamelIdentifier(contextMenu.layer.name, 'children');
+                    actions.onConvertToSlot!(contextMenu.layer.sourceId!, name);
+                    dispatch({ type: 'closeMenu' });
+                  },
+                }}
+                icon={<LayerKindIcon kind="slot" />}
+              >
+                Convert to Slot
+              </MenuRow>
+            ) : null}
 
-          {contextMenu.layer.sourceId &&
-          actions.onAddSlot &&
-          (contextMenu.layer.kind === 'component' ||
-            contextMenu.layer.kind === 'element' ||
-            contextMenu.layer.kind === 'entity') ? (
-            <MenuRow
-              root={{
-                role: 'menuitem',
-                'data-testid': 'ctx-add-slot',
-                onClick: () => {
-                  actions.onAddSlot!(contextMenu.layer.sourceId!, 'children');
-                  setContextMenu(null);
-                },
-              }}
-              icon={<LayerKindIcon kind="slot" />}
-            >
-              Add Slot
-            </MenuRow>
-          ) : null}
+            {contextMenu.layer.sourceId &&
+            actions.onAddSlot &&
+            (contextMenu.layer.kind === 'component' ||
+              contextMenu.layer.kind === 'element' ||
+              contextMenu.layer.kind === 'entity') ? (
+              <MenuRow
+                root={{
+                  role: 'menuitem',
+                  'data-testid': 'ctx-add-slot',
+                  onClick: () => {
+                    actions.onAddSlot!(contextMenu.layer.sourceId!, 'children');
+                    dispatch({ type: 'closeMenu' });
+                  },
+                }}
+                icon={<LayerKindIcon kind="slot" />}
+              >
+                Add Slot
+              </MenuRow>
+            ) : null}
 
-          {contextMenu.layer.kind === 'instance' &&
-          contextMenu.layer.componentSourceId ? (
-            <MenuRow
-              root={{
-                role: 'menuitem',
-                'data-testid': 'ctx-go-to-main',
-                onClick: () => {
-                  drillIntoComponent(
-                    contextMenu.layer.componentSourceId!,
-                    contextMenu.layer.componentRef ?? contextMenu.layer.name,
-                  );
-                  setContextMenu(null);
-                },
-              }}
-              icon={<LayerKindIcon kind="component" />}
-            >
-              Edit Main Component
-            </MenuRow>
-          ) : null}
+            {contextMenu.layer.kind === 'instance' &&
+            contextMenu.layer.componentSourceId ? (
+              <MenuRow
+                root={{
+                  role: 'menuitem',
+                  'data-testid': 'ctx-go-to-main',
+                  onClick: () => {
+                    drillIntoComponent(
+                      contextMenu.layer.componentSourceId!,
+                      contextMenu.layer.componentRef ?? contextMenu.layer.name,
+                    );
+                    dispatch({ type: 'closeMenu' });
+                  },
+                }}
+                icon={<LayerKindIcon kind="component" />}
+              >
+                Edit Main Component
+              </MenuRow>
+            ) : null}
 
-          {contextMenu.layer.kind === 'instance' &&
-          contextMenu.layer.sourceId &&
-          actions.onDetachInstance ? (
-            <MenuRow
-              root={{
-                role: 'menuitem',
-                'data-testid': 'ctx-detach-instance',
-                onClick: () => {
-                  actions.onDetachInstance!(contextMenu.layer.sourceId!);
-                  setContextMenu(null);
-                },
-              }}
-              icon={<LayerKindIcon kind="element" />}
-            >
-              Detach Instance
-            </MenuRow>
-          ) : null}
+            {contextMenu.layer.kind === 'instance' &&
+            contextMenu.layer.sourceId &&
+            actions.onDetachInstance ? (
+              <MenuRow
+                root={{
+                  role: 'menuitem',
+                  'data-testid': 'ctx-detach-instance',
+                  onClick: () => {
+                    actions.onDetachInstance!(contextMenu.layer.sourceId!);
+                    dispatch({ type: 'closeMenu' });
+                  },
+                }}
+                icon={<LayerKindIcon kind="element" />}
+              >
+                Detach Instance
+              </MenuRow>
+            ) : null}
 
-          {availableComponents.length > 0 &&
-          canAcceptInsideDrop(contextMenu.layer.kind) &&
-          (contextMenu.layer.kind === 'insert'
-            ? Boolean(actions.onInsertIntoSlot && contextMenu.layer.instanceId && contextMenu.layer.slotName)
-            : Boolean(actions.onInsertComponent)) ? (
-            <>
+            {availableComponents.length > 0 &&
+            canAcceptInsideDrop(contextMenu.layer.kind) &&
+            (contextMenu.layer.kind === 'insert'
+              ? Boolean(actions.onInsertIntoSlot && contextMenu.layer.instanceId && contextMenu.layer.slotName)
+              : Boolean(actions.onInsertComponent)) ? (
+              <>
+                <MenuDivider />
+                <MenuHeading>
+                  {contextMenu.layer.kind === 'insert'
+                    ? `Fill ${contextMenu.layer.slotName}`
+                    : 'Insert Component'}
+                </MenuHeading>
+                {availableComponents.slice(0, 6).map((comp) => (
+                  <MenuRow
+                    key={comp.name}
+                    root={{
+                      role: 'menuitem',
+                      onClick: () => {
+                        if (
+                          contextMenu.layer.kind === 'insert' &&
+                          contextMenu.layer.instanceId &&
+                          contextMenu.layer.slotName
+                        ) {
+                          actions.onInsertIntoSlot?.(
+                            contextMenu.layer.instanceId,
+                            contextMenu.layer.slotName,
+                            comp.name,
+                          );
+                        } else {
+                          actions.onInsertComponent?.(comp.name, contextMenu.layer.sourceId);
+                        }
+                        dispatch({ type: 'closeMenu' });
+                      },
+                    }}
+                    icon={<LayerKindIcon kind="instance" />}
+                  >
+                    {comp.label}
+                  </MenuRow>
+                ))}
+              </>
+            ) : null}
+
+            {contextMenu.layer.sourceId &&
+            contextMenu.layer.kind !== 'insert' &&
+            (actions.onRenameLayerNode || contextMenu.layer.deletable) ? (
               <MenuDivider />
-              <MenuHeading>
-                {contextMenu.layer.kind === 'insert'
-                  ? `Fill ${contextMenu.layer.slotName}`
-                  : 'Insert Component'}
-              </MenuHeading>
-              {availableComponents.slice(0, 6).map((comp) => (
-                <MenuRow
-                  key={comp.name}
-                  root={{
-                    role: 'menuitem',
-                    onClick: () => {
-                      if (
-                        contextMenu.layer.kind === 'insert' &&
-                        contextMenu.layer.instanceId &&
-                        contextMenu.layer.slotName
-                      ) {
-                        actions.onInsertIntoSlot?.(
-                          contextMenu.layer.instanceId,
-                          contextMenu.layer.slotName,
-                          comp.name,
-                        );
-                      } else {
-                        actions.onInsertComponent?.(comp.name, contextMenu.layer.sourceId);
-                      }
-                      setContextMenu(null);
-                    },
-                  }}
-                  icon={<LayerKindIcon kind="instance" />}
-                >
-                  {comp.label}
-                </MenuRow>
-              ))}
-            </>
-          ) : null}
+            ) : null}
 
-          {contextMenu.layer.sourceId &&
-          contextMenu.layer.kind !== 'insert' &&
-          (actions.onRenameLayerNode || contextMenu.layer.deletable) ? (
-            <MenuDivider />
-          ) : null}
+            {contextMenu.layer.sourceId &&
+            contextMenu.layer.kind !== 'insert' &&
+            actions.onRenameLayerNode ? (
+              <MenuRow
+                root={{
+                  role: 'menuitem',
+                  'data-testid': 'ctx-rename',
+                  onClick: () => startRename(contextMenu.frameId, contextMenu.layer),
+                }}
+              >
+                Rename
+              </MenuRow>
+            ) : null}
 
-          {contextMenu.layer.sourceId &&
-          contextMenu.layer.kind !== 'insert' &&
-          actions.onRenameLayerNode ? (
-            <MenuRow
-              root={{
-                role: 'menuitem',
-                'data-testid': 'ctx-rename',
-                onClick: () => startRename(contextMenu.frameId, contextMenu.layer),
-              }}
-            >
-              Rename
-            </MenuRow>
-          ) : null}
-
-          {contextMenu.layer.deletable ? (
-            <MenuRow
-              danger
-              root={{
-                role: 'menuitem',
-                'data-testid': 'ctx-delete',
-                onClick: () => {
-                  if (contextMenu.layer.sourceId && actions.onDeleteLayerNode) {
-                    actions.onDeleteLayerNode(contextMenu.layer.sourceId);
-                  } else {
-                    props.onDeleteEntity(contextMenu.layer.id);
-                  }
-                  setContextMenu(null);
-                },
-              }}
-            >
-              Delete
-            </MenuRow>
-          ) : null}
-        </PopoverSurface>
+            {contextMenu.layer.deletable ? (
+              <MenuRow
+                danger
+                root={{
+                  role: 'menuitem',
+                  'data-testid': 'ctx-delete',
+                  onClick: () => {
+                    if (contextMenu.layer.sourceId && actions.onDeleteLayerNode) {
+                      actions.onDeleteLayerNode(contextMenu.layer.sourceId);
+                    } else {
+                      props.onDeleteEntity(contextMenu.layer.id);
+                    }
+                    dispatch({ type: 'closeMenu' });
+                  },
+                }}
+              >
+                Delete
+              </MenuRow>
+            ) : null}
+          </PopoverSurface>
+        </>
       ) : null}
     </FloatingPanel>
   );

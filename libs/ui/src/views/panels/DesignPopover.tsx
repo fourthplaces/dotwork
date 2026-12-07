@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useReducer } from 'react';
 import type {
   InspectorControlValue,
   InspectorSection,
@@ -42,29 +42,72 @@ const ROLL_MODE_OPTIONS: Array<{ value: RollMode; label: string; title: string }
   { value: 'full_range', label: 'Wild', title: 'Full parameter range' },
 ];
 
+type PickUiState = {
+  pickingId: string | null;
+  selectedParams: Record<string, boolean>;
+};
+
+type PickUiAction =
+  | { type: 'open'; id: string; paramIds: string[] }
+  | { type: 'close' }
+  | { type: 'selectAll'; paramIds: string[] }
+  | { type: 'selectNone' }
+  | { type: 'toggleParam'; paramId: string };
+
+function pickUiReducer(state: PickUiState, action: PickUiAction): PickUiState {
+  switch (action.type) {
+    case 'open': {
+      const next: Record<string, boolean> = {};
+      for (const id of action.paramIds) next[id] = true;
+      return { pickingId: action.id, selectedParams: next };
+    }
+    case 'close':
+      return { pickingId: null, selectedParams: {} };
+    case 'selectAll': {
+      const next: Record<string, boolean> = {};
+      for (const id of action.paramIds) next[id] = true;
+      return { ...state, selectedParams: next };
+    }
+    case 'selectNone':
+      return { ...state, selectedParams: {} };
+    case 'toggleParam':
+      return {
+        ...state,
+        selectedParams: {
+          ...state.selectedParams,
+          [action.paramId]: !state.selectedParams[action.paramId],
+        },
+      };
+  }
+}
+
 export function DesignPopover(props: DesignPopoverProps) {
   const { kind, playtest, rollMode, morphAlpha } = props;
-  const [pickingId, setPickingId] = useState<string | null>(null);
-  const [selectedParams, setSelectedParams] = useState<Record<string, boolean>>({});
+  const [pickUi, dispatchPick] = useReducer(pickUiReducer, {
+    pickingId: null,
+    selectedParams: {},
+  });
 
   const ephemeralVariants: VariantItem[] = (playtest?.variants ?? []).filter(
     (v) => v.lifecycle === 'ephemeral',
   );
-  const pickingCand = pickingId ? ephemeralVariants.find((c) => c.id === pickingId) ?? null : null;
-
-  useEffect(() => {
-    if (pickingId && !pickingCand) setPickingId(null);
-  }, [pickingId, pickingCand]);
+  // Purely derived — stale pickingId automatically becomes null without any useEffect!
+  const pickingCand = pickUi.pickingId
+    ? ephemeralVariants.find((c) => c.id === pickUi.pickingId) ?? null
+    : null;
+  const pickingId = pickingCand?.id ?? null;
+  const selectedParams = pickUi.selectedParams;
 
   const openPicker = (cand: VariantItem) => {
     if (pickingId === cand.id) {
-      setPickingId(null);
+      dispatchPick({ type: 'close' });
       return;
     }
-    const next: Record<string, boolean> = {};
-    for (const p of cand.patches ?? []) next[p.paramId] = true;
-    setSelectedParams(next);
-    setPickingId(cand.id);
+    dispatchPick({
+      type: 'open',
+      id: cand.id,
+      paramIds: (cand.patches ?? []).map((p) => p.paramId),
+    });
     props.onPreviewCandidate(cand.id);
   };
 
@@ -201,7 +244,7 @@ export function DesignPopover(props: DesignPopoverProps) {
                             className="dw-wb-mini"
                             data-testid={`candidate-apply-${idx}`}
                             onClick={() => {
-                              setPickingId(null);
+                              dispatchPick({ type: 'close' });
                               props.onApplyCandidate(cand.id);
                             }}
                           >
@@ -214,7 +257,7 @@ export function DesignPopover(props: DesignPopoverProps) {
                               title="Save as permanent State"
                               data-testid={`candidate-save-${idx}`}
                               onClick={() => {
-                                setPickingId(null);
+                                dispatchPick({ type: 'close' });
                                 props.onPromoteCandidate(cand.id);
                               }}
                             >
@@ -235,18 +278,19 @@ export function DesignPopover(props: DesignPopoverProps) {
                         <button
                           type="button"
                           className="dw-pick-link"
-                          onClick={() => {
-                            const all: Record<string, boolean> = {};
-                            for (const p of pickingCand.patches ?? []) all[p.paramId] = true;
-                            setSelectedParams(all);
-                          }}
+                          onClick={() =>
+                            dispatchPick({
+                              type: 'selectAll',
+                              paramIds: (pickingCand.patches ?? []).map((p) => p.paramId),
+                            })
+                          }
                         >
                           All
                         </button>
                         <button
                           type="button"
                           className="dw-pick-link"
-                          onClick={() => setSelectedParams({})}
+                          onClick={() => dispatchPick({ type: 'selectNone' })}
                         >
                           None
                         </button>
@@ -260,10 +304,7 @@ export function DesignPopover(props: DesignPopoverProps) {
                             checked={Boolean(selectedParams[patch.paramId])}
                             data-testid={`candidate-pick-param-${patch.paramId}`}
                             onChange={() =>
-                              setSelectedParams((prev) => ({
-                                ...prev,
-                                [patch.paramId]: !prev[patch.paramId],
-                              }))
+                              dispatchPick({ type: 'toggleParam', paramId: patch.paramId })
                             }
                           />
                           <span className="dw-pick-param">{patch.label}</span>
@@ -279,7 +320,7 @@ export function DesignPopover(props: DesignPopoverProps) {
                         data-testid="candidate-pick-apply"
                         onClick={() => {
                           props.onApplyCandidate(pickingCand.id, chosenIds);
-                          setPickingId(null);
+                          dispatchPick({ type: 'close' });
                         }}
                       >
                         Apply ({chosenIds.length})
@@ -316,7 +357,7 @@ export function DesignPopover(props: DesignPopoverProps) {
                     className="dw-wb-btn"
                     data-testid="candidate-exit-preview"
                     onClick={() => {
-                      setPickingId(null);
+                      dispatchPick({ type: 'close' });
                       props.onPreviewCandidate(null);
                     }}
                   >

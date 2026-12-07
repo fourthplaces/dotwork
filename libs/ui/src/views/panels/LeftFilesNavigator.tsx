@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useReducer, useRef } from 'react';
 import { IconChevron, IconPlus } from '../../primitives/Icons.tsx';
 import {
   FileNavRow,
@@ -151,19 +151,85 @@ function shortTargetTag(target: string, showTargetBadge: boolean): string | null
   return parts[parts.length - 1] || target;
 }
 
+type FilesNavUiState = {
+  collapsed: boolean;
+  query: string;
+  preselectedIdx: number;
+  collapsedFolders: Record<string, boolean>;
+  creating: boolean;
+  newFileName: string;
+};
+
+type FilesNavUiAction =
+  | { type: 'toggleCollapsed' }
+  | { type: 'expand' }
+  | { type: 'setQuery'; query: string }
+  | { type: 'clearQuery' }
+  | { type: 'setPreselectedIdx'; index: number }
+  | { type: 'stepPreselected'; delta: number; max: number }
+  | { type: 'toggleFolder'; path: string }
+  | { type: 'toggleCreating' }
+  | { type: 'setNewFileName'; value: string }
+  | { type: 'closeCreating'; expand?: boolean };
+
+const INITIAL_FILES_NAV_UI: FilesNavUiState = {
+  collapsed: false,
+  query: '',
+  preselectedIdx: 0,
+  collapsedFolders: {},
+  creating: false,
+  newFileName: '',
+};
+
+function filesNavUiReducer(state: FilesNavUiState, action: FilesNavUiAction): FilesNavUiState {
+  switch (action.type) {
+    case 'toggleCollapsed':
+      return { ...state, collapsed: !state.collapsed };
+    case 'expand':
+      return state.collapsed ? { ...state, collapsed: false } : state;
+    case 'setQuery':
+      return { ...state, query: action.query, preselectedIdx: 0 };
+    case 'clearQuery':
+      return state.query || state.preselectedIdx !== 0
+        ? { ...state, query: '', preselectedIdx: 0 }
+        : state;
+    case 'setPreselectedIdx':
+      return { ...state, preselectedIdx: action.index };
+    case 'stepPreselected':
+      return {
+        ...state,
+        preselectedIdx: Math.max(0, Math.min(action.max, state.preselectedIdx + action.delta)),
+      };
+    case 'toggleFolder':
+      return {
+        ...state,
+        collapsedFolders: {
+          ...state.collapsedFolders,
+          [action.path]: !state.collapsedFolders[action.path],
+        },
+      };
+    case 'toggleCreating':
+      return { ...state, collapsed: false, creating: !state.creating, newFileName: '' };
+    case 'setNewFileName':
+      return { ...state, newFileName: action.value };
+    case 'closeCreating':
+      return {
+        ...state,
+        creating: false,
+        newFileName: '',
+        collapsed: action.expand ? false : state.collapsed,
+      };
+  }
+}
+
 export function LeftFilesNavigator(props: LeftFilesNavigatorProps) {
   const { entries, activePath, symbols = [], focusSearchNonce = 0, onSelectFile, onCreateFile } = props;
-  const [collapsed, setCollapsed] = useState(false);
-  const [query, setQuery] = useState('');
-  const [preselectedIdx, setPreselectedIdx] = useState(0);
-  const [collapsedFolders, setCollapsedFolders] = useState<Record<string, boolean>>({});
-  const [creating, setCreating] = useState(false);
-  const [newFileName, setNewFileName] = useState('');
+  const [ui, dispatch] = useReducer(filesNavUiReducer, INITIAL_FILES_NAV_UI);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     if (focusSearchNonce <= 0) return;
-    setCollapsed(false);
+    dispatch({ type: 'expand' });
     const id = requestAnimationFrame(() => {
       searchInputRef.current?.focus();
       searchInputRef.current?.select();
@@ -183,7 +249,7 @@ export function LeftFilesNavigator(props: LeftFilesNavigatorProps) {
   );
 
   const searchResults = useMemo(() => {
-    const q = query.trim();
+    const q = ui.query.trim();
     if (!q) return [];
     const pool: LeftPcSearchSymbol[] = [
       ...entries.map((e) => ({
@@ -203,34 +269,31 @@ export function LeftFilesNavigator(props: LeftFilesNavigatorProps) {
       .sort((a, b) => b.score - a.score || a.item.name.localeCompare(b.item.name))
       .slice(0, 32)
       .map((x) => x.item);
-  }, [entries, symbols, query]);
+  }, [entries, symbols, ui.query]);
 
-  useEffect(() => {
-    setPreselectedIdx(0);
-  }, [query, searchResults.length]);
+  // Clamp preselected index cleanly in render (no reset useEffect needed!)
+  const preselectedIdx =
+    searchResults.length > 0 ? Math.min(ui.preselectedIdx, searchResults.length - 1) : 0;
 
   if (entries.length === 0 && !onCreateFile) {
     return null;
   }
 
   const handleSubmitNewFile = () => {
-    const raw = newFileName.trim().replace(/^\/+/, '').replace(/^pc\//, '');
+    const raw = ui.newFileName.trim().replace(/^\/+/, '').replace(/^pc\//, '');
     if (!raw || !onCreateFile) {
-      setCreating(false);
-      setNewFileName('');
+      dispatch({ type: 'closeCreating' });
       return;
     }
     const normalized = raw.endsWith('.pc') ? raw : `${raw}.pc`;
     onCreateFile(normalized);
-    setCreating(false);
-    setNewFileName('');
-    setCollapsed(false);
+    dispatch({ type: 'closeCreating', expand: true });
   };
 
   const renderTreeNodes = (nodes: Array<FolderTreeNode | FileTreeNode>, depth: number) =>
     nodes.map((node) => {
       if (node.kind === 'folder') {
-        const isClosed = Boolean(collapsedFolders[node.fullPath]);
+        const isClosed = Boolean(ui.collapsedFolders[node.fullPath]);
         return (
           <div key={`dir:${node.fullPath}`}>
             <FileNavRow
@@ -240,11 +303,7 @@ export function LeftFilesNavigator(props: LeftFilesNavigatorProps) {
                 role: 'button',
                 tabIndex: 0,
                 'data-testid': `pc-folder-${node.fullPath}`,
-                onClick: () =>
-                  setCollapsedFolders((prev) => ({
-                    ...prev,
-                    [node.fullPath]: !prev[node.fullPath],
-                  })),
+                onClick: () => dispatch({ type: 'toggleFolder', path: node.fullPath }),
               }}
               chevron={<IconChevron open={!isClosed} />}
               icon={<NodeGlyph kind="folder" />}
@@ -282,16 +341,16 @@ export function LeftFilesNavigator(props: LeftFilesNavigatorProps) {
 
   return (
     <SidebarSectionPanel
-      collapsed={collapsed}
+      collapsed={ui.collapsed}
       root={{ 'data-testid': 'left-files-navigator' }}
       body={{ style: { maxHeight: '196px' } }}
       toggleBtn={{
-        'aria-expanded': !collapsed,
+        'aria-expanded': !ui.collapsed,
         'data-testid': 'files-nav-collapse-btn',
-        onClick: () => setCollapsed((c) => !c),
+        onClick: () => dispatch({ type: 'toggleCollapsed' }),
       }}
-      chevron={<IconChevron open={!collapsed} />}
-      title={collapsed ? (activeEntry?.path.split('/').pop() ?? 'Pages') : 'Pages'}
+      chevron={<IconChevron open={!ui.collapsed} />}
+      title={ui.collapsed ? (activeEntry?.path.split('/').pop() ?? 'Pages') : 'Pages'}
       count={<BadgePill>{entries.length}</BadgePill>}
       actions={
         onCreateFile ? (
@@ -302,9 +361,7 @@ export function LeftFilesNavigator(props: LeftFilesNavigatorProps) {
               'data-testid': 'files-nav-new-btn',
               onClick: (e) => {
                 e.stopPropagation();
-                setCollapsed(false);
-                setCreating((v) => !v);
-                setNewFileName('');
+                dispatch({ type: 'toggleCreating' });
               },
             }}
           >
@@ -318,27 +375,35 @@ export function LeftFilesNavigator(props: LeftFilesNavigatorProps) {
           ref={searchInputRef as React.Ref<HTMLElement>}
           root={{
             placeholder: 'Filter pages, components, tokens… (⌘P)',
-            value: query,
+            value: ui.query,
             'aria-label': 'Filter pages, components, and tokens',
             'data-testid': 'files-nav-search',
             style: { width: '100%', boxSizing: 'border-box' },
-            onChange: (e) => setQuery(e.target.value),
+            onChange: (e) => dispatch({ type: 'setQuery', query: e.target.value }),
             onKeyDown: (e) => {
               if (e.key === 'Escape') {
-                setQuery('');
+                dispatch({ type: 'clearQuery' });
                 (e.currentTarget as HTMLInputElement).blur();
               } else if (e.key === 'ArrowDown' && searchResults.length > 0) {
                 e.preventDefault();
-                setPreselectedIdx((i) => Math.min(i + 1, searchResults.length - 1));
+                dispatch({
+                  type: 'stepPreselected',
+                  delta: 1,
+                  max: searchResults.length - 1,
+                });
               } else if (e.key === 'ArrowUp' && searchResults.length > 0) {
                 e.preventDefault();
-                setPreselectedIdx((i) => Math.max(i - 1, 0));
+                dispatch({
+                  type: 'stepPreselected',
+                  delta: -1,
+                  max: searchResults.length - 1,
+                });
               } else if (e.key === 'Enter' && searchResults.length > 0) {
                 e.preventDefault();
                 const hit = searchResults[preselectedIdx] ?? searchResults[0];
                 if (hit) {
                   onSelectFile(hit.path, hit.kind === 'component' ? hit.name : undefined);
-                  setQuery('');
+                  dispatch({ type: 'clearQuery' });
                 }
               }
             },
@@ -346,7 +411,7 @@ export function LeftFilesNavigator(props: LeftFilesNavigatorProps) {
         />
       </div>
 
-      {creating ? (
+      {ui.creating ? (
         <form
           onSubmit={(e) => {
             e.preventDefault();
@@ -358,24 +423,23 @@ export function LeftFilesNavigator(props: LeftFilesNavigatorProps) {
             root={{
               autoFocus: true,
               placeholder: 'pages/my-view.pc',
-              value: newFileName,
+              value: ui.newFileName,
               'data-testid': 'files-nav-new-input',
-              onChange: (e) => setNewFileName(e.target.value),
+              onChange: (e) => dispatch({ type: 'setNewFileName', value: e.target.value }),
               onKeyDown: (e) => {
                 if (e.key === 'Escape') {
-                  setCreating(false);
-                  setNewFileName('');
+                  dispatch({ type: 'closeCreating' });
                 }
               },
               onBlur: () => {
-                if (!newFileName.trim()) setCreating(false);
+                if (!ui.newFileName.trim()) dispatch({ type: 'closeCreating' });
               },
             }}
           />
         </form>
       ) : null}
 
-      {query.trim() ? (
+      {ui.query.trim() ? (
         searchResults.length > 0 ? (
           searchResults.map((hit, idx) => (
             <FileNavRow
@@ -387,10 +451,10 @@ export function LeftFilesNavigator(props: LeftFilesNavigatorProps) {
                 role: 'button',
                 tabIndex: 0,
                 'data-testid': `pc-search-hit-${hit.kind}-${hit.name}`,
-                onMouseEnter: () => setPreselectedIdx(idx),
+                onMouseEnter: () => dispatch({ type: 'setPreselectedIdx', index: idx }),
                 onClick: () => {
                   onSelectFile(hit.path, hit.kind === 'component' ? hit.name : undefined);
-                  setQuery('');
+                  dispatch({ type: 'clearQuery' });
                 },
               }}
               icon={<NodeGlyph kind={hit.kind} />}

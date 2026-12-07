@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useReducer, useRef } from 'react';
 import type {
   InspectorControlProvenance,
   InspectorControlSpec,
@@ -151,6 +151,23 @@ function LockButton(props: {
   );
 }
 
+type SliderDragState = { dragging: boolean; value: number };
+type SliderDragAction =
+  | { type: 'start'; value: number }
+  | { type: 'move'; value: number }
+  | { type: 'end' };
+
+function sliderDragReducer(state: SliderDragState, action: SliderDragAction): SliderDragState {
+  switch (action.type) {
+    case 'start':
+      return { dragging: true, value: action.value };
+    case 'move':
+      return { dragging: true, value: action.value };
+    case 'end':
+      return state.dragging ? { dragging: false, value: state.value } : state;
+  }
+}
+
 function SliderControlRow(props: {
   targetId: string | null;
   control: Extract<InspectorControlSpec, { kind: 'slider' }>;
@@ -160,37 +177,22 @@ function SliderControlRow(props: {
   onControlDragStateChange?: InspectorViewProps['onControlDragStateChange'];
 }) {
   const { targetId, control, onChange, onReset, onToggleLock, onControlDragStateChange } = props;
-  const [dragging, setDragging] = useState(false);
-  const [localValue, setLocalValue] = useState(control.value);
+  const [drag, dispatchDrag] = useReducer(sliderDragReducer, {
+    dragging: false,
+    value: control.value,
+  });
+  const localValue = drag.dragging ? drag.value : control.value;
   const dragSeqRef = useRef(0);
   const activeKeyRef = useRef<string | undefined>(undefined);
   const pendingValueRef = useRef<number>(control.value);
   const initialValueRef = useRef<number>(control.defaultValue ?? control.value);
-  const isDraggingRef = useRef(false);
-  const cleanupScrubRef = useRef<(() => void) | null>(null);
-  const dragCbRef = useRef(onControlDragStateChange);
-  dragCbRef.current = onControlDragStateChange;
-  const controlIdRef = useRef(control.id);
-  controlIdRef.current = control.id;
+  const scrubRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startVal: number;
+    moved: boolean;
+  } | null>(null);
   const livePreview = Boolean(control.livePreview);
-
-  useEffect(() => {
-    return () => {
-      cleanupScrubRef.current?.();
-      cleanupScrubRef.current = null;
-      if (isDraggingRef.current) {
-        isDraggingRef.current = false;
-        dragCbRef.current?.(controlIdRef.current, false);
-      }
-    };
-  }, []);
-
-  useEffect(() => {
-    if (!dragging) {
-      setLocalValue(control.value);
-      pendingValueRef.current = control.value;
-    }
-  }, [control.value, dragging]);
 
   const span = control.max > control.min ? control.max - control.min : 1;
   const pct =
@@ -216,8 +218,8 @@ function SliderControlRow(props: {
 
   const resetToDefault = () => {
     const targetVal = quantize(control.defaultValue ?? initialValueRef.current);
-    setLocalValue(targetVal);
     pendingValueRef.current = targetVal;
+    dispatchDrag({ type: 'end' });
     dragSeqRef.current += 1;
     onChange(
       targetId,
@@ -230,53 +232,48 @@ function SliderControlRow(props: {
   const handleLabelPointerDown = (e: React.PointerEvent<HTMLLabelElement>) => {
     if (e.button !== 0) return;
     e.preventDefault();
-    const startX = e.clientX;
-    const startVal = localValue;
-    let moved = false;
+    e.currentTarget.setPointerCapture?.(e.pointerId);
     dragSeqRef.current += 1;
     activeKeyRef.current = `${targetId ?? 'scene'}:${control.id}:${dragSeqRef.current}`;
-    isDraggingRef.current = true;
-    setDragging(true);
+    pendingValueRef.current = localValue;
+    scrubRef.current = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startVal: localValue,
+      moved: false,
+    };
+    dispatchDrag({ type: 'start', value: localValue });
     onControlDragStateChange?.(control.id, true);
+  };
 
-    const onMove = (ev: PointerEvent) => {
-      const dx = ev.clientX - startX;
-      if (Math.abs(dx) > 2) moved = true;
-      if (!moved) return;
-      const sensitivity = ev.shiftKey ? 900 : 180;
-      const next = quantize(startVal + (dx / sensitivity) * span);
-      setLocalValue(next);
-      pendingValueRef.current = next;
-      if (livePreview) {
-        onChange(targetId, control.id, next, activeKeyRef.current);
-      }
-    };
+  const handleLabelPointerMove = (e: React.PointerEvent<HTMLLabelElement>) => {
+    const s = scrubRef.current;
+    if (!s || s.pointerId !== e.pointerId) return;
+    const dx = e.clientX - s.startX;
+    if (Math.abs(dx) > 2) s.moved = true;
+    if (!s.moved) return;
+    const sensitivity = e.shiftKey ? 900 : 180;
+    const next = quantize(s.startVal + (dx / sensitivity) * span);
+    pendingValueRef.current = next;
+    dispatchDrag({ type: 'move', value: next });
+    if (livePreview) {
+      onChange(targetId, control.id, next, activeKeyRef.current);
+    }
+  };
 
-    const cleanup = () => {
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
-      window.removeEventListener('pointercancel', onUp);
-      if (cleanupScrubRef.current === cleanup) {
-        cleanupScrubRef.current = null;
-      }
-    };
-
-    const onUp = () => {
-      cleanup();
-      isDraggingRef.current = false;
-      setDragging(false);
-      onControlDragStateChange?.(control.id, false);
-      if (moved && !livePreview && pendingValueRef.current !== control.value) {
-        onChange(targetId, control.id, pendingValueRef.current, activeKeyRef.current);
-      }
-      activeKeyRef.current = undefined;
-    };
-
-    cleanupScrubRef.current?.();
-    cleanupScrubRef.current = cleanup;
-    window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', onUp);
-    window.addEventListener('pointercancel', onUp);
+  const finishLabelScrub = (e: React.PointerEvent<HTMLLabelElement>, commit: boolean) => {
+    const s = scrubRef.current;
+    if (!s || s.pointerId !== e.pointerId) return;
+    scrubRef.current = null;
+    if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
+      e.currentTarget.releasePointerCapture?.(e.pointerId);
+    }
+    dispatchDrag({ type: 'end' });
+    onControlDragStateChange?.(control.id, false);
+    if (commit && s.moved && !livePreview && pendingValueRef.current !== control.value) {
+      onChange(targetId, control.id, pendingValueRef.current, activeKeyRef.current);
+    }
+    activeKeyRef.current = undefined;
   };
 
   return (
@@ -305,6 +302,10 @@ function SliderControlRow(props: {
                 htmlFor: `dw-ctl-${control.id}`,
                 title: 'Drag left/right to scrub (Shift for fine control) · Double-click to reset',
                 onPointerDown: handleLabelPointerDown,
+                onPointerMove: handleLabelPointerMove,
+                onPointerUp: (e) => finishLabelScrub(e, true),
+                onPointerCancel: (e) => finishLabelScrub(e, false),
+                onLostPointerCapture: (e) => finishLabelScrub(e, false),
                 onDoubleClick: (e) => {
                   e.preventDefault();
                   resetToDefault();
@@ -356,22 +357,21 @@ function SliderControlRow(props: {
           onPointerDown: () => {
             dragSeqRef.current += 1;
             activeKeyRef.current = `${targetId ?? 'scene'}:${control.id}:${dragSeqRef.current}`;
-            isDraggingRef.current = true;
-            setDragging(true);
+            pendingValueRef.current = localValue;
+            dispatchDrag({ type: 'start', value: localValue });
             onControlDragStateChange?.(control.id, true);
           },
           onChange: (e) => {
             const next = Number(e.target.value);
             if (!Number.isFinite(next)) return;
-            setLocalValue(next);
             pendingValueRef.current = next;
+            dispatchDrag({ type: 'move', value: next });
             if (livePreview) {
               onChange(targetId, control.id, next, activeKeyRef.current);
             }
           },
           onPointerUp: () => {
-            isDraggingRef.current = false;
-            setDragging(false);
+            dispatchDrag({ type: 'end' });
             onControlDragStateChange?.(control.id, false);
             if (!livePreview && pendingValueRef.current !== control.value) {
               onChange(targetId, control.id, pendingValueRef.current, activeKeyRef.current);
@@ -379,10 +379,8 @@ function SliderControlRow(props: {
             activeKeyRef.current = undefined;
           },
           onPointerCancel: () => {
-            isDraggingRef.current = false;
-            setDragging(false);
+            dispatchDrag({ type: 'end' });
             onControlDragStateChange?.(control.id, false);
-            setLocalValue(control.value);
             activeKeyRef.current = undefined;
           },
           onKeyUp: (e) => {
@@ -645,11 +643,11 @@ function SeedControlRow(props: {
   onToggleLock?: InspectorViewProps['onToggleLock'];
 }) {
   const { targetId, control, onChange, onToggleLock } = props;
-  const [draft, setDraft] = useState(control.value);
-
-  useEffect(() => {
-    setDraft(control.value);
-  }, [control.value]);
+  const [draft, dispatchDraft] = useReducer(
+    (_prev: string | null, next: string | null) => next,
+    null,
+  );
+  const shown = draft ?? control.value;
 
   return (
     <InspectorRow
@@ -683,14 +681,19 @@ function SeedControlRow(props: {
             mono
             root={{
               id: `dw-ctl-${control.id}`,
-              value: draft,
+              value: shown,
               placeholder: 'seed',
               'data-testid': `inspector-seed-${control.id}`,
               onChange: (e) => {
                 const next = e.target.value;
-                setDraft(next);
-                if (next.trim()) onChange(targetId, control.id, next);
+                if (next.trim()) {
+                  dispatchDraft(null);
+                  onChange(targetId, control.id, next);
+                } else {
+                  dispatchDraft(next);
+                }
               },
+              onBlur: () => dispatchDraft(null),
             }}
           />
         }
@@ -701,7 +704,10 @@ function SeedControlRow(props: {
               title: 'Re-roll seed',
               'aria-label': 'Re-roll seed',
               'data-testid': `inspector-reroll-${control.id}`,
-              onClick: () => onChange(targetId, control.id, '__reroll__'),
+              onClick: () => {
+                dispatchDraft(null);
+                onChange(targetId, control.id, '__reroll__');
+              },
             }}
           >
             ↻
@@ -719,11 +725,6 @@ function TextControlRow(props: {
   onReset?: InspectorViewProps['onReset'];
 }) {
   const { targetId, control, onChange, onReset } = props;
-  const [draft, setDraft] = useState(control.value);
-
-  useEffect(() => {
-    setDraft(control.value);
-  }, [control.value]);
 
   return (
     <InspectorRow
@@ -750,14 +751,10 @@ function TextControlRow(props: {
       <InspectorTextInput
         root={{
           id: `dw-ctl-${control.id}`,
-          value: draft,
+          value: control.value,
           placeholder: control.placeholder ?? '',
           'data-testid': `inspector-text-${control.id}`,
-          onChange: (e) => {
-            const next = e.target.value;
-            setDraft(next);
-            onChange(targetId, control.id, next);
-          },
+          onChange: (e) => onChange(targetId, control.id, e.target.value),
         }}
       />
     </InspectorRow>
@@ -886,7 +883,13 @@ function ActionControlRow(props: {
 }
 
 export function InspectorView(props: InspectorViewProps) {
-  const [collapsedById, setCollapsedById] = useState<Record<string, boolean>>({});
+  const [collapsedById, toggleSectionCollapsed] = useReducer(
+    (prev: Record<string, boolean>, sectionId: string) => ({
+      ...prev,
+      [sectionId]: !prev[sectionId],
+    }),
+    {},
+  );
 
   if (props.sections.length === 0) {
     return (
@@ -932,8 +935,7 @@ export function InspectorView(props: InspectorViewProps) {
             root={{ 'data-testid': `inspector-section-${section.id}` }}
             head={{
               'aria-expanded': !isCollapsed,
-              onClick: () =>
-                setCollapsedById((prev) => ({ ...prev, [section.id]: !prev[section.id] })),
+              onClick: () => toggleSectionCollapsed(section.id),
             }}
             chevron={<span>▾</span>}
             title={section.title}
