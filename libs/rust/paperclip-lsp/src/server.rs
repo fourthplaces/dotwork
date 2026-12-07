@@ -5,6 +5,7 @@ use std::path::PathBuf;
 
 use serde_json::{json, Value};
 
+use crate::actions::code_actions;
 use crate::colors::{color_presentations, document_colors};
 use crate::completion::complete;
 use crate::diagnostics::compute_diagnostics;
@@ -99,6 +100,9 @@ impl LspServer {
                         "documentSymbolProvider": true,
                         "codeLensProvider": {
                             "resolveProvider": false
+                        },
+                        "codeActionProvider": {
+                            "codeActionKinds": ["quickfix"]
                         }
                     },
                     "serverInfo": {
@@ -195,6 +199,16 @@ impl LspServer {
                 let path = uri_to_path(&uri);
                 let lenses = code_lenses(&mut self.workspace, &path);
                 Ok(serde_json::to_value(lenses).unwrap_or(Value::Array(Vec::new())))
+            }),
+            "textDocument/codeAction" => respond(id, || {
+                let uri = parse_text_doc_uri(&params)?;
+                let path = uri_to_path(&uri);
+                let range: Range = serde_json::from_value(
+                    params.get("range").cloned().unwrap_or(Value::Null),
+                )
+                .unwrap_or_else(|_| Range::point(0, 0));
+                let actions = code_actions(&mut self.workspace, &path, range);
+                Ok(serde_json::to_value(actions).unwrap_or(Value::Array(Vec::new())))
             }),
             _ => {
                 // Reply MethodNotFound to unknown requests; silently ignore unknown notifications (`$/...`).

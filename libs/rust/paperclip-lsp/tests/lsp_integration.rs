@@ -1129,3 +1129,113 @@ public component Demo {
     assert!(mem_labels.contains(&"width".to_string()), "got: {mem_labels:?}");
     assert!(mem_labels.contains(&"color".to_string()), "got: {mem_labels:?}");
 }
+
+#[test]
+fn code_actions_quick_fix_unused_imports_hardcoded_tokens_and_unnarrowed_access() {
+    let tmp = std::env::temp_dir().join("pc_lsp_code_actions_test");
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
+
+    let tokens_path = tmp.join("tokens.pc");
+    std::fs::write(
+        &tokens_path,
+        "public token accent = #52ffd8\npublic token space04 = 16px\n",
+    )
+    .unwrap();
+    let unused_path = tmp.join("unused.pc");
+    std::fs::write(&unused_path, "public token dead = #000000\n").unwrap();
+
+    let card_path = tmp.join("card.pc");
+    let card_src = r#"target html
+import "./tokens.pc" as theme
+import "./unused.pc" as dead
+
+public type Border = {
+  width: length
+  color: color
+}
+
+public component Card {
+  prop border?: Border
+  render div root {
+    style {
+      color: #52ffd8
+      padding: theme.space04
+      borderWidth: border.width
+    }
+  }
+}
+"#;
+    std::fs::write(&card_path, card_src).unwrap();
+
+    let mut server = LspServer::new();
+    init_server(&mut server, &tmp);
+    let (card_uri, _, _) = open_file(&mut server, &card_path);
+
+    // Request code actions across the entire document so all 3 quick fixes are returned
+    let resp = server.handle_message(json!({
+        "jsonrpc": "2.0",
+        "id": 90,
+        "method": "textDocument/codeAction",
+        "params": {
+            "textDocument": { "uri": card_uri },
+            "range": {
+                "start": { "line": 0, "character": 0 },
+                "end": { "line": 25, "character": 0 }
+            }
+        }
+    }));
+
+    let actions = resp[0]["result"].as_array().expect("code actions array");
+    let titles: Vec<&str> = actions
+        .iter()
+        .filter_map(|a| a["title"].as_str())
+        .collect();
+
+    // 1. Prune unused imports
+    let prune = actions
+        .iter()
+        .find(|a| a["title"].as_str() == Some("Prune unused imports"))
+        .unwrap_or_else(|| panic!("expected Prune unused imports action, got: {titles:?}"));
+    let prune_new_text = prune["edit"]["changes"][&card_uri][0]["newText"]
+        .as_str()
+        .unwrap();
+    assert!(!prune_new_text.contains("unused.pc"), "{prune_new_text}");
+    assert!(prune_new_text.contains("tokens.pc"), "{prune_new_text}");
+
+    // 2. Replace hardcoded hex color with matching imported token
+    let replace_tok = actions
+        .iter()
+        .find(|a| {
+            a["title"]
+                .as_str()
+                .is_some_and(|t| t.contains("Replace") && t.contains("theme.accent"))
+        })
+        .unwrap_or_else(|| panic!("expected Replace hardcoded token action, got: {titles:?}"));
+    let tok_edit = &replace_tok["edit"]["changes"][&card_uri][0];
+    assert!(
+        tok_edit["newText"]
+            .as_str()
+            .unwrap()
+            .contains("theme.accent"),
+        "unexpected token replacement edit: {tok_edit}"
+    );
+
+    // 3. Add narrowing variant for unnarrowed optional record access `border.width`
+    let add_variant = actions
+        .iter()
+        .find(|a| {
+            a["title"]
+                .as_str()
+                .is_some_and(|t| t.contains("variant hasBorder trigger { border }"))
+        })
+        .unwrap_or_else(|| panic!("expected Add narrowing variant action, got: {titles:?}"));
+    let var_edit = &add_variant["edit"]["changes"][&card_uri][0];
+    assert_eq!(
+        var_edit["newText"].as_str().unwrap(),
+        "  variant hasBorder trigger { border }\n"
+    );
+    assert_eq!(var_edit["range"]["start"]["line"].as_u64(), Some(11));
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
