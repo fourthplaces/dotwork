@@ -56,7 +56,11 @@ const GAP: f32 = 60.;
 
 const CAPS: &[(&str, Cap)] = &[("Live", Cap::Live), ("24 fps", Cap::Fps(24)), ("12 fps", Cap::Fps(12))];
 const FEELS: &[(&str, f64)] = &[("Smooth", 0.0), ("Snappy", 0.15), ("Bouncy", 0.3)];
-const TABS: &[(&str, &str)] = &[("paintbrush", "Style"), ("wind", "Motion"), ("sparkles", "Assist")];
+const TABS: &[(&str, &str)] = &[
+    ("slider.horizontal.3", "Style"),
+    ("point.topleft.down.to.point.bottomright.curvepath", "Motion"),
+    ("text.bubble", "Assist"),
+];
 // Example requests, so written the way a person would type them.
 const SUGGESTIONS: &[&str] = &["Make the motion calmer", "Try three palettes", "Make it feel warmer"];
 
