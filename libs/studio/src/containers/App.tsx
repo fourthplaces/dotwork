@@ -52,6 +52,7 @@ export function App(props: {
   onScrubFilmstripTime?: (timeSecs: number) => void;
   onApplyMotionPreset?: (preset: MotionFeelPreset) => void;
   onPcLayerMutate?: (op: PcMutationOp, label?: string) => void;
+  onOverridePcSlot?: (instanceId: string, slotName: string) => void;
   pcPages?: LeftPcPageEntry[];
   activePcPagePath?: string | null;
   pcSearchSymbols?: LeftPcSearchSymbol[];
@@ -151,6 +152,7 @@ export function App(props: {
               onDismissVariations={props.onDismissVariations}
               onApplyMotionPreset={props.onApplyMotionPreset}
               onPcLayerMutate={props.onPcLayerMutate}
+              onOverridePcSlot={props.onOverridePcSlot}
               pcProjectIndex={props.pcProjectIndex}
               activePcPagePath={props.activePcPagePath}
               onSelectPcPage={props.onSelectPcPage}

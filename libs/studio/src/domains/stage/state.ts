@@ -118,6 +118,8 @@ export type StageState = {
   pcInterface: import('../../session/types.ts').PcGraphInterface | null;
   /** Live evaluated AST node (`POST /pc/eval`) for the currently selected node. */
   pcEvaluatedNode: import('../../session/types.ts').PcEvaluatedNode | null;
+  /** Tier 2 on-demand inspected node (`GET /pc/inspect`) keyed by canonical `virtId`. */
+  pcInspectedNode: import('../../session/types.ts').PcInspectedNode | null;
   /** Live Paperclip evaluator & lint diagnostics (errors, warnings, token hints). */
   pcDiagnostics: import('../../session/types.ts').PcDiagnosticItem[];
   /** Active document-level global theme/mode variants (e.g. `['light']`, `['light', 'compact']`). */
@@ -160,6 +162,7 @@ export const initialStageState: StageState = {
   sessionSources: [],
   pcInterface: null,
   pcEvaluatedNode: null,
+  pcInspectedNode: null,
   pcDiagnostics: [],
   activeDocVariants: [],
 };

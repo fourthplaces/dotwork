@@ -178,6 +178,8 @@ export interface StudioSessionSnapshot {
   awareness?: ParticipantPresence[];
   designs: StudioDesignSummary[];
   activeDesign: StudioActiveDesign | null;
+  /** Optional `oldVirtId -> newVirtId` remap table returned after structural AST mutations. */
+  idRemap?: Record<string, string>;
 }
 
 export interface StudioCapabilities {
@@ -533,6 +535,46 @@ export interface PcEvaluatedNode {
   styles: Record<string, PcEvaluatedValue>;
   resolvedTokens?: Record<string, unknown>;
   children?: PcEvaluatedNode[];
+}
+
+export type PcSlotFillWarning =
+  | { kind: 'duplicateInsert'; slotName: string; insertId: string }
+  | { kind: 'shadowedDirectChildren'; instanceId: string }
+  | { kind: 'unknownSlot'; slotName: string; insertId: string };
+
+export interface PcInspectedSlotInfo {
+  slotName: string;
+  slotDefId: string;
+  state: PcSlotState;
+  ownerInstanceVirtId: string;
+  ownerInstanceSourceId: string;
+  ownerComponentName: string;
+  explicitInsertId?: string | null;
+  canOverrideInInstance: boolean;
+  canClearSlot: boolean;
+}
+
+export interface PcInspectedNode {
+  virtId: string;
+  sourceId?: string | null;
+  sourceFile: string;
+  kind: PcLayerKind;
+  tag: string;
+  name?: string | null;
+  revision: number;
+  isReadOnly?: boolean;
+  isFallbackPreview?: boolean;
+  ownerInstanceVirtId?: string | null;
+  ownerInstanceSourceId?: string | null;
+  componentRef?: string | null;
+  componentFile?: string | null;
+  slotInfo?: PcInspectedSlotInfo | null;
+  args: Record<string, PcEvaluatedValue>;
+  styles: Record<string, PcEvaluatedValue>;
+  text?: PcEvaluatedValue | null;
+  activeVariants?: string[];
+  resolvedTokens?: Record<string, unknown>;
+  warnings?: PcSlotFillWarning[];
 }
 
 export type PcExpr =

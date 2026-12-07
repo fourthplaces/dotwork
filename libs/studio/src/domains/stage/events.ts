@@ -95,6 +95,7 @@ export type StageEvent =
   | { type: 'ui/pcComponentInserted'; componentName: string }
   | { type: 'stage/pcInterfaceSynced'; pcInterface: import('../../session/types.ts').PcGraphInterface | null }
   | { type: 'stage/pcEvaluatedSynced'; pcEvaluatedNode: import('../../session/types.ts').PcEvaluatedNode | null }
+  | { type: 'stage/pcInspectedSynced'; pcInspectedNode: import('../../session/types.ts').PcInspectedNode | null }
   | { type: 'stage/pcDiagnosticsSynced'; diagnostics: import('../../session/types.ts').PcDiagnosticItem[] }
   | { type: 'ui/docVariantToggled'; name: string }
   | { type: 'stage/cutoutStarted' }

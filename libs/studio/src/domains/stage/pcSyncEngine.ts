@@ -85,41 +85,63 @@ export const stageSessionSyncEngine: EngineCreator<
 
   const syncSelectedEval = (state: DotworkState) => {
     if (disposed) return;
-    const iface = state.stage.pcInterface;
+    const entry =
+      state.stage.pcInterface?.entry ??
+      state.session.activePcPath ??
+      deps.getFallbackPcPath?.() ??
+      null;
     const rawSelectedId = state.selection.focusedEntityId ?? state.selection.entityId ?? null;
-    if (!iface || !rawSelectedId) {
+    if (!entry || !rawSelectedId) {
       if (lastEvalKey !== '') {
         lastEvalKey = '';
-        dispatch({ type: 'stage/pcEvaluatedSynced', pcEvaluatedNode: null });
+        dispatch({ type: 'stage/pcInspectedSynced', pcInspectedNode: null });
       }
       return;
     }
-    let selectedId = rawSelectedId;
-    const resolvedPcNode = resolvePcNodeByRuntimeId(state.session.pcTree, rawSelectedId);
-    if (resolvedPcNode?.sourceId) {
-      selectedId = resolvedPcNode.sourceId;
-    } else if (resolvedPcNode?.kind === 'insert' && resolvedPcNode.slotDefId) {
-      selectedId = resolvedPcNode.slotDefId;
-    }
-    const activeVariants = (state.stage.playtest?.variants ?? [])
-      .filter((v) => v.active)
-      .map((v) => v.id);
-    const evalKey = `${iface.entry}::${selectedId}::${activeVariants.join(',')}`;
+    const activeVariants = Array.from(
+      new Set([
+        ...state.stage.activeDocVariants,
+        ...(state.stage.playtest?.variants ?? []).filter((v) => v.active).map((v) => v.id),
+      ]),
+    );
+    const treeRev = state.session.pcTree?.revision ?? 0;
+    const evalKey = `${entry}::${rawSelectedId}::${activeVariants.join(',')}::rev=${treeRev}`;
     if (evalKey === lastEvalKey) return;
     lastEvalKey = evalKey;
 
     void client
-      .evalPcNode({
-        file: iface.entry,
-        nodeId: selectedId,
+      .inspectPcNode({
+        entry,
+        virtId: rawSelectedId,
         activeVariants: activeVariants.length > 0 ? activeVariants : undefined,
       })
-      .then((evaluated) => {
-        if (!disposed && lastEvalKey === evalKey) {
-          dispatch({ type: 'stage/pcEvaluatedSynced', pcEvaluatedNode: evaluated });
+      .then((inspected) => {
+        if (disposed || lastEvalKey !== evalKey) return;
+        if (inspected) {
+          dispatch({ type: 'stage/pcInspectedSynced', pcInspectedNode: inspected });
+          return;
         }
+        // Graceful fallback to legacy `/pc/eval` if inspecting a non-expanded sourceId
+        let selectedId = rawSelectedId;
+        const resolvedPcNode = resolvePcNodeByRuntimeId(state.session.pcTree, rawSelectedId);
+        if (resolvedPcNode?.sourceId) {
+          selectedId = resolvedPcNode.sourceId;
+        } else if (resolvedPcNode?.kind === 'insert' && resolvedPcNode.slotDefId) {
+          selectedId = resolvedPcNode.slotDefId;
+        }
+        return client
+          .evalPcNode({
+            file: entry,
+            nodeId: selectedId,
+            activeVariants: activeVariants.length > 0 ? activeVariants : undefined,
+          })
+          .then((evaluated) => {
+            if (!disposed && lastEvalKey === evalKey) {
+              dispatch({ type: 'stage/pcEvaluatedSynced', pcEvaluatedNode: evaluated });
+            }
+          });
       })
-      .catch((err) => logWarn('evalPcNode failed', err));
+      .catch((err) => logWarn('inspectPcNode failed', err));
   };
 
   // Boot: hydrate initial session snapshot and Paperclip interface

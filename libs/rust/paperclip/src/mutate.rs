@@ -198,6 +198,16 @@ pub enum MutationOp {
         index: Option<usize>,
         element: Box<ElementNode>,
     },
+    /// Materialize an explicit `insert <slot_name> { ...children }` on an instance (copy-on-write
+    /// override of a fallback or empty slot). Returns exact inverse `DeleteNode` on the new insert.
+    OverrideSlot {
+        #[serde(alias = "instanceId")]
+        instance_id: String,
+        #[serde(alias = "slotName")]
+        slot_name: String,
+        #[serde(default)]
+        children: Vec<ChildNode>,
+    },
     /// Remove a child element from an instance's named slot.
     RemoveFromSlot {
         #[serde(alias = "instanceId")]
@@ -410,6 +420,11 @@ impl MutationOp {
                 slot_id.clone(),
             ],
             MutationOp::InsertIntoSlot {
+                instance_id,
+                slot_name,
+                ..
+            }
+            | MutationOp::OverrideSlot {
                 instance_id,
                 slot_name,
                 ..
@@ -1090,6 +1105,31 @@ pub fn apply_mutation_with_inverse(doc: &mut Document, op: &MutationOp) -> Optio
                 slot_name: slot_name.clone(),
                 child_id,
             })
+        }
+        MutationOp::OverrideSlot {
+            instance_id,
+            slot_name,
+            children,
+        } => {
+            let insert_id = format!(
+                "ins:{instance_id}:{slot_name}:{}",
+                count_doc_elements(doc)
+            );
+            let inst = find_element_mut(doc, instance_id)?;
+            if inst
+                .children
+                .iter()
+                .any(|c| matches!(c, ChildNode::Insert { name, .. } if name == slot_name))
+            {
+                return None;
+            }
+            inst.children.push(ChildNode::Insert {
+                id: insert_id.clone(),
+                name: slot_name.clone(),
+                children: children.clone(),
+                span: Span::default(),
+            });
+            Some(MutationOp::DeleteNode { node_id: insert_id })
         }
         MutationOp::RemoveFromSlot {
             instance_id,

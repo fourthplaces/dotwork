@@ -74,10 +74,10 @@ pub struct EvaluatedNode {
 }
 
 #[derive(Debug, Clone)]
-struct PropBinding {
-    expr: Expr,
-    from_instance: bool,
-    prop_name: String,
+pub(crate) struct PropBinding {
+    pub(crate) expr: Expr,
+    pub(crate) from_instance: bool,
+    pub(crate) prop_name: String,
 }
 
 /// Evaluate a named component in `file` (or `graph.entry` if `file` is `None`).
@@ -176,7 +176,7 @@ fn find_evaluated_node<'a>(node: &'a EvaluatedNode, source_id: &str) -> Option<&
     None
 }
 
-fn build_prop_bindings(
+pub(crate) fn build_prop_bindings(
     comp: &ComponentDecl,
     instance_args: &BTreeMap<String, Expr>,
 ) -> BTreeMap<String, PropBinding> {
@@ -483,7 +483,7 @@ fn eval_element(
     }
 }
 
-fn best_matching_combo(
+pub(crate) fn best_matching_combo(
     combos: &[Vec<String>],
     active_variants: &BTreeSet<String>,
 ) -> Option<Vec<String>> {
@@ -495,7 +495,7 @@ fn best_matching_combo(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn apply_style_block_with_provenance(
+pub(crate) fn apply_style_block_with_provenance(
     graph: &PcGraph,
     file: &str,
     style: &StyleBlock,
@@ -595,7 +595,7 @@ fn apply_mixin_with_provenance(
 
 /// Evaluate an [`Expr`] (resolving tokens, prop bindings, and lightweight math functions)
 /// and return `(value, optional_token_ref, optional_prop_ref, prop_from_instance)`.
-fn eval_expr_with_meta(
+pub(crate) fn eval_expr_with_meta(
     graph: &PcGraph,
     file: &str,
     expr: &Expr,
@@ -656,7 +656,7 @@ fn eval_expr_with_meta(
     (json_val, token_ref, prop_ref, from_instance)
 }
 
-fn substitute_expr(
+pub(crate) fn substitute_expr(
     graph: &PcGraph,
     file: &str,
     expr: &Expr,

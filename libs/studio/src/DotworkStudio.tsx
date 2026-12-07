@@ -1873,7 +1873,47 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
           .mutatePc(pcPath, [op], 'designer', label)
           .then((snap) => {
             syncSnapshotRef.current?.(snap);
+            if (snap.idRemap) {
+              const curSel = machine.getState().selection.entityId;
+              if (curSel && snap.idRemap[curSel]) {
+                machine.dispatch({ type: 'ui/entitySelected', entityId: snap.idRemap[curSel] });
+              }
+            }
             recordRecentEdit({ kind: 'dial', target: label ?? op.op });
+            void sessionClient
+              .getPcInterface(pcPath)
+              .then((iface) => {
+                if (iface) {
+                  machine.dispatch({ type: 'stage/pcInterfaceSynced', pcInterface: iface });
+                }
+              })
+              .catch(() => {});
+          })
+          .catch(() => {});
+      },
+      [machine, sessionClient, recordRecentEdit],
+    );
+
+    const handleOverridePcSlot = useCallback(
+      (instanceId: string, slotName: string) => {
+        if (!sessionClient) return;
+        const st = machine.getState();
+        const activeProj = selectActiveProject(st) ?? projectRef.current;
+        const pcPath =
+          st.session.pcTree?.entry ??
+          st.stage.pcInterface?.entry ??
+          activeProj.pcPath ??
+          'scene.pc';
+        void sessionClient
+          .overridePcSlot({ entry: pcPath, instanceId, slotName })
+          .then((res) => {
+            if (!res) return;
+            syncSnapshotRef.current?.(res.snapshot);
+            const curSel = machine.getState().selection.entityId;
+            if (curSel && res.idRemap[curSel]) {
+              machine.dispatch({ type: 'ui/entitySelected', entityId: res.idRemap[curSel] });
+            }
+            recordRecentEdit({ kind: 'dial', target: `Override ${slotName}` });
             void sessionClient
               .getPcInterface(pcPath)
               .then((iface) => {
@@ -2440,6 +2480,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
             onScrubFilmstripTime={handleScrubFilmstripTime}
             onApplyMotionPreset={handleApplyMotionPreset}
             onPcLayerMutate={sessionClient ? handlePcLayerMutate : undefined}
+            onOverridePcSlot={sessionClient ? handleOverridePcSlot : undefined}
             focusFilesSearchNonce={shell.focusFilesSearchNonce}
             onSelectPcPage={sessionClient ? handleSelectPcPage : undefined}
             onCreatePcPage={sessionClient ? handleCreatePcPage : undefined}

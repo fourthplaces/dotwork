@@ -317,16 +317,17 @@ Let designers drag artboard frames freely around the infinite canvas (by their f
 
 ---
 
-## T18 — Unified Paperclip Designer Evaluator (`InspectorTree`) & Direct Slot Selection
+## T18 — Unified Paperclip Designer Evaluator (`InspectorTree`) & Direct Slot Selection *(Landed)*
 **Priority:** P1 · **Size:** L  
-**Scope:** `libs/rust/paperclip/src/designer.rs`, `libs/rust/paperclip-html`, `libs/html-host`, `libs/rust/dotwork-server`, `libs/studio/src/session/`  
+**Scope:** `libs/rust/paperclip/src/{expand,tree,inspect,mutate}.rs`, `libs/rust/paperclip-html`, `libs/html-host`, `libs/rust/dotwork-server`, `libs/studio/src/session/`, `libs/ui/src/views/panels/`  
 **Design Doc & Pressure Test:** [docs/designer-evaluator-architecture.md](./designer-evaluator-architecture.md)
 
 ### Goal
 Replace the 3 disconnected projections (`tree.rs`, `paperclip-html`, `pcInspector.ts`) with a unified Two-Tier Rust Designer Evaluator (`DesignerTree` + on-demand `inspect_node(virt_id)`) keyed by one universal `virt_id`, so slots show what is actually rendered inside them (filled vs. fallback vs. empty), phantom slots never leak from fallbacks, slots are directly selectable on canvas & in Layers, and Styles/Props/Diagnostics stay 100% in sync with the AST.
 
 ### Done when
-Both slices in [docs/designer-evaluator-architecture.md](./designer-evaluator-architecture.md) land: zero phantom slots, fallback slot contents visible & read-only with 1-click override, slot union rects working safely across normal HTML + `<select>`/`<svg>`, direct slot selection on canvas & in Layers with zero ID collisions, and on-demand `inspect_node(virt_id)` powering the Right Panel.
+- [x] **Slice 1:** Shared `paperclip::expand`, DOM Comment anchors (`SlotStart`/`SlotEnd`), unified DOM `Range` slot rects, 4-tier canvas `hitTest` with strict `virtId`, zero phantom slots, fallback preview children, and 1:1 Rust conformance test across `studio-ui.dotproj`.
+- [x] **Slice 2:** On-demand `paperclip::inspect_node(virt_id, variants)` (with per-instance variants, merged instance root styles, slot text inspection, read-only boundaries, and slot warnings), `GET /pc/inspect` + `POST /pc/override-slot` (Copy-on-Write `MutationOp::OverrideSlot`), `idRemap` selection tracking on mutations, and `RightPanel` / `PcPropertiesPanel` wired directly to `PcInspectedNode`.
 
 ---
 
@@ -469,3 +470,70 @@ Hybrid option: lightweight `@note(id: "...")` / `@doodle(id: "...")` anchor on t
 
 ### Done when
 Drawing with the Doodle tool on the Tools Layer persists strokes across reloads, stays anchored to its target AST node when that node moves/renames, supports toggling visibility & clearing per doodle, and is readable by AI agents via `session_observe`.
+
+---
+
+## T30 — Vibe-Coded Native Mobile App Experience in Mothership (SwiftUI Interpreter + General Metal Graph) `[home-run]`
+**Priority:** P3 · **Size:** XL · **Label:** `home-run` *(Synthesizes & extends T13 + T15)*  
+**Scope:** `libs/swift` (`DotworkPlayer`, `DotworkMetalRenderer`, `DotworkBehaviorRuntime`, new SwiftUI Portal runtime), `libs/rust/paperclip`, `libs/rust/paperclip-engine`, `libs/rust/dotwork-player-ffi`, `libs/rust/dotwork-server`
+
+### TL;DR (User Experience)
+Someone can vibe-code whole multi-screen UIs and animations in the Designer (or by voice) and hit **Preview** on an iPhone to get an experience **~95% indistinguishable from a hand-coded Xcode SwiftUI app**:
+- **Literally native under the hood:** real SwiftUI views (`NavigationStack`, sheets, native scroll inertia, system keyboard, SF Symbols, haptics, glass materials), real 120 Hz interruptible spring animations, and real Metal GPU shaders running directly on the phone — not a `WKWebView` and not a video stream.
+- **Instant hot-preview, zero Xcode:** edits stream live to the phone in milliseconds, while touching, dragging, and playing with animations run locally at 120 Hz.
+- **Only ~5% ceiling:** exotic Apple SDKs not yet explicitly bridged into the Mothership iOS host (e.g. ARKit, HealthKit, custom CoreAudio DSP, Lock Screen widgets) — and anything that hits that ceiling can eject to real Swift/Xcode source.
+
+### Goal
+Turn Dotwork + Mothership into a voice-driven, vibe-coded **native iOS app runtime**: speak into your iPhone (or desktop app) connected to your Mothership computer, and immediately run, touch, and play with live native SwiftUI screens, interruptible 120 Hz spring animations, and unconstrained runtime-compiled Metal shaders/compute graphics—with zero Xcode rebuilds and seamless desktop ↔ phone live sync.
+
+### Background & Rationale
+Dotwork already ships the core native primitives needed to make this real:
+- **Runtime MSL compilation on iOS:** `DotworkMetalRenderer` compiles MSL 2.4 strings at runtime via `MTLDevice.makeLibrary(source:options:)` with `MTLBinaryArchive` caching.
+- **Zero-alloc native animation kernel:** `dotwork-player-ffi` evaluates clocks, velocity-preserving springs, and uniform buffers straight into `MTLBuffer` at 60/120 Hz.
+- **On-device scripted interactivity:** `DotworkBehaviorRuntime` executes sandboxed ES2020 `behavior.js` via Apple's built-in `JavaScriptCore` (`JSContext`) for 0 ms gesture/state responsiveness.
+- **Authoritative live patch loop:** `dotwork-server` already streams incremental AST/session diffs across WebSocket, gRPC, and MCP so desktop Studio and iPhone stay live-synced to the same app.
+
+Rather than choosing between a pure-Metal canvas (which loses native iOS ergonomics) or a rigid JSON UI renderer (which caps visual creativity), this ticket targets the **Hybrid SwiftUI + Unconstrained Metal** architecture:
+1. **Interpreted Native SwiftUI Shell (`target swiftui`):** Real SwiftUI stacks, lists, `NavigationStack`, sheets, SF Symbols, haptics, gestures, system materials, interruptible springs, and SwiftUI Metal shader modifiers (`.layerEffect` / `.distortionEffect` / `.colorEffect`).
+2. **Unconstrained Metal Render & Compute Graph (`DotworkMetalRenderer` v2):** Expands beyond fullscreen fragment passes to arbitrary runtime-compiled compute shaders, storage buffers, instanced/custom vertex geometry, and dynamic texture inputs (camera, audio FFT, glyph atlases) so bespoke motion, fluid/particle physics, and 3D surfaces have no artificial ceiling.
+3. **Local 120 Hz Logic + Remote Mothership Brain:** Voice prompts go to Mothership (which edits `.pc` + WGSL/MSL + `behavior.js` and streams deltas over LAN/Tailscale), while springs, drag scrubbing, and `JavaScriptCore` behaviors run locally on-device at 120 Hz.
+4. **One-Way Eject to Real Swift:** Because Mothership owns canonical `.pc` + shader + behavior source, any vibe-coded experience can compile down to standalone `.swift` / Xcode code when graduating to an App Store binary.
+
+### Requirements
+- **Identity-preserving SwiftUI Interpreter (`DotworkPortal`):**
+  - Typed `@ViewBuilder` `enum` renderer keyed by stable Paperclip `source_id` / `instance_id` and per-node `@Observable` state stores (no `AnyView` erasure, preserving `withAnimation(.spring)` and `matchedGeometryEffect`).
+  - Live structural patch ingestion from `dotwork-server` (WebSocket/gRPC) over LAN or Tailscale.
+- **General Metal Render + Compute Graph:**
+  - Extend `DotworkMetalRenderer` + `dotwork-player-ffi` to support declarative Metal compute passes (`MTLComputeCommandEncoder`), GPU storage buffers, and arbitrary/instanced vertex draw passes alongside existing fullscreen fragment DAGs and ping-pong feedback.
+  - Expose runtime-compiled MSL functions to SwiftUI views via `.colorEffect` / `.distortionEffect` / `.layerEffect`.
+- **On-Device Interactivity & Mobile Capability Bridge:**
+  - Connect SwiftUI gestures and live controls directly to `DotworkBehaviorRuntime` (`JavaScriptCore`) + `dotwork-eval` springs so animations are interactive at 120 Hz offline or over WAN.
+  - Expose a clean, host-agnostic capability bridge (Wall 16) for haptics, CoreMotion (gyro/accel), mic/audio FFT, camera texture feed, local storage, and Mothership RPC.
+- **Voice-to-Live-App Loop & Desktop Parity:**
+  - Speaking an edit on iPhone updates the authoritative session on Mothership and hot-patches both the phone and any connected desktop Studio view in `<200 ms` (plus off-main-thread MSL compile).
+  - Keep App Store Guideline 2.5.2 / 4.7 boundaries respected (companion/personal Mothership runtime using `JavaScriptCore`, declarative IR, and runtime Metal—no dynamic native binary loading).
+
+### Done when
+Connecting an iPhone running Mothership to a remote/local Mothership computer lets you speak a multi-screen interactive app with custom springs, gestures, and a live compute/fragment Metal visual into existence, play with its animations natively at 120 Hz on the phone while seeing live sync on desktop, and hot-edit both UI and Metal shaders by voice with zero Xcode rebuilds.
+
+---
+
+## T31 — Global Workspace AST Component Library & Target Compatibility Filtering
+**Priority:** P1 · **Size:** M  
+**Scope:** `libs/rust/paperclip`, `libs/rust/dotwork-server`, `libs/studio/src/session/`, `libs/studio/src/containers/LeftPanel.tsx`, `libs/ui/src/views/panels/LeftEntitiesPanel.tsx`
+
+### Goal
+Ensure Studio's Component Library scans **every** component across the entire project's `.pc` AST (not just the active file and its already-declared `import`s), returns them authoritatively from `dotwork-server` / Paperclip's semantic workspace graph, and filters global components by **target compatibility** so incompatible components (e.g. `dotwork/brushwork` components while editing an `html` page, or vice versa) are never offered for insertion into the wrong target.
+
+### Background (Current Gap)
+- `paperclip::infer_graph_interface` (`libs/rust/paperclip/src/infer.rs:332-356`) currently only walks `entry_doc.components` and `entry_doc.imports` (directly imported files). Any `public component` living in another `.pc` file in the workspace that hasn't been imported into the active file yet is invisible in the Component Library.
+- Neither `infer_graph_interface` nor `splitPcLayerTree` (`libs/studio/src/session/pcLayerTree.ts:489-513`) filters global components by `target` compatibility against the active document's target (`html`, `dotwork/brushwork`, `dotwork/skin`, `any`).
+- Inserting an unimported global component from the Component Library should also automatically add the corresponding `import "./path.pc" as alias` statement in the active `.pc` file via AST mutation.
+
+### Requirements
+- **Full-workspace AST scan on the server:** Scan all `.pc` files in the session workspace (leveraging the cached parsed ASTs) to build the authoritative global Component Library catalog (`name`, `file`, `sourceId`, `target`, `isPublic`, `props`, `slots`, `docText`, `usedIn`), streamed via LiveView or returned alongside the session PC index/interface.
+- **Target compatibility filtering:** Filter global components against the active document's `effective_target()` (allowing exact target matches + `target any` / target-agnostic components, and hiding incompatible targets unless explicitly inspecting all targets).
+- **Auto-import on insertion:** Dropping or inserting a global component from another `.pc` file automatically inserts the required `import` declaration (if missing) and instantiates it with the right namespace prefix in one atomic undoable mutation.
+
+### Done when
+Opening any `.pc` file in a multi-file project (like `studio-ui.dotproj` or mixed HTML + Brushwork projects) lists every compatible `public component` across the entire workspace in the Component Library with live previews, excludes incompatible-target components, and dragging/inserting an unimported global component auto-adds its `import` cleanly.

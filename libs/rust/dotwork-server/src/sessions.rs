@@ -5251,6 +5251,115 @@ public component {comp_name} {{\n\
         paperclip::evaluate_node_by_id(&graph, target, &ctx)
     }
 
+    /// Tier 2 on-demand Designer node inspection (`paperclip::inspect_node`) keyed by canonical
+    /// opaque `virt_id` (or `frame:N` shorthand) and stamped with the session's monotonic `rev`.
+    pub fn pc_inspect_node(
+        &self,
+        session_id: &str,
+        entry_path: Option<&str>,
+        virt_id: &str,
+        active_variants: &[String],
+    ) -> Result<paperclip::InspectedNode, String> {
+        let (rev, graph) = {
+            let mut guard = self.sessions.write().expect("session lock");
+            let s = guard
+                .get_mut(session_id)
+                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let rev = s.rev;
+            let files = s.effective_pc_files();
+            let entry = resolve_pc_entry_path(&s.pc_entries, &files, entry_path)?;
+            let mut loader = paperclip::MemoryFileLoader::default();
+            for (k, v) in files {
+                loader = loader.with_file(k, v);
+            }
+            let graph = paperclip::PcGraph::load_cached(&entry, &loader, &mut s.pc_ast_cache)?;
+            (rev, graph)
+        };
+        let variant_set: std::collections::BTreeSet<String> =
+            active_variants.iter().cloned().collect();
+        let mut inspected = paperclip::inspect_node(&graph, virt_id, &variant_set)?;
+        inspected.revision = rev;
+        Ok(inspected)
+    }
+
+    /// Copy-on-Write *Override in this instance*: clones the defining component's fallback
+    /// children for `(instance_id, slot_name)` (across imports if needed) into an explicit
+    /// `insert <slot_name> { ... }` on the instance via an undoable `MutationOp::OverrideSlot`,
+    /// returning `(rev, outcome, id_remap)` so Studio selection follows the newly editable node.
+    pub fn pc_override_slot_with_fallback(
+        &self,
+        session_id: &str,
+        entry_path: Option<&str>,
+        instance_id: &str,
+        slot_name: &str,
+        author: &str,
+    ) -> Result<(u64, WritePcOutcome, BTreeMap<String, String>), String> {
+        let (entry, old_tree, fallback_children) = {
+            let mut guard = self.sessions.write().expect("session lock");
+            let s = guard
+                .get_mut(session_id)
+                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let files = s.effective_pc_files();
+            let entry = resolve_pc_entry_path(&s.pc_entries, &files, entry_path)?;
+            let mut loader = paperclip::MemoryFileLoader::default();
+            for (k, v) in files {
+                loader = loader.with_file(k, v);
+            }
+            let graph = paperclip::PcGraph::load_cached(&entry, &loader, &mut s.pc_ast_cache)?;
+            let old_tree = paperclip::project_layer_tree(&graph);
+            let doc = graph.entry_doc()?;
+
+            // Locate the target instance element in the entry document
+            let inst_el = find_element_in_doc_by_id(doc, instance_id).ok_or_else(|| {
+                format!("Instance \"{instance_id}\" not found in pc/{entry}.")
+            })?;
+            let (_def_file, def_comp) =
+                paperclip::expand::resolve_instance_component(&graph, &entry, inst_el)
+                    .ok_or_else(|| {
+                        format!("Could not resolve component definition for \"{}\".", inst_el.tag)
+                    })?;
+            let declared = paperclip::expand::collect_declared_slots(def_comp);
+            let slot_decl = declared
+                .iter()
+                .find(|sl| sl.name == slot_name)
+                .ok_or_else(|| {
+                    format!(
+                        "Slot \"{slot_name}\" is not declared on component \"{}\".",
+                        def_comp.name
+                    )
+                })?;
+
+            let cloned: Vec<paperclip::ChildNode> = if slot_decl.fallback_children.is_empty() {
+                vec![paperclip::ChildNode::Text {
+                    id: format!("txt:ov:{instance_id}:{slot_name}"),
+                    name: None,
+                    value: paperclip::Expr::Str(slot_name.to_string()),
+                    styles: Vec::new(),
+                    span: paperclip::Span::default(),
+                }]
+            } else {
+                slot_decl.fallback_children.to_vec()
+            };
+            (entry, old_tree, cloned)
+        };
+
+        let op = paperclip::MutationOp::OverrideSlot {
+            instance_id: instance_id.to_string(),
+            slot_name: slot_name.to_string(),
+            children: fallback_children,
+        };
+        let (rev, outcome) = self.mutate_pc_file(
+            session_id,
+            &entry,
+            &[op],
+            author,
+            Some(&format!("Override slot \"{slot_name}\"")),
+        )?;
+        let new_tree = self.pc_layer_tree(session_id, Some(&entry))?;
+        let id_remap = compute_layer_tree_id_remap(&old_tree, &new_tree);
+        Ok((rev, outcome, id_remap))
+    }
+
     pub fn list_code_files(&self, session_id: &str) -> Result<BTreeMap<String, String>, String> {
         let guard = self.sessions.read().expect("session lock");
         let s = guard
@@ -6606,6 +6715,7 @@ public component {comp_name} {{\n\
                     let policy = parse_conflict_policy(params);
                     let actor = Actor::from_origin(origin);
                     drop(guard);
+                    let old_tree = self.pc_layer_tree(session_id, Some(&path)).ok();
                     let outcome = self.reconcile_batch_inner(
                         session_id,
                         actor,
@@ -6617,7 +6727,17 @@ public component {comp_name} {{\n\
                         None,
                         false,
                     )?;
-                    return finish_reconciled_command(self, session_id, command, origin, params, outcome);
+                    let (rev, mut snap) =
+                        finish_reconciled_command(self, session_id, command, origin, params, outcome)?;
+                    if let (Some(old_t), Ok(new_t)) = (old_tree, self.pc_layer_tree(session_id, Some(&path))) {
+                        let id_remap = compute_layer_tree_id_remap(&old_t, &new_t);
+                        if !id_remap.is_empty() {
+                            if let Some(obj) = snap.as_object_mut() {
+                                obj.insert("idRemap".to_string(), json!(id_remap));
+                            }
+                        }
+                    }
+                    return Ok((rev, snap));
                 }
                 "pc.refactor" => {
                     let op_val = params
@@ -6757,6 +6877,7 @@ public component {comp_name} {{\n\
                     let policy = parse_conflict_policy(params);
                     let actor = Actor::from_origin(origin);
                     drop(guard);
+                    let old_tree = self.pc_layer_tree(session_id, Some(&path)).ok();
                     let outcome = self.reconcile_batch_inner(
                         session_id,
                         actor,
@@ -6768,7 +6889,17 @@ public component {comp_name} {{\n\
                         None,
                         false,
                     )?;
-                    return finish_reconciled_command(self, session_id, command, origin, params, outcome);
+                    let (rev, mut snap) =
+                        finish_reconciled_command(self, session_id, command, origin, params, outcome)?;
+                    if let (Some(old_t), Ok(new_t)) = (old_tree, self.pc_layer_tree(session_id, Some(&path))) {
+                        let id_remap = compute_layer_tree_id_remap(&old_t, &new_t);
+                        if !id_remap.is_empty() {
+                            if let Some(obj) = snap.as_object_mut() {
+                                obj.insert("idRemap".to_string(), json!(id_remap));
+                            }
+                        }
+                    }
+                    return Ok((rev, snap));
                 }
                 "lease.acquire" => {
                     let raw_path = params
@@ -9342,6 +9473,102 @@ pub fn pack_brushwork_dotwork(
         skin_hash,
         bytes: buf,
     })
+}
+
+fn find_element_in_doc_by_id<'a>(
+    doc: &'a paperclip::Document,
+    target_id: &str,
+) -> Option<&'a paperclip::ElementNode> {
+    fn walk<'a>(el: &'a paperclip::ElementNode, target_id: &str) -> Option<&'a paperclip::ElementNode> {
+        if el.id == target_id {
+            return Some(el);
+        }
+        for ch in &el.children {
+            match ch {
+                paperclip::ChildNode::Element(ce) => {
+                    if let Some(hit) = walk(ce, target_id) {
+                        return Some(hit);
+                    }
+                }
+                paperclip::ChildNode::Slot { children, .. }
+                | paperclip::ChildNode::Insert { children, .. } => {
+                    for sub in children {
+                        if let paperclip::ChildNode::Element(ce) = sub {
+                            if let Some(hit) = walk(ce, target_id) {
+                                return Some(hit);
+                            }
+                        }
+                    }
+                }
+                paperclip::ChildNode::Text { .. } => {}
+            }
+        }
+        None
+    }
+    for comp in &doc.components {
+        if let Some(ref root) = comp.render {
+            if let Some(hit) = walk(root, target_id) {
+                return Some(hit);
+            }
+        }
+    }
+    for frame in &doc.frames {
+        if let Some(hit) = walk(frame, target_id) {
+            return Some(hit);
+        }
+    }
+    None
+}
+
+/// Structurally diff two `PcLayerTree`s before and after an AST mutation (such as `RenameNode` or
+/// `OverrideSlot`) to produce an explicit `old_virt_id -> new_virt_id` remap table so Studio's
+/// selection follows edited/materialized nodes deterministically.
+fn compute_layer_tree_id_remap(
+    old_tree: &paperclip::PcLayerTree,
+    new_tree: &paperclip::PcLayerTree,
+) -> BTreeMap<String, String> {
+    fn diff_lists(
+        old_nodes: &[paperclip::PcLayerNode],
+        new_nodes: &[paperclip::PcLayerNode],
+        out: &mut BTreeMap<String, String>,
+    ) {
+        if old_nodes.len() == new_nodes.len() {
+            for (o, n) in old_nodes.iter().zip(new_nodes.iter()) {
+                if o.kind == n.kind {
+                    if o.virt_id != n.virt_id {
+                        out.insert(o.virt_id.clone(), n.virt_id.clone());
+                    }
+                    // When an InstanceSlot transitions from Fallback/Empty -> Filled, also remap
+                    // the slot's fallback preview children (and empty slot itself -> first child)
+                    // so Copy-on-Write selection lands directly on the newly editable node!
+                    if o.kind == paperclip::PcLayerKind::Insert
+                        && o.slot_state == Some(paperclip::SlotState::Empty)
+                        && n.slot_state == Some(paperclip::SlotState::Filled)
+                    {
+                        if let Some(first) = n.children.first() {
+                            out.insert(o.virt_id.clone(), first.virt_id.clone());
+                        }
+                    }
+                    diff_lists(&o.children, &n.children, out);
+                }
+            }
+        } else {
+            // Best-effort matching by unchanged `virt_id` so nested remaps still propagate
+            let new_by_id: std::collections::HashMap<&str, &paperclip::PcLayerNode> = new_nodes
+                .iter()
+                .map(|n| (n.virt_id.as_str(), n))
+                .collect();
+            for o in old_nodes {
+                if let Some(n) = new_by_id.get(o.virt_id.as_str()) {
+                    diff_lists(&o.children, &n.children, out);
+                }
+            }
+        }
+    }
+
+    let mut remap = BTreeMap::new();
+    diff_lists(&old_tree.nodes, &new_tree.nodes, &mut remap);
+    remap
 }
 
 #[cfg(test)]

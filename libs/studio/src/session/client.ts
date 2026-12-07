@@ -810,6 +810,64 @@ export class DotworkSessionClient {
     }
   }
 
+  /** Tier 2 on-demand Designer node inspection (`GET /pc/inspect`) keyed by canonical `virtId`. */
+  async inspectPcNode(req: {
+    entry?: string;
+    virtId: string;
+    activeVariants?: string[];
+  }): Promise<import('./types.ts').PcInspectedNode | null> {
+    try {
+      const qs = new URLSearchParams();
+      qs.set('virtId', req.virtId);
+      if (req.entry) qs.set('entry', req.entry);
+      if (req.activeVariants && req.activeVariants.length > 0) {
+        qs.set('variants', req.activeVariants.join(','));
+      }
+      const res = await this.http(`${this.endpoint}/pc/inspect?${qs.toString()}`, {
+        method: 'GET',
+      });
+      if (!res.ok) return null;
+      const body = (await res.json()) as {
+        ok?: boolean;
+        inspected?: import('./types.ts').PcInspectedNode;
+      };
+      return body.ok && body.inspected ? body.inspected : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Copy-on-Write *Override in this instance*: clones the defining component's fallback
+   * children into an explicit `insert <slotName>` on `instanceId` and returns `idRemap`.
+   */
+  async overridePcSlot(req: {
+    entry?: string;
+    instanceId: string;
+    slotName: string;
+    author?: string;
+  }): Promise<{
+    snapshot: StudioSessionSnapshot;
+    idRemap: Record<string, string>;
+  } | null> {
+    const res = await this.http(`${this.endpoint}/pc/override-slot`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(req),
+    });
+    if (!res.ok) return null;
+    const body = (await res.json()) as {
+      ok?: boolean;
+      snapshot?: StudioSessionSnapshot;
+      idRemap?: Record<string, string>;
+    };
+    if (!body.ok || !body.snapshot) return null;
+    return {
+      snapshot: body.snapshot,
+      idRemap: body.idRemap ?? {},
+    };
+  }
+
   /** List all `.pc` files, entrypoints, and the Project Graph Index (components, mixins, tokens, usedBy). */
   async listPcFiles(): Promise<PcFilesListing | null> {
     try {

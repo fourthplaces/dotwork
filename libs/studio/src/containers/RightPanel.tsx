@@ -84,6 +84,7 @@ export function RightPanel(props: {
   onDismissVariations?: () => void;
   onApplyMotionPreset?: (preset: MotionFeelPreset) => void;
   onPcLayerMutate?: (op: PcMutationOp, label?: string) => void;
+  onOverridePcSlot?: (instanceId: string, slotName: string) => void;
   pcProjectIndex?: PcProjectIndex | null;
   activePcPagePath?: string | null;
   onSelectPcPage?: (path: string, focusComponent?: string, focusNodeId?: string) => void;
@@ -117,6 +118,7 @@ export function RightPanel(props: {
   const coreMLAvailable = useDotwork((s) => s.stage.coreMLAvailable);
   const cutoutBusy = useDotwork((s) => s.stage.cutoutBusy);
   const pcEvaluatedNode = useDotwork((s) => s.stage.pcEvaluatedNode);
+  const pcInspectedNode = useDotwork((s) => s.stage.pcInspectedNode);
   const pcInterface = useDotwork((s) => s.stage.pcInterface);
   const pcTree = useDotwork((s) => s.session.pcTree);
   const stageRects = useDotwork((s) => s.stage.rects);
@@ -469,21 +471,53 @@ export function RightPanel(props: {
   const variantComboForEdit =
     activeStyleVariantCombo.length > 0 ? activeStyleVariantCombo : activeDocVariants;
 
-  const pcStyles: PcInspectorStyleItem[] = pcEvaluatedNode
-    ? Object.entries(pcEvaluatedNode.styles ?? {}).map(([property, val]) => {
+  const activePcNode = pcInspectedNode ?? pcEvaluatedNode;
+  const activePcSourceId = pcInspectedNode
+    ? (pcInspectedNode.sourceId ?? null)
+    : (pcEvaluatedNode?.sourceId ?? null);
+  const pcIsReadOnly = Boolean(pcInspectedNode?.isReadOnly);
+  const pcIsFallbackPreview = Boolean(pcInspectedNode?.isFallbackPreview);
+  const pcSlotInfo = pcInspectedNode?.slotInfo ?? null;
+  const pcTextValue =
+    pcInspectedNode?.text !== undefined && pcInspectedNode?.text !== null
+      ? formatPcValue(pcInspectedNode.text)
+      : null;
+  const pcWarnings = (pcInspectedNode?.warnings ?? []).map((w) => {
+    if (w.kind === 'duplicateInsert') {
+      return {
+        kind: w.kind,
+        message: `Duplicate insert "${w.slotName}" (renderer keeps the last insert).`,
+      };
+    }
+    if (w.kind === 'shadowedDirectChildren') {
+      return {
+        kind: w.kind,
+        message: 'Direct children are shadowed by an explicit `insert children` block.',
+      };
+    }
+    return {
+      kind: w.kind,
+      message: `Unknown slot "${w.slotName}" is not declared on this component.`,
+    };
+  });
+
+  const pcStyles: PcInspectorStyleItem[] = activePcNode
+    ? Object.entries(activePcNode.styles ?? {}).map(([property, val]) => {
         const cls = classifyPcOrigin(val);
         return {
           property,
           displayValue: formatPcValue(val),
           originKind: cls.kind,
           originSummary: cls.summary,
-          removable: val.origin.kind === 'baseStyle' || val.origin.kind === 'variantStyle',
+          removable:
+            !pcIsReadOnly &&
+            (val.origin.kind === 'baseStyle' || val.origin.kind === 'variantStyle'),
         };
       })
     : [];
 
-  const pcAttrs: PcInspectorAttrItem[] = pcEvaluatedNode
-    ? Object.entries(pcEvaluatedNode.args ?? {}).map(([name, val]) => {
+  const pcAttrs: PcInspectorAttrItem[] = activePcNode
+    ? Object.entries(activePcNode.args ?? {}).map(([name, val]) => {
         const cls = classifyPcOrigin(val);
         return {
           name,
@@ -504,8 +538,8 @@ export function RightPanel(props: {
     const out: PcInspectorUsedByItem[] = [];
     if (!activeEntryFile) return out;
     const selectedCompName =
-      pcTree?.nodes.find((n) => n.sourceId === pcEvaluatedNode?.sourceId)?.label ??
-      (pcEvaluatedNode?.tag && /^[A-Z]/.test(pcEvaluatedNode.tag) ? pcEvaluatedNode.tag : null);
+      pcTree?.nodes.find((n) => n.sourceId === activePcSourceId)?.label ??
+      (activePcNode?.tag && /^[A-Z]/.test(activePcNode.tag) ? activePcNode.tag : null);
 
     if (selectedCompName && effectivePcProjectIndex?.componentUsedBy) {
       const hits = effectivePcProjectIndex.componentUsedBy[`${activeEntryFile}::${selectedCompName}`];
@@ -524,17 +558,38 @@ export function RightPanel(props: {
   const pcTokenSuggestions = (pcInterface?.tokens ?? []).map((t) => t.name);
 
   const pcPropertiesNode =
-    (pcEvaluatedNode || pcUsedBy.length > 0) ? (
+    (activePcNode || pcUsedBy.length > 0) ? (
       <PcPropertiesPanel
-        nodeId={pcEvaluatedNode?.sourceId ?? null}
-        nodeName={pcEvaluatedNode?.name ?? ''}
-        nodeTag={pcEvaluatedNode?.tag ?? null}
+        nodeId={activePcSourceId}
+        nodeName={activePcNode?.name ?? ''}
+        nodeTag={activePcNode?.tag ?? null}
         activeVariantCombo={variantComboForEdit}
         frameBounds={isRootFrameSelection ? selectedFrameRect : null}
         styles={pcStyles}
         attributes={pcAttrs}
         usedBy={pcUsedBy}
         tokenSuggestions={pcTokenSuggestions}
+        isReadOnly={pcIsReadOnly}
+        isFallbackPreview={pcIsFallbackPreview}
+        slotInfo={pcSlotInfo}
+        textValue={pcTextValue}
+        warnings={pcWarnings}
+        onOverrideSlot={props.onOverridePcSlot}
+        onResetSlot={
+          props.onPcLayerMutate
+            ? (insertId, slotName) =>
+                props.onPcLayerMutate!({ op: 'deleteNode', nodeId: insertId }, `Reset ${slotName} slot`)
+            : undefined
+        }
+        onSetTextValue={
+          props.onPcLayerMutate && pcInspectedNode?.kind === 'text'
+            ? (textId, nextText) =>
+                props.onPcLayerMutate!(
+                  { op: 'setTextValue', textId, value: { kind: 'str', value: nextText } },
+                  'Edit text',
+                )
+            : undefined
+        }
         onRenameNode={
           props.onPcLayerMutate
             ? (nodeId, nextName) =>

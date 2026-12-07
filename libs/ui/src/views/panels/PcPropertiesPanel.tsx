@@ -35,6 +35,21 @@ export type PcInspectorFrameBounds = {
   height: number;
 };
 
+export type PcInspectorSlotInfo = {
+  slotName: string;
+  state: 'filled' | 'fallback' | 'empty' | 'unrendered';
+  ownerComponentName: string;
+  ownerInstanceSourceId: string;
+  explicitInsertId?: string | null;
+  canOverrideInInstance: boolean;
+  canClearSlot: boolean;
+};
+
+export type PcInspectorWarningItem = {
+  kind: string;
+  message: string;
+};
+
 export type PcPropertiesPanelProps = {
   nodeId: string | null;
   nodeName: string;
@@ -45,12 +60,20 @@ export type PcPropertiesPanelProps = {
   attributes: PcInspectorAttrItem[];
   usedBy: PcInspectorUsedByItem[];
   tokenSuggestions?: string[];
+  isReadOnly?: boolean;
+  isFallbackPreview?: boolean;
+  slotInfo?: PcInspectorSlotInfo | null;
+  textValue?: string | null;
+  warnings?: PcInspectorWarningItem[];
   onRenameNode?: (nodeId: string, nextName: string) => void;
   onSetFrameBounds?: (nodeId: string, bounds: PcInspectorFrameBounds) => void;
   onSetStyleDecl?: (nodeId: string, property: string, rawValue: string) => void;
   onRemoveStyleDecl?: (nodeId: string, property: string) => void;
   onSetAttr?: (nodeId: string, attrName: string, rawValue: string) => void;
   onRemoveAttr?: (nodeId: string, attrName: string) => void;
+  onSetTextValue?: (nodeId: string, nextText: string) => void;
+  onOverrideSlot?: (instanceId: string, slotName: string) => void;
+  onResetSlot?: (insertId: string, slotName: string) => void;
   onJumpToUsage?: (file: string, component?: string | null, nodeId?: string | null) => void;
 };
 
@@ -209,14 +232,31 @@ export function PcPropertiesPanel(props: PcPropertiesPanelProps) {
     attributes,
     usedBy,
     tokenSuggestions = [],
-    onRenameNode,
-    onSetFrameBounds,
-    onSetStyleDecl,
-    onRemoveStyleDecl,
-    onSetAttr,
-    onRemoveAttr,
+    isReadOnly = false,
+    isFallbackPreview = false,
+    slotInfo = null,
+    textValue = null,
+    warnings = [],
+    onRenameNode: rawOnRenameNode,
+    onSetFrameBounds: rawOnSetFrameBounds,
+    onSetStyleDecl: rawOnSetStyleDecl,
+    onRemoveStyleDecl: rawOnRemoveStyleDecl,
+    onSetAttr: rawOnSetAttr,
+    onRemoveAttr: rawOnRemoveAttr,
+    onSetTextValue: rawOnSetTextValue,
+    onOverrideSlot,
+    onResetSlot,
     onJumpToUsage,
   } = props;
+
+  // Enforce strict read-only boundary on fallback preview / shadow descendants (Copy-on-Write only)
+  const onRenameNode = isReadOnly ? undefined : rawOnRenameNode;
+  const onSetFrameBounds = isReadOnly ? undefined : rawOnSetFrameBounds;
+  const onSetStyleDecl = isReadOnly ? undefined : rawOnSetStyleDecl;
+  const onRemoveStyleDecl = isReadOnly ? undefined : rawOnRemoveStyleDecl;
+  const onSetAttr = isReadOnly ? undefined : rawOnSetAttr;
+  const onRemoveAttr = isReadOnly ? undefined : rawOnRemoveAttr;
+  const onSetTextValue = isReadOnly ? undefined : rawOnSetTextValue;
 
   const [ui, dispatch] = useReducer(pcPropsUiReducer, INITIAL_PC_PROPS_UI);
   const sameNode = ui.forNodeId === nodeId;
@@ -226,7 +266,7 @@ export function PcPropertiesPanel(props: PcPropertiesPanelProps) {
   const collapsedSections = ui.collapsedSections;
   const toggleSection = (key: string) => dispatch({ type: 'toggleSection', key });
 
-  if (!nodeId && usedBy.length === 0) return null;
+  if (!nodeId && !slotInfo && usedBy.length === 0) return null;
 
   const tokenListId = 'dw-pc-token-suggestions';
 
@@ -267,6 +307,117 @@ export function PcPropertiesPanel(props: PcPropertiesPanelProps) {
         </datalist>
       ) : null}
 
+      {/* Slot Context & Copy-on-Write Fallback Banner */}
+      {slotInfo || isReadOnly ? (
+        <div
+          data-testid="pc-slot-banner"
+          style={{
+            margin: '6px 10px 4px',
+            padding: '8px 10px',
+            borderRadius: 8,
+            border: '1px solid var(--dw-border, rgba(255,255,255,0.12))',
+            background: isFallbackPreview
+              ? 'rgba(139, 92, 246, 0.08)'
+              : 'rgba(255, 255, 255, 0.03)',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 6,
+            fontSize: 11,
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+            <span style={{ fontWeight: 600 }}>
+              {slotInfo
+                ? `${slotInfo.ownerComponentName}.${slotInfo.slotName}`
+                : 'Read-only Instance Shadow'}
+            </span>
+            {slotInfo ? (
+              <BadgePill tone="slot">
+                {slotInfo.state === 'fallback'
+                  ? 'Default'
+                  : slotInfo.state === 'filled'
+                    ? 'Filled'
+                    : slotInfo.state === 'empty'
+                      ? 'Empty'
+                      : 'Unrendered'}
+              </BadgePill>
+            ) : (
+              <BadgePill>Read-only</BadgePill>
+            )}
+          </div>
+          {isReadOnly ? (
+            <div style={{ opacity: 0.72, lineHeight: 1.4 }}>
+              {isFallbackPreview
+                ? 'Showing default slot content from the Main Component. Override in this instance to edit safely.'
+                : slotInfo
+                  ? 'Unfilled slot preview. Override in this instance to customize its content.'
+                  : 'This element belongs to the Main Component definition and is read-only here.'}
+            </div>
+          ) : null}
+          {slotInfo?.canOverrideInInstance && onOverrideSlot ? (
+            <button
+              type="button"
+              data-testid="pc-override-slot-btn"
+              onClick={() => onOverrideSlot(slotInfo.ownerInstanceSourceId, slotInfo.slotName)}
+              style={{
+                alignSelf: 'flex-start',
+                padding: '4px 9px',
+                borderRadius: 6,
+                border: '1px solid rgba(167, 139, 250, 0.45)',
+                background: 'rgba(139, 92, 246, 0.18)',
+                color: 'inherit',
+                fontSize: 11,
+                fontWeight: 500,
+                cursor: 'pointer',
+              }}
+            >
+              Override in this instance
+            </button>
+          ) : null}
+          {slotInfo?.canClearSlot && slotInfo.explicitInsertId && onResetSlot ? (
+            <button
+              type="button"
+              data-testid="pc-reset-slot-btn"
+              onClick={() => onResetSlot(slotInfo.explicitInsertId!, slotInfo.slotName)}
+              style={{
+                alignSelf: 'flex-start',
+                padding: '4px 9px',
+                borderRadius: 6,
+                border: '1px solid var(--dw-border, rgba(255,255,255,0.16))',
+                background: 'rgba(255, 255, 255, 0.05)',
+                color: 'inherit',
+                fontSize: 11,
+                cursor: 'pointer',
+              }}
+            >
+              Reset to default
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+
+      {/* Node-scoped Slot / AST Warnings */}
+      {warnings.length > 0 ? (
+        <div
+          data-testid="pc-node-warnings"
+          style={{
+            margin: '4px 10px',
+            padding: '6px 9px',
+            borderRadius: 7,
+            border: '1px solid rgba(245, 158, 11, 0.35)',
+            background: 'rgba(245, 158, 11, 0.08)',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 4,
+            fontSize: 11,
+          }}
+        >
+          {warnings.map((w, idx) => (
+            <div key={`${w.kind}-${idx}`}>{w.message}</div>
+          ))}
+        </div>
+      ) : null}
+
       {/* Node Identity & Frame Bounds */}
       {nodeId ? (
         <SidebarSectionPanel
@@ -292,6 +443,24 @@ export function PcPropertiesPanel(props: PcPropertiesPanelProps) {
               </span>
             )}
           </div>
+
+          {textValue !== null ? (
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <span style={{ width: 52, fontSize: 11, opacity: 0.65, flexShrink: 0 }}>Text</span>
+              {onSetTextValue ? (
+                <InlineValueInput
+                  value={textValue}
+                  placeholder="Text content"
+                  testId="pc-prop-text-input"
+                  onCommit={(next) => onSetTextValue(nodeId, next)}
+                />
+              ) : (
+                <span style={{ fontSize: 11, opacity: 0.85, wordBreak: 'break-word' }}>
+                  {textValue}
+                </span>
+              )}
+            </div>
+          ) : null}
 
           {frameBounds && onSetFrameBounds ? (
             <div

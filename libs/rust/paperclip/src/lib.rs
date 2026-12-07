@@ -18,6 +18,7 @@ pub mod expand;
 pub mod graph_mutate;
 pub mod index;
 pub mod infer;
+pub mod inspect;
 pub mod mutate;
 pub mod outline;
 pub mod parser;
@@ -74,6 +75,7 @@ pub use infer::{
     InferredProp, InferredSlot, InferredToken, InferredTransition, InferredType, InferredVariant,
     PropConstraints, PropUsage, TokenDependent, TypeOrigin,
 };
+pub use inspect::{inspect_node, InspectedNode, InspectedSlotInfo};
 pub use mutate::{apply_mutation, apply_mutation_with_inverse, MovePosition, MutationOp};
 pub use outline::{outline_graph, AstOutline, OutlineOptions};
 pub use parser::{parse_document, parse_document_streaming, ParseError};

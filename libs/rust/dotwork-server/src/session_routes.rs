@@ -135,6 +135,14 @@ pub fn session_routes_inner(store: Arc<SessionStore>) -> Router {
         )
         .route("/api/dotwork/sessions/{id}/pc/eval", post(eval_pc_node))
         .route(
+            "/api/dotwork/sessions/{id}/pc/inspect",
+            get(inspect_pc_node),
+        )
+        .route(
+            "/api/dotwork/sessions/{id}/pc/override-slot",
+            post(override_pc_slot),
+        )
+        .route(
             "/api/dotwork/sessions/{id}/pc/canvas",
             post(create_canvas_pc),
         )
@@ -1511,6 +1519,79 @@ async fn eval_pc_node(
             "ok": true,
             "sessionId": id,
             "evaluated": evaluated,
+        })),
+        Err(e) => err_json(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PcInspectQuery {
+    entry: Option<String>,
+    virt_id: String,
+    variants: Option<String>,
+}
+
+async fn inspect_pc_node(
+    State(store): State<Arc<SessionStore>>,
+    Path(id): Path<String>,
+    Query(q): Query<PcInspectQuery>,
+) -> Response {
+    let active_variants: Vec<String> = q
+        .variants
+        .as_deref()
+        .map(|raw| {
+            raw.split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    match store.pc_inspect_node(&id, q.entry.as_deref(), &q.virt_id, &active_variants) {
+        Ok(inspected) => ok_json(json!({
+            "ok": true,
+            "sessionId": id,
+            "inspected": inspected,
+        })),
+        Err(e) => err_json(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn override_pc_slot(
+    State(store): State<Arc<SessionStore>>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Response {
+    let val: Value = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(e) => return err_json(StatusCode::BAD_REQUEST, format!("Invalid JSON: {e}")),
+    };
+    let Some(instance_id) = val.get("instanceId").and_then(Value::as_str) else {
+        return err_json(StatusCode::BAD_REQUEST, "Missing \"instanceId\".");
+    };
+    let Some(slot_name) = val.get("slotName").and_then(Value::as_str) else {
+        return err_json(StatusCode::BAD_REQUEST, "Missing \"slotName\".");
+    };
+    let entry = val
+        .get("entry")
+        .or_else(|| val.get("path"))
+        .and_then(Value::as_str);
+    let author = val
+        .get("author")
+        .and_then(Value::as_str)
+        .unwrap_or("designer");
+    match store.pc_override_slot_with_fallback(&id, entry, instance_id, slot_name, author) {
+        Ok((rev, outcome, id_remap)) => ok_json(json!({
+            "ok": true,
+            "sessionId": id,
+            "rev": rev,
+            "snapshot": outcome.snapshot,
+            "idRemap": id_remap,
+            "diagnostics": outcome.diagnostics,
+            "hotReloaded": outcome.hot_reloaded,
+            "htmlPatches": outcome.html_patches,
+            "htmlPatchesByCanvas": outcome.html_patches_by_canvas,
         })),
         Err(e) => err_json(StatusCode::BAD_REQUEST, e),
     }

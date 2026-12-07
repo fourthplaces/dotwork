@@ -653,6 +653,32 @@ export const stageReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) =
       st.pcEvaluatedNode = event.pcEvaluatedNode;
       return;
     }
+    case 'stage/pcInspectedSynced': {
+      const prev = st.pcInspectedNode;
+      const next = event.pcInspectedNode;
+      if (
+        prev &&
+        next &&
+        prev.virtId === next.virtId &&
+        prev.revision > 0 &&
+        next.revision > 0 &&
+        next.revision < prev.revision
+      ) {
+        return;
+      }
+      st.pcInspectedNode = next;
+      st.pcEvaluatedNode = next
+        ? {
+            sourceId: next.sourceId ?? next.virtId,
+            tag: next.tag,
+            name: next.name ?? undefined,
+            args: next.args,
+            styles: next.styles,
+            resolvedTokens: next.resolvedTokens,
+          }
+        : null;
+      return;
+    }
     case 'stage/pcDiagnosticsSynced': {
       st.pcDiagnostics = event.diagnostics;
       return;
