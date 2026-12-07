@@ -1,13 +1,17 @@
 // Room domain engine — single responsibility: synchronize outbound Room thread/comment/reply
-// actions (pin creation, pin replies, pin resolve/reopen) with the session server.
-// Inbound updates arrive exclusively through cursor-resumable Room LiveViews (`notes/roomSynced`).
+// actions (pin creation, pin replies, pin resolve/reopen) AND inbound cursor-resumable Room
+// Thread / Message LiveViews (`notes/roomSynced`) with the session server.
 
+import { watchLiveView } from '../../session/liveViews.ts';
 import type { EngineCreator } from '@fourthplaces/machine';
 import type { DotworkState } from '../../app/state.ts';
 import type { DotworkEvent } from '../../app/events.ts';
-import type { ThreadAnchor } from '../../session/types.ts';
+import type { DotworkSessionClient } from '../../session/client.ts';
+import type { RoomMessage, RoomThread, ThreadAnchor } from '../../session/types.ts';
 
 export type RoomEngineDeps = {
+  sessionClient?: DotworkSessionClient | null;
+  getProjectId?: () => string;
   onRoomCreateThread?: (req: {
     id: string;
     anchor: ThreadAnchor | null;
@@ -26,9 +30,43 @@ export type RoomEngineDeps = {
 };
 
 export const roomEngine: EngineCreator<DotworkState, DotworkEvent, RoomEngineDeps> = (
-  { getState },
+  { dispatch, getState },
   deps,
 ) => {
+  let disposed = false;
+  let unsubThreads: (() => void) | null = null;
+  let unsubMessages: (() => void) | null = null;
+
+  const client = deps.sessionClient ?? null;
+  if (client) {
+    let latestThreads: RoomThread[] = [];
+    let latestMessages: RoomMessage[] = [];
+    const dispatchRoomSync = () => {
+      if (disposed) return;
+      const projectId = deps.getProjectId?.() ?? getState().workspace.openProjectId ?? '';
+      if (!projectId) return;
+      dispatch({
+        type: 'notes/roomSynced',
+        projectId,
+        threads: latestThreads,
+        messages: latestMessages,
+      });
+    };
+
+    unsubThreads = watchLiveView(client.roomThreadsLiveView(), {}, {
+      onSnapshot: (snap) => {
+        latestThreads = Array.isArray(snap.value) ? snap.value : [];
+        dispatchRoomSync();
+      },
+    });
+    unsubMessages = watchLiveView(client.roomMessagesLiveView(), {}, {
+      onSnapshot: (snap) => {
+        latestMessages = Array.isArray(snap.value) ? snap.value : [];
+        dispatchRoomSync();
+      },
+    });
+  }
+
   return {
     handleEvent(event) {
       if (event.type === 'ui/pinSubmitted' && deps.onRoomCreateThread) {
@@ -46,8 +84,10 @@ export const roomEngine: EngineCreator<DotworkState, DotworkEvent, RoomEngineDep
             text: event.text,
             messageId,
           })
-          .catch(() => {
-            /* LiveView remains authoritative; surfaced via session error boundary if unreachable */
+          .catch((err) => {
+            if (typeof console !== 'undefined' && console.warn) {
+              console.warn('[roomEngine] createThread failed', err);
+            }
           });
         return;
       }
@@ -58,7 +98,11 @@ export const roomEngine: EngineCreator<DotworkState, DotworkEvent, RoomEngineDep
             threadId: event.threadId,
             resolved: event.resolved,
           })
-          .catch(() => {});
+          .catch((err) => {
+            if (typeof console !== 'undefined' && console.warn) {
+              console.warn('[roomEngine] resolveThread failed', err);
+            }
+          });
         return;
       }
 
@@ -75,9 +119,20 @@ export const roomEngine: EngineCreator<DotworkState, DotworkEvent, RoomEngineDep
               text: event.text,
               messageId: `msg-${event.id}`,
             })
-            .catch(() => {});
+            .catch((err) => {
+              if (typeof console !== 'undefined' && console.warn) {
+                console.warn('[roomEngine] postMessage failed', err);
+              }
+            });
         }
       }
+    },
+    dispose() {
+      disposed = true;
+      unsubThreads?.();
+      unsubMessages?.();
+      unsubThreads = null;
+      unsubMessages = null;
     },
   };
 };

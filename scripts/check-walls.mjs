@@ -392,7 +392,7 @@ for (const f of all) {
     const isMain =
       f.rel === 'libs/studio/src/DotworkStudio.tsx' ||
       f.rel === 'designers/dotwork-web/app/src/main.tsx';
-    const isEngine = /^(libs\/studio|designers\/dotwork-web\/app)\/src\/domains\/[^/]+\/(engine|loader)\.ts$/.test(f.rel);
+    const isEngine = /^(libs\/studio|designers\/dotwork-web\/app)\/src\/domains\/[^/]+\/([a-zA-Z]*[Ee]ngine|loader)\.ts$/.test(f.rel);
     const domainMatch = f.rel.match(/^(?:libs\/studio|designers\/dotwork-web\/app)\/src\/domains\/([^/]+)\//);
     const domainName = domainMatch ? domainMatch[1] : null;
     const isPureDomainFile =
@@ -483,7 +483,7 @@ for (const f of all) {
       }
       // Wall 12 (SRP & Truth-of-Origin): an engine may ONLY dispatch events in its own domain namespace
       // (window engine may also dispatch ui/* for physical keyboard acts)
-      if (f.rel.endsWith('/engine.ts') && domainName) {
+      if (/[Ee]ngine\.ts$/.test(f.rel) && domainName) {
         for (const m of f.code.matchAll(/dispatch\(\s*\{[\s\S]{0,160}?\btype:\s*['"]([a-z]+)\/([A-Za-z]+)['"]/g)) {
           const ns = m[1];
           const allowed = ns === domainName || (domainName === 'window' && ns === 'ui');
@@ -506,7 +506,7 @@ const dispatchSources = dotworkSrc.filter(
     !/domains\/[^/]+\/(events|reducer)\.ts$/.test(f.rel) &&
     !f.rel.endsWith('/src/app/events.ts'),
 );
-const eventReaders = dotworkSrc.filter((f) => /domains\/[^/]+\/(reducer|engine)\.ts$/.test(f.rel));
+const eventReaders = dotworkSrc.filter((f) => /domains\/[^/]+\/(reducer|[a-zA-Z]*[Ee]ngine)\.ts$/.test(f.rel));
 
 for (const ef of eventFiles) {
   const types = [...new Set([...ef.code.matchAll(/\btype:\s*'([a-z]+\/[A-Za-z]+)'/g)].map((m) => m[1]))];

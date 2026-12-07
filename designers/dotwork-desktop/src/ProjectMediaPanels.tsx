@@ -1,18 +1,15 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { invoke } from '@tauri-apps/api/core';
-import {
-  RenderEngineRegistry,
-  type EngineCapabilities,
-  type NodeRect,
-  type StageHost,
-} from '@dotwork/stage-protocol';
-import {
-  htmlEnginePlugin,
-  type HtmlCssOutput,
-  type HtmlPatch,
-} from '@dotwork/html-host';
+import React, { useCallback, useEffect, useRef } from 'react';
+import type { EngineCapabilities } from '@dotwork/stage-protocol';
+import { htmlEnginePlugin } from '@dotwork/html-host';
 import { skinEnginePlugin } from '@dotwork/render-host';
 import { brushworkEnginePlugin } from '@dotwork/particle-host';
+import { useInlineMachine, useRecipe } from '@dotwork/studio';
+import {
+  INITIAL_PROJECT_DRAWER_STATE,
+  projectDrawerEngine,
+  projectDrawerRecipe,
+  selectActivePcTarget,
+} from './machine/projectDrawerMachine.ts';
 
 export type SourceRole =
   | 'subject'
@@ -357,11 +354,18 @@ export const MediaStylePickerModal: React.FC<{
     styleSuggestions.options.find((o) => o.recommended)?.id ??
     styleSuggestions.options[0]?.id ??
     '';
-  const [selectedStyle, setSelectedStyle] = useState<string>(recommended);
+  const [pickerState, dispatchPicker] = useRecipe<
+    { pickedStyle: string | null },
+    { type: 'ui/stylePicked'; styleId: string }
+  >((draft, event) => {
+    if (event.type === 'ui/stylePicked') draft.pickedStyle = event.styleId;
+  }, { pickedStyle: null });
 
-  useEffect(() => {
-    setSelectedStyle(recommended);
-  }, [recommended]);
+  const selectedStyle =
+    pickerState.pickedStyle &&
+    styleSuggestions.options.some((o) => o.id === pickerState.pickedStyle)
+      ? pickerState.pickedStyle
+      : recommended;
 
   const thumbUrls = sources
     .map((src) => previewUrlForSource(opened.endpoint, src))
@@ -469,7 +473,7 @@ export const MediaStylePickerModal: React.FC<{
                 key={opt.id}
                 type="button"
                 className={`desk-style-visual-card ${isSelected ? 'active' : ''}`}
-                onClick={() => setSelectedStyle(opt.id)}
+                onClick={() => dispatchPicker({ type: 'ui/stylePicked', styleId: opt.id })}
               >
                 <div className="desk-style-preview-wrap">
                   <StyleVisualPreview
@@ -572,243 +576,80 @@ export const ProjectContextDrawer: React.FC<{
   onError,
   onClose,
 }) => {
-  const [section, setSection] = useState<'sources' | 'pc' | 'log'>('sources');
-  const [sources, setSources] = useState<ProjectSourceItem[]>([]);
-  const [suggestions, setSuggestions] = useState<StyleSuggestionSet | null>(null);
-  const [pcEntries, setPcEntries] = useState<PcEntrypoint[]>([]);
-  const [pcFiles, setPcFiles] = useState<Record<string, string>>({});
-  const [pcIndex, setPcIndex] = useState<PcIndexSummary | null>(null);
-  const [activePcPath, setActivePcPath] = useState<string>('');
-  const [pcDraft, setPcDraft] = useState<string>('');
-  const [pcDirty, setPcDirty] = useState(false);
-  const [pcDiagnostics, setPcDiagnostics] = useState<PcDiagnostic[]>([]);
-  const [messages, setMessages] = useState<ConversationMessage[]>([]);
-  const [historyEntries, setHistoryEntries] = useState<HistoryCheckpointItem[]>([]);
-  const [historyCursor, setHistoryCursor] = useState(0);
-  const [canUndo, setCanUndo] = useState(false);
-  const [canRedo, setCanRedo] = useState(false);
-  const [noteText, setNoteText] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [htmlRects, setHtmlRects] = useState<Record<string, NodeRect>>({});
-  const [htmlVariants, setHtmlVariants] = useState<Record<string, boolean>>({});
-  const [htmlVariantNames, setHtmlVariantNames] = useState<string[]>([]);
-  const [htmlPatchCount, setHtmlPatchCount] = useState<number>(0);
   const htmlContainerRef = useRef<HTMLDivElement | null>(null);
-  const htmlHostRef = useRef<StageHost | null>(null);
+  const propsRef = useRef({
+    tab,
+    onStyleApplied,
+    onHistoryRestored,
+    onPcHotReloaded,
+    onNotify,
+    onError,
+  });
+  propsRef.current = {
+    tab,
+    onStyleApplied,
+    onHistoryRestored,
+    onPcHotReloaded,
+    onNotify,
+    onError,
+  };
 
-  const activePcTarget = pcEntries.find((e) => e.path === activePcPath)?.target ?? 'any';
+  const [state, dispatch] = useInlineMachine({
+    recipe: projectDrawerRecipe,
+    engines: [projectDrawerEngine],
+    initialState: INITIAL_PROJECT_DRAWER_STATE,
+    deps: {
+      getTab: () => propsRef.current.tab,
+      getHtmlContainer: () => htmlContainerRef.current,
+      onStyleApplied: (updated) => propsRef.current.onStyleApplied(updated),
+      onHistoryRestored: (snap) => propsRef.current.onHistoryRestored?.(snap),
+      onPcHotReloaded: () => propsRef.current.onPcHotReloaded(),
+      onNotify: (msg) => propsRef.current.onNotify(msg),
+      onError: (msg) => propsRef.current.onError(msg),
+    },
+  });
 
+  // Forward external refresh signals from Desktop's global store into the scoped drawer machine.
+  const mountedRefreshRef = useRef(refreshToken);
   useEffect(() => {
-    if (section !== 'pc' || activePcTarget !== 'html' || !activePcPath) {
-      htmlHostRef.current?.dispose();
-      htmlHostRef.current = null;
-      return;
-    }
-    const container = htmlContainerRef.current;
-    if (!container) return;
+    if (mountedRefreshRef.current === refreshToken) return;
+    mountedRefreshRef.current = refreshToken;
+    dispatch({ type: 'ui/refreshRequested' });
+  }, [refreshToken, dispatch]);
 
-    const registry = new RenderEngineRegistry()
-      .register(htmlEnginePlugin)
-      .register(skinEnginePlugin)
-      .register(brushworkEnginePlugin);
-    const host = registry.createHost('html');
-    if (!host) return;
-    htmlHostRef.current = host;
+  const setHtmlContainer = useCallback(
+    (el: HTMLDivElement | null) => {
+      if (htmlContainerRef.current === el) return;
+      htmlContainerRef.current = el;
+      dispatch({ type: 'ui/htmlSurfaceChanged', mounted: Boolean(el) });
+    },
+    [dispatch],
+  );
 
-    const unsub = host.subscribe((fact) => {
-      if (fact.kind === 'nodeRectsUpdated') {
-        setHtmlRects(fact.rects);
-      }
-    });
-    host.authoring?.attachSurfaceElement?.('pc-preview', container);
-
-    let cancelled = false;
-    fetch(`${tab.endpoint}/pc-compile/${activePcPath}`)
-      .then((r) => r.json())
-      .then((res) => {
-        if (cancelled || !res.ok || !res.compiled?.payload) return;
-        const payload = res.compiled.payload as HtmlCssOutput;
-        const names = new Set<string>();
-        for (const comp of payload.components ?? []) {
-          for (const v of comp.variants ?? []) {
-            const name = typeof v['name'] === 'string' ? (v['name'] as string) : null;
-            if (name) names.add(name);
-          }
-        }
-        setHtmlVariantNames(Array.from(names));
-        setHtmlPatchCount(0);
-        if (Array.isArray(res.compiled.diagnostics)) {
-          setPcDiagnostics(res.compiled.diagnostics);
-        }
-        host.send({ kind: 'applyPayload', payload });
-      })
-      .catch(() => {});
-
-    return () => {
-      cancelled = true;
-      unsub();
-      host.dispose();
-      if (htmlHostRef.current === host) htmlHostRef.current = null;
-    };
-  }, [section, activePcTarget, activePcPath, tab.endpoint]);
-
-  const loadAll = useCallback(async () => {
-    try {
-      const [srcRes, pcRes, convRes, histRes] = await Promise.all([
-        fetch(`${tab.endpoint}/sources`).then((r) => r.json()),
-        fetch(`${tab.endpoint}/pc`).then((r) => r.json()),
-        fetch(`${tab.endpoint}/conversations/main`).then((r) => r.json()),
-        fetch(`${tab.endpoint}/history`).then((r) => r.json()),
-      ]);
-      if (srcRes.ok) {
-        setSources(srcRes.sources ?? []);
-        setSuggestions(srcRes.styleSuggestions ?? null);
-      }
-      if (pcRes.ok) {
-        const entries: PcEntrypoint[] = pcRes.entries ?? [];
-        const files: Record<string, string> = pcRes.files ?? {};
-        setPcEntries(entries);
-        setPcFiles(files);
-        setPcIndex(pcRes.index ?? null);
-        const keys = Object.keys(files);
-        if (keys.length > 0 && (!activePcPath || !(activePcPath in files))) {
-          const preferred = entries.find((e) => e.active)?.path ?? keys[0];
-          setActivePcPath(preferred);
-          setPcDraft(files[preferred] ?? '');
-          setPcDirty(false);
-        }
-      }
-      if (convRes.ok) {
-        setMessages(convRes.messages ?? []);
-      }
-      if (histRes.ok && histRes.history) {
-        setHistoryEntries(histRes.history.entries ?? []);
-        setHistoryCursor(histRes.history.cursor ?? 0);
-        setCanUndo(Boolean(histRes.history.canUndo));
-        setCanRedo(Boolean(histRes.history.canRedo));
-      }
-    } catch (err) {
-      onError(err instanceof Error ? err.message : String(err));
-    }
-  }, [tab.endpoint, activePcPath, onError]);
-
-  useEffect(() => {
-    void loadAll();
-  }, [loadAll, refreshToken]);
-
-  const handleAddMedia = async () => {
-    try {
-      setBusy(true);
-      const res = await invoke<Record<string, unknown> | null>('pick_add_media_to_session', {
-        sessionId: tab.sessionId,
-        path: tab.path,
-      });
-      if (res) {
-        await loadAll();
-        onNotify('Added inspiration media to project');
-      }
-    } catch (err) {
-      onError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleRoleChange = async (sourceId: string, role: SourceRole) => {
-    try {
-      await fetch(`${tab.endpoint}/sources/${encodeURIComponent(sourceId)}/role`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ role }),
-      });
-      await loadAll();
-    } catch (err) {
-      onError(err instanceof Error ? err.message : String(err));
-    }
-  };
-
-  const handleSavePc = async () => {
-    if (!activePcPath) return;
-    try {
-      setBusy(true);
-      const res = await fetch(`${tab.endpoint}/pc/${activePcPath}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ content: pcDraft, author: 'designer' }),
-      }).then((r) => r.json());
-      if (!res.ok) {
-        onError(res.error ?? 'Failed to save .pc file');
-        return;
-      }
-      setPcDiagnostics(Array.isArray(res.diagnostics) ? res.diagnostics : []);
-      if (htmlHostRef.current && Array.isArray(res.htmlPatches)) {
-        htmlHostRef.current.send({
-          kind: 'applyPatches',
-          patches: res.htmlPatches as HtmlPatch[],
-        });
-        setHtmlPatchCount((c) => c + (res.htmlPatches as HtmlPatch[]).length);
-      } else if (
-        htmlHostRef.current &&
-        res.htmlPatchesByCanvas &&
-        activePcPath &&
-        Array.isArray(res.htmlPatchesByCanvas[activePcPath])
-      ) {
-        const canvasPatches = res.htmlPatchesByCanvas[activePcPath] as HtmlPatch[];
-        htmlHostRef.current.send({ kind: 'applyPatches', patches: canvasPatches });
-        setHtmlPatchCount((c) => c + canvasPatches.length);
-      } else if (htmlHostRef.current && res.htmlOutput) {
-        htmlHostRef.current.send({
-          kind: 'applyPayload',
-          payload: res.htmlOutput as HtmlCssOutput,
-        });
-      }
-      if (tab.path.endsWith('.dotproj')) {
-        await invoke('gallery_save', {
-          sessionId: tab.sessionId,
-          path: tab.path,
-          previewPngBase64: null,
-        });
-      }
-      setPcDirty(false);
-      await loadAll();
-      if (res.hotReloaded) {
-        onPcHotReloaded();
-        onNotify(`Saved & hot-reloaded pc/${activePcPath}`);
-      } else {
-        onNotify(`Saved pc/${activePcPath}`);
-      }
-    } catch (err) {
-      onError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleAppendNote = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const trimmed = noteText.trim();
-    if (!trimmed) return;
-    try {
-      const res = await fetch(`${tab.endpoint}/conversations/main`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ role: 'user', author: 'Designer', text: trimmed }),
-      }).then((r) => r.json());
-      if (res.ok) {
-        setNoteText('');
-        if (tab.path.endsWith('.dotproj')) {
-          await invoke('gallery_save', {
-            sessionId: tab.sessionId,
-            path: tab.path,
-            previewPngBase64: null,
-          });
-        }
-        await loadAll();
-      }
-    } catch (err) {
-      onError(err instanceof Error ? err.message : String(err));
-    }
-  };
+  const activePcTarget = selectActivePcTarget(state);
+  const {
+    section,
+    sources,
+    suggestions,
+    pcEntries,
+    pcFiles,
+    pcIndex,
+    activePcPath,
+    pcDraft,
+    pcDirty,
+    pcDiagnostics,
+    messages,
+    historyEntries,
+    historyCursor,
+    canUndo,
+    canRedo,
+    noteText,
+    busy,
+    htmlRects,
+    htmlVariants,
+    htmlVariantNames,
+    htmlPatchCount,
+  } = state;
 
   const availableEngines: EngineCapabilities[] =
     engines && engines.length > 0
@@ -819,94 +660,6 @@ export const ProjectContextDrawer: React.FC<{
           htmlEnginePlugin.capabilities,
         ];
   const engineByTarget = new Map(availableEngines.map((e) => [e.targetId, e]));
-
-  const handleCreateCanvas = async (target: string) => {
-    try {
-      setBusy(true);
-      const res = await fetch(`${tab.endpoint}/pc/canvas`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ target, author: 'designer' }),
-      }).then((r) => r.json());
-      if (!res.ok) {
-        onError(res.error ?? 'Failed to create canvas');
-        return;
-      }
-      if (tab.path.endsWith('.dotproj')) {
-        await invoke('gallery_save', {
-          sessionId: tab.sessionId,
-          path: tab.path,
-          previewPngBase64: null,
-        });
-      }
-      await loadAll();
-      if (typeof res.path === 'string') {
-        const readRes = await fetch(`${tab.endpoint}/pc/${res.path}`).then((r) => r.json());
-        setActivePcPath(res.path);
-        setPcDraft(readRes.ok ? readRes.content : '');
-        setPcDirty(false);
-        setPcDiagnostics(Array.isArray(res.diagnostics) ? res.diagnostics : []);
-      }
-      onNotify(`Created ${res.path} (${target})`);
-    } catch (err) {
-      onError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleApplyStyle = async (styleId: string) => {
-    try {
-      setBusy(true);
-      const updated = await invoke<OpenedTabInfo>('project_apply_style_and_save', {
-        sessionId: tab.sessionId,
-        path: tab.path,
-        styleId,
-      });
-      onStyleApplied(updated);
-      await loadAll();
-      onNotify(`Synthesized ${styleId}`);
-    } catch (err) {
-      onError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleHistoryAction = async (
-    action: 'undo' | 'redo' | 'restore',
-    checkpointId?: string,
-  ) => {
-    try {
-      setBusy(true);
-      const url =
-        action === 'undo'
-          ? `${tab.endpoint}/history/undo`
-          : action === 'redo'
-            ? `${tab.endpoint}/history/redo`
-            : `${tab.endpoint}/history/restore`;
-      const res = await fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: action === 'restore' ? JSON.stringify({ checkpointId }) : '{}',
-      }).then((r) => r.json());
-      if (!res.ok) {
-        onError(res.error ?? 'Failed to restore history');
-        return;
-      }
-      if (res.snapshot) {
-        onHistoryRestored?.(res.snapshot);
-      }
-      await loadAll();
-      if (res.restored?.label) {
-        onNotify(`Restored: ${res.restored.label}`);
-      }
-    } catch (err) {
-      onError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(false);
-    }
-  };
 
   return (
     <div className="desk-export-backdrop" onClick={onClose}>
@@ -933,21 +686,21 @@ export const ProjectContextDrawer: React.FC<{
           <button
             type="button"
             className={`desk-drawer-tab ${section === 'sources' ? 'active' : ''}`}
-            onClick={() => setSection('sources')}
+            onClick={() => dispatch({ type: 'ui/sectionSelected', section: 'sources' })}
           >
             Sources ({sources.length})
           </button>
           <button
             type="button"
             className={`desk-drawer-tab ${section === 'pc' ? 'active' : ''}`}
-            onClick={() => setSection('pc')}
+            onClick={() => dispatch({ type: 'ui/sectionSelected', section: 'pc' })}
           >
             Paperclip ({Object.keys(pcFiles).length})
           </button>
           <button
             type="button"
             className={`desk-drawer-tab ${section === 'log' ? 'active' : ''}`}
-            onClick={() => setSection('log')}
+            onClick={() => dispatch({ type: 'ui/sectionSelected', section: 'log' })}
           >
             History & Log ({Math.max(0, historyEntries.length - 1)})
           </button>
@@ -961,7 +714,7 @@ export const ProjectContextDrawer: React.FC<{
                 type="button"
                 className="desk-mini-pill active"
                 disabled={busy}
-                onClick={() => void handleAddMedia()}
+                onClick={() => dispatch({ type: 'ui/addMediaRequested' })}
               >
                 + Add Media…
               </button>
@@ -999,7 +752,13 @@ export const ProjectContextDrawer: React.FC<{
                           <select
                             className="desk-role-select"
                             value={src.role}
-                            onChange={(e) => void handleRoleChange(src.id, e.target.value as SourceRole)}
+                            onChange={(e) =>
+                              dispatch({
+                                type: 'ui/roleChangeRequested',
+                                sourceId: src.id,
+                                role: e.target.value as SourceRole,
+                              })
+                            }
                           >
                             {ROLE_OPTIONS.map((r) => (
                               <option key={r.value} value={r.value}>
@@ -1025,7 +784,7 @@ export const ProjectContextDrawer: React.FC<{
                       type="button"
                       className="desk-export-fmt"
                       disabled={busy}
-                      onClick={() => void handleApplyStyle(opt.id)}
+                      onClick={() => dispatch({ type: 'ui/applyStyleRequested', styleId: opt.id })}
                       title={opt.description}
                     >
                       {opt.label}
@@ -1052,7 +811,9 @@ export const ProjectContextDrawer: React.FC<{
                     type="button"
                     className="desk-mini-pill"
                     disabled={busy}
-                    onClick={() => void handleCreateCanvas(eng.targetId)}
+                    onClick={() =>
+                      dispatch({ type: 'ui/createCanvasRequested', target: eng.targetId })
+                    }
                   >
                     + {eng.categoryLabel ?? eng.label}
                   </button>
@@ -1079,11 +840,7 @@ export const ProjectContextDrawer: React.FC<{
                         key={p}
                         type="button"
                         className={`desk-mini-pill ${activePcPath === p ? 'active' : ''}`}
-                        onClick={() => {
-                          setActivePcPath(p);
-                          setPcDraft(pcFiles[p] ?? '');
-                          setPcDirty(false);
-                        }}
+                        onClick={() => dispatch({ type: 'ui/pcFileSelected', path: p })}
                       >
                         {p}
                         {badge ? <span className="desk-pc-target-tag">{badge}</span> : null}
@@ -1106,14 +863,7 @@ export const ProjectContextDrawer: React.FC<{
                               key={v}
                               type="button"
                               className={`desk-mini-pill ${on ? 'active' : ''}`}
-                              onClick={() => {
-                                const next = { ...htmlVariants, [v]: !on };
-                                setHtmlVariants(next);
-                                htmlHostRef.current?.send({
-                                  kind: 'setVariants',
-                                  variants: next,
-                                });
-                              }}
+                              onClick={() => dispatch({ type: 'ui/htmlVariantToggled', name: v })}
                             >
                               {v}
                             </button>
@@ -1121,17 +871,14 @@ export const ProjectContextDrawer: React.FC<{
                         })}
                       </div>
                     </div>
-                    <div ref={htmlContainerRef} className="desk-pc-html-surface" />
+                    <div ref={setHtmlContainer} className="desk-pc-html-surface" />
                   </div>
                 ) : null}
                 <textarea
                   className="desk-pc-editor"
                   value={pcDraft}
                   spellCheck={false}
-                  onChange={(e) => {
-                    setPcDraft(e.target.value);
-                    setPcDirty(true);
-                  }}
+                  onChange={(e) => dispatch({ type: 'ui/pcDraftEdited', draft: e.target.value })}
                 />
                 {pcDiagnostics.length > 0 ? (
                   <div className="desk-pc-diags">
@@ -1154,7 +901,7 @@ export const ProjectContextDrawer: React.FC<{
                     type="button"
                     className="desk-btn-primary"
                     disabled={!pcDirty || busy}
-                    onClick={() => void handleSavePc()}
+                    onClick={() => dispatch({ type: 'ui/pcSaveRequested' })}
                   >
                     Save pc/{activePcPath}
                   </button>
@@ -1175,7 +922,7 @@ export const ProjectContextDrawer: React.FC<{
                   type="button"
                   className="desk-mini-pill"
                   disabled={!canUndo || busy}
-                  onClick={() => void handleHistoryAction('undo')}
+                  onClick={() => dispatch({ type: 'ui/historyActionRequested', action: 'undo' })}
                 >
                   Undo
                 </button>
@@ -1183,7 +930,7 @@ export const ProjectContextDrawer: React.FC<{
                   type="button"
                   className="desk-mini-pill"
                   disabled={!canRedo || busy}
-                  onClick={() => void handleHistoryAction('redo')}
+                  onClick={() => dispatch({ type: 'ui/historyActionRequested', action: 'redo' })}
                 >
                   Redo
                 </button>
@@ -1210,7 +957,13 @@ export const ProjectContextDrawer: React.FC<{
                           type="button"
                           className="desk-mini-pill"
                           disabled={busy}
-                          onClick={() => void handleHistoryAction('restore', cp.id)}
+                          onClick={() =>
+                            dispatch({
+                              type: 'ui/historyActionRequested',
+                              action: 'restore',
+                              checkpointId: cp.id,
+                            })
+                          }
                         >
                           Restore
                         </button>
@@ -1247,13 +1000,19 @@ export const ProjectContextDrawer: React.FC<{
                 ))
               )}
             </div>
-            <form className="desk-log-form" onSubmit={(e) => void handleAppendNote(e)}>
+            <form
+              className="desk-log-form"
+              onSubmit={(e) => {
+                e.preventDefault();
+                dispatch({ type: 'ui/noteSubmitted' });
+              }}
+            >
               <input
                 type="text"
                 className="desk-search"
                 placeholder="Add note to project log…"
                 value={noteText}
-                onChange={(e) => setNoteText(e.target.value)}
+                onChange={(e) => dispatch({ type: 'ui/noteEdited', text: e.target.value })}
               />
               <button type="submit" className="desk-mini-pill active">
                 Log

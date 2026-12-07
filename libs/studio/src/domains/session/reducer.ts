@@ -92,6 +92,28 @@ export const sessionReducer: Recipe<DotworkState, DotworkEvent> = (draft, event)
       ss.pcTree = next;
       return;
     }
+    case 'session/activePcPathChanged': {
+      ss.activePcPath = event.path;
+      if (event.path) {
+        ss.pcPages = ss.pcPages.map((e) => ({ ...e, active: e.path === event.path }));
+      }
+      return;
+    }
+    case 'session/pcPagesLoaded': {
+      ss.pcPages = event.entries;
+      ss.pcProjectIndex = event.index;
+      if (!ss.activePcPath && event.entries.length > 0) {
+        const activeEntry = event.entries.find((e) => e.active) ?? event.entries[0];
+        if (activeEntry) {
+          ss.activePcPath = activeEntry.path;
+        }
+      }
+      return;
+    }
+    case 'session/previewRevisionBumped': {
+      ss.previewRevision += 1;
+      return;
+    }
     default:
       return;
   }

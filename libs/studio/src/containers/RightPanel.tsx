@@ -497,6 +497,9 @@ export function RightPanel(props: {
     targetEntityId && stageRects[targetEntityId] ? stageRects[targetEntityId] : null;
   const isRootFrameSelection = Boolean(targetEntityId && /^frame:\d+$/.test(targetEntityId));
 
+  const storePcProjectIndex = useDotwork((s) => s.session.pcProjectIndex);
+  const effectivePcProjectIndex = props.pcProjectIndex ?? storePcProjectIndex;
+
   const pcUsedBy: PcInspectorUsedByItem[] = (() => {
     const out: PcInspectorUsedByItem[] = [];
     if (!activeEntryFile) return out;
@@ -504,14 +507,14 @@ export function RightPanel(props: {
       pcTree?.nodes.find((n) => n.sourceId === pcEvaluatedNode?.sourceId)?.label ??
       (pcEvaluatedNode?.tag && /^[A-Z]/.test(pcEvaluatedNode.tag) ? pcEvaluatedNode.tag : null);
 
-    if (selectedCompName && props.pcProjectIndex?.componentUsedBy) {
-      const hits = props.pcProjectIndex.componentUsedBy[`${activeEntryFile}::${selectedCompName}`];
+    if (selectedCompName && effectivePcProjectIndex?.componentUsedBy) {
+      const hits = effectivePcProjectIndex.componentUsedBy[`${activeEntryFile}::${selectedCompName}`];
       for (const h of hits ?? []) {
         out.push({ file: h.file, component: h.component, nodeId: h.nodeId ?? null });
       }
     }
-    if (out.length === 0 && props.pcProjectIndex?.importersByFile) {
-      for (const importer of props.pcProjectIndex.importersByFile[activeEntryFile] ?? []) {
+    if (out.length === 0 && effectivePcProjectIndex?.importersByFile) {
+      for (const importer of effectivePcProjectIndex.importersByFile[activeEntryFile] ?? []) {
         out.push({ file: importer, component: null });
       }
     }

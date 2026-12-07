@@ -1,4 +1,10 @@
-import type { ParticipantPresence, PcLayerTree, StagingSet } from '../../session/types.ts';
+import type {
+  ParticipantPresence,
+  PcEntryInfo,
+  PcLayerTree,
+  PcProjectIndex,
+  StagingSet,
+} from '../../session/types.ts';
 import type { SessionAgentStepItem, SessionFilmstripFrame } from './state.ts';
 
 export type SessionDomainEvent =
@@ -6,6 +12,10 @@ export type SessionDomainEvent =
   | { type: 'session/stagingPreviewChanged'; previewingId: string | null }
   | { type: 'session/stagingCleared' }
   | { type: 'session/pcTreeUpdated'; tree: PcLayerTree | null }
+  | { type: 'session/activePcPathChanged'; path: string | null }
+  | { type: 'session/pcPagesLoaded'; entries: PcEntryInfo[]; index: PcProjectIndex | null }
+  | { type: 'session/pcPagesRefreshRequested' }
+  | { type: 'session/previewRevisionBumped' }
   | { type: 'session/collaboratorsUpdated'; collaborators: ParticipantPresence[] }
   | { type: 'session/followPeerToggled'; peerId: string | null }
   | { type: 'session/agentStepReceived'; step: SessionAgentStepItem }

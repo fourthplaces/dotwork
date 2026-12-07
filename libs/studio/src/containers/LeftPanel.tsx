@@ -63,6 +63,35 @@ export function LeftPanel(
   const activeCanvasId = useDotwork((s) => s.stage.activeCanvasId);
   const playtest = useDotwork((s) => s.stage.playtest);
   const pcInterface = useDotwork((s) => s.stage.pcInterface);
+  const storePcPages = useDotwork((s) => s.session.pcPages);
+  const storeActivePcPath = useDotwork((s) => s.session.activePcPath);
+  const storePcProjectIndex = useDotwork((s) => s.session.pcProjectIndex);
+  const storePreviewRevision = useDotwork((s) => s.session.previewRevision);
+
+  const effectivePcPages = props.pcPages ?? storePcPages;
+  const effectiveActivePcPath = props.activePcPagePath ?? storeActivePcPath;
+  const effectivePreviewRevision = props.previewRevision ?? storePreviewRevision;
+  const effectivePcSearchSymbols = useMemo<LeftPcSearchSymbol[]>(() => {
+    if (props.pcSearchSymbols) return props.pcSearchSymbols;
+    if (!storePcProjectIndex) return [];
+    const out: LeftPcSearchSymbol[] = [];
+    for (const c of storePcProjectIndex.canvases ?? []) {
+      for (const compName of c.components ?? []) {
+        out.push({ kind: 'component', name: compName, path: c.path, target: c.target });
+      }
+    }
+    for (const sl of storePcProjectIndex.styleLibraries ?? []) {
+      for (const styleName of sl.styles ?? []) {
+        out.push({ kind: 'mixin', name: styleName, path: sl.path, target: sl.target });
+      }
+    }
+    for (const tf of storePcProjectIndex.tokenFiles ?? []) {
+      for (const tokName of Object.keys(tf.tokens ?? {})) {
+        out.push({ kind: 'token', name: tokName, path: tf.path, target: 'any' });
+      }
+    }
+    return out;
+  }, [props.pcSearchSymbols, storePcProjectIndex]);
   const activeDocVariants = useDotwork((s) => s.stage.activeDocVariants);
   const stageRects = useDotwork((s) => s.stage.rects);
   const pcTree = useDotwork((s) => s.session.pcTree);
@@ -261,7 +290,7 @@ export function LeftPanel(
       astLayers={split.canvasLayers}
       componentDefinitions={split.components}
       previewProvider={props.previewProvider}
-      previewRevision={props.previewRevision}
+      previewRevision={effectivePreviewRevision}
       previewEnvironmentKey={activeDocVariants.length > 0 ? activeDocVariants.join(' ') : 'dark'}
       onComponentDragStart={props.onComponentDragStart}
       onComponentDragEnd={props.onComponentDragEnd}
@@ -270,9 +299,9 @@ export function LeftPanel(
       engines={props.engines}
       activeEngineId={props.activeEngineId}
       onSelectEngine={props.onSelectEngine}
-      pcPages={props.pcPages}
-      activePcPagePath={props.activePcPagePath}
-      pcSearchSymbols={props.pcSearchSymbols}
+      pcPages={effectivePcPages}
+      activePcPagePath={effectiveActivePcPath}
+      pcSearchSymbols={effectivePcSearchSymbols}
       focusFilesSearchNonce={props.focusFilesSearchNonce}
       onSelectPcPage={props.onSelectPcPage}
       onCreatePcPage={props.onCreatePcPage}

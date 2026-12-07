@@ -1,4 +1,10 @@
-import type { ParticipantPresence, PcLayerTree, StagingSet } from '../../session/types.ts';
+import type {
+  ParticipantPresence,
+  PcEntryInfo,
+  PcLayerTree,
+  PcProjectIndex,
+  StagingSet,
+} from '../../session/types.ts';
 
 export type SessionAgentStepItem = {
   step: number;
@@ -16,6 +22,10 @@ export type SessionFilmstripFrame = {
 export type SessionSliceState = {
   staging: StagingSet;
   pcTree: PcLayerTree | null;
+  activePcPath: string | null;
+  pcPages: PcEntryInfo[];
+  pcProjectIndex: PcProjectIndex | null;
+  previewRevision: number;
   collaborators: ParticipantPresence[];
   followingPeerId: string | null;
   liveAgentSteps: SessionAgentStepItem[];
@@ -28,6 +38,10 @@ export type SessionSliceState = {
 export const initialSessionState: SessionSliceState = {
   staging: { proposals: [], previewingId: null },
   pcTree: null,
+  activePcPath: null,
+  pcPages: [],
+  pcProjectIndex: null,
+  previewRevision: 0,
   collaborators: [],
   followingPeerId: null,
   liveAgentSteps: [],

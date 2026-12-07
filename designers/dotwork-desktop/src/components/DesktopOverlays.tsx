@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React from 'react';
 import type { StudioSessionSnapshot } from '@dotwork/studio';
 import { MenuDivider, MenuRow, PopoverSurface } from '@dotwork/ui';
 import { MediaStylePickerModal, ProjectContextDrawer } from '../ProjectMediaPanels';
@@ -21,34 +21,34 @@ export function DesktopOverlays(): React.ReactElement {
   const notice = useDesktop((s) => s.notice);
   const error = useDesktop((s) => s.error);
 
-  useEffect(() => {
-    if (!contextMenu) return;
-    const dismiss = () => send({ type: 'ui/contextMenuClosed' });
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') dismiss();
-    };
-    window.addEventListener('click', dismiss);
-    window.addEventListener('keydown', onKey);
-    window.addEventListener('blur', dismiss);
-    return () => {
-      window.removeEventListener('click', dismiss);
-      window.removeEventListener('keydown', onKey);
-      window.removeEventListener('blur', dismiss);
-    };
-  }, [contextMenu, send]);
-
   return (
     <>
       {contextMenu ? (
-        <PopoverSurface
-          placement="fixed"
-          root={{
-            className: 'desk-context-menu',
-            style: { left: contextMenu.x, top: contextMenu.y },
-            role: 'menu',
-            onClick: (e) => e.stopPropagation(),
-          }}
-        >
+        <>
+          <div
+            aria-hidden="true"
+            style={{ position: 'fixed', inset: 0, zIndex: 119 }}
+            onMouseDown={() => send({ type: 'ui/contextMenuClosed' })}
+          />
+          <PopoverSurface
+            ref={(el) => {
+              el?.focus();
+            }}
+            placement="fixed"
+            style={{ left: contextMenu.x, top: contextMenu.y, outline: 'none' }}
+            root={{
+              className: 'desk-context-menu',
+              role: 'menu',
+              tabIndex: -1,
+              onClick: (e) => e.stopPropagation(),
+              onKeyDown: (e) => {
+                if (e.key === 'Escape') {
+                  e.stopPropagation();
+                  send({ type: 'ui/contextMenuClosed' });
+                }
+              },
+            }}
+          >
           {contextMenu.project.isArchived ? (
             <>
               <MenuRow
@@ -145,7 +145,8 @@ export function DesktopOverlays(): React.ReactElement {
               </MenuRow>
             </>
           )}
-        </PopoverSurface>
+          </PopoverSurface>
+        </>
       ) : null}
 
       {ingestingMedia && !pendingMedia && (!activeTab || !activeTab.isBlank) ? (
@@ -171,6 +172,7 @@ export function DesktopOverlays(): React.ReactElement {
 
       {projectDrawerOpen && activeTab ? (
         <ProjectContextDrawer
+          key={activeTab.sessionId}
           tab={activeTab}
           engines={buildRegistryForSession(customPluginsBySession, activeTab.sessionId).capabilities()}
           refreshToken={drawerRefreshToken}

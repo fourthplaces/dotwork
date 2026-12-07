@@ -4,17 +4,13 @@ import React, {
   useEffect,
   useImperativeHandle,
   useMemo,
+  useReducer,
   useRef,
-  useState,
 } from 'react';
 import { createMachine, type Stamped } from '@fourthplaces/machine';
 import { MachineProvider } from '@fourthplaces/machine/react';
 import { loadCodeModule } from '@dotwork/code-runtime';
-import {
-  ShortcutsModal,
-  type LeftPcPageEntry,
-  type LeftPcSearchSymbol,
-} from '@dotwork/ui';
+import { ShortcutsModal } from '@dotwork/ui';
 import { formatAgentStepBadge } from './session/agentUi.ts';
 import {
   captureLivePcScreenMap,
@@ -67,21 +63,27 @@ import { initialState, type DotworkState } from './app/state.ts';
 import type { DotworkEvent } from './app/events.ts';
 import { registerInspectorAdapter } from './app/inspector.ts';
 import { rootReducer } from './app/reducer.ts';
-import { selectActiveProject, selectInspectorSections, selectSelectedEntity } from './app/selectors.ts';
+import { selectActiveProject, selectInspectorSections } from './app/selectors.ts';
 import type { ProjectSummary } from './domains/workspace/state.ts';
 import { catalogEngine, type CatalogEngineDeps } from './domains/catalog/engine.ts';
 import { stageEngine, type StageEngineDeps } from './domains/stage/engine.ts';
+import {
+  buildStageSessionSyncEvent,
+  stageSessionSyncEngine,
+  type StageSessionSyncDeps,
+} from './domains/stage/pcSyncEngine.ts';
 import { storeEngine, type StoreEngineDeps } from './domains/store/engine.ts';
 import { designerEngine, type DesignerEngineDeps } from './domains/designer/engine.ts';
 import { logEngine, type LogEngineDeps } from './domains/log/engine.ts';
 import { roomEngine, type RoomEngineDeps } from './domains/notes/roomEngine.ts';
 import { pipelineEngine, type PipelineEngineDeps } from './domains/pipeline/engine.ts';
+import { sessionEngine, type SessionEngineDeps } from './domains/session/engine.ts';
 import { artworkEngine, type ArtworkEngineDeps, type ArtworkModule } from './domains/artwork/engine.ts';
 import { App } from './containers/App.tsx';
 import { SessionOverlays } from './containers/SessionOverlays.tsx';
 import { DotworkSessionClient } from './session/client.ts';
+import { hostBridgeEngine, type HostBridgeEngineDeps } from './session/hostBridgeEngine.ts';
 import { selectHtmlCanvasCommand } from './session/pcHtmlUpdate.ts';
-import { watchLiveView } from './session/liveViews.ts';
 import { findRuntimeIdForPcNode, resolvePcNodeByRuntimeId } from './session/pcLayerTree.ts';
 import {
   buildInsertComponentOp,
@@ -97,9 +99,6 @@ import type {
   ParticipantPresence,
   PcLayerNode,
   PcMutationOp,
-  PcProjectIndex,
-  RoomMessage,
-  RoomThread,
   StudioExportProgress,
   StudioFocus,
   StudioRecentEdit,
@@ -320,12 +319,65 @@ function applyPatchToHost(
 
 type EmbeddedEngineDeps = CatalogEngineDeps &
   StageEngineDeps &
+  StageSessionSyncDeps &
   StoreEngineDeps &
   DesignerEngineDeps &
   LogEngineDeps &
   RoomEngineDeps &
   PipelineEngineDeps &
+  SessionEngineDeps &
+  HostBridgeEngineDeps &
   ArtworkEngineDeps;
+
+type StudioShellState = {
+  isDragging: boolean;
+  shortcutsOpen: boolean;
+  activeHost: StageHost | null;
+  activeDragSource: DropSource | null;
+  focusFilesSearchNonce: number;
+  machineBump: number;
+};
+
+type StudioShellAction =
+  | { type: 'setDragging'; dragging: boolean }
+  | { type: 'setShortcutsOpen'; open: boolean }
+  | { type: 'toggleShortcuts' }
+  | { type: 'setActiveHost'; host: StageHost | null }
+  | { type: 'setActiveDragSource'; source: DropSource | null }
+  | { type: 'bumpFocusFilesSearch' }
+  | { type: 'bumpMachine' };
+
+const INITIAL_STUDIO_SHELL: StudioShellState = {
+  isDragging: false,
+  shortcutsOpen: false,
+  activeHost: null,
+  activeDragSource: null,
+  focusFilesSearchNonce: 0,
+  machineBump: 0,
+};
+
+function studioShellReducer(state: StudioShellState, action: StudioShellAction): StudioShellState {
+  switch (action.type) {
+    case 'setDragging':
+      return state.isDragging === action.dragging ? state : { ...state, isDragging: action.dragging };
+    case 'setShortcutsOpen':
+      return state.shortcutsOpen === action.open
+        ? state
+        : { ...state, shortcutsOpen: action.open };
+    case 'toggleShortcuts':
+      return { ...state, shortcutsOpen: !state.shortcutsOpen };
+    case 'setActiveHost':
+      return state.activeHost === action.host ? state : { ...state, activeHost: action.host };
+    case 'setActiveDragSource':
+      return state.activeDragSource === action.source
+        ? state
+        : { ...state, activeDragSource: action.source };
+    case 'bumpFocusFilesSearch':
+      return { ...state, focusFilesSearchNonce: state.focusFilesSearchNonce + 1 };
+    case 'bumpMachine':
+      return { ...state, machineBump: state.machineBump + 1 };
+  }
+}
 
 /** Public project descriptor accepted by `<DotworkStudio />`. */
 export type StudioProject = ProjectSummary;
@@ -593,8 +645,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
       };
     }, [enableSelfHostHmr]);
 
-    const [isDragging, setIsDragging] = useState(false);
-    const [shortcutsOpen, setShortcutsOpen] = useState(false);
+    const [shell, dispatchShell] = useReducer(studioShellReducer, INITIAL_STUDIO_SHELL);
     const commandRegistry = useMemo(() => createStudioCommandRegistry(), []);
     const isMacPlatform = useMemo(
       () => typeof navigator !== 'undefined' && /mac|iphone|ipad/i.test(navigator.platform || navigator.userAgent),
@@ -667,7 +718,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
               ? () => {
                   const state = machineRef.current?.getState();
                   const activeProj = (state ? selectActiveProject(state) : null) ?? projectRef.current;
-                  const targetPcPath = activePcPathRef.current ?? activeProj.pcPath;
+                  const targetPcPath = state?.session.activePcPath ?? activeProj.pcPath;
                   if (!targetPcPath) return;
                   void sessionClient
                     .compilePcFile(targetPcPath)
@@ -695,23 +746,16 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
 
     const signalBus = useMemo(() => createSignalBus(), []);
     const hostRef = useRef<StageHost | null>(null);
-    const [activeHost, setActiveHost] = useState<StageHost | null>(null);
-    const [activeDragSource, setActiveDragSource] = useState<DropSource | null>(null);
-    const [previewRevision, setPreviewRevision] = useState(0);
-    const [activePcPath, setActivePcPath] = useState<string | null>(project.pcPath ?? null);
-    const activePcPathRef = useRef<string | null>(project.pcPath ?? null);
-    activePcPathRef.current = activePcPath;
     const localCursorRef = useRef<[number, number] | null>(null);
     const schedulePresenceSyncRef = useRef<((forcePreview?: boolean) => void) | null>(null);
     const handleSelectPcPageRef = useRef<
       ((path: string, focusComponent?: string, focusNodeId?: string, opts?: { preserveFollow?: boolean }) => void) | null
     >(null);
-    const [pcPages, setPcPages] = useState<LeftPcPageEntry[]>([]);
-    const [pcProjectIndex, setPcProjectIndex] = useState<PcProjectIndex | null>(null);
-    const [focusFilesSearchNonce, setFocusFilesSearchNonce] = useState(0);
     const dragLockedRef = useRef(false);
     const bufferedHostCommandsRef = useRef<RendererCommand[]>([]);
     const compiledOutputCacheRef = useRef(new Map<string, HtmlCssOutput>());
+    const sessionIdRef = useRef<string | null>(props.sessionId ?? null);
+    sessionIdRef.current = props.sessionId ?? null;
 
     const previewProvider = useMemo<ComponentPreviewProvider>(() => {
       const domProvider = createHtmlPreviewProvider({
@@ -759,7 +803,8 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
       };
     }, [engineRegistry, sessionClient]);
 
-    useEffect(() => () => previewProvider.dispose(), [previewProvider]);
+    const previewProviderRef = useRef(previewProvider);
+    previewProviderRef.current = previewProvider;
     const machineRef = useRef<ReturnType<typeof createMachine<DotworkState, DotworkEvent>> | null>(null);
     const canvasRef = useRef<HTMLCanvasElement | null>(null);
     const surfaceRef = useRef<HTMLElement | null>(null);
@@ -840,6 +885,10 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
             ? { [project.id]: initialSnapshot }
             : {},
         },
+        session: {
+          ...initialState.session,
+          activePcPath: project.pcPath ?? null,
+        },
       };
 
       return createMachine<DotworkState, DotworkEvent, EmbeddedEngineDeps>({
@@ -847,15 +896,54 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
         engines: [
           catalogEngine,
           stageEngine,
+          stageSessionSyncEngine,
           storeEngine,
           designerEngine,
           pipelineEngine,
           logEngine,
           roomEngine,
+          sessionEngine,
+          hostBridgeEngine,
           artworkEngine,
         ],
         initialState: seedState,
         deps: {
+          sessionClient,
+          getProjectId: () => projectRef.current.id,
+          getSessionId: () => sessionIdRef.current,
+          getFallbackPcPath: () => projectRef.current.pcPath ?? null,
+          enableSelfHostHmr,
+          buildFocusContext: (state) =>
+            buildStudioFocus(state, recentEditsRef.current, {
+              activePcPath: state.session.activePcPath ?? projectRef.current.pcPath ?? null,
+              cursor: localCursorRef.current,
+            }),
+          capturePresencePng: (state) => {
+            const activeId = state.stage.activeCanvasId;
+            const candidate =
+              (activeId ? boardElsRef.current.get(activeId) : null) ??
+              boardElsRef.current.values().next().value ??
+              artworkElsRef.current.values().next().value ??
+              canvasRef.current;
+            if (!candidate || candidate.width === 0 || candidate.height === 0) return null;
+            try {
+              return candidate.toDataURL('image/png');
+            } catch {
+              return null;
+            }
+          },
+          registerPresenceSync: (fn) => {
+            schedulePresenceSyncRef.current = fn;
+          },
+          onFollowSwitchPcPage: (path, targetNodeId) => {
+            handleSelectPcPageRef.current?.(path, targetNodeId, undefined, { preserveFollow: true });
+          },
+          onSelectionContext: (ctx) => onSelectionContextRef.current?.(ctx),
+          onRightTabChange: (tab) => onRightTabChangeRef.current?.(tab),
+          onDirty: () => onDirtyRef.current?.(),
+          onTriggersChange: (triggers) => onTriggersChangeRef.current?.(triggers),
+          onSelectTrigger: (triggerId) => onSelectTriggerRef.current?.(triggerId),
+          recordRecentEdit,
           loadBook: async (proj) => {
             let book: BookDocument | null = null;
             if (bookLoader) {
@@ -1085,277 +1173,30 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
           },
         },
       });
-    }, [project.id, project.renderModuleId, sessionClient, bookLoader, initialSnapshot]);
+    }, [project.id, project.renderModuleId, sessionClient, bookLoader, initialSnapshot, shell.machineBump]);
 
     const projectRef = useRef(project);
     projectRef.current = project;
     machineRef.current = machine;
+    const disposedMachineRef = useRef<typeof machine | null>(null);
 
-    // When explicit self-host HMR is enabled (editing Studio's own UI), mirror active global
-    // theme/mode variants onto `document.documentElement` so Studio chrome flips live with the canvas.
-    useEffect(() => {
-      if (!enableSelfHostHmr || typeof document === 'undefined') return;
-      const sync = () => {
-        const modes = machine.getState().stage.activeDocVariants;
-        const val = modes.join(' ');
-        if (val) document.documentElement.setAttribute('data-pc-variant', val);
-        else document.documentElement.removeAttribute('data-pc-variant');
-      };
-      sync();
-      const unsub = machine.subscribe(sync);
-      return () => {
-        unsub();
-        document.documentElement.removeAttribute('data-pc-variant');
-      };
-    }, [enableSelfHostHmr, machine]);
-
-    // Hydrate Paperclip inferred interface (`GET /pc/interface`) and live selected-node evaluation (`POST /pc/eval`)
-    useEffect(() => {
-      if (!sessionClient) {
-        machine.dispatch({ type: 'stage/pcInterfaceSynced', pcInterface: null });
-        machine.dispatch({ type: 'stage/pcEvaluatedSynced', pcEvaluatedNode: null });
-        return;
-      }
-      let cancelled = false;
-      const targetEntry = activePcPath ?? project.pcPath;
-      void sessionClient
-        .getPcInterface(targetEntry ?? undefined)
-        .then((iface) => {
-          if (!cancelled) {
-            machine.dispatch({ type: 'stage/pcInterfaceSynced', pcInterface: iface });
-          }
-        })
-        .catch(() => {});
-
-      let lastEvalKey = '';
-      const unsub = machine.subscribe(() => {
-        const s = machine.getState();
-        const iface = s.stage.pcInterface;
-        const rawSelectedId = s.selection.focusedEntityId ?? s.selection.entityId ?? null;
-        if (!iface || !rawSelectedId) {
-          if (lastEvalKey !== '') {
-            lastEvalKey = '';
-            machine.dispatch({ type: 'stage/pcEvaluatedSynced', pcEvaluatedNode: null });
-          }
-          return;
-        }
-        let selectedId = rawSelectedId;
-        const resolvedPcNode = resolvePcNodeByRuntimeId(s.session.pcTree, rawSelectedId);
-        if (resolvedPcNode?.sourceId) {
-          selectedId = resolvedPcNode.sourceId;
-        } else if (resolvedPcNode?.kind === 'insert' && resolvedPcNode.slotDefId) {
-          selectedId = resolvedPcNode.slotDefId;
-        }
-        const activeVariants = (s.stage.playtest?.variants ?? [])
-          .filter((v) => v.active)
-          .map((v) => v.id);
-        const evalKey = `${iface.entry}::${selectedId}::${activeVariants.join(',')}`;
-        if (evalKey === lastEvalKey) return;
-        lastEvalKey = evalKey;
-
-        void sessionClient
-          .evalPcNode({
-            file: iface.entry,
-            nodeId: selectedId,
-            activeVariants: activeVariants.length > 0 ? activeVariants : undefined,
-          })
-          .then((evaluated) => {
-            if (!cancelled && lastEvalKey === evalKey) {
-              machine.dispatch({ type: 'stage/pcEvaluatedSynced', pcEvaluatedNode: evaluated });
-            }
-          })
-          .catch(() => {});
-      });
-
-      return () => {
-        cancelled = true;
-        unsub();
-      };
-    }, [sessionClient, machine, project.pcPath, activePcPath]);
-
-    // Sync active `.pc` path whenever project switches externally.
-    useEffect(() => {
-      if (project.pcPath && project.pcPath !== activePcPathRef.current) {
-        activePcPathRef.current = project.pcPath;
-        setActivePcPath(project.pcPath);
-      }
-    }, [project.pcPath]);
-
-    // Fetch multi-file `.pc` pages list & project index (files, components, mixins, tokens, usedBy).
-    const refreshPcPages = useCallback(async () => {
-      if (!sessionClient) {
-        setPcPages([]);
-        setPcProjectIndex(null);
-        return;
-      }
-      const listing = await sessionClient.listPcFiles();
-      if (!listing) return;
-      setPcPages(listing.entries);
-      setPcProjectIndex(listing.index ?? null);
-      if (!activePcPathRef.current) {
-        const activeEntry = listing.entries.find((e) => e.active) ?? listing.entries[0];
-        if (activeEntry) {
-          activePcPathRef.current = activeEntry.path;
-          setActivePcPath(activeEntry.path);
-        }
-      }
-    }, [sessionClient]);
-
-    useEffect(() => {
-      void refreshPcPages();
-    }, [refreshPcPages, previewRevision]);
-
-    const pcSearchSymbols = useMemo<LeftPcSearchSymbol[]>(() => {
-      if (!pcProjectIndex) return [];
-      const out: LeftPcSearchSymbol[] = [];
-      for (const c of pcProjectIndex.canvases ?? []) {
-        for (const compName of c.components ?? []) {
-          out.push({ kind: 'component', name: compName, path: c.path, target: c.target });
-        }
-      }
-      for (const sl of pcProjectIndex.styleLibraries ?? []) {
-        for (const styleName of sl.styles ?? []) {
-          out.push({ kind: 'mixin', name: styleName, path: sl.path, target: sl.target });
-        }
-      }
-      for (const tf of pcProjectIndex.tokenFiles ?? []) {
-        for (const tokName of Object.keys(tf.tokens ?? {})) {
-          out.push({ kind: 'token', name: tokName, path: tf.path, target: 'any' });
-        }
-      }
-      return out;
-    }, [pcProjectIndex]);
-
-    // Sync server session history, immutable sources, and persisted Chat log into Studio machine.
+    // Sync server session history & immutable sources into Studio machine.
     const syncSnapshotIntoMachine = useCallback(
       (snap: StudioSessionSnapshot) => {
-        const rawHistory = snap.history ?? [];
-        // StageChrome renders index 0 ("Original") itself and maps 1..N to props.history.
-        const steps = rawHistory.slice(1).map((h) => ({
-          id: h.id,
-          label: h.label,
-          by: h.by === 'ai' ? ('ai' as const) : ('user' as const),
-        }));
-        const cursor =
-          typeof snap.historyCursor === 'number'
-            ? snap.historyCursor
-            : steps.length;
-        const baseEndpoint = sessionClient?.endpoint ?? '';
-        const sources = (snap.sources ?? []).map((src) => {
-          const thumbPath =
-            src.derived?.find((d) => d.kind === 'cutout')?.path ??
-            src.derived?.find((d) => d.kind === 'thumbnail' || d.kind === 'keyframe')?.path ??
-            (src.mediaType.startsWith('image/') ? src.embeddedPath : null);
-          return {
-            id: src.id,
-            filename: src.filename,
-            thumbUrl:
-              baseEndpoint && thumbPath
-                ? `${baseEndpoint}/source-files/${encodeURI(thumbPath)}`
-                : null,
-          };
-        });
-        machine.dispatch({
-          type: 'stage/sessionSynced',
-          history: steps,
-          cursor,
-          canUndo: Boolean(snap.canUndo),
-          canRedo: Boolean(snap.canRedo),
-          sources,
-        });
+        machine.dispatch(buildStageSessionSyncEvent(snap, sessionClient?.endpoint ?? ''));
       },
       [machine, sessionClient],
     );
     syncSnapshotRef.current = syncSnapshotIntoMachine;
 
+    // Boot machine on mount (opens the single active project directly — never Home)
+    // and dispose all engines/hosts cleanly on unmount (with StrictMode remount recovery).
     useEffect(() => {
-      if (!sessionClient) return;
-      let cancelled = false;
-      void sessionClient
-        .getSnapshot()
-        .then((snap) => {
-          if (!cancelled) syncSnapshotIntoMachine(snap);
-        })
-        .catch(() => {});
-
-      // Subscribe live to cursor-resumable Room Thread + Room Message LiveViews (replacing the
-      // legacy one-shot getConversation fetch so external MCP agents, in-app Chat, and human
-      // canvas comment pins stay 100% live across every connected collaborator).
-      let latestThreads: RoomThread[] = [];
-      let latestMessages: RoomMessage[] = [];
-      const dispatchRoomSync = () => {
-        if (cancelled) return;
-        machine.dispatch({
-          type: 'notes/roomSynced',
-          projectId: projectRef.current.id,
-          threads: latestThreads,
-          messages: latestMessages,
-        });
-      };
-
-      const unsubThreads = watchLiveView(sessionClient.roomThreadsLiveView(), {}, {
-        onSnapshot: (snap) => {
-          latestThreads = Array.isArray(snap.value) ? snap.value : [];
-          dispatchRoomSync();
-        },
-      });
-      const unsubMessages = watchLiveView(sessionClient.roomMessagesLiveView(), {}, {
-        onSnapshot: (snap) => {
-          latestMessages = Array.isArray(snap.value) ? snap.value : [];
-          dispatchRoomSync();
-        },
-      });
-
-      return () => {
-        cancelled = true;
-        unsubThreads();
-        unsubMessages();
-      };
-    }, [machine, sessionClient, syncSnapshotIntoMachine]);
-
-    // Subscribe to cursor-resumable `@fourthplaces/live-view` staging stream so external MCP/AI
-    // variation proposals hydrate immediately even across reloads or reconnects.
-    useEffect(() => {
-      if (!sessionClient) return;
-      return watchLiveView(sessionClient.stagingLiveView(), {}, {
-        onSnapshot: (snap) => {
-          const val = snap.value;
-          machine.dispatch({
-            type: 'session/stagingUpdated',
-            staging: {
-              proposals: Array.isArray(val?.proposals) ? val.proposals : [],
-              previewingId: val?.previewingId ?? null,
-            },
-          });
-        },
-      });
-    }, [machine, sessionClient]);
-
-    // Subscribe to cursor-resumable `@fourthplaces/live-view` Paperclip Layers tree so Components,
-    // Instances, Slots, Inserts, Scenes, and Elements stream live into the Left Layers panel.
-    useEffect(() => {
-      if (!sessionClient) {
-        machine.dispatch({ type: 'session/pcTreeUpdated', tree: null });
+      if (disposedMachineRef.current === machine) {
+        disposedMachineRef.current = null;
+        dispatchShell({ type: 'bumpMachine' });
         return;
       }
-      const entry = activePcPath ?? project.pcPath;
-      return watchLiveView(
-        sessionClient.pcTreeLiveView(),
-        entry ? { entry } : {},
-        {
-          onSnapshot: (snap) => {
-            machine.dispatch({
-              type: 'session/pcTreeUpdated',
-              tree: snap.value ?? null,
-            });
-          },
-        },
-      );
-    }, [machine, sessionClient, project.pcPath, activePcPath]);
-
-    // Boot machine on mount (opens the single active project directly — never Home).
-    // Depends ONLY on `machine` so host re-renders never tear down the active GPU stage.
-    useEffect(() => {
       const current = projectRef.current;
       machine.dispatch({
         type: 'ui/appOpened',
@@ -1366,174 +1207,45 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
         machine.dispatch({ type: 'ui/rightTabSelected', tab: initialRightTabRef.current });
       }
       return () => {
+        disposedMachineRef.current = machine;
+        machine.dispose();
+        previewProviderRef.current.dispose();
         resizeObsRef.current?.disconnect();
         hostRef.current?.dispose();
         hostRef.current = null;
       };
     }, [machine]);
 
-    // Tell the host what the person selected, once per change (hosts show it to their agent).
+    // Forward external host prop changes (`project.pcPath`, `initialRightTab`, `hideChat`,
+    // `layout`, `activeTrigger`) into the Studio machine without tearing down the active stage.
     useEffect(() => {
-      let last: string | null = null;
-      const sync = () => {
-        const state = machine.getState();
-        const id = state.selection.entityId;
-        if (id === last) return;
-        last = id;
-        const entity = id ? selectSelectedEntity(state) : null;
-        onSelectionContextRef.current?.(
-          entity
-            ? {
-                label: entity.name || entity.id,
-                data: {
-                  sessionId: props.sessionId ?? null,
-                  entityId: entity.id,
-                  name: entity.name,
-                  parentId: entity.parentId ?? null,
-                },
-              }
-            : { label: '', data: null },
-        );
-      };
-      const unsub = machine.subscribe(sync);
-      return unsub;
-    }, [machine, props.sessionId]);
-
-    // Sync `initialRightTab` if host requests a tab switch after mount (e.g. post-drop chat focus).
-    useEffect(() => {
+      const s = machine.getState();
+      if (project.pcPath && project.pcPath !== s.session.activePcPath) {
+        machine.dispatch({ type: 'session/activePcPathChanged', path: project.pcPath });
+      }
       const targetTab = hideChat ? 'design' : initialRightTab;
-      if (targetTab && machine.getState().workspace.rightPanelTab !== targetTab) {
+      if (targetTab && s.workspace.rightPanelTab !== targetTab) {
         machine.dispatch({ type: 'ui/rightTabSelected', tab: targetTab });
       }
-    }, [initialRightTab, hideChat, machine]);
-
-    // Respond to layout changes (`full` vs `slim` vs `canvas`) cleanly with zero reload.
-    useEffect(() => {
       const wantLeft = layout === 'full';
       const wantRight = layout !== 'canvas';
-      if (machine.getState().workspace.leftPanelOpen !== wantLeft) {
+      if (s.workspace.leftPanelOpen !== wantLeft) {
         machine.dispatch({ type: 'ui/panelToggled', side: 'left' });
       }
-      if (machine.getState().workspace.rightPanelOpen !== wantRight) {
+      if (s.workspace.rightPanelOpen !== wantRight) {
         machine.dispatch({ type: 'ui/panelToggled', side: 'right' });
       }
-    }, [layout, machine]);
-
-    // Sync available scenes/cues out to outer host (e.g. Side-by-Side trigger list) & listen for external activeTrigger!
-    useEffect(() => {
-      let lastKey = '';
-      let lastActive: string | null = null;
-      let lastRightTab: 'chat' | 'design' = machine.getState().workspace.rightPanelTab;
-      let lastControlVals = new Map<string, unknown>();
-      let lastActiveVariantSig = '';
-      let sawInitialSnap = false;
-      let lastSnap = machine.getState().stage.renderBoardsByProject[projectRef.current.id];
-      const unsub = machine.subscribe(() => {
-        const s = machine.getState();
-        if (s.workspace.rightPanelTab !== lastRightTab) {
-          lastRightTab = s.workspace.rightPanelTab;
-          onRightTabChangeRef.current?.(lastRightTab);
+      if (activeTrigger) {
+        if (
+          s.stage.canvases.some((c) => c.id === activeTrigger) &&
+          s.stage.activeCanvasId !== activeTrigger
+        ) {
+          machine.dispatch({ type: 'ui/canvasSelected', canvasId: activeTrigger });
+        } else if (s.stage.playtest?.cues.some((c) => c.id === activeTrigger)) {
+          machine.dispatch({ type: 'ui/cueFired', cueId: activeTrigger });
         }
-        // Track manual dial & variant changes into the lightweight taste/activity feed for the AI
-        const activeVariants = (s.stage.playtest?.variants ?? [])
-          .filter((v) => v.active)
-          .map((v) => v.label);
-        const variantSig = activeVariants.join(' + ');
-        if (lastActiveVariantSig && variantSig !== lastActiveVariantSig && variantSig) {
-          recordRecentEdit({ kind: 'variant', target: variantSig });
-        }
-        lastActiveVariantSig = variantSig;
-        const nextVals = new Map<string, unknown>();
-        for (const sec of selectInspectorSections(s)) {
-          for (const ctrl of sec.controls) {
-            if ('value' in ctrl) {
-              nextVals.set(ctrl.id, ctrl.value);
-              if (
-                lastControlVals.size > 0 &&
-                lastControlVals.has(ctrl.id) &&
-                lastControlVals.get(ctrl.id) !== ctrl.value
-              ) {
-                recordRecentEdit({ kind: 'dial', target: ctrl.id, value: ctrl.value });
-              }
-            }
-          }
-        }
-        lastControlVals = nextVals;
-        const curSnap = s.stage.renderBoardsByProject[projectRef.current.id];
-        if (curSnap && curSnap !== lastSnap) {
-          lastSnap = curSnap;
-          if (sawInitialSnap) {
-            onDirtyRef.current?.();
-          } else {
-            sawInitialSnap = true;
-          }
-        }
-        const triggers: StudioTrigger[] = [];
-        for (const c of s.stage.canvases) {
-          triggers.push({ id: c.id, label: c.title || c.id, kind: 'scene' });
-        }
-        for (const cue of s.stage.playtest?.cues ?? []) {
-          triggers.push({ id: cue.id, label: cue.label || cue.id, kind: 'cue' });
-        }
-        const key = triggers.map((t) => `${t.kind}:${t.id}`).join('|');
-        if (key !== lastKey) {
-          lastKey = key;
-          onTriggersChangeRef.current?.(triggers);
-        }
-        if (s.stage.activeCanvasId && s.stage.activeCanvasId !== lastActive) {
-          lastActive = s.stage.activeCanvasId;
-          onSelectTriggerRef.current?.(s.stage.activeCanvasId);
-        }
-      });
-      return unsub;
-    }, [machine]);
-
-    // Live Studio -> Server eyes sync (selection, locked dials, inspector controls, and preview PNG).
-    useEffect(() => {
-      if (!sessionClient) return;
-      let syncTimer: ReturnType<typeof setTimeout> | null = null;
-      let lastPreviewAt = 0;
-
-      const captureCanvasDataUrl = (): string | null => {
-        const activeId = machine.getState().stage.activeCanvasId;
-        const candidate =
-          (activeId ? boardElsRef.current.get(activeId) : null) ??
-          boardElsRef.current.values().next().value ??
-          artworkElsRef.current.values().next().value ??
-          canvasRef.current;
-        if (!candidate || candidate.width === 0 || candidate.height === 0) return null;
-        try {
-          return candidate.toDataURL('image/png');
-        } catch {
-          return null;
-        }
-      };
-
-      const scheduleSync = (forcePreview = false) => {
-        if (syncTimer) clearTimeout(syncTimer);
-        syncTimer = setTimeout(() => {
-          const focus = buildStudioFocus(machine.getState(), recentEditsRef.current, {
-            activePcPath: activePcPathRef.current,
-            cursor: localCursorRef.current,
-          });
-          const now = Date.now();
-          const wantPreview = forcePreview || now - lastPreviewAt > 2500;
-          const png = wantPreview ? captureCanvasDataUrl() : null;
-          if (png) lastPreviewAt = now;
-          void sessionClient.syncContext(focus, png).catch(() => {});
-        }, 160);
-      };
-      schedulePresenceSyncRef.current = scheduleSync;
-
-      const unsub = machine.subscribe(() => scheduleSync(false));
-      const initialTimer = setTimeout(() => scheduleSync(true), 1200);
-      return () => {
-        schedulePresenceSyncRef.current = null;
-        unsub();
-        clearTimeout(initialTimer);
-        if (syncTimer) clearTimeout(syncTimer);
-      };
-    }, [machine, sessionClient]);
+      }
+    }, [project.pcPath, initialRightTab, hideChat, layout, activeTrigger, machine]);
 
     // Live Server -> Studio bidirectional WebSocket (real-time MCP edits, staged variations, & filmstrip eyes).
     useEffect(() => {
@@ -1841,12 +1553,12 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
               });
             }
             const activeProj = selectActiveProject(machine.getState()) ?? projectRef.current;
-            const activeEntryPath = activePcPathRef.current ?? activeProj.pcPath;
+            const activeEntryPath = machine.getState().session.activePcPath ?? activeProj.pcPath;
             // Skip expensive interface re-inference during rapid mid-stream token chunks;
             // refresh on commit/abort when AST structure stabilizes.
             if (payload.streaming !== true) {
               compiledOutputCacheRef.current.clear();
-              setPreviewRevision((r) => r + 1);
+              machine.dispatch({ type: 'session/previewRevisionBumped' });
               void sessionClient
                 .getPcInterface(activeEntryPath)
                 .then((iface) => {
@@ -1926,7 +1638,11 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
               typeof p.activePcPath === 'string' && p.activePcPath.trim()
                 ? p.activePcPath.trim().replace(/^\/+/, '').replace(/^pc\//, '')
                 : null;
-            if (focusPath && focusPath !== activePcPathRef.current && handleSelectPcPageRef.current) {
+            if (
+              focusPath &&
+              focusPath !== machine.getState().session.activePcPath &&
+              handleSelectPcPageRef.current
+            ) {
               handleSelectPcPageRef.current(focusPath, p.targetId, undefined, {
                 preserveFollow: true,
               });
@@ -1993,16 +1709,6 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
       };
     }, [machine, sessionClient]);
 
-    useEffect(() => {
-      if (!activeTrigger) return;
-      const s = machine.getState();
-      if (s.stage.canvases.some((c) => c.id === activeTrigger) && s.stage.activeCanvasId !== activeTrigger) {
-        machine.dispatch({ type: 'ui/canvasSelected', canvasId: activeTrigger });
-      } else if (s.stage.playtest?.cues.some((c) => c.id === activeTrigger)) {
-        machine.dispatch({ type: 'ui/cueFired', cueId: activeTrigger });
-      }
-    }, [activeTrigger, machine]);
-
     const flushBufferedHostCommands = useCallback(() => {
       if (bufferedHostCommandsRef.current.length === 0) return;
       const queued = bufferedHostCommandsRef.current.splice(0);
@@ -2022,12 +1728,12 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
     );
 
     const handleComponentDragStart = useCallback((source: DropSource) => {
-      setActiveDragSource(source);
+      dispatchShell({ type: 'setActiveDragSource', source });
       dragLockedRef.current = true;
     }, []);
 
     const handleComponentDragEnd = useCallback(() => {
-      setActiveDragSource(null);
+      dispatchShell({ type: 'setActiveDragSource', source: null });
       dragLockedRef.current = false;
       flushBufferedHostCommands();
     }, [flushBufferedHostCommands]);
@@ -2035,7 +1741,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
     const handleDropTargetCommit = useCallback(
       (target: DropTarget, source: DropSource) => {
         dragLockedRef.current = false;
-        setActiveDragSource(null);
+        dispatchShell({ type: 'setActiveDragSource', source: null });
         flushBufferedHostCommands();
         if (target.acceptance.status !== 'accepted') return;
         if (!sessionClient) {
@@ -2242,13 +1948,13 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
         state: machine.getState(),
         dispatch: (ev) => {
           if (ev.type === 'ui/escapePressed') {
-            setShortcutsOpen(false);
+            dispatchShell({ type: 'setShortcutsOpen', open: false });
           }
           machine.dispatch(ev);
         },
-        toggleShortcuts: () => setShortcutsOpen((open) => !open),
+        toggleShortcuts: () => dispatchShell({ type: 'toggleShortcuts' }),
         createComponentFromSelection,
-        focusFilesSearch: () => setFocusFilesSearchNonce((n) => n + 1),
+        focusFilesSearch: () => dispatchShell({ type: 'bumpFocusFilesSearch' }),
         centerSelectedInCanvas,
         deleteSelectedPcNode,
       }));
@@ -2287,10 +1993,12 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
           return commandRegistry.execute(commandId, {
             state: machine.getState(),
             dispatch: (ev) => {
-              if (ev.type === 'ui/escapePressed') setShortcutsOpen(false);
+              if (ev.type === 'ui/escapePressed') {
+                dispatchShell({ type: 'setShortcutsOpen', open: false });
+              }
               machine.dispatch(ev);
             },
-            toggleShortcuts: () => setShortcutsOpen((open) => !open),
+            toggleShortcuts: () => dispatchShell({ type: 'toggleShortcuts' }),
             createComponentFromSelection,
           });
         },
@@ -2309,7 +2017,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
         if (hostRef.current) {
           hostRef.current.dispose();
           hostRef.current = null;
-          setActiveHost(null);
+          dispatchShell({ type: 'setActiveHost', host: null });
         }
         canvasRef.current = canvas;
         if (!canvas) return;
@@ -2324,7 +2032,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
         } else {
           hostRef.current = createMainStageHost(canvas);
         }
-        setActiveHost(hostRef.current);
+        dispatchShell({ type: 'setActiveHost', host: hostRef.current });
 
         for (const cb of [...hostWaitersRef.current]) cb(hostRef.current);
 
@@ -2359,7 +2067,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
         if (hostRef.current) {
           hostRef.current.dispose();
           hostRef.current = null;
-          setActiveHost(null);
+          dispatchShell({ type: 'setActiveHost', host: null });
         }
         surfaceRef.current = el;
         if (!el) return;
@@ -2371,13 +2079,13 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
         if (!created) return;
 
         hostRef.current = created;
-        setActiveHost(created);
+        dispatchShell({ type: 'setActiveHost', host: created });
         created.authoring?.attachSurfaceElement?.('main', el);
         for (const cb of [...hostWaitersRef.current]) cb(created);
 
         // Hydrate initial compiled `.pc` payload for DOM surface hosts when bound to a live session
         const targetCaps = engineRegistry.get(targetId)?.capabilities;
-        const initialPcPath = activePcPathRef.current ?? activeProject.pcPath;
+        const initialPcPath = state.session.activePcPath ?? activeProject.pcPath;
         if (sessionClient && targetCaps?.surfaceKind === 'dom' && initialPcPath) {
           void sessionClient.compilePcFile(initialPcPath).then((compiled) => {
             if (compiled && hostRef.current === created) {
@@ -2443,7 +2151,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
       (e: React.DragEvent) => {
         e.preventDefault();
         e.stopPropagation();
-        setIsDragging(false);
+        dispatchShell({ type: 'setDragging', dragging: false });
         const file = Array.from(e.dataTransfer.files).find((f) =>
           f.name.toLowerCase().endsWith('.dotwork'),
         );
@@ -2554,14 +2262,11 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
         if (!opts?.preserveFollow && machine.getState().session.followingPeerId) {
           machine.dispatch({ type: 'session/followPeerToggled', peerId: null });
         }
-        activePcPathRef.current = clean;
-        setActivePcPath(clean);
-        setPcPages((prev) => prev.map((e) => ({ ...e, active: e.path === clean })));
+        machine.dispatch({ type: 'session/activePcPathChanged', path: clean });
         machine.dispatch({ type: 'ui/entitySelected', entityId: focusNodeId ?? null });
-        schedulePresenceSyncRef.current?.(false);
 
-        const targetEntry = pcPages.find((e) => e.path === clean);
         const st = machine.getState();
+        const targetEntry = st.session.pcPages.find((e) => e.path === clean);
         const activeProj = selectActiveProject(st) ?? projectRef.current;
         const currentTarget = activeProj.targetId ?? activeEngineId ?? null;
 
@@ -2586,7 +2291,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
         void sessionClient
           .compilePcFile(clean)
           .then((compiled) => {
-            if (compiled?.payload && activePcPathRef.current === clean) {
+            if (compiled?.payload && machine.getState().session.activePcPath === clean) {
               let targetFrameId: string | null = null;
               let pendingTarget: import('./domains/canvas/state.ts').PendingCanvasFit = {
                 kind: 'all',
@@ -2620,37 +2325,9 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
           })
           .catch(() => {});
       },
-      [sessionClient, machine, pcPages, activeEngineId, onSelectEngine],
+      [sessionClient, machine, activeEngineId, onSelectEngine],
     );
     handleSelectPcPageRef.current = handleSelectPcPage;
-
-    // Unified cross-file Follow Mode: whenever the followed human or AI agent navigates to a
-    // different `.pc` file, automatically switch pages while preserving Follow Mode.
-    useEffect(() => {
-      if (!sessionClient) return;
-      let lastFollowedKey = '';
-      const syncFollowedFile = () => {
-        const st = machine.getState();
-        const fid = st.session.followingPeerId;
-        if (!fid) {
-          lastFollowedKey = '';
-          return;
-        }
-        const peer = st.session.collaborators.find((p) => p.id === fid);
-        const peerPath = peer?.focus?.activePcPath
-          ? peer.focus.activePcPath.replace(/^\/+/, '').replace(/^pc\//, '')
-          : null;
-        if (!peerPath) return;
-        const target = peer?.focus?.selectedEntityId ?? peer?.focus?.selectedLayerId ?? undefined;
-        const key = `${fid}:${peerPath}`;
-        if (peerPath !== activePcPathRef.current && key !== lastFollowedKey) {
-          lastFollowedKey = key;
-          handleSelectPcPageRef.current?.(peerPath, target, undefined, { preserveFollow: true });
-        }
-      };
-      syncFollowedFile();
-      return machine.subscribe(syncFollowedFile);
-    }, [machine, sessionClient]);
 
     const handleCreatePcPage = useCallback(
       (relPath: string) => {
@@ -2667,14 +2344,14 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
         const starter = `target html\n\n/**\n * @frame(x: 40, y: 40, width: 640, height: 420)\n */\npublic component ${compName} {\n  render div root {\n    style {\n      display: flex\n      flexDirection: column\n      gap: 12px\n      padding: 24px\n      background: #14161d\n      color: #f4f4f6\n      borderRadius: 12px\n    }\n    div title {\n      style {\n        fontSize: 18px\n        fontWeight: 600\n      }\n      text "${compName}"\n    }\n  }\n}\n`;
         void sessionClient
           .writePcFile(clean, starter)
-          .then(async (ok) => {
+          .then((ok) => {
             if (!ok) return;
-            await refreshPcPages();
+            machine.dispatch({ type: 'session/pcPagesRefreshRequested' });
             handleSelectPcPage(clean);
           })
           .catch(() => {});
       },
-      [sessionClient, refreshPcPages, handleSelectPcPage],
+      [sessionClient, machine, handleSelectPcPage],
     );
 
     const handleSendFeedback = useCallback(
@@ -2729,11 +2406,11 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
         onDragOver={(e) => {
           if (Array.from(e.dataTransfer.types).includes('Files')) {
             e.preventDefault();
-            setIsDragging(true);
+            dispatchShell({ type: 'setDragging', dragging: true });
           }
         }}
         onDragLeave={(e) => {
-          if (e.currentTarget === e.target) setIsDragging(false);
+          if (e.currentTarget === e.target) dispatchShell({ type: 'setDragging', dragging: false });
         }}
         onDrop={handleDrop}
       >
@@ -2750,10 +2427,9 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
             engines={engines}
             activeEngineId={activeEngineId}
             engineRegistry={engineRegistry}
-            stageHost={activeHost}
+            stageHost={shell.activeHost}
             previewProvider={previewProvider}
-            previewRevision={previewRevision}
-            activeDragSource={activeDragSource}
+            activeDragSource={shell.activeDragSource}
             onComponentDragStart={handleComponentDragStart}
             onComponentDragEnd={handleComponentDragEnd}
             onDragActiveChange={handleDragActiveChange}
@@ -2764,11 +2440,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
             onScrubFilmstripTime={handleScrubFilmstripTime}
             onApplyMotionPreset={handleApplyMotionPreset}
             onPcLayerMutate={sessionClient ? handlePcLayerMutate : undefined}
-            pcPages={pcPages}
-            activePcPagePath={activePcPath}
-            pcSearchSymbols={pcSearchSymbols}
-            pcProjectIndex={pcProjectIndex}
-            focusFilesSearchNonce={focusFilesSearchNonce}
+            focusFilesSearchNonce={shell.focusFilesSearchNonce}
             onSelectPcPage={sessionClient ? handleSelectPcPage : undefined}
             onCreatePcPage={sessionClient ? handleCreatePcPage : undefined}
             onSendFeedback={sessionClient ? handleSendFeedback : undefined}
@@ -2790,16 +2462,16 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
           />
         </MachineProvider>
 
-        {isDragging ? (
+        {shell.isDragging ? (
           <div className="dw-studio-drop-overlay">
             <div className="dw-studio-drop-pill">Drop .dotwork file to import into this project</div>
           </div>
         ) : null}
 
         <ShortcutsModal
-          open={shortcutsOpen}
-          commands={shortcutsOpen ? commandRegistry.list(machine.getState(), isMacPlatform) : []}
-          onClose={() => setShortcutsOpen(false)}
+          open={shell.shortcutsOpen}
+          commands={shell.shortcutsOpen ? commandRegistry.list(machine.getState(), isMacPlatform) : []}
+          onClose={() => dispatchShell({ type: 'setShortcutsOpen', open: false })}
         />
       </div>
     );
