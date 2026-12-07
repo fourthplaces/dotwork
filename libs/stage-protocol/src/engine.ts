@@ -76,6 +76,24 @@ export type CanvasToolSpec = {
   cursor?: string;
 };
 
+/** Target-agnostic canvas tool drag/click gesture in the active scope's normalized `[0..1, 0..1]` space. */
+export type CanvasToolGesture = {
+  toolId: string;
+  /** Ordered normalized `[0..1, 0..1]` points along the gesture path. */
+  points: ReadonlyArray<readonly [number, number]>;
+  start: readonly [number, number];
+  end: readonly [number, number];
+  /** Pixel dimensions of the active scope surface (used by pixel-layout engines like HTML). */
+  surfaceSize?: { width: number; height: number };
+  shiftKey?: boolean;
+  altKey?: boolean;
+};
+
+export type CanvasToolCommitPlan = {
+  label: string;
+  ops: ReadonlyArray<Record<string, unknown>>;
+};
+
 export type GizmoSpec =
   | { kind: 'resize-box'; id: string; bounds: Box; label?: string }
   | { kind: 'translate-2d'; id: string; x: number; y: number; label?: string }
@@ -376,6 +394,19 @@ export interface RenderEnginePlugin {
   readonly inspectorAdapter?: InspectorAdapter<unknown>;
   /** Declarative canvas toolbar tools contributed by this engine (rendered agnostically by Studio). */
   readonly canvasTools?: readonly CanvasToolSpec[];
+  /**
+   * Optional pure translator turning a completed canvas tool gesture (in active scope normalized
+   * `[0..1, 0..1]` coordinates) into Paperclip AST mutation ops for the active scope's `.pc` file.
+   */
+  buildToolGestureOps?: (
+    gesture: CanvasToolGesture,
+    context: {
+      targetId: string;
+      parentId: string;
+      sceneIndex?: number;
+      scopeLabel?: string;
+    },
+  ) => CanvasToolCommitPlan | null;
   /** Declarative drop actions for media dropped onto a canvas running this engine. */
   dropActions?: (kind: DropSourceKind) => DropActionSpec[];
   /** Self-describing AI/MCP manifest so agents immediately know how to author for this engine. */

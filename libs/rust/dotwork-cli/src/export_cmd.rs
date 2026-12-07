@@ -285,9 +285,17 @@ fn execute_react_export(args: &ExportArgs) -> Result<Value, String> {
         let tsx_name = format!("{stem}.tsx");
         let tsx = paperclip_html::emit_react_tsx_with(&lowered, &format!("./{css_name}"), &mc);
 
+        // Scope default `:root { ... }` token declarations with zero-specificity `:where(:root)`
+        // so exported React components work standalone while never overriding a host app's `:root` theme.
+        let scoped_css = if lowered.css.starts_with(":root {") {
+            lowered.css.replacen(":root {", ":where(:root) {", 1)
+        } else {
+            lowered.css.replace("\n:root {", "\n:where(:root) {")
+        };
+
         let css_path = args.to.join(&css_name);
         let tsx_path = args.to.join(&tsx_name);
-        write_atomic(&css_path, lowered.css.as_bytes())
+        write_atomic(&css_path, scoped_css.as_bytes())
             .map_err(|e| format!("write {}: {e}", css_path.display()))?;
         write_atomic(&tsx_path, tsx.as_bytes())
             .map_err(|e| format!("write {}: {e}", tsx_path.display()))?;

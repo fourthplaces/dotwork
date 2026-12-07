@@ -1,7 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
-import type { DragEvent as ReactDragEvent, MouseEvent as ReactMouseEvent, ReactNode } from 'react';
+import type {
+  DragEvent as ReactDragEvent,
+  MouseEvent as ReactMouseEvent,
+  PointerEvent as ReactPointerEvent,
+  ReactNode,
+} from 'react';
 import type {
   Box,
+  CanvasToolGesture,
   DropSource,
   DropTarget,
   NodeRef,
@@ -125,6 +131,14 @@ export type ToolsLayerProps = {
   onPinClick: (pinId: string) => void;
   onDraftPinSubmit: (text: string, isRule: boolean) => void;
   onDraftPinDismiss: () => void;
+  /** Active canvas tool id contributed by the current scope's engine (`'select'` = pointer selection). */
+  activeCanvasToolId?: string;
+  /** CSS cursor for the active non-select canvas tool. */
+  activeCanvasToolCursor?: string;
+  /** Stage-space bounding box of the active drilled-in scope (or full stage when at root). */
+  activeScopeBox?: Box | null;
+  /** Invoked when a non-select canvas tool gesture completes (coordinates normalized to active scope). */
+  onCanvasToolGesture?: (gesture: CanvasToolGesture) => void;
 };
 
 export function ToolsLayer(props: ToolsLayerProps) {
@@ -156,6 +170,11 @@ export function ToolsLayer(props: ToolsLayerProps) {
     dxWorld: number;
     dyWorld: number;
   } | null>(null);
+  const [liveToolStroke, setLiveToolStroke] = useState<Array<readonly [number, number]> | null>(
+    null,
+  );
+  const toolStrokeRef = useRef<Array<readonly [number, number]>>([]);
+  const toolDrawingRef = useRef(false);
 
   const hoverRefCurrent = useRef<NodeRef | null>(null);
   const hoverReqSeqRef = useRef(0);
@@ -453,6 +472,75 @@ export function ToolsLayer(props: ToolsLayerProps) {
     }
   };
 
+  const isActiveDrawTool = Boolean(
+    !props.placingComment &&
+      props.activeCanvasToolId &&
+      props.activeCanvasToolId !== 'select' &&
+      props.onCanvasToolGesture,
+  );
+
+  const normalizeSurfacePointForScope = (surfacePt: Point): readonly [number, number] => {
+    const scopeBox = props.activeScopeBox;
+    if (scopeBox && scopeBox.width > 1 && scopeBox.height > 1) {
+      return [
+        Math.max(0, Math.min(1, (surfacePt.x - scopeBox.x) / scopeBox.width)),
+        Math.max(0, Math.min(1, (surfacePt.y - scopeBox.y) / scopeBox.height)),
+      ];
+    }
+    return [
+      Math.max(0, Math.min(1, surfacePt.x / Math.max(1, props.stageSize.width))),
+      Math.max(0, Math.min(1, surfacePt.y / Math.max(1, props.stageSize.height))),
+    ];
+  };
+
+  const handleToolPointerDown = (ev: ReactPointerEvent<HTMLDivElement>) => {
+    if (!isActiveDrawTool || ev.button !== 0) return;
+    ev.stopPropagation();
+    ev.currentTarget.setPointerCapture(ev.pointerId);
+    const rect = ev.currentTarget.getBoundingClientRect();
+    const screenPt: readonly [number, number] = [ev.clientX - rect.left, ev.clientY - rect.top];
+    toolDrawingRef.current = true;
+    toolStrokeRef.current = [screenPt];
+    setLiveToolStroke([screenPt]);
+  };
+
+  const handleToolPointerMove = (ev: ReactPointerEvent<HTMLDivElement>) => {
+    if (!toolDrawingRef.current) return;
+    ev.stopPropagation();
+    const rect = ev.currentTarget.getBoundingClientRect();
+    const screenPt: readonly [number, number] = [ev.clientX - rect.left, ev.clientY - rect.top];
+    const prev = toolStrokeRef.current[toolStrokeRef.current.length - 1];
+    if (!prev || Math.hypot(screenPt[0] - prev[0], screenPt[1] - prev[1]) >= 4) {
+      toolStrokeRef.current = [...toolStrokeRef.current, screenPt];
+      setLiveToolStroke(toolStrokeRef.current);
+    }
+  };
+
+  const handleToolPointerUp = (ev: ReactPointerEvent<HTMLDivElement>) => {
+    if (!toolDrawingRef.current) return;
+    ev.stopPropagation();
+    toolDrawingRef.current = false;
+    const rawScreenPts = toolStrokeRef.current;
+    toolStrokeRef.current = [];
+    setLiveToolStroke(null);
+    if (!props.activeCanvasToolId || !props.onCanvasToolGesture || rawScreenPts.length === 0) return;
+    const normPts = rawScreenPts.map(([sx, sy]) =>
+      normalizeSurfacePointForScope(toSurfacePoint({ x: sx, y: sy }, props.transform)),
+    );
+    const scopeBox = props.activeScopeBox;
+    props.onCanvasToolGesture({
+      toolId: props.activeCanvasToolId,
+      points: normPts,
+      start: normPts[0]!,
+      end: normPts[normPts.length - 1]!,
+      surfaceSize: scopeBox
+        ? { width: scopeBox.width, height: scopeBox.height }
+        : { width: props.stageSize.width, height: props.stageSize.height },
+      shiftKey: ev.shiftKey,
+      altKey: ev.altKey,
+    });
+  };
+
   const combinedOverlays: OverlayPrimitive[] = [
     ...observedOverlays,
     ...hoverOverlays,
@@ -462,17 +550,63 @@ export function ToolsLayer(props: ToolsLayerProps) {
 
   return (
     <div
-      className={`dw-tools-layer${props.interaction ? ' dw-tools-layer--interactive' : ''}${props.placingComment ? ' dw-tools-layer--comment' : ''}`}
+      className={`dw-tools-layer${props.interaction || isActiveDrawTool ? ' dw-tools-layer--interactive' : ''}${props.placingComment ? ' dw-tools-layer--comment' : ''}`}
       data-testid="tools-layer"
-      onMouseMove={handlePointerMove}
-      onMouseLeave={handlePointerLeave}
-      onClick={handleClick}
-      onDoubleClick={handleDoubleClick}
+      style={isActiveDrawTool ? { cursor: props.activeCanvasToolCursor ?? 'crosshair' } : undefined}
+      onPointerDown={handleToolPointerDown}
+      onPointerMove={handleToolPointerMove}
+      onPointerUp={handleToolPointerUp}
+      onMouseMove={isActiveDrawTool ? undefined : handlePointerMove}
+      onMouseLeave={isActiveDrawTool ? undefined : handlePointerLeave}
+      onClick={isActiveDrawTool ? (e) => e.stopPropagation() : handleClick}
+      onDoubleClick={isActiveDrawTool ? (e) => e.stopPropagation() : handleDoubleClick}
       onContextMenu={handleContextMenu}
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
     >
+      {liveToolStroke && liveToolStroke.length > 0 ? (
+        <svg
+          data-testid="live-tool-stroke"
+          style={{
+            position: 'absolute',
+            inset: 0,
+            width: '100%',
+            height: '100%',
+            pointerEvents: 'none',
+            zIndex: 25,
+          }}
+          aria-hidden="true"
+        >
+          {liveToolStroke.length >= 2 ? (
+            <polyline
+              points={liveToolStroke.map(([x, y]) => `${x},${y}`).join(' ')}
+              fill="none"
+              stroke="rgba(103, 232, 249, 0.92)"
+              strokeWidth="2.5"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              strokeDasharray="6 4"
+            />
+          ) : null}
+          <circle
+            cx={liveToolStroke[0]![0]}
+            cy={liveToolStroke[0]![1]}
+            r="5"
+            fill="rgba(103, 232, 249, 0.9)"
+          />
+          {liveToolStroke.length >= 2 ? (
+            <circle
+              cx={liveToolStroke[liveToolStroke.length - 1]![0]}
+              cy={liveToolStroke[liveToolStroke.length - 1]![1]}
+              r="6"
+              fill="none"
+              stroke="rgba(192, 132, 252, 0.95)"
+              strokeWidth="2"
+            />
+          ) : null}
+        </svg>
+      ) : null}
       {/* Crisp artboard frame title strips (Paperclip / Figma style — click to select, drag to move) */}
       {(props.frameHeaders ?? []).map((fh) => {
         const isDraggingThis = draggingFrame?.id === fh.id;

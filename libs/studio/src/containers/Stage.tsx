@@ -495,6 +495,59 @@ export function Stage(props: {
                 : null
             }
             onCanvasClick={(point, altKey) => send({ type: 'ui/canvasClicked', point, altKey })}
+            activeCanvasToolId={resolvedCanvasToolId}
+            activeCanvasToolCursor={
+              activeCanvasTools?.find((t) => t.id === resolvedCanvasToolId)?.cursor
+            }
+            activeScopeBox={(() => {
+              const activeScope = scopeStack.length > 1 ? scopeStack[scopeStack.length - 1] : null;
+              if (activeScope?.instanceVirtId) {
+                return stageRects[activeScope.instanceVirtId] ?? null;
+              }
+              return null;
+            })()}
+            onCanvasToolGesture={
+              props.onPcLayerMutate && activeScopeTargetId
+                ? (gesture) => {
+                    const plugin = props.engineRegistry?.get(activeScopeTargetId);
+                    if (!plugin?.buildToolGestureOps) return;
+                    const activeScope =
+                      scopeStack.length > 1 ? scopeStack[scopeStack.length - 1] : null;
+                    if (activeScope?.readOnly) return;
+
+                    let parentId: string | null = null;
+                    if (activeScope?.artifactKey) {
+                      const art = mountedArtifacts[activeScope.artifactKey];
+                      const sceneNode = art?.nodes?.[activeSceneIndex] ?? art?.nodes?.[0] ?? null;
+                      parentId = sceneNode?.sourceId ?? null;
+                    } else {
+                      const selNode = selected?.entity.id
+                        ? resolvePcNodeByRuntimeId(pcTree, selected.entity.id)
+                        : null;
+                      parentId =
+                        (selNode && (selNode.kind === 'element' || selNode.kind === 'scene')
+                          ? selNode.sourceId
+                          : null) ??
+                        pcTree?.nodes?.[0]?.children?.[0]?.sourceId ??
+                        pcTree?.nodes?.[0]?.sourceId ??
+                        null;
+                    }
+                    if (!parentId) return;
+                    const plan = plugin.buildToolGestureOps(gesture, {
+                      targetId: activeScopeTargetId,
+                      parentId,
+                      sceneIndex: activeSceneIndex,
+                      scopeLabel: activeScope?.label ?? project?.title,
+                    });
+                    if (!plan || plan.ops.length === 0) return;
+                    props.onPcLayerMutate?.(
+                      plan.ops as unknown as PcMutationOp[],
+                      plan.label,
+                    );
+                    setSelectedCanvasToolId('select');
+                  }
+                : undefined
+            }
             onSelectRef={(ref) => {
               send({ type: 'ui/nodeRefSelected', ref });
             }}

@@ -1058,9 +1058,11 @@ public component FindingLight {
 
     // Engine compile emits real AST `source_id`s that resolve directly in `paperclip::evaluate_node_by_id`!
     let compiled = dotwork_paperclip::dotwork_engine_registry().compile(&graph).expect("compile engine output");
+    assert_eq!(compiled.nodes[0].kind, "brushwork:scene");
     let coral_node = compiled
         .nodes
         .iter()
+        .flat_map(|n| std::iter::once(n).chain(n.children.iter()))
         .find(|n| n.label == "orb_coral")
         .expect("orb_coral rendered node");
     assert!(coral_node.instance_id.is_some());

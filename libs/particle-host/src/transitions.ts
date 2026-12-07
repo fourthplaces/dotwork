@@ -819,23 +819,145 @@ export function compileBookEntityTransitions(
   return Object.keys(out).length > 0 ? out : null;
 }
 
-/** Strip authoring-only `transition` metadata recursively from holds before passing to `bookOf()`. */
+const ALLOWED_PLACING_KEYS = new Set([
+  'of',
+  'is',
+  'as',
+  'at',
+  'size',
+  'depth',
+  'turn',
+  'stretch',
+  'faces',
+  'on',
+  'under',
+  'paintFrom',
+  'through',
+  'effects',
+  'children',
+  'follows',
+  'curve',
+  'swing',
+  'still',
+  'spin',
+  'stroke',
+  'runs',
+  'arrows',
+  'body',
+  'density',
+  'brush',
+  'dots',
+  'flows',
+  'solid',
+  'palette',
+]);
+
+const ALLOWED_ENTITY_KEYS = new Set([
+  'label',
+  'density',
+  'dots',
+  'paint',
+  'forms',
+  'brush',
+  'arc',
+  'loose',
+  'varies',
+]);
+
+/** Strip authoring-only metadata recursively from holds before passing to `bookOf()`. */
 export function sanitizeHoldsForCompile(holds: Record<string, BookHold> | undefined): Record<string, BookHold> {
   if (!holds || typeof holds !== 'object') return {};
   const out: Record<string, BookHold> = {};
   for (const [id, hold] of Object.entries(holds)) {
     if (!hold || typeof hold !== 'object') continue;
-    const { transition: _t, children, ...rest } = hold as BookHold & { transition?: unknown };
-    const nextHold: BookHold = { ...rest };
-    if (children && typeof children === 'object' && !Array.isArray(children)) {
-      nextHold.children = sanitizeHoldsForCompile(children);
+    const raw = hold as Record<string, unknown>;
+    const nextHold: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(raw)) {
+      if (k === 'children') continue;
+      if (ALLOWED_PLACING_KEYS.has(k)) {
+        nextHold[k] = v;
+      }
     }
-    out[id] = nextHold;
+    const children = raw.children;
+    if (children && typeof children === 'object' && !Array.isArray(children)) {
+      nextHold.children = sanitizeHoldsForCompile(children as Record<string, BookHold>);
+    }
+    out[id] = nextHold as BookHold;
   }
   return out;
 }
 
-/** Strip authoring-only `transition` metadata from entities before passing to `bookOf()`. */
+function normalizeShorthandEntity(raw: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(raw)) {
+    if (ALLOWED_ENTITY_KEYS.has(k)) {
+      out[k] = v;
+    }
+  }
+  if (out.forms && typeof out.forms === 'object') {
+    return out;
+  }
+
+  // Lower Paperclip shorthand `Entity(kind: "ball" | "galaxy" | "ring", ...)` into a
+  // canonical `particle-shapes` procedural `forms.rest.painting` descriptor.
+  const rawKind = typeof raw.kind === 'string' ? raw.kind.toLowerCase() : 'galaxy';
+  const shape =
+    rawKind === 'ball' || rawKind === 'sphere'
+      ? 'ball'
+      : rawKind === 'ring' || rawKind === 'halo'
+        ? 'ring'
+        : 'galaxy';
+
+  const hexes: string[] = [];
+  const pushColor = (val: unknown) => {
+    if (typeof val === 'string' && /^#[0-9a-fA-F]{3,8}$/.test(val.trim())) {
+      hexes.push(val.trim());
+    } else if (Array.isArray(val)) {
+      for (const item of val) {
+        if (typeof item === 'string' && /^#[0-9a-fA-F]{3,8}$/.test(item.trim())) {
+          hexes.push(item.trim());
+        }
+      }
+    }
+  };
+  pushColor(raw.color);
+  pushColor(raw.ink);
+  pushColor(raw.core);
+  const solidObj = raw.solid && typeof raw.solid === 'object' ? (raw.solid as Record<string, unknown>) : null;
+  if (solidObj) pushColor(solidObj.rim);
+  if (hexes.length > 0 && !hexes.includes('#ffffff')) {
+    hexes.push('#ffffff');
+  }
+
+  const painting: Record<string, unknown> = { shape };
+  if (hexes.length > 0) painting.colours = hexes;
+  if (shape === 'galaxy' && typeof raw.arms === 'number' && raw.arms > 0) {
+    painting.arms = raw.arms;
+  }
+
+  const restForm: Record<string, unknown> = {
+    painting,
+    stroke: 0.72,
+  };
+  if (raw.spin && typeof raw.spin === 'object') {
+    const spinObj = raw.spin as Record<string, unknown>;
+    const duration =
+      typeof spinObj.duration === 'number' && spinObj.duration > 0
+        ? spinObj.duration
+        : typeof spinObj.speed === 'number' && spinObj.speed > 0
+          ? Math.max(4, Math.min(48, Number((1.6 / spinObj.speed).toFixed(2))))
+          : 18;
+    const spinOut: Record<string, unknown> = { duration };
+    if (Array.isArray(spinObj.axis) && spinObj.axis.length === 3) {
+      spinOut.axis = spinObj.axis;
+    }
+    restForm.spin = spinOut;
+  }
+  out.forms = { rest: restForm };
+  return out;
+}
+
+/** Strip authoring-only metadata & normalize shorthand Paperclip entities before passing to `bookOf()`. */
 export function sanitizeEntitiesForCompile(
   entities: BookDocument['entities'] | undefined,
 ): BookDocument['entities'] {
@@ -843,8 +965,7 @@ export function sanitizeEntitiesForCompile(
   const out: BookDocument['entities'] = {};
   for (const [id, ent] of Object.entries(entities)) {
     if (!ent || typeof ent !== 'object') continue;
-    const { transition: _t, ...rest } = ent as Record<string, unknown>;
-    out[id] = rest;
+    out[id] = normalizeShorthandEntity(ent as Record<string, unknown>);
   }
   return out;
 }

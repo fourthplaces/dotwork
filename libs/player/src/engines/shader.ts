@@ -33,10 +33,68 @@ async function decodeImage(bytes: Uint8Array, mime: string): Promise<LiveMedia> 
   return img;
 }
 
+function patchModulesMap(
+  mods: Record<string, Record<string, unknown>> | undefined,
+): Record<string, Record<string, unknown>> | null {
+  if (!mods || typeof mods !== 'object') return null;
+  let patched: Record<string, Record<string, unknown>> | null = null;
+  for (const [modId, mod] of Object.entries(mods)) {
+    const transitions = mod?.transitions;
+    if (!Array.isArray(transitions)) continue;
+    let changed = false;
+    const nextTransitions = transitions.map((tr) => {
+      if (!tr || typeof tr !== 'object') return tr;
+      const obj = tr as Record<string, unknown>;
+      const motion = obj.motion as Record<string, unknown> | undefined;
+      if (motion && typeof motion === 'object' && motion.kind !== 'spring') {
+        changed = true;
+        const { motion: _drop, ...rest } = obj;
+        if (motion.kind === 'curve') {
+          if (rest.duration == null && typeof motion.duration === 'number') {
+            rest.duration = motion.duration;
+          }
+          if (rest.curve == null && typeof motion.curve === 'string') {
+            rest.curve = motion.curve;
+          }
+        } else if (motion.kind === 'cut') {
+          if (rest.duration == null) rest.duration = 0;
+        }
+        return rest;
+      }
+      return tr;
+    });
+    if (changed) {
+      patched ??= { ...mods };
+      patched[modId] = { ...mod, transitions: nextTransitions };
+    }
+  }
+  return patched;
+}
+
+/**
+ * `dotwork-schema` preserves authored `motion: { kind: "curve" | "cut" }` alongside top-level
+ * `(duration, curve)` on lowered transitions. Normalize both `bundle.skin.modules` (v3 bundles)
+ * and `bundle.modules` so older WASM builds execute curve/cut transitions identically to native.
+ */
+function serializeBundleForWasmEvaluator(bundle: EngineContext['bundle']): string {
+  const raw = bundle as unknown as Record<string, unknown>;
+  const topMods = patchModulesMap(raw.modules as Record<string, Record<string, unknown>> | undefined);
+  const skinObj = raw.skin as Record<string, unknown> | undefined;
+  const skinMods = patchModulesMap(
+    skinObj?.modules as Record<string, Record<string, unknown>> | undefined,
+  );
+  if (!topMods && !skinMods) return JSON.stringify(bundle);
+  return JSON.stringify({
+    ...raw,
+    ...(topMods ? { modules: topMods } : {}),
+    ...(skinMods && skinObj ? { skin: { ...skinObj, modules: skinMods } } : {}),
+  });
+}
+
 export const createShaderEngine: CreateEngine = async (ctx: EngineContext) => {
   await loadPlayerWasm(ctx.readerWasm);
   const b = ctx.bundle;
-  const bundleJson = JSON.stringify(b);
+  const bundleJson = serializeBundleForWasmEvaluator(b);
   const graph: PassGraph | null = buildGraph(b);
 
   const images = new Map<string, LiveMedia>();

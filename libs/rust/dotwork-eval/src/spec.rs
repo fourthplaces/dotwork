@@ -359,7 +359,8 @@ impl TransitionSpec {
 }
 
 /// A transition's `motion` as section 2.2 of docs/skin-dsl-and-springs.md writes it:
-/// `{ "kind": "spring", "duration": 2.4, "bounce": 0.0 }`, with an optional `delay` (section 5.3).
+/// `{ "kind": "spring", "duration": 2.4, "bounce": 0.0 }`, `{ "kind": "curve", "curve": "easeInOut", "duration": 1.6 }`,
+/// `{ "kind": "cut" }`, or `{ "kind": "inherit" }`, with an optional `delay` (section 5.3).
 fn read_motion(o: &Map<String, Value>) -> Result<MotionSpec, SpecError> {
     match get_str(o, "kind") {
         Some("spring") => {
@@ -373,6 +374,21 @@ fn read_motion(o: &Map<String, Value>) -> Result<MotionSpec, SpecError> {
                 ))
             })
         }
+        Some("curve") => {
+            let curve_name = get_str(o, "curve").unwrap_or("easeOut");
+            let curve = crate::curves::Curve::parse_transition(curve_name)
+                .or_else(|| crate::curves::Curve::parse(curve_name))
+                .ok_or_else(|| SpecError::new(format!("unknown transition curve {curve_name}")))?;
+            let duration = get_f64(o, "duration").unwrap_or(0.0);
+            let delay = get_f64(o, "delay").unwrap_or(0.0).max(0.0);
+            if duration > 0.0 {
+                Ok(MotionSpec::Curve { curve, duration, delay })
+            } else {
+                Ok(MotionSpec::Cut)
+            }
+        }
+        Some("cut") => Ok(MotionSpec::Cut),
+        Some("inherit") => Ok(MotionSpec::Inherit),
         Some(other) => Err(SpecError::new(format!("a motion of kind {other} isn't one this evaluator runs"))),
         None => Err(SpecError::new("a motion has no kind")),
     }

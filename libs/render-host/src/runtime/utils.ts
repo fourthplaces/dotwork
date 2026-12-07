@@ -3,13 +3,13 @@
 import type { EvaluatedPass, ParamValue, RenderPlan } from './types.js';
 
 const SHADER_LIB_URLS: Record<string, string> = {
-  'blend.glsl': new URL('../../assets/shader-lib/blend.glsl', import.meta.url).href,
-  'color.glsl': new URL('../../assets/shader-lib/color.glsl', import.meta.url).href,
-  'dither.glsl': new URL('../../assets/shader-lib/dither.glsl', import.meta.url).href,
-  'halftone.glsl': new URL('../../assets/shader-lib/halftone.glsl', import.meta.url).href,
-  'hash.glsl': new URL('../../assets/shader-lib/hash.glsl', import.meta.url).href,
-  'noise.glsl': new URL('../../assets/shader-lib/noise.glsl', import.meta.url).href,
-  'paper.glsl': new URL('../../assets/shader-lib/paper.glsl', import.meta.url).href,
+  'blend.glsl': new URL(/* @vite-ignore */ '../../assets/shader-lib/blend.glsl', import.meta.url).href,
+  'color.glsl': new URL(/* @vite-ignore */ '../../assets/shader-lib/color.glsl', import.meta.url).href,
+  'dither.glsl': new URL(/* @vite-ignore */ '../../assets/shader-lib/dither.glsl', import.meta.url).href,
+  'halftone.glsl': new URL(/* @vite-ignore */ '../../assets/shader-lib/halftone.glsl', import.meta.url).href,
+  'hash.glsl': new URL(/* @vite-ignore */ '../../assets/shader-lib/hash.glsl', import.meta.url).href,
+  'noise.glsl': new URL(/* @vite-ignore */ '../../assets/shader-lib/noise.glsl', import.meta.url).href,
+  'paper.glsl': new URL(/* @vite-ignore */ '../../assets/shader-lib/paper.glsl', import.meta.url).href,
 };
 
 const SHADER_LIB_CACHE = new Map<string, string>();

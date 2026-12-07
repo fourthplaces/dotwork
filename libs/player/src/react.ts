@@ -70,12 +70,21 @@ export function DotworkCanvas(props: DotworkCanvasProps): ReactElement {
       readerWasm: props.readerWasm,
     });
     playerRef.current = player;
+    // Prevent noisy unhandledRejection when errors are delivered through `onError` or disposed early.
+    player.ready.catch(() => {});
+    player.mounted.catch(() => {});
     container.appendChild(player.element);
 
     if (props.onReady) player.on('ready', props.onReady);
     if (props.onCue) player.on('cue', props.onCue);
     if (props.onScene) player.on('scene', props.onScene);
-    if (props.onError) player.on('error', props.onError);
+    if (props.onError) {
+      player.on('error', props.onError);
+    } else {
+      player.on('error', (err) => {
+        console.error('[dotwork/player]', err);
+      });
+    }
 
     return () => {
       player.dispose();

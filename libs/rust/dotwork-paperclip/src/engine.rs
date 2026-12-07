@@ -265,9 +265,11 @@ impl PaperclipTargetEngine for BrushworkTargetEngine {
     fn compile(&self, graph: &PcGraph) -> Result<EngineCompileOutput, String> {
         let lowered = lower_book_with_source_map(graph, None, &serde_json::Map::new())?;
         let mut nodes = Vec::new();
-        // Emit per-scene hold nodes carrying BOTH the component AST `source_id` AND the
-        // scene call-site `instance_id` so Studio can inspect/edit instances directly!
+        // Emit per-scene containers carrying real `Scene` AST `source_id`s (so drilled-in canvas
+        // tools know the exact parent `Scene` for live `insertChildElement` ops!), with per-hold
+        // children carrying both component & call-site AST provenance.
         for (scene_idx, scene) in lowered.book.scenes.iter().enumerate() {
+            let mut hold_children = Vec::new();
             if let Some(ref holds) = scene.holds {
                 for (hold_id, hold) in &holds.0 {
                     let ent_key = hold
@@ -285,7 +287,7 @@ impl PaperclipTargetEngine for BrushworkTargetEngine {
                         .cloned()
                         .or_else(|| inst_source_id.clone())
                         .unwrap_or_else(|| hold_id.clone());
-                    nodes.push(RenderedNode {
+                    hold_children.push(RenderedNode {
                         id: format!("scene:{scene_idx}:hold:{hold_id}"),
                         source_id: inst_source_id.clone().unwrap_or(ent_source_id),
                         instance_id: inst_source_id,
@@ -296,6 +298,24 @@ impl PaperclipTargetEngine for BrushworkTargetEngine {
                     });
                 }
             }
+            let scene_source_id = lowered
+                .scene_source_ids
+                .get(scene_idx)
+                .cloned()
+                .unwrap_or_else(|| lowered.book_source_id.clone());
+            let scene_label = scene
+                .name
+                .clone()
+                .unwrap_or_else(|| format!("Scene {}", scene_idx + 1));
+            nodes.push(RenderedNode {
+                id: format!("scene:{scene_idx}"),
+                source_id: scene_source_id,
+                instance_id: None,
+                label: scene_label,
+                kind: "brushwork:scene".to_string(),
+                mount_target: None,
+                children: hold_children,
+            });
         }
         if nodes.is_empty() {
             for id in lowered.book.entities.keys() {

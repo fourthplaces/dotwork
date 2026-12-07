@@ -7,6 +7,8 @@ import {
   type AuthoringHost,
   type BookDocument,
   type Box,
+  type CanvasToolCommitPlan,
+  type CanvasToolGesture,
   type CanvasToolSpec,
   type CapturedFrameResult,
   type DropActionSpec,
@@ -120,12 +122,201 @@ export const BRUSHWORK_AI_MANIFEST: EngineAiManifest = {
   exportFormats: ['dotwork', 'portable-html', 'mp4', 'mov', 'gif', 'sprite-sheet', 'png', 'svg-glyph', 'pc'],
 };
 
+function round3(n: number): number {
+  return Math.round(n * 1000) / 1000;
+}
+
+function clamp01(n: number): number {
+  return Math.max(0.04, Math.min(0.96, n));
+}
+
+function simplifyNormalizedPoints(
+  pts: ReadonlyArray<readonly [number, number]>,
+  maxPoints = 10,
+): Array<[number, number]> {
+  if (pts.length === 0) return [[0.5, 0.5]];
+  if (pts.length <= maxPoints) {
+    return pts.map(([x, y]) => [round3(clamp01(x)), round3(clamp01(y))]);
+  }
+  const out: Array<[number, number]> = [];
+  for (let i = 0; i < maxPoints; i++) {
+    const idx = Math.round((i / (maxPoints - 1)) * (pts.length - 1));
+    const [x, y] = pts[idx]!;
+    out.push([round3(clamp01(x)), round3(clamp01(y))]);
+  }
+  return out;
+}
+
+export function buildBrushworkToolGestureOps(
+  gesture: CanvasToolGesture,
+  context: { targetId: string; parentId: string; sceneIndex?: number; scopeLabel?: string },
+): CanvasToolCommitPlan | null {
+  const { toolId, points, start, end } = gesture;
+  if (toolId !== 'paint' && toolId !== 'flow-guide' && toolId !== 'emitter') {
+    return null;
+  }
+  const allPts = points.length > 0 ? points : [start, end];
+  let minX = 1;
+  let maxX = 0;
+  let minY = 1;
+  let maxY = 0;
+  for (const [x, y] of allPts) {
+    if (x < minX) minX = x;
+    if (x > maxX) maxX = x;
+    if (y < minY) minY = y;
+    if (y > maxY) maxY = y;
+  }
+  // Convert normalized [0..1] stage coordinates into Brushwork centered [-0.5..+0.5] page space.
+  const cx = round3(clamp01((minX + maxX) * 0.5) - 0.5);
+  const cy = round3(clamp01((minY + maxY) * 0.5) - 0.5);
+  const span = Math.max(maxX - minX, maxY - minY);
+  const size = round3(Math.max(0.24, Math.min(0.68, span > 0.04 ? span * 1.4 : 0.36)));
+  const uid = Math.random().toString(36).slice(2, 7);
+
+  const atExpr = {
+    kind: 'list',
+    value: [
+      { kind: 'number', value: cx },
+      { kind: 'number', value: cy },
+    ],
+  };
+
+  if (toolId === 'emitter') {
+    const id = `emitter_${uid}`;
+    return {
+      label: 'Add Brushwork Emitter',
+      ops: [
+        {
+          op: 'insertChildElement',
+          parentId: context.parentId,
+          element: {
+            id,
+            tag: 'Entity',
+            name: id,
+            args: [
+              ['kind', { kind: 'str', value: 'galaxy' }],
+              ['label', { kind: 'str', value: 'Aura Emitter' }],
+              ['at', atExpr],
+              ['size', { kind: 'number', value: size }],
+            ],
+            styles: [],
+            overrides: [],
+            children: [],
+          },
+        },
+        {
+          op: 'setElementStyleDecl',
+          elementId: id,
+          property: 'arms',
+          value: { kind: 'number', value: 4 },
+        },
+        {
+          op: 'setElementStyleDecl',
+          elementId: id,
+          property: 'density',
+          value: { kind: 'number', value: 2.2 },
+        },
+        {
+          op: 'setElementStyleDecl',
+          elementId: id,
+          property: 'ink',
+          value: { kind: 'hexColor', value: '#67e8f9' },
+        },
+        {
+          op: 'setElementStyleDecl',
+          elementId: id,
+          property: 'core',
+          value: { kind: 'hexColor', value: '#f472b6' },
+        },
+      ],
+    };
+  }
+
+  const sampled = simplifyNormalizedPoints(allPts, 8);
+  const arrowChild =
+    sampled.length >= 2
+      ? [
+          {
+            kind: 'element',
+            id: `arrow_${uid}`,
+            tag: 'Arrow',
+            name: `path_${uid}`,
+            args: [
+              [
+                'points',
+                {
+                  kind: 'list',
+                  value: sampled.map(([x, y]) => ({
+                    kind: 'list',
+                    value: [
+                      { kind: 'number', value: round3(x - 0.5) },
+                      { kind: 'number', value: round3(y - 0.5) },
+                    ],
+                  })),
+                },
+              ],
+              ['flowSpeed', { kind: 'number', value: toolId === 'flow-guide' ? 0.85 : 0.45 }],
+              ['spread', { kind: 'number', value: toolId === 'flow-guide' ? 0.05 : 0.08 }],
+            ],
+            styles: [],
+            overrides: [],
+            children: [],
+          },
+        ]
+      : [];
+
+  const isFlow = toolId === 'flow-guide';
+  const id = isFlow ? `flow_${uid}` : `stroke_${uid}`;
+  return {
+    label: isFlow ? 'Draw Flow Guide' : 'Paint Brushwork Stroke',
+    ops: [
+      {
+        op: 'insertChildElement',
+        parentId: context.parentId,
+        element: {
+          id,
+          tag: 'Entity',
+          name: id,
+          args: [
+            ['kind', { kind: 'str', value: isFlow ? 'galaxy' : 'ball' }],
+            ['label', { kind: 'str', value: isFlow ? 'Flow Guide' : 'Painted Stroke' }],
+            ['at', atExpr],
+            ['size', { kind: 'number', value: size }],
+          ],
+          styles: [],
+          overrides: [],
+          children: arrowChild,
+        },
+      },
+      {
+        op: 'setElementStyleDecl',
+        elementId: id,
+        property: 'density',
+        value: { kind: 'number', value: 2.1 },
+      },
+      {
+        op: 'setElementStyleDecl',
+        elementId: id,
+        property: 'ink',
+        value: { kind: 'hexColor', value: isFlow ? '#c084fc' : '#67e8f9' },
+      },
+      {
+        op: 'setElementStyleDecl',
+        elementId: id,
+        property: 'core',
+        value: { kind: 'hexColor', value: '#fde047' },
+      },
+    ],
+  };
+}
+
 export function createBrushworkEnginePlugin(options?: MainStageHostOptions): RenderEnginePlugin {
   return {
     targetId: 'dotwork/brushwork',
     capabilities: BRUSHWORK_ENGINE_CAPABILITIES,
     inspectorAdapter: particleInspectorAdapter as RenderEnginePlugin['inspectorAdapter'],
     canvasTools: BRUSHWORK_CANVAS_TOOLS,
+    buildToolGestureOps: buildBrushworkToolGestureOps,
     dropActions: brushworkDropActions,
     aiManifest: BRUSHWORK_AI_MANIFEST,
     createPreviewProvider() {

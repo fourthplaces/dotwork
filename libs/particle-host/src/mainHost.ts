@@ -1208,12 +1208,15 @@ export function createMainStageHost(
     const multiScene = (nextBook.scenes?.length ?? 0) > 1;
 
     const sanitizeScene = (s: BookDocument['scenes'][number] | undefined, fallbackName: string) => {
-      const { id: _id, custom: _custom, change: _ch, ...rest } = (s ?? {}) as Record<string, unknown>;
-      return {
-        ...rest,
+      const raw = (s ?? {}) as Record<string, unknown>;
+      const out: Record<string, unknown> = {
         name: (typeof s?.name === 'string' && s.name) || fallbackName,
         holds: sanitizeHoldsForCompile(s?.holds),
       };
+      if (raw.wide !== undefined) out.wide = raw.wide;
+      if (raw.brush !== undefined) out.brush = raw.brush;
+      if (raw.after !== undefined) out.after = raw.after;
+      return out;
     };
 
     const { change: _bookChange, name: bookName, ...bookRest } = nextBook as Record<string, unknown>;
@@ -1236,6 +1239,11 @@ export function createMainStageHost(
     delete compileBook.look;
     delete compileBook.cues;
     delete compileBook.drivers;
+    delete compileBook.interface;
+    delete compileBook.palette;
+    delete compileBook.roleDefaults;
+    delete compileBook.tokenBindings;
+    delete compileBook.transparent;
 
     const rawBackplates = Array.isArray(nextBook.backplates) ? nextBook.backplates : [];
     const nextCompileSig = JSON.stringify({

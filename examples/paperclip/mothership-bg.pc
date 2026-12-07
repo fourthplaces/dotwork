@@ -3,16 +3,16 @@ target dotwork/brushwork
 import "./mothership-theme.pc" as theme
 
 /**
- * Luminous floating orbital sphere rendered as painterly particle strokes.
+ * Luminous floating orbital sphere rendered as high-density painterly particle strokes.
  */
 public component AuraHalo {
   render Entity(kind: "ball", label: "Aura Halo") {
     style {
       shape: "earth"
-      density: 1.35
-      scatter: 0.22
-      spin: { axis: [0.18, 1, 0.12], speed: 0.26 }
-      solid: { depth: 0.72, rim: var(theme.accent) }
+      density: 2.15
+      scatter: 0.28
+      spin: { axis: [0.18, 1, 0.12], speed: 0.28 }
+      solid: { depth: 0.85, rim: var(theme.accent) }
       color: var(theme.accent)
       ink: var(theme.accent)
       role: "ink"
@@ -26,9 +26,10 @@ public component AuraHalo {
 public component AuraConstellation {
   render Entity(kind: "galaxy", label: "Aura Constellation") {
     style {
-      arms: 3
-      density: 1.4
-      spin: { axis: [0.22, 0.85, 0.35], speed: 0.12 }
+      arms: 4
+      density: 2.25
+      scatter: 0.24
+      spin: { axis: [0.22, 0.85, 0.35], speed: 0.14 }
       ink: var(theme.glow)
       core: var(theme.accent)
       color: var(theme.glow)
@@ -44,7 +45,7 @@ public component AuraConstellation {
 public component MothershipAura {
   prop ink = var(theme.accent) { role: "ink", label: "Aura Ink" }
   prop glow = var(theme.glow) { role: "glow", label: "Core Glow" }
-  prop density = 1.25 { range: [0.3, 2.4], step: 0.05, label: "Stroke Density" }
+  prop density = 1.65 { range: [0.3, 2.4], step: 0.05, label: "Stroke Density" }
   prop turbulence = 0.45 { range: [0.0, 1.5], step: 0.05, label: "Turbulence" }
 
   render Book(name: "MothershipAura", transparent: true) {
@@ -52,13 +53,13 @@ public component MothershipAura {
       style {
         wind: "tide"
       }
-      AuraHalo halo(at: [0.68, 0.48], size: 0.32)
-      AuraConstellation constellation(at: [0.56, 0.54], size: 0.44)
+      AuraHalo halo(at: [0.18, -0.06], size: 0.44)
+      AuraConstellation constellation(at: [0.08, 0.02], size: 0.76)
     }
 
     Scene active extends ambient(name: "Active") {
-      AuraHalo halo(at: [0.72, 0.44], size: 0.38)
-      AuraConstellation constellation(at: [0.52, 0.50], size: 0.52)
+      AuraHalo halo(at: [0.22, -0.08], size: 0.52)
+      AuraConstellation constellation(at: [0.04, 0.0], size: 0.86)
     }
   }
 }

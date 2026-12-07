@@ -643,6 +643,11 @@ export function createRendererCore(
     delete compileBook.look;
     delete compileBook.cues;
     delete compileBook.drivers;
+    delete compileBook.interface;
+    delete compileBook.palette;
+    delete compileBook.roleDefaults;
+    delete compileBook.tokenBindings;
+    delete compileBook.transparent;
 
     // Upload painted multiplane backplates (sky, distant mountains) before compiling particles
     const rawBackplates = Array.isArray(nextBook.backplates) ? nextBook.backplates : [];

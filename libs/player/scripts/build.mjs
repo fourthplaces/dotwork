@@ -133,6 +133,109 @@ await build({
 copyFileSync(readerWasmPath, resolve(standaloneDir, 'runtime_wasm_bg.wasm'));
 copyFileSync(playerWasmPath, resolve(standaloneDir, 'player_wasm_bg.wasm'));
 writeFileSync(
+  resolve(standaloneDir, 'index.d.ts'),
+  `export type DotworkSource = string | URL | ArrayBuffer | Uint8Array;
+export type Fit = 'cover' | 'contain' | 'fill' | 'none';
+export type CalmSetting = 'auto' | 'always' | 'never' | boolean;
+export type ParamInput = number | string | boolean | readonly number[];
+export type SlotInput = string | HTMLImageElement | HTMLCanvasElement | ImageBitmap | null;
+export type DriverInput = number;
+export type TransitionInput = { duration?: number; easing?: string; family?: string; [k: string]: unknown };
+export type CueEvent = { name: string; payload?: unknown };
+export type PlayerStateEvent = { scene: string; index?: number };
+export type PlayerInterface = {
+  params?: ReadonlyArray<{ id: string; label?: string; default?: unknown; [k: string]: unknown }>;
+  roles?: ReadonlyArray<{ role: string; [k: string]: unknown }>;
+  scenes?: ReadonlyArray<{ id: string; name?: string; [k: string]: unknown }>;
+  [k: string]: unknown;
+};
+export interface PlayerOptions {
+  fit?: Fit;
+  aspect?: number | string | null;
+  calm?: CalmSetting;
+  playing?: boolean;
+  maxDpr?: number;
+  physicalScale?: number | 'auto';
+  pauseWhenOffscreen?: boolean;
+  stopAtPass?: string | null;
+  transparent?: boolean;
+  readerWasm?: unknown;
+}
+export interface DotworkPlayer {
+  readonly element: HTMLElement;
+  setParam(id: string, value: ParamInput): void;
+  setRole(role: string, color: string): void;
+  setSlot(id: string, value: SlotInput): void;
+  setDriver(id: string, value: DriverInput): void;
+  goToScene(scene: string, transition?: TransitionInput | null): void;
+  setPlaying(playing: boolean): void;
+  setCalm(calm: CalmSetting): void;
+  setFit(fit: Fit): void;
+  setStopAtPass(pass: string | null): void;
+  on(event: 'ready', cb: (iface: PlayerInterface) => void): () => void;
+  on(event: 'cue', cb: (ev: CueEvent) => void): () => void;
+  on(event: 'scene', cb: (ev: PlayerStateEvent) => void): () => void;
+  on(event: 'error', cb: (err: unknown) => void): () => void;
+  dispose(): void;
+}
+export declare function createPlayer(src: DotworkSource, options?: PlayerOptions): DotworkPlayer;
+`,
+);
+writeFileSync(
+  resolve(standaloneDir, 'react.d.ts'),
+  `import type { ReactElement } from 'react';
+import type {
+  CalmSetting,
+  CueEvent,
+  DotworkPlayer,
+  DotworkSource,
+  DriverInput,
+  Fit,
+  ParamInput,
+  PlayerInterface,
+  PlayerOptions,
+  PlayerStateEvent,
+  SlotInput,
+  TransitionInput,
+} from './index.js';
+
+export interface DotworkCanvasProps {
+  src: DotworkSource;
+  fit?: Fit;
+  aspect?: number | string | null;
+  calm?: CalmSetting;
+  playing?: boolean;
+  maxDpr?: number;
+  physicalScale?: number | 'auto';
+  pauseWhenOffscreen?: boolean;
+  stopAtPass?: string | null;
+  transparent?: boolean;
+  interactive?: boolean;
+  scrollTarget?: { current: Element | null } | Element | string | 'viewport' | null;
+  scrollSpring?: { smooth?: number; driver?: string };
+  params?: Record<string, ParamInput>;
+  roles?: Record<string, string>;
+  slots?: Record<string, SlotInput>;
+  drivers?: Record<string, DriverInput>;
+  scene?: string;
+  transition?: TransitionInput | null;
+  readerWasm?: unknown;
+  className?: string;
+  style?: Record<string, string | number>;
+  onReady?: (iface: PlayerInterface) => void;
+  onCue?: (event: CueEvent) => void;
+  onScene?: (event: PlayerStateEvent) => void;
+  onError?: (error: unknown) => void;
+}
+
+export declare function DotworkCanvas(props: DotworkCanvasProps): ReactElement;
+export declare function useDotwork(
+  src: DotworkSource,
+  options?: PlayerOptions,
+): { ref: { current: HTMLDivElement | null }; player: DotworkPlayer | null };
+`,
+);
+writeFileSync(
   resolve(standaloneDir, 'package.json'),
   JSON.stringify(
     {
@@ -141,8 +244,8 @@ writeFileSync(
       type: 'module',
       sideEffects: ['./element.js', './embed.js'],
       exports: {
-        '.': './index.js',
-        './react': './react.js',
+        '.': { types: './index.d.ts', import: './index.js' },
+        './react': { types: './react.d.ts', import: './react.js' },
         './element': './element.js',
         './embed': './embed.js',
       },

@@ -25,6 +25,8 @@ pub struct LoweredBook {
     pub book: BookDocument,
     /// AST `ElementNode.id` of the root `Book` element.
     pub book_source_id: String,
+    /// AST `ElementNode.id` of each `Scene` element in scene order.
+    pub scene_source_ids: Vec<String>,
     /// Maps each emitted `book.entities` key -> its component's root `render` `ElementNode.id`.
     pub entity_source_ids: BTreeMap<String, String>,
     /// Maps `(scene_index, hold_id)` -> the call-site `ElementNode.id` inside `Scene`.
@@ -153,6 +155,7 @@ pub fn lower_book_with_source_map(
     let mut specialized_entities: BTreeMap<(String, String), String> = BTreeMap::new();
     let mut entity_source_ids: BTreeMap<String, String> = BTreeMap::new();
     let mut hold_source_ids: BTreeMap<(usize, String), String> = BTreeMap::new();
+    let mut scene_source_ids: Vec<String> = Vec::new();
     let mut scenes: Vec<BookScene> = Vec::new();
     let mut scenes_by_alias: BTreeMap<String, BookScene> = BTreeMap::new();
     let mut backplates: Vec<BookBackplate> = Vec::new();
@@ -254,6 +257,7 @@ pub fn lower_book_with_source_map(
                 if let Some(ref alias) = el.name {
                     scenes_by_alias.insert(alias.clone(), scene.clone());
                 }
+                scene_source_ids.push(el.id.clone());
                 scenes.push(scene);
             }
             _ => {}
@@ -426,6 +430,7 @@ pub fn lower_book_with_source_map(
     Ok(LoweredBook {
         book,
         book_source_id: render.id.clone(),
+        scene_source_ids,
         entity_source_ids,
         hold_source_ids,
     })
@@ -545,8 +550,59 @@ fn lower_scene_instance(
                 lower_entity_component_with_props(graph, comp_file, comp, &prop_overrides)
             } else {
                 let mut ent = BookEntity::default();
-                ent.unknown
-                    .insert("kind".to_string(), Value::String(inst.tag.clone()));
+                let mut kind = inst.tag.clone();
+                if inst.tag == "Entity" {
+                    ctx.entity_source_ids.insert(ent_id.clone(), inst.id.clone());
+                    for (k, v) in &inst.args {
+                        let ev = eval_expr_with_props(graph, file, v, &empty_props);
+                        match k.as_str() {
+                            "kind" => {
+                                if let Some(s) = ev.as_str_like() {
+                                    kind = s.to_string();
+                                }
+                            }
+                            "label" => {
+                                if let Some(s) = ev.as_str_like() {
+                                    ent.unknown.insert("label".to_string(), Value::String(s.to_string()));
+                                }
+                            }
+                            "dots" => {
+                                if let Some(n) = ev.as_f64() {
+                                    ent.unknown.insert("dots".to_string(), Value::from(n));
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    for style in &inst.styles {
+                        if style.variant_combos.is_empty() {
+                            for (k, v) in graph.flatten_style_block(file, style) {
+                                let json_v = expand_palette_value(expr_to_json_value(&v));
+                                ent.unknown.insert(k, json_v);
+                            }
+                        }
+                    }
+                    let mut arrows: Vec<Value> = Vec::new();
+                    for ch in &inst.children {
+                        if let ChildNode::Element(cel) = ch {
+                            if cel.tag == "Arrow" {
+                                let mut arrow_obj = Map::new();
+                                if let Some(ref nm) = cel.name {
+                                    arrow_obj.insert("id".to_string(), Value::String(nm.clone()));
+                                }
+                                for (ak, av) in &cel.args {
+                                    let ev = eval_expr_with_props(graph, file, av, &empty_props);
+                                    arrow_obj.insert(ak.clone(), expr_to_json_value(&ev));
+                                }
+                                arrows.push(Value::Object(arrow_obj));
+                            }
+                        }
+                    }
+                    if !arrows.is_empty() {
+                        ent.unknown.insert("arrows".to_string(), Value::Array(arrows));
+                    }
+                }
+                ent.unknown.insert("kind".to_string(), Value::String(kind));
                 ent
             };
             let idx = ctx.entities.len();

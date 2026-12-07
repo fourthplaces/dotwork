@@ -195,6 +195,8 @@ class PlayerImpl {
     });
 
     this.boot(source).catch((err) => {
+      // Quietly swallow fetch/boot aborts triggered by dispose() (e.g. React 19 StrictMode).
+      if (this.disposed || this.ac.signal.aborted) return;
       this.rejectReady(err);
       this.rejectMounted(err);
       this.emit('error', err instanceof DotworkError ? err : new DotworkError('invalid-bundle', String(err)));

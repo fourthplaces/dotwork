@@ -8,6 +8,8 @@ import type {
 } from '@dotwork/code-runtime';
 import type {
   AuthoringHost,
+  CanvasToolCommitPlan,
+  CanvasToolGesture,
   CanvasToolSpec,
   CapturedFrameResult,
   CompiledMountArtifact,
@@ -469,10 +471,111 @@ export function createHtmlStageHost(
   };
 }
 
+function buildHtmlToolGestureOps(
+  gesture: CanvasToolGesture,
+  context: { targetId: string; parentId: string },
+): CanvasToolCommitPlan | null {
+  const { toolId, start, end, surfaceSize } = gesture;
+  if (toolId !== 'frame' && toolId !== 'box' && toolId !== 'text' && toolId !== 'image') {
+    return null;
+  }
+  const surfW = surfaceSize?.width ?? 960;
+  const surfH = surfaceSize?.height ?? 600;
+  const wPx = Math.max(80, Math.round(Math.abs(end[0] - start[0]) * surfW));
+  const hPx = Math.max(48, Math.round(Math.abs(end[1] - start[1]) * surfH));
+  const uid = Math.random().toString(36).slice(2, 7);
+
+  if (toolId === 'text') {
+    const id = `text_${uid}`;
+    return {
+      label: 'Insert Text',
+      ops: [
+        {
+          op: 'insertChildElement',
+          parentId: context.parentId,
+          element: {
+            id,
+            tag: 'p',
+            name: id,
+            args: [],
+            styles: [],
+            overrides: [],
+            children: [
+              {
+                kind: 'text',
+                id: `${id}_t`,
+                value: { kind: 'str', value: 'New text' },
+                span: { start: 0, end: 0 },
+              },
+            ],
+          },
+        },
+        {
+          op: 'setElementStyleDecl',
+          elementId: id,
+          property: 'font-size',
+          value: { kind: 'str', value: '16px' },
+        },
+        {
+          op: 'setElementStyleDecl',
+          elementId: id,
+          property: 'color',
+          value: { kind: 'hexColor', value: '#f3f7ff' },
+        },
+      ],
+    };
+  }
+
+  const id = `${toolId}_${uid}`;
+  return {
+    label: toolId === 'image' ? 'Insert Image' : toolId === 'frame' ? 'Draw Frame' : 'Draw Box',
+    ops: [
+      {
+        op: 'insertChildElement',
+        parentId: context.parentId,
+        element: {
+          id,
+          tag: toolId === 'image' ? 'img' : 'div',
+          name: id,
+          args: [],
+          styles: [],
+          overrides: [],
+          children: [],
+        },
+      },
+      {
+        op: 'setElementStyleDecl',
+        elementId: id,
+        property: 'width',
+        value: { kind: 'str', value: `${wPx}px` },
+      },
+      {
+        op: 'setElementStyleDecl',
+        elementId: id,
+        property: 'height',
+        value: { kind: 'str', value: `${hPx}px` },
+      },
+      {
+        op: 'setElementStyleDecl',
+        elementId: id,
+        property: 'border-radius',
+        value: { kind: 'str', value: '12px' },
+      },
+      {
+        op: 'setElementStyleDecl',
+        elementId: id,
+        property: 'background',
+        value: { kind: 'str', value: 'rgba(148, 189, 255, 0.14)' },
+      },
+    ],
+  };
+}
+
 export const htmlEnginePlugin: RenderEnginePlugin = {
   targetId: 'html',
   capabilities: HTML_ENGINE_CAPABILITIES,
   canvasTools: HTML_CANVAS_TOOLS,
+  buildToolGestureOps: buildHtmlToolGestureOps,
   dropActions: htmlDropActions,
   aiManifest: HTML_AI_MANIFEST,
   createHost: (ctx) => createHtmlStageHost(ctx),
