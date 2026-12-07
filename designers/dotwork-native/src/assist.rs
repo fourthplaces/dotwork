@@ -35,8 +35,6 @@ pub struct Assist {
     pub looks: Vec<Look>,
     /// The look showing on the canvas.
     pub previewing: Option<usize>,
-    /// What the previewed look's dials were before it, to put back.
-    restore: Vec<(String, Option<Value>)>,
     /// What's typed in the field.
     pub draft: String,
 }
@@ -59,7 +57,6 @@ impl Project {
         let board = &mut self.boards[i];
         if let (Some(k), Some(stage)) = (k, board.stage.clone()) {
             let Some(set) = board.assist.looks.get(k).map(|l| l.set.clone()) else { return };
-            board.assist.restore = set.iter().map(|(id, _)| (id.clone(), board.overrides.get(id).cloned())).collect();
             let mut stage = stage.borrow_mut();
             for (id, v) in set {
                 stage.player.set_param(&id, v).ok();
@@ -70,23 +67,20 @@ impl Project {
         cx.notify();
     }
 
-    /// Put back what a previewed look replaced on canvas `i`.
+    /// Put back what a previewed look replaced on canvas `i`: each dial it touched returns to
+    /// its hand-set value as it is now (it may have changed during the preview), or to the station.
     pub fn end_preview(&mut self, i: usize) {
         let board = &mut self.boards[i];
-        if board.assist.previewing.take().is_none() {
-            return;
-        }
-        let restore = std::mem::take(&mut board.assist.restore);
-        if let Some(stage) = &board.stage {
-            let mut stage = stage.borrow_mut();
-            for (id, v) in restore {
-                match v {
-                    Some(v) => drop(stage.player.set_param(&id, v)),
-                    None => drop(stage.player.clear_param(&id)),
-                }
+        let Some(k) = board.assist.previewing.take() else { return };
+        let (Some(look), Some(stage)) = (board.assist.looks.get(k), &board.stage) else { return };
+        let mut stage = stage.borrow_mut();
+        for (id, _) in &look.set {
+            match board.overrides.get(id) {
+                Some(v) => drop(stage.player.set_param(id, v.clone())),
+                None => drop(stage.player.clear_param(id)),
             }
-            stage.touch();
         }
+        stage.touch();
     }
 
     /// Keep the look being previewed: its dials are set as if by hand, in one undo step.

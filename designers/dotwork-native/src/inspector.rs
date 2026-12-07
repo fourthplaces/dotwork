@@ -29,6 +29,10 @@ const INSET: f32 = 16.;
 /// A scrub field's corner radius.
 const RADIUS: f32 = 5.;
 const WIDTH_KEY: &str = "InspectorWidth";
+/// Room for a load problem under the canvas's name: three lines of small text.
+const PROBLEM_HEIGHT: f32 = 44.;
+/// A pad is as tall as its canvas is, relative to its width, within these limits.
+const PAD_ASPECT: (f32, f32) = (0.5, 1.);
 
 impl Project {
     /// The column's width now: zero while hidden.
@@ -76,7 +80,7 @@ impl Project {
                     )
                     .into_any_element(),
             ],
-            Some(i) if self.stage.is_none() => vec![self.canvas_header(cx), self.no_project(self.boards[i].id, cx)],
+            Some(i) if self.boards[i].stage.is_none() => vec![self.canvas_header(cx), self.no_project(self.boards[i].id, cx)],
             Some(_) => {
                 let mut body = vec![self.canvas_header(cx)];
                 body.extend(match self.tab {
@@ -90,7 +94,7 @@ impl Project {
         // The scroll area runs the full height and pads its content instead, so rows scroll up under
         // the toolbar the way the canvas sits under it, rather than stopping at its edge.
         column = column.child(div().id("inspector-scroll").flex_1().overflow_y_scroll().pt(top).pb(px(24.)).children(body));
-        if self.tab == 2 && self.stage.is_some() {
+        if self.tab == 2 && self.stage().is_some() {
             column = column.child(self.ask_field(cx));
         }
 
@@ -148,10 +152,9 @@ impl Project {
             .into_any_element()
     }
 
-    /// The selected canvas: its name, which can be edited, and its frame.
     /// Two dials that make one position, like a ball's across and down: both numbers side by
     /// side over a pad to drag the point on. One drag is one undo step for both.
-    fn pad_row(&self, across: &Dial, x: Option<f64>, down: &Dial, y: Option<f64>, aspect: f32, cx: &mut Context<Self>) -> AnyElement {
+    fn pad_row(&self, board: u64, across: &Dial, x: Option<f64>, down: &Dial, y: Option<f64>, aspect: f32, cx: &mut Context<Self>) -> AnyElement {
         let axis = |d: &Dial, v: Option<f64>| match &d.kind {
             DialKind::Number { min, max, step, .. } => pad::Axis { value: v.unwrap_or(*min), min: *min, max: *max, step: *step },
             _ => pad::Axis { value: 0., min: 0., max: 1., step: 0.01 },
@@ -161,12 +164,15 @@ impl Project {
         let this = cx.entity().downgrade();
         let ids = [across.id.clone(), down.id.clone()];
         let undo_name = format!("Change {title}");
-        let set_both = Rc::new(move |values: [Option<f64>; 2], cx: &mut gpui::App| {
-            let (ids, name) = (ids.clone(), undo_name.clone());
+        // Each axis: `Some(Some(v))` sets it, `Some(None)` hands it back to the station, and
+        // `None` leaves it as it is. The values go to the canvas the pad was drawn for.
+        let set_axes = Rc::new(move |axes: [Option<Option<f64>>; 2], cx: &mut gpui::App| {
+            let name = undo_name.clone();
+            let values: Vec<_> = ids.iter().cloned().zip(axes).filter_map(|(id, v)| Some((id, v?.map(|v| json!(v))))).collect();
             this.update(cx, move |p, cx| {
-                let Some(i) = p.selected else { return };
-                let values = ids.into_iter().zip(values).map(|(id, v)| (id, v.map(|v| json!(v)))).collect();
-                p.set_dials(i, &name, values, cx);
+                if let Some(i) = p.index_of(board) {
+                    p.set_dials(i, &name, values, cx);
+                }
             })
             .ok();
         });
@@ -175,9 +181,10 @@ impl Project {
                 DialKind::Number { unit, .. } => unit.clone(),
                 _ => None,
             };
-            let other = if n == 0 { ay.value } else { ax.value };
-            let at = move |v: f64| if n == 0 { [Some(v), Some(other)] } else { [Some(other), Some(v)] };
-            let (slide, typed) = (set_both.clone(), set_both.clone());
+            // A number field sets its own axis only. The other may be following the station,
+            // and setting it here would pin it by hand at whatever it happened to show.
+            let at = move |v: f64| if n == 0 { [Some(Some(v)), None] } else { [None, Some(Some(v))] };
+            let (slide, typed) = (set_axes.clone(), set_axes.clone());
             div()
                 .flex_1()
                 .min_w_0()
@@ -196,7 +203,7 @@ impl Project {
                     },
                 ))
         };
-        let (moved, reset) = (set_both.clone(), set_both.clone());
+        let (moved, reset) = (set_axes.clone(), set_axes.clone());
         div()
             .px(px(INSET))
             .pb(px(6.))
@@ -210,16 +217,20 @@ impl Project {
                 ax,
                 ay,
                 cx,
-                move |x, y, cx| moved([Some(x), Some(y)], cx),
+                move |x, y, cx| moved([Some(Some(x)), Some(Some(y))], cx),
                 // Back to what the station says.
-                move |cx| reset([None, None], cx),
+                move |cx| reset([Some(None), Some(None)], cx),
             ))
             .into_any_element()
     }
 
+    /// The selected canvas: its name, which can be edited, and its frame.
     fn canvas_header(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let i = self.selected.expect("header only with a selection");
         let board = &self.boards[i];
+        let id = board.id;
+        // A load that failed over a running canvas leaves it running; this is where it says so.
+        let problem = board.problem.clone().filter(|_| board.stage.is_some());
         let (w, h) = (board.world[2], board.world[3]);
         let frame = FRAMES
             .iter()
@@ -242,7 +253,7 @@ impl Project {
                         .on_submit(move |text, _, cx| {
                             let name = text.trim().to_owned();
                             this.update(cx, |p, cx| {
-                                if let (Some(i), false) = (p.selected, name.is_empty()) {
+                                if let (Some(i), false) = (p.index_of(id), name.is_empty()) {
                                     if p.boards[i].title != name {
                                         p.rename(i, name, cx);
                                     }
@@ -257,6 +268,11 @@ impl Project {
                     native_label("canvas-frame", &frame).font_size(px(11.)).color(SystemColor::SecondaryLabel),
                 ),
             )
+            .children(problem.map(|problem| {
+                div().w_full().h(px(PROBLEM_HEIGHT)).child(
+                    native_label("canvas-problem", &problem).font_size(px(11.)).color(SystemColor::SecondaryLabel).wraps(true),
+                )
+            }))
             .into_any_element()
     }
 
@@ -265,13 +281,21 @@ impl Project {
         // Stations are picked in the sidebar, under their canvas.
         let mut out = Vec::new();
 
-        let Some(stage) = self.stage.clone() else { return out };
+        let Some(i) = self.selected else { return out };
+        let Some(stage) = self.boards[i].stage.clone() else { return out };
         let mut stage = stage.borrow_mut();
+        // The engine's values, for the dials nothing here overrides. Its drawing path writes
+        // packed uniforms only, so reading values by name means evaluating a plan.
         let plan = stage.player.frame();
+        // During a station change the values are on the move: keep the numbers following them.
+        self.following = plan.transition.is_some();
+        let board = &self.boards[i];
+        let board_id = board.id;
+        let look = board.look.clone();
         // A value set by hand is shown as set: the frame is only drawn on the next tick.
-        let overrides = self.selected.map(|i| self.boards[i].overrides.clone()).unwrap_or_default();
+        let overrides = &board.overrides;
         // A dial the timeline moves shows where the playhead has it.
-        let animated = self.selected.map(|i| crate::timeline::animated(&self.boards[i])).unwrap_or_default();
+        let animated = crate::timeline::animated(board);
         let current = |dial: &crate::model::Dial| {
             animated
                 .get(&dial.id)
@@ -280,11 +304,9 @@ impl Project {
                 .or_else(|| plan.pass(&dial.node).and_then(|p| p.value(&dial.param)).cloned())
         };
 
-        let aspect = self.selected.map_or(1., |i| {
-            let [_, _, w, h] = self.boards[i].world;
-            (h / w.max(1.)).clamp(0.5, 1.)
-        });
-        for group in &self.look.groups {
+        let [_, _, w, h] = board.world;
+        let aspect = (h / w.max(1.)).clamp(PAD_ASPECT.0, PAD_ASPECT.1);
+        for group in &look.groups {
             out.push(rule());
             out.push(heading(&group.title));
             let mut paired = false;
@@ -295,7 +317,7 @@ impl Project {
                 // Two dials that make one position get a pad.
                 if let Some(down) = group.dials.get(k + 1).filter(|d| pair(dial, d)) {
                     let value = |d: &crate::model::Dial| current(d).as_ref().and_then(Value::as_f64);
-                    out.push(self.pad_row(dial, value(dial), down, value(down), aspect, cx));
+                    out.push(self.pad_row(board_id, dial, value(dial), down, value(down), aspect, cx));
                     paired = true;
                     continue;
                 }
@@ -305,7 +327,7 @@ impl Project {
                     let this = this.clone();
                     move |v: Value, cx: &mut gpui::App| {
                         let id = id.clone();
-                        this.update(cx, |p, cx| p.set_param(&id, v, cx)).ok();
+                        this.update(cx, |p, cx| p.set_param(board_id, &id, v, cx)).ok();
                     }
                 };
                 out.push(match &dial.kind {
@@ -399,6 +421,8 @@ impl Project {
         let mut out = vec![rule(), heading("Transition")];
         out.extend(transition_rows("station", self.transition, DURATION, cx, set));
         out.extend(self.look_inputs(cx));
+        let Some(board) = self.board() else { return out };
+        let (board_id, is_calm) = (board.id, board.calm);
         out.extend([
             rule(),
             heading("Accessibility"),
@@ -407,18 +431,11 @@ impl Project {
             line_row(
                 "reduce-motion",
                 "Reduce Motion",
-                native_switch("calm", self.calm)
+                native_switch("calm", is_calm)
                     .control_size(ControlSize::Small)
                     .on_change(move |on, _, cx| {
-                        calm.update(cx, |p, cx| {
-                            p.calm = *on;
-                            let Some(stage) = p.stage.clone() else { return };
-                            let mut stage = stage.borrow_mut();
-                            stage.player.set_calm(*on);
-                            stage.touch();
-                            cx.notify();
-                        })
-                        .ok();
+                        let on = *on;
+                        calm.update(cx, |p, cx| p.set_calm(board_id, on, cx)).ok();
                     })
                     .into_any_element(),
             ),
@@ -430,27 +447,29 @@ impl Project {
     fn look_inputs(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let this = cx.entity().downgrade();
         let mut out = Vec::new();
-        for (l, layer) in self.look.layers.iter().enumerate() {
+        let Some(board) = self.board() else { return out };
+        let (board_id, look) = (board.id, board.look.clone());
+        for (l, layer) in look.layers.iter().enumerate() {
             let this = this.clone();
             out.push(rule());
             out.push(heading(&layer.title));
             out.push(full(
-                native_segmented(SharedString::from(format!("layer-{}", layer.id)), self.states.get(l).copied().unwrap_or(0))
+                native_segmented(SharedString::from(format!("layer-{}", layer.id)), board.states.get(l).copied().unwrap_or(0))
                     .segments(layer.states.iter().map(|s| s.1.clone()))
                     .control_size(ControlSize::Small)
                     .on_change(move |i, _, cx| {
                         let i = *i;
-                        this.update(cx, |p, cx| p.set_state(l, i, cx)).ok();
+                        this.update(cx, |p, cx| p.set_state(board_id, l, i, cx)).ok();
                     })
                     .into_any_element(),
             ));
         }
-        if self.look.cues.is_empty() && self.look.drivers.is_empty() {
+        if look.cues.is_empty() && look.drivers.is_empty() {
             return out;
         }
         out.push(rule());
         out.push(heading("Triggers"));
-        for cue in &self.look.cues {
+        for cue in &look.cues {
             let (this, id) = (this.clone(), cue.id.clone());
             out.push(line_row(
                 &format!("cue-{}", cue.id),
@@ -459,23 +478,15 @@ impl Project {
                     .control_size(ControlSize::Small)
                     .on_click(move |_, _, cx| {
                         let id = id.clone();
-                        this.update(cx, |p, _| {
-                            let Some(stage) = p.stage.clone() else { return };
-                            let mut stage = stage.borrow_mut();
-                            if let Err(e) = stage.player.fire_cue(&id) {
-                                eprintln!("{id}: {e}");
-                            }
-                            stage.touch();
-                        })
-                        .ok();
+                        this.update(cx, |p, _| p.fire_cue(board_id, &id)).ok();
                     })
                     .into_any_element(),
             ));
         }
-        for (d, driver) in self.look.drivers.iter().enumerate() {
+        for (d, driver) in look.drivers.iter().enumerate() {
             let (slide, typed) = (this.clone(), this.clone());
             let (min, max) = (driver.min, driver.max);
-            let v = self.drivers.get(d).copied().unwrap_or(min);
+            let v = board.drivers.get(d).copied().unwrap_or(min);
             out.push(number_row(
                 &format!("driver-{}", driver.id),
                 &driver.title,
@@ -484,11 +495,11 @@ impl Project {
                 None,
                 &format_number(v, display_step((min, max)), None),
                 move |v, cx| {
-                    slide.update(cx, |p, cx| p.set_driver(d, v, cx)).ok();
+                    slide.update(cx, |p, cx| p.set_driver(board_id, d, v, cx)).ok();
                 },
                 move |t, cx| {
                     if let Some(v) = parse_number(t) {
-                        typed.update(cx, |p, cx| p.set_driver(d, v.clamp(min, max), cx)).ok();
+                        typed.update(cx, |p, cx| p.set_driver(board_id, d, v.clamp(min, max), cx)).ok();
                     }
                 },
             ));
@@ -496,13 +507,15 @@ impl Project {
         out
     }
 
-    fn set_state(&mut self, layer: usize, state: usize, cx: &mut Context<Self>) {
-        let Some(slot) = self.states.get_mut(layer) else { return };
+    /// Put state layer `layer` of the canvas with id `board` in its state number `state`.
+    fn set_state(&mut self, board: u64, layer: usize, state: usize, cx: &mut Context<Self>) {
+        let Some(b) = self.index_of(board).map(|i| &mut self.boards[i]) else { return };
+        let (Some(slot), Some(l)) = (b.states.get_mut(layer), b.look.layers.get(layer)) else { return };
+        let Some((state_id, _)) = l.states.get(state) else { return };
         *slot = state;
-        let l = &self.look.layers[layer];
-        if let Some(stage) = self.stage.clone() {
+        if let Some(stage) = &b.stage {
             let mut stage = stage.borrow_mut();
-            if let Err(e) = stage.player.set_states(&[(l.id.as_str(), l.states[state].0.as_str())]) {
+            if let Err(e) = stage.player.set_states(&[(l.id.as_str(), state_id.as_str())]) {
                 eprintln!("{}: {e}", l.id);
             }
             stage.touch();
@@ -510,15 +523,38 @@ impl Project {
         cx.notify();
     }
 
-    fn set_driver(&mut self, driver: usize, v: f64, cx: &mut Context<Self>) {
-        let Some(slot) = self.drivers.get_mut(driver) else { return };
+    /// Hold driver number `driver` of the canvas with id `board` at `v`.
+    fn set_driver(&mut self, board: u64, driver: usize, v: f64, cx: &mut Context<Self>) {
+        let Some(b) = self.index_of(board).map(|i| &mut self.boards[i]) else { return };
+        let (Some(slot), Some(d)) = (b.drivers.get_mut(driver), b.look.drivers.get(driver)) else { return };
         *slot = v;
-        if let Some(stage) = self.stage.clone() {
+        if let Some(stage) = &b.stage {
             let mut stage = stage.borrow_mut();
-            let id = &self.look.drivers[driver].id;
-            if let Err(e) = stage.player.set_driver(id, v) {
-                eprintln!("{id}: {e}");
+            if let Err(e) = stage.player.set_driver(&d.id, v) {
+                eprintln!("{}: {e}", d.id);
             }
+            stage.touch();
+        }
+        cx.notify();
+    }
+
+    /// Fire cue `cue` on the canvas with id `board`.
+    fn fire_cue(&mut self, board: u64, cue: &str) {
+        let Some(stage) = self.index_of(board).and_then(|i| self.boards[i].stage.clone()) else { return };
+        let mut stage = stage.borrow_mut();
+        if let Err(e) = stage.player.fire_cue(cue) {
+            eprintln!("{cue}: {e}");
+        }
+        stage.touch();
+    }
+
+    /// Turn the canvas with id `board`'s Reduce Motion on or off.
+    fn set_calm(&mut self, board: u64, on: bool, cx: &mut Context<Self>) {
+        let Some(b) = self.index_of(board).map(|i| &mut self.boards[i]) else { return };
+        b.calm = on;
+        if let Some(stage) = &b.stage {
+            let mut stage = stage.borrow_mut();
+            stage.player.set_calm(on);
             stage.touch();
         }
         cx.notify();
@@ -595,9 +631,8 @@ impl Project {
     fn looks(&self, i: usize, cx: &mut Context<Self>) -> AnyElement {
         let this = cx.entity().downgrade();
         let assist = &self.boards[i].assist;
-        let dial_name = |id: &str| {
-            self.look.groups.iter().flat_map(|g| &g.dials).find(|d| d.id == id).map_or(id.to_owned(), |d| d.label.clone())
-        };
+        let look = &self.boards[i].look;
+        let dial_name = |id: &str| look.dial(id).map_or(id.to_owned(), |d| d.label.clone());
         let dismiss = this.clone();
         let mut panel = div()
             .mx(px(INSET))
@@ -1266,6 +1301,24 @@ fn set_editing(key: Option<String>, cx: &mut gpui::App) {
     crate::with_project(cx, |_, cx| cx.notify());
 }
 
+/// Apply what's typed in the open field and close it, as when the selection moves on.
+pub fn end_typing(cx: &mut gpui::App) {
+    if EDITING.with_borrow(Option::is_some) {
+        set_editing(None, cx);
+    }
+}
+
+/// Close the open field and drop what's typed in it, as when what it edited is gone.
+pub fn discard_typing(cx: &mut gpui::App) {
+    DRAFT.set(None);
+    end_typing(cx);
+}
+
+/// Whether someone is typing in a text field in any of the app's windows.
+pub fn is_typing() -> bool {
+    typing_field().is_some()
+}
+
 /// A click outside the open field: apply what's typed, close it, and give the keyboard back.
 pub fn click_outside_field(window: &mut gpui::Window, cx: &mut gpui::App) {
     if EDITING.with_borrow(Option::is_some) {
@@ -1296,6 +1349,16 @@ fn edit_field(key: &str, shown: &str, font: f32, apply: Apply) -> AnyElement {
         }
     });
     let text = text.as_deref().unwrap_or(shown);
+    // Return or Tab on text nobody changed isn't an edit. Applying it would write the rounded
+    // number on screen over the exact value behind it.
+    let apply: Apply = {
+        let shown = shown.to_owned();
+        Rc::new(move |text, cx| {
+            if text != shown {
+                apply(text, cx)
+            }
+        })
+    };
     let (submit, tabbed, from) = (apply.clone(), apply, key.to_owned());
     native_text_field(SharedString::from(format!("edit-{key}")), text)
         .borderless()

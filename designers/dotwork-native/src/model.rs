@@ -109,6 +109,15 @@ impl Look {
 
         Self { stations, layers, cues, drivers, groups: groups(bundle) }
     }
+
+    /// Every dial, in the order the inspector lists them.
+    pub fn dials(&self) -> impl Iterator<Item = &Dial> {
+        self.groups.iter().flat_map(|g| &g.dials)
+    }
+
+    pub fn dial(&self, id: &str) -> Option<&Dial> {
+        self.dials().find(|d| d.id == id)
+    }
 }
 
 /// The ends a number runs between when its bundle names none, and the step it moves in.

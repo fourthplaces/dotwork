@@ -15,11 +15,6 @@ use gpui::{
 };
 use native_gpui::tokens::{SystemColor, system_color};
 use native_gpui::{ButtonBezel, ControlSize, MenuEntry, native_button, native_label, native_popup};
-
-/// Each animated dial's value at the playhead on canvas `board`, for the inspector to show.
-pub fn animated(board: &crate::plane::Board) -> HashMap<String, f64> {
-    board.timeline.values(board.timeline.time).into_iter().collect()
-}
 use serde_json::json;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -30,6 +25,11 @@ use crate::Project;
 use crate::inspector::{SetTransition, number_row, transition_rows};
 use crate::model::{Dial, DialKind, format_number, parse_number};
 use crate::transition::Transition;
+
+/// Each animated dial's value at the playhead on canvas `board`, for the inspector to show.
+pub fn animated(board: &crate::plane::Board) -> HashMap<String, f64> {
+    board.timeline.values(board.timeline.time).into_iter().collect()
+}
 
 pub const DEFAULT_HEIGHT: f32 = 236.;
 pub const MIN_HEIGHT: f32 = 140.;
@@ -51,10 +51,25 @@ const BAR_LABEL: f32 = 56.;
 const EDGE: f32 = 8.;
 const FLAG: (f32, f32) = (52., 18.);
 const POPOVER: f32 = 280.;
+/// How solid a clip's bar is drawn.
+const BAR_OPACITY: f32 = 0.9;
+
+/// Clip bars and the playhead's flag are drawn in the label colour, with the window's
+/// background colour for their text, so they read in light and dark alike.
+fn ink() -> gpui::Hsla {
+    system_color(SystemColor::Label)
+}
+
+fn paper() -> gpui::Hsla {
+    system_color(SystemColor::WindowBackground)
+}
 
 /// One dial moving from `from` to `to`, starting at `at` seconds, over `length` seconds.
 #[derive(Clone, Debug)]
 pub struct Clip {
+    /// Its own for as long as it lives. Rows shift when a clip is removed, so anything that
+    /// outlasts a frame (an open editor, a drag, a value being typed) names the clip by this.
+    pub id: u64,
     pub dial: String,
     pub at: f64,
     pub length: f64,
@@ -83,17 +98,52 @@ pub struct Timeline {
     tick: Option<Instant>,
     /// While scrubbing: whether it was playing, to carry on when the scrub ends.
     resume: Option<bool>,
-    /// The clip whose editor is open.
-    open: Option<usize>,
+    /// The clip whose editor is open, by id.
+    open: Option<u64>,
+    next_clip: u64,
 }
+
+/// How long a new timeline runs, in seconds.
+const DEFAULT_LENGTH: f64 = 5.;
+/// A new clip's length, and how far it moves its dial: this share of the dial's range.
+const NEW_CLIP_LENGTH: f64 = 1.;
+const NEW_CLIP_TRAVEL: f64 = 0.25;
 
 impl Default for Timeline {
     fn default() -> Self {
-        Self { clips: Vec::new(), length: 5., time: 0., playing: false, zoom: 1., start: 0., tick: None, resume: None, open: None }
+        Self {
+            clips: Vec::new(),
+            length: DEFAULT_LENGTH,
+            time: 0.,
+            playing: false,
+            zoom: 1.,
+            start: 0.,
+            tick: None,
+            resume: None,
+            open: None,
+            next_clip: 0,
+        }
     }
 }
 
 impl Timeline {
+    /// Stop where it is, as when its canvas stops being the selected one: only the selected
+    /// canvas's timeline is stepped, so one left playing would jump ahead on coming back.
+    pub fn leave(&mut self) {
+        self.playing = false;
+        self.resume = None;
+        self.tick = None;
+    }
+
+    fn clip_mut(&mut self, id: u64) -> Option<&mut Clip> {
+        self.clips.iter_mut().find(|c| c.id == id)
+    }
+
+    /// Whether any clip moves `dial`.
+    fn animates(&self, dial: &str) -> bool {
+        self.clips.iter().any(|c| c.dial == dial)
+    }
+
     /// Each animated dial's value at `t`: before its first clip it holds that clip's start; after
     /// that, the latest clip to have started sets it.
     pub fn values(&self, t: f64) -> Vec<(String, f64)> {
@@ -146,7 +196,7 @@ enum Grip {
 
 #[derive(Clone, Copy)]
 struct BarPress {
-    clip: usize,
+    clip: u64,
     grip: Grip,
     at: f64,
     length: f64,
@@ -162,8 +212,8 @@ struct ScrubDrag;
 thread_local! {
     /// The ruler's bounds as last painted: where the lanes start and how wide they are.
     static LANE: RefCell<Option<Bounds<Pixels>>> = const { RefCell::new(None) };
-    /// Each clip's bar as last painted, for its editor's place.
-    static BARS: RefCell<HashMap<usize, Bounds<Pixels>>> = RefCell::new(HashMap::new());
+    /// Each clip's bar as last painted, by clip id, for its editor's place.
+    static BARS: RefCell<HashMap<u64, Bounds<Pixels>>> = RefCell::new(HashMap::new());
     /// The shelf as last painted, so a clip's editor can sit above it.
     static SHELF: RefCell<Option<Bounds<Pixels>>> = const { RefCell::new(None) };
     static BAR_DOWN: RefCell<Option<BarPress>> = const { RefCell::new(None) };
@@ -262,7 +312,8 @@ impl Project {
     fn scrub_to(&mut self, x: f32, cx: &mut Context<Self>) {
         let Some(l) = lane() else { return };
         let Some(tl) = self.timeline_mut() else { return };
-        let w = f32::from(l.size.width);
+        // A lane squeezed to nothing still has a width to divide by.
+        let w = f32::from(l.size.width).max(1.);
         let f = ((x - f32::from(l.origin.x)) / w).clamp(0., 1.) as f64;
         tl.time = (tl.start + f * tl.length / tl.zoom).clamp(0., tl.length);
         self.apply_timeline();
@@ -318,10 +369,11 @@ impl Project {
         cx.notify();
     }
 
-    fn edit_clip(&mut self, i: usize, f: impl FnOnce(&mut Clip, f64), cx: &mut Context<Self>) {
+    /// Change the clip with id `clip` on the selected canvas. A clip that's gone is left alone.
+    fn edit_clip(&mut self, clip: u64, f: impl FnOnce(&mut Clip, f64), cx: &mut Context<Self>) {
         let Some(tl) = self.timeline_mut() else { return };
         let length = tl.length;
-        if let Some(c) = tl.clips.get_mut(i) {
+        if let Some(c) = tl.clip_mut(clip) {
             f(c, length);
         }
         self.apply_timeline();
@@ -353,7 +405,7 @@ impl Project {
         if let Some(v) = self.boards[i].overrides.get(&dial.id) {
             return v.as_f64();
         }
-        let stage = self.stage.clone()?;
+        let stage = self.stage()?;
         let mut stage = stage.borrow_mut();
         let plan = stage.player.frame();
         plan.pass(&dial.node).and_then(|p| p.value(&dial.param)).and_then(|v| v.as_f64())
@@ -364,27 +416,43 @@ impl Project {
     pub(crate) fn add_clip(&mut self, dial: &Dial, cx: &mut Context<Self>) {
         let DialKind::Number { min, max, .. } = dial.kind else { return };
         let v = self.dial_value(dial).unwrap_or(min);
-        let span = (max - min) * 0.25;
+        let span = (max - min) * NEW_CLIP_TRAVEL;
         let to = if v - min > max - v { v - span } else { v + span }.clamp(min, max);
         let Some(tl) = self.timeline_mut() else { return };
-        let at = round2(tl.time.min(tl.length - 1.).max(0.));
-        let length = round2(1f64.min(tl.length - at).max(MIN_CLIP));
-        tl.clips.push(Clip { dial: dial.id.clone(), at, length, from: v, to, transition: Transition::default() });
-        tl.open = Some(tl.clips.len() - 1);
+        let at = round2(tl.time.min(tl.length - NEW_CLIP_LENGTH).max(0.));
+        let length = round2(NEW_CLIP_LENGTH.min(tl.length - at).max(MIN_CLIP));
+        let id = tl.next_clip;
+        tl.next_clip += 1;
+        tl.clips.push(Clip { id, dial: dial.id.clone(), at, length, from: v, to, transition: Transition::default() });
+        tl.open = Some(id);
         self.apply_timeline();
         cx.notify();
     }
 
-    fn remove_clip(&mut self, i: usize, cx: &mut Context<Self>) {
-        let Some(tl) = self.timeline_mut() else { return };
-        if i < tl.clips.len() {
-            tl.clips.remove(i);
-        }
+    fn remove_clip(&mut self, clip: u64, cx: &mut Context<Self>) {
+        let Some(i) = self.selected else { return };
+        let board = &mut self.boards[i];
+        let tl = &mut board.timeline;
+        let Some(at) = tl.clips.iter().position(|c| c.id == clip) else { return };
+        let dial = tl.clips.remove(at).dial;
         tl.open = None;
+        // The engine keeps the last value the timeline sent. A dial no clip moves any more goes
+        // back to what the canvas itself says: its hand-set value, or the station's.
+        if !tl.animates(&dial) {
+            if let Some(stage) = &board.stage {
+                let mut stage = stage.borrow_mut();
+                match board.overrides.get(&dial) {
+                    Some(v) => drop(stage.player.set_param(&dial, v.clone())),
+                    None => drop(stage.player.clear_param(&dial)),
+                }
+                stage.touch();
+            }
+        }
+        self.apply_timeline();
         cx.notify();
     }
 
-    fn set_open(&mut self, open: Option<usize>, cx: &mut Context<Self>) {
+    fn set_open(&mut self, open: Option<u64>, cx: &mut Context<Self>) {
         if let Some(tl) = self.timeline_mut() {
             tl.open = open;
             cx.notify();
@@ -398,7 +466,7 @@ impl Project {
         }
         let i = self.selected?;
         let this = cx.entity().downgrade();
-        let dials: Vec<Dial> = self.look.groups.iter().flat_map(|g| &g.dials).filter(|d| matches!(d.kind, DialKind::Number { .. })).cloned().collect();
+        let dials: Vec<Dial> = self.boards[i].look.dials().filter(|d| matches!(d.kind, DialKind::Number { .. })).cloned().collect();
         let tl = &self.boards[i].timeline;
         let lane_w = lane().map_or(400., |l| f32::from(l.size.width));
         let pps = tl.pps(lane_w);
@@ -513,7 +581,7 @@ impl Project {
                 .overflow_hidden();
             if let Some(c) = c {
                 let w = ((c.length * pps) as f32).max(MIN_BAR);
-                lane_el = lane_el.child(bar(r, c, x_of(c.at), w, pps, open == Some(r), &this));
+                lane_el = lane_el.child(bar(c, x_of(c.at), w, pps, open == Some(c.id), &this));
             }
             rows = rows.child(
                 div()
@@ -591,8 +659,8 @@ impl Project {
                         .h(px(FLAG.1))
                         .rounded(px(6.))
                         .border_1()
-                        .border_color(gpui::white().opacity(0.75))
-                        .bg(gpui::rgb(0xf3f3f3))
+                        .border_color(paper().opacity(0.75))
+                        .bg(ink())
                         .shadow(vec![gpui::BoxShadow {
                             color: gpui::black().opacity(0.28),
                             offset: point(px(0.), px(1.)),
@@ -607,7 +675,7 @@ impl Project {
                         .text_size(px(9.5))
                         .font_family("SF Mono")
                         .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(gpui::rgb(0x414141))
+                        .text_color(paper())
                         .child(format!("{time:.2}")),
                     &this,
                     true,
@@ -675,25 +743,30 @@ impl Project {
             });
 
         let mut out = div().absolute().inset_0().child(shelf);
-        if let Some(ci) = open {
-            match self.clip_editor(ci, cx) {
-                Some(editor) => out = out.child(editor),
-                // It goes over its bar, which hasn't been painted yet.
-                None => window.request_animation_frame(),
+        if let Some(clip) = open {
+            match self.clip_editor(clip, cx) {
+                Editor::Shown(editor) => out = out.child(editor),
+                // It goes over its bar, which is painted for the first time this frame.
+                Editor::NextFrame => window.request_animation_frame(),
+                // Its clip or the clip's dial is gone, so there's nothing to edit.
+                Editor::Gone => self.boards[i].timeline.open = None,
             }
         }
         Some(out.into_any_element())
     }
 
-    /// The editor over clip `ci`'s bar: its curve, its length, and where it goes from and to.
-    fn clip_editor(&mut self, ci: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let i = self.selected?;
-        let clip = self.boards[i].timeline.clips.get(ci)?.clone();
-        let length = self.boards[i].timeline.length;
-        let dial = self.look.groups.iter().flat_map(|g| &g.dials).find(|d| d.id == clip.dial)?.clone();
-        let DialKind::Number { min, max, step, ref unit } = dial.kind else { return None };
-        let bar = BARS.with_borrow(|b| b.get(&ci).copied())?;
-        let shelf = SHELF.with_borrow(|s| *s)?;
+    /// The editor over the bar of clip `ci` (an id): its curve, its length, and where it goes
+    /// from and to.
+    fn clip_editor(&mut self, ci: u64, cx: &mut Context<Self>) -> Editor {
+        let Some(i) = self.selected else { return Editor::Gone };
+        let board = &self.boards[i];
+        let Some(clip) = board.timeline.clips.iter().find(|c| c.id == ci).cloned() else { return Editor::Gone };
+        let length = board.timeline.length;
+        let Some(dial) = board.look.dial(&clip.dial).cloned() else { return Editor::Gone };
+        let DialKind::Number { min, max, step, ref unit } = dial.kind else { return Editor::Gone };
+        let (Some(bar), Some(shelf)) = (BARS.with_borrow(|b| b.get(&ci).copied()), SHELF.with_borrow(|s| *s)) else {
+            return Editor::NextFrame;
+        };
         let this = cx.entity().downgrade();
 
         let set: SetTransition = {
@@ -789,12 +862,20 @@ impl Project {
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation());
         // Centered over the bar, above the shelf, clear of the native buttons in its header.
         let at = point(bar.origin.x + bar.size.width / 2., shelf.origin.y - px(8.));
-        Some(
+        Editor::Shown(
             gpui::deferred(gpui::anchored().position(at).anchor(gpui::Anchor::BottomCenter).snap_to_window_with_margin(px(12.)).child(panel))
                 .with_priority(1)
                 .into_any_element(),
         )
     }
+}
+
+/// What asking for a clip's editor gives back.
+enum Editor {
+    Shown(AnyElement),
+    /// Its bar hasn't been painted yet, so there's nowhere to put it until the next frame.
+    NextFrame,
+    Gone,
 }
 
 /// What a shelf resize carries.
@@ -819,9 +900,10 @@ fn scrubbable(el: gpui::Stateful<gpui::Div>, this: &gpui::WeakEntity<Project>, r
     .on_drag(ScrubDrag, |_, _, _, cx| cx.new(|_| crate::inspector::NoGhost))
 }
 
-/// Clip `ci`'s bar at `x`, `w` wide: grab the middle to move it, an end to trim it, click to
+/// Clip `c`'s bar at `x`, `w` wide: grab the middle to move it, an end to trim it, click to
 /// open its editor.
-fn bar(ci: usize, c: &Clip, x: f32, w: f32, pps: f64, open: bool, this: &gpui::WeakEntity<Project>) -> AnyElement {
+fn bar(c: &Clip, x: f32, w: f32, pps: f64, open: bool, this: &gpui::WeakEntity<Project>) -> AnyElement {
+    let ci = c.id;
     let press = |grip: Grip, (at, length): (f64, f64)| {
         move |e: &gpui::MouseDownEvent, _: &mut gpui::Window, cx: &mut App| {
             BAR_DOWN.set(Some(BarPress { clip: ci, grip, at, length, x: f32::from(e.position.x), pps }));
@@ -855,7 +937,7 @@ fn bar(ci: usize, c: &Clip, x: f32, w: f32, pps: f64, open: bool, this: &gpui::W
         .left(px(x))
         .w(px(w))
         .rounded(px(6.))
-        .bg(gpui::rgb(0xe8e8e8))
+        .bg(ink().opacity(BAR_OPACITY))
         .px(px(9.))
         .flex()
         .items_center()
@@ -887,7 +969,7 @@ fn bar(ci: usize, c: &Clip, x: f32, w: f32, pps: f64, open: bool, this: &gpui::W
             div()
                 .text_size(px(9.5))
                 .font_family("SF Mono")
-                .text_color(gpui::black().opacity(0.55))
+                .text_color(paper())
                 .child(format!("{}s", format_seconds(c.length))),
         );
     }
@@ -943,7 +1025,7 @@ mod tests {
     use crate::transition::Kind;
 
     fn clip(at: f64, length: f64, from: f64, to: f64) -> Clip {
-        Clip { dial: "x".into(), at, length, from, to, transition: Transition { kind: Kind::Easing, ease: [0., 0., 1., 1.], bounce: 0., duration: length } }
+        Clip { id: 0, dial: "x".into(), at, length, from, to, transition: Transition { kind: Kind::Easing, ease: [0., 0., 1., 1.], bounce: 0., duration: length } }
     }
 
     #[test]
@@ -959,6 +1041,21 @@ mod tests {
         let tl = Timeline { clips: vec![clip(0., 1., 0., 10.), clip(2., 1., 10., 0.)], ..Default::default() };
         assert_eq!(tl.values(1.5)[0].1, 10.);
         assert_eq!(tl.values(3.)[0].1, 0.);
+    }
+
+    #[test]
+    fn leaving_a_timeline_stops_it_where_it_is() {
+        let mut tl = Timeline { clips: vec![clip(0., 1., 0., 10.)], time: 0.4, playing: true, resume: Some(true), tick: Some(Instant::now()), ..Default::default() };
+        tl.leave();
+        assert!(!tl.playing && tl.resume.is_none() && tl.tick.is_none());
+        assert_eq!(tl.time, 0.4);
+    }
+
+    #[test]
+    fn a_timeline_knows_which_dials_it_moves() {
+        let tl = Timeline { clips: vec![clip(0., 1., 0., 10.)], ..Default::default() };
+        assert!(tl.animates("x"));
+        assert!(!tl.animates("y"));
     }
 
     #[test]

@@ -7,11 +7,12 @@ use objc2_foundation::{NSArray, NSString, NSUserDefaults};
 const KEY: &str = "RecentProjects";
 const LIMIT: usize = 10;
 
+/// The projects still on disk. One that has been moved or deleted since isn't offered.
 pub fn list() -> Vec<PathBuf> {
     let Some(paths) = NSUserDefaults::standardUserDefaults().stringArrayForKey(&NSString::from_str(KEY)) else {
         return Vec::new();
     };
-    paths.iter().map(|p| PathBuf::from(p.to_string())).collect()
+    paths.iter().map(|p| PathBuf::from(p.to_string())).filter(|p| p.is_file()).collect()
 }
 
 fn save(paths: &[PathBuf]) {

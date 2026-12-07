@@ -32,7 +32,16 @@ pub struct Stage {
     /// The layer drawn into. A canvas that wasn't painted for a while can come back with a
     /// fresh view and layer, and then the stage attaches again.
     layer: *mut c_void,
+    /// A layer that attaching to failed for, so it isn't tried again on every paint.
+    refused: *mut c_void,
 }
+
+/// Bytes of the engine's frame record a shader reads when its bundle doesn't say.
+const FRAME_RECORD_BYTES: usize = 48;
+/// The uniform arena is sized in whole blocks of this many bytes.
+const ARENA_BLOCK: usize = 256;
+/// The engine's y direction for Metal, where clip space runs up.
+const METAL_Y_SIGN: f32 = -1.0;
 
 struct Gpu {
     surface: wgpu::Surface<'static>,
@@ -45,8 +54,17 @@ struct Gpu {
 }
 
 impl Stage {
+    /// Read a bundle. A look this canvas can't draw yet is refused here, with a reason a person
+    /// can read, so the canvas shows why instead of sitting blank.
     pub fn load(bundle_json: &str) -> Result<Self, String> {
         let player = Player::from_json(bundle_json, PlayerOptions::default()).map_err(|e| e.to_string())?;
+        let passes = player.frame_passes().map_err(|e| e.to_string())?;
+        let [pass] = passes else {
+            return Err(format!("It draws in {} passes, and this app draws one for now.", passes.len()));
+        };
+        if !pass.inputs.is_empty() {
+            return Err("It reads from textures, which this app can't draw yet.".into());
+        }
         Ok(Self {
             player,
             gpu: None,
@@ -59,6 +77,7 @@ impl Stage {
             dirty: true,
             visible: true,
             layer: std::ptr::null_mut(),
+            refused: std::ptr::null_mut(),
         })
     }
 
@@ -73,9 +92,21 @@ impl Stage {
         self.dirty = true;
     }
 
-    /// Attach to the hosted view's `CAMetalLayer`. Safety: `layer` must stay alive as long as the
-    /// stage draws into it (the hosted NSView owns it and lives as long as the window).
+    /// Attach to the hosted view's `CAMetalLayer`. Safety: `layer` must be a live `CAMetalLayer`.
+    /// wgpu's surface retains it, so it stays alive for as long as the stage draws into it.
     pub unsafe fn attach(&mut self, layer: *mut c_void) -> Result<(), String> {
+        let attached = unsafe { self.attach_to(layer) };
+        self.refused = if attached.is_err() { layer } else { std::ptr::null_mut() };
+        attached
+    }
+
+    /// Whether attaching to `layer` was tried and failed. Trying again would only fail again,
+    /// and each try builds a GPU device.
+    pub fn was_refused(&self, layer: *mut c_void) -> bool {
+        !self.refused.is_null() && self.refused == layer
+    }
+
+    unsafe fn attach_to(&mut self, layer: *mut c_void) -> Result<(), String> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends: wgpu::Backends::METAL,
             ..wgpu::InstanceDescriptor::new_without_display_handle()
@@ -99,7 +130,8 @@ impl Stage {
             .iter()
             .copied()
             .find(|f| *f == wgpu::TextureFormat::Bgra8Unorm)
-            .unwrap_or(caps.formats[0]);
+            .or_else(|| caps.formats.first().copied())
+            .ok_or("the display offers no drawable format")?;
         let config = wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             format,
@@ -113,7 +145,7 @@ impl Stage {
 
         // The engine's frame plan: y_sign -1 for Metal, the device's uniform alignment.
         let align = device.limits().min_uniform_buffer_offset_alignment as usize;
-        let arena_len = self.player.open_frame_plan(-1.0, align).map_err(|e| e.to_string())?;
+        let arena_len = self.player.open_frame_plan(METAL_Y_SIGN, align).map_err(|e| e.to_string())?;
         let layouts: Vec<_> = self.player.frame_plan().ok_or("no frame plan")?.layouts().cloned().collect();
         let [pass] = layouts.as_slice() else {
             return Err(format!("spike draws one pass; this look has {}", layouts.len()));
@@ -127,7 +159,7 @@ impl Stage {
             .shader(&shader_key)
             .and_then(|s| s.targets.wgsl.clone())
             .ok_or("bundle has no WGSL for this pass")?;
-        let frame_bytes = self.player.frame_layout_bytes(&shader_key).unwrap_or(48) as u64;
+        let frame_bytes = self.player.frame_layout_bytes(&shader_key).unwrap_or(FRAME_RECORD_BYTES) as u64;
 
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("look"),
@@ -155,7 +187,7 @@ impl Stage {
             cache: None,
         });
 
-        let arena_bytes = arena_len.max(256).div_ceil(256) * 256;
+        let arena_bytes = arena_len.max(ARENA_BLOCK).div_ceil(ARENA_BLOCK) * ARENA_BLOCK;
         let arena_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("arena"),
             size: arena_bytes as u64,

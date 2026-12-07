@@ -104,6 +104,9 @@ impl gpui::Element for MetalCanvas {
         let mut stage = self.stage.borrow_mut();
         let Some(layer) = layer_of(&view) else { return };
         let ptr = Retained::as_ptr(&layer) as *mut c_void;
+        if stage.was_refused(ptr) {
+            return;
+        }
         if !stage.is_attached_to(ptr) {
             // A new view after time off screen means a new layer: attach to it. wgpu's surface
             // retains the layer it draws into, so the old one can't dangle.
