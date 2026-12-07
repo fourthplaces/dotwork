@@ -8,7 +8,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::ast::{
-    ChildNode, Document, ElementNode, Expr, TokenDecl, TypeDecl, TypeExpr, TypeLiteral,
+    ChildNode, ComponentDecl, Document, ElementNode, Expr, TokenDecl, TypeDecl, TypeExpr,
+    TypeLiteral,
 };
 use crate::semantic::PcGraph;
 use crate::typecheck::{extract_discriminated_union, is_literal_union, DiscriminatedUnionInfo};
@@ -53,6 +54,64 @@ pub fn collect_doc_tokens(doc: &Document) -> Vec<(Option<&str>, &TokenDecl)> {
         }
     }
     out
+}
+
+/// One variant-guarded style override for a single property on an element.
+#[derive(Debug, Clone)]
+pub struct LoweredStyleOverride<'a> {
+    /// DNF variant combos (`OR` of `AND` groups) under which this value applies.
+    pub variant_combos: &'a [Vec<String>],
+    /// Raw Paperclip expression for the style property.
+    pub value: &'a Expr,
+}
+
+/// Collect the base (unconditional, non-pseudo) expression and ordered variant-guarded
+/// overrides for the first matching property name in `aliases` (e.g. `&["borderRadius", "border-radius"]`).
+pub fn collect_style_property_layers<'a>(
+    el: &'a ElementNode,
+    aliases: &[&str],
+) -> (Option<&'a Expr>, Vec<LoweredStyleOverride<'a>>) {
+    let mut base: Option<&'a Expr> = None;
+    let mut overrides: Vec<LoweredStyleOverride<'a>> = Vec::new();
+    for sb in &el.styles {
+        if sb.pseudo.is_some() {
+            continue;
+        }
+        let matched = sb
+            .declarations
+            .iter()
+            .rev()
+            .find(|d| aliases.iter().any(|a| d.name == *a));
+        let Some(decl) = matched else {
+            continue;
+        };
+        if sb.variant_combos.is_empty() {
+            base = Some(&decl.value);
+        } else {
+            overrides.push(LoweredStyleOverride {
+                variant_combos: sb.variant_combos.as_slice(),
+                value: &decl.value,
+            });
+        }
+    }
+    (base, overrides)
+}
+
+/// Returns `true` if `expr` reads a member path off an optional component prop (e.g. `border.width`
+/// when `prop border?: Border`), which native backends lower inside explicit optional narrowing blocks.
+pub fn expr_references_optional_prop(comp: &ComponentDecl, expr: &Expr) -> bool {
+    let root_name = match expr {
+        Expr::Reference(r) => r.segments.first().map(String::as_str),
+        Expr::Keyword(k) => Some(k.as_str()),
+        _ => None,
+    };
+    let Some(root) = root_name else {
+        return false;
+    };
+    comp.all_props().into_iter().any(|(_, p)| {
+        p.name == root
+            && (p.optional || matches!(p.type_expr.as_ref(), Some(TypeExpr::Optional { .. })))
+    })
 }
 
 /// Collect base (unconditional, non-pseudo) style declarations on an element node.

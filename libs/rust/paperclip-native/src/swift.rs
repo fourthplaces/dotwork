@@ -14,6 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use paperclip::ast::*;
 use paperclip::lower::{
     collect_base_style_decls, collect_doc_tokens, collect_doc_types, collect_element_slots,
+    collect_style_property_layers, expr_references_optional_prop,
     format_clean_number as format_num, index_discriminated_union_arms, literal_union_strings,
     parse_hex_rgba, to_pascal_case as pascal_case, LoweredUnionArm,
 };
@@ -39,7 +40,6 @@ struct StyleModifierTarget<'a> {
     file: &'a str,
     comp: &'a ComponentDecl,
     el: &'a ElementNode,
-    base_decls: &'a BTreeMap<String, Expr>,
     indent: usize,
     prop_types: &'a BTreeMap<String, (Option<TypeExpr>, String)>,
 }
@@ -410,18 +410,50 @@ impl<'a> SwiftCtx<'a> {
             init_assigns.push(format!("        self.{pname} = {pname}"));
         }
 
-        // Manual (non-derived) boolean variants become Bool props; derived variants become computed vars!
+        // Manual (non-derived) boolean variants become Bool props; exclusive variant groups
+        // become nested Swift enums; derived variants become computed vars!
         let mut derived_variants: Vec<(&str, &[Vec<TriggerAtom>])> = Vec::new();
         for v in &comp.variants {
-            if let VariantKind::Boolean { name, triggers } = &v.kind {
-                if is_prop_derived_variant(comp, v) {
-                    derived_variants.push((name.as_str(), triggers.as_slice()));
-                    continue;
+            match &v.kind {
+                VariantKind::Boolean { name, triggers } => {
+                    if is_prop_derived_variant(comp, v) {
+                        derived_variants.push((name.as_str(), triggers.as_slice()));
+                        continue;
+                    }
+                    let vname = escape_swift_ident(name);
+                    out.push_str(&format!("    {vis}var {vname}: Bool\n"));
+                    init_params.push(format!("{vname}: Bool = false"));
+                    init_assigns.push(format!("        self.{vname} = {vname}"));
                 }
-                let vname = escape_swift_ident(name);
-                out.push_str(&format!("    {vis}var {vname}: Bool\n"));
-                init_params.push(format!("{vname}: Bool = false"));
-                init_assigns.push(format!("        self.{vname} = {vname}"));
+                VariantKind::Exclusive {
+                    group,
+                    states,
+                    initial,
+                    ..
+                } => {
+                    let enum_name = sanitize_swift_type_name(group);
+                    let gname = escape_swift_ident(group);
+                    out.push_str(&format!(
+                        "\n    {vis}enum {enum_name}: String, CaseIterable, Equatable, Sendable {{\n"
+                    ));
+                    for st in states {
+                        out.push_str(&format!(
+                            "        case {} = \"{st}\"\n",
+                            swift_case_ident(st)
+                        ));
+                    }
+                    out.push_str("    }\n");
+                    out.push_str(&format!("    {vis}var {gname}: {enum_name}\n"));
+                    let init_case = swift_case_ident(
+                        if initial.is_empty() {
+                            states.first().map(String::as_str).unwrap_or("default")
+                        } else {
+                            initial.as_str()
+                        },
+                    );
+                    init_params.push(format!("{gname}: {enum_name} = .{init_case}"));
+                    init_assigns.push(format!("        self.{gname} = {gname}"));
+                }
             }
         }
 
@@ -469,9 +501,15 @@ impl<'a> SwiftCtx<'a> {
                 })
                 .chain(comp.variants.iter().filter_map(|v| {
                     if !is_prop_derived_variant(comp, v) {
-                        if let VariantKind::Boolean { name, .. } = &v.kind {
-                            let vn = escape_swift_ident(name);
-                            return Some(format!("{vn}: {vn}"));
+                        match &v.kind {
+                            VariantKind::Boolean { name, .. } => {
+                                let vn = escape_swift_ident(name);
+                                return Some(format!("{vn}: {vn}"));
+                            }
+                            VariantKind::Exclusive { group, .. } => {
+                                let gn = escape_swift_ident(group);
+                                return Some(format!("{gn}: {gn}"));
+                            }
                         }
                     }
                     None
@@ -563,6 +601,28 @@ impl<'a> SwiftCtx<'a> {
                 if let Some(pty) = target_props.get(k) {
                     let arg_val = self.swift_expr_for_type(file, v, pty.as_ref());
                     call_args.push(format!("{}: {arg_val}", escape_swift_ident(k)));
+                } else if let Some(vd) = target_comp.variants.iter().find(|vd| match &vd.kind {
+                    VariantKind::Boolean { name, .. } => name == k,
+                    VariantKind::Exclusive { group, .. } => group == k,
+                }) {
+                    match &vd.kind {
+                        VariantKind::Boolean { .. } => {
+                            let b = match v {
+                                Expr::Bool(b) => *b,
+                                _ => true,
+                            };
+                            call_args.push(format!("{}: {b}", escape_swift_ident(k)));
+                        }
+                        VariantKind::Exclusive { .. } => {
+                            if let Some(s) = v.as_str_like() {
+                                call_args.push(format!(
+                                    "{}: .{}",
+                                    escape_swift_ident(k),
+                                    swift_case_ident(s)
+                                ));
+                            }
+                        }
+                    }
                 }
             }
             let _ = target_file;
@@ -665,7 +725,6 @@ impl<'a> SwiftCtx<'a> {
                 file,
                 comp,
                 el,
-                base_decls: &base_decls,
                 indent,
                 prop_types,
             },
@@ -679,48 +738,79 @@ impl<'a> SwiftCtx<'a> {
             file,
             comp,
             el,
-            base_decls,
             indent,
             prop_types,
         } = target;
         let pad = "    ".repeat(indent);
 
-        if let Some(p) = base_decls.get("padding") {
-            let expr_s = self.swift_style_value(file, comp, p, PrimitiveType::Insets, prop_types);
+        if let Some(expr_s) = self.swift_layered_style_expr(
+            file,
+            comp,
+            el,
+            &["padding"],
+            PrimitiveType::Insets,
+            "EdgeInsets()",
+            prop_types,
+        ) {
             out.push_str(&format!("\n{pad}.padding({expr_s})"));
         }
 
-        let width_s = base_decls
-            .get("width")
-            .map(|e| self.swift_style_value(file, comp, e, PrimitiveType::Length, prop_types));
-        let min_h_s = base_decls
-            .get("minHeight")
-            .or_else(|| base_decls.get("min-height"))
-            .map(|e| self.swift_style_value(file, comp, e, PrimitiveType::Length, prop_types));
-        if let Some(w) = width_s {
+        if let Some(w) = self.swift_layered_style_expr(
+            file,
+            comp,
+            el,
+            &["width"],
+            PrimitiveType::Length,
+            "0",
+            prop_types,
+        ) {
             out.push_str(&format!("\n{pad}.frame(width: {w})"));
         }
-        if let Some(h) = min_h_s {
+        if let Some(h) = self.swift_layered_style_expr(
+            file,
+            comp,
+            el,
+            &["minHeight", "min-height"],
+            PrimitiveType::Length,
+            "0",
+            prop_types,
+        ) {
             out.push_str(&format!("\n{pad}.frame(minHeight: {h})"));
         }
 
-        if let Some(bg) = base_decls
-            .get("background")
-            .or_else(|| base_decls.get("backgroundColor"))
-        {
-            let bg_s = self.swift_style_value(file, comp, bg, PrimitiveType::Color, prop_types);
+        if let Some(bg_s) = self.swift_layered_style_expr(
+            file,
+            comp,
+            el,
+            &["background", "backgroundColor"],
+            PrimitiveType::Color,
+            "Color.clear",
+            prop_types,
+        ) {
             out.push_str(&format!("\n{pad}.background({bg_s})"));
         }
 
-        if let Some(fg) = base_decls.get("color") {
-            let fg_s = self.swift_style_value(file, comp, fg, PrimitiveType::Color, prop_types);
+        if let Some(fg_s) = self.swift_layered_style_expr(
+            file,
+            comp,
+            el,
+            &["color"],
+            PrimitiveType::Color,
+            "Color.primary",
+            prop_types,
+        ) {
             out.push_str(&format!("\n{pad}.foregroundStyle({fg_s})"));
         }
 
-        let radius_expr = base_decls
-            .get("borderRadius")
-            .or_else(|| base_decls.get("border-radius"))
-            .map(|e| self.swift_style_value(file, comp, e, PrimitiveType::Length, prop_types));
+        let radius_expr = self.swift_layered_style_expr(
+            file,
+            comp,
+            el,
+            &["borderRadius", "border-radius"],
+            PrimitiveType::Length,
+            "0",
+            prop_types,
+        );
         if let Some(ref r) = radius_expr {
             out.push_str(&format!(
                 "\n{pad}.clipShape(RoundedRectangle(cornerRadius: {r}))"
@@ -747,10 +837,51 @@ impl<'a> SwiftCtx<'a> {
             ));
         }
 
-        if let Some(op) = base_decls.get("opacity") {
-            let op_s = self.swift_style_value(file, comp, op, PrimitiveType::Number, prop_types);
+        if let Some(op_s) = self.swift_layered_style_expr(
+            file,
+            comp,
+            el,
+            &["opacity"],
+            PrimitiveType::Number,
+            "1.0",
+            prop_types,
+        ) {
             out.push_str(&format!("\n{pad}.opacity({op_s})"));
         }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn swift_layered_style_expr(
+        &self,
+        file: &str,
+        comp: &ComponentDecl,
+        el: &ElementNode,
+        aliases: &[&str],
+        prim: PrimitiveType,
+        fallback_if_no_base: &str,
+        prop_types: &BTreeMap<String, (Option<TypeExpr>, String)>,
+    ) -> Option<String> {
+        let (base, overrides) = collect_style_property_layers(el, aliases);
+        let valid_overrides: Vec<(String, String)> = overrides
+            .into_iter()
+            .filter(|ov| !expr_references_optional_prop(comp, ov.value))
+            .filter_map(|ov| {
+                let cond = swift_variant_combos_cond(comp, ov.variant_combos)?;
+                let val = self.swift_style_value(file, comp, ov.value, prim, prop_types);
+                Some((cond, val))
+            })
+            .collect();
+
+        if base.is_none() && valid_overrides.is_empty() {
+            return None;
+        }
+        let mut acc = base
+            .map(|e| self.swift_style_value(file, comp, e, prim, prop_types))
+            .unwrap_or_else(|| fallback_if_no_base.to_string());
+        for (cond, val) in valid_overrides {
+            acc = format!("({cond} ? {val} : {acc})");
+        }
+        Some(acc)
     }
 
     fn swift_style_value(
@@ -1365,6 +1496,53 @@ fn escape_swift_ident(s: &str) -> String {
         format!("`{s}`")
     } else {
         s.to_string()
+    }
+}
+
+fn swift_variant_combos_cond(comp: &ComponentDecl, combos: &[Vec<String>]) -> Option<String> {
+    let or_parts: Vec<String> = combos
+        .iter()
+        .filter_map(|group| {
+            let and_parts: Vec<String> = group
+                .iter()
+                .filter_map(|vname| {
+                    for vd in &comp.variants {
+                        match &vd.kind {
+                            VariantKind::Boolean { name, .. } if name == vname => {
+                                return Some(escape_swift_ident(name));
+                            }
+                            VariantKind::Exclusive { group, states, .. }
+                                if states.iter().any(|s| s == vname) =>
+                            {
+                                return Some(format!(
+                                    "{} == .{}",
+                                    escape_swift_ident(group),
+                                    swift_case_ident(vname)
+                                ));
+                            }
+                            _ => {}
+                        }
+                    }
+                    None
+                })
+                .collect();
+            if and_parts.len() == group.len() && !and_parts.is_empty() {
+                Some(if and_parts.len() > 1 {
+                    format!("({})", and_parts.join(" && "))
+                } else {
+                    and_parts[0].clone()
+                })
+            } else {
+                None
+            }
+        })
+        .collect();
+    if or_parts.is_empty() {
+        None
+    } else if or_parts.len() == 1 {
+        Some(or_parts[0].clone())
+    } else {
+        Some(format!("({})", or_parts.join(" || ")))
     }
 }
 

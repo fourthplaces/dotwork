@@ -12,7 +12,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use paperclip::ast::*;
 use paperclip::lower::{
     collect_base_style_decls, collect_doc_tokens as doc_tokens, collect_doc_types as doc_types,
-    collect_element_slots, format_clean_number as format_num, index_discriminated_union_arms,
+    collect_element_slots, collect_style_property_layers, expr_references_optional_prop,
+    format_clean_number as format_num, index_discriminated_union_arms,
     literal_union_strings as kt_literal_union_strings, parse_hex_rgba,
     shared_discriminated_union_fields as find_shared_fields, to_pascal_case as pascal_case,
     LoweredUnionArm,
@@ -334,9 +335,40 @@ impl<'a> ComposeCtx<'a> {
         }
 
         for v in &comp.variants {
+            if let VariantKind::Exclusive { group, states, .. } = &v.kind {
+                let enum_name = format!("{name}{}", pascal_case(group));
+                let entries: Vec<String> = states
+                    .iter()
+                    .map(|s| s.to_ascii_uppercase().replace('-', "_"))
+                    .collect();
+                out.push_str(&format!(
+                    "enum class {enum_name} {{ {} }}\n\n",
+                    entries.join(", ")
+                ));
+            }
+        }
+
+        for v in &comp.variants {
             if !is_prop_derived_variant(comp, v) {
-                if let VariantKind::Boolean { name, .. } = &v.kind {
-                    params.push(format!("    {name}: Boolean = false"));
+                match &v.kind {
+                    VariantKind::Boolean { name: vname, .. } => {
+                        params.push(format!("    {vname}: Boolean = false"));
+                    }
+                    VariantKind::Exclusive {
+                        group,
+                        states,
+                        initial,
+                        ..
+                    } => {
+                        let enum_name = format!("{name}{}", pascal_case(group));
+                        let init_state = if initial.is_empty() {
+                            states.first().map(String::as_str).unwrap_or("DEFAULT")
+                        } else {
+                            initial.as_str()
+                        };
+                        let init_entry = init_state.to_ascii_uppercase().replace('-', "_");
+                        params.push(format!("    {group}: {enum_name} = {enum_name}.{init_entry}"));
+                    }
                 }
             }
         }
@@ -389,6 +421,26 @@ impl<'a> ComposeCtx<'a> {
             for (k, v) in &el.args {
                 if let Some(pty) = target_props.get(k) {
                     call_args.push(format!("{k} = {}", self.kotlin_expr(file, v, pty.as_ref())));
+                } else if let Some(vd) = target_comp.variants.iter().find(|vd| match &vd.kind {
+                    VariantKind::Boolean { name, .. } => name == k,
+                    VariantKind::Exclusive { group, .. } => group == k,
+                }) {
+                    match &vd.kind {
+                        VariantKind::Boolean { .. } => {
+                            let b = match v {
+                                Expr::Bool(b) => *b,
+                                _ => true,
+                            };
+                            call_args.push(format!("{k} = {b}"));
+                        }
+                        VariantKind::Exclusive { group, .. } => {
+                            if let Some(s) = v.as_str_like() {
+                                let enum_name = format!("{target_name}{}", pascal_case(group));
+                                let entry = s.to_ascii_uppercase().replace('-', "_");
+                                call_args.push(format!("{k} = {enum_name}.{entry}"));
+                            }
+                        }
+                    }
                 }
             }
             out.push_str(&format!("{pad}{target_name}({})\n", call_args.join(", ")));
@@ -431,29 +483,17 @@ impl<'a> ComposeCtx<'a> {
         } else {
             "Modifier".to_string()
         };
-        if let Some(w) = base.get("width") {
-            mod_chain.push_str(&format!(
-                ".width({})",
-                self.kotlin_style_val(file, comp, w, PrimitiveType::Length)
-            ));
+        if let Some(w) = self.kotlin_layered_style_expr(file, comp, el, &["width"], PrimitiveType::Length, "0.dp") {
+            mod_chain.push_str(&format!(".width({w})"));
         }
-        if let Some(p) = base.get("padding") {
-            mod_chain.push_str(&format!(
-                ".padding({})",
-                self.kotlin_style_val(file, comp, p, PrimitiveType::Insets)
-            ));
+        if let Some(p) = self.kotlin_layered_style_expr(file, comp, el, &["padding"], PrimitiveType::Insets, "PaddingValues(0.dp)") {
+            mod_chain.push_str(&format!(".padding({p})"));
         }
-        if let Some(r) = base.get("borderRadius").or_else(|| base.get("border-radius")) {
-            mod_chain.push_str(&format!(
-                ".clip(RoundedCornerShape({}))",
-                self.kotlin_style_val(file, comp, r, PrimitiveType::Length)
-            ));
+        if let Some(r) = self.kotlin_layered_style_expr(file, comp, el, &["borderRadius", "border-radius"], PrimitiveType::Length, "0.dp") {
+            mod_chain.push_str(&format!(".clip(RoundedCornerShape({r}))"));
         }
-        if let Some(bg) = base.get("background").or_else(|| base.get("backgroundColor")) {
-            mod_chain.push_str(&format!(
-                ".background({})",
-                self.kotlin_style_val(file, comp, bg, PrimitiveType::Color)
-            ));
+        if let Some(bg) = self.kotlin_layered_style_expr(file, comp, el, &["background", "backgroundColor"], PrimitiveType::Color, "Color.Transparent") {
+            mod_chain.push_str(&format!(".background({bg})"));
         }
         let has_border = el.styles.iter().any(|sb| {
             sb.variant_combos.iter().flatten().any(|v| v == "hasBorder")
@@ -461,11 +501,8 @@ impl<'a> ComposeCtx<'a> {
         if has_border && comp.all_props().iter().any(|(_, p)| p.name == "border") {
             mod_chain.push_str(".let { m -> border?.let { b -> m.border(b.width, b.color) } ?: m }");
         }
-        if let Some(op) = base.get("opacity") {
-            mod_chain.push_str(&format!(
-                ".alpha({})",
-                self.kotlin_style_val(file, comp, op, PrimitiveType::Number)
-            ));
+        if let Some(op) = self.kotlin_layered_style_expr(file, comp, el, &["opacity"], PrimitiveType::Number, "1f") {
+            mod_chain.push_str(&format!(".alpha({op})"));
         }
 
         out.push_str(&format!("{pad}{container}(modifier = {mod_chain}) {{\n"));
@@ -559,6 +596,38 @@ impl<'a> ComposeCtx<'a> {
             }
         }
         None
+    }
+
+    fn kotlin_layered_style_expr(
+        &self,
+        file: &str,
+        comp: &ComponentDecl,
+        el: &ElementNode,
+        aliases: &[&str],
+        prim: PrimitiveType,
+        fallback_if_no_base: &str,
+    ) -> Option<String> {
+        let (base, overrides) = collect_style_property_layers(el, aliases);
+        let valid_overrides: Vec<(String, String)> = overrides
+            .into_iter()
+            .filter(|ov| !expr_references_optional_prop(comp, ov.value))
+            .filter_map(|ov| {
+                let cond = kotlin_variant_combos_cond(comp, ov.variant_combos)?;
+                let val = self.kotlin_style_val(file, comp, ov.value, prim);
+                Some((cond, val))
+            })
+            .collect();
+
+        if base.is_none() && valid_overrides.is_empty() {
+            return None;
+        }
+        let mut acc = base
+            .map(|e| self.kotlin_style_val(file, comp, e, prim))
+            .unwrap_or_else(|| fallback_if_no_base.to_string());
+        for (cond, val) in valid_overrides {
+            acc = format!("(if ({cond}) {val} else {acc})");
+        }
+        Some(acc)
     }
 
     fn kotlin_style_val(
@@ -857,6 +926,52 @@ fn kotlin_trigger_expr(comp: &ComponentDecl, triggers: &[Vec<TriggerAtom>]) -> S
         "false".to_string()
     } else {
         or_parts.join(" || ")
+    }
+}
+
+fn kotlin_variant_combos_cond(comp: &ComponentDecl, combos: &[Vec<String>]) -> Option<String> {
+    let comp_name = pascal_case(&comp.name);
+    let or_parts: Vec<String> = combos
+        .iter()
+        .filter_map(|group| {
+            let and_parts: Vec<String> = group
+                .iter()
+                .filter_map(|vname| {
+                    for vd in &comp.variants {
+                        match &vd.kind {
+                            VariantKind::Boolean { name, .. } if name == vname => {
+                                return Some(name.clone());
+                            }
+                            VariantKind::Exclusive { group, states, .. }
+                                if states.iter().any(|s| s == vname) =>
+                            {
+                                let enum_name = format!("{comp_name}{}", pascal_case(group));
+                                let entry = vname.to_ascii_uppercase().replace('-', "_");
+                                return Some(format!("{group} == {enum_name}.{entry}"));
+                            }
+                            _ => {}
+                        }
+                    }
+                    None
+                })
+                .collect();
+            if and_parts.len() == group.len() && !and_parts.is_empty() {
+                Some(if and_parts.len() > 1 {
+                    format!("({})", and_parts.join(" && "))
+                } else {
+                    and_parts[0].clone()
+                })
+            } else {
+                None
+            }
+        })
+        .collect();
+    if or_parts.is_empty() {
+        None
+    } else if or_parts.len() == 1 {
+        Some(or_parts[0].clone())
+    } else {
+        Some(format!("({})", or_parts.join(" || ")))
     }
 }
 

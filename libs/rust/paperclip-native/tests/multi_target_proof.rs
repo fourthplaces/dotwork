@@ -280,3 +280,128 @@ fn pc_swift_and_pc_compose_cli_binaries_work_end_to_end() {
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
+#[test]
+fn style_variants_exclusive_enums_and_dnf_combos_lower_cleanly_and_pass_swiftc() {
+    let loader = MemoryFileLoader::default()
+        .with_file(
+            "tokens.pc",
+            "public token surface = #141820\npublic token accent = #52ffd8\npublic token danger = #ff5c7c\npublic token ink = #f4f6fb\n",
+        )
+        .with_file(
+            "pill.pc",
+            r#"
+target html
+import "./tokens.pc" as theme
+
+public component VariantPill {
+  prop label: string = "Ready"
+  variant tone = neutral | accent | danger
+  variant compact
+  variant disabled
+
+  render div root {
+    style {
+      background: theme.surface
+      color: theme.ink
+      borderRadius: 12px
+      opacity: 1
+    }
+    style variant accent {
+      background: theme.accent
+      borderRadius: 999px
+    }
+    style variant danger {
+      background: theme.danger
+    }
+    style variant accent + compact, disabled {
+      opacity: 0.65
+    }
+    span textNode { text label }
+  }
+}
+
+public component PillShowcase {
+  render div frame {
+    VariantPill(label: "Live", tone: "accent", compact: true)
+    VariantPill(label: "Alert", tone: "danger")
+  }
+}
+"#,
+        );
+
+    let graph = PcGraph::load("pill.pc", &loader).expect("load variant pill graph");
+
+    // 1. SwiftUI output + real Swift 6 typecheck!
+    let swift_out = compile_swiftui(&graph).expect("compile SwiftUI variants");
+    assert!(
+        swift_out.swift.contains("public enum Tone: String, CaseIterable, Equatable, Sendable"),
+        "expected nested Tone enum:\n{}",
+        swift_out.swift
+    );
+    assert!(
+        swift_out.swift.contains("tone == .accent"),
+        "expected exclusive enum comparison in SwiftUI:\n{}",
+        swift_out.swift
+    );
+    assert!(
+        swift_out.swift.contains("((tone == .accent && compact) || disabled)"),
+        "expected DNF compound variant condition in SwiftUI:\n{}",
+        swift_out.swift
+    );
+    assert!(
+        swift_out.swift.contains("VariantPill(label: \"Live\", tone: .accent, compact: true)"),
+        "expected exclusive + boolean variant call-site forwarding in SwiftUI:\n{}",
+        swift_out.swift
+    );
+
+    let sdk_out = Command::new("xcrun").args(["--show-sdk-path"]).output();
+    if let Ok(sdk) = sdk_out {
+        if sdk.status.success() {
+            let sdk_path = String::from_utf8_lossy(&sdk.stdout).trim().to_string();
+            let tmp_swift = std::env::temp_dir().join("paperclip_variant_pill_check.swift");
+            std::fs::write(&tmp_swift, &swift_out.swift).expect("write temp swift file");
+            let status = Command::new("swiftc")
+                .args([
+                    "-typecheck",
+                    "-swift-version",
+                    "6",
+                    "-sdk",
+                    &sdk_path,
+                    tmp_swift.to_str().unwrap(),
+                ])
+                .output()
+                .expect("run swiftc -typecheck");
+            let _ = std::fs::remove_file(&tmp_swift);
+            assert!(
+                status.status.success(),
+                "Swift 6 typecheck FAILED on style variants!\n--- stderr ---\n{}\n--- swift ---\n{}",
+                String::from_utf8_lossy(&status.stderr),
+                swift_out.swift
+            );
+        }
+    }
+
+    // 2. Jetpack Compose output
+    let kt_out = compile_compose(&graph).expect("compile Compose variants");
+    assert!(
+        kt_out.kotlin.contains("enum class VariantPillTone { NEUTRAL, ACCENT, DANGER }"),
+        "expected Kotlin exclusive variant enum:\n{}",
+        kt_out.kotlin
+    );
+    assert!(
+        kt_out.kotlin.contains("tone: VariantPillTone = VariantPillTone.NEUTRAL"),
+        "expected typed Kotlin variant param:\n{}",
+        kt_out.kotlin
+    );
+    assert!(
+        kt_out.kotlin.contains("((tone == VariantPillTone.ACCENT && compact) || disabled)"),
+        "expected DNF compound variant condition in Kotlin:\n{}",
+        kt_out.kotlin
+    );
+    assert!(
+        kt_out.kotlin.contains("VariantPill(label = \"Live\", tone = VariantPillTone.ACCENT, compact = true)"),
+        "expected Kotlin call-site forwarding:\n{}",
+        kt_out.kotlin
+    );
+}
