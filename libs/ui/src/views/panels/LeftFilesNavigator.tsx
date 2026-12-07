@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useReducer, useRef } from 'react';
-import { IconChevron, IconPlus, IconTrash } from '../../primitives/Icons.tsx';
+import { IconChevron, IconPlus, IconSearch, IconTrash } from '../../primitives/Icons.tsx';
 import {
   FileNavRow,
   FileNavSearch,
@@ -158,15 +158,17 @@ function fuzzyScore(needle: string, haystack: string): number {
   return qi === q.length ? 30 : 0;
 }
 
+function stripPcExt(name: string): string {
+  return name.replace(/\.pc$/i, '');
+}
+
 function dirnameLabel(path: string): string {
   const idx = path.lastIndexOf('/');
   return idx > 0 ? path.slice(0, idx) : '';
 }
 
 function shortTargetTag(target: string, showTargetBadge: boolean): string | null {
-  if (!target) return null;
-  if (target === 'any') return 'tokens';
-  if (!showTargetBadge) return null;
+  if (!target || target === 'any' || !showTargetBadge) return null;
   const parts = target.split('/');
   return parts[parts.length - 1] || target;
 }
@@ -190,6 +192,7 @@ type PendingFileRefactor =
 
 type FilesNavUiState = {
   collapsed: boolean;
+  searchOpen: boolean;
   query: string;
   preselectedIdx: number;
   collapsedFolders: Record<string, boolean>;
@@ -204,6 +207,9 @@ type FilesNavUiState = {
 type FilesNavUiAction =
   | { type: 'toggleCollapsed' }
   | { type: 'expand' }
+  | { type: 'toggleSearch' }
+  | { type: 'openSearch' }
+  | { type: 'closeSearch' }
   | { type: 'setQuery'; query: string }
   | { type: 'clearQuery' }
   | { type: 'setPreselectedIdx'; index: number }
@@ -220,6 +226,7 @@ type FilesNavUiAction =
 
 const INITIAL_FILES_NAV_UI: FilesNavUiState = {
   collapsed: false,
+  searchOpen: false,
   query: '',
   preselectedIdx: 0,
   collapsedFolders: {},
@@ -237,6 +244,16 @@ function filesNavUiReducer(state: FilesNavUiState, action: FilesNavUiAction): Fi
       return { ...state, collapsed: !state.collapsed };
     case 'expand':
       return state.collapsed ? { ...state, collapsed: false } : state;
+    case 'toggleSearch':
+      return state.searchOpen
+        ? { ...state, searchOpen: false, query: '', preselectedIdx: 0 }
+        : { ...state, collapsed: false, searchOpen: true, creating: false };
+    case 'openSearch':
+      return { ...state, collapsed: false, searchOpen: true, creating: false };
+    case 'closeSearch':
+      return state.searchOpen || state.query || state.preselectedIdx !== 0
+        ? { ...state, searchOpen: false, query: '', preselectedIdx: 0 }
+        : state;
     case 'setQuery':
       return { ...state, query: action.query, preselectedIdx: 0 };
     case 'clearQuery':
@@ -316,10 +333,11 @@ export function LeftFilesNavigator(props: LeftFilesNavigatorProps) {
   } = props;
   const [ui, dispatch] = useReducer(filesNavUiReducer, INITIAL_FILES_NAV_UI);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const lastScrolledPathRef = useRef<string>('');
 
   useEffect(() => {
     if (focusSearchNonce <= 0) return;
-    dispatch({ type: 'expand' });
+    dispatch({ type: 'openSearch' });
     const id = requestAnimationFrame(() => {
       searchInputRef.current?.focus();
       searchInputRef.current?.select();
@@ -494,6 +512,16 @@ export function LeftFilesNavigator(props: LeftFilesNavigatorProps) {
       return (
         <FileNavRow
           key={`file:${node.entry.path}`}
+          ref={
+            isActive
+              ? (el) => {
+                  if (el && lastScrolledPathRef.current !== node.entry.path) {
+                    lastScrolledPathRef.current = node.entry.path;
+                    el.scrollIntoView({ block: 'nearest' });
+                  }
+                }
+              : undefined
+          }
           depth={depth}
           kind={node.entry.target === 'any' ? 'token' : 'file'}
           active={isActive}
@@ -514,104 +542,128 @@ export function LeftFilesNavigator(props: LeftFilesNavigatorProps) {
               : undefined,
           }}
           icon={<NodeGlyph kind={node.entry.target === 'any' ? 'token' : 'file'} />}
-          meta={
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-              {targetTag ? <BadgePill>{targetTag}</BadgePill> : null}
-              {onDeleteFile && entries.length > 1 ? (
-                <RowIconAction
-                  tone="danger"
-                  root={{
-                    title: `Delete ${node.entry.path}`,
-                    'aria-label': `Delete ${node.entry.path}`,
-                    'data-testid': `pc-page-delete-${node.entry.path}`,
-                    onClick: (e) => {
-                      e.stopPropagation();
-                      void handleRequestDeleteFile(node.entry.path);
-                    },
-                  }}
-                >
-                  <IconTrash />
-                </RowIconAction>
-              ) : null}
-            </span>
+          meta={targetTag ? <BadgePill>{targetTag}</BadgePill> : null}
+          actions={
+            onDeleteFile && entries.length > 1 ? (
+              <RowIconAction
+                tone="danger"
+                root={{
+                  title: `Delete ${node.entry.path}`,
+                  'aria-label': `Delete ${node.entry.path}`,
+                  'data-testid': `pc-page-delete-${node.entry.path}`,
+                  onClick: (e) => {
+                    e.stopPropagation();
+                    void handleRequestDeleteFile(node.entry.path);
+                  },
+                }}
+              >
+                <IconTrash />
+              </RowIconAction>
+            ) : null
           }
         >
-          {node.name}
+          {stripPcExt(node.name)}
         </FileNavRow>
       );
     });
+
+  const showSearchInput = ui.searchOpen || ui.query.trim().length > 0;
 
   return (
     <SidebarSectionPanel
       collapsed={ui.collapsed}
       root={{ 'data-testid': 'left-files-navigator' }}
-      body={{ style: { maxHeight: '196px' } }}
+      body={{ style: { maxHeight: '216px', padding: '2px 4px 6px' } }}
       toggleBtn={{
         'aria-expanded': !ui.collapsed,
         'data-testid': 'files-nav-collapse-btn',
         onClick: () => dispatch({ type: 'toggleCollapsed' }),
       }}
       chevron={<IconChevron open={!ui.collapsed} />}
-      title={ui.collapsed ? (activeEntry?.path.split('/').pop() ?? 'Pages') : 'Pages'}
-      count={<BadgePill>{entries.length}</BadgePill>}
+      title={ui.collapsed ? stripPcExt(activeEntry?.path.split('/').pop() ?? 'Pages') : 'Pages'}
       actions={
-        onCreateFile ? (
+        <>
           <RowIconAction
             root={{
-              title: 'New Paperclip Page (.pc)',
-              'aria-label': 'New Page',
-              'data-testid': 'files-nav-new-btn',
+              title: showSearchInput ? 'Close filter (Esc)' : 'Filter pages & symbols (⌘P)',
+              'aria-label': showSearchInput ? 'Close filter' : 'Filter pages and symbols',
+              'aria-pressed': showSearchInput,
+              'data-testid': 'files-nav-search-toggle',
               onClick: (e) => {
                 e.stopPropagation();
-                dispatch({ type: 'toggleCreating' });
+                const willOpen = !showSearchInput;
+                dispatch({ type: 'toggleSearch' });
+                if (willOpen) {
+                  requestAnimationFrame(() => {
+                    searchInputRef.current?.focus();
+                  });
+                }
               },
             }}
           >
-            <IconPlus />
+            <IconSearch />
           </RowIconAction>
-        ) : null
+          {onCreateFile ? (
+            <RowIconAction
+              root={{
+                title: 'New Paperclip Page (.pc)',
+                'aria-label': 'New Page',
+                'data-testid': 'files-nav-new-btn',
+                onClick: (e) => {
+                  e.stopPropagation();
+                  dispatch({ type: 'toggleCreating' });
+                },
+              }}
+            >
+              <IconPlus />
+            </RowIconAction>
+          ) : null}
+        </>
       }
     >
-      <div style={{ padding: '0 2px 4px' }}>
-        <FileNavSearch
-          ref={searchInputRef as React.Ref<HTMLElement>}
-          root={{
-            placeholder: 'Filter pages, components, tokens… (⌘P)',
-            value: ui.query,
-            'aria-label': 'Filter pages, components, and tokens',
-            'data-testid': 'files-nav-search',
-            style: { width: '100%', boxSizing: 'border-box' },
-            onChange: (e) => dispatch({ type: 'setQuery', query: e.target.value }),
-            onKeyDown: (e) => {
-              if (e.key === 'Escape') {
-                dispatch({ type: 'clearQuery' });
-                (e.currentTarget as HTMLInputElement).blur();
-              } else if (e.key === 'ArrowDown' && searchResults.length > 0) {
-                e.preventDefault();
-                dispatch({
-                  type: 'stepPreselected',
-                  delta: 1,
-                  max: searchResults.length - 1,
-                });
-              } else if (e.key === 'ArrowUp' && searchResults.length > 0) {
-                e.preventDefault();
-                dispatch({
-                  type: 'stepPreselected',
-                  delta: -1,
-                  max: searchResults.length - 1,
-                });
-              } else if (e.key === 'Enter' && searchResults.length > 0) {
-                e.preventDefault();
-                const hit = searchResults[preselectedIdx] ?? searchResults[0];
-                if (hit) {
-                  onSelectFile(hit.path, hit.kind === 'component' ? hit.name : undefined);
-                  dispatch({ type: 'clearQuery' });
+      {showSearchInput ? (
+        <div style={{ padding: '0 2px 4px' }}>
+          <FileNavSearch
+            ref={searchInputRef as React.Ref<HTMLElement>}
+            root={{
+              autoFocus: ui.searchOpen,
+              placeholder: 'Filter pages, components, tokens… (⌘P)',
+              value: ui.query,
+              'aria-label': 'Filter pages, components, and tokens',
+              'data-testid': 'files-nav-search',
+              style: { width: '100%', boxSizing: 'border-box' },
+              onChange: (e) => dispatch({ type: 'setQuery', query: e.target.value }),
+              onKeyDown: (e) => {
+                if (e.key === 'Escape') {
+                  dispatch({ type: 'closeSearch' });
+                  (e.currentTarget as HTMLInputElement).blur();
+                } else if (e.key === 'ArrowDown' && searchResults.length > 0) {
+                  e.preventDefault();
+                  dispatch({
+                    type: 'stepPreselected',
+                    delta: 1,
+                    max: searchResults.length - 1,
+                  });
+                } else if (e.key === 'ArrowUp' && searchResults.length > 0) {
+                  e.preventDefault();
+                  dispatch({
+                    type: 'stepPreselected',
+                    delta: -1,
+                    max: searchResults.length - 1,
+                  });
+                } else if (e.key === 'Enter' && searchResults.length > 0) {
+                  e.preventDefault();
+                  const hit = searchResults[preselectedIdx] ?? searchResults[0];
+                  if (hit) {
+                    onSelectFile(hit.path, hit.kind === 'component' ? hit.name : undefined);
+                    dispatch({ type: 'closeSearch' });
+                  }
                 }
-              }
-            },
-          }}
-        />
-      </div>
+              },
+            }}
+          />
+        </div>
+      ) : null}
 
       {ui.creating ? (
         <form
@@ -778,17 +830,17 @@ export function LeftFilesNavigator(props: LeftFilesNavigatorProps) {
                 onMouseEnter: () => dispatch({ type: 'setPreselectedIdx', index: idx }),
                 onClick: () => {
                   onSelectFile(hit.path, hit.kind === 'component' ? hit.name : undefined);
-                  dispatch({ type: 'clearQuery' });
+                  dispatch({ type: 'closeSearch' });
                 },
               }}
               icon={<NodeGlyph kind={hit.kind} />}
               meta={
-                hit.kind === 'file'
+                hit.kind === 'file' || hit.kind === 'token'
                   ? dirnameLabel(hit.path) || shortTargetTag(hit.target ?? '', hasMultipleTargets) || null
-                  : hit.path.split('/').pop()
+                  : stripPcExt(hit.path.split('/').pop() ?? '')
               }
             >
-              {hit.name}
+              {hit.kind === 'file' || hit.kind === 'token' ? stripPcExt(hit.name) : hit.name}
             </FileNavRow>
           ))
         ) : (

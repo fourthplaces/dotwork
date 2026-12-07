@@ -124,26 +124,27 @@ public component LayerRow {
       position: relative
       display: flex
       alignItems: center
-      gap: theme.space02
-      minHeight: 28px
-      padding: { top: theme.space02, right: theme.space03, bottom: theme.space02, left: calc(8px + depth * 14px) }
-      radius: theme.radiusSm
+      gap: 5px
+      minHeight: 26px
+      padding: { top: 2px, right: 6px, bottom: 2px, left: calc(6px + depth * 11px) }
+      radius: 6px
       border: { width: 1px, style: solid, color: transparent }
       color: theme.prose
-      font: { size: theme.textXs, weight: 430 }
+      font: { size: 11.5px, weight: 430 }
       cursor: pointer
       userSelect: none
       transition: background 90ms ease, color 90ms ease, border-color 90ms ease
     }
     style variant canvas {
-      font: { weight: 510 }
+      font: { weight: 530 }
     }
     style variant component {
       color: theme.componentInk
-      font: { weight: 500 }
+      font: { weight: 530 }
     }
     style variant instance {
       color: theme.instanceInk
+      font: { weight: 460 }
     }
     style variant slot {
       color: theme.slotText
@@ -162,19 +163,27 @@ public component LayerRow {
     }
     style variant activeCanvas {
       color: theme.ink
-      font: { weight: 530 }
+      font: { weight: 540 }
     }
     style variant hovered {
       background: rgba(236, 235, 230, 0.06)
       color: theme.ink
     }
     style variant selected {
-      background: rgba(236, 235, 230, 0.12)
+      background: rgba(236, 235, 230, 0.11)
       color: theme.ink
-      font: { weight: 520 }
+      font: { weight: 530 }
     }
     style variant selected + hovered {
       background: rgba(236, 235, 230, 0.15)
+    }
+    style variant theme.light + hovered {
+      background: rgba(15, 23, 42, 0.05)
+      color: theme.ink
+    }
+    style variant theme.light + selected {
+      background: rgba(15, 23, 42, 0.09)
+      color: theme.ink
     }
     style variant dim {
       opacity: 0.42
@@ -229,30 +238,23 @@ public component LayerRow {
 
     div actions {
       style {
-        display: inline-flex
+        display: none
         alignItems: center
         gap: 1px
         flexShrink: 0
         marginLeft: auto
-        opacity: 0
-        pointerEvents: none
-        transition: opacity 90ms ease
       }
       style variant hovered {
-        opacity: 1
-        pointerEvents: auto
+        display: inline-flex
       }
       style variant focused {
-        opacity: 1
-        pointerEvents: auto
+        display: inline-flex
       }
       style variant emptySlot {
-        opacity: 1
-        pointerEvents: auto
+        display: inline-flex
       }
       style variant dim {
-        opacity: 1
-        pointerEvents: auto
+        display: inline-flex
       }
       slot actions
     }
@@ -556,47 +558,49 @@ public component FileNavSearch {
     style {
       flex: 1
       minWidth: 0
-      height: 22px
-      padding: { top: 0, right: 7px, bottom: 0, left: 7px }
+      height: 26px
+      padding: { top: 0, right: 8px, bottom: 0, left: 8px }
       border: { width: 1px, style: solid, color: theme.border }
-      radius: theme.radiusSm
-      background: rgba(0, 0, 0, 0.24)
+      radius: 6px
+      background: rgba(255, 255, 255, 0.035)
       color: theme.ink
       font: { family: "inherit", size: 11px, weight: 450 }
       outline: none
       transition: border-color 110ms ease, background 110ms ease
     }
     style variant focused {
-      borderColor: rgba(125, 211, 252, 0.45)
-      background: rgba(0, 0, 0, 0.34)
+      borderColor: theme.borderStrong
+      background: rgba(255, 255, 255, 0.06)
     }
     style variant theme.light {
-      background: rgba(255, 255, 255, 0.85)
+      background: rgba(15, 23, 42, 0.035)
     }
     style variant theme.light + focused {
-      borderColor: rgba(37, 99, 235, 0.45)
+      borderColor: rgba(15, 23, 42, 0.24)
       background: #ffffff
     }
   }
 }
 
 public component FileNavRow {
-  prop depth: number = 0
+  prop depth = 0
   variant kind = folder | file | component | token | mixin
   variant active
   variant preselected
   variant hovered trigger { hover }
+  variant focused trigger { ":focus-within" }
 
   render div root {
     style {
+      position: relative
       display: flex
       alignItems: center
       gap: 6px
-      minHeight: 24px
-      padding: { top: 2px, right: 7px, bottom: 2px, left: "calc(8px + var(--depth, 0) * 14px)" }
-      radius: theme.radiusSm
+      minHeight: 26px
+      padding: { top: 2px, right: 6px, bottom: 2px, left: calc(10px + depth * 12px) }
+      radius: 6px
       color: theme.prose
-      font: { size: 11.5px, weight: 480 }
+      font: { size: 11.5px, weight: 440 }
       cursor: pointer
       userSelect: none
       transition: background 90ms ease, color 90ms ease
@@ -610,35 +614,79 @@ public component FileNavRow {
       color: theme.ink
     }
     style variant active {
-      background: rgba(125, 211, 252, 0.14)
+      background: rgba(236, 235, 230, 0.11)
       color: theme.ink
-      fontWeight: 580
+      fontWeight: 540
+    }
+    style variant active + hovered {
+      background: rgba(236, 235, 230, 0.14)
     }
     style variant component {
       color: theme.componentInk
     }
     style variant token {
-      color: #86efac
+      color: theme.prose
+    }
+    style variant token + active {
+      color: theme.ink
     }
     style variant mixin {
       color: #93c5fd
     }
     style variant theme.light + hovered {
       background: rgba(15, 23, 42, 0.05)
+      color: theme.ink
     }
     style variant theme.light + active {
-      background: rgba(37, 99, 235, 0.1)
-      color: #1e3a8a
-    }
-    style variant theme.light + token {
-      color: #15803d
+      background: rgba(15, 23, 42, 0.09)
+      color: theme.ink
     }
     style variant theme.light + mixin {
       color: #1d4ed8
     }
 
+    div activePip {
+      style {
+        display: none
+        position: absolute
+        left: 2px
+        top: 6px
+        bottom: 6px
+        width: 2px
+        radius: 1px
+        background: theme.ink
+        opacity: 0.72
+      }
+      style variant active {
+        display: block
+      }
+    }
+
     slot chevron
-    slot icon
+    span glyph {
+      style {
+        display: inline-flex
+        alignItems: center
+        justifyContent: center
+        flexShrink: 0
+        opacity: 0.58
+        transition: opacity 90ms ease
+      }
+      style variant active {
+        opacity: 0.95
+      }
+      style variant hovered {
+        opacity: 0.85
+      }
+      style variant token {
+        color: #86efac
+        opacity: 0.85
+      }
+      style variant theme.light + token {
+        color: #15803d
+      }
+      slot icon
+    }
     span label {
       style {
         flex: 1
@@ -646,15 +694,16 @@ public component FileNavRow {
         overflow: hidden
         textOverflow: ellipsis
         whiteSpace: nowrap
+        lineHeight: 1.3
       }
       slot children {
-        text "studio-workspace.pc"
+        text "studio-workspace"
       }
     }
     span meta {
       style {
         flexShrink: 0
-        maxWidth: 96px
+        maxWidth: 88px
         overflow: hidden
         textOverflow: ellipsis
         whiteSpace: nowrap
@@ -662,6 +711,21 @@ public component FileNavRow {
         color: theme.muted
       }
       slot meta
+    }
+    div actions {
+      style {
+        display: none
+        alignItems: center
+        gap: 1px
+        flexShrink: 0
+      }
+      style variant hovered {
+        display: inline-flex
+      }
+      style variant focused {
+        display: inline-flex
+      }
+      slot actions
     }
   }
 }

@@ -332,14 +332,18 @@ export type FileNavSearchProps = BaseFileNavSearchProps;
 export const FileNavSearch = React.memo(_FileNavSearch);
 
 export type BaseFileNavRowProps = {
-  depth?: number;
+  depth?: string | number;
   kind?: "folder" | "file" | "component" | "token" | "mixin";
   active?: boolean;
   preselected?: boolean;
   hovered?: boolean;
+  focused?: boolean;
+  actions?: React.ReactNode;
   chevron?: React.ReactNode;
   icon?: React.ReactNode;
   meta?: React.ReactNode;
+  activePip?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  glyph?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
   label?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
   root?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
   className?: string;
@@ -349,19 +353,32 @@ export type BaseFileNavRowProps = {
 };
 
 const _FileNavRow = React.forwardRef<HTMLElement, BaseFileNavRowProps>(function _FileNavRow(props, ref) {
+  const _activePipTag = (props.activePip?.as ?? "div") as React.ElementType;
+  const _glyphTag = (props.glyph?.as ?? "span") as React.ElementType;
   const _labelTag = (props.label?.as ?? "span") as React.ElementType;
   const _rootTag = (props.root?.as ?? "div") as React.ElementType;
-  const rootClasses = ["_pc_FileNavRow_div_9ddf544f_0", `v-${props.kind ?? "folder"}`, props.active ? "v-active" : "", props.preselected ? "v-preselected" : "", props.hovered ? "v-hovered" : "", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  const rootClasses = ["_pc_FileNavRow_div_9ddf544f_0", `v-${props.kind ?? "folder"}`, props.active ? "v-active" : "", props.preselected ? "v-preselected" : "", props.hovered ? "v-hovered" : "", props.focused ? "v-focused" : "", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  const rootStyle = {
+    ...(props.depth !== undefined ? { "--pc-depth": props.depth } : {}),
+    ...props.root?.style,
+    ...props.style,
+  } as React.CSSProperties;
   return (
-    <_rootTag ref={ref as React.Ref<never>} {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
+    <_rootTag ref={ref as React.Ref<never>} {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={rootStyle}>
+      <_activePipTag {..._omit(props.activePip as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_FileNavRow_div_f31a6c6e_0", props.activePip?.className].filter(Boolean).join(" ")} />
       {props.chevron}
-      {props.icon}
+      <_glyphTag {..._omit(props.glyph as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_FileNavRow_span_f94f64ee_0", props.glyph?.className].filter(Boolean).join(" ")}>
+        {props.icon}
+      </_glyphTag>
       <_labelTag {..._omit(props.label as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_FileNavRow_span_1dbd89de_0", props.label?.className].filter(Boolean).join(" ")}>
         {props.children}
       </_labelTag>
       <span className="_pc_FileNavRow_span_8440ea65_0">
         {props.meta}
       </span>
+      <div className="_pc_FileNavRow_div_cf981a46_0">
+        {props.actions}
+      </div>
     </_rootTag>
   );
 });

@@ -200,3 +200,12 @@ export function IconRedo() {
     </svg>
   );
 }
+
+export function IconSearch() {
+  return (
+    <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <circle cx="7.2" cy="7.2" r="4.5" />
+      <path d="M10.8 10.8L14 14" />
+    </svg>
+  );
+}

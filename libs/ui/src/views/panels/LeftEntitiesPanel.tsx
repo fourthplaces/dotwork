@@ -7,7 +7,16 @@ import type {
 } from '@dotwork/stage-protocol';
 import { FloatingPanel } from '../../primitives/FloatingPanel.tsx';
 import { IconButton } from '../../primitives/IconButton.tsx';
-import { IconCheck, IconChevron, IconEye, IconHome, IconPanelLeft, IconPlus, IconTrash } from '../../primitives/Icons.tsx';
+import {
+  IconCheck,
+  IconChevron,
+  IconEye,
+  IconHome,
+  IconPanelLeft,
+  IconPlus,
+  IconSearch,
+  IconTrash,
+} from '../../primitives/Icons.tsx';
 import {
   BadgePill,
   MenuDivider,
@@ -19,6 +28,7 @@ import {
 import {
   ComponentDrillBar,
   ComponentGroupHeading,
+  FileNavSearch,
   LayerRow,
   RowIconAction,
 } from '../../studio-ui.dotproj/pc/left-sidebar.pc.tsx';
@@ -435,6 +445,7 @@ type DraggedLayerState = {
 type LeftEntitiesUiState = {
   layersCollapsed: CollapseEntry | null;
   componentsCollapsed: boolean;
+  componentSearchOpen: boolean;
   editingComponentId: string | null;
   componentSearch: string;
   userCollapsed: Record<string, CollapseEntry>;
@@ -448,6 +459,8 @@ type LeftEntitiesUiAction =
   | { type: 'toggleLayers'; currentCollapsed: boolean; selectionSig: string }
   | { type: 'expandLayers'; selectionSig: string }
   | { type: 'toggleComponents' }
+  | { type: 'toggleComponentSearch' }
+  | { type: 'closeComponentSearch' }
   | { type: 'setEditingComponent'; id: string | null; selectionSig?: string }
   | { type: 'setComponentSearch'; value: string }
   | { type: 'setCollapsed'; key: string; collapsed: boolean; selectionSig: string }
@@ -470,6 +483,7 @@ type LeftEntitiesUiAction =
 const INITIAL_LEFT_ENTITIES_UI: LeftEntitiesUiState = {
   layersCollapsed: null,
   componentsCollapsed: false,
+  componentSearchOpen: false,
   editingComponentId: null,
   componentSearch: '',
   userCollapsed: {},
@@ -496,6 +510,14 @@ function leftEntitiesUiReducer(
       };
     case 'toggleComponents':
       return { ...state, componentsCollapsed: !state.componentsCollapsed };
+    case 'toggleComponentSearch':
+      return state.componentSearchOpen
+        ? { ...state, componentSearchOpen: false, componentSearch: '' }
+        : { ...state, componentsCollapsed: false, componentSearchOpen: true };
+    case 'closeComponentSearch':
+      return state.componentSearchOpen || state.componentSearch
+        ? { ...state, componentSearchOpen: false, componentSearch: '' }
+        : state;
     case 'setEditingComponent':
       return {
         ...state,
@@ -594,6 +616,7 @@ function leftEntitiesUiReducer(
 export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
   const [ui, dispatch] = useReducer(leftEntitiesUiReducer, INITIAL_LEFT_ENTITIES_UI);
   const lastScrolledSigRef = useRef<string>('');
+  const componentSearchInputRef = useRef<HTMLInputElement | null>(null);
 
   const componentDefs = props.componentDefinitions ?? [];
   // Pure derivation: if the isolated component was deleted, editingComponent becomes null cleanly
@@ -895,8 +918,6 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
   const localComponents = filteredComponents.filter((c) => c.scope !== 'global');
   const globalComponents = filteredComponents.filter((c) => c.scope === 'global');
 
-  const totalLayerCount = frames.reduce((sum, f) => sum + f.layers.length, 0);
-
   return (
     <FloatingPanel side="left" ariaLabel="Layers">
       <div className="dw-panel-head">
@@ -1067,7 +1088,6 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
                     <IconChevron open={!secCollapsed} />
                   </span>
                   <span>{sec.title}</span>
-                  <span className="dw-layers-count">{sec.items.length}</span>
                 </span>
               </button>
 
@@ -1161,7 +1181,6 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
         }}
         chevron={<IconChevron open={!layersCollapsed} />}
         title="Layers"
-        count={totalLayerCount > 0 ? <BadgePill>{totalLayerCount}</BadgePill> : null}
         actions={
           hasAstAddMenu ? (
             <div
@@ -1173,21 +1192,21 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
                 }
               }}
             >
-              <button
-                type="button"
-                className="dw-section-add-btn"
-                title="Add component, slot, or element"
-                aria-label="Add layer"
-                aria-haspopup="menu"
-                aria-expanded={Boolean(addMenu)}
-                data-testid="add-layer-btn"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  dispatch({ type: 'toggleAddMenu', selectionSig: selectedSignature });
+              <RowIconAction
+                root={{
+                  title: 'Add component, slot, or element',
+                  'aria-label': 'Add layer',
+                  'aria-haspopup': 'menu',
+                  'aria-expanded': Boolean(addMenu),
+                  'data-testid': 'add-layer-btn',
+                  onClick: (e) => {
+                    e.stopPropagation();
+                    dispatch({ type: 'toggleAddMenu', selectionSig: selectedSignature });
+                  },
                 }}
               >
                 <IconPlus />
-              </button>
+              </RowIconAction>
 
                 {addMenu ? (
                   <>
@@ -1582,7 +1601,7 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
 
                 {(canvasExpanded || !showCanvasWrapper) && visibleLayers.length > 0 ? (
                   <div className={showCanvasWrapper ? 'dw-layer-children' : 'dw-layer-flat'}>
-                    {visibleLayers.map((layer) => {
+                    {visibleLayers.map((layer, layerIdx) => {
                       const isEntityKind =
                         layer.kind === 'entity' || layer.kind === 'plane' || layer.kind === 'element';
                       const isSelectableAstKind =
@@ -1761,9 +1780,15 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
                             'data-indent': nestedLevel,
                             'data-layer-kind': layer.kind,
                             'aria-selected': Boolean(layer.selected),
-                            style: isFallbackPreview
-                              ? { opacity: 0.62, fontStyle: 'italic' }
-                              : undefined,
+                            style:
+                              isFallbackPreview || (nestedLevel === 0 && layerIdx > 0)
+                                ? {
+                                    ...(isFallbackPreview
+                                      ? { opacity: 0.62, fontStyle: 'italic' as const }
+                                      : {}),
+                                    ...(nestedLevel === 0 && layerIdx > 0 ? { marginTop: 4 } : {}),
+                                  }
+                                : undefined,
                             title: isFallbackPreview
                               ? `${layer.name} · Default slot content (read-only preview)`
                               : layer.kind === 'instance' && layer.componentRef
@@ -1774,7 +1799,10 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
                                     ? `Canvas · ${layer.name}`
                                     : isEntityKind && layer.selected
                                       ? `${layer.name} · Hold I to isolate`
-                                      : layer.name,
+                                      : layer.tagType &&
+                                          layer.tagType.toLowerCase() !== layer.name.toLowerCase()
+                                        ? `${layer.name} (${layer.tagType})`
+                                        : layer.name,
                             onMouseEnter:
                               layer.toggleable || isSelectableAstKind
                                 ? () => props.onHoverEntity(layer.id)
@@ -1832,7 +1860,7 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
                                   <span
                                     key={lvl}
                                     className="dw-tree-guide"
-                                    style={{ left: `${10 + lvl * 12}px` }}
+                                    style={{ left: `${12 + lvl * 11}px` }}
                                     aria-hidden="true"
                                   />
                                 ))
@@ -1883,7 +1911,9 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
                                 title="Active Canvas"
                                 aria-label="Active Canvas"
                               />
-                            ) : layer.badge && layer.badge !== 'Active' ? (
+                            ) : layer.badge &&
+                              layer.badge !== 'Active' &&
+                              !/^\d+\s+slots?$/i.test(layer.badge) ? (
                               <BadgePill
                                 tone={
                                   layer.kind === 'slot' || layer.kind === 'insert'
@@ -2025,13 +2055,7 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
                               }}
                             />
                           ) : (
-                            <>
-                              {layer.name}
-                              {layer.tagType &&
-                              layer.tagType.toLowerCase() !== layer.name.toLowerCase() ? (
-                                <span className="dw-layer-tag-type">{layer.tagType}</span>
-                              ) : null}
-                            </>
+                            layer.name
                           )}
                         </LayerRow>
                       );
@@ -2057,20 +2081,62 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
           }}
           chevron={<IconChevron open={!ui.componentsCollapsed} />}
           title="Components"
-          count={componentDefs.length > 0 ? <BadgePill>{componentDefs.length}</BadgePill> : null}
+          actions={
+            componentDefs.length > 0 ? (
+              <RowIconAction
+                root={{
+                  title:
+                    ui.componentSearchOpen || ui.componentSearch.trim().length > 0
+                      ? 'Close search (Esc)'
+                      : 'Search components',
+                  'aria-label':
+                    ui.componentSearchOpen || ui.componentSearch.trim().length > 0
+                      ? 'Close component search'
+                      : 'Search components',
+                  'aria-pressed':
+                    ui.componentSearchOpen || ui.componentSearch.trim().length > 0,
+                  'data-testid': 'components-search-toggle',
+                  onClick: (e) => {
+                    e.stopPropagation();
+                    const willOpen = !(
+                      ui.componentSearchOpen || ui.componentSearch.trim().length > 0
+                    );
+                    dispatch({ type: 'toggleComponentSearch' });
+                    if (willOpen) {
+                      requestAnimationFrame(() => {
+                        componentSearchInputRef.current?.focus();
+                      });
+                    }
+                  },
+                }}
+              >
+                <IconSearch />
+              </RowIconAction>
+            ) : null
+          }
         >
           <div className="dw-comp-tab-body" data-testid="components-tab-list">
-            {componentDefs.length > 0 ? (
-              <div className="dw-comp-search-wrap">
-                <input
-                  type="text"
-                  className="dw-comp-search-input"
-                  placeholder="Search components, slots, or files…"
-                  value={ui.componentSearch}
-                  data-testid="components-search-input"
-                  onChange={(e) =>
-                    dispatch({ type: 'setComponentSearch', value: e.target.value })
-                  }
+            {componentDefs.length > 0 &&
+            (ui.componentSearchOpen || ui.componentSearch.trim().length > 0) ? (
+              <div style={{ padding: '0 4px 4px' }}>
+                <FileNavSearch
+                  ref={componentSearchInputRef as React.Ref<HTMLElement>}
+                  root={{
+                    autoFocus: ui.componentSearchOpen,
+                    placeholder: 'Search components, slots, or files…',
+                    value: ui.componentSearch,
+                    'aria-label': 'Search components',
+                    'data-testid': 'components-search-input',
+                    style: { width: '100%', boxSizing: 'border-box' },
+                    onChange: (e) =>
+                      dispatch({ type: 'setComponentSearch', value: e.target.value }),
+                    onKeyDown: (e) => {
+                      if (e.key === 'Escape') {
+                        dispatch({ type: 'closeComponentSearch' });
+                        (e.currentTarget as HTMLInputElement).blur();
+                      }
+                    },
+                  }}
                 />
               </div>
             ) : null}
@@ -2089,9 +2155,7 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
                 <>
                   {localComponents.length > 0 ? (
                     <>
-                      <ComponentGroupHeading count={<span>{localComponents.length}</span>}>
-                        This File
-                      </ComponentGroupHeading>
+                      <ComponentGroupHeading>This File</ComponentGroupHeading>
                       {localComponents.map((comp) => (
                         <ComponentPreviewTile
                           key={comp.id}
@@ -2125,9 +2189,7 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
 
                   {globalComponents.length > 0 ? (
                     <>
-                      <ComponentGroupHeading count={<span>{globalComponents.length}</span>}>
-                        Global Components
-                      </ComponentGroupHeading>
+                      <ComponentGroupHeading>Global Components</ComponentGroupHeading>
                       {globalComponents.map((comp) => (
                         <ComponentPreviewTile
                           key={comp.id}
