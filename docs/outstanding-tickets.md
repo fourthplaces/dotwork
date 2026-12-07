@@ -537,3 +537,54 @@ Ensure Studio's Component Library scans **every** component across the entire pr
 
 ### Done when
 Opening any `.pc` file in a multi-file project (like `studio-ui.dotproj` or mixed HTML + Brushwork projects) lists every compatible `public component` across the entire workspace in the Component Library with live previews, excludes incompatible-target components, and dragging/inserting an unimported global component auto-adds its `import` cleanly.
+
+---
+
+## T32 — Dogfood & Polish Studio Live Multi-Target `Code` Modal
+**Priority:** P2 · **Size:** S  
+**Scope:** `libs/ui/src/views/modals/PcCodeModal.tsx`, `libs/studio/src/containers/SessionOverlays.tsx`, `libs/ui/src/studio-ui.dotproj/pc/modals.pc`
+
+### Goal
+Visually dogfood and polish the newly shipped Multi-Target `Code` modal (`React TSX`, `SwiftUI (Swift 6)`, `Jetpack Compose`, `Tokens (JSON)`, `Tokens (Swift)`) backed by `GET /api/dotwork/sessions/{id}/pc/compile`.
+
+### Requirements
+- Visually verify the modal live across `typed-showcase.pc` and real `studio-ui.dotproj` pages in both Dark and Light themes (modal sizing, overflow scrolling, file sub-tab layout, Copy/Download affordances).
+- Add lightweight syntax highlighting for TSX, CSS, Swift, Kotlin, and JSON without bloating the embed bundle.
+- Expose an inline Kotlin `package` input when `Jetpack Compose` is active (passing `packageName` through `DotworkSessionClient.compilePcTarget`).
+- Surface live compiler diagnostic counts/badges returned from `/pc/compile` directly in the modal header, plus an explicit Refresh button when the session revision advances while open.
+
+### Done when
+Opening `Code` on any `.pc` page in Studio renders syntax-highlighted, theme-clean multi-target output across all 5 targets, supports customizing the Compose package name, and visually passes a live browser verification sweep.
+
+---
+
+## T33 — `dotwork build --watch` Incremental Multi-Target File Watcher
+**Priority:** P2 · **Size:** M  
+**Scope:** `libs/rust/dotwork-cli/src/build_cmd.rs`, `libs/rust/dotwork-cli/tests/cli_subcommands.rs`
+
+### Goal
+Add a `--watch` mode to `dotwork build` so editing any `.pc` file (from Studio, VS Code, Cursor, or an AI agent) incrementally rebuilds all configured `[[paperclip.targets]]` (React TSX/CSS/d.ts, SwiftUI `.swift`, Jetpack Compose `.kt`, and Design Tokens) in milliseconds.
+
+### Requirements
+- Watch configured `paperclip.dirs` / `paperclip.entries` / `dotwork.toml` paths (debounced, respecting `ParsedDocCache` invalidation for only changed files and their reverse dependents).
+- Preserve unchanged file mtimes so Vite, Xcode, and Gradle only recompile affected outputs.
+- Print crisp single-line incremental rebuild summaries (or NDJSON lines under `--json`) and surface validation errors cleanly without exiting the watcher loop.
+
+### Done when
+Running `dotwork build --watch` on a multi-target `dotwork.toml` project detects `.pc` edits, invalidates only affected graphs, updates changed web/native/token artifacts automatically, and recovers cleanly after syntax/type errors are fixed.
+
+---
+
+## T34 — Runnable SwiftUI Showcase Package Harness (`examples/swiftui-showcase`) & `pc-swift --typecheck`
+**Priority:** P2 · **Size:** M  
+**Scope:** `libs/rust/paperclip-native/src/bin/pc-swift.rs`, `examples/swiftui-showcase/`
+
+### Goal
+Make native Swift 6 + SwiftUI verification first-class in both the CLI and a standalone SwiftPM example package compiled directly from Paperclip `.pc` sources via `dotwork build`.
+
+### Requirements
+- Add `--typecheck` to `pc-swift` so macOS developers and CI can verify generated SwiftUI against the active Xcode/CLT SDK via `swiftc -typecheck -swift-version 6` in one command (with a clean skip/error message on non-macOS hosts).
+- Add `examples/swiftui-showcase/` (`dotwork.toml` + `Package.swift` + minimal host preview app) that generates `TypedShowcase.swift` and `TokensTokens.swift` via `dotwork build --target ios` and builds cleanly with `swift build`.
+
+### Done when
+`pc-swift --typecheck <file.pc>` verifies emitted Swift 6 code directly on macOS and `examples/swiftui-showcase` compiles cleanly with `swift build` from `dotwork build`-generated artifacts.
