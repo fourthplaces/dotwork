@@ -1071,80 +1071,72 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
         .map((sec) => {
           const secCollapsed = isSectionCollapsed(`sec:${sec.id}`);
           return (
-            <section
+            <SidebarSectionPanel
               key={sec.id}
-              className="dw-left-nav-section"
-              data-testid={`left-section-${sec.id}`}
-              aria-label={sec.title}
+              collapsed={secCollapsed}
+              root={{
+                'data-testid': `left-section-${sec.id}`,
+                'aria-label': sec.title,
+              }}
+              toggleBtn={{
+                'aria-expanded': !secCollapsed,
+                onClick: () => toggleSectionCollapse(`sec:${sec.id}`),
+              }}
+              chevron={<IconChevron open={!secCollapsed} />}
+              title={sec.title}
             >
-              <button
-                type="button"
-                className="dw-section-label dw-nav-section-head"
-                aria-expanded={!secCollapsed}
-                onClick={() => toggleSectionCollapse(`sec:${sec.id}`)}
+              <div
+                className="dw-nav-section-list"
+                role="listbox"
+                aria-label={sec.title}
+                data-testid={`left-section-list-${sec.id}`}
               >
-                <span className="dw-layers-head-left">
-                  <span className="dw-nav-section-chevron" aria-hidden="true">
-                    <IconChevron open={!secCollapsed} />
-                  </span>
-                  <span>{sec.title}</span>
-                </span>
-              </button>
-
-              {!secCollapsed ? (
-                <div
-                  className="dw-nav-section-list"
-                  role="listbox"
-                  aria-label={sec.title}
-                  data-testid={`left-section-list-${sec.id}`}
-                >
-                  {sec.items.map((item, i) => (
-                    <div
-                      key={item.id}
-                      role="option"
-                      tabIndex={0}
-                      aria-selected={item.active}
-                      className={`dw-entity-row dw-nav-item-row${item.active ? ' dw-entity-row--selected dw-nav-item-row--active' : ''}`}
-                      data-testid={`left-section-item-${sec.id}-${item.id}`}
-                      title={item.label}
-                      onClick={() => sec.onSelect(item)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' || e.key === ' ') {
-                          e.preventDefault();
-                          sec.onSelect(item);
-                        }
-                      }}
-                    >
-                      <span className="dw-nav-item-index">{(item.index ?? i) + 1}</span>
-                      <span className="dw-entity-name">{item.label}</span>
-                      {item.modified ? (
-                        <span className="dw-variant-modified-dot" title="Edited live" />
-                      ) : null}
-                      {sec.onSpawnAsCanvas ? (
-                        <span className="dw-entity-actions">
-                          <button
-                            type="button"
-                            className="dw-entity-eye"
-                            title={`Open "${item.label}" as sibling canvas`}
-                            aria-label={`Open ${item.label} as canvas`}
-                            data-testid={`left-section-spawn-${sec.id}-${item.id}`}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              sec.onSpawnAsCanvas!(item);
-                            }}
-                          >
-                            <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                              <rect x="5.5" y="5.5" width="8" height="8" rx="1.6" />
-                              <path d="M10.5 5.5V3.9A1.4 1.4 0 0 0 9.1 2.5H3.9A1.4 1.4 0 0 0 2.5 3.9v5.2a1.4 1.4 0 0 0 1.4 1.4h1.6" />
-                            </svg>
-                          </button>
-                        </span>
-                      ) : null}
-                    </div>
-                  ))}
-                </div>
-              ) : null}
-            </section>
+                {sec.items.map((item, i) => (
+                  <div
+                    key={item.id}
+                    role="option"
+                    tabIndex={0}
+                    aria-selected={item.active}
+                    className={`dw-entity-row dw-nav-item-row${item.active ? ' dw-entity-row--selected dw-nav-item-row--active' : ''}`}
+                    data-testid={`left-section-item-${sec.id}-${item.id}`}
+                    title={item.label}
+                    onClick={() => sec.onSelect(item)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        sec.onSelect(item);
+                      }
+                    }}
+                  >
+                    <span className="dw-nav-item-index">{(item.index ?? i) + 1}</span>
+                    <span className="dw-entity-name">{item.label}</span>
+                    {item.modified ? (
+                      <span className="dw-variant-modified-dot" title="Edited live" />
+                    ) : null}
+                    {sec.onSpawnAsCanvas ? (
+                      <span className="dw-entity-actions">
+                        <button
+                          type="button"
+                          className="dw-entity-eye"
+                          title={`Open "${item.label}" as sibling canvas`}
+                          aria-label={`Open ${item.label} as canvas`}
+                          data-testid={`left-section-spawn-${sec.id}-${item.id}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            sec.onSpawnAsCanvas!(item);
+                          }}
+                        >
+                          <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                            <rect x="5.5" y="5.5" width="8" height="8" rx="1.6" />
+                            <path d="M10.5 5.5V3.9A1.4 1.4 0 0 0 9.1 2.5H3.9A1.4 1.4 0 0 0 2.5 3.9v5.2a1.4 1.4 0 0 0 1.4 1.4h1.6" />
+                          </svg>
+                        </button>
+                      </span>
+                    ) : null}
+                  </div>
+                ))}
+              </div>
+            </SidebarSectionPanel>
           );
         })}
 

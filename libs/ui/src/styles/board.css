@@ -388,23 +388,13 @@
   color: var(--dw-prose);
 }
 
-/* Activity & Log drawer */
+/* Activity & Log drawer (shell from primitives.pc Panel) */
 .dw-lt-drawer {
-  position: fixed;
   left: var(--dw-left-gutter);
   right: var(--dw-right-gutter);
   bottom: calc(var(--dw-inset) + 54px);
   height: 236px;
   z-index: var(--z-chrome);
-  display: flex;
-  flex-direction: column;
-  background: var(--dw-panel-strong);
-  backdrop-filter: blur(20px);
-  -webkit-backdrop-filter: blur(20px);
-  border: 1px solid var(--dw-border);
-  border-radius: var(--dw-radius-panel);
-  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.55);
-  overflow: hidden;
   transition: left 180ms ease, right 180ms ease;
 }
 

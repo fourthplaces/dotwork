@@ -167,13 +167,75 @@ public component MenuHeading {
 }
 
 /**
+ * Generic shadow-free panel shell reused across the entire Studio UI:
+ * Left/Right floating sidebars, docked popovers, bottom drawers, and inline panels.
+ * @aka("panel", "floating panel", "sidebar", "left sidebar", "right sidebar", "drawer", "panel shell")
+ */
+public component Panel {
+  variant placement = inline | left | right | popover | drawer
+
+  render aside root {
+    style {
+      display: flex
+      flexDirection: column
+      background: theme.surface
+      border: { width: 1px, style: solid, color: theme.borderStrong }
+      radius: 12px
+      color: theme.ink
+      font: { family: "Inter, -apple-system, BlinkMacSystemFont, sans-serif", size: theme.textSm }
+      overflow: hidden
+    }
+    style variant left {
+      position: absolute
+      top: theme.space04
+      bottom: theme.space04
+      left: theme.space04
+      width: 248px
+      zIndex: 20
+      radius: 14px
+      background: theme.panelGlass
+      backdropFilter: "blur(28px) saturate(1.45)"
+    }
+    style variant right {
+      position: absolute
+      top: theme.space04
+      bottom: theme.space04
+      right: theme.space04
+      width: 300px
+      zIndex: 20
+      radius: 14px
+      background: theme.panelGlass
+      backdropFilter: "blur(28px) saturate(1.45)"
+    }
+    style variant popover {
+      position: fixed
+      width: 260px
+      zIndex: 24
+      radius: 12px
+      background: theme.panelGlass
+      backdropFilter: "blur(24px) saturate(1.35)"
+    }
+    style variant drawer {
+      position: fixed
+      zIndex: 20
+      radius: 12px
+      background: theme.panelGlass
+      backdropFilter: "blur(20px)"
+    }
+
+    slot children
+  }
+}
+
+/**
  * Unified collapsible sidebar section panel used consistently across Left (`Pages`, `Layers`,
- * `Components`) and Right (`Properties`, `Style`, `Attributes`, `Used by`) sidebars.
+ * `Components`) and Right (`Properties`, `Style`, `Attributes`, `Transition`, `Used by`) sidebars.
  * @aka("sidebar panel", "collapsible panel", "section panel", "pages panel", "layers panel", "components panel")
  */
 public component SidebarSectionPanel {
   variant collapsed
   variant fill
+  variant inherited
   variant headHovered trigger { ":hover" }
 
   render section root {
@@ -243,6 +305,20 @@ public component SidebarSectionPanel {
           marginLeft: auto
           minWidth: 0
           flexShrink: 0
+        }
+        span summaryText {
+          style {
+            font: { size: 10.5px }
+            color: theme.muted
+            overflow: hidden
+            textOverflow: ellipsis
+            whiteSpace: nowrap
+            maxWidth: 120px
+          }
+          style variant inherited {
+            color: theme.faint
+          }
+          slot summary
         }
         slot actions
       }

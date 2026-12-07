@@ -27,10 +27,6 @@ public component LeftSidebarCanvas {
       color: theme.ink
       font: { family: "Inter, -apple-system, sans-serif", size: theme.textSm }
       overflow: hidden
-      shadow: { x: 0, y: 18px, blur: 48px, color: rgba(0, 0, 0, 0.55) }
-    }
-    style variant theme.light {
-      shadow: { x: 0, y: 12px, blur: 32px, color: rgba(15, 23, 42, 0.1) }
     }
     sidebar.SidebarTabBar {
       insert tabs {
@@ -133,10 +129,6 @@ public component RightPanelCanvas {
       color: theme.ink
       font: { family: "Inter, -apple-system, sans-serif", size: theme.textSm }
       overflow: hidden
-      shadow: { x: 0, y: 18px, blur: 48px, color: rgba(0, 0, 0, 0.55) }
-    }
-    style variant theme.light {
-      shadow: { x: 0, y: 12px, blur: 32px, color: rgba(15, 23, 42, 0.1) }
     }
     rightPanel.PanelTabsHead {
       insert tabs {
@@ -203,7 +195,7 @@ public component RightPanelCanvas {
         }
       }
     }
-    rightPanel.CollapsibleSection(open: true) {
+    ui.SidebarSectionPanel {
       insert chevron {
         text "▾"
       }
@@ -213,29 +205,27 @@ public component RightPanelCanvas {
       insert summary {
         text "Spring · 0.42s"
       }
-      insert body {
-        div transPreview {
-          style {
-            padding: { top: theme.space02, right: 14px, bottom: theme.space04, left: 14px }
-            display: flex
-            flexDirection: column
-            gap: theme.space03
+      div transPreview {
+        style {
+          padding: { top: theme.space02, right: 10px, bottom: theme.space02, left: 10px }
+          display: flex
+          flexDirection: column
+          gap: theme.space03
+        }
+        rightPanel.SegmentedPillGroup {
+          rightPanel.SegmentedPillBtn(active: true) {
+            text "Spring"
           }
-          rightPanel.SegmentedPillGroup {
-            rightPanel.SegmentedPillBtn(active: true) {
-              text "Spring"
-            }
-            rightPanel.SegmentedPillBtn {
-              text "Ease"
-            }
-            rightPanel.SegmentedPillBtn {
-              text "Instant"
-            }
+          rightPanel.SegmentedPillBtn {
+            text "Ease"
+          }
+          rightPanel.SegmentedPillBtn {
+            text "Instant"
           }
         }
       }
     }
-    rightPanel.CollapsibleSection(inherited: true) {
+    ui.SidebarSectionPanel(collapsed: true, inherited: true) {
       insert chevron {
         text "▸"
       }
@@ -267,10 +257,6 @@ public component StageChromeCanvas {
       flexDirection: column
       alignItems: flex-start
       gap: theme.space05
-      shadow: { x: 0, y: 18px, blur: 48px, color: rgba(0, 0, 0, 0.55) }
-    }
-    style variant theme.light {
-      shadow: { x: 0, y: 12px, blur: 32px, color: rgba(15, 23, 42, 0.1) }
     }
     div chromeHeader {
       style {
@@ -392,10 +378,6 @@ public component PrimitivesCanvas {
       display: flex
       gap: theme.space05
       alignItems: flex-start
-      shadow: { x: 0, y: 18px, blur: 48px, color: rgba(0, 0, 0, 0.55) }
-    }
-    style variant theme.light {
-      shadow: { x: 0, y: 12px, blur: 32px, color: rgba(15, 23, 42, 0.1) }
     }
     div menuBox {
       style {
@@ -482,10 +464,6 @@ public component HomeGalleryCanvas {
       display: flex
       flexDirection: column
       gap: theme.space05
-      shadow: { x: 0, y: 18px, blur: 48px, color: rgba(0, 0, 0, 0.55) }
-    }
-    style variant theme.light {
-      shadow: { x: 0, y: 12px, blur: 32px, color: rgba(15, 23, 42, 0.1) }
     }
     div topBar {
       style {
@@ -683,10 +661,6 @@ public component ChatRoomCanvas {
       display: flex
       flexDirection: column
       gap: theme.space05
-      shadow: { x: 0, y: 18px, blur: 48px, color: rgba(0, 0, 0, 0.55) }
-    }
-    style variant theme.light {
-      shadow: { x: 0, y: 12px, blur: 32px, color: rgba(15, 23, 42, 0.1) }
     }
     div topRow {
       style {
@@ -905,10 +879,6 @@ public component InspectorBoardCanvas {
       display: flex
       flexDirection: column
       gap: theme.space06
-      shadow: { x: 0, y: 18px, blur: 48px, color: rgba(0, 0, 0, 0.55) }
-    }
-    style variant theme.light {
-      shadow: { x: 0, y: 12px, blur: 32px, color: rgba(15, 23, 42, 0.1) }
     }
     div topRow {
       style {
@@ -1067,10 +1037,6 @@ public component DesktopChromeCanvas {
       display: flex
       flexDirection: column
       gap: theme.space05
-      shadow: { x: 0, y: 18px, blur: 48px, color: rgba(0, 0, 0, 0.55) }
-    }
-    style variant theme.light {
-      shadow: { x: 0, y: 12px, blur: 32px, color: rgba(15, 23, 42, 0.1) }
     }
     div topRow {
       style {

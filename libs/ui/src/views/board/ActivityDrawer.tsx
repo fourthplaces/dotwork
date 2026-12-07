@@ -1,5 +1,5 @@
 import { ActivityRow } from '../../studio-ui.dotproj/pc/inspector-board.pc.tsx';
-import { BadgePill } from '../../studio-ui.dotproj/pc/primitives.pc.tsx';
+import { BadgePill, Panel } from '../../studio-ui.dotproj/pc/primitives.pc.tsx';
 
 export type ActivityRowItem = {
   id: string;
@@ -47,7 +47,16 @@ export function ActivityDrawer(props: ActivityDrawerProps) {
   if (!props.open) return null;
   const newestFirst = [...props.activity].reverse();
   return (
-    <section className="dw-lt-drawer" data-board-chrome="" data-testid="activity-drawer" aria-label="Activity and log">
+    <Panel
+      placement="drawer"
+      className="dw-lt-drawer"
+      root={{
+        as: 'section',
+        'data-board-chrome': '',
+        'data-testid': 'activity-drawer',
+        'aria-label': 'Activity and log',
+      }}
+    >
       <header className="dw-lt-drawer-head">
         <div className="dw-seg" role="tablist" aria-label="Drawer">
           <button
@@ -144,6 +153,6 @@ export function ActivityDrawer(props: ActivityDrawerProps) {
           </ol>
         )}
       </div>
-    </section>
+    </Panel>
   );
 }

@@ -1276,22 +1276,12 @@
 
 /* Collapsible Inspector Section migrated to studio-ui.dotproj/pc/right-panel.pc */
 
-/* Figma-style floating popover docked left of Right Panel */
+/* Figma-style floating popover docked left of Right Panel (shell from primitives.pc Panel) */
 .dw-design-popover {
-  position: fixed;
   top: calc(var(--dw-inset) + 44px);
   right: calc(var(--dw-right-width) + var(--dw-inset) + 10px);
-  width: 260px;
   max-height: calc(100vh - 88px);
   z-index: calc(var(--z-panels) + 4);
-  display: flex;
-  flex-direction: column;
-  background: var(--dw-panel-strong);
-  border: 1px solid var(--dw-border-strong);
-  border-radius: 12px;
-  box-shadow: 0 22px 64px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(255, 255, 255, 0.04);
-  backdrop-filter: blur(18px);
-  overflow: hidden;
   animation: dw-popover-in 120ms ease-out;
 }
 

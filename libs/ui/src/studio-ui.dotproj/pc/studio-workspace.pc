@@ -123,43 +123,28 @@ public component StudioWorkspace {
     }
 
     slot leftPanel {
-      chrome.FloatingPanelCard(side: "left") {
+      ui.Panel(placement: "left") {
         ui.SidebarSectionPanel {
           insert title {
             text "Pages"
           }
-          insert count {
-            ui.BadgePill {
-              text "13"
-            }
-          }
           sidebar.FileNavRow(kind: "file", active: true) {
-            text "desktop-window.pc"
+            text "desktop-window"
           }
           sidebar.FileNavRow(kind: "file") {
-            text "studio-workspace.pc"
+            text "studio-workspace"
           }
           sidebar.FileNavRow(kind: "file") {
-            text "left-sidebar.pc"
+            text "left-sidebar"
           }
           sidebar.FileNavRow(kind: "token") {
-            text "tokens.pc"
-            insert meta {
-              ui.BadgePill {
-                text "tokens"
-              }
-            }
+            text "tokens"
           }
         }
 
         ui.SidebarSectionPanel(fill: true) {
           insert title {
             text "Layers"
-          }
-          insert count {
-            ui.BadgePill {
-              text "5"
-            }
           }
           sidebar.LayerRow(kind: "canvas", depth: 0, activeCanvas: true) {
             text "DesktopWindow"
@@ -187,11 +172,6 @@ public component StudioWorkspace {
           insert title {
             text "Components"
           }
-          insert count {
-            ui.BadgePill {
-              text "36"
-            }
-          }
           sidebar.ComponentDefRow {
             text "StudioWorkspace"
           }
@@ -203,7 +183,7 @@ public component StudioWorkspace {
     }
 
     slot rightPanel {
-      chrome.FloatingPanelCard(side: "right") {
+      ui.Panel(placement: "right") {
         rightPanel.PanelTabsHead {
           insert tabs {
             rightPanel.PanelUnderlineTab(active: true) {

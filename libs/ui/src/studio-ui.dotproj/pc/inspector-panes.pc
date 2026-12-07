@@ -23,10 +23,6 @@ public component InspectorLegoKitCanvas {
       color: theme.ink
       font: { family: "Inter, -apple-system, sans-serif", size: theme.textSm }
       overflow: hidden
-      shadow: { x: 0, y: 18px, blur: 48px, color: rgba(0, 0, 0, 0.55) }
-    }
-    style variant theme.light {
-      shadow: { x: 0, y: 12px, blur: 32px, color: rgba(15, 23, 42, 0.1) }
     }
     div header {
       style {
@@ -292,10 +288,6 @@ public component BrushworkPropertiesCanvas {
       color: theme.ink
       font: { family: "Inter, -apple-system, sans-serif", size: theme.textSm }
       overflow: hidden
-      shadow: { x: 0, y: 18px, blur: 48px, color: rgba(0, 0, 0, 0.55) }
-    }
-    style variant theme.light {
-      shadow: { x: 0, y: 12px, blur: 32px, color: rgba(15, 23, 42, 0.1) }
     }
     div header {
       style {
@@ -563,10 +555,6 @@ public component RenderModulePropertiesCanvas {
       color: theme.ink
       font: { family: "Inter, -apple-system, sans-serif", size: theme.textSm }
       overflow: hidden
-      shadow: { x: 0, y: 18px, blur: 48px, color: rgba(0, 0, 0, 0.55) }
-    }
-    style variant theme.light {
-      shadow: { x: 0, y: 12px, blur: 32px, color: rgba(15, 23, 42, 0.1) }
     }
     div header {
       style {
@@ -811,10 +799,6 @@ public component HtmlPropertiesCanvas {
       color: theme.ink
       font: { family: "Inter, -apple-system, sans-serif", size: theme.textSm }
       overflow: hidden
-      shadow: { x: 0, y: 18px, blur: 48px, color: rgba(0, 0, 0, 0.55) }
-    }
-    style variant theme.light {
-      shadow: { x: 0, y: 12px, blur: 32px, color: rgba(15, 23, 42, 0.1) }
     }
     div header {
       style {

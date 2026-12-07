@@ -282,35 +282,6 @@ const _ComponentPreviewCard = React.forwardRef<HTMLElement, BaseComponentPreview
 export type ComponentPreviewCardProps = BaseComponentPreviewCardProps;
 export const ComponentPreviewCard = React.memo(_ComponentPreviewCard);
 
-export type BaseFileNavDrawerProps = {
-  collapsed?: boolean;
-  body?: React.ReactNode;
-  header?: React.ReactNode;
-  root?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
-  className?: string;
-  style?: React.CSSProperties;
-  $$scopeClassName?: string;
-  children?: React.ReactNode;
-};
-
-const _FileNavDrawer = React.forwardRef<HTMLElement, BaseFileNavDrawerProps>(function _FileNavDrawer(props, ref) {
-  const _rootTag = (props.root?.as ?? "div") as React.ElementType;
-  const rootClasses = ["_pc_FileNavDrawer_div_b700ca9a_0", props.collapsed ? "v-collapsed" : "", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
-  return (
-    <_rootTag ref={ref as React.Ref<never>} {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
-      <div className="_pc_FileNavDrawer_div_0583ee8c_0">
-        {props.header}
-      </div>
-      <div className="_pc_FileNavDrawer_div_d8279ec9_0">
-        {props.body}
-      </div>
-    </_rootTag>
-  );
-});
-
-export type FileNavDrawerProps = BaseFileNavDrawerProps;
-export const FileNavDrawer = React.memo(_FileNavDrawer);
-
 export type BaseFileNavSearchProps = {
   focused?: boolean;
   root?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.InputHTMLAttributes<HTMLInputElement>;

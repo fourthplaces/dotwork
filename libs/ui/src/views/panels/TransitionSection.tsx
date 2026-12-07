@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import type { InspectorControlValue, InspectorSection } from '@dotwork/stage-protocol';
 import { IconChevron } from '../../primitives/Icons.tsx';
-import { CollapsibleSection } from '../../studio-ui.dotproj/pc/right-panel.pc.tsx';
+import { SidebarSectionPanel } from '../../studio-ui.dotproj/pc/primitives.pc.tsx';
 import { InspectorView } from './InspectorView.tsx';
 
 export type TransitionSectionProps = {
@@ -25,11 +25,11 @@ export function TransitionSection(props: TransitionSectionProps) {
   const isInherited = Boolean(props.summary && props.summary.startsWith('Inherit'));
 
   return (
-    <CollapsibleSection
-      open={open}
+    <SidebarSectionPanel
+      collapsed={!open}
       inherited={isInherited}
       root={{ 'data-testid': 'transition-section' }}
-      head={{
+      toggleBtn={{
         'aria-expanded': open,
         'data-testid': 'toggle-transition-section',
         onClick: () => setOpen((v) => !v),
@@ -37,16 +37,15 @@ export function TransitionSection(props: TransitionSectionProps) {
       chevron={<IconChevron open={open} />}
       title={props.title || 'Transition'}
       summary={props.summary ?? null}
-      body={
-        open ? (
-          <div
-            className={props.sections.length === 1 ? 'dw-popover-transition-single' : undefined}
-            data-testid="transition-section-content"
-          >
-            <InspectorView sections={props.sections} onChange={props.onChange} />
-          </div>
-        ) : null
-      }
-    />
+    >
+      {open ? (
+        <div
+          className={props.sections.length === 1 ? 'dw-popover-transition-single' : undefined}
+          data-testid="transition-section-content"
+        >
+          <InspectorView sections={props.sections} onChange={props.onChange} />
+        </div>
+      ) : null}
+    </SidebarSectionPanel>
   );
 }

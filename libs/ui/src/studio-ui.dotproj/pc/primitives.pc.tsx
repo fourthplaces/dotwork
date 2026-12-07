@@ -126,18 +126,43 @@ const _MenuHeading = React.forwardRef<HTMLElement, BaseMenuHeadingProps>(functio
 export type MenuHeadingProps = BaseMenuHeadingProps;
 export const MenuHeading = React.memo(_MenuHeading);
 
+export type BasePanelProps = {
+  placement?: "inline" | "left" | "right" | "popover" | "drawer";
+  root?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  className?: string;
+  style?: React.CSSProperties;
+  $$scopeClassName?: string;
+  children?: React.ReactNode;
+};
+
+const _Panel = React.forwardRef<HTMLElement, BasePanelProps>(function _Panel(props, ref) {
+  const _rootTag = (props.root?.as ?? "aside") as React.ElementType;
+  const rootClasses = ["_pc_Panel_aside_f130f889_0", `v-${props.placement ?? "inline"}`, props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  return (
+    <_rootTag ref={ref as React.Ref<never>} {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
+      {props.children}
+    </_rootTag>
+  );
+});
+
+export type PanelProps = BasePanelProps;
+export const Panel = React.memo(_Panel);
+
 export type BaseSidebarSectionPanelProps = {
   collapsed?: boolean;
   fill?: boolean;
+  inherited?: boolean;
   headHovered?: boolean;
   actions?: React.ReactNode;
   chevron?: React.ReactNode;
   count?: React.ReactNode;
+  summary?: React.ReactNode;
   title?: React.ReactNode;
   body?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
   header?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
   headerRight?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
   root?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  summaryText?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
   toggleBtn?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.ButtonHTMLAttributes<HTMLButtonElement>;
   className?: string;
   style?: React.CSSProperties;
@@ -150,8 +175,9 @@ const _SidebarSectionPanel = React.forwardRef<HTMLElement, BaseSidebarSectionPan
   const _headerTag = (props.header?.as ?? "div") as React.ElementType;
   const _headerRightTag = (props.headerRight?.as ?? "div") as React.ElementType;
   const _rootTag = (props.root?.as ?? "section") as React.ElementType;
+  const _summaryTextTag = (props.summaryText?.as ?? "span") as React.ElementType;
   const _toggleBtnTag = (props.toggleBtn?.as ?? "button") as React.ElementType;
-  const rootClasses = ["_pc_SidebarSectionPanel_section_13b1e5a1_0", props.collapsed ? "v-collapsed" : "", props.fill ? "v-fill" : "", props.headHovered ? "v-headHovered" : "", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  const rootClasses = ["_pc_SidebarSectionPanel_section_13b1e5a1_0", props.collapsed ? "v-collapsed" : "", props.fill ? "v-fill" : "", props.inherited ? "v-inherited" : "", props.headHovered ? "v-headHovered" : "", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
   return (
     <_rootTag ref={ref as React.Ref<never>} {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
       <_headerTag {..._omit(props.header as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_SidebarSectionPanel_div_6063aa49_0", props.header?.className].filter(Boolean).join(" ")}>
@@ -163,6 +189,9 @@ const _SidebarSectionPanel = React.forwardRef<HTMLElement, BaseSidebarSectionPan
           {props.count}
         </_toggleBtnTag>
         <_headerRightTag {..._omit(props.headerRight as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_SidebarSectionPanel_div_5a203533_0", props.headerRight?.className].filter(Boolean).join(" ")}>
+          <_summaryTextTag {..._omit(props.summaryText as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_SidebarSectionPanel_span_48ccbcfa_0", props.summaryText?.className].filter(Boolean).join(" ")}>
+            {props.summary}
+          </_summaryTextTag>
           {props.actions}
         </_headerRightTag>
       </_headerTag>

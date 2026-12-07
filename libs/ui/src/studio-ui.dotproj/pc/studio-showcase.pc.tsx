@@ -155,24 +155,25 @@ const _RightPanelCanvas = React.forwardRef<HTMLElement, BaseRightPanelCanvasProp
           </rightPanel.SegmentedPillBtn>
         </rightPanel.SegmentedPillGroup>
       </_formBlockTag>
-      <rightPanel.CollapsibleSection $$scopeClassName="_pc_inst_ad580659_0" open={true} body={<><_transPreviewTag {..._omit(props.transPreview as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_RightPanelCanvas_div_95519940_0", props.transPreview?.className].filter(Boolean).join(" ")}>
-  <rightPanel.SegmentedPillGroup $$scopeClassName="_pc_inst_f1cd29ae_0">
-    <rightPanel.SegmentedPillBtn $$scopeClassName="_pc_inst_b1192708_0" active={true}>
-      Spring
-    </rightPanel.SegmentedPillBtn>
-    <rightPanel.SegmentedPillBtn $$scopeClassName="_pc_inst_b1192708_1">
-      Ease
-    </rightPanel.SegmentedPillBtn>
-    <rightPanel.SegmentedPillBtn $$scopeClassName="_pc_inst_b1192708_2">
-      Instant
-    </rightPanel.SegmentedPillBtn>
-  </rightPanel.SegmentedPillGroup>
-</_transPreviewTag>
-</>} chevron={<>▾
+      <ui.SidebarSectionPanel $$scopeClassName="_pc_inst_1bd6c44f_0" chevron={<>▾
 </>} summary={<>Spring · 0.42s
 </>} title={<>Transition
-</>} />
-      <rightPanel.CollapsibleSection $$scopeClassName="_pc_inst_ad580659_1" inherited={true} chevron={<>▸
+</>}>
+        <_transPreviewTag {..._omit(props.transPreview as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_RightPanelCanvas_div_29f71dfc_0", props.transPreview?.className].filter(Boolean).join(" ")}>
+          <rightPanel.SegmentedPillGroup $$scopeClassName="_pc_inst_6b04a1ec_0">
+            <rightPanel.SegmentedPillBtn $$scopeClassName="_pc_inst_41a44d0f_0" active={true}>
+              Spring
+            </rightPanel.SegmentedPillBtn>
+            <rightPanel.SegmentedPillBtn $$scopeClassName="_pc_inst_41a44d0f_1">
+              Ease
+            </rightPanel.SegmentedPillBtn>
+            <rightPanel.SegmentedPillBtn $$scopeClassName="_pc_inst_41a44d0f_2">
+              Instant
+            </rightPanel.SegmentedPillBtn>
+          </rightPanel.SegmentedPillGroup>
+        </_transPreviewTag>
+      </ui.SidebarSectionPanel>
+      <ui.SidebarSectionPanel $$scopeClassName="_pc_inst_1bd6c44f_1" collapsed={true} inherited={true} chevron={<>▸
 </>} summary={<>Inherit Base
 </>} title={<>Variants
 </>} />

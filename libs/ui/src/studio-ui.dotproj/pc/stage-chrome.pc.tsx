@@ -10,28 +10,6 @@ if (!keys.includes(key)) next[key] = obj[key];
 return next;
 }
 
-export type BaseFloatingPanelCardProps = {
-  side?: "left" | "right";
-  root?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
-  className?: string;
-  style?: React.CSSProperties;
-  $$scopeClassName?: string;
-  children?: React.ReactNode;
-};
-
-const _FloatingPanelCard = React.forwardRef<HTMLElement, BaseFloatingPanelCardProps>(function _FloatingPanelCard(props, ref) {
-  const _rootTag = (props.root?.as ?? "aside") as React.ElementType;
-  const rootClasses = ["_pc_FloatingPanelCard_aside_b8baa5e0_0", `v-${props.side ?? "left"}`, props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
-  return (
-    <_rootTag ref={ref as React.Ref<never>} {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
-      {props.children}
-    </_rootTag>
-  );
-});
-
-export type FloatingPanelCardProps = BaseFloatingPanelCardProps;
-export const FloatingPanelCard = React.memo(_FloatingPanelCard);
-
 export type BaseStageToolbarPillProps = {
   root?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
   className?: string;

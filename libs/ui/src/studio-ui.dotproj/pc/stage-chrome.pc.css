@@ -16,6 +16,13 @@
   --slotText: #bfdbfe;
   --canvasGreen: #6ee7b7;
   --dangerInk: #fca5a5;
+  --dangerBg: rgba(224, 92, 92, 0.22);
+  --accent: #818cf8;
+  --accentSoft: rgba(129, 140, 248, 0.14);
+  --accentSoftHover: rgba(129, 140, 248, 0.22);
+  --accentBorder: rgba(129, 140, 248, 0.44);
+  --accentBorderStrong: rgba(129, 140, 248, 0.64);
+  --accentGlow: rgba(129, 140, 248, 0.24);
   --space01: 2px;
   --space02: 4px;
   --space03: 8px;
@@ -54,6 +61,13 @@
   --slotText: #1d4ed8;
   --canvasGreen: #059669;
   --dangerInk: #dc2626;
+  --dangerBg: rgba(220, 38, 38, 0.12);
+  --accent: #4f46e5;
+  --accentSoft: rgba(79, 70, 229, 0.1);
+  --accentSoftHover: rgba(79, 70, 229, 0.16);
+  --accentBorder: rgba(79, 70, 229, 0.36);
+  --accentBorderStrong: rgba(79, 70, 229, 0.56);
+  --accentGlow: rgba(79, 70, 229, 0.2);
 }
 
 :root[data-pc-variant~="compact"], :host([data-pc-variant~="compact"]), [data-pc-variant~="compact"] {
@@ -66,36 +80,6 @@
   --space1: 3px;
   --space2: 6px;
   --space3: 9px;
-}
-
-._pc_FloatingPanelCard_aside_b8baa5e0_0 {
-  -webkit-backdrop-filter: blur(28px) saturate(1.45);
-  backdrop-filter: blur(28px) saturate(1.45);
-  background: var(--panelGlass, rgba(15, 16, 21, 0.72));
-  border: 1px solid var(--borderStrong, #343440);
-  bottom: var(--space04, 12px);
-  box-shadow: 0 20px 52px rgba(0, 0, 0, 0.52), inset 0 1px 0 rgba(255, 255, 255, 0.08);
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-  position: absolute;
-  border-radius: 14px;
-  top: var(--space04, 12px);
-  z-index: 20;
-}
-
-._pc_FloatingPanelCard_aside_b8baa5e0_0.v-left {
-  left: var(--space04, 12px);
-  width: 248px;
-}
-
-._pc_FloatingPanelCard_aside_b8baa5e0_0.v-right {
-  right: var(--space04, 12px);
-  width: 300px;
-}
-
-:host([data-pc-variant~="light"]) ._pc_FloatingPanelCard_aside_b8baa5e0_0, [data-pc-variant~="light"] ._pc_FloatingPanelCard_aside_b8baa5e0_0 {
-  box-shadow: 0 14px 40px rgba(15, 23, 42, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.85);
 }
 
 ._pc_StageToolbarPill_div_a20c4d0d_0 {
