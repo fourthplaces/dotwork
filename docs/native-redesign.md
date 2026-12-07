@@ -104,6 +104,7 @@ In `designers/dotwork-native`, around the live canvas:
 
 - Unified toolbar with the items above
 - Floating sidebar: Canvases, each with its stations
+- Navigator at the foot of the sidebar, picked from three mocks (navigator, add by shape, recent looks). Timmy: "A". A map of the whole plane: each canvas in its frame shape, the selected one ringed in the accent, and a box for what's on screen. Drag the box to pan, click to jump there, pinch on the map to zoom. It's native, in the sidebar's bottom accessory (macOS 26), so it sits in the sidebar's glass. Canvases are flat shapes, not thumbnails; it hides while the plane is empty.
 - The plane: canvases you make, pan, pinch and menu zoom
 - Canvases are made, not shipped. Timmy: "the three canvases are hard-coded. Uh, dont do that?" A new project opens empty ("No Canvases" and a New Canvas button). Add (toolbar) and the Canvas menu make Landscape 16:9, Portrait 9:16, Square 1:1 or Portrait 4:5 canvases (⌘N for 16:9), placed to the right of the rest. Canvas → Duplicate (⌘D) copies the station and hand-set dials; Delete (⌫) removes the selected canvas. No saving yet.
 - Playback bar icons are plain glyphs, no box per icon. Timmy: "dont draw boxes around the icons, they're already on an island".

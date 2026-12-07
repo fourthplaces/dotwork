@@ -10,6 +10,7 @@ mod curve_graph;
 mod frame_clock;
 mod inspector;
 mod model;
+mod navigator;
 mod new_canvas;
 mod pad;
 mod plane;
@@ -126,6 +127,8 @@ struct Project {
     sheet: Option<native_gpui::surfaces::NativeSheet>,
     /// Steps the canvases once per screen refresh.
     clock: Option<frame_clock::Running>,
+    /// The map of the plane at the foot of the sidebar.
+    navigator: Option<navigator::Navigator>,
 }
 
 /// What menu validation needs, mirrored at each render: AppKit asks outside gpui's update.
@@ -304,6 +307,16 @@ impl Project {
             self.clock = Some(frame_clock::start(&view, move || {
                 app.clone().update_window(handle, |_, _, cx| on_frame(cx)).ok();
             }));
+        }
+        if let Some(ns_window) = sidebar.window_frame_window() {
+            // Off gpui's update like the clock: AppKit sends the map's events from its own loop.
+            let this = cx.entity().downgrade();
+            let app = cx.to_async();
+            let handle = window.window_handle();
+            self.navigator = navigator::Navigator::install(&ns_window, move |m| {
+                let this = this.clone();
+                app.clone().update_window(handle, move |_, _, cx| this.update(cx, |p, cx| p.navigate(m, cx)).ok()).ok();
+            });
         }
         self.sidebar = Some(sidebar);
         self.sync_sidebar();
@@ -751,6 +764,19 @@ impl Project {
         self.zoom_to(1., cx);
     }
 
+    /// Pan or zoom from the navigator.
+    fn navigate(&mut self, m: navigator::Move, cx: &mut Context<Self>) {
+        self.fit_mode = false;
+        match m {
+            navigator::Move::To(origin) => self.view.origin = origin,
+            navigator::Move::Zoom(factor) => {
+                let (w, h) = self.plane.1;
+                self.view.zoom_by(factor, (w / 2., h / 2.));
+            }
+        }
+        cx.notify();
+    }
+
     fn zoom_to_fit(&mut self, cx: &mut Context<Self>) {
         self.fit_mode = true;
         cx.notify();
@@ -878,6 +904,19 @@ impl Project {
             self.view = View::fit(extent(&self.boards), size, (f32::from(top), 62. + self.timeline_px()));
         }
         let screen = [0., 0., size.0, size.1];
+        if let Some(nav) = &self.navigator {
+            let shapes = self.boards.iter().enumerate().map(|(i, b)| navigator::Shape {
+                world: b.world,
+                filled: b.stage.is_some(),
+                selected: Some(i) == self.selected,
+            });
+            let (origin, zoom) = (self.view.origin, self.view.zoom);
+            nav.show(navigator::Picture {
+                shapes: shapes.collect(),
+                viewport: [origin.0, origin.1, size.0 / zoom, size.1 / zoom],
+                active: window.is_window_active(),
+            });
+        }
         // Accent while the window is key, like a selection in any Mac list.
         let accent = system_color(if window.is_window_active() { SystemColor::ControlAccent } else { SystemColor::SecondaryLabel });
 
@@ -1333,6 +1372,7 @@ fn open_window(cx: &mut App) {
                 undo: None,
                 sheet: None,
                 clock: None,
+                navigator: None,
             });
             PROJECT.with_borrow_mut(|p| *p = Some(project.downgrade()));
             project
