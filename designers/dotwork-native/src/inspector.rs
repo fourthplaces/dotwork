@@ -2,14 +2,14 @@
 //! (Assist), in a column GPUI draws over a native sidebar material.
 //!
 //! Layout, the same on every tab: the canvas header at one top inset, then sections with a
-//! bold heading, separated by hairline rules. Number rows stack the name and value over a
-//! full-width slider, so a long name never truncates. Labels from the bundle show as written.
+//! bold heading, separated by hairline rules. Numbers are full-width scrub fields: drag across
+//! one to set it, click to type. Labels from the bundle show as written.
 
 use gpui::{AnyElement, Context, IntoElement, ParentElement, SharedString, Styled, div, prelude::*, px};
 use native_gpui::tokens::{SystemColor, system_color};
 use native_gpui::{
     ButtonBezel, ColorWellStyle, ControlSize, LabelAlign, native_button, native_color_well, native_label, native_popup,
-    native_segmented, native_slider, native_switch, native_text_field,
+    native_segmented, native_switch, native_text_field,
 };
 use serde_json::{Value, json};
 
@@ -29,6 +29,7 @@ impl Project {
     }
 
     pub fn inspector_element(&mut self, top: gpui::Pixels, cx: &mut Context<Self>) -> AnyElement {
+        DRAGGING.set(cx.has_active_drag());
         let width = self.inspector_px();
         let mut column = div()
             .absolute()
@@ -224,6 +225,7 @@ impl Project {
                         number_row(
                             &dial.id,
                             &dial.label,
+                            dial.symbol.as_deref(),
                             v,
                             (min, max),
                             &format_number(v, step, unit.as_deref()),
@@ -323,6 +325,7 @@ impl Project {
             number_row(
                 "duration",
                 "Duration",
+                Some("timer"),
                 self.duration,
                 (0.2, 2.0),
                 &format_number(self.duration, 0.05, Some("s")),
@@ -430,6 +433,7 @@ impl Project {
             out.push(number_row(
                 &format!("driver-{}", driver.id),
                 &driver.title,
+                None,
                 v,
                 (min, max),
                 &format_number(v, (max - min) / 100., None),
@@ -631,10 +635,12 @@ fn line_row(key: &str, label: &str, control: AnyElement) -> AnyElement {
         .into_any_element()
 }
 
-/// Name and a typed value on one line, the slider under them at full width.
+/// A number as one full-width field: symbol, name, value. Drag across it to scrub, click to type.
+#[allow(clippy::too_many_arguments)]
 fn number_row(
     key: &str,
     label: &str,
+    symbol: Option<&str>,
     value: f64,
     range: (f64, f64),
     shown: &str,
@@ -643,26 +649,163 @@ fn number_row(
 ) -> AnyElement {
     div()
         .px(px(INSET))
-        .pb(px(8.))
+        .pb(px(6.))
+        .child(scrub_field(key, label, symbol, value, range, shown, on_slide, on_type))
+        .into_any_element()
+}
+
+/// What a scrub drags: the field's key.
+struct Scrub(String);
+
+/// GPUI draws a view under the pointer while dragging; a scrub has none.
+struct NoGhost;
+
+impl gpui::Render for NoGhost {
+    fn render(&mut self, _: &mut gpui::Window, _: &mut Context<Self>) -> impl IntoElement {
+        gpui::Empty
+    }
+}
+
+thread_local! {
+    /// The field being scrubbed, while a drag is live (`DRAGGING`, read once per inspector frame).
+    static SCRUBBING: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+    static DRAGGING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// A number field that turns into a slider while dragged: filled to the value, with a handle
+/// at the pointer. The value follows the pointer across the field's width. A click without a
+/// drag (GPUI waits 2 pt before calling it one) types into it instead.
+#[allow(clippy::too_many_arguments)]
+fn scrub_field(
+    key: &str,
+    label: &str,
+    symbol: Option<&str>,
+    value: f64,
+    range: (f64, f64),
+    shown: &str,
+    on_slide: impl Fn(f64, &mut gpui::App) + 'static,
+    on_type: impl Fn(&str, &mut gpui::App) + 'static,
+) -> AnyElement {
+    let edit_key = format!("value-{key}");
+    let editing = EDITING.with_borrow(|e| e.as_deref() == Some(edit_key.as_str()));
+    let scrubbing = DRAGGING.get() && SCRUBBING.with_borrow(|s| s.as_deref() == Some(key));
+    let frac = if range.1 > range.0 { ((value - range.0) / (range.1 - range.0)).clamp(0., 1.) as f32 } else { 0. };
+
+    let fill = if scrubbing { SystemColor::SecondarySystemFill } else { SystemColor::TertiarySystemFill };
+    let mut field = div()
+        .id(SharedString::from(format!("scrub-{key}")))
+        .relative()
+        .w_full()
+        .h(px(22.))
+        .px(px(6.))
         .flex()
-        .flex_col()
-        .gap(px(2.))
+        .items_center()
+        .gap(px(5.))
+        .rounded(px(5.))
+        .bg(system_color(fill));
+
+    if scrubbing {
+        // The value as a fill from the leading edge, a handle where the pointer is.
+        field = field.child(
+            div()
+                .absolute()
+                .left_0()
+                .top_0()
+                .bottom_0()
+                .w(gpui::relative(frac))
+                .rounded_l(px(5.))
+                .when(frac > 0.98, |d| d.rounded_r(px(5.)))
+                .bg(system_color(SystemColor::SystemFill))
+                .flex()
+                .justify_end()
+                .items_center()
+                .child(div().flex_none().w(px(2.)).h(px(14.)).mr(px(-1.)).rounded(px(1.)).bg(gpui::white()).shadow_sm()),
+        );
+    }
+
+    if let Some(symbol) = symbol {
+        let color = native_gpui::tokens::SymbolColor::Hierarchical(SystemColor::SecondaryLabel);
+        if let Some(image) = native_gpui::tokens::sf_symbol_colored(symbol, px(11.), gpui::FontWeight::NORMAL, &color) {
+            // The symbol steps aside while scrubbing, so the fill reads, as in the field it's after.
+            field = field.child(
+                div().flex_none().w(px(14.)).flex().justify_center().when(scrubbing, |d| d.opacity(0.)).child(image.img()),
+            );
+        }
+    }
+    field = field.child(
+        div()
+            .flex_shrink(1.)
+            .min_w_0()
+            .truncate()
+            .text_size(px(12.))
+            .text_color(system_color(SystemColor::SecondaryLabel))
+            .child(label.to_owned()),
+    );
+
+    if editing {
+        align_editor_right();
+        // The field's own text inset sits its glyphs higher and further in than the resting text;
+        // these offsets put them where the resting text was, so nothing moves on click.
+        return field
+            .child(
+                div().flex_1().min_w(px(40.)).relative().top(px(4.)).mr(px(-2.)).ml(px(-3.)).child(
+                    native_text_field(SharedString::from(format!("edit-{edit_key}")), shown)
+                        .borderless()
+                        .font_size(12.)
+                        .stretch()
+                        .editing(0..shown.encode_utf16().count())
+                        .on_submit(move |t, _, cx| {
+                            on_type(t, cx);
+                            set_editing(None, cx);
+                        })
+                        .on_cancel(|_, _, cx| set_editing(None, cx)),
+                ),
+            )
+            // The focus ring, outside the field so nothing inside shifts.
+            .child(
+                div()
+                    .absolute()
+                    .top(px(-2.))
+                    .bottom(px(-2.))
+                    .left(px(-2.))
+                    .right(px(-2.))
+                    .rounded(px(7.))
+                    .border_2()
+                    .border_color(system_color(SystemColor::KeyboardFocusIndicator)),
+            )
+            .into_any_element();
+    }
+
+    let owner = key.to_owned();
+    let (min, max) = range;
+    field
         .child(
             div()
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .child(div().flex_1().min_w_0().child(name(key, label)))
-                .child(value_box(&format!("value-{key}"), shown, 72., true, on_type)),
+                .flex_1()
+                .min_w(px(40.))
+                .text_right()
+                .text_size(px(12.))
+                .text_color(system_color(SystemColor::Label))
+                .child(shown.to_owned()),
         )
-        .child(
-            div().w_full().h(px(18.)).child(
-                native_slider(SharedString::from(format!("slider-{key}")), value)
-                    .range(range.0, range.1)
-                    .control_size(ControlSize::Small)
-                    .on_change(move |v, _, cx| on_slide(*v, cx)),
-            ),
-        )
+        .cursor(gpui::CursorStyle::ResizeLeftRight)
+        .on_click(move |_, _, cx| set_editing(Some(edit_key.clone()), cx))
+        .on_drag(Scrub(key.to_owned()), |scrub, _, _, cx| {
+            SCRUBBING.with_borrow_mut(|s| *s = Some(scrub.0.clone()));
+            cx.new(|_| NoGhost)
+        })
+        .on_drag_move::<Scrub>(move |e, window, cx| {
+            // Every field hears every scrub; only the one dragged answers.
+            if e.drag(cx).0 != owner {
+                return;
+            }
+            if cx.active_drag_cursor_style() != Some(gpui::CursorStyle::ResizeLeftRight) {
+                cx.set_active_drag_cursor_style(gpui::CursorStyle::ResizeLeftRight, window);
+            }
+            let b = e.bounds;
+            let t = ((e.event.position.x - b.origin.x) / b.size.width).clamp(0., 1.) as f64;
+            on_slide(min + t * (max - min), cx);
+        })
         .into_any_element()
 }
 

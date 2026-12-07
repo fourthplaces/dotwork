@@ -523,7 +523,10 @@
             "min": 25.0,
             "max": 80.0,
             "step": 0.5,
-            "default": 47
+            "default": 47,
+            "extra": {
+              "symbol": "angle"
+            }
           },
           {
             "id": "fov",
@@ -541,7 +544,10 @@
             "min": 15.0,
             "max": 70.0,
             "step": 0.5,
-            "default": 34
+            "default": 34,
+            "extra": {
+              "symbol": "camera.aperture"
+            }
           },
           {
             "id": "flow",
@@ -559,7 +565,10 @@
             "min": -90.0,
             "max": 90.0,
             "step": 1.0,
-            "default": 31
+            "default": 31,
+            "extra": {
+              "symbol": "safari"
+            }
           },
           {
             "id": "lines",
@@ -576,7 +585,10 @@
             "min": 20.0,
             "max": 260.0,
             "step": 1.0,
-            "default": 118
+            "default": 118,
+            "extra": {
+              "symbol": "line.3.horizontal"
+            }
           },
           {
             "id": "duty",
@@ -593,7 +605,10 @@
             "min": 0.2,
             "max": 0.9,
             "step": 0.01,
-            "default": 0.56
+            "default": 0.56,
+            "extra": {
+              "symbol": "lineweight"
+            }
           },
           {
             "id": "wake",
@@ -610,7 +625,10 @@
             "min": 0.0,
             "max": 0.3,
             "step": 0.005,
-            "default": 0.18
+            "default": 0.18,
+            "extra": {
+              "symbol": "water.waves"
+            }
           },
           {
             "id": "swirl",
@@ -627,7 +645,10 @@
             "min": 1.0,
             "max": 14.0,
             "step": 0.1,
-            "default": 3
+            "default": 3,
+            "extra": {
+              "symbol": "tornado"
+            }
           },
           {
             "id": "fold",
@@ -644,7 +665,10 @@
             "min": 0.0,
             "max": 1.5,
             "step": 0.02,
-            "default": 0.9
+            "default": 0.9,
+            "extra": {
+              "symbol": "point.bottomleft.forward.to.point.topright.scurvepath"
+            }
           },
           {
             "id": "islands",
@@ -661,7 +685,10 @@
             "min": 0.0,
             "max": 1.0,
             "step": 0.01,
-            "default": 0.12
+            "default": 0.12,
+            "extra": {
+              "symbol": "circle.dotted.and.circle"
+            }
           },
           {
             "id": "reach",
@@ -678,7 +705,10 @@
             "min": -0.6,
             "max": 0.6,
             "step": 0.01,
-            "default": 0.03
+            "default": 0.03,
+            "extra": {
+              "symbol": "arrow.left.and.right"
+            }
           },
           {
             "id": "bend",
@@ -695,7 +725,10 @@
             "min": 0.0,
             "max": 0.3,
             "step": 0.005,
-            "default": 0.05
+            "default": 0.05,
+            "extra": {
+              "symbol": "arrow.turn.down.right"
+            }
           },
           {
             "id": "speed",
@@ -712,7 +745,10 @@
             "min": 0.0,
             "max": 1.0,
             "step": 0.01,
-            "default": 0.18
+            "default": 0.18,
+            "extra": {
+              "symbol": "hare"
+            }
           },
           {
             "id": "seed",
@@ -741,7 +777,10 @@
             "min": 0.1,
             "max": 0.9,
             "step": 0.005,
-            "default": 0.545
+            "default": 0.545,
+            "extra": {
+              "symbol": "arrow.left.and.right.circle"
+            }
           },
           {
             "id": "ballY",
@@ -758,7 +797,10 @@
             "min": 0.1,
             "max": 0.9,
             "step": 0.005,
-            "default": 0.672
+            "default": 0.672,
+            "extra": {
+              "symbol": "arrow.up.and.down.circle"
+            }
           },
           {
             "id": "ballSize",
@@ -775,7 +817,10 @@
             "min": 0.02,
             "max": 0.3,
             "step": 0.002,
-            "default": 0.086
+            "default": 0.086,
+            "extra": {
+              "symbol": "arrow.up.left.and.arrow.down.right.circle"
+            }
           },
           {
             "id": "pool",
@@ -792,7 +837,10 @@
             "min": 0.8,
             "max": 2.5,
             "step": 0.02,
-            "default": 1.08
+            "default": 1.08,
+            "extra": {
+              "symbol": "drop"
+            }
           },
           {
             "id": "chrome",
@@ -827,7 +875,10 @@
             "min": 0.0,
             "max": 0.06,
             "step": 0.001,
-            "default": 0.0125
+            "default": 0.0125,
+            "extra": {
+              "symbol": "arrow.left.and.line.vertical.and.arrow.right"
+            }
           },
           {
             "id": "hot1",
@@ -967,7 +1018,10 @@
             "min": 0.0,
             "max": 1.0,
             "step": 0.02,
-            "default": 0.9
+            "default": 0.9,
+            "extra": {
+              "symbol": "mountain.2"
+            }
           },
           {
             "id": "gloss",
@@ -984,7 +1038,10 @@
             "min": 0.0,
             "max": 1.0,
             "step": 0.02,
-            "default": 0.6
+            "default": 0.6,
+            "extra": {
+              "symbol": "sparkle"
+            }
           },
           {
             "id": "grain",
@@ -1001,7 +1058,10 @@
             "min": 0.0,
             "max": 1.0,
             "step": 0.02,
-            "default": 0.5
+            "default": 0.5,
+            "extra": {
+              "symbol": "aqi.medium"
+            }
           },
           {
             "id": "dusk",
@@ -1018,7 +1078,10 @@
             "min": 0.0,
             "max": 1.0,
             "step": 0.02,
-            "default": 0.85
+            "default": 0.85,
+            "extra": {
+              "symbol": "sunset"
+            }
           },
           {
             "id": "stir",
@@ -1269,7 +1332,10 @@
             55
           ],
           "type": "number",
-          "unit": "deg"
+          "unit": "deg",
+          "extra": {
+            "symbol": "angle"
+          }
         },
         {
           "default": 34,
@@ -1284,7 +1350,10 @@
             42
           ],
           "type": "number",
-          "unit": "deg"
+          "unit": "deg",
+          "extra": {
+            "symbol": "camera.aperture"
+          }
         },
         {
           "default": 31,
@@ -1299,7 +1368,10 @@
             40
           ],
           "type": "number",
-          "unit": "deg"
+          "unit": "deg",
+          "extra": {
+            "symbol": "safari"
+          }
         },
         {
           "default": 118,
@@ -1313,7 +1385,10 @@
             80,
             150
           ],
-          "type": "number"
+          "type": "number",
+          "extra": {
+            "symbol": "line.3.horizontal"
+          }
         },
         {
           "default": 0.56,
@@ -1327,7 +1402,10 @@
             0.5,
             0.65
           ],
-          "type": "number"
+          "type": "number",
+          "extra": {
+            "symbol": "lineweight"
+          }
         },
         {
           "default": 0.18,
@@ -1341,7 +1419,10 @@
             0.1,
             0.22
           ],
-          "type": "number"
+          "type": "number",
+          "extra": {
+            "symbol": "water.waves"
+          }
         },
         {
           "default": 3,
@@ -1355,7 +1436,10 @@
             2.2,
             4.5
           ],
-          "type": "number"
+          "type": "number",
+          "extra": {
+            "symbol": "tornado"
+          }
         },
         {
           "default": 0.9,
@@ -1369,7 +1453,10 @@
             0.5,
             1.1
           ],
-          "type": "number"
+          "type": "number",
+          "extra": {
+            "symbol": "point.bottomleft.forward.to.point.topright.scurvepath"
+          }
         },
         {
           "default": 0.12,
@@ -1383,7 +1470,10 @@
             0.05,
             0.25
           ],
-          "type": "number"
+          "type": "number",
+          "extra": {
+            "symbol": "circle.dotted.and.circle"
+          }
         },
         {
           "default": 0.03,
@@ -1397,7 +1487,10 @@
             -0.1,
             0.15
           ],
-          "type": "number"
+          "type": "number",
+          "extra": {
+            "symbol": "arrow.left.and.right"
+          }
         },
         {
           "default": 0.05,
@@ -1411,7 +1504,10 @@
             0.02,
             0.1
           ],
-          "type": "number"
+          "type": "number",
+          "extra": {
+            "symbol": "arrow.turn.down.right"
+          }
         },
         {
           "default": 0.18,
@@ -1425,7 +1521,10 @@
             0,
             0.35
           ],
-          "type": "number"
+          "type": "number",
+          "extra": {
+            "symbol": "hare"
+          }
         },
         {
           "default": "currents",
@@ -1446,7 +1545,10 @@
             0.4,
             0.65
           ],
-          "type": "number"
+          "type": "number",
+          "extra": {
+            "symbol": "arrow.left.and.right.circle"
+          }
         },
         {
           "default": 0.672,
@@ -1460,7 +1562,10 @@
             0.5,
             0.7
           ],
-          "type": "number"
+          "type": "number",
+          "extra": {
+            "symbol": "arrow.up.and.down.circle"
+          }
         },
         {
           "default": 0.086,
@@ -1474,7 +1579,10 @@
             0.08,
             0.14
           ],
-          "type": "number"
+          "type": "number",
+          "extra": {
+            "symbol": "arrow.up.left.and.arrow.down.right.circle"
+          }
         },
         {
           "default": 1.08,
@@ -1488,7 +1596,10 @@
             1.1,
             1.5
           ],
-          "type": "number"
+          "type": "number",
+          "extra": {
+            "symbol": "drop"
+          }
         },
         {
           "default": "#b9b9bd",
@@ -1515,7 +1626,10 @@
             0.008,
             0.02
           ],
-          "type": "number"
+          "type": "number",
+          "extra": {
+            "symbol": "arrow.left.and.line.vertical.and.arrow.right"
+          }
         },
         {
           "default": "#e3202b",
@@ -1617,7 +1731,10 @@
             0.6,
             1
           ],
-          "type": "number"
+          "type": "number",
+          "extra": {
+            "symbol": "mountain.2"
+          }
         },
         {
           "default": 0.6,
@@ -1631,7 +1748,10 @@
             0.4,
             0.8
           ],
-          "type": "number"
+          "type": "number",
+          "extra": {
+            "symbol": "sparkle"
+          }
         },
         {
           "default": 0.5,
@@ -1645,7 +1765,10 @@
             0.3,
             0.6
           ],
-          "type": "number"
+          "type": "number",
+          "extra": {
+            "symbol": "aqi.medium"
+          }
         },
         {
           "default": 0.85,
@@ -1659,7 +1782,10 @@
             0.6,
             1
           ],
-          "type": "number"
+          "type": "number",
+          "extra": {
+            "symbol": "sunset"
+          }
         },
         {
           "default": 1,
