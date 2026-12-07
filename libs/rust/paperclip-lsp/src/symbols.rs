@@ -87,6 +87,41 @@ fn build_doc_symbols(doc: &Document, text: &str, index: &LineIndex) -> Vec<Docum
         });
     }
 
+    for td in &doc.types {
+        let range = safe_span_range(text, index, td.span);
+        let selection_range = selection_for_name(text, index, td.span, &td.name, range);
+        let (kind, children) = match &td.ty {
+            paperclip::TypeExpr::Record { fields } => (
+                symbol_kind::STRUCT,
+                fields
+                    .iter()
+                    .map(|f| {
+                        let r = safe_span_range(text, index, f.span);
+                        let sel = selection_for_name(text, index, f.span, &f.name, r);
+                        DocumentSymbol {
+                            name: f.name.clone(),
+                            detail: Some(f.ty.format_inline()),
+                            kind: symbol_kind::FIELD,
+                            range: r,
+                            selection_range: sel,
+                            children: Vec::new(),
+                        }
+                    })
+                    .collect(),
+            ),
+            paperclip::TypeExpr::Union { .. } => (symbol_kind::ENUM, Vec::new()),
+            _ => (symbol_kind::CLASS, Vec::new()),
+        };
+        symbols.push(DocumentSymbol {
+            name: td.name.clone(),
+            detail: Some(td.ty.format_inline()),
+            kind,
+            range,
+            selection_range,
+            children,
+        });
+    }
+
     for tok in &doc.tokens {
         let range = safe_span_range(text, index, tok.span);
         let selection_range = selection_for_name(text, index, tok.span, &tok.name, range);

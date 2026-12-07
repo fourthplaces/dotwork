@@ -13,7 +13,8 @@ use std::path::Path;
 
 use paperclip::serialize::format_expr;
 use paperclip::{
-    infer_component_interface, ComponentDecl, Document, NamespaceDecl, PcGraph, VariantKind,
+    extract_discriminated_union, infer_component_interface, ComponentDecl, Document, NamespaceDecl,
+    PcGraph, TypeExpr, VariantKind,
 };
 
 use crate::colors::expr_to_color;
@@ -27,6 +28,7 @@ const TOP_LEVEL_KEYWORDS: &[(&str, &str)] = &[
     ("public", "Export a token, style, trigger, variant, namespace, or component"),
     ("component", "Declare a reusable Paperclip component"),
     ("token", "Declare a design token (`token ink = #fff` or `token { ... }`)"),
+    ("type", "Declare a named portable record, enum, or discriminated union (`public type Border = { ... }`)"),
     ("style", "Declare a reusable style mixin"),
     ("trigger", "Declare a reusable interaction/media trigger"),
     ("variant", "Declare a document-level theme/density variant"),
@@ -147,6 +149,32 @@ const DOC_ANNOTATIONS: &[(&str, &str)] = &[
     ("@label", "Human-readable display label in Studio: `@label(\"My Component\")`"),
     ("@description", "Component or token description"),
     ("@hidden", "Hide prop or component from Studio inspector"),
+    ("@control", "Designer Lego control override: `@control(\"slider\" | \"number\" | \"segmented\" | \"select\" | \"pills\" | \"toggle\" | \"color\" | \"vec2\" | \"quad\" | \"angle\" | \"text\")`"),
+    ("@min", "Minimum numeric bound for Studio sliders & scrub boxes: `@min(0)`"),
+    ("@max", "Maximum numeric bound for Studio sliders & scrub boxes: `@max(100)`"),
+    ("@step", "Step increment for Studio sliders & scrub boxes: `@step(0.05)`"),
+    ("@sweet", "Recommended Explore/Roll sweet-spot range: `@sweet(0.3..1)`"),
+    ("@range", "Combined numeric range hint: `@range(0..100)`"),
+    ("@unit", "Display & serialization unit hint: `@unit(\"px\")`"),
+    ("@row", "Group sibling props onto a compact 2-up/3-up horizontal row: `@row(\"dims\")`"),
+    ("@group", "Group props into a named Inspector section: `@group(\"Motion\")`"),
+    ("@role", "Semantic token/color role hint: `@role(\"accent\")`"),
+];
+
+const PORTABLE_PRIMITIVE_TYPES: &[(&str, &str)] = &[
+    ("string", "UTF-8 text string (`string` / `String` / `String`)"),
+    ("int", "Whole integer (`number` / `Int` / `Int`)"),
+    ("number", "Floating-point scalar (`number` / `Double` / `Float`)"),
+    ("bool", "Boolean flag (`boolean` / `Bool` / `Boolean`)"),
+    ("color", "Semantic color (`string` / `Color` / `Color`)"),
+    ("length", "Dimension length (`PcLength` / `CGFloat` / `Dp`)"),
+    ("percent", "Percentage value (`PcLength` / `Double` / `Float`)"),
+    ("angle", "Angular value (`PcAngle` / `Angle` / `Float`)"),
+    ("insets", "4-sided spacing quad (`PcInsets` / `EdgeInsets` / `PaddingValues`)"),
+    ("vec2", "2D numeric pair (`[number, number]` / `CGPoint` / `Offset`)"),
+    ("vec3", "3D numeric triple (`[number, number, number]` / `SIMD3<Double>` / `Triple`)"),
+    ("seed", "Deterministic PRNG seed (`number | string` / `Int` / `Long`)"),
+    ("asset", "Static media/font asset path (`string` / `String` / `String`)"),
 ];
 
 pub fn complete(ws: &mut Workspace, doc_path: &str, pos: Position) -> Vec<CompletionItem> {
@@ -237,13 +265,24 @@ pub fn complete(ws: &mut Workspace, doc_path: &str, pos: Position) -> Vec<Comple
         }
     }
 
+    // 7b. Type annotation position (`prop x: `, `prop x?: `, `type Foo = `)
+    if is_in_type_annotation_position(line_prefix, text_before) {
+        if let Some(ref g) = graph {
+            return complete_type_annotations(g, &norm);
+        }
+    }
+
     let in_style = is_inside_style_block(text_before);
 
-    // 8. Dotted member access (`alias.prefix`)
+    // 8. Dotted member access (`alias.prefix` or typed component prop member `layout.` / `border.`)
     let dotted = trailing_dotted_prefix(line_prefix);
     if dotted.contains('.') {
         if let (Some(ref g), Some(ref d)) = (&graph, &doc) {
             let mut items = Vec::new();
+            // Typed component prop member fields (`layout.direction`, `border.width`, `badge.tone`)
+            if let Some(comp) = enclosing_component(d, offset) {
+                items.extend(complete_prop_member_fields(g, &norm, comp, dotted));
+            }
             // Tokens & namespaces always valid in value contexts
             items.extend(complete_tokens(g, &norm, d, dotted));
             if !in_style {
@@ -1233,6 +1272,201 @@ fn enclosing_component(doc: &Document, offset: usize) -> Option<&ComponentDecl> 
             // During streaming partial edits, the last component starting before `offset` is likely enclosing.
             doc.components.iter().rev().find(|c| offset >= c.span.start)
         })
+}
+
+fn is_in_type_annotation_position(line_prefix: &str, text_before: &str) -> bool {
+    let trimmed = line_prefix.trim_start();
+    // `prop name: ...` or `prop name?: ...` (before any `=` default value)
+    if trimmed.starts_with("prop ") {
+        if let Some((_, after_colon)) = trimmed.split_once(':') {
+            return !after_colon.contains('=');
+        }
+        return false;
+    }
+    // `type Foo = ...` or `public type Foo = ...` (after `=` or `|`, outside `{ ... }`)
+    if trimmed.starts_with("type ") || trimmed.starts_with("public type ") {
+        if let Some((_, after_eq)) = trimmed.split_once('=') {
+            return !after_eq.contains('{');
+        }
+        return false;
+    }
+    // Inside a `type Name = { ... }` record body after `fieldName:` — find the innermost unclosed `{`
+    if trimmed.contains(':') && !trimmed.contains('=') {
+        let mut depth: i32 = 0;
+        let mut enclosing_open: Option<usize> = None;
+        for (idx, ch) in text_before.char_indices().rev() {
+            match ch {
+                '}' => depth += 1,
+                '{' => {
+                    if depth == 0 {
+                        enclosing_open = Some(idx);
+                        break;
+                    }
+                    depth -= 1;
+                }
+                _ => {}
+            }
+        }
+        if let Some(open_idx) = enclosing_open {
+            let open_line_start = text_before[..open_idx].rfind('\n').map(|i| i + 1).unwrap_or(0);
+            let open_line = text_before[open_line_start..open_idx].trim();
+            if (open_line.starts_with("type ") || open_line.starts_with("public type "))
+                && open_line.contains('=')
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn complete_type_annotations(graph: &PcGraph, from_file: &str) -> Vec<CompletionItem> {
+    let mut items = Vec::new();
+    for (name, desc) in PORTABLE_PRIMITIVE_TYPES {
+        items.push(CompletionItem {
+            label: (*name).to_string(),
+            kind: completion_kind::KEYWORD,
+            detail: Some("Portable primitive type".to_string()),
+            documentation: Some(MarkupContent::markdown(*desc)),
+            insert_text: None,
+            sort_text: Some(format!("0_{name}")),
+        });
+    }
+    for qualified in graph.list_visible_types(from_file) {
+        let ref_path = paperclip::RefPath {
+            segments: qualified.split('.').map(str::to_string).collect(),
+        };
+        let Some((owner, td)) = graph.resolve_type(from_file, &ref_path) else {
+            continue;
+        };
+        let kind = match &td.ty {
+            TypeExpr::Record { .. } => completion_kind::STRUCT,
+            TypeExpr::Union { .. } => completion_kind::ENUM,
+            _ => completion_kind::INTERFACE,
+        };
+        items.push(CompletionItem {
+            label: qualified.clone(),
+            kind,
+            detail: Some(td.ty.format_inline()),
+            documentation: Some(MarkupContent::markdown(format!(
+                "```paperclip\n{}type {} = {}\n```\nDeclared in `{owner}`",
+                if td.is_public { "public " } else { "" },
+                td.name,
+                td.ty.format_inline()
+            ))),
+            insert_text: None,
+            sort_text: Some(format!("1_{qualified}")),
+        });
+    }
+    dedup_completions(items)
+}
+
+fn complete_prop_member_fields(
+    graph: &PcGraph,
+    file: &str,
+    comp: &ComponentDecl,
+    dotted: &str,
+) -> Vec<CompletionItem> {
+    let parts: Vec<&str> = dotted.split('.').collect();
+    if parts.len() < 2 {
+        return Vec::new();
+    }
+    let head = parts[0];
+    let Some((_, prop)) = comp.all_props().into_iter().find(|(_, p)| p.name == head) else {
+        return Vec::new();
+    };
+    let Some(mut cur_ty) = prop.type_expr.clone() else {
+        return Vec::new();
+    };
+    let mut cur_file = file.to_string();
+
+    // Traverse intermediate segments (all segments between `head` and the final incomplete segment)
+    for seg in &parts[1..parts.len() - 1] {
+        let Some((owner, resolved)) = graph.resolve_type_expr(&cur_file, &cur_ty) else {
+            return Vec::new();
+        };
+        let unwrapped = match resolved {
+            TypeExpr::Optional { inner } => {
+                let Some((o2, r2)) = graph.resolve_type_expr(&owner, &inner) else {
+                    return Vec::new();
+                };
+                cur_file = o2;
+                r2
+            }
+            other => {
+                cur_file = owner;
+                other
+            }
+        };
+        match unwrapped {
+            TypeExpr::Record { fields } => {
+                let Some(f) = fields.iter().find(|f| f.name == *seg) else {
+                    return Vec::new();
+                };
+                cur_ty = f.ty.clone();
+            }
+            _ => return Vec::new(),
+        }
+    }
+
+    let Some((owner, resolved)) = graph.resolve_type_expr(&cur_file, &cur_ty) else {
+        return Vec::new();
+    };
+    let unwrapped = match resolved {
+        TypeExpr::Optional { inner } => match graph.resolve_type_expr(&owner, &inner) {
+            Some((o2, r2)) => {
+                cur_file = o2;
+                r2
+            }
+            None => return Vec::new(),
+        },
+        other => {
+            cur_file = owner;
+            other
+        }
+    };
+
+    let mut out = Vec::new();
+    match unwrapped {
+        TypeExpr::Record { fields } => {
+            for f in fields {
+                out.push(CompletionItem {
+                    label: f.name.clone(),
+                    kind: completion_kind::FIELD,
+                    detail: Some(f.ty.format_inline()),
+                    documentation: f.doc.as_ref().map(|d| MarkupContent::markdown(&d.text)),
+                    insert_text: None,
+                    sort_text: Some(format!("0_{}", f.name)),
+                });
+            }
+        }
+        TypeExpr::Union { variants } => {
+            if let Some(du) = extract_discriminated_union(graph, &cur_file, &variants) {
+                let mut seen = BTreeSet::new();
+                for (tag, _, fields) in &du.branches {
+                    for f in fields {
+                        if seen.insert(f.name.clone()) {
+                            let note = if f.name == du.discriminator {
+                                format!("Discriminator (`{}`)", f.ty.format_inline())
+                            } else {
+                                format!("{} (branch `{tag}`)", f.ty.format_inline())
+                            };
+                            out.push(CompletionItem {
+                                label: f.name.clone(),
+                                kind: completion_kind::FIELD,
+                                detail: Some(note),
+                                documentation: None,
+                                insert_text: None,
+                                sort_text: Some(format!("0_{}", f.name)),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    out
 }
 
 fn dedup_completions(items: Vec<CompletionItem>) -> Vec<CompletionItem> {

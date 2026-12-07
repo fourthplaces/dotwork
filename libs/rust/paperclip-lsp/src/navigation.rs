@@ -4,9 +4,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use paperclip::serialize::format_expr;
 use paperclip::{
-    infer_component_interface, ChildNode, ComponentDecl, Document, ElementNode, Expr,
-    NamespaceDecl, PcGraph, PropDecl, RefPath, Span, StyleBlock, TokenDecl, TriggerDecl,
-    VariantDecl, VariantKind,
+    extract_discriminated_union, infer_component_interface, ChildNode, ComponentDecl, Document,
+    ElementNode, Expr, NamespaceDecl, PcGraph, PropDecl, RefPath, Span, StyleBlock, TokenDecl,
+    TriggerDecl, TypeDecl, TypeExpr, VariantDecl, VariantKind,
 };
 
 use crate::protocol::{
@@ -138,7 +138,15 @@ pub fn hover(ws: &mut Workspace, doc_path: &str, pos: Position) -> Option<Hover>
         });
     }
 
-    // 7. Enclosing component's variant or prop
+    // 6b. Named `type` declaration (`Layout`, `Border`, `types.Border`)
+    if let Some((owner, td)) = graph.resolve_type(&norm, &ref_path) {
+        return Some(Hover {
+            contents: MarkupContent::markdown(format_type_hover(&graph, &owner, td)),
+            range: Some(full_range),
+        });
+    }
+
+    // 7. Enclosing component's variant, prop, or typed prop member path (`layout.gap`, `border.width`)
     if let Some(comp) = enclosing_component(doc, offset) {
         if let Some(v) = find_component_variant(comp, &full_path) {
             return Some(Hover {
@@ -153,6 +161,14 @@ pub fn hover(ws: &mut Workspace, doc_path: &str, pos: Position) -> Option<Hover>
                 )),
                 range: Some(full_range),
             });
+        }
+        if ref_path.segments.len() >= 2 {
+            if let Some(md) = format_prop_member_hover(&graph, &norm, comp, &ref_path.segments) {
+                return Some(Hover {
+                    contents: MarkupContent::markdown(md),
+                    range: Some(full_range),
+                });
+            }
         }
     }
 
@@ -281,6 +297,111 @@ fn format_component_hover(graph: &PcGraph, owner_file: &str, comp: &ComponentDec
     }
     md.push_str(&format!("\n\nDeclared in `{owner_file}`"));
     md
+}
+
+fn format_type_hover(graph: &PcGraph, owner_file: &str, td: &TypeDecl) -> String {
+    let vis = if td.is_public { "public " } else { "" };
+    let mut md = format!(
+        "```paperclip\n{vis}type {} = {}\n```",
+        td.name,
+        td.ty.format_inline()
+    );
+    if let Some(ref d) = td.doc {
+        if !d.text.trim().is_empty() {
+            md.push_str(&format!("\n\n{}", d.text.trim()));
+        }
+    }
+    match &td.ty {
+        TypeExpr::Record { fields } if !fields.is_empty() => {
+            md.push_str("\n\n**Fields:**\n");
+            for f in fields {
+                let opt = if f.optional { "?" } else { "" };
+                md.push_str(&format!("- `{}{opt}`: `{}`\n", f.name, f.ty.format_inline()));
+            }
+        }
+        TypeExpr::Union { variants } => {
+            if let Some(du) = extract_discriminated_union(graph, owner_file, variants) {
+                md.push_str(&format!(
+                    "\n\n**Discriminated union** on `{}`:\n",
+                    du.discriminator
+                ));
+                for (tag, _, fields) in &du.branches {
+                    let fs: Vec<String> = fields
+                        .iter()
+                        .filter(|f| f.name != du.discriminator)
+                        .map(|f| format!("{}: {}", f.name, f.ty.format_inline()))
+                        .collect();
+                    md.push_str(&format!("- `\"{tag}\"` → `{{ {} }}`\n", fs.join(", ")));
+                }
+            }
+        }
+        _ => {}
+    }
+    md.push_str(&format!("\nDeclared in `{owner_file}`"));
+    md
+}
+
+fn format_prop_member_hover(
+    graph: &PcGraph,
+    file: &str,
+    comp: &ComponentDecl,
+    segments: &[String],
+) -> Option<String> {
+    let head = segments.first()?;
+    let (_, prop) = find_component_prop(comp, head)?;
+    let mut cur_file = file.to_string();
+    let mut cur_ty = prop.type_expr.as_ref()?.clone();
+    let mut optional_seen = prop.optional;
+
+    for seg in &segments[1..] {
+        let (owner, resolved) = graph.resolve_type_expr(&cur_file, &cur_ty)?;
+        let unwrapped = match resolved {
+            TypeExpr::Optional { inner } => {
+                optional_seen = true;
+                let (o2, r2) = graph.resolve_type_expr(&owner, &inner)?;
+                cur_file = o2;
+                r2
+            }
+            other => {
+                cur_file = owner;
+                other
+            }
+        };
+        match unwrapped {
+            TypeExpr::Record { fields } => {
+                let field = fields.iter().find(|f| f.name == *seg)?;
+                if field.optional {
+                    optional_seen = true;
+                }
+                cur_ty = field.ty.clone();
+            }
+            TypeExpr::Union { variants } => {
+                let du = extract_discriminated_union(graph, &cur_file, &variants)?;
+                let mut matched_ty: Option<(String, TypeExpr, bool)> = None;
+                for (_, arm_file, fields) in &du.branches {
+                    if let Some(f) = fields.iter().find(|f| f.name == *seg) {
+                        matched_ty = Some((arm_file.clone(), f.ty.clone(), f.optional));
+                        break;
+                    }
+                }
+                let (arm_file, fty, fopt) = matched_ty?;
+                cur_file = arm_file;
+                if fopt {
+                    optional_seen = true;
+                }
+                cur_ty = fty;
+            }
+            _ => return None,
+        }
+    }
+
+    let path_str = segments.join(".");
+    let opt_note = if optional_seen { " *(optional — narrow via `variant ... trigger`)*" } else { "" };
+    Some(format!(
+        "```paperclip\n{path_str}: {}\n```\nField on `{}.{head}`{opt_note}",
+        cur_ty.format_inline(),
+        comp.name
+    ))
 }
 
 fn format_style_hover(display_name: &str, owner_file: &str, st: &StyleBlock) -> String {
@@ -431,6 +552,11 @@ pub fn goto_definition(ws: &mut Workspace, doc_path: &str, pos: Position) -> Opt
         return location_for_symbol(ws, &owner, dv.span, &dv.name);
     }
 
+    // 6b. Named `type` declaration (`Layout`, `Border`, `types.Border`)
+    if let Some((owner, td)) = graph.resolve_type(&norm, &ref_path) {
+        return location_for_symbol(ws, &owner, td.span, &td.name);
+    }
+
     // 7. Named transition
     if let Some((owner, tr)) = graph.resolve_transition(&norm, &ref_path) {
         return location_for_symbol(ws, &owner, tr.span, &tr.name);
@@ -441,13 +567,18 @@ pub fn goto_definition(ws: &mut Workspace, doc_path: &str, pos: Position) -> Opt
         return location_for_symbol(ws, &owner, st.span, st.name.as_deref().unwrap_or("style"));
     }
 
-    // 9. Component-local variant or prop
+    // 9. Component-local variant, prop, or typed prop member path (`layout.gap` -> `prop layout`)
     if let Some(comp) = enclosing_component(doc, offset) {
         if let Some(v) = find_component_variant(comp, &full_path) {
             return location_for_symbol(ws, &norm, v.span, &full_path);
         }
         if let Some((_, prop)) = find_component_prop(comp, &full_path) {
             return location_for_symbol(ws, &norm, prop.span, &prop.name);
+        }
+        if ref_path.segments.len() >= 2 {
+            if let Some((_, prop)) = find_component_prop(comp, &ref_path.segments[0]) {
+                return location_for_symbol(ws, &norm, prop.span, &prop.name);
+            }
         }
     }
 

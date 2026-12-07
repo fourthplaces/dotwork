@@ -959,3 +959,173 @@ fn document_symbols_and_studio_codelenses() {
     assert_eq!(lenses[2].command.as_ref().unwrap().title, "Open in Dotwork Studio");
     assert_eq!(lenses[3].command.as_ref().unwrap().title, "Preview Variants");
 }
+
+#[test]
+fn type_system_hover_definition_completions_and_symbols() {
+    let root = repo_root();
+    let mut server = LspServer::new();
+    init_server(&mut server, &root);
+    let showcase_path = root.join("libs/ui/src/studio-ui.dotproj/pc/typed-showcase.pc");
+    let (uri, text, _) = open_file(&mut server, &showcase_path);
+    let index = LineIndex::new(&text);
+    let pos_in = |line_needle: &str, token: &str| {
+        let base = text.find(line_needle).unwrap_or_else(|| panic!("missing `{line_needle}`"));
+        let sub = text[base..].find(token).unwrap_or_else(|| panic!("missing `{token}`"));
+        index.position_at(&text, base + sub + 1)
+    };
+
+    // 1. Document symbols include named `type` records (with field children) & discriminated unions
+    let resp = server.handle_message(json!({
+        "jsonrpc": "2.0",
+        "id": 70,
+        "method": "textDocument/documentSymbol",
+        "params": { "textDocument": { "uri": uri } }
+    }));
+    let syms: Vec<DocumentSymbol> = serde_json::from_value(resp[0]["result"].clone()).unwrap();
+    let border_sym = syms.iter().find(|s| s.name == "Border").expect("Border symbol");
+    assert!(border_sym.children.iter().any(|c| c.name == "width"));
+    assert!(border_sym.children.iter().any(|c| c.name == "color"));
+    assert!(syms.iter().any(|s| s.name == "Layout"), "Layout union symbol");
+
+    // 2. Hover on `Layout` in `prop layout: Layout`
+    let layout_pos = pos_in("prop layout: Layout", "Layout");
+    let resp = server.handle_message(json!({
+        "jsonrpc": "2.0",
+        "id": 71,
+        "method": "textDocument/hover",
+        "params": { "textDocument": { "uri": uri }, "position": layout_pos }
+    }));
+    let hover_md = resp[0]["result"]["contents"]["value"].as_str().unwrap_or("");
+    assert!(
+        hover_md.contains("Discriminated union") && hover_md.contains("FlexLayout"),
+        "expected discriminated union hover on Layout, got:\n{hover_md}"
+    );
+
+    // 3. Go-to-definition on `Border` in `prop border?: Border` jumps to `public type Border`
+    let border_ref_pos = pos_in("prop border?: Border", "Border");
+    let resp = server.handle_message(json!({
+        "jsonrpc": "2.0",
+        "id": 72,
+        "method": "textDocument/definition",
+        "params": { "textDocument": { "uri": uri }, "position": border_ref_pos }
+    }));
+    let def_line = resp[0]["result"]["range"]["start"]["line"].as_u64().unwrap();
+    let border_decl_line = pos_in("public type Border", "Border").line as u64;
+    assert_eq!(def_line, border_decl_line);
+
+    // 4. Hover on narrowed member path `border.width` shows resolved field type `length`
+    let bw_pos = pos_in("borderWidth: border.width", "width");
+    let resp = server.handle_message(json!({
+        "jsonrpc": "2.0",
+        "id": 73,
+        "method": "textDocument/hover",
+        "params": { "textDocument": { "uri": uri }, "position": bw_pos }
+    }));
+    let bw_md = resp[0]["result"]["contents"]["value"].as_str().unwrap_or("");
+    assert!(
+        bw_md.contains("border.width: length"),
+        "expected member path hover `border.width: length`, got:\n{bw_md}"
+    );
+
+    // 5. Dot completion on `border.` and type annotation completion on `prop extra: ` and docco `@`
+    let live_uri = "file:///tmp/lsp_typed_complete.pc";
+    let live_src = r#"target html
+
+public type Border = {
+  width: length
+  color: color
+}
+
+public component Demo {
+  /** @ */
+  prop extra: 
+  prop border?: Border
+  render div root {
+    style {
+      borderWidth: border.
+    }
+  }
+}
+"#;
+    server.handle_message(json!({
+        "jsonrpc": "2.0",
+        "method": "textDocument/didOpen",
+        "params": {
+            "textDocument": { "uri": live_uri, "languageId": "paperclip", "version": 1, "text": live_src }
+        }
+    }));
+
+    // Docco `@control` / `@sweet` / `@row` completion
+    let resp = server.handle_message(json!({
+        "jsonrpc": "2.0",
+        "id": 74,
+        "method": "textDocument/completion",
+        "params": { "textDocument": { "uri": live_uri }, "position": { "line": 8, "character": 7 } }
+    }));
+    let doc_labels: Vec<String> = resp[0]["result"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["label"].as_str().unwrap().to_string())
+        .collect();
+    assert!(doc_labels.contains(&"@control".to_string()));
+    assert!(doc_labels.contains(&"@row".to_string()));
+    assert!(doc_labels.contains(&"@sweet".to_string()));
+
+    // Type annotation completion (`prop extra: `)
+    let resp = server.handle_message(json!({
+        "jsonrpc": "2.0",
+        "id": 75,
+        "method": "textDocument/completion",
+        "params": { "textDocument": { "uri": live_uri }, "position": { "line": 9, "character": 14 } }
+    }));
+    let ty_labels: Vec<String> = resp[0]["result"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["label"].as_str().unwrap().to_string())
+        .collect();
+    assert!(ty_labels.contains(&"insets".to_string()));
+    assert!(ty_labels.contains(&"angle".to_string()));
+    assert!(ty_labels.contains(&"Border".to_string()));
+
+    // Record dot completion (`border.`) on a clean document where `border.` is the active edit
+    let dot_uri = "file:///tmp/lsp_typed_dot_complete.pc";
+    let dot_src = r#"target html
+
+public type Border = {
+  width: length
+  color: color
+}
+
+public component Demo {
+  prop border?: Border
+  render div root {
+    style {
+      borderWidth: border.
+    }
+  }
+}
+"#;
+    server.handle_message(json!({
+        "jsonrpc": "2.0",
+        "method": "textDocument/didOpen",
+        "params": {
+            "textDocument": { "uri": dot_uri, "languageId": "paperclip", "version": 1, "text": dot_src }
+        }
+    }));
+    let resp = server.handle_message(json!({
+        "jsonrpc": "2.0",
+        "id": 76,
+        "method": "textDocument/completion",
+        "params": { "textDocument": { "uri": dot_uri }, "position": { "line": 11, "character": 26 } }
+    }));
+    let mem_labels: Vec<String> = resp[0]["result"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["label"].as_str().unwrap().to_string())
+        .collect();
+    assert!(mem_labels.contains(&"width".to_string()), "got: {mem_labels:?}");
+    assert!(mem_labels.contains(&"color".to_string()), "got: {mem_labels:?}");
+}
